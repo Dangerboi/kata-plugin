@@ -77,6 +77,8 @@ export interface Settlement {
 	renamePlan(old: string, current: string): void;
 	// Arm the timer (the core's local plan retries on it too).
 	schedule(): void;
+	// The instance is going away: the timer is cleared and nothing arms it again, so no drain starts on its own afterwards.
+	halt(): void;
 	// `parents: false` leaves the automatic parents open (the host closes them when the session ends). A function is asked after the pending closes ran.
 	// `ending`: the session is ending, so a parent that holds only untracked runs' reports may close too; mid-session it stays open for a plan to come.
 	drain(job: Job, options?: { parents?: boolean | (() => boolean); ending?: boolean }): Promise<void>;
@@ -151,7 +153,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 	const verdictKey = (view: KataShow, revision = view.issue.revision) => `${revision}|${(view.children ?? []).map(c => `${c.uid}:${c.revision}`).sort().join(",")}`;
 	// A close's failure count lives under one key, whoever counts or clears it.
 	const taskKey = (ref: string) => `task:${ref}`, ticketKey = (ticket: string) => `ticket:${ticket}`;
-	let cancelTimer: (() => void) | undefined, armedFor = 0;
+	let cancelTimer: (() => void) | undefined, armedFor = 0, halted = false;
 	// Refs whose close Kata's sibling throttle refused: how many times in a row, and when the next try may run.
 	const throttled = new Map<string, { count: number; until: number }>();
 	// A backoff is kept only for a ref whose close is still owed: a close someone else made, or one nobody retries, leaves none behind.
@@ -178,15 +180,17 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 	// Armed for the earliest wait: a pending task close's due time, a throttled close's backoff end, or a retry interval after a drain that left a due one failing.
 	// An armed timer that fires later than that wait is armed again for it.
 	function schedule() {
+		if (halted) return;
 		const now = clock(), waits = [...retries.values()].map(pending => pending.at > now ? pending.at - now : LIMITS.retryMs);
 		for (const [ref, { until }] of throttled) if (until > now && owed(ref)) waits.push(until - now);
 		const at = now + (waits.length ? Math.min(...waits) : LIMITS.retryMs) + TIMER_MARGIN_MS;
 		if (cancelTimer && armedFor <= at) return;
 		cancelTimer?.();
 		armedFor = at;
-		cancelTimer = deps.timer(() => { cancelTimer = undefined; deps.due(); }, at - now);
+		cancelTimer = deps.timer(() => { cancelTimer = undefined; if (!halted) deps.due(); }, at - now);
 	}
 	function clearTimer() { cancelTimer?.(); cancelTimer = undefined; }
+	function halt() { halted = true; clearTimer(); }
 
 	// A failed close counts one drain; the third drops it and flags the issue. Kata being unreachable counts none.
 	async function failed(job: Job, key: string, ref: string, cwd: string, error: unknown, drop: () => void) {
@@ -416,6 +420,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 			prune();
 			if (retries.size) schedule();
 		},
+		halt,
 		snapshot: () => ({
 			autoParents: [...autoParents.values()], retries: [...retries.entries()],
 			...(pendingCloses.size ? { pendingCloses: [...pendingCloses.entries()] } : {}),

@@ -99,8 +99,8 @@ export type Lead = { parent?: string; workspace: string; label?: string };
 // Why a session shuts down. `end`: the session is over, so its lead's work in Kata is left as it stands. `reload`: the same session goes on (pi's reload) and keeps its tasks.
 // `fork`: a fork replaces this session in a new instance (pi's /fork into a saved session); the tasks are left for it. `delegate`: a delegate that ends with its session;
 // `ended` makes the call report its exit, after its `report`.
-// `quiet`: a reload that only stops the timers and saves nothing new: no Kata call is started (the host's cleanup ran out of time).
-export type ShutdownReason = { kind: "end" | "fork" } | { kind: "reload"; quiet?: boolean } | { kind: "delegate"; id: string; ended: boolean; report?: string };
+// `quiet`: a reload that only stops the timers and saves nothing new: no Kata call is started (the host's cleanup ran out of time). `abandoned`: asked inside the shutdown's queued job, before each Kata call it would make; true skips the rest.
+export type ShutdownReason = { kind: "end" | "fork" } | { kind: "reload"; quiet?: boolean; abandoned?: () => boolean } | { kind: "delegate"; id: string; ended: boolean; report?: string };
 // The plan as todo results (`details.kata`) and the widget hand it to the host. `ref` is the task's issue or named ticket.
 export type PlanView = {
 	parent?: string; workspace?: string; label?: string; local?: true;
@@ -4535,6 +4535,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		if (reason.kind === "reload" && reason.quiet) return;
 		await bounded((async () => {
 			await serial(async job => {
+				// `abandoned`: the host's deadline passed while this job waited behind a running Kata call, so no further call starts.
+				const abandoned = () => reason.kind === "reload" && reason.abandoned?.() === true;
+				if (abandoned()) return;
 				// A host without detached ends runs them before the audit, which a short shutdown may cut off.
 				await attention.release()(job);
 				const ends = main(ctx) && (reason.kind === "end" || reason.kind === "delegate");
@@ -4550,8 +4553,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 				});
 				else {
 					await load(job, state.plan.workspace).catch(debug);
+					if (abandoned()) return;
 					await sweep(job, options.closeParent !== "shutdown", false);
 				}
+				if (abandoned()) return;
 				await moveMarks(job, ending, undefined);
 			});
 			if (reason.kind === "delegate" && reason.report) await delegates.apply({ type: "reported", id: reason.id, text: reason.report }, NO_JOB);
@@ -4713,6 +4718,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 				return resumable ? holdsWork(snapshotNow(), owing()) : owing();
 			},
 			shutdown,
+			// The instance is going away: the settlement timer is cleared and never armed again, so no drain starts on its own afterwards.
+			halt: () => settlement.halt(),
 			// What the next prompt carries. `contract: false` leaves the contract to another extension; `inbox: false` says the host shows no inbox section, so none is read nor named; `plan: false` says the host will not send the plan section, so Kata is not read for it.
 			async beforePrompt(ctx: HostContext, prompt: { after?: Promise<unknown>; contract?: boolean; inbox?: boolean; plan?: boolean } = {}): Promise<{ sections: PromptSections; lead: Lead }> {
 				see(ctx);

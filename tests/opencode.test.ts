@@ -445,6 +445,43 @@ test("cleanup returns within its deadline while Kata answers nothing, and a rest
 	expect((await closeEvents()).filter(event => event.issue_uid === item.uid)).toHaveLength(1);
 }));
 
+test("a lead's save still waiting behind a held Kata call starts no call once the cleanup deadline has passed", shortened(LIMITS, "retryMs", 700, shortened(LIMITS, "cleanupMs", 1000, async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Finished item", "in_progress"]));
+	const ref = qref(await parentOf(id));
+	throttleCloses();
+	const deferred = await write(host, id, todos({ content: "Finished item", status: "completed", message, evidence }));
+	expect(deferred.text).toContain("deferred");
+	throttleCloses(false);
+	holdCalls();
+	forgetCalls();
+	// Every call is held, so the lead's save blocks on its first Kata call; the deadline passes during it, after the close came due.
+	await host.shutdown();
+	const atDeadline = kataCalls();
+	expect(atDeadline.length).toBeGreaterThan(0);
+	releaseCalls();
+	await Bun.sleep(700);
+	// The call that was running landed; the sweep that would have made the due close never started.
+	expect(kataCalls()).toEqual(atDeadline);
+	expect((await childrenOf(ref)).map(statusOf)).toEqual(["in_progress"]);
+})));
+
+test("the settlement timer of an evicted instance never fires", shortened(LIMITS, "retryMs", 300, async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Finished item", "in_progress"]));
+	const ref = qref(await parentOf(id));
+	throttleCloses();
+	const deferred = await write(host, id, todos({ content: "Finished item", status: "completed", message, evidence }));
+	expect(deferred.text).toContain("deferred");
+	throttleCloses(false);
+	await host.shutdown();
+	forgetCalls();
+	// The timer was armed for the throttled close, due 300 ms (plus margin) after it; the instance is gone by then.
+	await Bun.sleep(900);
+	expect(kataCalls()).toEqual([]);
+	expect((await childrenOf(ref)).map(statusOf)).toEqual(["in_progress"]);
+}));
+
 test("cleanup does not wait for a host event stream that ignores the abort", async () => {
 	const { host, id } = await startLead({ ignoreAbort: true });
 	await write(host, id, todos(["Streamed item", "in_progress"]));

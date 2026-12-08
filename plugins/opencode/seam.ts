@@ -90,7 +90,7 @@ interface SeamRegistry {
 	resumeSaved(): void;
 	// The instance is going away: every lead drains what fits and keeps the rest saved. Waits for the background resume, at most RESUME_WAIT_MS.
 	suspendAll(): Promise<void>;
-	// The cleanup ran out of time: events not handled yet are dropped and the leads suspend without starting a Kata call; their saved state carries the rest to the next start.
+	// The cleanup ran out of time: events not handled yet are dropped and a running handler stops before its next handler; the leads' saves, also those already waiting behind a running call, start no Kata call; their saved state carries the rest to the next start.
 	abandon(): void;
 }
 
@@ -220,7 +220,8 @@ export function createSeam(ctx: any, settings: Settings): SeamRegistry {
 				if (abandoned) return;
 				let role: Role;
 				try { role = await knownRole(sessionID); } catch (error) { debug(error); return; }
-				await run(matching.map(handler => (e: SessionEvent) => handler(e, role)), event as SessionEvent);
+				// A handler list already running stops before its next handler once the deadline has passed; a handler's own calls are not interrupted.
+				await run(matching.map(handler => async (e: SessionEvent) => { if (!abandoned) await handler(e, role); }), event as SessionEvent);
 			});
 			queues.set(sessionID, handled);
 			void handled.then(() => { if (queues.get(sessionID) === handled) queues.delete(sessionID); });
@@ -239,7 +240,7 @@ export function createSeam(ctx: any, settings: Settings): SeamRegistry {
 			return suspending ??= (async () => {
 				stopped = true;
 				await waitAtMost(resuming, RESUME_WAIT_MS, debug, nodePlatform);
-				await Promise.all([...leads.values()].map(lead => lead.suspend(abandoned).catch(debug)));
+				await Promise.all([...leads.values()].map(lead => lead.suspend(() => abandoned).catch(debug)));
 			})();
 		},
 	};

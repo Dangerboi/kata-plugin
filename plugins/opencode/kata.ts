@@ -129,7 +129,7 @@ export default {
 		// Location eviction or server exit: the session may resume later, so nothing is closed or released. `eventsHandled`
 		// settles once the events dispatched so far are handled: OpenCode itself never waits for them, a test host does.
 		// OpenCode puts no limit on a plugin's cleanup, so one overall deadline bounds the drain. Past it the cleanup returns;
-		// events not yet handled are dropped and the leads suspend in the background without starting a Kata call (one
+		// events not yet handled are dropped and a running event handler stops before its next handler, and the leads' saves start no Kata call, those already waiting included (one
 		// already running may still land), so whatever is left stays saved for the next start. The consumer is not awaited: a host iterator may ignore the abort.
 		return Object.assign(async () => {
 			stream.abort();
