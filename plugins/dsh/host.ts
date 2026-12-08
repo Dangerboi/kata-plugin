@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { closeEnv, type ExecResult } from "./platform";
 import { nodePlatform } from "./node-host";
 import type { SavedEntry } from "./host-types";
+import { savedSnapshot, snapshotEntry } from "./kata-core";
 import { NAMESPACE, type Settings } from "./settings";
 
 // The dsh services the adapter uses, in the shapes dsh 0.2.3 declares them. Only this file and kata.ts touch the host.
@@ -54,7 +55,8 @@ export type SavedLead = { directory: string; entries: SavedEntry[]; accepted: Re
 const isSaved = (value: unknown): value is SavedLead => {
 	const saved = value as Partial<SavedLead> | null;
 	return !!saved && typeof saved === "object" && typeof saved.directory === "string" && Array.isArray(saved.entries)
-		&& saved.entries.every(entry => !!entry && typeof entry === "object" && (entry as SavedEntry).type === "custom" && typeof (entry as SavedEntry).customType === "string")
+		&& saved.entries.every(entry => !!entry && typeof entry === "object" && (entry as SavedEntry).type === "custom" && typeof (entry as SavedEntry).customType === "string"
+			&& (entry.customType !== snapshotEntry(NAMESPACE) || savedSnapshot([entry], NAMESPACE) !== undefined))
 		&& !!saved.accepted && typeof saved.accepted === "object" && Object.values(saved.accepted).every(list => Array.isArray(list) && list.every(item => typeof item === "string"));
 };
 // The domain dsh validates every stored record against at open (`defineDomain`'s shape: dsh reads only a table schema's `parse`).
