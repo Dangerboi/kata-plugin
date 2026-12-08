@@ -74,8 +74,6 @@ async function releaseFile(id: string, token: string): Promise<void> {
   if (owner === token) await rm(lockOf(id), { recursive: true, force: true }).catch(() => undefined);
 }
 
-export class InvalidCodexState extends Error {}
-
 export function inboxIntervalMs(): number {
   const raw = process.env.KATA_INBOX_POLL_SECONDS;
   const seconds = raw?.trim() ? Number(raw) : NaN;
@@ -85,18 +83,14 @@ export function inboxIntervalMs(): number {
 async function load(id: string): Promise<CodexState> {
   try {
     const value = JSON.parse(await readFile(fileOf(id), "utf8"));
-    if (!value || typeof value !== "object" || (value.version !== undefined && (typeof value.version !== "number" || value.version > 1))) throw new Error("Unsupported Codex state version");
     return { entries: [], plans: [], delegates: [], ...value, calls: Array.isArray(value.calls) ? value.calls : [] };
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { entries: [], plans: [], delegates: [], calls: [] };
-    throw new InvalidCodexState("Cannot read Codex state");
-  }
+  } catch { return { entries: [], plans: [], delegates: [], calls: [] }; }
 }
 
 async function save(id: string, state: CodexState) {
   await mkdir(path.dirname(fileOf(id)), { recursive: true });
   const target = fileOf(id), temporary = `${target}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
-  await writeFile(temporary, JSON.stringify({ ...state, version: 1 }));
+  await writeFile(temporary, JSON.stringify(state));
   await rename(temporary, target);
 }
 

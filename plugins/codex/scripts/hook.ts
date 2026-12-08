@@ -85,10 +85,14 @@ function codexWording(text: string): string {
     .replaceAll(/\bomp\s+(?=[A-Za-z])/gi, "the host ");
 }
 
+// This hook's recipient's inbox poll: the lead's, or the child's under its agent_id.
+const recipientInbox = (state: CodexState) => (state.inboxes ??= {})[agentId ?? "lead"] ??= { polledAt: 0 };
+
 async function promptContext(core: any, ctx: any, state: CodexState): Promise<string> {
   const { sections } = await core.session.beforePrompt(ctx, { contract: false });
-  const inbox = ((state.inboxes ??= {})[agentId ?? "lead"] ??= { polledAt: 0 });
-  inbox.polledAt = Date.now(); if (sections.inbox) inbox.delivered = sections.inbox;
+  const recipient = recipientInbox(state);
+  recipient.polledAt = Date.now();
+  if (sections.inbox) recipient.delivered = sections.inbox;
   // A subagent gets its assignment and inbox only: the plan and its update_plan rules are the lead's, and the hook refuses a subagent's update_plan.
   if (agentId) return [codexWording(sections.assignment || ""), sections.inbox].filter(Boolean).join("\n\n");
   return [sections.contract, sections.assignment, sections.inbox, sections.todoRules, sections.plan, sections.todo]
@@ -96,9 +100,9 @@ async function promptContext(core: any, ctx: any, state: CodexState): Promise<st
     .filter(Boolean).join("\n\n");
 }
 
-
 async function pollInbox(core: any, ctx: any, state: CodexState): Promise<string> {
-  const recipient = ((state.inboxes ??= {})[agentId ?? "lead"] ??= { polledAt: 0 }); if (Date.now() - recipient.polledAt < inboxIntervalMs()) return "";
+  const recipient = recipientInbox(state);
+  if (Date.now() - recipient.polledAt < inboxIntervalMs()) return "";
   recipient.polledAt = Date.now();
   const { sections } = await core.session.beforePrompt(ctx, { contract: false });
   const inbox = sections.inbox || "";
@@ -113,9 +117,9 @@ async function run() {
   if (name === "PreToolUse" && tool === SPAWN && !agentId) {
     const taskName = typeof inputOf.task_name === "string" ? inputOf.task_name : "";
     if (!taskName) return;
-    await withCore(event, async (_core, ctx, state, _save, root) => {
+    await withCore(event, async (core, ctx, state, _save, root) => {
       const agentPath = leadSpawnPath(taskName);
-      const plan = (await _core.todo.apply(ctx, "view", {}, NO_JOB))?.details?.kata;
+      const plan = (await core.todo.apply(ctx, "view", {}, NO_JOB))?.details?.kata;
       const matches = (plan && "phases" in plan ? plan.phases : []).flatMap((phase: any) => phase.tasks || []).some((item: any) => typeof item.ref === "string" && item.ref.replace(/[^a-z0-9]/g, "_") === taskName);
       const text = matches ? codexSpawnText(taskName) : "";
       await root.tools.call(ctx, { startsChild: true });

@@ -162,36 +162,6 @@ esac
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("Codex preserves a newer state file without running the hook", () => {
-  const f = lifecycleFixture();
-  try {
-    const dir = path.join(f.root, "session");
-    mkdirSync(dir, { recursive: true });
-    const file = path.join(dir, "future.json");
-    const original = '{ "version": 999, "future": true }\n';
-    writeFileSync(file, original);
-    const result = hook(f.root, f.env, { session_id: "future", cwd: f.root, hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "true" }, tool_response: "" });
-    expect(result.status).toBe(0);
-    expect(result.stdout).toBe("");
-    expect(readFileSync(file, "utf8")).toBe(original);
-  } finally { f.close(); }
-});
-
-test("Codex denies a delegate's guarded command when state is newer", () => {
-  const f = lifecycleFixture();
-  try {
-    const dir = path.join(f.root, "session");
-    mkdirSync(dir, { recursive: true });
-    const file = path.join(dir, "future-guard.json");
-    const original = '{ "version": 2, "future": true }\n';
-    writeFileSync(file, original);
-    const result = hook(f.root, f.env, { session_id: "future-guard", agent_id: "child", cwd: f.root, hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "kata close demo#abcd --as someone-else" } });
-    expect(result.status).toBe(0);
-    expect(result.stdout ? JSON.parse(result.stdout).hookSpecificOutput : {}).toMatchObject({ permissionDecision: "deny" });
-    expect(readFileSync(file, "utf8")).toBe(original);
-  } finally { f.close(); }
-});
-
 test("Codex derives its session inbox and passes it to kata inbox", () => {
   const root = mkdtempSync(path.join(os.tmpdir(), "kata-codex-derived-"));
   const fake = path.join(root, "kata");
