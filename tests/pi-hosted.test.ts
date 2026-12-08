@@ -226,3 +226,30 @@ test("a failed per-prompt plan read leaves the widget on the last good plan", as
   await app.event("before_agent_start", { prompt: "go", systemPromptOptions: { sections: {} } });
   expect(app.widgets.at(-1)[1]?.join(" ")).toBe(good);
 });
+
+test("a widget redraw that throws does not fail the per-prompt plan read", async () => {
+  const app = await host();
+  const parent = await app.init(["Left to a delegate", "Lead work"]);
+  const held = (await show(parent)).children.find((c: any) => c.title === "Left to a delegate");
+  await kata(["meta", "set", held.short_id, "omp.subagent_id", `omp-${held.short_id}`, "--json"]);
+  await kata(["meta", "set", held.short_id, "teammate", `omp-worker-${held.short_id}`, "--json"]);
+  await app.call({ op: "view" });
+  await kata(["close", held.short_id, "--done", "--message", message, "--test", "external verifier", "--teammate", `omp-worker-${held.short_id}`, "--json"]);
+  // A host whose UI is gone (a context after a session switch) throws on a draw; the read it follows still succeeded.
+  app.ctx.ui.setWidget = () => { throw new Error("ui is gone"); };
+  const prompt = { prompt: "go", systemPromptOptions: { sections: {} as Record<string, string> } };
+  await app.event("before_agent_start", prompt);
+  expect(prompt.systemPromptOptions.sections.kata_todo).toContain("1/2 done");
+});
+
+test("a failed plan read at a stop leaves the widget on the last good plan", async () => {
+  let unavailable = false;
+  const app = await host({ before: (args: string[]) => unavailable && args[0] === "show"
+    ? { code: 1, stdout: "", stderr: "hosted service unavailable" } : undefined });
+  await app.init(["Stop read task"]);
+  const good = app.widgets.at(-1)[1]?.join(" ");
+  expect(good).toContain("0/1 done");
+  unavailable = true;
+  await app.event("agent_before_settle", { outcome: "completed", entries: [], context: { contextMessages: [] } });
+  expect(app.widgets.at(-1)[1]?.join(" ")).toBe(good);
+});

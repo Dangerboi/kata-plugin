@@ -29,7 +29,10 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 - A plan item whose text cites a Kata ticket (not the plan's parent nor another plan item) is created with a related link to it, and the next `todo` result says, in one line for the call, that each such item got its own issue and how to work the ticket itself as a ticket item. A cited ref Kata has no issue for gets neither. Thanks to @salmonumbrella ([#303](https://github.com/Dangerboi/kata-plugin/issues/303)).
 - A claim of the plan's own parent no longer leaves a note saying the claimed issue is not the plan parent, and a `todo init` with a `ref` that binds a different parent drops the notes of claims seen before it. Thanks to @salmonumbrella ([#306](https://github.com/Dangerboi/kata-plugin/issues/306)).
-- The plan widget updates when the plan changes outside the lead's own `todo` call. A delegate that closes its item now shows in the widget at the lead's next prompt, and any other change in Kata at the next read of the plan (a `todo` call or a stop). Before, the widget kept the old count ("4 of 5") until the lead's next `todo` call. Thanks to @salmonumbrella ([#310](https://github.com/Dangerboi/kata-plugin/issues/310)).
+
+#### Display
+
+- The plan widget follows changes made outside the lead's own `todo` call: a delegate closing its item shows at the lead's next prompt, any other change in Kata at the next `todo` call or stop. A failed read leaves it on the last plan shown. Thanks to @salmonumbrella ([#310](https://github.com/Dangerboi/kata-plugin/issues/310)).
 
 ## [3.5.0] - 2026-12-07
 
