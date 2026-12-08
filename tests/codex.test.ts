@@ -103,7 +103,7 @@ test("Codex includes a pending inbox request on every prompt", () => {
   } finally { f.close(); }
 });
 
-test("Codex announces an emptied inbox once on polls and clears it on prompts", () => {
+test("Codex announces an emptied inbox once on polls even after an empty prompt", () => {
   const f = planFixture("empty-inbox-lead");
   try {
     f.env.KATA_AUTHOR = "codex-builder";
@@ -119,8 +119,30 @@ test("Codex announces an emptied inbox once on polls and clears it on prompts", 
     expect(JSON.parse(f.run(bash).stdout).hookSpecificOutput.additionalContext).toContain("Kata inbox: empty now; the earlier requests need no action.");
     due(); expect(f.run(bash).stdout).toBe("");
     setRequest([item]); expect(f.run(prompt).stdout).toContain("Pending request");
+    const delivered = f.state().inboxes.lead.delivered;
     setRequest([]); expect(f.run(prompt).stdout).not.toContain("empty now");
+    expect(f.state().inboxes.lead.delivered).toBe(delivered);
+    due(); expect(f.run(bash).stdout).toContain("Kata inbox: empty now; the earlier requests need no action.");
     due(); expect(f.run(bash).stdout).toBe("");
+  } finally { f.close(); }
+});
+
+test("Codex preserves the delivered inbox when a due poll fails to read it", () => {
+  const f = planFixture("failed-inbox-lead");
+  try {
+    f.env.KATA_AUTHOR = "codex-builder";
+    f.env.KATA_INBOX_USER = "codex-builder/lead";
+    writeFileSync(path.join(f.root, "request"), JSON.stringify({ kata_api_version: 1, requests: [{ ref: "codextest#one", title: "Inbox item", from: "codex-builder", message: "Pending request" }] }));
+    expect(f.run({ hook_event_name: "UserPromptSubmit", prompt: "Continue" }).stdout).toContain("Pending request");
+    const state = f.state();
+    const delivered = state.inboxes.lead.delivered;
+    state.inboxes.lead.polledAt = Date.now() - inboxIntervalMs() - 1000;
+    writeFileSync(path.join(f.root, "session", "failed-inbox-lead.json"), JSON.stringify(state));
+    writeFileSync(path.join(f.root, "fail-inbox"), "");
+    const result = f.run({ hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "true" }, tool_response: "" });
+    expect(result.status).toBe(0);
+    expect(result.stdout).not.toContain("Kata inbox: empty now");
+    expect(f.state().inboxes.lead.delivered).toBe(delivered);
   } finally { f.close(); }
 });
 
@@ -241,7 +263,7 @@ echo "$@" >> "${root}/log"
 case "$1 $2" in
 ${item("ab12", "Count the files")}
 ${item("cd34", "Write the docs")}
-  inbox*) [ ! -f "${root}/request" ] || cat "${root}/request" ;;
+  inbox*) [ ! -f "${root}/fail-inbox" ] || exit 1; [ ! -f "${root}/request" ] || cat "${root}/request" ;;
   projects*) printf '%s\\n' '{"projects":[{"name":"demo"}]}' ;;
   version*) printf '%s\\n' '{"kata_api_version":1,"version":"0.24.0"}' ;;
   status*) printf '%s\\n' '{"actor":"codex-builder"}' ;;
