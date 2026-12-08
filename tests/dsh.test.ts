@@ -427,3 +427,35 @@ test("a missing Kata executable does not stall lead creation", async () => {
 	await host.createLead(`missing-${unique()}`);
 	expect(Date.now() - start).toBeLessThan(3000);
 });
+
+test("a swept ended lead restarts attention on resume", async () => {
+	const storage = new Map<string, Map<string, unknown>>();
+	const ref = `${PROJECT}#${await store.issue("Resume attention")}`;
+	await kata(["claim", ref, "--json"]);
+	const make = () => { const host = dshHost({ cwd, config: { executable: wrapper, ref, liveInbox: false }, storage }); hosts.push(host); return host; };
+	const id = `session-${unique()}`;
+	const first = make();
+	await first.start(dsh);
+	await first.createLead(id);
+	await first.callTool(id, "todo_write", { todos: [{ content: "Left open", status: "pending" }] });
+	await first.shutdown();
+	const swept = make();
+	await swept.start(dsh);
+	await swept.shutdown();
+	writeFileSync(calls, "");
+	const resumed = make();
+	await resumed.start(dsh);
+	await resumed.createLead(id, "resume");
+	await resumed.callTool(id, "todo_write", { todos: [{ content: "Left open", status: "pending" }] });
+	expect(kataCalls().some(call => call.includes(`attention-native pi start --session ${id}`))).toBe(true);
+});
+
+test("startup bounds the number of ended leads it retries", async () => {
+	const records = new Map<string, unknown>();
+	for (let i = 0; i < 30; i++) records.set(`ended-${i}`, { directory: cwd, entries: [], accepted: {}, ended: true });
+	const host = dshHost({ cwd, config: { executable: wrapper, contract: false, liveInbox: false }, storage: new Map([["kata_dsh/leads", records]]) });
+	hosts.push(host);
+	await host.start(dsh);
+	await host.shutdown();
+	expect(kataCalls().length).toBeLessThan(30);
+});

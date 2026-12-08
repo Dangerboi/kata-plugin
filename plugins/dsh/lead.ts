@@ -163,14 +163,11 @@ export function createLead(deps: LeadDeps): Lead {
 			await bound;
 			const keep = await core.session.end(ctx, { resumable: true });
 			await log.settled();
-			if (keep) {
-				saved.ended = true;
-				await persist();
-				return;
-			}
+			if (keep) { saved.ended = true; await persist(); }
+			// Kept or not, this lead is done: a resume, like the next start's sweep, builds a fresh one that starts its session.
 			gone = true;
 			log.freeze();
-			await store.delete(id);
+			if (!keep) await store.delete(id);
 			deps.forget();
 		},
 		async revive() {

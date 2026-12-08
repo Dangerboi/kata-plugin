@@ -98,7 +98,7 @@ The plugin starts session attention when a lead starts and ends it when the lead
 
 ## Kata refs in repository content
 
-The ref guard refuses a `write` (`content`), an `edit` (`new_string`) or a Git commit or tag message in a `bash` call that puts a ref the session works into the repository under its folder, as on the [other hosts](oh-my-pi.md#kata-refs-in-repository-content). It does not yet cover `str_replace_editor`. `refGuard: false` turns it off.
+The ref guard refuses a `write` (`content`), an `edit` (`new_string`), a `str_replace_editor` (`file_text`, `insert_text` or `new_str`) or a Git commit or tag message in a `bash` call that puts a ref the session works into the repository under its folder, as on the [other hosts](oh-my-pi.md#kata-refs-in-repository-content). `refGuard: false` turns it off.
 
 ## Sessions, settling and restart
 

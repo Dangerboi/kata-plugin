@@ -43,6 +43,7 @@ type Child = { local: boolean; lead: Lead; bound: Promise<void>; bind(): void; s
 // A lead's `subagent` call, read against the plan before it ran.
 type Spawn = { text: string; name?: string; description?: string };
 
+const SWEEP_LIMIT = 5;
 const deferred = () => { let bind!: () => void; const bound = new Promise<void>(resolve => { bind = resolve; }); return { bound, bind }; };
 const str = (value: unknown) => typeof value === "string" && value ? value : undefined;
 
@@ -105,22 +106,19 @@ export async function apply(ctx: any, config: Record<string, unknown> | undefine
 		try { return await fn(...args); } catch (error) { debug(error); return fallback(...args); }
 	};
 
-	// A session that ended with work left (dsh exited before its end could finish, or Kata was out of reach) is ended again here.
-	for (const id of store.leads()) {
-		const saved = store.get(id);
-		if (saved?.ended) endLead(leadFor(id, saved.directory, false));
-	}
+	// A session that ended with work left (dsh exited before its end could finish, or Kata was out of reach) is ended again here, at most SWEEP_LIMIT a start.
+	for (const id of store.leads().filter(id => store.get(id)?.ended).slice(0, SWEEP_LIMIT)) endLead(leadFor(id, store.get(id)!.directory, false));
 
 	ctx.on("agent/created", guarded(async ({ agent, source }: { agent: Agent; source: string }) => {
 		if (!isLead(agent)) return;
 		agents.set(agent.id, agent);
+		if (source === "resume") await Promise.allSettled([...ending]);
 		const lead = leadFor(agent.id, agent.session?.header?.cwd ?? process.cwd());
 		if (source === "resume") await lead.revive();
 		await lead.ready();
 		// The contract is a system-prompt section, which dsh assembles before the first step: it is read here, where dsh waits for
 		// it, until Kata answers or CONTRACT_MS ran out. A later turn's first step reads it again (see stepMessage).
-		const until = Date.now() + CONTRACT_MS;
-		while (settings.contract && !spawnFailed && !await readContract(lead) && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 250));
+		for (const until = Date.now() + CONTRACT_MS; settings.contract && !spawnFailed && !await readContract(lead) && Date.now() < until;) await new Promise(resolve => setTimeout(resolve, 250));
 	}, () => undefined));
 
 	// The contract as the core holds it (a stub naming the command to read it when Kata refused it); false while the read runs.
