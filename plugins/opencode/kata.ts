@@ -24,7 +24,7 @@ const MODULES: Module[] = [
 ];
 
 // The version `/kata status` reports; the package manifest's, which tests/packaging.test.ts keeps equal.
-const PLUGIN_VERSION = "2.5.0";
+const PLUGIN_VERSION = "2.6.0";
 
 const RESUBSCRIBE_MS = 1000;
 
