@@ -1,4 +1,4 @@
-import { assistantMessage, codexSpawnText, inboxIntervalMs, InvalidCodexState, withCore, type CodexEvent, type CodexPlan, type CodexCall, type CodexState } from "./codex-runtime";
+import { assistantMessage, codexSpawnText, inboxIntervalMs, withCore, type CodexEvent, type CodexPlan, type CodexCall, type CodexState } from "./codex-runtime";
 import { Refusal, teammateFor } from "../core/delegates";
 import type { NativePhase, NativeStatus } from "../core/native-mirror";
 import { NO_JOB } from "../core/kata-cli";
@@ -87,8 +87,8 @@ function codexWording(text: string): string {
 
 async function promptContext(core: any, ctx: any, state: CodexState): Promise<string> {
   const { sections } = await core.session.beforePrompt(ctx, { contract: false });
-  state.inboxPolledAt = Date.now();
-  if (sections.inbox) state.inboxDelivered = sections.inbox;
+  const inbox = ((state.inboxes ??= {})[agentId ?? "lead"] ??= { polledAt: 0 });
+  inbox.polledAt = Date.now(); if (sections.inbox) inbox.delivered = sections.inbox;
   // A subagent gets its assignment and inbox only: the plan and its update_plan rules are the lead's, and the hook refuses a subagent's update_plan.
   if (agentId) return [codexWording(sections.assignment || ""), sections.inbox].filter(Boolean).join("\n\n");
   return [sections.contract, sections.assignment, sections.inbox, sections.todoRules, sections.plan, sections.todo]
@@ -98,12 +98,12 @@ async function promptContext(core: any, ctx: any, state: CodexState): Promise<st
 
 
 async function pollInbox(core: any, ctx: any, state: CodexState): Promise<string> {
-  if (Date.now() - (state.inboxPolledAt ?? 0) < inboxIntervalMs()) return "";
-  state.inboxPolledAt = Date.now();
+  const recipient = ((state.inboxes ??= {})[agentId ?? "lead"] ??= { polledAt: 0 }); if (Date.now() - recipient.polledAt < inboxIntervalMs()) return "";
+  recipient.polledAt = Date.now();
   const { sections } = await core.session.beforePrompt(ctx, { contract: false });
   const inbox = sections.inbox || "";
-  if (inbox === state.inboxDelivered) return "";
-  state.inboxDelivered = inbox;
+  if (inbox === recipient.delivered) return "";
+  recipient.delivered = inbox;
   return inbox;
 }
 
@@ -270,8 +270,7 @@ async function run() {
 
 try { await run(); }
 catch (error) {
-  if (error instanceof InvalidCodexState) { /* Preserve state that this version cannot read. */ }
-  else if (name === "PreToolUse" && ["Bash", "apply_patch", "update_plan"].includes(tool)) {
+  if (name === "PreToolUse" && ["Bash", "apply_patch", "update_plan"].includes(tool)) {
     deny("Kata hook unavailable; retry this operation so repository and delegate guards can run.");
   } else if (!(error instanceof Error && error.message.startsWith("Timed out acquiring Codex state lock"))) {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);

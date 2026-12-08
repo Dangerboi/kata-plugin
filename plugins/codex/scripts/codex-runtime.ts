@@ -13,7 +13,7 @@ import { LIMITS } from "../core/limits";
 export type CodexPlan = { name: string; tasks: { content: string; status: "pending" | "in_progress" | "completed" }[] }[];
 // A lead spawn waiting for its child. `agentPath` is the child's exact Codex agent path, its one binding key; `ref` the plan item it reserved.
 export type CodexCall = { id: string; agentPath: string; text: string; ref?: string };
-export type CodexState = { entries: SavedEntry[]; plans: CodexPlan; delegates: DelegateRecord[]; calls: CodexCall[]; stopAttempts?: number; stopProgressed?: boolean; inboxPolledAt?: number; inboxDelivered?: string };
+export type CodexState = { entries: SavedEntry[]; plans: CodexPlan; delegates: DelegateRecord[]; calls: CodexCall[]; stopAttempts?: number; stopProgressed?: boolean; inboxes?: Record<string, { polledAt: number; delivered?: string }> };
 export type CodexEvent = Record<string, any> & { session_id?: string; cwd?: string; hook_event_name?: string; tool_name?: string; tool_input?: any; tool_response?: any };
 
 // Codex's `task_name` takes lowercase letters, digits and underscores only, so the lead writes a plan item's ref

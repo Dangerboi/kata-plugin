@@ -104,7 +104,7 @@ esac
   const lead = { session_id: "poll-lead", cwd: root };
   const statePath = path.join(root, "session", "poll-lead.json");
   const setRequest = (message: string) => writeFileSync(request, JSON.stringify({ kata_api_version: 1, requests: [{ ref: "demo#one", title: "Inbox item", from: "codex-test", message }] }));
-  const due = () => { const state = JSON.parse(readFileSync(statePath, "utf8")); state.inboxPolledAt = Date.now() - 16000; writeFileSync(statePath, JSON.stringify(state)); };
+  const due = () => { const state = JSON.parse(readFileSync(statePath, "utf8")); state.inboxes.lead.polledAt = Date.now() - 16000; writeFileSync(statePath, JSON.stringify(state)); };
   const run = (event: Record<string, unknown>) => { const result = hook(root, env, { ...lead, ...event }); expect(result.status).toBe(0); return result.stdout; };
   const bash = { hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "true" }, tool_response: "" };
   const plan = { hook_event_name: "PostToolUse", tool_name: "update_plan", tool_input: { plan: [] }, tool_response: "Plan updated" };
@@ -125,6 +125,43 @@ esac
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test("Codex polls and deduplicates inboxes per recipient", () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "kata-codex-recipients-"));
+  const fake = path.join(root, "kata"), request = path.join(root, "request");
+  writeFileSync(fake, `#!/bin/sh
+case "$1" in
+  inbox) cat "${request}" ;;
+  status) printf '%s\\n' '{"actor":"codex-test"}' ;;
+  version) printf '%s\\n' '{"kata_api_version":1,"version":"0.24.0"}' ;;
+  list) printf '%s\\n' '{"issues":[]}' ;;
+  *) printf '%s\\n' '{}' ;;
+esac
+`);
+  chmodSync(fake, 0o755);
+  writeFileSync(path.join(root, ".kata.toml"), 'version = 1\n[project]\nname = "demo"\n');
+  const env = { ...process.env, PLUGIN_DATA: root, KATA_EXECUTABLE: fake, KATA_HOME: path.join(root, "home"), KATA_AUTHOR: "codex-test", KATA_INBOX_USER: "codex-test/lead" };
+  const lead = { session_id: "recipients-lead", cwd: root };
+  const setRequest = (message: string) => writeFileSync(request, JSON.stringify({ kata_api_version: 1, requests: [{ ref: "demo#one", title: "Inbox item", from: "codex-test", message }] }));
+  const run = (event: Record<string, unknown>) => { const result = hook(root, env, { ...lead, ...event }); expect(result.status).toBe(0); return result.stdout; };
+  const bash = { hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "true" }, tool_response: "" };
+  try {
+    run({ hook_event_name: "SubagentStart", agent_id: "child" });
+    const file = path.join(root, "session", "recipients-lead.json");
+    const initial = JSON.parse(readFileSync(file, "utf8"));
+    if (initial.inboxes?.child) initial.inboxes.child.polledAt = Date.now() - 16000;
+    writeFileSync(file, JSON.stringify(initial));
+    setRequest("Lead request");
+    expect(run({ hook_event_name: "UserPromptSubmit" })).toContain("Lead request");
+    setRequest("Child request");
+    expect(run({ ...bash, agent_id: "child" })).toContain("Child request");
+    const state = JSON.parse(readFileSync(file, "utf8"));
+    state.inboxes.lead.polledAt = Date.now() - 16000;
+    writeFileSync(file, JSON.stringify(state));
+    setRequest("Lead request");
+    expect(run(bash)).not.toContain("Lead request");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test("Codex preserves a newer state file without running the hook", () => {
   const f = lifecycleFixture();
   try {
@@ -136,6 +173,21 @@ test("Codex preserves a newer state file without running the hook", () => {
     const result = hook(f.root, f.env, { session_id: "future", cwd: f.root, hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "true" }, tool_response: "" });
     expect(result.status).toBe(0);
     expect(result.stdout).toBe("");
+    expect(readFileSync(file, "utf8")).toBe(original);
+  } finally { f.close(); }
+});
+
+test("Codex denies a delegate's guarded command when state is newer", () => {
+  const f = lifecycleFixture();
+  try {
+    const dir = path.join(f.root, "session");
+    mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, "future-guard.json");
+    const original = '{ "version": 2, "future": true }\n';
+    writeFileSync(file, original);
+    const result = hook(f.root, f.env, { session_id: "future-guard", agent_id: "child", cwd: f.root, hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "kata close demo#abcd --as someone-else" } });
+    expect(result.status).toBe(0);
+    expect(result.stdout ? JSON.parse(result.stdout).hookSpecificOutput : {}).toMatchObject({ permissionDecision: "deny" });
     expect(readFileSync(file, "utf8")).toBe(original);
   } finally { f.close(); }
 });
