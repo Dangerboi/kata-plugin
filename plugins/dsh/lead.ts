@@ -73,6 +73,11 @@ interface LeadDeps {
 	forget(): void;
 }
 
+// A delegate that finished and will not run again keeps no accepted list in the lead's saved record. One that idles (a teammate, or one waiting for a follow-up) may run again and keeps it.
+function pruneAccepted(saved: SavedLead, record: DelegateRecord) {
+	if (record.exited && !record.isTeammate && !record.waiting) delete saved.accepted[record.id];
+}
+
 export function createLead(deps: LeadDeps): Lead {
 	const { id, directory, store, debug } = deps;
 	const saved: SavedLead = structuredClone(store.get(id) ?? { directory, entries: [], accepted: {} });
@@ -85,7 +90,7 @@ export function createLead(deps: LeadDeps): Lead {
 	});
 
 	const records = new Map<string, DelegateRecord>();
-	const delegates = recordStore(() => records, ctx => records.get(sessionIdOf(ctx) ?? ""));
+	const delegates = recordStore(() => records, ctx => records.get(sessionIdOf(ctx) ?? ""), record => { records.set(record.id, record); pruneAccepted(saved, record); });
 	const contextOf = (sessionID: string): HostContext =>
 		hostContext({ cwd: directory, id: sessionID, entries: () => log.entries, delegate: sessionID === id ? undefined : sessionID });
 	const plannerOf = (core: KataCore, sessionID: string): Planner => {

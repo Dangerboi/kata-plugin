@@ -429,3 +429,19 @@ test("storage records are not changed before a failed put", async () => {
 	await host.callTool(id, "todo_write", todos(["Borrowed record", "pending"]));
 	expect(borrowed).toEqual(before);
 });
+
+test("a finished delegate's accepted list is removed from the lead record", async () => {
+	const storage = new Map<string, Map<string, unknown>>();
+	const host = dshHost({ cwd, config: { executable: binary, liveInbox: false }, storage });
+	hosts.push(host);
+	await host.start(dsh);
+	const id = `lead-${unique()}`;
+	await host.createLead(id);
+	await host.callTool(id, "todo_write", todos(["Delegate work", "pending"]));
+	const { childId } = await host.spawnSubagent(id, { prompt: 'Work "Delegate work".', description: "Delegate work", name: "planner" });
+	await host.step(childId!);
+	await host.callTool(childId!, "todo_write", todos(["Child work", "pending"]));
+	expect((storage.get("kata_dsh/leads")!.get(id) as any).accepted[childId!]).toEqual(["Child work"]);
+	await host.endSubagent(id, childId!, "completed", "Finished planning.");
+	expect((storage.get("kata_dsh/leads")!.get(id) as any).accepted[childId!]).toBeUndefined();
+});
