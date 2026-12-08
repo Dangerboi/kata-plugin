@@ -370,6 +370,8 @@ interface DelegatesEnv {
 	teammate(): string;
 	// The lead's session inbox address, when it has one.
 	inbox(): string | undefined;
+	// The address the plugin derived for the lead's session, once it has one: a delegate started before it landed hands back to it.
+	derivedInbox(): string | undefined;
 	// The plan parent an untracked delegate's report goes on, for a lead's delegate: the plan's own, else the automatic parent
 	// made for it (never one beside an explicit parent). Undefined while there is none to have: Kata is unreachable, or a local
 	// plan waits for its replay.
@@ -922,7 +924,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		await releaseTeammate(job, ref, cwd, issue, { from: r.teammate, to: lead || undefined, status: "pending" });
 		if (!quiet) {
 			await env.kata.run(job, reviewLabelArgs(ref), cwd);
-			const to = r.leadInbox ?? `${await env.actor(job, cwd, ref)}${lead ? `/${lead}` : ""}`;
+			const to = r.leadInbox ?? env.derivedInbox() ?? `${await env.actor(job, cwd, ref)}${lead ? `/${lead}` : ""}`;
 			const notify = ["notify", ref, "--to", to, "--message", handBackNotice(nameOf(r), r.exited!, ref)];
 			// Kata keeps one request per issue and recipient and a plain notify replaces it. Where Kata has `--no-replace`, a request already on the lead's slot that is not a hand-back notice stays,
 			// and the review label (and the attention flag, where the plugin writes it) carry the hand back. The plugin's own earlier hand-back notice is no one else's request, so the new one replaces it.

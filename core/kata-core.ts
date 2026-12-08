@@ -88,6 +88,8 @@ interface CoreOptions {
 	clock?: () => number;
 	// The host's own metadata on its delegates' issues: observed run state, parent agent, other hosts' keys that also mark an issue as held. Default: none.
 	delegateHost?: DelegateHost;
+	// The host's address prefix ("cc", "omp", "pi") while its session-inbox switch is on: a main session with no KATA_INBOX_USER gets its own address, `<actor>/<prefix>-<folder>-<session>`. Absent or undefined: none is derived.
+	sessionInbox?(): string | undefined;
 }
 
 // What a session works, as another thread's ref guard needs it: its refs, and the projects it learned without any ref of them.
@@ -639,7 +641,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		namespace, host: options.delegateHost ?? {}, wording, tell: (key, line, lead) => { if (!lead || lead === currentId) tellLead(key, line); }, store: host.delegateStore, persist, kata,
 		actor, owned, work, clearExpiryFlag, serial, plan: () => state.plan,
 		load, drain, cwd: workingDir, teammate: ownTeammate,
-		inbox: () => { const mode = inboxMode(); return mode.kind === "session" ? mode.user : undefined; },
+		inbox: sessionAddress,
+		derivedInbox: () => derived && derived.sid === currentId && options.sessionInbox?.() ? derived.address : undefined,
 		async recordParent(job) {
 			// A local plan replays into its own parent first; a parent made now would orphan its tasks.
 			if (state.plan.local || !currentCtx || !main(currentCtx)) return undefined;
@@ -724,13 +727,15 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	const actors = new Map<string, Promise<string>>();
 	// The actor Kata itself reported for each session (`kata status <ref>`, `kata whoami`): an actor shown that is not this one is unconfirmed.
 	const actorConfirmed = new Map<string | undefined, string>();
-	async function daemonActor(job: Job, cwd: string): Promise<string | undefined> {
-		if (state.scope === "down") return undefined;
+	// `answered` is false when Kata gave no usable reply (down, timeout, unparsable): a later read may still name the actor.
+	async function whoami(job: Job, cwd: string): Promise<{ answered: boolean; actor?: string; source?: string }> {
+		if (state.scope === "down") return { answered: false };
 		try {
 			const who = JSON.parse(await kata.run(job, ["whoami", "--json"], cwd, { timeout: kataWait(LIMITS.whoamiMs, platform.env.get("KATA_HTTP_TIMEOUT")) }));
-			return who?.source === "daemon" && typeof who.actor === "string" && who.actor.trim() ? who.actor : undefined;
-		} catch (error) { debug(error); return undefined; }
+			return { answered: true, source: typeof who?.source === "string" ? who.source : "", actor: who?.source === "daemon" && typeof who.actor === "string" && who.actor.trim() ? who.actor : undefined };
+		} catch (error) { debug(error); return { answered: false }; }
 	}
+	const daemonActor = async (job: Job, cwd: string): Promise<string | undefined> => (await whoami(job, cwd)).actor;
 	async function actor(job: Job, cwd: string, ref = state.plan.parent): Promise<string> {
 		const key = [currentId, path.resolve(cwd), ref ? projectOf(ref) : "", setting("KATA_AUTHOR")].join("\0");
 		let known = actors.get(key);
@@ -1211,7 +1216,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		// Only a bind that starts a session this core did not already hold restores delegates: /tree and a branch switch keep the same one.
 		const isNew = currentId !== id, previous = currentId;
 		currentId = id;
-		if (isNew && main(ctx)) { host.switched?.(ctx); newSession(); citedNow.clear(); }
+		if (isNew && main(ctx)) { host.switched?.(ctx); newSession(); citedNow.clear(); signals.derived = undefined; }
 		else { state.notices = prior.notices; state.endedParent = prior.endedParent; state.todoNotices = prior.todoNotices; state.toldWaiting = prior.toldWaiting; state.toldUnresolved = prior.toldUnresolved; state.autoParentTold = prior.autoParentTold; state.ownerChecked = prior.ownerChecked; state.namedParentTold = prior.namedParentTold; state.claimNotes = prior.claimNotes; state.toldClaims = prior.toldClaims; state.refusedSpawns = prior.refusedSpawns; state.waits = prior.waits; state.planned = prior.planned; state.lead = prior.lead; state.verdictCursor = prior.verdictCursor; }
 		currentCtx = ctx;
 		const branch: readonly any[] = main(ctx) ? ctx.sessionManager?.getBranch?.() ?? [] : [];
@@ -4037,11 +4042,49 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 
 	// Where the inbox address comes from: KATA_INBOX_USER unset, a person's own inbox (a bare actor: requests written for them, read by
 	// kata inbox and tern-kata's Attention Page, never instructions for this session), or a session inbox (`<actor>/<teammate>`).
-	type InboxMode = { kind: "unset" } | { kind: "personal"; user: string } | { kind: "session"; user: string };
-	const inboxMode = (): InboxMode => {
+	type InboxMode = { kind: "unset" } | { kind: "personal"; user: string } | { kind: "session"; user: string; derived?: true };
+	// The address the plugin derived for the current main session when KATA_INBOX_USER is unset (see `deriveInbox`).
+	let derived: { sid: string; address: string } | undefined;
+	// The session id Kata answered a derive's `whoami` for (and whether one is in flight): `warm` asks until Kata answers, once at a time; `session.start` and `branch` may ask again.
+	let deriveTried: string | undefined, deriveBusy: string | undefined, derivePending: Promise<void> | undefined, deriveBackoff = false;
+	// Why the last answered derive made no address (the source Kata named the actor from), for /kata status.
+	let deriveWhy: { sid: string; source: string } | undefined;
+	// `forSid`: the session whose address is wanted (default: the one bound); a session being started names itself, since the bind comes later.
+	const inboxMode = (forSid = currentId): InboxMode => {
 		const user = setting("KATA_INBOX_USER");
-		if (!user) return { kind: "unset" };
+		// The derived address needs its host switch still on (a setting turned off takes it away at the next reload).
+		if (!user) return derived && derived.sid === forSid && options.sessionInbox?.() ? { kind: "session", user: derived.address, derived: true } : { kind: "unset" };
 		return isSessionAddress(user) ? { kind: "session", user } : { kind: "personal", user };
+	};
+	function sessionAddress(): string | undefined { const mode = inboxMode(); return mode.kind === "session" ? mode.user : undefined; }
+	const addressSlug = (name: string) => name.toLowerCase().replace(/[^a-z0-9._-]/g, "-").replace(/^[^a-z0-9]+/, "").slice(0, 24) || "session";
+	// A main session with no KATA_INBOX_USER reads its own address when the host opted in. Only an actor Kata confirmed makes one (never USER or git's name).
+	async function deriveInbox(job: Job, ctx: HostContext): Promise<void> {
+		const prefix = options.sessionInbox?.(), id = sid(ctx);
+		if (!main(ctx) || !prefix || !id || setting("KATA_INBOX_USER") || derived?.sid === id) return;
+		const { answered, actor: who, source } = await whoami(job, ctx.cwd);
+		if (answered) { deriveTried = id; deriveBackoff = false; }
+		else if (!deriveBackoff) { deriveBackoff = true; platform.setTimer(() => { deriveBackoff = false; }, LIMITS.deriveRetryMs); }
+		// The session moved on while Kata answered: this id's address is no one's now.
+		if (id !== currentId) return;
+		// A daemon that named no actor is no source to blame: it reads as "did not say".
+		if (!who) { if (answered) deriveWhy = { sid: id, source: source === "daemon" ? "" : source ?? "" }; return; }
+		// A hash of the whole id: a UUIDv7's first digits are a timestamp, so concurrent sessions in one folder would share them.
+		const name = setting("KATA_TEAMMATE") || `${prefix}-${addressSlug(path.basename(path.resolve(ctx.cwd)))}-${digest(id).slice(0, 6)}`;
+		const address = `${who}/${name}`;
+		derived = { sid: id, address };
+		signals.derived = address;
+		deriveWhy = undefined;
+		tellLead(`session-inbox:${id}`, `Kata: this session's Kata inbox is ${address}; a request sent there (\`kata notify <ref> --to ${address}\`) reaches it.`, ctx, state, true);
+	}
+		// At most one derive per session id in flight; `session.start` and `branch` ask whatever came before, `warm` only outside the backoff after an unanswered `whoami`.
+	const deriveThenReconcile = (ctx: HostContext) => {
+		const id = sid(ctx);
+		if (deriveBusy === id) return;
+		deriveBusy = id;
+		const run: Promise<void> = serial(job => deriveInbox(job, ctx)).then(() => { if (derived?.sid === currentId || (follower && followed?.address !== liveAddress())) reconcileFollower(ctx); }).catch(debug)
+			.finally(() => { if (deriveBusy === id) deriveBusy = undefined; if (derivePending === run) derivePending = undefined; });
+		derivePending = run;
 	};
 
 	type Reads = { cwd: string; entry: PromptReads; record: DelegateRecord | undefined };
@@ -4100,7 +4143,11 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 				if (!record) warnContract(currentCtx, entry);
 			}).finally(() => { entry.pending = undefined; });
 		}
-		const mode = inboxMode();
+		if (main(ctx) && options.sessionInbox?.() && derived?.sid !== currentId && deriveTried !== currentId && !deriveBusy && !deriveBackoff && !setting("KATA_INBOX_USER")) deriveThenReconcile(ctx);
+		// A delegate's core has no derived address of its own: the lead's current one (or the one its record kept when it started) stands in for it.
+		const leadAddress = record ? (options.sessionInbox?.() ? signals.derived : undefined) ?? record.leadInbox : undefined;
+		const lead = inboxMode();
+		const mode: InboxMode = lead.kind === "unset" && leadAddress && isSessionAddress(leadAddress) ? { kind: "session", user: leadAddress, derived: true } : lead;
 		let inboxRead: Promise<void> | undefined;
 		if (!main(ctx)) {
 			// A delegate reads its own session inbox, <actor>/<teammate>, and only when the lead opted in with one; with no record
@@ -4316,15 +4363,15 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		follower.start();
 	}
 
-	function liveAddress(): string | undefined {
-		const mode = inboxMode();
+	function liveAddress(forSid?: string): string | undefined {
+		const mode = inboxMode(forSid);
 		return host.liveInbox && mode.kind === "session" ? mode.user : undefined;
 	}
 	function reconcileFollower(ctx: HostContext) {
 		const address = liveAddress();
 		// A branch may have moved to other messages, and the model may not hold what was delivered on the old one.
 		follower?.forgetTold();
-		if (!!address === !!follower) { void rescopeFollower().catch(debug); return; }
+		if (!!address === !!follower && followed?.address === address) { void rescopeFollower().catch(debug); return; }
 		stopFollower();
 		if (address) startFollower(ctx, address);
 	}
@@ -4399,7 +4446,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	const candidateRefs = () => [...new Set([state.plan.parent, configuredRef(), ...state.claimed].filter((ref): ref is string => !!ref))];
 	const inboxAddress = (): SessionView["inbox"] => {
 		const mode = inboxMode();
-		return mode.kind === "session" ? { address: mode.user, delivery: host.liveInbox ? "live" : "per prompt" } : { none: mode.kind };
+		if (mode.kind === "session") return { address: mode.user, ...mode.derived ? { derived: true as const } : {}, delivery: host.liveInbox ? "live" : "per prompt" };
+		const why = mode.kind === "unset" && options.sessionInbox?.() && deriveWhy && deriveWhy.sid === currentId ? deriveWhy.source : undefined;
+		return { none: mode.kind, ...why !== undefined ? { unconfirmed: why } : {} };
 	};
 	// A real call, whatever the session knew before: a Kata that stopped mid-session is noticed here.
 	async function pingKata(cwd: string): Promise<void> {
@@ -4483,12 +4532,15 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 				}
 				see(ctx);
 				const explicit = configuredRef(), id = sid(ctx);
+				// The previous session's address must not be read while the new one binds (the prefetch below, a delegate's core, a hand-back).
+				if (derived && derived.sid !== id) { derived = undefined; signals.derived = undefined; }
 				stopFollower();
 				for (const other of [...leadReads.keys()]) if (other !== leadKey(id)) leadReads.delete(other);
-				const address = liveAddress();
+				const address = liveAddress(id);
 				prefetch(ctx);
 				if (address) startFollower(ctx, address);
 				const switching = serial(job => enterSession(job, ctx, begin));
+				deriveThenReconcile(ctx);
 				// OMP snapshots the bash environment after this handler returns.
 				await bounded(switching, explicit && attention.enabled && id ? LIMITS.attentionStartMs : begin.wait);
 				return lead();
@@ -4509,7 +4561,13 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 				});
 			},
 			// A branch switch reloads the host's settings first, so the live inbox follows the address they now give; a tree move stays in one session and only rebinds.
-			async branch(ctx: HostContext) { const lead = await rebind(ctx); if (main(ctx)) reconcileFollower(ctx); return lead; },
+			async branch(ctx: HostContext) { const lead = await rebind(ctx); if (main(ctx)) { reconcileFollower(ctx); deriveThenReconcile(ctx); } return lead; },
+			// The address this session reads, explicit or derived; undefined when it has none.
+			address: sessionAddress,
+			// The address the plugin derived for the bound session (not an explicit `KATA_INBOX_USER`), or undefined.
+			derivedAddress: (): string | undefined => derived && derived.sid === currentId && options.sessionInbox?.() && !setting("KATA_INBOX_USER") ? derived.address : undefined,
+			// Resolves once a derive in flight has ended (at most the `whoami` wait): a child about to be started names the lead's address then.
+			inboxReady: (): Promise<void> => derivePending ? bounded(derivePending, LIMITS.whoamiMs + 250).then(() => undefined) : Promise.resolve(),
 			stopInbox: stopFollower,
 			// A move within the session may leave the messages a live request was delivered in behind.
 			tree: (ctx: HostContext) => { follower?.forgetTold(); return rebind(ctx); },

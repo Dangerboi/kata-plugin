@@ -48,6 +48,8 @@ export const LIMITS = {
 	daemonLocateMs: 1500,
 	// What `kata whoami` is given per call when no plan names the session's actor yet; `KATA_HTTP_TIMEOUT` raises it like the others.
 	whoamiMs: 1500,
+	// How long after a `kata whoami` that did not answer a prompt waits before asking again for the session inbox address.
+	deriveRetryMs: 60_000,
 	httpWaitCapMs: 10_000,
 	// An expiry closer than this is not dropped. `assign` has no owner guard, so a claim that lapses and is taken by another actor before
 	// it lands would be overwritten. The margin is checked right before the `assign`, so it covers only how fast that call lands, provided

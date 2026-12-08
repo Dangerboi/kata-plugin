@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
+import { digest } from "../core/model";
 import { claudeKata, PROJECT, type ClaudeHost } from "./claude-fixture";
-import { eventually, unique, until } from "./kata-fixture";
+import { daemonWhoami, eventually, unique, until } from "./kata-fixture";
 
 // Live inbox delivery in the Claude mod, against a real Kata: a `kata notify` reaches the follower the mod starts through
 // `$.process.spawn`, and leaves through `$.prompt.submit` (idle) or `$.session.append` (the lead's turn is running).
@@ -230,4 +231,191 @@ test("a stream that ends is followed again after the backoff, and a request sent
 	expect(texts(h.submitted).map(t => /(before-restart-3301|during-gap-8842)/.exec(t)![1])).toEqual(["before-restart-3301", "during-gap-8842"]);
 	await clear(ref, address);
 	await clear(gap, address);
+});
+
+// The session's own address, derived when KATA_INBOX_USER is unset and the host's switch is on (the fixture turns the switch off by default).
+const derivedHost = (extra: Parameters<typeof host>[0] = {}) => {
+	delete process.env.KATA_CLAUDE_SESSION_INBOX;
+	return host({
+		options: { kataExecutable: binary },
+		before: async argv => argv.includes("whoami") ? { exitCode: 0, stdout: daemonWhoami(author), stderr: "", isStdoutTruncated: false, isStderrTruncated: false } : undefined,
+		...extra
+	});
+};
+const addressIn = (text: string) => /this session's Kata inbox is (\S+?);/.exec(text)?.[1];
+const folderOf = (h: ClaudeHost) => (h.state.cwd as string).split("/").pop()!.toLowerCase().replace(/[^a-z0-9._-]/g, "-").replace(/^[^a-z0-9]+/, "").slice(0, 24);
+
+test("with KATA_INBOX_USER unset, a session derives its own address, tells the lead once, and a delegate's note names its inbox under it", async () => {
+	const h = derivedHost();
+	await h.start();
+	const first = (await h.todo({ op: "init", items: ["Implement parser module"] })).result as string;
+	const address = addressIn(first);
+	expect(address).toBe(`${author}/cc-${folderOf(h)}-${digest(h.state.session).slice(0, 6)}`);
+	expect(((await h.todo({ op: "view" })).result as string)).not.toContain("this session's Kata inbox is");
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Noter" }, "agent-noter");
+	expect(spawned.prompt).toMatch(new RegExp(`Your Kata inbox is ${author}/\\S+;`));
+});
+
+test("a whoami that is not daemon-confirmed is asked again by no later prompt or tool result, not on every prompt and tool result", async () => {
+	let asked = 0;
+	const h = derivedHost({ before: async argv => argv.includes("whoami") ? (asked++, { exitCode: 0, stdout: JSON.stringify({ kata_api_version: 1, actor: author, source: "env" }), stderr: "", isStdoutTruncated: false, isStderrTruncated: false }) : undefined });
+	await h.start();
+	await h.todo({ op: "init", items: ["Unconfirmed actor item"] });
+	const afterPlan = asked;
+	for (let i = 0; i < 4; i++) { await h.prompt("go"); await h.todo({ op: "view" }); }
+	expect(asked).toBe(afterPlan);
+	expect(addressIn(((await h.todo({ op: "view" })).result as string))).toBeUndefined();
+});
+
+const whoamiReply = (stdout: string) => ({ exitCode: 0, stdout, stderr: "", isStdoutTruncated: false, isStderrTruncated: false });
+
+test("a whoami that failed is not asked again within the backoff, then a later prompt retries and derives the address", async () => {
+	let asked = 0, failing = true;
+	const h = derivedHost({ before: async argv => {
+		if (!argv.includes("whoami")) return undefined;
+		asked++;
+		if (failing) throw new Error("kata whoami timed out");
+		return whoamiReply(daemonWhoami(author));
+	} });
+	const timers = heldTimers(h);
+	timers.capture();
+	await h.start();
+	await h.todo({ op: "init", items: ["Retried actor item"] });
+	await until(() => asked > 0);
+	const afterPlan = asked;
+	for (let i = 0; i < 4; i++) { await h.prompt("go"); await h.todo({ op: "view" }); }
+	expect(asked).toBe(afterPlan);
+	failing = false;
+	timers.fireAll();
+	let seen: string | undefined;
+	for (let i = 0; i < 6 && !seen; i++) {
+		await new Promise(resolve => setTimeout(resolve, 100));
+		seen = addressIn(((await h.prompt("again")).context ?? []).join("\n") + ((await h.todo({ op: "view" })).result as string));
+	}
+	expect(seen).toBe(`${author}/cc-${folderOf(h)}-${digest(h.state.session).slice(0, 6)}`);
+});
+
+test("two sessions in one folder whose ids share their first six hex digits (UUIDv7 timestamps) get different addresses", async () => {
+	const run = async (id: string) => {
+		const h = derivedHost({ session: id });
+		await h.start();
+		return addressIn((await h.todo({ op: "init", items: ["Timestamp prefix item"] })).result as string);
+	};
+	const a = await run("019350a1-2b3c-7d4e-8f50-000000000001"), b = await run("019350a1-2b3c-7d4e-8f50-000000000002");
+	expect(a).toBeDefined();
+	expect(b).toBeDefined();
+	expect(a).not.toBe(b);
+});
+
+test("a derived session that switches to another session follows the new address, not the old one", async () => {
+	const h = derivedHost({ options: { kataExecutable: binary, liveInbox: true } });
+	await h.start();
+	const first = addressIn((await h.todo({ op: "init", items: ["First session item"] })).result as string);
+	expect(first).toBeDefined();
+	await until(() => h.spawned.length === 1);
+	const next = crypto.randomUUID();
+	await h.fire("session.load", { messages: [] }, async () => { await h.end("clear"); h.state.session = next; return { id: next }; });
+	const second = addressIn((await h.todo({ op: "init", items: ["Second session item"] })).result as string);
+	expect(second).toBeDefined();
+	expect(second).not.toBe(first);
+	const ref = await newIssue();
+	await notify(ref, first!, "for-the-old-session-9101");
+	await notify(ref, second!, "for-the-new-session-9102");
+	expect(await until(() => h.submitted.length >= 1)).toBe(true);
+	expect(texts(h.submitted).join("\n")).toContain("for-the-new-session-9102");
+	expect(texts(h.submitted).join("\n")).not.toContain("for-the-old-session-9101");
+	await clear(ref, first!);
+	await clear(ref, second!);
+});
+
+test("a session started over a derived one does not follow the old address while its own is not derived yet", async () => {
+	let failing = false, release!: () => void;
+	const slow = new Promise<void>(resolve => { release = resolve; });
+	const h = derivedHost({ options: { kataExecutable: binary, liveInbox: true }, before: async argv => {
+		if (!argv.includes("whoami")) return undefined;
+		if (failing) { await slow; throw new Error("kata whoami timed out"); }
+		return whoamiReply(daemonWhoami(author));
+	} });
+	await h.start();
+	const first = addressIn((await h.todo({ op: "init", items: ["Old address item"] })).result as string)!;
+	await until(() => h.spawned.length === 1);
+	failing = true;
+	const next = crypto.randomUUID();
+	const before = h.calls.length;
+	try {
+		h.state.session = next;
+		await h.start();
+		const ref = await newIssue();
+		// No follower was started for the new session on the old address while its own is still being derived, and nothing read it.
+		expect(h.spawned).toHaveLength(1);
+		expect(h.calls.slice(before).some(call => call.argv.includes(first))).toBe(false);
+		await notify(ref, first, "for-the-old-session-9201");
+		await new Promise(resolve => setTimeout(resolve, 600));
+		expect(h.submitted).toHaveLength(0);
+		await clear(ref, first);
+	} finally { release(); }
+});
+
+test("a lead's bare kata inbox command carries the derived address, and one that names its own is left alone", async () => {
+	const h = derivedHost();
+	await h.start();
+	const address = addressIn((await h.todo({ op: "init", items: ["Shell inbox item"] })).result as string)!;
+	const run = async (command: string) => ((await h.fire("tool.call", { tool: "Bash", tool_use_id: `b-${unique()}`, command }, (e: any) => e)) as any).command as string;
+	expect(await run("kata inbox")).toBe(`env KATA_INBOX_USER='${address}' kata inbox`);
+	expect(await run(`KATA_INBOX_USER=${author}/other kata inbox`)).not.toContain(address);
+	expect(await run("kata list")).not.toContain("KATA_INBOX_USER");
+	expect(await run(`export KATA_INBOX_USER=${author}/mine; kata inbox`)).toBe(`export KATA_INBOX_USER=${author}/mine; kata inbox`);
+});
+
+test("a lead with an explicit KATA_INBOX_USER has its bare kata inbox left as written", async () => {
+	const h = derivedHost({ env: { KATA_INBOX_USER: `${author}/explicit-shell` } });
+	await h.start();
+	await h.todo({ op: "init", items: ["Explicit shell item"] });
+	expect(((await h.fire("tool.call", { tool: "Bash", tool_use_id: `b-${unique()}`, command: "kata inbox" }, (e: any) => e)) as any).command).toBe("kata inbox");
+});
+
+test("KATA_TEAMMATE names the derived address, a bare-actor KATA_INBOX_USER stays personal, and the variable switch off derives none", async () => {
+	const named = derivedHost({ env: { KATA_TEAMMATE: "fixed-mate" } });
+	await named.start();
+	expect(addressIn((await named.todo({ op: "init", items: ["Named mate item"] })).result as string)).toBe(`${author}/fixed-mate`);
+	const personal = derivedHost({ env: { KATA_INBOX_USER: author } });
+	await personal.start();
+	expect(((await personal.todo({ op: "init", items: ["Personal inbox item"] })).result as string)).not.toContain("this session's Kata inbox is");
+	// The variable off, the `sessionInbox` option left on (its default).
+	process.env.KATA_CLAUDE_SESSION_INBOX = "0";
+	const off = host({ options: { kataExecutable: binary }, before: async argv => argv.includes("whoami") ? whoamiReply(daemonWhoami(author)) : undefined });
+	await off.start();
+	expect(((await off.todo({ op: "init", items: ["Variable off item"] })).result as string)).not.toContain("this session's Kata inbox is");
+});
+
+test("the same session id after a restart derives the same address, and two session ids derive different ones", async () => {
+	const session = `sess-${unique()}`;
+	const run = async (id: string) => {
+		const h = derivedHost({ session: id });
+		await h.start();
+		return addressIn((await h.todo({ op: "init", items: ["Derived address item"] })).result as string);
+	};
+	const a = await run(session);
+	expect(a).toBeDefined();
+	expect(await run(session)).toBe(a);
+	expect(await run(`other-${unique()}`)).not.toBe(a);
+});
+
+test("an explicit KATA_INBOX_USER is used as it is, and no address is derived", async () => {
+	const address = addressOf("explicit");
+	const h = derivedHost({ env: { KATA_INBOX_USER: address } });
+	await h.start();
+	const result = (await h.todo({ op: "init", items: ["Explicit address item"] })).result as string;
+	expect(result).not.toContain("this session's Kata inbox is");
+	await until(() => h.spawned.length === 1);
+	expect(h.spawned[0].argv.slice(0, 3)).toEqual([binary, "events", "--tail"]);
+});
+
+test("with the host's switch off the session has no inbox and derives no address", async () => {
+	const h = host({ options: { kataExecutable: binary, sessionInbox: false } });
+	await h.start();
+	const result = (await h.todo({ op: "init", items: ["No address item"] })).result as string;
+	expect(result).not.toContain("this session's Kata inbox is");
+	const spawned = await h.spawn({ prompt: "No address item", description: "Noter" }, "agent-none");
+	expect(spawned.prompt).not.toContain("Your Kata inbox");
 });
