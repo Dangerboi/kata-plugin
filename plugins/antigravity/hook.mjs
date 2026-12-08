@@ -1,6 +1,7 @@
 // hook.ts
 import { mkdir, readFile as readFile2, rename, rm, stat as stat2, writeFile } from "node:fs/promises";
-import { realpathSync as realpathSync2 } from "node:fs";
+import { readFileSync, realpathSync as realpathSync2 } from "node:fs";
+import { createHash } from "node:crypto";
 import path2 from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -11405,6 +11406,7 @@ function parseTask(text) {
   const phases = [];
   let name = "Tasks";
   const seen = new Map;
+  const used = new Set;
   for (const line of text.split(/\r?\n/)) {
     const heading = /^\s*#{1,6}\s+(.+?)\s*$/.exec(line);
     if (heading) {
@@ -11420,7 +11422,12 @@ function parseTask(text) {
     const prior = seen.get(item[2]);
     if (!prior)
       seen.set(item[2], name);
-    phase.tasks.push({ content: prior && prior !== name ? `${item[2]} (${name})` : item[2], status: MARKS[item[1]] });
+    const base = prior && prior !== name ? `${item[2]} (${name})` : item[2];
+    let content = base, ordinal = 2;
+    while (used.has(content))
+      content = `${base} (${ordinal++})`;
+    used.add(content);
+    phase.tasks.push({ content, status: MARKS[item[1]] });
   }
   return phases;
 }
@@ -11461,7 +11468,16 @@ function childConversation(result) {
   }
   return;
 }
-var rootOf = (event) => String(event.rootConversationId || event.conversationId || "unknown");
+var rootOf = (event) => {
+  if (event.rootConversationId)
+    return String(event.rootConversationId);
+  const id = String(event.conversationId || "unknown");
+  try {
+    return readFileSync(childRootFile(id), "utf8") || id;
+  } catch {
+    return id;
+  }
+};
 var cwdOf = (event) => typeof event.cwd === "string" && event.cwd ? event.cwd : process.cwd();
 function coreCall(event) {
   const args = event.toolCall?.args ?? {};
@@ -11505,6 +11521,7 @@ var REPLACEMENTS = [
 var agyText = (text) => REPLACEMENTS.reduce((out, [from, to]) => out.replace(from, to), text);
 var dataRoot = () => process.env.PLUGIN_DATA || path2.join(process.env.XDG_STATE_HOME || path2.join(process.env.HOME || ".", ".local", "state"), "kata-antigravity");
 var fileOf = (id) => path2.join(dataRoot(), `${id.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 160) || "unknown"}.json`);
+var childRootFile = (id) => path2.join(dataRoot(), `child-${createHash("sha256").update(id).digest("hex")}.root`);
 async function load(id) {
   const raw = await readFile2(fileOf(id), "utf8").catch((error) => {
     if (error.code === "ENOENT")
@@ -11701,8 +11718,12 @@ async function postToolUse({ core, root, ctx, state, rootId, child }, event) {
     return;
   if (name === "invoke_subagent" && !child) {
     const id = childConversation(event.result);
-    if (id)
+    if (id) {
       await root.delegates.start({ id, sessionId: id, leadSessionId: rootId, text: String(args.Prompt ?? ""), name: args.Role, agent: args.TypeName }, NO_JOB);
+      const target = childRootFile(id), temporary = `${target}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+      await writeFile(temporary, rootId);
+      await rename(temporary, target);
+    }
     return;
   }
   if (name === "send_message" && child && args.Recipient === rootId && typeof args.Message === "string") {

@@ -1,5 +1,6 @@
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createKataCore, type KataCore } from "./core/kata-core";
@@ -34,6 +35,7 @@ export function parseTask(text: string): NativePhase[] {
 	const phases: NativePhase[] = [];
 	let name = "Tasks";
 	const seen = new Map<string, string>();
+	const used = new Set<string>();
 	for (const line of text.split(/\r?\n/)) {
 		const heading = /^\s*#{1,6}\s+(.+?)\s*$/.exec(line);
 		if (heading) { name = heading[1]; continue; }
@@ -43,7 +45,11 @@ export function parseTask(text: string): NativePhase[] {
 		if (phase?.name !== name) phases.push(phase = { name, tasks: [] });
 		const prior = seen.get(item[2]);
 		if (!prior) seen.set(item[2], name);
-		phase.tasks.push({ content: prior && prior !== name ? `${item[2]} (${name})` : item[2], status: MARKS[item[1]] });
+		const base = prior && prior !== name ? `${item[2]} (${name})` : item[2];
+		let content = base, ordinal = 2;
+		while (used.has(content)) content = `${base} (${ordinal++})`;
+		used.add(content);
+		phase.tasks.push({ content, status: MARKS[item[1]] });
 	}
 	return phases;
 }
@@ -91,7 +97,11 @@ export function childConversation(result: unknown): string | undefined {
 	return undefined;
 }
 
-const rootOf = (event: HookEvent) => String(event.rootConversationId || event.conversationId || "unknown");
+const rootOf = (event: HookEvent) => {
+	if (event.rootConversationId) return String(event.rootConversationId);
+	const id = String(event.conversationId || "unknown");
+	try { return readFileSync(childRootFile(id), "utf8") || id; } catch { return id; }
+};
 const cwdOf = (event: HookEvent) => typeof event.cwd === "string" && event.cwd ? event.cwd : process.cwd();
 
 // The core's names for agy's tool calls, as its ref guard and tool results read them.
@@ -143,6 +153,7 @@ type State = { entries: SavedEntry[]; delegates: DelegateRecord[]; told: Record<
 // Installed plugin hooks receive PLUGIN_DATA; otherwise use the user's state folder.
 const dataRoot = () => process.env.PLUGIN_DATA || path.join(process.env.XDG_STATE_HOME || path.join(process.env.HOME || ".", ".local", "state"), "kata-antigravity");
 const fileOf = (id: string) => path.join(dataRoot(), `${id.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 160) || "unknown"}.json`);
+const childRootFile = (id: string) => path.join(dataRoot(), `child-${createHash("sha256").update(id).digest("hex")}.root`);
 
 async function load(id: string): Promise<State> {
 	const raw = await readFile(fileOf(id), "utf8").catch(error => { if (error.code === "ENOENT") return "{}"; throw error; });
@@ -304,7 +315,12 @@ async function postToolUse({ core, root, ctx, state, rootId, child }: Run, event
 	if (name === "invoke_subagent" && !child) {
 		const id = childConversation(event.result);
 		// What PreToolUse reserved ended with its process: the start matches the prompt again.
-		if (id) await root.delegates.start({ id, sessionId: id, leadSessionId: rootId, text: String(args.Prompt ?? ""), name: args.Role, agent: args.TypeName }, NO_JOB);
+		if (id) {
+			await root.delegates.start({ id, sessionId: id, leadSessionId: rootId, text: String(args.Prompt ?? ""), name: args.Role, agent: args.TypeName }, NO_JOB);
+			const target = childRootFile(id), temporary = `${target}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+			await writeFile(temporary, rootId);
+			await rename(temporary, target);
+		}
 		return;
 	}
 	// A child's message to its lead is its hand-back.

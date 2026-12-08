@@ -19,14 +19,14 @@ beforeEach(() => {
 });
 
 // A conversation as agy names it: its id, its root (the lead's id; its own for a lead) and its artifact folder.
-function conversation(root?: string) {
+function conversation(root?: string, omitRoot = false) {
   const id = `${root ? "child" : "lead"}-${++sequence}-${crypto.randomUUID()}`;
   const brain = path.join(scratch, "brain", id);
   mkdirSync(brain, { recursive: true });
   const transcriptPath = path.join(brain, ".system_generated/logs/transcript_full.jsonl");
   mkdirSync(path.dirname(transcriptPath), { recursive: true });
   writeFileSync(transcriptPath, JSON.stringify({ source: "MODEL", type: "PLANNER_RESPONSE", content: "Finished." }) + "\n");
-  const base = { artifactDirectoryPath: brain, conversationId: id, cwd, rootConversationId: root ?? id, workspacePaths: [cwd], modelName: "gemini-4-hydrogen-high", transcriptPath };
+  const base = { artifactDirectoryPath: brain, conversationId: id, cwd, ...(omitRoot ? {} : { rootConversationId: root ?? id }), workspacePaths: [cwd], modelName: "gemini-4-hydrogen-high", transcriptPath };
   const event = (hookEventName: string, extra: HookEvent = {}) => handle({ ...base, hookEventName, ...extra });
   const tool = (name: string, args: HookEvent, id = `call_${++sequence}`) => ({
     pre: () => event("PreToolUse", { stepIdx: 2, toolCall: { args, id, name } }),
@@ -67,6 +67,14 @@ test("repeated checklist text under different headings creates separate issues",
   const content = "# Backend\n- [ ] Run tests\n# Frontend\n- [ ] Run tests\n";
   await written(c, writeTask(c, content), content, "Created file.");
   expect((await childrenOf(c.id)).map(item => item.title).sort()).toEqual(["Run tests", "Run tests (Frontend)"]);
+});
+
+test("repeated checklist text under one heading creates separate issues", async () => {
+  const c = conversation();
+  await c.event("SessionStart");
+  const content = "# Backend\n- [ ] Write tests\n- [ ] Write tests\n- [ ] Ship\n";
+  await written(c, writeTask(c, content), content, "Created file.");
+  expect((await childrenOf(c.id)).map(item => item.title).sort()).toEqual(["Ship", "Write tests", "Write tests (2)"]);
 });
 
 test("appending a task keeps the existing open checklist", async () => {
@@ -340,6 +348,27 @@ test("a subagent is bound by the conversation id its spawn result names, and its
   await lead.event("Stop", stop());
   expect(savedOf(lead.id).delegates.find((r: any) => r.id === child.id)).toMatchObject({ state: "settled", report: "3 entries", exited: "ended" });
   expect((await show(ref)).comments.map((comment: any) => comment.body).join("\n")).toContain("3 entries");
+});
+
+test("a bound child without rootConversationId reaches its delegate", async () => {
+  const lead = conversation();
+  await lead.event("SessionStart");
+  const content = "- [ ] Count files\n";
+  await written(lead, writeTask(lead, content), content, "Created file.");
+  const ref = refOf((await childrenOf(lead.id))[0]);
+  const child = conversation(lead.id, true);
+  const spawn = lead.tool("invoke_subagent", { Prompt: 'Plan item "Count files": run ls', Role: "File Counter", TypeName: "self" });
+  expect(await spawn.pre()).toEqual({ decision: "ask" });
+  await spawn.post(`Created the following subagent:\n{ "conversationId": "${child.id}" }`);
+  const record = savedOf(lead.id).delegates.find((r: any) => r.id === child.id);
+  await child.event("SessionStart");
+  const injected = await child.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 }) as any;
+  expect(injected.injectSteps[0].systemMessage.systemMessage).toContain(ref);
+  const routed = await child.tool("run_command", { CommandLine: `kata comment ${ref} --body counted` }).pre() as any;
+  expect(routed.overwrite.CommandLine).toContain(`--teammate '${record.teammate}'`);
+  await child.tool("send_message", { Message: "3 entries", Recipient: lead.id }).post("Message sent.");
+  await child.event("Stop", stop());
+  expect(savedOf(lead.id).delegates.find((r: any) => r.id === child.id)).toMatchObject({ report: "3 entries", exited: "ended" });
 });
 
 test("a child event waits for the lead's pending spawn to bind its exact id", async () => {
