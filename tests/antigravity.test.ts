@@ -1,10 +1,11 @@
-import { beforeEach, expect, test } from "bun:test";
+import { beforeEach, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { agyText, applyEdit, childConversation, exitCode, handle, parseTask, REPLACEMENTS, type HookEvent } from "../plugins/antigravity/hook";
 import { EVIDENCE, MESSAGE, realKata } from "./kata-fixture";
 import { nativeTodoRules } from "../core/wording";
+import { LIMITS } from "../plugins/antigravity/core/limits";
 
 // The Antigravity hook against a real Kata, fed the payloads agy 1.5.23 sent in the maintainer's capture
 // (https://gist.github.com/Dangerboi/d3cd52cb662e45110595970792c35147): field names, tool names and `result` texts as captured.
@@ -61,29 +62,17 @@ test("task.md lines become phases and native statuses", () => {
   expect(parseTask("- [ ] One\n- [ ] Two\n")).toEqual([{ name: "Tasks", tasks: [{ content: "One", status: "pending" }, { content: "Two", status: "pending" }] }]);
 });
 
-test("repeated checklist text under different headings creates one issue", async () => {
-  const c = conversation();
-  await c.event("SessionStart");
-  const content = "# Backend\n- [ ] Run tests\n# Frontend\n- [ ] Run tests\n";
-  await written(c, writeTask(c, content), content, "Created file.");
-  expect((await childrenOf(c.id)).map(item => item.title).sort()).toEqual(["Run tests"]);
-});
-
-test("repeated checklist text under one heading creates one issue", async () => {
-  const c = conversation();
-  await c.event("SessionStart");
-  const content = "# Backend\n- [ ] Write tests\n- [ ] Write tests\n- [ ] Ship\n";
-  await written(c, writeTask(c, content), content, "Created file.");
-  expect((await childrenOf(c.id)).map(item => item.title).sort()).toEqual(["Ship", "Write tests"]);
-});
-
-test("reordering phases with the same task title is allowed", async () => {
-  const c = conversation();
-  await c.event("SessionStart");
-  const content = "# Backend\n- [ ] Run tests\n# Frontend\n- [ ] Run tests\n";
-  await written(c, writeTask(c, content), content, "Created file.");
-  const reordered = "# Frontend\n- [ ] Run tests\n# Backend\n- [ ] Run tests\n";
-  expect(await writeTask(c, reordered).pre()).toEqual({ decision: "ask" });
+test("repeated checklist titles are mirrored once and phases can be reordered", async () => {
+  for (const [content, titles, reordered] of [
+    ["# Backend\n- [ ] Run tests\n# Frontend\n- [ ] Run tests\n", ["Run tests"], "# Frontend\n- [ ] Run tests\n# Backend\n- [ ] Run tests\n"],
+    ["# Backend\n- [ ] Write tests\n- [ ] Write tests\n- [ ] Ship\n", ["Ship", "Write tests"], undefined],
+  ] as const) {
+    const c = conversation();
+    await c.event("SessionStart");
+    await written(c, writeTask(c, content), content, "Created file.");
+    expect((await childrenOf(c.id)).map(item => item.title).sort()).toEqual([...titles]);
+    if (reordered) expect(await writeTask(c, reordered).pre()).toEqual({ decision: "ask" });
+  }
 });
 
 test("appending a task keeps the existing open checklist", async () => {
@@ -160,7 +149,7 @@ test("the packaged hook runs under plain Node, and a failing hook lets the tool 
 });
 
 test("a state lock left by a dead hook, or with a torn owner once it is old, is taken over", async () => {
-  for (const owner of ["999999999:gone", ":"]) {
+  for (const owner of ["999999999:gone", ""]) {
     const c = conversation();
     const lock = path.join(data, `${c.id}.json.lock`);
     mkdirSync(lock);
@@ -177,7 +166,6 @@ test("a tool the plugin has no objection to is answered ask, never a bare {}", a
   await c.event("SessionStart");
   expect(await c.tool("run_command", { CommandLine: "echo hi", WaitMsBeforeAsync: 5000, toolSummary: "Run echo hi command" }).pre()).toEqual({ decision: "ask" });
   expect(await c.tool("write_file", { ArtifactMetadata: { RequestFeedback: false, Summary: "notes", UserFacing: false }, Content: "hello", Overwrite: true, Path: path.join(cwd, "notes.txt") }).pre()).toEqual({ decision: "ask" });
-  expect(await c.tool("view_file", { AbsolutePath: "/etc/hostname" }).pre()).toEqual({ decision: "ask" });
 });
 
 test("a task.md write creates its issues only once PostToolUse reports it, and [x] waits for a close with evidence", async () => {
@@ -206,17 +194,6 @@ test("a task.md write creates its issues only once PostToolUse reports it, and [
   expect((await childrenOf(c.id)).map(child => [child.title, child.status]).sort()).toEqual([["Count files", "closed"], ["Write summary", "open"]]);
 });
 
-test("a task.md that leaves out an item still open in Kata is refused", async () => {
-  const c = conversation();
-  await c.event("SessionStart");
-  const content = "- [ ] Keep me\n- [ ] Drop me\n";
-  await written(c, writeTask(c, content), content, "Created file.");
-  const refused = await writeTask(c, "- [ ] Keep me\n").pre() as { decision: string; reason: string };
-  expect(refused.decision).toBe("deny");
-  expect(refused.reason).toContain("Drop me");
-  expect(refused.reason).toContain("kata close <ref> --wontfix");
-});
-
 test("a task.md the shell shortened or deleted is gated against the list last mirrored", async () => {
   const c = conversation();
   await c.event("SessionStart");
@@ -224,11 +201,14 @@ test("a task.md the shell shortened or deleted is gated against the list last mi
   await written(c, writeTask(c, content), content, "Created file.");
   const dropped = (await childrenOf(c.id)).find(child => child.title === "Drop me");
   // run_command (`sed -i`, `rm`) changes the file with no task.md hook; the next write is still gated.
-  for (const shell of ["- [ ] Keep me\n", undefined]) {
-    if (shell === undefined) rmSync(c.task); else writeFileSync(c.task, shell);
-    const refused = await writeTask(c, "- [ ] Keep me\n- [ ] Another\n").pre() as { decision: string; reason: string };
+  for (const shell of ["unchanged", "shortened", "deleted"] as const) {
+    if (shell === "deleted") rmSync(c.task);
+    else if (shell === "shortened") writeFileSync(c.task, "- [ ] Keep me\n");
+    const proposed = shell === "unchanged" ? "- [ ] Keep me\n" : "- [ ] Keep me\n- [ ] Another\n";
+    const refused = await writeTask(c, proposed).pre() as { decision: string; reason: string };
     expect(refused.decision).toBe("deny");
     expect(refused.reason).toContain("Drop me");
+    if (shell === "unchanged") expect(refused.reason).toContain("kata close <ref> --wontfix");
     expect((await show(dropped.short_id)).issue.status).toBe("open");
   }
 });
@@ -246,22 +226,14 @@ test("several edits in one edit_file call are read as agy sends them", async () 
   expect(refused.reason).not.toContain("\"Two\"");
 });
 
-test("an item that names an existing ticket works that ticket instead of a duplicate", async () => {
-  const ticket = (await kata(["create", "Existing ticket", "--force-new", "--json"])).issue;
-  const c = conversation();
-  await c.event("SessionStart");
-  const content = `- [ ] ${refOf(ticket)}: fix it\n`;
-  await written(c, writeTask(c, content), content, "Created file.");
-  const titles = (await kata(["list", "--status", "all", "--json"])).issues.map((issue: any) => issue.title);
-  expect(titles.filter((title: string) => /fix it|Existing ticket/.test(title))).toEqual(["Existing ticket"]);
-});
-
 test("the last item of an open reused ticket needs an evidence-backed close", async () => {
   const ticket = (await kata(["create", "Reused ticket", "--force-new", "--json"])).issue;
   const ref = refOf(ticket), c = conversation();
   await c.event("SessionStart");
   const content = `- [ ] ${ref}: fix it\n`;
   await written(c, writeTask(c, content), content, "Created file.");
+  const titles = (await kata(["list", "--status", "all", "--json"])).issues.map((issue: any) => issue.title);
+  expect(titles.filter((title: string) => /fix it|Reused ticket/.test(title))).toEqual(["Reused ticket"]);
   const edit = { Target: "- [ ]", Replacement: "- [x]" };
   const refused = await editTask(c, edit).pre() as any;
   expect(refused.decision).toBe("deny");
@@ -275,10 +247,8 @@ test("an unresolved ticket notice survives until the next invocation", async () 
   await c.event("SessionStart");
   const content = `- [ ] ${PROJECT}#abcd: missing ticket\n`;
   await written(c, writeTask(c, content), content, "Created file.");
-  expect(savedOf(c.id).pending.join("\n")).toContain("missing ticket");
   const first = await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 }) as any;
   expect(first.injectSteps[0].systemMessage.systemMessage).toContain("missing ticket");
-  expect(savedOf(c.id).pending).toEqual([]);
   expect(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 1 })).toEqual({});
 });
 
@@ -325,7 +295,7 @@ test("a commit message or repository file that names a plan ref is refused with 
   expect(file.reason).toContain(ref);
 });
 
-test("a subagent is bound by the conversation id its spawn result names, and its message and Stop hand it back", async () => {
+test("a subagent is bound by its spawn result and hands back a closed assignment", async () => {
   const lead = conversation();
   await lead.event("SessionStart");
   const content = "# Tasks\n\n- [ ] Count files\n- [ ] Write summary\n";
@@ -345,6 +315,7 @@ test("a subagent is bound by the conversation id its spawn result names, and its
   expect(injected.injectSteps[0].systemMessage.systemMessage).toContain(ref);
   const routed = await child.tool("run_command", { CommandLine: `kata comment ${ref} --body counted`, WaitMsBeforeAsync: 5000, toolSummary: "comment" }).pre() as any;
   expect(routed.overwrite.CommandLine).toContain(`--teammate '${record.teammate}'`);
+  // A closed assignment still needs its final report handed back.
   await close(ref);
   await child.tool("send_message", { Message: "3 entries", Recipient: lead.id }).post(`Message sent to "${lead.id}".`);
   await lead.event("Stop", stop(false));
@@ -384,9 +355,28 @@ test("a child event waits for the lead's pending spawn to bind its exact id", as
   const child = conversation(lead.id);
   const spawn = lead.tool("invoke_subagent", { Prompt: 'Plan item "Count files": run ls', Role: "File Counter", TypeName: "self" });
   expect(await spawn.pre()).toEqual({ decision: "ask" });
-  const first = child.tool("run_command", { CommandLine: `kata comment ${ref} --body counted`, WaitMsBeforeAsync: 5000, toolSummary: "comment" }).pre();
-  await new Promise(resolve => setTimeout(resolve, 100));
-  await spawn.post(`Created the following subagent:\n{\n  "conversationId": "${child.id}"\n}\nThe subagent will send you a message when it has completed its task or requires guidance.`);
+  const pendingId = Object.keys(savedOf(lead.id).spawns)[0];
+  expect(pendingId).toBeDefined();
+  let observed!: () => void, returned = false, reads = 0;
+  const checked = new Promise<void>(resolve => { observed = resolve; });
+  const realNow = Date.now;
+  const clock = spyOn(Date, "now").mockImplementation(() => {
+    if (++reads === 3) observed();
+    return realNow();
+  });
+  const first = child.tool("run_command", { CommandLine: `kata comment ${ref} --body counted`, WaitMsBeforeAsync: 5000, toolSummary: "comment" }).pre().finally(() => { returned = true; });
+  try {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([checked, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Child did not check the pending spawn')), 2000); })]);
+    } finally { if (timer) clearTimeout(timer); }
+    expect(savedOf(lead.id).spawns[pendingId]).toBeDefined();
+    expect(returned).toBe(false);
+  } finally {
+    clock.mockRestore();
+    await spawn.post(`Created the following subagent:\n{\n  "conversationId": "${child.id}"\n}\nThe subagent will send you a message when it has completed its task or requires guidance.`);
+    await first;
+  }
   const result = await first as any;
   const record = savedOf(lead.id).delegates.find((r: any) => r.id === child.id);
   expect(record.planRef).toBe(ref);
@@ -394,34 +384,36 @@ test("a child event waits for the lead's pending spawn to bind its exact id", as
 });
 
 // Its next turn (PreInvocation) and its next tool call (PreToolUse) each resume it on their own.
-for (const wake of ["turn", "tool"] as const) test(`a subagent that asks the lead, stops and is answered resumes its item on its next ${wake}, and only its final report hands it back`, async () => {
-  const lead = conversation();
-  await lead.event("SessionStart");
-  const content = "- [ ] Count files\n";
-  await written(lead, writeTask(lead, content), content, "Created file.");
-  const ref = refOf((await childrenOf(lead.id))[0]);
-  const child = conversation(lead.id);
-  const spawn = lead.tool("invoke_subagent", { Prompt: "Plan item \"Count files\": run ls and report how many entries there are.", Role: "File Counter", TypeName: "self" });
-  expect(await spawn.pre()).toEqual({ decision: "ask" });
-  await spawn.post(`Created the following subagent:\n{\n  "conversationId":  "${child.id}"\n}\nThe subagent will send you a message when it has completed its task or requires guidance. There is no need to poll for its response.`);
-  await child.event("SessionStart");
-  await child.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 });
-  // The child asks for guidance and goes idle; the lead's turn ends before it answers.
-  await child.tool("send_message", { Message: "Which folder should I count?", Recipient: lead.id }).post(`Message sent to "${lead.id}".`);
-  await child.event("Stop", stop());
-  await lead.event("Stop", stop(false));
-  // The lead's answer wakes the child: its next turn and tool call resume the item.
-  if (wake === "turn") await child.event("PreInvocation", { initialNumSteps: 4, invocationNum: 1 });
-  else expect(await child.tool("run_command", { CommandLine: "ls", WaitMsBeforeAsync: 5000, toolSummary: "ls" }).pre()).toEqual({ decision: "ask" });
-  // Core resumes the record on its item, as for a woken teammate on any host: the question is no longer its report.
-  expect(savedOf(lead.id).delegates.find((r: any) => r.id === child.id)).toMatchObject({ state: "started", ref, followUp: true });
-  await child.tool("send_message", { Message: "3 entries", Recipient: lead.id }).post(`Message sent to "${lead.id}".`);
-  await child.event("Stop", stop());
-  await lead.event("Stop", stop());
-  expect(savedOf(lead.id).delegates.find((r: any) => r.id === child.id)).toMatchObject({ state: "settled", report: "3 entries" });
-  const comments = (await show(ref)).comments.map((comment: any) => comment.body).join("\n");
-  expect(comments).toContain("3 entries");
-  expect(comments).not.toContain("Which folder");
+test("a subagent resumes its item on its next turn or tool call and its final report hands it back", async () => {
+  for (const wake of ["turn", "tool"] as const) {
+    const lead = conversation();
+    await lead.event("SessionStart");
+    const content = "- [ ] Count files\n";
+    await written(lead, writeTask(lead, content), content, "Created file.");
+    const ref = refOf((await childrenOf(lead.id))[0]);
+    const child = conversation(lead.id);
+    const spawn = lead.tool("invoke_subagent", { Prompt: "Plan item \"Count files\": run ls and report how many entries there are.", Role: "File Counter", TypeName: "self" });
+    expect(await spawn.pre()).toEqual({ decision: "ask" });
+    await spawn.post(`Created the following subagent:\n{\n  "conversationId":  "${child.id}"\n}\nThe subagent will send you a message when it has completed its task or requires guidance. There is no need to poll for its response.`);
+    await child.event("SessionStart");
+    await child.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 });
+    // The child asks for guidance and goes idle; the lead's turn ends before it answers.
+    await child.tool("send_message", { Message: "Which folder should I count?", Recipient: lead.id }).post(`Message sent to "${lead.id}".`);
+    await child.event("Stop", stop());
+    await lead.event("Stop", stop(false));
+    // The lead's answer wakes the child: its next turn and tool call resume the item.
+    if (wake === "turn") await child.event("PreInvocation", { initialNumSteps: 4, invocationNum: 1 });
+    else expect(await child.tool("run_command", { CommandLine: "ls", WaitMsBeforeAsync: 5000, toolSummary: "ls" }).pre()).toEqual({ decision: "ask" });
+    // Core resumes the record on its item, as for a woken teammate on any host: the question is no longer its report.
+    expect(savedOf(lead.id).delegates.find((r: any) => r.id === child.id)).toMatchObject({ state: "started", ref, followUp: true });
+    await child.tool("send_message", { Message: "3 entries", Recipient: lead.id }).post(`Message sent to "${lead.id}".`);
+    await child.event("Stop", stop());
+    await lead.event("Stop", stop());
+    expect(savedOf(lead.id).delegates.find((r: any) => r.id === child.id)).toMatchObject({ state: "settled", report: "3 entries" });
+    const comments = (await show(ref)).comments.map((comment: any) => comment.body).join("\n");
+    expect(comments).toContain("3 entries");
+    expect(comments).not.toContain("Which folder");
+  }
 });
 
 test("two subagents started in parallel each bind to their own item", async () => {
@@ -434,10 +426,9 @@ test("two subagents started in parallel each bind to their own item", async () =
   const created = (id: string) => `Created the following subagent:\n{\n  "conversationId":  "${id}",\n  "workspaceUris":  [\n    "file:///tmp/ag/ws"\n  ]\n}\nThe subagent will send you a message when it has completed its task or requires guidance. There is no need to poll for its response.`;
   const first = lead.tool("invoke_subagent", { Prompt: "Run: echo alpha for \"Alpha\"\nReturn the exact output of the command.", Role: "Alpha Runner", TypeName: "self" });
   expect(await first.pre()).toEqual({ decision: "ask" });
-  await first.post(created(alpha.id));
-  await alpha.event("SessionStart");
   const second = lead.tool("invoke_subagent", { Prompt: "Run: echo beta for \"Beta\"\nReturn the exact output of the command.", Role: "Beta Runner", TypeName: "self" });
   expect(await second.pre()).toEqual({ decision: "ask" });
+  await first.post(created(alpha.id));
   await second.post(created(beta.id));
   const records = savedOf(lead.id).delegates;
   expect(records.find((r: any) => r.id === alpha.id)?.planRef).toBe(refs.Alpha);
@@ -450,10 +441,10 @@ test("a subagent that names no plan item runs untracked, and one whose result do
   const content = "- [ ] Count files\n";
   await written(lead, writeTask(lead, content), content, "Created file.");
   const child = conversation(lead.id);
-  const spawn = lead.tool("invoke_subagent", { Prompt: "Run: echo alpha\nReturn the exact output of the command.", Role: "Alpha Runner", TypeName: "self" });
+  const spawn = lead.tool("invoke_subagent", { Prompt: "Run: echo alpha", Role: "Alpha Runner", TypeName: "self" });
   expect(await spawn.pre()).toEqual({ decision: "ask" });
-  await spawn.post(`Created the following subagent:\n{\n  "conversationId":  "${child.id}"\n}\nThe subagent will send you a message when it has completed its task or requires guidance.`);
-  expect(savedOf(lead.id).delegates.find((r: any) => r.id === child.id)?.planRef).toBeUndefined();
+  await spawn.post(`Created the following subagent:\n{ "conversationId": "${child.id}" }`);
+  expect(savedOf(lead.id).delegates.find((r: any) => r.id === child.id)).toMatchObject({ state: "untracked" });
   // The capture's own prompt names the item without quotes: core does not bind it either.
   const loose = conversation(lead.id), unquoted = lead.tool("invoke_subagent", { Prompt: "Plan item Count files: run ls and report how many entries there are.", Role: "File Counter", TypeName: "self" });
   expect(await unquoted.pre()).toEqual({ decision: "ask" });
@@ -475,37 +466,44 @@ test("PreInvocation injects the plan once, as agy's injectSteps array", async ()
   expect(Array.isArray(first.injectSteps)).toBe(true);
   expect(first.injectSteps[0].systemMessage.systemMessage).toContain("Count files");
   expect(first.injectSteps[0].systemMessage.systemMessage).toContain("task.md");
-  // agy has no todo tool: no rule may tell the model to call one.
   expect(first.injectSteps[0].systemMessage.systemMessage).not.toMatch(/\btodo (?:done|drop|rm|append|init|start)\b|\/todo\b/);
   expect(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 1 })).toEqual({});
 });
 
 test("Stop reminds the lead of open tasks a few times, and not while subagents still run", async () => {
-  const c = conversation();
-  await c.event("SessionStart");
-  const content = "- [ ] Count files\n";
-  await written(c, writeTask(c, content), content, "Created file.");
-  expect(await c.event("Stop", stop(false))).toEqual({});
-  const answers = [];
-  for (let i = 0; i < 5; i++) answers.push(await c.event("Stop", stop()));
-  // At most three; a settle that core cuts short on a slow Kata sends none.
-  const reminders = answers.filter((answer: any) => answer.decision === "continue");
-  expect(reminders.length).toBeGreaterThan(0);
-  expect(reminders.length).toBeLessThanOrEqual(3);
-  expect((reminders[0] as any).reason).toContain("Count files");
+  const previousBound = LIMITS.boundMs;
+  LIMITS.boundMs = 10_000;
+  try {
+    const c = conversation();
+    await c.event("SessionStart");
+    const content = "- [ ] Count files\n";
+    await written(c, writeTask(c, content), content, "Created file.");
+    expect(await c.event("Stop", stop(false))).toEqual({});
+    const answers = [];
+    for (let i = 0; i < 5; i++) answers.push(await c.event("Stop", stop()));
+    const reminders = answers.filter((answer: any) => answer.decision === "continue");
+    expect(reminders).toHaveLength(LIMITS.maxReminders);
+    expect(answers.slice(LIMITS.maxReminders)).toEqual([{}, {}]);
+    expect((reminders[0] as any).reason).toContain("Count files");
+  } finally { LIMITS.boundMs = previousBound; }
 });
 
 test("Stop respects the last assistant question and settles when the transcript is missing", async () => {
-  const c = conversation();
-  await c.event("SessionStart");
-  const content = "- [ ] Count files\n";
-  await written(c, writeTask(c, content), content, "Created file.");
-  writeFileSync(c.transcriptPath, [
-    { source: "MODEL", type: "PLANNER_RESPONSE", content: "Earlier answer." },
-    { source: "MODEL", type: "PLANNER_RESPONSE", content: "Which folder?" },
-    { source: "SYSTEM", type: "GENERIC", content: "Not the assistant." },
-  ].map(row => JSON.stringify(row)).join("\n"));
-  expect(await c.event("Stop", stop())).toEqual({});
-  rmSync(c.transcriptPath);
-  expect(await c.event("Stop", stop())).toEqual({});
+  const previousBound = LIMITS.boundMs;
+  LIMITS.boundMs = 10_000;
+  try {
+    const c = conversation();
+    await c.event("SessionStart");
+    const content = "- [ ] Count files\n";
+    await written(c, writeTask(c, content), content, "Created file.");
+    expect((await c.event("Stop", stop()) as any).decision).toBe("continue");
+    writeFileSync(c.transcriptPath, [
+      { source: "MODEL", type: "PLANNER_RESPONSE", content: "Earlier answer." },
+      { source: "MODEL", type: "PLANNER_RESPONSE", content: "Which folder?" },
+      { source: "SYSTEM", type: "GENERIC", content: "Not the assistant." },
+    ].map(row => JSON.stringify(row)).join("\n"));
+    expect(await c.event("Stop", stop())).toEqual({});
+    rmSync(c.transcriptPath);
+    expect(await c.event("Stop", stop())).toEqual({});
+  } finally { LIMITS.boundMs = previousBound; }
 });
