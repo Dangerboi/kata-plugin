@@ -82,9 +82,8 @@ esac
     setRequest("Plan request");
     due(); expect(run(plan)).toContain("Plan request");
     setRequest("Stop request");
-    due(); const result = JSON.parse(run(stop));
-    expect(result.systemMessage).toContain("Stop request");
-    expect(result.hookSpecificOutput).toBeUndefined();
+    due(); expect(run(stop)).toBe("");
+    due(); expect(run(bash)).toContain("Stop request");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -124,6 +123,23 @@ test("Codex announces an emptied inbox once on polls even after an empty prompt"
     expect(f.state().inboxes.lead.delivered).toBe(delivered);
     due(); expect(f.run(bash).stdout).toContain("Kata inbox: empty now; the earlier requests need no action.");
     due(); expect(f.run(bash).stdout).toBe("");
+  } finally { f.close(); }
+});
+
+test("Codex delivers an emptied inbox after a non-blocking question Stop", () => {
+  const f = planFixture("question-inbox-lead");
+  try {
+    f.env.KATA_AUTHOR = "codex-builder";
+    f.env.KATA_INBOX_USER = "codex-builder/lead";
+    const request = path.join(f.root, "request");
+    writeFileSync(request, JSON.stringify({ kata_api_version: 1, requests: [{ ref: "codextest#one", title: "Inbox item", from: "codex-builder", message: "Pending request" }] }));
+    expect(f.run({ hook_event_name: "UserPromptSubmit", prompt: "Continue" }).stdout).toContain("Pending request");
+    writeFileSync(request, JSON.stringify({ kata_api_version: 1, requests: [] }));
+    const due = () => { const state = f.state(); state.inboxes.lead.polledAt = Date.now() - inboxIntervalMs() - 1000; writeFileSync(path.join(f.root, "session", "question-inbox-lead.json"), JSON.stringify(state)); };
+    due(); f.run({ hook_event_name: "Stop", stop_hook_active: false, last_assistant_message: "Should I wait?" });
+    due();
+    const result = f.run({ hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "true" }, tool_response: "" });
+    expect(JSON.parse(result.stdout).hookSpecificOutput.additionalContext).toContain("Kata inbox: empty now; the earlier requests need no action.");
   } finally { f.close(); }
 });
 

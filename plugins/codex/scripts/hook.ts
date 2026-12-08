@@ -241,25 +241,22 @@ async function run() {
 
   if (name === "Stop") {
     if (event.stop_hook_active === true) {
-      await withCore(event, async (core, ctx, state) => {
-        const inbox = await pollInbox(core, ctx, state);
-        if (inbox) process.stdout.write(JSON.stringify({ systemMessage: inbox }));
+      await withCore(event, async (core, ctx) => {
         await core.session.settle(ctx);
       });
       return;
     }
     await withCore(event, async (core, ctx, state, save) => {
-      const inbox = await pollInbox(core, ctx, state);
-      const output = (reminder?: string) => {
-        if (inbox || reminder) process.stdout.write(JSON.stringify({ ...(reminder ? { decision: "block", reason: [codexWording(reminder), inbox].filter(Boolean).join("\n\n") } : {}), ...(inbox ? { systemMessage: inbox } : {}) }));
-      };
       // Codex starts a child right after its spawn's result, before the lead's turn ends, so a call still waiting here is stale and would hold its item.
       state.calls = [];
       const last = String(event.last_assistant_message ?? "");
-      if (last.trim().endsWith("?")) { state.stopAttempts = 0; state.stopProgressed = true; await core.session.settle(ctx); output(); await save(); return; }
-      if ((state.stopAttempts ?? 0) >= 3 || state.stopProgressed === false) { await core.session.settle(ctx); output(); await save(); return; }
+      if (last.trim().endsWith("?")) { state.stopAttempts = 0; state.stopProgressed = true; await core.session.settle(ctx); await save(); return; }
+      if ((state.stopAttempts ?? 0) >= 3 || state.stopProgressed === false) { await core.session.settle(ctx); await save(); return; }
       const reminder = await core.session.stop(ctx, assistantMessage(last));
-      output(reminder);
+      if (reminder) {
+        const inbox = await pollInbox(core, ctx, state);
+        process.stdout.write(JSON.stringify({ decision: "block", reason: [codexWording(reminder), inbox].filter(Boolean).join("\n\n"), ...(inbox ? { systemMessage: inbox } : {}) }));
+      }
       if (reminder) { state.stopAttempts = (state.stopAttempts ?? 0) + 1; state.stopProgressed = false; }
       else { state.stopAttempts = 0; state.stopProgressed = true; await core.session.settle(ctx); }
       await save();
