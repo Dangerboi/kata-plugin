@@ -1,5 +1,5 @@
 import { NO_JOB } from "./kata-cli";
-import { debugTo, waitAtMost } from "./platform";
+import { debugTo, switchValue, waitAtMost } from "./platform";
 import { nodePlatform, spawnDetached } from "./node-host";
 import { createKataCore, todoText, type Job, type KataCore, type PlanView } from "./kata-core";
 import { sessionIdOf, type HostContext, type SavedEntry } from "./host-types";
@@ -115,6 +115,7 @@ export function createLead(deps: LeadDeps): Lead {
 		debugFile: deps.settings.debugFile,
 		env: deps.settings.env,
 		attentionHarness: ATTENTION_HARNESS,
+		sessionInbox: () => switchValue(process.env.KATA_DSH_SESSION_INBOX) !== false ? "dsh" : undefined,
 		autoStart: false,
 		closeParent: "shutdown",
 		wording: WORDING,

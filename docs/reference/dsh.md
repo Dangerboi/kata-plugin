@@ -30,6 +30,8 @@ Options go in the plugin row's `config` in the profile's `cordis.patch.yml`. Eac
 
 dsh starts every child process, the model's shell included, from a copy of its environment without names containing `KEY`, `PASSWORD`, `SECRET` or `TOKEN`, and without `DSH_*`. The plugin's own Kata processes get every `KATA_*` variable dsh was started with back (so `KATA_AUTH_TOKEN` reaches Kata), then the settings Kata reads (`author`, `teammate`). Where the plan lives follows the [oh-my-pi rules](oh-my-pi.md#where-the-plan-lives) with `ref` and `defaultProject` in place of `KATA_REF` and `KATA_DEFAULT_PROJECT`. dsh's `todo_write` has no `ref` or `workspace` parameter: for one session, start dsh with `KATA_REF=<ref>`, or in the other repository's folder.
 
+When `KATA_INBOX_USER` is unset, the lead derives a session inbox once Kata's daemon identifies its actor. Set `KATA_DSH_SESSION_INBOX=off` to disable it. Delegates use the lead's session address for hand-back. Replies to comments use the session teammate, so they reach a derived address only when that teammate matches its name.
+
 ## The `todo_write` tool
 
 dsh's `todo_write` sends the whole list on every call, `todos: [{ content, status }]` with status `pending`, `in_progress` or `completed`, and stores it itself. The plugin does not replace the tool. It reads each call in `tools/pre-execute`, after the rest of dsh's chain allowed it, and makes the list's changes in Kata before the tool runs: an allowed call has changed Kata, and a refused one has changed nothing in Kata or in dsh. Kata's reply is added to the tool's result. A list dsh will reject itself (a malformed item, blank or repeated content) is left to dsh and writes nothing to Kata.
@@ -72,6 +74,8 @@ A delegate is a subagent the lead's `subagent` tool starts. The plugin matches t
 | `subagent/end` | Ends the delegate: `completed` and `aborted` stop reasons as they are, any other as `failed`. Its report is its last `send_message` to the lead, else its last assistant text. |
 
 A subagent from an external provider (`local: false`) runs its tools outside dsh's pipeline and is never bound. At the lead's turn end the core settles each delegate as for omp: a delegate that closed its issue returns it to the lead, one that ran no tool is rolled back, and one that left its issue open comments, flags it and hands it back with the `needs-review` label.
+
+A `Kata task: <title>` line in a subagent prompt creates or reuses a plan item and assigns it to that subagent when the lead has a plan.
 
 ## Shell
 

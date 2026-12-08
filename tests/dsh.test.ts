@@ -72,6 +72,15 @@ test("apply registers /kata with an input hint and the contract as a system-prom
 	expect(status.text).toContain("plugin");
 });
 
+test("a command registration failure does not prevent the plugin from loading", async () => {
+	const host = dshHost({ cwd, config: { executable: wrapper } });
+	host.ctx.commands.register = () => { throw new Error("command unavailable"); };
+	hosts.push(host);
+	await host.start(dsh);
+	await host.createLead(`session-${unique()}`);
+	expect(host.sections.map(section => section.name)).toContain("kata:contract");
+});
+
 test("a contract: false row leaves Kata's contract out and keeps the todo_write rules", async () => {
 	const { host, id } = await startLead({ contract: false });
 	expect(host.system(id)).toStartWith("Your todo_write list is mirrored into Kata");
@@ -89,6 +98,25 @@ test("Kata's attention hook is told a harness it accepts, never dsh", async () =
 	expect(attention.length).toBeGreaterThan(0);
 	expect(attention.every(call => call.startsWith(`agent-hook attention-native pi `))).toBe(true);
 	expect(attention.some(call => call.includes(`--session ${id}`))).toBe(true);
+});
+
+test("a lead derives a session inbox from a daemon-confirmed actor, unless switched off", async () => {
+	const confirmed = path.join(store.scratch, "dsh-confirmed-kata.sh");
+	writeFileSync(confirmed, `#!/bin/bash\nif [ "$1" = whoami ]; then echo '{"actor":"${AUTHOR}","source":"daemon"}'; else exec "${binary}" "$@"; fi\n`);
+	chmodSync(confirmed, 0o755);
+	const previous = process.env.KATA_DSH_SESSION_INBOX;
+	try {
+		delete process.env.KATA_DSH_SESSION_INBOX;
+		const enabled = await startLead({ executable: confirmed });
+		const result = await enabled.host.callTool(enabled.id, "todo_write", todos(["Inbox work", "pending"]));
+		expect(result.text).toMatch(/this session's Kata inbox is dsh-builder\/dsh-[^ ;]+/);
+		process.env.KATA_DSH_SESSION_INBOX = "off";
+		const disabled = await startLead({ executable: confirmed });
+		const off = await disabled.host.callTool(disabled.id, "todo_write", todos(["Other work", "pending"]));
+		expect(off.text).not.toContain("this session's Kata inbox is");
+	} finally {
+		if (previous === undefined) delete process.env.KATA_DSH_SESSION_INBOX; else process.env.KATA_DSH_SESSION_INBOX = previous;
+	}
 });
 
 test("the first todo_write creates the automatic parent and its tasks, and the result names them", async () => {
@@ -179,6 +207,26 @@ test("two subagents started together bind to their own items by name", async () 
 	const b = await host.spawnSubagent(id, { prompt: 'Work the plan item "Echo beta".', description: "Echo beta", name: "beta-runner" });
 	expect((await host.step(a.childId!))[0]).toContain(qref(alpha));
 	expect((await host.step(b.childId!))[0]).toContain(qref(beta));
+});
+
+test("a repeated catalog name cannot bind a second child to an ambiguous name", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["First item", "pending"], ["Second item", "pending"]));
+	const [task] = (await planOf(id)).children;
+	const first = await host.spawnSubagent(id, { prompt: 'Work "First item".', description: "First item", name: "reused" });
+	expect((await host.step(first.childId!))[0]).toContain(qref(task));
+	const second = await host.spawnSubagent(id, { prompt: 'Work "Second item".', description: "Second item", name: "reused" });
+	expect(await host.step(second.childId!)).toEqual([]);
+});
+
+test("a Kata task line creates and assigns a plan item for a subagent", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Existing work", "pending"]));
+	const { childId, denied } = await host.spawnSubagent(id, { prompt: "Kata task: Inspect the parser", description: "Inspect parser", name: "inspector" });
+	expect(denied).toBeUndefined();
+	const task = (await planOf(id)).children.find((item: any) => item.title === "Inspect the parser");
+	expect(task).toBeDefined();
+	expect((await host.step(childId!))[0]).toContain(qref(task));
 });
 
 test("a subagent's Kata command without its teammate is refused with the exact command, which then runs", async () => {

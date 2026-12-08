@@ -267,11 +267,11 @@ export async function apply(ctx: any, config: Record<string, unknown> | undefine
 	}
 
 	// A lead's `subagent` call returned the child's name; dsh's catalog event on the lead's session, which comes before the
-	// result, names the child with it. A name more than one unbound child has binds none: the child runs untracked.
+	// result, names the child with it. A name more than one catalog entry has binds none: the child runs untracked.
 	async function bind(lead: Lead, call: string, spawn: Spawn | undefined, childName: string | undefined) {
-		const entries = (catalog.get(lead.id) ?? []).filter(entry => entry.name === childName && !entry.bound);
+		const entries = (catalog.get(lead.id) ?? []).filter(entry => entry.name === childName);
 		try {
-			if (spawn && entries.length === 1) {
+			if (spawn && entries.length === 1 && !entries[0].bound) {
 				entries[0].bound = true;
 				await lead.began(entries[0].childId, { text: spawn.text, name: childName, description: spawn.description, call });
 			}
@@ -321,7 +321,7 @@ export async function apply(ctx: any, config: Record<string, unknown> | undefine
 	}, () => undefined));
 
 	// `/kata` (`/kata status`, `/kata inbox`) in the main session.
-	ctx.commands.register({
+	try { ctx.commands.register({
 		name: "kata",
 		description: KATA_DESCRIPTION,
 		input: { hint: "status | inbox" },
@@ -335,5 +335,5 @@ export async function apply(ctx: any, config: Record<string, unknown> | undefine
 			if (error !== undefined) { debug(error); return { kind: "error", text }; }
 			return { kind: "success", text };
 		},
-	});
+	}); } catch (error) { debug(error); }
 }
