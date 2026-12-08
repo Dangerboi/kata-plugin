@@ -1,7 +1,7 @@
 // Kata's ref grammar: qualified refs, short ids, and the helpers every core module reads them with.
 
 // One character of a Kata id: lowercase Crockford base32 (no i, l, o, u).
-const ID_CHAR = "[0-9a-hjkmnp-tv-z]";
+export const ID_CHAR = "[0-9a-hjkmnp-tv-z]";
 // Kata's qualified ref `<project>#<short_id>`. A short_id is 4 to 26 id
 // characters; a project name is one token of word characters, dots and
 // dashes (Kata allows more, but a token that can be told apart in prose
