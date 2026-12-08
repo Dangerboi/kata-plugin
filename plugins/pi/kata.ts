@@ -21,7 +21,7 @@ const NAMESPACE = "pi";
 // A pi child's `Kata task:` line makes no item (its core reads the lead's plan, not its own), so a refusal offers no such line.
 const PI_WORDING = { ...TODO_WORDING, ownItem: undefined };
 // The version `/kata status` reports; the package manifest's, which tests/packaging.test.ts keeps equal.
-const PLUGIN_VERSION = "3.5.0";
+const PLUGIN_VERSION = "3.6.0";
 const DELEGATE_ENTRY = entryName(NAMESPACE, "delegate");
 const SELF = fileURLToPath(import.meta.url);
 
