@@ -10,6 +10,7 @@ export const WORDING: ToolWording = {
 	leftOut: "Send the list again with these items in it; to drop one, close its issue as wontfix in your shell first.",
 	retryTakeover: "ask the user to free the task's claim in Kata, then send the list again",
 	takeOverFirst: "ask the user to free the task's claim in Kata",
+	ownItem: `give this work its own item with a "Kata task: <title>" line`,
 	// The lead's `kata claim` in its shell is not read as the plan parent here: KATA_REF names it.
 	feedsClaims: false,
 	planUnder: ticket => `start a dsh session with KATA_REF=${ticket}`,

@@ -265,7 +265,7 @@ test("a spawn the plan refuses is denied before dsh starts a child", async () =>
 	await host.callTool(id, "todo_write", todos(["Once only", "pending"]));
 	expect((await host.spawnSubagent(id, { prompt: 'Work the plan item "Once only".', description: "Once only", name: "first" })).denied).toBeUndefined();
 	const again = await host.spawnSubagent(id, { prompt: 'Work the plan item "Once only".', description: "Once only", name: "second" });
-	expect(again.denied).toBeTruthy();
+	expect(again.denied).toContain("Kata task: <title>");
 });
 
 test("a resumed session restores its plan and restarts attention", async () => {
