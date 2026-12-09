@@ -14,7 +14,7 @@ import { delegateWhere } from "./core/kata-toml";
 import { LIMITS } from "./core/limits";
 import type { NativePhase, NativeStatus } from "./core/native-mirror";
 import { execKata, exportTranscriptSession, nodePlatform } from "./core/node-host";
-import { NATIVE_WORDING, type ToolWording } from "./core/wording";
+import { closeCommand, NATIVE_WORDING, type ToolWording } from "./core/wording";
 
 // Antigravity (agy) runs this file once per hook event, as its own process. Each run loads what the core saved for the
 // root conversation, runs the core for the event, and saves it again: the core owns the plan mirror, its parent, delegate
@@ -22,6 +22,16 @@ import { NATIVE_WORDING, type ToolWording } from "./core/wording";
 
 export const PLUGIN_VERSION = "0.1.0";
 const NAMESPACE = "antigravity";
+
+// agy abandons a hook that runs past about 30 s and runs the tool as if no hook had answered. An event gets this long in all: past it
+// the answer is the one that lets the tool run (`ask`; `{}` for any other event) and the process ends, whatever Kata is still doing.
+// A lock wait stays under it, so an event queued behind a slow one is answered by its own turn, not abandoned with it.
+export const HOOK_BUDGET_MS = 20_000;
+const LOCK_WAIT_MS = 16_000;
+// A conversation with no event for this long was left and resumed (agy sends no SessionStart for a resume): Kata's hook is read again.
+export const RESUME_GAP_MS = 10 * 60_000;
+// An unreadable Kata hook status is tried again no sooner than this.
+const HOOK_RETRY_MS = 60_000;
 
 export type HookEvent = Record<string, any>;
 export type HookResult = Record<string, unknown>;
@@ -143,9 +153,11 @@ export const agyText = (text: string) => REPLACEMENTS.reduce((out, [from, to]) =
 // `mirrored`: the lead's task.md list as the plugin last mirrored it, which a write's gate compares with (the file on disk may have changed through the shell).
 // `spawns`: each lead spawn between its PreToolUse and PostToolUse, by call id: when it started and the prompt it reserved, which the
 // next event's process replays into core so a parallel spawn of the same item is refused.
-// `hookChecked`: the lead's first event read whether Kata's contract hook is installed, and queued the missing-hook notice if it is not.
+// `told`: each prompt section by `<conversation>:<section>`, as last injected, so a section is injected again only when it changed.
+// `seen`: when the last event of any conversation of this root ran. `hookRead`: when Kata's contract hook status was last read conclusively
+// (cleared after `RESUME_GAP_MS` without an event), `hookTried` the last attempt, `hookNotice` the missing-hook line owed to the lead's next injected step.
 type Spawn = { at: number; prompt?: string };
-type State = { entries: SavedEntry[]; delegates: DelegateRecord[]; told: Record<string, string>; reminders: number; mirrored?: NativePhase[]; pending: string[]; spawns: Record<string, Spawn>; hookChecked?: boolean };
+type State = { entries: SavedEntry[]; delegates: DelegateRecord[]; told: Record<string, string>; reminders: number; mirrored?: NativePhase[]; pending: string[]; spawns: Record<string, Spawn>; seen?: number; hookRead?: number; hookTried?: number; hookNotice?: string };
 
 const SPAWN_TTL = 3_000;
 
@@ -158,7 +170,7 @@ async function load(id: string): Promise<State> {
 	const raw = await readFile(fileOf(id), "utf8").catch(error => { if (error.code === "ENOENT") return "{}"; throw error; });
 	const saved = JSON.parse(raw);
 	if (typeof saved.version === "number" && saved.version > 1) throw new Error("Antigravity state was written by a newer plugin.");
-	return { entries: saved.entries ?? [], delegates: saved.delegates ?? [], told: saved.told ?? {}, reminders: saved.reminders ?? 0, mirrored: saved.mirrored, pending: saved.pending ?? [], spawns: saved.spawns ?? {}, hookChecked: saved.hookChecked };
+	return { entries: saved.entries ?? [], delegates: saved.delegates ?? [], told: saved.told ?? {}, reminders: saved.reminders ?? 0, mirrored: saved.mirrored, pending: saved.pending ?? [], spawns: saved.spawns ?? {}, seen: saved.seen, hookRead: saved.hookRead, hookTried: saved.hookTried, hookNotice: saved.hookNotice };
 }
 
 async function save(id: string, state: State): Promise<void> {
@@ -174,7 +186,7 @@ const running = (pid: number) => { try { process.kill(pid, 0); return true; } ca
 async function locked<T>(id: string, run: () => Promise<T>): Promise<T> {
 	await mkdir(dataRoot(), { recursive: true });
 	const lock = `${fileOf(id)}.lock`, owner = path.join(lock, "owner"), token = `${process.pid}:${Math.random().toString(36).slice(2)}`;
-	const deadline = Date.now() + 8_000;
+	const deadline = Date.now() + LOCK_WAIT_MS;
 	for (;;) {
 		let made = false;
 		try { await mkdir(lock); made = true; }
@@ -217,7 +229,7 @@ async function awaitSpawn(event: HookEvent, id: string): Promise<void> {
 
 // The core for one event: the lead's, or the delegate core of a child conversation. Its entries and delegate records are
 // saved when the event is done.
-async function withCore<T>(event: HookEvent, fn: (run: Run) => Promise<T>): Promise<T> {
+async function withCore<T>(event: HookEvent, deadline: number, fn: (run: Run) => Promise<T>): Promise<T> {
 	const id = String(event.conversationId || rootOf(event));
 	exportTranscriptSession(NAMESPACE, id);
 	await awaitSpawn(event, id);
@@ -243,16 +255,27 @@ async function withCore<T>(event: HookEvent, fn: (run: Run) => Promise<T>): Prom
 		ctx.ui = { notify: message => state.pending.push(message) };
 		const core = child ? root.delegate(child) : root;
 		await core.session.start(ctx, { wait: 2_000 }).catch(() => undefined);
-		// SessionStart does not fire when a conversation is resumed, so the lead's first event of any kind is where the hook is checked, once.
-		if (!child && !state.hookChecked) {
-			state.hookChecked = true;
+		// Kata's contract hook is read at the lead's first event, and again at the first one after the conversation sat idle (a resume has no
+		// SessionStart). Only a hook that is plainly not installed is reported: a status that could not be read is tried again later.
+		const now = Date.now();
+		if (state.seen !== undefined && now - state.seen > RESUME_GAP_MS) state.hookRead = state.hookTried = undefined;
+		state.seen = now;
+		if (!child && state.hookRead === undefined && (state.hookTried === undefined || now - state.hookTried > HOOK_RETRY_MS)) {
+			state.hookTried = now;
 			const hook = await root.session.agentHook(ctx, NAMESPACE).catch(() => undefined);
-			if (hook && hook.kind !== "hook") state.pending.push(`Kata's contract hook for Antigravity is missing: ${hookText(hook, NAMESPACE)}.`);
+			if (hook && hook.kind !== "unknown") {
+				state.hookRead = now;
+				state.hookNotice = hook.kind === "none" ? `Kata's contract hook for Antigravity is missing: ${hookText(hook, NAMESPACE)}.` : undefined;
+			}
 		}
 		try { return await fn({ core, root, ctx, state, rootId, child }); }
 		finally {
-			// The process ends with the event: the work the core queued for it (a delegate's claim, a close) finishes first.
-			await Promise.all([...new Set([root, core])].map(each => each.todo.batch(ctx, async () => {}))).catch(() => undefined);
+			// The process ends with the event: the work the core queued for it (a delegate's claim, a close) finishes first, within the budget.
+			// It ends with the budget, not with a Kata that is still answering.
+			const drained = Promise.all([...new Set([root, core])].map(each => each.todo.batch(ctx, async () => {}))).catch(() => undefined);
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			await Promise.race([drained, new Promise(resolve => { timer = setTimeout(resolve, Math.max(0, deadline - 1_000 - Date.now())); })]);
+			clearTimeout(timer);
 			await log.flush();
 			state.entries = log.entries;
 			state.delegates = [...records.values()];
@@ -272,7 +295,7 @@ async function openTicket(items: { content: string; status: NativeStatus }[], be
 	for (const ref of tickets) {
 		if (items.some(item => item.status !== "completed" && itemTicket(item.content)?.ref === ref)) continue;
 		const shown = await kata.show(NO_JOB, ref, cwdOf(event), { timeout: LIMITS.antigravityShowMs }).catch(() => undefined);
-		if (shown?.issue.status === "open") return `The last open item of ticket ${ref} cannot be ticked while the ticket is open. Close it first with kata close ${ref} --done and evidence.`;
+		if (shown?.issue.status === "open") return `The last open item of ticket ${ref} cannot be ticked while the ticket is open. Close it first: ${closeCommand(ref)}.`;
 	}
 }
 
@@ -374,11 +397,22 @@ async function preInvocation({ core, root, ctx, state, child }: Run, event: Hook
 	const { sections } = await core.session.beforePrompt(ctx, { contract: false, inbox: true });
 	const notice = child ? "" : await core.todo.view(ctx);
 	const pending = child ? [] : state.pending.splice(0);
-	const text = [sections.assignment, sections.inbox, sections.todoRules && agyText(sections.todoRules), sections.plan, notice && agyText(notice)].filter(Boolean).join("\n\n");
 	const id = String(event.conversationId);
-	if (!pending.length && (!text || state.told[id] === text)) return {};
-	state.told[id] = text;
-	return { injectSteps: [{ systemMessage: { systemMessage: [...pending, text].filter(Boolean).join("\n\n") } }] };
+	// Each section is injected when it changed since it was last injected, so the rules, which never change, go in once.
+	const changed = (name: string, text: string | undefined) => {
+		const key = `${id}:${name}`;
+		if (!text || state.told[key] === text) return "";
+		state.told[key] = text;
+		return text;
+	};
+	const hook = child || !state.hookNotice ? "" : state.hookNotice;
+	if (hook) state.hookNotice = undefined;
+	const text = [
+		changed("assignment", sections.assignment), changed("inbox", sections.inbox), changed("rules", sections.todoRules && agyText(sections.todoRules)),
+		changed("plan", sections.plan), changed("notice", notice && agyText(notice)),
+	].filter(Boolean);
+	const message = [...pending, ...text, hook].filter(Boolean).join("\n\n");
+	return message ? { injectSteps: [{ systemMessage: { systemMessage: message } }] } : {};
 }
 
 async function onStop({ core, root, ctx, state, child }: Run, event: HookEvent): Promise<HookResult> {
@@ -401,15 +435,23 @@ async function onStop({ core, root, ctx, state, child }: Run, event: HookEvent):
 	return { decision: "continue", reason: agyText(reminder).replace(/\(reminder \d+\//, `(reminder ${state.reminders}/`) };
 }
 
-export async function handle(event: HookEvent): Promise<HookResult> {
+const dispatch = (event: HookEvent, deadline: number): Promise<HookResult> => {
 	switch (event.hookEventName) {
-		case "SessionStart": return withCore(event, async () => ({}));
-		case "PreInvocation": return withCore(event, run => preInvocation(run, event));
-		case "PreToolUse": return withCore(event, run => preToolUse(run, event));
-		case "PostToolUse": return withCore(event, async run => { await postToolUse(run, event); return {}; });
-		case "Stop": return withCore(event, run => onStop(run, event));
-		default: return {};
+		case "SessionStart": return withCore(event, deadline, async () => ({}));
+		case "PreInvocation": return withCore(event, deadline, run => preInvocation(run, event));
+		case "PreToolUse": return withCore(event, deadline, run => preToolUse(run, event));
+		case "PostToolUse": return withCore(event, deadline, async run => { await postToolUse(run, event); return {}; });
+		case "Stop": return withCore(event, deadline, run => onStop(run, event));
+		default: return Promise.resolve({});
 	}
+};
+
+export async function handle(event: HookEvent): Promise<HookResult> {
+	const work = dispatch(event, Date.now() + HOOK_BUDGET_MS);
+	work.catch(() => undefined);
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const late = new Promise<HookResult>(resolve => { timer = setTimeout(() => resolve(event.hookEventName === "PreToolUse" ? ASK : {}), HOOK_BUDGET_MS); });
+	try { return await Promise.race([work, late]); } finally { clearTimeout(timer); }
 }
 
 const realPath = (value: string) => { try { return realpathSync(value); } catch { return path.resolve(value); } };
@@ -422,6 +464,7 @@ if (process.argv[1] && realPath(fileURLToPath(import.meta.url)) === realPath(pro
 		try { answer = await handle(JSON.parse(input)); }
 		// A hook failure never blocks the agent: a tool call goes ahead untracked.
 		catch { answer = /"hookEventName"\s*:\s*"PreToolUse"/.test(input) ? ASK : {}; }
-		process.stdout.write(JSON.stringify(answer));
+		// Work a late answer left running (a Kata that never replied) ends with the process.
+		process.stdout.write(JSON.stringify(answer), () => process.exit(0));
 	});
 }

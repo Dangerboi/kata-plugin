@@ -49,7 +49,7 @@ KATA_TEST_EXECUTABLE=/absolute/path/to/guarded-kata bun run test:changed main   
 
 `test:changed` is for the edit loop. It runs `bun test --changed`, which keeps only the test files whose imports reach a file git reports as changed: staged, unstaged and untracked files, plus commits since the ref when one is given. It cannot see what the tests reach without an import, so run `bun run test` before committing or closing a ticket. It misses:
 
-- a `core/` edit until `bun run build:plugins` has refreshed the vendored copies the adapter tests import;
+- a `core/` edit until `bun run build:plugins` has refreshed the vendored copies the adapter tests import (it also rebuilds `plugins/antigravity/hook.mjs`, which CI compares byte for byte with a build by the Bun version `.github/actions/setup-kata/action.yml` installs; `bun run build:antigravity` builds it with that version through `npx bun@<version>` when the local Bun differs, and `bun run check:antigravity` checks it the same way);
 - files a test reads from disk, such as the manifests and changelog `packaging.test.ts` checks;
 - `tests/revision-conformance.ts`, which runs outside `bun test`;
 - a new Kata binary, which changes no file but is what most suites test.

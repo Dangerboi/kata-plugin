@@ -15,7 +15,7 @@
 #### Prompts and guards
 
 - Inject the plan rules, the plan, the inbox and a subagent's assignment at model invocations, and remind the lead of open items when it stops idle.
-- Say once per conversation, in the first step the plugin injects, when Kata's contract hook for Antigravity is missing (Kata 0.25.0 or later supplies it), and answer a tick of a ticket item `ask` when `kata show` does not answer within 10 seconds, because agy abandons a hook after about 30.
+- Say, in the last line of the first step the plugin injects, when Kata's contract hook for Antigravity is missing (Kata 0.25.0 or later supplies it), and read it again when a conversation resumes after 10 idle minutes. Inject each prompt section only when it changed, and answer within 20 seconds, because agy abandons a hook after about 30: a `kata show` that does not answer in 10 seconds leaves a tick of a ticket item to `ask`.
 - Refuse Kata refs in Git messages and repository writes, record the conversation on `kata close`, and read a shell command's exit code from its result.
 
 [Unreleased]: https://github.com/Dangerboi/kata-plugin/commits/main/plugins/antigravity

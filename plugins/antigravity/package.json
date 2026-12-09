@@ -4,8 +4,5 @@
   "description": "Kata tracking for Antigravity CLI",
   "type": "module",
   "license": "MIT",
-  "private": true,
-  "scripts": {
-    "build": "bun build hook.ts --target node --format esm --outfile hook.mjs"
-  }
+  "private": true
 }

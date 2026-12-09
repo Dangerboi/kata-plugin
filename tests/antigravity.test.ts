@@ -615,25 +615,96 @@ test("a Kata that is too slow to check a ticket item is no refusal: the tick is 
   expect(((await editTask(c, edit).pre()) as any).decision).toBe("deny");
 });
 
-test("the lead is told once, at its first event, that Kata's contract hook is missing", async () => {
-  const status = (contract: boolean) => `printf '{"harnesses":[{"harness":"antigravity","configured":{"contract":${contract}}}]}'\nexit 0`;
+const hookStatus = (contract: boolean) => `printf '{"harnesses":[{"harness":"antigravity","configured":{"contract":${contract}}}]}'\nexit 0`;
+const MISSING = "Kata's contract hook for Antigravity is missing: none — run kata agent-hook install antigravity.";
+const injected = (answer: any): string => answer.injectSteps?.[0]?.systemMessage?.systemMessage ?? "";
+const edited = (id: string, change: (state: any) => void) => {
+  const file = path.join(data, `${id}.json`), state = JSON.parse(readFileSync(file, "utf8"));
+  change(state);
+  writeFileSync(file, JSON.stringify(state));
+};
+
+test("the lead is told once, at its first event, that Kata's contract hook is missing, after the rest of the step", async () => {
   const missing = conversation();
-  await withKata(wrapKata("hook-missing.sh", "agent-hook", status(false)), async () => {
+  await withKata(wrapKata("hook-missing.sh", "agent-hook", hookStatus(false)), async () => {
     // A resumed conversation has no SessionStart: the first event of any kind checks.
     await missing.tool("run_command", { CommandLine: "echo hi" }).pre();
-    const first = await missing.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 }) as any;
-    expect(first.injectSteps[0].systemMessage.systemMessage).toContain("Kata's contract hook for Antigravity is missing: none — run kata agent-hook install antigravity.");
-    const second = await missing.event("PreInvocation", { initialNumSteps: 1, invocationNum: 1 }) as any;
-    expect(JSON.stringify(second)).not.toContain("contract hook");
-    expect(savedOf(missing.id).hookChecked).toBe(true);
+    const content = "- [ ] Count files\n";
+    await written(missing, writeTask(missing, content), content, "Created file.");
+    const first = injected(await missing.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 }));
+    expect(first).toContain("Count files");
+    expect(first.endsWith(MISSING)).toBe(true);
+    expect(injected(await missing.event("PreInvocation", { initialNumSteps: 1, invocationNum: 1 }))).not.toContain("contract hook");
   });
   const installed = conversation();
-  await withKata(wrapKata("hook-installed.sh", "agent-hook", status(true)), async () => {
+  await withKata(wrapKata("hook-installed.sh", "agent-hook", hookStatus(true)), async () => {
     await installed.event("SessionStart");
-    const first = await installed.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 }) as any;
-    expect(first.injectSteps[0].systemMessage.systemMessage).not.toContain("contract hook");
+    const content = "- [ ] Count files\n";
+    await written(installed, writeTask(installed, content), content, "Created file.");
+    expect(injected(await installed.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 }))).not.toContain("contract hook");
   });
 });
+
+test("a status Kata could not give is no missing hook and is read again later", async () => {
+  const c = conversation();
+  await withKata(wrapKata("hook-broken.sh", "agent-hook", "echo not json\nexit 0"), async () => {
+    await c.event("SessionStart");
+    const content = "- [ ] Count files\n";
+    await written(c, writeTask(c, content), content, "Created file.");
+    expect(injected(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 }))).not.toContain("contract hook");
+    expect(savedOf(c.id).hookRead).toBeUndefined();
+    // Not read again at once, so a broken status costs one read a minute, not one per event.
+    const tried = savedOf(c.id).hookTried;
+    await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 1 });
+    expect(savedOf(c.id).hookTried).toBe(tried);
+  });
+  edited(c.id, state => { state.hookTried -= 120_000; });
+  await withKata(wrapKata("hook-missing-later.sh", "agent-hook", hookStatus(false)), async () => {
+    await c.tool("run_command", { CommandLine: "echo hi" }).pre();
+    expect(injected(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 2 }))).toContain(MISSING);
+  });
+});
+
+test("a conversation resumed after a long idle reads Kata's hook again", async () => {
+  const c = conversation();
+  await withKata(wrapKata("hook-resume-ok.sh", "agent-hook", hookStatus(true)), async () => {
+    await c.event("SessionStart");
+    expect(savedOf(c.id).hookRead).toBeDefined();
+  });
+  await withKata(wrapKata("hook-resume-gone.sh", "agent-hook", hookStatus(false)), async () => {
+    // Soon after: the earlier read stands.
+    expect(injected(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 }))).not.toContain("contract hook");
+    edited(c.id, state => { state.seen -= 11 * 60_000; });
+    await c.tool("run_command", { CommandLine: "echo hi" }).pre();
+    expect(injected(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 1 }))).toContain(MISSING);
+  });
+});
+
+test("the plan rules are injected once; a changed plan injects only the plan", async () => {
+  const c = conversation();
+  await c.event("SessionStart");
+  const one = "- [ ] Count files\n";
+  await written(c, writeTask(c, one), one, "Created file.");
+  const first = injected(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 }));
+  expect(first).toContain("is mirrored into Kata");
+  const two = "- [ ] Count files\n- [ ] Write summary\n";
+  await written(c, writeTask(c, two), two, "Created file.");
+  const second = injected(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 1 }));
+  expect(second).toContain("Write summary");
+  expect(second).not.toContain("is mirrored into Kata");
+});
+
+test("a Kata that never answers a ticket tick still gets an answer inside agy's hook limit, and does not hold the lock", async () => {
+  const ticket = (await kata(["create", "Hung ticket", "--force-new", "--json"])).issue;
+  const ref = refOf(ticket), c = conversation();
+  await c.event("SessionStart");
+  const content = `- [ ] ${ref}: fix it\n`;
+  await written(c, writeTask(c, content), content, "Created file.");
+  const started = Date.now();
+  const answer = await withKata(wrapKata("hung-show.sh", "show", "sleep 40"), () => editTask(c, { Target: "- [ ]", Replacement: "- [x]" }).pre());
+  expect(answer).toEqual({ decision: "ask" });
+  expect(Date.now() - started).toBeLessThan(25_000);
+}, 40_000);
 
 test("PreInvocation injects the plan once, as agy's injectSteps array", async () => {
   const c = conversation();

@@ -11757,6 +11757,10 @@ var followers = globalThis[Symbol.for("kata.followers.v1")] ??= (() => {
 // hook.ts
 var PLUGIN_VERSION = "0.1.0";
 var NAMESPACE = "antigravity";
+var HOOK_BUDGET_MS = 20000;
+var LOCK_WAIT_MS = 16000;
+var RESUME_GAP_MS = 10 * 60000;
+var HOOK_RETRY_MS = 60000;
 var ASK = { decision: "ask" };
 var deny = (reason) => ({ decision: "deny", reason });
 var MARKS = { " ": "pending", "/": "in_progress", x: "completed", X: "completed" };
@@ -11880,7 +11884,7 @@ async function load(id) {
   const saved = JSON.parse(raw);
   if (typeof saved.version === "number" && saved.version > 1)
     throw new Error("Antigravity state was written by a newer plugin.");
-  return { entries: saved.entries ?? [], delegates: saved.delegates ?? [], told: saved.told ?? {}, reminders: saved.reminders ?? 0, mirrored: saved.mirrored, pending: saved.pending ?? [], spawns: saved.spawns ?? {}, hookChecked: saved.hookChecked };
+  return { entries: saved.entries ?? [], delegates: saved.delegates ?? [], told: saved.told ?? {}, reminders: saved.reminders ?? 0, mirrored: saved.mirrored, pending: saved.pending ?? [], spawns: saved.spawns ?? {}, seen: saved.seen, hookRead: saved.hookRead, hookTried: saved.hookTried, hookNotice: saved.hookNotice };
 }
 async function save(id, state) {
   const target = fileOf(id), temporary = `${target}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
@@ -11898,7 +11902,7 @@ var running = (pid) => {
 async function locked(id, run) {
   await mkdir(dataRoot(), { recursive: true });
   const lock = `${fileOf(id)}.lock`, owner = path2.join(lock, "owner"), token = `${process.pid}:${Math.random().toString(36).slice(2)}`;
-  const deadline = Date.now() + 8000;
+  const deadline = Date.now() + LOCK_WAIT_MS;
   for (;; ) {
     let made = false;
     try {
@@ -11948,7 +11952,7 @@ async function awaitSpawn(event, id) {
       return;
   }
 }
-async function withCore(event, fn) {
+async function withCore(event, deadline, fn) {
   const id = String(event.conversationId || rootOf(event));
   exportTranscriptSession(NAMESPACE, id);
   await awaitSpawn(event, id);
@@ -11978,20 +11982,31 @@ async function withCore(event, fn) {
     await core.session.start(ctx, { wait: 2000 }).catch(() => {
       return;
     });
-    if (!child && !state.hookChecked) {
-      state.hookChecked = true;
+    const now = Date.now();
+    if (state.seen !== undefined && now - state.seen > RESUME_GAP_MS)
+      state.hookRead = state.hookTried = undefined;
+    state.seen = now;
+    if (!child && state.hookRead === undefined && (state.hookTried === undefined || now - state.hookTried > HOOK_RETRY_MS)) {
+      state.hookTried = now;
       const hook = await root.session.agentHook(ctx, NAMESPACE).catch(() => {
         return;
       });
-      if (hook && hook.kind !== "hook")
-        state.pending.push(`Kata's contract hook for Antigravity is missing: ${hookText(hook, NAMESPACE)}.`);
+      if (hook && hook.kind !== "unknown") {
+        state.hookRead = now;
+        state.hookNotice = hook.kind === "none" ? `Kata's contract hook for Antigravity is missing: ${hookText(hook, NAMESPACE)}.` : undefined;
+      }
     }
     try {
       return await fn({ core, root, ctx, state, rootId, child });
     } finally {
-      await Promise.all([...new Set([root, core])].map((each) => each.todo.batch(ctx, async () => {}))).catch(() => {
+      const drained = Promise.all([...new Set([root, core])].map((each) => each.todo.batch(ctx, async () => {}))).catch(() => {
         return;
       });
+      let timer;
+      await Promise.race([drained, new Promise((resolve) => {
+        timer = setTimeout(resolve, Math.max(0, deadline - 1000 - Date.now()));
+      })]);
+      clearTimeout(timer);
       await log.flush();
       state.entries = log.entries;
       state.delegates = [...records.values()];
@@ -12012,7 +12027,7 @@ async function openTicket(items, before, ctx, event) {
       return;
     });
     if (shown?.issue.status === "open")
-      return `The last open item of ticket ${ref} cannot be ticked while the ticket is open. Close it first with kata close ${ref} --done and evidence.`;
+      return `The last open item of ticket ${ref} cannot be ticked while the ticket is open. Close it first: ${closeCommand(ref)}.`;
   }
 }
 async function reserveSpawn(root, state, call, prompt) {
@@ -12121,16 +12136,28 @@ async function preInvocation({ core, root, ctx, state, child }, event) {
   const { sections } = await core.session.beforePrompt(ctx, { contract: false, inbox: true });
   const notice = child ? "" : await core.todo.view(ctx);
   const pending = child ? [] : state.pending.splice(0);
-  const text = [sections.assignment, sections.inbox, sections.todoRules && agyText(sections.todoRules), sections.plan, notice && agyText(notice)].filter(Boolean).join(`
+  const id = String(event.conversationId);
+  const changed = (name, text) => {
+    const key = `${id}:${name}`;
+    if (!text || state.told[key] === text)
+      return "";
+    state.told[key] = text;
+    return text;
+  };
+  const hook = child || !state.hookNotice ? "" : state.hookNotice;
+  if (hook)
+    state.hookNotice = undefined;
+  const text = [
+    changed("assignment", sections.assignment),
+    changed("inbox", sections.inbox),
+    changed("rules", sections.todoRules && agyText(sections.todoRules)),
+    changed("plan", sections.plan),
+    changed("notice", notice && agyText(notice))
+  ].filter(Boolean);
+  const message = [...pending, ...text, hook].filter(Boolean).join(`
 
 `);
-  const id = String(event.conversationId);
-  if (!pending.length && (!text || state.told[id] === text))
-    return {};
-  state.told[id] = text;
-  return { injectSteps: [{ systemMessage: { systemMessage: [...pending, text].filter(Boolean).join(`
-
-`) } }] };
+  return message ? { injectSteps: [{ systemMessage: { systemMessage: message } }] } : {};
 }
 async function onStop({ core, root, ctx, state, child }, event) {
   if (child) {
@@ -12164,23 +12191,38 @@ async function onStop({ core, root, ctx, state, child }, event) {
   state.reminders++;
   return { decision: "continue", reason: agyText(reminder).replace(/\(reminder \d+\//, `(reminder ${state.reminders}/`) };
 }
-async function handle(event) {
+var dispatch = (event, deadline) => {
   switch (event.hookEventName) {
     case "SessionStart":
-      return withCore(event, async () => ({}));
+      return withCore(event, deadline, async () => ({}));
     case "PreInvocation":
-      return withCore(event, (run) => preInvocation(run, event));
+      return withCore(event, deadline, (run) => preInvocation(run, event));
     case "PreToolUse":
-      return withCore(event, (run) => preToolUse(run, event));
+      return withCore(event, deadline, (run) => preToolUse(run, event));
     case "PostToolUse":
-      return withCore(event, async (run) => {
+      return withCore(event, deadline, async (run) => {
         await postToolUse(run, event);
         return {};
       });
     case "Stop":
-      return withCore(event, (run) => onStop(run, event));
+      return withCore(event, deadline, (run) => onStop(run, event));
     default:
-      return {};
+      return Promise.resolve({});
+  }
+};
+async function handle(event) {
+  const work = dispatch(event, Date.now() + HOOK_BUDGET_MS);
+  work.catch(() => {
+    return;
+  });
+  let timer;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(event.hookEventName === "PreToolUse" ? ASK : {}), HOOK_BUDGET_MS);
+  });
+  try {
+    return await Promise.race([work, late]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 var realPath = (value) => {
@@ -12201,12 +12243,14 @@ if (process.argv[1] && realPath(fileURLToPath(import.meta.url)) === realPath(pro
     } catch {
       answer = /"hookEventName"\s*:\s*"PreToolUse"/.test(input) ? ASK : {};
     }
-    process.stdout.write(JSON.stringify(answer));
+    process.stdout.write(JSON.stringify(answer), () => process.exit(0));
   });
 }
 export {
+  HOOK_BUDGET_MS,
   PLUGIN_VERSION,
   REPLACEMENTS,
+  RESUME_GAP_MS,
   WORDING,
   agyText,
   applyEdit,
