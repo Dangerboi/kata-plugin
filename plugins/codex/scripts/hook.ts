@@ -1,6 +1,6 @@
-import { assistantMessage, codexSpawnText, SPAWN_PHASE, trackFreeSpawns, PLAN_UPDATED, inboxIntervalMs, bindsOrCloses, CALL_KEEP_MS, hookLeft, hookRanOut, hookSignal, keepServers, pruneSessions, learnedServers, outgoing, planChange, changed, forget, recordHook, withCore, type CodexEvent, type CodexPlan, type CodexCall, type CodexState } from "./codex-runtime";
+import { assistantMessage, codexSpawnText, SPAWN_PHASE, trackFreeSpawns, PLAN_UPDATED, inboxIntervalMs, bindsOrCloses, CALL_KEEP_MS, atDeadline, hookLeft, hookSignal, notes, keepServers, pruneSessions, learnedServers, outgoing, planChange, changed, forget, recordHook, withCore, type CodexEvent, type CodexPlan, type CodexCall, type CodexState } from "./codex-runtime";
 import { todoRules } from "./codex-wording";
-import { configPath, updatePlanEnabled } from "./codex-config";
+import { updatePlanEnabled } from "./codex-config";
 import { Refusal, teammateFor } from "../core/delegates";
 import type { NativePhase, NativeStatus } from "../core/native-mirror";
 import { NO_JOB } from "../core/kata-cli";
@@ -33,9 +33,10 @@ const deny = (reason: string) => { output = specific("PreToolUse", { permissionD
 const allow = (updatedInput: Record<string, unknown>) => { output = specific("PreToolUse", { permissionDecision: "allow", updatedInput }); };
 const context = (hookEventName: string, text: string) => { if (text.trim()) output = specific(hookEventName, { additionalContext: text }); };
 // Every event that takes output takes a systemMessage (Codex's schemas); SessionEnd takes none, and a delegate's hooks never carry the lead's warnings.
-const flush = () => {
-  if (outgoing.warnings.length) output = { ...output, systemMessage: [output?.systemMessage, ...outgoing.warnings].filter(Boolean).join("\n\n") };
-  if (output) process.stdout.write(JSON.stringify(output));
+const render = (answer: Record<string, unknown> | undefined): string | undefined => {
+  const warnings = outgoing.warnings;
+  const final = warnings.length ? { ...answer, systemMessage: [answer?.systemMessage, ...warnings].filter(Boolean).join("\n\n") } : answer;
+  return final ? JSON.stringify(final) : undefined;
 };
 const inputOf = asObject(event.tool_input);
 const callId = String(event.tool_use_id || "");
@@ -98,9 +99,11 @@ async function promptContext(core: any, ctx: any, state: CodexState, reset = fal
 
 // Without [tools.update_plan] enabled the lead's plan is never mirrored; say so once per session. A delegate is never told.
 async function updatePlanNotice(state: CodexState): Promise<string> {
-  if (agentId || state.notices?.updatePlan || await updatePlanEnabled(process.env, event.cwd || process.cwd()) !== "no") return "";
+  if (agentId || state.notices?.updatePlan) return "";
+  const reading = await updatePlanEnabled(process.env, event.cwd || process.cwd());
+  if (reading.enabled !== "no") return "";
   (state.notices ??= {}).updatePlan = true;
-  return `Kata: update_plan is not enabled in ${configPath()}; plans are not mirrored. Set [tools.update_plan] enabled = true and restart.`;
+  return `Kata: update_plan is not enabled in ${reading.file}; plans are not mirrored. Set [tools.update_plan] enabled = true there and restart.`;
 }
 
 async function pollInbox(core: any, ctx: any, state: CodexState): Promise<string> {
@@ -240,18 +243,15 @@ async function run() {
 
   if (name === "PostToolUse" && mcpVerb(tool)) {
     await withCore(event, async (core, ctx, state) => {
-      // A reply that is not an object (an error as plain text) is text and nothing more: it carries no structure and teaches nothing.
+      // A reply that is not an object is an error as plain text: it carries no structure, so it never shows a server's shape, but a refusal that names `teammate` still teaches.
       const reply = event.tool_response, response = asObject(reply);
       const source = typeof reply === "string"
-        ? { content: [{ type: "text", text: reply }], structuredContent: undefined, isError: false }
+        ? { content: [{ type: "text", text: reply }], structuredContent: undefined, isError: true }
         : { content: response.content, structuredContent: response.structuredContent, isError: response.isError === true };
       // Any caller's result shows what its server answers with.
-      // A text reply (an error, for one) says nothing of the server's shape: it teaches nothing, so a Kata server is never taken for another's by it.
-      if (typeof reply !== "string") {
-        const servers = learnedServers(state);
-        mcpLearn(servers, tool, source);
-        keepServers(state, servers);
-      }
+      const servers = learnedServers(state);
+      mcpLearn(servers, tool, source);
+      keepServers(state, servers);
       await core.tools.result(ctx, { toolName: tool, input: inputOf, ...source });
       state.stopAttempts = 0;
       state.stopProgressed = true;
@@ -334,25 +334,38 @@ async function run() {
 const MCP_WRITES = new Set(["create", "comment", "notify", "close", "claim"]);
 const guarded = () => ["Bash", "apply_patch", "update_plan"].includes(tool) || (!!agentId && MCP_WRITES.has(mcpVerb(tool) ?? ""));
 
-// A queued Kata job must not keep this process alive past what Codex waits for: it ends at its budget whatever is still running.
-setTimeout(() => process.exit(0), hookLeft(name, 100));
-await recordHook(name);
-try {
-  await run();
-  // Out of time with a guarded tool undecided: refuse it, as an error does, rather than let Codex run it unchecked.
-  if (hookRanOut() && name === "PreToolUse" && guarded() && !output) deny("Kata hook ran out of time; retry this operation so repository and delegate guards can run.");
-  flush();
+// The answer slot: before any work starts it holds the fail-safe answer (a guarded tool refused, anything else no answer), and the work only replaces it.
+// There is one deadline timer. Whatever the work is stuck on (the state file, Kata, a lock), it saves what it can, gives up the lock, and prints what stands.
+const failSafe = () => name === "PreToolUse" && guarded()
+  ? specific("PreToolUse", { permissionDecision: "deny", permissionDecisionReason: "Kata hook ran out of time or failed; retry this operation so repository and delegate guards can run." })
+  : undefined;
+let decided = false, finished = false;
+const standing = () => output ?? (decided ? undefined : failSafe());
+
+// Prints the standing answer and ends the process once it has been written: an empty write does not wait for earlier output, so the exit waits on the answer's own write.
+async function finish(late: boolean): Promise<void> {
+  if (finished) return;
+  finished = true;
+  clearTimeout(timer);
+  if (late) {
+    await Promise.race([(async () => { await atDeadline.save?.(); await atDeadline.release?.(); })().catch(() => undefined), new Promise(resolve => setTimeout(resolve, 250))]);
+    notes.push(`kata-codex: the ${name} hook ran out of time; what it had changed was saved, and the Kata work still waiting was left.\n`);
+  }
+  const out = render(standing()), err = notes.join("");
+  const end = () => { if (out) process.stdout.write(out, () => process.exit(0)); else process.exit(0); };
+  if (err) process.stderr.write(err, end); else end();
 }
+const timer = setTimeout(() => { void finish(true); }, hookLeft(name, 600));
+
+await recordHook(name);
+try { await run(); }
 catch (error) {
   const message = error instanceof Error ? error.message : String(error);
-  if (name === "PreToolUse" && guarded()) {
-    deny("Kata hook unavailable; retry this operation so repository and delegate guards can run.");
-    process.stdout.write(JSON.stringify(output));
-  } else if (message.startsWith("Timed out acquiring Codex state lock")) {
+  if (name === "PreToolUse" && guarded()) deny("Kata hook unavailable; retry this operation so repository and delegate guards can run.");
+  else if (message.startsWith("Timed out acquiring Codex state lock")) {
     // Say what this hook did not do, since Kata never sees it.
-    process.stderr.write(`kata-codex: skipped the ${name} hook${tool ? ` for ${tool}` : ""}${agentId ? " of a subagent" : ""}: another hook kept the session state locked for this hook's whole time budget, so Kata did not see it.\n`);
-  } else process.stderr.write(`${message}\n`);
+    notes.push(`kata-codex: skipped the ${name} hook${tool ? ` for ${tool}` : ""}${agentId ? " of a subagent" : ""}: another hook kept the session state locked for this hook's whole time budget, so Kata did not see it.\n`);
+  } else notes.push(`${message}\n`);
 }
-// Everything printed, the process ends: no Kata job still queued keeps it running.
-await new Promise<void>(resolve => process.stdout.write("", () => resolve()));
-process.exit(0);
+decided = true;
+await finish(false);

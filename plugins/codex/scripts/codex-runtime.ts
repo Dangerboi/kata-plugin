@@ -45,8 +45,10 @@ export const hookBudgetMs = (name: string) => name === "SessionEnd" ? 2_500 : 8_
 export const hookLeft = (name: string, reserve = 0): number => Math.max(0, STARTED + hookBudgetMs(name) - reserve - Date.now());
 // Aborts a little before the hook's budget ends, for the core's waits that take a signal.
 export const hookSignal = (name: string): AbortSignal => AbortSignal.timeout(hookLeft(name, 1_200));
-let ranOut = false;
-export const hookRanOut = () => ranOut;
+// What the hook has to say on stderr (Codex shows it); the hook prints it with its answer and exits.
+export const notes: string[] = [];
+// What the one deadline timer of the hook may do before it prints: save the state and give up the lock, each in a moment, whatever the work is stuck on.
+export const atDeadline: { save?: () => Promise<void>; release?: () => Promise<void> } = {};
 // How long a spawn's reservation waits for its child's start before it counts as a spawn Codex rejected.
 export const CALL_KEEP_MS = 60_000;
 
@@ -249,19 +251,29 @@ async function load(id: string): Promise<CodexState> {
     const aside = `${file}.corrupt-${Date.now()}`;
     // A state that cannot be moved aside is not started over: the next save would overwrite it.
     await rename(file, aside);
-    process.stderr.write(`kata-codex: the saved state of session ${safeId(id)} could not be read; it was moved to ${aside} and the session starts again.\n`);
+    notes.push(`kata-codex: the saved state of session ${safeId(id)} could not be read; it was moved to ${aside} and the session starts again.\n`);
     return fresh();
   }
 }
 
-// Set once the hook has given up its lock: a save that arrives later (a Kata job still running) would write without it.
+// Set once the hook has given up its lock: nothing is written after it.
 let released = false;
-async function save(id: string, state: CodexState) {
-  if (released) return;
-  await mkdir(path.dirname(fileOf(id)), { recursive: true });
-  const target = fileOf(id), temporary = `${target}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
-  await writeFile(temporary, JSON.stringify(state));
-  await rename(temporary, target);
+// Every write of the session file goes through this one queue, so an older snapshot never lands after a newer one.
+let writes: Promise<unknown> = Promise.resolve();
+const queued = <T>(job: () => Promise<T>): Promise<T> => { const run = writes.then(job, job); writes = run.catch(() => undefined); return run; };
+
+// Writes the state to a temporary file and renames it into place only while this hook still holds the lock (its token is the lock's owner) and has not given it up:
+// a write that finds another hook's lock is dropped, since that hook read the state as it was.
+export async function saveState(id: string, state: CodexState, token: string, snapshot: () => CodexState = () => state): Promise<void> {
+  return queued(async () => {
+    if (released) return;
+    await mkdir(path.dirname(fileOf(id)), { recursive: true });
+    const target = fileOf(id), temporary = `${target}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
+    await writeFile(temporary, JSON.stringify(snapshot()));
+    const owner = await readFile(path.join(lockOf(id), "owner"), "utf8").catch(() => "");
+    if (released || owner !== token) { await rm(temporary, { force: true }).catch(() => undefined); return; }
+    await rename(temporary, target);
+  });
 }
 
 export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: ReturnType<typeof hostContext>, state: CodexState, save: () => Promise<void>, root: KataCore) => Promise<T>, before?: (state: CodexState) => void): Promise<T> {
@@ -269,12 +281,15 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: R
   const id = String(event.session_id || "unknown");
   // Wait for the lock as long as the hook can spare: a fan-out of spawns queues behind one another, each holding it for a core call or two.
   const token = await acquire(id, hookLeft(name, name === "SessionEnd" ? 1_000 : 1_500));
+  // From here the deadline timer can give the lock up, whatever the hook is stuck on.
+  atDeadline.release = () => { released = true; return releaseFile(id, token); };
   try {
     const state = await load(id);
     // What the hook decides without Kata is set before anything slow, so a hook that runs out of time still saves it.
     before?.(state);
     const records = new Map(state.delegates.map(record => [record.id, record]));
-    const log = entryLog({ entries: state.entries, save: async entries => { state.entries = entries; await save(id, state); }, debug: () => {} });
+    const saved = () => { state.delegates = [...records.values()]; return state; };
+    const log = entryLog({ entries: state.entries, save: async entries => { state.entries = entries; await saveState(id, state, token, saved); }, debug: () => {} });
     const cwd = event.cwd || process.cwd();
     const agent = typeof event.agent_id === "string" ? event.agent_id : undefined;
     const eventId = agent ?? id;
@@ -303,33 +318,18 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: R
     // A result that needs no session start answers at once; the lead's claim or close does not: the core adopts it in the background, and the hook waits for that.
     const tool = String(event.tool_name || "");
     const fast = name === "PostToolUse" && (tool === "Bash" || tool === "apply_patch" || !!mcpVerb(tool)) && !bindsOrCloses(event);
-    const persist = async () => { state.entries = log.entries; state.delegates = [...records.values()]; await save(id, state); };
-    const work = (async () => {
-      // A child's start is decided against the lead's plan, so its SubagentStart enters the lead's session first.
-      if (agent && name === "SubagentStart") await root.session.start(hostContext({ cwd, id, entries: () => log.entries, ui }), { wait: 1500 }).catch(() => undefined);
-      await core.session.start(ctx, { wait: name === "SessionEnd" || fast ? 0 : 1500 }).catch(() => undefined);
-      if (!fast && name !== "SessionEnd") await root.session.inboxReady();
-      const result = await fn(core, ctx, state, persist, root);
-      if (!agent && name !== "SessionEnd") outgoing.warnings.push(...drainWarnings(state));
-      return result;
-    })();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<"late">(resolve => { timer = setTimeout(() => resolve("late"), hookLeft(name, 400)); });
-    const outcome = await Promise.race([work.then(value => ({ value })), late]);
-    clearTimeout(timer);
-    if (outcome === "late") {
-      // Out of time: what the hook changed so far is saved, whatever the core is still waiting for is left, and the process ends once it has printed.
-      work.catch(() => undefined);
-      ranOut = true;
-      await persist().catch(() => undefined);
-      log.freeze();
-      process.stderr.write(`kata-codex: the ${name} hook ran out of time; the Kata work still waiting was left, and what the hook had changed was saved.\n`);
-      return undefined as T;
-    }
+    const persist = () => { state.entries = log.entries; return saveState(id, state, token, saved); };
+    atDeadline.save = persist;
+    // A child's start is decided against the lead's plan, so its SubagentStart enters the lead's session first.
+    if (agent && name === "SubagentStart") await root.session.start(hostContext({ cwd, id, entries: () => log.entries, ui }), { wait: 1500 }).catch(() => undefined);
+    await core.session.start(ctx, { wait: name === "SessionEnd" || fast ? 0 : 1500 }).catch(() => undefined);
+    if (!fast && name !== "SessionEnd") await root.session.inboxReady();
+    const result = await fn(core, ctx, state, persist, root);
+    if (!agent && name !== "SessionEnd") outgoing.warnings.push(...drainWarnings(state));
     await persist();
     await log.settled();
     log.freeze();
-    return outcome.value;
+    return result;
   } finally {
     released = true;
     await releaseFile(id, token);

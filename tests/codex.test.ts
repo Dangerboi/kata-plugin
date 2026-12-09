@@ -1,8 +1,8 @@
 import { afterAll, expect, test } from "bun:test";
 import { realKata } from "./kata-fixture";
 import { kataMcp } from "./mcp-fixture";
-import { acquire, evict, fileOf, lockOf, releaseFile, SESSION_KEEP_DAYS } from "../plugins/codex/scripts/codex-runtime";
-import { scanUpdatePlan, updatePlanEnabled } from "../plugins/codex/scripts/codex-config";
+import { acquire, evict, fileOf, lockOf, releaseFile, saveState, SESSION_KEEP_DAYS } from "../plugins/codex/scripts/codex-runtime";
+import { scanUpdatePlan, trustedProjects, updatePlanEnabled } from "../plugins/codex/scripts/codex-config";
 import { MCP_TOOL_PATTERN } from "../core/mcp";
 import { assistantMessage, changed, codexSpawnText, bindsOrCloses, inboxIntervalMs, PLAN_UPDATED, planChange } from "../plugins/codex/scripts/codex-runtime";
 import { fixturePath, payload, rolloutLine, schemaOf } from "./codex-fixtures";
@@ -642,9 +642,9 @@ test("the config scanner reads update_plan from the table, dotted, inline and pr
   expect(scanUpdatePlan("[profiles.work.tools.update_plan]\nenabled = true\n")).toBe("unknown");
   const dir = mkdtempSync(path.join(os.tmpdir(), "kata-codex-config-"));
   try {
-    expect(await updatePlanEnabled({ CODEX_HOME: dir })).toBe("no");
+    expect((await updatePlanEnabled({ CODEX_HOME: dir })).enabled).toBe("no");
     mkdirSync(path.join(dir, "config.toml"));
-    expect(await updatePlanEnabled({ CODEX_HOME: dir })).toBe("unknown");
+    expect(await updatePlanEnabled({ CODEX_HOME: dir })).toEqual({ enabled: "unknown", file: path.join(dir, "config.toml") });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -1355,21 +1355,29 @@ test("the Stop reminder counts the session's reminders since the user's last pro
   } finally { f.close(); }
 });
 
-test("the update_plan notice stays quiet when a project's own config enables it, up to the repository root", { timeout: 30000 }, () => {
+const trusting = (folder: string, rest = "") => `${rest}[projects."${folder}"]\ntrust_level = "trusted"\n`;
+
+test("the update_plan notice stays quiet when a trusted project's own config enables it, names the file that decided, and ignores an untrusted project", { timeout: 60000 }, () => {
   const f = planFixture("project-config-lead");
   try {
-    const env = { ...f.env, CODEX_HOME: path.join(f.root, "no-codex") };
+    const home = path.join(f.root, "codex-home"), userConfig = path.join(home, "config.toml");
+    mkdirSync(home);
+    const env = { ...f.env, CODEX_HOME: home };
     const notice = (cwd: string, session: string) => contextOf(hook(f.root, env, { ...E.start(), session_id: session, cwd }).stdout);
-    const sub = path.join(f.root, "pkg", "deep");
+    const sub = path.join(f.root, "pkg", "deep"), project = path.join(f.root, ".codex", "config.toml");
     mkdirSync(sub, { recursive: true });
-    expect(notice(sub, "pc-1")).toContain("update_plan is not enabled");
     mkdirSync(path.join(f.root, ".git"));
     mkdirSync(path.join(f.root, ".codex"));
-    writeFileSync(path.join(f.root, ".codex", "config.toml"), "[tools.update_plan]\nenabled = true\n");
+    writeFileSync(project, "[tools.update_plan]\nenabled = true\n");
+    // Not trusted: Codex skips the project's layers, so its `enabled = true` does not count and the user's config is the file to change.
+    expect(notice(sub, "pc-1")).toContain(`update_plan is not enabled in ${userConfig};`);
+    writeFileSync(userConfig, trusting(f.root));
     expect(notice(sub, "pc-2")).not.toContain("update_plan is not enabled");
-    // A folder above the repository root is not a project layer.
+    // The project says no: it is the file to change.
+    writeFileSync(project, "[tools.update_plan]\nenabled = false\n");
+    expect(notice(sub, "pc-3")).toContain(`update_plan is not enabled in ${project};`);
     rmSync(path.join(f.root, ".codex"), { recursive: true });
-    expect(notice(sub, "pc-3")).toContain("update_plan is not enabled");
+    expect(notice(sub, "pc-4")).toContain(`update_plan is not enabled in ${userConfig};`);
   } finally { f.close(); }
 });
 
@@ -1380,12 +1388,20 @@ test("a project config that enables update_plan reads as yes and one that cannot
     mkdirSync(sub, { recursive: true });
     mkdirSync(path.join(dir, ".git"));
     mkdirSync(path.join(dir, "a", ".codex"));
-    const env = { CODEX_HOME: path.join(dir, "home") };
-    expect(await updatePlanEnabled(env, sub)).toBe("no");
-    writeFileSync(path.join(dir, "a", ".codex", "config.toml"), "[tools.update_plan]\nenabled = true\n");
-    expect(await updatePlanEnabled(env, sub)).toBe("yes");
-    writeFileSync(path.join(dir, "a", ".codex", "config.toml"), "[profiles.x.tools.update_plan]\nenabled = true\n");
-    expect(await updatePlanEnabled(env, sub)).toBe("unknown");
+    mkdirSync(path.join(dir, "home"));
+    const env = { CODEX_HOME: path.join(dir, "home") }, user = path.join(dir, "home", "config.toml"), layer = path.join(dir, "a", ".codex", "config.toml");
+    writeFileSync(user, trusting(dir));
+    expect(await updatePlanEnabled(env, sub)).toEqual({ enabled: "no", file: user });
+    writeFileSync(layer, "[tools.update_plan]\nenabled = true\n");
+    expect(await updatePlanEnabled(env, sub)).toEqual({ enabled: "yes", file: layer });
+    writeFileSync(layer, "[profiles.x.tools.update_plan]\nenabled = true\n");
+    expect(await updatePlanEnabled(env, sub)).toEqual({ enabled: "unknown", file: layer });
+    // Untrusted: the layer is not read at all.
+    writeFileSync(user, 'model = "x"\n');
+    expect(await updatePlanEnabled(env, sub)).toEqual({ enabled: "no", file: user });
+    writeFileSync(layer, "[tools.update_plan]\nenabled = true\n");
+    writeFileSync(user, `[projects."${dir}"]\ntrust_level = "untrusted"\n`);
+    expect((await updatePlanEnabled(env, sub)).enabled).toBe("no");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -1491,6 +1507,10 @@ test("a text reply from a Kata MCP tool does not make its server foreign, so a l
     for (const tool of ["mcp__kata__kata_create", "mcp__kata__kata_comment"]) f.run(E.bashPost({ tool_name: tool, tool_input: tool.endsWith("create") ? create : COMMENT, tool_response: "ERR unavailable: try again" }));
     expect(f.state().mcp?.foreign ?? []).toEqual([]);
     expect(JSON.parse(f.run(mcpCall("mcp__kata__kata_create", create, { agent_id: "child-a" })).stdout).hookSpecificOutput.updatedInput.teammate).toBe(f.record("child-a").teammate);
+    // A refusal in plain text that says `teammate` is not a property still shows another server's tool.
+    f.run(E.bashPost({ tool_name: "mcp__other__kata_create", tool_input: create, tool_response: "Error: unexpected additional property teammate" }));
+    expect(f.state().mcp?.foreign).toEqual(["mcp__other__"]);
+    expect(f.run(mcpCall("mcp__other__kata_create", create, { agent_id: "child-a" })).stdout).toBe("");
   } finally { f.close(); }
 });
 
@@ -1522,7 +1542,7 @@ test("a reaper that moved away a lock it had not judged puts it back", async () 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("the nearest config layer that sets update_plan wins over outer layers and the user's", async () => {
+test("the nearest config layer that sets update_plan wins over outer layers and the user's, in a trusted project", async () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "kata-codex-precedence-"));
   try {
     const sub = path.join(dir, "a", "b");
@@ -1533,16 +1553,78 @@ test("the nearest config layer that sets update_plan wins over outer layers and 
     mkdirSync(path.join(dir, "home"));
     const env = { CODEX_HOME: path.join(dir, "home") };
     const on = "[tools.update_plan]\nenabled = true\n", off = "[tools.update_plan]\nenabled = false\n";
-    const write = (file: string, text: string) => writeFileSync(file, text);
-    write(path.join(dir, "home", "config.toml"), on);
-    expect(await updatePlanEnabled(env, sub)).toBe("yes");
-    write(path.join(dir, ".codex", "config.toml"), off);
-    expect(await updatePlanEnabled(env, sub)).toBe("no");
-    write(path.join(dir, "a", "b", ".codex", "config.toml"), on);
-    expect(await updatePlanEnabled(env, sub)).toBe("yes");
-    write(path.join(dir, "home", "config.toml"), off);
-    write(path.join(dir, ".codex", "config.toml"), "");
-    write(path.join(dir, "a", "b", ".codex", "config.toml"), "");
-    expect(await updatePlanEnabled(env, sub)).toBe("no");
+    const user = path.join(dir, "home", "config.toml"), outer = path.join(dir, ".codex", "config.toml"), inner = path.join(dir, "a", "b", ".codex", "config.toml");
+    // The trust table sits in the user config after the setting, as `codex` writes it.
+    writeFileSync(user, trusting(dir, on + "\n"));
+    expect(await updatePlanEnabled(env, sub)).toEqual({ enabled: "yes", file: user });
+    writeFileSync(outer, off);
+    expect(await updatePlanEnabled(env, sub)).toEqual({ enabled: "no", file: outer });
+    writeFileSync(inner, on);
+    expect(await updatePlanEnabled(env, sub)).toEqual({ enabled: "yes", file: inner });
+    writeFileSync(user, trusting(dir, off + "\n"));
+    writeFileSync(outer, "");
+    writeFileSync(inner, "");
+    expect(await updatePlanEnabled(env, sub)).toEqual({ enabled: "no", file: user });
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("the user's trusted projects are read from the table, dotted and inline spellings, and an untrusted entry wins", () => {
+  expect(trustedProjects('[projects."/a b"]\ntrust_level = "trusted"\n[projects.\'/c\']\ntrust_level = "untrusted"\n')).toEqual(new Set(["/a b"]));
+  expect(trustedProjects('[projects]\n"/d" = { trust_level = "trusted" }\n"/e".trust_level = "trusted"\n')).toEqual(new Set(["/d", "/e"]));
+  expect(trustedProjects('projects."/f".trust_level = "trusted"\n[other]\ntrust_level = "trusted"\n')).toEqual(new Set(["/f"]));
+  expect(trustedProjects('[projects."/g"]\ntrust_level = "trusted"\ntrust_level = "untrusted"\n')).toEqual(new Set());
+  expect(trustedProjects("")).toEqual(new Set());
+});
+
+test("a guarded tool is refused at the deadline when the hook's own work stalls on the state file", { timeout: 60000 }, () => {
+  const f = planFixture("stall-lead");
+  try {
+    f.spawn("call-a", "demo_ab12");
+    f.start("child-a", "/root/demo_ab12");
+    // A named pipe nobody writes to: reading the session's state never returns.
+    const file = path.join(f.root, "session", "stall-lead.json");
+    const saved = readFileSync(file, "utf8");
+    rmSync(file);
+    expect(spawnSync("mkfifo", [file]).status).toBe(0);
+    const started = Date.now();
+    const result = hook(f.root, f.env, { ...E.childBashPre({ agent_id: "child-a", tool_input: { command: "kata list" } }), session_id: "stall-lead", cwd: f.root });
+    expect(Date.now() - started).toBeLessThan(9_500);
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout).hookSpecificOutput).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: expect.stringContaining("ran out of time") });
+    // An event that guards nothing prints nothing.
+    const quiet = hook(f.root, f.env, { ...E.stop({ last_assistant_message: "Done." }), session_id: "stall-lead", cwd: f.root });
+    expect(quiet.stdout).toBe("");
+    expect(existsSync(`${file}.lock`)).toBe(false);
+    rmSync(file);
+    writeFileSync(file, saved);
+  } finally { f.close(); }
+});
+
+test("an answer larger than a pipe buffer arrives whole", { timeout: 40000 }, () => {
+  const marker = "END-OF-TITLE";
+  const f = planFixture("large-lead", true, ["A".repeat(150_000) + marker, "Write the docs"]);
+  try {
+    const result = f.run(E.start());
+    expect(result.status).toBe(0);
+    expect(result.stdout.length).toBeGreaterThan(150_000);
+    const context = JSON.parse(result.stdout).hookSpecificOutput.additionalContext as string;
+    expect(context).toContain(marker);
+  } finally { f.close(); }
+});
+
+test("a state write is dropped once another hook holds the lock, and lands while this hook still does", async () => {
+  const f = planFixture("token-lead");
+  const data = process.env.PLUGIN_DATA;
+  process.env.PLUGIN_DATA = f.root;
+  try {
+    const state = (marker: string) => ({ entries: [], plans: [], delegates: [], calls: [], told: { lead: { rules: marker } } });
+    const token = await acquire("token-lead", 1_000);
+    await saveState("token-lead", state("mine") as any, token);
+    expect(JSON.parse(readFileSync(fileOf("token-lead"), "utf8")).told.lead.rules).toBe("mine");
+    // Another hook took the lock (this one's was reaped): this hook's later write must not land.
+    writeFileSync(path.join(lockOf("token-lead"), "owner"), `${process.pid}:${Date.now()}:another`);
+    await saveState("token-lead", state("stale") as any, token);
+    expect(JSON.parse(readFileSync(fileOf("token-lead"), "utf8")).told.lead.rules).toBe("mine");
+    expect(readdirSync(path.join(f.root, "session")).filter(name => name.endsWith(".tmp"))).toEqual([]);
+  } finally { if (data === undefined) delete process.env.PLUGIN_DATA; else process.env.PLUGIN_DATA = data; f.close(); }
 });

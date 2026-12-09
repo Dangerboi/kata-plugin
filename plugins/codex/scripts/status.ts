@@ -4,7 +4,7 @@ import path from "node:path";
 import { hookText, readAgentHooks, type AgentHook } from "../core/agent-hook";
 import { MINIMUM_VERSION, meetsMinimum } from "../core/kata-cli";
 import { PLUGIN_VERSION } from "../version";
-import { configPath, codexHome, updatePlanEnabled } from "./codex-config";
+import { codexHome, updatePlanEnabled } from "./codex-config";
 import { dataRoot, lastHook, sessionFileCount } from "./codex-runtime";
 
 const read = async (args: string[]) => {
@@ -66,7 +66,7 @@ const hookRow = (name: string, hook: AgentHook | undefined) => row(name, hook ? 
 export async function status(args: string[] = []): Promise<string> {
   const root = await resolveDataRoot(args);
   const hooks = await readAgentHooks(read, "codex");
-  const config = configPath(), plan = await updatePlanEnabled(process.env, process.cwd());
+  const plan = await updatePlanEnabled(process.env, process.cwd());
   const bun = process.versions.bun;
   const last = await lastHook(root);
   return [
@@ -75,7 +75,7 @@ export async function status(args: string[] = []): Promise<string> {
     await kataRow(),
     hookRow("contract hook", hooks.contract),
     hookRow("attention hook", hooks.attention),
-    row("update_plan", plan === "yes" ? `yes (${config})` : plan === "no" ? `no — set [tools.update_plan] enabled = true in ${config} and restart Codex` : `unknown — ${config} can't be read, or a profile or -c may set it`),
+    row("update_plan", plan.enabled === "yes" ? `yes (${plan.file})` : plan.enabled === "no" ? `no — set [tools.update_plan] enabled = true in ${plan.file} and restart Codex` : `unknown — ${plan.file} can't be read, or a profile or -c may set it`),
     row("state", `${root} (${await sessionFileCount(root)} session files)`),
     ...await sessionRows(root),
     row("last hook", last ? `${last.event} ${age(Date.now() - last.at)} ago` : "hooks never ran — trust them in /hooks and check that bun is on PATH"),
