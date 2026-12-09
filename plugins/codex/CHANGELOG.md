@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+### Changed
+
+#### Status
+
+- With Kata 0.26.0's attention-only hook (`kata agent-hook install codex --contract=false`), the status script's contract row says `attention only (user)` or `attention only (project)` and names the fix, `run kata agent-hook install codex`.
+
 ## [0.1.0] - 2026-12-09
 
 First release, contributed by @salmonumbrella ([#204](https://github.com/Dangerboi/kata-plugin/pull/204)).

@@ -4626,7 +4626,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		const inbox = inboxAddress();
 		if (opts.nativeInbox && !inbox.address) return { none: inbox.none, native: true };
 		const hook = opts.nativeInbox && opts.harness ? await suppliedBy(ctx, opts.harness, opts.adapterLoaded) : undefined;
-		const native = opts.nativeInbox ? { native: true as const, ...supplies(hook) ? {} : { unsupplied: { kind: hook!.kind as "none" | "unknown", text: hookText(hook!, opts.harness!).replace(/^(none|unknown) — /, "") } } } : {};
+		const native = opts.nativeInbox ? { native: true as const, ...supplies(hook) ? {} : { unsupplied: { kind: hook!.kind === "unknown" ? "unknown" as const : "none" as const, text: hookText(hook!, opts.harness!).replace(/^.*? — /, "") } } } : {};
 		if (!inbox.address) return { none: inbox.none };
 		// A live follower's snapshot lists every request it holds (its order, its fields); without one, a fresh read does.
 		if (main(ctx) && follower && liveRequests) return { address: inbox.address, text: trustedInbox(liveRequests.requests, liveRequests.mine, inbox.address, "", replyStore.get), counts: countInbox(liveRequests.requests, liveRequests.mine), ...native };

@@ -6,9 +6,21 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ### Changed
 
+#### Contract
+
+- With the `contract` option on, the docs offer `kata agent-hook install claude --contract=false` (Kata 0.26.0 or later): Kata writes session attention and the plugin supplies the contract.
+  - `kata agent setup --check claude` and `kata doctor` then report the hooks as ok.
+  - Kata's hook writes attention only for the `KATA_REF` issue, so any ticket other than `KATA_REF`, such as claimed tickets, keeps session attention only without it.
+
 #### Repository content
 
 - The ref guard also checks `str_replace_editor` writes in `file_text`, `insert_text` and `new_str`. Thanks to @salmonumbrella ([#205](https://github.com/Dangerboi/kata-plugin/pull/205)).
+
+#### Status
+
+- `/kata status` recognises Kata's hook installed without the contract: the contract line shows `attention only (user)` or `attention only (project)` with its fix.
+  - The fix reads `turn on the plugin's contract option, or run kata agent-hook install claude`.
+  - The `none` text names `kata agent-hook install claude` too, instead of `kata agent setup claude`, which does not add the contract back once it was turned off.
 
 ## [3.5.0] - 2026-12-08
 

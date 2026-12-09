@@ -85,7 +85,7 @@ To check another omp release, run `bun run smoke:omp` from a checkout (see [deve
 
 ## Pi
 
-Needs the pi version in [Compatibility](#compatibility). Kata's hook is optional: `kata agent-hook install pi` adds Kata's native contract and attention ([Use with Kata agent hooks](use-with-kata-agent-hooks.md#pi)). Check the install with `/kata status`.
+Needs the pi version in [Compatibility](#compatibility). Kata's hook is optional: `kata agent-hook install pi` adds Kata's native contract and attention ([Use with Kata agent hooks](use-with-kata-agent-hooks.md#pi)). With Kata 0.26.0 or later, `kata agent-hook install pi --contract=false` adds Kata's attention only and leaves the contract and the inbox to the plugin. Check the install with `/kata status`.
 
 ```sh
 pi install npm:@dangerboi/kata-pi
@@ -133,7 +133,7 @@ The plugin does not inject Kata's contract, inbox or attention, so Kata's hook i
 kata agent-hook install opencode
 ```
 
-Check it with `/kata status`. See [Use with Kata agent hooks](use-with-kata-agent-hooks.md#opencode). Optional: record the agent session on each close; the plugin sets agent `opencode` and the session id ([Record agent sessions on closes](record-session-transcripts.md)).
+Check it with `/kata status`. Install it without `--contract=false`: that option (Kata 0.26.0 or later) installs attention only, which leaves OpenCode with no contract and no inbox, and `/kata status` then shows `attention only (user) — run kata agent-hook install opencode`. See [Use with Kata agent hooks](use-with-kata-agent-hooks.md#opencode). Optional: record the agent session on each close; the plugin sets agent `opencode` and the session id ([Record agent sessions on closes](record-session-transcripts.md)).
 
 To check another release, run `bun run smoke:opencode` from a checkout (see [development](../development.md#smoke-test-against-a-real-opencode)).
 
@@ -186,6 +186,8 @@ For one run without installing, load the folder: `claude --plugin-dir /path/to/k
 
 Run `kata agent setup claude` for Kata's contract and attention; it is required unless the plugin's `contract` option is on. The option replaces the contract; the inbox is always the plugin's. With it on, the plugin writes session attention itself unless Kata's attention hooks are installed. Check it with `/kata status`. See [Use with Kata agent hooks](use-with-kata-agent-hooks.md#claude-code). Options (`liveInbox`, `refGuard`, `contract`, `kataExecutable`, `debugFile`) are listed in the [reference](../reference/claude-code.md#settings). Optional: send the plans of repos that have no Kata project to one Kata project by exporting `KATA_DEFAULT_PROJECT` where Claude Code runs. The close of each task records the Claude Code session ([Record agent sessions on closes](record-session-transcripts.md)).
 
+With the `contract` option on and Kata 0.26.0 or later, you can install Kata's attention hooks without its contract: `kata agent-hook install claude --contract=false`. Kata then writes session attention, the plugin supplies the contract, and `kata agent setup --check claude` reports the Claude Code hooks as ok, with "(contract supplied elsewhere)", as does `kata doctor`. The trade-off: Kata's hook writes attention only for the `KATA_REF` issue, so any ticket other than `KATA_REF`, such as claimed tickets, keeps session attention only without it, when the plugin writes attention itself. With the option off, that hook leaves the session with no contract, and `/kata status` shows `attention only (user) — turn on the plugin's contract option, or run kata agent-hook install claude`. `kata agent setup claude` keeps the contract off after that; `kata agent-hook install claude` adds it back.
+
 To check another release, run `bun run validate:claude` and `bun run test:claude`, and, when a login and a few cents of spend are acceptable, `bun run smoke:claude` from a checkout (see [development](../development.md#smoke-test-against-a-real-claude-code)).
 
 ## Codex
@@ -199,6 +201,8 @@ kata agent-hook install codex
 ```
 
 Enable Codex's native plan tool with `[tools.update_plan] enabled = true`, then trust the plugin's hooks in `/hooks`; plugin hooks need no `[features]` entry. Check the install with the status command from the [plugin reference](../reference/codex.md#status).
+
+Install Kata's hook without `--contract=false`: on Kata 0.26.0 or later that option installs attention only, which leaves Codex with no contract, and the status script shows `attention only (user) — run kata agent-hook install codex`.
 
 To update, refresh the marketplace, install the plugin again, and rerun Kata's hook installer (Kata 0.26.0 changed the SessionEnd timeout to 3 s, so rerun it after upgrading Kata too):
 
@@ -250,4 +254,4 @@ agy plugin install /path/to/kata-plugin/plugins/antigravity
 kata agent-hook install antigravity
 ```
 
-Kata's hook supplies the contract and starts session attention; the plugin supplies the plan, the inbox and delegate binding (see the [reference](../reference/antigravity.md) and [Use with Kata agent hooks](use-with-kata-agent-hooks.md#antigravity)). It stores state under `PLUGIN_DATA`, which agy sets for an installed plugin (a hook run by hand uses `${XDG_STATE_HOME:-~/.local/state}/kata-antigravity`). Reinstall from the updated checkout after upgrading the plugin, and rerun `kata agent-hook install antigravity` after upgrading Kata.
+Kata's hook supplies the contract and starts session attention; the plugin supplies the plan, the inbox and delegate binding (see the [reference](../reference/antigravity.md) and [Use with Kata agent hooks](use-with-kata-agent-hooks.md#antigravity)). Install it without `--contract=false`: on Kata 0.26.0 or later that option installs attention only, and the plugin supplies no contract in its place. It stores state under `PLUGIN_DATA`, which agy sets for an installed plugin (a hook run by hand uses `${XDG_STATE_HOME:-~/.local/state}/kata-antigravity`). Reinstall from the updated checkout after upgrading the plugin, and rerun `kata agent-hook install antigravity` after upgrading Kata.

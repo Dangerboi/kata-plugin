@@ -6456,13 +6456,14 @@ async function readAgentHooks(read, harness) {
     const unknown = { kind: "unknown", reason: `kata agent-hook status reports no ${harness} hook` };
     return { contract: unknown, attention: readsAttention ? unknown : undefined };
   }
+  const attends = (configured) => configured?.attention_start === true || configured?.attention_end === true;
   if (harness === "claude") {
     const entries = status.json.workspace?.claude?.entries;
     const project = (kind) => Array.isArray(entries) && entries.some((e) => e?.kind === kind);
     const user = own.configured;
     return {
-      contract: user?.contract === true ? { kind: "hook", scope: "user" } : project("contract") ? { kind: "hook", scope: "project" } : { kind: "none" },
-      attention: user?.attention_start === true || user?.attention_end === true ? { kind: "hook", scope: "user" } : project("attention") ? { kind: "hook", scope: "project" } : { kind: "none" }
+      contract: user?.contract === true ? { kind: "hook", scope: "user" } : project("contract") ? { kind: "hook", scope: "project" } : attends(user) ? { kind: "attention", scope: "user" } : project("attention") ? { kind: "attention", scope: "project" } : { kind: "none" },
+      attention: attends(user) ? { kind: "hook", scope: "user" } : project("attention") ? { kind: "hook", scope: "project" } : { kind: "none" }
     };
   }
   const userContract = own.configured?.contract === true, userAttention = own.configured?.attention_start === true || own.configured?.attention_end === true;
@@ -6470,10 +6471,10 @@ async function readAgentHooks(read, harness) {
     return { contract: { kind: "hook", scope: "user" }, ...reads ? { attention: { kind: "hook", scope: "user" } } : {} };
   const project = await readStatus(read, harness, ["--scope", "project"]);
   const row = "unknown" in project ? undefined : project.json.harnesses.find((h) => h?.harness === harness)?.configured;
-  const contract = userContract ? { kind: "hook", scope: "user" } : ("unknown" in project) ? project.unknown : row?.contract === true ? { kind: "hook", scope: "project" } : { kind: "none" };
+  const contract = userContract ? { kind: "hook", scope: "user" } : ("unknown" in project) ? project.unknown : row?.contract === true ? { kind: "hook", scope: "project" } : userAttention ? { kind: "attention", scope: "user" } : attends(row) ? { kind: "attention", scope: "project" } : { kind: "none" };
   if (!reads)
     return { contract };
-  const attention = userAttention ? { kind: "hook", scope: "user" } : ("unknown" in project) ? project.unknown : row?.attention_start === true || row?.attention_end === true ? { kind: "hook", scope: "project" } : { kind: "none" };
+  const attention = userAttention ? { kind: "hook", scope: "user" } : ("unknown" in project) ? project.unknown : attends(row) ? { kind: "hook", scope: "project" } : { kind: "none" };
   return { contract, attention };
 }
 async function readStatus(read, harness, extra = []) {
@@ -6485,9 +6486,11 @@ async function readStatus(read, harness, extra = []) {
   }
   return { json: { ...json, harnesses: Array.isArray(json?.harnesses) ? json.harnesses : [] } };
 }
-var hookInstall = (harness) => harness === "claude" ? "kata agent setup claude" : `kata agent-hook install ${harness}`;
 function hookText(hook, harness) {
-  return hook.kind === "hook" ? `kata hook (${hook.scope})` : hook.kind === "loaded" ? "kata adapter (loaded)" : hook.kind === "none" ? `none — run ${hookInstall(harness)}` : `unknown — ${hook.reason}`;
+  const install = `kata agent-hook install ${harness}`;
+  if (hook.kind === "attention")
+    return `attention only (${hook.scope}) — ${harness === "claude" ? `turn on the plugin's contract option, or run ${install}` : `run ${install}`}`;
+  return hook.kind === "hook" ? `kata hook (${hook.scope})` : hook.kind === "loaded" ? "kata adapter (loaded)" : hook.kind === "none" ? `none — run ${install}` : `unknown — ${hook.reason}`;
 }
 
 // core/session-status.ts
@@ -11262,7 +11265,7 @@ ${advice.appendFirst}`);
     if (opts.nativeInbox && !inbox.address)
       return { none: inbox.none, native: true };
     const hook = opts.nativeInbox && opts.harness ? await suppliedBy(ctx, opts.harness, opts.adapterLoaded) : undefined;
-    const native = opts.nativeInbox ? { native: true, ...supplies(hook) ? {} : { unsupplied: { kind: hook.kind, text: hookText(hook, opts.harness).replace(/^(none|unknown) — /, "") } } } : {};
+    const native = opts.nativeInbox ? { native: true, ...supplies(hook) ? {} : { unsupplied: { kind: hook.kind === "unknown" ? "unknown" : "none", text: hookText(hook, opts.harness).replace(/^.*? — /, "") } } } : {};
     if (!inbox.address)
       return { none: inbox.none };
     if (main(ctx) && follower && liveRequests)

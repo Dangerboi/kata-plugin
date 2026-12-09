@@ -44,6 +44,7 @@ The lead's `<artifactDirectoryPath>/task.md` is its plan. Checklist lines become
 - Kata's attention starts at SessionStart. It ends only through a launcher `EXIT` trap that runs `kata attention-hook end`: agy has no session-end hook, so Kata's `status` shows `attention_end` as not configured for Antigravity.
 - SessionStart does not fire when a conversation is resumed with `--conversation`. The plugin does not depend on it: its state is keyed by the conversation, and Kata's hook is read again at the first lead event after the conversation sat idle for 10 minutes, which is how a resume looks to the plugin. A status Kata could not give is never reported as a missing hook; it is tried again at most once a minute.
 - Rerun `kata agent-hook install antigravity` after upgrading Kata.
+- `kata agent-hook install antigravity --contract=false` (Kata 0.26.0 or later) installs attention only. The plugin supplies no contract in its place, so the first plan step reports the hook missing: `attention only (user) — run kata agent-hook install antigravity`.
 
 ## Limits
 

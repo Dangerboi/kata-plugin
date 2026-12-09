@@ -196,7 +196,7 @@ test("/kata is registered beside /todo and answers for the person only", async (
 	const status = await run("");
 	expect(status).toMatchObject({ isTextDisplayOnly: true });
 	expect(status.text).toMatch(/^workspace  /);
-	expect(status.text).toContain("contract   none — run kata agent setup claude");
+	expect(status.text).toContain("contract   none — run kata agent-hook install claude");
 	expect(status.text).toMatch(/\nversions   plugin \d+\.\d+\.\d+ · kata \d+\.\d+\.\d+(?:-\S+)? · claude 2\.1\.334\nMore: kata doctor$/);
 	expect(await run("refresh")).toEqual({ text: "Usage: /kata [status|inbox]", isTextDisplayOnly: true });
 });
@@ -223,6 +223,23 @@ test("with the contract option on and no Kata hook, the mod keeps sending the co
 	engineUi(h);
 	await h.start();
 	expect(await contextOf(h)).toContain("<kata_contract>");
+});
+
+// `--contract=false` (attention hooks only) arrived in Kata 0.26.0; older Kata in the compatibility job skips this.
+const attentionOnly = new TextDecoder().decode(Bun.spawnSync([binary, "agent-hook", "install", "--help"]).stdout).includes("attention only");
+
+test.skipIf(!attentionOnly)("with Kata's hook installed for attention only, the contract option still sends the contract, and with it off /kata status names the fix", async () => {
+	const home = mkdtempSync(path.join(scratch, "hook-home-"));
+	await kata(["agent-hook", "install", "claude", "--contract=false", "--json"], undefined, { HOME: home });
+	const on = host({ env: { HOME: home }, options: { kataExecutable: binary, contract: true } });
+	engineUi(on);
+	await on.start();
+	expect(await contextOf(on)).toContain("<kata_contract>");
+	expect(await statusOf(on)).toMatch(/\ncontract   \d+ bytes\nattention  kata hook \(user\)\n/);
+	const off = host({ env: { HOME: home }, options: { kataExecutable: binary } });
+	engineUi(off);
+	await off.start();
+	expect(await statusOf(off)).toContain("contract   attention only (user) — turn on the plugin's contract option, or run kata agent-hook install claude");
 });
 
 test("a failed hook read keeps the contract option's behaviour", async () => {

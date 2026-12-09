@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Changed
+
+#### Contract
+
+- With Kata 0.26.0's attention-only hook (`kata agent-hook install antigravity --contract=false`), the missing-hook notice says `attention only (user)` or `attention only (project)` and names the fix, `run kata agent-hook install antigravity`.
+
 ## [0.1.0] - 2026-12-09
 
 First release, contributed by @salmonumbrella ([#178](https://github.com/Dangerboi/kata-plugin/pull/178)).
