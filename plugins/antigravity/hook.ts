@@ -395,7 +395,7 @@ async function preInvocation({ core, root, ctx, state, child }: Run, event: Hook
 	const hook = child || !state.hookNotice ? "" : state.hookNotice;
 	if (hook) { state.hookShown = hook; state.hookNotice = undefined; }
 	const text = [
-		changed("assignment", sections.assignment), changed("inbox", sections.inbox), changed("rules", sections.todoRules && todoRules(!child)),
+		changed("assignment", sections.assignment), changed("inbox", sections.inbox), changed("rules", child ? undefined : sections.todoRules && todoRules()),
 		changed("plan", sections.plan), changed("notice", notice),
 	].filter(Boolean);
 	const message = [...pending, ...text, hook].filter(Boolean).join("\n\n");
@@ -416,10 +416,10 @@ async function onStop({ core, root, ctx, state, child }: Run, event: HookEvent):
 	catch { await core.session.settle(ctx); return {}; }
 	const rows = transcript.split(/\r?\n/).flatMap(line => { try { return [JSON.parse(line)]; } catch { return []; } });
 	const last = rows.reverse().find(row => row.source === "MODEL" && row.type === "PLANNER_RESPONSE" && typeof row.content === "string" && row.content.trim());
-	const reminder = await core.session.stop(ctx, last ? [{ role: "assistant", content: last.content }] : []);
+	const reminder = await core.session.stop(ctx, last ? [{ role: "assistant", content: last.content }] : [], undefined, false, false, state.reminders);
 	if (!reminder) return {};
 	state.reminders++;
-	return { decision: "continue", reason: reminder.replace(/\(reminder \d+\//, `(reminder ${state.reminders}/`) };
+	return { decision: "continue", reason: reminder };
 }
 
 const dispatch = (event: HookEvent, deadline: number, claim: Claim): Promise<HookResult> => {
@@ -448,12 +448,11 @@ if (process.argv[1] && realPath(fileURLToPath(import.meta.url)) === realPath(pro
 	let input = "";
 	process.stdin.setEncoding("utf8");
 	process.stdin.on("data", chunk => input += chunk);
-	process.stdin.on("end", async () => {
-		let answer: HookResult;
-		try { answer = await handle(JSON.parse(input)); }
+	const answer = async (): Promise<HookResult> => {
+		try { return await handle(JSON.parse(input)); }
 		// A hook failure never blocks the agent: a tool call goes ahead untracked.
-		catch { answer = /"hookEventName"\s*:\s*"PreToolUse"/.test(input) ? ASK : {}; }
-		// Work a late answer left running (a Kata that never replied) ends with the process.
-		process.stdout.write(JSON.stringify(answer), () => process.exit(0));
-	});
+		catch { return /"hookEventName"\s*:\s*"PreToolUse"/.test(input) ? ASK : {}; }
+	};
+	// Work a late answer left running (a Kata that never replied) ends with the process.
+	process.stdin.on("end", () => { void answer().then(result => process.stdout.write(JSON.stringify(result), () => process.exit(0))); });
 }

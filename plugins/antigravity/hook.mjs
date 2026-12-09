@@ -11811,13 +11811,13 @@ var WORDING = {
     nextCall: "task.md write"
   }
 };
-var todoRules = (lead) => [
+var todoRules = () => [
   "Your task.md checklist is mirrored into Kata: each task is a Kata issue under one parent issue.",
-  `- Close before done: run ${closeCommand("<ref>")}, then mark its task.md item [x] (refused while the task is open in Kata). A subagent closes the task you delegated to it. An item for a ticket starts with \`<project>#<id>: <action>\` (a bare id is plain text) and ${lead ? `is different: mark an earlier item [x] once its work is done here; the ticket stays open, so close it the same way ${RULES.ticketClose}.` : "works the same for the ticket you were assigned: its last open item needs the ticket closed first. For another ticket, mark the item [x] once its work is done here; that does not close the ticket: leave closing it to the lead, and say so in your report."}`,
+  `- Close before done: run ${closeCommand("<ref>")}, then mark its task.md item [x] (refused while the task is open in Kata). A subagent closes the task you delegated to it. An item for a ticket starts with \`<project>#<id>: <action>\` (a bare id is plain text) and is different: mark an earlier item [x] once its work is done here; the ticket stays open, so close it the same way ${RULES.ticketClose}: close the ticket with evidence before marking its last item [x].`,
   `- ${RULES.openPr("leave the task and its issue open")}`,
   `- Remove an item from task.md only once its issue is closed: run \`${WONTFIX}\` for one you drop; a ticket item only gets a comment.`,
   `- ${RULES.contract("a task", "The plugin creates and claims the issues of your list", "`kata create` or `kata claim`", false)}`,
-  ...lead ? [`- Plan parent: ${RULES.parent(`before the first task.md, run \`kata claim <ref>\` (${CLAIM_SHAPE}) for`)}`] : [],
+  `- Plan parent: ${RULES.parent(`before the first task.md, run \`kata claim <ref>\` (${CLAIM_SHAPE}) for`)}`,
   `- ${RULES.delegate({ list: "list", where: "the subagent's task text", title: "title", agent: "subagent" })}`,
   "- There is no blocked status. To record a wait, run `kata comment <ref> --body-stdin <<'EOF'`, then what you wait for, then a line holding only `EOF`; leave the task as it is.",
   RULES.refusal
@@ -12206,7 +12206,7 @@ async function preInvocation({ core, root, ctx, state, child }, event) {
   const text = [
     changed("assignment", sections.assignment),
     changed("inbox", sections.inbox),
-    changed("rules", sections.todoRules && todoRules(!child)),
+    changed("rules", child ? undefined : sections.todoRules && todoRules()),
     changed("plan", sections.plan),
     changed("notice", notice)
   ].filter(Boolean);
@@ -12241,11 +12241,11 @@ async function onStop({ core, root, ctx, state, child }, event) {
     }
   });
   const last = rows.reverse().find((row) => row.source === "MODEL" && row.type === "PLANNER_RESPONSE" && typeof row.content === "string" && row.content.trim());
-  const reminder = await core.session.stop(ctx, last ? [{ role: "assistant", content: last.content }] : []);
+  const reminder = await core.session.stop(ctx, last ? [{ role: "assistant", content: last.content }] : [], undefined, false, false, state.reminders);
   if (!reminder)
     return {};
   state.reminders++;
-  return { decision: "continue", reason: reminder.replace(/\(reminder \d+\//, `(reminder ${state.reminders}/`) };
+  return { decision: "continue", reason: reminder };
 }
 var dispatch = (event, deadline, claim) => {
   switch (event.hookEventName) {
@@ -12298,14 +12298,15 @@ if (process.argv[1] && realPath(fileURLToPath(import.meta.url)) === realPath(pro
   let input = "";
   process.stdin.setEncoding("utf8");
   process.stdin.on("data", (chunk) => input += chunk);
-  process.stdin.on("end", async () => {
-    let answer;
+  const answer = async () => {
     try {
-      answer = await handle(JSON.parse(input));
+      return await handle(JSON.parse(input));
     } catch {
-      answer = /"hookEventName"\s*:\s*"PreToolUse"/.test(input) ? ASK : {};
+      return /"hookEventName"\s*:\s*"PreToolUse"/.test(input) ? ASK : {};
     }
-    process.stdout.write(JSON.stringify(answer), () => process.exit(0));
+  };
+  process.stdin.on("end", () => {
+    answer().then((result) => process.stdout.write(JSON.stringify(result), () => process.exit(0)));
   });
 }
 export {

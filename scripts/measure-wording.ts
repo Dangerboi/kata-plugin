@@ -60,7 +60,7 @@ function components(): Record<string, Part[]> {
 		dsh_system: [per("dsh lead rules", dshRules(true), LEAD), per("dsh delegate rules", dshRules(false), DELEGATED), ...sections("dsh")],
 		codex_rules: [per("codex lead rules", codexRules(true), LEAD)],
 		// Antigravity injects its rules once per conversation, as a step the model keeps in its history.
-		antigravity_rules: [per("antigravity lead rules", antigravityRules(true), later(1))],
+		antigravity_rules: [per("antigravity lead rules", antigravityRules(), later(1))],
 		todo_results: [...results("claude-code"), ...results("pi"), ...results("opencode"), ...results("dsh")],
 		plan_section: [...sections("claude-code"), ...sections("pi"), ...sections("omp"), ...sections("codex"), ...sections("antigravity")],
 		notices: (["claude-code", "pi", "omp", "opencode", "codex", "dsh", "antigravity"] as const).flatMap(noticeParts),

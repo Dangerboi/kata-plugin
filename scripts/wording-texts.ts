@@ -95,7 +95,7 @@ export function toolText(host: Exclude<Host, "omp" | "codex" | "dsh" | "antigrav
 export const ompRules = (lead: boolean) => copies.omp.wording.nativeTodoRules(lead);
 export const codexRules = (lead: boolean) => CX_TODO_RULES(lead);
 export const dshRules = (lead: boolean) => dshTodoRules(lead);
-export const antigravityRules = (lead: boolean) => AGY_TODO_RULES(lead);
+export const antigravityRules = () => AGY_TODO_RULES();
 
 // A bound delegate's context, and an untracked delegate's.
 export const binding = (host: Host, name: string) =>
@@ -145,7 +145,7 @@ export function ruleTexts(): Record<string, string> {
 		"codex lead rules": codexRules(true),
 		"dsh lead rules": dshRules(true),
 		"dsh delegate rules": dshRules(false),
-		"antigravity lead rules": antigravityRules(true),
+		"antigravity lead rules": antigravityRules(),
 		...Object.fromEntries(HOSTS.map(host => [`binding (${host})`, binding(host, DELEGATES[0])])),
 		...Object.fromEntries(HOSTS.map(host => [`untracked (${host})`, untracked(host, DELEGATES[2])])),
 		"reminder (claude-code)": reminder("claude-code", p, 1),

@@ -6,7 +6,6 @@ import path from "node:path";
 import { applyEdit, childConversation, exitCode, handle, HOOK_LIMITS, parseTask, type HookEvent } from "../plugins/antigravity/hook";
 import { todoRules, WORDING } from "../plugins/antigravity/agy-wording";
 import { EVIDENCE, MESSAGE, realKata } from "./kata-fixture";
-import { nativeTodoRules } from "../core/wording";
 import { LIMITS } from "../plugins/antigravity/core/limits";
 
 // The Antigravity hook against a real Kata, fed the payloads agy 1.5.23 sent in the maintainer's capture
@@ -134,8 +133,20 @@ test("invoke_subagent's result text gives the child's conversation id; anything 
 const TODO_OPS = /\btodo (?:done|drop|rm|append|init|start)\b|\/todo\b|\bblock (?:with|the|them)\b|drop with a reason|call init again/i;
 
 test("the plan rules and the advice of core's messages name only what a task.md file can do", () => {
-  for (const lead of [true, false]) expect(todoRules(lead)).not.toMatch(TODO_OPS);
+  expect(todoRules()).not.toMatch(TODO_OPS);
+  expect(todoRules()).toContain("close the ticket with evidence before marking its last item [x]");
   for (const [name, text] of Object.entries(WORDING.advice ?? {})) expect(text, name).not.toMatch(TODO_OPS);
+});
+
+test("only the lead is given the plan rules: a subagent's task.md is not mirrored", async () => {
+  const lead = conversation();
+  await lead.event("SessionStart");
+  const content = "- [ ] Count files\n";
+  await written(lead, writeTask(lead, content), content, "Created file.");
+  expect(injected(await lead.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 }))).toContain("is mirrored into Kata");
+  const child = conversation(lead.id);
+  await child.event("SessionStart");
+  expect(injected(await child.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 }))).not.toMatch(/mirrored|task\.md/);
 });
 
 test("Stop's reminder tells agy what it can do, and leaves an item titled with a todo word as written", async () => {
@@ -739,7 +750,7 @@ test("the plan rules are injected once; a changed plan injects only the plan", a
 // A fake `kata` subcommand that hangs polls for a release file instead of sleeping for a set time, so it ends as soon as the test
 // releases it (and any call the core starts later finds the file and fails at once): nothing outlives the test file.
 const released: string[] = [];
-const hangUntil = (release: string) => { released.push(release); return `while [ ! -e ${release} ]; do sleep 0.2; done\nexit 1`; };
+const hangUntil = (release: string) => { released.push(release); return `n=0\nwhile [ ! -e ${release} ] && [ $n -lt 200 ]; do n=$((n+1)); sleep 0.2; done\nexit 1`; };
 const endHung = (release: string) => { writeFileSync(release, ""); };
 afterAll(() => { for (const release of released) endHung(release); });
 
