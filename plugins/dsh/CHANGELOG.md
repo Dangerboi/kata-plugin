@@ -27,7 +27,7 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 - dsh's own `todo_write` is checked against the Kata plan before it runs, and an allowed list makes its changes in Kata: new items become issues under the session's automatic parent or the `ref` setting, and started items are claimed. An item is sent `completed` only after its issue is closed in Kata, because dsh items carry no evidence; a list that disagrees with the plan is refused with the Kata command to run instead.
 - Plan state, accepted lists and delegates are kept in dsh's storage domain `kata_dsh`, so a resumed session carries on. A stored record the plugin cannot read is skipped and left in storage, counted in one line at start; it does not stop the plugin.
 - After a lead's context is compacted (dsh's `compaction/end`), its next step carries the plan again; a subagent that holds an issue gets its assignment again. A compaction that failed changes nothing.
-- A session whose end dsh's exit cuts short is finished by the next start, whether or not work is owed. A plugin that loads again while sessions are live leaves them running and takes them up, with their running subagents; a subagent that ended meanwhile is ended then.
+- A session whose end dsh's exit cuts short is finished by the next start, whether or not work is owed. A plugin that loads again while sessions are live leaves them running and takes them up, with their running subagents; a subagent that ended meanwhile is settled as aborted, as for any resumed lead; a child that is still running is not settled.
 
 #### Delegates
 

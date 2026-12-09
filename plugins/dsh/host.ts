@@ -116,7 +116,7 @@ export async function openLeadStore(storage: Pick<DomainFacility, "open">): Prom
 			return keys.flatMap(key => isBeside(key) ? (readable(key) ? [key.slice(0, -BESIDE.length)] : [])
 				: keys.includes(`${key}${BESIDE}`) || !readable(key) ? [] : [key]);
 		},
-		unreadableCount: () => [...table.keys()].filter(closedKey).length,
+		unreadableCount: () => new Set([...table.keys()].filter(closedKey).map(key => isBeside(key) ? key.slice(0, -BESIDE.length) : key)).size,
 		close: () => domain.close(),
 	};
 }

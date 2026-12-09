@@ -81,6 +81,10 @@ test("a record beside a readable one that this version cannot read is left as it
 	expect(records.get("session-fresh")).toEqual(newer);
 	expect(records.get("session")).toEqual(saved);
 	expect(store.leads()).toEqual([]);
+	// A session whose original and fresh records both cannot be read is one session, not two.
+	records.set("session", { directory: 7 });
+	const both = await openLeadStore(facility(records));
+	expect(both.unreadableCount()).toBe(1);
 });
 
 test("two dsh processes that share a home keep each other's saved sessions", async () => {

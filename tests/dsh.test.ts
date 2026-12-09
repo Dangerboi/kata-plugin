@@ -785,7 +785,7 @@ test("a child the lead continues after the lead's exit and resume is not waited 
 	const started = Date.now();
 	const messages = await second.step(childId!);
 	// The step does not wait out the binding (24 s) for a spawn call that never comes, and carries no assignment: the issue went back
-	// to the lead at the exit, and a settled record of a plain child is not taken up again.
+	// to the lead at the exit, so the resumed lead holds no record of the plain child to take up again.
 	expect(Date.now() - started).toBeLessThan(8_000);
 	expect(messages).toEqual([]);
 	expect((await show(qref(task))).issue.status).toBe("open");
@@ -1002,6 +1002,8 @@ test("a plugin that loads again takes up the running subagents of a live lead", 
 	const [task] = (await planOf(first.id)).children;
 	const { childId } = await first.host.spawnSubagent(first.id, { prompt: 'Work "Child runs across a reload".', description: "Child runs across a reload", name: "survivor" });
 	await first.host.step(childId!);
+	// It has acted, so the core would hand its issue back with a note if it took the child for gone.
+	await first.host.callTool(childId!, "bash", { command: "echo working", description: "work" });
 	// The earlier instance goes; dsh keeps both sessions running.
 	await first.host.reload();
 	const second = dshHost({ cwd, config: { executable: wrapper, liveInbox: false }, storage });
@@ -1015,6 +1017,11 @@ test("a plugin that loads again takes up the running subagents of a live lead", 
 	// The child is taken up once its lead is back; until then its calls are not the plugin's.
 	const refused = await poll(() => second.callTool(childId!, "bash", { command, description: "comment" }), run => run.denied !== undefined, 15_000);
 	expect(refused.denied).toContain("Run Kata as your teammate, with this exact command instead:");
+	// The reload raised no alarm on the live child: no "exited without closing" note, no needs-human flag.
+	await pause(1500);
+	const quiet = await show(qref(task));
+	expect((quiet.comments ?? []).map((comment: any) => comment.body).join("\n")).not.toMatch(/without closing/);
+	expect(quiet.issue.metadata?.["work.attention"]).not.toBe("needs-human");
 	// Its end is recorded: its report reaches the issue.
 	await second.endSubagent(first.id, childId!, "completed", "SURVIVOR-REPORT");
 	await second.turnStopping(first.id);
@@ -1088,4 +1095,21 @@ test("a new child's first step carries its assignment, however early the step co
 		return { value: { name: "early" }, text: "started" };
 	});
 	expect((await early!).join("\n")).toContain("Your Kata issue is");
+});
+
+test("a child of the lead that started during another spawn is not held for that spawn's binding", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Spawn in flight", "pending"]));
+	const other = `child-${unique()}`;
+	let step: Promise<string[]> | undefined;
+	await host.callTool(id, "subagent", { prompt: 'Work "Spawn in flight".', description: "Spawn in flight", name: "inflight" }, async () => {
+		await host.childStarts(id, `child-${unique()}`, "inflight");
+		// A child of the same lead the plugin has no spawn for (a Workflow's agent, a continuation) starts while the call is in flight.
+		await host.continueChild(id, other);
+		step = host.step(other);
+		return { value: { name: "inflight" }, text: "started" };
+	});
+	const started = Date.now();
+	await step;
+	expect(Date.now() - started).toBeLessThan(8_000);
 });

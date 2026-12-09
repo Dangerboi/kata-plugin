@@ -78,6 +78,8 @@ interface LeadDeps {
 	start: boolean;
 	deliver(text: string): void;
 	forget(): void;
+	// The ids of the agents dsh runs now: a resumed lead takes back as running the delegates among them.
+	live(): ReadonlySet<string>;
 }
 
 // A delegate that finished and will not run again keeps no accepted list in the lead's saved record. One that idles (a teammate, or one waiting for a follow-up) may run again and keeps it.
@@ -139,7 +141,7 @@ export function createLead(deps: LeadDeps): Lead {
 	const ctx = contextOf(id);
 	const planner = plannerOf(core, id);
 	// The session's start binds the plan, reads the contract and the inbox ahead of the first prompt, and starts attention.
-	const bound = (deps.start ? core.session.start(ctx) : planner.todo("view", {}, NO_JOB, true)).then(() => undefined, report.step("session start"));
+	const bound = (deps.start ? core.session.start(ctx, { live: deps.live() }) : planner.todo("view", {}, NO_JOB, true)).then(() => undefined, report.step("session start"));
 	const ready = () => waitAtMost(bound, READY_MS, debug, nodePlatform).then(() => undefined);
 
 	const reserved = new Set<string>();

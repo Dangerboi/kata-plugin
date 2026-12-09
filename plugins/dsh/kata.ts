@@ -119,7 +119,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 	function leadFor(id: string, directory: string, start = true): Lead {
 		let lead = leads.get(id);
 		if (!lead) {
-			const made: Lead = createLead({ id, directory, settings, exec, store, start, report, deliver: text => { const agent = agents.get(id); if (!agent) throw new Error("dsh lead is unavailable"); agent.followup(kataMessage(text, "Kata inbox")); }, forget: () => { if (leads.get(id) === made) leads.delete(id); } });
+			const made: Lead = createLead({ id, directory, settings, exec, store, start, report, deliver: text => { const agent = agents.get(id); if (!agent) throw new Error("dsh lead is unavailable"); agent.followup(kataMessage(text, "Kata inbox")); }, forget: () => { if (leads.get(id) === made) leads.delete(id); }, live: () => new Set<string>(ctx.agents.list().map(agent => agent.id)) });
 			leads.set(id, lead = made);
 		}
 		return lead;
@@ -372,6 +372,8 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		} finally {
 			// Whatever the call bound, its children's first steps wait no longer.
 			for (const entry of entries) children.get(entry.childId)?.bind();
+			// Nor do the lead's other children that started while this call was in flight, once no call of the lead is.
+			if (![...spawns.values()].some(spawn => spawn.leadId === lead.id)) for (const child of children.values()) if (child.lead === lead) child.bind();
 		}
 	}
 
@@ -479,10 +481,10 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 
 	// Sessions already live when the plugin loads (it loaded again after a config edit or a reload, ending its earlier instance's
 	// leads) get no `agent/created`: they come back here as resumes.
-	// Their delegates too, compared with what dsh runs now: events that came while the plugin was unloaded reached no instance. Once the
-	// lead is back with its records, each record whose child is live is bound again, with what the earlier instance's end recorded for
-	// it taken back. A record whose child has gone is ended now if it is not exited yet (the saved state brings records back as exited,
-	// aborted, so the lead's turn end hands such an issue back; an end that carried a report lost it).
+	// Their running subagents too. The lead's start took back as running the delegates whose agents were live (see `live` in lead.ts) and
+	// settled the others as aborted, as for any resumed lead: a child that ended while no instance of the plugin was loaded left no
+	// event, and the saved state says only that it did not hand back. Once the lead's records are loaded, each live child that has one is
+	// bound already.
 	for (const agent of ctx.agents.list()) if (isLead(agent)) {
 		track(created({ agent, source: "resume" }).then(async () => {
 			const lead = leads.get(agent.id);
@@ -491,19 +493,10 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 			if (closed) return;
 			const live = new Set<string>(ctx.agents.list().map(other => other.id));
 			for (const record of lead.delegateRecords()) {
-				if (children.has(record.id)) continue;
-				// A record comes back from the saved state as exited (aborted), and a settle may have handed its issue back already: a
-				// child that is still live is a delegate of the lead all the same, and what can be taken back is taken back.
-				if (live.has(record.id)) {
-					const { bound, bind } = deferred();
-					bind();
-					children.set(record.id, { local: true, lead, bound, bind, woken: takeBack(lead, record.id) });
-					continue;
-				}
-				if (record.exited || FINAL.has(record.state)) continue;
-				if (record.report?.trim()) await lead.core.delegates.apply({ type: "reported", id: record.id, text: record.report }, NO_JOB);
-				if (closed) return;
-				await lead.core.delegates.apply({ type: "exited", id: record.id, outcome: "failed", reason: "its run ended while the plugin was not loaded" }, NO_JOB);
+				if (children.has(record.id) || !live.has(record.id)) continue;
+				const { bound, bind } = deferred();
+				bind();
+				children.set(record.id, { local: true, lead, bound, bind, woken: takeBack(lead, record.id) });
 			}
 		}));
 	}
