@@ -9,6 +9,7 @@ import { execKata, nodePlatform } from "../core/node-host";
 import { ID_CHAR } from "../core/refs";
 import { WORDING } from "./codex-wording";
 import { LIMITS } from "../core/limits";
+import { mcpServers, mcpVerb, type McpServers } from "../core/mcp";
 
 export type CodexPlan = { name: string; tasks: { content: string; status: "pending" | "in_progress" | "completed" }[] }[];
 // A lead spawn waiting for its child. `agentPath` is the child's exact Codex agent path, its one binding key; `ref` the plan item it reserved.
@@ -18,6 +19,8 @@ export type CodexState = {
   inboxes?: Record<string, { polledAt: number; delivered?: string }>;
   // What each recipient (`lead`, or a delegate's agent_id) already holds in its context, as hashes of the sections last sent.
   told?: Record<string, { rules?: string; plan?: string; assignment?: string }>;
+  // The MCP servers (tool-name prefixes) whose `kata_create` and `kata_comment` answered like Kata's, and those that answered like another server's.
+  mcp?: { kata: string[]; foreign: string[] };
   // Notices the lead was told once in this session.
   notices?: { updatePlan?: boolean };
   // The core's warnings for the user, newest last (at most 10, one per message); `delivered` ones have gone out in a hook's systemMessage.
@@ -62,6 +65,10 @@ export const trackFreeSpawns = (): boolean => process.env.KATA_CODEX_DELEGATES?.
 
 // The plan phase a free-form spawn's item lands in.
 export const SPAWN_PHASE = "Codex subagents";
+
+// The servers the session has learned (each hook is a process of its own), and their saving back into the state.
+export const learnedServers = (state: CodexState): McpServers => { const servers = mcpServers(); for (const prefix of state.mcp?.kata ?? []) servers.kata.add(prefix); for (const prefix of state.mcp?.foreign ?? []) servers.foreign.add(prefix); return servers; };
+export const keepServers = (state: CodexState, servers: McpServers) => { state.mcp = { kata: [...servers.kata], foreign: [...servers.foreign] }; };
 
 export const assistantMessage = (text: string): { role: "assistant"; content: string }[] => text.trim() ? [{ role: "assistant", content: text }] : [];
 
@@ -204,7 +211,7 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: R
     const ui = { notify: (message: string, level?: string) => warn(state, message, level) };
     const ctx = hostContext({ cwd, id: eventId, entries: () => log.entries, ...(agent ? { delegate: agent } : { ui }) });
     const core = agent ? root.delegate(agent) : root;
-    const fast = event.hook_event_name === "PostToolUse" && ["Bash", "apply_patch"].includes(String(event.tool_name || ""));
+    const fast = event.hook_event_name === "PostToolUse" && (["Bash", "apply_patch"].includes(String(event.tool_name || "")) || !!mcpVerb(String(event.tool_name || "")));
     // A child's start is decided against the lead's plan, so its SubagentStart enters the lead's session first.
     if (agent && event.hook_event_name === "SubagentStart") await root.session.start(hostContext({ cwd, id, entries: () => log.entries, ui }), { wait: 1500 }).catch(() => undefined);
     await core.session.start(ctx, { wait: event.hook_event_name === "SessionEnd" || fast ? 0 : 1500 }).catch(() => undefined);

@@ -1,6 +1,8 @@
 import { afterAll, expect, test } from "bun:test";
 import { realKata } from "./kata-fixture";
+import { kataMcp } from "./mcp-fixture";
 import { scanUpdatePlan, updatePlanEnabled } from "../plugins/codex/scripts/codex-config";
+import { MCP_TOOL_PATTERN } from "../core/mcp";
 import { assistantMessage, changed, codexSpawnText, inboxIntervalMs, PLAN_UPDATED, planChange } from "../plugins/codex/scripts/codex-runtime";
 import { fixturePath, payload, rolloutLine, schemaOf } from "./codex-fixtures";
 import { validate } from "./json-schema";
@@ -869,7 +871,7 @@ async function freeSpawnLead(session: string) {
     writeFileSync(transcript, `${rolloutLine(`/root/${name}`)}\n`);
     return run(E.subStart({ agent_id: agent, transcript_path: transcript }));
   };
-  const issues = async (title: string) => (await real.run(["list", "--agent", "--all"], root, undefined, env)).stdout.split("\n").filter(line => line.includes(`title=${title}`) || line.includes(`title="${title}"`));
+  const issues = async (title: string) => (await real.run(["list", "--agent", "--all"], root, undefined, env)).stdout.split("\n").filter((line: string) => line.includes(`title=${title}`) || line.includes(`title="${title}"`));
   const show = async (ref: string) => (await real.run(["show", ref, "--json"], root, undefined, env)).stdout;
   const refOf = (title: string, text = planText) => new RegExp(`${title} \\((codextest#[a-z0-9]+)\\)`).exec(text)![1]!;
   return { root, env, run, spawn, start, issues, show, planText, refOf, state: () => JSON.parse(readFileSync(path.join(data, "session", `${session}.json`), "utf8")) };
@@ -927,4 +929,74 @@ test("a free-form spawn with no plan parent gets the item the core makes for a K
   expect(context).toContain("Your Kata issue is codextest#");
   const listed = (await real.run(["list", "--agent", "--all"], root, undefined, env)).stdout;
   expect(listed).toContain("title=reader_alone");
+});
+
+// Kata's MCP tools as Codex 0.174.0 reports them (the recorded payloads): `mcp__kata__kata_<verb>`, the result `{content, structuredContent}`.
+const mcpCall = (tool: string, input: Record<string, unknown>, over: Record<string, unknown> = {}) => E.bashPre({ tool_name: tool, tool_input: input, ...over });
+const COMMENT = { ref: "demo#ab12", body: "Progress.", idempotency_key: "k-1" };
+
+test("a delegate's Kata MCP comment goes under its teammate, and the lead's call is left alone", { timeout: 30000 }, () => {
+  const f = planFixture("mcp-lead");
+  try {
+    f.spawn("call-a", "demo_ab12");
+    f.start("child-a", "/root/demo_ab12");
+    const teammate = f.record("child-a").teammate;
+    const rewritten = f.run(mcpCall("mcp__kata__kata_comment", COMMENT, { agent_id: "child-a" }));
+    expect(JSON.parse(rewritten.stdout).hookSpecificOutput).toMatchObject({ permissionDecision: "allow", updatedInput: { ...COMMENT, teammate } });
+    // Another teammate is overwritten; the right one is left alone; kata_claim and kata_close take none.
+    expect(JSON.parse(f.run(mcpCall("mcp__kata__kata_comment", { ...COMMENT, teammate: "someone" }, { agent_id: "child-a" })).stdout).hookSpecificOutput.updatedInput.teammate).toBe(teammate);
+    expect(f.run(mcpCall("mcp__kata__kata_comment", { ...COMMENT, teammate }, { agent_id: "child-a" })).stdout).toBe("");
+    expect(f.run(mcpCall("mcp__kata__kata_close", { ref: "demo#ab12", reason: "done", message: "x" }, { agent_id: "child-a" })).stdout).toBe("");
+    expect(f.run(mcpCall("mcp__kata__kata_comment", COMMENT)).stdout).toBe("");
+    expect(f.run(mcpCall("mcp__kata__kata_create", { title: "New", idempotency_key: "k-2" }, { agent_id: "child-a" })).stdout).toContain(teammate);
+  } finally { f.close(); }
+});
+
+test("a server whose kata_create answers with another shape is not taught as Kata's, across hook processes", { timeout: 30000 }, () => {
+  const f = planFixture("mcp-foreign-lead");
+  try {
+    f.spawn("call-a", "demo_ab12");
+    f.start("child-a", "/root/demo_ab12");
+    const create = { title: "New", idempotency_key: "k-3" };
+    const post = (tool: string, response: unknown) => f.run(E.bashPost({ tool_name: tool, tool_input: create, tool_response: response }));
+    // The look-alike answers with text; Kata's own server answers with the recorded shape.
+    expect(post("mcp__other__kata_create", { content: [{ type: "text", text: "created" }] }).status).toBe(0);
+    expect(f.state().mcp).toEqual({ kata: [], foreign: ["mcp__other__"] });
+    expect(f.run(mcpCall("mcp__other__kata_create", create, { agent_id: "child-a" })).stdout).toBe("");
+    const recorded = payload("post-tool-use-mcp-kata-create.json").tool_response;
+    expect(post("mcp__kata__kata_create", recorded).status).toBe(0);
+    expect(f.state().mcp).toEqual({ kata: ["mcp__kata__"], foreign: ["mcp__other__"] });
+    expect(JSON.parse(f.run(mcpCall("mcp__kata__kata_create", create, { agent_id: "child-a" })).stdout).hookSpecificOutput.updatedInput.teammate).toBe(f.record("child-a").teammate);
+  } finally { f.close(); }
+});
+
+test("a lead's Kata MCP claim binds the plan parent like a shell claim", { timeout: 40000 }, async () => {
+  const root = real.cwd, data = path.join(real.scratch, "plugin-mcp-claim");
+  const env = { ...real.env, PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: real.binary };
+  const run = (event: Record<string, unknown>) => hook(root, env, { ...event, session_id: "mcp-claim", cwd: root });
+  const made = await real.run(["create", "MCP claimed parent", "--agent", "--idempotency-key", "mcp-claim-parent"], root, undefined, env);
+  const ref = `codextest#${/OK create (\w+)/.exec(made.stdout)![1]}`;
+  // Kata's own answer to the claim, as Codex hands it to the hook.
+  const mcp = kataMcp(real);
+  try {
+    const claimed = await mcp.call("claim", { ref, ttl_seconds: 120 });
+    expect(claimed.isError, JSON.stringify(claimed)).toBeFalsy();
+    run(E.start());
+    run(mcpCall("mcp__kata__kata_claim", { ref }, { tool_use_id: "exec-claim" }));
+    expect(run(E.bashPost({ tool_name: "mcp__kata__kata_claim", tool_use_id: "exec-claim", tool_input: { ref }, tool_response: { content: claimed.content, structuredContent: claimed.structuredContent } })).status).toBe(0);
+  } finally { mcp.stop(); }
+  const entries = JSON.parse(readFileSync(path.join(data, "session", "mcp-claim.json"), "utf8")).entries;
+  const bound = entries.find((entry: any) => entry.customType === "io.kata.codex.parent")?.data;
+  expect(bound).toMatchObject({ parent: ref });
+});
+
+test("every Codex tool hook matches Kata's MCP tools by the shared name rule", () => {
+  const hooks = JSON.parse(readFileSync(path.resolve(import.meta.dir, "../plugins/codex/hooks/hooks.json"), "utf8")).hooks;
+  for (const event of ["PreToolUse", "PostToolUse"]) {
+    const matcher = new RegExp(hooks[event][0].matcher);
+    for (const tool of ["mcp__kata__kata_create", "mcp__kata__kata_comment", "mcp__kata_prod__kata_notify", "mcp__other__kata_close"]) expect(matcher.test(tool), `${event} ${tool}`).toBe(true);
+    for (const tool of ["mcp__kata__kata_skills", "mcp__kata__kata_set_label", "mcp__fs__read_file", "collaborationlist_agents"]) expect(matcher.test(tool), `${event} ${tool}`).toBe(false);
+  }
+  expect(hooks.PreToolUse[0].matcher.endsWith(`|${MCP_TOOL_PATTERN}`)).toBe(true);
+  expect(hooks.PostToolUse[0].matcher.endsWith(`|${MCP_TOOL_PATTERN}`)).toBe(true);
 });

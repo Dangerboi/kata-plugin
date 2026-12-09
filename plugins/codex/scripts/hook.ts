@@ -1,4 +1,4 @@
-import { assistantMessage, codexSpawnText, SPAWN_PHASE, trackFreeSpawns, PLAN_UPDATED, inboxIntervalMs, outgoing, planChange, changed, forget, recordHook, withCore, type CodexEvent, type CodexPlan, type CodexCall, type CodexState } from "./codex-runtime";
+import { assistantMessage, codexSpawnText, SPAWN_PHASE, trackFreeSpawns, PLAN_UPDATED, inboxIntervalMs, keepServers, learnedServers, outgoing, planChange, changed, forget, recordHook, withCore, type CodexEvent, type CodexPlan, type CodexCall, type CodexState } from "./codex-runtime";
 import { todoRules } from "./codex-wording";
 import { configPath, updatePlanEnabled } from "./codex-config";
 import { Refusal, teammateFor } from "../core/delegates";
@@ -7,6 +7,7 @@ import { NO_JOB } from "../core/kata-cli";
 import { nodePlatform } from "../core/node-host";
 import { delegateWhere } from "../core/kata-toml";
 import { createReadStream } from "node:fs";
+import { mcpCarriesTeammate, mcpLearn, mcpVerb } from "../core/mcp";
 import { createInterface } from "node:readline";
 
 // Codex 0.174.0's spawn tool, with default features and with multi_agent_v2.
@@ -215,6 +216,36 @@ async function run() {
           : core.shell.withTranscript(command, { env: nodePlatform.env, agent: "codex", id: rootId }, {}, core.session.derivedAddress());
         if (rewritten !== command) allow({ ...inputOf, command: rewritten });
       } catch (error) { deny(error instanceof Error ? error.message : String(error)); }
+    });
+    return;
+  }
+
+  // Kata's MCP tools, under whatever server name Codex gives them: `mcp__<server>__kata_<verb>`.
+  if (name === "PreToolUse" && mcpVerb(tool)) {
+    await withCore(event, async (core, ctx, state, _save, root) => {
+      if (agentId) await root.delegates.used(agentId, NO_JOB);
+      const reason = await core.tools.refGuard(ctx, { tool, input: inputOf });
+      if (reason) return deny(reason);
+      if (!agentId || !mcpCarriesTeammate(tool, inputOf, { servers: learnedServers(state) })) return;
+      // A delegate's create, comment and notify go under its own teammate; the lead's calls are left as they are.
+      const teammate = core.delegates.assignment(ctx)?.teammate || teammateFor(agentId, rootId);
+      if (inputOf.teammate !== teammate) allow({ ...inputOf, teammate });
+    });
+    return;
+  }
+
+  if (name === "PostToolUse" && mcpVerb(tool)) {
+    await withCore(event, async (core, ctx, state) => {
+      const response = asObject(event.tool_response);
+      const source = { content: response.content, structuredContent: response.structuredContent, isError: response.isError === true };
+      // Any caller's result shows what its server answers with.
+      const servers = learnedServers(state);
+      mcpLearn(servers, tool, source);
+      keepServers(state, servers);
+      await core.tools.result(ctx, { toolName: tool, input: inputOf, ...source });
+      state.stopAttempts = 0;
+      state.stopProgressed = true;
+      context("PostToolUse", await pollInbox(core, ctx, state));
     });
     return;
   }
