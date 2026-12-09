@@ -4,6 +4,12 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 ## [Unreleased]
 
+### Fixed
+
+#### Display
+
+- The plan widget updates as each child exits, so a waiting lead sees items close; a child's shell close shows when its turn ends. Thanks to @salmonumbrella ([#310](https://github.com/Dangerboi/kata-plugin/issues/310)).
+
 ## [3.6.0] - 2026-12-08
 
 ### Added
