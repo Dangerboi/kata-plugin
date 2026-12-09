@@ -64,7 +64,7 @@ export function contextOf($: EngineInterface, rt: Runtime, session: Session, del
 		...hostContext({ cwd: rt.state.cwd, id: session.id, entries: () => session.writer.entries, header: () => session.header, delegate }),
 		held: session,
 		run: (argv, init) => $.process.run(argv, init),
-		ui: planUi($, rt.debug),
+		ui: planUi($, rt.debug, rt.cards),
 		timers: timersOf($)
 	};
 }
@@ -130,7 +130,7 @@ export function markTodoGone($: EngineInterface, rt: Runtime) {
 	if (rt.todoGone) return;
 	rt.todoGone = true;
 	rt.todoGoneUntold = true;
-	planUi($, rt.debug).notify(TODO_GONE_BAND);
+	planUi($, rt.debug, rt.cards).notify(TODO_GONE_BAND);
 	try {
 		$.ui.invalidate("tool.list");
 	} catch (error) {
