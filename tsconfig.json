@@ -20,6 +20,7 @@
     "plugins/opencode/*.ts",
     "plugins/codex/**/*.ts",
     "plugins/dsh/*.ts",
+    "plugins/antigravity/*.ts",
     "scripts/*.ts",
     "evals/**/*.ts"
   ]

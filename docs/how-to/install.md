@@ -1,13 +1,13 @@
 ---
 type: Guide
 title: Install the Kata plugin for your host
-description: How to install the Kata plugin for oh-my-pi, pi, OpenCode, Claude Code, Codex and dsh, with the Kata and host versions each release was tested against.
+description: How to install the Kata plugin for oh-my-pi, pi, OpenCode, Claude Code, Codex, dsh and Antigravity, with the Kata and host versions each release was tested against.
 generated: { by: claude-code/claude-fable-5-2, at: "2026-12-04T07:40:38Z" }
 ---
 
 # Install
 
-Install Kata 0.24.0 or later (see [Compatibility](#compatibility)). Oh-my-pi, pi, OpenCode, Claude Code, Codex and dsh need no Kata project in the folder: a folder without a Kata project uses `KATA_DEFAULT_PROJECT` or its inferred project (see the [oh-my-pi reference](../reference/oh-my-pi.md)). These plugins use `agent-contract-hook`, revision guards, typed evidence, `audit closes`, and `events`.
+Install Kata 0.24.0 or later, or 0.25.0 or later for Antigravity (see [Compatibility](#compatibility)). Oh-my-pi, pi, OpenCode, Claude Code, Codex, dsh and Antigravity need no Kata project in the folder: a folder without a Kata project uses `KATA_DEFAULT_PROJECT` or its inferred project (see the [oh-my-pi reference](../reference/oh-my-pi.md)). These plugins use `agent-contract-hook`, revision guards, typed evidence, `audit closes`, and `events`.
 
 ## Compatibility
 
@@ -19,6 +19,7 @@ Install Kata 0.24.0 or later (see [Compatibility](#compatibility)). Oh-my-pi, pi
 | Claude Code | 2.1.334 | 2.1.337 | 0.24.0 | 0.25.0 | The mod API is early access: a later Claude Code release can need a plugin update. An older Claude Code may lack `session.load`, which the plugin hooks: 2.1.332 refuses to load it. |
 | Codex | 0.174.0 | 0.174.0 | 0.24.0 | 0.26.0 | Needs `[tools.update_plan] enabled = true` and trusted hooks ([Codex reference](../reference/codex.md)). |
 | dsh | 0.2.3-alpha.3 (the declared `engines.dsh` range `>=0.2.3-alpha.3 <0.3.0-0`; dsh checks it, see [dsh](#dsh)) | 0.2.3-alpha.4 | 0.24.0 | 0.26.0 | The DeepSeek Harness. Its plugin API is alpha, so the range stops below 0.3.0: a new minor can break the plugin API, and the range widens only after the plugin is retested on it. |
+| Antigravity | 1.5.23 | 1.5.25 | 0.25.0 | 0.26.0 | Kata 0.25.0 is the first whose hook starts session attention and supplies the contract on SessionStart. The tests feed hook payloads captured from agy 1.5.23; agy 1.5.25 was run live. |
 
 To check another host release, see the smoke tests in [development](../development.md).
 
@@ -239,3 +240,14 @@ Keep the native todo tool enabled and set `allowParallelInProgress: true` (the b
 No Kata hook step: the plugin supplies the contract, the inbox and session attention itself. Kata has no dsh harness, so the plugin writes attention under the `pi` harness name. Check the install with `/kata status`. dsh's `todo_write` items carry no evidence: close an item's issue in the shell with `kata close`, then send it `completed` (see the [reference](../reference/dsh.md#the-todo_write-tool)).
 
 The model's own `kata` commands need the daemon, and dsh's default `workspace-write` permission preset runs the model's shell in another PID namespace, where Kata refuses to start a second daemon for the same store (`a kata daemon in another PID namespace owns this store … set KATA_SERVER to reach it`). Run dsh with `--permission-mode danger-full-access`, or with a profile whose preset is that, so `kata close` and a subagent's `kata comment` work; `--add-dir <KATA_HOME>` does not help. The plugin's own Kata calls are not affected. See the [reference](../reference/dsh.md#the-models-kata-commands-under-the-sandbox).
+
+## Antigravity
+
+Built for the hook payloads of Antigravity 1.5.23 and run live on 1.5.25 with Kata 0.26.0 (see [Compatibility](#compatibility)). It needs Kata 0.25.0 or later. Install the plugin from a checkout and install Kata's contract and attention hook:
+
+```sh
+agy plugin install /path/to/kata-plugin/plugins/antigravity
+kata agent-hook install antigravity
+```
+
+Kata's hook supplies the contract and starts session attention; the plugin supplies the plan, the inbox and delegate binding (see the [reference](../reference/antigravity.md) and [Use with Kata agent hooks](use-with-kata-agent-hooks.md#antigravity)). It stores state under `PLUGIN_DATA`, which agy sets for an installed plugin (a hook run by hand uses `${XDG_STATE_HOME:-~/.local/state}/kata-antigravity`). Reinstall from the updated checkout after upgrading the plugin, and rerun `kata agent-hook install antigravity` after upgrading Kata.

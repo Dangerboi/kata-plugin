@@ -1,7 +1,7 @@
 ---
 type: Guide
 title: Give plugin delegates their own Kata inbox
-description: How to run the lead with a session inbox address so each delegate reads its own Kata inbox, and what the lead and each kind of delegate receives on oh-my-pi, pi, Claude Code and OpenCode.
+description: How to run the lead with a session inbox address so each delegate reads its own Kata inbox, and what the lead and each kind of delegate receives on oh-my-pi, pi, Claude Code, OpenCode and Antigravity.
 generated: { by: claude-code/claude-sonnet-5-5, at: "2026-12-04T12:00:00Z" }
 ---
 
@@ -28,6 +28,7 @@ export KATA_TEAMMATE=<name>   # optional; replies to the lead's comments go to <
 | pi | Follows the stream live in an interactive session | A child pi process reads at its prompt and on its tool results every `KATA_INBOX_POLL_SECONDS` ([pi](../reference/pi.md)) |
 | Claude Code | Follows the stream live and carries the inbox in each prompt, whatever the `contract` option says | Reads at spawn, then on its tool results (not `todo`) ([Claude Code](../reference/claude-code.md#live-inbox)) |
 | OpenCode | Kata's hook supplies the lead's inbox | None: the plugin gives a delegate no inbox |
+| Antigravity | The plugin injects the inbox at each model invocation ([Antigravity](../reference/antigravity.md#prompts-and-stops)) | Its assignment and inbox are injected the same way, at its own invocations |
 
 ## When a delegate reads
 

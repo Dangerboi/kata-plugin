@@ -17,6 +17,7 @@ const targets = [
 	{ dir: "plugins/dsh", importer: "plugins/dsh" },
 	{ dir: "plugins/claude-code/core", importer: "plugins/claude-code/hooks" },
 	{ dir: "plugins/codex/core", importer: "plugins/codex/scripts" },
+	{ dir: "plugins/antigravity/core", importer: "plugins/antigravity" },
 ];
 
 const SPECIFIER = /(?:from|import\s*\(?)\s*["'](\.[^"']*)["']/g;

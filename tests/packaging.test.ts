@@ -86,7 +86,7 @@ test("omp settings schema and reference match the resolver", async () => {
 });
 
 test("each plugin's newest changelog release is the version its manifest ships", () => {
-  const manifests = { pi: "package.json", "oh-my-pi": "package.json", opencode: "package.json", "claude-code": ".claude-plugin/plugin.json", codex: ".codex-plugin/plugin.json", dsh: "package.json" };
+  const manifests = { pi: "package.json", "oh-my-pi": "package.json", opencode: "package.json", "claude-code": ".claude-plugin/plugin.json", codex: ".codex-plugin/plugin.json", dsh: "package.json", antigravity: "package.json" };
   for (const [plugin, manifest] of Object.entries(manifests)) {
     // pi's package changelog parser: a "## " heading that starts with a version, else the section is skipped.
     const versions = readFileSync(path.join(root, "plugins", plugin, "CHANGELOG.md"), "utf8").split("\n")
@@ -98,11 +98,26 @@ test("each plugin's newest changelog release is the version its manifest ships",
 });
 
 test("the version `/kata status` reports is the version each plugin's manifest ships", () => {
-  const sources = { pi: ["kata.ts", "package.json"], "oh-my-pi": ["kata.ts", "package.json"], opencode: ["kata.ts", "package.json"], "claude-code": ["hooks/settings.ts", ".claude-plugin/plugin.json"], codex: ["version.ts", ".codex-plugin/plugin.json"], dsh: ["kata.ts", "package.json"] };
+  const sources = { pi: ["kata.ts", "package.json"], "oh-my-pi": ["kata.ts", "package.json"], opencode: ["kata.ts", "package.json"], "claude-code": ["hooks/settings.ts", ".claude-plugin/plugin.json"], codex: ["version.ts", ".codex-plugin/plugin.json"], dsh: ["kata.ts", "package.json"], antigravity: ["hook.ts", "package.json"] };
   for (const [plugin, [source, manifest]] of Object.entries(sources)) {
     const reported = readFileSync(path.join(root, "plugins", plugin, source), "utf8").match(/^(?:export )?const PLUGIN_VERSION = "([^"]+)";$/m)?.[1];
     expect({ plugin, reported }).toEqual({ plugin, reported: json(`plugins/${plugin}/${manifest}`).version });
   }
+});
+
+test("the Antigravity release manifests and hook commands stay aligned", () => {
+  const packageManifest = json("plugins/antigravity/package.json");
+  const pluginManifest = json("plugins/antigravity/.antigravity-plugin/plugin.json");
+  expect(pluginManifest).toMatchObject({ name: "kata-antigravity", version: packageManifest.version });
+  // Each event's hooks.json entry, as agy reads it: the matcher group, its hook list and the command. An event without a matcher lists the command directly.
+  const command = { type: "command", command: "node ./hook.mjs" };
+  expect(json("plugins/antigravity/hooks.json")).toEqual({
+    SessionStart: { SessionStart: [{ command: command.command }] },
+    PreInvocation: { PreInvocation: [{ command: command.command }] },
+    PreToolUse: { PreToolUse: [{ matcher: "write_file|edit_file|run_command|invoke_subagent", hooks: [command] }] },
+    PostToolUse: { PostToolUse: [{ matcher: "write_file|edit_file|run_command|invoke_subagent|send_message", hooks: [command] }] },
+    Stop: { Stop: [{ command: command.command }] },
+  });
 });
 
 for (const plugin of ["pi", "oh-my-pi", "opencode"]) {
