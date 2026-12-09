@@ -3,7 +3,7 @@ import { realKata } from "./kata-fixture";
 import { assistantMessage, codexSpawnText, inboxIntervalMs, PLAN_UPDATED } from "../plugins/codex/scripts/codex-runtime";
 import { fixturePath, payload, rolloutLine, schemaOf } from "./codex-fixtures";
 import { validate } from "./json-schema";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
@@ -263,7 +263,7 @@ const OUTPUT_SCHEMA: Record<string, string | undefined> = {
 
 // Every output the hook prints must be one Codex accepts for that event.
 function hook(root: string, env: NodeJS.ProcessEnv, event: Record<string, unknown>) {
-  const result = spawnSync("bun", ["plugins/codex/scripts/hook.ts"], {
+  const result = spawnSync("sh", ["plugins/codex/scripts/run.sh", "hook"], {
     cwd: path.resolve(import.meta.dir, ".."), input: JSON.stringify(event), encoding: "utf8", env,
   });
   if (result.stdout) {
@@ -564,4 +564,48 @@ test("Codex's output schema rejects hookSpecificOutput on a Stop and an unknown 
 
 test("an accepted update_plan carries the response string the mirror waits for", () => {
   expect(payload("post-tool-use-update-plan.json").tool_response).toBe(PLAN_UPDATED);
+});
+
+// The launcher with a PATH that holds sh and sed only, and an empty HOME, so no Bun is found; `version` makes a stand-in `bun` that reports it.
+function launcher(event: Record<string, unknown>, version?: string) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "kata-codex-launcher-"));
+  try {
+    const bin = path.join(dir, "bin");
+    mkdirSync(bin);
+    for (const tool of ["sh", "sed", "cat", "dirname"]) symlinkSync(Bun.which(tool)!, path.join(bin, tool));
+    if (version) {
+      writeFileSync(path.join(bin, "bun"), `#!/bin/sh\n[ "$1" = "--version" ] && echo ${version}\nexit 0\n`);
+      chmodSync(path.join(bin, "bun"), 0o755);
+    }
+    const result = spawnSync(path.join(bin, "sh"), [path.resolve(import.meta.dir, "../plugins/codex/scripts/run.sh"), "hook"], {
+      input: JSON.stringify(event), encoding: "utf8", env: { PATH: bin, HOME: path.join(dir, "home") },
+    });
+    return { status: result.status, stdout: result.stdout };
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+// A dev machine that keeps Bun in one of the launcher's fixed fallback folders always has a Bun to find.
+const noFallbackBun = !["/opt/homebrew/bin/bun", "/usr/local/bin/bun"].some(file => existsSync(file));
+
+test.skipIf(!noFallbackBun)("the launcher without Bun says so at SessionStart, denies guarded tools, and stays silent elsewhere", () => {
+  const start = launcher(E.start());
+  expect(start.status).toBe(0);
+  const message = JSON.parse(start.stdout);
+  expect(validate(schemaOf("session-start.command.output.schema.json"), message)).toEqual([]);
+  expect(message.systemMessage).toContain("Bun 1.4 or later (not found)");
+  for (const pre of [E.bashPre(), E.patchPre(), E.planPre()]) {
+    const denied = launcher(pre);
+    expect(denied.status).toBe(0);
+    const output = JSON.parse(denied.stdout);
+    expect(validate(schemaOf("pre-tool-use.command.output.schema.json"), output)).toEqual([]);
+    expect(output.hookSpecificOutput).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: expect.stringMatching(/Bun 1\.4.*every Bash/i) });
+  }
+  for (const quiet of [payload("post-tool-use-bash.json"), E.spawnPre(), E.stop(), E.end()]) expect(launcher(quiet)).toEqual({ status: 0, stdout: "" });
+});
+
+test.skipIf(!noFallbackBun)("the launcher names the Bun version it found when that is older than 1.4, and runs a new enough one", () => {
+  expect(JSON.parse(launcher(E.start(), "1.3.0").stdout).systemMessage).toContain("Bun 1.4 or later (found 1.3.0)");
+  expect(JSON.parse(launcher(E.bashPre(), "1.3.9").stdout).hookSpecificOutput.permissionDecisionReason).toContain("found 1.3.9");
+  // A stand-in 1.4 Bun is run on the hook script, with stdin passed through.
+  expect(launcher(E.start(), "1.4.0").stdout).toBe("");
 });

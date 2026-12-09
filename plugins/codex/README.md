@@ -12,5 +12,5 @@ kata agent-hook install codex
 
 Hook state is stored below `PLUGIN_DATA/session/<session_id>.json`, so a
 resume continues with the same plan and pending settlement work. The command
-hooks require Bun 1.4 or later at runtime because Codex invokes `bun` directly.
+hooks require Bun 1.4 or later. Codex starts each hook through `scripts/run.sh`, which looks for Bun on the PATH Codex gives hooks, then in `$BUN_INSTALL/bin`, `~/.bun/bin`, `/opt/homebrew/bin` and `/usr/local/bin`. Without a usable Bun, SessionStart tells you so, and Bash, `apply_patch` and `update_plan` calls are denied until Bun is installed (the Kata guards cannot run without it).
 Run `scripts/status.ts` to inspect Kata's Codex agent-hook state when a status view is needed.

@@ -50,6 +50,13 @@ test("the Codex manifest exposes its hook bundle and shared marketplace entry", 
   expect(marketplace.plugins).toEqual(expect.arrayContaining([expect.objectContaining({ name: manifest.name, source: "./plugins/codex", version: manifest.version })]));
 });
 
+test("every Codex hook command goes through the launcher that finds Bun", () => {
+  const hooks = json("plugins/codex/hooks/hooks.json").hooks as Record<string, { matcher?: string; hooks: { type: string; command: string }[] }[]>;
+  const commands = Object.values(hooks).flatMap(groups => groups.flatMap(group => group.hooks.map(hook => hook.command)));
+  expect(commands.length).toBeGreaterThan(0);
+  for (const command of commands) expect(command).toBe('sh "$PLUGIN_ROOT/scripts/run.sh" hook');
+});
+
 test("the omp package is listed as an omp plugin and publishes from the shared workflow", () => {
   const manifest = json("plugins/oh-my-pi/package.json");
   // omp keys installed plugins by package name; the marketplace and npm installs share it, so they cannot load twice.

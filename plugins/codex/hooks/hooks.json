@@ -1,12 +1,12 @@
 {
   "hooks": {
-    "PreToolUse": [{ "matcher": "^update_plan$|^collaborationspawn_agent$|^Bash$|^apply_patch$", "hooks": [{ "type": "command", "command": "bun \"$PLUGIN_ROOT/scripts/hook.ts\"", "timeout": 10 }] }],
-    "PostToolUse": [{ "matcher": "^update_plan$|^Bash$|^apply_patch$", "hooks": [{ "type": "command", "command": "bun \"$PLUGIN_ROOT/scripts/hook.ts\"", "timeout": 10 }] }],
-    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "bun \"$PLUGIN_ROOT/scripts/hook.ts\"", "timeout": 10 }] }],
-    "SubagentStart": [{ "hooks": [{ "type": "command", "command": "bun \"$PLUGIN_ROOT/scripts/hook.ts\"", "timeout": 10 }] }],
-    "SubagentStop": [{ "hooks": [{ "type": "command", "command": "bun \"$PLUGIN_ROOT/scripts/hook.ts\"", "timeout": 10 }] }],
-    "Stop": [{ "hooks": [{ "type": "command", "command": "bun \"$PLUGIN_ROOT/scripts/hook.ts\"", "timeout": 10 }] }],
-    "SessionStart": [{ "hooks": [{ "type": "command", "command": "bun \"$PLUGIN_ROOT/scripts/hook.ts\"", "timeout": 10 }] }],
-    "SessionEnd": [{ "hooks": [{ "type": "command", "command": "bun \"$PLUGIN_ROOT/scripts/hook.ts\"", "timeout": 3 }] }]
+    "PreToolUse": [{ "matcher": "^update_plan$|^collaborationspawn_agent$|^Bash$|^apply_patch$", "hooks": [{ "type": "command", "command": "sh \"$PLUGIN_ROOT/scripts/run.sh\" hook", "timeout": 10 }] }],
+    "PostToolUse": [{ "matcher": "^update_plan$|^Bash$|^apply_patch$", "hooks": [{ "type": "command", "command": "sh \"$PLUGIN_ROOT/scripts/run.sh\" hook", "timeout": 10 }] }],
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "sh \"$PLUGIN_ROOT/scripts/run.sh\" hook", "timeout": 10 }] }],
+    "SubagentStart": [{ "hooks": [{ "type": "command", "command": "sh \"$PLUGIN_ROOT/scripts/run.sh\" hook", "timeout": 10 }] }],
+    "SubagentStop": [{ "hooks": [{ "type": "command", "command": "sh \"$PLUGIN_ROOT/scripts/run.sh\" hook", "timeout": 10 }] }],
+    "Stop": [{ "hooks": [{ "type": "command", "command": "sh \"$PLUGIN_ROOT/scripts/run.sh\" hook", "timeout": 10 }] }],
+    "SessionStart": [{ "hooks": [{ "type": "command", "command": "sh \"$PLUGIN_ROOT/scripts/run.sh\" hook", "timeout": 10 }] }],
+    "SessionEnd": [{ "hooks": [{ "type": "command", "command": "sh \"$PLUGIN_ROOT/scripts/run.sh\" hook", "timeout": 3 }] }]
   }
 }
