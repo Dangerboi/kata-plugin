@@ -1,0 +1,10 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "turn_id": "00000000-0000-4000-8000-000000000005",
+  "transcript_path": "/work/codex/sessions/00000000-0000-4000-8000-000000000002.jsonl",
+  "cwd": "/work/ws",
+  "hook_event_name": "UserPromptSubmit",
+  "model": "gpt-6-luna",
+  "permission_mode": "default",
+  "prompt": "Reply with the word ok."
+}

@@ -12,6 +12,10 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
   - `kata agent setup --check claude` and `kata doctor` then report the hooks as ok.
   - Kata's hook writes attention only for the `KATA_REF` issue, so any ticket other than `KATA_REF`, such as claimed tickets, keeps session attention only without it.
 
+#### Repository content
+
+- The ref guard also checks `str_replace_editor` writes in `file_text`, `insert_text` and `new_str`. Thanks to @salmonumbrella ([#205](https://github.com/Dangerboi/kata-plugin/pull/205)).
+
 #### Status
 
 - `/kata status` recognises Kata's hook installed without the contract: the contract line shows `attention only (user)` or `attention only (project)` with its fix.

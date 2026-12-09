@@ -1,13 +1,13 @@
 ---
 type: Guide
 title: Install the Kata plugin for your host
-description: How to install the Kata plugin for oh-my-pi, pi, OpenCode and Claude Code, with the Kata and host versions each release was tested against.
+description: How to install the Kata plugin for oh-my-pi, pi, OpenCode, Claude Code, Codex, dsh and Antigravity, with the Kata and host versions each release was tested against.
 generated: { by: claude-code/claude-fable-5-2, at: "2026-12-04T07:40:38Z" }
 ---
 
 # Install
 
-Install Kata 0.24.0 or later (see [Compatibility](#compatibility)). Oh-my-pi, pi, OpenCode and Claude Code need no Kata project in the folder: a folder without a Kata project uses `KATA_DEFAULT_PROJECT` or its inferred project (see the [oh-my-pi reference](../reference/oh-my-pi.md)). These plugins use `agent-contract-hook`, revision guards, typed evidence, `audit closes`, and `events`.
+Install Kata 0.24.0 or later, or 0.25.0 or later for Antigravity (see [Compatibility](#compatibility)). Oh-my-pi, pi, OpenCode, Claude Code, Codex, dsh and Antigravity need no Kata project in the folder: a folder without a Kata project uses `KATA_DEFAULT_PROJECT` or its inferred project (see the [oh-my-pi reference](../reference/oh-my-pi.md)). These plugins use `agent-contract-hook`, revision guards, typed evidence, `audit closes`, and `events`.
 
 ## Compatibility
 
@@ -17,12 +17,15 @@ Install Kata 0.24.0 or later (see [Compatibility](#compatibility)). Oh-my-pi, pi
 | pi | 1.2.0 (the declared peer range; not checked at run time) | 1.8.0 | 0.24.0 | 0.25.0 | Optional: pi-subagents 0.90.0 (tested); its children bind themselves to Kata ([Pi reference](../reference/pi.md#pi-subagents)). |
 | OpenCode | 2.2.7 | 2.4.5 | 0.24.0 | 0.25.0 | |
 | Claude Code | 2.1.334 | 2.1.337 | 0.24.0 | 0.25.0 | The mod API is early access: a later Claude Code release can need a plugin update. An older Claude Code may lack `session.load`, which the plugin hooks: 2.1.332 refuses to load it. |
+| Codex | 0.174.0 | 0.174.0 | 0.24.0 | 0.26.0 | Needs `[tools.update_plan] enabled = true` and trusted hooks ([Codex reference](../reference/codex.md)). |
+| dsh | 0.2.3-alpha.3 (the declared `engines.dsh` range `>=0.2.3-alpha.3 <0.3.0-0`; dsh checks it, see [dsh](#dsh)) | 0.2.3-alpha.4 | 0.24.0 | 0.26.0 | The DeepSeek Harness. Its plugin API is alpha, so the range stops below 0.3.0: a new minor can break the plugin API, and the range widens only after the plugin is retested on it. |
+| Antigravity | 1.5.23 | 1.5.25 | 0.25.0 | 0.26.0 | Kata 0.25.0 is the first whose hook starts session attention and supplies the contract on SessionStart. The tests feed hook payloads captured from agy 1.5.23; agy 1.5.25 was run live. |
 
 To check another host release, see the smoke tests in [development](../development.md).
 
 ## Runtime compatibility
 
-Every plugin checks `kata version --json` before using the CLI. It must report JSON schema 1 (`kata_api_version: 1`) and a release, or a build from a tag, at or above the minimum Kata; `dev` builds and bare commit hashes are refused. A refused Kata makes plan tools fail with an upgrade or installation message (Kata error code `unsupported_version`); missing executables, unreachable Kata and timed-out probes still use the local plan fallback. Background contract injection and plugin-managed attention hooks skip a refused Kata quietly, so use a plan tool to see the error. Install a release with Homebrew, a release archive, `kata update`, `go install go.kenn.io/kata/cmd/kata@latest`, or `make install` from a clone with release tags, then retry.
+Every plugin checks `kata version --json` before using the CLI. It must report JSON schema 1 (`kata_api_version: 1`) and a release, or a build from a tag, at or above the minimum Kata; `dev` builds and bare commit hashes are refused. A refused Kata makes plan tools fail with an upgrade or installation message (Kata error code `unsupported_version`); missing executables, unreachable Kata and timed-out probes still use the local plan fallback. Background contract injection and plugin-managed attention hooks skip a refused Kata quietly, so use a plan tool to see the error. dsh is the exception: its plugin writes one `[kata]` line to stderr at start naming the problem (missing executable, Kata below the minimum, unreachable daemon) and its fix. Install a release with Homebrew, a release archive, `kata update`, `go install go.kenn.io/kata/cmd/kata@latest`, or `make install` from a clone with release tags, then retry.
 
 ## Oh-my-pi
 
@@ -186,3 +189,67 @@ Run `kata agent setup claude` for Kata's contract and attention; it is required 
 With the `contract` option on and Kata 0.26.0 or later, you can install Kata's attention hooks without its contract: `kata agent-hook install claude --contract=false`. Kata then writes session attention, the plugin supplies the contract, and `kata agent setup --check claude` reports the Claude Code hooks as ok, with "(contract supplied elsewhere)", as does `kata doctor`. The trade-off: Kata's hook writes attention only for the `KATA_REF` issue, so any ticket other than `KATA_REF`, such as claimed tickets, keeps session attention only without it, when the plugin writes attention itself. With the option off, that hook leaves the session with no contract, and `/kata status` shows `attention only (user) — turn on the plugin's contract option, or run kata agent-hook install claude`. `kata agent setup claude` keeps the contract off after that; `kata agent-hook install claude` adds it back.
 
 To check another release, run `bun run validate:claude` and `bun run test:claude`, and, when a login and a few cents of spend are acceptable, `bun run smoke:claude` from a checkout (see [development](../development.md#smoke-test-against-a-real-claude-code)).
+
+## Codex
+
+Install Bun 1.4 or later to run the Codex hooks (the plugin's launcher looks for it on the PATH Codex gives hooks, then in `~/.bun/bin` and the usual install folders), then install the Codex plugin and Kata's native hooks:
+
+```sh
+codex plugin marketplace add Dangerboi/kata-plugin
+codex plugin add kata-codex@kata-plugin
+kata agent-hook install codex
+```
+
+Enable Codex's native plan tool with `[tools.update_plan] enabled = true`, then trust the plugin's hooks in `/hooks`; plugin hooks need no `[features]` entry. Check the install with the status command from the [plugin reference](../reference/codex.md#status).
+
+To update, refresh the marketplace, install the plugin again, and rerun Kata's hook installer (Kata 0.26.0 changed the SessionEnd timeout to 3 s, so rerun it after upgrading Kata too):
+
+```sh
+codex plugin marketplace upgrade kata-plugin
+codex plugin add kata-codex@kata-plugin
+kata agent-hook install codex
+```
+
+To remove it, run `codex plugin remove kata-codex@kata-plugin` and `kata agent-hook uninstall codex`. The [reference](../reference/codex.md#update) lists what the install writes and what each step leaves behind.
+
+## dsh
+
+Needs the dsh version in [Compatibility](#compatibility). kata-dsh has no npm package: it installs from a checkout of this repository. Build the plugin first (dsh loads `lib/kata.js`, not the TypeScript source), then add the folder to a profile, which links it and installs its bundle layer. dsh's plugin manager runs `pnpm add`, so pnpm must be on your `PATH`.
+
+```sh
+git clone https://github.com/Dangerboi/kata-plugin
+cd kata-plugin/plugins/dsh && bun run build
+dsh plugin --profile <profile> add <absolute path to kata-plugin/plugins/dsh>
+```
+
+The profile links the folder, so after a `git pull` run `bun run build` again; dsh loads the new `lib/kata.js` at its next start.
+
+dsh checks the plugin's `engines.dsh` range (`>=0.2.3-alpha.3 <0.3.0-0`, prereleases count) in `@deepseek-ai/dsh-app-boot`, in `evaluatePluginCompatibility`, both when you run `dsh plugin add` and when the profile boots. A dsh outside the range is an error that names `dsh plugin allow-version`; see [troubleshooting](troubleshoot.md). The range has a ceiling, `<0.3.0-0`, which also excludes the prereleases of 0.3.0 (a plain `<0.3.0` would admit `0.3.0-alpha.1`). It is there because dsh is alpha and a new minor may break the plugin API: each new dsh minor is retested before the range widens (a release step in [development](../development.md#releases)). The npm `latest` tag of the `@deepseek-ai` packages can lag the alpha releases, so install the dsh named in [Compatibility](#compatibility) by its exact version, not `latest` (which today is `0.2.2-rc.5`, below the range's floor): `npm i -g @deepseek-ai/dsh@0.2.3-alpha.4`. Do not use the `alpha` tag: it may point at a 0.3.0 alpha, outside the range. `dsh --version` prints the dsh you have. The Desktop app bundles its own dsh runtime, and its plugin manager is the Desktop-installed command, not the npm one (the npm CLI refuses plugin management for the `desktop` profile): run `--version` on that command, and install kata-dsh there only when it prints a version inside the range.
+
+Plugin options (all optional) go in the plugin row's `config`, in the profile's own `cordis.patch.yml`: `executable`, `ref`, `defaultProject`, `author`, `teammate`, `refGuard`, `contract`, `liveInbox`, `debugFile`, `todoTool`, `subagentTool`. Each except `contract`, `todoTool` and `subagentTool` falls back to a variable in the environment dsh starts with (see the [reference](../reference/dsh.md#settings)):
+
+```yaml
+- id: kata
+  config:
+    defaultProject: vault
+    teammate: lead
+```
+
+A key the plugin does not know, or a value of the wrong kind, is reported once at start on dsh's stderr (`[kata] refguard is not an option; did you mean refGuard?`) and in the `warnings` row of `/kata status`. The first lead also writes one `[kata]` line: the first problem it finds (the executable is missing, Kata is below the minimum, the daemon is unreachable) with its fix, or `ready: workspace …`. The same lines go to `debugFile` when one is set.
+
+Keep the native todo tool enabled and set `allowParallelInProgress: true` (the base bundle default). With `false`, Kata can keep issues for a list that dsh rejects.
+
+No Kata hook step: the plugin supplies the contract, the inbox and session attention itself. Kata has no dsh harness, so the plugin writes attention under the `pi` harness name. Check the install with `/kata status`. dsh's `todo_write` items carry no evidence: close an item's issue in the shell with `kata close`, then send it `completed` (see the [reference](../reference/dsh.md#the-todo_write-tool)).
+
+The model's own `kata` commands need the daemon, and dsh's default `workspace-write` permission preset runs the model's shell in another PID namespace, where Kata refuses to start a second daemon for the same store (`a kata daemon in another PID namespace owns this store … set KATA_SERVER to reach it`). Run dsh with `--permission-mode danger-full-access`, or with a profile whose preset is that, so `kata close` and a subagent's `kata comment` work; `--add-dir <KATA_HOME>` does not help. The plugin's own Kata calls are not affected. See the [reference](../reference/dsh.md#the-models-kata-commands-under-the-sandbox).
+
+## Antigravity
+
+Built for the hook payloads of Antigravity 1.5.23 and run live on 1.5.25 with Kata 0.26.0 (see [Compatibility](#compatibility)). It needs Kata 0.25.0 or later. Install the plugin from a checkout and install Kata's contract and attention hook:
+
+```sh
+agy plugin install /path/to/kata-plugin/plugins/antigravity
+kata agent-hook install antigravity
+```
+
+Kata's hook supplies the contract and starts session attention; the plugin supplies the plan, the inbox and delegate binding (see the [reference](../reference/antigravity.md) and [Use with Kata agent hooks](use-with-kata-agent-hooks.md#antigravity)). It stores state under `PLUGIN_DATA`, which agy sets for an installed plugin (a hook run by hand uses `${XDG_STATE_HOME:-~/.local/state}/kata-antigravity`). Reinstall from the updated checkout after upgrading the plugin, and rerun `kata agent-hook install antigravity` after upgrading Kata.

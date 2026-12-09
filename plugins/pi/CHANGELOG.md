@@ -10,6 +10,10 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 - The docs describe `kata agent-hook install pi --contract=false` (Kata 0.26.0 or later) for Kata's session attention with the plugin's contract and actor-filtered inbox; Kata then adds neither to a subagent's prompt, whichever extension loads first.
 
+#### Repository content
+
+- The ref guard also checks `str_replace_editor` writes in `file_text`, `insert_text` and `new_str`. Thanks to @salmonumbrella ([#205](https://github.com/Dangerboi/kata-plugin/pull/205)).
+
 ## [3.6.0] - 2026-12-08
 
 ### Added

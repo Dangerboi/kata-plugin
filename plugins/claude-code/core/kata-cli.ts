@@ -33,7 +33,7 @@ export const MINIMUM_VERSION = MINIMUM.join(".");
 // Whether a reported Kata version is at least MINIMUM; undefined when it names no release (`dev`, a commit hash).
 // `make install` reports git describe (`v0.24.0-4-gabc1234`, `-dirty`): a build after a tag has that tag's release.
 // A prerelease precedes its release, so 0.24.0-rc.1 is too old and 0.25.0-rc.1 is not.
-function meetsMinimum(version: string): boolean | undefined {
+export function meetsMinimum(version: string): boolean | undefined {
 	const release = version.replace(/^(v?\d+\.\d+\.\d+)-(?:\d+-g[0-9a-f]{4,}(?:-dirty)?|dirty)$/, "$1");
 	const match = /^v?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.exec(release);
 	if (!match) return undefined;
