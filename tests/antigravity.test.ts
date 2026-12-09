@@ -1,6 +1,7 @@
 import { beforeEach, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import * as fsp from "node:fs/promises";
 import path from "node:path";
 import { agyText, applyEdit, childConversation, exitCode, handle, HOOK_LIMITS, parseTask, REPLACEMENTS, type HookEvent } from "../plugins/antigravity/hook";
 import { EVIDENCE, MESSAGE, realKata } from "./kata-fixture";
@@ -773,7 +774,7 @@ test("an event the budget answered for saves nothing; one that answered for itse
   await c.event("SessionStart");
   const content = "- [ ] Count files\n";
   await written(c, writeTask(c, content), content, "Created file.");
-  const budget = HOOK_LIMITS.budgetMs;
+  const budget = HOOK_LIMITS.budgetMs, before = savedOf(c.id);
   HOOK_LIMITS.budgetMs = 1;
   try {
     // agy got `{}` at once; the work that built the step goes on, and its lock is taken and released.
@@ -782,11 +783,50 @@ test("an event the budget answered for saves nothing; one that answered for itse
     expect(await answered).toEqual({});
     expect(await lockCycle(lock)).toBe(true);
   } finally { HOOK_LIMITS.budgetMs = budget; }
-  expect(savedOf(c.id).told).toEqual({});
+  const after = savedOf(c.id);
+  expect(after.told).toEqual({});
+  expect(after.seen).toBe(before.seen);
+  expect(after.entries).toEqual(before.entries);
+  expect(after.reminders).toBe(before.reminders);
   // Answered by the work: the step is given and recorded.
   expect(injected(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 1 }))).toContain("Count files");
   expect(Object.keys(savedOf(c.id).told).length).toBeGreaterThan(0);
 });
+
+test("a lock that cannot be removed after the work answered does not turn its answer into a failure", async () => {
+  const c = conversation();
+  await c.event("SessionStart");
+  const content = "- [ ] Count files\n";
+  await written(c, writeTask(c, content), content, "Created file.");
+  const remove = spyOn(fsp, "rm").mockRejectedValue(Object.assign(new Error("busy"), { code: "EBUSY" }));
+  const errors = spyOn(process.stderr, "write").mockImplementation(() => true);
+  let answer: any;
+  try { answer = await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 }); }
+  finally { remove.mockRestore(); errors.mockRestore(); rmSync(path.join(data, `${c.id}.json.lock`), { recursive: true, force: true }); }
+  expect(injected(answer)).toContain("Count files");
+  expect(Object.keys(savedOf(c.id).told).length).toBeGreaterThan(0);
+});
+
+test("a queued core job that hangs past the budget is cut off before the answer, and the next event is not held by it", async () => {
+  const c = conversation();
+  await c.event("SessionStart");
+  const pids = path.join(scratch, "queued-create.pids");
+  const budget = HOOK_LIMITS.budgetMs;
+  HOOK_LIMITS.budgetMs = 3_000;
+  const content = "- [ ] Count files\n";
+  const started = Date.now();
+  try {
+    // The mirror's `kata create` hangs: the event's own function waits for it or the drain does, and either is cut off before the budget.
+    await withKata(wrapKata("queued-create.sh", "create", `echo $$ >> ${pids}\nexec sleep 40`), async () => {
+      writeFileSync(c.task, content);
+      await writeTask(c, content).post("Created file.");
+    });
+    expect(Date.now() - started).toBeLessThan(4_000);
+  } finally { HOOK_LIMITS.budgetMs = budget; endHung(pids); }
+  await endHungWork(pids, path.join(data, `${c.id}.json.lock`));
+  // The hung job was ended: the next event is not held by it and gives its step.
+  expect(injected(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 }))).toContain("is mirrored into Kata");
+}, 40_000);
 
 test("PreInvocation injects the plan once, as agy's injectSteps array", async () => {
   const c = conversation();

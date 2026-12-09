@@ -207,7 +207,8 @@ async function locked<T>(id: string, run: () => Promise<T>): Promise<T> {
 		await new Promise(resolve => setTimeout(resolve, 20));
 	}
 	try { return await run(); }
-	finally { if (await readFile(owner, "utf8").catch(() => "") === token) await rm(lock, { recursive: true, force: true }); }
+	// A lock that cannot be removed (EPERM, EBUSY) must not turn an answer the work already gave into a failure: its owner is this process, which is about to end, so the next event takes it over as stale.
+	finally { if (await readFile(owner, "utf8").catch(() => "") === token) await rm(lock, { recursive: true, force: true }).catch(error => process.stderr.write(`kata-antigravity: could not remove ${lock}: ${error instanceof Error ? error.message : String(error)}\n`)); }
 }
 
 // A lead's next turn or stop means agy has decided every spawn it left pending (a PostToolUse would have removed the ran ones): the rest never ran.

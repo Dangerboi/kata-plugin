@@ -11935,7 +11935,8 @@ async function locked(id, run) {
     return await run();
   } finally {
     if (await readFile2(owner, "utf8").catch(() => "") === token)
-      await rm(lock, { recursive: true, force: true });
+      await rm(lock, { recursive: true, force: true }).catch((error) => process.stderr.write(`kata-antigravity: could not remove ${lock}: ${error instanceof Error ? error.message : String(error)}
+`));
   }
 }
 var decided = (state, event, child) => (!child && (event.hookEventName === "PreInvocation" || event.hookEventName === "Stop") && (state.spawns = {}), state);
