@@ -11,7 +11,7 @@ export type AgentHook =
 
 const reasonOf = (text: string): string => Array.from(text.replace(/\s+/g, " ").trim()).slice(0, 80).join("") || "unknown error";
 
-/** What `kata agent-hook status` says of one harness: who supplies the contract and, for `claude`, who writes session attention (`attention` is read only there). */
+/** What `kata agent-hook status` says of one harness: who supplies the contract and, for `claude` and `codex`, who writes session attention (`attention` is read only there). */
 export type AgentHooks = { contract: AgentHook; attention?: AgentHook };
 
 /**
@@ -19,13 +19,15 @@ export type AgentHooks = { contract: AgentHook; attention?: AgentHook };
  * User scope is `harnesses[].configured.contract`. Project scope is the workspace's Claude settings for `claude`, and for any other
  * harness a second read with `--scope project`. For `claude` the same read answers attention: a hook when either direction
  * (`attention_start`, `attention_end`) is configured at user scope or the project settings hold an attention entry, so a half-installed one never gets a second writer.
+ * For `codex` attention reads the same way from the status rows: either direction at user scope, else a project-scope row with either.
  * A failed read or an output without the harness is `unknown`, never `none`.
  */
 export async function readAgentHooks(read: (args: string[]) => Promise<string>, harness: string): Promise<AgentHooks> {
 	const status = await readStatus(read, harness);
-	if ("unknown" in status) return { contract: status.unknown, attention: harness === "claude" ? status.unknown : undefined };
+	const reads = harness === "codex", readsAttention = reads || harness === "claude";
+	if ("unknown" in status) return { contract: status.unknown, attention: readsAttention ? status.unknown : undefined };
 	const own = status.json.harnesses.find((h: any) => h?.harness === harness);
-	if (!own) { const unknown: AgentHook = { kind: "unknown", reason: `kata agent-hook status reports no ${harness} hook` }; return { contract: unknown, attention: harness === "claude" ? unknown : undefined }; }
+	if (!own) { const unknown: AgentHook = { kind: "unknown", reason: `kata agent-hook status reports no ${harness} hook` }; return { contract: unknown, attention: readsAttention ? unknown : undefined }; }
 	if (harness === "claude") {
 		const entries = status.json.workspace?.claude?.entries;
 		const project = (kind: string) => Array.isArray(entries) && entries.some((e: any) => e?.kind === kind);
@@ -35,10 +37,15 @@ export async function readAgentHooks(read: (args: string[]) => Promise<string>, 
 			attention: user?.attention_start === true || user?.attention_end === true ? { kind: "hook", scope: "user" } : project("attention") ? { kind: "hook", scope: "project" } : { kind: "none" }
 		};
 	}
-	if (own.configured?.contract === true) return { contract: { kind: "hook", scope: "user" } };
+	// Codex reads its attention from the same status rows as its contract, at user scope and then project scope.
+	const userContract = own.configured?.contract === true, userAttention = own.configured?.attention_start === true || own.configured?.attention_end === true;
+	if (userContract && (!reads || userAttention)) return { contract: { kind: "hook", scope: "user" }, ...(reads ? { attention: { kind: "hook", scope: "user" } as AgentHook } : {}) };
 	const project = await readStatus(read, harness, ["--scope", "project"]);
-	if ("unknown" in project) return { contract: project.unknown };
-	return { contract: project.json.harnesses.some((h: any) => h?.harness === harness && h.configured?.contract === true) ? { kind: "hook", scope: "project" } : { kind: "none" } };
+	const row = "unknown" in project ? undefined : project.json.harnesses.find((h: any) => h?.harness === harness)?.configured;
+	const contract: AgentHook = userContract ? { kind: "hook", scope: "user" } : "unknown" in project ? project.unknown : row?.contract === true ? { kind: "hook", scope: "project" } : { kind: "none" };
+	if (!reads) return { contract };
+	const attention: AgentHook = userAttention ? { kind: "hook", scope: "user" } : "unknown" in project ? project.unknown : row?.attention_start === true || row?.attention_end === true ? { kind: "hook", scope: "project" } : { kind: "none" };
+	return { contract, attention };
 }
 
 /** The contract half of `readAgentHooks`. */

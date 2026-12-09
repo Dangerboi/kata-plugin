@@ -1,0 +1,15 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000013",
+  "turn_id": "00000000-0000-4000-8000-000000000014",
+  "transcript_path": "/work/codex/sessions/00000000-0000-4000-8000-000000000016.jsonl",
+  "cwd": "/work/ws",
+  "hook_event_name": "PostToolUse",
+  "model": "gpt-6-luna",
+  "permission_mode": "bypassPermissions",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "kata claim codextest#zzzz --agent"
+  },
+  "tool_response": "ERR claim not_found: issue not found\n",
+  "tool_use_id": "exec-00000000-0000-4000-8000-000000000015"
+}

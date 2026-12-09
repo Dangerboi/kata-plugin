@@ -1,10 +1,11 @@
 {
 	"cc_description": 227569,
 	"opencode_system": 116621,
-	"cc_binding": 62418,
+	"cc_binding": 78023,
 	"omp_rules": 57430,
+	"codex_rules": 28589,
 	"todo_results": 33935,
-	"plan_section": 11178,
-	"notices": 55712,
-	"reminder": 3147
+	"plan_section": 14557,
+	"notices": 69955,
+	"reminder": 5059
 }

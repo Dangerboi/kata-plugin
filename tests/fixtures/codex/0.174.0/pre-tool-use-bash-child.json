@@ -1,0 +1,16 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000003",
+  "turn_id": "00000000-0000-4000-8000-000000000009",
+  "agent_id": "00000000-0000-4000-8000-000000000010",
+  "agent_type": "default",
+  "transcript_path": "/work/codex/sessions/00000000-0000-4000-8000-000000000011.jsonl",
+  "cwd": "/work/ws",
+  "hook_event_name": "PreToolUse",
+  "model": "gpt-6-luna",
+  "permission_mode": "bypassPermissions",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "kata --workspace '/work/ws' --project 'codextest' --teammate '00000000-0000-4000-8000-000000000010-99d7c0' search \"hello file\" --agent"
+  },
+  "tool_use_id": "exec-00000000-0000-4000-8000-000000000012"
+}

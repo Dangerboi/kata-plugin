@@ -15,8 +15,9 @@ Kata's hooks add the contract, the inbox and session attention, except on Claude
 | oh-my-pi | None; the plugin supplies the contract and writes attention itself | |
 | OpenCode | Required | `kata agent-hook install opencode` |
 | Claude Code | Required unless the plugin's `contract` option is on, which replaces the contract and has the plugin write session attention itself unless Kata's attention hooks are installed; the inbox is always the plugin's | `kata agent setup claude` |
+| Codex | Required for contract and session attention; the plugin supplies the inbox | `kata agent-hook install codex` |
 
-Run `/kata status` after the install to check it worked. Where the plugin leaves the contract to Kata, its contract line carries the hook: `kata hook (user)` or `kata hook (project)` when the hook is installed, `none — run <command>` when it is not, `unknown — <reason>` when Kata could not say. OpenCode always shows it, oh-my-pi never does, and pi and Claude Code show it only while they leave the contract to Kata ([pi](../reference/pi.md), [Claude Code](../reference/claude-code.md#display)).
+Run `/kata status` after the install to check it worked; Codex checks with the bundled [`scripts/status.ts`](../reference/codex.md#status). Where the plugin leaves the contract to Kata, its contract line carries the hook: `kata hook (user)` or `kata hook (project)` when the hook is installed, `none — run <command>` when it is not, `unknown — <reason>` when Kata could not say. OpenCode and Codex always show it, oh-my-pi never does, and pi and Claude Code show it only while they leave the contract to Kata ([pi](../reference/pi.md), [Claude Code](../reference/claude-code.md#display)).
 
 `kata agent setup` installs hooks and ends with a readiness report; `kata doctor` checks them too. It supports only `claude` and `codex`: for any other name, such as `opencode` or `pi`, it installs nothing, reports the hooks as unknown and exits 1. Use `kata agent-hook install` for those hosts. `kata agent setup --check` reports readiness without installing.
 
@@ -26,11 +27,19 @@ Where Kata's hook supplies the inbox and where the plugin does, the rules differ
 
 | | Kata's hook | This plugin |
 | --- | --- | --- |
-| Who writes the inbox section | OpenCode; pi under the native adapter | oh-my-pi; pi without the native adapter; Claude Code, with its `contract` option on or off (its live inbox, when on, keeps the section current) |
+| Who writes the inbox section | OpenCode; pi under the native adapter | Codex; oh-my-pi; pi without the native adapter; Claude Code, with its `contract` option on or off (its live inbox, when on, keeps the section current) |
 | Addresses read | Any: whatever `KATA_INBOX_USER` names, a bare `<actor>` included | Only `<actor>/<name>`; a bare `<actor>` is a personal inbox and the session reads none |
 | Senders shown | Every request, whoever wrote it | Only requests whose `from` is the session's own actor |
 
 A delegate reads an inbox only when the lead has a session address: `KATA_INBOX_USER=<actor>/<name>`, or, with `KATA_INBOX_USER` unset and the host's session-inbox switch on, `<actor>/<prefix>-<folder>-<id6>` (or `<actor>/<KATA_TEAMMATE>`) for a main session whose actor Kata's daemon names: see [give delegates an inbox](give-delegates-an-inbox.md). `/kata status` and `/kata inbox` say which side supplies the inbox ([pi](../reference/pi.md), [Claude Code](../reference/claude-code.md#live-inbox), [OpenCode](../reference/opencode.md), [oh-my-pi](../reference/oh-my-pi.md#live-inbox-delivery)).
+
+## Codex
+
+```sh
+kata agent-hook install codex
+```
+
+The Codex plugin supplies plan, delegate tracking and the inbox. Kata's hook supplies the contract and session attention.
 
 ## Pi
 

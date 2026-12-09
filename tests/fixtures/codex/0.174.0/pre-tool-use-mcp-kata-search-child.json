@@ -1,0 +1,18 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000013",
+  "turn_id": "00000000-0000-4000-8000-000000000022",
+  "agent_id": "00000000-0000-4000-8000-000000000023",
+  "agent_type": "default",
+  "transcript_path": "/work/codex/sessions/00000000-0000-4000-8000-000000000025.jsonl",
+  "cwd": "/work/ws",
+  "hook_event_name": "PreToolUse",
+  "model": "gpt-6-luna",
+  "permission_mode": "bypassPermissions",
+  "tool_name": "mcp__kata__kata_search",
+  "tool_input": {
+    "query": "MCP lead",
+    "project": "codextest",
+    "status": "open"
+  },
+  "tool_use_id": "exec-00000000-0000-4000-8000-000000000024"
+}
