@@ -348,10 +348,10 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		if (exec.name === TOOLS.todo) return result.isError ? undefined : todoText.get(exec.callId);
 		if (exec.name === TOOLS.subagent && role.kind === "lead") {
 			const spawn = spawns.get(exec.callId);
-			spawns.delete(exec.callId);
+			// The spawn stays in flight until its binding has settled, so no other call's end releases a child whose record is not there yet.
 			try {
 				if (!result.isError) await bind(lead, exec.callId, spawn, str((result.value as { name?: unknown } | null | undefined)?.name));
-			} finally { lead.release(exec.callId); }
+			} finally { spawns.delete(exec.callId); lead.release(exec.callId); releaseUnbound(lead); }
 			return;
 		}
 		if (exec.name === TOOLS.shell && role.kind === "lead") {
@@ -377,7 +377,6 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		} finally {
 			// Whatever the call bound, its children's first steps wait no longer.
 			for (const entry of entries) children.get(entry.childId)?.bind();
-			releaseUnbound(lead);
 		}
 	}
 

@@ -45,8 +45,6 @@ export interface Lead extends Planner {
 	// Settles once the core bound the session to its plan, or after READY_MS; never rejects.
 	ready(): Promise<void>;
 	child(sessionID: string): ChildState;
-	// The delegate records this lead holds, whatever state they are in.
-	delegateRecords(): DelegateRecord[];
 	delegatePlan(sessionID: string): Planner;
 	// Reads a `subagent` call against the plan before it runs and keeps what it names reserved under the call's id until
 	// `release` or the lead's turn ends. Returns the text of the refusal; rejects when Kata could not be asked.
@@ -157,7 +155,6 @@ export function createLead(deps: LeadDeps): Lead {
 		directory,
 		contextOf,
 		ready,
-		delegateRecords: () => [...records.values()],
 		child(sessionID) {
 			const record = records.get(sessionID);
 			return { teammate: record?.teammate ?? teammateFor(sessionID, id), record, assignment: core.delegates.assignment(contextOf(sessionID)) };

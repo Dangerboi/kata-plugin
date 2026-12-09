@@ -1014,7 +1014,7 @@ test("a plugin that loads again takes up the running subagents of a live lead", 
 	expect(await until(() => second.system(first.id).includes("Your todo_write list is mirrored into Kata"))).toBe(true);
 	// Its Kata commands still carry its teammate: the call is refused with the exact command, as before the reload.
 	const command = `kata comment ${qref(task)} --body ${quote("progress")}`;
-	// The child is taken up once its lead is back; until then its calls are not the plugin's.
+	// The child was registered when the plugin loaded; its Kata commands are refused until they carry its teammate.
 	const refused = await poll(() => second.callTool(childId!, "bash", { command, description: "comment" }), run => run.denied !== undefined, 15_000);
 	expect(refused.denied).toContain("Run Kata as your teammate, with this exact command instead:");
 	// The reload raised no alarm on the live child: no "exited without closing" note, no needs-human flag.
