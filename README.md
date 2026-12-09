@@ -20,7 +20,7 @@ Install the plugin for your host, run the Kata hook step if the table asks for i
 | pi | `pi install npm:@dangerboi/kata-pi` | Optional: `kata agent-hook install pi` | `/kata status` |
 | OpenCode | add `{ "plugins": [{ "package": "@dangerboi/kata-opencode", "options": {} }] }` to `opencode.json` | Required: `kata agent-hook install opencode` | `/kata status` |
 | Claude Code | `/plugin install kata-cc --marketplace Dangerboi/kata-plugin` | Required unless the plugin's `contract` option is on (it replaces the contract; the inbox is always the plugin's; the plugin then writes session attention itself unless Kata's attention hooks are installed): `kata agent setup claude` | `/kata status` |
-| dsh | `dsh plugin --profile <profile> add @dangerboi/kata-dsh` | None | `/kata status` |
+| dsh | from a checkout (no npm package): `cd plugins/dsh && bun run build`, then `dsh plugin --profile <profile> add <path to plugins/dsh>`; needs pnpm on PATH | None | `/kata status` |
 
 Kata starts its daemon on first use. The [install guide](docs/how-to/install.md) has the other install routes (npm for oh-my-pi, a local checkout), updates and plugin options; [Use with Kata agent hooks](docs/how-to/use-with-kata-agent-hooks.md) says what each hook adds. Then follow the [first session tutorial](docs/tutorials/first-session.md).
 

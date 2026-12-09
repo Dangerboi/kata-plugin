@@ -6,9 +6,12 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 
 ### Added
 
-- The Kata plugin for the DeepSeek Harness (dsh), built on the shared Kata core. dsh loads the built `lib/kata.js`; the package declares its bundle layer, so `dsh plugin --profile <profile> add @dangerboi/kata-dsh` installs it.
+- The Kata plugin for the DeepSeek Harness (dsh), built on the shared Kata core. dsh loads the built `lib/kata.js`; the package declares its bundle layer, so `dsh plugin --profile <profile> add <path to plugins/dsh>` installs it from a checkout (build it first with `bun run build`; there is no npm package).
 - dsh's own `todo_write` is checked against the Kata plan before it runs, and an allowed list makes its changes in Kata: new items become issues under the session's automatic parent or the `ref` setting, and started items are claimed. An item is sent `completed` only after its issue is closed in Kata, because dsh items carry no evidence; a list that disagrees with the plan is refused with the Kata command to run instead.
 - The lead's `subagent` calls bind to the plan item or ticket they name, through the child dsh names in its `subagent/catalog` event. The subagent gets its assignment at its first step, its hand-back comes from its `send_message` to the lead or its last answer, and the lead's turn end settles it as on the other hosts.
 - A subagent's Kata command without its teammate and assignment is refused with the exact command to run, since dsh does not let a plugin change a tool's arguments. Identity assignments and `--as` are refused.
 - The Kata contract as a system-prompt section, the inbox and the plan as a message at the start of a turn, session attention (written under Kata's `pi` harness name), the ref guard and `/kata status` and `/kata inbox`.
-- Plan state, accepted lists and delegates are kept in dsh's storage domain `kata_dsh`, so a resumed session carries on.
+- Plan state, accepted lists and delegates are kept in dsh's storage domain `kata_dsh`, so a resumed session carries on. A stored record the plugin cannot read is skipped and left in storage, counted in one line at start; it does not stop the plugin.
+- The plugin says what it cannot do on dsh's stderr, in `[kata]` lines: the first lead writes one line at start (the first problem with its fix, or `ready`), and a step that fails writes one line per kind of step. `debugFile` still gets every error. An unknown option, or a value of the wrong kind, is reported at start and in a `warnings` row of `/kata status`; the `contract` option takes `off`, `0` and `no` as well as `false`.
+- After a lead's context is compacted or cleared, its next step carries the plan again; a subagent that holds an issue gets its assignment again.
+- The plugin is typechecked against the `@deepseek-ai` packages at exactly dsh 0.2.3-alpha.4, the dsh it was tested on; its built `lib/kata.js` imports none of them.

@@ -6,13 +6,16 @@
 import { LEAVE_OPEN, PROOF_MIN } from "../core/model";
 
 // The hosts whose texts carry the rules. `scripts/wording-texts.ts` builds them, and check:rules fails on a name it does not build.
-const HOSTS = ["claude-code", "pi", "omp", "opencode"];
+const HOSTS = ["claude-code", "pi", "omp", "opencode", "dsh"];
 
 const TOOLS = ["todo (claude-code)", "todo (pi)", "todowrite (opencode)"];
 const OMP_LEAD = "omp lead rules", OMP_DELEGATE = "omp delegate rules";
 const OMP = [OMP_LEAD, OMP_DELEGATE];
+// dsh keeps the rules of its todo tool in the plugin's system-prompt section (dsh's own tool description says nothing of Kata).
+// Only the lead's text is checked: a subagent's list carries the same rules minus the ones about delegating, and dsh has no `todo init`.
+const DSH_LEAD = "dsh lead rules";
 const LEADS = [...TOOLS, OMP_LEAD];
-const TODO = [...TOOLS, ...OMP];
+const TODO = [...TOOLS, ...OMP, DSH_LEAD];
 const BINDINGS = HOSTS.map(host => `binding (${host})`);
 const UNTRACKED = HOSTS.map(host => `untracked (${host})`);
 const REMINDERS = ["reminder (claude-code)", "reminder (pi)"];

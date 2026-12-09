@@ -9,7 +9,9 @@ generated: { by: claude-code/claude-opus-5-5, at: "2026-12-07T12:00:00Z" }
 
 Terms are defined in the [glossary](../../GLOSSARY.md).
 
-Package: `@dangerboi/kata-dsh` on npm; source entry: `plugins/dsh/kata.ts`, built to `lib/kata.js`, which the package's `main` and `exports` name. Needs dsh and Kata at the versions in [compatibility](../how-to/install.md#compatibility), Kata checked before CLI use (see [runtime compatibility](../how-to/install.md#runtime-compatibility)). It is a Cordis plugin named `kata`: dsh calls its `apply` with the plugin row's `config` and injects the `subprocess`, `storageDomain`, `systemPrompt` and `commands` services. The package declares its bundle layer (`dsh.bundle.patch`), so `dsh plugin add` installs it into a profile; see [install](../how-to/install.md#dsh).
+Verified against dsh 0.2.3-alpha.4: the host behavior this page describes (event names, payload shapes, the sandbox, the plugin manager) was checked against that release and a later dsh may have drifted. The plugin is also typechecked against the `@deepseek-ai` packages at exactly that version. Why the adapter is native and does not go through dsh's hook bridges is in [#144](https://github.com/Dangerboi/kata-plugin/issues/144).
+
+Package: `@dangerboi/kata-dsh`, a private package with no npm release: it installs from a checkout of this repository. Source entry: `plugins/dsh/kata.ts`, built to `lib/kata.js` (`bun run build` in `plugins/dsh`), which the package's `main` and `exports` name. Needs dsh and Kata at the versions in [compatibility](../how-to/install.md#compatibility), Kata checked before CLI use (see [runtime compatibility](../how-to/install.md#runtime-compatibility)). It is a Cordis plugin named `kata`: dsh calls its `apply` with the plugin row's `config` and injects the `subprocess`, `storageDomain`, `systemPrompt` and `commands` services. The package declares its bundle layer (`dsh.bundle.patch`), so `dsh plugin add <path to plugins/dsh>` links it into a profile (dsh's plugin manager runs `pnpm add`, so pnpm must be on `PATH`); see [install](../how-to/install.md#dsh).
 
 The plugin checks dsh's own `todo_write` tool against the Kata plan ([The `todo_write` tool](#the-todo_write-tool)), binds the lead's `subagent` calls to Kata issues ([Delegates](#delegates)), keeps a subagent's Kata commands on its teammate ([Shell](#shell)), and supplies the Kata contract, the inbox and session attention itself. No Kata hook step is needed.
 
@@ -25,11 +27,13 @@ Options go in the plugin row's `config` in the profile's `cordis.patch.yml`. Eac
 | `author` | `KATA_AUTHOR` | Existing actor; also set in the environment of every Kata process the plugin starts. |
 | `teammate` | `KATA_TEAMMATE` | Optional teammate for the lead; also set in the environment of every Kata process the plugin starts. |
 | `refGuard` | `KATA_REF_GUARD` | `off`, `0`, `false`, `no` or the JSON `false` stops the refusal of writes that name a Kata ref ([below](#kata-refs-in-repository-content)). On by default. |
-| `contract` | | `false` leaves the Kata contract out of the system prompt, for a profile where another extension supplies it; the `todo_write` rules stay. On by default. |
+| `contract` | | `false`, `off`, `0` or `no` leaves the Kata contract out of the system prompt, for a profile where another extension supplies it; the `todo_write` rules stay. On by default; a value that is neither on nor off warns and leaves it on. |
 | `todoTool` | | Name of the todo tool; defaults to `todo_write`. |
 | `subagentTool` | | Name of the subagent tool; defaults to `subagent`. |
 | `liveInbox` | `KATA_DSH_LIVE_INBOX` | Live delivery to an idle lead; defaults to on. Set to `false` or `off` for per-step delivery only. |
-| `debugFile` | `KATA_DSH_DEBUG` | Optional append-only diagnostic log. |
+| `debugFile` | `KATA_DSH_DEBUG` | Optional append-only diagnostic log: every error the plugin survives, and every `[kata]` line below. |
+
+The plugin names what it cannot do on stderr, the channel dsh shows for plugins, in lines that start `[kata] `, and never puts them in the model's context. The first lead of a process writes one line: the first problem found, with its fix (the executable is missing: set `executable` or `KATA_DSH_EXECUTABLE`; Kata is below the minimum, with both versions; the daemon is unreachable: run `kata doctor`; the contract was not fetched, with the first line of the error), or `ready: workspace <folder> (project <name>), kata <version>`. A step that fails (the todo check, a subagent bind, a settle, an end, the saved state) writes one line per kind of step per process, `[kata] <step>: <first line of the error>`; an unreachable Kata is reported only by the first line and by `/kata status`. An option the plugin does not know (`refguard` for `refGuard`, a case-insensitive near match is named), a text option that is not text and a switch that is neither on nor off each write one line at start and show in a `warnings` row of `/kata status`, which is absent when there are none.
 
 dsh starts every child process, the model's shell included, from a copy of its environment without names containing `KEY`, `PASSWORD`, `SECRET` or `TOKEN`, and without `DSH_*`. The plugin's own Kata processes get every `KATA_*` variable dsh was started with back (so `KATA_AUTH_TOKEN` reaches Kata), then the settings Kata reads (`author`, `teammate`). On a Kata that requires a token, the model’s shell has none, so the gate’s `kata close` and a subagent’s retry fail authentication; the upstream asks are for dsh to pass `KATA_*` to the shell or for Kata to provide a token source outside the scrubbed names. Where the plan lives follows the [oh-my-pi rules](oh-my-pi.md#where-the-plan-lives) with `ref` and `defaultProject` in place of `KATA_REF` and `KATA_DEFAULT_PROJECT`. dsh's `todo_write` has no `ref` or `workspace` parameter: for one session, start dsh with `KATA_REF=<ref>`, or in the other repository's folder.
 
@@ -60,7 +64,7 @@ When Kata cannot read the plan, the call is refused and changes nothing. If Kata
 
 dsh's description of `todo_write` says nothing of Kata, so the plugin's system-prompt section (`kata:contract`, after dsh's own plan and team sections) adds, after the Kata contract, what the list does in Kata: close an item's issue before sending it `completed`, drop an item by closing it as wontfix, ticket items, how to name an item for a subagent, and how to record a wait. A subagent that holds an issue gets the same rules for its own list.
 
-The plan reaches the lead once per session and the inbox is checked on each step (`agent/pre-step`), with rate-limited reads. When live inbox is on, requests also wake an idle lead through `agent.followup`.
+The plan reaches the lead at its first step, and again at the first step after the lead's context is compacted (dsh's `compaction/end` session event) or cleared (`agent/created` with source `clear` or `compact`); dsh's own todo reminder re-sends dsh's list now and then, but not Kata's refs, so the plugin does not rely on it. A subagent's compaction never re-sends the lead's plan: a subagent that holds an issue gets its assignment again at its next step. The compaction event is read from dsh's source and was not seen in a live run (headless runs never compacted). The inbox is checked on each step (`agent/pre-step`), with rate-limited reads. When live inbox is on, requests also wake an idle lead through `agent.followup`.
 
 A subagent's `todo_write` reaches Kata only when the subagent holds an assigned issue: it plans under that issue, never the lead's plan. Without one, dsh stores the list and Kata is not touched.
 
@@ -90,7 +94,7 @@ The lead's `bash` results feed the evidence the core suggests on a refused close
 
 ## The `/kata` command
 
-`/kata refresh` reloads the plan from Kata. `/kata` (or `/kata status`) and `/kata inbox` work as in [Pi](pi.md), in the lead session only; a subagent gets a reply saying so. The status shows the session's attention as the plugin writes it.
+`/kata refresh` reloads the plan from Kata. `/kata` (or `/kata status`) and `/kata inbox` work as in [Pi](pi.md), in the lead session only; a subagent gets a reply saying so. The status shows the session's attention as the plugin writes it, and a `warnings` row when the plugin row has a warning.
 
 ## Attention
 
@@ -111,8 +115,12 @@ dsh runs a lead and its subagents in one process. The plugin makes one core per 
 | `agent/created` with `source: resume` | The saved lead comes back with its plan, its accepted list and its delegates. |
 | Next start | A lead that ended with work left (dsh exited first, or Kata was out of reach) is ended again. |
 
-State lives in dsh's storage domain `kata_dsh` (version 1), table `leads`, one record per lead session: the core's saved entries, the folder they belong to, the last accepted list per planning session, and whether the session ended with work left. A record this version cannot read fails the plugin's start, where dsh reports it.
+State lives in dsh's storage domain `kata_dsh` (version 1), table `leads`, one record per lead session: the core's saved entries, the folder they belong to, the last accepted list per planning session, and whether the session ended with work left. A record this version cannot read (corrupt, or saved in a newer shape after a downgrade) is skipped, left in storage and counted in one `[kata]` line at start (`N saved session(s) could not be read; they will not resume`): the plugin still loads, the readable sessions resume, and a session whose record is unreadable starts a new plan. The domain's `parse` never throws; a later version of the domain migrates in `parse` the same way.
 
 dsh has no transcript reader in Kata, so closes record no agent session.
 
-See [limits](../explanation/limits.md).
+See [limits](../explanation/limits.md#dsh).
+
+## The model's Kata commands under the sandbox
+
+The plugin's own Kata calls run through dsh's subprocess service and work under every permission preset. The model's own `kata` commands (the `kata close` the todo check asks for, a subagent's `kata comment`) run in the `bash` tool's sandbox. Under dsh's default `workspace-write` preset that sandbox is another PID namespace, and Kata refuses to start a daemon for a store whose daemon runs in a different namespace: `a kata daemon in another PID namespace owns this store (pid … there …); run kata where that daemon runs, or set KATA_SERVER to reach it`, or `daemon exited before readiness`. `--add-dir <KATA_HOME>` does not change this. Run dsh with `--permission-mode danger-full-access`, or a profile whose permission preset is that, and the commands work. Kata's own message also names `KATA_SERVER` (`kata --help`: it selects a remote daemon), which would reach a daemon the sandbox can connect to; that route has not been tried with dsh. Seen with dsh 0.2.3-alpha.4 and Kata 0.26.0.

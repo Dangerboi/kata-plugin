@@ -16,9 +16,13 @@ import * as ocWording from "../plugins/opencode/wording";
 import * as ocDelegate from "../plugins/opencode/delegate-context";
 import { DESCRIPTION as OC_DESCRIPTION, SCHEMA as OC_SCHEMA } from "../plugins/opencode/todowrite";
 import { WORDING as OC_WORDING } from "../plugins/opencode/host-wording";
+import * as dshCore from "../plugins/dsh/kata-core";
+import * as dshWording from "../plugins/dsh/wording";
+import * as dshDelegate from "../plugins/dsh/delegate-context";
+import { WORDING as DSH_WORDING, todoRules as dshTodoRules } from "../plugins/dsh/dsh-wording";
 import type { Plan, Status, Task } from "../core/model";
 
-export const HOSTS = ["claude-code", "pi", "omp", "opencode"] as const;
+export const HOSTS = ["claude-code", "pi", "omp", "opencode", "dsh"] as const;
 export type Host = typeof HOSTS[number];
 
 const copies = {
@@ -26,10 +30,11 @@ const copies = {
 	pi: { core: pi, wording: piWording, delegate: piDelegate },
 	omp: { core: omp, wording: ompWording, delegate: ompDelegate },
 	opencode: { core: oc, wording: ocWording, delegate: ocDelegate },
+	dsh: { core: dshCore, wording: dshWording, delegate: dshDelegate },
 };
 
 // The tool wording each host's plan text is rendered with.
-const toolWording = (host: Host) => host === "omp" ? copies.omp.wording.NATIVE_WORDING : host === "opencode" ? OC_WORDING : copies[host].wording.TODO_WORDING;
+const toolWording = (host: Host) => host === "omp" ? copies.omp.wording.NATIVE_WORDING : host === "opencode" ? OC_WORDING : host === "dsh" ? DSH_WORDING : copies[host].wording.TODO_WORDING;
 
 // The fixed plan: 5 items in two phases, one a ticket item and one left to a delegate.
 const PROJECT = "demo";
@@ -68,12 +73,14 @@ export const reminder = (host: "claude-code" | "pi", p: Plan, count: number) =>
 	copies[host].core.reminderText(p.parent, count, p.tasks.filter(t => (t.status === "pending" || t.status === "in_progress") && !t.delegated), host === "claude-code");
 
 // The todo tool's description and schema, as the host lists the tool. omp lists its own tool and carries the rules in its prompt instead.
-export function toolText(host: Exclude<Host, "omp">): string {
+// dsh's `todo_write` is dsh's own: the plugin adds no tool, only the rules its system-prompt section carries (`dshRules`).
+export function toolText(host: Exclude<Host, "omp" | "dsh">): string {
 	if (host === "opencode") return `${OC_DESCRIPTION}\n${JSON.stringify(OC_SCHEMA)}`;
 	return `${copies[host].wording.DESCRIPTION}\n${JSON.stringify(copies[host].core.TODO_SCHEMA)}`;
 }
 
 export const ompRules = (lead: boolean) => copies.omp.wording.nativeTodoRules(lead);
+export const dshRules = (lead: boolean) => dshTodoRules(lead);
 
 // A bound delegate's context, and an untracked delegate's.
 export const binding = (host: Host, name: string) =>
@@ -118,6 +125,8 @@ export function ruleTexts(): Record<string, string> {
 		"todo (claude-code)": toolText("claude-code"),
 		"todo (pi)": toolText("pi"),
 		"todowrite (opencode)": toolText("opencode"),
+		"dsh lead rules": dshRules(true),
+		"dsh delegate rules": dshRules(false),
 		"omp lead rules": ompRules(true),
 		"omp delegate rules": ompRules(false),
 		...Object.fromEntries(HOSTS.map(host => [`binding (${host})`, binding(host, DELEGATES[0])])),

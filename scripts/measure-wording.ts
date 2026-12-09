@@ -14,7 +14,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { binding, DELEGATES, notices, ompRules, plan, planSection, reminder, todoResult, toolText, type Host } from "./wording-texts";
+import { binding, DELEGATES, dshRules, notices, ompRules, plan, planSection, reminder, todoResult, toolText, type Host } from "./wording-texts";
 
 const LEAD = 60, COMPACTED_AFTER = 30, DELEGATE_REQUESTS = 25;
 const DELEGATED = DELEGATES.length * DELEGATE_REQUESTS;
@@ -55,11 +55,12 @@ function components(): Record<string, Part[]> {
 	return {
 		cc_description: hostsWithTool.map(host => per(`${host} todo tool`, toolText(host), LEAD + DELEGATED)),
 		opencode_system: [per("opencode todowrite tool", toolText("opencode"), LEAD + DELEGATED), ...sections("opencode")],
-		cc_binding: (["claude-code", "pi", "omp", "opencode"] as const).flatMap(host => DELEGATES.map(name => per(`${host} binding ${name}`, binding(host, name), DELEGATE_REQUESTS))),
+		dsh_system: [per("dsh lead rules", dshRules(true), LEAD), per("dsh delegate rules", dshRules(false), DELEGATED), ...sections("dsh")],
+		cc_binding: (["claude-code", "pi", "omp", "opencode", "dsh"] as const).flatMap(host => DELEGATES.map(name => per(`${host} binding ${name}`, binding(host, name), DELEGATE_REQUESTS))),
 		omp_rules: [per("omp lead rules", ompRules(true), LEAD), per("omp delegate rules", ompRules(false), DELEGATED)],
-		todo_results: [...results("claude-code"), ...results("pi"), ...results("opencode")],
+		todo_results: [...results("claude-code"), ...results("pi"), ...results("opencode"), ...results("dsh")],
 		plan_section: [...sections("claude-code"), ...sections("pi"), ...sections("omp")],
-		notices: (["claude-code", "pi", "omp", "opencode"] as const).flatMap(noticeParts),
+		notices: (["claude-code", "pi", "omp", "opencode", "dsh"] as const).flatMap(noticeParts),
 		reminder: REMINDERS.flatMap(r => (["claude-code", "pi"] as const).map(host => per(`${host} reminder ${r.count}`, reminder(host, r.plan, r.count), later(r.at)))),
 	};
 }

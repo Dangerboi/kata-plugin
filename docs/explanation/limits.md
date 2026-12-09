@@ -47,10 +47,20 @@ The plugins track todo plans, OMP delegates, OpenCode todo plans and subagents, 
 
 ## dsh
 
+The limits above that name no host apply to the dsh plugin too. These are its own; how the plugin behaves is in the [dsh reference](../reference/dsh.md), and why it is native and does not go through dsh's hook bridges is in [#144](https://github.com/Dangerboi/kata-plugin/issues/144).
+
 - **Todo profile validation — host API.** Kata writes before dsh validates the native list, and the plugin cannot read profile settings. Keep `allowParallelInProgress: true`; with `false`, Kata can keep issues for multiple in-progress items that dsh rejects.
 - **Attention harness — Kata CLI.** The plugin uses the `pi` attention target because Kata has no dsh target. **Upstream ask:** add a `dsh` agent-hook target to Kata.
-
+- **Refusal instead of rewrite — host API.** dsh freezes a tool call's arguments before a plugin sees them, so a subagent's Kata command cannot be rewritten to carry its teammate: it is refused with the exact command to run, which passes unchanged. **Upstream ask:** let a `tools/pre-execute` listener replace arguments.
 - **Shell authentication — host API.** dsh removes `KATA_AUTH_TOKEN` from the model’s shell, so when Kata requires a token the gate’s `kata close` and a subagent’s retry fail authentication. **Upstream asks:** dsh passes `KATA_*` to the shell, or Kata supplies a token source outside the scrubbed names.
+- **The model's `kata` commands under the default sandbox — host API / Kata CLI.** dsh's default `workspace-write` preset runs the model's shell in another PID namespace, and Kata refuses to start a daemon for a store another namespace's daemon owns, so `kata close` and a subagent's `kata comment` fail there. The plugin's own calls are unaffected. Run dsh with `--permission-mode danger-full-access`; see the [reference](../reference/dsh.md#the-models-kata-commands-under-the-sandbox).
+- **External subagents are never bound — host API.** A `subagent` run from an external provider (`local: false`: ACP, Codex, Claude Code) runs its tools outside dsh's pipeline, so the plugin cannot give it its teammate or see its tool calls. It runs untracked.
+- **`workflow` children are untracked — by design.** The plugin reserves and binds only the `subagent` tool's calls. The children dsh's `workflow` tool starts are never bound to a plan item.
+- **The bind wait — by design.** A subagent's first step waits up to the core's wait for a delegate's assignment (24 s) for its binding; one that is not bound by then runs untracked.
+- **The plan is sent once — by design.** The lead gets Kata's plan at its first step and again after a compaction or clear, not on every step, so dsh's todo panel and the model's copy go stale when the plan changes in Kata outside the session (a close in the shell, another actor's item), until the next `todo_write` result carries Kata's current state. The compaction signal is read from dsh's source and was not seen in a live run.
+- **No transcript on close — host API.** dsh has no transcript reader in Kata, so a close records no agent session.
+- **Resume through dsh's storage domain — by design.** State lives in the `kata_dsh` domain (table `leads`). A record the plugin cannot read is skipped, left in storage and counted at start; its session starts a new plan.
+- **The version range stops below 0.3.0 — host API.** dsh is alpha and a new minor may break the plugin API, so `engines.dsh` is `>=0.2.3-alpha.3 <0.3.0` and widens only after a retest ([install](../how-to/install.md#dsh)).
 
 ## Claude Code
 

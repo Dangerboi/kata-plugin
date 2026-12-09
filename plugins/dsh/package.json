@@ -28,13 +28,6 @@
       "patch": "./cordis.patch.yml"
     }
   },
-  "files": [
-    "lib/kata.js",
-    "cordis.patch.yml",
-    "README.md",
-    "LICENSE",
-    "CHANGELOG.md"
-  ],
   "engines": {
     "dsh": ">=0.2.3-alpha.3 <0.3.0"
   },

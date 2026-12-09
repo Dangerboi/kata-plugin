@@ -106,26 +106,39 @@ for (const plugin of ["pi", "oh-my-pi", "opencode"]) {
   });
 }
 
-test("the dsh package loads its built entry and ships it with its bundle layer, and leaves the folder clean", () => {
-  const dir = path.join(root, "plugins", "dsh");
+test("the dsh package is private, loads its built entry and ships its bundle layer", () => {
   const manifest = json("plugins/dsh/package.json");
   expect(manifest.name).toBe("@dangerboi/kata-dsh");
   expect(manifest.type).toBe("module");
+  // dsh installs the plugin from a checkout (`dsh plugin add <folder>` links it): there is no npm package, so nothing publishes it.
+  expect(manifest.private).toBe(true);
+  expect(manifest.publishConfig).toBeUndefined();
+  expect(manifest.scripts.prepack).toBeUndefined();
+  expect(manifest.scripts.build).toContain("--outfile=lib/kata.js");
   // dsh imports a plugin under Node, which cannot load the TypeScript source from node_modules: the entry is the built file.
   expect(manifest.main).toBe("./lib/kata.js");
   expect(manifest.exports["."]).toBe("./lib/kata.js");
   expect(manifest.dsh.bundle.patch).toBe("./cordis.patch.yml");
+  // dsh's plugin manager (`evaluatePluginCompatibility` in @deepseek-ai/dsh-app-boot) refuses a plugin whose range excludes the running dsh,
+  // at `dsh plugin add` and when the profile boots, prereleases included. The floor is the first dsh the plugin was tested on. The cap stays
+  // below 0.3.0 because dsh is alpha and a new minor may break the plugin API: each new dsh minor is retested, and the range widens in
+  // the same change (docs/development.md, Releases). A floor with no cap would let dsh run a plugin nobody tested against it.
   expect(manifest.engines.dsh).toBe(">=0.2.3-alpha.3 <0.3.0");
-  expect(readFileSync(path.join(dir, "cordis.patch.yml"), "utf8")).toContain(`name: '${manifest.name}'`);
-  expect(manifest.publishConfig.access).toBe("public");
+  expect(readFileSync(path.join(root, "plugins", "dsh", "cordis.patch.yml"), "utf8")).toContain(`name: '${manifest.name}'`);
   expect(manifest.dependencies).toBeUndefined();
-  const run = Bun.spawnSync(["npm", "pack", "--dry-run", "--json"], { cwd: dir, stderr: "pipe" });
-  expect(run.exitCode).toBe(0);
-  const out = run.stdout.toString();
-  const packed = JSON.parse(out.slice(out.search(/^[[{]/m)));
-  const files = (Array.isArray(packed) ? packed[0] : Object.values<{ files: { path: string }[] }>(packed)[0]).files.map((f: { path: string }) => f.path);
-  expect(files.sort()).toEqual(["CHANGELOG.md", "LICENSE", "README.md", "cordis.patch.yml", "lib/kata.js", "package.json"]);
-  expect(existsSync(path.join(dir, "LICENSE"))).toBe(false);
+});
+
+test("the dsh packages the adapter is typechecked against are pinned exactly at the tested dsh", () => {
+  const dev: Record<string, string> = json("package.json").devDependencies;
+  const dsh = Object.entries(dev).filter(([name]) => name.startsWith("@deepseek-ai/dsh-"));
+  expect(dsh.length).toBeGreaterThan(0);
+  // The `latest` tag of these packages lags the alpha releases, so a range or a tag would typecheck against a dsh nobody ran.
+  const tested = /\| dsh \| [^|]+\| ([^ |]+) \|/.exec(readFileSync(path.join(root, "docs/how-to/install.md"), "utf8"))?.[1];
+  expect(tested).toBeDefined();
+  for (const [name, version] of Object.entries(dev).filter(([name]) => name.startsWith("@deepseek-ai/"))) {
+    expect(version, name).toMatch(/^\d+\.\d+\.\d+(-[\w.]+)?$/);
+    if (name.startsWith("@deepseek-ai/dsh-")) expect(version, name).toBe(tested!);
+  }
 });
 
 test("each distributable keeps its complete local import graph inside its folder", () => {
