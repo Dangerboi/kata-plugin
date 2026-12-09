@@ -10,6 +10,10 @@
 
 - Start every hook through `scripts/run.sh`, which finds Bun 1.4 or later on the PATH Codex gives hooks and in the usual install folders. Without one, SessionStart says so and `Bash`, `apply_patch` and `update_plan` calls are denied until Bun is installed, instead of every hook failing unseen.
 
+#### Inbox and attention
+
+- Leave the contract and session attention to Kata's `agent-hook install codex` hook, and add plan, delegate and inbox context.
+
 #### Install and update
 
 - Document the plugin's install, update and removal with the Codex 0.174.0 commands, what the install writes, and the real installed path of the status script. Rerun `kata agent-hook install codex` after upgrading Kata.
@@ -21,12 +25,24 @@
 
 #### Plans
 
+- Add the Codex command-hook adapter: `update_plan` lists become Kata plan items, and the ref guard covers `Bash` and `apply_patch`.
 - Send the `update_plan` rules and the plan once, and again only when they change or after a context reset (a SessionStart from `resume`, `clear` or `compact`). The plan after an accepted `update_plan` is the rendered plan with refs, not JSON.
 
 #### Delegates
 
-- Track a spawn whose `task_name` names no plan item: it gets a plan item of that name in the phase "Codex subagents", and a second spawn of the same name reuses the open item.
+- Track the subagents a lead spawns with Codex 0.174.0's `collaborationspawn_agent`. A spawn names the plan item it works by the item's ref in `task_name` (`kata_plugin_ab12` for `kata-plugin#ab12`), since Codex encrypts the spawn's message. Each child is bound to its spawn by the exact `agent_path` in its rollout, whether it starts before or after the spawn's result; a child whose rollout can't be read stays untracked.
+- Track a spawn whose `task_name` names no plan item: its child gets a plan item of that name in the phase "Codex subagents". A second spawn of the same name reuses the item once the first child has handed it back; while the first child holds it, the second child gets no item of its own and is told the lead tracks the work.
 - Handle Kata's MCP tools (`mcp__<server>__kata_<verb>`): a delegate's `kata_create`, `kata_comment` and `kata_notify` go under its teammate, the lead's `kata_claim` and `kata_close` are seen like their shell forms, and a server that answers with another shape than Kata's is not taught as Kata's.
+
+#### Hooks
+
+- Keep each hook inside Codex's time limit: a hook that is out of time saves what it had decided, says so on stderr and ends, and a slow Kata no longer holds it past the limit. Waiting for the session's state lock uses the same budget, and a hook that still cannot get it says what it skipped.
+- Wait for a lead's Kata claim or close to be adopted before the hook saves, whether it came through the shell or through MCP, so a claim binds the plan parent even when Kata is slow.
+- Make the session lock safe under contention: it is created with its owner in one step, a stale lock is reaped by renaming it away, a lock older than any hook runs is reaped even when its process id is alive, and a real file-system error is reported as itself instead of as a timeout. A saved state that cannot be parsed is moved aside instead of overwritten.
+- Refuse a subagent's Kata MCP write (`kata_create`, `kata_comment`, `kata_notify`, `kata_close`, `kata_claim`) when the hook fails or Bun is missing, as `Bash` already is, so it never runs without its teammate.
+- Register the PostCompact hook, so the rules, plan and assignment go out again after a compaction even when no SessionStart reports one. Raise the context limit Codex puts on the context the plugin sends, so a large plan is not cut to a preview.
+- Keep a spawn's reservation for a minute instead of clearing it at every Stop, so a child whose start waits for the lock still binds.
+- Run a spawn untracked, instead of making an item for it, when Kata could not give the plan.
 
 #### Display
 
@@ -34,19 +50,9 @@
 
 #### Status
 
+- Read a project's `.codex/config.toml` (from the repository root down to the folder) as well as the user's when deciding whether `update_plan` is enabled. Count the Stop reminders of the session instead of each hook's own.
 - Print one row per check in the status script, with the fix beside a failing one: Bun, Kata version, contract and attention hooks, `update_plan`, the state folder, undelivered warnings and the last hook that ran. Tell the lead once per session when `[tools.update_plan]` is not enabled.
 
 #### Development
 
 - Run the hook tests from payloads recorded from Codex 0.174.0, and check every hook output against Codex's generated output schemas.
-
-## [0.1.0] - 2026-12-04
-
-### Added
-
-- Add the Codex command-hook adapter: `update_plan` lists become Kata plan items, and the ref guard covers `Bash` and `apply_patch`.
-- Track the subagents a lead spawns with Codex 0.174.0's `collaborationspawn_agent`. A spawn names the plan item it works by the item's ref in `task_name` (`kata_plugin_ab12` for `kata-plugin#ab12`), since Codex encrypts the spawn's message. Each child is bound to its spawn by the exact `agent_path` in its rollout, whether it starts before or after the spawn's result; a child whose rollout can't be read stays untracked.
-- Leave the contract and session attention to Kata's `agent-hook install codex` hook, and add plan, delegate and inbox context.
-
-[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/codex-v0.1.0...HEAD
-[0.1.0]: https://github.com/Dangerboi/kata-plugin/releases/tag/codex-v0.1.0
