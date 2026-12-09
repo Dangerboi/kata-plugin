@@ -2,14 +2,14 @@
 // docs/reference/dsh.md. It is a Cordis plugin: dsh loads the built `lib/kata.js`, calls `apply` with the plugin row's
 // `config`, and injects the services named in `inject`.
 
-import type { Context } from "@deepseek-ai/cordis";
-import type { Agent, PreStepDecision, SessionStartSource } from "@deepseek-ai/dsh-agent";
+import type { Context, Events } from "@deepseek-ai/cordis";
+import type { Agent, PreStepDecision } from "@deepseek-ai/dsh-agent";
+import type { CommandInvocation } from "@deepseek-ai/dsh-commands";
 import type { SubagentRunEndInfo, SubagentRunInfo } from "@deepseek-ai/dsh-subagent";
+import type { AssembleContext } from "@deepseek-ai/dsh-system-prompt";
 import type { PostToolDecision, PreToolDecision, ToolExecution, ToolExecutionResult } from "@deepseek-ai/dsh-tools";
-import type {} from "@deepseek-ai/dsh-commands";
 import type {} from "@deepseek-ai/dsh-storage-domain";
 import type {} from "@deepseek-ai/dsh-subprocess";
-import type {} from "@deepseek-ai/dsh-system-prompt";
 import { NO_JOB } from "./kata-cli";
 import { spawnText, type DelegateOutcome } from "./delegates";
 import { delegateWhere } from "./kata-toml";
@@ -26,7 +26,8 @@ import { gate, listOfCall } from "./todo";
 import { todoRules } from "./dsh-wording";
 
 export const name = "kata";
-export const inject = ["subprocess", "storageDomain", "systemPrompt", "commands"];
+// `agents` lists the sessions already live when the plugin loads again (a config edit, a reload), which it takes up.
+export const inject = ["subprocess", "storageDomain", "systemPrompt", "commands", "agents"];
 // The version `/kata status` reports; the package manifest's, which tests/packaging.test.ts keeps equal.
 export const PLUGIN_VERSION = "0.1.0";
 
@@ -38,10 +39,13 @@ const OUTCOME: Readonly<Record<string, DelegateOutcome>> = { completed: "complet
 type Execution = ToolExecution;
 type ExecutionResult = Readonly<ToolExecutionResult>;
 type RunInfo = SubagentRunInfo;
+type PreStepPayload = Parameters<Events["agent/pre-step"]>[0];
+type CreatedPayload = Parameters<Events["agent/created"]>[0];
 
 // A subagent of a lead: `bound` settles once the `subagent` call that spawned it bound it (or could not); `sent` is the last
-// message it sent the lead, its hand-back; `told` the assignment text its steps already carry.
-type Child = { local: boolean; lead: Lead; bound: Promise<void>; bind(): void; sent?: string; told?: string };
+// message it sent the lead, its hand-back, kept only while no tool call of the child came after it; `told` the assignment text
+// its steps already carry; `woken` takes back the exit of a child that runs again.
+type Child = { local: boolean; lead: Lead; bound: Promise<void>; bind(): void; sent?: string; told?: string; woken?: Promise<void> };
 // A lead's `subagent` call, read against the plan before it ran.
 type Spawn = { text: string; name?: string; description?: string };
 
@@ -61,19 +65,26 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 	const exec = createKataExec(ctx.subprocess, settings);
 	// A domain dsh cannot open (no backend) fails the plugin's start, where dsh reports it. A record the plugin cannot read does not: it is skipped.
 	const store = await openLeadStore(ctx.storageDomain);
-	const unreadable = store.unreadable();
+	const unreadable = store.unreadableCount();
 	if (unreadable) report.log(`${unreadable} saved session${unreadable === 1 ? "" : "s"} could not be read; ${unreadable === 1 ? "it" : "they"} will not resume`);
-	// Ends dsh does not wait for (`agent/disposed` is not awaited): the plugin's own teardown waits for them before it closes the store.
-	const ending = new Set<Promise<void>>();
+	// Ends dsh does not wait for (`agent/disposed` is not awaited), and work the plugin starts beside dsh's events: the plugin's own
+	// teardown waits for them before it closes the store. `endingBy` is the end of one session: a resume of that session waits for it, and for no other.
+	const ending = new Set<Promise<unknown>>();
+	const endingBy = new Map<string, Promise<void>>();
 	const endingLeads = new Set<Lead>();
+	let closed = false;
+	const track = <T>(work: Promise<T>): Promise<T> => { ending.add(work); void work.finally(() => ending.delete(work)); return work; };
 	const endLead = (lead: Lead) => {
 		if (endingLeads.has(lead)) return;
 		endingLeads.add(lead);
-		const end = lead.end().catch(report.step("end"));
-		ending.add(end);
-		void end.finally(() => { ending.delete(end); endingLeads.delete(lead); });
+		const end = track(lead.end().catch(report.step("end")));
+		endingBy.set(lead.id, end);
+		void end.finally(() => { endingLeads.delete(lead); if (endingBy.get(lead.id) === end) endingBy.delete(lead.id); });
 	};
 	ctx.effect(() => async () => {
+		// The sweep's own ends are part of the teardown: it starts them before the store closes.
+		await sweeping.catch(() => undefined);
+		closed = true;
 		for (const lead of leads.values()) endLead(lead);
 		await Promise.allSettled([...ending]);
 		await store.close().catch(report.step("store"));
@@ -109,8 +120,22 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		try { return await fn(...args); } catch (error) { report.step(step)(error); return fallback(...args); }
 	};
 
+	// Sessions that are live right now (the plugin loaded again under them) are taken up below, never ended.
+	const live = new Set<string>(ctx.agents.list().map(agent => agent.id));
 	// A session that ended with work left (dsh exited before its end could finish, or Kata was out of reach) is ended again here.
-	for (const id of store.leads().filter(id => { const saved = store.get(id); return saved?.ended && owes(savedSnapshot(saved.entries, NAMESPACE)); }).slice(0, SWEEP_LIMIT)) endLead(leadFor(id, store.get(id)!.directory, false));
+	// Each start tries the ones tried longest ago first and stamps them, so records that keep failing do not hold back the others.
+	const sweeping = track((async () => {
+		const due = store.leads().filter(id => { const saved = store.get(id); return !live.has(id) && saved?.ended && owes(savedSnapshot(saved.entries, NAMESPACE)); })
+			.sort((a, b) => (store.get(a)!.swept ?? 0) - (store.get(b)!.swept ?? 0)).slice(0, SWEEP_LIMIT);
+		for (const id of due) {
+			const saved = store.get(id);
+			if (!saved) continue;
+			await store.put(id, { ...saved, swept: Date.now() });
+			// A session that started again meanwhile is not an ended one.
+			if (leads.has(id)) continue;
+			endLead(leadFor(id, saved.directory, false));
+		}
+	})().catch(report.step("sweep")));
 
 	// The first lead of this plugin instance (dsh loads it once per process) writes one line: the first problem with its fix, or
 	// that Kata is ready. It runs beside the session, so a Kata that answers slowly holds nothing up; teardown waits for it.
@@ -118,20 +143,20 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 	const announce = (lead: Lead) => {
 		if (announced) return;
 		announced = true;
-		const line = (async () => {
+		track((async () => {
 			report.log(startLine(await lead.core.session.view(lead.contextOf(lead.id), { context: settings.contract, nativeInbox: true }), settings));
-		})().catch(report.step("start line"));
-		ending.add(line);
-		void line.finally(() => ending.delete(line));
+		})().catch(report.step("start line")));
 	};
 
-	ctx.on("agent/created", guarded("session start", async ({ agent, source }: { agent: Agent; source: SessionStartSource }): Promise<undefined> => {
-		if (!isLead(agent)) return;
+	// A lead starts (`startup`), comes back (`resume`), or was running when this plugin loaded (taken up as a resume).
+	const created = guarded("session start", async ({ agent, source }: CreatedPayload): Promise<undefined> => {
+		if (!isLead(agent) || closed) return;
 		agents.set(agent.id, agent);
-		// The lead's context was cleared or compacted under the same session: the model has lost the plan, so the next step carries it again.
-		if ((source === "clear" || source === "compact") && leads.has(agent.id)) { planTold.delete(agent.id); return; }
-		if (source === "resume") await Promise.allSettled([...ending]);
-		const lead = leadFor(agent.id, agent.session?.header?.cwd ?? process.cwd());
+		// A resume waits for the end of the same session, which saved the state it comes back to; no other end holds it up.
+		if (source === "resume") await endingBy.get(agent.id)?.catch(() => undefined);
+		// The plugin shut down while it waited: the store is closed.
+		if (closed) return;
+		const lead = leadFor(agent.id, agent.session.header.cwd ?? process.cwd());
 		if (source === "resume") await lead.revive();
 		await lead.ready();
 		// The contract is a system-prompt section, which dsh assembles before the first step: it is read here, where dsh waits for
@@ -141,9 +166,10 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 			if (sections.contract) contracts.set(lead.id, sections.contract);
 		}
 		announce(lead);
-	}, () => undefined));
+	}, () => undefined);
+	ctx.on("agent/created", created);
 
-	ctx.on("agent/disposed", ({ agent }: { agent: Agent }) => {
+	ctx.on("agent/disposed", ({ agent }) => {
 		const lead = leads.get(agent.id);
 		if (!lead) return;
 		agents.delete(lead.id);
@@ -153,7 +179,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		endLead(lead);
 	});
 
-	ctx.on("agent/turn-stopping", guarded("settle", async ({ agent, signal }: { agent: Agent; signal?: AbortSignal }) => {
+	ctx.on("agent/turn-stopping", guarded("settle", async ({ agent, signal }: Parameters<Events["agent/turn-stopping"]>[0]) => {
 		const role = roleOf(agent.id);
 		if (role.kind === "lead") {
 			await role.lead.settle();
@@ -167,10 +193,10 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		name: "kata:contract",
 		order: CONTRACT_ORDER,
 		interpolate: false,
-		text: ({ session }: { session?: { id?: string } }) => {
+		text: ({ session }: AssembleContext) => {
 			const role = roleOf(session?.id);
 			if (role.kind === "other") return "";
-			const rules = role.kind === "lead" ? todoRules(true) : role.lead.child(session!.id!).assignment ? todoRules(false) : "";
+			const rules = role.kind === "lead" ? todoRules(true) : role.lead.child(session!.id).assignment ? todoRules(false) : "";
 			return [contracts.get(role.lead.id) ?? "", rules].filter(Boolean).join("\n\n");
 		},
 	});
@@ -194,7 +220,8 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		const { lead, child } = role;
 		await waitAtMost(child.bound, LIMITS.delegateBindMs, debug, nodePlatform);
 		if (!lead.child(agent.id).record) return;
-		const after = child.told === undefined ? undefined : lead.core.delegates.apply({ type: "nextUse", id: agent.id }, NO_JOB);
+		const again = child.told === undefined ? undefined : lead.core.delegates.apply({ type: "nextUse", id: agent.id }, NO_JOB);
+		const after = child.woken && again ? Promise.all([child.woken, again]) : child.woken ?? again;
 		const { sections } = await lead.core.delegate(agent.id).session.beforePrompt(lead.contextOf(agent.id), { contract: false, inbox: false, plan: false, after });
 		const text = sections.assignment ?? "";
 		if (!text || text === child.told) { child.told ??= ""; return; }
@@ -202,7 +229,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		return kataMessage(text, "Kata assignment");
 	}
 
-	ctx.on("agent/pre-step", async (payload: { agent: Agent; step: number }, next: () => Promise<PreStepDecision>) => {
+	ctx.on("agent/pre-step", async (payload: PreStepPayload, next: () => Promise<PreStepDecision>) => {
 		const decision = await next();
 		if (decision.kind !== "enter") return decision;
 		const message = await stepMessage(payload.agent).catch(error => { report.step("step")(error); return undefined; });
@@ -233,7 +260,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 			const args = (exec.arguments ?? {}) as Record<string, unknown>;
 			const spawn: Spawn = { text: spawnText({ prompt: str(args.prompt), description: str(args.description), name: str(args.name) }), name: str(args.name), description: str(args.description) };
 			await lead.ready();
-			// A spawn Kata could not be asked about runs unreserved: it binds no issue.
+			// A spawn Kata could not be asked about is not reserved and still runs; the binding after the call asks Kata again.
 			const refusal = await lead.reserve(exec.callId, spawn.text).catch(error => { report.step("delegate bind")(error); return undefined; });
 			if (refusal) { lead.release(exec.callId); return refusal; }
 			spawns.set(exec.callId, spawn);
@@ -263,6 +290,8 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		const decision = await next();
 		if (decision.kind === "deny" || decision.kind === "cancel") return decision;
 		const role = roleOf(exec.agent?.id);
+		// A message a subagent sent the lead is its report only while no tool call of its own came after it.
+		if (role.kind === "child") role.child.sent = undefined;
 		if (role.kind !== "other") {
 			const reason = await role.lead.core.tools.refGuard(role.lead.contextOf(exec.agent!.id), { tool: exec.name, input: exec.arguments }).catch(error => { debug(error); return undefined; });
 			if (reason) return { kind: "deny", reason };
@@ -320,19 +349,32 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		return { ...decision, content: [...(decision.content ?? result.content), { type: "text", text }] };
 	});
 
-	ctx.on("session/event", (session: { id?: string } | undefined, event: { type?: string; data?: any }) => {
+	// Every outcome of a tool call, including one dsh refused or cancelled before it ran (which skips `tools/post-execute`): what the
+	// plugin kept for the call is released.
+	ctx.on("tools/result", exec => {
+		spawns.delete(exec.callId);
+		todoText.delete(exec.callId);
+		const role = roleOf(exec.agent?.id);
+		if (role.kind === "lead" && exec.name === TOOLS.subagent) role.lead.release(exec.callId);
+	});
+
+	ctx.on("session/event", (session, event) => {
 		if (!session?.id) return;
 		// dsh's compaction replaces the session's history after this event (`compaction/end`): the model no longer holds what the plugin
 		// told it. A lead is told its plan again at its next step; a subagent that holds an issue, its assignment. A subagent's
 		// compaction never resets the lead.
-		if (event?.type === "compaction/end") {
+		// `compaction/end` comes from dsh's compaction plugin, whose event types are not part of the session's own union.
+		if ((event.type as string) === "compaction/end") {
+			// A compaction that failed changed no history.
+			if ((event.data as { error?: unknown } | undefined)?.error) return;
 			const role = roleOf(session.id);
 			if (role.kind === "lead") planTold.delete(role.lead.id);
 			else if (role.kind === "child") role.child.told = undefined;
 			return;
 		}
-		if (event?.type !== "subagent/catalog" || !leads.has(session.id)) return;
-		const childId = str(event.data?.childId), childName = str(event.data?.name);
+		if ((event.type as string) !== "subagent/catalog" || !leads.has(session.id)) return;
+		const data = event.data as { childId?: unknown; name?: unknown } | undefined;
+		const childId = str(data?.childId), childName = str(data?.name);
 		if (!childId || !childName) return;
 		const list = catalog.get(session.id) ?? [];
 		list.push({ childId, name: childName });
@@ -344,8 +386,13 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		if (!lead || children.has(info.id)) return;
 		// An external child (ACP, Codex, Claude Code) runs its own tools outside dsh's pipeline: it is never bound.
 		const { bound, bind } = deferred();
-		if (!info.local || catalog.get(lead.id)?.some(entry => entry.childId === info.id)) bind();
-		children.set(info.id, { local: info.local, lead, bound, bind });
+		const child: Child = { local: info.local, lead, bound, bind };
+		// A child the lead already tracks (the lead's message continued it, in this process or after a restart) has no spawn call to
+		// wait for: it is bound at once, and the exit its last run recorded is taken back.
+		const continued = lead.child(info.id).record;
+		if (!info.local || continued || catalog.get(lead.id)?.some(entry => entry.childId === info.id)) bind();
+		if (continued) child.woken = lead.core.delegates.woken(info.id, NO_JOB).catch(report.step("delegate wake"));
+		children.set(info.id, child);
 	});
 
 	ctx.on("subagent/end", guarded("subagent end", async (info: SubagentRunEndInfo) => {
@@ -353,6 +400,8 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		if (!child) return;
 		children.delete(info.id);
 		child.bind();
+		// The take-back of an earlier exit, still running, finishes before this run's exit is recorded.
+		await child.woken;
 		const { lead } = child;
 		if (!lead.child(info.id).record) return;
 		// The child's own hand-back to the lead is its report; else its last assistant text.
@@ -367,9 +416,9 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		name: "kata",
 		description: KATA_DESCRIPTION,
 		input: { hint: "status | inbox | refresh" },
-		async handler({ agent, rawInput }: { agent: Agent; rawInput: string }) {
+		async handler({ agent, rawInput }: CommandInvocation) {
 			const { text, error } = await answerKataCommand(async () => {
-				const role = roleOf(agent?.id);
+				const role = roleOf(agent.id);
 				if (role.kind !== "lead") return MAIN_ONLY;
 				await role.lead.ready();
 				if (rawInput.trim() === "refresh") return await role.lead.core.session.refreshPlan(role.lead.contextOf(role.lead.id)) ? "Kata plan refreshed." : "Kata plan could not be refreshed.";
@@ -382,4 +431,8 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 			return { kind: "success", text };
 		},
 	}); } catch (error) { debug(error); }
+
+	// Sessions already live when the plugin loads (it loaded again after a config edit or a reload, ending its earlier instance's
+	// leads) get no `agent/created`: they come back here as resumes.
+	for (const agent of ctx.agents.list()) if (isLead(agent)) track(created({ agent, source: "resume" }));
 }

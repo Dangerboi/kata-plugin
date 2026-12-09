@@ -43,7 +43,7 @@ export function createReporter(settings: Settings, write: (line: string) => void
 export function startLine(view: SessionView, settings: Settings): string {
 	const kata = view.versions.kata;
 	if (view.scope === "down" && /could not run/.test(view.outage) && kata?.version === undefined) {
-		return `cannot run Kata (${firstLine(view.outage)}): set the plugin's \`executable\` option or KATA_DSH_EXECUTABLE (now \`${settings.executable}\`)`;
+		return `cannot run Kata (${firstLine(view.outage)}): check the plugin's \`executable\` option or KATA_DSH_EXECUTABLE (now \`${settings.executable}\`), and that the session folder still exists`;
 	}
 	if (kata?.meets === false) return `Kata ${kata.version?.replace(/^v/, "")} is below the minimum ${MINIMUM_VERSION}: upgrade Kata`;
 	if (kata && kata.meets === undefined && kata.version !== undefined) return `Kata ${kata.version} does not prove its release (minimum ${MINIMUM_VERSION}): install a versioned Kata`;

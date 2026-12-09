@@ -10,14 +10,19 @@
 // A spawned subagent's events come in the order the capture shows: `pre-execute` of the lead's `subagent` call, the child's
 // `agent/created`, `subagent/start`, the catalog event on the lead's session, then `post-execute` of the call.
 import { spawn } from "node:child_process";
-import type { SessionStartSource } from "@deepseek-ai/dsh-agent";
+import type { Context, Events } from "@deepseek-ai/cordis";
+import type { Agent as DshAgent, PreStepDecision, SessionStartSource } from "@deepseek-ai/dsh-agent";
+import type { CommandDefinition, CommandInvocation } from "@deepseek-ai/dsh-commands";
+import type { UserMessage } from "@deepseek-ai/dsh-llm";
+import type { DomainSpec } from "@deepseek-ai/dsh-storage-domain";
 import type { SubagentRunEndInfo, SubagentRunInfo } from "@deepseek-ai/dsh-subagent";
 import type { SubprocessSpawnSpec } from "@deepseek-ai/dsh-subprocess";
 import type { PostToolDecision, PreToolDecision } from "@deepseek-ai/dsh-tools";
-import type { PreStepDecision } from "@deepseek-ai/dsh-agent";
 
 type Listener = (...args: any[]) => any;
-type Agent = { steer(message: any): void; followup(message: any): void; id: string; options: Record<string, unknown>; session: { id: string; header: { cwd: string; parentSession?: string } } };
+// The agent the plugin reads: dsh's own `Agent` narrowed to the members it touches, with the session header the fake fills in.
+type Agent = Pick<DshAgent, "id" | "steer" | "followup"> & { options: Record<string, unknown>; session: { id: string; header: { cwd: string; parentSession?: string } } };
+type PreStepPayload = Parameters<Events["agent/pre-step"]>[0];
 
 export interface ToolRun {
 	denied?: string;
@@ -39,16 +44,20 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 	const listeners = new Map<string, Listener[]>();
 	const disposers: (() => unknown)[] = [];
 	const sections: { name: string; order: number; text: (context: { session?: { id: string } }) => string }[] = [];
-	const commands = new Map<string, any>();
+	// Agents dsh no longer lists: `agents.list()` is the live ones.
+	const gone = new Set<string>();
+	const commands = new Map<string, CommandDefinition>();
 	const storage = options.storage ?? new Map<string, Map<string, unknown>>();
 	const agents = new Map<string, Agent>();
 	const sessionEvents: { session: string; type: string; data: unknown }[] = [];
 	// What the native todo tool recorded per agent: the `todo/write` events.
 	const todoWrites = new Map<string, unknown[]>();
 	const errors: unknown[] = [];
-	const followups: { agent: string; message: any }[] = [];
-	const steers: { agent: string; message: any }[] = [];
+	const followups: { agent: string; message: UserMessage }[] = [];
+	const steers: { agent: string; message: UserMessage }[] = [];
 	let preDecision: "allow" | "ask" = "allow";
+	// What dsh's approval seam answers an `ask` decision with.
+	let approval: "allowed" | "denied" = "allowed";
 	// What the process reports no one handled: dsh treats an orphaned rejection as a fatal load failure, so a plugin that leaks one
 	// ends the user's turn. The listeners live from `start` to `shutdown`.
 	const orphan = (reason: unknown) => { errors.push(reason); };
@@ -82,10 +91,10 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 	};
 
 	const storageDomain = {
-		async open(spec: any) {
+		async open(spec: DomainSpec) {
 			if (!/^[a-z][a-z0-9_]*$/.test(spec.name) || !Number.isInteger(spec.version)) throw new Error("invalid domain spec");
 			const tables = new Map<string, Map<string, unknown>>();
-			for (const [table, tableSpec] of Object.entries<any>(spec.tables)) {
+			for (const [table, tableSpec] of Object.entries(spec.tables)) {
 				const key = `${spec.name}/${table}`;
 				const stored = storage.get(key) ?? new Map<string, unknown>();
 				storage.set(key, stored);
@@ -116,17 +125,18 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 		storageDomain,
 		systemPrompt: { section(section: any) { sections.push(section); return () => {}; } },
 		commands: {
-			register(definition: any) {
+			register(definition: CommandDefinition) {
 				if (typeof definition?.input?.hint !== "string") throw new Error(`command "${definition?.name}" needs input.hint`);
 				commands.set(definition.name, definition);
 				return () => commands.delete(definition.name);
 			},
 		},
 		tools: {},
+		agents: { list: () => [...agents.values()].filter(live => !gone.has(live.id)) },
 	};
 
 	function agent(id: string, parent?: string): Agent {
-		const made: Agent = { id, steer: message => { steers.push({ agent: id, message }); }, followup: message => { followups.push({ agent: id, message }); }, options: parent ? { subagentDepth: 1 } : {}, session: { id, header: { cwd: options.cwd, ...(parent ? { parentSession: parent } : {}) } } };
+		const made: Agent = { id: brand<DshAgent["id"]>(id), steer: message => { steers.push({ agent: id, message }); }, followup: message => { followups.push({ agent: id, message }); }, options: parent ? { subagentDepth: 1 } : {}, session: { id, header: { cwd: options.cwd, ...(parent ? { parentSession: parent } : {}) } } };
 		agents.set(id, made);
 		return made;
 	}
@@ -134,14 +144,20 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 
 	async function callTool(agentId: string, name: string, args: unknown, body?: ToolBody): Promise<ToolRun> {
 		const exec = { callId: `call_${++calls}`, rootCallId: `call_${calls}`, name, arguments: Object.freeze(structuredClone(args)), agent: agentOf(agentId) };
-		const decision: any = await waterfall("tools/pre-execute", [exec], async () => ({ kind: preDecision }) satisfies PreToolDecision);
-		if (decision.kind === "deny") return { denied: decision.reason, text: decision.reason, executed: false };
+		const decision: PreToolDecision = await waterfall("tools/pre-execute", [exec], async () => ({ kind: preDecision }) satisfies PreToolDecision);
+		// A refusal, whoever made it, never reaches `tools/post-execute`; every outcome reaches `tools/result`.
+		const refused = decision.kind === "deny" ? decision.reason : decision.kind === "ask" && approval === "denied" ? "The user denied this call." : undefined;
+		if (refused !== undefined) {
+			await emit("tools/result", exec, { isError: true, error: { message: refused }, content: [{ type: "text", text: refused }] });
+			return { denied: refused, text: refused, executed: false };
+		}
 		const ran = await (body ?? defaultBody(agentId, name))(args);
 		const result = "error" in ran
 			? { isError: true, error: { message: ran.error }, content: [{ type: "text", text: ran.error }] }
 			: { isError: false, value: ran.value, content: [{ type: "text", text: ran.text }] };
 		const post: any = await waterfall("tools/post-execute", [exec, result], async () => ({ kind: "accept" }) satisfies PostToolDecision);
 		const content = post.kind === "accept" && post.content ? post.content : result.content;
+		await emit("tools/result", exec, { ...result, content });
 		return { text: content.map((block: any) => block.text).join("\n"), executed: true };
 	}
 
@@ -160,10 +176,13 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 	const host = {
 		ctx, sections, commands, storage, sessionEvents, todoWrites, errors, followups, steers,
 		setPreDecision(value: "allow" | "ask") { preDecision = value; },
-		async start(plugin: { apply(ctx: any, config: unknown): unknown }) {
+		setApproval(value: "allowed" | "denied") { approval = value; },
+		/** A session that is live in dsh before the plugin loads: no `agent/created` reaches the plugin for it. */
+		live(id: string) { agent(id); },
+		async start(plugin: { apply(ctx: Context, config: Record<string, unknown> | undefined): unknown }) {
 			process.on("unhandledRejection", orphan);
 			process.on("uncaughtException", orphan);
-			await plugin.apply(ctx, options.config ?? {});
+			await plugin.apply(ctx as unknown as Context, options.config ?? {});
 		},
 		/** A lead session starts (`agent/created`, awaited before its first turn). */
 		async createLead(id: string, source: SessionStartSource = "startup") { await emit("agent/created", { agent: agent(id), source }); },
@@ -171,7 +190,7 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 		system: (sessionId: string) => [...sections].sort((a, b) => a.order - b.order).map(section => section.text({ session: { id: sessionId } })).filter(Boolean).join("\n\n"),
 		/** One proposed step; returns the messages that enter it. */
 		async step(agentId: string, step = 1, turn = 1): Promise<string[]> {
-			const decision: any = await waterfall("agent/pre-step", [{ agent: agentOf(agentId), messages: [], turn, step, signal: new AbortController().signal }], async () => ({ kind: "enter", messages: [] }) satisfies PreStepDecision);
+			const decision: any = await waterfall("agent/pre-step", [{ agent: agentOf(agentId), messages: [], turn, step, signal: new AbortController().signal } satisfies Omit<PreStepPayload, "agent" | "modelSelection"> & { agent: Agent }], async () => ({ kind: "enter", messages: [] }) satisfies PreStepDecision);
 			return decision.kind === "enter" ? decision.messages.map((message: any) => message.content.map((block: any) => block.text).join("")) : [];
 		},
 		callTool,
@@ -192,24 +211,29 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 			sessionEvents.push({ session: leadId, type: event.type, data: event.data });
 			await emit("session/event", { id: leadId }, event);
 		},
+		/** dsh starts an existing child again for a message of the lead: `subagent/start` with no spawn call and no catalog event. */
+		async continueChild(leadId: string, childId: string) {
+			await emit("agent/created", { agent: agent(childId, leadId), source: "resume" });
+			await emit("subagent/start", { runId: brand<SubagentRunInfo["runId"]>(`run-${childId}-again`), provider: "spawn", parentSessionId: brand<SubagentRunInfo["parentSessionId"]>(leadId), id: brand<SubagentRunInfo["id"]>(childId), local: true } satisfies SubagentRunInfo);
+		},
 		async endSubagent(leadId: string, childId: string, stopReason: SubagentRunEndInfo["stopReason"], text?: string) {
 			await emit("subagent/end", { runId: brand<SubagentRunInfo["runId"]>(`run-${childId}`), provider: "spawn", parentSessionId: brand<SubagentRunInfo["parentSessionId"]>(leadId), id: brand<SubagentRunInfo["id"]>(childId), local: true, stopReason, ...(text ? { lastAssistantMessage: [{ type: "text", text }] } : {}) } satisfies SubagentRunEndInfo);
 		},
-		/** dsh compacted the session's history: the session event it appends once the history is replaced. */
-		async compact(sessionId: string) { await emit("session/event", { id: sessionId }, { type: "compaction/end", seq: sessionEvents.length, time: Date.now(), data: {} }); },
-		/** The session's context was cleared: the agent is announced again under the same session, with source `clear`. */
-		async clear(sessionId: string) { await emit("agent/created", { agent: agentOf(sessionId), source: "clear" satisfies SessionStartSource }); },
+		/** dsh compacted the session's history: the `compaction/end` event its compaction appends, with `error` when the compaction failed. */
+		async compact(sessionId: string, error?: unknown) { await emit("session/event", { id: sessionId }, { type: "compaction/end", seq: sessionEvents.length, time: Date.now(), data: { compactionId: "c", ...(error === undefined ? {} : { error }) } }); },
 		async turnStopping(agentId: string) { await emit("agent/turn-stopping", { agent: agentOf(agentId), turn: 1, signal: new AbortController().signal }); },
 		/** `agent/disposed` is not awaited by dsh; the plugin's own teardown is. */
-		dispose(agentId: string) { void emit("agent/disposed", { agent: agentOf(agentId) }).catch(error => errors.push(error)); },
+		dispose(agentId: string) { gone.add(agentId); void emit("agent/disposed", { agent: agentOf(agentId) }).catch(error => errors.push(error)); },
 		async runCommand(agentId: string, name: string, rawInput: string) {
-			const command = commands.get(name);
-			return command.handler({ commandId: "c", agent: agentOf(agentId), rawInput, attachments: [], signal: new AbortController().signal });
+			const command = commands.get(name)!;
+			return command.handler({ commandId: brand<CommandInvocation["commandId"]>("c"), agent: agentOf(agentId) as unknown as DshAgent, rawInput, attachments: [], signal: new AbortController().signal } satisfies CommandInvocation);
 		},
 		async shutdown() {
+			for (const dispose of disposers.splice(0).reverse()) await dispose();
+			// A rejection the teardown leaves unhandled is reported by the process a moment later: the listeners outlive the disposers.
+			await new Promise(resolve => setTimeout(resolve, 50));
 			process.off("unhandledRejection", orphan);
 			process.off("uncaughtException", orphan);
-			for (const dispose of disposers.splice(0).reverse()) await dispose();
 		},
 	};
 	return host;

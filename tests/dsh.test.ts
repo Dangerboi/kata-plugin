@@ -6,6 +6,7 @@ import { dshHost, type DshHost } from "./dsh-host";
 import { quote } from "../core/shell-lex";
 import * as dsh from "../plugins/dsh/kata";
 import { shellOutcome } from "../plugins/dsh/host";
+import type { DomainSpec } from "@deepseek-ai/dsh-storage-domain";
 import { OPTIONS, resolveSettings } from "../plugins/dsh/settings";
 import { nodePlatform } from "../plugins/dsh/node-host";
 import { gate, listOfCall } from "../plugins/dsh/todo";
@@ -35,8 +36,10 @@ const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 // that leaks one ends the user's turn. The fake host records what the process reports; a leak lands in the test that raised it.
 afterEach(async () => {
 	await pause(100);
-	const leaked = hosts.flatMap(host => host.errors);
-	await Promise.all(hosts.splice(0).map(host => host.shutdown()));
+	// The teardown is part of what must not leak: errors are read after it ran.
+	const all = hosts.splice(0);
+	await Promise.all(all.map(host => host.shutdown()));
+	const leaked = all.flatMap(host => host.errors);
 	console.error = realError;
 	rmSync(calls, { force: true });
 	expect(leaked).toEqual([]);
@@ -125,14 +128,14 @@ test("the package dsh installs loads under Node from its built entry", () => {
 	expect(build.exitCode, build.stderr.toString()).toBe(0);
 	const load = Bun.spawnSync(["node", "--input-type=module", "-e", `const m = await import(${JSON.stringify(`${out}/kata.js`)}); console.log(JSON.stringify({ name: m.name, inject: m.inject, apply: typeof m.apply }))`], { stderr: "pipe" });
 	expect(load.exitCode, load.stderr.toString()).toBe(0);
-	expect(JSON.parse(load.stdout.toString())).toEqual({ name: "kata", inject: ["subprocess", "storageDomain", "systemPrompt", "commands"], apply: "function" });
+	expect(JSON.parse(load.stdout.toString())).toEqual({ name: "kata", inject: ["subprocess", "storageDomain", "systemPrompt", "commands", "agents"], apply: "function" });
 	// The dsh packages are type-only imports of the source (pinned in the root package.json); dsh provides the services at run time.
 	expect(readFileSync(`${out}/kata.js`, "utf8")).not.toMatch(/(?:from|import|require)\s*\(?\s*["']@deepseek-ai\//);
 });
 
 test("apply registers /kata with an input hint and the contract as a system-prompt section", async () => {
 	const { host, id } = await startLead();
-	expect(host.commands.get("kata").input.hint).toBe("status | inbox | refresh");
+	expect(host.commands.get("kata")?.input?.hint).toBe("status | inbox | refresh");
 	expect(host.sections.map(section => section.name)).toEqual(["kata:contract"]);
 	// Kata's contract, as its agent-contract-hook prints it, comes first.
 	expect(host.system(id)).toMatch(/^[\s\S]*kata quickstart[\s\S]*\n\nYour todo_write list is mirrored into Kata/);
@@ -290,14 +293,9 @@ test("a continued local child proceeds without waiting for a new binding", async
 	let fireBindingTimeout: (() => void) | undefined;
 	nodePlatform.setTimer = (fire, ms) => { fireBindingTimeout = fire; return original(fire, ms); };
 	try {
+		// The step takes back the exit the child's earlier run recorded (a few Kata calls); it never waits for the binding's timeout.
 		const step = host.step(childId!);
-		await Promise.resolve();
-		await Promise.resolve();
-		let settled = false;
-		void step.then(() => { settled = true; });
-		for (let i = 0; i < 20; i++) await Promise.resolve();
-		expect(settled).toBe(true);
-		await step;
+		expect(await Promise.race([step.then(() => "done"), pause(5_000).then(() => "waited")])).toBe("done");
 	} finally {
 		fireBindingTimeout?.();
 		nodePlatform.setTimer = original;
@@ -460,7 +458,7 @@ test("live inbox requests wake an idle lead through followup", async () => {
 	await kata(["notify", ref, "--to", address, "--message", "dsh-live-ping", "--json"]);
 	expect(await until(() => host.followups.length > 0)).toBe(true);
 	expect(host.followups[0].agent).toBe(id);
-	expect(host.followups[0].message.content[0].text).toContain("dsh-live-ping");
+	expect(JSON.stringify(host.followups[0].message.content)).toContain("dsh-live-ping");
 	await host.shutdown();
 	expect(await until(() => inboxChildren(cwd).length === 0)).toBe(true);
 });
@@ -477,7 +475,7 @@ test("a lead stopping with open work receives a reminder", async () => {
 	const { host, id } = await startLead();
 	await host.callTool(id, "todo_write", todos(["Finish this work", "in_progress"]));
 	await host.turnStopping(id);
-	expect(host.steers.map(entry => entry.message.content[0].text).join("\n")).toContain("Finish this work");
+	expect(host.steers.map(entry => JSON.stringify(entry.message.content)).join("\n")).toContain("Finish this work");
 });
 
 test("startup bounds the number of ended leads it retries", async () => {
@@ -519,7 +517,7 @@ test("storage records are not changed before a failed put", async () => {
 	const before = structuredClone(borrowed);
 	const host = dshHost({ cwd: store.cwd, config: { executable: store.binary, liveInbox: false } });
 	const open = host.ctx.storageDomain.open;
-	host.ctx.storageDomain.open = async (spec: unknown) => {
+	host.ctx.storageDomain.open = async (spec: DomainSpec) => {
 		const domain = await open(spec);
 		const table = domain.table("leads");
 		return { ...domain, table: () => ({ ...table, get: () => borrowed, put: async () => { throw new Error("write failed"); } }) };
@@ -603,7 +601,7 @@ test("a step that fails repeatedly writes one stderr line per step kind, and deb
 	await host.createLead(id);
 	await host.callTool(id, "todo_write", todos(["First", "pending"]));
 	await host.callTool(id, "todo_write", todos(["First", "pending"], ["Second", "pending"]));
-	expect(kataLines().filter(line => line.startsWith("[kata] todo gate: "))).toEqual(["[kata] todo gate: write failed"]);
+	expect(kataLines().filter(line => line.startsWith("[kata] store: "))).toEqual(["[kata] store: write failed"]);
 	expect(readFileSync(debugFile, "utf8").split("\n").filter(line => line.includes("write failed")).length).toBeGreaterThanOrEqual(2);
 });
 
@@ -631,7 +629,7 @@ test("/kata status shows a warnings row only when the plugin row has a warning",
 	expect((await good.host.runCommand(good.id, "kata", "status")).text).not.toMatch(/^warnings/m);
 });
 
-test("a lead told its plan is told it again after its context is compacted or cleared, and not before", async () => {
+test("a lead told its plan is told it again after its context is compacted, and not before", async () => {
 	const { host, id } = await startLead();
 	await host.callTool(id, "todo_write", todos(["Remember this plan", "pending"]));
 	expect((await host.step(id)).join("\n")).toContain("Remember this plan");
@@ -639,9 +637,14 @@ test("a lead told its plan is told it again after its context is compacted or cl
 	await host.compact(id);
 	expect((await host.step(id)).join("\n")).toContain("Remember this plan");
 	expect((await host.step(id)).join("\n")).not.toContain("Remember this plan");
-	await host.clear(id);
-	expect((await host.step(id)).join("\n")).toContain("Remember this plan");
-	expect((await host.step(id)).join("\n")).not.toContain("Remember this plan");
+});
+
+test("a compaction that failed re-sends nothing", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Keep this plan", "pending"]));
+	await host.step(id);
+	await host.compact(id, { message: "the summary model refused" });
+	expect(await host.step(id)).toEqual([]);
 });
 
 test("a subagent's compaction re-sends its assignment, never the lead's plan", async () => {
@@ -708,3 +711,241 @@ test("the whole lifecycle leaks no rejection when Kata answers only after its ti
 	// The lead's start returns within dsh's waits for the bind (10 s) and the contract (1 s) however long Kata takes.
 	expect(await lifecycle(host, `lead-${unique()}`, "resumed")).toBeLessThan(10_000 + 1_000 + 3_000);
 }, 240_000);
+
+// A Kata that answers each call after a pause while its flag file exists, so a test slows one stretch of a run.
+function slowKata(name: string, seconds: number) {
+	const flag = path.join(store.scratch, `${name}.flag`);
+	rmSync(flag, { force: true });
+	const file = path.join(store.scratch, `${name}.sh`);
+	writeFileSync(file, `#!/bin/bash\nif [ -e "${flag}" ]; then sleep ${seconds}; fi\nexec "${binary}" "$@"\n`);
+	chmodSync(file, 0o755);
+	return { executable: file, slow: () => writeFileSync(flag, ""), fast: () => rmSync(flag, { force: true }) };
+}
+
+// The lead store with controls: saves of the session `only` (all, when unset) fail while `failing` is set, and wait for `gate` while it is set.
+function controlStore(host: DshHost, only?: string) {
+	const control: { failing: boolean; gate?: Promise<void> } = { failing: false };
+	const open = host.ctx.storageDomain.open;
+	host.ctx.storageDomain.open = async (spec: DomainSpec) => {
+		const domain = await open(spec);
+		const table = domain.table("leads");
+		return { ...domain, table: () => ({ ...table, put: async (key: string, value: unknown) => {
+			if (only !== undefined && key !== only) return table.put(key, value);
+			await control.gate;
+			if (control.failing) throw new Error("write failed");
+			return table.put(key, value);
+		} }) };
+	};
+	return control;
+}
+
+test("a subagent's early message is not its report once it made a tool call after it", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Report the right thing", "pending"]));
+	const [task] = (await planOf(id)).children;
+	const { childId } = await host.spawnSubagent(id, { prompt: 'Work "Report the right thing".', description: "Report the right thing", name: "reporter" });
+	await host.step(childId!);
+	await host.callTool(childId!, "send_message", { agent: "lead", message: "EARLY-PROGRESS-NOTE" });
+	await host.callTool(childId!, "bash", { command: "echo more work", description: "more" });
+	await host.endSubagent(id, childId!, "completed", "FINAL-ANSWER-TEXT");
+	await host.turnStopping(id);
+	const comments = (await commentsOf(qref(task))).join("\n");
+	expect(comments).toContain("FINAL-ANSWER-TEXT");
+	expect(comments).not.toContain("EARLY-PROGRESS-NOTE");
+});
+
+test("a subagent's last message stays its report when no tool call came after it", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Report by message", "pending"]));
+	const [task] = (await planOf(id)).children;
+	const { childId } = await host.spawnSubagent(id, { prompt: 'Work "Report by message".', description: "Report by message", name: "messenger" });
+	await host.step(childId!);
+	await host.callTool(childId!, "bash", { command: "echo work", description: "work" });
+	await host.callTool(childId!, "send_message", { agent: "lead", message: "HAND-BACK-MESSAGE" });
+	await host.endSubagent(id, childId!, "completed", "Result sent to lead.");
+	await host.turnStopping(id);
+	expect((await commentsOf(qref(task))).join("\n")).toContain("HAND-BACK-MESSAGE");
+});
+
+test("a child the lead continues after a restart binds at once, with no spawn call to wait for", async () => {
+	const storage = new Map<string, Map<string, unknown>>();
+	const first = await startLead({ liveInbox: false }, storage);
+	await first.host.callTool(first.id, "todo_write", todos(["Continue after restart", "pending"]));
+	const { childId } = await first.host.spawnSubagent(first.id, { prompt: 'Work "Continue after restart".', description: "Continue after restart", name: "continued" });
+	await first.host.step(childId!);
+	first.host.dispose(first.id);
+	await first.host.shutdown();
+	// A new process: the lead resumes with its records, and dsh starts the child again for the lead's message. There is no catalog event for it.
+	const second = dshHost({ cwd, config: { executable: wrapper, liveInbox: false, debugFile: path.join(store.scratch, "dsh-debug.log") }, storage });
+	hosts.push(second);
+	await second.start(dsh);
+	await second.createLead(first.id, "resume");
+	await second.continueChild(first.id, childId!);
+	const started = Date.now();
+	const [assignment] = await second.step(childId!);
+	expect(Date.now() - started).toBeLessThan(5_000);
+	expect(assignment).toContain("Your Kata issue is");
+});
+
+test("a lead stopped in the middle of its end is saved as ended before the end runs", async () => {
+	const kataSlow = slowKata("end-order", 0.7);
+	const storage = new Map<string, Map<string, unknown>>();
+	const { host, id } = await startLead({ executable: kataSlow.executable, liveInbox: false }, storage);
+	await host.callTool(id, "todo_write", todos(["Left in the middle", "pending"]));
+	kataSlow.slow();
+	host.dispose(id);
+	// The end's Kata calls each take 0.7 s: the mark is there long before the first returns.
+	expect(await until(() => (storage.get("kata_dsh/leads")!.get(id) as { ended?: boolean } | undefined)?.ended === true, 400)).toBe(true);
+	kataSlow.fast();
+});
+
+test("a session's own unreadable record is neither overwritten nor deleted", async () => {
+	const storage = new Map<string, Map<string, unknown>>();
+	const id = `session-${unique()}`;
+	const garbage = { directory: cwd, entries: "not entries", accepted: {} };
+	storage.set("kata_dsh/leads", new Map<string, unknown>([[id, garbage]]));
+	const host = dshHost({ cwd, config: { executable: wrapper, liveInbox: false }, storage });
+	hosts.push(host);
+	await host.start(dsh);
+	await host.createLead(id, "resume");
+	await host.callTool(id, "todo_write", todos(["Plan beside a bad record", "pending"]));
+	expect((await planOf(id)).children.map((child: any) => child.title)).toEqual(["Plan beside a bad record"]);
+	host.dispose(id);
+	await host.shutdown();
+	hosts.splice(hosts.indexOf(host), 1);
+	expect(storage.get("kata_dsh/leads")!.get(id)).toEqual(garbage);
+});
+
+test("records that keep failing do not hold back the ended sessions behind them", async () => {
+	const ref = `${PROJECT}#${await store.issue("Sweep rotation close")}`;
+	// A Kata that is out of reach for the sessions that "never finish": their ends keep failing, and their records stay saved.
+	const outage = path.join(store.scratch, "dsh-outage-for.sh");
+	writeFileSync(outage, `#!/bin/bash\ncase "$*" in *nosuchissue*) echo "kata: daemon unavailable" >&2; exit 7;; esac\nexec "${binary}" "$@"\n`);
+	chmodSync(outage, 0o755);
+	const owing = (key: string, target: string) => ({ directory: cwd, accepted: {}, ended: true, entries: [{ type: "custom", customType: "io.kata.dsh.state", data: {
+		version: 1, sessionId: key, plan: { tasks: [] }, autoParents: [], retries: [],
+		pendingCloses: [[target, { key: target, message: MESSAGE, evidence: EVIDENCE, cwd }]],
+	} }] });
+	const records = new Map<string, unknown>();
+	// Six that cannot finish sort before the one that can.
+	for (let i = 0; i < 6; i++) records.set(`a-failing-${i}`, owing(`a-failing-${i}`, `${PROJECT}#nosuchissue${i}`));
+	records.set("z-closable", owing("z-closable", ref));
+	const storage = new Map([["kata_dsh/leads", records]]);
+	for (let start = 0; start < 2; start++) {
+		const host = dshHost({ cwd, config: { executable: outage, contract: false, liveInbox: false }, storage });
+		hosts.push(host);
+		await host.start(dsh);
+		await host.shutdown();
+		hosts.splice(hosts.indexOf(host), 1);
+		if (start === 0) expect([...records.keys()].filter(key => key.startsWith("a-failing")).length).toBe(6);
+	}
+	expect((await show(ref)).issue.status).toBe("closed");
+}, 60_000);
+
+test("a lead whose end could not save is gone, and a resume of its session starts a fresh one", async () => {
+	const ref = `${PROJECT}#${await store.issue("End save failure")}`;
+	await kata(["claim", ref, "--json"]);
+	const storage = new Map<string, Map<string, unknown>>();
+	const host = dshHost({ cwd, config: { executable: wrapper, ref, liveInbox: false }, storage });
+	const control = controlStore(host);
+	hosts.push(host);
+	await host.start(dsh);
+	const id = `session-${unique()}`;
+	await host.createLead(id);
+	await host.callTool(id, "todo_write", todos(["Survive a failed end save", "pending"]));
+	const starts = () => kataCalls().filter(call => call.includes(`attention-native pi start --session ${id}`)).length;
+	expect(await until(() => starts() === 1)).toBe(true);
+	control.failing = true;
+	host.dispose(id);
+	await pause(1500);
+	control.failing = false;
+	await host.createLead(id, "resume");
+	expect(await until(() => starts() === 2)).toBe(true);
+});
+
+test("a todo call that changed Kata is not refused because its list could not be saved", async () => {
+	const host = dshHost({ cwd, config: { executable: wrapper, liveInbox: false }, storage: new Map() });
+	const control = controlStore(host);
+	hosts.push(host);
+	await host.start(dsh);
+	const id = `session-${unique()}`;
+	await host.createLead(id);
+	control.failing = true;
+	const run = await host.callTool(id, "todo_write", todos(["Saved in Kata, not in dsh storage", "pending"]));
+	expect(run.denied).toBeUndefined();
+	expect((await planOf(id)).children.map((child: any) => child.title)).toEqual(["Saved in Kata, not in dsh storage"]);
+});
+
+test("a resume waits for the end of its own session and for no other", async () => {
+	const storage = new Map<string, Map<string, unknown>>();
+	const host = dshHost({ cwd, config: { executable: wrapper, liveInbox: false }, storage });
+	const first = `session-${unique()}`;
+	const control = controlStore(host, first);
+	hosts.push(host);
+	await host.start(dsh);
+	await host.createLead(first);
+	await host.callTool(first, "todo_write", todos(["Slow to end", "pending"]));
+	let release!: () => void;
+	control.gate = new Promise<void>(resolve => { release = resolve; });
+	host.dispose(first);
+	const started = Date.now();
+	await host.createLead(`session-${unique()}`, "resume");
+	expect(Date.now() - started).toBeLessThan(4_000);
+	release();
+});
+
+test("a resume that waited while the plugin shut down builds no lead on the closed store", async () => {
+	const ref = `${PROJECT}#${await store.issue("Resume during shutdown")}`;
+	await kata(["claim", ref, "--json"]);
+	const storage = new Map<string, Map<string, unknown>>();
+	const host = dshHost({ cwd, config: { executable: wrapper, ref, liveInbox: false }, storage });
+	const id = `session-${unique()}`;
+	const control = controlStore(host, id);
+	hosts.push(host);
+	await host.start(dsh);
+	await host.createLead(id);
+	await host.callTool(id, "todo_write", todos(["Resume across shutdown", "pending"]));
+	const starts = () => kataCalls().filter(call => call.includes(`attention-native pi start --session ${id}`)).length;
+	expect(await until(() => starts() === 1)).toBe(true);
+	let release!: () => void;
+	control.gate = new Promise<void>(resolve => { release = resolve; });
+	host.dispose(id);
+	const resumed = host.createLead(id, "resume");
+	const shutdown = host.shutdown();
+	await pause(200);
+	release();
+	await Promise.all([resumed, shutdown]);
+	await pause(300);
+	expect(starts()).toBe(1);
+});
+
+test("a spawn dsh refused after the plugin reserved its item leaves the item free", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Reserved then refused", "pending"]));
+	host.setPreDecision("ask");
+	host.setApproval("denied");
+	const refused = await host.spawnSubagent(id, { prompt: 'Work "Reserved then refused".', description: "Reserved then refused", name: "first" });
+	expect(refused.denied).toBeDefined();
+	host.setPreDecision("allow");
+	const again = await host.spawnSubagent(id, { prompt: 'Work "Reserved then refused".', description: "Reserved then refused", name: "second" });
+	expect(again.denied).toBeUndefined();
+}, 30_000);
+
+test("a plugin that loads again under live sessions takes them up and does not end them", async () => {
+	const storage = new Map<string, Map<string, unknown>>();
+	const first = await startLead({ liveInbox: false }, storage);
+	await first.host.callTool(first.id, "todo_write", todos(["Keep going across a reload", "pending"]));
+	// The earlier instance goes: it ends its leads. dsh keeps the session running and sends the new instance no `agent/created`.
+	await first.host.shutdown();
+	const second = dshHost({ cwd, config: { executable: wrapper, liveInbox: false }, storage });
+	hosts.push(second);
+	second.live(first.id);
+	await second.start(dsh);
+	expect(await until(() => second.system(first.id).includes("Your todo_write list is mirrored into Kata"))).toBe(true);
+	const run = await second.callTool(first.id, "todo_write", todos(["Keep going across a reload", "in_progress"]));
+	expect(run.denied).toBeUndefined();
+	const { parent, children } = await planOf(first.id);
+	expect(children.map((child: any) => child.metadata?.["todo.status"])).toEqual(["in_progress"]);
+	// The sweep left the live session alone: its plan's parent is still open.
+	expect(parent.status).toBe("open");
+});

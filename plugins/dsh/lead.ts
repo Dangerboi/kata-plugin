@@ -105,7 +105,8 @@ export function createLead(deps: LeadDeps): Lead {
 				return { text: todoText(result), kata: result.details.kata, isError: result.isError === true };
 			},
 			accepted: () => [...saved.accepted[sessionID] ?? []],
-			async accept(contents) { saved.accepted[sessionID] = contents; if (!gone) await persist(); },
+			// A save that fails costs a resume, never the todo call that already changed Kata.
+			async accept(contents) { saved.accepted[sessionID] = contents; if (!gone) await persist().catch(report.step("store")); },
 		};
 	};
 	const core = createKataCore({
@@ -168,14 +169,19 @@ export function createLead(deps: LeadDeps): Lead {
 		async end() {
 			releaseAll();
 			await bound;
-			const keep = await core.session.end(ctx, { resumable: true });
-			await log.settled();
-			if (keep) { saved.ended = true; await persist(); }
-			// Kept or not, this lead is done: a resume, like the next start's sweep, builds a fresh one that starts its session.
-			gone = true;
-			log.freeze();
-			if (!keep) await store.delete(id);
-			deps.forget();
+			try {
+				// Saved as ended before the end runs: dsh exiting (or Kata going away) in the middle leaves a record the next start's sweep finishes.
+				if (!saved.ended) { saved.ended = true; await persist().catch(report.step("store")); }
+				const keep = await core.session.end(ctx, { resumable: true });
+				await log.settled();
+				if (keep) await persist();
+				else await store.delete(id);
+			} finally {
+				// Kept or not, this lead is done, even when a save failed: a resume, like the next start's sweep, builds a fresh one that starts its session.
+				gone = true;
+				log.freeze();
+				deps.forget();
+			}
 		},
 		async revive() {
 			if (!saved.ended) return;

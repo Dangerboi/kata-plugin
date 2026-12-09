@@ -25,8 +25,8 @@ const GRACE_MS = 1000;
 const kataVariables = (): Record<string, string> =>
 	Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[0].startsWith("KATA_") && entry[1] !== undefined));
 
-// Runs ordinary Kata calls through dsh's subprocess service, which applies the host's sandbox and process containment. Attention
-// and live inbox use separate spawns in lead.ts. A non-zero exit is a
+// Runs ordinary Kata calls through dsh's subprocess service, which starts them with dsh's scrubbed environment and contains the
+// process. The sandbox dsh puts around the model's own shell does not apply to these calls. Attention and live inbox use separate spawns in lead.ts. A non-zero exit is a
 // result; a timeout reports `killed`. A spawn failure rejects, as a missing executable does for the other hosts.
 // dsh has no transcript reader in Kata, so a close records none: the pair the process may have inherited from another harness is switched off.
 export function createKataExec(subprocess: Subprocess, settings: Settings): KataExec {
@@ -45,7 +45,7 @@ export function createKataExec(subprocess: Subprocess, settings: Settings): Kata
 
 // What the adapter saves per lead session: the core's entries, the folder they belong to, the contents of the last list Kata
 // accepted from each session that plans (the lead, a delegate under its issue), and whether the session ended with work left.
-export type SavedLead = { directory: string; entries: SavedEntry[]; accepted: Record<string, string[]>; ended?: true };
+export type SavedLead = { directory: string; entries: SavedEntry[]; accepted: Record<string, string[]>; ended?: true; /** When the startup sweep last tried to end this record: the sweep takes the longest-untried first. */ swept?: number };
 
 const isSaved = (value: unknown): value is SavedLead => {
 	const saved = value as Partial<SavedLead> | null;
@@ -63,19 +63,26 @@ const isSaved = (value: unknown): value is SavedLead => {
 export const DOMAIN = {
 	name: "kata_dsh",
 	version: 1,
+	// One file per session. The default layout rewrites one file for the whole table, so two dsh processes that share a home
+	// (a TUI and a headless run, two terminals) would each save over the other's sessions.
+	layout: "per-record",
 	tables: {
 		leads: { valueSchema: { parse: (value: unknown): unknown => value } as unknown as DomainTableSpec<string, unknown>["valueSchema"] },
 	},
 } as const;
 
 export interface LeadStore {
+	// The saved session, when its record can be read.
 	get(leadID: string): SavedLead | undefined;
+	// A record this version cannot read stays in storage for a later version that can: it is never overwritten or deleted.
 	put(leadID: string, saved: SavedLead): Promise<void>;
 	delete(leadID: string): Promise<unknown>;
+	// Whether a record exists under the id and cannot be read.
+	unreadable(leadID: string): boolean;
 	// The ids of the saved sessions the plugin can read.
 	leads(): string[];
 	// How many stored records could not be read.
-	unreadable(): number;
+	unreadableCount(): number;
 	close(): Promise<void>;
 }
 
@@ -83,12 +90,14 @@ export async function openLeadStore(storage: Pick<DomainFacility, "open">): Prom
 	const domain: Domain<typeof DOMAIN> = await storage.open(DOMAIN);
 	const table = domain.table("leads") as { get(key: string): unknown; put(key: string, value: unknown): Promise<void>; delete(key: string): Promise<boolean>; keys(): Iterable<string> };
 	const readable = (leadID: string): SavedLead | undefined => { const value = table.get(leadID); return isSaved(value) ? value : undefined; };
+	const unreadable = (leadID: string) => table.get(leadID) !== undefined && !readable(leadID);
 	return {
 		get: readable,
-		put: (leadID, saved) => table.put(leadID, saved),
-		delete: leadID => table.get(leadID) === undefined ? Promise.resolve() : table.delete(leadID),
+		put: (leadID, saved) => unreadable(leadID) ? Promise.resolve() : table.put(leadID, saved),
+		delete: leadID => table.get(leadID) === undefined || unreadable(leadID) ? Promise.resolve() : table.delete(leadID),
+		unreadable,
 		leads: () => [...table.keys()].filter(leadID => readable(leadID)),
-		unreadable: () => [...table.keys()].filter(leadID => !readable(leadID)).length,
+		unreadableCount: () => [...table.keys()].filter(unreadable).length,
 		close: () => domain.close(),
 	};
 }
