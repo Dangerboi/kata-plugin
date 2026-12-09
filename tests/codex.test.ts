@@ -1055,7 +1055,9 @@ test("the reference's Settings table names every variable the plugin reads", () 
 // `only`: the Kata commands that are slow (others answer at once), as when reads are cached but writes queue behind a busy daemon.
 function slowKata(dir: string, target: string, ms: number, only?: string[]): string {
   const wrapper = path.join(dir, `slow-${ms}-${only?.join("") ?? "all"}-${path.basename(target)}`);
-  const slow = only ? `case "$1" in ${only.join("|")}) sleep ${ms / 1000} ;; esac` : `sleep ${ms / 1000}`;
+  // The wait is a loop of short sleeps that ends the moment the process that started the wrapper (the hook) is gone, so a slow fake never outlives its test.
+  const wait = `n=0; while [ $n -lt ${Math.ceil(ms / 200)} ]; do kill -0 $PPID 2>/dev/null || exit 1; sleep 0.2; n=$((n+1)); done`;
+  const slow = only ? `case "$1" in ${only.join("|")}) ${wait} ;; esac` : wait;
   writeFileSync(wrapper, `#!/bin/sh\n${slow}\nexec "${target}" "$@"\n`);
   chmodSync(wrapper, 0o755);
   return wrapper;
