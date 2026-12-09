@@ -17,6 +17,8 @@ export type CodexState = {
   inboxes?: Record<string, { polledAt: number; delivered?: string }>;
   // Notices the lead was told once in this session.
   notices?: { updatePlan?: boolean };
+  // The core's warnings for the user, newest last (at most 10, one per message); `delivered` ones have gone out in a hook's systemMessage.
+  warnings?: { message: string; level?: string; at: number; delivered?: boolean }[];
 };
 export type CodexEvent = Record<string, any> & { session_id?: string; cwd?: string; hook_event_name?: string; tool_name?: string; tool_input?: any; tool_response?: any };
 
@@ -34,6 +36,24 @@ export const PLAN_UPDATED = "Plan updated";
 export const assistantMessage = (text: string): { role: "assistant"; content: string }[] => text.trim() ? [{ role: "assistant", content: text }] : [];
 
 const namespace = "codex";
+const MAX_WARNINGS = 10;
+
+// A warning the core raises for the user: kept once per message until a lead hook says it.
+function warn(state: CodexState, message: string, level?: string) {
+  const list = state.warnings ??= [];
+  if (list.some(item => item.message === message)) return;
+  list.push({ message, ...(level ? { level } : {}), at: Date.now() });
+  if (list.length > MAX_WARNINGS) list.splice(0, list.length - MAX_WARNINGS);
+}
+
+// What the lead's hooks said to the user in this process: the core's warnings not yet delivered.
+export const outgoing: { warnings: string[] } = { warnings: [] };
+
+function drainWarnings(state: CodexState): string[] {
+  const fresh = (state.warnings ?? []).filter(item => !item.delivered);
+  for (const item of fresh) item.delivered = true;
+  return fresh.map(item => item.message);
+}
 export const dataRoot = () => process.env.PLUGIN_DATA || path.join(process.env.XDG_STATE_HOME || path.join(process.env.HOME || ".", ".local", "state"), "kata-codex");
 const safeId = (id: string) => id.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 160) || "unknown";
 const fileOf = (id: string) => path.join(dataRoot(), "session", `${safeId(id)}.json`);
@@ -150,15 +170,18 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: R
       wording: WORDING,
       delegateHost: { status: "codex.status", parentAgent: "codex.parent_agent" },
     });
-    const ctx = hostContext({ cwd, id: eventId, entries: () => log.entries, ...(agent ? { delegate: agent } : {}) });
+    // Only the lead's context can notify: a delegate's hooks never carry the lead's warnings.
+    const ui = { notify: (message: string, level?: string) => warn(state, message, level) };
+    const ctx = hostContext({ cwd, id: eventId, entries: () => log.entries, ...(agent ? { delegate: agent } : { ui }) });
     const core = agent ? root.delegate(agent) : root;
     const fast = event.hook_event_name === "PostToolUse" && ["Bash", "apply_patch"].includes(String(event.tool_name || ""));
     // A child's start is decided against the lead's plan, so its SubagentStart enters the lead's session first.
-    if (agent && event.hook_event_name === "SubagentStart") await root.session.start(hostContext({ cwd, id, entries: () => log.entries }), { wait: 1500 }).catch(() => undefined);
+    if (agent && event.hook_event_name === "SubagentStart") await root.session.start(hostContext({ cwd, id, entries: () => log.entries, ui }), { wait: 1500 }).catch(() => undefined);
     await core.session.start(ctx, { wait: event.hook_event_name === "SessionEnd" || fast ? 0 : 1500 }).catch(() => undefined);
     if (!fast && event.hook_event_name !== "SessionEnd") await root.session.inboxReady();
     const persist = async () => { state.entries = log.entries; state.delegates = [...records.values()]; await save(id, state); };
     const result = await fn(core, ctx, state, persist, root);
+    if (!agent && event.hook_event_name !== "SessionEnd") outgoing.warnings.push(...drainWarnings(state));
     await persist();
     await log.settled();
     log.freeze();

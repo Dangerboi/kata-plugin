@@ -315,6 +315,7 @@ case "$1 $2" in
 ${item("ab12", titles[0])}
 ${item("cd34", titles[1])}
   inbox*) [ ! -f "${root}/fail-inbox" ] || exit 1; [ ! -f "${root}/request" ] || cat "${root}/request" ;;
+  create*) [ ! -f "${root}/fail-create" ] || { echo "boom" >&2; exit 1; }; printf '%s\\n' '{}' ;;
   projects*) printf '%s\\n' '{"projects":[{"name":"demo"}]}' ;;
   version*) printf '%s\\n' '{"kata_api_version":1,"version":"0.24.0"}' ;;
   status*) printf '%s\\n' '{"actor":"codex-builder"}' ;;
@@ -712,5 +713,64 @@ test("the lead is told once that update_plan is off, and a delegate or a second 
     expect(text(E.prompt())).not.toContain("update_plan is not enabled");
     f.start("notice-child", "/root/demo_ab12");
     expect(hook(f.root, env, { ...E.subStart({ agent_id: "notice-child2", transcript_path: "/nope" }), ...lead }).stdout).not.toContain("update_plan is not enabled");
+  } finally { f.close(); }
+});
+
+const warningsOf = (stdout: string): string => (stdout ? JSON.parse(stdout).systemMessage ?? "" : "");
+
+test("Codex says the core's warning once, in a systemMessage, however many hooks follow", { timeout: 30000 }, () => {
+  const f = planFixture("warn-lead");
+  try {
+    writeFileSync(path.join(f.root, "fail-create"), "");
+    const steps = [{ step: "Count the files", status: "pending" }, { step: "Write the docs", status: "pending" }, { step: "Ship it", status: "pending" }];
+    const update = f.run(E.planPost({ tool_input: { plan: steps } }));
+    expect(update.status).toBe(0);
+    const said = warningsOf(update.stdout);
+    expect(said).toContain("Kata refused the latest change to the todo list");
+    const stops = [1, 2].map(() => f.run(E.stop({ last_assistant_message: "Done for now." })).stdout);
+    for (const stop of stops) expect(warningsOf(stop)).not.toContain("Kata refused");
+    expect(f.state().warnings).toEqual([expect.objectContaining({ delivered: true })]);
+  } finally { f.close(); }
+});
+
+test("Codex warns about a personal inbox at the first start and not again", { timeout: 30000 }, () => {
+  const f = planFixture("inbox-warn-lead");
+  try {
+    f.env.KATA_AUTHOR = "codex-builder";
+    f.env.KATA_INBOX_USER = "codex-builder";
+    expect(warningsOf(f.run(E.start()).stdout)).toContain("KATA_INBOX_USER=codex-builder is a personal inbox");
+    expect(warningsOf(f.run(E.prompt({ prompt: "Continue" })).stdout)).not.toContain("personal inbox");
+  } finally { f.close(); }
+});
+
+test("Codex keeps the lead's warnings for the lead: a delegate's hooks never carry them", { timeout: 30000 }, () => {
+  const f = planFixture("warn-delegate-lead");
+  try {
+    f.spawn("call-a", "demo_ab12");
+    f.start("child-a", "/root/demo_ab12");
+    const state = f.state();
+    state.warnings = [{ message: "Lead only warning.", level: "warning", at: Date.now() }];
+    writeFileSync(path.join(f.root, "session", "warn-delegate-lead.json"), JSON.stringify(state));
+    for (const event of [E.subStart({ agent_id: "child-a", transcript_path: path.join(f.root, "rollout-child-a.jsonl") }), E.childBashPre({ agent_id: "child-a", tool_input: { command: "kata list" } }), E.subStop({ agent_id: "child-a", last_assistant_message: "Done." })]) {
+      expect(warningsOf(f.run(event).stdout)).not.toContain("Lead only warning");
+    }
+    expect(f.state().warnings[0].delivered).toBeUndefined();
+    expect(warningsOf(f.run(E.prompt({ prompt: "Continue" })).stdout)).toBe("Lead only warning.");
+    expect(f.state().warnings[0].delivered).toBe(true);
+  } finally { f.close(); }
+});
+
+test("status shows the folder's undelivered warnings and a local plan waiting to replay", () => {
+  const f = statusFixture();
+  try {
+    const file = path.join(f.data, "session", "s.json");
+    mkdirSync(path.dirname(file), { recursive: true });
+    const saved = (workspace: string, local: boolean, warnings: unknown[]) => JSON.stringify({ entries: [{ type: "custom", customType: "io.kata.codex.state", data: { version: 1, plan: { workspace, local, tasks: [] } } }], warnings });
+    writeFileSync(file, saved(path.resolve(import.meta.dir, ".."), true, [{ message: "Kata is unreachable.", at: 1 }, { message: "Said already.", at: 2, delivered: true }]));
+    const out = f.status();
+    expect(out).toMatch(/^warnings +1 undelivered: Kata is unreachable\.$/m);
+    expect(out).toMatch(/^local plan +waiting to replay into Kata$/m);
+    writeFileSync(file, saved("/elsewhere", true, [{ message: "Not this folder.", at: 1 }]));
+    expect(f.status()).not.toMatch(/^warnings|^local plan/m);
   } finally { f.close(); }
 });

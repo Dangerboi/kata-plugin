@@ -1,4 +1,4 @@
-import { assistantMessage, codexSpawnText, PLAN_UPDATED, inboxIntervalMs, recordHook, withCore, type CodexEvent, type CodexPlan, type CodexCall, type CodexState } from "./codex-runtime";
+import { assistantMessage, codexSpawnText, PLAN_UPDATED, inboxIntervalMs, outgoing, recordHook, withCore, type CodexEvent, type CodexPlan, type CodexCall, type CodexState } from "./codex-runtime";
 import { todoRules } from "./codex-wording";
 import { configPath, updatePlanEnabled } from "./codex-config";
 import { Refusal, teammateFor } from "../core/delegates";
@@ -26,9 +26,16 @@ const asObject = (value: unknown): Record<string, any> => value && typeof value 
 const agentId = typeof event.agent_id === "string" && event.agent_id ? event.agent_id : undefined;
 
 const specific = (hookEventName: string, fields: Record<string, unknown> = {}) => ({ hookSpecificOutput: { hookEventName, ...fields } });
-const deny = (reason: string) => process.stdout.write(JSON.stringify(specific("PreToolUse", { permissionDecision: "deny", permissionDecisionReason: reason })));
-const allow = (updatedInput: Record<string, unknown>) => process.stdout.write(JSON.stringify(specific("PreToolUse", { permissionDecision: "allow", updatedInput })));
-const context = (hookEventName: string, text: string) => { if (text.trim()) process.stdout.write(JSON.stringify(specific(hookEventName, { additionalContext: text }))); };
+// The one output this hook prints, written at its end so the lead's warnings can join it.
+let output: Record<string, unknown> | undefined;
+const deny = (reason: string) => { output = specific("PreToolUse", { permissionDecision: "deny", permissionDecisionReason: reason }); };
+const allow = (updatedInput: Record<string, unknown>) => { output = specific("PreToolUse", { permissionDecision: "allow", updatedInput }); };
+const context = (hookEventName: string, text: string) => { if (text.trim()) output = specific(hookEventName, { additionalContext: text }); };
+// Every event that takes output takes a systemMessage (Codex's schemas); SessionEnd takes none, and a delegate's hooks never carry the lead's warnings.
+const flush = () => {
+  if (outgoing.warnings.length) output = { ...output, systemMessage: [output?.systemMessage, ...outgoing.warnings].filter(Boolean).join("\n\n") };
+  if (output) process.stdout.write(JSON.stringify(output));
+};
 const inputOf = asObject(event.tool_input);
 const callId = String(event.tool_use_id || "");
 // A lead spawn's child is `/root/<task_name>` (Codex's AgentPath::ROOT).
@@ -240,7 +247,7 @@ async function run() {
       const reminder = await core.session.stop(ctx, assistantMessage(last));
       if (reminder) {
         const inbox = await pollInbox(core, ctx, state);
-        process.stdout.write(JSON.stringify({ decision: "block", reason: [reminder, inbox].filter(Boolean).join("\n\n"), ...(inbox ? { systemMessage: inbox } : {}) }));
+        output = { decision: "block", reason: [reminder, inbox].filter(Boolean).join("\n\n"), ...(inbox ? { systemMessage: inbox } : {}) };
       }
       if (reminder) { state.stopAttempts = (state.stopAttempts ?? 0) + 1; state.stopProgressed = false; }
       else { state.stopAttempts = 0; state.stopProgressed = true; await core.session.settle(ctx); }
@@ -259,10 +266,11 @@ async function run() {
 }
 
 await recordHook(name);
-try { await run(); }
+try { await run(); flush(); }
 catch (error) {
   if (name === "PreToolUse" && ["Bash", "apply_patch", "update_plan"].includes(tool)) {
     deny("Kata hook unavailable; retry this operation so repository and delegate guards can run.");
+    process.stdout.write(JSON.stringify(output));
   } else if (!(error instanceof Error && error.message.startsWith("Timed out acquiring Codex state lock"))) {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
   }

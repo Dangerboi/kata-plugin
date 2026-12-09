@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { readdir, stat } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { hookText, readAgentHooks, type AgentHook } from "../core/agent-hook";
 import { MINIMUM_VERSION, meetsMinimum } from "../core/kata-cli";
@@ -36,6 +36,22 @@ export async function resolveDataRoot(args: string[]): Promise<string> {
   return dataRoot();
 }
 
+// The newest saved session of this folder: its undelivered warnings, and whether its plan is local and waits to replay into Kata.
+async function sessionRows(root: string): Promise<string[]> {
+  const folder = path.join(root, "session");
+  try {
+    const files = await Promise.all((await readdir(folder)).filter(name => name.endsWith(".json")).map(async name => ({ file: path.join(folder, name), at: (await stat(path.join(folder, name))).mtimeMs })));
+    for (const { file } of files.sort((a, b) => b.at - a.at)) {
+      const state = JSON.parse(await readFile(file, "utf8"));
+      const plan = (state.entries ?? []).find((entry: any) => entry?.customType === "io.kata.codex.state")?.data?.plan;
+      if (!plan || path.resolve(String(plan.workspace ?? "")) !== path.resolve(process.cwd())) continue;
+      const waiting = (state.warnings ?? []).filter((item: any) => !item.delivered).map((item: any) => String(item.message));
+      return [row("warnings", waiting.length ? `${waiting.length} undelivered: ${waiting.join(" | ")}` : "none"), ...(plan.local ? [row("local plan", "waiting to replay into Kata")] : [])];
+    }
+  } catch { /* no session saved for this folder */ }
+  return [];
+}
+
 async function kataRow(): Promise<string> {
   try {
     const version = JSON.parse(await read(["version", "--json"]))?.version;
@@ -61,6 +77,7 @@ export async function status(args: string[] = []): Promise<string> {
     hookRow("attention hook", hooks.attention),
     row("update_plan", plan === "yes" ? `yes (${config})` : plan === "no" ? `no — set [tools.update_plan] enabled = true in ${config} and restart Codex` : `unknown — ${config} can't be read, or a profile or -c may set it`),
     row("state", `${root} (${await sessionFileCount(root)} session files)`),
+    ...await sessionRows(root),
     row("last hook", last ? `${last.event} ${age(Date.now() - last.at)} ago` : "hooks never ran — trust them in /hooks and check that bun is on PATH"),
   ].join("\n");
 }
