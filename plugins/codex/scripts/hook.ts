@@ -114,12 +114,13 @@ const nothing: Delivery = { text: "", mark: () => undefined };
 async function pollInbox(core: any, ctx: any, state: CodexState): Promise<Delivery> {
   const recipient = recipientInbox(state);
   if (Date.now() - recipient.polledAt < inboxIntervalMs()) return nothing;
-  recipient.polledAt = Date.now();
+  // The poll counts as made only with the answer, like what it found.
+  const polled = () => { recipient.polledAt = Date.now(); };
   const { sections } = await core.session.beforePrompt(ctx, { contract: false });
-  if (sections.inbox === undefined) return nothing;
+  if (sections.inbox === undefined) return { text: "", mark: polled };
   const inbox = sections.inbox || "";
-  if (inbox === (recipient.delivered ?? "")) return nothing;
-  return { text: inbox || "Kata inbox: empty now; the earlier requests need no action.", mark: () => { recipient.delivered = inbox; } };
+  if (inbox === (recipient.delivered ?? "")) return { text: "", mark: polled };
+  return { text: inbox || "Kata inbox: empty now; the earlier requests need no action.", mark: () => { polled(); recipient.delivered = inbox; } };
 }
 
 async function run() {
@@ -202,15 +203,21 @@ async function run() {
       // saves the entries as they were before, so the lines come again with the next result.
       const held = structuredClone(ctx.sessionManager?.getBranch?.() ?? []) as typeof state.entries;
       atDeadline.save = () => save(held);
-      const notice = await core.todo.notice(ctx, phasesOf(next), { applies: true });
-      // Every wait comes first: what the answer carries is marked as told only after the last one, in the same step that sets the answer.
-      const section = (await core.session.beforePrompt(ctx, { contract: false, inbox: false })).sections.plan;
-      const inbox = await pollInbox(core, ctx, state);
-      // The rendered plan, refs included, as a prompt carries it: sent now, so the next prompt has no news.
-      const plan = planChange(state, "lead", section);
-      inbox.mark();
-      atDeadline.save = () => save();
-      context("PostToolUse", [inbox.text, notice, plan].filter(Boolean).join("\n\n"));
+      try {
+        const notice = await core.todo.notice(ctx, phasesOf(next), { applies: true });
+        // Every wait comes first: what the answer carries is marked as told only after the last one, in the same step that sets the answer.
+        const section = (await core.session.beforePrompt(ctx, { contract: false, inbox: false })).sections.plan;
+        const inbox = await pollInbox(core, ctx, state);
+        // The rendered plan, refs included, as a prompt carries it: sent now, so the next prompt has no news.
+        const plan = planChange(state, "lead", section);
+        inbox.mark();
+        atDeadline.save = () => save();
+        context("PostToolUse", [inbox.text, notice, plan].filter(Boolean).join("\n\n"));
+      } catch (error) {
+        // A failure after the notice took its lines is a cut-off too: the entries go back as they were, so the lines come again.
+        await save(held).catch(() => undefined);
+        throw error;
+      }
     }, state => { state.plans = next; });
     return;
   }
@@ -373,10 +380,11 @@ async function finish(late: boolean, failure?: string): Promise<void> {
   finished = true;
   clearTimeout(timer);
   if (late) {
-    // The save is bounded on its own and the lock is given up whatever became of it: a stalled or failed save never keeps it.
-    const within = (job: Promise<unknown> | undefined, ms: number) => Promise.race([(job ?? Promise.resolve()).catch(() => undefined), new Promise(resolve => setTimeout(resolve, ms))]);
-    await within(atDeadline.save?.(), 150);
-    await within(atDeadline.release?.(), 100);
+    // The save is bounded on its own. The lock is given up once the save has finished or failed; a save still running at the bound could rename after the next hook took the
+    // lock, so it is stopped (nothing is written after this) and the lock is left for that hook to reap: this process ends, and its process id is gone.
+    const within = (job: Promise<unknown> | undefined, ms: number) => Promise.race([(job ?? Promise.resolve()).then(() => true, () => true), new Promise<boolean>(resolve => setTimeout(() => resolve(false), ms))]);
+    if (await within(atDeadline.save?.(), 150)) await within(atDeadline.release?.(), 100);
+    else atDeadline.freeze?.();
     notes.push(failure !== undefined
       ? `kata-codex: the ${name} hook failed: ${failure}; it tried to save what it had changed.\n`
       : `kata-codex: the ${name} hook ran out of time; it tried to save what it had changed, and the Kata work still waiting was left.\n`);

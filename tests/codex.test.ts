@@ -1625,6 +1625,18 @@ test("Codex's project trust is exact: a trusted parent does not trust a project,
     expect((await updatePlanEnabled(env, apartTree)).enabled).toBe("no");
     writeFileSync(user, trusting(apart));
     expect(await updatePlanEnabled(env, apartTree)).toEqual({ enabled: "yes", file: apartLayer });
+    // The main checkout's `.git` file may name its git folder through a link: Codex follows it.
+    const viaLink = path.join(dir, "via-link"), viaLinkTree = path.join(dir, "via-link-tree");
+    mkdirSync(viaLink);
+    expect(spawnSync("git", ["init", "-q", `--separate-git-dir=${path.join(viaLink, ".gitdata")}`, viaLink], { encoding: "utf8" }).status).toBe(0);
+    const inLink = (...args: string[]) => expect(spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: viaLink, encoding: "utf8" }).status).toBe(0);
+    inLink("commit", "-q", "--allow-empty", "-m", "x");
+    inLink("worktree", "add", "-q", viaLinkTree);
+    symlinkSync(path.join(viaLink, ".gitdata"), path.join(viaLink, "gitlink"));
+    writeFileSync(path.join(viaLink, ".git"), "gitdir: gitlink\n");
+    const viaLinkLayer = layer(viaLinkTree, on);
+    writeFileSync(user, trusting(viaLink));
+    expect(await updatePlanEnabled(env, viaLinkTree)).toEqual({ enabled: "yes", file: viaLinkLayer });
     // A `.git` folder without a HEAD is no project root: the outer repository is, and the layers run down from it.
     const outer = path.join(dir, "outer"), inner = path.join(outer, "app");
     mkdirSync(path.join(outer, ".git"), { recursive: true });

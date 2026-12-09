@@ -48,7 +48,7 @@ export const hookSignal = (name: string): AbortSignal => AbortSignal.timeout(hoo
 // What the hook has to say on stderr (Codex shows it); the hook prints it with its answer and exits.
 export const notes: string[] = [];
 // What the one deadline timer of the hook may do before it prints: save the state and give up the lock, each in a moment, whatever the work is stuck on.
-export const atDeadline: { save?: () => Promise<void>; release?: () => Promise<void> } = {};
+export const atDeadline: { save?: () => Promise<void>; release?: () => Promise<void>; freeze?: () => void } = {};
 // How long a spawn's reservation waits for its child's start before it counts as a spawn Codex rejected.
 export const CALL_KEEP_MS = 60_000;
 
@@ -283,6 +283,7 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: R
   const token = await acquire(id, hookLeft(name, name === "SessionEnd" ? 1_000 : 1_500));
   // From here the deadline timer can give the lock up, whatever the hook is stuck on.
   atDeadline.release = () => { released = true; return releaseFile(id, token); };
+  atDeadline.freeze = () => { released = true; };
   try {
     const state = await load(id);
     // What the hook decides without Kata is set before anything slow, so a hook that runs out of time still saves it.

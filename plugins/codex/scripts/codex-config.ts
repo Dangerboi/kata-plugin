@@ -49,16 +49,22 @@ export function scanUpdatePlan(text: string): UpdatePlan {
 
 const exists = (file: string) => stat(file).then(() => true, () => false);
 
-// The project root Codex's layers run down from: the nearest folder holding `.git`, except a `.git` folder without a `HEAD` (that is no repository); `cwd` when there is none.
-// The layers are the folders from there down to `cwd`, outermost first. (Codex's `project_root_markers` setting is not read: only the default `.git`.)
-async function projectFolders(cwd: string): Promise<{ root: string; folders: string[] }> {
-  const folders: string[] = [];
+// The nearest checkout above `cwd` (itself included): the nearest folder holding `.git`, except a `.git` folder without a `HEAD` (that is no repository), and the folders walked on the way, `cwd` first.
+async function walkUp(cwd: string): Promise<{ checkout?: string; walked: string[] }> {
+  const walked: string[] = [];
   for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {
-    folders.push(dir);
+    walked.push(dir);
     const dotGit = await stat(path.join(dir, ".git")).catch(() => undefined);
-    if (dotGit && (!dotGit.isDirectory() || await exists(path.join(dir, ".git", "HEAD")))) return { root: dir, folders: folders.reverse() };
-    if (path.dirname(dir) === dir) { const here = path.resolve(cwd); return { root: here, folders: [here] }; }
+    if (dotGit && (!dotGit.isDirectory() || await exists(path.join(dir, ".git", "HEAD")))) return { checkout: dir, walked };
+    if (path.dirname(dir) === dir) return { walked };
   }
+}
+
+// The project root Codex's layers run down from, and the folders from there down to `cwd`, outermost first; `cwd` alone when there is no checkout.
+// (Codex's `project_root_markers` setting is not read: only the default `.git`.)
+async function projectFolders(cwd: string): Promise<{ root: string; folders: string[] }> {
+  const { checkout, walked } = await walkUp(cwd);
+  return checkout ? { root: checkout, folders: walked.reverse() } : { root: path.resolve(cwd), folders: [path.resolve(cwd)] };
 }
 
 const realPath = (folder: string) => realpath(folder).catch(() => folder);
@@ -69,12 +75,13 @@ const metadataFile = async (file: string): Promise<string | undefined> => {
   const info = await lstat(file).catch(() => undefined);
   return info?.isFile() && info.size <= 64 * 1024 ? readFile(file, "utf8").catch(() => undefined) : undefined;
 };
-// The folder a `.git` file points to (`gitdir: <path>` at the start of the file, relative to the file's folder), when it is a real folder and not a link.
-async function gitdirOf(dotGitFile: string): Promise<string | undefined> {
+// The folder a `.git` file points to (`gitdir: <path>` at the start of the file, relative to the file's folder), when it is a folder: a link is refused for a worktree's own pointer,
+// and followed (Codex canonicalizes it) for the main checkout's.
+async function gitdirOf(dotGitFile: string, followLink = false): Promise<string | undefined> {
   const target = /^gitdir:\s*([^\r\n]+)/.exec((await metadataFile(dotGitFile))?.trim() ?? "")?.[1]?.trim();
   if (!target) return undefined;
   const folder = path.resolve(path.dirname(dotGitFile), target);
-  return (await lstat(folder).catch(() => undefined))?.isDirectory() ? folder : undefined;
+  return (await (followLink ? stat : lstat)(folder).catch(() => undefined))?.isDirectory() ? folder : undefined;
 }
 
 // The root of the main repository for a session in `cwd`, as Codex resolves it for trust: the nearest checkout (a `.git` file, or a `.git` folder holding a `HEAD`) is its own root when
@@ -82,14 +89,11 @@ async function gitdirOf(dotGitFile: string): Promise<string | undefined> {
 // checkout and whose `commondir` is that git folder, and the main checkout's own `.git` (a folder, or a file naming that git folder, as `--separate-git-dir` makes) must be it.
 // Undefined when it cannot be proven.
 async function repositoryRoot(cwd: string): Promise<string | undefined> {
-  let checkout: string | undefined;
-  for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {
-    const dotGit = await stat(path.join(dir, ".git")).catch(() => undefined);
-    if (dotGit && (!dotGit.isDirectory() || await exists(path.join(dir, ".git", "HEAD")))) { checkout = dir; break; }
-    if (path.dirname(dir) === dir) return undefined;
-  }
-  const dotGit = path.join(checkout, ".git");
-  if ((await stat(dotGit)).isDirectory()) return checkout;
+  const { checkout } = await walkUp(cwd);
+  if (!checkout) return undefined;
+  const dotGit = path.join(checkout, ".git"), info = await stat(dotGit).catch(() => undefined);
+  if (!info) return undefined;
+  if (info.isDirectory()) return checkout;
   const gitDir = await gitdirOf(dotGit);
   if (!gitDir) return undefined;
   const canonical = await realPath(gitDir);
@@ -101,7 +105,7 @@ async function repositoryRoot(cwd: string): Promise<string | undefined> {
   if (await realPath(path.resolve(canonical, common)) !== commonDir) return undefined;
   const main = path.dirname(path.dirname(path.dirname(gitDir)));
   const mainDotGit = path.join(main, ".git"), mainInfo = await stat(mainDotGit).catch(() => undefined);
-  const mainGitDir = mainInfo?.isDirectory() ? mainDotGit : mainInfo ? await gitdirOf(mainDotGit) : undefined;
+  const mainGitDir = mainInfo?.isDirectory() ? mainDotGit : mainInfo ? await gitdirOf(mainDotGit, true) : undefined;
   return mainGitDir && await realPath(mainGitDir) === commonDir ? main : undefined;
 }
 
