@@ -24,7 +24,8 @@ When the compatibility row moves to a new Codex, record into a new version folde
   sent once does not need sending again.
 - MCP tools reach PreToolUse and PostToolUse as `mcp__<server>__<tool>` (here `mcp__kata__kata_create`), with
   `tool_response` `{content, structuredContent}`, for the lead and for a delegate (`agent_id` set).
-  Whether Codex applies `updatedInput` to an MCP call was not observed.
+  Codex applies `updatedInput` to an MCP call: in a later live run (2026-12-09) a delegate's `kata_comment` sent without
+  `teammate` reached PostToolUse, and Kata, with the teammate the plugin added.
 - The spawn tool is `collaborationspawn_agent`; `task_name` is required (without it Codex fails to parse the call, so no hook
   runs). Its result is `{"task_name":"/root/<name>"}` as a string.
 - PostCompact (Codex's hook after a compaction, input `trigger` `manual` or `auto`) was not recorded: no compaction happened in the run. The test payload is built from the UserPromptSubmit one and checked against the vendored PostCompact input schema, and its output schema allows no `additionalContext`, so the hook prints nothing. Not live-confirmed.
