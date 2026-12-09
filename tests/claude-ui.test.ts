@@ -202,6 +202,33 @@ test("a delegate handing back its item clears the running marker", async () => {
 	}, true, 3000);
 });
 
+test("the band updates when a close lands between settle and hand back reads", async () => {
+	let armed = false, reads = 0;
+	const held = holdKata(args => armed && args.includes("show") && ++reads === 2);
+	const h = host({ before: held.before });
+	engineUi(h);
+	await h.start();
+	const items = ["Write the parser", "Test the parser", "Document the parser"];
+	await h.todo({ op: "init", items });
+	const [parent] = await sessionParents("claude", h.state.session, true);
+	const child = ((await show(parent.short_id)).children as any[]).find(c => c.title === items[0]);
+	const ref = child.qualified_id ?? child.short_id;
+	expect((await h.spawn({ workflow: { runId: "wf_race", agentIndex: 1 }, prompt: `${items[0]}. Leave the Kata issue open; the lead closes it.`, description: "" }, "close-race")).deny).toBeUndefined();
+	await h.agentCall("close-race", "Read");
+	await h.agentCall("close-race", "Read");
+	expect(shown(await band(h))).toContain("Kata plan 0/3");
+	armed = true;
+	const turn = h.agentTurn("close-race", "Done.");
+	try {
+		await held.entered;
+		await kata(["close", ref, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--json"]);
+	} finally {
+		held.release();
+		await turn;
+	}
+	await eventually(async () => shown(await band(h)).includes("Kata plan 1/3"), true, 3000);
+});
+
 test("successive delegate exits preserve widget write order", async () => {
 	const h = host();
 	const { engine } = engineUi(h);
