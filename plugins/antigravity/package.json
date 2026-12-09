@@ -1,6 +1,6 @@
 {
   "name": "@dangerboi/kata-antigravity",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Kata tracking for Antigravity CLI",
   "type": "module",
   "license": "MIT",

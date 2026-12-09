@@ -704,7 +704,7 @@ test("status prints one row per check with the fix beside each failing one", () 
   const f = statusFixture({ version: "0.23.0", contract: false, attention: false, config: "[features]\nx = 1\n" });
   try {
     const out = f.status();
-    expect(out).toContain("kata-codex 0.1.0");
+    expect(out).toContain("kata-codex 0.2.0");
     expect(out).toMatch(/^bun +\d+\.\d+\.\d+$/m);
     expect(out).toMatch(/^kata +0\.23\.0 — Kata 0\.24\.0 or later is required: upgrade Kata$/m);
     expect(out).toMatch(/^contract hook +none — run kata agent-hook install codex$/m);

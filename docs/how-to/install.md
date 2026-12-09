@@ -13,10 +13,10 @@ Install Kata 0.24.0 or later, or 0.25.0 or later for Antigravity (see [Compatibi
 
 | Host | Minimum host | Tested host | Minimum Kata | Tested Kata | Notes |
 | --- | --- | --- | --- | --- | --- |
-| oh-my-pi | 19.3.0 | 19.4.9 | 0.24.0 | 0.25.0 | An older omp gets a notice instead of the todo backend. Transcript presenters need 19.4.0 or later with `extensionRenderers.transcriptPresenters`. |
-| pi | 1.2.0 (the declared peer range; not checked at run time) | 1.8.0 | 0.24.0 | 0.25.0 | Optional: pi-subagents 0.90.0 (tested); its children bind themselves to Kata ([Pi reference](../reference/pi.md#pi-subagents)). |
-| OpenCode | 2.2.7 | 2.4.5 | 0.24.0 | 0.25.0 | |
-| Claude Code | 2.1.334 | 2.1.337 | 0.24.0 | 0.25.0 | The mod API is early access: a later Claude Code release can need a plugin update. An older Claude Code may lack `session.load`, which the plugin hooks: 2.1.332 refuses to load it. |
+| oh-my-pi | 19.3.0 | 19.4.9 | 0.24.0 | 0.26.0 | An older omp gets a notice instead of the todo backend. Transcript presenters need 19.4.0 or later with `extensionRenderers.transcriptPresenters`. |
+| pi | 1.2.0 (the declared peer range; not checked at run time) | 1.8.0 | 0.24.0 | 0.26.0 | Optional: pi-subagents 0.90.0 (tested); its children bind themselves to Kata ([Pi reference](../reference/pi.md#pi-subagents)). |
+| OpenCode | 2.2.7 | 2.4.5 | 0.24.0 | 0.26.0 | |
+| Claude Code | 2.1.334 | 2.1.337 | 0.24.0 | 0.26.0 | The mod API is early access: a later Claude Code release can need a plugin update. An older Claude Code may lack `session.load`, which the plugin hooks: 2.1.332 refuses to load it. |
 | Codex | 0.174.0 | 0.174.0 | 0.24.0 | 0.26.0 | Needs `[tools.update_plan] enabled = true` and trusted hooks ([Codex reference](../reference/codex.md)). |
 | dsh | 0.2.3-alpha.3 (the declared `engines.dsh` range `>=0.2.3-alpha.3 <0.3.0-0`; dsh checks it, see [dsh](#dsh)) | 0.2.3-alpha.4 | 0.24.0 | 0.26.0 | The DeepSeek Harness. Its plugin API is alpha, so the range stops below 0.3.0: a new minor can break the plugin API, and the range widens only after the plugin is retested on it. |
 | Antigravity | 1.5.23 | 1.5.25 | 0.25.0 | 0.26.0 | Kata 0.25.0 is the first whose hook starts session attention and supplies the contract on SessionStart. The tests feed hook payloads captured from agy 1.5.23; agy 1.5.25 was run live. |
