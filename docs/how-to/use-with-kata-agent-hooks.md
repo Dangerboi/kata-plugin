@@ -15,7 +15,7 @@ Kata's hooks add the contract, the inbox and session attention, except on Claude
 | oh-my-pi | None; the plugin supplies the contract and writes attention itself | |
 | OpenCode | Required | `kata agent-hook install opencode` |
 | Claude Code | Required unless the plugin's `contract` option is on, which replaces the contract and has the plugin write session attention itself unless Kata's attention hooks are installed; the inbox is always the plugin's | `kata agent setup claude` |
-| Antigravity | Required for the contract and session attention; the inbox is the plugin's | `kata agent-hook install antigravity` |
+| Antigravity | Required (Kata 0.25.0 or later) for the contract and session attention; the inbox is the plugin's | `kata agent-hook install antigravity` |
 
 Run `/kata status` after the install to check it worked. Where the plugin leaves the contract to Kata, its contract line carries the hook: `kata hook (user)` or `kata hook (project)` when the hook is installed, `none — run <command>` when it is not, `unknown — <reason>` when Kata could not say. OpenCode always shows it, oh-my-pi never does, and pi and Claude Code show it only while they leave the contract to Kata ([pi](../reference/pi.md), [Claude Code](../reference/claude-code.md#display)).
 
@@ -69,4 +69,4 @@ Required unless you turn on the plugin's `contract` option: without the hook the
 kata agent-hook install antigravity
 ```
 
-Required: the plugin injects no contract. Kata's hook supplies the contract and starts session attention; the plugin injects the plan, the inbox and a subagent's assignment through `PreInvocation`, and binds subagents to plan items, so nothing needs configuring on the plugin side. See the [Antigravity reference](../reference/antigravity.md) and the [install steps](install.md#antigravity).
+Required, with Kata 0.25.0 or later: the plugin injects no contract. When the hook is missing, the lead's first plan step says so (`Kata's contract hook for Antigravity is missing: …`), once per conversation. Kata's hook supplies the contract and starts session attention; the plugin injects the plan, the inbox and a subagent's assignment through `PreInvocation`, and binds subagents to plan items, so nothing needs configuring on the plugin side. See the [Antigravity reference](../reference/antigravity.md) and the [install steps](install.md#antigravity).

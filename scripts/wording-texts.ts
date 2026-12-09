@@ -16,9 +16,13 @@ import * as ocWording from "../plugins/opencode/wording";
 import * as ocDelegate from "../plugins/opencode/delegate-context";
 import { DESCRIPTION as OC_DESCRIPTION, SCHEMA as OC_SCHEMA } from "../plugins/opencode/todowrite";
 import { WORDING as OC_WORDING } from "../plugins/opencode/host-wording";
+import * as agy from "../plugins/antigravity/core/kata-core";
+import * as agyCoreWording from "../plugins/antigravity/core/wording";
+import * as agyDelegate from "../plugins/antigravity/core/delegate-context";
+import { agyText, WORDING as AGY_WORDING } from "../plugins/antigravity/hook";
 import type { Plan, Status, Task } from "../core/model";
 
-export const HOSTS = ["claude-code", "pi", "omp", "opencode"] as const;
+export const HOSTS = ["claude-code", "pi", "omp", "opencode", "antigravity"] as const;
 export type Host = typeof HOSTS[number];
 
 const copies = {
@@ -26,10 +30,11 @@ const copies = {
 	pi: { core: pi, wording: piWording, delegate: piDelegate },
 	omp: { core: omp, wording: ompWording, delegate: ompDelegate },
 	opencode: { core: oc, wording: ocWording, delegate: ocDelegate },
+	antigravity: { core: agy, wording: agyCoreWording, delegate: agyDelegate },
 };
 
 // The tool wording each host's plan text is rendered with.
-const toolWording = (host: Host) => host === "omp" ? copies.omp.wording.NATIVE_WORDING : host === "opencode" ? OC_WORDING : copies[host].wording.TODO_WORDING;
+const toolWording = (host: Host) => host === "omp" ? copies.omp.wording.NATIVE_WORDING : host === "opencode" ? OC_WORDING : host === "antigravity" ? AGY_WORDING : copies[host].wording.TODO_WORDING;
 
 // The fixed plan: 5 items in two phases, one a ticket item and one left to a delegate.
 const PROJECT = "demo";
@@ -57,23 +62,26 @@ export function plan(statuses: Status[], blocker?: string): Plan {
 const delegation = (host: Host) => (t: Task) => t.delegated && t.status !== "completed" && t.status !== "abandoned" ? copies[host].core.delegatedMark(DELEGATES[0]) : "";
 
 // A todo result: the plan as the call left it.
-export const todoResult = (host: Host, p: Plan) => copies[host].core.render(p, toolWording(host), delegation(host));
+export const todoResult = (host: Exclude<Host, "antigravity">, p: Plan) => copies[host].core.render(p, toolWording(host), delegation(host));
 
 // The plan section a prompt carries after a compaction; omp sends its plan as a hidden message.
 export const planSection = (host: Host, p: Plan) =>
-	host === "omp" ? planMessage(copies.omp.core.nativePlanText(p, toolWording(host), delegation(host))) : copies[host].core.todoSectionText(p, toolWording(host), delegation(host));
+	host === "antigravity" ? agyText(copies.antigravity.core.nativePlanText(p, toolWording(host), delegation(host))) : host === "omp" ? planMessage(copies.omp.core.nativePlanText(p, toolWording(host), delegation(host))) : copies[host].core.todoSectionText(p, toolWording(host), delegation(host));
 
 // The end-of-turn reminder: plain on Claude Code (its transcript escapes markup), tagged on pi.
 export const reminder = (host: "claude-code" | "pi", p: Plan, count: number) =>
 	copies[host].core.reminderText(p.parent, count, p.tasks.filter(t => (t.status === "pending" || t.status === "in_progress") && !t.delegated), host === "claude-code");
 
 // The todo tool's description and schema, as the host lists the tool. omp lists its own tool and carries the rules in its prompt instead.
-export function toolText(host: Exclude<Host, "omp">): string {
+export function toolText(host: Exclude<Host, "omp" | "antigravity">): string {
 	if (host === "opencode") return `${OC_DESCRIPTION}\n${JSON.stringify(OC_SCHEMA)}`;
 	return `${copies[host].wording.DESCRIPTION}\n${JSON.stringify(copies[host].core.TODO_SCHEMA)}`;
 }
 
 export const ompRules = (lead: boolean) => copies.omp.wording.nativeTodoRules(lead);
+
+// The plan rules Antigravity injects at a lead's first model invocation, in task.md words.
+export const antigravityRules = () => agyText(copies.antigravity.wording.nativeTodoRules(true));
 
 // A bound delegate's context, and an untracked delegate's.
 export const binding = (host: Host, name: string) =>
@@ -83,7 +91,7 @@ export const untracked = (host: Host, name: string) => copies[host].delegate.unt
 // The `Kata:` lines a session meets: each delegate's finding, and every other kind once.
 export function notices(host: Host): string[] {
 	const w = copies[host].wording;
-	const line = w.todoNoticeLine;
+	const line = host === "antigravity" ? (n: Parameters<typeof w.todoNoticeLine>[0]) => agyText(w.todoNoticeLine(n)) : w.todoNoticeLine;
 	const named = { ref: ITEMS[1].ref, content: ITEMS[1].content };
 	const ticket = { ref: TICKET, content: ITEMS[3].content };
 	return [
@@ -120,6 +128,7 @@ export function ruleTexts(): Record<string, string> {
 		"todowrite (opencode)": toolText("opencode"),
 		"omp lead rules": ompRules(true),
 		"omp delegate rules": ompRules(false),
+		"antigravity lead rules": antigravityRules(),
 		...Object.fromEntries(HOSTS.map(host => [`binding (${host})`, binding(host, DELEGATES[0])])),
 		...Object.fromEntries(HOSTS.map(host => [`untracked (${host})`, untracked(host, DELEGATES[2])])),
 		"reminder (claude-code)": reminder("claude-code", p, 1),

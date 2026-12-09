@@ -6,13 +6,14 @@
 import { LEAVE_OPEN, PROOF_MIN } from "../core/model";
 
 // The hosts whose texts carry the rules. `scripts/wording-texts.ts` builds them, and check:rules fails on a name it does not build.
-const HOSTS = ["claude-code", "pi", "omp", "opencode"];
+const HOSTS = ["claude-code", "pi", "omp", "opencode", "antigravity"];
 
 const TOOLS = ["todo (claude-code)", "todo (pi)", "todowrite (opencode)"];
 const OMP_LEAD = "omp lead rules", OMP_DELEGATE = "omp delegate rules";
+const AGY_LEAD = "antigravity lead rules";
 const OMP = [OMP_LEAD, OMP_DELEGATE];
-const LEADS = [...TOOLS, OMP_LEAD];
-const TODO = [...TOOLS, ...OMP];
+const LEADS = [...TOOLS, OMP_LEAD, AGY_LEAD];
+const TODO = [...TOOLS, ...OMP, AGY_LEAD];
 const BINDINGS = HOSTS.map(host => `binding (${host})`);
 const UNTRACKED = HOSTS.map(host => `untracked (${host})`);
 const REMINDERS = ["reminder (claude-code)", "reminder (pi)"];

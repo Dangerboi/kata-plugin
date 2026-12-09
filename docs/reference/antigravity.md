@@ -7,13 +7,13 @@ generated: { by: claude-code/claude-opus-5-5, at: "2026-12-07T00:00:00Z" }
 
 # Antigravity CLI
 
-`kata-antigravity` is a command-hook plugin for the Antigravity CLI (`agy`). Its hook, `hook.mjs`, is bundled from `hook.ts` and the shared core. Install it with `agy plugin install plugins/antigravity`. Kata's own hook (`kata agent-hook install antigravity`) supplies the Kata contract and starts session attention; the plugin injects neither.
+`kata-antigravity` is a command-hook plugin for the Antigravity CLI (`agy`). Its hook, `hook.mjs`, is bundled from `hook.ts` and the shared core. Install it with `agy plugin install plugins/antigravity`. Kata's own hook (`kata agent-hook install antigravity`, Kata 0.25.0 or later) supplies the Kata contract and starts session attention; the plugin injects neither. On the lead's first event of a conversation the plugin reads whether that hook is installed; when it is not, the first step it injects ends with `Kata's contract hook for Antigravity is missing: <what to run>.`, once per conversation.
 
-agy runs the hook once per event, as its own process. Each run loads what the core saved for the root conversation (`rootConversationId`) from `PLUGIN_DATA`, or `${XDG_STATE_HOME:-~/.local/state}/kata-antigravity` when unavailable, runs the core for the event, and saves it again. A lead and its subagents share one saved state; their events take turns on a lock. The core owns the plan, its parent issue, delegate binding and settlement, the inbox and the ref guard, as on the other hosts; the hook reads agy's payloads and shapes its answers. The payload fields and tool names it reads are those agy 1.5.23 sends.
+agy runs the hook once per event, as its own process. Each run loads what the core saved for the root conversation (`rootConversationId`) from `PLUGIN_DATA`, or `${XDG_STATE_HOME:-~/.local/state}/kata-antigravity` when unavailable, runs the core for the event, and saves it again. A lead and its subagents share one saved state; their events take turns on a lock. The core owns the plan, its parent issue, delegate binding and settlement, the inbox and the ref guard, as on the other hosts; the hook reads agy's payloads and shapes its answers. The payload fields and tool names it reads are those agy 1.5.23 sends; agy 1.5.25 was run live.
 
 ## Answers
 
-agy denies a tool when a `PreToolUse` answer has no `decision`. The hook answers `{"decision": "ask"}` to every call it lets through, `{"decision": "ask", "overwrite": {…}}` to one it rewrites, and `{"decision": "deny", "reason": "…"}` to one it refuses. A hook that fails answers `ask`, so the call runs untracked.
+agy denies a tool when a `PreToolUse` answer has no `decision`. The hook answers `{"decision": "ask"}` to every call it lets through, `{"decision": "ask", "overwrite": {…}}` to one it rewrites, and `{"decision": "deny", "reason": "…"}` to one it refuses. A hook that fails answers `ask`, so the call runs untracked. A PreToolUse hook that prints `{}` makes agy 1.5.25 deny the tool ("tool call denied by pre-tool hook"); one that prints nothing does not. agy abandons a hook that runs past about 30 seconds and runs the tool, so the `kata show` that checks a ticket item before it is ticked is cut off at 10 seconds and the tick is answered `ask`.
 
 ## The plan
 
@@ -39,9 +39,15 @@ The lead's `<artifactDirectoryPath>/task.md` is its plan. Checklist lines become
 - `PreInvocation` injects, as `injectSteps: [{systemMessage: {systemMessage: …}}]`, the plan rules, the plan with its refs, the inbox, and a child's assignment, when they changed since the conversation's last injection.
 - The lead's `Stop` hands back finished subagents. When the turn ended fully idle (`fullyIdle` not `false`, not cancelled, no continuation) and open items remain, it answers `{"decision": "continue", "reason": …}`, at most three times per conversation. These reminders do not wait for the lead to make progress, so a lead that keeps ending turns with text alone gets all three in a row.
 
+## Attention and resume
+
+- Kata's attention starts at SessionStart. It ends only through a launcher `EXIT` trap that runs `kata attention-hook end`: agy has no session-end hook, so Kata's `status` shows `attention_end` as not configured for Antigravity.
+- SessionStart does not fire when a conversation is resumed with `--conversation`. The plugin does not depend on it: its state is keyed by the conversation, and its first event of a resumed conversation checks Kata's hook.
+- Rerun `kata agent-hook install antigravity` after upgrading Kata.
+
 ## Limits
 
-- Only what the tests feed is known of agy: the answers above, plus `{}` to every event other than `PreToolUse`, which the agy 1.5.23 capture answered with no effect on the run. `injectSteps` and the `Stop` answer `{"decision": "continue", "reason": …}` are the shapes [agy's hook docs](https://antigravity.google/docs/hooks/) give, not yet seen in a run.
+- agy sends no `Append` argument on `write_file` or `edit_file` (seen live: `Path`, `Content`, `Overwrite`, `Target`, `Replacement`, `ArtifactMetadata`); `Content` is the whole file. `{}` to every event other than `PreToolUse` had no effect on the run. `injectSteps` and the `Stop` answer `{"decision": "continue", "reason": …}` are the shapes [agy's hook docs](https://antigravity.google/docs/hooks/) give, not yet seen in a run.
 - The capture has no subagent of a subagent and no child `Stop` with `fullyIdle: false`. The hook runs a child's own subagents untracked and does not end a child that stops with `fullyIdle: false`; neither is observed.
 - A `task.md` changed by `run_command` (`sed -i`, `rm`, say) is not mirrored then: the next `write_file` or `edit_file` of it is gated against the list the plugin last mirrored (the file on disk before the first mirror), and mirrors the file it leaves.
 - An event that waits more than 8 seconds for another event of the same conversation is let through untracked: a `PreToolUse` answers `ask`, and a `PostToolUse` mirrors or binds nothing.
