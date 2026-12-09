@@ -143,6 +143,7 @@ export function ruleTexts(): Record<string, string> {
 		...Object.fromEntries(HOSTS.map(host => [`untracked (${host})`, untracked(host, DELEGATES[2])])),
 		"reminder (claude-code)": reminder("claude-code", p, 1),
 		"reminder (pi)": reminder("pi", p, 1),
+		"reminder (dsh)": reminder("dsh", p, 1),
 		"reminder (codex)": reminder("codex", p, 1),
 	};
 }

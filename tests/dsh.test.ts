@@ -1180,3 +1180,16 @@ test("a child that ran a tool before the lead's exit gets its assignment again w
 	await second.continueChild(first.id, childId!);
 	expect((await second.step(childId!)).join("\n")).toContain("Your Kata issue is");
 }, 60_000);
+
+test("dsh's stop reminder names only what todo_write can do, and leaves an item title with 'todo' alone", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Add todo export", "in_progress"]));
+	await host.turnStopping(id);
+	const text = host.steers.map(entry => JSON.stringify(entry.message.content)).join("\n");
+	expect(text).toContain("Add todo export");
+	// todo_write cannot block or drop an item, and has no ops: the advice is the Kata commands and keeping the item in the list.
+	expect(text).not.toMatch(/\b(block|drop)\b/i);
+	expect(text).not.toMatch(/todo (op=|done|drop|append|rm|init|start|view)/);
+	expect(text).toContain("kata close --wontfix");
+	expect(text).toContain("keep the remaining items in the list");
+});

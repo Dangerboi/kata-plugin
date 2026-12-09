@@ -2,6 +2,8 @@ import { closeCommand, RULES, wontfixCommand, type ToolWording } from "./wording
 
 // dsh's own `todo_write`: the whole list, items `{content, status}` with pending, in_progress and completed, and no other
 // parameter. So the core's advice names Kata commands for what the tool cannot carry: a ref, a takeover, a drop.
+const KEEP_OR_WONTFIX = "Keep the items in the list, or close their issues with kata close --wontfix and a reason first, then send the whole list again.";
+
 export const WORDING: ToolWording = {
 	tool: "todo_write",
 	refresh: "Send the list with todo_write to refresh.",
@@ -15,6 +17,17 @@ export const WORDING: ToolWording = {
 	feedsClaims: false,
 	planUnder: ticket => `start a dsh session with KATA_REF=${ticket}`,
 	planIn: folder => `start the next dsh session in ${folder}`,
+	// todo_write has no done, block or drop: an item is closed in the shell first, or kept in the list.
+	advice: {
+		dropFirst: KEEP_OR_WONTFIX,
+		appendFirst: KEEP_OR_WONTFIX,
+		doneAgain: "Then send the list with todo_write again.",
+		unresolved: "Keep the item in the list or replace it with an open ticket of yours; close an existing issue with kata close --wontfix and a reason before rewording it.",
+		reminderNext: "Continue working, keep the items in the list, close with kata close and evidence, or close with kata close --wontfix and a reason; record a wait with kata comment <ref> --body-stdin.",
+		reminderStop: "If the user asked you to stop or pause, keep the remaining items in the list and stop.",
+		tasks: "todo_write items",
+		nextCall: "todo_write call",
+	},
 };
 
 // What todo_write does in Kata, which dsh's own description of the tool cannot say: the rules nothing refuses, and the commands the

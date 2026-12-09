@@ -28,6 +28,7 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 - Plan state, accepted lists and delegates are kept in dsh's storage domain `kata_dsh`, so a resumed session carries on. A stored record the plugin cannot read is skipped and left in storage, counted in one line at start; it does not stop the plugin.
 - After a lead's context is compacted (dsh's `compaction/end`), its next step carries the plan again; a subagent that holds an issue gets its assignment again. A compaction that failed changes nothing.
 - A session whose end dsh's exit cuts short is finished by the next start, whether or not work is owed. A plugin that loads again while sessions are live leaves them running and takes them up, with their running subagents; a subagent that ended meanwhile is settled as aborted, as for any resumed lead; a child that is still running is not settled.
+- The stop reminder and the advice in refusals name what `todo_write` can do: close an item with `kata close` and evidence, close it as wontfix with a reason, record a wait with `kata comment`, or keep it in the list. They no longer tell the model to block or drop an item, which the tool cannot do.
 
 #### Delegates
 

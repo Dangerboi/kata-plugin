@@ -64,6 +64,7 @@ export const REQUIRED_RULES: Rule[] = [
 	{ id: "untracked-hands-off", says: "an untracked delegate leaves Kata issues alone and reports in its reply", in: UNTRACKED, all: [near("do not", "create", "claim", "close"), /KATA_REF/, near("\\b(report|results?)\\b", "\\breply\\b")] },
 	{ id: "codex-task-name", says: "a Codex spawn names its plan item by task_name, and any other name makes a new item", in: CODEX, all: [/task_name/, /new plan item/i] },
 	{ id: "codex-reminder-stop", says: "a user's stop is obeyed: keep the rest in the list", in: ["reminder (codex)"], all: [/asked you to stop/i, /keep the remaining steps/i] },
+	{ id: "dsh-reminder-stop", says: "a user's stop is obeyed: keep the rest in the list", in: ["reminder (dsh)"], all: [/asked you to stop/i, /keep the remaining items/i] },
 	{ id: "reminder-stop", says: "a user's stop is obeyed: block the rest with that reason", in: REMINDERS, all: [/asked you to stop/i, /\bblock\b/i] },
 ];
 
