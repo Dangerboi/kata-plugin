@@ -1,4 +1,4 @@
-import { assistantMessage, codexSpawnText, SPAWN_PHASE, trackFreeSpawns, PLAN_UPDATED, inboxIntervalMs, bindsOrCloses, CALL_KEEP_MS, atDeadline, hookLeft, hookSignal, notes, keepServers, pruneSessions, learnedServers, outgoing, planChange, changed, forget, recordHook, withCore, type CodexEvent, type CodexPlan, type CodexCall, type CodexState } from "./codex-runtime";
+import { type Pending, pendingChange, pendingPlan, assistantMessage, codexSpawnText, SPAWN_PHASE, trackFreeSpawns, PLAN_UPDATED, inboxIntervalMs, bindsOrCloses, CALL_KEEP_MS, atDeadline, hookLeft, hookSignal, notes, keepServers, pruneSessions, learnedServers, outgoing, planChange, changed, forget, recordHook, withCore, type CodexEvent, type CodexPlan, type CodexCall, type CodexState } from "./codex-runtime";
 import { todoRules } from "./codex-wording";
 import { updatePlanEnabled } from "./codex-config";
 import { Refusal, teammateFor } from "../core/delegates";
@@ -85,21 +85,28 @@ async function planRefusal(core: any, ctx: any, state: any, next: CodexPlan): Pr
 // This hook's recipient's inbox poll: the lead's, or the child's under its agent_id.
 const recipientInbox = (state: CodexState) => (state.inboxes ??= {})[agentId ?? "lead"] ??= { polledAt: 0 };
 
-async function promptContext(core: any, ctx: any, state: CodexState, reset = false): Promise<string> {
-  if (reset) { forget(state, agentId ?? "lead"); delete recipientInbox(state).delivered; }
+// What a prompt carries for this recipient, and the marks that it was sent (a reset's forgetting, the inbox, the told sections): the caller applies them in the step that sets the answer,
+// after every wait, so a hook cut off before that leaves everything still due.
+async function promptContext(core: any, ctx: any, state: CodexState, reset = false): Promise<Pending> {
   const { sections } = await core.session.beforePrompt(ctx, { contract: false });
-  const recipient = recipientInbox(state);
-  recipient.polledAt = Date.now();
-  const inbox = sections.inbox || "";
-  if (inbox) recipient.delivered = inbox;
+  const who = agentId ?? "lead", inbox = sections.inbox || "";
+  const assignment = pendingChange(state, who, "assignment", sections.assignment || "", reset);
+  const marks: (() => void)[] = [
+    ...reset ? [() => { forget(state, who); delete recipientInbox(state).delivered; }] : [],
+    () => { const recipient = recipientInbox(state); recipient.polledAt = Date.now(); if (inbox) recipient.delivered = inbox; },
+    assignment.mark,
+  ];
   // A subagent gets its assignment and inbox only: the plan and its update_plan rules are the lead's, and the hook refuses a subagent's update_plan.
-  const assignment = changed(state, agentId ?? "lead", "assignment", sections.assignment || "");
-  if (agentId) return [assignment, inbox].filter(Boolean).join("\n\n");
-  return [sections.contract, assignment, inbox, changed(state, agentId ?? "lead", "rules", todoRules(true)), planChange(state, agentId ?? "lead", sections.plan), sections.todo].filter(Boolean).join("\n\n");
+  if (agentId) return { text: [assignment.text, inbox].filter(Boolean).join("\n\n"), mark: () => marks.forEach(mark => mark()) };
+  const rules = pendingChange(state, who, "rules", todoRules(true), reset), plan = pendingPlan(state, who, sections.plan, reset);
+  marks.push(rules.mark, plan.mark);
+  return { text: [sections.contract, assignment.text, inbox, rules.text, plan.text, sections.todo].filter(Boolean).join("\n\n"), mark: () => marks.forEach(mark => mark()) };
 }
 
-// What the core owes the lead that no plan change has carried: it takes the lines when asked, and keeps that in its snapshot, so until the answer that carries them is set a hook cut off
-// saves the entries as they were before (the lines come again). `done` ends that hold in the step that sets the answer. A delegate is owed none.
+// What the core owes the lead that no plan change has carried. Asking takes the lines: the core marks them told, in its snapshot and on the delegate records, as it returns them.
+// Nothing can interrupt between that and `done()` here, since the caller sets its answer in the same step; but the held entries restored on a deadline do not bring back the marks
+// on the delegate records (they are saved with the records, which the store keeps), so a hook cut off during the wait inside `todo.view` can lose the lines. The same holds on the
+// update_plan path, where a deadline during the notice's own wait can lose them. A delegate is owed none.
 async function owedLines(core: any, ctx: any, save: (entries?: CodexState["entries"]) => Promise<void>): Promise<{ text: string; done: () => void }> {
   if (agentId) return { text: "", done: () => undefined };
   const held = structuredClone(ctx.sessionManager?.getBranch?.() ?? []) as CodexState["entries"];
@@ -176,7 +183,9 @@ async function run() {
         await root.delegates.start({ id: agentId, sessionId: agentId, leadSessionId: rootId, text: call?.text ?? "", itemPhase: SPAWN_PHASE, agent: typeof event.agent_type === "string" ? event.agent_type : undefined, untracked: !call }, NO_JOB);
       }
       // A subagent's thread starts here: it holds nothing yet.
-      context("SubagentStart", await promptContext(core, ctx, state, true));
+      const prompt = await promptContext(core, ctx, state, true);
+      prompt.mark();
+      context("SubagentStart", prompt.text);
     });
     return;
   }
@@ -322,9 +331,11 @@ async function run() {
       const prompt = await promptContext(core, ctx, state, reset);
       // The one-time lines the lead is owed (a delegate's finding, one that failed or ran untracked): told with the answer, never in a delegate's hooks.
       const owed = await owedLines(core, ctx, save);
+      // Every wait is behind us: the marks that all of it was sent and the answer are one step.
+      prompt.mark();
       notice.mark();
       owed.done();
-      context(name, [prompt, owed.text, notice.text].filter(Boolean).join("\n\n"));
+      context(name, [prompt.text, owed.text, notice.text].filter(Boolean).join("\n\n"));
     });
     return;
   }

@@ -67,20 +67,30 @@ export const PLAN_UPDATED = "Plan updated";
 // A section the recipient already holds is not sent again: only the text that differs from what was last sent goes out.
 const digest = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 16);
 const toldOf = (state: CodexState, recipient: string) => (state.told ??= {})[recipient] ??= {};
-export function changed(state: CodexState, recipient: string, key: "rules" | "plan" | "assignment", text: string): string {
-  const told = toldOf(state, recipient);
-  if (!text || told[key] === digest(text)) return "";
-  told[key] = digest(text);
-  return text;
+// What `changed` and `planChange` would send, with the mark that it was sent left to the caller: a hook marks in the step that sets its answer, after every wait, so one cut off before
+// that leaves the text unsent and still due. `fresh`: the recipient's context was reset, so nothing counts as told.
+export type Pending = { text: string; mark: () => void };
+export function pendingChange(state: CodexState, recipient: string, key: "rules" | "plan" | "assignment", text: string, fresh = false): Pending {
+  if (!text || (!fresh && toldOf(state, recipient)[key] === digest(text))) return { text: "", mark: () => undefined };
+  return { text, mark: () => { toldOf(state, recipient)[key] = digest(text); } };
 }
 // The plan section, known only when the core has read the plan: a known empty plan clears what the model holds.
+export function pendingPlan(state: CodexState, recipient: string, plan: string | undefined, fresh = false): Pending {
+  if (plan === undefined) return { text: "", mark: () => undefined };
+  if (plan) return pendingChange(state, recipient, "plan", plan, fresh);
+  const told = fresh ? {} as { plan?: string } : toldOf(state, recipient);
+  const cleared = !(told.plan === undefined || told.plan === digest(""));
+  return { text: cleared ? "The current Kata plan has been cleared; earlier plan messages no longer apply." : "", mark: () => { toldOf(state, recipient).plan = digest(""); } };
+}
+export function changed(state: CodexState, recipient: string, key: "rules" | "plan" | "assignment", text: string): string {
+  const pending = pendingChange(state, recipient, key, text);
+  pending.mark();
+  return pending.text;
+}
 export function planChange(state: CodexState, recipient: string, plan: string | undefined): string {
-  if (plan === undefined) return "";
-  if (plan) return changed(state, recipient, "plan", plan);
-  const told = toldOf(state, recipient);
-  if (told.plan === undefined || told.plan === digest("")) { told.plan = digest(""); return ""; }
-  told.plan = digest("");
-  return "The current Kata plan has been cleared; earlier plan messages no longer apply.";
+  const pending = pendingPlan(state, recipient, plan);
+  pending.mark();
+  return pending.text;
 }
 // The recipient's context was reset or never existed: it holds nothing.
 export const forget = (state: CodexState, recipient: string) => { delete (state.told ??= {})[recipient]; };

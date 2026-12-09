@@ -4,7 +4,7 @@ import { kataMcp } from "./mcp-fixture";
 import { hookBudgetMs, acquire, evict, fileOf, lockOf, releaseFile, saveState, SESSION_KEEP_DAYS } from "../plugins/codex/scripts/codex-runtime";
 import { projectTrust, scanUpdatePlan, updatePlanEnabled } from "../plugins/codex/scripts/codex-config";
 import { MCP_TOOL_PATTERN } from "../core/mcp";
-import { assistantMessage, changed, codexSpawnText, bindsOrCloses, inboxIntervalMs, PLAN_UPDATED, planChange } from "../plugins/codex/scripts/codex-runtime";
+import { assistantMessage, changed, codexSpawnText, bindsOrCloses, inboxIntervalMs, PLAN_UPDATED, pendingChange, pendingPlan, planChange } from "../plugins/codex/scripts/codex-runtime";
 import { fixturePath, payload, rolloutLine, schemaOf } from "./codex-fixtures";
 import { validate } from "./json-schema";
 import { spawn } from "node:child_process";
@@ -1780,4 +1780,21 @@ test("the lead is told what it is owed once, in its next prompt, and in a blocki
   expect(stop.decision).toBe("block");
   expect(stop.reason).toContain('added plan item "reader_stop"');
   expect(contextOf(f.run(E.prompt({ prompt: "Once more" })).stdout)).not.toContain("added plan item");
+});
+
+test("what a prompt would send stays due until its mark is applied, and a reset makes everything due again", () => {
+  const state: any = { entries: [], plans: [], delegates: [], calls: [] };
+  const rules = pendingChange(state, "lead", "rules", "the rules"), plan = pendingPlan(state, "lead", "Current plan\n[ ] A (demo#ab12)");
+  expect([rules.text, plan.text]).toEqual(["the rules", "Current plan\n[ ] A (demo#ab12)"]);
+  // A hook cut off before it marked: a second look finds all of it still due.
+  expect(pendingChange(state, "lead", "rules", "the rules").text).toBe("the rules");
+  expect(pendingPlan(state, "lead", "Current plan\n[ ] A (demo#ab12)").text).toContain("demo#ab12");
+  rules.mark();
+  plan.mark();
+  expect(pendingChange(state, "lead", "rules", "the rules").text).toBe("");
+  expect(pendingPlan(state, "lead", "Current plan\n[ ] A (demo#ab12)").text).toBe("");
+  // After a reset (compaction) nothing counts as told, and an empty plan has nothing to clear.
+  expect(pendingChange(state, "lead", "rules", "the rules", true).text).toBe("the rules");
+  expect(pendingPlan(state, "lead", "", true).text).toBe("");
+  expect(pendingPlan(state, "lead", "").text).toContain("has been cleared");
 });
