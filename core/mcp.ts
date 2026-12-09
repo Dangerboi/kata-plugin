@@ -9,6 +9,8 @@ export const MCP_VERBS = ["claim", "close", "create", "show", "search", "list", 
 export type McpVerb = (typeof MCP_VERBS)[number];
 
 const VERB_NAME = /(?:^|[^a-z0-9])kata_([a-z]+)$/i;
+// The same rule as a tool-name pattern for a host that matches hooks by regular expression: the name's ending in `kata_<verb>` for a verb of Kata's.
+export const MCP_TOOL_PATTERN = VERB_NAME.source.replace("([a-z]+)", `(?:${MCP_VERBS.join("|")})`);
 // A tool name's server prefix (what comes before `kata_<verb>`: `mcp__kata__`, `kata_`, `mcp__`) and its verb, or undefined when it does not end in a Kata verb.
 function kataTool(tool: string): { prefix: string; verb: McpVerb } | undefined {
 	const match = VERB_NAME.exec(tool), word = match?.[1].toLowerCase();

@@ -22,7 +22,7 @@ import { createPiChild } from "./pi-child";
 import { createLabels } from "./agentsview";
 import { kataWait, LIMITS } from "./limits";
 import { expandHome, findKataToml, projectOfToml, readKataToml } from "./kata-toml";
-import { closeCommand, nativeTodoRules, NATIVE_WORDING, RULES, TODO_PARAMS, TODO_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, unboundClaimLine, REFS_PENDING, itemRow, reminderRefs, wontfixCommand, citedLine, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, workFolderLine, delegateFolderLine, waitEndedLine, workflowUnreadableLine, workflowUntrackedLine, heldStuckLine, heldStuckNote, type ClaimWhy, type ToolWording, type TodoNotice } from "./wording";
+import { closeCommand, nativeTodoRules, TODO_ADVICE, NATIVE_WORDING, RULES, TODO_PARAMS, TODO_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, unboundClaimLine, REFS_PENDING, itemRow, reminderRefs, wontfixCommand, citedLine, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, workFolderLine, delegateFolderLine, waitEndedLine, workflowUnreadableLine, workflowUntrackedLine, heldStuckLine, heldStuckNote, type ClaimWhy, type ToolAdvice, type ToolWording, type TodoNotice } from "./wording";
 import { forkSourceOf, sessionIdOf as sid, type HostContext, type SavedEntry } from "./host-types";
 import { hookText, readAgentHooks, type AgentHook, type AgentHooks } from "./agent-hook";
 import { supplies, type InboxView, type SessionView, type ViewOptions } from "./session-status";
@@ -372,16 +372,16 @@ export const nativePlanText = (plan: Plan, wording: ToolWording, delegation: (ta
 
 // The end-of-turn reminder of the open tasks the lead works itself (`open`), the `count`th of the session. A host that escapes markup in the text it
 // shows the model (`plain`) gets plain text and one instruction line.
-export function reminderText(parent: string | undefined, count: number, open: Task[], plain: boolean): string {
-	const head = `Open Kata todo tasks${parent ? ` under ${parent}` : ""} (reminder ${count}/${LIMITS.maxReminders}):`;
+export function reminderText(parent: string | undefined, count: number, open: Task[], plain: boolean, advice: ToolAdvice = TODO_ADVICE): string {
+	const head = `Open Kata ${advice.tasks}${parent ? ` under ${parent}` : ""} (reminder ${count}/${LIMITS.maxReminders}):`;
 	const list = open.map(t => `- ${listedName(t)} — ${t.status}${handedBackMark(t)}`);
 	if (plain) return [head, ...list, "Continue, or update the plan: done with evidence, block or drop with a reason. If the user asked you to stop, block them with that reason."].join("\n");
 	return [
 		"<system-reminder>",
 		head,
 		...list,
-		"Continue, or update the plan: done with evidence, block with a reason when waiting, or drop with a reason.",
-		"If the user asked you to stop or pause, block the remaining tasks with that reason and stop.",
+		advice.reminderNext,
+		advice.reminderStop,
 		"</system-reminder>",
 	].join("\n");
 }
@@ -550,6 +550,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	const namespace = options.namespace;
 	const wording = options.wording ?? (options.native ? NATIVE_WORDING : TODO_WORDING);
 	const listName = wording.list ?? "the todo list";
+	const advice = { ...TODO_ADVICE, ...wording.advice };
+	const noticeLine = (n: TodoNotice) => todoNoticeLine(n, advice);
 	const platform = host.platform, path = platform.path;
 	const home = (dir: string) => expandHome(platform, dir);
 	const debug = debugTo(options.debugFile, platform.appendFile);
@@ -2837,10 +2839,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 				const notices = params.op === "view" || quiet ? [] : await namedParentNotices(job, ctx);
 				// Taken last, with nothing after it that can fail: a call that fails leaves the queue for the next result.
 				if (!quiet && main(ctx)) await bounded(verdicts.poll());
-				const owed = quiet ? [] : [...findingNotices(ctx), ...failureNotices(ctx), ...untrackedNotices(ctx), ...runNotices(ctx)].map(todoNoticeLine);
+				const owed = quiet ? [] : [...findingNotices(ctx), ...failureNotices(ctx), ...untrackedNotices(ctx), ...runNotices(ctx)].map(noticeLine);
 				const queued = quiet ? [] : leadLines(ctx);
 				const option = !quiet && (params.op === "drop" || params.op === "rm") && wontfixClosed > 0 ? [WONTFIX_OPTION] : [];
-				return withNotice(deletionNotice(params.op === "init"), [planText, ...option, ...owed, ...notices.map(todoNoticeLine), ...queued].join("\n"));
+				return withNotice(deletionNotice(params.op === "init"), [planText, ...option, ...owed, ...notices.map(noticeLine), ...queued].join("\n"));
 			} catch (err) {
 				// A failed initial binding has no authoritative plan to render yet; a deleted parent's notice is one.
 				if (!state.bound || !state.plan.parent && !state.plan.local && !state.named.length && !state.deletedParent) state.plan.error = messageOf(err);
@@ -3385,7 +3387,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		notices.unshift(...findingNotices(ctx), ...failureNotices(ctx), ...untrackedNotices(ctx), ...runNotices(ctx));
 		// What the call's own drop or removal did comes before every other line.
 		notices.sort((a, b) => +!OWN_LINES.has(a.kind) - +!OWN_LINES.has(b.kind));
-		const lines = [...new Set(notices.map(todoNoticeLine))];
+		const lines = [...new Set(notices.map(noticeLine))];
 		const joined = (all: string[]) => all.length ? all.join("\n") : undefined;
 		if (!arrived) return { notice: joined(lines) };
 		const took = await arrived.done;
@@ -3394,7 +3396,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		// A list that adds a plain task the plan does not hold yet, answered by no pass in time, leaves its ref for the next prompt: said, so the model does not go looking.
 		const unassigned = took === undefined && nativeItems(phases).some(item => nativeOpen(item.status) && !itemTicket(item.content) && !state.native.prev.has(item.content) && !state.plan.tasks.some(t => t.content === item.content));
 		// The pass that answered the wait may have left lines of its own (a ticket item it could not track).
-		const late = [...new Set(state.todoNotices.splice(0).map(todoNoticeLine))].filter(line => !lines.includes(line));
+		const late = [...new Set(state.todoNotices.splice(0).map(noticeLine))].filter(line => !lines.includes(line));
 		const notice = joined(unassigned ? [...lines, ...late, REFS_PENDING] : [...lines, ...late]);
 		const section = took ? nativePlanSection(ctx) || undefined : undefined;
 		return { notice, ...section !== undefined && section !== read && { plan: section } };
@@ -3404,7 +3406,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	const viewNotice = async (ctx: HostContext): Promise<string> => {
 		if (!main(ctx)) return "";
 		await bounded(verdicts.poll());
-		const lines = [...findingNotices(ctx), ...failureNotices(ctx), ...untrackedNotices(ctx), ...runNotices(ctx)].map(todoNoticeLine).concat(leadLines(ctx));
+		const lines = [...findingNotices(ctx), ...failureNotices(ctx), ...untrackedNotices(ctx), ...runNotices(ctx)].map(noticeLine).concat(leadLines(ctx));
 		return lines.join("\n");
 	};
 	const todoNotice = async (ctx: HostContext, phases: NativePhase[], options: { applies?: boolean } = {}) => (await todoResult(ctx, phases, options)).notice;
@@ -3673,8 +3675,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			// A task omp's list held can be dropped there; one it never held (it came from Kata) must be appended first, or omp's drop finds nothing.
 			const listed = (tasks: Task[]) => tasks.map(t => `- "${t.content}" (${t.ref})`).join("\n");
 			const inList = free.filter(t => was.has(t.content)), notInList = free.filter(t => !was.has(t.content));
-			if (inList.length) lines.push(`The new list leaves out tasks that are still open in Kata:\n${listed(inList)}\nCall todo drop for them first, in an earlier call, then init again; or keep them in the list.`);
-			if (notInList.length) lines.push(`The new list leaves out tasks that are open in Kata but were never in your list:\n${listed(notInList)}\nKeep them in the list; or call todo append for them and then todo drop, in earlier calls, then init again.`);
+			if (inList.length) lines.push(`The new list leaves out tasks that are still open in Kata:\n${listed(inList)}\n${advice.dropFirst}`);
+			if (notInList.length) lines.push(`The new list leaves out tasks that are open in Kata but were never in your list:\n${listed(notInList)}\n${advice.appendFirst}`);
 			return lines.join("\n") || undefined;
 		}
 		// A start names exactly one task; omp reports any other as an error itself.
@@ -3711,7 +3713,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 					lines.push(`"${item.content}": ${messageOf(error).replace(/; no work metadata was written\..*$/s, "")}. Leave the item open or drop it from your list, or ask the user to free the ticket; do not work around it.`);
 				}
 			}
-			if (closes.length) lines.push(...closes, "Then call todo done again.");
+			if (closes.length) lines.push(...closes, advice.doneAgain);
 		}
 		return lines.join("\n") || undefined;
 	}
@@ -4186,7 +4188,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		if (textOf(last?.content).trim().endsWith("?")) return;
 		reminders++;
 		progressed = false;
-		return reminderText(state.plan.parent, reminders, open, plain);
+		return reminderText(state.plan.parent, reminders, open, plain, advice);
 	}
 
 	function warnContract(ctx: HostContext | undefined, entry: PromptReads) {
@@ -4749,8 +4751,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 				see(ctx);
 				await settleTurn(ctx, signal);
 			},
-			stop(ctx: HostContext, messages: any[], signal?: AbortSignal, plain = false, waiting = false): Promise<string | undefined> {
+			// `reminded`: the reminders already given this session, for a host that runs each hook in a process of its own and keeps the count itself.
+			stop(ctx: HostContext, messages: any[], signal?: AbortSignal, plain = false, waiting = false, reminded?: number): Promise<string | undefined> {
 				see(ctx);
+				if (reminded !== undefined) reminders = reminded;
 				return remind(messages, ctx, signal, plain, waiting);
 			},
 			// The session ended for good on a host that keeps sessions (deleted, archived): the shutdown of an ending lead. True while
@@ -4850,6 +4854,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 				await learn(ctx, event);
 				return lead();
 			},
+			// Waits (at most `ms`) until every Kata job queued so far has finished: the adoption of a claim or the tidy of a close that `result` left running past its short bound.
+			// For a host whose hook is a process of its own, which saves what the core wrote and ends.
+			async idle(ms: number): Promise<void> { await bounded(serial(async () => undefined), ms); },
 			learn,
 			// The one-time line for a claim the lead's shell ran that did not become the plan parent, for a host whose lead may never call todo: why, and how to bind it. Taken like a todo
 			// result's claim line, which then skips it. Undefined when there is none, the host has no way to bind, or the plugin is still looking the claim up.
@@ -4888,7 +4895,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 				if (main(ctx) && sid(ctx) === currentId) state.refusedSpawns.push(spawn);
 			},
 			// The owed Workflow lines (untracked agents of a run, refused agents), taken once: for a host that tells them with the prompt.
-			workflowLines: (ctx: HostContext): string[] => runNotices(ctx).map(todoNoticeLine),
+			workflowLines: (ctx: HostContext): string[] => runNotices(ctx).map(noticeLine),
 			// The lead launched a Workflow: the tasks it has in progress and leads wait on it until it ends.
 			waitOn(ctx: HostContext, run: { call: string; task?: string; label: string }): void {
 				if (!main(ctx) || sid(ctx) !== currentId) return;

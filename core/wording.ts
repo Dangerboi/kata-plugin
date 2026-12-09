@@ -38,7 +38,38 @@ export interface ToolWording {
 	bind?(ref: string): string;
 	// How the agent makes the plan in the Kata project of `folder`, another repo's (a clause that follows "To plan there,").
 	planIn(folder: string): string;
+	// Sentences of the core's refusals, notices and reminder that name the todo tool's own ops (`todo drop`, `todo append`, `todo done`) as the next step;
+	// a host whose tool has no such ops words them its own way. Absent: the todo tool's words.
+	advice?: Partial<ToolAdvice>;
 }
+
+export interface ToolAdvice {
+	// A refused list that leaves out open tasks the host's list held, and ones it never held.
+	dropFirst: string;
+	appendFirst: string;
+	// The end of a refused done that names issues still open.
+	doneAgain: string;
+	// A ticket item the mirror could not track.
+	unresolved: string;
+	// The stop-time reminder's two instruction lines.
+	reminderNext: string;
+	reminderStop: string;
+	// What the reminder calls the open items, as in "Open Kata <tasks> under <parent>".
+	tasks: string;
+	// What a failed close or comment waits for, as in "retries it on the next <call>".
+	nextCall: string;
+}
+
+export const TODO_ADVICE: ToolAdvice = {
+	dropFirst: "Call todo drop for them first, in an earlier call, then init again; or keep them in the list.",
+	appendFirst: "Keep them in the list; or call todo append for them and then todo drop, in earlier calls, then init again.",
+	doneAgain: "Then call todo done again.",
+	unresolved: "Fix it with todo rm and append (name an open ticket of yours), or drop the ref to make it a plan task.",
+	reminderNext: "Continue, or update the plan: done with evidence, block with a reason when waiting, or drop with a reason.",
+	reminderStop: "If the user asked you to stop or pause, block the remaining tasks with that reason and stop.",
+	tasks: "todo tasks",
+	nextCall: "todo call",
+};
 
 // The `todo` tool of pi, which takes ops. (omp's own tool takes the same ops, but has no takeover or ref parameter: see NATIVE_WORDING.)
 export const TODO_WORDING: ToolWording = {
@@ -150,7 +181,7 @@ export const wontfixCommand = (ref: string) => `kata close ${ref} --wontfix --me
 
 // How the model is told to run `kata claim` so the plugin reads it as the plan parent, in the prompt rule and in the claim notice: a narrower form than
 // core/shell.ts `proven` accepts (a command before the claim is read too), so the notice understates what the plugin reads; the wording is the issue's own.
-const CLAIM_SHAPE = "alone or with only `&&` commands after it";
+export const CLAIM_SHAPE = "alone or with only `&&` commands after it";
 
 // The Kata lines a todo result carries after the list: what the plugin did in Kata for the call. One kind per sentence; `ref` is the
 // issue (a ticket's own ref for an item naming one), `content` the task's text.
@@ -264,11 +295,11 @@ export const waitEndedLine = (wait: { label: string; refs: readonly string[] }, 
 	`Kata: Workflow ${wait.label} ended${status ? ` (${status})` : ""}; ${wait.refs.join(", ")} waited on it: review its result, then mark each done with evidence, block or drop it.`;
 const agentNames = (names: readonly string[]) => names.length > 5 ? `${names.slice(0, 5).join(", ")} and ${names.length - 5} more` : names.join(", ");
 
-export function todoNoticeLine(n: TodoNotice): string {
+export function todoNoticeLine(n: TodoNotice, advice: ToolAdvice = TODO_ADVICE): string {
 	switch (n.kind) {
 		case "auto-parent": return n.closed ? `Kata: the plan has no open task left. Parent ${n.ref} is automatic and the plugin has closed it.` : `Kata: the plan has no open task left. Parent ${n.ref} is automatic: the plugin closes it itself once delegated work settles, so ignore Kata's parent_ready hint to close it.`;
 		case "lead": return n.line;
-		case "unresolved": return `Kata: item "${n.content.replace(/\s+/g, " ").trim()}" is not tracked: ${n.why === "missing" ? `${n.ref} was not found (kata show)` : n.why === "closed" ? `${n.ref} is already closed, and the plugin never reopens a ticket` : `${n.ref} is held by another actor, teammate or session`}. Fix it with todo rm and append (name an open ticket of yours), or drop the ref to make it a plan task.`;
+		case "unresolved": return `Kata: item "${n.content.replace(/\s+/g, " ").trim()}" is not tracked: ${n.why === "missing" ? `${n.ref} was not found (kata show)` : n.why === "closed" ? `${n.ref} is already closed, and the plugin never reopens a ticket` : `${n.ref} is held by another actor, teammate or session`}. ${advice.unresolved}`;
 		case "finding": return `Kata: ${n.name} ${n.outcome === "failed" ? "failed" : n.outcome === "aborted" ? "was aborted on" : "finished"} ${n.ref}; its finding is ${n.handle}`;
 		case "delegate-failed": return `Kata: ${n.name} failed before it ran a tool or answered, and left no comment: ${escapeMarkup(n.reason)}`;
 		case "untracked": {
@@ -302,8 +333,8 @@ export function todoNoticeLine(n: TodoNotice): string {
 			? `Kata: commenting on ticket ${named} is still running; the ticket stays open.`
 			: `Kata: closing ${named} as wontfix is still running; once it is closed, reopen it with ${reopen}.`;
 		case "waiting": return n.ticket
-			? `Kata: the comment on ticket ${named} did not go through yet (Kata unreachable or refused it); the plugin retries it on the next todo call; the ticket stays open.`
-			: `Kata: closing ${named} as wontfix did not go through yet (Kata unreachable or refused it); the plugin retries it on the next todo call; it stays open until then.`;
+			? `Kata: the comment on ticket ${named} did not go through yet (Kata unreachable or refused it); the plugin retries it on the next ${advice.nextCall}; the ticket stays open.`
+			: `Kata: closing ${named} as wontfix did not go through yet (Kata unreachable or refused it); the plugin retries it on the next ${advice.nextCall}; it stays open until then.`;
 		case "delayed": return `Kata: closing ${named} as wontfix is delayed by Kata's close limit; the plugin closes it later (then reopen with ${reopen}).`;
 		case "failed": return n.ticket
 			? `Kata: commenting on ticket ${named} failed (${n.reason}); the ticket stays open.`

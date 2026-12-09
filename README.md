@@ -1,6 +1,6 @@
 # Kata Plugin
 
-Kata work tracking for oh-my-pi, pi, OpenCode, Claude Code and dsh (the DeepSeek Harness). Plans, and the delegations that name their items or a ticket, become Kata issues with attributed ownership and evidence for completion. Kata validates each close; automatic parents close after their children finish.
+Kata work tracking for oh-my-pi, pi, OpenCode, Claude Code, Codex and dsh (the DeepSeek Harness). Plans, and the delegations that name their items or a ticket, become Kata issues with attributed ownership and evidence for completion. Kata validates each close; automatic parents close after their children finish.
 
 | Plugin | Tracks |
 | --- | --- |
@@ -8,6 +8,7 @@ Kata work tracking for oh-my-pi, pi, OpenCode, Claude Code and dsh (the DeepSeek
 | [pi](docs/reference/pi.md) | Plans and delegate Pi processes |
 | [OpenCode](docs/reference/opencode.md) | Plans, as one whole-list `todowrite` tool checked against Kata, and the `subagent` delegates that work them |
 | [Claude Code](docs/reference/claude-code.md) | Plans, as one `todo` tool in place of the task tools, and the agents that work them: `Agent` subagents, Workflow agents and teammates |
+| [Codex](docs/reference/codex.md) | Native `update_plan` lists and the subagents a lead spawns |
 | [dsh](docs/reference/dsh.md) | Plans, as dsh's own `todo_write` checked against Kata, and the `subagent` delegates that work them |
 
 ## Quick start
@@ -20,6 +21,7 @@ Install the plugin for your host, run the Kata hook step if the table asks for i
 | pi | `pi install npm:@dangerboi/kata-pi` | Optional: `kata agent-hook install pi` | `/kata status` |
 | OpenCode | add `{ "plugins": [{ "package": "@dangerboi/kata-opencode", "options": {} }] }` to `opencode.json` | Required: `kata agent-hook install opencode` | `/kata status` |
 | Claude Code | `/plugin install kata-cc --marketplace Dangerboi/kata-plugin` | Required unless the plugin's `contract` option is on (it replaces the contract; the inbox is always the plugin's; the plugin then writes session attention itself unless Kata's attention hooks are installed): `kata agent setup claude` | `/kata status` |
+| Codex | `codex plugin marketplace add Dangerboi/kata-plugin`<br>`codex plugin add kata-codex@kata-plugin` | Required: `kata agent-hook install codex` | `sh ~/.codex/plugins/cache/kata-plugin/kata-codex/<version>/scripts/run.sh status` |
 | dsh | from a checkout (no npm package): `cd plugins/dsh && bun run build`, then `dsh plugin --profile <profile> add <path to plugins/dsh>`; needs pnpm on PATH | None | `/kata status` |
 
 Kata starts its daemon on first use. The [install guide](docs/how-to/install.md) has the other install routes (npm for oh-my-pi, a local checkout), updates and plugin options; [Use with Kata agent hooks](docs/how-to/use-with-kata-agent-hooks.md) says what each hook adds. Then follow the [first session tutorial](docs/tutorials/first-session.md).
@@ -42,7 +44,7 @@ Claude Code:
 
 https://github.com/user-attachments/assets/250e6602-7761-4e98-b266-ad2356caae85
 
-Host behavior, inbox delivery, the ref guard and per-host settings are in the references: [oh-my-pi](docs/reference/oh-my-pi.md), [pi](docs/reference/pi.md), [OpenCode](docs/reference/opencode.md), [Claude Code](docs/reference/claude-code.md) and [dsh](docs/reference/dsh.md).
+Host behavior, inbox delivery, the ref guard and per-host settings are in the references: [oh-my-pi](docs/reference/oh-my-pi.md), [pi](docs/reference/pi.md), [OpenCode](docs/reference/opencode.md), [Claude Code](docs/reference/claude-code.md) [Codex](docs/reference/codex.md) and [dsh](docs/reference/dsh.md).
 
 Needs Kata and the selected harness at the versions in the [compatibility table](docs/how-to/install.md#compatibility). Plan tools report incompatible installations; see [runtime compatibility](docs/how-to/install.md#runtime-compatibility). The omp plugin delegates session attention to `kata agent-hook attention-native`. Bun and Node are needed for development.
 

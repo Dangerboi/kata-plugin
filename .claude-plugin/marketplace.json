@@ -12,6 +12,12 @@
       "description": "Kata work tracking for Claude Code: a Kata-backed todo tool, delegate tracking, a plan band and a live inbox",
       "version": "3.5.0",
       "source": "./plugins/claude-code"
+    },
+    {
+      "name": "kata-codex",
+      "description": "Kata-backed plans and subagents for Codex",
+      "version": "0.1.0",
+      "source": "./plugins/codex"
     }
   ]
 }

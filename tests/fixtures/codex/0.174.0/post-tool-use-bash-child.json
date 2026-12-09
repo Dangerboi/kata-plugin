@@ -1,0 +1,17 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000003",
+  "turn_id": "00000000-0000-4000-8000-000000000009",
+  "agent_id": "00000000-0000-4000-8000-000000000010",
+  "agent_type": "default",
+  "transcript_path": "/work/codex/sessions/00000000-0000-4000-8000-000000000011.jsonl",
+  "cwd": "/work/ws",
+  "hook_event_name": "PostToolUse",
+  "model": "gpt-6-luna",
+  "permission_mode": "bypassPermissions",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "env KATA_AUTHOR='codex-builder' kata --workspace '/work/ws' --project 'codextest' --teammate '00000000-0000-4000-8000-000000000010-99d7c0' search \"hello file\" --agent"
+  },
+  "tool_response": "OK search count=3 query=\"hello file\" mode=hybrid complete=false\n- issue=ad5n score=0.02 status=open matched=semantic title=\"Write hello.txt\" owner=codex-builder revision=9 excerpt=\"Part of codextest#rsgn: Todo plan: Tasks. Todo task in phase \\\"Tasks\\\".\" web_url=http://127.0.0.1:44079/kata?issue=01FIXTUREULID000000000000#direct=1\n- issue=v72y score=0.02 status=open matched=semantic title=\"Write world.txt\" owner=codex-builder revision=9 excerpt=\"Part of codextest#rsgn: Todo plan: Tasks. Todo task in phase \\\"Tasks\\\".\" web_url=http://127.0.0.1:44079/kata?issue=01FIXTUREULID000000000000#direct=1\n- issue=…",
+  "tool_use_id": "exec-00000000-0000-4000-8000-000000000012"
+}

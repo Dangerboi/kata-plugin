@@ -16,6 +16,7 @@ const targets = [
 	{ dir: "plugins/opencode", importer: "plugins/opencode" },
 	{ dir: "plugins/dsh", importer: "plugins/dsh" },
 	{ dir: "plugins/claude-code/core", importer: "plugins/claude-code/hooks" },
+	{ dir: "plugins/codex/core", importer: "plugins/codex/scripts" },
 ];
 
 const SPECIFIER = /(?:from|import\s*\(?)\s*["'](\.[^"']*)["']/g;

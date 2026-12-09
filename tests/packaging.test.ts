@@ -44,6 +44,20 @@ test("the OpenCode manifest resolves a local folder and an npm install to the pl
   expect(flow).toContain("id-token: write");
 });
 
+test("the Codex manifest exposes its hook bundle and shared marketplace entry", () => {
+  const manifest = json("plugins/codex/.codex-plugin/plugin.json");
+  expect(manifest).toMatchObject({ name: "kata-codex", hooks: "./hooks/hooks.json" });
+  const marketplace = json(".claude-plugin/marketplace.json");
+  expect(marketplace.plugins).toEqual(expect.arrayContaining([expect.objectContaining({ name: manifest.name, source: "./plugins/codex", version: manifest.version })]));
+});
+
+test("every Codex hook command goes through the launcher that finds Bun", () => {
+  const hooks = json("plugins/codex/hooks/hooks.json").hooks as Record<string, { matcher?: string; hooks: { type: string; command: string }[] }[]>;
+  const commands = Object.values(hooks).flatMap(groups => groups.flatMap(group => group.hooks.map(hook => hook.command)));
+  expect(commands.length).toBeGreaterThan(0);
+  for (const command of commands) expect(command).toBe('sh "$PLUGIN_ROOT/scripts/run.sh" hook');
+});
+
 test("the omp package is listed as an omp plugin and publishes from the shared workflow", () => {
   const manifest = json("plugins/oh-my-pi/package.json");
   // omp keys installed plugins by package name; the marketplace and npm installs share it, so they cannot load twice.
@@ -72,7 +86,7 @@ test("omp settings schema and reference match the resolver", async () => {
 });
 
 test("each plugin's newest changelog release is the version its manifest ships", () => {
-  const manifests = { pi: "package.json", "oh-my-pi": "package.json", opencode: "package.json", "claude-code": ".claude-plugin/plugin.json" };
+  const manifests = { pi: "package.json", "oh-my-pi": "package.json", opencode: "package.json", "claude-code": ".claude-plugin/plugin.json", codex: ".codex-plugin/plugin.json" };
   for (const [plugin, manifest] of Object.entries(manifests)) {
     // pi's package changelog parser: a "## " heading that starts with a version, else the section is skipped.
     const versions = readFileSync(path.join(root, "plugins", plugin, "CHANGELOG.md"), "utf8").split("\n")
@@ -84,7 +98,7 @@ test("each plugin's newest changelog release is the version its manifest ships",
 });
 
 test("the version `/kata status` reports is the version each plugin's manifest ships", () => {
-  const sources = { pi: ["kata.ts", "package.json"], "oh-my-pi": ["kata.ts", "package.json"], opencode: ["kata.ts", "package.json"], "claude-code": ["hooks/settings.ts", ".claude-plugin/plugin.json"], dsh: ["kata.ts", "package.json"] };
+  const sources = { pi: ["kata.ts", "package.json"], "oh-my-pi": ["kata.ts", "package.json"], opencode: ["kata.ts", "package.json"], "claude-code": ["hooks/settings.ts", ".claude-plugin/plugin.json"], codex: ["version.ts", ".codex-plugin/plugin.json"], dsh: ["kata.ts", "package.json"] };
   for (const [plugin, [source, manifest]] of Object.entries(sources)) {
     const reported = readFileSync(path.join(root, "plugins", plugin, source), "utf8").match(/^(?:export )?const PLUGIN_VERSION = "([^"]+)";$/m)?.[1];
     expect({ plugin, reported }).toEqual({ plugin, reported: json(`plugins/${plugin}/${manifest}`).version });
@@ -172,8 +186,7 @@ test("each distributable keeps its complete local import graph inside its folder
 test("the Claude marketplace lists the plugin folder under the plugin manifest's own name and version", () => {
   const marketplace = json(".claude-plugin/marketplace.json");
   const manifest = json("plugins/claude-code/.claude-plugin/plugin.json");
-  expect(marketplace.plugins).toHaveLength(1);
-  const [listed] = marketplace.plugins;
+  const listed = marketplace.plugins.find((plugin: any) => plugin.name === manifest.name);
   expect(listed).toMatchObject({ name: manifest.name, version: manifest.version });
   expect(existsSync(path.join(root, listed.source, ".claude-plugin/plugin.json"))).toBe(true);
 });

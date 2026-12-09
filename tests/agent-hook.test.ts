@@ -80,6 +80,28 @@ test("Claude's attention reads from the same status as the contract: either dire
 	expect(await read("claude")).toEqual({ kind: "hook", scope: "project" });
 });
 
+test("Codex's attention reads from the same status rows as its contract: either direction at user scope, else a project row", async () => {
+	const status = (configured: Record<string, boolean>) => async () => JSON.stringify({ harnesses: [{ harness: "codex", configured }] });
+	const both = (user: Record<string, boolean>, project: Record<string, boolean>) => async (args: string[]) => status(args.includes("--scope") ? project : user)();
+	const hooks = (user: Record<string, boolean>, project: Record<string, boolean> = {}) => readAgentHooks(both(user, project), "codex");
+	expect(await hooks({})).toEqual({ contract: { kind: "none" }, attention: { kind: "none" } });
+	expect(await hooks({ contract: true })).toEqual({ contract: { kind: "hook", scope: "user" }, attention: { kind: "none" } });
+	expect(await hooks({ contract: true, attention_end: true })).toEqual({ contract: { kind: "hook", scope: "user" }, attention: { kind: "hook", scope: "user" } });
+	expect((await hooks({ attention_start: true })).attention).toEqual({ kind: "hook", scope: "user" });
+	expect(await hooks({}, { contract: true, attention_start: true })).toEqual({ contract: { kind: "hook", scope: "project" }, attention: { kind: "hook", scope: "project" } });
+	expect(await hooks({ contract: true }, { attention_end: true })).toEqual({ contract: { kind: "hook", scope: "user" }, attention: { kind: "hook", scope: "project" } });
+	expect((await readAgentHooks(async args => { if (args.includes("--scope")) throw new Error("boom"); return status({ contract: true })(); }, "codex")).attention).toMatchObject({ kind: "unknown" });
+	expect((await readAgentHooks(async () => "not json", "codex")).attention).toMatchObject({ kind: "unknown" });
+});
+
+test("a real Kata's Codex hook reads as contract and attention at user scope once installed", async () => {
+	const { kata } = area();
+	const read = async () => readAgentHooks(kata, "codex");
+	expect(await read()).toEqual({ contract: { kind: "none" }, attention: { kind: "none" } });
+	await kata(["agent-hook", "install", "codex"]);
+	expect(await read()).toEqual({ contract: { kind: "hook", scope: "user" }, attention: { kind: "hook", scope: "user" } });
+});
+
 test("a failed status read leaves Claude's attention unknown, and other harnesses have none to read", async () => {
 	expect((await readAgentHooks(async () => "not json", "claude")).attention).toMatchObject({ kind: "unknown" });
 	expect((await readAgentHooks(async () => JSON.stringify({ harnesses: [{ harness: "pi", configured: { contract: true } }] }), "pi")).attention).toBeUndefined();
