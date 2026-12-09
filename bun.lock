@@ -17,7 +17,7 @@
     },
     "plugins/antigravity": {
       "name": "@dangerboi/kata-antigravity",
-      "version": "1.0.0",
+      "version": "0.1.0",
     },
     "plugins/oh-my-pi": {
       "name": "@dangerboi/kata-omp",

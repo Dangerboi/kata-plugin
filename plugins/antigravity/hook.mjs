@@ -2367,6 +2367,16 @@ var CLOSE_EVIDENCE_FLAGS = (() => {
   const flags = [...others.filter((e) => !e.note), ...others.filter((e) => e.note)].map((e) => e.note ? `${e.flag} for ${e.note}` : e.flag);
   return `${TEST_FLAG} (or ${flags.slice(0, -1).join(", ")}, or ${flags.at(-1)})`;
 })();
+var TODO_ADVICE = {
+  dropFirst: "Call todo drop for them first, in an earlier call, then init again; or keep them in the list.",
+  appendFirst: "Keep them in the list; or call todo append for them and then todo drop, in earlier calls, then init again.",
+  doneAgain: "Then call todo done again.",
+  unresolved: "Fix it with todo rm and append (name an open ticket of yours), or drop the ref to make it a plan task.",
+  reminderNext: "Continue, or update the plan: done with evidence, block with a reason when waiting, or drop with a reason.",
+  reminderStop: "If the user asked you to stop or pause, block the remaining tasks with that reason and stop.",
+  tasks: "todo tasks",
+  nextCall: "todo call"
+};
 var TODO_WORDING = {
   tool: "todo",
   refresh: "Use todo op=view to refresh.",
@@ -2503,14 +2513,14 @@ var heldStuckNote = (ref, others) => `The close held for ${ref} was dropped: ${o
 var heldStuckLine = (ref, others) => `Kata: ${heldStuckNote(ref, others)}`;
 var waitEndedLine = (wait, status) => `Kata: Workflow ${wait.label} ended${status ? ` (${status})` : ""}; ${wait.refs.join(", ")} waited on it: review its result, then mark each done with evidence, block or drop it.`;
 var agentNames = (names) => names.length > 5 ? `${names.slice(0, 5).join(", ")} and ${names.length - 5} more` : names.join(", ");
-function todoNoticeLine(n) {
+function todoNoticeLine(n, advice = TODO_ADVICE) {
   switch (n.kind) {
     case "auto-parent":
       return n.closed ? `Kata: the plan has no open task left. Parent ${n.ref} is automatic and the plugin has closed it.` : `Kata: the plan has no open task left. Parent ${n.ref} is automatic: the plugin closes it itself once delegated work settles, so ignore Kata's parent_ready hint to close it.`;
     case "lead":
       return n.line;
     case "unresolved":
-      return `Kata: item "${n.content.replace(/\s+/g, " ").trim()}" is not tracked: ${n.why === "missing" ? `${n.ref} was not found (kata show)` : n.why === "closed" ? `${n.ref} is already closed, and the plugin never reopens a ticket` : `${n.ref} is held by another actor, teammate or session`}. Fix it with todo rm and append (name an open ticket of yours), or drop the ref to make it a plan task.`;
+      return `Kata: item "${n.content.replace(/\s+/g, " ").trim()}" is not tracked: ${n.why === "missing" ? `${n.ref} was not found (kata show)` : n.why === "closed" ? `${n.ref} is already closed, and the plugin never reopens a ticket` : `${n.ref} is held by another actor, teammate or session`}. ${advice.unresolved}`;
     case "finding":
       return `Kata: ${n.name} ${n.outcome === "failed" ? "failed" : n.outcome === "aborted" ? "was aborted on" : "finished"} ${n.ref}; its finding is ${n.handle}`;
     case "delegate-failed":
@@ -2553,7 +2563,7 @@ function todoNoticeLine(n) {
     case "closing":
       return n.ticket ? `Kata: commenting on ticket ${named} is still running; the ticket stays open.` : `Kata: closing ${named} as wontfix is still running; once it is closed, reopen it with ${reopen}.`;
     case "waiting":
-      return n.ticket ? `Kata: the comment on ticket ${named} did not go through yet (Kata unreachable or refused it); the plugin retries it on the next todo call; the ticket stays open.` : `Kata: closing ${named} as wontfix did not go through yet (Kata unreachable or refused it); the plugin retries it on the next todo call; it stays open until then.`;
+      return n.ticket ? `Kata: the comment on ticket ${named} did not go through yet (Kata unreachable or refused it); the plugin retries it on the next ${advice.nextCall}; the ticket stays open.` : `Kata: closing ${named} as wontfix did not go through yet (Kata unreachable or refused it); the plugin retries it on the next ${advice.nextCall}; it stays open until then.`;
     case "delayed":
       return `Kata: closing ${named} as wontfix is delayed by Kata's close limit; the plugin closes it later (then reopen with ${reopen}).`;
     case "failed":
@@ -4123,6 +4133,7 @@ function createLeadNotices() {
 // core/mcp.ts
 var MCP_VERBS = ["claim", "close", "create", "show", "search", "list", "next", "comment", "notify"];
 var VERB_NAME = /(?:^|[^a-z0-9])kata_([a-z]+)$/i;
+var MCP_TOOL_PATTERN = VERB_NAME.source.replace("([a-z]+)", `(?:${MCP_VERBS.join("|")})`);
 function kataTool(tool) {
   const match = VERB_NAME.exec(tool), word = match?.[1].toLowerCase();
   const verb = MCP_VERBS.find((known) => known === word);
@@ -6433,12 +6444,13 @@ function forkSourceOf(parentSession) {
 var reasonOf = (text) => Array.from(text.replace(/\s+/g, " ").trim()).slice(0, 80).join("") || "unknown error";
 async function readAgentHooks(read, harness) {
   const status = await readStatus(read, harness);
+  const reads = harness === "codex", readsAttention = reads || harness === "claude";
   if ("unknown" in status)
-    return { contract: status.unknown, attention: harness === "claude" ? status.unknown : undefined };
+    return { contract: status.unknown, attention: readsAttention ? status.unknown : undefined };
   const own = status.json.harnesses.find((h) => h?.harness === harness);
   if (!own) {
     const unknown = { kind: "unknown", reason: `kata agent-hook status reports no ${harness} hook` };
-    return { contract: unknown, attention: harness === "claude" ? unknown : undefined };
+    return { contract: unknown, attention: readsAttention ? unknown : undefined };
   }
   if (harness === "claude") {
     const entries = status.json.workspace?.claude?.entries;
@@ -6449,12 +6461,16 @@ async function readAgentHooks(read, harness) {
       attention: user?.attention_start === true || user?.attention_end === true ? { kind: "hook", scope: "user" } : project("attention") ? { kind: "hook", scope: "project" } : { kind: "none" }
     };
   }
-  if (own.configured?.contract === true)
-    return { contract: { kind: "hook", scope: "user" } };
+  const userContract = own.configured?.contract === true, userAttention = own.configured?.attention_start === true || own.configured?.attention_end === true;
+  if (userContract && (!reads || userAttention))
+    return { contract: { kind: "hook", scope: "user" }, ...reads ? { attention: { kind: "hook", scope: "user" } } : {} };
   const project = await readStatus(read, harness, ["--scope", "project"]);
-  if ("unknown" in project)
-    return { contract: project.unknown };
-  return { contract: project.json.harnesses.some((h) => h?.harness === harness && h.configured?.contract === true) ? { kind: "hook", scope: "project" } : { kind: "none" } };
+  const row = "unknown" in project ? undefined : project.json.harnesses.find((h) => h?.harness === harness)?.configured;
+  const contract = userContract ? { kind: "hook", scope: "user" } : ("unknown" in project) ? project.unknown : row?.contract === true ? { kind: "hook", scope: "project" } : { kind: "none" };
+  if (!reads)
+    return { contract };
+  const attention = userAttention ? { kind: "hook", scope: "user" } : ("unknown" in project) ? project.unknown : row?.attention_start === true || row?.attention_end === true ? { kind: "hook", scope: "project" } : { kind: "none" };
+  return { contract, attention };
 }
 async function readStatus(read, harness, extra = []) {
   let json;
@@ -6695,8 +6711,8 @@ var todoSectionText = (plan, wording, delegation) => plan.parent || plan.tasks.s
 ${render(plan, wording, delegation)}` : "";
 var nativePlanText = (plan, wording, delegation) => plan.parent || plan.local || plan.tasks.some((t) => t.ticket) ? `Current plan (refs in parentheses):
 ${render(plan, wording, delegation)}` : "";
-function reminderText(parent, count, open, plain) {
-  const head = `Open Kata todo tasks${parent ? ` under ${parent}` : ""} (reminder ${count}/${LIMITS.maxReminders}):`;
+function reminderText(parent, count, open, plain, advice = TODO_ADVICE) {
+  const head = `Open Kata ${advice.tasks}${parent ? ` under ${parent}` : ""} (reminder ${count}/${LIMITS.maxReminders}):`;
   const list = open.map((t) => `- ${listedName(t)} — ${t.status}${handedBackMark(t)}`);
   if (plain)
     return [head, ...list, "Continue, or update the plan: done with evidence, block or drop with a reason. If the user asked you to stop, block them with that reason."].join(`
@@ -6705,8 +6721,8 @@ function reminderText(parent, count, open, plain) {
     "<system-reminder>",
     head,
     ...list,
-    "Continue, or update the plan: done with evidence, block with a reason when waiting, or drop with a reason.",
-    "If the user asked you to stop or pause, block the remaining tasks with that reason and stop.",
+    advice.reminderNext,
+    advice.reminderStop,
     "</system-reminder>"
   ].join(`
 `);
@@ -6808,6 +6824,8 @@ function buildCore(host, options, newSession, signals) {
   const namespace = options.namespace;
   const wording = options.wording ?? (options.native ? NATIVE_WORDING : TODO_WORDING);
   const listName = wording.list ?? "the todo list";
+  const advice = { ...TODO_ADVICE, ...wording.advice };
+  const noticeLine = (n) => todoNoticeLine(n, advice);
   const platform = host.platform, path = platform.path;
   const home = (dir) => expandHome(platform, dir);
   const debug = debugTo(options.debugFile, platform.appendFile);
@@ -9311,10 +9329,10 @@ ${planText}` : planText, notice });
         const notices = params.op === "view" || quiet ? [] : await namedParentNotices(job, ctx);
         if (!quiet && main(ctx))
           await bounded(verdicts.poll());
-        const owed = quiet ? [] : [...findingNotices(ctx), ...failureNotices(ctx), ...untrackedNotices(ctx), ...runNotices(ctx)].map(todoNoticeLine);
+        const owed = quiet ? [] : [...findingNotices(ctx), ...failureNotices(ctx), ...untrackedNotices(ctx), ...runNotices(ctx)].map(noticeLine);
         const queued = quiet ? [] : leadLines(ctx);
         const option = !quiet && (params.op === "drop" || params.op === "rm") && wontfixClosed > 0 ? [WONTFIX_OPTION] : [];
-        return withNotice(deletionNotice(params.op === "init"), [planText, ...option, ...owed, ...notices.map(todoNoticeLine), ...queued].join(`
+        return withNotice(deletionNotice(params.op === "init"), [planText, ...option, ...owed, ...notices.map(noticeLine), ...queued].join(`
 `));
       } catch (err) {
         if (!state.bound || !state.plan.parent && !state.plan.local && !state.named.length && !state.deletedParent)
@@ -9838,7 +9856,7 @@ Marked completed in ${listName}; the ticket stays open while other items of it a
     notices.push(...leadLines(ctx).map((line) => ({ kind: "lead", line })), ...ticketDoneNotices(ctx, phases), ...await handoffNotices(ctx, left));
     notices.unshift(...findingNotices(ctx), ...failureNotices(ctx), ...untrackedNotices(ctx), ...runNotices(ctx));
     notices.sort((a, b) => +!OWN_LINES.has(a.kind) - +!OWN_LINES.has(b.kind));
-    const lines = [...new Set(notices.map(todoNoticeLine))];
+    const lines = [...new Set(notices.map(noticeLine))];
     const joined = (all) => all.length ? all.join(`
 `) : undefined;
     if (!arrived)
@@ -9848,7 +9866,7 @@ Marked completed in ${listName}; the ticket stays open while other items of it a
     if (took === undefined && arrived.ran)
       applyStalledAt = now();
     const unassigned = took === undefined && nativeItems(phases).some((item) => nativeOpen(item.status) && !itemTicket(item.content) && !state.native.prev.has(item.content) && !state.plan.tasks.some((t) => t.content === item.content));
-    const late = [...new Set(state.todoNotices.splice(0).map(todoNoticeLine))].filter((line) => !lines.includes(line));
+    const late = [...new Set(state.todoNotices.splice(0).map(noticeLine))].filter((line) => !lines.includes(line));
     const notice = joined(unassigned ? [...lines, ...late, REFS_PENDING] : [...lines, ...late]);
     const section = took ? nativePlanSection(ctx) || undefined : undefined;
     return { notice, ...section !== undefined && section !== read && { plan: section } };
@@ -9857,7 +9875,7 @@ Marked completed in ${listName}; the ticket stays open while other items of it a
     if (!main(ctx))
       return "";
     await bounded(verdicts.poll());
-    const lines = [...findingNotices(ctx), ...failureNotices(ctx), ...untrackedNotices(ctx), ...runNotices(ctx)].map(todoNoticeLine).concat(leadLines(ctx));
+    const lines = [...findingNotices(ctx), ...failureNotices(ctx), ...untrackedNotices(ctx), ...runNotices(ctx)].map(noticeLine).concat(leadLines(ctx));
     return lines.join(`
 `);
   };
@@ -10148,11 +10166,11 @@ Marked completed in ${listName}; the ticket stays open while other items of it a
       if (inList.length)
         lines.push(`The new list leaves out tasks that are still open in Kata:
 ${listed(inList)}
-Call todo drop for them first, in an earlier call, then init again; or keep them in the list.`);
+${advice.dropFirst}`);
       if (notInList.length)
         lines.push(`The new list leaves out tasks that are open in Kata but were never in your list:
 ${listed(notInList)}
-Keep them in the list; or call todo append for them and then todo drop, in earlier calls, then init again.`);
+${advice.appendFirst}`);
       return lines.join(`
 `) || undefined;
     }
@@ -10203,7 +10221,7 @@ Keep them in the list; or call todo append for them and then todo drop, in earli
         }
       }
       if (closes.length)
-        lines.push(...closes, "Then call todo done again.");
+        lines.push(...closes, advice.doneAgain);
     }
     return lines.join(`
 `) || undefined;
@@ -10720,7 +10738,7 @@ Keep them in the list; or call todo append for them and then todo drop, in earli
       return;
     reminders++;
     progressed = false;
-    return reminderText(state.plan.parent, reminders, open, plain);
+    return reminderText(state.plan.parent, reminders, open, plain, advice);
   }
   function warnContract(ctx, entry) {
     const ui = uiOf(ctx);
@@ -11384,8 +11402,10 @@ Keep them in the list; or call todo append for them and then todo drop, in earli
         see(ctx);
         await settleTurn(ctx, signal);
       },
-      stop(ctx, messages, signal, plain = false, waiting = false) {
+      stop(ctx, messages, signal, plain = false, waiting = false, reminded) {
         see(ctx);
+        if (reminded !== undefined)
+          reminders = reminded;
         return remind(messages, ctx, signal, plain, waiting);
       },
       async end(ctx, { resumable = true } = {}) {
@@ -11494,6 +11514,11 @@ Keep them in the list; or call todo append for them and then todo drop, in earli
         await learn(ctx, event);
         return lead();
       },
+      async idle(ms) {
+        await bounded(serial(async () => {
+          return;
+        }), ms);
+      },
       learn,
       unboundClaim(ctx) {
         if (!main(ctx) || sessionIdOf(ctx) !== currentId || state.plan.local)
@@ -11531,7 +11556,7 @@ Keep them in the list; or call todo append for them and then todo drop, in earli
         if (main(ctx) && sessionIdOf(ctx) === currentId)
           state.refusedSpawns.push(spawn);
       },
-      workflowLines: (ctx) => runNotices(ctx).map(todoNoticeLine),
+      workflowLines: (ctx) => runNotices(ctx).map(noticeLine),
       waitOn(ctx, run) {
         if (!main(ctx) || sessionIdOf(ctx) !== currentId)
           return;
@@ -11662,6 +11687,7 @@ function entryLog(init) {
 function hostContext(init) {
   return {
     cwd: init.cwd,
+    ...init.ui ? { ui: init.ui } : {},
     ...init.delegate ? { agent: { kind: "sub", id: init.delegate } } : {},
     sessionManager: { getSessionId: () => init.id, getBranch: init.entries, getHeader: init.header ?? (() => {
       return;
@@ -11753,6 +11779,45 @@ var followers = globalThis[Symbol.for("kata.followers.v1")] ??= (() => {
   });
   return all;
 })();
+
+// agy-wording.ts
+var WONTFIX = "kata close <ref> --wontfix --message '<why>'";
+var KEEP_OR_WONTFIX = `Keep them in task.md, or close each with \`${WONTFIX}\` first, then write task.md again.`;
+var WORDING = {
+  ...NATIVE_WORDING,
+  tool: "task.md",
+  refresh: "Read task.md again.",
+  plan: "Write the plan as a task.md checklist.",
+  planFirst: "Write the task.md checklist first.",
+  list: "the task.md checklist",
+  leftOut: "Keep them in task.md, or close each with kata close first, then write task.md again.",
+  retryTakeover: "ask the user to take the issue over, then write task.md again",
+  takeOverFirst: "ask the user to take the issue over before delegating it",
+  bind: (ref) => `the bare \`kata claim ${ref}\``,
+  planIn: (folder) => `start the next session in ${folder}`,
+  advice: {
+    dropFirst: KEEP_OR_WONTFIX,
+    appendFirst: KEEP_OR_WONTFIX,
+    doneAgain: "Then mark the task.md item [x] again.",
+    unresolved: `Keep the item in task.md or replace it with an open ticket of yours; close an existing issue with \`${WONTFIX}\` before rewording it.`,
+    reminderNext: `Continue working, keep the items in task.md, close with ${closeCommand("<ref>")}, or close with \`${WONTFIX}\`. To record a wait, comment on the issue with kata comment <ref> --body-stdin.`,
+    reminderStop: "If the user asked you to stop or pause, keep the remaining items in task.md unticked and stop.",
+    tasks: "task.md items",
+    nextCall: "task.md write"
+  }
+};
+var todoRules = (lead) => [
+  "Your task.md checklist is mirrored into Kata: each task is a Kata issue under one parent issue.",
+  `- Close before done: run ${closeCommand("<ref>")}, then mark its task.md item [x] (refused while the task is open in Kata). A subagent closes the task you delegated to it. An item for a ticket starts with \`<project>#<id>: <action>\` (a bare id is plain text) and ${lead ? `is different: mark an earlier item [x] once its work is done here; the ticket stays open, so close it the same way ${RULES.ticketClose}.` : "works the same for the ticket you were assigned: its last open item needs the ticket closed first. For another ticket, mark the item [x] once its work is done here; that does not close the ticket: leave closing it to the lead, and say so in your report."}`,
+  `- ${RULES.openPr("leave the task and its issue open")}`,
+  `- Remove an item from task.md only once its issue is closed: run \`${WONTFIX}\` for one you drop; a ticket item only gets a comment.`,
+  `- ${RULES.contract("a task", "The plugin creates and claims the issues of your list", "`kata create` or `kata claim`", false)}`,
+  ...lead ? [`- Plan parent: ${RULES.parent(`before the first task.md, run \`kata claim <ref>\` (${CLAIM_SHAPE}) for`)}`] : [],
+  `- ${RULES.delegate({ list: "list", where: "the subagent's task text", title: "title", agent: "subagent" })}`,
+  "- There is no blocked status. To record a wait, run `kata comment <ref> --body-stdin <<'EOF'`, then what you wait for, then a line holding only `EOF`; leave the task as it is.",
+  RULES.refusal
+].join(`
+`);
 
 // hook.ts
 var PLUGIN_VERSION = "0.1.0";
@@ -11846,31 +11911,6 @@ function coreCall(event) {
       return;
   }
 }
-var WORDING = {
-  ...NATIVE_WORDING,
-  tool: "task.md",
-  refresh: "Read task.md again.",
-  plan: "Write the plan as a task.md checklist.",
-  planFirst: "Write the task.md checklist first.",
-  list: "the task.md checklist",
-  leftOut: "Keep them in task.md, or close each with kata close first, then write task.md again.",
-  retryTakeover: "ask the user to take the issue over, then write task.md again",
-  takeOverFirst: "ask the user to take the issue over before delegating it",
-  bind: (ref) => `the bare \`kata claim ${ref}\``,
-  planIn: (folder) => `start the next session in ${folder}`
-};
-var REPLACEMENTS = [
-  [/Your todo list is mirrored/g, "Your task.md checklist is mirrored"],
-  [/then call todo done \(refused while the task is open in Kata\)/g, "then mark its task.md item [x] (refused while the task is open in Kata)"],
-  [/mark it done once its work is done here; the ticket stays open, so close it the same way once its work is reviewed and merged into the base branch\./g, "mark an earlier item done once its work is done here; close the ticket with evidence before marking its last item done."],
-  [/Then call todo done again\./g, "Then mark the task.md item [x] again."],
-  [/- todo drop and rm close the task's issue as wontfix; a ticket item only gets a comment\./g, "- Remove an item from task.md only once its issue is closed: run `kata close <ref> --wontfix --message '<why>'` for one you drop."],
-  [/Call todo drop for them first, in an earlier call, then init again; or keep them in the list\./g, "Close each with `kata close <ref> --wontfix --message '<why>'` first, then write task.md again; or keep them in task.md."],
-  [/Keep them in the list; or call todo append for them and then todo drop, in earlier calls, then init again\./g, "Keep them in task.md; or close each with `kata close <ref> --wontfix --message '<why>'` first, then write task.md again."],
-  [/ or ask the user to run `\/todo ref <ref>`/g, ""],
-  [/before the first init/g, "before the first task.md"]
-];
-var agyText = (text) => REPLACEMENTS.reduce((out, [from, to]) => out.replace(from, to), text);
 var SPAWN_TTL = 3000;
 var dataRoot = () => process.env.PLUGIN_DATA || path2.join(process.env.XDG_STATE_HOME || path2.join(process.env.HOME || ".", ".local", "state"), "kata-antigravity");
 var fileOf = (id) => path2.join(dataRoot(), `${id.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 160) || "unknown"}.json`);
@@ -12056,7 +12096,7 @@ async function preToolUse({ core, root, ctx, state, child }, event) {
     const refused = await reserveSpawn(root, state, event.toolCall?.id, args.Prompt);
     if (!refused && typeof event.toolCall?.id === "string")
       state.spawns[event.toolCall.id] = { at: Date.now(), prompt: args.Prompt };
-    return refused ? deny(agyText(refused)) : ASK;
+    return refused ? deny(refused) : ASK;
   }
   const file = taskFile(event);
   if (file) {
@@ -12076,7 +12116,7 @@ async function preToolUse({ core, root, ctx, state, child }, event) {
     for (const op of previous.length ? ["init", "done"] : ["done"]) {
       const refusal = await core.todo.applyRefusal(ctx, { op, previous, next });
       if (refusal)
-        return deny(agyText(refusal));
+        return deny(refusal);
     }
     const open = await openTicket(items, before, ctx, event);
     return open ? deny(open) : ASK;
@@ -12131,7 +12171,7 @@ async function postToolUse({ core, root, ctx, state, rootId, child }, event) {
     await core.todo.mirror(ctx, list);
     const notice = await core.todo.notice(ctx, list);
     if (notice)
-      state.pending.push(agyText(notice));
+      state.pending.push(notice);
     state.mirrored = list;
     return;
   }
@@ -12161,9 +12201,9 @@ async function preInvocation({ core, root, ctx, state, child }, event) {
   const text = [
     changed("assignment", sections.assignment),
     changed("inbox", sections.inbox),
-    changed("rules", sections.todoRules && agyText(sections.todoRules)),
+    changed("rules", sections.todoRules && todoRules(!child)),
     changed("plan", sections.plan),
-    changed("notice", notice && agyText(notice))
+    changed("notice", notice)
   ].filter(Boolean);
   const message = [...pending, ...text, hook].filter(Boolean).join(`
 
@@ -12200,7 +12240,7 @@ async function onStop({ core, root, ctx, state, child }, event) {
   if (!reminder)
     return {};
   state.reminders++;
-  return { decision: "continue", reason: agyText(reminder).replace(/\(reminder \d+\//, `(reminder ${state.reminders}/`) };
+  return { decision: "continue", reason: reminder.replace(/\(reminder \d+\//, `(reminder ${state.reminders}/`) };
 }
 var dispatch = (event, deadline, claim) => {
   switch (event.hookEventName) {
@@ -12266,10 +12306,7 @@ if (process.argv[1] && realPath(fileURLToPath(import.meta.url)) === realPath(pro
 export {
   HOOK_LIMITS,
   PLUGIN_VERSION,
-  REPLACEMENTS,
   RESUME_GAP_MS,
-  WORDING,
-  agyText,
   applyEdit,
   childConversation,
   exitCode,

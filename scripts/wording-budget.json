@@ -1,19 +1,12 @@
 {
 	"cc_description": 227569,
 	"opencode_system": 116621,
-	"cc_binding": 78023,
+	"cc_binding": 93627,
 	"omp_rules": 57430,
-<<<<<<< HEAD
-	"antigravity_rules": 13005,
-	"todo_results": 33935,
-	"plan_section": 14557,
-	"notices": 69651,
-	"reminder": 3147
-=======
 	"codex_rules": 28589,
+	"antigravity_rules": 13555,
 	"todo_results": 33935,
-	"plan_section": 14557,
-	"notices": 69955,
-	"reminder": 5059
->>>>>>> origin/main
+	"plan_section": 17935,
+	"notices": 84239,
+	"reminder": 8192
 }

@@ -48,7 +48,7 @@ type Part = { text: string; label: string; weight: number };
 const per = (label: string, text: string, requests: number): Part => ({ label, text, weight: requests });
 
 function components(): Record<string, Part[]> {
-	const results = (host: Host) => CALLS.map((call, i) => per(`${host} result ${i + 1}`, todoResult(host, call.plan), later(call.at)));
+	const results = (host: Exclude<Host, "antigravity">) => CALLS.map((call, i) => per(`${host} result ${i + 1}`, todoResult(host, call.plan), later(call.at)));
 	const sections = (host: Host) => SECTIONS.map((s, i) => per(`${host} plan section ${i + 1}`, planSection(host, s.plan), later(s.at)));
 	const noticeParts = (host: Host) => notices(host).map((line, i, all) => per(`${host} notice ${i + 1}`, line, later(noticeAt(i, all.length))));
 	const hostsWithTool = ["claude-code", "pi"] as const;
