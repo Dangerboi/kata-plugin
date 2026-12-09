@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+### Changed
+
+#### Status
+
+- With Kata 0.26.0's attention-only hook (`kata agent-hook install codex --contract=false`), the status script's contract row says `attention only (user)` or `attention only (project)` and names the fix, `run kata agent-hook install codex`.
+
 ## [0.1.0] - 2026-12-09
 
 First release, contributed by @salmonumbrella ([#204](https://github.com/Dangerboi/kata-plugin/pull/204)).
@@ -57,7 +63,6 @@ First release, contributed by @salmonumbrella ([#204](https://github.com/Dangerb
 
 - Read the user's `config.toml` and each `.codex/config.toml` whose layer Codex trusts (from the repository root down to the folder; trust is by exact path: the layer's folder, the project root or a linked worktree's main repository) when deciding whether `update_plan` is enabled; the nearest layer that sets it wins, and the notice and status name the file that decided. Count a session's Stop reminders from the user's last prompt, whatever progress lies between them.
 - Print one row per check in the status script, with the fix beside a failing one: Bun, Kata version, contract and attention hooks, `update_plan`, the state folder, undelivered warnings and the last hook that ran. Tell the lead once per session when `[tools.update_plan]` is not enabled.
-  - A Kata hook installed with `--contract=false` (Kata 0.26.0 or later) shows on the contract row as `attention only (user)` or `(project)`, with `run kata agent-hook install codex`.
 
 #### Development
 
