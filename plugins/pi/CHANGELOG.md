@@ -8,7 +8,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 #### Contract
 
-- The docs recommend `kata agent-hook install pi --contract=false` (Kata 0.26.0 or later) for Kata's session attention with the plugin's contract and actor-filtered inbox; Kata then adds neither to a subagent's prompt, whichever extension loads first.
+- The docs describe `kata agent-hook install pi --contract=false` (Kata 0.26.0 or later) for Kata's session attention with the plugin's contract and actor-filtered inbox; Kata then adds neither to a subagent's prompt, whichever extension loads first.
 
 ## [3.6.0] - 2026-12-08
 

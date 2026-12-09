@@ -114,4 +114,8 @@ test.skipIf(!attentionOnly)("a contract hook at either scope wins over an attent
 	await pi.kata(["agent-hook", "install", "pi", "--scope", "project", "--contract=false"]);
 	await pi.kata(["agent-hook", "install", "pi", "--contract=false"]);
 	expect(await pi.read("pi")).toEqual({ kind: "attention", scope: "user" });
+	const both = area();
+	await both.kata(["agent-hook", "install", "claude", "--contract=false"]);
+	await both.kata(["agent-hook", "install", "claude", "--scope", "project", "--contract-only"]);
+	expect(await both.read("claude")).toEqual({ kind: "hook", scope: "project" });
 });
