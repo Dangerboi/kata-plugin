@@ -188,7 +188,7 @@ To check another release, run `bun run validate:claude` and `bun run test:claude
 
 ## Codex
 
-Install Bun to run the Codex hooks, then install the Codex plugin and Kata's native hooks:
+Install Bun 1.4 or later to run the Codex hooks (the plugin's launcher looks for it on the PATH Codex gives hooks, then in `~/.bun/bin` and the usual install folders), then install the Codex plugin and Kata's native hooks:
 
 ```sh
 codex plugin marketplace add Dangerboi/kata-plugin
@@ -196,4 +196,14 @@ codex plugin add kata-codex@kata-plugin
 kata agent-hook install codex
 ```
 
-Enable Codex's native plan tool with `[tools.update_plan] enabled = true`, then trust the plugin's hooks in `/hooks`. Check the install with the status command from the plugin reference.
+Enable Codex's native plan tool with `[tools.update_plan] enabled = true`, then trust the plugin's hooks in `/hooks`; plugin hooks need no `[features]` entry. Check the install with the status command from the [plugin reference](../reference/codex.md#status).
+
+To update, refresh the marketplace, install the plugin again, and rerun Kata's hook installer (Kata 0.26.0 changed the SessionEnd timeout to 3 s, so rerun it after upgrading Kata too):
+
+```sh
+codex plugin marketplace upgrade kata-plugin
+codex plugin add kata-codex@kata-plugin
+kata agent-hook install codex
+```
+
+To remove it, run `codex plugin remove kata-codex@kata-plugin` and `kata agent-hook uninstall codex`. The [reference](../reference/codex.md#update) lists what the install writes and what each step leaves behind.

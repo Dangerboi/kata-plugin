@@ -1,4 +1,4 @@
-import { assistantMessage, codexSpawnText, SPAWN_PHASE, trackFreeSpawns, PLAN_UPDATED, inboxIntervalMs, keepServers, learnedServers, outgoing, planChange, changed, forget, recordHook, withCore, type CodexEvent, type CodexPlan, type CodexCall, type CodexState } from "./codex-runtime";
+import { assistantMessage, codexSpawnText, SPAWN_PHASE, trackFreeSpawns, PLAN_UPDATED, inboxIntervalMs, keepServers, pruneSessions, learnedServers, outgoing, planChange, changed, forget, recordHook, withCore, type CodexEvent, type CodexPlan, type CodexCall, type CodexState } from "./codex-runtime";
 import { todoRules } from "./codex-wording";
 import { configPath, updatePlanEnabled } from "./codex-config";
 import { Refusal, teammateFor } from "../core/delegates";
@@ -263,6 +263,7 @@ async function run() {
   }
 
   if (name === "UserPromptSubmit" || name === "SessionStart") {
+    if (name === "SessionStart" && !agentId) await pruneSessions(rootId);
     await withCore(event, async (core, ctx, state) => {
       if (!agentId) { state.stopAttempts = 0; state.stopProgressed = true; }
       const reset = name === "SessionStart" && RESET_SOURCES.includes(String(event.source));

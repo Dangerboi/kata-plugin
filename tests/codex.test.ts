@@ -1,12 +1,13 @@
 import { afterAll, expect, test } from "bun:test";
 import { realKata } from "./kata-fixture";
 import { kataMcp } from "./mcp-fixture";
+import { SESSION_KEEP_DAYS } from "../plugins/codex/scripts/codex-runtime";
 import { scanUpdatePlan, updatePlanEnabled } from "../plugins/codex/scripts/codex-config";
 import { MCP_TOOL_PATTERN } from "../core/mcp";
 import { assistantMessage, changed, codexSpawnText, inboxIntervalMs, PLAN_UPDATED, planChange } from "../plugins/codex/scripts/codex-runtime";
 import { fixturePath, payload, rolloutLine, schemaOf } from "./codex-fixtures";
 import { validate } from "./json-schema";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
@@ -999,4 +1000,42 @@ test("every Codex tool hook matches Kata's MCP tools by the shared name rule", (
   }
   expect(hooks.PreToolUse[0].matcher.endsWith(`|${MCP_TOOL_PATTERN}`)).toBe(true);
   expect(hooks.PostToolUse[0].matcher.endsWith(`|${MCP_TOOL_PATTERN}`)).toBe(true);
+});
+
+test("a lead's SessionStart removes session files and lock folders older than the keep limit, never a recent one or its own", () => {
+  const f = planFixture("prune-lead");
+  try {
+    const dir = path.join(f.root, "session"), old = (Date.now() - (SESSION_KEEP_DAYS + 1) * 86_400_000) / 1000;
+    const age = (name: string, mtime: number) => { utimesSync(path.join(dir, name), mtime, mtime); };
+    writeFileSync(path.join(dir, "old.json"), "{}");
+    mkdirSync(path.join(dir, "old.json.lock"));
+    writeFileSync(path.join(dir, "recent.json"), "{}");
+    writeFileSync(path.join(dir, "prune-lead.json"), readFileSync(path.join(dir, "prune-lead.json")));
+    for (const name of ["old.json", "old.json.lock", "prune-lead.json"]) age(name, old);
+    expect(f.run(E.start()).status).toBe(0);
+    expect(existsSync(path.join(dir, "old.json"))).toBe(false);
+    expect(existsSync(path.join(dir, "old.json.lock"))).toBe(false);
+    expect(existsSync(path.join(dir, "recent.json"))).toBe(true);
+    expect(existsSync(path.join(dir, "prune-lead.json"))).toBe(true);
+    // A delegate's start prunes nothing.
+    writeFileSync(path.join(dir, "old2.json"), "{}");
+    age("old2.json", old);
+    f.run(E.subStart({ agent_id: "child-x", transcript_path: "/nope" }));
+    expect(existsSync(path.join(dir, "old2.json"))).toBe(true);
+  } finally { f.close(); }
+});
+
+test("the reference's Settings table names every variable the plugin reads", () => {
+  const docs = readFileSync(path.resolve(import.meta.dir, "../docs/reference/codex.md"), "utf8");
+  const root = path.resolve(import.meta.dir, "../plugins/codex");
+  const read = (file: string) => readFileSync(path.join(root, file), "utf8");
+  const names = new Set<string>();
+  for (const file of ["scripts/hook.ts", "scripts/codex-runtime.ts", "scripts/codex-config.ts", "scripts/status.ts", "scripts/run.sh"]) {
+    for (const match of read(file).matchAll(/process\.env\.([A-Z][A-Z_]+)|env\.([A-Z][A-Z_]+)|\$\{?(BUN_INSTALL)\b/g)) names.add(match[1] ?? match[2] ?? match[3]!);
+  }
+  for (const match of read("core/kata-core.ts").matchAll(/setting\("(KATA_[A-Z_]+)"\)/g)) names.add(match[1]!);
+  for (const name of ["HOME", "PATH"]) names.delete(name);
+  expect(docs).not.toContain("/path/to");
+  expect(names.size).toBeGreaterThan(8);
+  for (const name of names) expect(docs, name).toContain(`\`${name}\``);
 });

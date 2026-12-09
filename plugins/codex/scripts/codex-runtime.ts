@@ -161,6 +161,21 @@ export async function lastHook(root = dataRoot()): Promise<{ event: string; at: 
   } catch { return undefined; }
 }
 
+// How long a session's file is kept after its last hook: older ones (and their stale lock folders) are removed when a lead session starts.
+export const SESSION_KEEP_DAYS = 30;
+
+export async function pruneSessions(currentId: string, now = Date.now()): Promise<void> {
+  const folder = path.join(dataRoot(), "session"), keep = [path.basename(fileOf(currentId)), path.basename(lockOf(currentId))];
+  try {
+    for (const name of await readdir(folder)) {
+      if (keep.includes(name)) continue;
+      const target = path.join(folder, name);
+      const info = await stat(target).catch(() => undefined);
+      if (info && now - info.mtimeMs > SESSION_KEEP_DAYS * 86_400_000) await rm(target, { recursive: true, force: true });
+    }
+  } catch { /* nothing saved yet, or another hook removed it first */ }
+}
+
 export async function sessionFileCount(root = dataRoot()): Promise<number> {
   try { return (await readdir(path.join(root, "session"))).filter(file => file.endsWith(".json")).length; } catch { return 0; }
 }
