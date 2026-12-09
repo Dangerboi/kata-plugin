@@ -17,7 +17,7 @@ Install Kata 0.24.0 or later (see [Compatibility](#compatibility)). Oh-my-pi, pi
 | pi | 1.2.0 (the declared peer range; not checked at run time) | 1.8.0 | 0.24.0 | 0.25.0 | Optional: pi-subagents 0.90.0 (tested); its children bind themselves to Kata ([Pi reference](../reference/pi.md#pi-subagents)). |
 | OpenCode | 2.2.7 | 2.4.5 | 0.24.0 | 0.25.0 | |
 | Claude Code | 2.1.334 | 2.1.337 | 0.24.0 | 0.25.0 | The mod API is early access: a later Claude Code release can need a plugin update. An older Claude Code may lack `session.load`, which the plugin hooks: 2.1.332 refuses to load it. |
-| Codex | 0.174.0 | — | 0.24.0 | 0.24.0 | The tests feed the hook payloads Codex 0.174.0 sends; the plugin has not yet been run in a live Codex. |
+| Codex | 0.174.0 | 0.174.0 | 0.24.0 | 0.26.0 | Needs `[tools.update_plan] enabled = true` and trusted hooks ([Codex reference](../reference/codex.md)). |
 
 To check another host release, see the smoke tests in [development](../development.md).
 

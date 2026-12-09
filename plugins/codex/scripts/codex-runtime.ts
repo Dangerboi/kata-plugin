@@ -5,14 +5,13 @@ import { recordStore, type DelegateRecord } from "../core/delegates";
 import { entryLog, hostContext } from "../core/host-session";
 import type { SavedEntry } from "../core/host-types";
 import { execKata, nodePlatform } from "../core/node-host";
-import { NO_JOB } from "../core/kata-cli";
 import { ID_CHAR } from "../core/refs";
-import { NATIVE_WORDING } from "../core/wording";
+import { WORDING } from "./codex-wording";
 import { LIMITS } from "../core/limits";
 
 export type CodexPlan = { name: string; tasks: { content: string; status: "pending" | "in_progress" | "completed" }[] }[];
 // A lead spawn waiting for its child. `agentPath` is the child's exact Codex agent path, its one binding key; `ref` the plan item it reserved.
-export type CodexCall = { id: string; agentPath: string; text: string; ref?: string };
+export type CodexCall = { agentPath: string; text: string; ref?: string };
 export type CodexState = { entries: SavedEntry[]; plans: CodexPlan; delegates: DelegateRecord[]; calls: CodexCall[]; stopAttempts?: number; stopProgressed?: boolean; inboxes?: Record<string, { polledAt: number; delivered?: string }> };
 export type CodexEvent = Record<string, any> & { session_id?: string; cwd?: string; hook_event_name?: string; tool_name?: string; tool_input?: any; tool_response?: any };
 
@@ -119,20 +118,7 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: R
       closeParent: "shutdown",
       native: true,
       sessionInbox: () => "codex",
-      wording: {
-        ...NATIVE_WORDING,
-        tool: "update_plan",
-        plan: "Use update_plan.",
-        planFirst: "Call update_plan first.",
-        list: "Codex's update_plan list",
-        refresh: "Send the whole update_plan list again to refresh.",
-        leftOut: "Resend the complete update_plan list with omitted work restored.",
-        retryTakeover: "ask the user to take over the issue, then resend the update_plan list",
-        takeOverFirst: "ask the user to take over the issue before delegating it",
-        planUnder: ticket => `create each one with kata create --parent ${ticket}`,
-        bind: ref => `the bare kata claim ${ref}`,
-        planIn: folder => `start the next session in ${folder}`,
-      },
+      wording: WORDING,
       delegateHost: { status: "codex.status", parentAgent: "codex.parent_agent" },
     });
     const ctx = hostContext({ cwd, id: eventId, entries: () => log.entries, ...(agent ? { delegate: agent } : {}) });
@@ -152,5 +138,3 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: R
     await releaseFile(id, token);
   }
 }
-
-export { NO_JOB };

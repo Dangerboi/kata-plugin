@@ -265,7 +265,7 @@ esac
 }
 
 // A lead session whose plan has two open items, demo#ab12 and demo#cd34, under demo#par1.
-function planFixture(session: string, seed = true) {
+function planFixture(session: string, seed = true, titles = ["Count the files", "Write the docs"]) {
   const root = mkdtempSync(path.join(os.tmpdir(), "kata-codex-plan-"));
   const fake = path.join(root, "kata");
   const child = (id: string, title: string) => `{"short_id":"${id}","qualified_id":"demo#${id}","uid":"u-${id}","title":"${title}","status":"open","metadata":{"todo.phase":"Tasks"},"labels":[],"revision":1}`;
@@ -277,13 +277,13 @@ echo "$@" >> "${root}/log"
 [ "$1 $2" = "show demo#zz99" ] && { echo 'error: issue demo#zz99 not found' >&2; exit 4; }
 [ "$1 $2 $4" = "meta set teammate" ] && printf '%s' "$5" > "${root}/teammate-\${3#demo#}"
 case "$1 $2" in
-${item("ab12", "Count the files")}
-${item("cd34", "Write the docs")}
+${item("ab12", titles[0])}
+${item("cd34", titles[1])}
   inbox*) [ ! -f "${root}/fail-inbox" ] || exit 1; [ ! -f "${root}/request" ] || cat "${root}/request" ;;
   projects*) printf '%s\\n' '{"projects":[{"name":"demo"}]}' ;;
   version*) printf '%s\\n' '{"kata_api_version":1,"version":"0.24.0"}' ;;
   status*) printf '%s\\n' '{"actor":"codex-builder"}' ;;
-  show*) printf '%s\\n' '{"issue":{"short_id":"par1","qualified_id":"demo#par1","uid":"u-par1","title":"Parent","status":"open","metadata":{},"labels":[],"owner":"codex-builder","revision":1},"children":[${child("ab12", "Count the files")},${child("cd34", "Write the docs")}],"labels":[]}' ;;
+  show*) printf '%s\\n' '{"issue":{"short_id":"par1","qualified_id":"demo#par1","uid":"u-par1","title":"Parent","status":"open","metadata":{},"labels":[],"owner":"codex-builder","revision":1},"children":[${child("ab12", titles[0])},${child("cd34", titles[1])}],"labels":[]}' ;;
   list*) printf '%s\\n' '{"issues":[]}' ;;
   *) printf '%s\\n' '{}' ;;
 esac
@@ -313,7 +313,7 @@ test("Codex binds two same-type children by rollout agent_path and records their
     // The lead is told how to name an item in task_name.
     expect(JSON.parse(f.run({ hook_event_name: "SessionStart", source: "startup" }).stdout).hookSpecificOutput.additionalContext).toContain("`kata_plugin_ab12`");
     expect(f.spawn("call-a", "demo_ab12").stdout).toBe("");
-    expect(f.state().calls).toEqual([expect.objectContaining({ id: "call-a", agentPath: "/root/demo_ab12", ref: "demo#ab12" })]);
+    expect(f.state().calls).toEqual([expect.objectContaining({ agentPath: "/root/demo_ab12", ref: "demo#ab12" })]);
     const startA = f.start("child-a", "/root/demo_ab12");
     // A subagent hears its assignment only, not the lead's plan or update_plan rules.
     const contextA = JSON.parse(startA.stdout).hookSpecificOutput.additionalContext;
@@ -343,7 +343,7 @@ test("Codex leaves a child untracked when its rollout can't be read or its task_
     expect(f.record("child-a")).toMatchObject({ state: "untracked" });
     expect(f.record("child-a").planRef).toBeUndefined();
     // The call keeps waiting under its exact path; no other child can take it.
-    expect(f.state().calls).toEqual([expect.objectContaining({ id: "call-a", agentPath: "/root/demo_ab12" })]);
+    expect(f.state().calls).toEqual([expect.objectContaining({ agentPath: "/root/demo_ab12" })]);
 
     f.spawn("call-b", "other_ab12");
     expect(f.start("child-b", "/root/other_ab12").status).toBe(0);
@@ -352,7 +352,7 @@ test("Codex leaves a child untracked when its rollout can't be read or its task_
     // A nested child whose path ends in a waiting call's name is not that call's.
     expect(f.start("grandchild", "/root/other_ab12/demo_ab12").status).toBe(0);
     expect(f.record("grandchild")).toMatchObject({ state: "untracked" });
-    expect(f.state().calls).toEqual([expect.objectContaining({ id: "call-a" })]);
+    expect(f.state().calls).toEqual([expect.objectContaining({ agentPath: "/root/demo_ab12" })]);
 
     // An untracked child's Kata commands still run as its own teammate.
     const rewrite = f.run({ hook_event_name: "PreToolUse", tool_name: "Bash", agent_id: "child-a", agent_type: "default", tool_use_id: "exec-1", tool_input: { command: "kata list" } });
@@ -384,15 +384,15 @@ test("Codex lets a spawn Codex rejected be retried, and refuses an item a starte
     // Codex rejects `Demo_ab12` (not lowercase) after PreToolUse and sends no result hook; its call waits with no child.
     f.spawn("call-a", "Demo_ab12");
     expect(f.spawn("call-b", "demo_ab12").stdout).toBe("");
-    expect(f.state().calls).toEqual([expect.objectContaining({ id: "call-a", text: "" }), expect.objectContaining({ id: "call-b", ref: "demo#ab12" })]);
+    expect(f.state().calls).toEqual([expect.objectContaining({ text: "" }), expect.objectContaining({ ref: "demo#ab12" })]);
     f.start("child-b", "/root/demo_ab12");
     expect(f.record("child-b")).toMatchObject({ planRef: "demo#ab12" });
     const again = f.spawn("call-c", "demo_ab12");
     expect(JSON.parse(again.stdout).hookSpecificOutput).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: expect.stringContaining("demo#ab12") });
-    expect(f.state().calls).toEqual([expect.objectContaining({ id: "call-a" })]);
+    expect(f.state().calls).toEqual([expect.objectContaining({ agentPath: "/root/Demo_ab12" })]);
     // A delegate's own spawn is not tracked.
     f.run({ hook_event_name: "PreToolUse", tool_name: "collaborationspawn_agent", agent_id: "child-b", agent_type: "default", tool_use_id: "call-d", tool_input: { task_name: "demo_cd34", message: "gAAAAA…" } });
-    expect(f.state().calls).toEqual([expect.objectContaining({ id: "call-a" })]);
+    expect(f.state().calls).toEqual([expect.objectContaining({ agentPath: "/root/Demo_ab12" })]);
   } finally { f.close(); }
 });
 
@@ -425,6 +425,24 @@ test("Codex's Stop blocks once on open plan items and not again after a turn wit
     expect(first.reason).toContain("kata close --wontfix");
     expect(first.reason).not.toContain("block the remaining tasks");
     expect(stop().stdout).toBe("");
+  } finally { f.close(); }
+});
+
+test("Codex leaves plan item titles as written in the prompt context and the Stop reminder", { timeout: 20000 }, () => {
+  const f = planFixture("title-lead", true, ["Add todo export", "Port the omp loader"]);
+  try {
+    const start = JSON.parse(f.run({ hook_event_name: "SessionStart", source: "startup" }).stdout).hookSpecificOutput.additionalContext;
+    const stop = JSON.parse(f.run({ hook_event_name: "Stop", transcript_path: "/tmp/lead.jsonl", stop_hook_active: false, last_assistant_message: "Done for now." }).stdout).reason;
+    for (const text of [start, stop]) {
+      expect(text).toContain("Add todo export");
+      expect(text).toContain("Port the omp loader");
+      expect(text).not.toContain("update_plan export");
+      expect(text).not.toContain("the host loader");
+    }
+    // Codex has no todo or omp ops to name: the advice speaks of update_plan and Kata commands.
+    const advice = (text: string) => text.replaceAll("Add todo export", "").replaceAll("Port the omp loader", "");
+    expect(advice(stop)).not.toMatch(/\btodo\b|\bomp\b/i);
+    expect(advice(start)).not.toMatch(/\/todo\b|\bomp\b|\btodo (drop|append|done|init)\b/i);
   } finally { f.close(); }
 });
 

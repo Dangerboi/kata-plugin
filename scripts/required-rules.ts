@@ -6,13 +6,16 @@
 import { LEAVE_OPEN, PROOF_MIN } from "../core/model";
 
 // The hosts whose texts carry the rules. `scripts/wording-texts.ts` builds them, and check:rules fails on a name it does not build.
-const HOSTS = ["claude-code", "pi", "omp", "opencode"];
+const HOSTS = ["claude-code", "pi", "omp", "opencode", "codex"];
 
 const TOOLS = ["todo (claude-code)", "todo (pi)", "todowrite (opencode)"];
 const OMP_LEAD = "omp lead rules", OMP_DELEGATE = "omp delegate rules";
 const OMP = [OMP_LEAD, OMP_DELEGATE];
-const LEADS = [...TOOLS, OMP_LEAD];
+const CODEX = ["codex lead rules"];
+const LEADS = [...TOOLS, OMP_LEAD, ...CODEX];
 const TODO = [...TOOLS, ...OMP];
+// Codex binds a spawn by its task_name alone, so its delegate sentence is not the `TODO` one; every other rule of TODO holds in its rules too.
+const TODO_CODEX = [...TODO, ...CODEX];
 const BINDINGS = HOSTS.map(host => `binding (${host})`);
 const UNTRACKED = HOSTS.map(host => `untracked (${host})`);
 const REMINDERS = ["reminder (claude-code)", "reminder (pi)"];
@@ -28,29 +31,31 @@ export const REQUIRED_RULES: Rule[] = [
 	// The plugin matches this phrase in a delegate's task text, so it stays exact.
 	{ id: "leave-open-phrase", says: "the phrase that keeps a delegate's issue open", in: [...TODO, ...BINDINGS], all: [new RegExp(escape(LEAVE_OPEN))] },
 	{ id: "bound-delegate-closes", says: "a bound delegate closes its own issue", in: TODO, all: [near("bound", "closes", "own issue")] },
-	{ id: "ticket-item-prefix", says: "a ticket item starts with its qualified ref; a bare id is plain text", in: TODO, all: [/`<project>#<(short_)?id>: <action>`/, near("bare id", "plain text")] },
+	{ id: "ticket-item-prefix", says: "a ticket item starts with its qualified ref; a bare id is plain text", in: TODO_CODEX, all: [/`<project>#<(short_)?id>: <action>`/, near("bare id", "plain text")] },
 	{ id: "ticket-last-item", says: "a ticket closes with its last open item", in: [...TOOLS, OMP_DELEGATE], all: [near("last open item", "(closes the ticket|ticket closed)")] },
-	{ id: "ticket-stays-open", says: "the lead's done on a ticket item leaves the ticket open until its work is merged", in: [OMP_LEAD], all: [/ticket stays open/i, /merged/i] },
+	{ id: "ticket-stays-open", says: "the lead's done on a ticket item leaves the ticket open until its work is merged", in: [OMP_LEAD, ...CODEX], all: [/ticket stays open/i, /merged/i] },
 	{ id: "init-new-parent", says: "with no ref and no KATA_REF the plan uses the session's parent or a new one", in: LEADS, all: [/session's parent/i, /new one/i] },
 	{ id: "kata-ref-wins", says: "KATA_REF wins over the ref the agent names", in: LEADS, all: [near("KATA_REF", "wins")] },
 	{ id: "search-parent-first", says: "search for the plan's issue before naming it", in: LEADS, all: [/\bsearch\b/i] },
-	{ id: "never-create-claim", says: "never `kata create` or `kata claim` a plan item by hand", in: TODO, all: [near("never", "kata create", "kata claim")] },
+	{ id: "never-create-claim", says: "never `kata create` or `kata claim` a plan item by hand", in: TODO_CODEX, all: [near("never", "kata create", "kata claim")] },
 	{ id: "never-close", says: "never `kata close` a plan item by hand", in: TOOLS, all: [near("never", "kata close")] },
 	{ id: "close-before-done", says: "omp: close the task's issue yourself, then mark it done", in: OMP, all: [/kata close <ref> --done/, /todo done/] },
-	{ id: "open-pr", says: "an unmerged PR is not evidence", in: [...TODO, ...BINDINGS], all: [/\bPR\b[^.]*\b(not merged|unmerged)\b|\b(not merged|unmerged)\b[^.]*\bPR\b/i] },
-	{ id: "pr-url", says: "record an unmerged PR in work.pr_url", in: [...OMP, ...BINDINGS], all: [/work\.pr_url/] },
-	{ id: "evidence-kinds", says: "the evidence a close takes", in: [...TODO, ...BINDINGS], all: [/(\bcommit:|--commit\b)/, /(\btest:|--test\b)/, /(\bpr:|--pr\b)/] },
-	{ id: "message-length", says: `a close needs a message of ${PROOF_MIN}+ characters`, in: [...TODO, ...BINDINGS], all: [new RegExp(`${PROOF_MIN}\\+ characters`)] },
+	{ id: "open-pr", says: "an unmerged PR is not evidence", in: [...TODO_CODEX, ...BINDINGS], all: [/\bPR\b[^.]*\b(not merged|unmerged)\b|\b(not merged|unmerged)\b[^.]*\bPR\b/i] },
+	{ id: "pr-url", says: "record an unmerged PR in work.pr_url", in: [...OMP, ...CODEX, ...BINDINGS], all: [/work\.pr_url/] },
+	{ id: "evidence-kinds", says: "the evidence a close takes", in: [...TODO_CODEX, ...BINDINGS], all: [/(\bcommit:|--commit\b)/, /(\btest:|--test\b)/, /(\bpr:|--pr\b)/] },
+	{ id: "message-length", says: `a close needs a message of ${PROOF_MIN}+ characters`, in: [...TODO_CODEX, ...BINDINGS], all: [new RegExp(`${PROOF_MIN}\\+ characters`)] },
 	{ id: "unverified-holds", says: "unverified work is held, not done", in: TOOLS, all: [/unverified/i] },
 	{ id: "verified-close", says: "a delegate closes its issue only when verified, and leaves it open if unfinished", in: BINDINGS, all: [/\bverified\b/i, /unfinished/i] },
 	{ id: "task-identity", says: "a task is named by its text (or ref), no generated ids", in: TOOLS, all: [/\b(name|identifie)\w*\b[^.]*\b(text|content)\b/i] },
-	{ id: "follow-refusal", says: "a refusal says what to do next: follow it", in: TODO, all: [near("refusal", "follow")] },
-	{ id: "wait-as-comment", says: "omp has no blocked status: record a wait as a comment", in: OMP, all: [/no blocked status/i, /kata comment <ref>/] },
+	{ id: "follow-refusal", says: "a refusal says what to do next: follow it", in: TODO_CODEX, all: [near("refusal", "follow")] },
+	{ id: "wait-as-comment", says: "omp has no blocked status: record a wait as a comment", in: [...OMP, ...CODEX], all: [/no blocked status/i, /kata comment <ref>/] },
 	{ id: "binding-claimed", says: "a bound delegate's issue is already claimed", in: BINDINGS, all: [near("do not", "kata claim")] },
 	{ id: "binding-report", says: "a delegate comments its report before it finishes, whatever the outcome", in: BINDINGS, all: [/before you finish/i, /--body-stdin/] },
 	{ id: "binding-teammate", says: "a delegate runs Kata as its teammate, never --as or KATA_AUTHOR", in: BINDINGS, all: [/--teammate/, /--as\b/, /KATA_AUTHOR/] },
 	{ id: "binding-attention", says: "a delegate sets work.attention when it needs someone", in: BINDINGS, all: [/work\.attention/, /needs-human/, /stuck/] },
 	{ id: "untracked-hands-off", says: "an untracked delegate leaves Kata issues alone and reports in its reply", in: UNTRACKED, all: [near("do not", "create", "claim", "close"), /KATA_REF/, near("\\b(report|results?)\\b", "\\breply\\b")] },
+	{ id: "codex-task-name", says: "a Codex spawn names its plan item by task_name, else the subagent is untracked", in: CODEX, all: [/task_name/, /untracked/i] },
+	{ id: "codex-reminder-stop", says: "a user's stop is obeyed: keep the rest in the list", in: ["reminder (codex)"], all: [/asked you to stop/i, /keep the remaining steps/i] },
 	{ id: "reminder-stop", says: "a user's stop is obeyed: block the rest with that reason", in: REMINDERS, all: [/asked you to stop/i, /\bblock\b/i] },
 ];
 

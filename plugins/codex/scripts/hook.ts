@@ -1,4 +1,5 @@
 import { assistantMessage, codexSpawnText, inboxIntervalMs, withCore, type CodexEvent, type CodexPlan, type CodexCall, type CodexState } from "./codex-runtime";
+import { todoRules } from "./codex-wording";
 import { Refusal, teammateFor } from "../core/delegates";
 import type { NativePhase, NativeStatus } from "../core/native-mirror";
 import { NO_JOB } from "../core/kata-cli";
@@ -58,31 +59,9 @@ async function planRefusal(core: any, ctx: any, state: any, next: CodexPlan): Pr
   }
   const previous = phasesOf(state.plans as CodexPlan), phases = phasesOf(next);
   const missing = await core.todo.applyRefusal(ctx, { op: "init", previous, next: phases });
-  if (missing) return codexWording(missing);
+  if (missing) return missing;
   const completed = await core.todo.applyRefusal(ctx, { op: "done", previous, next: phases });
-  return completed ? codexWording(completed) : undefined;
-}
-
-// Codex encrypts the spawn's message, so only its task_name can name a plan item.
-const CODEX_DELEGATE = "- Delegate: put the work in the list and set the spawn's `task_name` to its item's ref with every character other than a lowercase letter or digit written as `_` (`kata-plugin#ab12` becomes `kata_plugin_ab12`), else the subagent is untracked. The spawn's message is encrypted and never read.";
-
-function codexWording(text: string): string {
-  return text
-    .replace("Call todo drop for them first, in an earlier call, then init again; or keep them in the list.", "Keep the steps in the list, or close their issues with kata close --wontfix and a reason. Rewording a step means closing the old issue as wontfix.")
-    .replace("Keep them in the list; or call todo append for them and then todo drop, in earlier calls, then init again.", "Keep the steps in the list, or close their issues with kata close --wontfix and a reason. Rewording a step means closing the old issue as wontfix.")
-    .replace("Continue, or update the plan: done with evidence, block with a reason when waiting, or drop with a reason.", "Continue working, keep the steps in the list, close with kata close and evidence, or close with kata close --wontfix and a reason.")
-    .replace("If the user asked you to stop or pause, block the remaining tasks with that reason and stop.", "If the user asked you to stop or pause, keep the remaining steps in the list and stop.")
-    .replace("Fix it with todo rm and append (name an open ticket of yours), or drop the ref to make it a plan task.", "Keep the step in the list or replace it with an open ticket of yours; close an existing issue with kata close --wontfix and a reason before rewording it.")
-    .replace(/^- Delegate: .*$/m, CODEX_DELEGATE)
-    .replace("- todo drop and rm close the task's issue as wontfix; a ticket item only gets a comment.", "- Remove a step from update_plan only after closing its issue as wontfix with kata close; a ticket item only gets a comment.")
-    .replaceAll(/\/todo\s+ref\s+<ref>/gi, "kata claim <ref>")
-    .replaceAll(/\/todo\b/gi, "update_plan")
-    .replaceAll(/`todo\s+[^`\n]+`/gi, "update_plan")
-    .replaceAll(/\btodo\s+(done|drop|append|init|view|start|block|unblock|op=\w+)\b/gi, "update_plan")
-    .replaceAll(/\btodo\s+(?=[A-Za-z])/gi, "update_plan ")
-    .replaceAll(/`omp\s+[^`\n]+`/gi, "the host command")
-    .replaceAll(/\bomp's\b/gi, "the host's")
-    .replaceAll(/\bomp\s+(?=[A-Za-z])/gi, "the host ");
+  return completed;
 }
 
 // This hook's recipient's inbox poll: the lead's, or the child's under its agent_id.
@@ -100,10 +79,8 @@ async function promptContext(core: any, ctx: any, state: CodexState): Promise<st
   const inbox = sections.inbox || "";
   if (inbox) recipient.delivered = inbox;
   // A subagent gets its assignment and inbox only: the plan and its update_plan rules are the lead's, and the hook refuses a subagent's update_plan.
-  if (agentId) return [codexWording(sections.assignment || ""), inbox].filter(Boolean).join("\n\n");
-  return [sections.contract, sections.assignment, inbox, sections.todoRules, sections.plan, sections.todo]
-    .map((section, index) => index === 2 || index === 4 ? section : codexWording(section || ""))
-    .filter(Boolean).join("\n\n");
+  if (agentId) return [sections.assignment, inbox].filter(Boolean).join("\n\n");
+  return [sections.contract, sections.assignment, inbox, todoRules(true), sections.plan, sections.todo].filter(Boolean).join("\n\n");
 }
 
 async function pollInbox(core: any, ctx: any, state: CodexState): Promise<string> {
@@ -135,7 +112,7 @@ async function run() {
       }
       // Codex starts a spawned child at once, and a spawn it rejects gets no result hook, so a call still waiting for the same
       // path or item is a failed spawn: this one replaces it. A child already started holds its item, and check() refused that above.
-      state.calls = [...state.calls.filter((call: CodexCall) => call.agentPath !== agentPath && !(ref && call.ref === ref)), { id: callId, agentPath, text, ...(ref ? { ref } : {}) }];
+      state.calls = [...state.calls.filter((call: CodexCall) => call.agentPath !== agentPath && !(ref && call.ref === ref)), { agentPath, text, ...(ref ? { ref } : {}) }];
     });
     return;
   }
@@ -186,7 +163,7 @@ async function run() {
     await withCore(event, async (core, ctx, state) => {
       const notice = await core.todo.notice(ctx, phasesOf(next), { applies: true });
       state.plans = next;
-      context("PostToolUse", [await pollInbox(core, ctx, state), notice && codexWording(notice), `Current Kata plan:\n${viewPlan(await core.todo.apply(ctx, "view", {}, NO_JOB, true))}`].filter(Boolean).join("\n\n"));
+      context("PostToolUse", [await pollInbox(core, ctx, state), notice, `Current Kata plan:\n${viewPlan(await core.todo.apply(ctx, "view", {}, NO_JOB, true))}`].filter(Boolean).join("\n\n"));
     });
     return;
   }
@@ -255,7 +232,7 @@ async function run() {
       const reminder = await core.session.stop(ctx, assistantMessage(last));
       if (reminder) {
         const inbox = await pollInbox(core, ctx, state);
-        process.stdout.write(JSON.stringify({ decision: "block", reason: [codexWording(reminder), inbox].filter(Boolean).join("\n\n"), ...(inbox ? { systemMessage: inbox } : {}) }));
+        process.stdout.write(JSON.stringify({ decision: "block", reason: [reminder, inbox].filter(Boolean).join("\n\n"), ...(inbox ? { systemMessage: inbox } : {}) }));
       }
       if (reminder) { state.stopAttempts = (state.stopAttempts ?? 0) + 1; state.stopProgressed = false; }
       else { state.stopAttempts = 0; state.stopProgressed = true; await core.session.settle(ctx); }
