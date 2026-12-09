@@ -235,7 +235,7 @@ test.skipIf(!attentionOnly)("with Kata's hook installed for attention only, the 
 	engineUi(on);
 	await on.start();
 	expect(await contextOf(on)).toContain("<kata_contract>");
-	expect(await statusOf(on)).toMatch(/\ncontract   \d+ bytes\n/);
+	expect(await statusOf(on)).toMatch(/\ncontract   \d+ bytes\nattention  kata hook \(user\)\n/);
 	const off = host({ env: { HOME: home }, options: { kataExecutable: binary } });
 	engineUi(off);
 	await off.start();
