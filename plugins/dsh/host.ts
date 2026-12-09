@@ -5,16 +5,13 @@ import type { SavedEntry } from "./host-types";
 import { FINISHED_VERSION, isFinishedEntry, savedSnapshot, snapshotEntry } from "./kata-core";
 import { NAMESPACE, type Settings } from "./settings";
 
-// The dsh services the adapter uses, in the shapes dsh 0.2.3 declares them. Only this file and kata.ts touch the host.
+import type { UserMessage } from "@deepseek-ai/dsh-llm";
+import type { Domain, DomainFacility, DomainTableSpec } from "@deepseek-ai/dsh-storage-domain";
+import type { SubprocessRuntime, SubprocessOutputReader } from "@deepseek-ai/dsh-subprocess";
 
-// `ctx.subprocess` (`@deepseek-ai/dsh-subprocess`): a fully specified spawn whose `done` settles with the exit facts.
-interface Collected { readFrom(fromByte: number): { text: string } }
-export interface Subprocess {
-	spawn(spec: {
-		argv: readonly string[]; cwd: string; graceMs: number; signal?: AbortSignal; env?: Record<string, string | undefined>;
-		stdio: { stdin: "ignore"; stdout: { maxBytes: number }; stderr: { maxBytes: number } };
-	}): { done: Promise<{ exitCode: number | null; signal: string | null }>; collected: { stdout?: Collected; stderr?: Collected } };
-}
+// The dsh services the adapter uses are typed by dsh's own packages (type-only imports, exact-pinned in the root package.json:
+// the built plugin imports nothing from @deepseek-ai). Only this file and kata.ts touch the host.
+export type Subprocess = Pick<SubprocessRuntime, "spawn">;
 
 export type KataExec = (file: string, args: string[], options: { cwd: string; timeout: number; env?: Record<string, string> }) => Promise<ExecResult>;
 
@@ -41,14 +38,10 @@ export function createKataExec(subprocess: Subprocess, settings: Settings): Kata
 			stdio: { stdin: "ignore", stdout: { maxBytes: OUTPUT_BYTES }, stderr: { maxBytes: OUTPUT_BYTES } },
 		});
 		const outcome = await handle.done;
-		const text = (reader?: Collected) => reader?.readFrom(0).text ?? "";
+		const text = (reader?: SubprocessOutputReader) => reader?.readFrom(0).text ?? "";
 		return { code: outcome.exitCode ?? 1, stdout: text(handle.collected.stdout), stderr: text(handle.collected.stderr), killed: signal.aborted || outcome.signal !== null };
 	};
 }
-
-// `ctx.storageDomain` (`@deepseek-ai/dsh-storage-domain`): a declared domain whose reads are synchronous and whose writes are durable when they resolve.
-interface Table<V> { get(key: string): V | undefined; put(key: string, value: V): Promise<void>; delete(key: string): Promise<unknown>; keys(): Iterable<string> }
-export interface StorageDomain { open(spec: unknown): Promise<{ table(name: string): Table<unknown>; close(): Promise<void> }> }
 
 // What the adapter saves per lead session: the core's entries, the folder they belong to, the contents of the last list Kata
 // accepted from each session that plans (the lead, a delegate under its issue), and whether the session ended with work left.
@@ -63,12 +56,15 @@ const isSaved = (value: unknown): value is SavedLead => {
 		&& !!saved.accepted && typeof saved.accepted === "object" && Object.values(saved.accepted).every(list => Array.isArray(list) && list.every(item => typeof item === "string"));
 };
 // The domain dsh validates every stored record against at open (`defineDomain`'s shape: dsh reads only a table schema's `parse`).
-// Version 1 is the first that stored anything. A stored record this version cannot read fails the open, which the adapter reports.
+// Version 1 is the first that stored anything. `parse` never throws: dsh parses every stored record when the domain opens, and a
+// record that cannot be read (corrupt, or saved in a newer shape after a downgrade) must not stop the plugin. It comes back as
+// stored, so it stays in storage for a later version that can read it, and `openLeadStore` skips it. A later version of the domain
+// migrates in `parse` the same way: never throwing.
 export const DOMAIN = {
 	name: "kata_dsh",
 	version: 1,
 	tables: {
-		leads: { valueSchema: { parse(value: unknown): SavedLead { if (!isSaved(value)) throw new Error("not a saved Kata lead"); return value; } } },
+		leads: { valueSchema: { parse: (value: unknown): unknown => value } as unknown as DomainTableSpec<string, unknown>["valueSchema"] },
 	},
 } as const;
 
@@ -76,28 +72,37 @@ export interface LeadStore {
 	get(leadID: string): SavedLead | undefined;
 	put(leadID: string, saved: SavedLead): Promise<void>;
 	delete(leadID: string): Promise<unknown>;
+	// The ids of the saved sessions the plugin can read.
 	leads(): string[];
+	// How many stored records could not be read.
+	unreadable(): number;
 	close(): Promise<void>;
 }
 
-export async function openLeadStore(storage: StorageDomain): Promise<LeadStore> {
-	const domain = await storage.open(DOMAIN);
-	const table = domain.table("leads") as Table<SavedLead>;
+export async function openLeadStore(storage: Pick<DomainFacility, "open">): Promise<LeadStore> {
+	const domain: Domain<typeof DOMAIN> = await storage.open(DOMAIN);
+	const table = domain.table("leads") as { get(key: string): unknown; put(key: string, value: unknown): Promise<void>; delete(key: string): Promise<boolean>; keys(): Iterable<string> };
+	const readable = (leadID: string): SavedLead | undefined => { const value = table.get(leadID); return isSaved(value) ? value : undefined; };
 	return {
-		get: leadID => table.get(leadID),
+		get: readable,
 		put: (leadID, saved) => table.put(leadID, saved),
-		delete: leadID => table.get(leadID) ? table.delete(leadID) : Promise.resolve(),
-		leads: () => [...table.keys()],
+		delete: leadID => table.get(leadID) === undefined ? Promise.resolve() : table.delete(leadID),
+		leads: () => [...table.keys()].filter(leadID => readable(leadID)),
+		unreadable: () => [...table.keys()].filter(leadID => !readable(leadID)).length,
 		close: () => domain.close(),
 	};
 }
 
 // A message the plugin adds to a step (`agent/pre-step`) or a result (`additionalContexts`): a dsh `UserMessage`, with the id
-// dsh's own `createUserMessage` would give it and a source kind of its own, which a plugin declares in dsh's `MessageSourceMap`.
-export type KataMessage = { id: string; role: "user"; content: { type: "text"; text: string }[]; source: { kind: "kata"; form: "notice"; summary: string } };
-export const SOURCE_KIND = "kata";
+// dsh's own `createUserMessage` would give it and a source kind of its own, which the plugin declares in dsh-llm's `MessageSourceMap`.
+declare module "@deepseek-ai/dsh-llm" {
+	interface MessageSourceMap {
+		kata: { kind: "kata"; form: "notice"; summary: string };
+	}
+}
+export type KataMessage = UserMessage & { source: { kind: "kata" } };
 export const kataMessage = (text: string, summary: string): KataMessage =>
-	({ id: randomUUID(), role: "user", content: [{ type: "text", text }], source: { kind: SOURCE_KIND, form: "notice", summary: summary.slice(0, 120) } });
+	({ id: randomUUID() as UserMessage["id"], role: "user", content: [{ type: "text", text }], source: { kind: "kata", form: "notice", summary: summary.slice(0, 120) } });
 
 // The text of a dsh content-block list (an assistant message, a tool result).
 export const blocksText = (blocks: unknown): string =>

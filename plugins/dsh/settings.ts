@@ -12,6 +12,8 @@ export interface Settings {
 	env(name: string): string | undefined;
 	// Added to the environment of every Kata process the plugin runs: the settings Kata itself reads.
 	kataEnv: Record<string, string>;
+	// What the plugin row got wrong: an unknown key, a value of the wrong kind. Each is shown once at start and by `/kata status`.
+	warnings: string[];
 }
 
 const SETTINGS = {
@@ -25,6 +27,26 @@ export const NAMESPACE = "dsh";
 // The harness Kata's `agent-hook attention-native` is told. Kata has no dsh target and refuses a name it does not know; with
 // `--session` given, the name only selects the payload parsing and feeds the owner hash, so pi's, the closest, stands in, as for omp.
 export const ATTENTION_HARNESS = "pi";
+
+// Every key the plugin row's `config` reads: the settings above, the core's host options (CORE_SETTINGS), and the tool names.
+const TEXT_OPTIONS = ["executable", "debugFile", "todoTool", "subagentTool", ...CORE_SETTINGS.filter(setting => setting.kind === "text" && !("hostOption" in setting && !setting.hostOption)).map(setting => setting.option)];
+const SWITCH_OPTIONS = ["contract", "liveInbox", ...CORE_SETTINGS.filter(setting => setting.kind === "switch" && !("hostOption" in setting && !setting.hostOption)).map(setting => setting.option)];
+export const OPTIONS: readonly string[] = [...TEXT_OPTIONS, ...SWITCH_OPTIONS];
+
+const shown = (value: unknown) => { const text = JSON.stringify(value) ?? String(value); return text.length > 40 ? `${text.slice(0, 37)}...` : text; };
+function optionWarnings(options: Record<string, unknown>): string[] {
+	const warnings: string[] = [];
+	for (const [key, value] of Object.entries(options)) {
+		const known = OPTIONS.find(option => option === key);
+		if (!known) {
+			const near = OPTIONS.find(option => option.toLowerCase() === key.toLowerCase());
+			warnings.push(`${key} is not an option${near ? `; did you mean ${near}?` : ""}`);
+		} else if (value === undefined || value === null) continue;
+		else if (TEXT_OPTIONS.includes(key) && typeof value !== "string") warnings.push(`${key} must be text, not ${shown(value)}; it is ignored`);
+		else if (SWITCH_OPTIONS.includes(key) && switchValue(value) === undefined) warnings.push(`${key}: ${shown(value)} is not on or off; the default stays`);
+	}
+	return warnings;
+}
 
 export function resolveSettings(options: Record<string, unknown> | undefined, environment: Record<string, string | undefined> = process.env): Settings {
 	const read = (key: keyof typeof SETTINGS) => {
@@ -41,9 +63,10 @@ export function resolveSettings(options: Record<string, unknown> | undefined, en
 	return {
 		executable: read("executable") ?? "kata",
 		debugFile: read("debugFile"),
-		contract: options?.contract !== false,
+		contract: switchValue(options?.contract) ?? true,
 		liveInbox: switchValue(options?.liveInbox) ?? switchValue(environment.KATA_DSH_LIVE_INBOX) ?? true,
 		env: name => forCore[name],
+		warnings: optionWarnings(options ?? {}),
 		kataEnv: Object.fromEntries(CORE_SETTINGS.flatMap(setting => "kataReads" in setting && setting.kataReads && forCore[setting.env] ? [[setting.env, forCore[setting.env]]] : [])),
 	};
 }

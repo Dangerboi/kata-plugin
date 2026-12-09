@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { EVIDENCE, MESSAGE, inboxChildren, realKata, unique, until, poll } from "./kata-fixture";
@@ -6,6 +6,7 @@ import { dshHost, type DshHost } from "./dsh-host";
 import { quote } from "../core/shell-lex";
 import * as dsh from "../plugins/dsh/kata";
 import { shellOutcome } from "../plugins/dsh/host";
+import { OPTIONS, resolveSettings } from "../plugins/dsh/settings";
 import { nodePlatform } from "../plugins/dsh/node-host";
 import { gate, listOfCall } from "../plugins/dsh/todo";
 import type { Planner } from "../plugins/dsh/lead";
@@ -23,8 +24,23 @@ writeFileSync(wrapper, `#!/bin/bash\necho "$@" >> "${calls}"\nexec "${binary}" "
 chmodSync(wrapper, 0o755);
 const kataCalls = () => (existsSync(calls) ? readFileSync(calls, "utf8").split("\n").filter(Boolean) : []);
 
+// What the plugin writes for the person goes to stderr; the tests read it and keep the run's own output clean.
+const stderr: string[] = [];
+const realError = console.error;
+beforeEach(() => { stderr.length = 0; console.error = (...parts: unknown[]) => { stderr.push(parts.join(" ")); }; });
+
 const hosts: DshHost[] = [];
-afterEach(async () => { await Promise.all(hosts.splice(0).map(host => host.shutdown())); rmSync(calls, { force: true }); });
+const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+// Every test also watches the process for a rejection nobody handled: dsh treats one as a fatal load failure and exits, so a plugin
+// that leaks one ends the user's turn. The fake host records what the process reports; a leak lands in the test that raised it.
+afterEach(async () => {
+	await pause(100);
+	const leaked = hosts.flatMap(host => host.errors);
+	await Promise.all(hosts.splice(0).map(host => host.shutdown()));
+	console.error = realError;
+	rmSync(calls, { force: true });
+	expect(leaked).toEqual([]);
+});
 
 async function startLead(config: Record<string, unknown> = {}, storage?: Map<string, Map<string, unknown>>) {
 	const host = dshHost({ cwd, config: { executable: wrapper, debugFile: path.join(store.scratch, "dsh-debug.log"), ...config }, storage });
@@ -110,6 +126,8 @@ test("the package dsh installs loads under Node from its built entry", () => {
 	const load = Bun.spawnSync(["node", "--input-type=module", "-e", `const m = await import(${JSON.stringify(`${out}/kata.js`)}); console.log(JSON.stringify({ name: m.name, inject: m.inject, apply: typeof m.apply }))`], { stderr: "pipe" });
 	expect(load.exitCode, load.stderr.toString()).toBe(0);
 	expect(JSON.parse(load.stdout.toString())).toEqual({ name: "kata", inject: ["subprocess", "storageDomain", "systemPrompt", "commands"], apply: "function" });
+	// The dsh packages are type-only imports of the source (pinned in the root package.json); dsh provides the services at run time.
+	expect(readFileSync(`${out}/kata.js`, "utf8")).not.toMatch(/(?:from|import|require)\s*\(?\s*["']@deepseek-ai\//);
 });
 
 test("apply registers /kata with an input hint and the contract as a system-prompt section", async () => {
@@ -348,10 +366,33 @@ test("a resumed session restores its plan and restarts attention", async () => {
 	expect(await until(() => kataCalls().some(call => call.includes(`attention-native pi start --session ${id}`)))).toBe(true);
 });
 
-test("a stored record the domain cannot read fails the plugin's start", async () => {
-	const storage = new Map([["kata_dsh/leads", new Map<string, unknown>([["broken", { directory: cwd, accepted: {}, entries: [{ type: "custom", customType: "io.kata.dsh.state", data: { version: 2, sessionId: "future" } }] }]])]]);
-	const host = dshHost({ cwd, config: { executable: wrapper }, storage });
-	await expect(host.start(dsh)).rejects.toThrow("not a saved Kata lead");
+test("a stored record the plugin cannot read is skipped and counted, and the readable ones still resume", async () => {
+	const ref = `${PROJECT}#${await store.issue("Resume beside a bad record")}`;
+	await kata(["claim", ref, "--json"]);
+	const storage = new Map<string, Map<string, unknown>>();
+	const { host, id } = await startLead({ ref, liveInbox: false }, storage);
+	await host.callTool(id, "todo_write", todos(["Survive a bad neighbour", "pending"]));
+	await host.shutdown();
+	const records = storage.get("kata_dsh/leads")!;
+	const future = { directory: cwd, accepted: {}, entries: [{ type: "custom", customType: "io.kata.dsh.state", data: { version: 2, sessionId: "future" } }], ended: true };
+	records.set("garbage", "not a record");
+	records.set("future", future);
+	// A record in the readable shape with fields this version does not know is still readable.
+	records.set("extra", { directory: cwd, accepted: {}, entries: [], futureField: 1 });
+	// One without `accepted` is not.
+	records.set("no-accepted", { directory: cwd, entries: [] });
+	stderr.length = 0;
+	const again = dshHost({ cwd, config: { executable: wrapper, ref, liveInbox: false }, storage });
+	hosts.push(again);
+	await again.start(dsh);
+	expect(stderr.filter(line => line.includes("could not be read"))).toEqual(["[kata] 3 saved sessions could not be read; they will not resume"]);
+	await again.createLead(id, "resume");
+	expect((await again.callTool(id, "todo_write", todos(["Survive a bad neighbour", "in_progress"]))).denied).toBeUndefined();
+	await again.shutdown();
+	// The records stay in storage as they were: a later version that can read them still can, and the restart pass did not end them.
+	expect(records.get("garbage")).toBe("not a record");
+	expect(records.get("future")).toEqual(future);
+	expect(records.get("no-accepted")).toEqual({ directory: cwd, entries: [] });
 });
 
 test("a disposed session's end finishes before the plugin's teardown closes the store", async () => {
@@ -505,3 +546,165 @@ test("a finished delegate's accepted list is removed from the lead record", asyn
 	await host.endSubagent(id, childId!, "completed", "Finished planning.");
 	expect((storage.get("kata_dsh/leads")!.get(id) as any).accepted[childId!]).toBeUndefined();
 });
+
+// A stub Kata for the start-line tests: `version --json` says what it is told, anything else fails with no output.
+function stubKata(name: string, version: string): string {
+	const file = path.join(store.scratch, name);
+	writeFileSync(file, `#!/bin/bash\nif [ "$1" = version ]; then echo '{"kata_api_version":1,"version":"${version}"}'; exit 0; fi\nexit 1\n`);
+	chmodSync(file, 0o755);
+	return file;
+}
+const kataLines = () => stderr.filter(line => line.startsWith("[kata] "));
+const withoutDebugFile = { debugFile: undefined };
+
+test("a missing Kata executable writes one line that names the executable setting, once per process", async () => {
+	const missing = path.join(store.scratch, "no-such-kata");
+	const { host, id } = await startLead({ executable: missing, ...withoutDebugFile });
+	expect(await until(() => kataLines().length > 0)).toBe(true);
+	await pause(200);
+	expect(kataLines()).toHaveLength(1);
+	expect(kataLines()[0]).toContain("`executable` option or KATA_DSH_EXECUTABLE");
+	expect(kataLines()[0]).toContain(missing);
+	// A second lead of the same process writes none, and neither does a tool call that cannot reach Kata.
+	await host.createLead(`second-${unique()}`);
+	await host.callTool(id, "todo_write", todos(["Offline work", "pending"]));
+	await pause(200);
+	expect(kataLines()).toHaveLength(1);
+});
+
+test("a Kata below the minimum is named with both versions", async () => {
+	await startLead({ executable: stubKata("dsh-old-kata.sh", "0.23.0"), ...withoutDebugFile });
+	expect(await until(() => kataLines().length > 0)).toBe(true);
+	await pause(200);
+	expect(kataLines()).toHaveLength(1);
+	expect(kataLines()[0]).toMatch(/Kata 0\.23\.0 is below the minimum 0\.\d+\.\d+/);
+});
+
+test("a working Kata writes only the ready line, and no line holds prompt or plan text", async () => {
+	const { host, id } = await startLead({ ...withoutDebugFile });
+	await host.callTool(id, "todo_write", todos(["Distinctive plan wording", "pending"]));
+	await host.step(id);
+	await host.turnStopping(id);
+	expect(await until(() => kataLines().length > 0)).toBe(true);
+	await pause(200);
+	expect(kataLines()).toHaveLength(1);
+	expect(kataLines()[0]).toMatch(/^\[kata\] ready: workspace .* \(project dshtest\), kata \d/);
+	expect(stderr.join("\n")).not.toContain("Distinctive plan wording");
+});
+
+test("a step that fails repeatedly writes one stderr line per step kind, and debugFile keeps every error", async () => {
+	const debugFile = path.join(store.scratch, "dsh-step-debug.log");
+	rmSync(debugFile, { force: true });
+	const host = dshHost({ cwd, config: { executable: wrapper, liveInbox: false, debugFile } });
+	host.ctx.storageDomain.open = async () => ({ table: () => ({ get: () => undefined, keys: () => [], put: async () => { throw new Error("write failed"); }, delete: async () => true }), close: async () => {} }) as any;
+	hosts.push(host);
+	await host.start(dsh);
+	const id = `lead-${unique()}`;
+	await host.createLead(id);
+	await host.callTool(id, "todo_write", todos(["First", "pending"]));
+	await host.callTool(id, "todo_write", todos(["First", "pending"], ["Second", "pending"]));
+	expect(kataLines().filter(line => line.startsWith("[kata] todo gate: "))).toEqual(["[kata] todo gate: write failed"]);
+	expect(readFileSync(debugFile, "utf8").split("\n").filter(line => line.includes("write failed")).length).toBeGreaterThanOrEqual(2);
+});
+
+test("an unknown option and an unreadable switch warn, and the ref guard and contract keep their defaults", () => {
+	const typo = resolveSettings({ refguard: false, defaultproject: "vault" }, {});
+	expect(typo.warnings).toEqual(["refguard is not an option; did you mean refGuard?", "defaultproject is not an option; did you mean defaultProject?"]);
+	expect(typo.env("KATA_REF_GUARD")).toBeUndefined();
+	expect(resolveSettings({ refGuard: "off" }, {}).env("KATA_REF_GUARD")).toBe("off");
+	expect(resolveSettings({ nonsense: 1 }, {}).warnings).toEqual(["nonsense is not an option"]);
+	expect(resolveSettings({ contract: "off" }, {})).toMatchObject({ contract: false, warnings: [] });
+	expect(resolveSettings({ contract: "no" }, {}).contract).toBe(false);
+	expect(resolveSettings({ contract: false }, {}).contract).toBe(false);
+	expect(resolveSettings({ contract: "maybe" }, {})).toMatchObject({ contract: true, warnings: ['contract: "maybe" is not on or off; the default stays'] });
+	expect(resolveSettings({ executable: 5, debugFile: ["x"] }, {}).warnings).toEqual(["executable must be text, not 5; it is ignored", 'debugFile must be text, not ["x"]; it is ignored']);
+	expect(resolveSettings({}, {}).warnings).toEqual([]);
+	// Every option the reference documents is known.
+	expect(OPTIONS).toEqual(expect.arrayContaining(["executable", "ref", "defaultProject", "author", "teammate", "refGuard", "contract", "debugFile", "liveInbox", "todoTool", "subagentTool"]));
+});
+
+test("/kata status shows a warnings row only when the plugin row has a warning", async () => {
+	const bad = await startLead({ refguard: false });
+	expect(stderr).toContain("[kata] refguard is not an option; did you mean refGuard?");
+	expect((await bad.host.runCommand(bad.id, "kata", "status")).text).toMatch(/^warnings {3}refguard is not an option; did you mean refGuard\?$/m);
+	const good = await startLead();
+	expect((await good.host.runCommand(good.id, "kata", "status")).text).not.toMatch(/^warnings/m);
+});
+
+test("a lead told its plan is told it again after its context is compacted or cleared, and not before", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Remember this plan", "pending"]));
+	expect((await host.step(id)).join("\n")).toContain("Remember this plan");
+	expect((await host.step(id)).join("\n")).not.toContain("Remember this plan");
+	await host.compact(id);
+	expect((await host.step(id)).join("\n")).toContain("Remember this plan");
+	expect((await host.step(id)).join("\n")).not.toContain("Remember this plan");
+	await host.clear(id);
+	expect((await host.step(id)).join("\n")).toContain("Remember this plan");
+	expect((await host.step(id)).join("\n")).not.toContain("Remember this plan");
+});
+
+test("a subagent's compaction re-sends its assignment, never the lead's plan", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Delegated work", "pending"]));
+	await host.step(id);
+	const [task] = (await planOf(id)).children;
+	const { childId } = await host.spawnSubagent(id, { prompt: 'Work the plan item "Delegated work".', description: "Delegated work", name: "worker" });
+	expect((await host.step(childId!)).join("\n")).toContain(qref(task));
+	expect(await host.step(childId!)).toEqual([]);
+	await host.compact(childId!);
+	expect((await host.step(childId!)).join("\n")).toContain(qref(task));
+	expect((await host.step(id)).join("\n")).not.toContain("Delegated work");
+});
+
+test("a compaction nobody told the plan before sends nothing extra", async () => {
+	const { host, id } = await startLead();
+	await host.compact(id);
+	expect(await host.step(id)).toEqual([]);
+});
+
+// The whole life of a lead and one subagent, against a Kata that is not there or never answers: nothing the plugin does may leave a
+// rejection unhandled (the afterEach of this file fails the test when the process reports one).
+async function lifecycle(host: DshHost, id: string, resumed: string): Promise<number> {
+	const started = Date.now();
+	await host.createLead(id);
+	const startMs = Date.now() - started;
+	await host.createLead(resumed, "resume");
+	await host.step(id);
+	await host.callTool(id, "todo_write", todos(["Walk the lifecycle", "pending"]));
+	const { childId } = await host.spawnSubagent(id, { prompt: 'Work the plan item "Walk the lifecycle".', description: "Walk the lifecycle", name: "walker" });
+	if (childId) await host.step(childId);
+	await host.callTool(id, "bash", { command: "kata list", description: "list" });
+	await host.runCommand(id, "kata", "status");
+	await host.turnStopping(id);
+	if (childId) await host.endSubagent(id, childId, "completed", "Done.");
+	host.dispose(id);
+	host.dispose(resumed);
+	await host.shutdown();
+	return startMs;
+}
+const endedRecords = (ref = `${PROJECT}#1`) => new Map<string, Map<string, unknown>>([["kata_dsh/leads", new Map<string, unknown>([
+	["resumed", { directory: cwd, entries: [], accepted: {}, ended: true }],
+	["owes-close", { directory: cwd, accepted: {}, ended: true, entries: [{ type: "custom", customType: "io.kata.dsh.state", data: {
+		version: 1, sessionId: "owes-close", plan: { tasks: [] }, autoParents: [], retries: [],
+		pendingCloses: [[ref, { key: ref, message: MESSAGE, evidence: EVIDENCE, cwd }]],
+	} }] }],
+])]]);
+
+test("the whole lifecycle leaks no rejection when the Kata executable is missing", async () => {
+	const host = dshHost({ cwd, config: { executable: path.join(store.scratch, "no-such-kata"), liveInbox: false }, storage: endedRecords() });
+	hosts.push(host);
+	await host.start(dsh);
+	await lifecycle(host, `lead-${unique()}`, "resumed");
+});
+
+test("the whole lifecycle leaks no rejection when Kata answers only after its timeout", async () => {
+	const hanging = path.join(store.scratch, "dsh-slow-kata.sh");
+	writeFileSync(hanging, `#!/bin/bash\nexec sleep 20\n`);
+	chmodSync(hanging, 0o755);
+	const host = dshHost({ cwd, config: { executable: hanging, liveInbox: false }, storage: endedRecords() });
+	hosts.push(host);
+	await host.start(dsh);
+	// The lead's start returns within dsh's waits for the bind (10 s) and the contract (1 s) however long Kata takes.
+	expect(await lifecycle(host, `lead-${unique()}`, "resumed")).toBeLessThan(10_000 + 1_000 + 3_000);
+}, 240_000);

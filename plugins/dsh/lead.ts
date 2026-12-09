@@ -1,5 +1,5 @@
 import { NO_JOB } from "./kata-cli";
-import { debugTo, waitAtMost } from "./platform";
+import { waitAtMost } from "./platform";
 import { nodePlatform, spawnDetached, spawnEvents } from "./node-host";
 import { createKataCore, todoText, type Job, type KataCore, type PlanView } from "./kata-core";
 import { sessionIdOf, type HostContext, type SavedEntry } from "./host-types";
@@ -9,6 +9,7 @@ import { recordStore, teammateFor, type DelegateAssignment, type DelegateRecord 
 import { ATTENTION_HARNESS, EXECUTABLE_VARS, NAMESPACE, type Settings } from "./settings";
 import type { KataExec, LeadStore, SavedLead } from "./host";
 import { WORDING } from "./dsh-wording";
+import type { Reporter } from "./report";
 
 // How long a hook waits for a session's first binding to its plan before it carries on without the plan.
 const READY_MS = 10_000;
@@ -66,7 +67,7 @@ interface LeadDeps {
 	settings: Settings;
 	exec: KataExec;
 	store: LeadStore;
-	debug(error: unknown): void;
+	report: Reporter;
 	// false: a saved session that ended is only being finished; it binds its plan without starting the session again.
 	start: boolean;
 	deliver(text: string): void;
@@ -79,14 +80,15 @@ function pruneAccepted(saved: SavedLead, record: DelegateRecord) {
 }
 
 export function createLead(deps: LeadDeps): Lead {
-	const { id, directory, store, debug } = deps;
+	const { id, directory, store, report } = deps;
+	const debug = report.debug;
 	const saved: SavedLead = structuredClone(store.get(id) ?? { directory, entries: [], accepted: {} });
 	const persist = () => store.put(id, structuredClone(saved));
 	let gone = false;
 	const log = entryLog({
 		entries: saved.entries,
 		save: async (entries: SavedEntry[]) => { if (gone) return; saved.entries = entries; await persist(); },
-		debug,
+		debug: report.step("store"),
 	});
 
 	const records = new Map<string, DelegateRecord>();
@@ -110,7 +112,7 @@ export function createLead(deps: LeadDeps): Lead {
 		platform: nodePlatform,
 		liveInbox: deps.start && deps.settings.liveInbox ? { spawn: spawnEvents, deliver: (text, done) => { deps.deliver(text); done(true); } } : undefined,
 		// Attention ends at the session's end must survive dsh exiting, which does not wait for `agent/disposed`.
-		detached: (file, args, options) => spawnDetached(file, args, options, error => debug(`Kata attention skipped: ${String(error)}`)),
+		detached: (file, args, options) => spawnDetached(file, args, options, error => report.step("attention start")(new Error(`Kata attention skipped: ${String(error)}`))),
 		exec: (file, args, { ctx: _ctx, ...options }) => deps.exec(file, args, options),
 		appendEntry: (type, data) => log.append(type, data),
 		isMain: ctx => sessionIdOf(ctx) === id,
@@ -130,7 +132,7 @@ export function createLead(deps: LeadDeps): Lead {
 	const ctx = contextOf(id);
 	const planner = plannerOf(core, id);
 	// The session's start binds the plan, reads the contract and the inbox ahead of the first prompt, and starts attention.
-	const bound = (deps.start ? core.session.start(ctx) : planner.todo("view", {}, NO_JOB, true)).then(() => undefined, debug);
+	const bound = (deps.start ? core.session.start(ctx) : planner.todo("view", {}, NO_JOB, true)).then(() => undefined, report.step("session start"));
 	const ready = () => waitAtMost(bound, READY_MS, debug, nodePlatform).then(() => undefined);
 
 	const reserved = new Set<string>();
@@ -182,6 +184,3 @@ export function createLead(deps: LeadDeps): Lead {
 		},
 	};
 }
-
-// The debug sink every lead of one plugin instance shares.
-export const debugFor = (settings: Settings) => debugTo(settings.debugFile, nodePlatform.appendFile);

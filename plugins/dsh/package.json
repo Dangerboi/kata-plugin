@@ -1,6 +1,7 @@
 {
   "name": "@dangerboi/kata-dsh",
   "version": "0.1.0",
+  "private": true,
   "type": "module",
   "description": "Kata-backed plans and evidence-checked completion for the DeepSeek Harness (dsh)",
   "license": "MIT",
@@ -38,11 +39,6 @@
     "dsh": ">=0.2.3-alpha.3 <0.3.0"
   },
   "scripts": {
-    "build": "bun build ./kata.ts --target=node --format=esm --outfile=lib/kata.js",
-    "prepack": "bun run build && cp ../../LICENSE .",
-    "postpack": "rm -f LICENSE"
-  },
-  "publishConfig": {
-    "access": "public"
+    "build": "bun build ./kata.ts --target=node --format=esm --outfile=lib/kata.js"
   }
 }
