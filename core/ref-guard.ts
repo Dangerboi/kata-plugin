@@ -192,8 +192,8 @@ function addedBy(tool: string, input: unknown, folder: string | undefined, resol
 	if (isShellTool(tool)) return typeof call.command === "string" ? gitMessages(call.command, asString(call.cwd) || asString(call.workdir), folder, resolve) : [];
 	switch (tool.toLowerCase()) {
 		case "write": return whole(call.content);
-		case "edit": case "multiedit": {
-			const added = [...asString(call.input) ? patchRows(call.input as string) : [], ...replaced(call)];
+		case "edit": case "multiedit": case "str_replace_editor": {
+			const added = [...asString(call.input) ? patchRows(call.input as string) : [], ...whole(call.file_text), ...whole(call.insert_text), ...replaced(call)];
 			for (const edit of records(call.edits)) {
 				added.push(...replaced(edit));
 				const diff = asString(edit.diff);

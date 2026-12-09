@@ -4,6 +4,12 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 ## [Unreleased]
 
+### Changed
+
+#### Repository content
+
+- The ref guard also checks `str_replace_editor` writes in `file_text`, `insert_text` and `new_str`. Thanks to @salmonumbrella ([#205](https://github.com/Dangerboi/kata-plugin/pull/205)).
+
 ## [2.6.0] - 2026-12-08
 
 ### Added

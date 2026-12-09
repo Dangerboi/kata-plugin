@@ -4045,8 +4045,8 @@ ${newer}` : r.held;
       const { report: _report, restore: _restore, error: _error, ...ended } = r;
       return resumable(r) || owesLine ? [ended] : [];
     }),
-    restore(records, within) {
-      const back = (r) => ({ ...r, text: "", exited: r.exited ?? "aborted" });
+    restore(records, within, live) {
+      const back = (r) => ({ ...r, text: "", exited: live?.has(r.id) ? r.exited : r.exited ?? "aborted" });
       const legacy = (r) => {
         const { mission, ...rest } = r;
         return mission ? { ...rest, reportedOn: rest.reportedOn ?? mission, state: "recorded" } : r;
@@ -4055,7 +4055,10 @@ ${newer}` : r.held;
       for (const r of lost)
         if (FINAL.has(r.state))
           env.store.put(back(r));
-      const unsettled = lost.filter((r) => !FINAL.has(r.state));
+      for (const r of lost)
+        if (!FINAL.has(r.state) && live?.has(r.id))
+          env.store.put(back(r));
+      const unsettled = lost.filter((r) => !FINAL.has(r.state) && !live?.has(r.id));
       if (unsettled.length)
         env.serial(async (job) => {
           for (const r of unsettled)
@@ -5772,8 +5775,9 @@ function addedBy(tool, input, folder, resolve) {
     case "write":
       return whole(call.content);
     case "edit":
-    case "multiedit": {
-      const added = [...asString(call.input) ? patchRows(call.input) : [], ...replaced(call)];
+    case "multiedit":
+    case "str_replace_editor": {
+      const added = [...asString(call.input) ? patchRows(call.input) : [], ...whole(call.file_text), ...whole(call.insert_text), ...replaced(call)];
       for (const edit of records(call.edits)) {
         added.push(...replaced(edit));
         const diff = asString(edit.diff);
@@ -7576,7 +7580,7 @@ The task stays open: check it, then set it in ${listName}.`, cwd).catch(debug);
       return automaticParentOf(job, id, ctx.cwd);
   }
   const forkSource = (ctx) => forkSourceOf(ctx.sessionManager?.getHeader?.()?.parentSession);
-  async function bind(job, ctx, { replay = true, initRef } = {}) {
+  async function bind(job, ctx, { replay = true, initRef, live } = {}) {
     let assigned;
     if (!main(ctx)) {
       assigned = delegates.assignment(ctx);
@@ -7639,7 +7643,7 @@ The task stays open: check it, then set it in ${listName}.`, cwd).catch(debug);
     settlement.restore(snapshot && !source ? snapshot : undefined);
     if (isNew && !source && id && main(ctx)) {
       const restored = savedDelegates(branch, namespace, id, snapshot);
-      delegates.restore(restored, job);
+      delegates.restore(restored, job, live);
       if (restored.length)
         verdicts.arm();
     }
@@ -8930,7 +8934,7 @@ ${wording.leftOut}`);
       source = forkSources.get(forkOf);
       forkSources.delete(forkOf);
     }
-    const unbound = await bind(job, ctx, opts).then(() => {
+    const unbound = await bind(job, ctx, begin.live ? { ...opts, live: begin.live } : opts).then(() => {
       return;
     }, (error) => ({ error }));
     reminders = 0;
@@ -11324,6 +11328,7 @@ ${advice.appendFirst}`);
   return {
     shell,
     session: {
+      refreshPlan: (ctx) => reloadPlan(ctx, "always") ?? Promise.resolve(false),
       view: sessionView,
       inbox: sessionInbox,
       agentHook,

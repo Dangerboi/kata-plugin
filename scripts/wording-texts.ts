@@ -20,13 +20,17 @@ import * as cx from "../plugins/codex/core/kata-core";
 import * as cxWording from "../plugins/codex/core/wording";
 import * as cxDelegate from "../plugins/codex/core/delegate-context";
 import { todoRules as CX_TODO_RULES, WORDING as CX_WORDING } from "../plugins/codex/scripts/codex-wording";
+import * as dshCore from "../plugins/dsh/kata-core";
+import * as dshWording from "../plugins/dsh/wording";
+import * as dshDelegate from "../plugins/dsh/delegate-context";
+import { WORDING as DSH_WORDING, todoRules as dshTodoRules } from "../plugins/dsh/dsh-wording";
 import * as agy from "../plugins/antigravity/core/kata-core";
 import * as agyCoreWording from "../plugins/antigravity/core/wording";
 import * as agyDelegate from "../plugins/antigravity/core/delegate-context";
 import { todoRules as AGY_TODO_RULES, WORDING as AGY_WORDING } from "../plugins/antigravity/agy-wording";
 import type { Plan, Status, Task } from "../core/model";
 
-export const HOSTS = ["claude-code", "pi", "omp", "opencode", "codex", "antigravity"] as const;
+export const HOSTS = ["claude-code", "pi", "omp", "opencode", "codex", "dsh", "antigravity"] as const;
 export type Host = typeof HOSTS[number];
 
 const copies = {
@@ -35,11 +39,12 @@ const copies = {
 	omp: { core: omp, wording: ompWording, delegate: ompDelegate },
 	opencode: { core: oc, wording: ocWording, delegate: ocDelegate },
 	codex: { core: cx, wording: cxWording, delegate: cxDelegate },
+	dsh: { core: dshCore, wording: dshWording, delegate: dshDelegate },
 	antigravity: { core: agy, wording: agyCoreWording, delegate: agyDelegate },
 };
 
 // The tool wording each host's plan text is rendered with.
-const toolWording = (host: Host) => host === "omp" ? copies.omp.wording.NATIVE_WORDING : host === "opencode" ? OC_WORDING : host === "codex" ? CX_WORDING : host === "antigravity" ? AGY_WORDING : copies[host].wording.TODO_WORDING;
+const toolWording = (host: Host) => host === "omp" ? copies.omp.wording.NATIVE_WORDING : host === "opencode" ? OC_WORDING : host === "codex" ? CX_WORDING : host === "dsh" ? DSH_WORDING : host === "antigravity" ? AGY_WORDING : copies[host].wording.TODO_WORDING;
 
 // The fixed plan: 5 items in two phases, one a ticket item and one left to a delegate.
 const PROJECT = "demo";
@@ -77,17 +82,19 @@ export const planSection = (host: Host, p: Plan) =>
 	host === "omp" ? planMessage(copies.omp.core.nativePlanText(p, toolWording(host), delegation(host))) : host === "codex" || host === "antigravity" ? copies[host].core.nativePlanText(p, toolWording(host), delegation(host)) : copies[host].core.todoSectionText(p, toolWording(host), delegation(host));
 
 // The end-of-turn reminder: plain on Claude Code (its transcript escapes markup), tagged on pi.
-export const reminder = (host: "claude-code" | "pi" | "codex" | "antigravity", p: Plan, count: number) =>
+export const reminder = (host: "claude-code" | "pi" | "codex" | "dsh" | "antigravity", p: Plan, count: number) =>
 	copies[host].core.reminderText(p.parent, count, p.tasks.filter(t => (t.status === "pending" || t.status === "in_progress") && !t.delegated), host === "claude-code", adviceOf(host));
 
 // The todo tool's description and schema, as the host lists the tool. omp lists its own tool and carries the rules in its prompt instead.
-export function toolText(host: Exclude<Host, "omp" | "codex" | "antigravity">): string {
+// dsh's `todo_write` is dsh's own: the plugin adds no tool, only the rules its system-prompt section carries (`dshRules`).
+export function toolText(host: Exclude<Host, "omp" | "codex" | "dsh" | "antigravity">): string {
 	if (host === "opencode") return `${OC_DESCRIPTION}\n${JSON.stringify(OC_SCHEMA)}`;
 	return `${copies[host].wording.DESCRIPTION}\n${JSON.stringify(copies[host].core.TODO_SCHEMA)}`;
 }
 
 export const ompRules = (lead: boolean) => copies.omp.wording.nativeTodoRules(lead);
 export const codexRules = (lead: boolean) => CX_TODO_RULES(lead);
+export const dshRules = (lead: boolean) => dshTodoRules(lead);
 export const antigravityRules = (lead: boolean) => AGY_TODO_RULES(lead);
 
 // A bound delegate's context, and an untracked delegate's.
@@ -136,11 +143,14 @@ export function ruleTexts(): Record<string, string> {
 		"omp lead rules": ompRules(true),
 		"omp delegate rules": ompRules(false),
 		"codex lead rules": codexRules(true),
+		"dsh lead rules": dshRules(true),
+		"dsh delegate rules": dshRules(false),
 		"antigravity lead rules": antigravityRules(true),
 		...Object.fromEntries(HOSTS.map(host => [`binding (${host})`, binding(host, DELEGATES[0])])),
 		...Object.fromEntries(HOSTS.map(host => [`untracked (${host})`, untracked(host, DELEGATES[2])])),
 		"reminder (claude-code)": reminder("claude-code", p, 1),
 		"reminder (pi)": reminder("pi", p, 1),
+		"reminder (dsh)": reminder("dsh", p, 1),
 		"reminder (codex)": reminder("codex", p, 1),
 		"reminder (antigravity)": reminder("antigravity", p, 1),
 	};

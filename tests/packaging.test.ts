@@ -1,3 +1,4 @@
+import { createRequire } from "node:module";
 import { expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -85,12 +86,11 @@ test("omp settings schema and reference match the resolver", async () => {
 });
 
 test("each plugin's newest changelog release is the version its manifest ships", () => {
-  const manifests = { pi: "package.json", "oh-my-pi": "package.json", opencode: "package.json", "claude-code": ".claude-plugin/plugin.json", codex: ".codex-plugin/plugin.json", antigravity: "package.json" };
+  const manifests = { pi: "package.json", "oh-my-pi": "package.json", opencode: "package.json", "claude-code": ".claude-plugin/plugin.json", codex: ".codex-plugin/plugin.json", dsh: "package.json", antigravity: "package.json" };
   for (const [plugin, manifest] of Object.entries(manifests)) {
     // pi's package changelog parser: a "## " heading that starts with a version, else the section is skipped.
     const versions = readFileSync(path.join(root, "plugins", plugin, "CHANGELOG.md"), "utf8").split("\n")
       .filter(line => line.startsWith("## ")).map(line => line.match(/##\s+\[?(\d+\.\d+\.\d+)\]?/)?.[1]).filter(Boolean);
-    // Claude Code has no release yet.
     if (versions.length) expect({ plugin, version: versions[0] }).toEqual({ plugin, version: json(`plugins/${plugin}/${manifest}`).version });
   }
   // `pi install git:…` installs the root manifest, so it carries pi's version.
@@ -98,7 +98,7 @@ test("each plugin's newest changelog release is the version its manifest ships",
 });
 
 test("the version `/kata status` reports is the version each plugin's manifest ships", () => {
-  const sources = { pi: ["kata.ts", "package.json"], "oh-my-pi": ["kata.ts", "package.json"], opencode: ["kata.ts", "package.json"], "claude-code": ["hooks/settings.ts", ".claude-plugin/plugin.json"], codex: ["version.ts", ".codex-plugin/plugin.json"], antigravity: ["hook.ts", "package.json"] };
+  const sources = { pi: ["kata.ts", "package.json"], "oh-my-pi": ["kata.ts", "package.json"], opencode: ["kata.ts", "package.json"], "claude-code": ["hooks/settings.ts", ".claude-plugin/plugin.json"], codex: ["version.ts", ".codex-plugin/plugin.json"], dsh: ["kata.ts", "package.json"], antigravity: ["hook.ts", "package.json"] };
   for (const [plugin, [source, manifest]] of Object.entries(sources)) {
     const reported = readFileSync(path.join(root, "plugins", plugin, source), "utf8").match(/^(?:export )?const PLUGIN_VERSION = "([^"]+)";$/m)?.[1];
     expect({ plugin, reported }).toEqual({ plugin, reported: json(`plugins/${plugin}/${manifest}`).version });
@@ -136,8 +136,52 @@ for (const plugin of ["pi", "oh-my-pi", "opencode"]) {
   });
 }
 
+test("the dsh package is private, loads its built entry and ships its bundle layer", () => {
+  const manifest = json("plugins/dsh/package.json");
+  expect(manifest.name).toBe("@dangerboi/kata-dsh");
+  expect(manifest.type).toBe("module");
+  // dsh installs the plugin from a checkout (`dsh plugin add <folder>` links it): there is no npm package, so nothing publishes it.
+  expect(manifest.private).toBe(true);
+  expect(manifest.publishConfig).toBeUndefined();
+  expect(manifest.scripts.prepack).toBeUndefined();
+  expect(manifest.scripts.build).toContain("--outfile=lib/kata.js");
+  // dsh imports a plugin under Node, which cannot load the TypeScript source from node_modules: the entry is the built file.
+  expect(manifest.main).toBe("./lib/kata.js");
+  expect(manifest.exports["."]).toBe("./lib/kata.js");
+  expect(manifest.dsh.bundle.patch).toBe("./cordis.patch.yml");
+  // dsh's plugin manager (`evaluatePluginCompatibility` in @deepseek-ai/dsh-app-boot) refuses a plugin whose range excludes the running dsh,
+  // at `dsh plugin add` and when the profile boots, prereleases included. The floor is the first dsh the plugin was tested on. The cap stays
+  // below every 0.3.0 release (`<0.3.0-0`: a plain `<0.3.0` admits 0.3.0's alphas) because dsh is alpha and a new minor may break the plugin API: each new dsh minor is retested, and the range widens in
+  // the same change (docs/development.md, Releases). A floor with no cap would let dsh run a plugin nobody tested against it.
+  expect(manifest.engines.dsh).toBe(">=0.2.3-alpha.3 <0.3.0-0");
+  // dsh counts prereleases in the range (`includePrerelease`): the same check, with dsh's own semver, on the versions that matter.
+  const semver = createRequire(import.meta.url)("semver") as { satisfies(version: string, range: string, options: { includePrerelease: boolean }): boolean };
+  const admits = (version: string) => semver.satisfies(version, manifest.engines.dsh, { includePrerelease: true });
+  expect(admits("0.2.3-alpha.4")).toBe(true);
+  expect(admits("0.2.9")).toBe(true);
+  expect(admits("0.2.3-alpha.2")).toBe(false);
+  expect(admits("0.2.2-rc.5")).toBe(false);
+  expect(admits("0.3.0-alpha.1")).toBe(false);
+  expect(admits("0.3.0")).toBe(false);
+  expect(readFileSync(path.join(root, "plugins", "dsh", "cordis.patch.yml"), "utf8")).toContain(`name: '${manifest.name}'`);
+  expect(manifest.dependencies).toBeUndefined();
+});
+
+test("the dsh packages the adapter is typechecked against are pinned exactly at the tested dsh", () => {
+  const dev: Record<string, string> = json("package.json").devDependencies;
+  const dsh = Object.entries(dev).filter(([name]) => name.startsWith("@deepseek-ai/dsh-"));
+  expect(dsh.length).toBeGreaterThan(0);
+  // The `latest` tag of these packages lags the alpha releases, so a range or a tag would typecheck against a dsh nobody ran.
+  const tested = /\| dsh \| [^|]+\| ([^ |]+) \|/.exec(readFileSync(path.join(root, "docs/how-to/install.md"), "utf8"))?.[1];
+  expect(tested).toBeDefined();
+  for (const [name, version] of Object.entries(dev).filter(([name]) => name.startsWith("@deepseek-ai/"))) {
+    expect(version, name).toMatch(/^\d+\.\d+\.\d+(-[\w.]+)?$/);
+    if (name.startsWith("@deepseek-ai/dsh-")) expect(version, name).toBe(tested!);
+  }
+});
+
 test("each distributable keeps its complete local import graph inside its folder", () => {
-  for (const plugin of ["oh-my-pi", "pi", "opencode"]) {
+  for (const plugin of ["oh-my-pi", "pi", "opencode", "dsh"]) {
     const dir = path.join(root, "plugins", plugin);
     const visited = new Set<string>();
     const visit = (file: string) => {

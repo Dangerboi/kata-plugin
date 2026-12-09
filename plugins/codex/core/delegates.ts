@@ -495,7 +495,9 @@ export interface Delegates {
 	// Takes back the records a past run of this lead saved, those not already in memory. A finished one is back at once, for a
 	// later run to resume. An unfinished one comes back as exited and settles in the background, on the lead's queue, so the
 	// caller does not wait for Kata.
-	restore(records: SavedDelegate[], within: Job): void;
+	// `live`: ids of delegates whose runs are still going (a host that loads the plugin again under running children): their records stay
+	// as they were, not exited, so nothing is settled for them.
+	restore(records: SavedDelegate[], within: Job, live?: ReadonlySet<string>): void;
 	// The session is ending: every teammate still idle exits as ended, so the settle that follows hands back what it holds.
 	endTeammates(job: Job): void;
 	settle(job: Job): Promise<void>;
@@ -1645,8 +1647,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			const { report: _report, restore: _restore, error: _error, ...ended } = r;
 			return resumable(r) || owesLine ? [ended] : [];
 		}),
-		restore(records, within) {
-			const back = (r: SavedDelegate): DelegateRecord => ({ ...r, text: "", exited: r.exited ?? "aborted" });
+		restore(records, within, live) {
+			const back = (r: SavedDelegate): DelegateRecord => ({ ...r, text: "", exited: live?.has(r.id) ? r.exited : r.exited ?? "aborted" });
 			// A record an earlier version saved with a `mission` already recorded its run: it is not posted again.
 			const legacy = (r: SavedDelegate): SavedDelegate => {
 				const { mission, ...rest } = r as SavedDelegate & { mission?: { ref: string; workspace: string } };
@@ -1655,7 +1657,9 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			const lost = records.map(legacy).filter(r => !env.store.get(r.id));
 			// Put back without a save of their own: the lead's next save writes what its entries do not already hold.
 			for (const r of lost) if (FINAL.has(r.state)) env.store.put(back(r));
-			const unsettled = lost.filter(r => !FINAL.has(r.state));
+			// A run that is still going is put back as it is, with no settle: its own end comes later.
+			for (const r of lost) if (!FINAL.has(r.state) && live?.has(r.id)) env.store.put(back(r));
+			const unsettled = lost.filter(r => !FINAL.has(r.state) && !live?.has(r.id));
 			if (unsettled.length) void env.serial(async job => {
 				for (const r of unsettled) if (!env.store.get(r.id)) save(job, back(r));
 				await env.drain(job);
