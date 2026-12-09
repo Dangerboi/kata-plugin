@@ -84,11 +84,6 @@ async function planRefusal(core: any, ctx: any, state: any, next: CodexPlan): Pr
 
 // This hook's recipient's inbox poll: the lead's, or the child's under its agent_id.
 const recipientInbox = (state: CodexState) => (state.inboxes ??= {})[agentId ?? "lead"] ??= { polledAt: 0 };
-const inboxChange = (recipient: ReturnType<typeof recipientInbox>, inbox: string) => {
-  if (inbox === (recipient.delivered ?? "")) return "";
-  recipient.delivered = inbox;
-  return inbox || "Kata inbox: empty now; the earlier requests need no action.";
-};
 
 async function promptContext(core: any, ctx: any, state: CodexState, reset = false): Promise<string> {
   if (reset) { forget(state, agentId ?? "lead"); delete recipientInbox(state).delivered; }
@@ -113,13 +108,18 @@ async function updatePlanNotice(state: CodexState): Promise<{ text: string; mark
   return { text: `Kata: update_plan is not enabled in ${reading.file}; plans are not mirrored. Set [tools.update_plan] enabled = true there and restart.`, mark: () => { (state.notices ??= {}).updatePlan = true; } };
 }
 
-async function pollInbox(core: any, ctx: any, state: CodexState): Promise<string> {
+// The inbox change due now, and the mark that it was delivered, which the caller sets in the step that sets the answer carrying it: a hook cut off before that leaves it undelivered.
+type Delivery = { text: string; mark: () => void };
+const nothing: Delivery = { text: "", mark: () => undefined };
+async function pollInbox(core: any, ctx: any, state: CodexState): Promise<Delivery> {
   const recipient = recipientInbox(state);
-  if (Date.now() - recipient.polledAt < inboxIntervalMs()) return "";
+  if (Date.now() - recipient.polledAt < inboxIntervalMs()) return nothing;
   recipient.polledAt = Date.now();
   const { sections } = await core.session.beforePrompt(ctx, { contract: false });
-  if (sections.inbox === undefined) return "";
-  return inboxChange(recipient, sections.inbox || "");
+  if (sections.inbox === undefined) return nothing;
+  const inbox = sections.inbox || "";
+  if (inbox === (recipient.delivered ?? "")) return nothing;
+  return { text: inbox || "Kata inbox: empty now; the earlier requests need no action.", mark: () => { recipient.delivered = inbox; } };
 }
 
 async function run() {
@@ -197,13 +197,20 @@ async function run() {
     if (event.tool_response !== PLAN_UPDATED || agentId) return;
     const next = codexPlan(inputOf.plan);
     if (!next) return;
-    await withCore(event, async (core, ctx, state) => {
+    await withCore(event, async (core, ctx, state, save) => {
+      // The core takes its one-time lines for the lead when it builds the notice, and keeps that in its snapshot: until the answer that carries them is set, a hook cut off
+      // saves the entries as they were before, so the lines come again with the next result.
+      const held = structuredClone(ctx.sessionManager?.getBranch?.() ?? []) as typeof state.entries;
+      atDeadline.save = () => save(held);
       const notice = await core.todo.notice(ctx, phasesOf(next), { applies: true });
-      // Everything slow comes first: what the answer carries is marked as told only after the last wait, in the same step that sets the answer.
-      const inbox = await pollInbox(core, ctx, state);
+      // Every wait comes first: what the answer carries is marked as told only after the last one, in the same step that sets the answer.
       const section = (await core.session.beforePrompt(ctx, { contract: false, inbox: false })).sections.plan;
+      const inbox = await pollInbox(core, ctx, state);
       // The rendered plan, refs included, as a prompt carries it: sent now, so the next prompt has no news.
-      context("PostToolUse", [inbox, notice, planChange(state, "lead", section)].filter(Boolean).join("\n\n"));
+      const plan = planChange(state, "lead", section);
+      inbox.mark();
+      atDeadline.save = () => save();
+      context("PostToolUse", [inbox.text, notice, plan].filter(Boolean).join("\n\n"));
     }, state => { state.plans = next; });
     return;
   }
@@ -265,7 +272,9 @@ async function run() {
       state.stopAttempts = 0;
       state.stopProgressed = true;
       if (bindsOrCloses(event)) await core.tools.idle(hookLeft(name, 2_500));
-      context("PostToolUse", await pollInbox(core, ctx, state));
+      const inbox = await pollInbox(core, ctx, state);
+      inbox.mark();
+      context("PostToolUse", inbox.text);
     });
     return;
   }
@@ -279,7 +288,9 @@ async function run() {
       state.stopProgressed = true;
       // The core adopts a claim and tidies a close in the background; this process saves and ends, so it waits for that.
       if (bindsOrCloses(event)) await core.tools.idle(hookLeft(name, 2_500));
-      context("PostToolUse", await pollInbox(core, ctx, state));
+      const inbox = await pollInbox(core, ctx, state);
+      inbox.mark();
+      context("PostToolUse", inbox.text);
     });
     return;
   }
@@ -318,7 +329,8 @@ async function run() {
       if (signal.aborted && !reminder) return;
       if (reminder) {
         const inbox = await pollInbox(core, ctx, state);
-        output = { decision: "block", reason: [reminder, inbox].filter(Boolean).join("\n\n"), ...(inbox ? { systemMessage: inbox } : {}) };
+        inbox.mark();
+        output = { decision: "block", reason: [reminder, inbox.text].filter(Boolean).join("\n\n"), ...(inbox.text ? { systemMessage: inbox.text } : {}) };
       }
       if (reminder) { state.stopAttempts = (state.stopAttempts ?? 0) + 1; state.reminders = (state.reminders ?? 0) + 1; state.stopProgressed = false; }
       else { state.stopAttempts = 0; state.stopProgressed = true; await core.session.settle(ctx, signal); }
@@ -356,14 +368,18 @@ let decided = false, finished = false;
 const standing = () => output ?? (decided ? undefined : failSafe());
 
 // Prints the standing answer and ends the process once it has been written: an empty write does not wait for earlier output, so the exit waits on the answer's own write.
-async function finish(late: boolean): Promise<void> {
+async function finish(late: boolean, failure?: string): Promise<void> {
   if (finished) return;
   finished = true;
   clearTimeout(timer);
   if (late) {
-    // A save that fails or stalls never keeps the lock: it is given up whatever happened to the save.
-    await Promise.race([(async () => { try { await atDeadline.save?.(); } catch { /* the lock still goes */ } finally { await atDeadline.release?.().catch(() => undefined); } })(), new Promise(resolve => setTimeout(resolve, 250))]);
-    notes.push(`kata-codex: the ${name} hook ran out of time; it tried to save what it had changed, and the Kata work still waiting was left.\n`);
+    // The save is bounded on its own and the lock is given up whatever became of it: a stalled or failed save never keeps it.
+    const within = (job: Promise<unknown> | undefined, ms: number) => Promise.race([(job ?? Promise.resolve()).catch(() => undefined), new Promise(resolve => setTimeout(resolve, ms))]);
+    await within(atDeadline.save?.(), 150);
+    await within(atDeadline.release?.(), 100);
+    notes.push(failure !== undefined
+      ? `kata-codex: the ${name} hook failed: ${failure}; it tried to save what it had changed.\n`
+      : `kata-codex: the ${name} hook ran out of time; it tried to save what it had changed, and the Kata work still waiting was left.\n`);
   }
   const out = render(standing()), err = notes.join("");
   const end = () => { if (out) process.stdout.write(out, () => process.exit(0)); else process.exit(0); };
@@ -372,8 +388,9 @@ async function finish(late: boolean): Promise<void> {
 const timer = setTimeout(() => { void finish(true); }, hookLeft(name, 600));
 
 // An error nobody caught ends the hook the same way a deadline does: with the standing answer, not with a silent exit 1.
-process.on("unhandledRejection", reason => { notes.push(`kata-codex: ${reason instanceof Error ? reason.message : String(reason)}\n`); void finish(true); });
-process.on("uncaughtException", error => { notes.push(`kata-codex: ${error.message}\n`); void finish(true); });
+const described = (value: unknown) => value instanceof Error ? value.message : String(value);
+process.on("unhandledRejection", reason => { void finish(true, described(reason)); });
+process.on("uncaughtException", error => { void finish(true, described(error)); });
 
 await recordHook(name);
 try {

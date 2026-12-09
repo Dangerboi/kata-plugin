@@ -1355,6 +1355,8 @@ test("the Stop reminder counts the session's reminders since the user's last pro
   } finally { f.close(); }
 });
 
+// A folder Codex takes for a repository: its `.git` holds a HEAD.
+const gitRepo = (folder: string) => { mkdirSync(path.join(folder, ".git"), { recursive: true }); writeFileSync(path.join(folder, ".git", "HEAD"), "ref: refs/heads/main\n"); };
 const trusting = (folder: string, rest = "") => `${rest}[projects."${folder}"]\ntrust_level = "trusted"\n`;
 
 test("the update_plan notice stays quiet when a trusted project's own config enables it, names the file that decided, and ignores an untrusted project", { timeout: 60000 }, () => {
@@ -1366,7 +1368,7 @@ test("the update_plan notice stays quiet when a trusted project's own config ena
     const notice = (cwd: string, session: string) => contextOf(hook(f.root, env, { ...E.start(), session_id: session, cwd }).stdout);
     const sub = path.join(f.root, "pkg", "deep"), project = path.join(f.root, ".codex", "config.toml");
     mkdirSync(sub, { recursive: true });
-    mkdirSync(path.join(f.root, ".git"));
+    gitRepo(f.root);
     mkdirSync(path.join(f.root, ".codex"));
     writeFileSync(project, "[tools.update_plan]\nenabled = true\n");
     // Not trusted: Codex skips the project's layers, so its `enabled = true` does not count and the user's config is the file to change.
@@ -1386,7 +1388,7 @@ test("a project config that enables update_plan reads as yes and one that cannot
   try {
     const sub = path.join(dir, "a", "b");
     mkdirSync(sub, { recursive: true });
-    mkdirSync(path.join(dir, ".git"));
+    gitRepo(dir);
     mkdirSync(path.join(dir, "a", ".codex"));
     mkdirSync(path.join(dir, "home"));
     const env = { CODEX_HOME: path.join(dir, "home") }, user = path.join(dir, "home", "config.toml"), layer = path.join(dir, "a", ".codex", "config.toml");
@@ -1547,7 +1549,7 @@ test("the nearest config layer that sets update_plan wins over outer layers and 
   try {
     const sub = path.join(dir, "a", "b");
     mkdirSync(sub, { recursive: true });
-    mkdirSync(path.join(dir, ".git"));
+    gitRepo(dir);
     mkdirSync(path.join(dir, ".codex"));
     mkdirSync(path.join(dir, "a", "b", ".codex"));
     mkdirSync(path.join(dir, "home"));
@@ -1586,7 +1588,7 @@ test("Codex's project trust is exact: a trusted parent does not trust a project,
     const layer = (folder: string, text: string) => { mkdirSync(path.join(folder, ".codex"), { recursive: true }); writeFileSync(path.join(folder, ".codex", "config.toml"), text); return path.join(folder, ".codex", "config.toml"); };
     // A trusted parent folder is not a trusted project.
     const app = path.join(dir, "Code", "app");
-    mkdirSync(path.join(app, ".git"), { recursive: true });
+    gitRepo(app);
     layer(app, on);
     writeFileSync(user, trusting(path.join(dir, "Code")));
     expect(await updatePlanEnabled(env, app)).toEqual({ enabled: "no", file: user });
@@ -1612,6 +1614,32 @@ test("Codex's project trust is exact: a trusted parent does not trust a project,
     expect(await updatePlanEnabled(env, tree)).toEqual({ enabled: "no", file: user });
     writeFileSync(user, trusting(main));
     expect(await updatePlanEnabled(env, tree)).toEqual({ enabled: "yes", file: treeLayer });
+    // A worktree of a repository whose git folder lives apart (`--separate-git-dir`, its `.git` a file): the main checkout's file is read to find it.
+    const apart = path.join(dir, "apart"), apartTree = path.join(dir, "apart-tree");
+    mkdirSync(apart);
+    expect(spawnSync("git", ["init", "-q", `--separate-git-dir=${path.join(apart, ".gitdata")}`, apart], { encoding: "utf8" }).status).toBe(0);
+    const inApart = (...args: string[]) => expect(spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: apart, encoding: "utf8" }).status).toBe(0);
+    inApart("commit", "-q", "--allow-empty", "-m", "x");
+    inApart("worktree", "add", "-q", apartTree);
+    const apartLayer = layer(apartTree, on);
+    expect((await updatePlanEnabled(env, apartTree)).enabled).toBe("no");
+    writeFileSync(user, trusting(apart));
+    expect(await updatePlanEnabled(env, apartTree)).toEqual({ enabled: "yes", file: apartLayer });
+    // A `.git` folder without a HEAD is no project root: the outer repository is, and the layers run down from it.
+    const outer = path.join(dir, "outer"), inner = path.join(outer, "app");
+    mkdirSync(path.join(outer, ".git"), { recursive: true });
+    writeFileSync(path.join(outer, ".git", "HEAD"), "ref: refs/heads/main\n");
+    mkdirSync(path.join(inner, ".git"), { recursive: true });
+    const outerLayer = layer(outer, on);
+    writeFileSync(user, trusting(outer));
+    expect(await updatePlanEnabled(env, inner)).toEqual({ enabled: "yes", file: outerLayer });
+    // A `.git` file that is a link is refused, as a worktree's pointer.
+    const linked = path.join(dir, "linked");
+    mkdirSync(linked);
+    symlinkSync(path.join(tree, ".git"), path.join(linked, ".git"));
+    layer(linked, on);
+    writeFileSync(user, trusting(main));
+    expect((await updatePlanEnabled(env, linked)).enabled).toBe("no");
     // A checkout that only claims to be a worktree of it is not.
     const fake = path.join(dir, "fake");
     mkdirSync(fake);

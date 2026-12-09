@@ -276,7 +276,7 @@ export async function saveState(id: string, state: CodexState, token: string, sn
   });
 }
 
-export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: ReturnType<typeof hostContext>, state: CodexState, save: () => Promise<void>, root: KataCore) => Promise<T>, before?: (state: CodexState) => void): Promise<T> {
+export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: ReturnType<typeof hostContext>, state: CodexState, save: (entries?: SavedEntry[]) => Promise<void>, root: KataCore) => Promise<T>, before?: (state: CodexState) => void): Promise<T> {
   const name = String(event.hook_event_name || "");
   const id = String(event.session_id || "unknown");
   // Wait for the lock as long as the hook can spare: a fan-out of spawns queues behind one another, each holding it for a core call or two.
@@ -318,7 +318,7 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: R
     // A result that needs no session start answers at once; the lead's claim or close does not: the core adopts it in the background, and the hook waits for that.
     const tool = String(event.tool_name || "");
     const fast = name === "PostToolUse" && (tool === "Bash" || tool === "apply_patch" || !!mcpVerb(tool)) && !bindsOrCloses(event);
-    const persist = () => { state.entries = log.entries; return saveState(id, state, token, saved); };
+    const persist = (entries?: SavedEntry[]) => { state.entries = entries ?? log.entries; return saveState(id, state, token, saved); };
     atDeadline.save = persist;
     // A child's start is decided against the lead's plan, so its SubagentStart enters the lead's session first.
     if (agent && name === "SubagentStart") await root.session.start(hostContext({ cwd, id, entries: () => log.entries, ui }), { wait: 1500 }).catch(() => undefined);

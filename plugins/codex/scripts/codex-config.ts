@@ -1,4 +1,4 @@
-import { readFile, realpath, stat } from "node:fs/promises";
+import { lstat, readFile, realpath, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -47,12 +47,16 @@ export function scanUpdatePlan(text: string): UpdatePlan {
   return setting === "true" ? "yes" : setting === "unknown" ? "unknown" : "no";
 }
 
-// The project layers for a session in `cwd`, outermost first: the folders from the project root (the nearest one holding `.git`, a folder or a worktree's file; `cwd` outside a repository) down to `cwd`.
+const exists = (file: string) => stat(file).then(() => true, () => false);
+
+// The project root Codex's layers run down from: the nearest folder holding `.git`, except a `.git` folder without a `HEAD` (that is no repository); `cwd` when there is none.
+// The layers are the folders from there down to `cwd`, outermost first. (Codex's `project_root_markers` setting is not read: only the default `.git`.)
 async function projectFolders(cwd: string): Promise<{ root: string; folders: string[] }> {
   const folders: string[] = [];
   for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {
     folders.push(dir);
-    if (await stat(path.join(dir, ".git")).then(() => true, () => false)) return { root: dir, folders: folders.reverse() };
+    const dotGit = await stat(path.join(dir, ".git")).catch(() => undefined);
+    if (dotGit && (!dotGit.isDirectory() || await exists(path.join(dir, ".git", "HEAD")))) return { root: dir, folders: folders.reverse() };
     if (path.dirname(dir) === dir) { const here = path.resolve(cwd); return { root: here, folders: [here] }; }
   }
 }
@@ -60,28 +64,45 @@ async function projectFolders(cwd: string): Promise<{ root: string; folders: str
 const realPath = (folder: string) => realpath(folder).catch(() => folder);
 // The spellings Codex looks a folder up by: its canonical path, then the path as written.
 async function keysOf(folder: string): Promise<string[]> { const real = await realPath(folder); return real === folder ? [real] : [real, folder]; }
-const smallFile = async (file: string): Promise<string | undefined> => {
-  const info = await stat(file).catch(() => undefined);
+// A small regular file that is not a link, as Codex reads its git metadata.
+const metadataFile = async (file: string): Promise<string | undefined> => {
+  const info = await lstat(file).catch(() => undefined);
   return info?.isFile() && info.size <= 64 * 1024 ? readFile(file, "utf8").catch(() => undefined) : undefined;
 };
-
-// The root of the main repository when `root` is a linked worktree of it, as Codex resolves it from the checkout's `.git` file: the file names a `worktrees/<name>` folder of the main
-// repository's git folder, whose `gitdir` points back at this checkout and whose `commondir` is that git folder. A folder `.git` is its own repository root. Undefined when it cannot be proven.
-async function repositoryRoot(root: string): Promise<string | undefined> {
-  const dotGit = path.join(root, ".git"), info = await stat(dotGit).catch(() => undefined);
-  if (!info) return undefined;
-  if (info.isDirectory()) return root;
-  const target = /^gitdir:\s*(.+)$/m.exec((await smallFile(dotGit))?.trim() ?? "")?.[1]?.trim();
+// The folder a `.git` file points to (`gitdir: <path>` at the start of the file, relative to the file's folder), when it is a real folder and not a link.
+async function gitdirOf(dotGitFile: string): Promise<string | undefined> {
+  const target = /^gitdir:\s*([^\r\n]+)/.exec((await metadataFile(dotGitFile))?.trim() ?? "")?.[1]?.trim();
   if (!target) return undefined;
-  const gitDir = path.resolve(root, target), canonical = await realPath(gitDir);
+  const folder = path.resolve(path.dirname(dotGitFile), target);
+  return (await lstat(folder).catch(() => undefined))?.isDirectory() ? folder : undefined;
+}
+
+// The root of the main repository for a session in `cwd`, as Codex resolves it for trust: the nearest checkout (a `.git` file, or a `.git` folder holding a `HEAD`) is its own root when
+// its `.git` is a folder; when it is a file, the checkout must be a linked worktree: the file names a `worktrees/<name>` folder of the main git folder, whose `gitdir` points back at this
+// checkout and whose `commondir` is that git folder, and the main checkout's own `.git` (a folder, or a file naming that git folder, as `--separate-git-dir` makes) must be it.
+// Undefined when it cannot be proven.
+async function repositoryRoot(cwd: string): Promise<string | undefined> {
+  let checkout: string | undefined;
+  for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {
+    const dotGit = await stat(path.join(dir, ".git")).catch(() => undefined);
+    if (dotGit && (!dotGit.isDirectory() || await exists(path.join(dir, ".git", "HEAD")))) { checkout = dir; break; }
+    if (path.dirname(dir) === dir) return undefined;
+  }
+  const dotGit = path.join(checkout, ".git");
+  if ((await stat(dotGit)).isDirectory()) return checkout;
+  const gitDir = await gitdirOf(dotGit);
+  if (!gitDir) return undefined;
+  const canonical = await realPath(gitDir);
   if (path.basename(path.dirname(canonical)) !== "worktrees") return undefined;
-  const back = (await smallFile(path.join(canonical, "gitdir")))?.trim(), common = (await smallFile(path.join(canonical, "commondir")))?.trim();
-  if (!back || !common || path.basename(back) !== ".git") return undefined;
-  if (await realPath(path.dirname(path.resolve(canonical, back))) !== await realPath(root)) return undefined;
   const commonDir = path.dirname(path.dirname(canonical));
+  const back = (await metadataFile(path.join(canonical, "gitdir")))?.trim(), common = (await metadataFile(path.join(canonical, "commondir")))?.trim();
+  if (!back || !common || path.basename(back) !== ".git") return undefined;
+  if (await realPath(path.dirname(path.resolve(canonical, back))) !== await realPath(checkout)) return undefined;
   if (await realPath(path.resolve(canonical, common)) !== commonDir) return undefined;
   const main = path.dirname(path.dirname(path.dirname(gitDir)));
-  return await realPath(path.join(main, ".git")) === commonDir ? main : undefined;
+  const mainDotGit = path.join(main, ".git"), mainInfo = await stat(mainDotGit).catch(() => undefined);
+  const mainGitDir = mainInfo?.isDirectory() ? mainDotGit : mainInfo ? await gitdirOf(mainDotGit) : undefined;
+  return mainGitDir && await realPath(mainGitDir) === commonDir ? main : undefined;
 }
 
 // What the user's config says of each project, by the path as written: `[projects."<path>"]` with `trust_level` (also the dotted and inline spellings). A later entry for
@@ -125,7 +146,7 @@ export async function updatePlanEnabled(env: NodeJS.ProcessEnv = process.env, cw
   catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") apply("unknown", user); }
   if (!cwd) return result;
   const trust = projectTrust(userText ?? ""), { root, folders } = await projectFolders(cwd);
-  const shared = [...await keysOf(root), ...await keysOf(await repositoryRoot(root) ?? root)];
+  const shared = [...await keysOf(root), ...await keysOf(await repositoryRoot(cwd) ?? root)];
   const home = await realPath(codexHome(env));
   for (const folder of folders) {
     const layer = path.join(folder, ".codex");
