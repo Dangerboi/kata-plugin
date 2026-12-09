@@ -4,6 +4,12 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 ## [Unreleased]
 
+### Changed
+
+#### Status
+
+- `/kata status` recognises Kata's hook installed without the contract (`kata agent-hook install opencode --contract=false`), which leaves OpenCode with no contract and no inbox: the contract and requests lines show `attention only (user)` or `attention only (project)` with the fix, `run kata agent-hook install opencode`.
+
 ## [2.6.0] - 2026-12-08
 
 ### Added
