@@ -202,6 +202,8 @@ kata agent-hook install codex
 
 Enable Codex's native plan tool with `[tools.update_plan] enabled = true`, then trust the plugin's hooks in `/hooks`; plugin hooks need no `[features]` entry. Check the install with the status command from the [plugin reference](../reference/codex.md#status).
 
+Install Kata's hook without `--contract=false`: on Kata 0.26.0 or later that option installs attention only, which leaves Codex with no contract, and the status script shows `attention only (user) — run kata agent-hook install codex`.
+
 To update, refresh the marketplace, install the plugin again, and rerun Kata's hook installer (Kata 0.26.0 changed the SessionEnd timeout to 3 s, so rerun it after upgrading Kata too):
 
 ```sh
@@ -252,4 +254,4 @@ agy plugin install /path/to/kata-plugin/plugins/antigravity
 kata agent-hook install antigravity
 ```
 
-Kata's hook supplies the contract and starts session attention; the plugin supplies the plan, the inbox and delegate binding (see the [reference](../reference/antigravity.md) and [Use with Kata agent hooks](use-with-kata-agent-hooks.md#antigravity)). It stores state under `PLUGIN_DATA`, which agy sets for an installed plugin (a hook run by hand uses `${XDG_STATE_HOME:-~/.local/state}/kata-antigravity`). Reinstall from the updated checkout after upgrading the plugin, and rerun `kata agent-hook install antigravity` after upgrading Kata.
+Kata's hook supplies the contract and starts session attention; the plugin supplies the plan, the inbox and delegate binding (see the [reference](../reference/antigravity.md) and [Use with Kata agent hooks](use-with-kata-agent-hooks.md#antigravity)). Install it without `--contract=false`: on Kata 0.26.0 or later that option installs attention only, and the plugin supplies no contract in its place. It stores state under `PLUGIN_DATA`, which agy sets for an installed plugin (a hook run by hand uses `${XDG_STATE_HOME:-~/.local/state}/kata-antigravity`). Reinstall from the updated checkout after upgrading the plugin, and rerun `kata agent-hook install antigravity` after upgrading Kata.

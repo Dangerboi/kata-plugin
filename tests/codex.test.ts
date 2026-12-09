@@ -731,6 +731,15 @@ test("status with everything set shows the resolved state directory and the last
   } finally { f.close(); }
 });
 
+test("status reads Kata's hook installed without the contract as attention only, with the install that adds the contract", () => {
+  const f = statusFixture({ contract: false });
+  try {
+    const out = f.status();
+    expect(out).toMatch(/^contract hook +attention only \(user\) — run kata agent-hook install codex$/m);
+    expect(out).toMatch(/^attention hook +kata hook \(user\)$/m);
+  } finally { f.close(); }
+});
+
 test("status finds the data folder Codex made for the plugin, or takes --data", () => {
   const f = statusFixture();
   try {

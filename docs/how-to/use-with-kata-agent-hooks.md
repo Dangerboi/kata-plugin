@@ -43,6 +43,8 @@ kata agent-hook install codex
 
 The Codex plugin supplies plan, delegate tracking and the inbox. Kata's hook supplies the contract and session attention.
 
+Do not add `--contract=false` here. On Kata 0.26.0 or later it installs attention only, and the Codex plugin never supplies the contract, so Codex gets none. The status script's `contract hook` row then shows `attention only (user) — run kata agent-hook install codex` (or `(project)`); run that command to add the contract.
+
 ## dsh
 
 Kata has no dsh harness, so there is nothing to install. The dsh plugin supplies the contract and the inbox, and for a `KATA_REF` session it calls `kata agent-hook attention-native pi start|end` itself, as the omp plugin does: Kata refuses a harness name it does not know, and with `--session` given the name only selects payload parsing and the session token. `/kata status` shows the attention the plugin wrote. Do not install another session-attention writer for the same issue alongside it. Not checked: a native pi that dsh starts with the same `KATA_REF` holds its own session token, so it may write attention for the issue too.
@@ -96,3 +98,5 @@ kata agent-hook install antigravity
 ```
 
 Required, with Kata 0.25.0 or later: the plugin injects no contract. When the hook is missing, the lead's first plan step says so (`Kata's contract hook for Antigravity is missing: …`), once per conversation (a recheck shows it again only when its line differs from the last one shown, for example after Kata's hook state changed). Kata's hook supplies the contract and starts session attention; the plugin injects the plan, the inbox and a subagent's assignment through `PreInvocation`, and binds subagents to plan items, so nothing needs configuring on the plugin side. Session attention ends only through the Kata launcher's `EXIT` trap (`kata attention-hook end`), and SessionStart does not fire when a conversation is resumed with `--conversation`, so a resume starts attention only when agy is started through the launcher. Rerun `kata agent-hook install antigravity` after upgrading Kata. See the [Antigravity reference](../reference/antigravity.md) and the [install steps](install.md#antigravity).
+
+Do not add `--contract=false` here either: it installs attention only, the plugin supplies no contract in its place, and the first plan step then reports the hook missing as `attention only (user) — run kata agent-hook install antigravity`.

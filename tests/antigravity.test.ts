@@ -678,6 +678,16 @@ test("the lead is told once, at its first event, that Kata's contract hook is mi
   });
 });
 
+test("Kata's hook installed without the contract counts as missing, and the notice names the install that adds it", async () => {
+  const c = conversation();
+  const attentionOnly = `printf '{"harnesses":[{"harness":"antigravity","configured":{"contract":false,"attention_start":true,"attention_end":false}}]}'\nexit 0`;
+  await withKata(wrapKata("hook-attention-only.sh", "agent-hook", attentionOnly), async () => {
+    await c.event("SessionStart");
+    expect(injected(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 })))
+      .toContain("Kata's contract hook for Antigravity is missing: attention only (user) — run kata agent-hook install antigravity.");
+  });
+});
+
 test("a status Kata could not give is no missing hook and is read again later", async () => {
   const c = conversation();
   await withKata(wrapKata("hook-broken.sh", "agent-hook", "echo not json\nexit 0"), async () => {

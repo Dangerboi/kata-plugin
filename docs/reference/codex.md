@@ -65,7 +65,7 @@ A subagent's Kata MCP write is refused, like its `Bash`, when the hook itself fa
 
 An allow from a hook does not lift Codex's sandbox: a rewritten command still runs inside it.
 
-Codex's native `kata agent-hook install codex` hook supplies the contract and session attention. The plugin adds plan, delegate and inbox context. When `KATA_INBOX_USER` is unset and Kata confirms the actor, the shared core derives a session inbox; the plugin passes that address to bare `kata inbox` commands and delegates. An explicit `KATA_INBOX_USER` takes precedence.
+Codex's native `kata agent-hook install codex` hook supplies the contract and session attention. The plugin adds plan, delegate and inbox context, never the contract: `kata agent-hook install codex --contract=false` (Kata 0.26.0 or later) installs attention only and leaves Codex with no contract. When `KATA_INBOX_USER` is unset and Kata confirms the actor, the shared core derives a session inbox; the plugin passes that address to bare `kata inbox` commands and delegates. An explicit `KATA_INBOX_USER` takes precedence.
 
 ## Time and the session lock
 
@@ -90,7 +90,7 @@ It prints one row per check, with the fix beside a failing one:
 | `kata-codex` | The plugin version. |
 | `bun` | The running Bun, against 1.4. |
 | `kata` | The Kata version, against the minimum the plugin needs. |
-| `contract hook`, `attention hook` | Whether Kata's hook supplies each (`kata hook (user)` or `(project)`), or `none — run kata agent-hook install codex`. |
+| `contract hook`, `attention hook` | Whether Kata's hook supplies each (`kata hook (user)` or `(project)`), `attention only (user)` or `(project)` with `— run kata agent-hook install codex` on the contract row when Kata's hook was installed with `--contract=false`, or `none — run kata agent-hook install codex`. |
 | `update_plan` | `yes`, `no` with the line to set, or `unknown` when a `config.toml` can't be read or a profile may set it, each with the file that decided it (the user's `config.toml` when nothing sets it). It reads the user's `config.toml` and, for each folder, from the repository root down to the current one, whose `.codex` layer Codex trusts, each `.codex/config.toml`. Codex decides trust per layer by exact paths only: the first of the layer's own folder, the project root and, in a linked worktree, the main repository's root that the user config has a `[projects."<path>"]` entry for decides (`trust_level = "trusted"` loads the layer, anything else skips it), so a trusted parent folder does not trust a project (a `.git` folder without a `HEAD` is no project root, and a linked worktree is proven to belong to its main repository, whose `.git` may be a folder or a `gitdir:` file, before its trust counts; links are refused). Trust from a `-c` override, from system or managed configuration layers, and a changed `project_root_markers` are not read, so the status may then say `no` or `unknown`; the nearest layer that sets `enabled` wins (a project's `false` beats the user's `true`), and a `-c` on the command line is not seen. |
 | `state` | The data folder in use and how many session files it holds. |
 | `warnings`, `local plan` | The newest session of the current folder: its undelivered warnings, and whether its plan is local and waits to replay into Kata. |
