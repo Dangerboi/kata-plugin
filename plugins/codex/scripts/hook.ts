@@ -1,4 +1,4 @@
-import { assistantMessage, codexSpawnText, PLAN_UPDATED, inboxIntervalMs, outgoing, recordHook, withCore, type CodexEvent, type CodexPlan, type CodexCall, type CodexState } from "./codex-runtime";
+import { assistantMessage, codexSpawnText, PLAN_UPDATED, inboxIntervalMs, outgoing, planChange, changed, forget, recordHook, withCore, type CodexEvent, type CodexPlan, type CodexCall, type CodexState } from "./codex-runtime";
 import { todoRules } from "./codex-wording";
 import { configPath, updatePlanEnabled } from "./codex-config";
 import { Refusal, teammateFor } from "../core/delegates";
@@ -57,7 +57,9 @@ const codexPlan = (value: unknown): CodexPlan | undefined => {
   if (!Array.isArray(value) || value.some(item => !item || typeof item.step !== "string" || !["pending", "in_progress", "completed"].includes(item.status))) return undefined;
   return [{ name: "Tasks", tasks: value.map(item => ({ content: item.step.trim(), status: item.status })) }];
 };
-const viewPlan = (result: any): string => JSON.stringify(result?.details?.kata || {});
+
+// The sources that mean the model's context was reset: what it held is no longer there.
+const RESET_SOURCES = ["compact", "clear", "resume"];
 
 async function planRefusal(core: any, ctx: any, state: any, next: CodexPlan): Promise<string | undefined> {
   const seen = new Set<string>();
@@ -80,15 +82,17 @@ const inboxChange = (recipient: ReturnType<typeof recipientInbox>, inbox: string
   return inbox || "Kata inbox: empty now; the earlier requests need no action.";
 };
 
-async function promptContext(core: any, ctx: any, state: CodexState): Promise<string> {
+async function promptContext(core: any, ctx: any, state: CodexState, reset = false): Promise<string> {
+  if (reset) { forget(state, agentId ?? "lead"); delete recipientInbox(state).delivered; }
   const { sections } = await core.session.beforePrompt(ctx, { contract: false });
   const recipient = recipientInbox(state);
   recipient.polledAt = Date.now();
   const inbox = sections.inbox || "";
   if (inbox) recipient.delivered = inbox;
   // A subagent gets its assignment and inbox only: the plan and its update_plan rules are the lead's, and the hook refuses a subagent's update_plan.
-  if (agentId) return [sections.assignment, inbox].filter(Boolean).join("\n\n");
-  return [sections.contract, sections.assignment, inbox, todoRules(true), sections.plan, sections.todo].filter(Boolean).join("\n\n");
+  const assignment = changed(state, agentId ?? "lead", "assignment", sections.assignment || "");
+  if (agentId) return [assignment, inbox].filter(Boolean).join("\n\n");
+  return [sections.contract, assignment, inbox, changed(state, agentId ?? "lead", "rules", todoRules(true)), planChange(state, agentId ?? "lead", sections.plan), sections.todo].filter(Boolean).join("\n\n");
 }
 
 // Without [tools.update_plan] enabled the lead's plan is never mirrored; say so once per session. A delegate is never told.
@@ -143,7 +147,8 @@ async function run() {
         // Each hook is its own process, so the spawn's check reserved nothing here: the start decides from the call's text.
         await root.delegates.start({ id: agentId, sessionId: agentId, leadSessionId: rootId, text: call?.text ?? "", agent: typeof event.agent_type === "string" ? event.agent_type : undefined, untracked: !call }, NO_JOB);
       }
-      context("SubagentStart", await promptContext(core, ctx, state));
+      // A subagent's thread starts here: it holds nothing yet.
+      context("SubagentStart", await promptContext(core, ctx, state, true));
     });
     return;
   }
@@ -178,7 +183,9 @@ async function run() {
     await withCore(event, async (core, ctx, state) => {
       const notice = await core.todo.notice(ctx, phasesOf(next), { applies: true });
       state.plans = next;
-      context("PostToolUse", [await pollInbox(core, ctx, state), notice, `Current Kata plan:\n${viewPlan(await core.todo.apply(ctx, "view", {}, NO_JOB, true))}`].filter(Boolean).join("\n\n"));
+      // The rendered plan, refs included, as a prompt carries it: sent now, so the next prompt has no news.
+      const plan = planChange(state, "lead", (await core.session.beforePrompt(ctx, { contract: false, inbox: false })).sections.plan);
+      context("PostToolUse", [await pollInbox(core, ctx, state), notice, plan].filter(Boolean).join("\n\n"));
     });
     return;
   }
@@ -226,7 +233,8 @@ async function run() {
   if (name === "UserPromptSubmit" || name === "SessionStart") {
     await withCore(event, async (core, ctx, state) => {
       if (!agentId) { state.stopAttempts = 0; state.stopProgressed = true; }
-      context(name, [await promptContext(core, ctx, state), name === "SessionStart" ? await updatePlanNotice(state) : ""].filter(Boolean).join("\n\n"));
+      const reset = name === "SessionStart" && RESET_SOURCES.includes(String(event.source));
+      context(name, [await promptContext(core, ctx, state, reset), name === "SessionStart" ? await updatePlanNotice(state) : ""].filter(Boolean).join("\n\n"));
     });
     return;
   }

@@ -1,7 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { realKata } from "./kata-fixture";
 import { scanUpdatePlan, updatePlanEnabled } from "../plugins/codex/scripts/codex-config";
-import { assistantMessage, codexSpawnText, inboxIntervalMs, PLAN_UPDATED } from "../plugins/codex/scripts/codex-runtime";
+import { assistantMessage, changed, codexSpawnText, inboxIntervalMs, PLAN_UPDATED, planChange } from "../plugins/codex/scripts/codex-runtime";
 import { fixturePath, payload, rolloutLine, schemaOf } from "./codex-fixtures";
 import { validate } from "./json-schema";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -513,7 +513,7 @@ test("Codex hooks mirror accepted plans and bind a real Kata task", { timeout: 3
   const state = JSON.parse(readFileSync(path.join(data, "session", "real-codex.json"), "utf8"));
   expect(state.plans[0].tasks).toHaveLength(2);
   const context = JSON.parse(post.stdout).hookSpecificOutput.additionalContext;
-  const ref = JSON.parse(context.split("Current Kata plan:\n")[1]).phases[0].tasks[0].ref;
+  const ref = /\((codextest#[a-z0-9]+)\)/.exec(context)![1]!;
   expect(ref).toContain("codextest#");
   const taskName = ref.replace(/[^a-z0-9]/g, "_");
   run(E.spawnPre({ tool_use_id: "call-1", tool_input: { task_name: taskName, message: "gAAAAA…" } }));
@@ -773,4 +773,80 @@ test("status shows the folder's undelivered warnings and a local plan waiting to
     writeFileSync(file, saved("/elsewhere", true, [{ message: "Not this folder.", at: 1 }]));
     expect(f.status()).not.toMatch(/^warnings|^local plan/m);
   } finally { f.close(); }
+});
+
+const contextOf = (stdout: string): string => stdout ? JSON.parse(stdout).hookSpecificOutput?.additionalContext ?? "" : "";
+
+test("Codex sends the rules and plan once, then only what changed", { timeout: 30000 }, () => {
+  const f = planFixture("told-lead");
+  try {
+    const first = contextOf(f.run(E.start()).stdout);
+    expect(first).toContain("Your update_plan list is mirrored into Kata");
+    expect(first).toContain("Count the files (demo#ab12)");
+    // The first prompt of the same session holds nothing new.
+    expect(f.run(E.prompt({ prompt: "Continue" })).stdout).toBe("");
+    expect(f.run(E.prompt({ prompt: "Again" })).stdout).toBe("");
+    expect(f.run(E.start()).stdout).toBe("");
+  } finally { f.close(); }
+});
+
+test("Codex sends the rules and plan again after a context reset, and not after a fresh start", { timeout: 30000 }, () => {
+  const f = planFixture("reset-lead");
+  try {
+    f.run(E.start());
+    for (const source of ["resume", "clear", "compact"]) {
+      const again = contextOf(f.run(E.start({ source })).stdout);
+      expect(again, source).toContain("Your update_plan list is mirrored into Kata");
+      expect(again, source).toContain("Count the files (demo#ab12)");
+      expect(f.run(E.prompt({ prompt: "Continue" })).stdout, source).toBe("");
+    }
+    expect(f.run(E.resume()).stdout).not.toBe("");
+    expect(f.run(E.start({ source: "startup" })).stdout).toBe("");
+  } finally { f.close(); }
+});
+
+test("Codex's subagent holds its assignment from SubagentStart and hears it again only when its thread restarts", { timeout: 30000 }, () => {
+  const f = planFixture("told-delegate-lead");
+  try {
+    f.spawn("call-a", "demo_ab12");
+    expect(contextOf(f.start("child-a", "/root/demo_ab12").stdout)).toContain("demo#ab12");
+    expect(f.run(E.prompt({ agent_id: "child-a", prompt: "Go on" })).stdout).toBe("");
+    expect(f.run(E.prompt({ agent_id: "child-a", prompt: "Go on" })).stdout).toBe("");
+    expect(contextOf(f.run(E.subStart({ agent_id: "child-a", transcript_path: path.join(f.root, "rollout-child-a.jsonl") })).stdout)).toContain("demo#ab12");
+  } finally { f.close(); }
+});
+
+test("a plan the core reports empty clears what the model holds once; one it has not read yet changes nothing", () => {
+  const state: any = { entries: [], plans: [], delegates: [], calls: [] };
+  expect(planChange(state, "lead", "Current plan (refs in parentheses):\nTasks:\n  [ ] A (demo#ab12)")).toContain("demo#ab12");
+  expect(planChange(state, "lead", undefined)).toBe("");
+  expect(planChange(state, "lead", "")).toBe("The current Kata plan has been cleared; earlier plan messages no longer apply.");
+  expect(planChange(state, "lead", "")).toBe("");
+  expect(planChange(state, "child", "")).toBe("");
+  expect(changed(state, "lead", "rules", "rules")).toBe("rules");
+  expect(changed(state, "lead", "rules", "rules")).toBe("");
+  expect(changed(state, "child", "rules", "rules")).toBe("rules");
+});
+
+test("Codex carries the rendered plan after an accepted update_plan, and again after a close made in Kata", { timeout: 40000 }, async () => {
+  const root = real.cwd, data = path.join(real.scratch, "plugin-told");
+  const env = { ...real.env, PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: real.binary };
+  const run = (event: Record<string, unknown>) => hook(root, env, { ...event, session_id: "told-real", cwd: root });
+  const plan = [{ step: "Count the files", status: "in_progress" }, { step: "Write the docs", status: "pending" }];
+  const call = { tool_input: { plan }, tool_use_id: "exec-1" };
+  run(E.start());
+  run(E.planPre(call));
+  const post = contextOf(run(E.planPost(call)).stdout);
+  // The same rendered section a prompt carries, refs included, and no raw JSON.
+  expect(post).toContain("Current plan (refs in parentheses):");
+  expect(post).not.toContain('"phases"');
+  const ref = /Count the files \((codextest#[a-z0-9]+)\)/.exec(post)![1]!;
+  expect(run(E.prompt({ prompt: "Continue" })).stdout).toBe("");
+  const closed = await real.run(["close", ref, "--done", "--message", "Counted the files and checked the total by hand here.", "--test", "true"], root, undefined, env);
+  expect(closed.code).toBe(0);
+  const command = `kata close ${ref} --done --message 'x'`;
+  run(E.bashPre({ tool_use_id: "exec-2", tool_input: { command } }));
+  run(E.bashPost({ tool_use_id: "exec-2", tool_input: { command }, tool_response: closed.stdout }));
+  expect(contextOf(run(E.prompt({ prompt: "Continue" })).stdout)).toContain(`[x] Count the files (${ref})`);
+  expect(run(E.prompt({ prompt: "Continue" })).stdout).toBe("");
 });

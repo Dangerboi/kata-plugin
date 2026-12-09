@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createKataCore, type KataCore } from "../core/kata-core";
@@ -15,6 +16,8 @@ export type CodexCall = { agentPath: string; text: string; ref?: string };
 export type CodexState = {
   entries: SavedEntry[]; plans: CodexPlan; delegates: DelegateRecord[]; calls: CodexCall[]; stopAttempts?: number; stopProgressed?: boolean;
   inboxes?: Record<string, { polledAt: number; delivered?: string }>;
+  // What each recipient (`lead`, or a delegate's agent_id) already holds in its context, as hashes of the sections last sent.
+  told?: Record<string, { rules?: string; plan?: string; assignment?: string }>;
   // Notices the lead was told once in this session.
   notices?: { updatePlan?: boolean };
   // The core's warnings for the user, newest last (at most 10, one per message); `delivered` ones have gone out in a hook's systemMessage.
@@ -32,6 +35,27 @@ export function codexSpawnText(taskName: string): string {
 
 // What Codex 0.174.0 answers an accepted update_plan with; the mirror runs only on it.
 export const PLAN_UPDATED = "Plan updated";
+
+// A section the recipient already holds is not sent again: only the text that differs from what was last sent goes out.
+const digest = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 16);
+const toldOf = (state: CodexState, recipient: string) => (state.told ??= {})[recipient] ??= {};
+export function changed(state: CodexState, recipient: string, key: "rules" | "plan" | "assignment", text: string): string {
+  const told = toldOf(state, recipient);
+  if (!text || told[key] === digest(text)) return "";
+  told[key] = digest(text);
+  return text;
+}
+// The plan section, known only when the core has read the plan: a known empty plan clears what the model holds.
+export function planChange(state: CodexState, recipient: string, plan: string | undefined): string {
+  if (plan === undefined) return "";
+  if (plan) return changed(state, recipient, "plan", plan);
+  const told = toldOf(state, recipient);
+  if (told.plan === undefined || told.plan === digest("")) { told.plan = digest(""); return ""; }
+  told.plan = digest("");
+  return "The current Kata plan has been cleared; earlier plan messages no longer apply.";
+}
+// The recipient's context was reset or never existed: it holds nothing.
+export const forget = (state: CodexState, recipient: string) => { delete (state.told ??= {})[recipient]; };
 
 export const assistantMessage = (text: string): { role: "assistant"; content: string }[] => text.trim() ? [{ role: "assistant", content: text }] : [];
 
