@@ -29,8 +29,8 @@ export const WORDING: ToolWording = {
 	},
 };
 
-// Codex encrypts the spawn's message, so only its task_name can name a plan item.
-const DELEGATE = "- Delegate: put the work in the list and set the spawn's `task_name` to its item's ref with every character other than a lowercase letter or digit written as `_` (`kata-plugin#ab12` becomes `kata_plugin_ab12`), else the subagent is untracked. The spawn's message is encrypted and never read.";
+// Codex encrypts the spawn's message, so only its task_name can name a plan item, or name a new one.
+const DELEGATE = "- Delegate: put the work in the list and set the spawn's `task_name` to its item's ref with every character other than a lowercase letter or digit written as `_` (`kata-plugin#ab12` becomes `kata_plugin_ab12`). Any other `task_name` becomes a new plan item of that name for the subagent. The spawn's message is encrypted and never read.";
 
 // What update_plan does in Kata, which Codex's own description of the tool cannot say: the rules nothing refuses, and the commands the
 // tool cannot carry (it has no done, drop or ref). It goes into the prompt after Kata's contract. A subagent's list is the lead's: it has none.

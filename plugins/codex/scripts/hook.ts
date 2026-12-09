@@ -1,4 +1,4 @@
-import { assistantMessage, codexSpawnText, PLAN_UPDATED, inboxIntervalMs, outgoing, planChange, changed, forget, recordHook, withCore, type CodexEvent, type CodexPlan, type CodexCall, type CodexState } from "./codex-runtime";
+import { assistantMessage, codexSpawnText, SPAWN_PHASE, trackFreeSpawns, PLAN_UPDATED, inboxIntervalMs, outgoing, planChange, changed, forget, recordHook, withCore, type CodexEvent, type CodexPlan, type CodexCall, type CodexState } from "./codex-runtime";
 import { todoRules } from "./codex-wording";
 import { configPath, updatePlanEnabled } from "./codex-config";
 import { Refusal, teammateFor } from "../core/delegates";
@@ -121,7 +121,8 @@ async function run() {
       const agentPath = leadSpawnPath(taskName);
       const plan = (await core.todo.apply(ctx, "view", {}, NO_JOB, true))?.details?.kata;
       const matches = (plan && "phases" in plan ? plan.phases : []).flatMap((phase: any) => phase.tasks || []).some((item: any) => typeof item.ref === "string" && item.ref.replace(/[^a-z0-9]/g, "_") === taskName);
-      const text = matches ? codexSpawnText(taskName) : "";
+      // A name that names no item becomes a `Kata task:` line, which the core turns into an item of that title when the child starts.
+      const text = matches ? codexSpawnText(taskName) : trackFreeSpawns() ? `Kata task: ${taskName}` : "";
       await root.tools.call(ctx, { startsChild: true });
       let ref: string | undefined;
       try { ref = (await root.delegates.check([text], callId, undefined, NO_JOB))[0]?.ref; }
@@ -145,7 +146,7 @@ async function run() {
       if (call) state.calls = state.calls.filter((item: CodexCall) => item !== call);
       if (!state.delegates.some(record => record.id === agentId)) {
         // Each hook is its own process, so the spawn's check reserved nothing here: the start decides from the call's text.
-        await root.delegates.start({ id: agentId, sessionId: agentId, leadSessionId: rootId, text: call?.text ?? "", agent: typeof event.agent_type === "string" ? event.agent_type : undefined, untracked: !call }, NO_JOB);
+        await root.delegates.start({ id: agentId, sessionId: agentId, leadSessionId: rootId, text: call?.text ?? "", itemPhase: SPAWN_PHASE, agent: typeof event.agent_type === "string" ? event.agent_type : undefined, untracked: !call }, NO_JOB);
       }
       // A subagent's thread starts here: it holds nothing yet.
       context("SubagentStart", await promptContext(core, ctx, state, true));
