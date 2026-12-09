@@ -2,7 +2,7 @@
 type: Guide
 title: Use the plugins with Kata agent hooks
 description: Which hosts need Kata's agent hooks alongside the plugin, the command for each, and how inbox delivery is shared between the hook and the plugin.
-generated: { by: claude-code/claude-fable-5-2, at: "2026-12-04T07:40:38Z" }
+generated: { by: codex/gpt-6, at: "2026-12-08T21:54:53Z" }
 ---
 
 # Use with Kata agent hooks
@@ -16,6 +16,7 @@ Kata's hooks add the contract, the inbox and session attention, except on Claude
 | OpenCode | Required | `kata agent-hook install opencode` |
 | Claude Code | Required unless the plugin's `contract` option is on, which replaces the contract and has the plugin write session attention itself unless Kata's attention hooks are installed; the inbox is always the plugin's | `kata agent setup claude` |
 | Codex | Required for contract and session attention; the plugin supplies the inbox | `kata agent-hook install codex` |
+| dsh | None; the plugin supplies the contract and inbox and writes attention itself | |
 
 Run `/kata status` after the install to check it worked; Codex checks with the bundled [`scripts/status.ts`](../reference/codex.md#status). Where the plugin leaves the contract to Kata, its contract line carries the hook: `kata hook (user)` or `kata hook (project)` when the hook is installed, `none — run <command>` when it is not, `unknown — <reason>` when Kata could not say. OpenCode and Codex always show it, oh-my-pi never does, and pi and Claude Code show it only while they leave the contract to Kata ([pi](../reference/pi.md), [Claude Code](../reference/claude-code.md#display)).
 
@@ -40,6 +41,10 @@ kata agent-hook install codex
 ```
 
 The Codex plugin supplies plan, delegate tracking and the inbox. Kata's hook supplies the contract and session attention.
+
+## dsh
+
+Kata has no dsh harness, so there is nothing to install. The dsh plugin supplies the contract and the inbox, and for a `KATA_REF` session it calls `kata agent-hook attention-native pi start|end` itself, as the omp plugin does: Kata refuses a harness name it does not know, and with `--session` given the name only selects payload parsing and the session token. `/kata status` shows the attention the plugin wrote. Do not install another session-attention writer for the same issue alongside it. Not checked: a native pi that dsh starts with the same `KATA_REF` holds its own session token, so it may write attention for the issue too.
 
 ## Pi
 

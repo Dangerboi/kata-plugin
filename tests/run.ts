@@ -120,7 +120,7 @@ async function runOne(command: string[]): Promise<number> {
 
 // Every file that takes over about 15 s on CI, slowest first (CI times with 4 workers per job), so the pool's last jobs
 // are short; the rest follow alphabetically. A slow file left out lands at the end and stretches the run by its own length.
-const SLOW_FIRST = ["claude-todo", "delegates-settle", "claude-delegates", "v2-guard-mirror", "delegates-untracked", "pi-children", "v2-tickets", "reliability",
+const SLOW_FIRST = ["claude-todo", "dsh", "delegates-settle", "claude-delegates", "v2-guard-mirror", "delegates-untracked", "pi-children", "v2-tickets", "reliability",
   "opencode-delegates", "v2-sessions", "delegates-claims", "delegates-assignment", "delegates-resume", "omp-todo-plan", "delegates-verdicts", "opencode",
   "v2-mirror-sessions", "v2-turn-end", "v2-delegate-binding", "pi-host", "shell", "omp-attention", "opencode-shell", "v2-phase-links", "omp-mcp",
   "v2-forks-projects", "pi-docbank", "agentsview-labels", "pi-sessions", "pi-tickets", "claude-ui", "v2-claims", "omp-plan-lines", "pi-lookalikes",

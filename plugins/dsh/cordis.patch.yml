@@ -1,0 +1,5 @@
+# The bundle layer `dsh plugin --profile <profile> add <path to plugins/dsh>` selects: it adds the Kata plugin row.
+# Options go in the profile's own cordis.patch.yml, as `- id: kata` with a `config:` map (see docs/reference/dsh.md).
+- insert:
+    - id: kata
+      name: '@dangerboi/kata-dsh'

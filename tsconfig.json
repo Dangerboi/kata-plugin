@@ -19,7 +19,8 @@
     "plugins/pi/*.ts",
     "plugins/opencode/*.ts",
     "plugins/codex/**/*.ts",
-    "evals/**/*.ts",
-    "scripts/*.ts"
+    "plugins/dsh/*.ts",
+    "scripts/*.ts",
+    "evals/**/*.ts"
   ]
 }
