@@ -226,7 +226,8 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: R
     const ui = { notify: (message: string, level?: string) => warn(state, message, level) };
     const ctx = hostContext({ cwd, id: eventId, entries: () => log.entries, ...(agent ? { delegate: agent } : { ui }) });
     const core = agent ? root.delegate(agent) : root;
-    const fast = event.hook_event_name === "PostToolUse" && (["Bash", "apply_patch"].includes(String(event.tool_name || "")) || !!mcpVerb(String(event.tool_name || "")));
+    const fast = event.hook_event_name === "PostToolUse" && ["Bash", "apply_patch"].includes(String(event.tool_name || ""));
+    // A Kata MCP result may bind the plan parent, which waits behind the session's start in the core's queue: it is not a fast call.
     // A child's start is decided against the lead's plan, so its SubagentStart enters the lead's session first.
     if (agent && event.hook_event_name === "SubagentStart") await root.session.start(hostContext({ cwd, id, entries: () => log.entries, ui }), { wait: 1500 }).catch(() => undefined);
     await core.session.start(ctx, { wait: event.hook_event_name === "SessionEnd" || fast ? 0 : 1500 }).catch(() => undefined);

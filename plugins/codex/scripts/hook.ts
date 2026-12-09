@@ -243,6 +243,8 @@ async function run() {
       mcpLearn(servers, tool, source);
       keepServers(state, servers);
       await core.tools.result(ctx, { toolName: tool, input: inputOf, ...source });
+      // The core binds a claim in the background after its short bound, and this process ends with the hook: wait for the queue behind it.
+      if (mcpVerb(tool) === "claim" && !agentId) await core.session.settle(ctx);
       state.stopAttempts = 0;
       state.stopProgressed = true;
       context("PostToolUse", await pollInbox(core, ctx, state));
