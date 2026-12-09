@@ -7,7 +7,7 @@ generated: { by: codex/gpt-6, at: "2026-12-08T21:54:53Z" }
 
 # Use with Kata agent hooks
 
-Kata's hooks add the contract, the inbox and session attention, except on Claude Code and Antigravity, where the plugin supplies the inbox. This plugin adds the plan and delegate tracking (versions: see [compatibility](install.md#compatibility)). Which hosts need the hook:
+Kata's hooks add the contract, the inbox and session attention, except on Claude Code, Codex and Antigravity, where the plugin supplies the inbox. This plugin adds the plan and delegate tracking (versions: see [compatibility](install.md#compatibility)). Which hosts need the hook:
 
 | Host | Hook | Command |
 | --- | --- | --- |
