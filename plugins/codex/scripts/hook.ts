@@ -1,4 +1,4 @@
-import { assistantMessage, codexSpawnText, SPAWN_PHASE, trackFreeSpawns, PLAN_UPDATED, inboxIntervalMs, keepServers, pruneSessions, learnedServers, outgoing, planChange, changed, forget, recordHook, withCore, type CodexEvent, type CodexPlan, type CodexCall, type CodexState } from "./codex-runtime";
+import { assistantMessage, codexSpawnText, SPAWN_PHASE, trackFreeSpawns, PLAN_UPDATED, inboxIntervalMs, bindsOrCloses, CALL_KEEP_MS, hookLeft, hookRanOut, hookSignal, keepServers, pruneSessions, learnedServers, outgoing, planChange, changed, forget, recordHook, withCore, type CodexEvent, type CodexPlan, type CodexCall, type CodexState } from "./codex-runtime";
 import { todoRules } from "./codex-wording";
 import { configPath, updatePlanEnabled } from "./codex-config";
 import { Refusal, teammateFor } from "../core/delegates";
@@ -98,7 +98,7 @@ async function promptContext(core: any, ctx: any, state: CodexState, reset = fal
 
 // Without [tools.update_plan] enabled the lead's plan is never mirrored; say so once per session. A delegate is never told.
 async function updatePlanNotice(state: CodexState): Promise<string> {
-  if (agentId || state.notices?.updatePlan || await updatePlanEnabled() !== "no") return "";
+  if (agentId || state.notices?.updatePlan || await updatePlanEnabled(process.env, event.cwd || process.cwd()) !== "no") return "";
   (state.notices ??= {}).updatePlan = true;
   return `Kata: update_plan is not enabled in ${configPath()}; plans are not mirrored. Set [tools.update_plan] enabled = true and restart.`;
 }
@@ -120,11 +120,16 @@ async function run() {
     if (!taskName) return;
     await withCore(event, async (core, ctx, state, _save, root) => {
       const agentPath = leadSpawnPath(taskName);
-      const plan = (await core.todo.apply(ctx, "view", {}, NO_JOB, true))?.details?.kata;
-      const matches = (plan && "phases" in plan ? plan.phases : []).flatMap((phase: any) => phase.tasks || []).some((item: any) => typeof item.ref === "string" && item.ref.replace(/[^a-z0-9]/g, "_") === taskName);
-      // A name that names no item becomes a `Kata task:` line, which the core turns into an item of that title when the child starts.
-      const text = matches ? codexSpawnText(taskName) : trackFreeSpawns() ? `Kata task: ${taskName}` : "";
-      await root.tools.call(ctx, { startsChild: true });
+      // A plan Kata could not give is not an empty one: a name that matches no item of it may still be one, so the spawn makes no item and runs untracked.
+      let text = "";
+      try {
+        const plan = (await core.todo.apply(ctx, "view", {}, NO_JOB, true))?.details?.kata;
+        const known = !!plan && "phases" in plan && !plan.local && (await core.session.beforePrompt(ctx, { contract: false, inbox: false })).sections.plan !== undefined;
+        const matches = (plan && "phases" in plan ? plan.phases : []).flatMap((phase: any) => phase.tasks || []).some((item: any) => typeof item.ref === "string" && item.ref.replace(/[^a-z0-9]/g, "_") === taskName);
+        // A name that names no item becomes a `Kata task:` line, which the core turns into an item of that title when the child starts.
+        if (known) text = matches ? codexSpawnText(taskName) : trackFreeSpawns() ? `Kata task: ${taskName}` : "";
+        await root.tools.call(ctx, { startsChild: true });
+      } catch { text = ""; }
       let ref: string | undefined;
       try { ref = (await root.delegates.check([text], callId, undefined, NO_JOB))[0]?.ref; }
       catch (error) {
@@ -133,7 +138,7 @@ async function run() {
       }
       // Codex starts a spawned child at once, and a spawn it rejects gets no result hook, so a call still waiting for the same
       // path or item is a failed spawn: this one replaces it. A child already started holds its item, and check() refused that above.
-      state.calls = [...state.calls.filter((call: CodexCall) => call.agentPath !== agentPath && !(ref && call.ref === ref)), { agentPath, text, ...(ref ? { ref } : {}) }];
+      state.calls = [...state.calls.filter((call: CodexCall) => call.agentPath !== agentPath && !(ref && call.ref === ref)), { agentPath, text, at: Date.now(), ...(ref ? { ref } : {}) }];
     });
     return;
   }
@@ -184,11 +189,10 @@ async function run() {
     if (!next) return;
     await withCore(event, async (core, ctx, state) => {
       const notice = await core.todo.notice(ctx, phasesOf(next), { applies: true });
-      state.plans = next;
       // The rendered plan, refs included, as a prompt carries it: sent now, so the next prompt has no news.
       const plan = planChange(state, "lead", (await core.session.beforePrompt(ctx, { contract: false, inbox: false })).sections.plan);
       context("PostToolUse", [await pollInbox(core, ctx, state), notice, plan].filter(Boolean).join("\n\n"));
-    });
+    }, state => { state.plans = next; });
     return;
   }
 
@@ -236,17 +240,19 @@ async function run() {
 
   if (name === "PostToolUse" && mcpVerb(tool)) {
     await withCore(event, async (core, ctx, state) => {
-      const response = asObject(event.tool_response);
-      const source = { content: response.content, structuredContent: response.structuredContent, isError: response.isError === true };
+      // A reply that is not an object (an error as plain text) is text and nothing more: it carries no structure and teaches nothing.
+      const reply = event.tool_response, response = asObject(reply);
+      const source = typeof reply === "string"
+        ? { content: [{ type: "text", text: reply }], structuredContent: undefined, isError: false }
+        : { content: response.content, structuredContent: response.structuredContent, isError: response.isError === true };
       // Any caller's result shows what its server answers with.
       const servers = learnedServers(state);
       mcpLearn(servers, tool, source);
       keepServers(state, servers);
       await core.tools.result(ctx, { toolName: tool, input: inputOf, ...source });
-      // The core binds a claim in the background after its short bound, and this process ends with the hook: wait for the queue behind it.
-      if (mcpVerb(tool) === "claim" && !agentId) await core.session.settle(ctx);
       state.stopAttempts = 0;
       state.stopProgressed = true;
+      if (bindsOrCloses(event)) await core.tools.idle(hookLeft(name, 2_500));
       context("PostToolUse", await pollInbox(core, ctx, state));
     });
     return;
@@ -259,6 +265,8 @@ async function run() {
       // A tool result is progress for the persistent Stop reminder cap.
       state.stopAttempts = 0;
       state.stopProgressed = true;
+      // The core adopts a claim and tidies a close in the background; this process saves and ends, so it waits for that.
+      if (bindsOrCloses(event)) await core.tools.idle(hookLeft(name, 2_500));
       context("PostToolUse", await pollInbox(core, ctx, state));
     });
     return;
@@ -275,46 +283,64 @@ async function run() {
   }
 
   if (name === "Stop") {
+    const signal = hookSignal(name);
     if (event.stop_hook_active === true) {
       await withCore(event, async (core, ctx) => {
-        await core.session.settle(ctx);
+        await core.session.settle(ctx, signal);
       });
       return;
     }
     await withCore(event, async (core, ctx, state, save) => {
-      // Codex starts a child right after its spawn's result, before the lead's turn ends, so a call still waiting here is stale and would hold its item.
-      state.calls = [];
+      // Codex starts a child right after its spawn's result, before the lead's turn ends. A call still waiting after a minute is a spawn Codex rejected and would hold its item;
+      // a younger one belongs to a child whose SubagentStart is waiting for the state lock.
       const last = String(event.last_assistant_message ?? "");
-      if (last.trim().endsWith("?")) { state.stopAttempts = 0; state.stopProgressed = true; await core.session.settle(ctx); await save(); return; }
-      if ((state.stopAttempts ?? 0) >= 3 || state.stopProgressed === false) { await core.session.settle(ctx); await save(); return; }
-      const reminder = await core.session.stop(ctx, assistantMessage(last));
+      if (last.trim().endsWith("?")) { state.stopAttempts = 0; state.stopProgressed = true; await core.session.settle(ctx, signal); await save(); return; }
+      if ((state.stopAttempts ?? 0) >= 3 || state.stopProgressed === false) { await core.session.settle(ctx, signal); await save(); return; }
+      // The core counts its reminders in memory, which each hook process starts without: the saved count says which this one is.
+      const reminder = await core.session.stop(ctx, assistantMessage(last), signal, false, false, state.stopAttempts ?? 0);
+      // Out of time before the turn could be judged: nothing is decided, and the next Stop tries again.
+      if (signal.aborted && !reminder) return;
       if (reminder) {
         const inbox = await pollInbox(core, ctx, state);
         output = { decision: "block", reason: [reminder, inbox].filter(Boolean).join("\n\n"), ...(inbox ? { systemMessage: inbox } : {}) };
       }
       if (reminder) { state.stopAttempts = (state.stopAttempts ?? 0) + 1; state.stopProgressed = false; }
-      else { state.stopAttempts = 0; state.stopProgressed = true; await core.session.settle(ctx); }
+      else { state.stopAttempts = 0; state.stopProgressed = true; await core.session.settle(ctx, signal); }
       await save();
+    }, state => { state.calls = state.calls.filter((call: CodexCall) => Date.now() - (call.at ?? 0) < CALL_KEEP_MS); });
+    return;
+  }
+
+  // The chat was compacted: the model no longer holds what it was told, so the rules, plan and assignment go out again with the next prompt.
+  if (name === "PostCompact") {
+    await withCore(event, async () => undefined, state => {
+      forget(state, agentId ?? "lead");
+      delete recipientInbox(state).delivered;
     });
     return;
   }
 
   if (name === "SessionEnd") {
-    await withCore(event, async (core, ctx, state, save) => {
-      state.calls = [];
-      await save();
+    await withCore(event, async (core, ctx) => {
       await core.session.end(ctx, { resumable: true });
-    });
+    }, state => { state.calls = []; });
   }
 }
+
+// A Kata write a delegate makes through MCP goes under its teammate, so a delegate's call the hook could not judge is refused rather than let through as the lead.
+const MCP_WRITES = new Set(["create", "comment", "notify", "close", "claim"]);
+const guarded = () => ["Bash", "apply_patch", "update_plan"].includes(tool) || (!!agentId && MCP_WRITES.has(mcpVerb(tool) ?? ""));
 
 await recordHook(name);
 try { await run(); flush(); }
 catch (error) {
-  if (name === "PreToolUse" && ["Bash", "apply_patch", "update_plan"].includes(tool)) {
+  const message = error instanceof Error ? error.message : String(error);
+  if (name === "PreToolUse" && guarded()) {
     deny("Kata hook unavailable; retry this operation so repository and delegate guards can run.");
     process.stdout.write(JSON.stringify(output));
-  } else if (!(error instanceof Error && error.message.startsWith("Timed out acquiring Codex state lock"))) {
-    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
-  }
+  } else if (message.startsWith("Timed out acquiring Codex state lock")) {
+    // Say what this hook did not do, since Kata never sees it.
+    process.stderr.write(`kata-codex: skipped the ${name} hook${tool ? ` for ${tool}` : ""}${agentId ? " of a subagent" : ""}: another hook kept the session state locked for this hook's whole time budget, so Kata did not see it.\n`);
+  } else process.stderr.write(`${message}\n`);
 }
+if (hookRanOut()) setTimeout(() => process.exit(0), 50);

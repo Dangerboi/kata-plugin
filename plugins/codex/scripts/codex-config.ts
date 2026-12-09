@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -40,8 +41,24 @@ export function scanUpdatePlan(text: string): UpdatePlan {
   return elsewhere ? "unknown" : "no";
 }
 
-// A missing config.toml enables nothing; one that can't be read is unknown.
-export async function updatePlanEnabled(env: NodeJS.ProcessEnv = process.env): Promise<UpdatePlan> {
-  try { return scanUpdatePlan(await readFile(configPath(env), "utf8")); }
-  catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT" ? "no" : "unknown"; }
+// The config.toml files Codex reads for a session in `cwd`: the user's, then the project layers' `.codex/config.toml` from the project root (the folder
+// that holds `.git`) down to `cwd`, or `cwd` alone outside a repository.
+function projectConfigs(cwd: string): string[] {
+  const folders: string[] = [];
+  for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {
+    folders.push(dir);
+    if (existsSync(path.join(dir, ".git"))) return folders.map(folder => path.join(folder, ".codex", "config.toml"));
+    if (path.dirname(dir) === dir) return [path.join(path.resolve(cwd), ".codex", "config.toml")];
+  }
+}
+
+// Whether update_plan is enabled for a session in `cwd`: yes when any layer enables it. A layer that cannot be read, or that sets it somewhere a line scan does not
+// follow (a profile), leaves a "no" as "unknown"; a `-c` on the command line is beyond this and the notice says so.
+export async function updatePlanEnabled(env: NodeJS.ProcessEnv = process.env, cwd?: string): Promise<UpdatePlan> {
+  const found: UpdatePlan[] = [];
+  for (const file of [configPath(env), ...cwd ? projectConfigs(cwd) : []]) {
+    try { found.push(scanUpdatePlan(await readFile(file, "utf8"))); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") found.push("unknown"); }
+  }
+  return found.includes("yes") ? "yes" : found.includes("unknown") ? "unknown" : "no";
 }

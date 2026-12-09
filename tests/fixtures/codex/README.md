@@ -27,6 +27,8 @@ When the compatibility row moves to a new Codex, record into a new version folde
   Whether Codex applies `updatedInput` to an MCP call was not observed.
 - The spawn tool is `collaborationspawn_agent`; `task_name` is required (without it Codex fails to parse the call, so no hook
   runs). Its result is `{"task_name":"/root/<name>"}` as a string.
+- PostCompact (Codex's hook after a compaction, input `trigger` `manual` or `auto`) was not recorded: no compaction happened in the run. The test payload is built from the UserPromptSubmit one and checked against the vendored PostCompact input schema, and its output schema allows no `additionalContext`, so the hook prints nothing. Not live-confirmed.
+- Hook handlers take `additionalContextLimit` (a token threshold, default about 2500) in Codex's hook configuration; the 0.174.0 binary names it. The plugin's context hooks set it; its effect was not measured.
 - Nested `exec_command` calls from code mode reach hooks as `tool_name: "Bash"`.
 - A Bash result is the output text alone, with no exit code.
 - A delegate's Bash PreToolUse payload in `pre-tool-use-bash-child.json` shows the command after the plugin's rewrite: Codex hands

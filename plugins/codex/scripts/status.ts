@@ -66,7 +66,7 @@ const hookRow = (name: string, hook: AgentHook | undefined) => row(name, hook ? 
 export async function status(args: string[] = []): Promise<string> {
   const root = await resolveDataRoot(args);
   const hooks = await readAgentHooks(read, "codex");
-  const config = configPath(), plan = await updatePlanEnabled();
+  const config = configPath(), plan = await updatePlanEnabled(process.env, process.cwd());
   const bun = process.versions.bun;
   const last = await lastHook(root);
   return [

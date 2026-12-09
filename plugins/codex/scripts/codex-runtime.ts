@@ -13,7 +13,7 @@ import { mcpServers, mcpVerb, type McpServers } from "../core/mcp";
 
 export type CodexPlan = { name: string; tasks: { content: string; status: "pending" | "in_progress" | "completed" }[] }[];
 // A lead spawn waiting for its child. `agentPath` is the child's exact Codex agent path, its one binding key; `ref` the plan item it reserved.
-export type CodexCall = { agentPath: string; text: string; ref?: string };
+export type CodexCall = { agentPath: string; text: string; ref?: string; at?: number };
 export type CodexState = {
   entries: SavedEntry[]; plans: CodexPlan; delegates: DelegateRecord[]; calls: CodexCall[]; stopAttempts?: number; stopProgressed?: boolean;
   inboxes?: Record<string, { polledAt: number; delivered?: string }>;
@@ -34,6 +34,27 @@ export type CodexEvent = Record<string, any> & { session_id?: string; cwd?: stri
 export function codexSpawnText(taskName: string): string {
   const id = new RegExp(`_(${ID_CHAR}{4,26})$`).exec(taskName)?.[1];
   return id ? `${taskName} #${id}` : taskName;
+}
+
+// How long a hook may run: Codex's own timeout is 10 s (3 s for SessionEnd), so a hook plans for less and saves its state before that.
+const STARTED = Date.now() - performance.now();
+export const hookBudgetMs = (name: string) => name === "SessionEnd" ? 2_500 : 8_000;
+// Milliseconds of the hook's budget left, less `reserve` kept for what must follow (saving, printing).
+export const hookLeft = (name: string, reserve = 0): number => Math.max(0, STARTED + hookBudgetMs(name) - reserve - Date.now());
+// Aborts a little before the hook's budget ends, for the core's waits that take a signal.
+export const hookSignal = (name: string): AbortSignal => AbortSignal.timeout(hookLeft(name, 1_200));
+let ranOut = false;
+export const hookRanOut = () => ranOut;
+// How long a spawn's reservation waits for its child's start before it counts as a spawn Codex rejected.
+export const CALL_KEEP_MS = 60_000;
+
+// Whether this PostToolUse is the lead's Kata claim or close, whose adoption the core finishes in the background: such a hook waits for it before it saves.
+export function bindsOrCloses(event: CodexEvent): boolean {
+  if (event.hook_event_name !== "PostToolUse" || (typeof event.agent_id === "string" && event.agent_id)) return false;
+  const tool = String(event.tool_name || ""), verb = mcpVerb(tool);
+  if (verb) return verb === "claim" || verb === "close";
+  const command = event.tool_input?.command;
+  return tool === "Bash" && typeof command === "string" && /\bkata\b/.test(command) && /\b(claim|close)\b/.test(command);
 }
 
 // What Codex 0.174.0 answers an accepted update_plan with; the mirror runs only on it.
@@ -93,49 +114,71 @@ function drainWarnings(state: CodexState): string[] {
 }
 export const dataRoot = () => process.env.PLUGIN_DATA || path.join(process.env.XDG_STATE_HOME || path.join(process.env.HOME || ".", ".local", "state"), "kata-codex");
 const safeId = (id: string) => id.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 160) || "unknown";
-const fileOf = (id: string) => path.join(dataRoot(), "session", `${safeId(id)}.json`);
-const lockOf = (id: string) => `${fileOf(id)}.lock`;
+export const fileOf = (id: string) => path.join(dataRoot(), "session", `${safeId(id)}.json`);
+export const lockOf = (id: string) => `${fileOf(id)}.lock`;
 
-async function acquire(id: string, waitMs: number): Promise<string> {
-  await mkdir(path.dirname(fileOf(id)), { recursive: true });
-  const token = `${process.pid}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
-  // Keep lock contention short enough to leave the hook time for its core call.
-  const deadline = Date.now() + waitMs;
-  while (Date.now() < deadline) {
-    try {
-      await mkdir(lockOf(id));
-      await writeFile(path.join(lockOf(id), "owner"), token);
-      return token;
-    } catch {
-      try {
-        const info = await stat(lockOf(id));
-        const age = Date.now() - info.mtimeMs;
-        const owner = await readFile(path.join(lockOf(id), "owner"), "utf8").catch(() => "");
-        // A process can die while its lock is young. Reap a lock whose owner
-        // is definitely gone instead of waiting for an arbitrary age threshold.
-        // During mkdir/writeFile there is briefly no owner file, so only reap
-        // that state after it has also aged past the write race.
-        if (owner || age > 1_000) {
-          const ownerPid = Number(owner.split(":", 1)[0]);
-          let alive = false;
-          if (Number.isInteger(ownerPid) && ownerPid > 0) {
-            try { process.kill(ownerPid, 0); alive = true; } catch (error) { alive = (error as NodeJS.ErrnoException).code === "EPERM"; }
-          }
-          if (!alive) {
-            const currentOwner = await readFile(path.join(lockOf(id), "owner"), "utf8").catch(() => "");
-            if (currentOwner === owner) await rm(lockOf(id), { recursive: true, force: true });
-          }
-        }
-      } catch { /* owner may have released it between stat and rm */ }
-      await new Promise(resolve => setTimeout(resolve, Math.min(25, Math.max(1, deadline - Date.now()))));
+// A hook plus its settling never runs longer than this, so a lock older than it belongs to a hook that is gone (a reused process id, or one this user may not signal).
+export const LOCK_MAX_AGE_MS = 30_000;
+const CONTENDED = new Set(["ENOTEMPTY", "EEXIST", ...(process.platform === "win32" ? ["EPERM", "EACCES"] : [])]);
+const unique = () => `${process.pid}-${Math.random().toString(36).slice(2)}`;
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, Math.max(1, ms)));
+
+// Moves a lock that is gone (its owner dead, or older than any hook runs) out of the way by renaming it, so a second reaper that judged the same lock
+// cannot delete a fresh one: what the rename moved is checked against what was judged, and put back when it was another holder's.
+export async function reap(lock: string): Promise<void> {
+  const info = await stat(lock).catch(() => undefined);
+  if (!info) return;
+  const owner = await readFile(path.join(lock, "owner"), "utf8").catch(() => "");
+  const [pidText, startedText] = owner.split(":");
+  const started = Number(startedText), age = Date.now() - (Number.isFinite(started) && started > 0 ? started : info.mtimeMs);
+  let gone: boolean;
+  if (!owner) gone = age > 1_000;
+  else {
+    const pid = Number(pidText);
+    let alive = false;
+    if (Number.isInteger(pid) && pid > 0) {
+      try { process.kill(pid, 0); alive = true; } catch (error) { alive = (error as NodeJS.ErrnoException).code === "EPERM"; }
     }
+    gone = !alive || age > LOCK_MAX_AGE_MS;
   }
-  throw new Error(`Timed out acquiring Codex state lock for ${safeId(id)}`);
+  if (!gone) return;
+  const away = `${lock}.reaped-${unique()}`;
+  try { await rename(lock, away); } catch { return; }
+  const moved = await readFile(path.join(away, "owner"), "utf8").catch(() => "");
+  if (moved !== owner) { await rename(away, lock).catch(() => rm(away, { recursive: true, force: true })); return; }
+  await rm(away, { recursive: true, force: true });
 }
 
-async function releaseFile(id: string, token: string): Promise<void> {
-  const owner = await readFile(path.join(lockOf(id), "owner"), "utf8").catch(() => "");
-  if (owner === token) await rm(lockOf(id), { recursive: true, force: true }).catch(() => undefined);
+// The lock is a folder that holds its owner from the moment it exists: it is made aside, with the owner inside, and renamed into place, which
+// fails while another holder's folder is there. Any other failure (a full disk, a folder this user cannot write) is the real error, at once.
+export async function acquire(id: string, waitMs: number): Promise<string> {
+  const lock = lockOf(id);
+  await mkdir(path.dirname(lock), { recursive: true });
+  const token = `${process.pid}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    const staging = `${lock}.${unique()}.new`;
+    await mkdir(staging);
+    try {
+      await writeFile(path.join(staging, "owner"), token);
+      await rename(staging, lock);
+      return token;
+    } catch (error) {
+      await rm(staging, { recursive: true, force: true }).catch(() => undefined);
+      if (!CONTENDED.has((error as NodeJS.ErrnoException).code ?? "")) throw error;
+    }
+    await reap(lock);
+    if (Date.now() >= deadline) throw new Error(`Timed out acquiring Codex state lock for ${safeId(id)}`);
+    await sleep(Math.min(25, deadline - Date.now()));
+  }
+}
+
+export async function releaseFile(id: string, token: string): Promise<void> {
+  const lock = lockOf(id);
+  const owner = await readFile(path.join(lock, "owner"), "utf8").catch(() => "");
+  if (owner !== token) return;
+  const away = `${lock}.released-${unique()}`;
+  await rename(lock, away).then(() => rm(away, { recursive: true, force: true })).catch(() => undefined);
 }
 
 export function inboxIntervalMs(): number {
@@ -180,11 +223,25 @@ export async function sessionFileCount(root = dataRoot()): Promise<number> {
   try { return (await readdir(path.join(root, "session"))).filter(file => file.endsWith(".json")).length; } catch { return 0; }
 }
 
+const fresh = (): CodexState => ({ entries: [], plans: [], delegates: [], calls: [] });
+
+// A missing file is a new session. One that cannot be read is an error, never a new session: the next save would overwrite it. One that is not a
+// state object is moved aside, for whoever wants to look at it, and the session starts again.
 async function load(id: string): Promise<CodexState> {
+  const file = fileOf(id);
+  let text: string;
+  try { text = await readFile(file, "utf8"); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return fresh(); throw error; }
   try {
-    const value = JSON.parse(await readFile(fileOf(id), "utf8"));
-    return { entries: [], plans: [], delegates: [], ...value, calls: Array.isArray(value.calls) ? value.calls : [] };
-  } catch { return { entries: [], plans: [], delegates: [], calls: [] }; }
+    const value = JSON.parse(text);
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new SyntaxError("not a state object");
+    return { ...fresh(), ...value, calls: Array.isArray(value.calls) ? value.calls : [] };
+  } catch {
+    const aside = `${file}.corrupt-${Date.now()}`;
+    await rename(file, aside).catch(() => undefined);
+    process.stderr.write(`kata-codex: the saved state of session ${safeId(id)} could not be read; it was moved to ${aside} and the session starts again.\n`);
+    return fresh();
+  }
 }
 
 async function save(id: string, state: CodexState) {
@@ -194,11 +251,15 @@ async function save(id: string, state: CodexState) {
   await rename(temporary, target);
 }
 
-export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: ReturnType<typeof hostContext>, state: CodexState, save: () => Promise<void>, root: KataCore) => Promise<T>): Promise<T> {
+export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: ReturnType<typeof hostContext>, state: CodexState, save: () => Promise<void>, root: KataCore) => Promise<T>, before?: (state: CodexState) => void): Promise<T> {
+  const name = String(event.hook_event_name || "");
   const id = String(event.session_id || "unknown");
-  const token = await acquire(id, event.hook_event_name === "SessionEnd" ? 500 : 5_000);
+  // Wait for the lock as long as the hook can spare: a fan-out of spawns queues behind one another, each holding it for a core call or two.
+  const token = await acquire(id, hookLeft(name, name === "SessionEnd" ? 1_000 : 1_500));
   try {
     const state = await load(id);
+    // What the hook decides without Kata is set before anything slow, so a hook that runs out of time still saves it.
+    before?.(state);
     const records = new Map(state.delegates.map(record => [record.id, record]));
     const log = entryLog({ entries: state.entries, save: async entries => { state.entries = entries; await save(id, state); }, debug: () => {} });
     const cwd = event.cwd || process.cwd();
@@ -226,19 +287,36 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: R
     const ui = { notify: (message: string, level?: string) => warn(state, message, level) };
     const ctx = hostContext({ cwd, id: eventId, entries: () => log.entries, ...(agent ? { delegate: agent } : { ui }) });
     const core = agent ? root.delegate(agent) : root;
-    const fast = event.hook_event_name === "PostToolUse" && ["Bash", "apply_patch"].includes(String(event.tool_name || ""));
-    // A Kata MCP result may bind the plan parent, which waits behind the session's start in the core's queue: it is not a fast call.
-    // A child's start is decided against the lead's plan, so its SubagentStart enters the lead's session first.
-    if (agent && event.hook_event_name === "SubagentStart") await root.session.start(hostContext({ cwd, id, entries: () => log.entries, ui }), { wait: 1500 }).catch(() => undefined);
-    await core.session.start(ctx, { wait: event.hook_event_name === "SessionEnd" || fast ? 0 : 1500 }).catch(() => undefined);
-    if (!fast && event.hook_event_name !== "SessionEnd") await root.session.inboxReady();
+    // A result that needs no session start answers at once; the lead's claim or close does not: the core adopts it in the background, and the hook waits for that.
+    const tool = String(event.tool_name || "");
+    const fast = name === "PostToolUse" && (tool === "Bash" || tool === "apply_patch" || !!mcpVerb(tool)) && !bindsOrCloses(event);
     const persist = async () => { state.entries = log.entries; state.delegates = [...records.values()]; await save(id, state); };
-    const result = await fn(core, ctx, state, persist, root);
-    if (!agent && event.hook_event_name !== "SessionEnd") outgoing.warnings.push(...drainWarnings(state));
+    const work = (async () => {
+      // A child's start is decided against the lead's plan, so its SubagentStart enters the lead's session first.
+      if (agent && name === "SubagentStart") await root.session.start(hostContext({ cwd, id, entries: () => log.entries, ui }), { wait: 1500 }).catch(() => undefined);
+      await core.session.start(ctx, { wait: name === "SessionEnd" || fast ? 0 : 1500 }).catch(() => undefined);
+      if (!fast && name !== "SessionEnd") await root.session.inboxReady();
+      const result = await fn(core, ctx, state, persist, root);
+      if (!agent && name !== "SessionEnd") outgoing.warnings.push(...drainWarnings(state));
+      return result;
+    })();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<"late">(resolve => { timer = setTimeout(() => resolve("late"), hookLeft(name, 400)); });
+    const outcome = await Promise.race([work.then(value => ({ value })), late]);
+    clearTimeout(timer);
+    if (outcome === "late") {
+      // Out of time: what the hook changed so far is saved, whatever the core is still waiting for is left, and the process ends once it has printed.
+      work.catch(() => undefined);
+      ranOut = true;
+      await persist().catch(() => undefined);
+      log.freeze();
+      process.stderr.write(`kata-codex: the ${name} hook ran out of time; the Kata work still waiting was left, and what the hook had changed was saved.\n`);
+      return undefined as T;
+    }
     await persist();
     await log.settled();
     log.freeze();
-    return result;
+    return outcome.value;
   } finally {
     await releaseFile(id, token);
   }

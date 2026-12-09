@@ -4749,8 +4749,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 				see(ctx);
 				await settleTurn(ctx, signal);
 			},
-			stop(ctx: HostContext, messages: any[], signal?: AbortSignal, plain = false, waiting = false): Promise<string | undefined> {
+			// `reminded`: the reminders already given this session, for a host that runs each hook in a process of its own and keeps the count itself.
+			stop(ctx: HostContext, messages: any[], signal?: AbortSignal, plain = false, waiting = false, reminded?: number): Promise<string | undefined> {
 				see(ctx);
+				if (reminded !== undefined) reminders = reminded;
 				return remind(messages, ctx, signal, plain, waiting);
 			},
 			// The session ended for good on a host that keeps sessions (deleted, archived): the shutdown of an ending lead. True while
@@ -4850,6 +4852,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 				await learn(ctx, event);
 				return lead();
 			},
+			// Waits (at most `ms`) until every Kata job queued so far has finished: the adoption of a claim or the tidy of a close that `result` left running past its short bound.
+			// For a host whose hook is a process of its own, which saves what the core wrote and ends.
+			async idle(ms: number): Promise<void> { await bounded(serial(async () => undefined), ms); },
 			learn,
 			// The one-time line for a claim the lead's shell ran that did not become the plan parent, for a host whose lead may never call todo: why, and how to bind it. Taken like a todo
 			// result's claim line, which then skips it. Undefined when there is none, the host has no way to bind, or the plugin is still looking the claim up.

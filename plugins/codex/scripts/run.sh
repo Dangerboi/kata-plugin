@@ -23,10 +23,18 @@ if [ -n "$found" ]; then
 fi
 
 if [ -n "$version" ]; then seen="found $version"; else seen="not found"; fi
+
+if [ "$script" = status ]; then
+  printf '%s\n' "kata-codex needs Bun 1.4 or later ($seen): install it from https://bun.sh."
+  exit 0
+fi
+
 input=$(cat)
-field() { printf '%s' "$input" | sed -n "s/.*\"$1\" *: *\"\\([A-Za-z_]*\\)\".*/\\1/p" | sed -n '1p'; }
+field() { printf '%s' "$input" | sed -n "s/.*\"$1\" *: *\"\([^\"]*\)\".*/\1/p" | sed -n '1p'; }
 event=$(field hook_event_name)
 tool=$(field tool_name)
+agent=$(field agent_id)
+deny() { printf '%s' "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"$1\"}}"; }
 case "$event" in
   SessionStart)
     printf '%s' "{\"systemMessage\":\"kata-codex needs Bun 1.4 or later ($seen): install it from https://bun.sh. Kata plan and delegate tracking is off.\"}"
@@ -34,7 +42,13 @@ case "$event" in
   PreToolUse)
     case "$tool" in
       Bash|apply_patch|update_plan)
-        printf '%s' "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"kata-codex needs Bun 1.4 or later ($seen), so its Kata guards cannot run. Every Bash, apply_patch and update_plan call is blocked until Bun is installed (https://bun.sh) and on the PATH Codex gives hooks.\"}}"
+        deny "kata-codex needs Bun 1.4 or later ($seen), so its Kata guards cannot run. Every Bash, apply_patch and update_plan call is blocked until Bun is installed (https://bun.sh) and on the PATH Codex gives hooks."
+        ;;
+      *kata_create|*kata_comment|*kata_notify|*kata_close|*kata_claim)
+        # A subagent's Kata write goes under its own teammate, which only the hook can add; the lead's call runs as it is.
+        if [ -n "$agent" ]; then
+          deny "kata-codex needs Bun 1.4 or later ($seen), so it cannot put your Kata call under your own teammate. Kata calls of subagents are blocked until Bun is installed (https://bun.sh) and on the PATH Codex gives hooks."
+        fi
         ;;
     esac
     ;;

@@ -1,13 +1,14 @@
 import { afterAll, expect, test } from "bun:test";
 import { realKata } from "./kata-fixture";
 import { kataMcp } from "./mcp-fixture";
-import { SESSION_KEEP_DAYS } from "../plugins/codex/scripts/codex-runtime";
+import { acquire, fileOf, lockOf, releaseFile, SESSION_KEEP_DAYS } from "../plugins/codex/scripts/codex-runtime";
 import { scanUpdatePlan, updatePlanEnabled } from "../plugins/codex/scripts/codex-config";
 import { MCP_TOOL_PATTERN } from "../core/mcp";
-import { assistantMessage, changed, codexSpawnText, inboxIntervalMs, PLAN_UPDATED, planChange } from "../plugins/codex/scripts/codex-runtime";
+import { assistantMessage, changed, codexSpawnText, bindsOrCloses, inboxIntervalMs, PLAN_UPDATED, planChange } from "../plugins/codex/scripts/codex-runtime";
 import { fixturePath, payload, rolloutLine, schemaOf } from "./codex-fixtures";
 import { validate } from "./json-schema";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { chmodSync, existsSync, readdirSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
@@ -29,6 +30,8 @@ const E = {
   bashPre: (over: Record<string, unknown> = {}) => payload("pre-tool-use-bash.json", over),
   bashPost: (over: Record<string, unknown> = {}) => payload("post-tool-use-bash.json", over),
   childBashPre: (over: Record<string, unknown> = {}) => payload("pre-tool-use-bash-child.json", over),
+  // PostCompact was not recorded: it is the UserPromptSubmit payload with the fields Codex's PostCompact input schema asks for instead of the prompt.
+  compact: (over: Record<string, unknown> = {}) => { const { prompt, permission_mode, ...rest } = payload("user-prompt-submit.json"); return { ...rest, hook_event_name: "PostCompact", trigger: "auto", ...over }; },
   patchPre: (over: Record<string, unknown> = {}) => payload("pre-tool-use-apply-patch.json", over),
 };
 
@@ -267,7 +270,7 @@ afterAll(() => rmSync(CONFIGURED_HOME, { recursive: true, force: true }));
 const OUTPUT_SCHEMA: Record<string, string | undefined> = {
   SessionStart: "session-start.command.output.schema.json", UserPromptSubmit: "user-prompt-submit.command.output.schema.json",
   PreToolUse: "pre-tool-use.command.output.schema.json", PostToolUse: "post-tool-use.command.output.schema.json",
-  SubagentStart: "subagent-start.command.output.schema.json", SubagentStop: "subagent-stop.command.output.schema.json", Stop: "stop.command.output.schema.json",
+  PostCompact: "post-compact.command.output.schema.json", SubagentStart: "subagent-start.command.output.schema.json", SubagentStop: "subagent-stop.command.output.schema.json", Stop: "stop.command.output.schema.json",
 };
 
 // Every output the hook prints must be one Codex accepts for that event.
@@ -311,6 +314,7 @@ function planFixture(session: string, seed = true, titles = ["Count the files", 
   const item = (id: string, title: string) => `  "show demo#${id}"*) printf '{"issue":{"short_id":"${id}","qualified_id":"demo#${id}","uid":"u-${id}","title":"${title}","status":"open","owner":"codex-builder","metadata":{"todo.phase":"Tasks","teammate":"%s"},"labels":[],"revision":2},"children":[],"labels":[]}\\n' "$(cat "${root}/teammate-${id}" 2>/dev/null)" ;;`;
   writeFileSync(fake, `#!/bin/sh
 echo "$@" >> "${root}/log"
+[ ! -f "${root}/fail-show" ] || [ "$1" != show ] || { echo 'error: boom' >&2; exit 1; }
 # demo#zz99 does not exist.
 [ "$1 $2" = "show demo#zz99" ] && { echo 'error: issue demo#zz99 not found' >&2; exit 4; }
 [ "$1 $2 $4" = "meta set teammate" ] && printf '%s' "$5" > "${root}/teammate-\${3#demo#}"
@@ -563,6 +567,7 @@ const FIXTURE_INPUT: [fixture: string, schema: string][] = [
 ];
 
 test("every recorded Codex payload matches Codex's input schema for its event", () => {
+  expect(validate(schemaOf("post-compact.command.input.schema.json"), E.compact())).toEqual([]);
   for (const [fixture, schema] of FIXTURE_INPUT) expect(validate(schemaOf(schema), payload(fixture)), fixture).toEqual([]);
   const rollout = JSON.parse(readFileSync(fixturePath("child-rollout.jsonl"), "utf8").split("\n")[0]!);
   expect(rollout.payload.agent_path).toBe("/root/codextest_ad5n");
@@ -1038,4 +1043,421 @@ test("the reference's Settings table names every variable the plugin reads", () 
   expect(docs).not.toContain("/path/to");
   expect(names.size).toBeGreaterThan(8);
   for (const name of names) expect(docs, name).toContain(`\`${name}\``);
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Adoption, time budget, locks, fail-closed, reminders, project config, compaction, MCP.
+
+// A Kata that takes `ms` more per call: the real binary, or a fake, behind a wrapper.
+// `only`: the Kata commands that are slow (others answer at once), as when reads are cached but writes queue behind a busy daemon.
+function slowKata(dir: string, target: string, ms: number, only?: string[]): string {
+  const wrapper = path.join(dir, `slow-${ms}-${only?.join("") ?? "all"}-${path.basename(target)}`);
+  const slow = only ? `case "$1" in ${only.join("|")}) sleep ${ms / 1000} ;; esac` : `sleep ${ms / 1000}`;
+  writeFileSync(wrapper, `#!/bin/sh\n${slow}\nexec "${target}" "$@"\n`);
+  chmodSync(wrapper, 0o755);
+  return wrapper;
+}
+const parentOf = (data: string, session: string) => JSON.parse(readFileSync(path.join(data, "session", `${session}.json`), "utf8")).entries.find((entry: any) => entry.customType === "io.kata.codex.parent")?.data;
+
+async function claimedByShell(session: string, wrapMs: number) {
+  const root = real.cwd, data = path.join(real.scratch, `plugin-${session}`);
+  const binary = wrapMs ? slowKata(real.scratch, real.binary, wrapMs) : real.binary;
+  const env = { ...real.env, PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: binary };
+  const run = (event: Record<string, unknown>) => hook(root, env, { ...event, session_id: session, cwd: root });
+  const made = await real.run(["create", `Shell claimed parent ${session}`, "--agent", "--idempotency-key", `${session}-parent`], root, undefined, real.env);
+  const ref = `codextest#${/OK create (\w+)/.exec(made.stdout)![1]}`;
+  const claimed = await real.run(["claim", ref], root, undefined, real.env);
+  expect(claimed.code).toBe(0);
+  run(E.start());
+  const call = { tool_use_id: "exec-claim", tool_input: { command: `kata claim ${ref}` } };
+  run(E.bashPre(call));
+  expect(run(E.bashPost({ ...call, tool_response: claimed.stdout })).status).toBe(0);
+  return { ref, parent: parentOf(data, session) };
+}
+
+test("a lead's shell kata claim is adopted before its hook ends", { timeout: 60000 }, async () => {
+  const { ref, parent } = await claimedByShell("shell-claim", 0);
+  expect(parent).toMatchObject({ parent: ref });
+});
+
+test("a lead's shell kata claim is adopted before its hook ends when Kata is slow", { timeout: 120000 }, async () => {
+  const { ref, parent } = await claimedByShell("shell-claim-slow", 300);
+  expect(parent).toMatchObject({ parent: ref });
+});
+
+test("a child's Kata MCP results do not wait for the session to start, and the lead's claim and close do", () => {
+  const post = (tool: string, over: Record<string, unknown> = {}) => E.bashPost({ tool_name: tool, tool_input: {}, ...over });
+  expect(bindsOrCloses(post("mcp__kata__kata_claim"))).toBe(true);
+  expect(bindsOrCloses(post("mcp__kata__kata_close"))).toBe(true);
+  expect(bindsOrCloses(post("Bash", { tool_input: { command: "kata claim demo#ab12 --ttl-seconds 60" } }))).toBe(true);
+  expect(bindsOrCloses(post("Bash", { tool_input: { command: "kata close demo#ab12 --done" } }))).toBe(true);
+  for (const quiet of [post("mcp__kata__kata_search"), post("mcp__kata__kata_list"), post("mcp__kata__kata_claim", { agent_id: "child" }), post("Bash", { tool_input: { command: "ls" } }), post("Bash", { tool_input: { command: "git close" } }), E.bashPre({ tool_input: { command: "kata claim x" } })]) expect(bindsOrCloses(quiet)).toBe(false);
+});
+
+test("a Stop with work pending ends inside the hook's time budget and keeps what it changed, however slow Kata is", { timeout: 60000 }, () => {
+  const f = planFixture("budget-lead");
+  try {
+    // A delegate that has ended, whose item is still to be handed back: the Stop would wait for that for as long as the core allows.
+    f.spawn("call-a", "demo_ab12");
+    f.start("child-a", "/root/demo_ab12");
+    f.run(E.subStop({ agent_id: "child-a", last_assistant_message: "Counted." }));
+    const state = f.state();
+    // A spawn Codex rejected long ago: the Stop drops it, and that must be saved even when the rest does not finish.
+    state.calls = [{ agentPath: "/root/old", text: "", at: Date.now() - 10 * 60_000 }];
+    writeFileSync(path.join(f.root, "session", "budget-lead.json"), JSON.stringify(state));
+    const env = { ...f.env, KATA_CODEX_EXECUTABLE: slowKata(f.root, path.join(f.root, "kata"), 4_000, ["meta", "comment", "close", "claim", "assign", "unassign"]) };
+    const started = Date.now();
+    const result = hook(f.root, env, { ...E.stop({ last_assistant_message: "Done for now." }), session_id: "budget-lead", cwd: f.root });
+    expect(Date.now() - started).toBeLessThan(9_500);
+    expect(result.status).toBe(0);
+    expect(f.state().calls).toEqual([]);
+    expect(f.record("child-a")).toMatchObject({ exited: "ended" });
+  } finally { f.close(); }
+});
+
+test("a hook whose Kata hangs ends inside the time budget, says so, and leaves no lock behind", { timeout: 90000 }, () => {
+  const f = planFixture("hung-lead");
+  try {
+    const env = { ...f.env, KATA_CODEX_EXECUTABLE: slowKata(f.root, path.join(f.root, "kata"), 25_000) };
+    const started = Date.now();
+    const result = hook(f.root, env, { ...E.spawnPre({ tool_use_id: "call-h", tool_input: { task_name: "demo_ab12", message: "gAAAAA…" } }), session_id: "hung-lead", cwd: f.root });
+    expect(Date.now() - started).toBeLessThan(9_500);
+    expect(result.status).toBe(0);
+    expect(result.stderr).toContain("ran out of time");
+    expect(existsSync(`${path.join(f.root, "session", "hung-lead.json")}.lock`)).toBe(false);
+  } finally { f.close(); }
+});
+
+test("an accepted update_plan keeps the plan it saw in the state even when Kata is too slow to finish", { timeout: 60000 }, () => {
+  const f = planFixture("slow-plan-lead");
+  try {
+    const env = { ...f.env, KATA_CODEX_EXECUTABLE: slowKata(f.root, path.join(f.root, "kata"), 6_000) };
+    const plan = [{ step: "Count the files", status: "pending" }, { step: "Write the docs", status: "pending" }];
+    const started = Date.now();
+    const result = hook(f.root, env, { ...E.planPost({ tool_input: { plan } }), session_id: "slow-plan-lead", cwd: f.root });
+    expect(Date.now() - started).toBeLessThan(9_500);
+    expect(result.status).toBe(0);
+    expect(f.state().plans[0].tasks.map((task: any) => task.content)).toEqual(["Count the files", "Write the docs"]);
+  } finally { f.close(); }
+});
+
+test("a spawn made just before a Stop still binds its child, and one made long before does not", { timeout: 30000 }, () => {
+  const f = planFixture("calls-lead");
+  try {
+    f.spawn("call-a", "demo_ab12");
+    f.run(E.stop({ last_assistant_message: "Done for now." }));
+    expect(f.state().calls).toEqual([expect.objectContaining({ agentPath: "/root/demo_ab12" })]);
+    f.start("child-a", "/root/demo_ab12");
+    expect(f.record("child-a")).toMatchObject({ planRef: "demo#ab12" });
+    f.spawn("call-b", "demo_cd34");
+    const state = f.state();
+    state.calls[0].at = Date.now() - 5 * 60_000;
+    writeFileSync(path.join(f.root, "session", "calls-lead.json"), JSON.stringify(state));
+    f.run(E.stop({ last_assistant_message: "Done again." }));
+    expect(f.state().calls).toEqual([]);
+  } finally { f.close(); }
+});
+
+// A lock held by a live process (this one) for `ms`, then removed by a process of its own, since the hook runs while this test waits.
+function holdLock(file: string, ms: number, owner = `${process.pid}:${Date.now()}:test`) {
+  const lock = `${file}.lock`;
+  mkdirSync(lock, { recursive: true });
+  writeFileSync(path.join(lock, "owner"), owner);
+  if (ms > 0) spawn("sh", ["-c", `sleep ${ms / 1000}; rm -rf '${lock}'`], { stdio: "ignore", detached: true }).unref();
+  return lock;
+}
+
+test("a hook waits for the session lock as long as its budget allows, and says what it skipped when it cannot", { timeout: 60000 }, () => {
+  const f = planFixture("busy-lead");
+  try {
+    const file = path.join(f.root, "session", "busy-lead.json");
+    // Held for longer than a 5 s wait, released inside the budget: the hook runs.
+    holdLock(file, 5_400);
+    const waited = hook(f.root, f.env, { ...E.bashPost({ tool_input: { command: "true" }, tool_response: "" }), session_id: "busy-lead", cwd: f.root });
+    expect(waited.status).toBe(0);
+    expect(waited.stderr).not.toContain("skipped");
+    expect(existsSync(`${file}.lock`)).toBe(false);
+    // Held for good by a live process: it gives up with one line naming what it skipped.
+    holdLock(file, 0);
+    const skipped = hook(f.root, f.env, { ...E.bashPost({ tool_input: { command: "true" }, tool_response: "" }), session_id: "busy-lead", cwd: f.root });
+    expect(skipped.status).toBe(0);
+    expect(skipped.stderr.trim().split("\n")).toEqual([expect.stringMatching(/^kata-codex: skipped the PostToolUse hook for Bash: another hook kept the session state locked/)]);
+  } finally { f.close(); }
+});
+
+test("a lock whose owner is gone, or that is older than any hook runs, is reaped; a young live one is not", async () => {
+  const f = planFixture("reap-lead");
+  try {
+    const data = process.env.PLUGIN_DATA;
+    process.env.PLUGIN_DATA = f.root;
+    const file = fileOf("reap-lead");
+    try {
+      // The owner's process id is long gone.
+      holdLock(file, 0, "2147483646:" + Date.now() + ":dead");
+      expect(await acquire("reap-lead", 1_000)).toBeTruthy();
+      await releaseFile("reap-lead", readFileSync(path.join(lockOf("reap-lead"), "owner"), "utf8"));
+      expect(existsSync(lockOf("reap-lead"))).toBe(false);
+      // A live process id that was reused: only the lock's age says it is stale.
+      holdLock(file, 0, `${process.pid}:${Date.now() - 60_000}:reused`);
+      expect(await acquire("reap-lead", 1_000)).toBeTruthy();
+      rmSync(lockOf("reap-lead"), { recursive: true, force: true });
+      // A young lock of a live process keeps its place.
+      holdLock(file, 0);
+      await expect(acquire("reap-lead", 200)).rejects.toThrow("Timed out acquiring Codex state lock");
+      expect(readFileSync(path.join(lockOf("reap-lead"), "owner"), "utf8")).toContain(`${process.pid}:`);
+    } finally { if (data === undefined) delete process.env.PLUGIN_DATA; else process.env.PLUGIN_DATA = data; }
+  } finally { f.close(); }
+});
+
+test("a lock is never visible without its owner, and holders under contention never overlap", async () => {
+  const f = planFixture("atomic-lead");
+  const data = process.env.PLUGIN_DATA;
+  process.env.PLUGIN_DATA = f.root;
+  try {
+    const counter = path.join(f.root, "counter");
+    writeFileSync(counter, "0");
+    let ownerless = 0, running = true;
+    const watch = (async () => { while (running) { const lock = lockOf("atomic-lead"); if (existsSync(lock) && !existsSync(path.join(lock, "owner"))) ownerless++; await new Promise(resolve => setTimeout(resolve, 0)); } })();
+    await Promise.all(Array.from({ length: 12 }, async () => {
+      const token = await acquire("atomic-lead", 20_000);
+      const seen = Number(readFileSync(counter, "utf8"));
+      await new Promise(resolve => setTimeout(resolve, 5));
+      writeFileSync(counter, String(seen + 1));
+      await releaseFile("atomic-lead", token);
+    }));
+    running = false;
+    await watch;
+    expect(Number(readFileSync(counter, "utf8"))).toBe(12);
+    expect(ownerless).toBe(0);
+    expect(readdirSync(path.join(f.root, "session")).filter(name => /lock|\.new$|reaped|released/.test(name))).toEqual([]);
+  } finally { if (data === undefined) delete process.env.PLUGIN_DATA; else process.env.PLUGIN_DATA = data; f.close(); }
+});
+
+test.skipIf(process.getuid?.() === 0)("a lock that cannot be made for a real reason fails at once with that reason, not as a timeout", { timeout: 30000 }, () => {
+  const f = planFixture("denied-lead");
+  try {
+    const dir = path.join(f.root, "session");
+    chmodSync(dir, 0o500);
+    const started = Date.now();
+    const result = hook(f.root, f.env, { ...E.bashPost({ tool_input: { command: "true" }, tool_response: "" }), session_id: "denied-lead", cwd: f.root });
+    chmodSync(dir, 0o700);
+    expect(Date.now() - started).toBeLessThan(4_000);
+    expect(result.stderr).toContain("EACCES");
+    expect(result.stderr).not.toContain("Timed out");
+  } finally { chmodSync(path.join(f.root, "session"), 0o700); f.close(); }
+});
+
+test("a saved state that is not valid is moved aside, not overwritten, and the session starts again", { timeout: 30000 }, () => {
+  const f = planFixture("corrupt-lead", false);
+  try {
+    const file = path.join(f.root, "session", "corrupt-lead.json");
+    writeFileSync(file, '{"entries": [');
+    const result = f.run(E.prompt({ prompt: "Continue" }));
+    expect(result.status).toBe(0);
+    expect(result.stderr).toContain("moved to");
+    const kept = readdirSync(path.join(f.root, "session")).filter(name => name.startsWith("corrupt-lead.json.corrupt-"));
+    expect(kept).toHaveLength(1);
+    expect(readFileSync(path.join(f.root, "session", kept[0]!), "utf8")).toBe('{"entries": [');
+    expect(() => JSON.parse(readFileSync(file, "utf8"))).not.toThrow();
+  } finally { f.close(); }
+});
+
+test.skipIf(process.getuid?.() === 0)("a saved state that cannot be read is an error, never an empty session that overwrites it", { timeout: 30000 }, () => {
+  const f = planFixture("unreadable-lead");
+  try {
+    const file = path.join(f.root, "session", "unreadable-lead.json");
+    const before = readFileSync(file, "utf8");
+    chmodSync(file, 0o000);
+    const result = f.run(E.prompt({ prompt: "Continue" }));
+    chmodSync(file, 0o600);
+    expect(result.stderr).toContain("EACCES");
+    expect(readFileSync(file, "utf8")).toBe(before);
+  } finally { f.close(); }
+});
+
+// A launcher run: `args` after the script, stdin left open (a hook's stdin is closed; a status run's may never be).
+function runSh(args: string[], env: Record<string, string>, stdin: "close" | "open", ms = 8_000): Promise<{ code: number | null; stdout: string; hung: boolean }> {
+  return new Promise(resolve => {
+    const child = spawn("sh", [path.resolve(import.meta.dir, "../plugins/codex/scripts/run.sh"), ...args], { env, stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    child.stdout.on("data", chunk => { stdout += chunk; });
+    const timer = setTimeout(() => { child.kill("SIGKILL"); resolve({ code: null, stdout, hung: true }); }, ms);
+    child.on("exit", code => { clearTimeout(timer); resolve({ code, stdout, hung: false }); });
+    if (stdin === "close") child.stdin.end();
+  });
+}
+
+test("the launcher's status run without Bun prints the Bun message and exits though its stdin never closes", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "kata-codex-status-sh-"));
+  try {
+    const bin = path.join(dir, "bin");
+    mkdirSync(bin);
+    for (const tool of ["sh", "sed", "cat", "dirname"]) symlinkSync(Bun.which(tool)!, path.join(bin, tool));
+    const result = await runSh(["status"], { PATH: bin, HOME: path.join(dir, "home") }, "open");
+    expect(result.hung).toBe(false);
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("kata-codex needs Bun 1.4 or later (not found)");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a subagent's Kata MCP write is refused when the hook cannot judge it, and the lead's call is not", { timeout: 30000 }, () => {
+  const f = planFixture("closed-lead");
+  try {
+    f.spawn("call-a", "demo_ab12");
+    f.start("child-a", "/root/demo_ab12");
+    // The saved state cannot be read, so the hook fails.
+    if (process.getuid?.() !== 0) {
+      const file = path.join(f.root, "session", "closed-lead.json");
+      chmodSync(file, 0o000);
+      try {
+        for (const verb of ["create", "comment", "notify", "close", "claim"]) {
+          const denied = JSON.parse(f.run(mcpCall(`mcp__kata__kata_${verb}`, { ref: "demo#ab12" }, { agent_id: "child-a" })).stdout).hookSpecificOutput;
+          expect(denied, verb).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: expect.stringContaining("Kata hook unavailable") });
+        }
+        expect(f.run(mcpCall("mcp__kata__kata_comment", COMMENT)).stdout).toBe("");
+        expect(f.run(mcpCall("mcp__kata__kata_search", { query: "x" }, { agent_id: "child-a" })).stdout).toBe("");
+      } finally { chmodSync(file, 0o600); }
+    }
+    // The launcher without Bun is the same hook failing before it starts.
+    const dir = path.join(f.root, "nobun");
+    mkdirSync(path.join(dir, "bin"), { recursive: true });
+    for (const tool of ["sh", "sed", "cat", "dirname"]) symlinkSync(Bun.which(tool)!, path.join(dir, "bin", tool));
+    const launch = (event: Record<string, unknown>) => spawnSync(path.join(dir, "bin", "sh"), [path.resolve(import.meta.dir, "../plugins/codex/scripts/run.sh"), "hook"], { input: JSON.stringify(event), encoding: "utf8", env: { PATH: path.join(dir, "bin"), HOME: path.join(dir, "home") } }).stdout;
+    if (noFallbackBun) {
+      expect(JSON.parse(launch(mcpCall("mcp__kata__kata_comment", COMMENT, { agent_id: "child-a" }))).hookSpecificOutput.permissionDecision).toBe("deny");
+      expect(launch(mcpCall("mcp__kata__kata_comment", COMMENT))).toBe("");
+    }
+  } finally { f.close(); }
+});
+
+test("a spawn made while Kata cannot give the plan makes no item of its own", { timeout: 30000 }, () => {
+  const f = planFixture("blind-lead");
+  try {
+    f.spawn("call-0", "reader_zero");
+    expect(f.state().calls).toEqual([expect.objectContaining({ agentPath: "/root/reader_zero", text: "Kata task: reader_zero" })]);
+    writeFileSync(path.join(f.root, "fail-show"), "");
+    expect(f.spawn("call-b", "reader_blind").status).toBe(0);
+    expect(f.state().calls.find((call: any) => call.agentPath === "/root/reader_blind")).toMatchObject({ text: "" });
+  } finally { f.close(); }
+});
+
+test("the Stop reminder counts the reminders of the session, not of the hook's process", { timeout: 30000 }, () => {
+  const f = planFixture("count-lead");
+  try {
+    const stop = () => JSON.parse(f.run(E.stop({ last_assistant_message: "Done for now." })).stdout).reason as string;
+    expect(stop()).toContain("(reminder 1/3)");
+    const state = f.state();
+    state.stopAttempts = 1;
+    state.stopProgressed = true;
+    writeFileSync(path.join(f.root, "session", "count-lead.json"), JSON.stringify(state));
+    expect(stop()).toContain("(reminder 2/3)");
+  } finally { f.close(); }
+});
+
+test("the update_plan notice stays quiet when a project's own config enables it, up to the repository root", { timeout: 30000 }, () => {
+  const f = planFixture("project-config-lead");
+  try {
+    const env = { ...f.env, CODEX_HOME: path.join(f.root, "no-codex") };
+    const notice = (cwd: string, session: string) => contextOf(hook(f.root, env, { ...E.start(), session_id: session, cwd }).stdout);
+    const sub = path.join(f.root, "pkg", "deep");
+    mkdirSync(sub, { recursive: true });
+    expect(notice(sub, "pc-1")).toContain("update_plan is not enabled");
+    mkdirSync(path.join(f.root, ".git"));
+    mkdirSync(path.join(f.root, ".codex"));
+    writeFileSync(path.join(f.root, ".codex", "config.toml"), "[tools.update_plan]\nenabled = true\n");
+    expect(notice(sub, "pc-2")).not.toContain("update_plan is not enabled");
+    // A folder above the repository root is not a project layer.
+    rmSync(path.join(f.root, ".codex"), { recursive: true });
+    expect(notice(sub, "pc-3")).toContain("update_plan is not enabled");
+  } finally { f.close(); }
+});
+
+test("a project config that enables update_plan reads as yes and one that cannot be read as unknown", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "kata-codex-layers-"));
+  try {
+    const sub = path.join(dir, "a", "b");
+    mkdirSync(sub, { recursive: true });
+    mkdirSync(path.join(dir, ".git"));
+    mkdirSync(path.join(dir, "a", ".codex"));
+    const env = { CODEX_HOME: path.join(dir, "home") };
+    expect(await updatePlanEnabled(env, sub)).toBe("no");
+    writeFileSync(path.join(dir, "a", ".codex", "config.toml"), "[tools.update_plan]\nenabled = true\n");
+    expect(await updatePlanEnabled(env, sub)).toBe("yes");
+    writeFileSync(path.join(dir, "a", ".codex", "config.toml"), "[profiles.x.tools.update_plan]\nenabled = true\n");
+    expect(await updatePlanEnabled(env, sub)).toBe("unknown");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("after a compaction the rules, plan and assignment go out again, for the lead and for a subagent alone", { timeout: 40000 }, () => {
+  const f = planFixture("compact-lead");
+  try {
+    f.spawn("call-a", "demo_ab12");
+    f.start("child-a", "/root/demo_ab12");
+    expect(contextOf(f.run(E.start()).stdout)).toContain("update_plan list is mirrored");
+    expect(f.run(E.prompt({ prompt: "Continue" })).stdout).toBe("");
+    const compacted = f.run(E.compact());
+    expect(compacted.status).toBe(0);
+    expect(compacted.stdout).toBe("");
+    const again = contextOf(f.run(E.prompt({ prompt: "Continue" })).stdout);
+    expect(again).toContain("update_plan list is mirrored");
+    expect(again).toContain("Count the files (demo#ab12)");
+    // A subagent's compaction resets only its own context.
+    expect(f.run(E.prompt({ agent_id: "child-a", prompt: "Go" })).stdout).toBe("");
+    expect(f.run(E.compact({ agent_id: "child-a", agent_type: "default" })).stdout).toBe("");
+    expect(contextOf(f.run(E.prompt({ agent_id: "child-a", prompt: "Go" })).stdout)).toContain("demo#ab12");
+    expect(f.run(E.prompt({ prompt: "Continue" })).stdout).toBe("");
+  } finally { f.close(); }
+});
+
+test("only the hooks that can carry context get a context limit, and a compaction hook is registered", () => {
+  const hooks = JSON.parse(readFileSync(path.resolve(import.meta.dir, "../plugins/codex/hooks/hooks.json"), "utf8")).hooks;
+  for (const event of ["SessionStart", "UserPromptSubmit", "PostToolUse", "SubagentStart"]) expect(hooks[event][0].hooks[0].additionalContextLimit, event).toBeGreaterThan(2500);
+  for (const event of ["PreToolUse", "Stop", "SubagentStop", "SessionEnd", "PostCompact"]) expect(hooks[event][0].hooks[0].additionalContextLimit, event).toBeUndefined();
+  expect(hooks.PostCompact[0].hooks[0].command).toBe('sh "$PLUGIN_ROOT/scripts/run.sh" hook');
+});
+
+test("a delegate's Kata MCP notify goes under its teammate and its close is left alone; a failed or text-only reply teaches and adopts nothing", { timeout: 40000 }, () => {
+  const f = planFixture("mcp-more-lead");
+  try {
+    f.spawn("call-a", "demo_ab12");
+    f.start("child-a", "/root/demo_ab12");
+    const teammate = f.record("child-a").teammate;
+    const notify = { ref: "demo#ab12", message: "Ready.", to: "codex-builder/lead" };
+    expect(JSON.parse(f.run(mcpCall("mcp__kata__kata_notify", notify, { agent_id: "child-a" })).stdout).hookSpecificOutput).toMatchObject({ permissionDecision: "allow", updatedInput: { ...notify, teammate } });
+    expect(f.run(mcpCall("mcp__kata__kata_close", { ref: "demo#ab12", reason: "done", message: "x" }, { agent_id: "child-a" })).stdout).toBe("");
+    const create = { title: "New", idempotency_key: "k-9" };
+    const post = (tool: string, response: unknown, input: Record<string, unknown> = create) => f.run(E.bashPost({ tool_name: tool, tool_input: input, tool_response: response }));
+    for (const response of [{ content: [{ type: "text", text: "created" }], isError: true }, "created", "Error: boom"]) {
+      expect(post("mcp__kata__kata_create", response).status).toBe(0);
+      expect(f.state().mcp?.kata ?? []).toEqual([]);
+    }
+    // A text reply is never a claim's structure: it binds nothing.
+    expect(post("mcp__kata__kata_claim", "ERR claim not_found: issue not found", { ref: "demo#zz99" }).status).toBe(0);
+    const bound = JSON.parse(readFileSync(path.join(f.root, "session", "mcp-more-lead.json"), "utf8")).entries.find((entry: any) => entry.customType === "io.kata.codex.parent")?.data;
+    expect(bound?.parent).toBe("demo#par1");
+  } finally { f.close(); }
+});
+
+test("a lead's Kata MCP close is seen like a shell close: the closed issue is read back to be tidied", { timeout: 40000 }, () => {
+  const f = planFixture("mcp-close-lead");
+  try {
+    const shows = () => readFileSync(path.join(f.root, "log"), "utf8").split("\n").filter(line => /(^| )show demo#ab12/.test(line)).length;
+    f.run(E.start());
+    const before = shows();
+    const closed = { content: [], structuredContent: { changed: true, issue: { qualified_ref: "demo#ab12", ref: "ab12", status: "closed", title: "Count the files" }, project: { name: "demo" } } };
+    const input = { ref: "demo#ab12", reason: "done", message: "Counted the files and checked the total here.", evidence: [{ type: "test", command: "true" }] };
+    f.run(mcpCall("mcp__kata__kata_close", input, { tool_use_id: "close-1" }));
+    expect(f.run(E.bashPost({ tool_name: "mcp__kata__kata_close", tool_use_id: "close-1", tool_input: input, tool_response: closed })).status).toBe(0);
+    expect(shows()).toBeGreaterThan(before);
+  } finally { f.close(); }
+});
+
+test("a second spawn of a free-form name while the first child holds the item gets no item and is told the lead tracks it", { timeout: 60000 }, async () => {
+  const f = await freeSpawnLead("dup-real");
+  f.spawn("c1", "reader_dup");
+  f.start("dup-1", "reader_dup");
+  expect(f.spawn("c2", "reader_dup").stdout).toBe("");
+  expect(contextOf(f.start("dup-2", "reader_dup").stdout)).toContain("you have no Kata issue");
+  expect(f.state().delegates.find((record: any) => record.id === "dup-2")).toMatchObject({ state: "untracked" });
+  expect(await f.issues("reader_dup")).toHaveLength(1);
 });
