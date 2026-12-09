@@ -111,7 +111,7 @@ test("a todo call leaves a card, and the band follows the plan it changed", asyn
 
 	await h.todo({ op: "done", task: "Write the parser", message: MESSAGE, evidence: EVIDENCE });
 	await h.todo({ op: "block", task: "Test the parser", reason: "waiting for a fixture" }, undefined, "tu-block");
-	await eventually(async () => /Kata plan 1\/3 · 1 blocked/.test(shown(await band(h))), true);
+	expect(shown(await band(h))).toMatch(/Kata plan 1\/3 · 1 blocked/);
 	expect(await cardText(h, "tu-block")).toMatch(/⏸ Test the parser[\s\S]*waiting for a fixture/);
 });
 
