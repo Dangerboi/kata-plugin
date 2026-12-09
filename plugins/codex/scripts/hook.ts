@@ -1,5 +1,6 @@
-import { assistantMessage, codexSpawnText, PLAN_UPDATED, inboxIntervalMs, withCore, type CodexEvent, type CodexPlan, type CodexCall, type CodexState } from "./codex-runtime";
+import { assistantMessage, codexSpawnText, PLAN_UPDATED, inboxIntervalMs, recordHook, withCore, type CodexEvent, type CodexPlan, type CodexCall, type CodexState } from "./codex-runtime";
 import { todoRules } from "./codex-wording";
+import { configPath, updatePlanEnabled } from "./codex-config";
 import { Refusal, teammateFor } from "../core/delegates";
 import type { NativePhase, NativeStatus } from "../core/native-mirror";
 import { NO_JOB } from "../core/kata-cli";
@@ -81,6 +82,13 @@ async function promptContext(core: any, ctx: any, state: CodexState): Promise<st
   // A subagent gets its assignment and inbox only: the plan and its update_plan rules are the lead's, and the hook refuses a subagent's update_plan.
   if (agentId) return [sections.assignment, inbox].filter(Boolean).join("\n\n");
   return [sections.contract, sections.assignment, inbox, todoRules(true), sections.plan, sections.todo].filter(Boolean).join("\n\n");
+}
+
+// Without [tools.update_plan] enabled the lead's plan is never mirrored; say so once per session. A delegate is never told.
+async function updatePlanNotice(state: CodexState): Promise<string> {
+  if (agentId || state.notices?.updatePlan || await updatePlanEnabled() !== "no") return "";
+  (state.notices ??= {}).updatePlan = true;
+  return `Kata: update_plan is not enabled in ${configPath()}; plans are not mirrored. Set [tools.update_plan] enabled = true and restart.`;
 }
 
 async function pollInbox(core: any, ctx: any, state: CodexState): Promise<string> {
@@ -211,7 +219,7 @@ async function run() {
   if (name === "UserPromptSubmit" || name === "SessionStart") {
     await withCore(event, async (core, ctx, state) => {
       if (!agentId) { state.stopAttempts = 0; state.stopProgressed = true; }
-      context(name, await promptContext(core, ctx, state));
+      context(name, [await promptContext(core, ctx, state), name === "SessionStart" ? await updatePlanNotice(state) : ""].filter(Boolean).join("\n\n"));
     });
     return;
   }
@@ -250,6 +258,7 @@ async function run() {
   }
 }
 
+await recordHook(name);
 try { await run(); }
 catch (error) {
   if (name === "PreToolUse" && ["Bash", "apply_patch", "update_plan"].includes(tool)) {

@@ -1,5 +1,6 @@
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { realKata } from "./kata-fixture";
+import { scanUpdatePlan, updatePlanEnabled } from "../plugins/codex/scripts/codex-config";
 import { assistantMessage, codexSpawnText, inboxIntervalMs, PLAN_UPDATED } from "../plugins/codex/scripts/codex-runtime";
 import { fixturePath, payload, rolloutLine, schemaOf } from "./codex-fixtures";
 import { validate } from "./json-schema";
@@ -254,6 +255,11 @@ test("Codex hook subprocess performs an actual ref denial", () => {
   } finally { fixture.close(); }
 });
 
+// A Codex home whose config enables update_plan, so no test depends on the machine's own ~/.codex.
+const CONFIGURED_HOME = mkdtempSync(path.join(os.tmpdir(), "kata-codex-home-"));
+writeFileSync(path.join(CONFIGURED_HOME, "config.toml"), "[tools.update_plan]\nenabled = true\n");
+afterAll(() => rmSync(CONFIGURED_HOME, { recursive: true, force: true }));
+
 // Codex's generated output schema for each event; SessionEnd has none, so its hook must print nothing.
 const OUTPUT_SCHEMA: Record<string, string | undefined> = {
   SessionStart: "session-start.command.output.schema.json", UserPromptSubmit: "user-prompt-submit.command.output.schema.json",
@@ -264,7 +270,7 @@ const OUTPUT_SCHEMA: Record<string, string | undefined> = {
 // Every output the hook prints must be one Codex accepts for that event.
 function hook(root: string, env: NodeJS.ProcessEnv, event: Record<string, unknown>) {
   const result = spawnSync("sh", ["plugins/codex/scripts/run.sh", "hook"], {
-    cwd: path.resolve(import.meta.dir, ".."), input: JSON.stringify(event), encoding: "utf8", env,
+    cwd: path.resolve(import.meta.dir, ".."), input: JSON.stringify(event), encoding: "utf8", env: { CODEX_HOME: CONFIGURED_HOME, ...env },
   });
   if (result.stdout) {
     const file = OUTPUT_SCHEMA[String(event.hook_event_name)];
@@ -608,4 +614,103 @@ test.skipIf(!noFallbackBun)("the launcher names the Bun version it found when th
   expect(JSON.parse(launcher(E.bashPre(), "1.3.9").stdout).hookSpecificOutput.permissionDecisionReason).toContain("found 1.3.9");
   // A stand-in 1.4 Bun is run on the hook script, with stdin passed through.
   expect(launcher(E.start(), "1.4.0").stdout).toBe("");
+});
+
+test("the config scanner reads update_plan from the table, dotted, inline and profile forms", async () => {
+  expect(scanUpdatePlan("")).toBe("no");
+  expect(scanUpdatePlan('model = "x"\n[tools]\nweb = true\n')).toBe("no");
+  expect(scanUpdatePlan("[tools.update_plan]\nenabled = false\n")).toBe("no");
+  expect(scanUpdatePlan("[tools.update_plan]\nenabled = true # on\n")).toBe("yes");
+  expect(scanUpdatePlan('[a]\nx = 1\n[b]\ny = "[tools.update_plan]"\n[ tools . "update_plan" ] # plan\nenabled = true\n[c]\nenabled = false\n')).toBe("yes");
+  expect(scanUpdatePlan("tools.update_plan.enabled = true\n")).toBe("yes");
+  expect(scanUpdatePlan("[tools]\nupdate_plan = { enabled = true }\n")).toBe("yes");
+  // `enabled = true` of another table is not update_plan's.
+  expect(scanUpdatePlan("[features]\nenabled = true\n")).toBe("no");
+  // A profile may turn it on without the config's own table saying so.
+  expect(scanUpdatePlan("[profiles.work.tools.update_plan]\nenabled = true\n")).toBe("unknown");
+  const dir = mkdtempSync(path.join(os.tmpdir(), "kata-codex-config-"));
+  try {
+    expect(await updatePlanEnabled({ CODEX_HOME: dir })).toBe("no");
+    mkdirSync(path.join(dir, "config.toml"));
+    expect(await updatePlanEnabled({ CODEX_HOME: dir })).toBe("unknown");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// A fake Kata that answers `version --json` and `agent-hook status codex --json` (user and project scope), plus a Codex home and a data folder.
+function statusFixture(over: { version?: string; contract?: boolean; attention?: boolean; config?: string | null } = {}) {
+  const root = mkdtempSync(path.join(os.tmpdir(), "kata-codex-status-"));
+  const kata = path.join(root, "kata"), home = path.join(root, "codex"), data = path.join(root, "data");
+  const configured = JSON.stringify({ contract: over.contract ?? true, attention_start: over.attention ?? true, attention_end: over.attention ?? true });
+  writeFileSync(kata, `#!/bin/sh
+case "$1" in
+  version) printf '%s\\n' '{"kata_api_version":1,"version":"${over.version ?? "0.26.0"}"}' ;;
+  agent-hook) printf '%s\\n' '{"harnesses":[{"harness":"codex","configured":${configured}}]}' ;;
+  *) printf '%s\\n' '{}' ;;
+esac
+`);
+  chmodSync(kata, 0o755);
+  mkdirSync(home, { recursive: true });
+  if (over.config !== null) writeFileSync(path.join(home, "config.toml"), over.config ?? "[tools.update_plan]\nenabled = true\n");
+  const env = { ...process.env, CODEX_HOME: home, PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: kata };
+  const status = (args: string[] = [], extra: NodeJS.ProcessEnv = {}) => spawnSync("sh", ["plugins/codex/scripts/run.sh", "status", ...args], { cwd: path.resolve(import.meta.dir, ".."), encoding: "utf8", env: { ...env, ...extra } }).stdout;
+  return { root, home, data, env, status, close: () => rmSync(root, { recursive: true, force: true }) };
+}
+
+test("status prints one row per check with the fix beside each failing one", () => {
+  const f = statusFixture({ version: "0.23.0", contract: false, attention: false, config: "[features]\nx = 1\n" });
+  try {
+    const out = f.status();
+    expect(out).toContain("kata-codex 0.1.0");
+    expect(out).toMatch(/^bun +\d+\.\d+\.\d+$/m);
+    expect(out).toMatch(/^kata +0\.23\.0 — Kata 0\.24\.0 or later is required: upgrade Kata$/m);
+    expect(out).toMatch(/^contract hook +none — run kata agent-hook install codex$/m);
+    expect(out).toMatch(/^attention hook +none — run kata agent-hook install codex$/m);
+    expect(out).toContain(`no — set [tools.update_plan] enabled = true in ${path.join(f.home, "config.toml")} and restart Codex`);
+    expect(out).toMatch(/^last hook +hooks never ran — trust them in \/hooks and check that bun is on PATH$/m);
+    expect(out).toContain(`${f.data} (0 session files)`);
+  } finally { f.close(); }
+});
+
+test("status with everything set shows the resolved state directory and the last hook after one ran", () => {
+  const f = statusFixture();
+  try {
+    expect(hook(f.root, f.env, E.prompt({ session_id: "status-lead", cwd: f.root })).status).toBe(0);
+    expect(JSON.parse(readFileSync(path.join(f.data, "last-hook.json"), "utf8"))).toMatchObject({ event: "UserPromptSubmit", at: expect.any(Number) });
+    const out = f.status();
+    expect(out).toMatch(/^kata +0\.26\.0$/m);
+    expect(out).toMatch(/^contract hook +kata hook \(user\)$/m);
+    expect(out).toMatch(/^attention hook +kata hook \(user\)$/m);
+    expect(out).toMatch(/^update_plan +yes \(/m);
+    expect(out).toContain(`${f.data} (1 session files)`);
+    expect(out).toMatch(/^last hook +UserPromptSubmit \d+ s ago$/m);
+    expect(out).not.toMatch(/never ran|required|run kata/);
+  } finally { f.close(); }
+});
+
+test("status finds the data folder Codex made for the plugin, or takes --data", () => {
+  const f = statusFixture();
+  try {
+    const installed = path.join(f.home, "plugins", "data", "kata-codex-kata-plugin");
+    mkdirSync(path.join(installed, "session"), { recursive: true });
+    writeFileSync(path.join(installed, "session", "one.json"), "{}");
+    writeFileSync(path.join(installed, "last-hook.json"), JSON.stringify({ event: "Stop", at: Date.now() }));
+    const noEnv = { PLUGIN_DATA: "" };
+    expect(f.status([], noEnv)).toContain(`${installed} (1 session files)`);
+    expect(f.status([], noEnv)).toMatch(/^last hook +Stop /m);
+    expect(f.status(["--data", f.data], noEnv)).toContain(`${f.data} (0 session files)`);
+  } finally { f.close(); }
+});
+
+test("the lead is told once that update_plan is off, and a delegate or a second start is not", () => {
+  const f = planFixture("notice-lead");
+  try {
+    const env = { ...f.env, CODEX_HOME: path.join(f.root, "no-codex") };
+    const lead = { session_id: "notice-lead", cwd: f.root };
+    const text = (event: Record<string, unknown>) => { const out = hook(f.root, env, { ...event, ...lead }).stdout; return out ? JSON.parse(out).hookSpecificOutput.additionalContext as string : ""; };
+    expect(text(E.start())).toContain(`Kata: update_plan is not enabled in ${path.join(f.root, "no-codex", "config.toml")}; plans are not mirrored.`);
+    expect(text(E.start())).not.toContain("update_plan is not enabled");
+    expect(text(E.prompt())).not.toContain("update_plan is not enabled");
+    f.start("notice-child", "/root/demo_ab12");
+    expect(hook(f.root, env, { ...E.subStart({ agent_id: "notice-child2", transcript_path: "/nope" }), ...lead }).stdout).not.toContain("update_plan is not enabled");
+  } finally { f.close(); }
 });

@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createKataCore, type KataCore } from "../core/kata-core";
 import { recordStore, type DelegateRecord } from "../core/delegates";
@@ -12,7 +12,12 @@ import { LIMITS } from "../core/limits";
 export type CodexPlan = { name: string; tasks: { content: string; status: "pending" | "in_progress" | "completed" }[] }[];
 // A lead spawn waiting for its child. `agentPath` is the child's exact Codex agent path, its one binding key; `ref` the plan item it reserved.
 export type CodexCall = { agentPath: string; text: string; ref?: string };
-export type CodexState = { entries: SavedEntry[]; plans: CodexPlan; delegates: DelegateRecord[]; calls: CodexCall[]; stopAttempts?: number; stopProgressed?: boolean; inboxes?: Record<string, { polledAt: number; delivered?: string }> };
+export type CodexState = {
+  entries: SavedEntry[]; plans: CodexPlan; delegates: DelegateRecord[]; calls: CodexCall[]; stopAttempts?: number; stopProgressed?: boolean;
+  inboxes?: Record<string, { polledAt: number; delivered?: string }>;
+  // Notices the lead was told once in this session.
+  notices?: { updatePlan?: boolean };
+};
 export type CodexEvent = Record<string, any> & { session_id?: string; cwd?: string; hook_event_name?: string; tool_name?: string; tool_input?: any; tool_response?: any };
 
 // Codex's `task_name` takes lowercase letters, digits and underscores only, so the lead writes a plan item's ref
@@ -29,7 +34,7 @@ export const PLAN_UPDATED = "Plan updated";
 export const assistantMessage = (text: string): { role: "assistant"; content: string }[] => text.trim() ? [{ role: "assistant", content: text }] : [];
 
 const namespace = "codex";
-const dataRoot = () => process.env.PLUGIN_DATA || path.join(process.env.XDG_STATE_HOME || path.join(process.env.HOME || ".", ".local", "state"), "kata-codex");
+export const dataRoot = () => process.env.PLUGIN_DATA || path.join(process.env.XDG_STATE_HOME || path.join(process.env.HOME || ".", ".local", "state"), "kata-codex");
 const safeId = (id: string) => id.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 160) || "unknown";
 const fileOf = (id: string) => path.join(dataRoot(), "session", `${safeId(id)}.json`);
 const lockOf = (id: string) => `${fileOf(id)}.lock`;
@@ -80,6 +85,27 @@ export function inboxIntervalMs(): number {
   const raw = process.env.KATA_INBOX_POLL_SECONDS;
   const seconds = raw?.trim() ? Number(raw) : NaN;
   return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : LIMITS.inboxPollMs;
+}
+
+// Every hook leaves its event and time here, so status can tell hooks that never ran from hooks that did.
+export async function recordHook(event: string): Promise<void> {
+  try {
+    await mkdir(dataRoot(), { recursive: true });
+    const target = path.join(dataRoot(), "last-hook.json"), temporary = `${target}.${process.pid}.tmp`;
+    await writeFile(temporary, JSON.stringify({ event, at: Date.now() }));
+    await rename(temporary, target);
+  } catch { /* status only: a hook never fails for it */ }
+}
+
+export async function lastHook(root = dataRoot()): Promise<{ event: string; at: number } | undefined> {
+  try {
+    const value = JSON.parse(await readFile(path.join(root, "last-hook.json"), "utf8"));
+    return typeof value?.event === "string" && typeof value?.at === "number" ? value : undefined;
+  } catch { return undefined; }
+}
+
+export async function sessionFileCount(root = dataRoot()): Promise<number> {
+  try { return (await readdir(path.join(root, "session"))).filter(file => file.endsWith(".json")).length; } catch { return 0; }
 }
 
 async function load(id: string): Promise<CodexState> {

@@ -1,0 +1,47 @@
+import { readFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+
+export type UpdatePlan = "yes" | "no" | "unknown";
+
+export const codexHome = (env: NodeJS.ProcessEnv = process.env) => env.CODEX_HOME || path.join(env.HOME || os.homedir(), ".codex");
+export const configPath = (env: NodeJS.ProcessEnv = process.env) => path.join(codexHome(env), "config.toml");
+
+// A TOML header's table name with its quotes and spaces dropped: `tools . "update_plan"` is `tools.update_plan`.
+const tableOf = (header: string) => header.replace(/["'\s]/g, "");
+const flag = (text: string) => /^\s*(true|false)\b/.exec(text)?.[1];
+
+// Whether `[tools.update_plan] enabled = true` is set in Codex's config.toml text. Only a line scan, so it never edits or fully parses TOML:
+// the table form, the dotted form (`tools.update_plan.enabled`, or `update_plan.enabled` inside `[tools]`) and the inline form
+// (`update_plan = { enabled = true }`) are read. Another place that names update_plan (a profile) leaves a "no" as "unknown", since the profile may turn it on.
+export function scanUpdatePlan(text: string): UpdatePlan {
+  let table = "", found: boolean | undefined, elsewhere = false;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    const header = /^\[\[?([^\]]+)\]\]?/.exec(line);
+    if (header) {
+      table = tableOf(header[1]!);
+      if (table !== "tools.update_plan" && table.includes("update_plan")) elsewhere = true;
+      continue;
+    }
+    const assign = /^([A-Za-z0-9_."'\s-]+?)\s*=\s*(.*)$/.exec(line);
+    if (!assign) continue;
+    const key = tableOf(assign[1]!), value = assign[2]!;
+    const full = table ? `${table}.${key}` : key;
+    if (full === "tools.update_plan.enabled") { found = flag(value) === "true"; continue; }
+    if (full === "tools.update_plan" || full === "tools") {
+      const inline = /update_plan\s*=\s*\{[^}]*\benabled\s*=\s*(true|false)\b/.exec(value) ?? (full === "tools.update_plan" ? /\benabled\s*=\s*(true|false)\b/.exec(value) : null);
+      if (inline) { found = inline[1] === "true"; continue; }
+    }
+    if (full.includes("update_plan") || value.includes("update_plan")) elsewhere = true;
+  }
+  if (found === true) return "yes";
+  return elsewhere ? "unknown" : "no";
+}
+
+// A missing config.toml enables nothing; one that can't be read is unknown.
+export async function updatePlanEnabled(env: NodeJS.ProcessEnv = process.env): Promise<UpdatePlan> {
+  try { return scanUpdatePlan(await readFile(configPath(env), "utf8")); }
+  catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT" ? "no" : "unknown"; }
+}
