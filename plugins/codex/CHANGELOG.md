@@ -36,13 +36,13 @@
 
 #### Hooks
 
-- Keep each hook inside Codex's time limit: a hook that is out of time saves what it had decided, says so on stderr and ends, and a slow Kata no longer holds it past the limit. Waiting for the session's state lock uses the same budget, and a hook that still cannot get it says what it skipped.
-- Wait for a lead's Kata claim or close to be adopted before the hook saves, whether it came through the shell or through MCP, so a claim binds the plan parent even when Kata is slow.
-- Make the session lock safe under contention: it is created with its owner in one step, a stale lock is reaped by renaming it away, a lock older than any hook runs is reaped even when its process id is alive, and a real file-system error is reported as itself instead of as a timeout. A saved state that cannot be parsed is moved aside instead of overwritten.
-- Refuse a subagent's Kata MCP write (`kata_create`, `kata_comment`, `kata_notify`, `kata_close`, `kata_claim`) when the hook fails or Bun is missing, as `Bash` already is, so it never runs without its teammate.
-- Register the PostCompact hook, so the rules, plan and assignment go out again after a compaction even when no SessionStart reports one. Raise the context limit Codex puts on the context the plugin sends, so a large plan is not cut to a preview.
-- Keep a spawn's reservation for a minute instead of clearing it at every Stop, so a child whose start waits for the lock still binds.
-- Run a spawn untracked, instead of making an item for it, when Kata could not give the plan.
+- Keep each hook inside Codex's time limit: it plans for 8 s (SessionEnd 2.5 s), saves what it had decided when that runs out, says so on stderr, refuses a guarded tool it could not judge, and ends, so a slow or hung Kata never costs it the state or keeps its process running. Waiting for the session's state lock uses the same budget, and a hook that cannot get the lock says what it skipped.
+- Wait for a lead's Kata claim or close, through the shell or MCP, to be adopted before the hook saves, so a claim binds the plan parent even when Kata is slow.
+- Guard the session lock under contention: it is created with its owner in one step, a stale lock is reaped by renaming it away, a lock older than any hook runs is reaped even when its process id is alive, and a file-system error is reported as itself. A saved state that cannot be parsed is moved aside, and one that cannot be read or moved is an error.
+- Refuse a subagent's Kata MCP write (`kata_create`, `kata_comment`, `kata_notify`, `kata_close`, `kata_claim`) when the hook fails or Bun is missing, as `Bash` is, so it never runs without its teammate.
+- Register the PostCompact hook, so the rules, plan and assignment go out again after a compaction even when no SessionStart reports one. The hooks that carry context set Codex's `additionalContextLimit` to 6000 tokens (Codex's default is about 2500); its effect is not live-measured.
+- Keep a spawn's reservation for a minute, so a child whose start waits for the lock still binds.
+- Run a spawn untracked, with no item made for it, when Kata could not give the plan.
 
 #### Display
 
@@ -50,7 +50,7 @@
 
 #### Status
 
-- Read a project's `.codex/config.toml` (from the repository root down to the folder) as well as the user's when deciding whether `update_plan` is enabled. Count the Stop reminders of the session instead of each hook's own.
+- Read the user's `config.toml` and each project's `.codex/config.toml` (from the repository root down to the folder) when deciding whether `update_plan` is enabled; the nearest layer that sets it wins. Count a session's Stop reminders from the user's last prompt, whatever progress lies between them.
 - Print one row per check in the status script, with the fix beside a failing one: Bun, Kata version, contract and attention hooks, `update_plan`, the state folder, undelivered warnings and the last hook that ran. Tell the lead once per session when `[tools.update_plan]` is not enabled.
 
 #### Development

@@ -16,6 +16,8 @@ export type CodexPlan = { name: string; tasks: { content: string; status: "pendi
 export type CodexCall = { agentPath: string; text: string; ref?: string; at?: number };
 export type CodexState = {
   entries: SavedEntry[]; plans: CodexPlan; delegates: DelegateRecord[]; calls: CodexCall[]; stopAttempts?: number; stopProgressed?: boolean;
+  // The Stop reminders given since the user's last prompt: the count a reminder shows (progress between them does not reset it).
+  reminders?: number;
   inboxes?: Record<string, { polledAt: number; delivered?: string }>;
   // What each recipient (`lead`, or a delegate's agent_id) already holds in its context, as hashes of the sections last sent.
   told?: Record<string, { rules?: string; plan?: string; assignment?: string }>;
@@ -123,30 +125,37 @@ const CONTENDED = new Set(["ENOTEMPTY", "EEXIST", ...(process.platform === "win3
 const unique = () => `${process.pid}-${Math.random().toString(36).slice(2)}`;
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, Math.max(1, ms)));
 
-// Moves a lock that is gone (its owner dead, or older than any hook runs) out of the way by renaming it, so a second reaper that judged the same lock
-// cannot delete a fresh one: what the rename moved is checked against what was judged, and put back when it was another holder's.
-export async function reap(lock: string): Promise<void> {
+// What a lock's owner file says, and whether the lock is gone: its owner is dead, or it is older than any hook runs. Undefined when it is still held.
+async function judge(lock: string): Promise<string | undefined> {
   const info = await stat(lock).catch(() => undefined);
-  if (!info) return;
+  if (!info) return undefined;
   const owner = await readFile(path.join(lock, "owner"), "utf8").catch(() => "");
   const [pidText, startedText] = owner.split(":");
   const started = Number(startedText), age = Date.now() - (Number.isFinite(started) && started > 0 ? started : info.mtimeMs);
-  let gone: boolean;
-  if (!owner) gone = age > 1_000;
-  else {
-    const pid = Number(pidText);
-    let alive = false;
-    if (Number.isInteger(pid) && pid > 0) {
-      try { process.kill(pid, 0); alive = true; } catch (error) { alive = (error as NodeJS.ErrnoException).code === "EPERM"; }
-    }
-    gone = !alive || age > LOCK_MAX_AGE_MS;
+  // A lock made by this code always holds its owner; one without is from an older version, or vanished while it was read: only its age says.
+  if (!owner) return age > LOCK_MAX_AGE_MS ? owner : undefined;
+  const pid = Number(pidText);
+  let alive = false;
+  if (Number.isInteger(pid) && pid > 0) {
+    try { process.kill(pid, 0); alive = true; } catch (error) { alive = (error as NodeJS.ErrnoException).code === "EPERM"; }
   }
-  if (!gone) return;
+  return !alive || age > LOCK_MAX_AGE_MS ? owner : undefined;
+}
+
+// Removes a lock judged gone by renaming it away first, so a second reaper that judged the same lock finds nothing to delete. What the rename moved is
+// checked against what was judged: when it is another holder's lock (it was taken between the judgement and the rename), it is put back, and when the
+// lock's place has been taken again meanwhile it is left where it is, never deleted. The residual window is that one: two holders may then overlap once.
+export async function evict(lock: string, judged: string): Promise<void> {
   const away = `${lock}.reaped-${unique()}`;
   try { await rename(lock, away); } catch { return; }
   const moved = await readFile(path.join(away, "owner"), "utf8").catch(() => "");
-  if (moved !== owner) { await rename(away, lock).catch(() => rm(away, { recursive: true, force: true })); return; }
-  await rm(away, { recursive: true, force: true });
+  if (moved === judged) { await rm(away, { recursive: true, force: true }); return; }
+  await rename(away, lock).catch(() => undefined);
+}
+
+export async function reap(lock: string): Promise<void> {
+  const gone = await judge(lock);
+  if (gone !== undefined) await evict(lock, gone);
 }
 
 // The lock is a folder that holds its owner from the moment it exists: it is made aside, with the owner inside, and renamed into place, which
@@ -238,13 +247,17 @@ async function load(id: string): Promise<CodexState> {
     return { ...fresh(), ...value, calls: Array.isArray(value.calls) ? value.calls : [] };
   } catch {
     const aside = `${file}.corrupt-${Date.now()}`;
-    await rename(file, aside).catch(() => undefined);
+    // A state that cannot be moved aside is not started over: the next save would overwrite it.
+    await rename(file, aside);
     process.stderr.write(`kata-codex: the saved state of session ${safeId(id)} could not be read; it was moved to ${aside} and the session starts again.\n`);
     return fresh();
   }
 }
 
+// Set once the hook has given up its lock: a save that arrives later (a Kata job still running) would write without it.
+let released = false;
 async function save(id: string, state: CodexState) {
+  if (released) return;
   await mkdir(path.dirname(fileOf(id)), { recursive: true });
   const target = fileOf(id), temporary = `${target}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
   await writeFile(temporary, JSON.stringify(state));
@@ -318,6 +331,7 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: R
     log.freeze();
     return outcome.value;
   } finally {
+    released = true;
     await releaseFile(id, token);
   }
 }

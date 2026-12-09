@@ -246,9 +246,12 @@ async function run() {
         ? { content: [{ type: "text", text: reply }], structuredContent: undefined, isError: false }
         : { content: response.content, structuredContent: response.structuredContent, isError: response.isError === true };
       // Any caller's result shows what its server answers with.
-      const servers = learnedServers(state);
-      mcpLearn(servers, tool, source);
-      keepServers(state, servers);
+      // A text reply (an error, for one) says nothing of the server's shape: it teaches nothing, so a Kata server is never taken for another's by it.
+      if (typeof reply !== "string") {
+        const servers = learnedServers(state);
+        mcpLearn(servers, tool, source);
+        keepServers(state, servers);
+      }
       await core.tools.result(ctx, { toolName: tool, input: inputOf, ...source });
       state.stopAttempts = 0;
       state.stopProgressed = true;
@@ -275,7 +278,7 @@ async function run() {
   if (name === "UserPromptSubmit" || name === "SessionStart") {
     if (name === "SessionStart" && !agentId) await pruneSessions(rootId);
     await withCore(event, async (core, ctx, state) => {
-      if (!agentId) { state.stopAttempts = 0; state.stopProgressed = true; }
+      if (!agentId) { state.stopAttempts = 0; state.stopProgressed = true; if (name === "UserPromptSubmit") state.reminders = 0; }
       const reset = name === "SessionStart" && RESET_SOURCES.includes(String(event.source));
       context(name, [await promptContext(core, ctx, state, reset), name === "SessionStart" ? await updatePlanNotice(state) : ""].filter(Boolean).join("\n\n"));
     });
@@ -297,14 +300,14 @@ async function run() {
       if (last.trim().endsWith("?")) { state.stopAttempts = 0; state.stopProgressed = true; await core.session.settle(ctx, signal); await save(); return; }
       if ((state.stopAttempts ?? 0) >= 3 || state.stopProgressed === false) { await core.session.settle(ctx, signal); await save(); return; }
       // The core counts its reminders in memory, which each hook process starts without: the saved count says which this one is.
-      const reminder = await core.session.stop(ctx, assistantMessage(last), signal, false, false, state.stopAttempts ?? 0);
+      const reminder = await core.session.stop(ctx, assistantMessage(last), signal, false, false, state.reminders ?? 0);
       // Out of time before the turn could be judged: nothing is decided, and the next Stop tries again.
       if (signal.aborted && !reminder) return;
       if (reminder) {
         const inbox = await pollInbox(core, ctx, state);
         output = { decision: "block", reason: [reminder, inbox].filter(Boolean).join("\n\n"), ...(inbox ? { systemMessage: inbox } : {}) };
       }
-      if (reminder) { state.stopAttempts = (state.stopAttempts ?? 0) + 1; state.stopProgressed = false; }
+      if (reminder) { state.stopAttempts = (state.stopAttempts ?? 0) + 1; state.reminders = (state.reminders ?? 0) + 1; state.stopProgressed = false; }
       else { state.stopAttempts = 0; state.stopProgressed = true; await core.session.settle(ctx, signal); }
       await save();
     }, state => { state.calls = state.calls.filter((call: CodexCall) => Date.now() - (call.at ?? 0) < CALL_KEEP_MS); });
@@ -331,8 +334,15 @@ async function run() {
 const MCP_WRITES = new Set(["create", "comment", "notify", "close", "claim"]);
 const guarded = () => ["Bash", "apply_patch", "update_plan"].includes(tool) || (!!agentId && MCP_WRITES.has(mcpVerb(tool) ?? ""));
 
+// A queued Kata job must not keep this process alive past what Codex waits for: it ends at its budget whatever is still running.
+setTimeout(() => process.exit(0), hookLeft(name, 100));
 await recordHook(name);
-try { await run(); flush(); }
+try {
+  await run();
+  // Out of time with a guarded tool undecided: refuse it, as an error does, rather than let Codex run it unchecked.
+  if (hookRanOut() && name === "PreToolUse" && guarded() && !output) deny("Kata hook ran out of time; retry this operation so repository and delegate guards can run.");
+  flush();
+}
 catch (error) {
   const message = error instanceof Error ? error.message : String(error);
   if (name === "PreToolUse" && guarded()) {
@@ -343,4 +353,6 @@ catch (error) {
     process.stderr.write(`kata-codex: skipped the ${name} hook${tool ? ` for ${tool}` : ""}${agentId ? " of a subagent" : ""}: another hook kept the session state locked for this hook's whole time budget, so Kata did not see it.\n`);
   } else process.stderr.write(`${message}\n`);
 }
-if (hookRanOut()) setTimeout(() => process.exit(0), 50);
+// Everything printed, the process ends: no Kata job still queued keeps it running.
+await new Promise<void>(resolve => process.stdout.write("", () => resolve()));
+process.exit(0);

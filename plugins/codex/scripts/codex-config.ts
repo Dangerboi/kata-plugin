@@ -15,7 +15,8 @@ const flag = (text: string) => /^\s*(true|false)\b/.exec(text)?.[1];
 // Whether `[tools.update_plan] enabled = true` is set in Codex's config.toml text. Only a line scan, so it never edits or fully parses TOML:
 // the table form, the dotted form (`tools.update_plan.enabled`, or `update_plan.enabled` inside `[tools]`) and the inline form
 // (`update_plan = { enabled = true }`) are read. Another place that names update_plan (a profile) leaves a "no" as "unknown", since the profile may turn it on.
-export function scanUpdatePlan(text: string): UpdatePlan {
+type Setting = "true" | "false" | "unknown" | "unset";
+export function scanSetting(text: string): Setting {
   let table = "", found: boolean | undefined, elsewhere = false;
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
@@ -37,8 +38,14 @@ export function scanUpdatePlan(text: string): UpdatePlan {
     }
     if (full.includes("update_plan") || value.includes("update_plan")) elsewhere = true;
   }
-  if (found === true) return "yes";
-  return elsewhere ? "unknown" : "no";
+  if (found === true) return "true";
+  if (elsewhere) return "unknown";
+  return found === false ? "false" : "unset";
+}
+
+export function scanUpdatePlan(text: string): UpdatePlan {
+  const setting = scanSetting(text);
+  return setting === "true" ? "yes" : setting === "unknown" ? "unknown" : "no";
 }
 
 // The config.toml files Codex reads for a session in `cwd`: the user's, then the project layers' `.codex/config.toml` from the project root (the folder
@@ -47,18 +54,23 @@ function projectConfigs(cwd: string): string[] {
   const folders: string[] = [];
   for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {
     folders.push(dir);
-    if (existsSync(path.join(dir, ".git"))) return folders.map(folder => path.join(folder, ".codex", "config.toml"));
+    if (existsSync(path.join(dir, ".git"))) return folders.reverse().map(folder => path.join(folder, ".codex", "config.toml"));
     if (path.dirname(dir) === dir) return [path.join(path.resolve(cwd), ".codex", "config.toml")];
   }
 }
 
-// Whether update_plan is enabled for a session in `cwd`: yes when any layer enables it. A layer that cannot be read, or that sets it somewhere a line scan does not
-// follow (a profile), leaves a "no" as "unknown"; a `-c` on the command line is beyond this and the notice says so.
+// Whether update_plan is enabled for a session in `cwd`. The layers are read from the user's config, then each project layer from the repository root down to `cwd`,
+// and the nearest one that sets `enabled` wins, so a project's `enabled = false` beats the user's `true`. A layer that cannot be read, or that sets it somewhere a line
+// scan does not follow (a profile), makes the answer unknown unless a nearer layer decides; a `-c` on the command line is beyond this and the notice says so.
 export async function updatePlanEnabled(env: NodeJS.ProcessEnv = process.env, cwd?: string): Promise<UpdatePlan> {
-  const found: UpdatePlan[] = [];
+  let result: UpdatePlan = "no";
   for (const file of [configPath(env), ...cwd ? projectConfigs(cwd) : []]) {
-    try { found.push(scanUpdatePlan(await readFile(file, "utf8"))); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") found.push("unknown"); }
+    let setting: Setting;
+    try { setting = scanSetting(await readFile(file, "utf8")); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") continue; setting = "unknown"; }
+    if (setting === "true") result = "yes";
+    else if (setting === "false") result = "no";
+    else if (setting === "unknown") result = "unknown";
   }
-  return found.includes("yes") ? "yes" : found.includes("unknown") ? "unknown" : "no";
+  return result;
 }
