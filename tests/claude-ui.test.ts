@@ -111,7 +111,7 @@ test("a todo call leaves a card, and the band follows the plan it changed", asyn
 
 	await h.todo({ op: "done", task: "Write the parser", message: MESSAGE, evidence: EVIDENCE });
 	await h.todo({ op: "block", task: "Test the parser", reason: "waiting for a fixture" }, undefined, "tu-block");
-	expect(shown(await band(h))).toMatch(/Kata plan 1\/3 · 1 blocked/);
+	await eventually(async () => /Kata plan 1\/3 · 1 blocked/.test(shown(await band(h))), true);
 	expect(await cardText(h, "tu-block")).toMatch(/⏸ Test the parser[\s\S]*waiting for a fixture/);
 });
 
@@ -189,7 +189,8 @@ test("a delegate handing back its item clears the running marker", async () => {
 	const h = host();
 	const { held } = engineUi(h);
 	await h.start();
-	await h.todo({ op: "init", items: ["Write the parser", "Test the parser"] });
+	const init = await h.todo({ op: "init", items: ["Write the parser", "Test the parser"] });
+	expect(init.isError, init.result).toBeUndefined();
 	expect((await h.spawn({ prompt: "Write the parser", description: "" }, "handback-band")).deny).toBeUndefined();
 	await h.agentCall("handback-band", "Read");
 	expect(shown(await band(h))).toContain("▶ Write the parser");
@@ -223,6 +224,23 @@ test("successive delegate exits preserve widget write order", async () => {
 		}
 	} finally { release(); }
 	await eventually(async () => shown(await band(h)).includes("Kata plan 2/3"), true, 3000);
+});
+
+test("a slow plan write does not hold the lead's todo result", async () => {
+	const h = host();
+	const { engine } = engineUi(h);
+	await h.start();
+	const init = await h.todo({ op: "init", items: ["Write the parser", "Test the parser"] });
+	expect(init.isError, init.result).toBeUndefined();
+	let release!: () => void;
+	engine.holdPlan = new Promise<void>(resolve => { release = resolve; });
+	try {
+		const result = h.todo({ op: "view" }, undefined, "slow-plan-card");
+		const completed = await Promise.race([result.then(() => true), Bun.sleep(3000).then(() => false)]);
+		expect(completed).toBe(true);
+		expect(engine.holdPlan).toBeUndefined();
+		if (completed) expect(await cardText(h, "slow-plan-card")).toContain("Write the parser");
+	} finally { release(); }
 });
 
 test("the card counts done tasks only, as the band does: a dropped task is not done", async () => {
