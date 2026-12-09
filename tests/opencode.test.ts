@@ -790,15 +790,15 @@ test("a list whose later op is refused still shows the parent line an earlier op
 	expect(result.text).toContain(`Kata: parent ${parent} has no owner`);
 });
 
-// Kata reads its hook configuration from HOME: a throwaway one, with Kata's OpenCode hook installed in it when asked.
-async function withHome<T>(hook: boolean, body: () => Promise<T>): Promise<T> {
+// Kata reads its hook configuration from HOME: a throwaway one, with Kata's OpenCode hook installed in it when asked (its attention hooks only for "attention").
+async function withHome<T>(hook: boolean | "attention", body: () => Promise<T>): Promise<T> {
 	const home = mkdtempSync(path.join(process.env.KATA_TEST_ROOT!, "opencode-home-"));
 	// Kata finds user-scope files through HOME and the XDG directories, which a CI run points elsewhere: all are the throwaway's.
 	const env = { HOME: home, XDG_CONFIG_HOME: path.join(home, "config"), XDG_DATA_HOME: path.join(home, "data") };
 	const saved = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
 	Object.assign(process.env, env);
 	try {
-		if (hook) expect(Bun.spawnSync([process.env.KATA_TEST_EXECUTABLE!, "agent-hook", "install", "opencode", "--api", "v2", "--contract-only"], { env: { ...process.env } }).exitCode).toBe(0);
+		if (hook) expect(Bun.spawnSync([process.env.KATA_TEST_EXECUTABLE!, "agent-hook", "install", "opencode", "--api", "v2", hook === "attention" ? "--contract=false" : "--contract-only"], { env: { ...process.env } }).exitCode).toBe(0);
 		return await body();
 	} finally {
 		for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
@@ -816,6 +816,25 @@ for (const [hook, shown] of [[true, "kata hook (user)"], [false, "none — run k
 		});
 	});
 }
+
+// `--contract=false` (attention hooks only) arrived in Kata 0.26.0; older Kata in the compatibility job skips this.
+const attentionOnly = new TextDecoder().decode(Bun.spawnSync([process.env.KATA_TEST_EXECUTABLE!, "agent-hook", "install", "--help"]).stdout).includes("attention only");
+
+test.skipIf(!attentionOnly)("/kata in OpenCode names the install that adds the contract where Kata's hook writes attention only", async () => {
+	const saved = process.env.KATA_INBOX_USER;
+	process.env.KATA_INBOX_USER = "oc-builder/attention-only";
+	try {
+		await withHome("attention", async () => {
+			const { host, id } = await startLead();
+			const [status] = await host.command("kata", id);
+			expect(status).toContain("contract   attention only (user) — run kata agent-hook install opencode");
+			const [inbox] = await host.command("kata", id, "inbox");
+			expect(inbox).toContain("Kata is not supplying it here (run kata agent-hook install opencode)");
+		});
+	} finally {
+		if (saved === undefined) delete process.env.KATA_INBOX_USER; else process.env.KATA_INBOX_USER = saved;
+	}
+});
 
 test("/kata in OpenCode answers for the lead session only", async () => {
 	const { host, id } = await startLead();

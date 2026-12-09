@@ -97,7 +97,7 @@ test("contract off: the plugin writes no attention, and /kata status says how to
 	const ref = await explicitRef("Contract off lead");
 	const h = host({ env: { HOME: await homeWith("none"), KATA_REF: ref }, options: options(false) });
 	await h.start();
-	expect(await rowOf(h)).toBe("none — run kata agent setup claude");
+	expect(await rowOf(h)).toBe("none — run kata agent-hook install claude");
 	await h.end();
 	const other = host({ env: { HOME: await homeWith("none") }, options: options(false) });
 	await other.start();

@@ -101,3 +101,13 @@ test.skipIf(!attentionOnly)("Kata's hook installed without the contract reads as
 	await pi.kata(["agent-hook", "install", "pi", "--contract-only"]);
 	expect(await pi.read("pi")).toEqual({ kind: "hook", scope: "user" });
 });
+
+test.skipIf(!attentionOnly)("a contract hook at either scope wins over an attention-only one, and Claude's project attention entry alone reads as attention only", async () => {
+	const opencode = area();
+	await opencode.kata(["agent-hook", "install", "opencode", "--api", "v2", "--contract=false"]);
+	await opencode.kata(["agent-hook", "install", "opencode", "--api", "v2", "--local", "--contract-only"]);
+	expect(await opencode.read("opencode")).toEqual({ kind: "hook", scope: "project" });
+	const claude = area();
+	await claude.kata(["agent-hook", "install", "claude", "--scope", "project", "--contract=false"]);
+	expect(await readAgentHooks(claude.kata, "claude")).toEqual({ contract: { kind: "attention", scope: "project" }, attention: { kind: "hook", scope: "project" } });
+});
