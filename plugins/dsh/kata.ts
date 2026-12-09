@@ -182,7 +182,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 	const announce = (lead: Lead) => {
 		if (announced) return;
 		announced = true;
-		track((async () => {
+		void track((async () => {
 			report.log(startLine(await lead.core.session.view(lead.contextOf(lead.id), { context: settings.contract, nativeInbox: true }), settings));
 		})().catch(report.step("start line")));
 	};
@@ -499,6 +499,6 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 			bind();
 			children.set(other.id, { local: true, lead, bound, bind, adopted: true });
 		}
-		track(created({ agent, source: "resume" }));
+		void track(created({ agent, source: "resume" }));
 	}
 }
