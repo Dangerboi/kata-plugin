@@ -185,6 +185,33 @@ test("a ticket delegate closing its ticket completes every matching item", async
 	await eventually(async () => shown(await band(h)).includes("Kata plan 2/3"), true, 3000);
 });
 
+test("a shared ticket held close updates the band after the child exits", async () => {
+	const ticket = `${PROJECT}#${await issue("Shared Workflow ticket")}`;
+	const h = host();
+	engineUi(h);
+	await h.start();
+	await h.todo({ op: "init", items: [`${ticket}: Fix the parser`, "Other work"] });
+	const first = await h.spawn({ workflow: { runId: "wf_held_band", agentIndex: 1 }, prompt: 'Work on "Fix the parser"', description: "" }, "held-band-1");
+	expect(first.deny).toBeUndefined();
+	expect(assignment(first.prompt).ref).toBe(ticket);
+	expect((await h.todo({ op: "append", items: [`${ticket}: Cover the parser`] })).isError).toBeUndefined();
+	const second = await h.spawn({ workflow: { runId: "wf_held_band", agentIndex: 2 }, prompt: 'Work on "Fix the parser"', description: "" }, "held-band-2");
+	expect(second.deny).toBeUndefined();
+	const child = assignment(second.prompt);
+	expect(child.ref).not.toBe(ticket);
+	await h.agentCall("held-band-2", "Read");
+	await h.agentCall("held-band-1", "Read");
+	const held = await h.agentCall("held-band-1", "Bash", { command: `kata close ${ticket} --done --message "${MESSAGE}" --evidence "${EVIDENCE[0]}"` });
+	expect(held.deny).toContain(`Your close of ${ticket} is held`);
+	await h.agentTurn("held-band-1", "Done.");
+	await eventually(async () => (await show(ticket)).issue.metadata["claude.subagent_id"], undefined);
+	expect(shown(await band(h))).toContain("Kata plan 0/3");
+	await kata(["close", child.ref, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--teammate", child.teammate, "--json"]);
+	await h.agentTurn("held-band-2", "Done.");
+	await eventually(async () => (await show(ticket)).issue.status, "closed");
+	await eventually(async () => shown(await band(h)).includes("Kata plan 2/3"), true, 3000);
+});
+
 test("a delegate handing back its item clears the running marker", async () => {
 	const h = host();
 	engineUi(h);
