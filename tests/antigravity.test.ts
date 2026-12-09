@@ -1,4 +1,4 @@
-import { beforeEach, expect, spyOn, test } from "bun:test";
+import { afterAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import * as fsp from "node:fs/promises";
@@ -715,14 +715,19 @@ test("the plan rules are injected once; a changed plan injects only the plan", a
   expect(second).not.toContain("is mirrored into Kata");
 });
 
-const endHung = (pids: string) => { for (const pid of (existsSync(pids) ? readFileSync(pids, "utf8") : "").split("\n").filter(Boolean)) try { process.kill(Number(pid), "SIGKILL"); } catch { /* ended */ } };
+// A fake `kata` subcommand that hangs polls for a release file instead of sleeping for a set time, so it ends as soon as the test
+// releases it (and any call the core starts later finds the file and fails at once): nothing outlives the test file.
+const released: string[] = [];
+const hangUntil = (release: string) => { released.push(release); return `while [ ! -e ${release} ]; do sleep 0.2; done\nexit 1`; };
+const endHung = (release: string) => { writeFileSync(release, ""); };
+afterAll(() => { for (const release of released) endHung(release); });
 
-// Ends every fake `show` the test started (each one a core job may start after the first) and waits for the state lock to be free.
-async function endHungWork(pids: string, lock: string): Promise<boolean> {
-  for (let tries = 0; existsSync(lock) && tries < 100; tries++) { endHung(pids); await new Promise(resolve => setTimeout(resolve, 100)); }
+// Releases every fake `show` the test hung (a core job may start one after the first) and waits for the state lock to be free.
+async function endHungWork(hold: string, lock: string): Promise<boolean> {
+  for (let tries = 0; existsSync(lock) && tries < 100; tries++) { endHung(hold); await new Promise(resolve => setTimeout(resolve, 100)); }
   const released = !existsSync(lock);
-  // Work the core queued past the lock may start one more; end those too.
-  for (let tries = 0; tries < 30; tries++) { endHung(pids); await new Promise(resolve => setTimeout(resolve, 100)); }
+  // Work the core queued past the lock may start one more; it finds the release and fails at once.
+  for (let tries = 0; tries < 30; tries++) { endHung(hold); await new Promise(resolve => setTimeout(resolve, 100)); }
   return released;
 }
 // The lock of an event that is running now: it appears, then goes (the event ended and saved, or was dropped).
@@ -738,15 +743,15 @@ test("a Kata that never answers a ticket tick still gets an answer inside agy's 
   await c.event("SessionStart");
   const content = `- [ ] ${ref}: fix it\n`;
   await written(c, writeTask(c, content), content, "Created file.");
-  // The fake replaces itself with `sleep` (one process, no `kata` behind it) and notes its pid, so the test can end it.
-  const pids = path.join(scratch, "hung-show.pids");
+  // The fake hangs until the test releases it.
+  const hold = path.join(scratch, "hung-show.release");
   const started = Date.now();
   try {
-    const answer = await withKata(wrapKata("hung-show.sh", "show", `echo $$ >> ${pids}\nexec sleep 40`), () => editTask(c, { Target: "- [ ]", Replacement: "- [x]" }).pre());
+    const answer = await withKata(wrapKata("hung-show.sh", "show", hangUntil(hold)), () => editTask(c, { Target: "- [ ]", Replacement: "- [x]" }).pre());
     expect(answer).toEqual({ decision: "ask" });
     expect(Date.now() - started).toBeLessThan(25_000);
-  } finally { endHung(pids); }
-  expect(await endHungWork(pids, path.join(data, `${c.id}.json.lock`))).toBe(true);
+  } finally { endHung(hold); }
+  expect(await endHungWork(hold, path.join(data, `${c.id}.json.lock`))).toBe(true);
 }, 40_000);
 
 test("the budget's own timer answers a PreToolUse ask, never {}, when nothing else has", async () => {
@@ -755,18 +760,18 @@ test("the budget's own timer answers a PreToolUse ask, never {}, when nothing el
   await c.event("SessionStart");
   const content = `- [ ] ${ref}: fix it\n`;
   await written(c, writeTask(c, content), content, "Created file.");
-  const pids = path.join(scratch, "budget-show.pids");
+  const hold = path.join(scratch, "budget-show.release");
   const limits = LIMITS as { antigravityShowMs: number }, shown = limits.antigravityShowMs, budget = HOOK_LIMITS.budgetMs;
   // The show's own bound is above the budget, so only the budget can end the wait.
   limits.antigravityShowMs = 60_000;
   HOOK_LIMITS.budgetMs = 2_500;
   try {
     const started = Date.now();
-    const answer = await withKata(wrapKata("budget-show.sh", "show", `echo $$ >> ${pids}\nexec sleep 40`), () => editTask(c, { Target: "- [ ]", Replacement: "- [x]" }).pre());
+    const answer = await withKata(wrapKata("budget-show.sh", "show", hangUntil(hold)), () => editTask(c, { Target: "- [ ]", Replacement: "- [x]" }).pre());
     expect(answer).toEqual({ decision: "ask" });
     expect(Date.now() - started).toBeLessThan(6_000);
-  } finally { limits.antigravityShowMs = shown; HOOK_LIMITS.budgetMs = budget; endHung(pids); }
-  await endHungWork(pids, path.join(data, `${c.id}.json.lock`));
+  } finally { limits.antigravityShowMs = shown; HOOK_LIMITS.budgetMs = budget; endHung(hold); }
+  await endHungWork(hold, path.join(data, `${c.id}.json.lock`));
 }, 40_000);
 
 test("an event the budget answered for saves nothing; one that answered for itself saves", async () => {
@@ -810,20 +815,20 @@ test("a lock that cannot be removed after the work answered does not turn its an
 test("a queued core job that hangs past the budget is cut off before the answer, and the next event is not held by it", async () => {
   const c = conversation();
   await c.event("SessionStart");
-  const pids = path.join(scratch, "queued-create.pids");
+  const hold = path.join(scratch, "queued-create.release");
   const budget = HOOK_LIMITS.budgetMs;
   HOOK_LIMITS.budgetMs = 3_000;
   const content = "- [ ] Count files\n";
   const started = Date.now();
   try {
     // The mirror's `kata create` hangs: the event's own function waits for it or the drain does, and either is cut off before the budget.
-    await withKata(wrapKata("queued-create.sh", "create", `echo $$ >> ${pids}\nexec sleep 40`), async () => {
+    await withKata(wrapKata("queued-create.sh", "create", hangUntil(hold)), async () => {
       writeFileSync(c.task, content);
       await writeTask(c, content).post("Created file.");
     });
     expect(Date.now() - started).toBeLessThan(4_000);
-  } finally { HOOK_LIMITS.budgetMs = budget; endHung(pids); }
-  await endHungWork(pids, path.join(data, `${c.id}.json.lock`));
+  } finally { HOOK_LIMITS.budgetMs = budget; endHung(hold); }
+  await endHungWork(hold, path.join(data, `${c.id}.json.lock`));
   // The hung job was ended: the next event is not held by it and gives its step.
   expect(injected(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 }))).toContain("is mirrored into Kata");
 }, 40_000);
