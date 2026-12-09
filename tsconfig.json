@@ -18,8 +18,9 @@
     "plugins/oh-my-pi/*.ts",
     "plugins/pi/*.ts",
     "plugins/opencode/*.ts",
+    "plugins/codex/**/*.ts",
     "plugins/antigravity/*.ts",
-    "scripts/*.ts",
-    "evals/**/*.ts"
+    "evals/**/*.ts",
+    "scripts/*.ts"
   ]
 }

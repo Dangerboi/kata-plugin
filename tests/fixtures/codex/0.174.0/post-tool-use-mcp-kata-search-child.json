@@ -1,0 +1,113 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000013",
+  "turn_id": "00000000-0000-4000-8000-000000000022",
+  "agent_id": "00000000-0000-4000-8000-000000000023",
+  "agent_type": "default",
+  "transcript_path": "/work/codex/sessions/00000000-0000-4000-8000-000000000025.jsonl",
+  "cwd": "/work/ws",
+  "hook_event_name": "PostToolUse",
+  "model": "gpt-6-luna",
+  "permission_mode": "bypassPermissions",
+  "tool_name": "mcp__kata__kata_search",
+  "tool_input": {
+    "query": "MCP lead",
+    "project": "codextest",
+    "status": "open"
+  },
+  "tool_response": {
+    "content": [],
+    "structuredContent": {
+      "complete": false,
+      "degraded": false,
+      "mode": "hybrid",
+      "project": {
+        "id": 2,
+        "name": "codextest",
+        "uid": "01FIXTUREULID000000000000"
+      },
+      "query": "MCP lead",
+      "results": [
+        {
+          "issue": {
+            "author": "codex-builder",
+            "qualified_ref": "codextest#6vgf",
+            "ref": "6vgf",
+            "revision": 1,
+            "source_actor": "codex-builder",
+            "status": "open",
+            "title": "MCP lead issue",
+            "uid": "01FIXTUREULID000000000000",
+            "updated_at": "2026-12-09T01:18:35.208Z",
+            "verification": "legacy",
+            "web_url": "http://127.0.0.1:44079/kata?issue=01FIXTUREULID000000000000#direct=1"
+          },
+          "matched_in": [
+            "body",
+            "semantic",
+            "title"
+          ],
+          "score": 0.03278688524590164
+        },
+        {
+          "issue": {
+            "author": "codex-builder",
+            "qualified_ref": "codextest#txkb",
+            "ref": "txkb",
+            "revision": 1,
+            "source_actor": "codex-builder",
+            "status": "open",
+            "title": "Survey the repo",
+            "uid": "01FIXTUREULID000000000000",
+            "updated_at": "2026-12-09T01:17:17.934Z",
+            "verification": "legacy",
+            "web_url": "http://127.0.0.1:44079/kata?issue=01FIXTUREULID000000000000#direct=1"
+          },
+          "matched_in": [
+            "semantic"
+          ],
+          "score": 0.016129032258064516
+        },
+        {
+          "issue": {
+            "author": "codex-builder",
+            "owner": "codex-builder",
+            "qualified_ref": "codextest#qm78",
+            "ref": "qm78",
+            "revision": 5,
+            "source_actor": "codex-builder",
+            "status": "open",
+            "title": "Todo plan: Tasks",
+            "uid": "01FIXTUREULID000000000000",
+            "updated_at": "2026-12-09T01:17:39.622Z",
+            "verification": "legacy",
+            "web_url": "http://127.0.0.1:44079/kata?issue=01FIXTUREULID000000000000#direct=1"
+          },
+          "matched_in": [
+            "semantic"
+          ],
+          "score": 0.015873015873015872
+        }
+      ],
+      "truncated": true
+    },
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "kata",
+        "title": "Kata issue tracker",
+        "description": "Scoped Kata data and administration tools for coding agents.",
+        "version": "v0.26.0",
+        "websiteUrl": "https://katatracker.com",
+        "icons": [
+          {
+            "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAQAAAD2e2DtAAARDUlEQVR42u2de5SUxZnGn/pmGGa+HhgY0KgTE0FlZkGWiGCigopiIgGREJBojOgC5hySkD1usgnm7CYxuknWxY2XwHGRHEU0MSQGUbMmEIQIuiIaQTADXgYvgBcYhsv03Lv2j5lmYLqn+3u/S79vddfvL+x5q33qq6er6qurQogMrGgZpqp1jRqmT0cMMQxEDCVh/h8KkFY04iAa0aje07tUrd7Zd9fBQ+F9vQrlW8pjn0tMVBNxLhy+J1VAvI21em3J2kMHg39VQAMMGNB6jbpeX4gi7mdSgHSoTXpFycqGhiBf4t8AjjtJ3aCnopT7ORQ4zWq1fij+DBL+kvszgONOxo8wmjvvlmPsUP/Z+Cja6QnpBih2b8T3cSZ3ji0pvImfxR+imoBoAHcMlmAMd04tvbJVf6NpEyUBodfevzJ2N160xS+aUeq5suXlJ3tP4LkGcKdhGSq582fxxAHMiT/hLdTb61tx2X+oe+By58viERezSirb1qEje6iHGqB0iPMYxnLnyUJmc2JW8+…",
+            "mimeType": "image/png",
+            "sizes": [
+              "256x256"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "tool_use_id": "exec-00000000-0000-4000-8000-000000000024"
+}

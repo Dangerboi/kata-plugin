@@ -3,7 +3,8 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import * as fsp from "node:fs/promises";
 import path from "node:path";
-import { agyText, applyEdit, childConversation, exitCode, handle, HOOK_LIMITS, parseTask, REPLACEMENTS, type HookEvent } from "../plugins/antigravity/hook";
+import { applyEdit, childConversation, exitCode, handle, HOOK_LIMITS, parseTask, type HookEvent } from "../plugins/antigravity/hook";
+import { todoRules, WORDING } from "../plugins/antigravity/agy-wording";
 import { EVIDENCE, MESSAGE, realKata } from "./kata-fixture";
 import { nativeTodoRules } from "../core/wording";
 import { LIMITS } from "../plugins/antigravity/core/limits";
@@ -129,10 +130,30 @@ test("invoke_subagent's result text gives the child's conversation id; anything 
   expect(childConversation({ conversationId: "object" })).toBeUndefined();
 });
 
-test("every task.md rewrite of core's todo wording still finds its text in core", () => {
-  const corpus = [nativeTodoRules(true), nativeTodoRules(false), readFileSync(path.join(import.meta.dir, "../core/kata-core.ts"), "utf8")].join("\n");
-  for (const [pattern] of REPLACEMENTS) expect(new RegExp(pattern.source).test(corpus), pattern.source).toBe(true);
-  for (const lead of [true, false]) expect(agyText(nativeTodoRules(lead))).not.toMatch(/\btodo (?:done|drop|rm|append|init|start)\b|\/todo\b/);
+// What task.md has no operation for: the todo tool's ops, and the "block" and "drop" a todo list carries.
+const TODO_OPS = /\btodo (?:done|drop|rm|append|init|start)\b|\/todo\b|\bblock (?:with|the|them)\b|drop with a reason|call init again/i;
+
+test("the plan rules and the advice of core's messages name only what a task.md file can do", () => {
+  for (const lead of [true, false]) expect(todoRules(lead)).not.toMatch(TODO_OPS);
+  for (const [name, text] of Object.entries(WORDING.advice ?? {})) expect(text, name).not.toMatch(TODO_OPS);
+});
+
+test("Stop's reminder tells agy what it can do, and leaves an item titled with a todo word as written", async () => {
+  const limits = LIMITS as { boundMs: number }, previousBound = limits.boundMs;
+  limits.boundMs = 10_000;
+  try {
+    const c = conversation();
+    await c.event("SessionStart");
+    const content = "- [ ] Add todo export\n- [ ] Ship omp support\n";
+    await written(c, writeTask(c, content), content, "Created file.");
+    const reminder = (await c.event("Stop", stop()) as any).reason as string;
+    expect(reminder).toContain("Add todo export");
+    expect(reminder).toContain("Ship omp support");
+    expect(reminder).not.toMatch(TODO_OPS);
+    expect(reminder).toContain("keep the items in task.md");
+    expect(reminder).toContain("kata close <ref> --wontfix");
+    expect(reminder).toContain("keep the remaining items in task.md unticked");
+  } finally { limits.boundMs = previousBound; }
 });
 
 test("the packaged hook runs under plain Node, and a failing hook lets the tool run", () => {

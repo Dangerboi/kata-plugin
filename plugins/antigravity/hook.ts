@@ -14,7 +14,8 @@ import { delegateWhere } from "./core/kata-toml";
 import { LIMITS } from "./core/limits";
 import type { NativePhase, NativeStatus } from "./core/native-mirror";
 import { execKata, exportTranscriptSession, nodePlatform } from "./core/node-host";
-import { closeCommand, NATIVE_WORDING, type ToolWording } from "./core/wording";
+import { closeCommand } from "./core/wording";
+import { todoRules, WORDING } from "./agy-wording";
 
 // Antigravity (agy) runs this file once per hook event, as its own process. Each run loads what the core saved for the
 // root conversation, runs the core for the event, and saves it again: the core owns the plan mirror, its parent, delegate
@@ -120,33 +121,6 @@ function coreCall(event: HookEvent): { tool: string; input: Record<string, unkno
 		default: return undefined;
 	}
 }
-
-// The task.md words for the core's todo advice.
-export const WORDING: ToolWording = {
-	...NATIVE_WORDING,
-	tool: "task.md",
-	refresh: "Read task.md again.",
-	plan: "Write the plan as a task.md checklist.",
-	planFirst: "Write the task.md checklist first.",
-	list: "the task.md checklist",
-	leftOut: "Keep them in task.md, or close each with kata close first, then write task.md again.",
-	retryTakeover: "ask the user to take the issue over, then write task.md again",
-	takeOverFirst: "ask the user to take the issue over before delegating it",
-	bind: ref => `the bare \`kata claim ${ref}\``,
-	planIn: folder => `start the next session in ${folder}`,
-};
-export const REPLACEMENTS: [RegExp, string][] = [
-	[/Your todo list is mirrored/g, "Your task.md checklist is mirrored"],
-	[/then call todo done \(refused while the task is open in Kata\)/g, "then mark its task.md item [x] (refused while the task is open in Kata)"],
-	[/mark it done once its work is done here; the ticket stays open, so close it the same way once its work is reviewed and merged into the base branch\./g, "mark an earlier item done once its work is done here; close the ticket with evidence before marking its last item done."],
-	[/Then call todo done again\./g, "Then mark the task.md item [x] again."],
-	[/- todo drop and rm close the task's issue as wontfix; a ticket item only gets a comment\./g, "- Remove an item from task.md only once its issue is closed: run `kata close <ref> --wontfix --message '<why>'` for one you drop."],
-	[/Call todo drop for them first, in an earlier call, then init again; or keep them in the list\./g, "Close each with `kata close <ref> --wontfix --message '<why>'` first, then write task.md again; or keep them in task.md."],
-	[/Keep them in the list; or call todo append for them and then todo drop, in earlier calls, then init again\./g, "Keep them in task.md; or close each with `kata close <ref> --wontfix --message '<why>'` first, then write task.md again."],
-	[/ or ask the user to run `\/todo ref <ref>`/g, ""],
-	[/before the first init/g, "before the first task.md"],
-];
-export const agyText = (text: string) => REPLACEMENTS.reduce((out, [from, to]) => out.replace(from, to), text);
 
 // What the hook keeps per root conversation: the core's saved entries, its delegate records, the prompt text each
 // conversation was last given, and how many stop reminders the lead got in the conversation.
@@ -329,7 +303,7 @@ async function preToolUse({ core, root, ctx, state, child }: Run, event: HookEve
 		await root.tools.call(ctx, { startsChild: true });
 		const refused = await reserveSpawn(root, state, event.toolCall?.id, args.Prompt);
 		if (!refused && typeof event.toolCall?.id === "string") state.spawns[event.toolCall.id] = { at: Date.now(), prompt: args.Prompt };
-		return refused ? deny(agyText(refused)) : ASK;
+		return refused ? deny(refused) : ASK;
 	}
 	const file = taskFile(event);
 	if (file) {
@@ -345,7 +319,7 @@ async function preToolUse({ core, root, ctx, state, child }: Run, event: HookEve
 		if (newlyDone) return deny(`Add "${newlyDone.content}" as [ ] first, then close its issue with kata close before ticking it [x].`);
 		for (const op of previous.length ? ["init", "done"] : ["done"]) {
 			const refusal = await core.todo.applyRefusal(ctx, { op, previous, next });
-			if (refusal) return deny(agyText(refusal));
+			if (refusal) return deny(refusal);
 		}
 		const open = await openTicket(items, before, ctx, event);
 		return open ? deny(open) : ASK;
@@ -395,7 +369,7 @@ async function postToolUse({ core, root, ctx, state, rootId, child }: Run, event
 		const list = parseTask(await readFile(file, "utf8").catch(() => ""));
 		await core.todo.mirror(ctx, list);
 		const notice = await core.todo.notice(ctx, list);
-		if (notice) state.pending.push(agyText(notice));
+		if (notice) state.pending.push(notice);
 		state.mirrored = list;
 		return;
 	}
@@ -421,8 +395,8 @@ async function preInvocation({ core, root, ctx, state, child }: Run, event: Hook
 	const hook = child || !state.hookNotice ? "" : state.hookNotice;
 	if (hook) { state.hookShown = hook; state.hookNotice = undefined; }
 	const text = [
-		changed("assignment", sections.assignment), changed("inbox", sections.inbox), changed("rules", sections.todoRules && agyText(sections.todoRules)),
-		changed("plan", sections.plan), changed("notice", notice && agyText(notice)),
+		changed("assignment", sections.assignment), changed("inbox", sections.inbox), changed("rules", sections.todoRules && todoRules(!child)),
+		changed("plan", sections.plan), changed("notice", notice),
 	].filter(Boolean);
 	const message = [...pending, ...text, hook].filter(Boolean).join("\n\n");
 	return message ? { injectSteps: [{ systemMessage: { systemMessage: message } }] } : {};
@@ -445,7 +419,7 @@ async function onStop({ core, root, ctx, state, child }: Run, event: HookEvent):
 	const reminder = await core.session.stop(ctx, last ? [{ role: "assistant", content: last.content }] : []);
 	if (!reminder) return {};
 	state.reminders++;
-	return { decision: "continue", reason: agyText(reminder).replace(/\(reminder \d+\//, `(reminder ${state.reminders}/`) };
+	return { decision: "continue", reason: reminder.replace(/\(reminder \d+\//, `(reminder ${state.reminders}/`) };
 }
 
 const dispatch = (event: HookEvent, deadline: number, claim: Claim): Promise<HookResult> => {

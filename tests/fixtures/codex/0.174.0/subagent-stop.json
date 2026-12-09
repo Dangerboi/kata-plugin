@@ -1,0 +1,14 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000003",
+  "turn_id": "00000000-0000-4000-8000-000000000009",
+  "transcript_path": "/work/codex/sessions/00000000-0000-4000-8000-000000000004.jsonl",
+  "agent_transcript_path": "/work/codex/sessions/00000000-0000-4000-8000-000000000011.jsonl",
+  "cwd": "/work/ws",
+  "hook_event_name": "SubagentStop",
+  "model": "gpt-6-luna",
+  "permission_mode": "bypassPermissions",
+  "stop_hook_active": false,
+  "agent_id": "00000000-0000-4000-8000-000000000010",
+  "agent_type": "default",
+  "last_assistant_message": "Created `hello.txt` with `hello`, verified it with `cat hello.txt` (exit code 0), and closed `codextest#ad5n` with test evidence."
+}
