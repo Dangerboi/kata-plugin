@@ -7,6 +7,7 @@ import { createKataCore, type KataCore } from "./core/kata-core";
 import { recordStore, teammateFor, type DelegateRecord } from "./core/delegates";
 import { entryLog, hostContext } from "./core/host-session";
 import type { HostContext, SavedEntry } from "./core/host-types";
+import { hookText } from "./core/agent-hook";
 import { createKata, NO_JOB } from "./core/kata-cli";
 import { itemTicket } from "./core/model";
 import { delegateWhere } from "./core/kata-toml";
@@ -19,7 +20,7 @@ import { NATIVE_WORDING, type ToolWording } from "./core/wording";
 // root conversation, runs the core for the event, and saves it again: the core owns the plan mirror, its parent, delegate
 // binding and settlement, the inbox and the ref guard. This file reads agy's payloads and shapes agy's answers.
 
-export const PLUGIN_VERSION = "1.0.0";
+export const PLUGIN_VERSION = "0.1.0";
 const NAMESPACE = "antigravity";
 
 export type HookEvent = Record<string, any>;
@@ -46,10 +47,10 @@ export function parseTask(text: string): NativePhase[] {
 	return phases;
 }
 
-// The file text a write_file or edit_file call leaves: `Content`, `Target`/`Replacement`, or `Edits: [{Target, Replacement}]`.
+// The file text a write_file or edit_file call leaves: `Content` (the whole file), `Target`/`Replacement`, or `Edits: [{Target, Replacement}]`.
 // Undefined when the call is none of these or a target is missing (agy refuses that edit itself).
 export function applyEdit(current: string, args: Record<string, any>): string | undefined {
-	if (typeof args.Content === "string") return args.Append === true ? current + args.Content : args.Content;
+	if (typeof args.Content === "string") return args.Content;
 	const edits = Array.isArray(args.Edits) ? args.Edits : [args];
 	let text = current;
 	for (const edit of edits) {
@@ -111,7 +112,7 @@ function coreCall(event: HookEvent): { tool: string; input: Record<string, unkno
 }
 
 // The task.md words for the core's todo advice.
-const WORDING: ToolWording = {
+export const WORDING: ToolWording = {
 	...NATIVE_WORDING,
 	tool: "task.md",
 	refresh: "Read task.md again.",
@@ -141,12 +142,12 @@ export const agyText = (text: string) => REPLACEMENTS.reduce((out, [from, to]) =
 // conversation was last given, and how many stop reminders the lead got in the conversation.
 // `mirrored`: the lead's task.md list as the plugin last mirrored it, which a write's gate compares with (the file on disk may have changed through the shell).
 // `spawns`: each lead spawn between its PreToolUse and PostToolUse, by call id: when it started and the prompt it reserved, which the
-// next event's process replays into core so a parallel spawn of the same item is refused (an older state held a bare start time).
+// next event's process replays into core so a parallel spawn of the same item is refused.
+// `hookChecked`: the lead's first event read whether Kata's contract hook is installed, and queued the missing-hook notice if it is not.
 type Spawn = { at: number; prompt?: string };
-type State = { entries: SavedEntry[]; delegates: DelegateRecord[]; told: Record<string, string>; reminders: number; mirrored?: NativePhase[]; pending: string[]; spawns: Record<string, Spawn> };
+type State = { entries: SavedEntry[]; delegates: DelegateRecord[]; told: Record<string, string>; reminders: number; mirrored?: NativePhase[]; pending: string[]; spawns: Record<string, Spawn>; hookChecked?: boolean };
 
 const SPAWN_TTL = 3_000;
-const spawnsOf = (saved: Record<string, number | Spawn> = {}): Record<string, Spawn> => Object.fromEntries(Object.entries(saved).map(([call, spawn]) => [call, typeof spawn === "number" ? { at: spawn } : spawn]));
 
 // Installed plugin hooks receive PLUGIN_DATA; otherwise use the user's state folder.
 const dataRoot = () => process.env.PLUGIN_DATA || path.join(process.env.XDG_STATE_HOME || path.join(process.env.HOME || ".", ".local", "state"), "kata-antigravity");
@@ -157,7 +158,7 @@ async function load(id: string): Promise<State> {
 	const raw = await readFile(fileOf(id), "utf8").catch(error => { if (error.code === "ENOENT") return "{}"; throw error; });
 	const saved = JSON.parse(raw);
 	if (typeof saved.version === "number" && saved.version > 1) throw new Error("Antigravity state was written by a newer plugin.");
-	return { entries: saved.entries ?? [], delegates: saved.delegates ?? [], told: saved.told ?? {}, reminders: saved.reminders ?? 0, mirrored: saved.mirrored, pending: saved.pending ?? [], spawns: spawnsOf(saved.spawns) };
+	return { entries: saved.entries ?? [], delegates: saved.delegates ?? [], told: saved.told ?? {}, reminders: saved.reminders ?? 0, mirrored: saved.mirrored, pending: saved.pending ?? [], spawns: saved.spawns ?? {}, hookChecked: saved.hookChecked };
 }
 
 async function save(id: string, state: State): Promise<void> {
@@ -242,6 +243,12 @@ async function withCore<T>(event: HookEvent, fn: (run: Run) => Promise<T>): Prom
 		ctx.ui = { notify: message => state.pending.push(message) };
 		const core = child ? root.delegate(child) : root;
 		await core.session.start(ctx, { wait: 2_000 }).catch(() => undefined);
+		// SessionStart does not fire when a conversation is resumed, so the lead's first event of any kind is where the hook is checked, once.
+		if (!child && !state.hookChecked) {
+			state.hookChecked = true;
+			const hook = await root.session.agentHook(ctx, NAMESPACE).catch(() => undefined);
+			if (hook && hook.kind !== "hook") state.pending.push(`Kata's contract hook for Antigravity is missing: ${hookText(hook, NAMESPACE)}.`);
+		}
 		try { return await fn({ core, root, ctx, state, rootId, child }); }
 		finally {
 			// The process ends with the event: the work the core queued for it (a delegate's claim, a close) finishes first.
@@ -258,12 +265,13 @@ async function withCore<T>(event: HookEvent, fn: (run: Run) => Promise<T>): Prom
 const repeated = (items: { content: string }[]) => items.find((item, at) => items.findIndex(other => other.content === item.content) !== at)?.content;
 
 // Agy has no evidence-bearing todo operation. The last item of a reused ticket must be closed in Kata first; the refusal, if any.
+// agy abandons a hook after about 30 s and runs the tool, so a `kata show` that does not answer in `antigravityShowMs` is no refusal: the tick is answered `ask`.
 async function openTicket(items: { content: string; status: NativeStatus }[], before: Map<string, NativeStatus>, ctx: HostContext, event: HookEvent): Promise<string | undefined> {
 	const tickets = new Set(items.filter(item => item.status === "completed" && before.has(item.content) && before.get(item.content) !== "completed").map(item => itemTicket(item.content)?.ref).filter((ref): ref is string => !!ref));
 	const kata = createKata({ path, exec: (file, args, options) => execKata(file, args, { cwd: options.cwd, timeout: options.timeout, env: options.env }), executable: process.env.KATA_EXECUTABLE || "kata", teammate: () => undefined, ctx: () => ctx, session: () => String(event.conversationId), debug: () => {} });
 	for (const ref of tickets) {
 		if (items.some(item => item.status !== "completed" && itemTicket(item.content)?.ref === ref)) continue;
-		const shown = await kata.show(NO_JOB, ref, cwdOf(event)).catch(() => undefined);
+		const shown = await kata.show(NO_JOB, ref, cwdOf(event), { timeout: LIMITS.antigravityShowMs }).catch(() => undefined);
 		if (shown?.issue.status === "open") return `The last open item of ticket ${ref} cannot be ticked while the ticket is open. Close it first with kata close ${ref} --done and evidence.`;
 	}
 }

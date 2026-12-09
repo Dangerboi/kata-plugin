@@ -77,6 +77,8 @@ export const LIMITS = {
 	gitUserMs: 1000,
 	// What `kata agent-hook status` is given (an offline read of Kata's own configuration), and how long a session start waits for it.
 	agentHookMs: 3000,
+	// How long Antigravity's PreToolUse waits for the `kata show` that checks a ticket item before it is ticked: agy abandons a hook after about 30 s and runs the tool, so a slower Kata is answered `ask`.
+	antigravityShowMs: 10_000,
 	// The per-turn inbox read's default interval (KATA_INBOX_POLL_SECONDS overrides it).
 	inboxPollMs: 15_000,
 	// A delegate's inbox read while the lead's live follower runs and has not named it: catches requests on issues outside the stream's project.

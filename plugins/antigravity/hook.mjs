@@ -100,6 +100,7 @@ var LIMITS = {
   probeMs: 15000,
   gitUserMs: 1000,
   agentHookMs: 3000,
+  antigravityShowMs: 1e4,
   inboxPollMs: 15000,
   followedInboxPollMs: 120000,
   toldNoticeKeys: 200,
@@ -11754,7 +11755,7 @@ var followers = globalThis[Symbol.for("kata.followers.v1")] ??= (() => {
 })();
 
 // hook.ts
-var PLUGIN_VERSION = "1.0.0";
+var PLUGIN_VERSION = "0.1.0";
 var NAMESPACE = "antigravity";
 var ASK = { decision: "ask" };
 var deny = (reason) => ({ decision: "deny", reason });
@@ -11780,7 +11781,7 @@ function parseTask(text) {
 }
 function applyEdit(current, args) {
   if (typeof args.Content === "string")
-    return args.Append === true ? current + args.Content : args.Content;
+    return args.Content;
   const edits = Array.isArray(args.Edits) ? args.Edits : [args];
   let text = current;
   for (const edit of edits) {
@@ -11867,7 +11868,6 @@ var REPLACEMENTS = [
 ];
 var agyText = (text) => REPLACEMENTS.reduce((out, [from, to]) => out.replace(from, to), text);
 var SPAWN_TTL = 3000;
-var spawnsOf = (saved = {}) => Object.fromEntries(Object.entries(saved).map(([call, spawn]) => [call, typeof spawn === "number" ? { at: spawn } : spawn]));
 var dataRoot = () => process.env.PLUGIN_DATA || path2.join(process.env.XDG_STATE_HOME || path2.join(process.env.HOME || ".", ".local", "state"), "kata-antigravity");
 var fileOf = (id) => path2.join(dataRoot(), `${id.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 160) || "unknown"}.json`);
 var childRootFile = (id) => path2.join(dataRoot(), `child-${createHash("sha256").update(id).digest("hex")}.root`);
@@ -11880,7 +11880,7 @@ async function load(id) {
   const saved = JSON.parse(raw);
   if (typeof saved.version === "number" && saved.version > 1)
     throw new Error("Antigravity state was written by a newer plugin.");
-  return { entries: saved.entries ?? [], delegates: saved.delegates ?? [], told: saved.told ?? {}, reminders: saved.reminders ?? 0, mirrored: saved.mirrored, pending: saved.pending ?? [], spawns: spawnsOf(saved.spawns) };
+  return { entries: saved.entries ?? [], delegates: saved.delegates ?? [], told: saved.told ?? {}, reminders: saved.reminders ?? 0, mirrored: saved.mirrored, pending: saved.pending ?? [], spawns: saved.spawns ?? {}, hookChecked: saved.hookChecked };
 }
 async function save(id, state) {
   const target = fileOf(id), temporary = `${target}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
@@ -11978,6 +11978,14 @@ async function withCore(event, fn) {
     await core.session.start(ctx, { wait: 2000 }).catch(() => {
       return;
     });
+    if (!child && !state.hookChecked) {
+      state.hookChecked = true;
+      const hook = await root.session.agentHook(ctx, NAMESPACE).catch(() => {
+        return;
+      });
+      if (hook && hook.kind !== "hook")
+        state.pending.push(`Kata's contract hook for Antigravity is missing: ${hookText(hook, NAMESPACE)}.`);
+    }
     try {
       return await fn({ core, root, ctx, state, rootId, child });
     } finally {
@@ -12000,7 +12008,7 @@ async function openTicket(items, before, ctx, event) {
   for (const ref of tickets) {
     if (items.some((item) => item.status !== "completed" && itemTicket(item.content)?.ref === ref))
       continue;
-    const shown = await kata.show(NO_JOB, ref, cwdOf(event)).catch(() => {
+    const shown = await kata.show(NO_JOB, ref, cwdOf(event), { timeout: LIMITS.antigravityShowMs }).catch(() => {
       return;
     });
     if (shown?.issue.status === "open")
@@ -12199,6 +12207,7 @@ if (process.argv[1] && realPath(fileURLToPath(import.meta.url)) === realPath(pro
 export {
   PLUGIN_VERSION,
   REPLACEMENTS,
+  WORDING,
   agyText,
   applyEdit,
   childConversation,

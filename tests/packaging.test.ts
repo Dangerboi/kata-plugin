@@ -95,10 +95,15 @@ test("the Antigravity release manifests and hook commands stay aligned", () => {
   const packageManifest = json("plugins/antigravity/package.json");
   const pluginManifest = json("plugins/antigravity/.antigravity-plugin/plugin.json");
   expect(pluginManifest).toMatchObject({ name: "kata-antigravity", version: packageManifest.version });
-  const hooks = json("plugins/antigravity/hooks.json") as Record<string, Record<string, { command: string; hooks?: { type: string; command: string }[] }[]>>;
-  for (const spec of Object.values(hooks)) for (const entries of Object.values(spec)) for (const entry of entries) {
-    expect(entry.command ?? entry.hooks?.[0]?.command).toBe("node ./hook.mjs");
-  }
+  // Each event's hooks.json entry, as agy reads it: the matcher group, its hook list and the command. An event without a matcher lists the command directly.
+  const command = { type: "command", command: "node ./hook.mjs" };
+  expect(json("plugins/antigravity/hooks.json")).toEqual({
+    SessionStart: { SessionStart: [{ command: command.command }] },
+    PreInvocation: { PreInvocation: [{ command: command.command }] },
+    PreToolUse: { PreToolUse: [{ matcher: "write_file|edit_file|run_command|invoke_subagent", hooks: [command] }] },
+    PostToolUse: { PostToolUse: [{ matcher: "write_file|edit_file|run_command|invoke_subagent|send_message", hooks: [command] }] },
+    Stop: { Stop: [{ command: command.command }] },
+  });
 });
 
 for (const plugin of ["pi", "oh-my-pi", "opencode"]) {

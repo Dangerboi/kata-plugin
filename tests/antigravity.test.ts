@@ -1,6 +1,6 @@
 import { beforeEach, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { agyText, applyEdit, childConversation, exitCode, handle, parseTask, REPLACEMENTS, type HookEvent } from "../plugins/antigravity/hook";
 import { EVIDENCE, MESSAGE, realKata } from "./kata-fixture";
@@ -83,15 +83,6 @@ test("task.md rejects duplicate titles within or across headings", async () => {
   ].map(content => writeTask(c, content).pre())) as { decision: string; reason: string }[];
   expect(results.map(result => result.decision)).toEqual(["deny", "deny"]);
   for (const result of results) expect(result.reason).toContain("Run tests");
-});
-
-test("appending a task keeps the existing open checklist", async () => {
-  const c = conversation();
-  await c.event("SessionStart");
-  const content = "- [ ] Alpha\n- [ ] Beta\n";
-  await written(c, writeTask(c, content), content, "Created file.");
-  const append = c.tool("write_file", { Path: c.task, Content: "- [ ] Gamma\n", Append: true });
-  expect(await append.pre()).toEqual({ decision: "ask" });
 });
 
 test("new completed items must be tracked before they are ticked", async () => {
@@ -591,6 +582,57 @@ test("a subagent that names no plan item runs untracked, and one whose result do
   expect(await other.pre()).toEqual({ decision: "ask" });
   await other.post("Created the following subagent: something agy never sent");
   expect(savedOf(lead.id).delegates.map((r: any) => r.id).sort()).toEqual([child.id, loose.id].sort());
+});
+
+// A `kata` that runs `body` for the Kata subcommand `first` (and the ones after it) and is the real one otherwise.
+function wrapKata(name: string, first: string, body: string): string {
+  const file = path.join(scratch, name);
+  writeFileSync(file, `#!/bin/sh\nif [ "$1" = ${first} ]; then\n${body}\nfi\nexec kata "$@"\n`);
+  chmodSync(file, 0o755);
+  return file;
+}
+async function withKata<T>(file: string, run: () => Promise<T>): Promise<T> {
+  process.env.KATA_EXECUTABLE = file;
+  try { return await run(); } finally { delete process.env.KATA_EXECUTABLE; }
+}
+
+test("a Kata that is too slow to check a ticket item is no refusal: the tick is answered ask", async () => {
+  const ticket = (await kata(["create", "Slow ticket", "--force-new", "--json"])).issue;
+  const ref = refOf(ticket), c = conversation();
+  await c.event("SessionStart");
+  const content = `- [ ] ${ref}: fix it\n`;
+  await written(c, writeTask(c, content), content, "Created file.");
+  const edit = { Target: "- [ ]", Replacement: "- [x]" };
+  const limits = LIMITS as { antigravityShowMs: number }, previous = limits.antigravityShowMs;
+  limits.antigravityShowMs = 300;
+  try {
+    const started = Date.now();
+    const answer = await withKata(wrapKata("slow-show.sh", "show", "sleep 1"), () => editTask(c, edit).pre());
+    expect(answer).toEqual({ decision: "ask" });
+    expect(Date.now() - started).toBeLessThan(15_000);
+  } finally { limits.antigravityShowMs = previous; }
+  // With Kata answering, the same tick is refused.
+  expect(((await editTask(c, edit).pre()) as any).decision).toBe("deny");
+});
+
+test("the lead is told once, at its first event, that Kata's contract hook is missing", async () => {
+  const status = (contract: boolean) => `printf '{"harnesses":[{"harness":"antigravity","configured":{"contract":${contract}}}]}'\nexit 0`;
+  const missing = conversation();
+  await withKata(wrapKata("hook-missing.sh", "agent-hook", status(false)), async () => {
+    // A resumed conversation has no SessionStart: the first event of any kind checks.
+    await missing.tool("run_command", { CommandLine: "echo hi" }).pre();
+    const first = await missing.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 }) as any;
+    expect(first.injectSteps[0].systemMessage.systemMessage).toContain("Kata's contract hook for Antigravity is missing: none — run kata agent-hook install antigravity.");
+    const second = await missing.event("PreInvocation", { initialNumSteps: 1, invocationNum: 1 }) as any;
+    expect(JSON.stringify(second)).not.toContain("contract hook");
+    expect(savedOf(missing.id).hookChecked).toBe(true);
+  });
+  const installed = conversation();
+  await withKata(wrapKata("hook-installed.sh", "agent-hook", status(true)), async () => {
+    await installed.event("SessionStart");
+    const first = await installed.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 }) as any;
+    expect(first.injectSteps[0].systemMessage.systemMessage).not.toContain("contract hook");
+  });
 });
 
 test("PreInvocation injects the plan once, as agy's injectSteps array", async () => {
