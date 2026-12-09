@@ -4,7 +4,7 @@ import { kataMcp } from "./mcp-fixture";
 import { hookBudgetMs, acquire, evict, fileOf, lockOf, releaseFile, saveState, SESSION_KEEP_DAYS } from "../plugins/codex/scripts/codex-runtime";
 import { projectTrust, scanUpdatePlan, updatePlanEnabled } from "../plugins/codex/scripts/codex-config";
 import { MCP_TOOL_PATTERN } from "../core/mcp";
-import { assistantMessage, changed, codexSpawnText, bindsOrCloses, inboxIntervalMs, PLAN_UPDATED, pendingChange, pendingPlan, planChange } from "../plugins/codex/scripts/codex-runtime";
+import { assistantMessage, codexSpawnText, bindsOrCloses, inboxIntervalMs, PLAN_UPDATED, pendingChange, pendingPlan, planChange } from "../plugins/codex/scripts/codex-runtime";
 import { fixturePath, payload, rolloutLine, schemaOf } from "./codex-fixtures";
 import { validate } from "./json-schema";
 import { spawn } from "node:child_process";
@@ -866,9 +866,10 @@ test("a plan the core reports empty clears what the model holds once; one it has
   expect(planChange(state, "lead", "")).toBe("The current Kata plan has been cleared; earlier plan messages no longer apply.");
   expect(planChange(state, "lead", "")).toBe("");
   expect(planChange(state, "child", "")).toBe("");
-  expect(changed(state, "lead", "rules", "rules")).toBe("rules");
-  expect(changed(state, "lead", "rules", "rules")).toBe("");
-  expect(changed(state, "child", "rules", "rules")).toBe("rules");
+  const send = (recipient: string) => { const pending = pendingChange(state, recipient, "rules", "rules"); pending.mark(); return pending.text; };
+  expect(send("lead")).toBe("rules");
+  expect(send("lead")).toBe("");
+  expect(send("child")).toBe("rules");
 });
 
 test("Codex carries the rendered plan after an accepted update_plan, and again after a close made in Kata", { timeout: 40000 }, async () => {
@@ -1782,7 +1783,7 @@ test("the lead is told what it is owed once, in its next prompt, and in a blocki
   expect(contextOf(f.run(E.prompt({ prompt: "Once more" })).stdout)).not.toContain("added plan item");
 });
 
-test("what a prompt would send stays due until its mark is applied, and a reset makes everything due again", () => {
+test("what a prompt would send stays due until its mark is applied, and an empty plan clears once", () => {
   const state: any = { entries: [], plans: [], delegates: [], calls: [] };
   const rules = pendingChange(state, "lead", "rules", "the rules"), plan = pendingPlan(state, "lead", "Current plan\n[ ] A (demo#ab12)");
   expect([rules.text, plan.text]).toEqual(["the rules", "Current plan\n[ ] A (demo#ab12)"]);
@@ -1793,8 +1794,23 @@ test("what a prompt would send stays due until its mark is applied, and a reset 
   plan.mark();
   expect(pendingChange(state, "lead", "rules", "the rules").text).toBe("");
   expect(pendingPlan(state, "lead", "Current plan\n[ ] A (demo#ab12)").text).toBe("");
-  // After a reset (compaction) nothing counts as told, and an empty plan has nothing to clear.
-  expect(pendingChange(state, "lead", "rules", "the rules", true).text).toBe("the rules");
-  expect(pendingPlan(state, "lead", "", true).text).toBe("");
+  // A known empty plan clears what the model holds, once.
   expect(pendingPlan(state, "lead", "").text).toContain("has been cleared");
+});
+
+test("a reset SessionStart that is cut off still leaves the rules and plan due for the next prompt", { timeout: 90000 }, () => {
+  const f = planFixture("reset-cut-lead");
+  try {
+    expect(contextOf(f.run(E.start()).stdout)).toContain("update_plan list is mirrored");
+    expect(f.run(E.prompt({ prompt: "Continue" })).stdout).toBe("");
+    // The resume's hook gets the lock only near its deadline, and Kata then takes the rest: it is cut off before it can send anything.
+    const file = path.join(f.root, "session", "reset-cut-lead.json");
+    holdLock(file, 6_200);
+    const env = { ...f.env, KATA_CODEX_EXECUTABLE: slowKata(f.root, path.join(f.root, "kata"), 25_000) };
+    const cut = hook(f.root, env, { ...E.resume(), session_id: "reset-cut-lead", cwd: f.root });
+    expect(cut.stderr).toContain("ran out of time");
+    const next = contextOf(f.run(E.prompt({ prompt: "Continue" })).stdout);
+    expect(next).toContain("update_plan list is mirrored");
+    expect(next).toContain("Count the files (demo#ab12)");
+  } finally { f.close(); }
 });

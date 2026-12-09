@@ -1,4 +1,4 @@
-import { type Pending, pendingChange, pendingPlan, assistantMessage, codexSpawnText, SPAWN_PHASE, trackFreeSpawns, PLAN_UPDATED, inboxIntervalMs, bindsOrCloses, CALL_KEEP_MS, atDeadline, hookLeft, hookSignal, notes, keepServers, pruneSessions, learnedServers, outgoing, planChange, changed, forget, recordHook, withCore, type CodexEvent, type CodexPlan, type CodexCall, type CodexState } from "./codex-runtime";
+import { type Pending, pendingChange, pendingPlan, assistantMessage, codexSpawnText, SPAWN_PHASE, trackFreeSpawns, PLAN_UPDATED, inboxIntervalMs, bindsOrCloses, CALL_KEEP_MS, atDeadline, hookLeft, hookSignal, notes, keepServers, pruneSessions, learnedServers, outgoing, planChange, forget, recordHook, withCore, type CodexEvent, type CodexPlan, type CodexCall, type CodexState } from "./codex-runtime";
 import { todoRules } from "./codex-wording";
 import { updatePlanEnabled } from "./codex-config";
 import { Refusal, teammateFor } from "../core/delegates";
@@ -87,18 +87,21 @@ const recipientInbox = (state: CodexState) => (state.inboxes ??= {})[agentId ?? 
 
 // What a prompt carries for this recipient, and the marks that it was sent (a reset's forgetting, the inbox, the told sections): the caller applies them in the step that sets the answer,
 // after every wait, so a hook cut off before that leaves everything still due.
-async function promptContext(core: any, ctx: any, state: CodexState, reset = false): Promise<Pending> {
+// The recipient's context was reset (a resume, a clear, a compaction, a subagent's thread starting): what it was sent is no longer there. Forgetting only makes more due, so it is applied
+// at once, before anything slow, and a hook cut off later still saves it.
+const resetRecipient = (state: CodexState) => { forget(state, agentId ?? "lead"); delete recipientInbox(state).delivered; };
+
+async function promptContext(core: any, ctx: any, state: CodexState): Promise<Pending> {
   const { sections } = await core.session.beforePrompt(ctx, { contract: false });
   const who = agentId ?? "lead", inbox = sections.inbox || "";
-  const assignment = pendingChange(state, who, "assignment", sections.assignment || "", reset);
+  const assignment = pendingChange(state, who, "assignment", sections.assignment || "");
   const marks: (() => void)[] = [
-    ...reset ? [() => { forget(state, who); delete recipientInbox(state).delivered; }] : [],
     () => { const recipient = recipientInbox(state); recipient.polledAt = Date.now(); if (inbox) recipient.delivered = inbox; },
     assignment.mark,
   ];
   // A subagent gets its assignment and inbox only: the plan and its update_plan rules are the lead's, and the hook refuses a subagent's update_plan.
   if (agentId) return { text: [assignment.text, inbox].filter(Boolean).join("\n\n"), mark: () => marks.forEach(mark => mark()) };
-  const rules = pendingChange(state, who, "rules", todoRules(true), reset), plan = pendingPlan(state, who, sections.plan, reset);
+  const rules = pendingChange(state, who, "rules", todoRules(true)), plan = pendingPlan(state, who, sections.plan);
   marks.push(rules.mark, plan.mark);
   return { text: [sections.contract, assignment.text, inbox, rules.text, plan.text, sections.todo].filter(Boolean).join("\n\n"), mark: () => marks.forEach(mark => mark()) };
 }
@@ -183,10 +186,10 @@ async function run() {
         await root.delegates.start({ id: agentId, sessionId: agentId, leadSessionId: rootId, text: call?.text ?? "", itemPhase: SPAWN_PHASE, agent: typeof event.agent_type === "string" ? event.agent_type : undefined, untracked: !call }, NO_JOB);
       }
       // A subagent's thread starts here: it holds nothing yet.
-      const prompt = await promptContext(core, ctx, state, true);
+      const prompt = await promptContext(core, ctx, state);
       prompt.mark();
       context("SubagentStart", prompt.text);
-    });
+    }, resetRecipient);
     return;
   }
 
@@ -325,10 +328,9 @@ async function run() {
     if (name === "SessionStart" && !agentId) await pruneSessions(rootId);
     await withCore(event, async (core, ctx, state, save) => {
       if (!agentId) { state.stopAttempts = 0; state.stopProgressed = true; if (name === "UserPromptSubmit") state.reminders = 0; }
-      const reset = name === "SessionStart" && RESET_SOURCES.includes(String(event.source));
       // The waits first, then the marks and the answer in one step.
       const notice = name === "SessionStart" ? await updatePlanNotice(state) : { text: "", mark: () => undefined };
-      const prompt = await promptContext(core, ctx, state, reset);
+      const prompt = await promptContext(core, ctx, state);
       // The one-time lines the lead is owed (a delegate's finding, one that failed or ran untracked): told with the answer, never in a delegate's hooks.
       const owed = await owedLines(core, ctx, save);
       // Every wait is behind us: the marks that all of it was sent and the answer are one step.
@@ -336,7 +338,7 @@ async function run() {
       notice.mark();
       owed.done();
       context(name, [prompt.text, owed.text, notice.text].filter(Boolean).join("\n\n"));
-    });
+    }, state => { if (name === "SessionStart" && RESET_SOURCES.includes(String(event.source))) resetRecipient(state); });
     return;
   }
 
