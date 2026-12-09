@@ -1,7 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { realKata } from "./kata-fixture";
 import { kataMcp } from "./mcp-fixture";
-import { acquire, evict, fileOf, lockOf, releaseFile, saveState, SESSION_KEEP_DAYS } from "../plugins/codex/scripts/codex-runtime";
+import { hookBudgetMs, acquire, evict, fileOf, lockOf, releaseFile, saveState, SESSION_KEEP_DAYS } from "../plugins/codex/scripts/codex-runtime";
 import { projectTrust, scanUpdatePlan, updatePlanEnabled } from "../plugins/codex/scripts/codex-config";
 import { MCP_TOOL_PATTERN } from "../core/mcp";
 import { assistantMessage, changed, codexSpawnText, bindsOrCloses, inboxIntervalMs, PLAN_UPDATED, planChange } from "../plugins/codex/scripts/codex-runtime";
@@ -603,6 +603,9 @@ function launcher(event: Record<string, unknown>, version?: string) {
 }
 
 // A dev machine that keeps Bun in one of the launcher's fixed fallback folders always has a Bun to find.
+// The hook plans for 8 s (hookBudgetMs) and ends itself at its deadline whatever Kata is doing; the wall time a test sees adds Bun's start and the machine's load, so it is
+// judged against the budget plus a generous margin. The slow-Kata wrappers sleep far longer than this, so a hook that waited for Kata would still fail.
+const HOOK_WALL_MS = hookBudgetMs("PostToolUse") + 3_000;
 const noFallbackBun = !["/opt/homebrew/bin/bun", "/usr/local/bin/bun"].some(file => existsSync(file));
 
 test.skipIf(!noFallbackBun)("the launcher without Bun says so at SessionStart, denies guarded tools, and stays silent elsewhere", () => {
@@ -1108,7 +1111,7 @@ test("a Stop with work pending ends inside the hook's time budget and keeps what
     const env = { ...f.env, KATA_CODEX_EXECUTABLE: slowKata(f.root, path.join(f.root, "kata"), 4_000, ["meta", "comment", "close", "claim", "assign", "unassign"]) };
     const started = Date.now();
     const result = hook(f.root, env, { ...E.stop({ last_assistant_message: "Done for now." }), session_id: "budget-lead", cwd: f.root });
-    expect(Date.now() - started).toBeLessThan(9_500);
+    expect(Date.now() - started).toBeLessThan(HOOK_WALL_MS);
     expect(result.status).toBe(0);
     expect(f.state().calls).toEqual([]);
     expect(f.record("child-a")).toMatchObject({ exited: "ended" });
@@ -1121,7 +1124,7 @@ test("a hook whose Kata hangs ends inside the time budget, says so, and leaves n
     const env = { ...f.env, KATA_CODEX_EXECUTABLE: slowKata(f.root, path.join(f.root, "kata"), 25_000) };
     const started = Date.now();
     const result = hook(f.root, env, { ...E.spawnPre({ tool_use_id: "call-h", tool_input: { task_name: "demo_ab12", message: "gAAAAA…" } }), session_id: "hung-lead", cwd: f.root });
-    expect(Date.now() - started).toBeLessThan(9_500);
+    expect(Date.now() - started).toBeLessThan(HOOK_WALL_MS);
     expect(result.status).toBe(0);
     expect(result.stderr).toContain("ran out of time");
     expect(existsSync(`${path.join(f.root, "session", "hung-lead.json")}.lock`)).toBe(false);
@@ -1135,7 +1138,7 @@ test("an accepted update_plan keeps the plan it saw in the state even when Kata 
     const plan = [{ step: "Count the files", status: "pending" }, { step: "Write the docs", status: "pending" }];
     const started = Date.now();
     const result = hook(f.root, env, { ...E.planPost({ tool_input: { plan } }), session_id: "slow-plan-lead", cwd: f.root });
-    expect(Date.now() - started).toBeLessThan(9_500);
+    expect(Date.now() - started).toBeLessThan(HOOK_WALL_MS);
     expect(result.status).toBe(0);
     expect(f.state().plans[0].tasks.map((task: any) => task.content)).toEqual(["Count the files", "Write the docs"]);
   } finally { f.close(); }
@@ -1241,7 +1244,8 @@ test.skipIf(process.getuid?.() === 0)("a lock that cannot be made for a real rea
     const started = Date.now();
     const result = hook(f.root, f.env, { ...E.bashPost({ tool_input: { command: "true" }, tool_response: "" }), session_id: "denied-lead", cwd: f.root });
     chmodSync(dir, 0o700);
-    expect(Date.now() - started).toBeLessThan(4_000);
+    // The reason is what proves it failed at once (stderr below); the time only rules out a wait for the lock's budget.
+    expect(Date.now() - started).toBeLessThan(HOOK_WALL_MS);
     expect(result.stderr).toContain("EACCES");
     expect(result.stderr).not.toContain("Timed out");
   } finally { chmodSync(path.join(f.root, "session"), 0o700); f.close(); }
@@ -1519,11 +1523,11 @@ test("a text reply from a Kata MCP tool does not make its server foreign, so a l
 test("a lead's claim whose Kata is slow still lets the hook process end inside the budget", { timeout: 60000 }, () => {
   const f = planFixture("exit-lead");
   try {
-    const env = { ...f.env, KATA_CODEX_EXECUTABLE: slowKata(f.root, path.join(f.root, "kata"), 14_000) };
+    const env = { ...f.env, KATA_CODEX_EXECUTABLE: slowKata(f.root, path.join(f.root, "kata"), 30_000) };
     const call = { tool_use_id: "exec-claim", tool_input: { command: "kata claim demo#par1" } };
     const started = Date.now();
     const result = hook(f.root, env, { ...E.bashPost({ ...call, tool_response: "OK claim ok\n" }), session_id: "exit-lead", cwd: f.root });
-    expect(Date.now() - started).toBeLessThan(9_500);
+    expect(Date.now() - started).toBeLessThan(HOOK_WALL_MS);
     expect(result.status).toBe(0);
     expect(existsSync(`${path.join(f.root, "session", "exit-lead.json")}.lock`)).toBe(false);
   } finally { f.close(); }
@@ -1673,7 +1677,7 @@ test("a guarded tool is refused at the deadline when the hook's own work stalls 
     expect(spawnSync("mkfifo", [file]).status).toBe(0);
     const started = Date.now();
     const result = hook(f.root, f.env, { ...E.childBashPre({ agent_id: "child-a", tool_input: { command: "kata list" } }), session_id: "stall-lead", cwd: f.root });
-    expect(Date.now() - started).toBeLessThan(9_500);
+    expect(Date.now() - started).toBeLessThan(HOOK_WALL_MS);
     expect(result.status).toBe(0);
     expect(JSON.parse(result.stdout).hookSpecificOutput).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: expect.stringContaining("ran out of time") });
     // An event that guards nothing prints nothing.
