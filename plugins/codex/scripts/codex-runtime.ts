@@ -23,6 +23,9 @@ export function codexSpawnText(taskName: string): string {
   return id ? `${taskName} #${id}` : taskName;
 }
 
+// What Codex 0.174.0 answers an accepted update_plan with; the mirror runs only on it.
+export const PLAN_UPDATED = "Plan updated";
+
 export const assistantMessage = (text: string): { role: "assistant"; content: string }[] => text.trim() ? [{ role: "assistant", content: text }] : [];
 
 const namespace = "codex";

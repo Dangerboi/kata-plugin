@@ -1,4 +1,4 @@
-import { assistantMessage, codexSpawnText, inboxIntervalMs, withCore, type CodexEvent, type CodexPlan, type CodexCall, type CodexState } from "./codex-runtime";
+import { assistantMessage, codexSpawnText, PLAN_UPDATED, inboxIntervalMs, withCore, type CodexEvent, type CodexPlan, type CodexCall, type CodexState } from "./codex-runtime";
 import { todoRules } from "./codex-wording";
 import { Refusal, teammateFor } from "../core/delegates";
 import type { NativePhase, NativeStatus } from "../core/native-mirror";
@@ -157,7 +157,7 @@ async function run() {
   }
 
   if (name === "PostToolUse" && tool === "update_plan") {
-    if (event.tool_response !== "Plan updated" || agentId) return;
+    if (event.tool_response !== PLAN_UPDATED || agentId) return;
     const next = codexPlan(inputOf.plan);
     if (!next) return;
     await withCore(event, async (core, ctx, state) => {

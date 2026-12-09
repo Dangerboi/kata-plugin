@@ -1,0 +1,63 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000013",
+  "turn_id": "00000000-0000-4000-8000-000000000014",
+  "transcript_path": "/work/codex/sessions/00000000-0000-4000-8000-000000000016.jsonl",
+  "cwd": "/work/ws",
+  "hook_event_name": "PostToolUse",
+  "model": "gpt-6-luna",
+  "permission_mode": "bypassPermissions",
+  "tool_name": "mcp__kata__kata_create",
+  "tool_input": {
+    "title": "MCP lead issue",
+    "project": "codextest",
+    "body": "Issue created at the user's request to exercise the Kata MCP create and child comment workflow.",
+    "idempotency_key": "mcp-lead-issue-2026-12-09"
+  },
+  "tool_response": {
+    "content": [],
+    "structuredContent": {
+      "changed": true,
+      "event": {
+        "actor": "codex-builder",
+        "type": "issue.created",
+        "uid": "01FIXTUREULID000000000000"
+      },
+      "issue": {
+        "author": "codex-builder",
+        "qualified_ref": "codextest#6vgf",
+        "ref": "6vgf",
+        "revision": 1,
+        "source_actor": "codex-builder",
+        "status": "open",
+        "title": "MCP lead issue",
+        "uid": "01FIXTUREULID000000000000",
+        "updated_at": "2026-12-09T01:18:35.208Z",
+        "verification": "legacy"
+      },
+      "project": {
+        "id": 2,
+        "name": "codextest",
+        "uid": "01FIXTUREULID000000000000"
+      }
+    },
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "kata",
+        "title": "Kata issue tracker",
+        "description": "Scoped Kata data and administration tools for coding agents.",
+        "version": "v0.26.0",
+        "websiteUrl": "https://katatracker.com",
+        "icons": [
+          {
+            "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAQAAAD2e2DtAAARDUlEQVR42u2de5SUxZnGn/pmGGa+HhgY0KgTE0FlZkGWiGCigopiIgGREJBojOgC5hySkD1usgnm7CYxuknWxY2XwHGRHEU0MSQGUbMmEIQIuiIaQTADXgYvgBcYhsv03Lv2j5lmYLqn+3u/S79vddfvL+x5q33qq6er6qurQogMrGgZpqp1jRqmT0cMMQxEDCVh/h8KkFY04iAa0aje07tUrd7Zd9fBQ+F9vQrlW8pjn0tMVBNxLhy+J1VAvI21em3J2kMHg39VQAMMGNB6jbpeX4gi7mdSgHSoTXpFycqGhiBf4t8AjjtJ3aCnopT7ORQ4zWq1fij+DBL+kvszgONOxo8wmjvvlmPsUP/Z+Cja6QnpBih2b8T3cSZ3ji0pvImfxR+imoBoAHcMlmAMd04tvbJVf6NpEyUBodfevzJ2N160xS+aUeq5suXlJ3tP4LkGcKdhGSq582fxxAHMiT/hLdTb61tx2X+oe+By58viERezSirb1qEje6iHGqB0iPMYxnLnyUJmc2JW8+…",
+            "mimeType": "image/png",
+            "sizes": [
+              "256x256"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "tool_use_id": "exec-00000000-0000-4000-8000-000000000021"
+}
