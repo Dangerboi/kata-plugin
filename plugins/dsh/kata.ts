@@ -253,7 +253,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 			// The contract goes into the system prompt dsh assembles for the next step, not into this message.
 			if (sections.contract) contracts.set(lead.id, sections.contract);
 			// A plan the core left out (its read failed or ran out) was not sent: the next step asks again. A lead with no plan has none to send.
-			if (sections.todo) planTold.add(lead.id);
+			if (plan && sections.todo) planTold.add(lead.id);
 			// The core hands back the plan it holds whether or not it was asked to read it: it is sent only when the lead has not been told.
 			const text = [sections.inbox, plan ? sections.todo : undefined].filter(Boolean).join("\n\n");
 			return text ? kataMessage(text, "Kata inbox and plan") : undefined;
@@ -346,7 +346,12 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		const role = roleOf(exec.agent?.id);
 		if (role.kind === "other") return;
 		const id = exec.agent!.id, { lead } = role;
-		if (exec.name === TOOLS.todo) return result.isError ? undefined : todoText.get(exec.callId);
+		if (exec.name === TOOLS.todo) {
+			if (result.isError) return undefined;
+			// The call's result carries the plan the lead holds: the next step does not send it again.
+			if (role.kind === "lead") planTold.add(lead.id);
+			return todoText.get(exec.callId);
+		}
 		if (exec.name === TOOLS.subagent && role.kind === "lead") {
 			const spawn = spawns.get(exec.callId);
 			// The spawn stays in flight until its binding has settled, so no other call's end releases a child whose record is not there yet.
