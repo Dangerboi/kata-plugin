@@ -11757,7 +11757,7 @@ var followers = globalThis[Symbol.for("kata.followers.v1")] ??= (() => {
 // hook.ts
 var PLUGIN_VERSION = "0.1.0";
 var NAMESPACE = "antigravity";
-var HOOK_BUDGET_MS = 20000;
+var HOOK_LIMITS = { budgetMs: 20000 };
 var LOCK_WAIT_MS = 16000;
 var RESUME_GAP_MS = 10 * 60000;
 var HOOK_RETRY_MS = 60000;
@@ -11952,7 +11952,7 @@ async function awaitSpawn(event, id) {
       return;
   }
 }
-async function withCore(event, deadline, fn) {
+async function withCore(event, deadline, abandoned, fn) {
   const id = String(event.conversationId || rootOf(event));
   exportTranscriptSession(NAMESPACE, id);
   await awaitSpawn(event, id);
@@ -11993,12 +11993,15 @@ async function withCore(event, deadline, fn) {
       });
       if (hook && hook.kind !== "unknown") {
         state.hookRead = now;
-        state.hookNotice = hook.kind === "none" ? `Kata's contract hook for Antigravity is missing: ${hookText(hook, NAMESPACE)}.` : undefined;
+        state.hookNotice = hook.kind !== "hook" && hook.kind !== "loaded" ? `Kata's contract hook for Antigravity is missing: ${hookText(hook, NAMESPACE)}.` : undefined;
       }
     }
+    const carried = { told: { ...state.told }, pending: [...state.pending], hookNotice: state.hookNotice, reminders: state.reminders };
     try {
       return await fn({ core, root, ctx, state, rootId, child });
     } finally {
+      if (abandoned.late && (event.hookEventName === "PreInvocation" || event.hookEventName === "Stop"))
+        Object.assign(state, carried);
       const drained = Promise.all([...new Set([root, core])].map((each) => each.todo.batch(ctx, async () => {}))).catch(() => {
         return;
       });
@@ -12191,33 +12194,37 @@ async function onStop({ core, root, ctx, state, child }, event) {
   state.reminders++;
   return { decision: "continue", reason: agyText(reminder).replace(/\(reminder \d+\//, `(reminder ${state.reminders}/`) };
 }
-var dispatch = (event, deadline) => {
+var dispatch = (event, deadline, abandoned) => {
   switch (event.hookEventName) {
     case "SessionStart":
-      return withCore(event, deadline, async () => ({}));
+      return withCore(event, deadline, abandoned, async () => ({}));
     case "PreInvocation":
-      return withCore(event, deadline, (run) => preInvocation(run, event));
+      return withCore(event, deadline, abandoned, (run) => preInvocation(run, event));
     case "PreToolUse":
-      return withCore(event, deadline, (run) => preToolUse(run, event));
+      return withCore(event, deadline, abandoned, (run) => preToolUse(run, event));
     case "PostToolUse":
-      return withCore(event, deadline, async (run) => {
+      return withCore(event, deadline, abandoned, async (run) => {
         await postToolUse(run, event);
         return {};
       });
     case "Stop":
-      return withCore(event, deadline, (run) => onStop(run, event));
+      return withCore(event, deadline, abandoned, (run) => onStop(run, event));
     default:
       return Promise.resolve({});
   }
 };
 async function handle(event) {
-  const work = dispatch(event, Date.now() + HOOK_BUDGET_MS);
+  const abandoned = { late: false };
+  const work = dispatch(event, Date.now() + HOOK_LIMITS.budgetMs, abandoned);
   work.catch(() => {
     return;
   });
   let timer;
   const late = new Promise((resolve) => {
-    timer = setTimeout(() => resolve(event.hookEventName === "PreToolUse" ? ASK : {}), HOOK_BUDGET_MS);
+    timer = setTimeout(() => {
+      abandoned.late = true;
+      resolve(event.hookEventName === "PreToolUse" ? ASK : {});
+    }, HOOK_LIMITS.budgetMs);
   });
   try {
     return await Promise.race([work, late]);
@@ -12247,7 +12254,7 @@ if (process.argv[1] && realPath(fileURLToPath(import.meta.url)) === realPath(pro
   });
 }
 export {
-  HOOK_BUDGET_MS,
+  HOOK_LIMITS,
   PLUGIN_VERSION,
   REPLACEMENTS,
   RESUME_GAP_MS,

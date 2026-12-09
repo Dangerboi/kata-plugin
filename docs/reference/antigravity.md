@@ -13,7 +13,7 @@ agy runs the hook once per event, as its own process. Each run loads what the co
 
 ## Answers
 
-agy denies a tool when a `PreToolUse` answer has no `decision`. The hook answers `{"decision": "ask"}` to every call it lets through, `{"decision": "ask", "overwrite": {…}}` to one it rewrites, and `{"decision": "deny", "reason": "…"}` to one it refuses. A hook that fails answers `ask`, so the call runs untracked. A PreToolUse hook that prints `{}` makes agy 1.5.25 deny the tool ("tool call denied by pre-tool hook"); one that prints nothing does not. agy abandons a hook that runs past about 30 seconds and runs the tool, so the `kata show` that checks a ticket item before it is ticked is cut off at 10 seconds and the tick is answered `ask`.
+agy denies a tool when a `PreToolUse` answer has no `decision`. The hook answers `{"decision": "ask"}` to every call it lets through, `{"decision": "ask", "overwrite": {…}}` to one it rewrites, and `{"decision": "deny", "reason": "…"}` to one it refuses. A hook that fails answers `ask`, so the call runs untracked. A PreToolUse hook that prints `{}` makes agy 1.5.25 deny the tool ("tool call denied by pre-tool hook"); one that prints nothing does not. agy abandons a hook that runs past about 30 seconds and runs the tool, so the `kata show` that checks a ticket item before it is ticked is cut off at 10 seconds (for a `kata` that is one process; a wrapper script whose child keeps the output open runs to the event's 20-second budget) and the tick is answered `ask`.
 
 ## The plan
 

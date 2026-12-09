@@ -26,7 +26,7 @@ const NAMESPACE = "antigravity";
 // agy abandons a hook that runs past about 30 s and runs the tool as if no hook had answered. An event gets this long in all: past it
 // the answer is the one that lets the tool run (`ask`; `{}` for any other event) and the process ends, whatever Kata is still doing.
 // A lock wait stays under it, so an event queued behind a slow one is answered by its own turn, not abandoned with it.
-export const HOOK_BUDGET_MS = 20_000;
+export const HOOK_LIMITS = { budgetMs: 20_000 };
 const LOCK_WAIT_MS = 16_000;
 // A conversation with no event for this long was left and resumed (agy sends no SessionStart for a resume): Kata's hook is read again.
 export const RESUME_GAP_MS = 10 * 60_000;
@@ -229,7 +229,7 @@ async function awaitSpawn(event: HookEvent, id: string): Promise<void> {
 
 // The core for one event: the lead's, or the delegate core of a child conversation. Its entries and delegate records are
 // saved when the event is done.
-async function withCore<T>(event: HookEvent, deadline: number, fn: (run: Run) => Promise<T>): Promise<T> {
+async function withCore<T>(event: HookEvent, deadline: number, abandoned: { late: boolean }, fn: (run: Run) => Promise<T>): Promise<T> {
 	const id = String(event.conversationId || rootOf(event));
 	exportTranscriptSession(NAMESPACE, id);
 	await awaitSpawn(event, id);
@@ -265,11 +265,14 @@ async function withCore<T>(event: HookEvent, deadline: number, fn: (run: Run) =>
 			const hook = await root.session.agentHook(ctx, NAMESPACE).catch(() => undefined);
 			if (hook && hook.kind !== "unknown") {
 				state.hookRead = now;
-				state.hookNotice = hook.kind === "none" ? `Kata's contract hook for Antigravity is missing: ${hookText(hook, NAMESPACE)}.` : undefined;
+				state.hookNotice = hook.kind !== "hook" && hook.kind !== "loaded" ? `Kata's contract hook for Antigravity is missing: ${hookText(hook, NAMESPACE)}.` : undefined;
 			}
 		}
+		// What this event's answer carries (a step's sections and the notice, a stop reminder) is recorded as given only when that answer is the one agy gets.
+		const carried = { told: { ...state.told }, pending: [...state.pending], hookNotice: state.hookNotice, reminders: state.reminders };
 		try { return await fn({ core, root, ctx, state, rootId, child }); }
 		finally {
+			if (abandoned.late && (event.hookEventName === "PreInvocation" || event.hookEventName === "Stop")) Object.assign(state, carried);
 			// The process ends with the event: the work the core queued for it (a delegate's claim, a close) finishes first, within the budget.
 			// It ends with the budget, not with a Kata that is still answering.
 			const drained = Promise.all([...new Set([root, core])].map(each => each.todo.batch(ctx, async () => {}))).catch(() => undefined);
@@ -289,6 +292,7 @@ const repeated = (items: { content: string }[]) => items.find((item, at) => item
 
 // Agy has no evidence-bearing todo operation. The last item of a reused ticket must be closed in Kata first; the refusal, if any.
 // agy abandons a hook after about 30 s and runs the tool, so a `kata show` that does not answer in `antigravityShowMs` is no refusal: the tick is answered `ask`.
+// The limit kills a single-process `kata`; a wrapper whose child keeps the output open runs to the event's budget, and the answer is still `ask`.
 async function openTicket(items: { content: string; status: NativeStatus }[], before: Map<string, NativeStatus>, ctx: HostContext, event: HookEvent): Promise<string | undefined> {
 	const tickets = new Set(items.filter(item => item.status === "completed" && before.has(item.content) && before.get(item.content) !== "completed").map(item => itemTicket(item.content)?.ref).filter((ref): ref is string => !!ref));
 	const kata = createKata({ path, exec: (file, args, options) => execKata(file, args, { cwd: options.cwd, timeout: options.timeout, env: options.env }), executable: process.env.KATA_EXECUTABLE || "kata", teammate: () => undefined, ctx: () => ctx, session: () => String(event.conversationId), debug: () => {} });
@@ -435,22 +439,23 @@ async function onStop({ core, root, ctx, state, child }: Run, event: HookEvent):
 	return { decision: "continue", reason: agyText(reminder).replace(/\(reminder \d+\//, `(reminder ${state.reminders}/`) };
 }
 
-const dispatch = (event: HookEvent, deadline: number): Promise<HookResult> => {
+const dispatch = (event: HookEvent, deadline: number, abandoned: { late: boolean }): Promise<HookResult> => {
 	switch (event.hookEventName) {
-		case "SessionStart": return withCore(event, deadline, async () => ({}));
-		case "PreInvocation": return withCore(event, deadline, run => preInvocation(run, event));
-		case "PreToolUse": return withCore(event, deadline, run => preToolUse(run, event));
-		case "PostToolUse": return withCore(event, deadline, async run => { await postToolUse(run, event); return {}; });
-		case "Stop": return withCore(event, deadline, run => onStop(run, event));
+		case "SessionStart": return withCore(event, deadline, abandoned, async () => ({}));
+		case "PreInvocation": return withCore(event, deadline, abandoned, run => preInvocation(run, event));
+		case "PreToolUse": return withCore(event, deadline, abandoned, run => preToolUse(run, event));
+		case "PostToolUse": return withCore(event, deadline, abandoned, async run => { await postToolUse(run, event); return {}; });
+		case "Stop": return withCore(event, deadline, abandoned, run => onStop(run, event));
 		default: return Promise.resolve({});
 	}
 };
 
 export async function handle(event: HookEvent): Promise<HookResult> {
-	const work = dispatch(event, Date.now() + HOOK_BUDGET_MS);
+	const abandoned = { late: false };
+	const work = dispatch(event, Date.now() + HOOK_LIMITS.budgetMs, abandoned);
 	work.catch(() => undefined);
 	let timer: ReturnType<typeof setTimeout> | undefined;
-	const late = new Promise<HookResult>(resolve => { timer = setTimeout(() => resolve(event.hookEventName === "PreToolUse" ? ASK : {}), HOOK_BUDGET_MS); });
+	const late = new Promise<HookResult>(resolve => { timer = setTimeout(() => { abandoned.late = true; resolve(event.hookEventName === "PreToolUse" ? ASK : {}); }, HOOK_LIMITS.budgetMs); });
 	try { return await Promise.race([work, late]); } finally { clearTimeout(timer); }
 }
 

@@ -2,7 +2,7 @@ import { beforeEach, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { agyText, applyEdit, childConversation, exitCode, handle, parseTask, REPLACEMENTS, type HookEvent } from "../plugins/antigravity/hook";
+import { agyText, applyEdit, childConversation, exitCode, handle, HOOK_LIMITS, parseTask, REPLACEMENTS, type HookEvent } from "../plugins/antigravity/hook";
 import { EVIDENCE, MESSAGE, realKata } from "./kata-fixture";
 import { nativeTodoRules } from "../core/wording";
 import { LIMITS } from "../plugins/antigravity/core/limits";
@@ -694,17 +694,46 @@ test("the plan rules are injected once; a changed plan injects only the plan", a
   expect(second).not.toContain("is mirrored into Kata");
 });
 
-test("a Kata that never answers a ticket tick still gets an answer inside agy's hook limit, and does not hold the lock", async () => {
+const endHung = (pids: string) => { for (const pid of (existsSync(pids) ? readFileSync(pids, "utf8") : "").split("\n").filter(Boolean)) try { process.kill(Number(pid), "SIGKILL"); } catch { /* ended */ } };
+
+test("a Kata that never answers a ticket tick still gets an answer inside agy's hook limit, and the lock is free once its work ends", async () => {
   const ticket = (await kata(["create", "Hung ticket", "--force-new", "--json"])).issue;
   const ref = refOf(ticket), c = conversation();
   await c.event("SessionStart");
   const content = `- [ ] ${ref}: fix it\n`;
   await written(c, writeTask(c, content), content, "Created file.");
+  // The fake replaces itself with `sleep` (one process, no `kata` behind it) and notes its pid, so the test can end it.
+  const pids = path.join(scratch, "hung-show.pids");
   const started = Date.now();
-  const answer = await withKata(wrapKata("hung-show.sh", "show", "sleep 40"), () => editTask(c, { Target: "- [ ]", Replacement: "- [x]" }).pre());
-  expect(answer).toEqual({ decision: "ask" });
-  expect(Date.now() - started).toBeLessThan(25_000);
+  try {
+    const answer = await withKata(wrapKata("hung-show.sh", "show", `echo $$ >> ${pids}\nexec sleep 40`), () => editTask(c, { Target: "- [ ]", Replacement: "- [x]" }).pre());
+    expect(answer).toEqual({ decision: "ask" });
+    expect(Date.now() - started).toBeLessThan(25_000);
+  } finally { endHung(pids); }
+  // Its work ends with the processes (each one it starts after the first is ended too): the state lock is released.
+  const lock = path.join(data, `${c.id}.json.lock`);
+  for (let tries = 0; existsSync(lock) && tries < 100; tries++) { endHung(pids); await new Promise(resolve => setTimeout(resolve, 100)); }
+  const released = !existsSync(lock);
+  // Work the core queued past the lock may start one more; end those too.
+  for (let tries = 0; tries < 30; tries++) { endHung(pids); await new Promise(resolve => setTimeout(resolve, 100)); }
+  expect(released).toBe(true);
 }, 40_000);
+
+test("an answer that lost the race with the budget leaves no record of what it carried", async () => {
+  const c = conversation();
+  await c.event("SessionStart");
+  const content = "- [ ] Count files\n";
+  await written(c, writeTask(c, content), content, "Created file.");
+  const limits = HOOK_LIMITS, previous = limits.budgetMs;
+  limits.budgetMs = 1;
+  try {
+    // agy got `{}`: the step the work built is not recorded as given.
+    expect(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 })).toEqual({});
+    const lock = path.join(data, `${c.id}.json.lock`);
+    for (let tries = 0; existsSync(lock) && tries < 100; tries++) await new Promise(resolve => setTimeout(resolve, 100));
+  } finally { limits.budgetMs = previous; }
+  expect(injected(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 1 }))).toContain("Count files");
+});
 
 test("PreInvocation injects the plan once, as agy's injectSteps array", async () => {
   const c = conversation();

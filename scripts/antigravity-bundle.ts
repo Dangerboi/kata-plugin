@@ -19,7 +19,7 @@ export function buildBundle(outfile: string): void {
   const version = pinned();
   const args = ["build", "hook.ts", "--target", "node", "--format", "esm", "--outfile", outfile];
   const [file, ...prefix] = Bun.version === version ? [process.execPath] : ["npx", "-y", `bun@${version}`];
-  const result = spawnSync(file, [...prefix, ...args], { cwd: pluginDir, encoding: "utf8" });
+  const result = spawnSync(file, [...prefix, ...args], { cwd: pluginDir, encoding: "utf8", shell: process.platform === "win32" });
   if (result.status !== 0) throw new Error(result.stderr || result.error?.message || "bun build failed");
 }
 
