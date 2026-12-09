@@ -43,6 +43,14 @@ test("/kata status says what Kata's hook supplies where the plugin leaves the co
 	expect(lines(view({ contract: "off" })).contract).toBe("off — kata agent-hook supplies it");
 });
 
+test("/kata status names the install that adds the contract where Kata's hook writes attention only", () => {
+	const lines = (v: SessionView) => Object.fromEntries(statusText(v).split("\n").map(l => [l.slice(0, 11).trim(), l.slice(11)]));
+	const left = { contract: "off", inbox: { address: "alice/lead", delivery: "kata" }, counts: undefined, hookHarness: "claude" } as const;
+	expect(lines(view({ ...left, hook: { kind: "attention", scope: "user" } })).contract).toBe("attention only (user) — turn on the plugin's contract option, or run kata agent-hook install claude");
+	expect(lines(view({ ...left, hookHarness: "opencode", hook: { kind: "attention", scope: "project" } })).contract).toBe("attention only (project) — run kata agent-hook install opencode");
+	expect(lines(view({ ...left, hookHarness: "pi", hook: { kind: "attention", scope: "user" } })).requests).toBe("attention only (user) — run kata agent-hook install pi");
+});
+
 test("with no Kata hook behind it, /kata status and /kata inbox do not say Kata supplies the inbox", () => {
 	const lines = (v: SessionView) => Object.fromEntries(statusText(v).split("\n").map(l => [l.slice(0, 11).trim(), l.slice(11)]));
 	const left = { contract: "off", inbox: { address: "alice/lead", delivery: "kata" }, counts: undefined, hookHarness: "pi" } as const;

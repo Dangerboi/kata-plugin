@@ -225,6 +225,23 @@ test("with the contract option on and no Kata hook, the mod keeps sending the co
 	expect(await contextOf(h)).toContain("<kata_contract>");
 });
 
+// `--contract=false` (attention hooks only) arrived in Kata 0.26.0; older Kata in the compatibility job skips this.
+const attentionOnly = new TextDecoder().decode(Bun.spawnSync([binary, "agent-hook", "install", "--help"]).stdout).includes("attention only");
+
+test.skipIf(!attentionOnly)("with Kata's hook installed for attention only, the contract option still sends the contract, and with it off /kata status names the fix", async () => {
+	const home = mkdtempSync(path.join(scratch, "hook-home-"));
+	await kata(["agent-hook", "install", "claude", "--contract=false", "--json"], undefined, { HOME: home });
+	const on = host({ env: { HOME: home }, options: { kataExecutable: binary, contract: true } });
+	engineUi(on);
+	await on.start();
+	expect(await contextOf(on)).toContain("<kata_contract>");
+	expect(await statusOf(on)).toMatch(/\ncontract   \d+ bytes\n/);
+	const off = host({ env: { HOME: home }, options: { kataExecutable: binary } });
+	engineUi(off);
+	await off.start();
+	expect(await statusOf(off)).toContain("contract   attention only (user) — turn on the plugin's contract option, or run kata agent-hook install claude");
+});
+
 test("a failed hook read keeps the contract option's behaviour", async () => {
 	const h = host({ env: { HOME: await homeWith(true) }, options: { kataExecutable: binary, contract: true }, before: async argv => argv[1] === "agent-hook" ? { exitCode: 1, stdout: "", stderr: "boom", isStdoutTruncated: false, isStderrTruncated: false } : undefined });
 	engineUi(h);
