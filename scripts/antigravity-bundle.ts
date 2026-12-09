@@ -18,8 +18,12 @@ const pinned = () => {
 export function buildBundle(outfile: string): void {
   const version = pinned();
   const args = ["build", "hook.ts", "--target", "node", "--format", "esm", "--outfile", outfile];
-  const [file, ...prefix] = Bun.version === version ? [process.execPath] : ["npx", "-y", `bun@${version}`];
-  const result = spawnSync(file, [...prefix, ...args], { cwd: pluginDir, encoding: "utf8", shell: process.platform === "win32" });
+  const options = { cwd: pluginDir, encoding: "utf8" as const };
+  let result;
+  if (Bun.version === version) result = spawnSync(process.execPath, args, options);
+  // npx is a script on Windows, which only a shell runs; its arguments are quoted for it, paths with spaces included.
+  else if (process.platform === "win32") result = spawnSync(["npx", "-y", `bun@${version}`, ...args].map(arg => `"${arg.replaceAll('"', '\\"')}"`).join(" "), { ...options, shell: true });
+  else result = spawnSync("npx", ["-y", `bun@${version}`, ...args], options);
   if (result.status !== 0) throw new Error(result.stderr || result.error?.message || "bun build failed");
 }
 

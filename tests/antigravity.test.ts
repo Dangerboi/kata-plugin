@@ -665,6 +665,26 @@ test("a status Kata could not give is no missing hook and is read again later", 
   });
 });
 
+test("a notice already given is not repeated after an idle gap unless the hook came back and went again", async () => {
+  const c = conversation();
+  await withKata(wrapKata("hook-repeat-missing.sh", "agent-hook", hookStatus(false)), async () => {
+    await c.event("SessionStart");
+    expect(injected(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 }))).toContain(MISSING);
+    edited(c.id, state => { state.seen -= 11 * 60_000; });
+    await c.tool("run_command", { CommandLine: "echo hi" }).pre();
+    expect(injected(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 1 }))).not.toContain(MISSING);
+  });
+  await withKata(wrapKata("hook-repeat-back.sh", "agent-hook", hookStatus(true)), async () => {
+    edited(c.id, state => { state.seen -= 11 * 60_000; });
+    await c.tool("run_command", { CommandLine: "echo hi" }).pre();
+  });
+  await withKata(wrapKata("hook-repeat-gone.sh", "agent-hook", hookStatus(false)), async () => {
+    edited(c.id, state => { state.seen -= 11 * 60_000; });
+    await c.tool("run_command", { CommandLine: "echo hi" }).pre();
+    expect(injected(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 2 }))).toContain(MISSING);
+  });
+});
+
 test("a conversation resumed after a long idle reads Kata's hook again", async () => {
   const c = conversation();
   await withKata(wrapKata("hook-resume-ok.sh", "agent-hook", hookStatus(true)), async () => {
@@ -696,6 +716,21 @@ test("the plan rules are injected once; a changed plan injects only the plan", a
 
 const endHung = (pids: string) => { for (const pid of (existsSync(pids) ? readFileSync(pids, "utf8") : "").split("\n").filter(Boolean)) try { process.kill(Number(pid), "SIGKILL"); } catch { /* ended */ } };
 
+// Ends every fake `show` the test started (each one a core job may start after the first) and waits for the state lock to be free.
+async function endHungWork(pids: string, lock: string): Promise<boolean> {
+  for (let tries = 0; existsSync(lock) && tries < 100; tries++) { endHung(pids); await new Promise(resolve => setTimeout(resolve, 100)); }
+  const released = !existsSync(lock);
+  // Work the core queued past the lock may start one more; end those too.
+  for (let tries = 0; tries < 30; tries++) { endHung(pids); await new Promise(resolve => setTimeout(resolve, 100)); }
+  return released;
+}
+// The lock of an event that is running now: it appears, then goes (the event ended and saved, or was dropped).
+async function lockCycle(lock: string): Promise<boolean> {
+  let appeared = false;
+  for (let tries = 0; tries < 500 && !(appeared && !existsSync(lock)); tries++) { appeared ||= existsSync(lock); await new Promise(resolve => setTimeout(resolve, 10)); }
+  return appeared && !existsSync(lock);
+}
+
 test("a Kata that never answers a ticket tick still gets an answer inside agy's hook limit, and the lock is free once its work ends", async () => {
   const ticket = (await kata(["create", "Hung ticket", "--force-new", "--json"])).issue;
   const ref = refOf(ticket), c = conversation();
@@ -710,29 +745,47 @@ test("a Kata that never answers a ticket tick still gets an answer inside agy's 
     expect(answer).toEqual({ decision: "ask" });
     expect(Date.now() - started).toBeLessThan(25_000);
   } finally { endHung(pids); }
-  // Its work ends with the processes (each one it starts after the first is ended too): the state lock is released.
-  const lock = path.join(data, `${c.id}.json.lock`);
-  for (let tries = 0; existsSync(lock) && tries < 100; tries++) { endHung(pids); await new Promise(resolve => setTimeout(resolve, 100)); }
-  const released = !existsSync(lock);
-  // Work the core queued past the lock may start one more; end those too.
-  for (let tries = 0; tries < 30; tries++) { endHung(pids); await new Promise(resolve => setTimeout(resolve, 100)); }
-  expect(released).toBe(true);
+  expect(await endHungWork(pids, path.join(data, `${c.id}.json.lock`))).toBe(true);
 }, 40_000);
 
-test("an answer that lost the race with the budget leaves no record of what it carried", async () => {
+test("the budget's own timer answers a PreToolUse ask, never {}, when nothing else has", async () => {
+  const ticket = (await kata(["create", "Budget ticket", "--force-new", "--json"])).issue;
+  const ref = refOf(ticket), c = conversation();
+  await c.event("SessionStart");
+  const content = `- [ ] ${ref}: fix it\n`;
+  await written(c, writeTask(c, content), content, "Created file.");
+  const pids = path.join(scratch, "budget-show.pids");
+  const limits = LIMITS as { antigravityShowMs: number }, shown = limits.antigravityShowMs, budget = HOOK_LIMITS.budgetMs;
+  // The show's own bound is above the budget, so only the budget can end the wait.
+  limits.antigravityShowMs = 60_000;
+  HOOK_LIMITS.budgetMs = 2_500;
+  try {
+    const started = Date.now();
+    const answer = await withKata(wrapKata("budget-show.sh", "show", `echo $$ >> ${pids}\nexec sleep 40`), () => editTask(c, { Target: "- [ ]", Replacement: "- [x]" }).pre());
+    expect(answer).toEqual({ decision: "ask" });
+    expect(Date.now() - started).toBeLessThan(6_000);
+  } finally { limits.antigravityShowMs = shown; HOOK_LIMITS.budgetMs = budget; endHung(pids); }
+  await endHungWork(pids, path.join(data, `${c.id}.json.lock`));
+}, 40_000);
+
+test("an event the budget answered for saves nothing; one that answered for itself saves", async () => {
   const c = conversation();
   await c.event("SessionStart");
   const content = "- [ ] Count files\n";
   await written(c, writeTask(c, content), content, "Created file.");
-  const limits = HOOK_LIMITS, previous = limits.budgetMs;
-  limits.budgetMs = 1;
+  const budget = HOOK_LIMITS.budgetMs;
+  HOOK_LIMITS.budgetMs = 1;
   try {
-    // agy got `{}`: the step the work built is not recorded as given.
-    expect(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 })).toEqual({});
+    // agy got `{}` at once; the work that built the step goes on, and its lock is taken and released.
     const lock = path.join(data, `${c.id}.json.lock`);
-    for (let tries = 0; existsSync(lock) && tries < 100; tries++) await new Promise(resolve => setTimeout(resolve, 100));
-  } finally { limits.budgetMs = previous; }
+    const answered = c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 });
+    expect(await answered).toEqual({});
+    expect(await lockCycle(lock)).toBe(true);
+  } finally { HOOK_LIMITS.budgetMs = budget; }
+  expect(savedOf(c.id).told).toEqual({});
+  // Answered by the work: the step is given and recorded.
   expect(injected(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 1 }))).toContain("Count files");
+  expect(Object.keys(savedOf(c.id).told).length).toBeGreaterThan(0);
 });
 
 test("PreInvocation injects the plan once, as agy's injectSteps array", async () => {

@@ -155,9 +155,9 @@ export const agyText = (text: string) => REPLACEMENTS.reduce((out, [from, to]) =
 // next event's process replays into core so a parallel spawn of the same item is refused.
 // `told`: each prompt section by `<conversation>:<section>`, as last injected, so a section is injected again only when it changed.
 // `seen`: when the last event of any conversation of this root ran. `hookRead`: when Kata's contract hook status was last read conclusively
-// (cleared after `RESUME_GAP_MS` without an event), `hookTried` the last attempt, `hookNotice` the missing-hook line owed to the lead's next injected step.
+// (cleared after `RESUME_GAP_MS` without an event), `hookTried` the last attempt, `hookNotice` the missing-hook line owed to the lead's next injected step, `hookShown` the line last given (a recheck owes the same line again only after the hook was seen installed in between).
 type Spawn = { at: number; prompt?: string };
-type State = { entries: SavedEntry[]; delegates: DelegateRecord[]; told: Record<string, string>; reminders: number; mirrored?: NativePhase[]; pending: string[]; spawns: Record<string, Spawn>; seen?: number; hookRead?: number; hookTried?: number; hookNotice?: string };
+type State = { entries: SavedEntry[]; delegates: DelegateRecord[]; told: Record<string, string>; reminders: number; mirrored?: NativePhase[]; pending: string[]; spawns: Record<string, Spawn>; seen?: number; hookRead?: number; hookTried?: number; hookNotice?: string; hookShown?: string };
 
 const SPAWN_TTL = 3_000;
 
@@ -170,7 +170,7 @@ async function load(id: string): Promise<State> {
 	const raw = await readFile(fileOf(id), "utf8").catch(error => { if (error.code === "ENOENT") return "{}"; throw error; });
 	const saved = JSON.parse(raw);
 	if (typeof saved.version === "number" && saved.version > 1) throw new Error("Antigravity state was written by a newer plugin.");
-	return { entries: saved.entries ?? [], delegates: saved.delegates ?? [], told: saved.told ?? {}, reminders: saved.reminders ?? 0, mirrored: saved.mirrored, pending: saved.pending ?? [], spawns: saved.spawns ?? {}, seen: saved.seen, hookRead: saved.hookRead, hookTried: saved.hookTried, hookNotice: saved.hookNotice };
+	return { entries: saved.entries ?? [], delegates: saved.delegates ?? [], told: saved.told ?? {}, reminders: saved.reminders ?? 0, mirrored: saved.mirrored, pending: saved.pending ?? [], spawns: saved.spawns ?? {}, seen: saved.seen, hookRead: saved.hookRead, hookTried: saved.hookTried, hookNotice: saved.hookNotice, hookShown: saved.hookShown };
 }
 
 async function save(id: string, state: State): Promise<void> {
@@ -213,6 +213,10 @@ async function locked<T>(id: string, run: () => Promise<T>): Promise<T> {
 // A lead's next turn or stop means agy has decided every spawn it left pending (a PostToolUse would have removed the ran ones): the rest never ran.
 const decided = (state: State, event: HookEvent, child?: string): State => (!child && (event.hookEventName === "PreInvocation" || event.hookEventName === "Stop") && (state.spawns = {}), state);
 
+// Who answers the event: the work (once its function has returned) or the budget's timer. The first to set it wins, and both set it in
+// one synchronous step, so an answer the timer printed is never saved as given and one the work printed is never replaced.
+type Claim = { who?: "work" | "late" };
+
 type Run = { core: KataCore; root: KataCore; ctx: HostContext; state: State; rootId: string; child?: string };
 
 // Waits, outside the lock, for the lead's PostToolUse to bind this exact child: through its root's state when its events name the
@@ -229,7 +233,7 @@ async function awaitSpawn(event: HookEvent, id: string): Promise<void> {
 
 // The core for one event: the lead's, or the delegate core of a child conversation. Its entries and delegate records are
 // saved when the event is done.
-async function withCore<T>(event: HookEvent, deadline: number, abandoned: { late: boolean }, fn: (run: Run) => Promise<T>): Promise<T> {
+async function withCore<T>(event: HookEvent, deadline: number, claim: Claim, fn: (run: Run) => Promise<T>): Promise<T> {
 	const id = String(event.conversationId || rootOf(event));
 	exportTranscriptSession(NAMESPACE, id);
 	await awaitSpawn(event, id);
@@ -265,24 +269,28 @@ async function withCore<T>(event: HookEvent, deadline: number, abandoned: { late
 			const hook = await root.session.agentHook(ctx, NAMESPACE).catch(() => undefined);
 			if (hook && hook.kind !== "unknown") {
 				state.hookRead = now;
-				state.hookNotice = hook.kind !== "hook" && hook.kind !== "loaded" ? `Kata's contract hook for Antigravity is missing: ${hookText(hook, NAMESPACE)}.` : undefined;
+				const line = hook.kind !== "hook" && hook.kind !== "loaded" ? `Kata's contract hook for Antigravity is missing: ${hookText(hook, NAMESPACE)}.` : undefined;
+				if (!line) state.hookShown = undefined;
+				state.hookNotice = line && line !== state.hookShown ? line : undefined;
 			}
 		}
-		// What this event's answer carries (a step's sections and the notice, a stop reminder) is recorded as given only when that answer is the one agy gets.
-		const carried = { told: { ...state.told }, pending: [...state.pending], hookNotice: state.hookNotice, reminders: state.reminders };
 		try { return await fn({ core, root, ctx, state, rootId, child }); }
 		finally {
-			if (abandoned.late && (event.hookEventName === "PreInvocation" || event.hookEventName === "Stop")) Object.assign(state, carried);
-			// The process ends with the event: the work the core queued for it (a delegate's claim, a close) finishes first, within the budget.
-			// It ends with the budget, not with a Kata that is still answering.
-			const drained = Promise.all([...new Set([root, core])].map(each => each.todo.batch(ctx, async () => {}))).catch(() => undefined);
-			let timer: ReturnType<typeof setTimeout> | undefined;
-			await Promise.race([drained, new Promise(resolve => { timer = setTimeout(resolve, Math.max(0, deadline - 1_000 - Date.now())); })]);
-			clearTimeout(timer);
-			await log.flush();
-			state.entries = log.entries;
-			state.delegates = [...records.values()];
-			await save(rootId, state);
+			// Claimed before any await: past the budget the answer is already agy's, and what this event did is not saved.
+			const lost = claim.who === "late";
+			if (!lost) claim.who = "work";
+			if (!lost) {
+				// The process ends with the event: the work the core queued for it (a delegate's claim, a close) finishes first, within the budget.
+				// It ends with the budget, not with a Kata that is still answering.
+				const drained = Promise.all([...new Set([root, core])].map(each => each.todo.batch(ctx, async () => {}))).catch(() => undefined);
+				let timer: ReturnType<typeof setTimeout> | undefined;
+				await Promise.race([drained, new Promise(resolve => { timer = setTimeout(resolve, Math.max(0, deadline - 1_000 - Date.now())); })]);
+				clearTimeout(timer);
+				await log.flush();
+				state.entries = log.entries;
+				state.delegates = [...records.values()];
+				await save(rootId, state);
+			}
 		}
 	});
 }
@@ -410,7 +418,7 @@ async function preInvocation({ core, root, ctx, state, child }: Run, event: Hook
 		return text;
 	};
 	const hook = child || !state.hookNotice ? "" : state.hookNotice;
-	if (hook) state.hookNotice = undefined;
+	if (hook) { state.hookShown = hook; state.hookNotice = undefined; }
 	const text = [
 		changed("assignment", sections.assignment), changed("inbox", sections.inbox), changed("rules", sections.todoRules && agyText(sections.todoRules)),
 		changed("plan", sections.plan), changed("notice", notice && agyText(notice)),
@@ -439,23 +447,24 @@ async function onStop({ core, root, ctx, state, child }: Run, event: HookEvent):
 	return { decision: "continue", reason: agyText(reminder).replace(/\(reminder \d+\//, `(reminder ${state.reminders}/`) };
 }
 
-const dispatch = (event: HookEvent, deadline: number, abandoned: { late: boolean }): Promise<HookResult> => {
+const dispatch = (event: HookEvent, deadline: number, claim: Claim): Promise<HookResult> => {
 	switch (event.hookEventName) {
-		case "SessionStart": return withCore(event, deadline, abandoned, async () => ({}));
-		case "PreInvocation": return withCore(event, deadline, abandoned, run => preInvocation(run, event));
-		case "PreToolUse": return withCore(event, deadline, abandoned, run => preToolUse(run, event));
-		case "PostToolUse": return withCore(event, deadline, abandoned, async run => { await postToolUse(run, event); return {}; });
-		case "Stop": return withCore(event, deadline, abandoned, run => onStop(run, event));
+		case "SessionStart": return withCore(event, deadline, claim, async () => ({}));
+		case "PreInvocation": return withCore(event, deadline, claim, run => preInvocation(run, event));
+		case "PreToolUse": return withCore(event, deadline, claim, run => preToolUse(run, event));
+		case "PostToolUse": return withCore(event, deadline, claim, async run => { await postToolUse(run, event); return {}; });
+		case "Stop": return withCore(event, deadline, claim, run => onStop(run, event));
 		default: return Promise.resolve({});
 	}
 };
 
 export async function handle(event: HookEvent): Promise<HookResult> {
-	const abandoned = { late: false };
-	const work = dispatch(event, Date.now() + HOOK_LIMITS.budgetMs, abandoned);
+	const claim: Claim = {};
+	const work = dispatch(event, Date.now() + HOOK_LIMITS.budgetMs, claim);
 	work.catch(() => undefined);
 	let timer: ReturnType<typeof setTimeout> | undefined;
-	const late = new Promise<HookResult>(resolve => { timer = setTimeout(() => { abandoned.late = true; resolve(event.hookEventName === "PreToolUse" ? ASK : {}); }, HOOK_LIMITS.budgetMs); });
+	// The timer answers only for work that has not returned its own answer; one that has is waited for (its save is bounded).
+	const late = new Promise<HookResult>(resolve => { timer = setTimeout(() => { if (!claim.who) { claim.who = "late"; resolve(event.hookEventName === "PreToolUse" ? ASK : {}); } }, HOOK_LIMITS.budgetMs); });
 	try { return await Promise.race([work, late]); } finally { clearTimeout(timer); }
 }
 

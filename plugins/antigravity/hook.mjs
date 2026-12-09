@@ -11884,7 +11884,7 @@ async function load(id) {
   const saved = JSON.parse(raw);
   if (typeof saved.version === "number" && saved.version > 1)
     throw new Error("Antigravity state was written by a newer plugin.");
-  return { entries: saved.entries ?? [], delegates: saved.delegates ?? [], told: saved.told ?? {}, reminders: saved.reminders ?? 0, mirrored: saved.mirrored, pending: saved.pending ?? [], spawns: saved.spawns ?? {}, seen: saved.seen, hookRead: saved.hookRead, hookTried: saved.hookTried, hookNotice: saved.hookNotice };
+  return { entries: saved.entries ?? [], delegates: saved.delegates ?? [], told: saved.told ?? {}, reminders: saved.reminders ?? 0, mirrored: saved.mirrored, pending: saved.pending ?? [], spawns: saved.spawns ?? {}, seen: saved.seen, hookRead: saved.hookRead, hookTried: saved.hookTried, hookNotice: saved.hookNotice, hookShown: saved.hookShown };
 }
 async function save(id, state) {
   const target = fileOf(id), temporary = `${target}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
@@ -11952,7 +11952,7 @@ async function awaitSpawn(event, id) {
       return;
   }
 }
-async function withCore(event, deadline, abandoned, fn) {
+async function withCore(event, deadline, claim, fn) {
   const id = String(event.conversationId || rootOf(event));
   exportTranscriptSession(NAMESPACE, id);
   await awaitSpawn(event, id);
@@ -11993,27 +11993,32 @@ async function withCore(event, deadline, abandoned, fn) {
       });
       if (hook && hook.kind !== "unknown") {
         state.hookRead = now;
-        state.hookNotice = hook.kind !== "hook" && hook.kind !== "loaded" ? `Kata's contract hook for Antigravity is missing: ${hookText(hook, NAMESPACE)}.` : undefined;
+        const line = hook.kind !== "hook" && hook.kind !== "loaded" ? `Kata's contract hook for Antigravity is missing: ${hookText(hook, NAMESPACE)}.` : undefined;
+        if (!line)
+          state.hookShown = undefined;
+        state.hookNotice = line && line !== state.hookShown ? line : undefined;
       }
     }
-    const carried = { told: { ...state.told }, pending: [...state.pending], hookNotice: state.hookNotice, reminders: state.reminders };
     try {
       return await fn({ core, root, ctx, state, rootId, child });
     } finally {
-      if (abandoned.late && (event.hookEventName === "PreInvocation" || event.hookEventName === "Stop"))
-        Object.assign(state, carried);
-      const drained = Promise.all([...new Set([root, core])].map((each) => each.todo.batch(ctx, async () => {}))).catch(() => {
-        return;
-      });
-      let timer;
-      await Promise.race([drained, new Promise((resolve) => {
-        timer = setTimeout(resolve, Math.max(0, deadline - 1000 - Date.now()));
-      })]);
-      clearTimeout(timer);
-      await log.flush();
-      state.entries = log.entries;
-      state.delegates = [...records.values()];
-      await save(rootId, state);
+      const lost = claim.who === "late";
+      if (!lost)
+        claim.who = "work";
+      if (!lost) {
+        const drained = Promise.all([...new Set([root, core])].map((each) => each.todo.batch(ctx, async () => {}))).catch(() => {
+          return;
+        });
+        let timer;
+        await Promise.race([drained, new Promise((resolve) => {
+          timer = setTimeout(resolve, Math.max(0, deadline - 1000 - Date.now()));
+        })]);
+        clearTimeout(timer);
+        await log.flush();
+        state.entries = log.entries;
+        state.delegates = [...records.values()];
+        await save(rootId, state);
+      }
     }
   });
 }
@@ -12148,8 +12153,10 @@ async function preInvocation({ core, root, ctx, state, child }, event) {
     return text;
   };
   const hook = child || !state.hookNotice ? "" : state.hookNotice;
-  if (hook)
+  if (hook) {
+    state.hookShown = hook;
     state.hookNotice = undefined;
+  }
   const text = [
     changed("assignment", sections.assignment),
     changed("inbox", sections.inbox),
@@ -12194,36 +12201,38 @@ async function onStop({ core, root, ctx, state, child }, event) {
   state.reminders++;
   return { decision: "continue", reason: agyText(reminder).replace(/\(reminder \d+\//, `(reminder ${state.reminders}/`) };
 }
-var dispatch = (event, deadline, abandoned) => {
+var dispatch = (event, deadline, claim) => {
   switch (event.hookEventName) {
     case "SessionStart":
-      return withCore(event, deadline, abandoned, async () => ({}));
+      return withCore(event, deadline, claim, async () => ({}));
     case "PreInvocation":
-      return withCore(event, deadline, abandoned, (run) => preInvocation(run, event));
+      return withCore(event, deadline, claim, (run) => preInvocation(run, event));
     case "PreToolUse":
-      return withCore(event, deadline, abandoned, (run) => preToolUse(run, event));
+      return withCore(event, deadline, claim, (run) => preToolUse(run, event));
     case "PostToolUse":
-      return withCore(event, deadline, abandoned, async (run) => {
+      return withCore(event, deadline, claim, async (run) => {
         await postToolUse(run, event);
         return {};
       });
     case "Stop":
-      return withCore(event, deadline, abandoned, (run) => onStop(run, event));
+      return withCore(event, deadline, claim, (run) => onStop(run, event));
     default:
       return Promise.resolve({});
   }
 };
 async function handle(event) {
-  const abandoned = { late: false };
-  const work = dispatch(event, Date.now() + HOOK_LIMITS.budgetMs, abandoned);
+  const claim = {};
+  const work = dispatch(event, Date.now() + HOOK_LIMITS.budgetMs, claim);
   work.catch(() => {
     return;
   });
   let timer;
   const late = new Promise((resolve) => {
     timer = setTimeout(() => {
-      abandoned.late = true;
-      resolve(event.hookEventName === "PreToolUse" ? ASK : {});
+      if (!claim.who) {
+        claim.who = "late";
+        resolve(event.hookEventName === "PreToolUse" ? ASK : {});
+      }
     }, HOOK_LIMITS.budgetMs);
   });
   try {
