@@ -85,6 +85,9 @@ test("a record beside a readable one that this version cannot read is left as it
 	records.set("session", { directory: 7 });
 	const both = await openLeadStore(facility(records));
 	expect(both.unreadableCount()).toBe(1);
+	// An unreadable original beside a readable fresh record is a session that resumes: nothing to count.
+	records.set("session-fresh", saved);
+	expect((await openLeadStore(facility(records))).unreadableCount()).toBe(0);
 });
 
 test("two dsh processes that share a home keep each other's saved sessions", async () => {

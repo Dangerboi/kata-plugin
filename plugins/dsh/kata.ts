@@ -45,7 +45,7 @@ type CreatedPayload = Parameters<Events["agent/created"]>[0];
 // A subagent of a lead: `bound` settles once the `subagent` call that spawned it bound it (or could not); `sent` is the last
 // message it sent the lead, its hand-back, kept only while no tool call of the child came after it; `told` the assignment text
 // its steps already carry; `woken` takes back the exit of a child that runs again.
-type Child = { local: boolean; lead: Lead; bound: Promise<void>; bind(): void; sent?: string; told?: string; woken?: Promise<void> };
+type Child = { local: boolean; lead: Lead; bound: Promise<void>; bind(): void; sent?: string; told?: string; woken?: Promise<void>; adopted?: true };
 // A lead's `subagent` call, read against the plan before it ran.
 type Spawn = { text: string; name?: string; description?: string; leadId: string };
 
@@ -124,6 +124,11 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		}
 		return lead;
 	}
+	// The lead's other children that started while a `subagent` call was in flight wait for no binding once no call of the lead is.
+	const releaseUnbound = (lead: Lead) => {
+		if ([...spawns.values()].some(spawn => spawn.leadId === lead.id)) return;
+		for (const child of children.values()) if (child.lead === lead) child.bind();
+	};
 	// Whether a fiber above this plugin's is unloading: the process is exiting (dsh-agent asks the same of its own fiber). The one case this
 	// misreads is a group entry holding this plugin that is disabled while dsh-agent is not in it: the group's fiber unloads, the plugin is
 	// taken for exiting and its leads end although their sessions go on.
@@ -372,8 +377,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		} finally {
 			// Whatever the call bound, its children's first steps wait no longer.
 			for (const entry of entries) children.get(entry.childId)?.bind();
-			// Nor do the lead's other children that started while this call was in flight, once no call of the lead is.
-			if (![...spawns.values()].some(spawn => spawn.leadId === lead.id)) for (const child of children.values()) if (child.lead === lead) child.bind();
+			releaseUnbound(lead);
 		}
 	}
 
@@ -391,7 +395,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		spawns.delete(exec.callId);
 		todoText.delete(exec.callId);
 		const role = roleOf(exec.agent?.id);
-		if (role.kind === "lead" && exec.name === TOOLS.subagent) role.lead.release(exec.callId);
+		if (role.kind === "lead" && exec.name === TOOLS.subagent) { role.lead.release(exec.callId); releaseUnbound(role.lead); }
 	});
 
 	// A message a subagent sent the lead is its report only while it is the last thing the subagent did: dsh drops it as the closing text
@@ -447,6 +451,9 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		if (!child) return;
 		children.delete(info.id);
 		child.bind();
+		// A child registered when the plugin loaded again has its record only once the lead's start has put the saved ones back.
+		if (child.adopted) await loaded(child.lead);
+		if (closed) return;
 		// The take-back of an earlier exit, still running, finishes before this run's exit is recorded.
 		await child.woken;
 		const { lead } = child;
@@ -481,23 +488,18 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 
 	// Sessions already live when the plugin loads (it loaded again after a config edit or a reload, ending its earlier instance's
 	// leads) get no `agent/created`: they come back here as resumes.
-	// Their running subagents too. The lead's start took back as running the delegates whose agents were live (see `live` in lead.ts) and
-	// settled the others as aborted, as for any resumed lead: a child that ended while no instance of the plugin was loaded left no
-	// event, and the saved state says only that it did not hand back. Once the lead's records are loaded, each live child that has one is
-	// bound already.
+	// Their running subagents too. The lead's start takes back as running, with nothing settled for them, the delegates whose agents are
+	// live (see `live` in lead.ts), and settles the others as aborted, as for any resumed lead: a child that ended while no instance of
+	// the plugin was loaded left no event, so its real outcome is lost. A live child is registered at once, before the lead's slow waits,
+	// so an end that comes meanwhile finds it; its end waits for the records the start puts back.
 	for (const agent of ctx.agents.list()) if (isLead(agent)) {
-		track(created({ agent, source: "resume" }).then(async () => {
-			const lead = leads.get(agent.id);
-			if (!lead) return;
-			await loaded(lead);
-			if (closed) return;
-			const live = new Set<string>(ctx.agents.list().map(other => other.id));
-			for (const record of lead.delegateRecords()) {
-				if (children.has(record.id) || !live.has(record.id)) continue;
-				const { bound, bind } = deferred();
-				bind();
-				children.set(record.id, { local: true, lead, bound, bind, woken: takeBack(lead, record.id) });
-			}
-		}));
+		const lead = leadFor(agent.id, agent.session.header.cwd ?? process.cwd());
+		for (const other of ctx.agents.list()) {
+			if (other.session.header.parentSession !== agent.id || children.has(other.id)) continue;
+			const { bound, bind } = deferred();
+			bind();
+			children.set(other.id, { local: true, lead, bound, bind, adopted: true });
+		}
+		track(created({ agent, source: "resume" }));
 	}
 }

@@ -1113,3 +1113,70 @@ test("a child of the lead that started during another spawn is not held for that
 	await step;
 	expect(Date.now() - started).toBeLessThan(8_000);
 });
+
+test("a spawn dsh refused releases the lead's other children once no spawn is in flight", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Refused in flight", "pending"], ["Succeeds in flight", "pending"]));
+	// Call A reached dsh's approval, which has not answered yet.
+	host.setPreDecision("ask");
+	host.setApproval("denied");
+	const release = host.holdApproval();
+	const refused = host.spawnSubagent(id, { prompt: 'Work "Refused in flight".', description: "Refused in flight", name: "refused" });
+	await pause(1500);
+	host.setPreDecision("allow");
+	// Call B succeeds, and an unrelated child of the lead starts meanwhile.
+	const other = `child-${unique()}`;
+	let step: Promise<string[]> | undefined;
+	await host.callTool(id, "subagent", { prompt: 'Work "Succeeds in flight".', description: "Succeeds in flight", name: "succeeds" }, async () => {
+		await host.childStarts(id, `child-${unique()}`, "succeeds");
+		await host.continueChild(id, other);
+		step = host.step(other);
+		return { value: { name: "succeeds" }, text: "started" };
+	});
+	// A is still in flight: the other child is held.
+	expect(await Promise.race([step!.then(() => "done"), pause(500).then(() => "held")])).toBe("held");
+	release();
+	expect((await refused).denied).toBeDefined();
+	const started = Date.now();
+	await step;
+	expect(Date.now() - started).toBeLessThan(8_000);
+}, 60_000);
+
+test("a child that ends while its lead is being taken up has its end recorded", async () => {
+	const storage = new Map<string, Map<string, unknown>>();
+	const first = await startLead({ liveInbox: false }, storage);
+	await first.host.callTool(first.id, "todo_write", todos(["Ends during take-up", "pending"]));
+	const [task] = (await planOf(first.id)).children;
+	const { childId } = await first.host.spawnSubagent(first.id, { prompt: 'Work "Ends during take-up".', description: "Ends during take-up", name: "uptake" });
+	await first.host.step(childId!);
+	await first.host.callTool(childId!, "bash", { command: "echo work", description: "work" });
+	await first.host.reload();
+	const second = dshHost({ cwd, config: { executable: wrapper, liveInbox: false }, storage });
+	hosts.push(second);
+	second.live(first.id);
+	second.live(childId!, first.id);
+	await second.start(dsh);
+	// The child ends at once, before the lead's start has put its records back.
+	await second.endSubagent(first.id, childId!, "completed", "UPTAKE-REPORT");
+	await second.turnStopping(first.id);
+	expect((await commentsOf(qref(task))).join("\n")).toContain("UPTAKE-REPORT");
+}, 60_000);
+
+test("a child that ran a tool before the lead's exit gets its assignment again when the lead resumes and continues it", async () => {
+	const storage = new Map<string, Map<string, unknown>>();
+	const first = await startLead({ liveInbox: false }, storage);
+	await first.host.callTool(first.id, "todo_write", todos(["Acted before the exit", "pending"]));
+	const { childId } = await first.host.spawnSubagent(first.id, { prompt: 'Work "Acted before the exit".', description: "Acted before the exit", name: "acted" });
+	await first.host.step(childId!);
+	await first.host.callTool(childId!, "bash", { command: "echo work", description: "work" });
+	await first.host.shutdown();
+	hosts.splice(hosts.indexOf(first.host), 1);
+	const second = dshHost({ cwd, config: { executable: wrapper, liveInbox: false }, storage });
+	hosts.push(second);
+	await second.start(dsh);
+	await second.createLead(first.id, "resume");
+	// dsh continues the child some time after the lead is back, once the lead's records are in.
+	await pause(1000);
+	await second.continueChild(first.id, childId!);
+	expect((await second.step(childId!)).join("\n")).toContain("Your Kata issue is");
+}, 60_000);

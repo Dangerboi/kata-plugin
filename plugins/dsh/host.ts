@@ -116,7 +116,8 @@ export async function openLeadStore(storage: Pick<DomainFacility, "open">): Prom
 			return keys.flatMap(key => isBeside(key) ? (readable(key) ? [key.slice(0, -BESIDE.length)] : [])
 				: keys.includes(`${key}${BESIDE}`) || !readable(key) ? [] : [key]);
 		},
-		unreadableCount: () => new Set([...table.keys()].filter(closedKey).map(key => isBeside(key) ? key.slice(0, -BESIDE.length) : key)).size,
+		// A session whose original record cannot be read but whose record beside it can still resumes: it is not counted.
+		unreadableCount: () => new Set([...table.keys()].filter(key => closedKey(key) && (isBeside(key) || !readable(`${key}${BESIDE}`))).map(key => isBeside(key) ? key.slice(0, -BESIDE.length) : key)).size,
 		close: () => domain.close(),
 	};
 }
