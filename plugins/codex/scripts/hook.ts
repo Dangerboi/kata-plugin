@@ -19,7 +19,13 @@ const input = await new Promise<string>(resolve => {
   process.stdin.on("data", chunk => { text += chunk; });
   process.stdin.on("end", () => resolve(text));
 });
-const event = JSON.parse(input || "{}") as CodexEvent;
+// Input that is not JSON still names, in places, the event and the tool: enough to refuse a guarded tool.
+const partial = (key: string) => new RegExp(`"${key}"\\s*:\\s*"([^"]*)"`).exec(input)?.[1];
+let unreadable = false;
+const event: CodexEvent = (() => {
+  try { return JSON.parse(input || "{}") as CodexEvent; }
+  catch { unreadable = true; return { hook_event_name: partial("hook_event_name"), tool_name: partial("tool_name"), agent_id: partial("agent_id") }; }
+})();
 const name = String(event.hook_event_name || "");
 const tool = String(event.tool_name || "");
 const rootId = String(event.session_id || "unknown");
@@ -98,12 +104,13 @@ async function promptContext(core: any, ctx: any, state: CodexState, reset = fal
 }
 
 // Without [tools.update_plan] enabled the lead's plan is never mirrored; say so once per session. A delegate is never told.
-async function updatePlanNotice(state: CodexState): Promise<string> {
-  if (agentId || state.notices?.updatePlan) return "";
+// The text, and the mark that it was told, which the caller sets in the step that sets the answer.
+async function updatePlanNotice(state: CodexState): Promise<{ text: string; mark: () => void }> {
+  const none = { text: "", mark: () => undefined };
+  if (agentId || state.notices?.updatePlan) return none;
   const reading = await updatePlanEnabled(process.env, event.cwd || process.cwd());
-  if (reading.enabled !== "no") return "";
-  (state.notices ??= {}).updatePlan = true;
-  return `Kata: update_plan is not enabled in ${reading.file}; plans are not mirrored. Set [tools.update_plan] enabled = true there and restart.`;
+  if (reading.enabled !== "no") return none;
+  return { text: `Kata: update_plan is not enabled in ${reading.file}; plans are not mirrored. Set [tools.update_plan] enabled = true there and restart.`, mark: () => { (state.notices ??= {}).updatePlan = true; } };
 }
 
 async function pollInbox(core: any, ctx: any, state: CodexState): Promise<string> {
@@ -192,9 +199,11 @@ async function run() {
     if (!next) return;
     await withCore(event, async (core, ctx, state) => {
       const notice = await core.todo.notice(ctx, phasesOf(next), { applies: true });
+      // Everything slow comes first: what the answer carries is marked as told only after the last wait, in the same step that sets the answer.
+      const inbox = await pollInbox(core, ctx, state);
+      const section = (await core.session.beforePrompt(ctx, { contract: false, inbox: false })).sections.plan;
       // The rendered plan, refs included, as a prompt carries it: sent now, so the next prompt has no news.
-      const plan = planChange(state, "lead", (await core.session.beforePrompt(ctx, { contract: false, inbox: false })).sections.plan);
-      context("PostToolUse", [await pollInbox(core, ctx, state), notice, plan].filter(Boolean).join("\n\n"));
+      context("PostToolUse", [inbox, notice, planChange(state, "lead", section)].filter(Boolean).join("\n\n"));
     }, state => { state.plans = next; });
     return;
   }
@@ -280,7 +289,11 @@ async function run() {
     await withCore(event, async (core, ctx, state) => {
       if (!agentId) { state.stopAttempts = 0; state.stopProgressed = true; if (name === "UserPromptSubmit") state.reminders = 0; }
       const reset = name === "SessionStart" && RESET_SOURCES.includes(String(event.source));
-      context(name, [await promptContext(core, ctx, state, reset), name === "SessionStart" ? await updatePlanNotice(state) : ""].filter(Boolean).join("\n\n"));
+      // The waits first, then the marks and the answer in one step.
+      const notice = name === "SessionStart" ? await updatePlanNotice(state) : { text: "", mark: () => undefined };
+      const prompt = await promptContext(core, ctx, state, reset);
+      notice.mark();
+      context(name, [prompt, notice.text].filter(Boolean).join("\n\n"));
     });
     return;
   }
@@ -348,8 +361,9 @@ async function finish(late: boolean): Promise<void> {
   finished = true;
   clearTimeout(timer);
   if (late) {
-    await Promise.race([(async () => { await atDeadline.save?.(); await atDeadline.release?.(); })().catch(() => undefined), new Promise(resolve => setTimeout(resolve, 250))]);
-    notes.push(`kata-codex: the ${name} hook ran out of time; what it had changed was saved, and the Kata work still waiting was left.\n`);
+    // A save that fails or stalls never keeps the lock: it is given up whatever happened to the save.
+    await Promise.race([(async () => { try { await atDeadline.save?.(); } catch { /* the lock still goes */ } finally { await atDeadline.release?.().catch(() => undefined); } })(), new Promise(resolve => setTimeout(resolve, 250))]);
+    notes.push(`kata-codex: the ${name} hook ran out of time; it tried to save what it had changed, and the Kata work still waiting was left.\n`);
   }
   const out = render(standing()), err = notes.join("");
   const end = () => { if (out) process.stdout.write(out, () => process.exit(0)); else process.exit(0); };
@@ -357,8 +371,17 @@ async function finish(late: boolean): Promise<void> {
 }
 const timer = setTimeout(() => { void finish(true); }, hookLeft(name, 600));
 
+// An error nobody caught ends the hook the same way a deadline does: with the standing answer, not with a silent exit 1.
+process.on("unhandledRejection", reason => { notes.push(`kata-codex: ${reason instanceof Error ? reason.message : String(reason)}\n`); void finish(true); });
+process.on("uncaughtException", error => { notes.push(`kata-codex: ${error.message}\n`); void finish(true); });
+
 await recordHook(name);
-try { await run(); }
+try {
+  if (unreadable) {
+    notes.push(`kata-codex: the ${name || "hook"} input could not be read as JSON, so the hook did nothing.\n`);
+    if (name === "PreToolUse" && guarded()) deny("Kata hook could not read its input; retry this operation so repository and delegate guards can run.");
+  } else await run();
+}
 catch (error) {
   const message = error instanceof Error ? error.message : String(error);
   if (name === "PreToolUse" && guarded()) deny("Kata hook unavailable; retry this operation so repository and delegate guards can run.");

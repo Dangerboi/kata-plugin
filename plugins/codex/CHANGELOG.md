@@ -36,7 +36,7 @@
 
 #### Hooks
 
-- Keep each hook inside Codex's time limit with one deadline: its answer starts as the safe one (a guarded tool refused, anything else none), the work only replaces it, and at the deadline the hook saves what it had decided, gives up the lock, prints what stands and ends, so a slow or hung Kata, state file or lock never lets a guarded tool through unchecked or keeps the process running. Waiting for the session's state lock uses the same budget, and a hook that cannot get the lock says what it skipped. Writes of the state file go through one queue and land only while the hook holds the lock.
+- Keep each hook inside Codex's time limit with one deadline: its answer starts as the safe one (a guarded tool refused, anything else none), the work only replaces it, and at the deadline the hook tries to save what it had decided, gives up the lock, prints what stands and ends, so a slow or hung Kata, state file or lock never lets a guarded tool through unchecked or keeps the process running. Waiting for the session's state lock uses the same budget, and a hook that cannot get the lock says what it skipped. Writes of the state file go through one queue and land only while the hook holds the lock.
 - Wait for a lead's Kata claim or close, through the shell or MCP, to be adopted before the hook saves, so a claim binds the plan parent even when Kata is slow.
 - Guard the session lock under contention: it is created with its owner in one step, a stale lock is reaped by renaming it away, a lock older than any hook runs is reaped even when its process id is alive, and a file-system error is reported as itself. A saved state that cannot be parsed is moved aside, and one that cannot be read or moved is an error.
 - Refuse a subagent's Kata MCP write (`kata_create`, `kata_comment`, `kata_notify`, `kata_close`, `kata_claim`) when the hook fails or Bun is missing, as `Bash` is, so it never runs without its teammate.
@@ -50,7 +50,7 @@
 
 #### Status
 
-- Read the user's `config.toml` and each `.codex/config.toml` of a project the user config marks trusted (from the repository root down to the folder) when deciding whether `update_plan` is enabled; the nearest layer that sets it wins, and the notice and status name the file that decided. Count a session's Stop reminders from the user's last prompt, whatever progress lies between them.
+- Read the user's `config.toml` and each `.codex/config.toml` whose layer Codex trusts (from the repository root down to the folder; trust is by exact path: the layer's folder, the project root or a linked worktree's main repository) when deciding whether `update_plan` is enabled; the nearest layer that sets it wins, and the notice and status name the file that decided. Count a session's Stop reminders from the user's last prompt, whatever progress lies between them.
 - Print one row per check in the status script, with the fix beside a failing one: Bun, Kata version, contract and attention hooks, `update_plan`, the state folder, undelivered warnings and the last hook that ran. Tell the lead once per session when `[tools.update_plan]` is not enabled.
 
 #### Development

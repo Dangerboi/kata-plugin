@@ -2,7 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { realKata } from "./kata-fixture";
 import { kataMcp } from "./mcp-fixture";
 import { acquire, evict, fileOf, lockOf, releaseFile, saveState, SESSION_KEEP_DAYS } from "../plugins/codex/scripts/codex-runtime";
-import { scanUpdatePlan, trustedProjects, updatePlanEnabled } from "../plugins/codex/scripts/codex-config";
+import { projectTrust, scanUpdatePlan, updatePlanEnabled } from "../plugins/codex/scripts/codex-config";
 import { MCP_TOOL_PATTERN } from "../core/mcp";
 import { assistantMessage, changed, codexSpawnText, bindsOrCloses, inboxIntervalMs, PLAN_UPDATED, planChange } from "../plugins/codex/scripts/codex-runtime";
 import { fixturePath, payload, rolloutLine, schemaOf } from "./codex-fixtures";
@@ -1568,12 +1568,57 @@ test("the nearest config layer that sets update_plan wins over outer layers and 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("the user's trusted projects are read from the table, dotted and inline spellings, and an untrusted entry wins", () => {
-  expect(trustedProjects('[projects."/a b"]\ntrust_level = "trusted"\n[projects.\'/c\']\ntrust_level = "untrusted"\n')).toEqual(new Set(["/a b"]));
-  expect(trustedProjects('[projects]\n"/d" = { trust_level = "trusted" }\n"/e".trust_level = "trusted"\n')).toEqual(new Set(["/d", "/e"]));
-  expect(trustedProjects('projects."/f".trust_level = "trusted"\n[other]\ntrust_level = "trusted"\n')).toEqual(new Set(["/f"]));
-  expect(trustedProjects('[projects."/g"]\ntrust_level = "trusted"\ntrust_level = "untrusted"\n')).toEqual(new Set());
-  expect(trustedProjects("")).toEqual(new Set());
+test("the user's project trust is read by exact path from the table, dotted and inline spellings, and a later entry replaces an earlier one", () => {
+  expect(projectTrust('[projects."/a b"]\ntrust_level = "trusted"\n[projects.\'/c\']\ntrust_level = "untrusted"\n')).toEqual(new Map([["/a b", "trusted"], ["/c", "untrusted"]]));
+  expect(projectTrust('[projects]\n"/d" = { trust_level = "trusted" }\n"/e".trust_level = "trusted"\n')).toEqual(new Map([["/d", "trusted"], ["/e", "trusted"]]));
+  expect(projectTrust('projects."/f".trust_level = "trusted"\n[other]\ntrust_level = "trusted"\n')).toEqual(new Map([["/f", "trusted"]]));
+  expect(projectTrust('[projects."/g"]\ntrust_level = "trusted"\ntrust_level = "untrusted"\n')).toEqual(new Map([["/g", "untrusted"]]));
+  expect(projectTrust("")).toEqual(new Map());
+});
+
+test("Codex's project trust is exact: a trusted parent does not trust a project, a trusted subfolder loads only its own layer, and a linked worktree follows its main repository", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "kata-codex-trust-"));
+  try {
+    const on = "[tools.update_plan]\nenabled = true\n", off = "[tools.update_plan]\nenabled = false\n";
+    const env = { CODEX_HOME: path.join(dir, "home") };
+    mkdirSync(env.CODEX_HOME);
+    const user = path.join(env.CODEX_HOME, "config.toml");
+    const layer = (folder: string, text: string) => { mkdirSync(path.join(folder, ".codex"), { recursive: true }); writeFileSync(path.join(folder, ".codex", "config.toml"), text); return path.join(folder, ".codex", "config.toml"); };
+    // A trusted parent folder is not a trusted project.
+    const app = path.join(dir, "Code", "app");
+    mkdirSync(path.join(app, ".git"), { recursive: true });
+    layer(app, on);
+    writeFileSync(user, trusting(path.join(dir, "Code")));
+    expect(await updatePlanEnabled(env, app)).toEqual({ enabled: "no", file: user });
+    writeFileSync(user, trusting(app));
+    expect((await updatePlanEnabled(env, app)).enabled).toBe("yes");
+    // A trusted subfolder under a root that is not trusted loads its own layer only.
+    const sub = path.join(app, "pkg");
+    const rootLayer = layer(app, off), subLayer = layer(sub, on);
+    writeFileSync(user, trusting(sub));
+    expect(await updatePlanEnabled(env, sub)).toEqual({ enabled: "yes", file: subLayer });
+    writeFileSync(user, trusting(sub, `[projects."${app}"]\ntrust_level = "untrusted"\n`));
+    expect((await updatePlanEnabled(env, sub)).file).toBe(subLayer);
+    expect(rootLayer).toBeTruthy();
+    // A linked worktree of a trusted repository loads its layers; the worktree's own path need not be listed.
+    const main = path.join(dir, "main"), tree = path.join(dir, "tree");
+    mkdirSync(main);
+    const git = (...args: string[]) => expect(spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: main, encoding: "utf8" }).status).toBe(0);
+    git("init", "-q");
+    git("commit", "-q", "--allow-empty", "-m", "x");
+    git("worktree", "add", "-q", tree);
+    const treeLayer = layer(tree, on);
+    writeFileSync(user, 'model = "x"\n');
+    expect(await updatePlanEnabled(env, tree)).toEqual({ enabled: "no", file: user });
+    writeFileSync(user, trusting(main));
+    expect(await updatePlanEnabled(env, tree)).toEqual({ enabled: "yes", file: treeLayer });
+    // A checkout that only claims to be a worktree of it is not.
+    const fake = path.join(dir, "fake");
+    mkdirSync(fake);
+    writeFileSync(path.join(fake, ".git"), `gitdir: ${path.join(main, ".git")}\n`);
+    layer(fake, on);
+    expect((await updatePlanEnabled(env, fake)).enabled).toBe("no");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test("a guarded tool is refused at the deadline when the hook's own work stalls on the state file", { timeout: 60000 }, () => {
@@ -1627,4 +1672,19 @@ test("a state write is dropped once another hook holds the lock, and lands while
     expect(JSON.parse(readFileSync(fileOf("token-lead"), "utf8")).told.lead.rules).toBe("mine");
     expect(readdirSync(path.join(f.root, "session")).filter(name => name.endsWith(".tmp"))).toEqual([]);
   } finally { if (data === undefined) delete process.env.PLUGIN_DATA; else process.env.PLUGIN_DATA = data; f.close(); }
+});
+
+test("input that is not JSON still refuses a guarded tool it can name, and does nothing for the rest", { timeout: 30000 }, () => {
+  const f = planFixture("garbled-lead");
+  try {
+    const run = (text: string) => spawnSync("sh", ["plugins/codex/scripts/run.sh", "hook"], { cwd: path.resolve(import.meta.dir, ".."), input: text, encoding: "utf8", env: { CODEX_HOME: CONFIGURED_HOME, ...f.env } });
+    const denied = run('{"hook_event_name":"PreToolUse","session_id":"x","tool_name":"Bash","tool_input":{"command":"kata li');
+    expect(denied.status).toBe(0);
+    expect(validate(schemaOf("pre-tool-use.command.output.schema.json"), JSON.parse(denied.stdout))).toEqual([]);
+    expect(JSON.parse(denied.stdout).hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(denied.stderr).toContain("could not be read as JSON");
+    const quiet = run('{"hook_event_name":"Stop","last_assistant_message":"Do');
+    expect(quiet).toMatchObject({ status: 0, stdout: "" });
+    expect(run("not json at all")).toMatchObject({ status: 0, stdout: "" });
+  } finally { f.close(); }
 });

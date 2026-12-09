@@ -1,5 +1,4 @@
-import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -48,18 +47,46 @@ export function scanUpdatePlan(text: string): UpdatePlan {
   return setting === "true" ? "yes" : setting === "unknown" ? "unknown" : "no";
 }
 
-// The project layers' `.codex/config.toml` for a session in `cwd`, outermost first, and the project root they belong to: the folder that holds `.git`, or `cwd` outside a repository.
-function projectLayers(cwd: string): { root: string; files: string[] } {
+// The project layers for a session in `cwd`, outermost first: the folders from the project root (the nearest one holding `.git`, a folder or a worktree's file; `cwd` outside a repository) down to `cwd`.
+async function projectFolders(cwd: string): Promise<{ root: string; folders: string[] }> {
   const folders: string[] = [];
   for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {
     folders.push(dir);
-    if (existsSync(path.join(dir, ".git"))) return { root: dir, files: folders.reverse().map(folder => path.join(folder, ".codex", "config.toml")) };
-    if (path.dirname(dir) === dir) { const here = path.resolve(cwd); return { root: here, files: [path.join(here, ".codex", "config.toml")] }; }
+    if (await stat(path.join(dir, ".git")).then(() => true, () => false)) return { root: dir, folders: folders.reverse() };
+    if (path.dirname(dir) === dir) { const here = path.resolve(cwd); return { root: here, folders: [here] }; }
   }
 }
 
-// The projects the user's config marks trusted: `[projects."<path>"]` with `trust_level = "trusted"` (also the dotted and inline spellings), by path; "untrusted" wins.
-export function trustedProjects(text: string): Set<string> {
+const realPath = (folder: string) => realpath(folder).catch(() => folder);
+// The spellings Codex looks a folder up by: its canonical path, then the path as written.
+async function keysOf(folder: string): Promise<string[]> { const real = await realPath(folder); return real === folder ? [real] : [real, folder]; }
+const smallFile = async (file: string): Promise<string | undefined> => {
+  const info = await stat(file).catch(() => undefined);
+  return info?.isFile() && info.size <= 64 * 1024 ? readFile(file, "utf8").catch(() => undefined) : undefined;
+};
+
+// The root of the main repository when `root` is a linked worktree of it, as Codex resolves it from the checkout's `.git` file: the file names a `worktrees/<name>` folder of the main
+// repository's git folder, whose `gitdir` points back at this checkout and whose `commondir` is that git folder. A folder `.git` is its own repository root. Undefined when it cannot be proven.
+async function repositoryRoot(root: string): Promise<string | undefined> {
+  const dotGit = path.join(root, ".git"), info = await stat(dotGit).catch(() => undefined);
+  if (!info) return undefined;
+  if (info.isDirectory()) return root;
+  const target = /^gitdir:\s*(.+)$/m.exec((await smallFile(dotGit))?.trim() ?? "")?.[1]?.trim();
+  if (!target) return undefined;
+  const gitDir = path.resolve(root, target), canonical = await realPath(gitDir);
+  if (path.basename(path.dirname(canonical)) !== "worktrees") return undefined;
+  const back = (await smallFile(path.join(canonical, "gitdir")))?.trim(), common = (await smallFile(path.join(canonical, "commondir")))?.trim();
+  if (!back || !common || path.basename(back) !== ".git") return undefined;
+  if (await realPath(path.dirname(path.resolve(canonical, back))) !== await realPath(root)) return undefined;
+  const commonDir = path.dirname(path.dirname(canonical));
+  if (await realPath(path.resolve(canonical, common)) !== commonDir) return undefined;
+  const main = path.dirname(path.dirname(path.dirname(gitDir)));
+  return await realPath(path.join(main, ".git")) === commonDir ? main : undefined;
+}
+
+// What the user's config says of each project, by the path as written: `[projects."<path>"]` with `trust_level` (also the dotted and inline spellings). A later entry for
+// the same path replaces an earlier one. Only the exact path counts.
+export function projectTrust(text: string): Map<string, string> {
   const level = new Map<string, string>();
   const quoted = '(?:"([^"]+)"|\'([^\']+)\')';
   let table: string | undefined, inProjects = false;
@@ -76,18 +103,16 @@ export function trustedProjects(text: string): Set<string> {
     const inline = new RegExp(`^(?:projects\\s*\\.\\s*)?${quoted}\\s*=\\s*\\{[^}]*\\btrust_level\\s*=\\s*["']([a-z_]+)["']`).exec(line);
     if (inline && (inProjects || line.startsWith("projects"))) set(inline[1] ?? inline[2], inline[3]);
   }
-  return new Set([...level].filter(([, value]) => value === "trusted").map(([key]) => path.resolve(key)));
+  return level;
 }
-
-// Codex loads a project's `.codex/` layers only for a project the user trusts: its root, or a folder above it, is marked trusted in the user's config.
-const trusts = (trusted: Set<string>, root: string): boolean => [...trusted].some(folder => root === folder || root.startsWith(folder.endsWith(path.sep) ? folder : folder + path.sep));
 
 export type UpdatePlanReading = { enabled: UpdatePlan; file: string };
 
 // Whether update_plan is enabled for a session in `cwd`, and the file that decided it (or that could not be read; the user's config when nothing sets it, since that is where to
-// set it). The layers are the user's config, then the project layers of a trusted project from the repository root down to `cwd`; the nearest one that sets `enabled` wins, so
-// a project's `enabled = false` beats the user's `true`. A layer that cannot be read, or that sets it somewhere a line scan does not follow (a profile), makes the answer unknown
-// unless a nearer layer decides; a `-c` on the command line is beyond this and the notice says so.
+// set it). The layers are the user's config, then the `.codex/config.toml` of each folder from the project root down to `cwd` that Codex trusts; the nearest layer that sets
+// `enabled` wins, so a project's `enabled = false` beats the user's `true`. Codex decides trust per layer, by exact paths only: the first of the layer's own folder, the project
+// root and the main repository's root (a linked worktree's) that the user's config has an entry for decides, and anything but `trusted` skips the layer. A layer that cannot be read,
+// or that sets it somewhere a line scan does not follow (a profile), makes the answer unknown unless a nearer layer decides; a `-c` on the command line is beyond this and the notice says so.
 export async function updatePlanEnabled(env: NodeJS.ProcessEnv = process.env, cwd?: string): Promise<UpdatePlanReading> {
   const user = configPath(env);
   let userText: string | undefined, result: UpdatePlanReading = { enabled: "no", file: user };
@@ -99,9 +124,15 @@ export async function updatePlanEnabled(env: NodeJS.ProcessEnv = process.env, cw
   try { userText = await readFile(user, "utf8"); apply(scanSetting(userText), user); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") apply("unknown", user); }
   if (!cwd) return result;
-  const { root, files } = projectLayers(cwd);
-  if (!trusts(trustedProjects(userText ?? ""), root)) return result;
-  for (const file of files) {
+  const trust = projectTrust(userText ?? ""), { root, folders } = await projectFolders(cwd);
+  const shared = [...await keysOf(root), ...await keysOf(await repositoryRoot(root) ?? root)];
+  const home = await realPath(codexHome(env));
+  for (const folder of folders) {
+    const layer = path.join(folder, ".codex");
+    if (!(await stat(layer).then(info => info.isDirectory(), () => false)) || await realPath(layer) === home) continue;
+    const decided = [...await keysOf(folder), ...shared].find(key => trust.has(key));
+    if (decided === undefined || trust.get(decided) !== "trusted") continue;
+    const file = path.join(layer, "config.toml");
     try { apply(scanSetting(await readFile(file, "utf8")), file); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") apply("unknown", file); }
   }

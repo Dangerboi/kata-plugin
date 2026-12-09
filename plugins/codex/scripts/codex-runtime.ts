@@ -331,7 +331,7 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: R
     log.freeze();
     return result;
   } finally {
-    released = true;
-    await releaseFile(id, token);
+    // The lock is given up through the write queue, after every write that is waiting in it.
+    await queued(async () => { released = true; await releaseFile(id, token); }).catch(() => undefined);
   }
 }
