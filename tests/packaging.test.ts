@@ -86,7 +86,7 @@ test("omp settings schema and reference match the resolver", async () => {
 });
 
 test("each plugin's newest changelog release is the version its manifest ships", () => {
-  const manifests = { pi: "package.json", "oh-my-pi": "package.json", opencode: "package.json", "claude-code": ".claude-plugin/plugin.json", codex: ".codex-plugin/plugin.json" };
+  const manifests = { pi: "package.json", "oh-my-pi": "package.json", opencode: "package.json", "claude-code": ".claude-plugin/plugin.json", codex: ".codex-plugin/plugin.json", dsh: "package.json" };
   for (const [plugin, manifest] of Object.entries(manifests)) {
     // pi's package changelog parser: a "## " heading that starts with a version, else the section is skipped.
     const versions = readFileSync(path.join(root, "plugins", plugin, "CHANGELOG.md"), "utf8").split("\n")

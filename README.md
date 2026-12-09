@@ -44,7 +44,7 @@ Claude Code:
 
 https://github.com/user-attachments/assets/250e6602-7761-4e98-b266-ad2356caae85
 
-Host behavior, inbox delivery, the ref guard and per-host settings are in the references: [oh-my-pi](docs/reference/oh-my-pi.md), [pi](docs/reference/pi.md), [OpenCode](docs/reference/opencode.md), [Claude Code](docs/reference/claude-code.md) [Codex](docs/reference/codex.md) and [dsh](docs/reference/dsh.md).
+Host behavior, inbox delivery, the ref guard and per-host settings are in the references: [oh-my-pi](docs/reference/oh-my-pi.md), [pi](docs/reference/pi.md), [OpenCode](docs/reference/opencode.md), [Claude Code](docs/reference/claude-code.md), [Codex](docs/reference/codex.md) and [dsh](docs/reference/dsh.md).
 
 Needs Kata and the selected harness at the versions in the [compatibility table](docs/how-to/install.md#compatibility). Plan tools report incompatible installations; see [runtime compatibility](docs/how-to/install.md#runtime-compatibility). The omp plugin delegates session attention to `kata agent-hook attention-native`. Bun and Node are needed for development.
 

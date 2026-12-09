@@ -42,6 +42,10 @@ kata agent-hook install codex
 
 The Codex plugin supplies plan, delegate tracking and the inbox. Kata's hook supplies the contract and session attention.
 
+## dsh
+
+Kata has no dsh harness, so there is nothing to install. The dsh plugin supplies the contract and the inbox, and for a `KATA_REF` session it calls `kata agent-hook attention-native pi start|end` itself, as the omp plugin does: Kata refuses a harness name it does not know, and with `--session` given the name only selects payload parsing and the session token. `/kata status` shows the attention the plugin wrote. Do not install another session-attention writer for the same issue alongside it. Not checked: a native pi that dsh starts with the same `KATA_REF` holds its own session token, so it may write attention for the issue too.
+
 ## Pi
 
 ```sh
@@ -63,10 +67,6 @@ kata agent-hook install opencode
 ```
 
 Run it once for the contract, the inbox and session attention. The OpenCode plugin asks the core for the plan section only (no contract, no inbox) and leaves the contract, the inbox and attention to Kata's hook, so nothing needs configuring on the plugin side. The installer probes `opencode --version` to pick the v1 or v2 API (`--api v1|v2` overrides the probe) and installs at user scope; add `--local` for the project folder, or `--attention=false` for the contract alone. Kata's OpenCode hook starts session attention at the first prompt of a root session and never ends it; the end comes from a launcher that runs `kata attention-hook end` in an `EXIT` trap ([Kata's recipe](https://github.com/kenn-io/kata/blob/main/docs/operations/agent-orchestration.md#keep-attention-truthful-with-hooks)). The plugin writes no attention end of its own. Do not install a second session-attention writer for the same issue alongside it.
-
-## dsh
-
-Kata has no dsh harness, so there is nothing to install. The dsh plugin supplies the contract and the inbox, and for a `KATA_REF` session it calls `kata agent-hook attention-native pi start|end` itself, as the omp plugin does: Kata refuses a harness name it does not know, and with `--session` given the name only selects payload parsing and the session token. `/kata status` shows the attention the plugin wrote. Do not install another session-attention writer for the same issue alongside it. Not checked: a native pi that dsh starts with the same `KATA_REF` holds its own session token, so it may write attention for the issue too.
 
 ## Claude Code
 

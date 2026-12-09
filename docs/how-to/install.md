@@ -138,37 +138,6 @@ To check another release, run `bun run smoke:opencode` from a checkout (see [dev
 
 The TUI sidebar shows the plan with no extra setting. Set `experimental.todo: true` in `opencode.json` only if you want the plan in the desktop composer pill too.
 
-## dsh
-
-Needs the dsh version in [Compatibility](#compatibility). kata-dsh has no npm package: it installs from a checkout of this repository. Build the plugin first (dsh loads `lib/kata.js`, not the TypeScript source), then add the folder to a profile, which links it and installs its bundle layer. dsh's plugin manager runs `pnpm add`, so pnpm must be on your `PATH`.
-
-```sh
-git clone https://github.com/Dangerboi/kata-plugin
-cd kata-plugin/plugins/dsh && bun run build
-dsh plugin --profile <profile> add <absolute path to kata-plugin/plugins/dsh>
-```
-
-The profile links the folder, so after a `git pull` run `bun run build` again; dsh loads the new `lib/kata.js` at its next start.
-
-dsh checks the plugin's `engines.dsh` range (`>=0.2.3-alpha.3 <0.3.0-0`, prereleases count) in `@deepseek-ai/dsh-app-boot`, in `evaluatePluginCompatibility`, both when you run `dsh plugin add` and when the profile boots. A dsh outside the range is an error that names `dsh plugin allow-version`; see [troubleshooting](troubleshoot.md). The range has a ceiling, `<0.3.0-0`, which also excludes the prereleases of 0.3.0 (a plain `<0.3.0` would admit `0.3.0-alpha.1`). It is there because dsh is alpha and a new minor may break the plugin API: each new dsh minor is retested before the range widens (a release step in [development](../development.md#releases)). The npm `latest` tag of the `@deepseek-ai` packages can lag the alpha releases, so install the dsh named in [Compatibility](#compatibility) by its exact version, not `latest` (which today is `0.2.2-rc.5`, below the range's floor): `npm i -g @deepseek-ai/dsh@0.2.3-alpha.4`. Do not use the `alpha` tag: it may point at a 0.3.0 alpha, outside the range. `dsh --version` prints the dsh you have. The Desktop app bundles its own dsh runtime, and its plugin manager is the Desktop-installed command, not the npm one (the npm CLI refuses plugin management for the `desktop` profile): run `--version` on that command, and install kata-dsh there only when it prints a version inside the range.
-
-Plugin options (all optional) go in the plugin row's `config`, in the profile's own `cordis.patch.yml`: `executable`, `ref`, `defaultProject`, `author`, `teammate`, `refGuard`, `contract`, `liveInbox`, `debugFile`, `todoTool`, `subagentTool`. Each except `contract`, `todoTool` and `subagentTool` falls back to a variable in the environment dsh starts with (see the [reference](../reference/dsh.md#settings)):
-
-```yaml
-- id: kata
-  config:
-    defaultProject: vault
-    teammate: lead
-```
-
-A key the plugin does not know, or a value of the wrong kind, is reported once at start on dsh's stderr (`[kata] refguard is not an option; did you mean refGuard?`) and in the `warnings` row of `/kata status`. The first lead also writes one `[kata]` line: the first problem it finds (the executable is missing, Kata is below the minimum, the daemon is unreachable) with its fix, or `ready: workspace …`. The same lines go to `debugFile` when one is set.
-
-Keep the native todo tool enabled and set `allowParallelInProgress: true` (the base bundle default). With `false`, Kata can keep issues for a list that dsh rejects.
-
-No Kata hook step: the plugin supplies the contract, the inbox and session attention itself. Kata has no dsh harness, so the plugin writes attention under the `pi` harness name. Check the install with `/kata status`. dsh's `todo_write` items carry no evidence: close an item's issue in the shell with `kata close`, then send it `completed` (see the [reference](../reference/dsh.md#the-todo_write-tool)).
-
-The model's own `kata` commands need the daemon, and dsh's default `workspace-write` permission preset runs the model's shell in another PID namespace, where Kata refuses to start a second daemon for the same store (`a kata daemon in another PID namespace owns this store … set KATA_SERVER to reach it`). Run dsh with `--permission-mode danger-full-access`, or with a profile whose preset is that, so `kata close` and a subagent's `kata comment` work; `--add-dir <KATA_HOME>` does not help. The plugin's own Kata calls are not affected. See the [reference](../reference/dsh.md#the-models-kata-commands-under-the-sandbox).
-
 ## Claude Code
 
 The mod API is early access; see the [limits](../explanation/limits.md#claude-code) and [Compatibility](#compatibility).
@@ -239,3 +208,34 @@ kata agent-hook install codex
 ```
 
 To remove it, run `codex plugin remove kata-codex@kata-plugin` and `kata agent-hook uninstall codex`. The [reference](../reference/codex.md#update) lists what the install writes and what each step leaves behind.
+
+## dsh
+
+Needs the dsh version in [Compatibility](#compatibility). kata-dsh has no npm package: it installs from a checkout of this repository. Build the plugin first (dsh loads `lib/kata.js`, not the TypeScript source), then add the folder to a profile, which links it and installs its bundle layer. dsh's plugin manager runs `pnpm add`, so pnpm must be on your `PATH`.
+
+```sh
+git clone https://github.com/Dangerboi/kata-plugin
+cd kata-plugin/plugins/dsh && bun run build
+dsh plugin --profile <profile> add <absolute path to kata-plugin/plugins/dsh>
+```
+
+The profile links the folder, so after a `git pull` run `bun run build` again; dsh loads the new `lib/kata.js` at its next start.
+
+dsh checks the plugin's `engines.dsh` range (`>=0.2.3-alpha.3 <0.3.0-0`, prereleases count) in `@deepseek-ai/dsh-app-boot`, in `evaluatePluginCompatibility`, both when you run `dsh plugin add` and when the profile boots. A dsh outside the range is an error that names `dsh plugin allow-version`; see [troubleshooting](troubleshoot.md). The range has a ceiling, `<0.3.0-0`, which also excludes the prereleases of 0.3.0 (a plain `<0.3.0` would admit `0.3.0-alpha.1`). It is there because dsh is alpha and a new minor may break the plugin API: each new dsh minor is retested before the range widens (a release step in [development](../development.md#releases)). The npm `latest` tag of the `@deepseek-ai` packages can lag the alpha releases, so install the dsh named in [Compatibility](#compatibility) by its exact version, not `latest` (which today is `0.2.2-rc.5`, below the range's floor): `npm i -g @deepseek-ai/dsh@0.2.3-alpha.4`. Do not use the `alpha` tag: it may point at a 0.3.0 alpha, outside the range. `dsh --version` prints the dsh you have. The Desktop app bundles its own dsh runtime, and its plugin manager is the Desktop-installed command, not the npm one (the npm CLI refuses plugin management for the `desktop` profile): run `--version` on that command, and install kata-dsh there only when it prints a version inside the range.
+
+Plugin options (all optional) go in the plugin row's `config`, in the profile's own `cordis.patch.yml`: `executable`, `ref`, `defaultProject`, `author`, `teammate`, `refGuard`, `contract`, `liveInbox`, `debugFile`, `todoTool`, `subagentTool`. Each except `contract`, `todoTool` and `subagentTool` falls back to a variable in the environment dsh starts with (see the [reference](../reference/dsh.md#settings)):
+
+```yaml
+- id: kata
+  config:
+    defaultProject: vault
+    teammate: lead
+```
+
+A key the plugin does not know, or a value of the wrong kind, is reported once at start on dsh's stderr (`[kata] refguard is not an option; did you mean refGuard?`) and in the `warnings` row of `/kata status`. The first lead also writes one `[kata]` line: the first problem it finds (the executable is missing, Kata is below the minimum, the daemon is unreachable) with its fix, or `ready: workspace …`. The same lines go to `debugFile` when one is set.
+
+Keep the native todo tool enabled and set `allowParallelInProgress: true` (the base bundle default). With `false`, Kata can keep issues for a list that dsh rejects.
+
+No Kata hook step: the plugin supplies the contract, the inbox and session attention itself. Kata has no dsh harness, so the plugin writes attention under the `pi` harness name. Check the install with `/kata status`. dsh's `todo_write` items carry no evidence: close an item's issue in the shell with `kata close`, then send it `completed` (see the [reference](../reference/dsh.md#the-todo_write-tool)).
+
+The model's own `kata` commands need the daemon, and dsh's default `workspace-write` permission preset runs the model's shell in another PID namespace, where Kata refuses to start a second daemon for the same store (`a kata daemon in another PID namespace owns this store … set KATA_SERVER to reach it`). Run dsh with `--permission-mode danger-full-access`, or with a profile whose preset is that, so `kata close` and a subagent's `kata comment` work; `--add-dir <KATA_HOME>` does not help. The plugin's own Kata calls are not affected. See the [reference](../reference/dsh.md#the-models-kata-commands-under-the-sandbox).
