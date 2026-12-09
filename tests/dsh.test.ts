@@ -464,9 +464,10 @@ test("live inbox requests wake an idle lead through followup", async () => {
 });
 
 
-test("the lead's first pre-step carries the plan", async () => {
+test("the lead's first pre-step after a compaction carries the plan", async () => {
 	const { host, id } = await startLead();
 	await host.callTool(id, "todo_write", todos(["Later step work", "pending"]));
+	await host.compact(id);
 	expect((await host.step(id)).join("\n")).toContain("Later step work");
 });
 
@@ -632,11 +633,36 @@ test("/kata status shows a warnings row only when the plugin row has a warning",
 test("a lead told its plan is told it again after its context is compacted, and not before", async () => {
 	const { host, id } = await startLead();
 	await host.callTool(id, "todo_write", todos(["Remember this plan", "pending"]));
-	expect((await host.step(id)).join("\n")).toContain("Remember this plan");
 	expect((await host.step(id)).join("\n")).not.toContain("Remember this plan");
 	await host.compact(id);
 	expect((await host.step(id)).join("\n")).toContain("Remember this plan");
 	expect((await host.step(id)).join("\n")).not.toContain("Remember this plan");
+});
+
+test("a plan Kata was too slow to give is sent once Kata answers, not counted as told", async () => {
+	const kataSlow = slowKata("plan-slow", 0.7);
+	const { host, id } = await startLead({ executable: kataSlow.executable, liveInbox: false });
+	await host.callTool(id, "todo_write", todos(["Slow plan item", "pending"]));
+	await host.spawnSubagent(id, { prompt: 'Work the plan item "Slow plan item".', description: "Slow plan item", name: "slowpoke" });
+	// The lead holds no record of the plan after a compaction, so its next step asks for it.
+	await host.compact(id);
+	kataSlow.slow();
+	expect((await host.step(id)).join("\n")).not.toContain("Slow plan item");
+	kataSlow.fast();
+	// The step that gave up leaves its read running behind the slow Kata: a step after it ends carries the plan.
+	let carried = false;
+	for (let tries = 0; tries < 40 && !carried; tries++) {
+		carried = (await host.step(id)).join("\n").includes("Slow plan item");
+		if (!carried) await new Promise(done => setTimeout(done, 250));
+	}
+	expect(carried).toBe(true);
+	expect((await host.step(id)).join("\n")).not.toContain("Slow plan item");
+});
+
+test("a fresh lead's plan, carried by its todo result, is not sent again at the next step", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Told by the result", "pending"]));
+	expect((await host.step(id)).join("\n")).not.toContain("Told by the result");
 });
 
 test("a compaction that failed re-sends nothing", async () => {

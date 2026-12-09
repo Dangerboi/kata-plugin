@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-09
+
+First release, contributed by @salmonumbrella ([#178](https://github.com/Dangerboi/kata-plugin/pull/178)).
+
 ### Added
 
 #### Plans
@@ -18,3 +22,6 @@
 - Say, in the last line of the first step the plugin injects, when Kata's contract hook for Antigravity is missing (Kata 0.25.0 or later supplies it), and read Kata's hook again when a conversation resumes after 10 idle minutes (the line is shown again only when it differs from the last one shown). Inject each prompt section only when it changed, and answer within 20 seconds, because agy abandons a hook after about 30: a `kata show` of a ticket item that does not answer in 10 seconds (a single-process `kata`; a wrapper that keeps its output open runs to the 20-second budget) leaves the tick to `ask`.
   - A Kata hook installed with `--contract=false` (Kata 0.26.0 or later) counts as missing: the line reads `attention only (user) — run kata agent-hook install antigravity`.
 - Refuse Kata refs in Git messages and repository writes, record the conversation on `kata close`, and read a shell command's exit code from its result.
+
+[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/antigravity-v0.1.0...HEAD
+[0.1.0]: https://github.com/Dangerboi/kata-plugin/releases/tag/antigravity-v0.1.0

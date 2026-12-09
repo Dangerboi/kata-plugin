@@ -33,7 +33,7 @@ The plugin has no settings file. Its variables must be in the environment Codex 
 | `KATA_INBOX_USER` | derived | The session's inbox address, `<actor>/<name>`. A bare `<actor>` is a personal inbox: the session reads none and says so once. |
 | `KATA_INBOX_POLL_SECONDS` | `15` | Seconds between inbox checks on tool results; `0` checks on every result. |
 | `KATA_REF_GUARD` | on | `off` (also `0`, `false`, `no`) stops the refusal of writes and Git messages that name a Kata ref. |
-| `KATA_CONTRACT_SOURCE` | | A file whose text replaces the Kata contract the plugin shows when Kata's hook gives none. |
+| `KATA_CONTRACT_SOURCE` | | Has no effect here: the plugin never shows a contract (Kata's hook supplies it), so it reads no contract source. |
 | `KATA_AGENTSVIEW_LABELS` | on | `off` (also `0`, `false`, `no`) stops the labels the plugin puts on AgentsView sessions. |
 | `KATA_HTTP_TIMEOUT` | | Kata's own per-request wait for a slow daemon (`30s`, `2m`). |
 | `PLUGIN_DATA` | set by Codex | Where session state is written. When unset, `$XDG_STATE_HOME/kata-codex`, else `~/.local/state/kata-codex`. |
@@ -73,7 +73,7 @@ Codex gives a hook 10 s (SessionEnd 3 s). Each hook plans for 8 s (SessionEnd 2.
 
 ## Warnings
 
-Kata's warnings for the user (Kata unreachable with the plan kept locally, a todo change Kata did not take or refused, an unreadable contract or contract source, `KATA_INBOX_USER` naming a personal inbox) are kept in the session's state file and said once, in the `systemMessage` of the lead's next hook. Codex's output schemas take a `systemMessage` on every event that takes output. A delegate's hooks never carry the lead's warnings.
+Kata's warnings for the user (Kata unreachable with the plan kept locally, a todo change Kata did not take or refused, `KATA_INBOX_USER` naming a personal inbox) are kept in the session's state file and said once, in the `systemMessage` of the lead's next hook. Codex's output schemas take a `systemMessage` on every event that takes output. A delegate's hooks never carry the lead's warnings.
 
 ## Status
 

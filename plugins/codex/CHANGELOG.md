@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-09
+
+First release, contributed by @salmonumbrella ([#204](https://github.com/Dangerboi/kata-plugin/pull/204)).
+
 ### Added
 
 #### Requirements
@@ -47,7 +51,7 @@
 
 #### Display
 
-- Say Kata's warnings (Kata unreachable, a todo change Kata did not take or refused, an unreadable contract, a personal inbox address) once, in a `systemMessage` of the lead's next hook.
+- Say Kata's warnings (Kata unreachable, a todo change Kata did not take or refused, a personal inbox address) once, in a `systemMessage` of the lead's next hook.
 
 #### Status
 
@@ -58,3 +62,6 @@
 #### Development
 
 - Run the hook tests from payloads recorded from Codex 0.174.0, and check every hook output against Codex's generated output schemas.
+
+[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/codex-v0.1.0...HEAD
+[0.1.0]: https://github.com/Dangerboi/kata-plugin/releases/tag/codex-v0.1.0
