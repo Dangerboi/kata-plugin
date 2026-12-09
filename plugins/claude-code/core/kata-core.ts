@@ -958,18 +958,22 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	});
 
 	function closeNamed(ticket: string, shown: KataIssue) {
-		for (const task of state.named) if (task.ticket && sameRef(task.ticket, ticket) && OPEN.has(task.status)) { task.status = closedTaskStatus(shown.closed_reason); task.blocker = undefined; }
+		for (const task of state.named) if (task.ticket === ticket && OPEN.has(task.status)) { task.status = closedTaskStatus(shown.closed_reason); task.blocker = undefined; }
 	}
 
 	// Take the settle's issue as a plan read would, without another Kata call.
 	// The patch runs in the settle's serial job and needs no queue slot.
-	function patchItem(ref: string, issue: KataIssue) {
-		const parent = state.plan.parent;
-		const task = parent && !state.plan.local && state.plan.tasks.find(t => !t.ticket && sameRef(t.ref, ref));
-		const mapped = parent && planTasks([issue], parent)[0];
-		if (task && mapped) { const { ref, url, at } = task; Object.assign(task, mapped, { ref, url, at }); }
-		if (issue.status === "closed") closeNamed(ref, issue);
-		redraw();
+	function patchItem(ref: string, issue?: KataIssue) {
+		try {
+			const parent = state.plan.parent;
+			const task = parent && !state.plan.local && state.plan.tasks.find(t => !t.ticket && sameRef(t.ref, ref));
+			if (issue) {
+				const mapped = parent && planTasks([issue], parent)[0];
+				if (task && mapped) { const { ref, url, at } = task; Object.assign(task, mapped, { ref, url, at }); }
+				if (issue.status === "closed") closeNamed(ref, issue);
+			} else if (task) { task.status = "pending"; task.released = undefined; }
+			redraw();
+		} catch (error) { debug(error); }
 	}
 
 	// Whether a closed issue's owner and teammate are this session's; `heldOk`: a teammate that a delegate's keys explain (the lead's return) passes.
