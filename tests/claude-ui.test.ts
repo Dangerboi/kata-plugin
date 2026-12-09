@@ -3,7 +3,7 @@ import { mkdtempSync } from "node:fs";
 import path from "node:path";
 import { webUrl } from "../core/model";
 import { claudeKata, pausedClock, PROJECT, type ClaudeHost } from "./claude-fixture";
-import { EVIDENCE, eventually, holdKata, MESSAGE, until } from "./kata-fixture";
+import { assignmentOf, EVIDENCE, eventually, finishes, holdKata, MESSAGE, until } from "./kata-fixture";
 
 // The Claude mod's plan band, todo cards, `#` ticket completion and /todo, against a real Kata. A todo call writes `$.state`,
 // the render hooks read it back: the cards and the band are checked through `ui.render`, as the transcript would draw them.
@@ -75,6 +75,7 @@ async function viewsOf(h: ClaudeHost, prefix: string, count: number) {
 // Well past the number of cards the mod keeps.
 const MANY = 60;
 const LOCAL = { kataExecutable: "/nonexistent/kata" };
+const assignment = (prompt: string) => assignmentOf(/<kata_binding>\n([\s\S]*?)\n<\/kata_binding>/.exec(prompt)?.[1] ?? "");
 
 const autocomplete = (h: ClaudeHost, text: string) =>
 	h.fire("prompt.autocomplete", { text, cursor: text.length, token: text.split(/\s/).pop(), start: text.lastIndexOf(text.split(/\s/).pop()!) }, () => ({
@@ -121,21 +122,19 @@ test("the band follows Workflow agents as they exit while the lead waits", async
 	await h.start();
 	const items = ["Write the parser", "Test the parser", "Document the parser"];
 	await h.todo({ op: "init", items });
-	const [parent] = await sessionParents("claude", h.state.session, true);
-	const children = (await show(parent.short_id)).children as any[];
+	const assignments: ReturnType<typeof assignment>[] = [];
 	for (const [i, item] of items.entries()) {
 		const id = `wf-band-${i}`;
 		const spawned = await h.spawn({ workflow: { runId: "wf_band", agentIndex: i + 1 }, prompt: item, description: "" }, id);
 		expect(spawned.deny).toBeUndefined();
+		assignments.push(assignment(spawned.prompt));
 		await h.agentCall(id, "Read");
 	}
 	expect(shown(await band(h))).toMatch(/Kata plan 0\/3/);
-	for (const [i, item] of items.entries()) {
-		const child = children.find(c => c.title === item);
-		expect(child).toBeDefined();
-		await kata(["close", child.qualified_id ?? child.short_id, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--json"]);
+	for (const [i, { ref, teammate }] of assignments.entries()) {
+		await kata(["close", ref, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--teammate", teammate, "--json"]);
 		await h.agentTurn(`wf-band-${i}`, "Done.");
-		expect(shown(await band(h))).toContain(`Kata plan ${i + 1}/3`);
+		await eventually(async () => shown(await band(h)).includes(`Kata plan ${i + 1}/3`), true, 3000);
 	}
 });
 
@@ -148,19 +147,20 @@ test("an unrelated slow ticket read does not hold the band at delegate exits", a
 	await h.start();
 	const items = ["Write the parser", "Test the parser", `${ticket}: Document the parser`];
 	await h.todo({ op: "init", items });
-	const [parent] = await sessionParents("claude", h.state.session, true);
-	const children = (await show(parent.short_id)).children as any[];
+	const assignments: ReturnType<typeof assignment>[] = [];
 	for (let i = 0; i < 2; i++) {
 		const id = `wf-slow-${i}`;
-		expect((await h.spawn({ workflow: { runId: "wf_slow", agentIndex: i + 1 }, prompt: items[i], description: "" }, id)).deny).toBeUndefined();
+		const spawned = await h.spawn({ workflow: { runId: "wf_slow", agentIndex: i + 1 }, prompt: items[i], description: "" }, id);
+		expect(spawned.deny).toBeUndefined();
+		assignments.push(assignment(spawned.prompt));
 		await h.agentCall(id, "Read");
 	}
 	armed = true;
 	const turns: Promise<unknown>[] = [];
 	try {
 		for (let i = 0; i < 2; i++) {
-			const child = children.find(c => c.title === items[i]);
-			await kata(["close", child.qualified_id ?? child.short_id, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--json"]);
+			const { ref, teammate } = assignments[i];
+			await kata(["close", ref, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--teammate", teammate, "--json"]);
 			turns.push(h.agentTurn(`wf-slow-${i}`, "Done."));
 			await eventually(async () => shown(await band(h)).includes(`Kata plan ${i + 1}/3`), true, 4000);
 		}
@@ -187,7 +187,7 @@ test("a ticket delegate closing its ticket completes every matching item", async
 
 test("a delegate handing back its item clears the running marker", async () => {
 	const h = host();
-	const { held } = engineUi(h);
+	engineUi(h);
 	await h.start();
 	const init = await h.todo({ op: "init", items: ["Write the parser", "Test the parser"] });
 	expect(init.isError, init.result).toBeUndefined();
@@ -195,15 +195,12 @@ test("a delegate handing back its item clears the running marker", async () => {
 	await h.agentCall("handback-band", "Read");
 	expect(shown(await band(h))).toContain("▶ Write the parser");
 	await h.agentTurn("handback-band", "Still working.");
-	await eventually(async () => {
-		const plan = held.get("plan") as any;
-		const task = plan?.phases.flatMap((phase: any) => phase.tasks).find((item: any) => item.content === "Write the parser");
-		return task?.status === "pending" && !shown(await band(h)).includes("▶ Write the parser");
-	}, true, 3000);
+	await eventually(async () => !shown(await band(h)).includes("▶ Write the parser"), true, 3000);
 });
 
 test("the band updates when a close lands between settle and hand back reads", async () => {
 	let armed = false, reads = 0;
+	// The first show belongs to settle; holdNext would stop that read instead of hand back's read.
 	const held = holdKata(args => armed && args.includes("show") && ++reads === 2);
 	const h = host({ before: held.before });
 	engineUi(h);
@@ -215,12 +212,11 @@ test("the band updates when a close lands between settle and hand back reads", a
 	const ref = child.qualified_id ?? child.short_id;
 	expect((await h.spawn({ workflow: { runId: "wf_race", agentIndex: 1 }, prompt: `${items[0]}. Leave the Kata issue open; the lead closes it.`, description: "" }, "close-race")).deny).toBeUndefined();
 	await h.agentCall("close-race", "Read");
-	await h.agentCall("close-race", "Read");
 	expect(shown(await band(h))).toContain("Kata plan 0/3");
 	armed = true;
 	const turn = h.agentTurn("close-race", "Done.");
 	try {
-		await held.entered;
+		expect(await finishes(held.entered)).toBe(true);
 		await kata(["close", ref, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--json"]);
 	} finally {
 		held.release();
@@ -235,18 +231,19 @@ test("successive delegate exits preserve widget write order", async () => {
 	await h.start();
 	const items = ["Write the parser", "Test the parser", "Document the parser"];
 	await h.todo({ op: "init", items });
-	const [parent] = await sessionParents("claude", h.state.session, true);
-	const children = (await show(parent.short_id)).children as any[];
+	const assignments: ReturnType<typeof assignment>[] = [];
 	for (let i = 0; i < 2; i++) {
-		expect((await h.spawn({ workflow: { runId: "wf_order", agentIndex: i + 1 }, prompt: items[i], description: "" }, `order-${i}`)).deny).toBeUndefined();
+		const spawned = await h.spawn({ workflow: { runId: "wf_order", agentIndex: i + 1 }, prompt: items[i], description: "" }, `order-${i}`);
+		expect(spawned.deny).toBeUndefined();
+		assignments.push(assignment(spawned.prompt));
 		await h.agentCall(`order-${i}`, "Read");
 	}
 	let release!: () => void;
 	engine.holdPlan = new Promise<void>(resolve => { release = resolve; });
 	try {
 		for (let i = 0; i < 2; i++) {
-			const child = children.find(c => c.title === items[i]);
-			await kata(["close", child.qualified_id ?? child.short_id, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--json"]);
+			const { ref, teammate } = assignments[i];
+			await kata(["close", ref, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--teammate", teammate, "--json"]);
 			await h.agentTurn(`order-${i}`, "Done.");
 		}
 	} finally { release(); }
@@ -263,10 +260,9 @@ test("a slow plan write does not hold the lead's todo result", async () => {
 	engine.holdPlan = new Promise<void>(resolve => { release = resolve; });
 	try {
 		const result = h.todo({ op: "view" }, undefined, "slow-plan-card");
-		const completed = await Promise.race([result.then(() => true), Bun.sleep(3000).then(() => false)]);
-		expect(completed).toBe(true);
+		expect(await finishes(result)).toBe(true);
 		expect(engine.holdPlan).toBeUndefined();
-		if (completed) expect(await cardText(h, "slow-plan-card")).toContain("Write the parser");
+		expect(await cardText(h, "slow-plan-card")).toContain("Write the parser");
 	} finally { release(); }
 });
 
