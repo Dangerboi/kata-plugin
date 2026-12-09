@@ -98,6 +98,16 @@ async function promptContext(core: any, ctx: any, state: CodexState, reset = fal
   return [sections.contract, assignment, inbox, changed(state, agentId ?? "lead", "rules", todoRules(true)), planChange(state, agentId ?? "lead", sections.plan), sections.todo].filter(Boolean).join("\n\n");
 }
 
+// What the core owes the lead that no plan change has carried: it takes the lines when asked, and keeps that in its snapshot, so until the answer that carries them is set a hook cut off
+// saves the entries as they were before (the lines come again). `done` ends that hold in the step that sets the answer. A delegate is owed none.
+async function owedLines(core: any, ctx: any, save: (entries?: CodexState["entries"]) => Promise<void>): Promise<{ text: string; done: () => void }> {
+  if (agentId) return { text: "", done: () => undefined };
+  const held = structuredClone(ctx.sessionManager?.getBranch?.() ?? []) as CodexState["entries"];
+  atDeadline.save = () => save(held);
+  const text = String(await core.todo.view(ctx) ?? "");
+  return { text, done: () => { atDeadline.save = () => save(); } };
+}
+
 // Without [tools.update_plan] enabled the lead's plan is never mirrored; say so once per session. A delegate is never told.
 // The text, and the mark that it was told, which the caller sets in the step that sets the answer.
 async function updatePlanNotice(state: CodexState): Promise<{ text: string; mark: () => void }> {
@@ -304,14 +314,17 @@ async function run() {
 
   if (name === "UserPromptSubmit" || name === "SessionStart") {
     if (name === "SessionStart" && !agentId) await pruneSessions(rootId);
-    await withCore(event, async (core, ctx, state) => {
+    await withCore(event, async (core, ctx, state, save) => {
       if (!agentId) { state.stopAttempts = 0; state.stopProgressed = true; if (name === "UserPromptSubmit") state.reminders = 0; }
       const reset = name === "SessionStart" && RESET_SOURCES.includes(String(event.source));
       // The waits first, then the marks and the answer in one step.
       const notice = name === "SessionStart" ? await updatePlanNotice(state) : { text: "", mark: () => undefined };
       const prompt = await promptContext(core, ctx, state, reset);
+      // The one-time lines the lead is owed (a delegate's finding, one that failed or ran untracked): told with the answer, never in a delegate's hooks.
+      const owed = await owedLines(core, ctx, save);
       notice.mark();
-      context(name, [prompt, notice.text].filter(Boolean).join("\n\n"));
+      owed.done();
+      context(name, [prompt, owed.text, notice.text].filter(Boolean).join("\n\n"));
     });
     return;
   }
@@ -336,8 +349,10 @@ async function run() {
       if (signal.aborted && !reminder) return;
       if (reminder) {
         const inbox = await pollInbox(core, ctx, state);
+        const owed = await owedLines(core, ctx, save);
         inbox.mark();
-        output = { decision: "block", reason: [reminder, inbox.text].filter(Boolean).join("\n\n"), ...(inbox.text ? { systemMessage: inbox.text } : {}) };
+        owed.done();
+        output = { decision: "block", reason: [reminder, owed.text, inbox.text].filter(Boolean).join("\n\n"), ...(inbox.text ? { systemMessage: inbox.text } : {}) };
       }
       if (reminder) { state.stopAttempts = (state.stopAttempts ?? 0) + 1; state.reminders = (state.reminders ?? 0) + 1; state.stopProgressed = false; }
       else { state.stopAttempts = 0; state.stopProgressed = true; await core.session.settle(ctx, signal); }

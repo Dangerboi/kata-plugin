@@ -8,11 +8,12 @@
 
 #### Requirements
 
-- Start every hook through `scripts/run.sh`, which finds Bun 1.4 or later on the PATH Codex gives hooks and in the usual install folders. Without one, SessionStart says so and `Bash`, `apply_patch` and `update_plan` calls are denied until Bun is installed, instead of every hook failing unseen.
+- Start every hook through `scripts/run.sh`, which runs the first Bun 1.4 or later it finds, on the PATH Codex gives hooks and then in the usual install folders. Without one, SessionStart says so and `Bash`, `apply_patch` and `update_plan` calls are denied until Bun is installed, instead of every hook failing unseen.
 
 #### Inbox and attention
 
 - Leave the contract and session attention to Kata's `agent-hook install codex` hook, and add plan, delegate and inbox context.
+- Tell the lead the one-time lines it is owed (a delegate's finding, one that failed or ran untracked, a plan item a spawn made) in its next prompt and in a blocking Stop reason, not only after an `update_plan`; a subagent's hooks never carry them.
 
 #### Install and update
 

@@ -631,6 +631,35 @@ test.skipIf(!noFallbackBun)("the launcher names the Bun version it found when th
   expect(launcher(E.start(), "1.4.0").stdout).toBe("");
 });
 
+// A bun stand-in that reports `version` for --version and, for anything else, exits 0 printing nothing.
+const shim = (file: string, version: string) => { writeFileSync(file, `#!/bin/sh\n[ "$1" = "--version" ] && echo ${version}\nexit 0\n`); chmodSync(file, 0o755); };
+
+test("the launcher runs the first Bun that is new enough, so an old Bun on the PATH does not hide a good one in an install folder", () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "kata-codex-order-"));
+  try {
+    const bin = path.join(dir, "bin"), install = path.join(dir, "install", "bin"), data = path.join(dir, "data");
+    mkdirSync(bin);
+    mkdirSync(install, { recursive: true });
+    for (const tool of ["sh", "sed", "cat", "dirname"]) symlinkSync(Bun.which(tool)!, path.join(bin, tool));
+    shim(path.join(bin, "bun"), "1.2.0");
+    symlinkSync(process.execPath, path.join(install, "bun"));
+    const run = (event: Record<string, unknown>) => spawnSync(path.join(bin, "sh"), [path.resolve(import.meta.dir, "../plugins/codex/scripts/run.sh"), "hook"], {
+      input: JSON.stringify(event), encoding: "utf8", env: { PATH: bin, HOME: path.join(dir, "home"), BUN_INSTALL: path.join(dir, "install"), PLUGIN_DATA: data, CODEX_HOME: CONFIGURED_HOME },
+    });
+    const denied = run(E.bashPre({ cwd: dir }));
+    expect(denied.status).toBe(0);
+    // The hook ran (it records its event) instead of the launcher refusing for the old Bun first on the PATH.
+    expect(denied.stdout).not.toContain("needs Bun");
+    expect(JSON.parse(readFileSync(path.join(data, "last-hook.json"), "utf8"))).toMatchObject({ event: "PreToolUse" });
+    // None new enough: the message names the first Bun seen, the PATH's.
+    if (noFallbackBun) {
+      rmSync(path.join(install, "bun"));
+      shim(path.join(install, "bun"), "1.3.0");
+      expect(JSON.parse(run(E.start()).stdout).systemMessage).toContain("(found 1.2.0)");
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("the config scanner reads update_plan from the table, dotted, inline and profile forms", async () => {
   expect(scanUpdatePlan("")).toBe("no");
   expect(scanUpdatePlan('model = "x"\n[tools]\nweb = true\n')).toBe("no");
@@ -1733,4 +1762,22 @@ test("input that is not JSON still refuses a guarded tool it can name, and does 
     expect(quiet).toMatchObject({ status: 0, stdout: "" });
     expect(run("not json at all")).toMatchObject({ status: 0, stdout: "" });
   } finally { f.close(); }
+});
+
+test("the lead is told what it is owed once, in its next prompt, and in a blocking Stop reason, never in a subagent's hooks", { timeout: 90000 }, async () => {
+  const f = await freeSpawnLead("owed-real");
+  // A spawn whose name makes a plan item: the lead is owed the line that says so, which only an update_plan result used to carry.
+  f.spawn("c1", "reader_owed");
+  f.start("owed-1", "reader_owed");
+  expect(f.run(E.prompt({ agent_id: "owed-1", prompt: "Go" })).stdout).not.toContain("added plan item");
+  const prompt = contextOf(f.run(E.prompt({ prompt: "Continue" })).stdout);
+  expect(prompt).toContain('added plan item "reader_owed"');
+  expect(contextOf(f.run(E.prompt({ prompt: "Again" })).stdout)).not.toContain("added plan item");
+  // The same line comes with a Stop that blocks first.
+  f.spawn("c2", "reader_stop");
+  f.start("owed-2", "reader_stop");
+  const stop = JSON.parse(f.run(E.stop({ last_assistant_message: "Done for now." })).stdout);
+  expect(stop.decision).toBe("block");
+  expect(stop.reason).toContain('added plan item "reader_stop"');
+  expect(contextOf(f.run(E.prompt({ prompt: "Once more" })).stdout)).not.toContain("added plan item");
 });
