@@ -1072,7 +1072,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const lead = r.leadTeammate;
 		const issue: KataIssue = (await env.kata.show(job, ref, cwd)).issue;
 		// The lead closed it meanwhile: nothing to hand back, and what the delegate marks is returned.
-		if (issue.status === "closed") { if (holding(r, issue)) await returnExited(job, r, ref, cwd, issue); return; }
+		if (issue.status === "closed") { env.patchItem(ref, issue); if (holding(r, issue)) await returnExited(job, r, ref, cwd, issue); return; }
 		const { wrote } = await releaseTeammate(job, ref, cwd, issue, { from: r.teammate, to: lead || undefined, status: "pending" });
 		if (wrote.status === "pending") env.patchItem(ref);
 		if (rebase) env.rebaseHeldClose(job, ref, wrote);
