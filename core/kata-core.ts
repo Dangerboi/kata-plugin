@@ -963,16 +963,14 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	// Take the settle's issue as a plan read would, without another Kata call.
 	// The patch runs in the settle's serial job and needs no queue slot.
 	function patchItem(ref: string, issue?: KataIssue) {
-		try {
-			const parent = state.plan.parent;
-			const task = parent && !state.plan.local && state.plan.tasks.find(t => !t.ticket && sameRef(t.ref, ref));
-			if (issue) {
-				const mapped = parent && planTasks([issue], parent)[0];
-				if (task && mapped) { const { ref, url, at } = task; Object.assign(task, mapped, { ref, url, at }); }
-				if (issue.status === "closed") closeNamed(ref, issue);
-			} else if (task) { task.status = "pending"; task.released = undefined; }
-			redraw();
-		} catch (error) { debug(error); }
+		const parent = state.plan.parent;
+		const task = parent && !state.plan.local && state.plan.tasks.find(t => !t.ticket && sameRef(t.ref, ref));
+		if (issue) {
+			const mapped = parent && planTasks([issue], parent)[0];
+			if (task && mapped) { const { ref, url, at } = task; Object.assign(task, mapped, { ref, url, at }); }
+			if (issue.status === "closed") closeNamed(ref, issue);
+		} else if (task) { task.status = "pending"; task.released = undefined; }
+		redraw();
 	}
 
 	// Whether a closed issue's owner and teammate are this session's; `heldOk`: a teammate that a delegate's keys explain (the lead's return) passes.
