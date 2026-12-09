@@ -27,13 +27,13 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 - dsh's own `todo_write` is checked against the Kata plan before it runs, and an allowed list makes its changes in Kata: new items become issues under the session's automatic parent or the `ref` setting, and started items are claimed. An item is sent `completed` only after its issue is closed in Kata, because dsh items carry no evidence; a list that disagrees with the plan is refused with the Kata command to run instead.
 - Plan state, accepted lists and delegates are kept in dsh's storage domain `kata_dsh`, so a resumed session carries on. A stored record the plugin cannot read is skipped and left in storage, counted in one line at start; it does not stop the plugin.
 - After a lead's context is compacted (dsh's `compaction/end`), its next step carries the plan again; a subagent that holds an issue gets its assignment again. A compaction that failed changes nothing.
-- A session whose end dsh's exit cuts short is finished by the next start, whether or not work is owed. A plugin that loads again while sessions are live leaves them running and takes them up, with their running subagents.
+- A session whose end dsh's exit cuts short is finished by the next start, whether or not work is owed. A plugin that loads again while sessions are live leaves them running and takes them up, with their running subagents; a subagent that ended meanwhile is ended then.
 
 #### Delegates
 
 - The lead's `subagent` calls bind to the plan item or ticket they name, through the child dsh names in its `subagent/catalog` event. The subagent gets its assignment at its first step, its hand-back comes from its `send_message` to the lead or its last answer, and the lead's turn end settles it as on the other hosts.
 - A subagent's Kata command without its teammate and assignment is refused with the exact command to run, since dsh does not let a plugin change a tool's arguments. Identity assignments and `--as` are refused.
-- A subagent's last `send_message` to the lead is its report only when no tool call of its own and no claim of an inbox message came after it. A child the lead continues later binds at once, and the exit its earlier run recorded is taken back.
+- A subagent's last `send_message` to the lead is its report only when no tool call of its own and no claim of an inbox message came after it. A child the lead already tracks and continues later binds at once, and the exit its earlier run recorded is taken back.
 
 #### Inbox and attention
 

@@ -70,6 +70,19 @@ test("a record beside an unreadable one stays the session's own once a later ver
 	expect([...records.keys()]).toEqual([]);
 });
 
+test("a record beside a readable one that this version cannot read is left as it is", async () => {
+	const saved = { directory: "/workspace", accepted: {}, entries: [] };
+	const newer = { directory: 42 };
+	const records = new Map<string, unknown>([["session", saved], ["session-fresh", newer]]);
+	const store = await openLeadStore(facility(records));
+	expect(store.unreadableCount()).toBe(1);
+	await store.put("session", { ...saved, directory: "/changed" });
+	await store.delete("session");
+	expect(records.get("session-fresh")).toEqual(newer);
+	expect(records.get("session")).toEqual(saved);
+	expect(store.leads()).toEqual([]);
+});
+
 test("two dsh processes that share a home keep each other's saved sessions", async () => {
 	const root = mkdtempSync(path.join(process.env.KATA_TEST_ROOT ?? "/tmp", "dsh-storage-"));
 	const opened: { close(): Promise<void> }[] = [];

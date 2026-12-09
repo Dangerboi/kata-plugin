@@ -99,14 +99,16 @@ export async function openLeadStore(storage: Pick<DomainFacility, "open">): Prom
 	const hasBeside = (leadID: string) => table.get(`${leadID}${BESIDE}`) !== undefined;
 	const isBeside = (key: string) => key.endsWith(BESIDE) && key.length > BESIDE.length;
 	const slot = (leadID: string) => hasBeside(leadID) || unreadable(leadID) ? `${leadID}${BESIDE}` : leadID;
+	// A record under the key exists and this version cannot read it: it is left as it is.
+	const closedKey = (key: string) => table.get(key) !== undefined && !readable(key);
 	return {
 		get: leadID => readable(slot(leadID)),
-		put: (leadID, saved) => table.put(slot(leadID), saved),
+		put: (leadID, saved) => closedKey(slot(leadID)) ? Promise.resolve() : table.put(slot(leadID), saved),
 		delete: async leadID => {
 			const had = hasBeside(leadID), key = slot(leadID);
-			if (table.get(key) !== undefined) await table.delete(key);
+			if (table.get(key) !== undefined && !closedKey(key)) await table.delete(key);
 			// The original, once a later version reads it, is the stale state the record beside it replaced; one still unreadable is never deleted.
-			if (had && !unreadable(leadID) && table.get(leadID) !== undefined) await table.delete(leadID);
+			if (had && !closedKey(key) && !unreadable(leadID) && table.get(leadID) !== undefined) await table.delete(leadID);
 		},
 		unreadable,
 		leads: () => {
@@ -114,7 +116,7 @@ export async function openLeadStore(storage: Pick<DomainFacility, "open">): Prom
 			return keys.flatMap(key => isBeside(key) ? (readable(key) ? [key.slice(0, -BESIDE.length)] : [])
 				: keys.includes(`${key}${BESIDE}`) || !readable(key) ? [] : [key]);
 		},
-		unreadableCount: () => [...table.keys()].filter(key => !isBeside(key) && unreadable(key)).length,
+		unreadableCount: () => [...table.keys()].filter(closedKey).length,
 		close: () => domain.close(),
 	};
 }

@@ -244,6 +244,9 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 		/** The plugin is unloaded and loaded again while dsh keeps its agents running: only its own fiber unloads. */
 		async reload() {
 			fiber.state = UNLOADING;
+			// cordis drops a fiber's listeners within a microtask of its unloading: what dsh emits from here on reaches no instance of the plugin.
+			await Promise.resolve();
+			listeners.clear();
 			for (const dispose of disposers.splice(0).reverse()) await dispose();
 			// A rejection the teardown leaves unhandled is reported by the process a moment later: the listeners outlive the disposers.
 			await new Promise(resolve => setTimeout(resolve, 50));

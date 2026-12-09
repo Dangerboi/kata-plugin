@@ -11,7 +11,7 @@ import type { PostToolDecision, PreToolDecision, ToolExecution, ToolExecutionRes
 import type {} from "@deepseek-ai/dsh-storage-domain";
 import type {} from "@deepseek-ai/dsh-subprocess";
 import { NO_JOB } from "./kata-cli";
-import { spawnText, type DelegateOutcome } from "./delegates";
+import { FINAL, spawnText, type DelegateOutcome } from "./delegates";
 import { delegateWhere } from "./kata-toml";
 import { nodePlatform } from "./node-host";
 import { waitAtMost } from "./platform";
@@ -47,7 +47,7 @@ type CreatedPayload = Parameters<Events["agent/created"]>[0];
 // its steps already carry; `woken` takes back the exit of a child that runs again.
 type Child = { local: boolean; lead: Lead; bound: Promise<void>; bind(): void; sent?: string; told?: string; woken?: Promise<void> };
 // A lead's `subagent` call, read against the plan before it ran.
-type Spawn = { text: string; name?: string; description?: string };
+type Spawn = { text: string; name?: string; description?: string; leadId: string };
 
 // Ended leads one start ends again: each end costs several Kata calls, which dsh's start waits behind, and ended records
 // pile up with every session that left work. The rest wait for a later start.
@@ -124,7 +124,9 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		}
 		return lead;
 	}
-	// Whether a fiber above this plugin's is unloading: the process is exiting (dsh-agent asks the same of its own fiber).
+	// Whether a fiber above this plugin's is unloading: the process is exiting (dsh-agent asks the same of its own fiber). The one case this
+	// misreads is a group entry holding this plugin that is disabled while dsh-agent is not in it: the group's fiber unloads, the plugin is
+	// taken for exiting and its leads end although their sessions go on.
 	const unloadingAncestor = () => {
 		let fiber = ctx.fiber.parent.fiber;
 		while (true) {
@@ -292,7 +294,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		}
 		if (exec.name === TOOLS.subagent && role.kind === "lead") {
 			const args = (exec.arguments ?? {}) as Record<string, unknown>;
-			const spawn: Spawn = { text: spawnText({ prompt: str(args.prompt), description: str(args.description), name: str(args.name) }), name: str(args.name), description: str(args.description) };
+			const spawn: Spawn = { text: spawnText({ prompt: str(args.prompt), description: str(args.description), name: str(args.name) }), name: str(args.name), description: str(args.description), leadId: lead.id };
 			await lead.ready();
 			// A spawn Kata could not be asked about is not reserved and still runs; the binding after the call asks Kata again.
 			const refusal = await lead.reserve(exec.callId, spawn.text).catch(error => { report.step("delegate bind")(error); return undefined; });
@@ -427,43 +429,20 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		// A child the lead already tracks (the lead's message continued it, in this process or after a restart) has no spawn call to
 		// wait for: it is bound at once, and the exit its last run recorded is taken back.
 		const continued = lead.child(info.id).record;
-		if (!info.local || continued || catalog.get(lead.id)?.some(entry => entry.childId === info.id)) bind();
+		// A child started with no `subagent` call of the lead in flight (a Workflow's agent, a continued child the lead does not track) has
+		// no spawn call to wait for either.
+		const spawned = [...spawns.values()].some(spawn => spawn.leadId === lead.id);
+		if (!info.local || continued || !spawned || catalog.get(lead.id)?.some(entry => entry.childId === info.id)) bind();
 		if (continued) child.woken = takeBack(lead, info.id);
 		children.set(info.id, child);
-		// A lead that has only just come back may not have its records yet: once they are in, a child it tracks is bound and taken back too.
-		if (!continued && info.local) void recordSoon(lead, info.id).then(found => {
-			if (!found || children.get(info.id) !== child || child.woken) return;
-			child.bind();
-			child.woken = takeBack(lead, info.id);
-		});
 	});
-	// The take-up of each live lead the plugin found when it loaded, until it settles: a subagent's end that arrives meanwhile waits for it.
-	const takingUp = new Map<string, Promise<unknown>>();
 	// The lead's start returns before its records are loaded when the bind is slow; a job queued behind the bind runs after it.
 	const loaded = (lead: Lead) => waitAtMost(lead.core.todo.batch(lead.contextOf(lead.id), async () => undefined), LIMITS.sessionReadyMs, debug, nodePlatform);
-	// Whether the lead tracks the child: its records come in after its bind, which can still be running when the lead has only just come
-	// back, so the answer is waited for a while (the lead's own wait for its start).
-	const recordSoon = async (lead: Lead, childId: string): Promise<boolean> => {
-		await loaded(lead);
-		for (let waited = 0; !lead.child(childId).record && waited < LIMITS.sessionReadyMs && !closed; waited += 100) await new Promise<void>(resolve => nodePlatform.setTimer(resolve, 100));
-		return !!lead.child(childId).record;
-	};
 	const takeBack = (lead: Lead, childId: string) => lead.core.delegates.woken(childId, NO_JOB).catch(report.step("delegate wake"));
 
 	ctx.on("subagent/end", guarded("subagent end", async (info: SubagentRunEndInfo) => {
-		let child = children.get(info.id);
-		if (!child) {
-			// The end of a child of a lead that is being taken up came before the take-up registered it (or the child left the registry
-			// meanwhile): once the lead has its records back, a child it tracks is ended like any other.
-			const up = takingUp.get(info.parentSessionId);
-			if (!up) return;
-			await up.catch(() => undefined);
-			const lead = leads.get(info.parentSessionId);
-			if (!lead) return;
-			child = children.get(info.id);
-			if (!child && await recordSoon(lead, info.id)) { const { bound, bind } = deferred(); bind(); child = { local: true, lead, bound, bind, woken: takeBack(lead, info.id) }; }
-			if (!child) return;
-		}
+		const child = children.get(info.id);
+		if (!child) return;
 		children.delete(info.id);
 		child.bind();
 		// The take-back of an earlier exit, still running, finishes before this run's exit is recorded.
@@ -500,22 +479,32 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 
 	// Sessions already live when the plugin loads (it loaded again after a config edit or a reload, ending its earlier instance's
 	// leads) get no `agent/created`: they come back here as resumes.
-	// Their running subagents too, once the lead is back with its records loaded: each one that has a record is bound already, and what the
-	// earlier instance's end recorded for it (an idle teammate's end, an exit) is taken back.
+	// Their delegates too, compared with what dsh runs now: events that came while the plugin was unloaded reached no instance. Once the
+	// lead is back with its records, each record whose child is live is bound again, with what the earlier instance's end recorded for
+	// it taken back. A record whose child has gone is ended now if it is not exited yet (the saved state brings records back as exited,
+	// aborted, so the lead's turn end hands such an issue back; an end that carried a report lost it).
 	for (const agent of ctx.agents.list()) if (isLead(agent)) {
-		const takenUp = track(created({ agent, source: "resume" }).then(async () => {
+		track(created({ agent, source: "resume" }).then(async () => {
 			const lead = leads.get(agent.id);
 			if (!lead) return;
 			await loaded(lead);
 			if (closed) return;
-			await Promise.all(ctx.agents.list().filter(other => other.session.header.parentSession === agent.id && !children.has(other.id)).map(async other => {
-				if (!await recordSoon(lead, other.id) || closed || children.has(other.id)) return;
-				const { bound, bind } = deferred();
-				bind();
-				children.set(other.id, { local: true, lead, bound, bind, woken: takeBack(lead, other.id) });
-			}));
+			const live = new Set<string>(ctx.agents.list().map(other => other.id));
+			for (const record of lead.delegateRecords()) {
+				if (children.has(record.id)) continue;
+				// A record comes back from the saved state as exited (aborted), and a settle may have handed its issue back already: a
+				// child that is still live is a delegate of the lead all the same, and what can be taken back is taken back.
+				if (live.has(record.id)) {
+					const { bound, bind } = deferred();
+					bind();
+					children.set(record.id, { local: true, lead, bound, bind, woken: takeBack(lead, record.id) });
+					continue;
+				}
+				if (record.exited || FINAL.has(record.state)) continue;
+				if (record.report?.trim()) await lead.core.delegates.apply({ type: "reported", id: record.id, text: record.report }, NO_JOB);
+				if (closed) return;
+				await lead.core.delegates.apply({ type: "exited", id: record.id, outcome: "failed", reason: "its run ended while the plugin was not loaded" }, NO_JOB);
+			}
 		}));
-		takingUp.set(agent.id, takenUp);
-		void takenUp.finally(() => { if (takingUp.get(agent.id) === takenUp) takingUp.delete(agent.id); });
 	}
 }

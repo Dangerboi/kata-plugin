@@ -767,24 +767,28 @@ test("a subagent's last message stays its report when no tool call came after it
 	expect((await commentsOf(qref(task))).join("\n")).toContain("HAND-BACK-MESSAGE");
 });
 
-test("a child the lead continues after a restart binds at once, with no spawn call to wait for", async () => {
+test("a child the lead continues after the lead's exit and resume is not waited for, and runs untracked", async () => {
 	const storage = new Map<string, Map<string, unknown>>();
 	const first = await startLead({ liveInbox: false }, storage);
-	await first.host.callTool(first.id, "todo_write", todos(["Continue after restart", "pending"]));
-	const { childId } = await first.host.spawnSubagent(first.id, { prompt: 'Work "Continue after restart".', description: "Continue after restart", name: "continued" });
+	await first.host.callTool(first.id, "todo_write", todos(["Continue after exit", "pending"]));
+	const [task] = (await planOf(first.id)).children;
+	const { childId } = await first.host.spawnSubagent(first.id, { prompt: 'Work "Continue after exit".', description: "Continue after exit", name: "continued" });
 	await first.host.step(childId!);
-	// The first process stops with the child still running and its issue assigned (a reload leaves the delegates as they are).
-	await first.host.reload();
-	// A new process: the lead resumes with its records, and dsh starts the child again for the lead's message. There is no catalog event for it.
-	const second = dshHost({ cwd, config: { executable: wrapper, liveInbox: false, debugFile: path.join(store.scratch, "dsh-debug.log") }, storage });
+	// The first process exits with the child's issue assigned: the lead's end hands it back to the lead.
+	await first.host.shutdown();
+	hosts.splice(hosts.indexOf(first.host), 1);
+	const second = dshHost({ cwd, config: { executable: wrapper, liveInbox: false }, storage });
 	hosts.push(second);
 	await second.start(dsh);
 	await second.createLead(first.id, "resume");
 	await second.continueChild(first.id, childId!);
 	const started = Date.now();
-	await second.step(childId!);
-	// The step does not wait out the binding (24 s) for a spawn call that never comes.
+	const messages = await second.step(childId!);
+	// The step does not wait out the binding (24 s) for a spawn call that never comes, and carries no assignment: the issue went back
+	// to the lead at the exit, and a settled record of a plain child is not taken up again.
 	expect(Date.now() - started).toBeLessThan(8_000);
+	expect(messages).toEqual([]);
+	expect((await show(qref(task))).issue.status).toBe("open");
 });
 
 test("a lead stopped in the middle of its end is marked as ending before the end runs", async () => {
@@ -1051,23 +1055,37 @@ test("the sweep leaves a session alone that this process resumes", async () => {
 	expect((storage.get("kata_dsh/leads")!.get(id) as { ended?: boolean } | undefined)?.ended).toBeUndefined();
 });
 
-test("a subagent's end that arrives while its lead is being taken up is recorded", async () => {
+test("a subagent that ended while the plugin was unloaded is ended when its lead is taken up", async () => {
 	const storage = new Map<string, Map<string, unknown>>();
 	const first = await startLead({ liveInbox: false }, storage);
-	await first.host.callTool(first.id, "todo_write", todos(["Ends during take-up", "pending"]));
+	await first.host.callTool(first.id, "todo_write", todos(["Ends in the reload gap", "pending"]));
 	const [task] = (await planOf(first.id)).children;
-	const { childId } = await first.host.spawnSubagent(first.id, { prompt: 'Work "Ends during take-up".', description: "Ends during take-up", name: "quick" });
+	const { childId } = await first.host.spawnSubagent(first.id, { prompt: 'Work "Ends in the reload gap".', description: "Ends in the reload gap", name: "gapchild" });
 	await first.host.step(childId!);
 	await first.host.callTool(childId!, "bash", { command: "echo work", description: "work" });
 	await first.host.reload();
+	// The child ends after the old instance unloaded and before the new one loads: no instance hears of it.
+	await first.host.endSubagent(first.id, childId!, "completed", "GAP-REPORT");
 	const second = dshHost({ cwd, config: { executable: wrapper, liveInbox: false }, storage });
 	hosts.push(second);
 	second.live(first.id);
-	second.live(childId!, first.id);
 	await second.start(dsh);
-	// The child ends and leaves dsh's registry before the take-up looks for it.
-	second.dispose(childId!);
-	await second.endSubagent(first.id, childId!, "completed", "QUICK-CHILD-REPORT");
+	expect(await until(() => second.system(first.id).includes("Your todo_write list is mirrored into Kata"))).toBe(true);
+	await pause(1500);
 	await second.turnStopping(first.id);
-	expect((await commentsOf(qref(task))).join("\n")).toContain("QUICK-CHILD-REPORT");
+	expect(await poll(async () => (await commentsOf(qref(task))).join("\n"), text => /gapchild/.test(text), 20_000)).toMatch(/gapchild/);
 }, 60_000);
+
+test("a new child's first step carries its assignment, however early the step comes", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["First step assignment", "pending"]));
+	const childId = `child-${unique()}`;
+	let early: Promise<string[]> | undefined;
+	await host.callTool(id, "subagent", { prompt: 'Work "First step assignment".', description: "First step assignment", name: "early" }, async () => {
+		await host.childStarts(id, childId, "early");
+		// The child's first step comes right at its start, before the lead's call has returned.
+		early = host.step(childId);
+		return { value: { name: "early" }, text: "started" };
+	});
+	expect((await early!).join("\n")).toContain("Your Kata issue is");
+});
