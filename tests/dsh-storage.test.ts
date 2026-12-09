@@ -54,6 +54,22 @@ test("the lead store reads current core entries and skips, without throwing, rec
 	expect(records.has("new")).toBe(false);
 });
 
+test("a record beside an unreadable one stays the session's own once a later version reads the original", async () => {
+	const saved = { directory: "/workspace", accepted: {}, entries: [] };
+	const records = new Map<string, unknown>([["session", { directory: 42 }]]);
+	const store = await openLeadStore(facility(records));
+	await store.put("session", saved);
+	expect(records.has("session-fresh")).toBe(true);
+	// A later version reads the original now.
+	records.set("session", { directory: "/old", accepted: {}, entries: [] });
+	const reopened = await openLeadStore(facility(records));
+	expect(reopened.get("session")).toEqual(saved);
+	expect(reopened.leads()).toEqual(["session"]);
+	// Ending the session removes both: the stale original does not come back as a session.
+	await reopened.delete("session");
+	expect([...records.keys()]).toEqual([]);
+});
+
 test("two dsh processes that share a home keep each other's saved sessions", async () => {
 	const root = mkdtempSync(path.join(process.env.KATA_TEST_ROOT ?? "/tmp", "dsh-storage-"));
 	const opened: { close(): Promise<void> }[] = [];

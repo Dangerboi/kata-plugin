@@ -118,6 +118,11 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 		},
 	};
 
+	// The fiber tree dsh runs the plugin in: the plugin's fiber under the app's root. UNLOADING is cordis's state 5.
+	const UNLOADING = 5;
+	const root: { state: number; parent: { fiber: unknown } } = { state: 2, parent: { fiber: undefined } };
+	root.parent.fiber = root;
+	const fiber = { state: 2, parent: { fiber: root } };
 	const ctx = {
 		on,
 		effect(fn: () => () => unknown) { disposers.push(fn()); },
@@ -132,6 +137,7 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 			},
 		},
 		tools: {},
+		fiber,
 		agents: { list: () => [...agents.values()].filter(live => !gone.has(live.id)) },
 	};
 
@@ -230,13 +236,14 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 			const command = commands.get(name)!;
 			return command.handler({ commandId: brand<CommandInvocation["commandId"]>("c"), agent: agentOf(agentId) as unknown as DshAgent, rawInput, attachments: [], signal: new AbortController().signal } satisfies CommandInvocation);
 		},
-		/** dsh exits: it has disposed its agents when the plugin's teardown runs. */
+		/** dsh exits: the app's root fiber unloads, its children in parallel, and agents are still listed when the plugin's teardown runs. */
 		async shutdown() {
-			for (const id of agents.keys()) gone.add(id);
+			root.state = UNLOADING;
 			await host.reload();
 		},
-		/** The plugin is unloaded and loaded again while dsh keeps its agents running: the teardown runs with them live. */
+		/** The plugin is unloaded and loaded again while dsh keeps its agents running: only its own fiber unloads. */
 		async reload() {
+			fiber.state = UNLOADING;
 			for (const dispose of disposers.splice(0).reverse()) await dispose();
 			// A rejection the teardown leaves unhandled is reported by the process a moment later: the listeners outlive the disposers.
 			await new Promise(resolve => setTimeout(resolve, 50));

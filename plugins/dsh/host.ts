@@ -61,7 +61,7 @@ const isSaved = (value: unknown): value is SavedLead => {
 // It comes back as stored, stays in storage for a later version, and `openLeadStore` skips it. A record that is not valid JSON, or
 // whose version stamp is outside the domain's accepted versions, never reaches `parse`: dsh's JSON backend reads it as absent, so the
 // plugin cannot see it. A later version of the domain must therefore list the versions it still reads in `compatibleVersions`,
-// or the older records are read as absent and overwritten; migrating in `parse` stays non-throwing.
+// or the older records are read as absent and overwritten; migrating in `parse` stays non-throwing. A session whose record could not be read saves in `<id>-fresh`: a later version keeps reading that key as the session's own state, whether or not it can read the original.
 export const DOMAIN = {
 	name: "kata_dsh",
 	version: 1,
@@ -94,15 +94,26 @@ export async function openLeadStore(storage: Pick<DomainFacility, "open">): Prom
 	const table = domain.table("leads") as { get(key: string): unknown; put(key: string, value: unknown): Promise<void>; delete(key: string): Promise<boolean>; keys(): Iterable<string> };
 	const readable = (leadID: string): SavedLead | undefined => { const value = table.get(leadID); return isSaved(value) ? value : undefined; };
 	const unreadable = (leadID: string) => table.get(leadID) !== undefined && !readable(leadID);
-	// The key a session saves under: its own, unless that record exists and cannot be read; then a record beside it.
-	const slot = (leadID: string) => unreadable(leadID) ? `${leadID}${BESIDE}` : leadID;
-	const isBeside = (key: string) => key.endsWith(BESIDE) && unreadable(key.slice(0, -BESIDE.length));
+	// A record beside another is named for it, and belongs to it whether or not a later version can read the original: the session's
+	// state is the one beside it. Its key is `<id>-fresh`.
+	const hasBeside = (leadID: string) => table.get(`${leadID}${BESIDE}`) !== undefined;
+	const isBeside = (key: string) => key.endsWith(BESIDE) && key.length > BESIDE.length;
+	const slot = (leadID: string) => hasBeside(leadID) || unreadable(leadID) ? `${leadID}${BESIDE}` : leadID;
 	return {
 		get: leadID => readable(slot(leadID)),
 		put: (leadID, saved) => table.put(slot(leadID), saved),
-		delete: leadID => table.get(slot(leadID)) === undefined ? Promise.resolve() : table.delete(slot(leadID)),
+		delete: async leadID => {
+			const had = hasBeside(leadID), key = slot(leadID);
+			if (table.get(key) !== undefined) await table.delete(key);
+			// The original, once a later version reads it, is the stale state the record beside it replaced; one still unreadable is never deleted.
+			if (had && !unreadable(leadID) && table.get(leadID) !== undefined) await table.delete(leadID);
+		},
 		unreadable,
-		leads: () => [...table.keys()].flatMap(key => isBeside(key) ? (readable(key) ? [key.slice(0, -BESIDE.length)] : []) : readable(key) ? [key] : []),
+		leads: () => {
+			const keys = [...table.keys()];
+			return keys.flatMap(key => isBeside(key) ? (readable(key) ? [key.slice(0, -BESIDE.length)] : [])
+				: keys.includes(`${key}${BESIDE}`) || !readable(key) ? [] : [key]);
+		},
 		unreadableCount: () => [...table.keys()].filter(key => !isBeside(key) && unreadable(key)).length,
 		close: () => domain.close(),
 	};

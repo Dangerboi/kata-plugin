@@ -52,6 +52,9 @@ type Spawn = { text: string; name?: string; description?: string };
 // Ended leads one start ends again: each end costs several Kata calls, which dsh's start waits behind, and ended records
 // pile up with every session that left work. The rest wait for a later start.
 const SWEEP_LIMIT = 5;
+const SWEEP_DELAY_MS = 2000;
+// `FiberState.UNLOADING` of cordis, a const enum the plugin cannot import at run time.
+const UNLOADING = 5;
 const deferred = () => { let bind!: () => void; const bound = new Promise<void>(resolve => { bind = resolve; }); return { bound, bind }; };
 const str = (value: unknown) => typeof value === "string" && value ? value : undefined;
 
@@ -83,12 +86,16 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 	};
 	ctx.effect(() => async () => {
 		// The sweep's own ends are part of the teardown: it starts them before the store closes.
+		wakeSweep();
 		await sweeping.catch(() => undefined);
 		closed = true;
-		// A lead whose session dsh still runs is left running (the plugin loads again); at an exit dsh has ended its sessions already.
+		// At an exit dsh unloads the fiber that holds this plugin, so an ancestor of it is unloading and every lead ends. When only this
+		// plugin unloads (a config edit, a reload) its ancestors stay active: a lead whose session dsh still runs is left running.
+		// Liveness alone cannot tell the two apart: at an exit dsh detaches an agent only at the end of its own teardown.
+		const exiting = unloadingAncestor();
 		const running = new Set<string>(ctx.agents.list().map(agent => agent.id));
 		for (const lead of leads.values()) {
-			if (!running.has(lead.id)) { endLead(lead); continue; }
+			if (exiting || !running.has(lead.id)) { endLead(lead); continue; }
 			if (endingLeads.has(lead)) continue;
 			endingLeads.add(lead);
 			const suspended = track(lead.suspend().catch(report.step("end")));
@@ -117,6 +124,16 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		}
 		return lead;
 	}
+	// Whether a fiber above this plugin's is unloading: the process is exiting (dsh-agent asks the same of its own fiber).
+	const unloadingAncestor = () => {
+		let fiber = ctx.fiber.parent.fiber;
+		while (true) {
+			if ((fiber.state as number) === UNLOADING) return true;
+			const parent = fiber.parent.fiber;
+			if (parent === fiber) return false;
+			fiber = parent;
+		}
+	};
 	const isLead = (agent: Agent | undefined) => !!agent?.id && !agent.session?.header?.parentSession;
 	type Role = { kind: "lead"; lead: Lead } | { kind: "child"; lead: Lead; child: Child } | { kind: "other" };
 	const roleOf = (id: string | undefined): Role => {
@@ -133,15 +150,21 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 	const live = new Set<string>(ctx.agents.list().map(agent => agent.id));
 	// A session that ended with work left (dsh exited before its end could finish, or Kata was out of reach) is ended again here.
 	// Each start tries the ones tried longest ago first and stamps them, so records that keep failing do not hold back the others.
+	// The sweep waits for the first session of this process to start (a resume by `--session-id` must not find its session ended), and
+	// for no longer than SWEEP_DELAY_MS or the plugin's teardown.
+	let wakeSweep = () => {};
+	const sweepGo = new Promise<void>(resolve => { wakeSweep = resolve; });
+	const seen = new Set<string>();
 	const sweeping = track((async () => {
-		const due = store.leads().filter(id => { const saved = store.get(id); return !live.has(id) && !!saved && (saved.ending || (saved.ended && owes(savedSnapshot(saved.entries, NAMESPACE)))); })
+		await Promise.race([sweepGo, new Promise(resolve => nodePlatform.setTimer(() => resolve(undefined), SWEEP_DELAY_MS))]);
+		const due = store.leads().filter(id => { const saved = store.get(id); return !live.has(id) && !seen.has(id) && !!saved && (saved.ending || (saved.ended && owes(savedSnapshot(saved.entries, NAMESPACE)))); })
 			.sort((a, b) => (store.get(a)!.swept ?? 0) - (store.get(b)!.swept ?? 0)).slice(0, SWEEP_LIMIT);
 		for (const id of due) {
 			const saved = store.get(id);
 			if (!saved) continue;
 			await store.put(id, { ...saved, swept: Date.now() });
 			// A session that started again meanwhile is not an ended one.
-			if (leads.has(id)) continue;
+			if (leads.has(id) || seen.has(id)) continue;
 			endLead(leadFor(id, saved.directory, false));
 		}
 	})().catch(report.step("sweep")));
@@ -160,6 +183,8 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 	// A lead starts (`startup`), comes back (`resume`), or was running when this plugin loaded (taken up as a resume).
 	const created = guarded("session start", async ({ agent, source }: CreatedPayload): Promise<undefined> => {
 		if (!isLead(agent) || closed) return;
+		seen.add(agent.id);
+		wakeSweep();
 		agents.set(agent.id, agent);
 		// A resume waits for the end of the same session, which saved the state it comes back to; no other end holds it up.
 		if (source === "resume") await endingBy.get(agent.id)?.catch(() => undefined);
@@ -405,12 +430,40 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		if (!info.local || continued || catalog.get(lead.id)?.some(entry => entry.childId === info.id)) bind();
 		if (continued) child.woken = takeBack(lead, info.id);
 		children.set(info.id, child);
+		// A lead that has only just come back may not have its records yet: once they are in, a child it tracks is bound and taken back too.
+		if (!continued && info.local) void recordSoon(lead, info.id).then(found => {
+			if (!found || children.get(info.id) !== child || child.woken) return;
+			child.bind();
+			child.woken = takeBack(lead, info.id);
+		});
 	});
+	// The take-up of each live lead the plugin found when it loaded, until it settles: a subagent's end that arrives meanwhile waits for it.
+	const takingUp = new Map<string, Promise<unknown>>();
+	// The lead's start returns before its records are loaded when the bind is slow; a job queued behind the bind runs after it.
+	const loaded = (lead: Lead) => waitAtMost(lead.core.todo.batch(lead.contextOf(lead.id), async () => undefined), LIMITS.sessionReadyMs, debug, nodePlatform);
+	// Whether the lead tracks the child: its records come in after its bind, which can still be running when the lead has only just come
+	// back, so the answer is waited for a while (the lead's own wait for its start).
+	const recordSoon = async (lead: Lead, childId: string): Promise<boolean> => {
+		await loaded(lead);
+		for (let waited = 0; !lead.child(childId).record && waited < LIMITS.sessionReadyMs && !closed; waited += 100) await new Promise<void>(resolve => nodePlatform.setTimer(resolve, 100));
+		return !!lead.child(childId).record;
+	};
 	const takeBack = (lead: Lead, childId: string) => lead.core.delegates.woken(childId, NO_JOB).catch(report.step("delegate wake"));
 
 	ctx.on("subagent/end", guarded("subagent end", async (info: SubagentRunEndInfo) => {
-		const child = children.get(info.id);
-		if (!child) return;
+		let child = children.get(info.id);
+		if (!child) {
+			// The end of a child of a lead that is being taken up came before the take-up registered it (or the child left the registry
+			// meanwhile): once the lead has its records back, a child it tracks is ended like any other.
+			const up = takingUp.get(info.parentSessionId);
+			if (!up) return;
+			await up.catch(() => undefined);
+			const lead = leads.get(info.parentSessionId);
+			if (!lead) return;
+			child = children.get(info.id);
+			if (!child && await recordSoon(lead, info.id)) { const { bound, bind } = deferred(); bind(); child = { local: true, lead, bound, bind, woken: takeBack(lead, info.id) }; }
+			if (!child) return;
+		}
 		children.delete(info.id);
 		child.bind();
 		// The take-back of an earlier exit, still running, finishes before this run's exit is recorded.
@@ -450,17 +503,19 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 	// Their running subagents too, once the lead is back with its records loaded: each one that has a record is bound already, and what the
 	// earlier instance's end recorded for it (an idle teammate's end, an exit) is taken back.
 	for (const agent of ctx.agents.list()) if (isLead(agent)) {
-		track(created({ agent, source: "resume" }).then(async () => {
+		const takenUp = track(created({ agent, source: "resume" }).then(async () => {
 			const lead = leads.get(agent.id);
 			if (!lead) return;
-			// The lead's start returns before its records are loaded when the bind is slow; a job queued behind the bind runs after it.
-			await waitAtMost(lead.core.todo.batch(lead.contextOf(lead.id), async () => undefined), LIMITS.sessionReadyMs, debug, nodePlatform);
-			for (const other of ctx.agents.list()) {
-				if (other.session.header.parentSession !== agent.id || children.has(other.id) || !lead.child(other.id).record) continue;
+			await loaded(lead);
+			if (closed) return;
+			await Promise.all(ctx.agents.list().filter(other => other.session.header.parentSession === agent.id && !children.has(other.id)).map(async other => {
+				if (!await recordSoon(lead, other.id) || closed || children.has(other.id)) return;
 				const { bound, bind } = deferred();
 				bind();
 				children.set(other.id, { local: true, lead, bound, bind, woken: takeBack(lead, other.id) });
-			}
+			}));
 		}));
+		takingUp.set(agent.id, takenUp);
+		void takenUp.finally(() => { if (takingUp.get(agent.id) === takenUp) takingUp.delete(agent.id); });
 	}
 }
