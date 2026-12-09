@@ -565,7 +565,7 @@ const FIXTURE_INPUT: [fixture: string, schema: string][] = [
 test("every recorded Codex payload matches Codex's input schema for its event", () => {
   for (const [fixture, schema] of FIXTURE_INPUT) expect(validate(schemaOf(schema), payload(fixture)), fixture).toEqual([]);
   const rollout = JSON.parse(readFileSync(fixturePath("child-rollout.jsonl"), "utf8").split("\n")[0]!);
-  expect(rollout.payload.source.subagent.thread_spawn.agent_path).toBe("/root/codextest_ad5n");
+  expect(rollout.payload.agent_path).toBe("/root/codextest_ad5n");
 });
 
 test("Codex's output schema rejects hookSpecificOutput on a Stop and an unknown field anywhere", () => {
