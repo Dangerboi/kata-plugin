@@ -373,7 +373,7 @@ test("a stored record the plugin cannot read is skipped and counted, and the rea
 	await host.shutdown();
 	const records = storage.get("kata_dsh/leads")!;
 	const future = { directory: cwd, accepted: {}, entries: [{ type: "custom", customType: "io.kata.dsh.state", data: { version: 2, sessionId: "future" } }], ended: true };
-	records.set("garbage", "not a record");
+	records.set("garbage", { directory: 7 });
 	records.set("future", future);
 	// A record in the readable shape with fields this version does not know is still readable.
 	records.set("extra", { directory: cwd, accepted: {}, entries: [], futureField: 1 });
@@ -388,7 +388,7 @@ test("a stored record the plugin cannot read is skipped and counted, and the rea
 	expect((await again.callTool(id, "todo_write", todos(["Survive a bad neighbour", "in_progress"]))).denied).toBeUndefined();
 	await again.shutdown();
 	// The records stay in storage as they were: a later version that can read them still can, and the restart pass did not end them.
-	expect(records.get("garbage")).toBe("not a record");
+	expect(records.get("garbage")).toEqual({ directory: 7 });
 	expect(records.get("future")).toEqual(future);
 	expect(records.get("no-accepted")).toEqual({ directory: cwd, entries: [] });
 });
@@ -787,7 +787,7 @@ test("a child the lead continues after a restart binds at once, with no spawn ca
 	expect(assignment).toContain("Your Kata issue is");
 });
 
-test("a lead stopped in the middle of its end is saved as ended before the end runs", async () => {
+test("a lead stopped in the middle of its end is marked as ending before the end runs", async () => {
 	const kataSlow = slowKata("end-order", 0.7);
 	const storage = new Map<string, Map<string, unknown>>();
 	const { host, id } = await startLead({ executable: kataSlow.executable, liveInbox: false }, storage);
@@ -795,7 +795,7 @@ test("a lead stopped in the middle of its end is saved as ended before the end r
 	kataSlow.slow();
 	host.dispose(id);
 	// The end's Kata calls each take 0.7 s: the mark is there long before the first returns.
-	expect(await until(() => (storage.get("kata_dsh/leads")!.get(id) as { ended?: boolean } | undefined)?.ended === true, 400)).toBe(true);
+	expect(await until(() => (storage.get("kata_dsh/leads")!.get(id) as { ending?: boolean } | undefined)?.ending === true, 400)).toBe(true);
 	kataSlow.fast();
 });
 
@@ -814,6 +814,9 @@ test("a session's own unreadable record is neither overwritten nor deleted", asy
 	await host.shutdown();
 	hosts.splice(hosts.indexOf(host), 1);
 	expect(storage.get("kata_dsh/leads")!.get(id)).toEqual(garbage);
+	// What the session saved went beside it, so the new plan's state is not lost.
+	const beside = storage.get("kata_dsh/leads")!.get(`${id}-fresh`) as { accepted: Record<string, string[]> };
+	expect(beside.accepted[id]).toEqual(["Plan beside a bad record"]);
 });
 
 test("records that keep failing do not hold back the ended sessions behind them", async () => {
@@ -935,8 +938,8 @@ test("a plugin that loads again under live sessions takes them up and does not e
 	const storage = new Map<string, Map<string, unknown>>();
 	const first = await startLead({ liveInbox: false }, storage);
 	await first.host.callTool(first.id, "todo_write", todos(["Keep going across a reload", "pending"]));
-	// The earlier instance goes: it ends its leads. dsh keeps the session running and sends the new instance no `agent/created`.
-	await first.host.shutdown();
+	// The earlier instance goes. dsh keeps the session running and sends the new instance no `agent/created`.
+	await first.host.reload();
 	const second = dshHost({ cwd, config: { executable: wrapper, liveInbox: false }, storage });
 	hosts.push(second);
 	second.live(first.id);
@@ -949,3 +952,67 @@ test("a plugin that loads again under live sessions takes them up and does not e
 	// The sweep left the live session alone: its plan's parent is still open.
 	expect(parent.status).toBe("open");
 });
+
+test("a session killed in the audit of an end, with every item closed, is swept and its parent closed", async () => {
+	const storage = new Map<string, Map<string, unknown>>();
+	const { host, id } = await startLead({ liveInbox: false }, storage);
+	await host.callTool(id, "todo_write", todos(["Closed before the kill", "pending"]));
+	const { parent, children } = await planOf(id);
+	await close(qref(children[0]));
+	await host.callTool(id, "todo_write", todos(["Closed before the kill", "completed"]));
+	// What dsh's storage held when the process died: the lead's saves, and the mark of an end that started.
+	const record = { ...structuredClone(storage.get("kata_dsh/leads")!.get(id) as object), ending: true };
+	host.dispose(id);
+	await host.shutdown();
+	hosts.splice(hosts.indexOf(host), 1);
+	expect((await show(qref(parent))).issue.status).toBe("closed");
+	await kata(["reopen", qref(parent), "--json"]);
+	const next = dshHost({ cwd, config: { executable: wrapper, contract: false, liveInbox: false }, storage: new Map([["kata_dsh/leads", new Map<string, unknown>([[id, record]])]]) });
+	hosts.push(next);
+	await next.start(dsh);
+	expect(await poll(async () => (await show(qref(parent))).issue.status, status => status === "closed", 15_000)).toBe("closed");
+}, 60_000);
+
+test("a subagent's message is not its report after a call dsh refused", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Refused call after message", "pending"]));
+	const [task] = (await planOf(id)).children;
+	const { childId } = await host.spawnSubagent(id, { prompt: 'Work "Refused call after message".', description: "Refused call after message", name: "refused" });
+	await host.step(childId!);
+	await host.callTool(childId!, "bash", { command: "echo first", description: "first" });
+	await host.callTool(childId!, "send_message", { agent: "lead", message: "MESSAGE-BEFORE-REFUSED-CALL" });
+	host.setPreDecision("deny");
+	await host.callTool(childId!, "bash", { command: "echo refused", description: "refused" });
+	host.setPreDecision("allow");
+	await host.endSubagent(id, childId!, "completed", "ANSWER-AFTER-REFUSED-CALL");
+	await host.turnStopping(id);
+	const comments = (await commentsOf(qref(task))).join("\n");
+	expect(comments).toContain("ANSWER-AFTER-REFUSED-CALL");
+	expect(comments).not.toContain("MESSAGE-BEFORE-REFUSED-CALL");
+});
+
+test("a plugin that loads again takes up the running subagents of a live lead", async () => {
+	const storage = new Map<string, Map<string, unknown>>();
+	const first = await startLead({ liveInbox: false }, storage);
+	await first.host.callTool(first.id, "todo_write", todos(["Child runs across a reload", "pending"]));
+	const [task] = (await planOf(first.id)).children;
+	const { childId } = await first.host.spawnSubagent(first.id, { prompt: 'Work "Child runs across a reload".', description: "Child runs across a reload", name: "survivor" });
+	await first.host.step(childId!);
+	// The earlier instance goes; dsh keeps both sessions running.
+	await first.host.reload();
+	const second = dshHost({ cwd, config: { executable: wrapper, liveInbox: false }, storage });
+	hosts.push(second);
+	second.live(first.id);
+	second.live(childId!, first.id);
+	await second.start(dsh);
+	expect(await until(() => second.system(first.id).includes("Your todo_write list is mirrored into Kata"))).toBe(true);
+	// Its Kata commands still carry its teammate: the call is refused with the exact command, as before the reload.
+	const command = `kata comment ${qref(task)} --body ${quote("progress")}`;
+	// The child is taken up once its lead is back; until then its calls are not the plugin's.
+	const refused = await poll(() => second.callTool(childId!, "bash", { command, description: "comment" }), run => run.denied !== undefined, 15_000);
+	expect(refused.denied).toContain("Run Kata as your teammate, with this exact command instead:");
+	// Its end is recorded: its report reaches the issue.
+	await second.endSubagent(first.id, childId!, "completed", "SURVIVOR-REPORT");
+	await second.turnStopping(first.id);
+	expect((await commentsOf(qref(task))).join("\n")).toContain("SURVIVOR-REPORT");
+}, 60_000);

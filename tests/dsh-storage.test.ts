@@ -1,12 +1,14 @@
 import { expect, test } from "bun:test";
 import { resolveSettings } from "../plugins/dsh/settings";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { JsonStorageBackend } from "@deepseek-ai/dsh-storage-json";
 import { descriptorOf, type DomainSpec } from "@deepseek-ai/dsh-storage-domain";
 import { DOMAIN, openLeadStore } from "../plugins/dsh/host";
 
-// A storage facility over a map, parsing every record the way dsh does when it opens a domain.
+// A storage facility over a map, parsing every record the way dsh does when it opens a domain. The `per-record` JSON backend hands
+// `parse` only the records it can read as documents of an accepted version: a file that is not valid JSON, or carries another version
+// stamp, reads as absent and never appears here (the test after this one runs the real backend).
 const facility = (records: Map<string, unknown>) => ({
 	async open(spec: any) {
 		for (const raw of records.values()) spec.tables.leads.valueSchema.parse(raw);
@@ -26,20 +28,25 @@ test("the lead store reads current core entries and skips, without throwing, rec
 		future.entries[index].data.version = 2;
 		records.set(`future-${index}`, future);
 	}
-	records.set("garbage", 42);
+	records.set("garbage", { directory: 42 });
 	// Opening parses every record, and no record fails the open.
 	const store = await openLeadStore(facility(records));
 	expect(store.leads()).toEqual(["current"]);
 	expect(store.get("current")).toEqual(saved);
 	expect(store.get("future-0")).toBeUndefined();
 	expect(store.unreadableCount()).toBe(3);
-	// An unreadable record is left as it was: not overwritten by a save of the session that owns it, and not deleted by its end.
+	// An unreadable record is left as it was. What its session saves goes beside it under a key of its own, and reads back under the
+	// session's id; deleting the session deletes only that.
 	expect(store.unreadable("garbage")).toBe(true);
 	await store.put("garbage", saved);
+	expect(records.get("garbage")).toEqual({ directory: 42 });
+	expect(records.get("garbage-fresh")).toEqual(saved);
+	expect(store.get("garbage")).toEqual(saved);
+	expect(store.leads().sort()).toEqual(["current", "garbage"]);
 	await store.delete("garbage");
-	expect(records.get("garbage")).toBe(42);
-	await store.put("future-0", saved);
-	expect(records.get("future-0")).not.toEqual(saved);
+	expect(records.has("garbage-fresh")).toBe(false);
+	expect(records.get("garbage")).toEqual({ directory: 42 });
+	expect(store.unreadableCount()).toBe(3);
 	// A readable one is saved and deleted as usual.
 	await store.put("new", saved);
 	expect(store.get("new")).toEqual(saved);
@@ -59,6 +66,9 @@ test("two dsh processes that share a home keep each other's saved sessions", asy
 		await second.putRecord("leads", "session-second", saved);
 		const reader = await unit();
 		expect(Object.keys((await reader.loadAll()).tables.leads ?? {}).sort()).toEqual(["session-first", "session-second"]);
+		// A record file that is not valid JSON reads as absent: the plugin never sees it, so it cannot count or keep it.
+		writeFileSync(path.join(root, "kata_dsh", "leads", "session-corrupt.json"), "{ not json");
+		expect(Object.keys((await (await unit()).loadAll()).tables.leads ?? {}).sort()).toEqual(["session-first", "session-second"]);
 	} finally {
 		for (const handle of opened.reverse()) await handle.close().catch(() => undefined);
 		rmSync(root, { recursive: true, force: true });

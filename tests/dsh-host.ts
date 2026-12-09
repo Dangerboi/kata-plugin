@@ -55,7 +55,7 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 	const errors: unknown[] = [];
 	const followups: { agent: string; message: UserMessage }[] = [];
 	const steers: { agent: string; message: UserMessage }[] = [];
-	let preDecision: "allow" | "ask" = "allow";
+	let preDecision: "allow" | "ask" | "deny" = "allow";
 	// What dsh's approval seam answers an `ask` decision with.
 	let approval: "allowed" | "denied" = "allowed";
 	// What the process reports no one handled: dsh treats an orphaned rejection as a fatal load failure, so a plugin that leaks one
@@ -144,7 +144,9 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 
 	async function callTool(agentId: string, name: string, args: unknown, body?: ToolBody): Promise<ToolRun> {
 		const exec = { callId: `call_${++calls}`, rootCallId: `call_${calls}`, name, arguments: Object.freeze(structuredClone(args)), agent: agentOf(agentId) };
-		const decision: PreToolDecision = await waterfall("tools/pre-execute", [exec], async () => ({ kind: preDecision }) satisfies PreToolDecision);
+		// The model's call is in the session log before any plugin sees it.
+		await emit("session/event", { id: agentId }, { type: "tool/call", seq: sessionEvents.length, time: Date.now(), data: { callId: exec.callId, name } });
+		const decision: PreToolDecision = await waterfall("tools/pre-execute", [exec], async () => (preDecision === "deny" ? { kind: "deny", reason: "dsh refused this call" } : { kind: preDecision }) satisfies PreToolDecision);
 		// A refusal, whoever made it, never reaches `tools/post-execute`; every outcome reaches `tools/result`.
 		const refused = decision.kind === "deny" ? decision.reason : decision.kind === "ask" && approval === "denied" ? "The user denied this call." : undefined;
 		if (refused !== undefined) {
@@ -175,10 +177,10 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 
 	const host = {
 		ctx, sections, commands, storage, sessionEvents, todoWrites, errors, followups, steers,
-		setPreDecision(value: "allow" | "ask") { preDecision = value; },
+		setPreDecision(value: "allow" | "ask" | "deny") { preDecision = value; },
 		setApproval(value: "allowed" | "denied") { approval = value; },
 		/** A session that is live in dsh before the plugin loads: no `agent/created` reaches the plugin for it. */
-		live(id: string) { agent(id); },
+		live(id: string, parent?: string) { agent(id, parent); },
 		async start(plugin: { apply(ctx: Context, config: Record<string, unknown> | undefined): unknown }) {
 			process.on("unhandledRejection", orphan);
 			process.on("uncaughtException", orphan);
@@ -228,7 +230,13 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 			const command = commands.get(name)!;
 			return command.handler({ commandId: brand<CommandInvocation["commandId"]>("c"), agent: agentOf(agentId) as unknown as DshAgent, rawInput, attachments: [], signal: new AbortController().signal } satisfies CommandInvocation);
 		},
+		/** dsh exits: it has disposed its agents when the plugin's teardown runs. */
 		async shutdown() {
+			for (const id of agents.keys()) gone.add(id);
+			await host.reload();
+		},
+		/** The plugin is unloaded and loaded again while dsh keeps its agents running: the teardown runs with them live. */
+		async reload() {
 			for (const dispose of disposers.splice(0).reverse()) await dispose();
 			// A rejection the teardown leaves unhandled is reported by the process a moment later: the listeners outlive the disposers.
 			await new Promise(resolve => setTimeout(resolve, 50));

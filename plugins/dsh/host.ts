@@ -45,7 +45,7 @@ export function createKataExec(subprocess: Subprocess, settings: Settings): Kata
 
 // What the adapter saves per lead session: the core's entries, the folder they belong to, the contents of the last list Kata
 // accepted from each session that plans (the lead, a delegate under its issue), and whether the session ended with work left.
-export type SavedLead = { directory: string; entries: SavedEntry[]; accepted: Record<string, string[]>; ended?: true; /** When the startup sweep last tried to end this record: the sweep takes the longest-untried first. */ swept?: number };
+export type SavedLead = { directory: string; entries: SavedEntry[]; accepted: Record<string, string[]>; ended?: true; /** The session's end started and has not finished: a start that finds it finishes the end (the automatic parent's close is no pending work of its own). */ ending?: true; /** When the startup sweep last tried to end this record: the sweep takes the longest-untried first. */ swept?: number };
 
 const isSaved = (value: unknown): value is SavedLead => {
 	const saved = value as Partial<SavedLead> | null;
@@ -57,9 +57,11 @@ const isSaved = (value: unknown): value is SavedLead => {
 };
 // The domain dsh validates every stored record against at open (`defineDomain`'s shape: dsh reads only a table schema's `parse`).
 // Version 1 is the first that stored anything. `parse` never throws: dsh parses every stored record when the domain opens, and a
-// record that cannot be read (corrupt, or saved in a newer shape after a downgrade) must not stop the plugin. It comes back as
-// stored, so it stays in storage for a later version that can read it, and `openLeadStore` skips it. A later version of the domain
-// migrates in `parse` the same way: never throwing.
+// record dsh reads but whose shape this version cannot parse (an older or newer shape of the plugin's own) must not stop the plugin.
+// It comes back as stored, stays in storage for a later version, and `openLeadStore` skips it. A record that is not valid JSON, or
+// whose version stamp is outside the domain's accepted versions, never reaches `parse`: dsh's JSON backend reads it as absent, so the
+// plugin cannot see it. A later version of the domain must therefore list the versions it still reads in `compatibleVersions`,
+// or the older records are read as absent and overwritten; migrating in `parse` stays non-throwing.
 export const DOMAIN = {
 	name: "kata_dsh",
 	version: 1,
@@ -74,7 +76,8 @@ export const DOMAIN = {
 export interface LeadStore {
 	// The saved session, when its record can be read.
 	get(leadID: string): SavedLead | undefined;
-	// A record this version cannot read stays in storage for a later version that can: it is never overwritten or deleted.
+	// A record this version cannot read stays in storage for a later version that can: it is never overwritten or deleted. What that
+	// session saves goes in a record of its own beside it (see `slot`).
 	put(leadID: string, saved: SavedLead): Promise<void>;
 	delete(leadID: string): Promise<unknown>;
 	// Whether a record exists under the id and cannot be read.
@@ -91,16 +94,20 @@ export async function openLeadStore(storage: Pick<DomainFacility, "open">): Prom
 	const table = domain.table("leads") as { get(key: string): unknown; put(key: string, value: unknown): Promise<void>; delete(key: string): Promise<boolean>; keys(): Iterable<string> };
 	const readable = (leadID: string): SavedLead | undefined => { const value = table.get(leadID); return isSaved(value) ? value : undefined; };
 	const unreadable = (leadID: string) => table.get(leadID) !== undefined && !readable(leadID);
+	// The key a session saves under: its own, unless that record exists and cannot be read; then a record beside it.
+	const slot = (leadID: string) => unreadable(leadID) ? `${leadID}${BESIDE}` : leadID;
+	const isBeside = (key: string) => key.endsWith(BESIDE) && unreadable(key.slice(0, -BESIDE.length));
 	return {
-		get: readable,
-		put: (leadID, saved) => unreadable(leadID) ? Promise.resolve() : table.put(leadID, saved),
-		delete: leadID => table.get(leadID) === undefined || unreadable(leadID) ? Promise.resolve() : table.delete(leadID),
+		get: leadID => readable(slot(leadID)),
+		put: (leadID, saved) => table.put(slot(leadID), saved),
+		delete: leadID => table.get(slot(leadID)) === undefined ? Promise.resolve() : table.delete(slot(leadID)),
 		unreadable,
-		leads: () => [...table.keys()].filter(leadID => readable(leadID)),
-		unreadableCount: () => [...table.keys()].filter(unreadable).length,
+		leads: () => [...table.keys()].flatMap(key => isBeside(key) ? (readable(key) ? [key.slice(0, -BESIDE.length)] : []) : readable(key) ? [key] : []),
+		unreadableCount: () => [...table.keys()].filter(key => !isBeside(key) && unreadable(key)).length,
 		close: () => domain.close(),
 	};
 }
+const BESIDE = "-fresh";
 
 // A message the plugin adds to a step (`agent/pre-step`) or a result (`additionalContexts`): a dsh `UserMessage`, with the id
 // dsh's own `createUserMessage` would give it and a source kind of its own, which the plugin declares in dsh-llm's `MessageSourceMap`.

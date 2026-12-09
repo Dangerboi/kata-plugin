@@ -21,7 +21,7 @@ export const WORDING: ToolWording = {
 // tool cannot carry. It goes into the system prompt with the Kata contract. A subagent's list plans under the issue it was assigned.
 export const todoRules = (lead: boolean) => [
 	lead
-		? "Your todo_write list is mirrored into Kata: each item is a Kata issue under one parent issue. With no KATA_REF, that is the session's parent, or a new one the first list makes; when dsh was started with KATA_REF, KATA_REF wins and the list plans under that issue."
+		? "Your todo_write list is mirrored into Kata: each item is a Kata issue under one parent issue. With no KATA_REF, that is the session's parent, or a new one the first list makes; when the session has KATA_REF (set in dsh's environment or by the plugin's `ref` option), KATA_REF wins and the list plans under that issue."
 		: "Your todo_write list is mirrored into Kata: each item is a Kata issue under the issue you were assigned.",
 	`- Close before completed: run ${closeCommand("<ref>")}, then send the item completed (refused while its issue is open).${lead ? " A subagent closes the item you delegated to it." : ""}`,
 	`- To drop an item, run ${wontfixCommand("<ref>")}, then send the list without it.`,

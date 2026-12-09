@@ -57,6 +57,10 @@ export interface Lead extends Planner {
 	// The session went away (`agent/disposed`): it ends as a session that may be resumed. What the core must keep stays saved,
 	// flagged as ended; with nothing left to keep its record is removed.
 	end(): Promise<void>;
+	// The plugin is going away while dsh keeps the session running (it loads again after a config edit or a reload): the session is
+	// not ended, so its delegates and its plan carry on in the next instance, which takes it up as a resume. It is marked as ending, so
+	// a start that finds no taker (dsh exited too) ends it.
+	suspend(): Promise<void>;
 	// The session came back (`agent/created` with `source: resume`): it is no ended session any more.
 	revive(): Promise<void>;
 }
@@ -170,11 +174,12 @@ export function createLead(deps: LeadDeps): Lead {
 			releaseAll();
 			await bound;
 			try {
-				// Saved as ended before the end runs: dsh exiting (or Kata going away) in the middle leaves a record the next start's sweep finishes.
-				if (!saved.ended) { saved.ended = true; await persist().catch(report.step("store")); }
+				// Marked as ending before the end runs: dsh exiting (or Kata going away) in the middle, the audit of a plan with every item
+				// closed included, leaves a record the next start's sweep finishes.
+				if (!saved.ending) { saved.ending = true; await persist().catch(report.step("store")); }
 				const keep = await core.session.end(ctx, { resumable: true });
 				await log.settled();
-				if (keep) await persist();
+				if (keep) { saved.ended = true; delete saved.ending; await persist(); }
 				else await store.delete(id);
 			} finally {
 				// Kept or not, this lead is done, even when a save failed: a resume, like the next start's sweep, builds a fresh one that starts its session.
@@ -183,9 +188,23 @@ export function createLead(deps: LeadDeps): Lead {
 				deps.forget();
 			}
 		},
+		async suspend() {
+			releaseAll();
+			await bound;
+			try {
+				if (!saved.ending) { saved.ending = true; await persist().catch(report.step("store")); }
+				await core.session.shutdown(ctx, { kind: "reload", quiet: true });
+				await log.settled();
+			} finally {
+				gone = true;
+				log.freeze();
+				deps.forget();
+			}
+		},
 		async revive() {
-			if (!saved.ended) return;
+			if (!saved.ended && !saved.ending) return;
 			delete saved.ended;
+			delete saved.ending;
 			await persist();
 		},
 	};
