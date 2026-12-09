@@ -11828,7 +11828,7 @@ var todoRules = () => [
 `);
 
 // hook.ts
-var PLUGIN_VERSION = "0.1.0";
+var PLUGIN_VERSION = "0.2.0";
 var NAMESPACE = "antigravity";
 var HOOK_LIMITS = { budgetMs: 20000 };
 var LOCK_WAIT_MS = 16000;
