@@ -2394,7 +2394,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		await settlement.close(job, [...args, ...guard], request.cwd);
 		closedCount++;
 		await tidyAfterClose(job, ref, request.cwd, afterClose(decision, "done")).catch(debug);
-		if (state.plan.tasks.some(t => t.ref === ref)) await load(job, state.plan.workspace).catch(debug);
+		if (state.plan.tasks.some(t => t.ref === ref || t.ticket === ref)) await load(job, state.plan.workspace).catch(debug);
 	}
 
 	async function performTask(job: Job, pending: TaskClose) {
