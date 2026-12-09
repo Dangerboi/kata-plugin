@@ -252,7 +252,8 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 			const { sections } = await lead.core.session.beforePrompt(lead.contextOf(lead.id), { contract: settings.contract, inbox: true, plan });
 			// The contract goes into the system prompt dsh assembles for the next step, not into this message.
 			if (sections.contract) contracts.set(lead.id, sections.contract);
-			planTold.add(lead.id);
+			// A plan the core left out (its read failed or ran out) was not sent: the next step asks again. A lead with no plan has none to send.
+			if (sections.todo) planTold.add(lead.id);
 			// The core hands back the plan it holds whether or not it was asked to read it: it is sent only when the lead has not been told.
 			const text = [sections.inbox, plan ? sections.todo : undefined].filter(Boolean).join("\n\n");
 			return text ? kataMessage(text, "Kata inbox and plan") : undefined;

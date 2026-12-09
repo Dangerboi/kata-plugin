@@ -47,7 +47,7 @@
 
 #### Display
 
-- Say Kata's warnings (Kata unreachable, a todo change Kata did not take or refused, an unreadable contract, a personal inbox address) once, in a `systemMessage` of the lead's next hook.
+- Say Kata's warnings (Kata unreachable, a todo change Kata did not take or refused, a personal inbox address) once, in a `systemMessage` of the lead's next hook.
 
 #### Status
 

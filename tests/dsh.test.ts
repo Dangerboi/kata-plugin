@@ -639,6 +639,20 @@ test("a lead told its plan is told it again after its context is compacted, and 
 	expect((await host.step(id)).join("\n")).not.toContain("Remember this plan");
 });
 
+test("a plan Kata was too slow to give is sent at the next step, not counted as told", async () => {
+	const kataSlow = slowKata("plan-slow", 0.7);
+	const { host, id } = await startLead({ executable: kataSlow.executable, liveInbox: false });
+	await host.callTool(id, "todo_write", todos(["Slow plan item", "pending"]));
+	await host.spawnSubagent(id, { prompt: 'Work the plan item "Slow plan item".', description: "Slow plan item", name: "slowpoke" });
+	kataSlow.slow();
+	expect((await host.step(id)).join("\n")).not.toContain("Slow plan item");
+	kataSlow.fast();
+	// The step that gave up leaves its read running behind the slow Kata; the next step reads once it is done.
+	await new Promise(done => setTimeout(done, 3_000));
+	expect((await host.step(id)).join("\n")).toContain("Slow plan item");
+	expect((await host.step(id)).join("\n")).not.toContain("Slow plan item");
+});
+
 test("a compaction that failed re-sends nothing", async () => {
 	const { host, id } = await startLead();
 	await host.callTool(id, "todo_write", todos(["Keep this plan", "pending"]));
