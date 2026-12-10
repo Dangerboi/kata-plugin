@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { itemTicket, type Status, type Task } from "../core/model";
 import { TODO_WORDING } from "../core/wording";
+import { projectOfToml } from "../core/kata-toml";
 import { citesIssue, qualifiedRefs } from "../core/refs";
 import { namedTargets, namedTasks, Refusal, resolveSpawn, taskPosition, type Held } from "../core/delegates";
 
@@ -94,6 +95,16 @@ test("a ref beside CJK text is still found; a combining mark joins the word", ()
   expect(qualifiedRefs("修复kata#abcd的问题", new Set(["kata"]))).toEqual(["kata#abcd"]);
   expect(citesIssue("修复kata#abcd的问题", "kata#abcd")).toBe(true);
   expect(qualifiedRefs("see u\u0308kata#abcd", new Set(["kata"]))).toEqual([]);
+});
+
+test("a ref right after a Thai, Devanagari or NFD kana word that ends in a combining mark is found", () => {
+  for (const text of ["ที่kata#abcd", "इसेkata#abcd", "か\u3099kata#abcd"]) expect(qualifiedRefs(text, new Set(["kata"]))).toEqual(["kata#abcd"]);
+});
+
+test(".kata.toml's project name is read as written, any printable text", () => {
+  for (const name of ["项目", "my proj", "ükata", "plain-name.1"]) expect(projectOfToml(`version = 1\n[project]\nname = "${name}"\n`)).toBe(name);
+  expect(projectOfToml("version = 1\n[project]\nname = 'single'\n")).toBe("single");
+  expect(projectOfToml('[project]\nname = "no-version"\n')).toBeUndefined();
 });
 
 test("a task marker does not read a ref inside a longer non-ASCII project name", () => {

@@ -1,5 +1,4 @@
 // Generated from core/kata-toml.ts; edit there.
-import { WORD_CLASS } from "./refs";
 import type { Platform } from "./platform";
 import type { Where } from "./shell";
 
@@ -7,8 +6,9 @@ import type { Where } from "./shell";
 export function projectOfToml(text: string): string | undefined {
 	const version = /^[ \t]*version\s*=\s*1\s*(?:#.*)?$/m.test(text.split(/^[ \t]*\[/m, 1)[0]);
 	const section = /^[ \t]*\[project\][ \t]*(?:#.*)?$(?:\r?\n)([\s\S]*?)(?=^[ \t]*\[|$(?![\s\S]))/m.exec(text)?.[1] ?? "";
-	const match = new RegExp(`^[ \\t]*name\\s*=\\s*(["'])([${WORD_CLASS}][${WORD_CLASS}.-]*)\\1\\s*(?:#.*)?$`, "mu").exec(section);
-	return version ? match?.[2] : undefined;
+	const match = /^[ \t]*name\s*=\s*(?:"([^"\r\n]+)"|'([^'\r\n]+)')\s*(?:#.*)?$/m.exec(section);
+	const name = match?.[1] ?? match?.[2];
+	return version && name?.trim() ? name : undefined;
 }
 
 // The `.kata.toml` Kata reads for a folder: the nearest one above it, up to the git root, found without starting the daemon.

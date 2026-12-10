@@ -10,12 +10,14 @@ export const ID_CHAR = "[0-9a-hjkmnp-tv-z]";
 // whole-token refs (`qualifiedRefs`).
 // The lookarounds and the project token read Unicode letters and digits (a project name such as `café` is valid), so every
 // RegExp built from these sources needs the `u` flag: without it `\p{L}` silently matches the text `p{L}`.
-// The word class covers letters of scripts written with spaces between words, marks, digits and `_`; Han, kana, Thai and the like
-// are boundaries, so a ref beside CJK text is still found.
-export const WORD_CLASS = "\\p{Script=Latin}\\p{Script=Greek}\\p{Script=Cyrillic}\\p{Script=Armenian}\\p{Script=Georgian}\\p{Script=Hebrew}\\p{Script=Arabic}\\p{Script=Hangul}\\p{M}\\p{N}_";
-const NOT_BEFORE = `(?<![${WORD_CLASS}./#-])`;
-const NOT_AFTER = `(?![${WORD_CLASS}-])`;
-export const QUALIFIED_REF = `${NOT_BEFORE}[${WORD_CLASS}][${WORD_CLASS}.-]*#${ID_CHAR}{4,26}${NOT_AFTER}`;
+// The letter class covers scripts written with spaces between words (Latin, Greek, Cyrillic, Armenian, Georgian, Hebrew, Arabic,
+// Hangul), digits and `_`; Han, kana, Thai, Devanagari and the like are boundaries, so a ref beside CJK or Thai text is still found.
+// A combining mark extends the character before it, so one after a class letter stays in the word (NFD `u\u0308kata`) and one after
+// any other character (a Thai word ending in a mark) is no part of the word.
+const LETTERS = "\\p{Script=Latin}\\p{Script=Greek}\\p{Script=Cyrillic}\\p{Script=Armenian}\\p{Script=Georgian}\\p{Script=Hebrew}\\p{Script=Arabic}\\p{Script=Hangul}\\p{N}_";
+const NOT_BEFORE = `(?<![${LETTERS}./#-]\\p{M}*)`;
+const NOT_AFTER = `(?![${LETTERS}\\p{M}-])`;
+export const QUALIFIED_REF = `${NOT_BEFORE}[${LETTERS}]\\p{M}*(?:[${LETTERS}]\\p{M}*|[.-])*#${ID_CHAR}{4,26}${NOT_AFTER}`;
 export const QUALIFIED_REF_ONLY = new RegExp(`^${QUALIFIED_REF}$`, "iu");
 // An issue's short id on its own; a shell word that holds `$` or a glob is no ref.
 export const SHORT_ID_ONLY = new RegExp(`^${ID_CHAR}{4,26}$`, "i");
