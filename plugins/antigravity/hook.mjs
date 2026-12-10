@@ -2813,6 +2813,7 @@ var recordStore = (records, of, put = (record) => {
   of
 });
 var REPORT_LIMIT = 160000;
+var ARGV_REPORT_MAX = 8000;
 var FAILURE_MAX = 300;
 var oneLine2 = (text) => {
   const line = text.replace(/\s+/g, " ").trim();
@@ -3701,11 +3702,13 @@ function createDelegates(env) {
     const landed = replying && r.finding?.key?.startsWith(keyPrefix);
     const target = !replying ? undefined : landed ? r.finding.after : replyTarget(r, ref);
     const key = landed ? r.finding.key : `${keyPrefix}${target ?? ""}`;
+    const body = `${REPORT_HEADING} ${nameOf(r)}${note ? ` (${note})` : ""}:
+
+${r.report}`;
+    const long = body.length > ARGV_REPORT_MAX;
     let posted;
     try {
-      posted = await commentOrReply(job, ref, cwd, ["--teammate", r.teammate, "--idempotency-key", key, "--body-stdin"], target, `${REPORT_HEADING} ${nameOf(r)}${note ? ` (${note})` : ""}:
-
-${r.report}`);
+      posted = await commentOrReply(job, ref, cwd, ["--teammate", r.teammate, "--idempotency-key", key, ...long ? ["--body-stdin"] : ["--body", body]], target, long ? body : undefined);
     } catch (error) {
       if (isKataCode(error, "idempotency_mismatch"))
         return { uid: undefined, key, after: undefined };

@@ -31,7 +31,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 #### Delegates
 
-- A report the plugin posts for a subagent is posted whole, no longer cut at 4000 characters: it reaches Kata on stdin, and only a report past 160,000 characters (near Kata's 1 MiB request limit) is cut.
+- A report the plugin posts for a subagent is posted whole, no longer cut at 4000 characters: one over 8,000 characters reaches Kata on stdin, and only a report past 160,000 characters (near Kata's 1 MiB request limit) is cut.
 
 #### Status
 

@@ -534,6 +534,9 @@ export const spawnText = ({ prompt, description, name }: { prompt?: string; desc
 
 // Kata takes a comment of up to 1 MiB per request (its HTTP default), and JSON spends at most 6 bytes on one UTF-16 unit, so 160,000 characters always fit; a longer report is cut rather than refused and lost.
 const REPORT_LIMIT = 160_000;
+// A report up to this length goes on the command line, which Windows caps at 32,767 characters: a kata the host leaves behind when it
+// exits still posts it whole. A longer one goes on stdin, where a host that exits before Kata has read it all leaves it cut short.
+const ARGV_REPORT_MAX = 8_000;
 // A failure reason is the host's text on one line, at most FAILURE_MAX characters.
 const FAILURE_MAX = 300;
 const oneLine = (text: string) => { const line = text.replace(/\s+/g, " ").trim(); return line.length > FAILURE_MAX ? `${line.slice(0, FAILURE_MAX - 1)}…` : line; };
@@ -1334,10 +1337,12 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const landed = replying && r.finding?.key?.startsWith(keyPrefix);
 		const target = !replying ? undefined : landed ? r.finding!.after : replyTarget(r, ref);
 		const key = landed ? r.finding!.key! : `${keyPrefix}${target ?? ""}`;
+		const body = `${REPORT_HEADING} ${nameOf(r)}${note ? ` (${note})` : ""}:\n\n${r.report}`;
+		const long = body.length > ARGV_REPORT_MAX;
 		let posted: { out: string; replied?: string };
 		try {
-			posted = await commentOrReply(job, ref, cwd, ["--teammate", r.teammate, "--idempotency-key", key, "--body-stdin"], target,
-				`${REPORT_HEADING} ${nameOf(r)}${note ? ` (${note})` : ""}:\n\n${r.report}`);
+			posted = await commentOrReply(job, ref, cwd, ["--teammate", r.teammate, "--idempotency-key", key, ...(long ? ["--body-stdin"] : ["--body", body])], target,
+				long ? body : undefined);
 		// Kata already holds a comment under this key with another body: a first post cut short by a host that exited mid-write. It
 		// stays what was posted; refusing every retry would leave the record owed for good.
 		} catch (error) { if (isKataCode(error, "idempotency_mismatch")) return { uid: undefined, key, after: undefined }; throw error; }

@@ -719,10 +719,10 @@ test("a pi child's follow-up report, refused as a reply and then posted plain, l
   const record = delegateRecord(child);
   await endWithReport(child, "First pass.");
   asChild(marker);
-  const comments: { args: string[]; input?: string }[] = [];
-  const resumed = await host({ sid: child.sid, entries: JSON.parse(JSON.stringify(child.entries)), before: async (args: string[], opts: any) => {
+  const comments: string[][] = [];
+  const resumed = await host({ sid: child.sid, entries: JSON.parse(JSON.stringify(child.entries)), before: async (args: string[]) => {
     if (args[0] !== "comment") return undefined;
-    comments.push({ args, input: opts.input });
+    comments.push(args);
     await Bun.sleep(400);
     return undefined;
   } });
@@ -734,8 +734,8 @@ test("a pi child's follow-up report, refused as a reply and then posted plain, l
   await resumed.event("session_shutdown", { reason: "quit" });
   leaveChild();
   expect(performance.now() - began).toBeLessThan(LIMITS.delegateShutdownMs);
-  const report = comments.filter(c => c.input?.includes("Second pass."));
-  expect(report.map(c => c.args.includes("--reply"))).toEqual([true, false]);
+  const report = comments.filter(args => args.some(a => a.includes("Second pass.")));
+  expect(report.map(args => args.includes("--reply"))).toEqual([true, false]);
   expect(((await show(record.ref)).comments as any[]).filter(c => c.body.includes("Second pass."))).toHaveLength(1);
 });
 
