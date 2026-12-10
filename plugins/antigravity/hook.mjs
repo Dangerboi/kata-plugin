@@ -3326,7 +3326,7 @@ function createDelegates(env) {
     if (issue.status !== "open")
       return;
     const why = r.ranTool ? "ran without this child issue, its assignment having failed" : "ended before it ran a tool";
-    await env.kata.run(job, ["close", ref, "--wontfix", "--if-match", String(issue.revision), "--message", `${nameOf(r)}, an agent of the Workflow run ${r.run}, ${why}, so this child issue of ${r.childOf.item} was dropped with no work done under it. Nothing was changed.`], cwd);
+    await env.kata.run(job, ["close", ref, "--wontfix", "--if-match", String(issue.revision), "--message", `${nameOf(r)}, an agent of the Workflow run ${r.run}, ${why}, so this issue, made under ${r.childOf.item} for its work, was dropped with no work done under it. Nothing was changed.`], cwd);
   }
   async function retimeClaim(job, ref, cwd, actor, restore) {
     if (restore.claimed || !restore.expires)
@@ -6444,9 +6444,10 @@ function projectOfToml(text) {
   const section = /^[ \t]*\[project\][ \t]*(?:#.*)?$(?:\r?\n)([\s\S]*?)(?=^[ \t]*\[|$(?![\s\S]))/m.exec(text)?.[1] ?? "";
   const match = /^[ \t]*name\s*=\s*(?:"((?:[^"\\\r\n]|\\.)+)"|'([^'\r\n]+)')\s*(?:#.*)?$/m.exec(section);
   const raw = match?.[1] === undefined ? match?.[2] : unescapeToml(match[1]);
-  const name = raw !== undefined && /^[\p{L}\p{M}\p{N}\p{P}\p{S} ]*$/u.test(raw) ? raw.trim() : undefined;
-  return version && name ? name : undefined;
+  const name = raw === undefined ? undefined : raw.replace(GO_SPACE_EDGES, "");
+  return version && name && /^[\p{L}\p{M}\p{N}\p{P}\p{S} ]*$/u.test(name) ? name : undefined;
 }
+var GO_SPACE_EDGES = /^[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g;
 async function readKataToml(host, origin) {
   return (await findKataToml(host, origin))?.text;
 }
@@ -6488,7 +6489,7 @@ async function delegateWhere(host, shell, command, cwd, workspace) {
   return { cwd, resolve: dirOf, within, projectAt: (parts) => found.get(dirOf(parts)), ...workspace ? { workspaceProject: found.get(dirOf([workspace])) } : {} };
 }
 var TOML_ESCAPES = { b: "\b", t: "\t", n: `
-`, f: "\f", r: "\r", '"': '"', "\\": "\\" };
+`, f: "\f", r: "\r", e: "\x1B", '"': '"', "\\": "\\" };
 function unescapeToml(text) {
   let bad = false;
   const out = text.replace(/\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|(.))/gs, (_, x2, u4, u8, one) => {

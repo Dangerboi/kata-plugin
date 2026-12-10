@@ -91,7 +91,7 @@ export const firstLine = (text: string) => text.split("\n", 1)[0];
 export const storedButNotApplied = (stopped: Refusal): string => stopped.stage === "read"
 	? `dsh stored this list, but ${stopped.outage ? "Kata could not be reached" : "Kata could not read its plan"}, so nothing was written to Kata (${firstLine(stopped.cause ?? "")}). The next todo_write reconciles it.`
 	: stopped.stage === "check"
-		? `dsh stored this list, but Kata took none of it: the plan no longer agrees with it. The next todo_write reconciles it. ${stopped.refusal}`
+		? `dsh stored this list, but Kata took none of it: the plan no longer agrees with it. The next todo_write reconciles it.\n${stopped.refusal.split("\n").slice(1).join("\n")}`
 		: `dsh stored this list, but Kata may have applied only part of it. The next todo_write reconciles it. ${stopped.refusal}`;
 
 export type GateResult = Refusal | { text: string };

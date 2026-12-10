@@ -1022,7 +1022,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	async function dropChild(job: Job, r: DelegateRecord, ref: string, cwd: string, issue: KataIssue) {
 		if (issue.status !== "open") return;
 		const why = r.ranTool ? "ran without this child issue, its assignment having failed" : "ended before it ran a tool";
-		await env.kata.run(job, ["close", ref, "--wontfix", "--if-match", String(issue.revision), "--message", `${nameOf(r)}, an agent of the Workflow run ${r.run}, ${why}, so this child issue of ${r.childOf!.item} was dropped with no work done under it. Nothing was changed.`], cwd);
+		await env.kata.run(job, ["close", ref, "--wontfix", "--if-match", String(issue.revision), "--message", `${nameOf(r)}, an agent of the Workflow run ${r.run}, ${why}, so this issue, made under ${r.childOf!.item} for its work, was dropped with no work done under it. Nothing was changed.`], cwd);
 	}
 
 	// The lead's claim lost its TTL when the delegate was assigned: give it the time left to the saved deadline. `claim --ttl` has no

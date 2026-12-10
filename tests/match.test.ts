@@ -126,6 +126,9 @@ test(".kata.toml's project name is trimmed, and a basic string's escapes are dec
   expect(read("'caf\\u00e9'")).toBe("caf\\u00e9");
   expect(read('"bad\\q"')).toBeUndefined();
   expect(read('"   "')).toBeUndefined();
+  // Kata trims with Go's TrimSpace before it checks the name, so edge whitespace of any kind is dropped, and U+FEFF (no space to Go) is refused.
+  for (const edged of ['"kata\\t"', '"\\u00a0kata"', '"kata\\n"', '"kata\\u2003"', '"\\u0085kata"']) expect(read(edged)).toBe("kata");
+  expect(read('"\\ufeffkata"')).toBeUndefined();
 });
 
 test("a task marker does not read a ref inside a longer non-ASCII project name", () => {

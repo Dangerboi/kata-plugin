@@ -312,6 +312,7 @@ test("a list whose plan changed between the check and the write says Kata took n
 		return { value: { todos: args.todos }, text: "Updated todo list: 2 items." };
 	});
 	expect(run.text).toContain("dsh stored this list, but Kata took none of it");
+	expect(run.text).not.toContain("Nothing was changed");
 	expect(run.text).toContain("The next todo_write reconciles it");
 	expect(run.text).toContain(`"First" is already started in Kata`);
 });

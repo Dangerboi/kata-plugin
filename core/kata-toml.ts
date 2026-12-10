@@ -8,11 +8,14 @@ export function projectOfToml(text: string): string | undefined {
 	const match = /^[ \t]*name\s*=\s*(?:"((?:[^"\\\r\n]|\\.)+)"|'([^'\r\n]+)')\s*(?:#.*)?$/m.exec(section);
 	// A basic (double-quoted) string holds TOML escapes; a literal (single-quoted) one holds none.
 	const raw = match?.[1] === undefined ? match?.[2] : unescapeToml(match[1]);
-	// Kata's ValidateProjectName: non-empty after trimming, and only printable characters (Go's IsPrint: letters, marks, numbers,
-	// punctuation, symbols and the ASCII space, so no control or format character and no other space).
-	const name = raw !== undefined && /^[\p{L}\p{M}\p{N}\p{P}\p{S} ]*$/u.test(raw) ? raw.trim() : undefined;
-	return version && name ? name : undefined;
+	// Kata's ReadProjectConfig trims (Go's TrimSpace), then checks ValidateProjectName: non-empty, and only printable characters
+	// (Go's IsPrint: letters, marks, numbers, punctuation, symbols and the ASCII space, so no control or format character and no other space).
+	const name = raw === undefined ? undefined : raw.replace(GO_SPACE_EDGES, "");
+	return version && name && /^[\p{L}\p{M}\p{N}\p{P}\p{S} ]*$/u.test(name) ? name : undefined;
 }
+
+// Go's unicode.IsSpace at either end of a string, as strings.TrimSpace removes it (JS's trim differs: it removes U+FEFF and keeps U+0085).
+const GO_SPACE_EDGES = /^[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g;
 
 // The `.kata.toml` Kata reads for a folder: the nearest one above it, up to the git root, found without starting the daemon.
 export async function readKataToml(host: Pick<Platform, "path" | "readFile" | "realpath">, origin: string): Promise<string | undefined> {
@@ -51,7 +54,7 @@ export async function delegateWhere(host: Pick<Platform, "path" | "readFile" | "
 	return { cwd, resolve: dirOf, within, projectAt: parts => found.get(dirOf(parts)), ...(workspace ? { workspaceProject: found.get(dirOf([workspace])) } : {}) };
 }
 
-const TOML_ESCAPES: Record<string, string> = { b: "\b", t: "\t", n: "\n", f: "\f", r: "\r", '"': '"', "\\": "\\" };
+const TOML_ESCAPES: Record<string, string> = { b: "\b", t: "\t", n: "\n", f: "\f", r: "\r", e: "\x1b", '"': '"', "\\": "\\" };
 // The text of a TOML basic string: \xHH, \uXXXX, \UXXXXXXXX and the one-letter escapes; an escape TOML does not define leaves the text unreadable.
 function unescapeToml(text: string): string | undefined {
 	let bad = false;
