@@ -13,6 +13,9 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 #### Status
 
 - `/kata status` names where each setting that differs from its default came from (`live inbox off (KATA_CLAUDE_LIVE_INBOX)`, `executable=… (option)`) and adds a `warnings` row when a value is neither on nor off or when an option and a variable disagree. Thanks to @salmonumbrella ([#323](https://github.com/Dangerboi/kata-plugin/issues/323)).
+- `/kata status` names where each setting that differs from its default came from (`live inbox off (KATA_CLAUDE_LIVE_INBOX)`, `executable=… (option)`) and adds a `warnings` row when a value is neither on nor off, when an option and a variable disagree, or when another host's variable is set while this host's own is not. Thanks to @salmonumbrella ([#323](https://github.com/Dangerboi/kata-plugin/issues/323)).
+- `/kata status` puts the fix beside each failing row (Kata that cannot be started, unreachable, below the minimum or unproven) and ends with `Next: <fix>` instead of `More: kata doctor` when a row failed. Thanks to @salmonumbrella ([#318](https://github.com/Dangerboi/kata-plugin/issues/318)).
+- A session's start shows one notice when Kata cannot be started, is below the minimum or does not prove its release, or is unreachable, naming the fix (and, with the `contract` option off, when Kata's contract hook is missing). Thanks to @salmonumbrella ([#320](https://github.com/Dangerboi/kata-plugin/issues/320)).
 
 ### Changed
 
