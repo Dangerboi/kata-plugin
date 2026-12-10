@@ -130,9 +130,9 @@ test("a lead's close that already sets the transcript pair gets no second pair",
 	expect(ran.input.command.match(/KATA_TRANSCRIPT_SESSION_ID=/g)).toHaveLength(1);
 });
 
-test("the refGuard string option wins over the variable, and a JSON true is ignored", async () => {
-	for (const [option, variable, guarded] of [["on", "off", true], ["off", "on", false], [true, "off", false]] as const) {
-		process.env.KATA_REF_GUARD = variable;
+test("an option that spells refGuard on does not beat a variable that turns it off, and a JSON true is ignored", async () => {
+	for (const [option, variable, guarded] of [["on", "off", false], ["off", "on", false], [true, "off", false], ["on", undefined, true]] as const) {
+		if (variable === undefined) delete process.env.KATA_REF_GUARD; else process.env.KATA_REF_GUARD = variable;
 		try {
 			const { host, id } = await startLead({ refGuard: option });
 			await host.callTool(id, "todowrite", todos(["Guarded plan item", "in_progress"]));
@@ -145,11 +145,11 @@ test("the refGuard string option wins over the variable, and a JSON true is igno
 	}
 });
 
-test("the refGuard setting reads false and no as off, as a variable and as a string option, and an unreadable option still wins", async () => {
+test("the refGuard setting reads false and no as off, as a variable and as a string option, and an unreadable option is skipped for a readable variable", async () => {
 	const cases: [option: unknown, variable: string | undefined, guarded: boolean][] = [
 		[undefined, "false", false], [undefined, "no", false], [undefined, " No ", false],
 		["false", undefined, false], ["no", undefined, false], ["false", "on", false],
-		["maybe", "off", true], ["maybe", undefined, true],
+		["maybe", "off", false], ["maybe", undefined, true],
 	];
 	for (const [option, variable, guarded] of cases) {
 		if (variable === undefined) delete process.env.KATA_REF_GUARD; else process.env.KATA_REF_GUARD = variable;
