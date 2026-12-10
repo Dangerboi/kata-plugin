@@ -14,7 +14,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Settings
 
-- `KATA_REF_GUARD=block` reads as on, and a switch value that is neither on nor off is skipped and named in `/kata status`. A stored `defaultProject` or `contractSource`, and the variables, are trimmed of surrounding spaces. Thanks to @salmonumbrella ([#328](https://github.com/Dangerboi/kata-plugin/issues/328)).
+- `KATA_REF_GUARD=block` reads as on, and a switch value that is neither on nor off is skipped and named in `/kata status`. A stored `defaultProject` or `contractSource`, and the executable and debug-file variables, are trimmed of surrounding spaces. Thanks to @salmonumbrella ([#328](https://github.com/Dangerboi/kata-plugin/issues/328)).
 
 #### Plans
 

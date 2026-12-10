@@ -22,7 +22,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Settings
 
-- `KATA_REF_GUARD=block` reads as on, and a switch value that is neither on nor off is skipped and named in `/kata status`. An option holding an unreadable value no longer hides a readable variable, and an option that spells on no longer beats `KATA_REF_GUARD=off`. The variables the mod reads are trimmed of surrounding spaces, as the options are. Thanks to @salmonumbrella ([#328](https://github.com/Dangerboi/kata-plugin/issues/328)).
+- `KATA_REF_GUARD=block` reads as on, and a switch value that is neither on nor off is skipped and named in `/kata status`. An option holding an unreadable value no longer hides a readable variable, and an option that spells on no longer beats `KATA_REF_GUARD=off`. The executable and debug-file variables are trimmed of surrounding spaces, as the options are. Thanks to @salmonumbrella ([#328](https://github.com/Dangerboi/kata-plugin/issues/328)).
 
 #### Plans
 

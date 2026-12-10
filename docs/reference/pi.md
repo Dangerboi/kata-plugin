@@ -24,7 +24,7 @@ Package: `@dangerboi/kata-pi` on npm; portable entry: `plugins/pi/kata.ts`. The 
 
 ## Settings
 
-No settings file: variables only, read from the environment pi runs in: the executable and the debug file once, when the extension loads, the others at each use. Each row is a setting of the extension, with the default and the variables it reads in order. `/kata status` shows where each non-default value came from and warns about a value it cannot read (below).
+No settings file: variables only, read from the environment pi runs in: the executable and the debug file once, when the extension loads, the others at each use. Each row is a setting of the extension, with the default and the variables it reads in order. `/kata status` shows where each non-default value came from and warns about a value it cannot read, and about another host's variable set while pi's own is not (below).
 
 | Setting | Scope | Default | Variable | Order | Effect |
 | --- | --- | --- | --- | --- | --- |

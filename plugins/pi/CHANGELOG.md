@@ -14,7 +14,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 #### Settings
 
-- `KATA_REF_GUARD=block` reads as on, and a switch value that is neither on nor off is skipped and named in `/kata status`. The variables are trimmed of surrounding spaces. Thanks to @salmonumbrella ([#328](https://github.com/Dangerboi/kata-plugin/issues/328)).
+- `KATA_REF_GUARD=block` reads as on, and a switch value that is neither on nor off is skipped and named in `/kata status`. The executable and debug-file variables are trimmed of surrounding spaces. Thanks to @salmonumbrella ([#328](https://github.com/Dangerboi/kata-plugin/issues/328)).
 - The reference lists every variable with its default and order in one table. Thanks to @salmonumbrella ([#351](https://github.com/Dangerboi/kata-plugin/issues/351)).
 
 #### Plans

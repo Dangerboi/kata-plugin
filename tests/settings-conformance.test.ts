@@ -20,7 +20,7 @@ const FIELDS: Partial<Record<HostId, Record<string, (settings: any) => boolean |
 	claude: { executable: s => s.executable, debugFile: s => s.debugFile ?? "", contract: s => s.contractOption, liveInbox: s => s.liveInbox, sessionInbox: s => s.sessionInbox, refLinks: s => s.refLinks },
 	omp: { liveInbox: s => s.liveInbox, sessionInbox: s => s.sessionInbox },
 	opencode: { executable: s => s.executable, debugFile: s => s.debugFile ?? "" },
-	dsh: { executable: s => s.executable, debugFile: s => s.debugFile ?? "", contract: s => s.contract, liveInbox: s => s.liveInbox },
+	dsh: { executable: s => s.executable, debugFile: s => s.debugFile ?? "", contract: s => s.contract, liveInbox: s => s.liveInbox, todoTool: s => s.todoTool, subagentTool: s => s.subagentTool },
 };
 
 function drive(host: HostId, setting: Setting, { options, vars = {} }: Case): Outcome {
@@ -134,7 +134,7 @@ test("Claude Code's contract defaults to off, dsh's to on, and a contractSource 
 	expect(claude({ contract: true }, new Map()).contractOption).toBe(true);
 	expect(dsh({}, {}).contract).toBe(true);
 	expect(claude({ contractSource: "a.md" }, new Map()).warnings).toEqual(["the contractSource option is set but the contract option is off; nothing reads it"]);
-	expect(claude({}, new Map([["KATA_CONTRACT_SOURCE", "b.md"]])).warnings).toEqual(["KATA_CONTRACT_SOURCE is set but the contract option is off; nothing reads it"]);
+	expect(claude({}, new Map([["KATA_CONTRACT_SOURCE", "b.md"]])).warnings).toEqual([]);
 	expect(claude({ contractSource: "a.md", contract: true }, new Map()).warnings).toEqual([]);
 });
 

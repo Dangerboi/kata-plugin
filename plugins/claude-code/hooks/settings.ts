@@ -72,7 +72,7 @@ export function resolveSettings(options: Record<string, unknown> | undefined, en
 	const from = { options, variable: (name: string) => env.get(name) };
 	const read = (name: string) => readSetting(settingByName(name)!, "claude", from);
 	const context = read("contract").value === true;
-	const report = settingsReport("claude", from, read("contractSource").source !== "default" && !context ? [`${read("contractSource").source === "option" ? "the contractSource option" : read("contractSource").source.slice(4)} is set but the contract option is off; nothing reads it`] : []);
+	const report = settingsReport("claude", from, read("contractSource").source === "option" && !context ? ["the contractSource option is set but the contract option is off; nothing reads it"] : []);
 	return {
 		executable: String(read("executable").value),
 		debugFile: String(read("debugFile").value) || undefined,
