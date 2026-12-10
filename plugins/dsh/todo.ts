@@ -82,14 +82,14 @@ function asListItems(plan: readonly PlanItem[], items: readonly Item[]): ListIte
 	});
 }
 
-export type GateResult = { refusal: string } | { text: string };
+export type GateResult = { refusal: string; unread?: true } | { text: string };
 
-type Checked = { refusal: string } | { result: TodoResult; accepted: Set<string>; hasPlan: boolean; ops: ListOp[] };
+type Checked = { refusal: string; unread?: true } | { result: TodoResult; accepted: Set<string>; hasPlan: boolean; ops: ListOp[] };
 
 // Reads the Kata plan and decides what the list asks of it, changing nothing.
 async function check(planner: Planner, job: Parameters<Parameters<Planner["batch"]>[0]>[0], items: Item[]): Promise<Checked> {
 	const result = await planner.todo("view", {}, job, true);
-	if (result.isError) return { refusal: `Kata could not read the plan, so todo_write changed nothing. ${result.text}` };
+	if (result.isError) return { refusal: `Kata could not read the plan, so todo_write changed nothing. ${result.text}`, unread: true };
 	const plan = planOf(result);
 	const hasPlan = !!result.kata.parent || plan.length > 0;
 	const accepted = new Set(planner.accepted());

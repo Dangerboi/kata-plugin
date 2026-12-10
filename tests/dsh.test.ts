@@ -269,16 +269,19 @@ test("the plan is written to Kata after the tool body ran, and the result names 
 	expect(run.text).toContain(qref(parent));
 });
 
-test("a list Kata cannot be reached for after the tool stored it says so and leaves no parent", async () => {
+test("a list Kata cannot be reached for after the tool stored it says so, without claiming nothing changed", async () => {
 	const { host, id } = await startLead();
-	const run = await host.callTool(id, "todo_write", todos(["Lost write", "pending"]), async args => {
+	await host.callTool(id, "todo_write", todos(["Kept", "pending"]));
+	const run = await host.callTool(id, "todo_write", todos(["Kept", "pending"], ["Lost write", "pending"]), async args => {
 		writeFileSync(down, "");
-		return { value: { todos: args.todos }, text: "Updated todo list: 1 items." };
+		return { value: { todos: args.todos }, text: "Updated todo list: 2 items." };
 	});
 	rmSync(down, { force: true });
-	expect(run.text).toContain("dsh stored this list, but Kata did not apply all of it");
+	expect(run.text).toContain("dsh stored this list, but Kata could not be reached to apply it");
 	expect(run.text).toContain("kata is down");
-	expect(await sessionParents("dsh", id, true)).toEqual([]);
+	expect(run.text).toContain("The next todo_write reconciles it");
+	expect(run.text).not.toContain("changed nothing");
+	expect((await planOf(id)).children.map((c: any) => c.title)).toEqual(["Kept"]);
 });
 
 test("a list whose plan changed between the check and the write says Kata did not apply all of it", async () => {

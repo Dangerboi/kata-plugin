@@ -354,6 +354,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 			let written;
 			try { written = await gate(planner, items); }
 			catch (error) { return `Kata did not take this list into the plan (${error instanceof Error ? error.message : String(error)}), though dsh stored it. The next todo_write reconciles it.`; }
+			if ("refusal" in written && written.unread) return `dsh stored this list, but Kata could not be reached to apply it (${written.refusal.replace(/^Kata could not read the plan, so todo_write changed nothing\. /, "")}). The next todo_write reconciles it.`;
 			if ("refusal" in written) return `dsh stored this list, but Kata did not apply all of it: ${written.refusal}`;
 			// The call's result carries the plan the lead holds: the next step does not send it again.
 			if (role.kind === "lead") planTold.add(lead.id);
