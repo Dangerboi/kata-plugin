@@ -21,7 +21,7 @@ const itemTitle = (t: Pick<Task, "content">): string => itemTicket(t.content)?.a
 const quotesTitle = (text: string, title: string): boolean =>
 	new RegExp(`["'\`\u201c\u2018]\\s*${escapeRegExp(title.trim())}\\s*["'\`\u201d\u2019]`, "i").test(text);
 // Whether the text marks what `pattern` matches as the work: right after `task` or `plan item` with a required `:` or `=`; markdown emphasis or code marks may wrap the marker and the ref.
-const marks = (text: string, pattern: string): boolean => new RegExp(`(?<![a-z0-9])(?:task|plan item)(?![a-z0-9])[*_\`]*\\s*[:=][*_\`\\s]*${pattern}`, "i").test(text);
+const marks = (text: string, pattern: string): boolean => new RegExp(`(?<![a-z0-9])(?:task|plan item)(?![a-z0-9])[*_\`]*\\s*[:=][*_\`\\s]*${pattern}`, "iu").test(text);
 // Whether the text marks exactly this ref as the work.
 const marksRef = (text: string, ref: string): boolean => marks(text, wholeRef(ref).source);
 // Whether the text marks the ref as the work, written as itself or as the full id of the same issue.

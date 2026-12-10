@@ -22,6 +22,10 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ### Fixed
 
+#### Plans
+
+- A ref inside a word of a non-ASCII project name (`ükata#abcd` when a project `kata` exists) is no longer read as a `kata` ref.
+
 #### Display
 
 - The plan band updates as each Agent or Workflow agent exits, so a waiting lead sees items close; an agent's shell close shows when its turn ends. Thanks to @salmonumbrella ([#310](https://github.com/Dangerboi/kata-plugin/issues/310)).

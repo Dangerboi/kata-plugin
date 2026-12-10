@@ -7,8 +7,10 @@ import { fileURLToPath } from "node:url";
 
 // core/refs.ts
 var ID_CHAR = "[0-9a-hjkmnp-tv-z]";
-var QUALIFIED_REF = `(?<![\\w./#-])[A-Za-z0-9_][\\w.-]*#${ID_CHAR}{4,26}(?![\\w-])`;
-var QUALIFIED_REF_ONLY = new RegExp(`^${QUALIFIED_REF}$`, "i");
+var NOT_BEFORE = "(?<![\\p{L}\\p{N}_./#-])";
+var NOT_AFTER = "(?![\\p{L}\\p{N}_-])";
+var QUALIFIED_REF = `${NOT_BEFORE}[\\p{L}\\p{N}_][\\p{L}\\p{N}_.-]*#${ID_CHAR}{4,26}${NOT_AFTER}`;
+var QUALIFIED_REF_ONLY = new RegExp(`^${QUALIFIED_REF}$`, "iu");
 var SHORT_ID_ONLY = new RegExp(`^${ID_CHAR}{4,26}$`, "i");
 var FULL_ID_REF = new RegExp(`(?:^|#)${ID_CHAR}{26}$`, "i");
 var projectOf = (ref) => ref.split("#")[0];
@@ -19,16 +21,16 @@ var qualifiedRef = (issue, parent) => issue.qualified_id || qualify(issue.short_
 var sameRef = (a, b) => a.includes("#") && b.includes("#") ? a === b : shortIdOf(a) === shortIdOf(b);
 var hasRef = (ref, target) => ref === target || shortIdOf(ref) === target;
 var escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-var wholeRef = (id, flags) => new RegExp(`(?<![\\w./#-])${escapeRegExp(id)}(?![\\w-])`, flags);
+var wholeRef = (id, flags = "") => new RegExp(`${NOT_BEFORE}${escapeRegExp(id)}${NOT_AFTER}`, flags.includes("u") ? flags : `${flags}u`);
 var issuePattern = (ref) => {
   const at = ref.lastIndexOf("#"), short = ref.slice(at + 1);
   if (at < 0 || short.length > 26)
     return wholeRef(ref).source;
-  return `(?<![\\w./#-])${escapeRegExp(ref.slice(0, at))}#(?:${ID_CHAR}{${26 - short.length}})?${escapeRegExp(short)}(?![\\w-])`;
+  return `${NOT_BEFORE}${escapeRegExp(ref.slice(0, at))}#(?:${ID_CHAR}{${26 - short.length}})?${escapeRegExp(short)}${NOT_AFTER}`;
 };
-var citesIssue = (text, ref) => new RegExp(issuePattern(ref), "i").test(text);
+var citesIssue = (text, ref) => new RegExp(issuePattern(ref), "iu").test(text);
 function qualifiedRefs(text, projects) {
-  const refs = [...new Set([...text.matchAll(new RegExp(QUALIFIED_REF, "g"))].map((match) => match[0]))];
+  const refs = [...new Set([...text.matchAll(new RegExp(QUALIFIED_REF, "gu"))].map((match) => match[0]))];
   return projects ? refs.filter((ref) => projects.has(projectOf(ref))) : refs;
 }
 var handleSuffix = (handle) => handle.slice(handle.lastIndexOf(":") + 1);
@@ -724,7 +726,7 @@ function outputRefs(text) {
   return { lines, refs: qualifiedRefs(text) };
 }
 function itemTicket(content) {
-  const match = new RegExp(`^(${QUALIFIED_REF}):\\s+(\\S[\\s\\S]*)$`).exec(content.trim());
+  const match = new RegExp(`^(${QUALIFIED_REF}):\\s+(\\S[\\s\\S]*)$`, "u").exec(content.trim());
   return match ? { ref: match[1], action: match[2] } : undefined;
 }
 function slug(text, keepCase = false) {
@@ -2587,7 +2589,7 @@ var unresolvedRefLine = (ref) => `Kata: ${ref} in a subagent's task text is no K
 // core/delegates.ts
 var itemTitle = (t) => itemTicket(t.content)?.action ?? t.content;
 var quotesTitle = (text, title) => new RegExp(`["'\`“‘]\\s*${escapeRegExp(title.trim())}\\s*["'\`”’]`, "i").test(text);
-var marks = (text, pattern) => new RegExp(`(?<![a-z0-9])(?:task|plan item)(?![a-z0-9])[*_\`]*\\s*[:=][*_\`\\s]*${pattern}`, "i").test(text);
+var marks = (text, pattern) => new RegExp(`(?<![a-z0-9])(?:task|plan item)(?![a-z0-9])[*_\`]*\\s*[:=][*_\`\\s]*${pattern}`, "iu").test(text);
 var marksRef = (text, ref) => marks(text, wholeRef(ref).source);
 var marksIssue = (text, ref) => marks(text, issuePattern(ref));
 function taskPosition(text, ref) {

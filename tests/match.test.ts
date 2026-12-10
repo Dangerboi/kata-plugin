@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { itemTicket, type Status, type Task } from "../core/model";
 import { TODO_WORDING } from "../core/wording";
-import { qualifiedRefs } from "../core/refs";
+import { citesIssue, qualifiedRefs } from "../core/refs";
 import { namedTargets, namedTasks, Refusal, resolveSpawn, taskPosition, type Held } from "../core/delegates";
 
 const task = (ref: string, content: string, status: Status = "pending", extra: Partial<Task> = {}): Task => ({ ref, content, phase: "Tasks", status, ...extra });
@@ -81,6 +81,13 @@ test("only a project name with a valid short id is a qualified ref", () => {
   expect(qualifiedRefs("kata#abcde1x extra")).toEqual(["kata#abcde1x"]);
   expect(qualifiedRefs(`kata#${"a".repeat(27)}`)).toEqual([]);
   expect(qualifiedRefs("kata#bc7q-2 and kata#bc7qX")).toEqual([]);
+});
+
+test("a ref boundary is a Unicode letter or digit, not only an ASCII word character", () => {
+  expect(qualifiedRefs("Research ükata#abcd", new Set(["kata"]))).toEqual([]);
+  expect(qualifiedRefs("see ükata#abcd", new Set(["kata", "ükata"]))).toEqual(["ükata#abcd"]);
+  expect(qualifiedRefs("café#bc7q done")).toEqual(["café#bc7q"]);
+  expect(citesIssue("see café#bc7q", "café#bc7q")).toBe(true);
 });
 
 test("qualifiedRefs counts only refs of the given registered projects", () => {
