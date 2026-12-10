@@ -34,6 +34,10 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 - A Workflow agent whose child issue was created in Kata while the plugin lost the answer no longer leaves that child open, blocking its item's close.
 
+#### Inbox and attention
+
+- With Kata's attention-only hook installed, the plugin writes session attention again for the issues it starts attention on (a claimed ticket, a `/todo ref` parent, a restored parent), and leaves `KATA_REF` to Kata's hook; `/kata status` shows both writers.
+
 #### Display
 
 - The plan band updates as each Agent or Workflow agent exits, so a waiting lead sees items close; an agent's shell close shows when its turn ends. Thanks to @salmonumbrella ([#310](https://github.com/Dangerboi/kata-plugin/issues/310)).

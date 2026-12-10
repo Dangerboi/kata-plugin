@@ -16,6 +16,8 @@ export type SessionView = {
 	hook?: AgentHook; hookHarness?: string;
 	// Who writes session attention, when the host asked: this plugin, or what Kata's own hook read says.
 	attention?: "plugin" | AgentHook;
+	// Kata's hook writes attention for the host's ref (`KATA_REF`) and the plugin for every other ref.
+	attentionSplit?: boolean;
 	// `kata`: what the compatibility check learned (absent: Kata never answered it); `host`: the host's own name and version, where it exposes one.
 	versions: { plugin?: string; kata?: { version?: string; meets?: boolean }; host?: string };
 };
@@ -87,7 +89,7 @@ export function statusText(view: SessionView): string {
 	const contract = view.contract === "off" ? supplied ?? "off — kata agent-hook supplies it"
 		: view.contract === "not-fetched" ? view.contractError ? `unavailable${from} — ${firstLine(view.contractError)}` : "not fetched yet"
 		: `${view.contract} bytes${from}`;
-	const attention = view.attention === "plugin" ? "plugin" : view.attention && view.hookHarness ? hookText(view.attention, view.hookHarness) + (view.attention.kind === "unknown" ? "; the plugin writes none" : "") : undefined;
+	const attention = view.attentionSplit ? "kata hook (KATA_REF); plugin (other refs)" : view.attention === "plugin" ? "plugin" : view.attention && view.hookHarness ? hookText(view.attention, view.hookHarness) + (view.attention.kind === "unknown" ? "; the plugin writes none" : "") : undefined;
 	const on = (flag: boolean) => flag ? "on" : "off";
 	const s = view.settings;
 	const rows: [string, string][] = [

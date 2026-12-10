@@ -2508,7 +2508,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		// A host that learns its attention harness from Kata's status decides before any attention starts.
 		if (begin.attention) {
 			const decided = await begin.attention;
-			attention.use(decided.harness);
+			attention.use(decided.harness, decided.hookOwnsRef);
 			attentionRead = decided.read;
 		}
 		if (id) await attention.enter(job, { id, cwd: state.plan.workspace, ref: explicit && state.plan.parent, hostCwd: path.resolve(ctx.cwd), hostRef: explicit, parent: state.plan.parent }, () => startParentAttention(job));
@@ -4672,7 +4672,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			if (opts.context === false || opts.nativeInbox) hook = opts.adapterLoaded && read.contract.kind !== "hook" ? { kind: "loaded" } : read.contract;
 		} else if (opts.harness && (opts.context === false || opts.nativeInbox)) hook = await suppliedBy(ctx, opts.harness, opts.adapterLoaded);
 		const release = kata.release();
-		return { hook, attention: opts.attention ? attention.enabled ? "plugin" : attentionHook : undefined, hookHarness: opts.harness, versions: { plugin: opts.plugin, kata: release, host: opts.host },
+		return { hook, attention: opts.attention ? attention.enabled && !attention.hookOwnsRef ? "plugin" : attentionHook : undefined, attentionSplit: opts.attention && attention.enabled && attention.hookOwnsRef, hookHarness: opts.harness, versions: { plugin: opts.plugin, kata: release, host: opts.host },
 			workspace: path.resolve(ctx.cwd), scope: state.scope, outage: state.outage, project: parent ? projectOf(parent) : candidate(ctx.cwd).project ?? await workspaceProject(ctx.cwd),
 			actor: identity.who, actorError: identity.error, actorLocal: identity.who !== undefined && actorConfirmed.get(currentId) !== identity.who, teammate: ownTeammate(), inbox, refs: candidateRefs(), counts: read?.counts,
 			contract: opts.context === false ? "off" : contract ? new TextEncoder().encode(contract).length : "not-fetched",

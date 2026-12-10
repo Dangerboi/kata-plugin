@@ -6025,6 +6025,7 @@ var HOST_MARKER = "KATA_ATTENTION_HOST";
 function createAttention(deps) {
   const { kata, platform } = deps;
   let harness = deps.harness;
+  let hookOwnsRef = false;
   let current;
   let departing;
   const launcher = `${deps.namespace}-${platform.pid}-${performance.timeOrigin}`;
@@ -6060,7 +6061,7 @@ function createAttention(deps) {
   };
   async function run(job, mode, session) {
     const ref = session.ref;
-    if (!ref || !session.harness)
+    if (!ref || !session.harness || session.hookOwnsRef)
       return;
     try {
       session.guard = ownGuard(ref, session.cwd, await deps.owned(job, ref, session.cwd));
@@ -6110,8 +6111,12 @@ function createAttention(deps) {
     get enabled() {
       return !!harness;
     },
-    use(next) {
+    get hookOwnsRef() {
+      return hookOwnsRef;
+    },
+    use(next, ownsRef = false) {
       harness = next;
+      hookOwnsRef = ownsRef;
     },
     async enter(job, next, startParent) {
       const previous = current;
@@ -6130,7 +6135,7 @@ function createAttention(deps) {
         }
         return;
       }
-      const session = current = { id: next.id, harness, cwd: next.cwd, ref: next.ref, hostCwd: next.hostCwd, hostRef: next.hostRef, attended: new Map, starting: new Map };
+      const session = current = { id: next.id, harness, hookOwnsRef, cwd: next.cwd, ref: next.ref, hostCwd: next.hostCwd, hostRef: next.hostRef, attended: new Map, starting: new Map };
       const marked = [session.ref, next.parent].filter((ref) => !!ref);
       for (const ref of marked)
         starting(session, ref, 1);
@@ -8988,7 +8993,7 @@ ${wording.leftOut}`);
     reminders = 0;
     if (begin.attention) {
       const decided = await begin.attention;
-      attention.use(decided.harness);
+      attention.use(decided.harness, decided.hookOwnsRef);
       attentionRead = decided.read;
     }
     if (id)
@@ -11352,7 +11357,8 @@ ${advice.appendFirst}`);
     const release = kata.release();
     return {
       hook,
-      attention: opts.attention ? attention.enabled ? "plugin" : attentionHook : undefined,
+      attention: opts.attention ? attention.enabled && !attention.hookOwnsRef ? "plugin" : attentionHook : undefined,
+      attentionSplit: opts.attention && attention.enabled && attention.hookOwnsRef,
       hookHarness: opts.harness,
       versions: { plugin: opts.plugin, kata: release, host: opts.host },
       workspace: path.resolve(ctx.cwd),
