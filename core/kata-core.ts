@@ -1050,8 +1050,6 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 
 	// The plan parent's children as the last `load` read them.
 	let loaded: KataIssue[] = [];
-	// The plan parent's title as last read, kept with its ref so a child of another parent never gets it.
-	let loadedParent: { ref: string; title: string } | undefined;
 	// The key a task's window is kept under: a ticket item is told apart from the others of its ticket by its text.
 	const windowKey = (task: Task) => task.ticket ? `${task.ticket}\n${task.content}` : task.ref || task.content;
 	const noteAppeared = () => state.seen.appear(state.plan.tasks.map(windowKey));
@@ -1074,7 +1072,6 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		const ref = state.plan.parent;
 		try {
 			const shown = await showParent(job, ref, cwd);
-			loadedParent = { ref, title: shown.issue.title };
 			await rehome(job, shown, ref, cwd);
 			const children = shown.children ?? [];
 			loaded = children;
@@ -1194,12 +1191,6 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			await ensureParent(job, { list: phases }, ctx);
 			if (state.plan.local) { restartPlan(withNamed(local), true); return; }
 			const cwd = state.plan.workspace;
-			// The plan went local before any parent was read: read its title for the replayed child bodies. A failed read only
-			// leaves the title out of their bodies; it never stops the replay.
-			if (!loadedParent || !namesPlanParent(state.plan.parent, state.aliases, loadedParent.ref)) {
-				const parent = state.plan.parent!;
-				loadedParent = await showParent(job, parent, cwd).then(shown => ({ ref: parent, title: shown.issue.title }), error => { debug(error); return undefined; });
-			}
 			// Only what the local plan holds blocks: a task completed or dropped while Kata was down is no open blocker.
 			const pool: Task[] = [];
 			for (const t of local) await create(job, t.phase, t.content, cwd, pool, t.status);
@@ -1550,14 +1541,13 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	// as `status`, so the next create of the same call (the plan is not reloaded between them) waits on it too.
 	async function create(job: Job, phase: string, content: string, cwd: string, pool: Task[], status: Status = "pending", given?: string, keyed?: string, made?: (ref: string, fresh: boolean, issue: KataIssue) => void): Promise<KataIssue | undefined> {
 		const parent = state.plan.parent;
-		const body = given ?? (loadedParent && namesPlanParent(parent, state.aliases, loadedParent.ref) ? `Part of ${parent}: ${loadedParent.title}. Todo task in phase "${phase}".` : `Todo task in phase "${phase}".`);
 		const blockers = blockersFor(phase, pool);
 		// An item that cites a ticket (not the plan's own parent, nor another item of the plan) gets a related link to it, and the lead a line saying it got its own issue.
 		const planned = (ref: string) => namesPlanParent(parent, state.aliases, ref) || callTickets.some(t => sameRef(t, ref)) || [...pool, ...state.named].some(t => sameRef(t.ref, ref) || (!!t.ticket && sameRef(t.ticket, ref)));
 		const cites = content.includes("#") ? qualifiedRefs(content, await kata.projectNames(job, cwd)).filter(ref => !planned(ref)) : [];
 		const key = keyed ?? `${namespace}-kata:${digest(parent!, phase, content)}`;
 		const args = (related?: string) => [
-			"--parent", parent!, "--project", projectOf(parent!), "--body", body,
+			"--parent", parent!, "--project", projectOf(parent!), ...(given === undefined ? [] : ["--body", given]),
 			"--meta", `${META.phase}=${phase}`, "--meta", `${META.status}=pending`, ...(markingSession(job) ? ["--meta", `${SESSION_KEY}=${markingSession(job)}`] : []),
 			"--label", PLAN_LABEL, ...(state.plan.label ? ["--label", state.plan.label] : []),
 			...blockers.flatMap(ref => ["--blocked-by", ref]), ...(related ? ["--related", related] : []), "--", content,

@@ -296,7 +296,7 @@ test("a replay after an outage starts no task that a local block, drop or rm lef
   expect(children.filter((c: any) => c.metadata["todo.status"] === "in_progress")).toEqual([]);
 });
 
-test("a child replayed from a local plan links its parent in the body", async () => {
+test("a child replayed from a local plan has no body", async () => {
   const dir = path.join(scratch, "pi-replay-body"); mkdirSync(dir); execFileSync("git", ["init", "-q"], { cwd: dir }); execFileSync("git", ["remote", "add", "origin", "https://github.com/someone/pi-replay-body.git"], { cwd: dir });
   let offline = true;
   const app = await host({ cwd: dir, before: () => offline ? down() : undefined }); await app.event("session_start", { reason: "startup" });
@@ -306,7 +306,7 @@ test("a child replayed from a local plan links its parent in the body", async ()
   const parent = (await kata(["list", "--project", "pi-replay-body", "--status", "all", "--json"])).issues.find((i: any) => !["Replayed body", "Online body"].includes(i.title));
   const ref = `pi-replay-body#${parent.short_id}`;
   const child = (await show(ref)).children.find((c: any) => c.title === "Replayed body");
-  expect(child.body).toBe(`Part of ${ref}: ${parent.title}. Todo task in phase "Tasks".`);
+  expect(child.body ?? "").toBe("");
 });
 
 test("a refused init leaves no cited ticket for a later replayed local item to skip", async () => {

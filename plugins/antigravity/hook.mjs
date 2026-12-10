@@ -7352,7 +7352,6 @@ function buildCore(host, options, newSession, signals) {
     }
   }
   let loaded = [];
-  let loadedParent;
   const windowKey = (task) => task.ticket ? `${task.ticket}
 ${task.content}` : task.ref || task.content;
   const noteAppeared = () => state.seen.appear(state.plan.tasks.map(windowKey));
@@ -7394,7 +7393,6 @@ ${task.content}` : task.ref || task.content;
     const ref = state.plan.parent;
     try {
       const shown = await showParent(job, ref, cwd);
-      loadedParent = { ref, title: shown.issue.title };
       await rehome(job, shown, ref, cwd);
       const children = shown.children ?? [];
       loaded = children;
@@ -7531,13 +7529,6 @@ ${task.content}` : task.ref || task.content;
         return;
       }
       const cwd = state.plan.workspace;
-      if (!loadedParent || !namesPlanParent(state.plan.parent, state.aliases, loadedParent.ref)) {
-        const parent = state.plan.parent;
-        loadedParent = await showParent(job, parent, cwd).then((shown) => ({ ref: parent, title: shown.issue.title }), (error) => {
-          debug(error);
-          return;
-        });
-      }
       const pool = [];
       for (const t of local)
         await create(job, t.phase, t.content, cwd, pool, t.status);
@@ -7916,7 +7907,6 @@ The task stays open: check it, then set it in ${listName}.`, cwd).catch(debug);
   }
   async function create(job, phase, content, cwd, pool, status = "pending", given, keyed, made) {
     const parent = state.plan.parent;
-    const body = given ?? (loadedParent && namesPlanParent(parent, state.aliases, loadedParent.ref) ? `Part of ${parent}: ${loadedParent.title}. Todo task in phase "${phase}".` : `Todo task in phase "${phase}".`);
     const blockers = blockersFor(phase, pool);
     const planned = (ref) => namesPlanParent(parent, state.aliases, ref) || callTickets.some((t) => sameRef(t, ref)) || [...pool, ...state.named].some((t) => sameRef(t.ref, ref) || !!t.ticket && sameRef(t.ticket, ref));
     const cites = content.includes("#") ? qualifiedRefs(content, await kata.projectNames(job, cwd)).filter((ref) => !planned(ref)) : [];
@@ -7926,8 +7916,7 @@ The task stays open: check it, then set it in ${listName}.`, cwd).catch(debug);
       parent,
       "--project",
       projectOf(parent),
-      "--body",
-      body,
+      ...given === undefined ? [] : ["--body", given],
       "--meta",
       `${META.phase}=${phase}`,
       "--meta",

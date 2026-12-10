@@ -21,11 +21,11 @@ test("every plan task carries the plan label and the parent does not", async () 
   expect(await labelsOf(parent)).toContain("omp-session");
 });
 
-test("plan task bodies link the parent context", async () => {
+test("plan task bodies are empty unless the caller gives one", async () => {
   const app = host(); await app.event("session_start");
   const parent = await app.init(["Body-linked task"]);
   const shown = await show(parent);
-  expect(shown.children.find((child: any) => child.title === "Body-linked task").body).toBe(`Part of ${parent}: ${shown.issue.title}. Todo task in phase "Tasks".`);
+  expect(shown.children.find((child: any) => child.title === "Body-linked task").body ?? "").toBe("");
 });
 
 test("the ready queue without the plan label lists no plan task and still lists a plain issue", async () => {

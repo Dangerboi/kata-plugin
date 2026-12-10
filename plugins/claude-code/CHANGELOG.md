@@ -16,6 +16,10 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 - The marketplace installs kata-cc from the `release/claude-code` branch, which gets a plugin-only commit of each stable release; a fresh install no longer gets unreleased changes from `main`. A marketplace added from a local folder installs that branch too: run a checkout with `claude --plugin-dir`. Fetching it needs git 2.25 or later. Thanks to @salmonumbrella ([#319](https://github.com/Dangerboi/kata-plugin/issues/319)).
 
+#### Plans
+
+- A plan task's Kata issue has no body unless the item gives one; its parent and phase are in the issue's links and `todo.phase`. Thanks to @salmonumbrella ([#383](https://github.com/Dangerboi/kata-plugin/issues/383)).
+
 ### Fixed
 
 #### Display
