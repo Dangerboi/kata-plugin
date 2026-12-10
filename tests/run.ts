@@ -34,9 +34,21 @@ mkdirSync(env.HOME);
 // calls start inherit it as well. A value already set is kept.
 env.GOMAXPROCS ??= "1";
 // Parallel workers each get their own Kata home beside the run's KATA_HOME, so no two processes share a store.
-// The default never runs more workers than the machine has CPUs (CI runners have 2 to 4). On 12 CPUs, with the file
+// The default takes what the machine can give now: its CPUs less those busy (the 1-minute load), but at least a quarter
+// of them so a loaded machine still runs in parallel, and no more workers than its available memory holds at
+// WORKER_BYTES each (a `bun test` and its Kata daemon peak near 250 MB; host subprocesses add to some files). CI runners
+// (2 to 4 CPUs) and a shared developer machine get fewer; a large idle one gets one per CPU. On 12 CPUs, with the file
 // order of 2026-11-30, the suite took 136 s with 8 workers and 122 s with 12; with the order below, 85 s with 12.
-const DEFAULT_JOBS = Math.min(12, os.availableParallelism());
+// KATA_TEST_JOBS overrides it.
+const WORKER_BYTES = 512 * 1024 * 1024;
+const availableMemory = () => {
+  // MemAvailable counts the page cache the kernel can drop; os.freemem() (MemFree) does not, and reads low on a busy host.
+  try { const kb = /^MemAvailable:\s+(\d+) kB$/m.exec(readFileSync("/proc/meminfo", "utf8"))?.[1]; if (kb) return Number(kb) * 1024; } catch { /* not Linux */ }
+  return os.freemem();
+};
+const cpus = os.availableParallelism();
+const idleCpus = Math.max(Math.ceil(cpus / 4), cpus - Math.round(os.loadavg()[0]));
+const DEFAULT_JOBS = Math.max(1, Math.min(idleCpus, Math.floor(availableMemory() / WORKER_BYTES)));
 const JOBS = Math.max(1, Math.floor(Number(process.env.KATA_TEST_JOBS ?? DEFAULT_JOBS)) || DEFAULT_JOBS);
 for (const key of SCRUBBED_ENV) delete env[key];
 // No test reaches an `agentsview`, real or recorded, unless it turns labels on with its own stand-in.
@@ -206,10 +218,14 @@ try {
   const changed = args[0] === "changed" ? [args[1] ? `--changed=${args[1]}` : "--changed"] : [];
   const revisions = [process.execPath, "tests/revision-conformance.ts"];
   const everything = !args.length || args[0] === "all";
+  // Two or more test files named with nothing else (compat-min's selection, say) run in the pool too; a name list with
+  // `bun test` flags such as `-t` keeps one `bun test` for all of them, so the flags apply as written.
+  const named = !everything && !changed.length && args.length > 1 && args.every(arg => arg.endsWith(".test.ts"));
   // `bun test` with no file names would run every test file under the directory, so an empty slice runs nothing at all.
   const suites: (() => Promise<number>)[] = args[0] === "revisions" ? [() => runOne(revisions)]
     : everything && !shardTests.length ? []
     : everything && JOBS > 1 ? [() => runPool(shardTests, bunTest)]
+    : named && JOBS > 1 ? [() => runPool(args, bunTest)]
     : [() => runOne([...bunTest, ...changed, ...(changed.length ? allTests : everything ? shardTests : args)])];
   if (everything && !shardTests.length) console.log("No test files in this slice.");
   if (args[0] === "all" && SHARD === SHARDS && revisionsSelected) suites.push(() => runOne(revisions));
