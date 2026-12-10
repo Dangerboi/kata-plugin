@@ -3798,7 +3798,7 @@ ${r.report}`;
 (cut at ${REPORT_LIMIT} characters)`, room = Math.max(0, REPORT_LIMIT - newer.length - 2 - marker.length);
       r.report = newer ? `${r.held.length > room ? `${r.held.slice(0, room)}${marker}` : r.held}
 
-${newer}` : r.held;
+${newer}` : cut(r.held);
       r.held = undefined;
     };
     if (r.failure && r.ranTool && !r.report)
