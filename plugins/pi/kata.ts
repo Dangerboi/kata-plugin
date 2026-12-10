@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { BeforeAgentStartEvent, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createAsides } from "./asides";
-import { createKataCore, entryName, PROMPT_TAGS, TODO_SCHEMA, type Lead, type ShutdownReason } from "./kata-core";
+import { createKataCore, entryName, PROMPT_TAGS, TODO_COMMAND_HELP, TODO_COMMANDS, TODO_SCHEMA, type Lead, type ShutdownReason } from "./kata-core";
 import { mcpCarriesTeammate } from "./mcp";
 import { delegateWhere } from "./kata-toml";
 import { DESCRIPTION, TODO_WORDING } from "./wording";
@@ -15,7 +15,7 @@ import { execKata, exportTranscriptSession, nodePlatform, spawnEvents } from "./
 import { recordStore, spawnText, type DelegateRecord } from "./delegates";
 import { delegateKeys, isRecord, isSessionAddress, lastText } from "./model";
 import { quote } from "./shell-lex";
-import { answerKataCommand, KATA_DESCRIPTION, kataCommand, MAIN_ONLY } from "./session-status";
+import { answerKataCommand, completions, KATA_DESCRIPTION, KATA_SUBCOMMAND_HELP, kataCommand, MAIN_ONLY } from "./session-status";
 
 const NAMESPACE = "pi";
 // A pi child's `Kata task:` line makes no item (its core reads the lead's plan, not its own), so a refusal offers no such line.
@@ -262,7 +262,8 @@ export default async function piKata(pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("todo", {
-		description: "View or update the Kata plan: start, done, drop, rm, append, block, unblock",
+		description: `View or update the Kata plan: ${TODO_COMMANDS.join(", ")}`,
+		getArgumentCompletions: prefix => completions(TODO_COMMAND_HELP, prefix),
 		async handler(args, ctx) {
 			const { text, changed } = await core.todo.command(ctx, args);
 			// A custom message reaches the model, so a view answers the person through notify, as /kata does. A change the person made is
@@ -275,6 +276,7 @@ export default async function piKata(pi: ExtensionAPI) {
 	// /kata answers the person through notify: sendMessage would hand the text to the model as a user message.
 	pi.registerCommand("kata", {
 		description: KATA_DESCRIPTION,
+		getArgumentCompletions: prefix => completions(KATA_SUBCOMMAND_HELP, prefix),
 		async handler(args, ctx) {
 			const { text, error } = await answerKataCommand(async () => {
 				if (role.kind === "child") return MAIN_ONLY;

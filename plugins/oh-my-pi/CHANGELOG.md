@@ -6,6 +6,10 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 ### Added
 
+#### Display
+
+- `/kata` completes `status` and `inbox` in the editor. Thanks to @salmonumbrella ([#352](https://github.com/Dangerboi/kata-plugin/issues/352)).
+
 #### Status
 
 - `/kata status` names where each setting that differs from its default came from (`live inbox off (KATA_OMP_LIVE_INBOX)`, `executable=/opt/kata (KATA_OMP_EXECUTABLE)`) and adds a `warnings` row when a value is neither on nor off, when an option and a variable disagree, or when another host's variable is set while this host's own is not. Thanks to @salmonumbrella ([#323](https://github.com/Dangerboi/kata-plugin/issues/323)).
@@ -21,6 +25,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 #### Plans
 
 - A plan task's Kata issue has no body unless the item gives one; its parent and phase are in the issue's links and `todo.phase`. Thanks to @salmonumbrella ([#383](https://github.com/Dangerboi/kata-plugin/issues/383)).
+- `todo done` is accepted on a plan task whose Kata issue has an `https` `work.pr_url`: the issue stays open, marked completed and waiting on the merge (`work.attention=needs-human`, with one comment naming the PR), and closes with `kata close --pr <url>` after the merge.
 
 #### Status
 

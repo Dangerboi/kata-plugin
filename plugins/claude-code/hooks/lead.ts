@@ -82,7 +82,8 @@ async function create($: EngineInterface): Promise<Runtime> {
 				debugFile: settings.debugFile,
 				settingsReport: () => ({ sources: settings.sources, warnings: settings.warnings }),
 				widget: (_line, view) => view,
-				sessionInbox: () => (settings.sessionInbox ? "cc" : undefined)
+				sessionInbox: () => (settings.sessionInbox ? "cc" : undefined),
+				trackDelegates: () => settings.workflowItems
 			}
 		)
 	};

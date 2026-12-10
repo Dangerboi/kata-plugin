@@ -98,3 +98,18 @@ test("pi under a loaded native adapter does not say none where Kata's offline st
 		expect(text).not.toContain("none — run");
 	} finally { await app.event("session_shutdown", { reason: "quit" }); }
 });
+
+test("pi completes /kata and /todo subcommands from static lists, with no Kata call", async () => {
+	const app = await pi();
+	await app.event("session_start", { reason: "startup" });
+	const before = app.calls.length;
+	const names = (command: string, prefix: string) => app.commands.get(command).getArgumentCompletions(prefix)?.map((c: any) => c.value) ?? null;
+	expect(names("kata", "")).toEqual(["status", "inbox"]);
+	expect(names("kata", "st")).toEqual(["status"]);
+	expect(names("kata", "zz")).toBeNull();
+	expect(names("todo", "d")).toEqual(["done", "drop"]);
+	expect(names("todo", "t")).toEqual(["takeover"]);
+	expect(names("todo", "drop ")).toBeNull();
+	expect(app.commands.get("todo").description).toContain("takeover");
+	expect(app.calls.length).toBe(before);
+});

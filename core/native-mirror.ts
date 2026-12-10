@@ -8,8 +8,9 @@ export type NativeItem = { phase: string; content: string; status: NativeStatus 
 // What the Kata plan must do to follow omp's list, in the order to do it: removals and settlements first (so two tasks are never
 // started at once), then new tasks, then starts.
 export type NativeStep =
+	// `unpark`: a task parked on its PR's merge that omp's list sets back to pending: Kata's status and attention go back with it.
 	// `cleared`: Kata already has the task closed (the agent closed it before marking it done): drops a stale `needs-review` label.
-	| { step: "rm" | "drop" | "pause" | "start" | "cleared"; task: Task }
+	| { step: "rm" | "drop" | "pause" | "start" | "cleared" | "unpark"; task: Task }
 	// `lastOfTicket`: the task is an item naming a ticket, and no other item of that ticket is still open (omp lists it open, never listed it, or is not led).
 	// `superseded`: a later item of the same ticket completes in the same list and is the one that marks the ticket.
 	| { step: "flag"; task: Task; lastOfTicket: boolean; superseded?: boolean }
@@ -44,7 +45,7 @@ export function diffNativeList(tasks: readonly Task[], prev: ReadonlyMap<string,
 	const removals: NativeStep[] = [], settles: NativeStep[] = [], adds: NativeStep[] = [], starts: NativeStep[] = [];
 	// The flag step that is the last one of its ticket: one ticket gets one such step per mirror, the later item of a call that completes several.
 	const lastFlag = new Map<string, Extract<NativeStep, { step: "flag" }>>();
-	for (const task of tasks) if (OPEN.has(task.status) && !listed.has(task.content) && prev.has(task.content) && led(task)) removals.push({ step: "rm", task });
+	for (const task of tasks) if (OPEN.has(task.status) && !task.waiting && !listed.has(task.content) && prev.has(task.content) && led(task)) removals.push({ step: "rm", task });
 	for (const [content, item] of listed) {
 		const wanted = item.status;
 		const group = copies.get(content);
@@ -77,6 +78,7 @@ export function diffNativeList(tasks: readonly Task[], prev: ReadonlyMap<string,
 		// A task Kata has in progress that omp's list just started: its session released it (or never held it), so the start marks it for this one.
 		else if (wanted === "in_progress") { for (const c of mine) if (c.status === "pending" || c.released) starts.push({ step: "start", task: c }); }
 		else if (before === "in_progress") { for (const c of mine) if (c.status === "in_progress") settles.push({ step: "pause", task: c }); }
+		else if (wanted === "pending" && before === "completed") { for (const c of mine) if (c.waiting) settles.push({ step: "unpark", task: c }); }
 	}
 	return [...removals, ...settles, ...adds, ...starts];
 }

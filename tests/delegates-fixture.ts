@@ -23,7 +23,7 @@ export function delegatesFixture() {
 
   // A lead session and its delegates: each is an agent with its own core, as in omp, sharing the one delegate store.
   // `from` resumes a past session (same id and entries, no records in memory) or, with `fork`, forks it (new id, parentSession in the header).
-  function lead(from?: { entries: any[]; id: string; fork?: boolean }, wording?: ToolWording) {
+  function lead(from?: { entries: any[]; id: string; fork?: boolean }, wording?: ToolWording, trackDelegates?: () => boolean) {
     const entries: any[] = from ? structuredClone(from.entries) : [], id = from?.fork ? `${from.id}-fork` : from?.id ?? `delegates-lead-${unique()}`;
     const header = from?.fork ? { parentSession: from.id } : {};
     const store = memoryDelegateStore();
@@ -34,7 +34,7 @@ export function delegatesFixture() {
       exec: async (file, args, opts) => { if (agentsview.claims(file)) return agentsview.run(args, opts); await fault.holding?.(args, opts); if (fault.throttled?.(args)) return siblingThrottle(); const refused = fault.refuse?.(args); if (refused) return refused; if (fault.unreachable?.(args)) return daemonUnavailable(); return fault.failing?.(args) ? { code: 1, stdout: "", stderr: "delegation service permission denied" } : fault.rewrite ? (fault.rewrite(args, await run(args, opts.cwd)) ) : run(args, opts.cwd); },
       isMain: ctx => ctx.agent?.kind === "main",
       delegateStore: store,
-    }, { namespace: "omp", executable: binary, executableVars: ["KATA_OMP_EXECUTABLE"], wording, delegateHost: { parentAgent: "omp.parent_agent_id", status: "omp.status" }, clock: () => Date.now() + (fault.skew ?? 0) });
+    }, { namespace: "omp", executable: binary, executableVars: ["KATA_OMP_EXECUTABLE"], wording, delegateHost: { parentAgent: "omp.parent_agent_id", status: "omp.status" }, ...(trackDelegates ? { trackDelegates } : {}), clock: () => Date.now() + (fault.skew ?? 0) });
     const core = agent();
     // omp's ctx timer: the settlement's retries are armed here and fired by the test.
     const timers: (() => void)[] = [];

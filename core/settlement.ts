@@ -108,12 +108,14 @@ export const openChildren = (view: KataShow, ticket: string): string[] => (view.
 // it has). A block, a restart, another agent taking the item up, or any other write that moves one of them means the item is no longer the finished one the close was made for.
 export function heldMark(namespace: string, issue: KataIssue): HeldMark {
 	const keys = delegateKeys(namespace), meta = issue.metadata;
-	return { status: String(meta?.[META.status] ?? ""), teammate: teammateOf(issue), agent: [keys.name, keys.run, keys.runAgent].map(key => String(meta?.[key] ?? "")).join("\u0000") };
+	return { status: String(meta?.[META.status] ?? ""), teammate: teammateOf(issue), agent: [keys.name, keys.run, keys.runAgent, keys.workflowName].map(key => String(meta?.[key] ?? "")).join("\u0000") };
 }
 function heldChange(namespace: string, issue: KataIssue, mark: HeldMark | undefined): string | undefined {
 	if (!mark) return undefined;
 	const now = heldMark(namespace, issue);
-	if (now.agent !== mark.agent) return "another agent took the item up";
+	// A mark saved by a version before `workflowName` has one part fewer: only the parts it has are compared.
+	const saved = mark.agent.split("\u0000");
+	if (now.agent.split("\u0000").slice(0, saved.length).join("\u0000") !== mark.agent) return "another agent took the item up";
 	if (now.status !== mark.status) return `its status is now ${now.status || "unset"} in Kata, not ${mark.status || "unset"}`;
 	if (now.teammate !== mark.teammate) return "its teammate changed in Kata";
 	return undefined;

@@ -140,6 +140,19 @@ test("a /todo done that leaves no open task does not use up the parent's line: t
   expect(next).toContain(`Kata: the plan has no open task left. Parent ${parent}`); expect(next).toContain("stays open");
 });
 
+test("an explicit rm of a task parked on its PR's merge closes it as wontfix", async () => {
+  const parent = `pitest#${await issue("Parked task removed")}`;
+  const app = await host(); await app.event("session_start", { reason: "startup" });
+  await app.call({ op: "init", ref: parent, items: ["Ship feature", "Other"] });
+  const child = (await show(parent)).children.find((c: any) => c.title === "Ship feature");
+  const ref = `pitest#${child.short_id}`;
+  await kata(["meta", "set", ref, "todo.status", "completed", "--json"]);
+  await kata(["meta", "set", ref, "work.pr_url", "https://github.com/o/r/pull/9", "--json"]);
+  const removed = await app.call({ op: "rm", task: "Ship feature", message: REMOVED });
+  expect(removed.isError, removed.content[0]?.text).toBeUndefined();
+  expect((await show(ref)).issue).toMatchObject({ status: "closed", closed_reason: "wontfix" });
+});
+
 test("a done without proof is refused with the open-PR wording: block it with the PR as evidence", async () => {
   const app = await host(); await app.event("session_start", { reason: "startup" });
   await app.init(["Open a PR"]);

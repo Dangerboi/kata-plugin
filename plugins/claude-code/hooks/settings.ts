@@ -42,6 +42,7 @@ export async function readEnv($: EngineInterface): Promise<Map<string, string>> 
 	note("KATA_CLAUDE_LIVE_INBOX", await $.env.get("KATA_CLAUDE_LIVE_INBOX"));
 	note("KATA_CLAUDE_SESSION_INBOX", await $.env.get("KATA_CLAUDE_SESSION_INBOX"));
 	note("KATA_CLAUDE_REF_LINKS", await $.env.get("KATA_CLAUDE_REF_LINKS"));
+	note("KATA_CLAUDE_WORKFLOW_ITEMS", await $.env.get("KATA_CLAUDE_WORKFLOW_ITEMS"));
 	return found;
 }
 
@@ -59,6 +60,8 @@ export interface Settings {
 	sessionInbox: boolean;
 	// Whether the todo card links each task's ref to its issue's web page (the `refLinks` option, KATA_CLAUDE_REF_LINKS): either one turns it off.
 	refLinks: boolean;
+	// Whether a Workflow agent whose prompt names no item gets one from its label (the `workflowItems` option, KATA_CLAUDE_WORKFLOW_ITEMS): either one turns it off.
+	workflowItems: boolean;
 	// The core's lookup for its settings (`SETTINGS` in the core's platform.ts): the options plugin.json declares (`refGuard`, `contractSource`) and the variables, read by the registry's rules.
 	env(name: string): string | undefined;
 	// For `/kata status`: where each non-default value came from, and what was wrong with the sources.
@@ -81,6 +84,7 @@ export function resolveSettings(options: Record<string, unknown> | undefined, en
 		liveInbox: read("liveInbox").value === true,
 		sessionInbox: read("sessionInbox").value === true,
 		refLinks: read("refLinks").value === true,
+		workflowItems: read("workflowItems").value === true,
 		env: name => {
 			const setting = settingByEnv(name);
 			return setting?.hosts.claude?.option ? coreValue(setting, readSetting(setting, "claude", from)) : undefined;

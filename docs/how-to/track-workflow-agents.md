@@ -1,13 +1,13 @@
 ---
 type: Guide
 title: Track Claude Code Workflow agents
-description: How to write a Claude Code Workflow script so each agent works one plan item, what the plugin tells the lead about untracked and refused agents, and how the lead's own tasks wait while a run is in flight.
+description: How Claude Code Workflow agents are tracked in a plan, the item each gets from its label by default, how to name one yourself, how to leave an agent out, and what the plugin tells the lead about refused agents while the lead's own tasks wait on a run.
 generated: { by: omp/claude-opus-5-5, at: "2026-12-07T20:44:55Z" }
 ---
 
 # Track Workflow agents in a plan
 
-On Claude Code a `Workflow` script starts agents of its own. Each agent is tracked like a subagent: it works the plan item its prompt names, and a prompt that names none runs untracked. This guide shows how to write a script whose agents are tracked.
+On Claude Code a `Workflow` script starts agents of its own. Each agent is tracked like a subagent: it works the plan item its prompt names, and a prompt that names none gets an item of its own from its label (see [Agents that name nothing](#agents-that-name-nothing)). This guide shows how to name items yourself, and how to leave an agent out.
 
 ## Name one item per agent
 
@@ -33,9 +33,23 @@ await agent(`Work on "Implement parser module": fix what review.md lists.\n${CON
 - The shared `CONTEXT` block cites two refs. Each tracked prompt marks its one task (a quoted title, or `task: example#ef56`), so the other refs are context only.
 - The reviewer has a plan item of its own, quoted in its prompt, so it is tracked and the agents each work an item of their own.
 - Pass one agent's result to the next without naming items: an embedded report that names an item's title or ref makes the spawn name two targets, and it is refused. Have the agent write its report to a file and tell the next agent the path.
-- A reviewer that has no item of its own must name nothing of the plan: no item title and no plan ref. A prompt that names exactly one unmarked ref, or one item's title, binds to it as its task.
-- When the plan has an open item and the lead launches a Workflow whose script names none, and no string in its `args` names one either (each read as a whole prompt), the launch result says the agents run untracked. The check reads the script as written, so a prompt the script builds at run time can be judged either way; the per-run line after the agents end lists those that named nothing and ran untracked. A script the plugin cannot read gets a line saying so.
-- After the run, the untracked agents of one run are told together (`3 agents of Workflow run wf_x ran untracked (...)`), one line per run for those that ended since the last result, where each agent would otherwise have told its own.
+- A reviewer that has no item of its own gets one from its label, if its prompt names nothing of the plan: no item title and no plan ref. A prompt that names exactly one unmarked ref, or one item's title, binds to it as its task.
+- The launch result of a `Workflow` call says whether the run is tracked. The plugin does not read the script's prompts: an agent is judged when it spawns.
+- After the run, the agents that were left out of tracking are told together (`3 agents of Workflow run wf_x ran untracked (...)`), one line per run for those that ended since the last result, where each agent would otherwise have told its own.
+
+## Agents that name nothing
+
+An agent whose prompt names no plan item, ticket or `Kata task:` line gets a plan item of its own when it spawns, unless the `workflowItems` option (or `KATA_CLAUDE_WORKFLOW_ITEMS`) is off. Naming the plan parent only gives context, so it does not count as naming an item.
+
+- The title is the agent's label (`label` in the script), else its description, else `Workflow agent <n>`. The phase is `Workflow: <meta.name>`. The item goes under the plan parent, or under the automatic parent made at the first agent when the plan has none.
+- The item is the agent's own, whatever its label says: two agents with one label, or the run launched again, make an item each. A title that matches an item already in the plan binds nothing.
+- The agent is told nothing of the issue and has no `todo` list under it: it closes nothing and reports in its reply. When it finishes, the plugin posts its answer as a report on the item and closes the item as done, with `external:Workflow agent <name>, run <run>` as evidence: the plugin cannot verify the work, so the evidence says where it was done. Check the report before you rely on it.
+- An agent that fails or is stopped after it ran a tool leaves its item blocked and flagged `stuck`, with the reason, and its report on it. An agent that ran no tool and said nothing, or that another hook denied, has its item closed as wontfix.
+- Write `leave the Kata issue open` in the prompt to keep the quiet hand back: the plugin posts the report and leaves the item open for you.
+- A claim made while the run is going (`kata claim <ref>`) adopts that issue as the plan parent; the run's items move under it.
+- With Kata's close throttle on, many agents ending together can delay the closes by minutes; the plugin retries them.
+
+To leave one agent out, put `Kata: untracked` on a line of its own in its prompt: it runs untracked and its report goes on the plan parent. `workflowItems: false` does that for every agent that names nothing.
 
 ## Make the item at spawn
 
@@ -47,9 +61,9 @@ await agent(`Kata task: Port module alpha\nPort the alpha module to the new API.
 
 - One item per run and title: the same title spawned again in the run reuses the item and makes no second one. A title equal to an open item's title (ignoring case) binds that item and makes none. A blocked item stays blocked and the agent runs untracked, reporting on it; an item held by another session is context only, and so is one held by an agent that is not of this run. An item held by an agent of this run is shared (see below).
 - A title that matches an item already closed or removed makes nothing: the agent runs untracked with that item as context, and the lead is told once. For a closed item the line says to reopen it (`kata reopen <ref>`) if the work is to be done again; a removed item stays removed, and the line says to append it again.
-- A run makes at most 250 items this way; its later agents run untracked, and the lead is told once.
-- With no plan parent yet, nothing is made and the agent runs untracked; run `todo init` first.
-- The lead's next `todo` result says once how many items a run added since the last result, or which item a lone agent added. The item is made before the agent starts, so a spawn that is then denied may leave a pending item. A Workflow script that contains a `Kata task:` line gets no untracked-run advice at launch.
+- A run makes at most 250 items this way, items from labels included; its later agents run untracked, and the lead is told once.
+- With no plan parent yet, a `Kata task:` line makes nothing and the agent runs untracked; run `todo init` first.
+- The lead's next `todo` result says once how many items a run added since the last result, or which item a lone agent added. The item is made before the agent starts, so a spawn that is then denied may leave a pending item (an item made from a label is closed as wontfix instead).
 
 ## Refs that are only context
 

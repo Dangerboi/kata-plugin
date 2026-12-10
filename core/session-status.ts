@@ -42,6 +42,10 @@ export const supplies = (hook: AgentHook | undefined): boolean => !hook || hook.
 
 export const KATA_SUBCOMMANDS = ["status", "inbox"] as const;
 type KataSubcommand = (typeof KATA_SUBCOMMANDS)[number];
+export const KATA_SUBCOMMAND_HELP: Record<KataSubcommand, string> = {
+	status: "Show this session's actor, inbox, refs, contract and settings",
+	inbox: "Show this session's inbox",
+};
 export const USAGE = `Usage: /kata [${KATA_SUBCOMMANDS.join("|")}]`;
 export const KATA_DESCRIPTION = "Show this session's Kata actor, inbox, refs and contract";
 export const MAIN_ONLY = "/kata answers in the main session only.";
@@ -51,6 +55,15 @@ export function parseKataCommand(args: string): KataSubcommand | undefined {
 	const word = (args ?? "").trim();
 	if (!word) return "status";
 	return (KATA_SUBCOMMANDS as readonly string[]).includes(word) ? word as KataSubcommand : undefined;
+}
+
+export type Completion = { value: string; label: string; description: string };
+/** The editor's completions for a command's first argument: the entries of `help` that start with the word typed so far. Static: no Kata call. A space inside the argument (a second word) has none. */
+export function completions(help: Readonly<Record<string, string>>, prefix: string): Completion[] | null {
+	const word = (prefix ?? "").trimStart();
+	if (/\s/.test(word)) return null;
+	const found = Object.entries(help).filter(([name]) => name.startsWith(word)).map(([name, description]) => ({ value: name, label: name, description }));
+	return found.length ? found : null;
 }
 
 const firstLine = (text: string) => text.split("\n")[0]!.trim();

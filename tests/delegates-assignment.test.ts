@@ -1,14 +1,14 @@
 import { expect, test } from "bun:test";
 import { NO_JOB } from "../core/kata-cli";
 import { TEAMMATE, teammateFor } from "../core/delegates";
-import { TODO_WORDING } from "../core/wording";
+import { autoCloseStuckLine, TODO_WORDING } from "../core/wording";
 import { HANDLE_REPLY, namesHandle, taskMarker } from "../core/model";
 import { EVIDENCE, expectRejection, holdNext, MESSAGE, planParent } from "./kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 import { expectRules } from "./rules";
 
 // Delegate assignment: a started delegate takes its plan task or ticket, `check` refuses and reserves, and what the lead may still start.
-const { PROJECT, cwd, kata, show, issue, labels, fault, lead, LEAD, taskOf, qref, refOf, ticketRef, closeByDelegate, heldByAnotherDelegate, savedDelegates, requestsFor, resume, closesOf, deleteIssue } = delegatesFixture();
+const { PROJECT, cwd, kata, show, issue, labels, fault, lead, LEAD, taskOf, qref, refOf, ticketRef, closeByDelegate, heldByAnotherDelegate, savedDelegates, requestsFor, resume, closesOf, deleteIssue, withSnapshot } = delegatesFixture();
 
 test("a started delegate matching a plan task is assigned it: claim, teammate, delegate keys, in progress, attention ok", async () => {
   const a = lead(); const parent = await a.plan(["Build the alpha widget", "Lead keeps leading"]);
@@ -594,6 +594,32 @@ test("a run that already made the capped number of items by Kata task lines runs
   expect((await show(parent)).children.some((c: any) => c.title === "One more")).toBe(false);
 });
 
+test("a run that already made the capped number of items runs its next default-tracked agent untracked", async () => {
+  const a = lead(undefined, undefined, () => true); const parent = await a.plan(["Lead step"]);
+  for (let i = 0; i < 250; i++) a.store.put({ id: `capd-${i}`, sessionId: `capd-${i}`, leadSessionId: a.id, leadTeammate: LEAD, teammate: `mate-capd-${i}`, state: "settled", run: "wf_capd", madeItem: { title: `T${i}`, phase: "P", told: true }, exited: "completed", text: "" } as any);
+  await a.delegates.apply(a.started("late", "Look around.", { run: "wf_capd", itemPhase: "Workflow: capd", name: "late agent" }), NO_JOB);
+  expect(a.store.get("late")?.state).toBe("untracked");
+  expect(a.store.get("late")?.autoItem).toBeUndefined();
+  expect(((await a.view()).content[0].text as string)).toContain("Workflow run wf_capd reached 250 plan items");
+  expect((await show(parent)).children.some((c: any) => c.title === "late agent")).toBe(false);
+});
+
+test("a default-tracked agent that names nothing gets an item; a host that never tracks, or an agent outside a run, gets none", async () => {
+  const tracking = lead(undefined, undefined, () => true), plain = lead();
+  const parent = await tracking.plan(["Lead step"]);
+  await tracking.delegates.apply(tracking.started("auto", "Look around.", { run: "wf_auto", itemPhase: "Workflow: auto", name: "auto agent" }), NO_JOB);
+  await tracking.delegates.apply(tracking.started("solo", "Look around."), NO_JOB);
+  expect(tracking.store.get("auto")).toMatchObject({ state: "assigned", autoItem: true });
+  expect(tracking.store.get("solo")?.state).toBe("untracked");
+  const made = (await show(parent)).children.filter((c: any) => c.title === "auto agent");
+  expect(made).toHaveLength(1);
+  expect(made[0].metadata["todo.phase"]).toBe("Workflow: auto");
+  const other = await plain.plan(["Lead step"]);
+  await plain.delegates.apply(plain.started("never", "Look around.", { run: "wf_never", itemPhase: "Workflow: never", name: "never agent" }), NO_JOB);
+  expect(plain.store.get("never")?.state).toBe("untracked");
+  expect((await show(other)).children.some((c: any) => c.title === "never agent")).toBe(false);
+});
+
 test("an agent with no Workflow run makes its Kata task item in the plan's last phase", async () => {
   const a = lead(); const parent = await a.plan(["Lead step"]);
   await a.delegates.apply(a.started("solo", "Kata task: Solo job"), NO_JOB);
@@ -836,4 +862,138 @@ test("an orphan child deleted along with its item leaves nothing to drop, and th
   const { a, id } = await orphanUnderDeletedItem("upsi", true);
   expect(a.store.get(id)).toMatchObject({ state: expect.stringMatching(/^(settled|recorded)$/) });
   expect(a.store.get(id)?.childOf).toBeUndefined();
+});
+
+// An agent that names nothing gets an item from its label, which the plugin settles (see `trackDelegates`).
+const autoStart = (a: ReturnType<typeof lead>, id: string, extra: Record<string, unknown> = {}) =>
+  a.delegates.apply(a.started(id, "Look around.", { run: "wf_auto", itemPhase: "Workflow: auto", name: `${id} label`, ...extra }), NO_JOB);
+const itemOf = async (parent: string, title: string) => ((await show(parent)).children as any[]).find(c => c.title === title);
+
+test("an item made from a label whose create answer was lost is replayed and dropped when its agent exits", async () => {
+  const a = lead(undefined, undefined, () => true); const parent = await a.plan(["Lead step"]);
+  fault.rewrite = (args, out) => { if (args[0] === "create") throw new Error("connection lost after the create"); return out; };
+  await autoStart(a, "orph");
+  fault.rewrite = undefined;
+  expect(a.store.get("orph")).toMatchObject({ state: "failed" });
+  expect(a.store.get("orph")?.planRef).toBeUndefined();
+  const made = await itemOf(parent, "orph label");
+  expect(made.status).toBe("open");
+  await a.delegates.apply({ type: "exited", id: "orph", outcome: "completed" }, NO_JOB);
+  const after = await itemOf(parent, "orph label");
+  expect(after).toMatchObject({ status: "closed", closed_reason: "wontfix" });
+  expect(((await show(parent)).children as any[]).filter(c => c.title === "orph label")).toHaveLength(1);
+  expect(a.store.get("orph")?.autoAsked).toBeUndefined();
+});
+
+test("an agent whose assignment failed after it ran tools has its report posted and its item closed as done, or blocked when it failed", async () => {
+  const a = lead(undefined, undefined, () => true); const parent = await a.plan(["Lead step"]);
+  fault.failing = args => args[0] === "meta" && args.includes("omp.subagent_id");
+  await autoStart(a, "fa1"); await autoStart(a, "fa2");
+  fault.failing = undefined;
+  for (const id of ["fa1", "fa2"]) {
+    expect(a.store.get(id)).toMatchObject({ state: "failed" });
+    await a.delegates.apply({ type: "ranTool", id }, NO_JOB);
+    await a.delegates.apply({ type: "reported", id, text: `${id} found it.` }, NO_JOB);
+  }
+  await a.delegates.apply({ type: "exited", id: "fa1", outcome: "completed" }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "fa2", outcome: "failed", reason: "boom" }, NO_JOB);
+  const done = await itemOf(parent, "fa1 label"), blocked = await itemOf(parent, "fa2 label");
+  expect(done).toMatchObject({ status: "closed", closed_reason: "done" });
+  expect(blocked.status).toBe("open");
+  expect((await show(`${PROJECT}#${blocked.short_id}`)).issue.metadata["todo.status"]).toBe("blocked");
+  for (const c of [done, blocked]) expect(((await show(`${PROJECT}#${c.short_id}`)).comments ?? []).some((x: any) => x.body.includes("found it."))).toBe(true);
+});
+
+test("a stop with no tool and only the host's wording of it drops the item; a report the agent wrote itself is kept and closes it", async () => {
+  const a = lead(undefined, undefined, () => true); const parent = await a.plan(["Lead step"]);
+  await autoStart(a, "stp1"); await autoStart(a, "stp2");
+  await a.delegates.apply({ type: "reported", id: "stp1", text: "Failed: aborted", synthetic: true }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "stp1", outcome: "aborted" }, NO_JOB);
+  expect(await itemOf(parent, "stp1 label")).toMatchObject({ status: "closed", closed_reason: "wontfix" });
+  await a.delegates.apply({ type: "reported", id: "stp2", text: "I read the files and found nothing." }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "stp2", outcome: "completed" }, NO_JOB);
+  expect(await itemOf(parent, "stp2 label")).toMatchObject({ status: "closed", closed_reason: "done" });
+});
+
+test("an item dropped for no work is forgotten by its record, so a resumed agent is not given it", async () => {
+  const a = lead(undefined, undefined, () => true); const parent = await a.plan(["Lead step"]);
+  await autoStart(a, "res");
+  await a.delegates.apply({ type: "exited", id: "res", outcome: "completed" }, NO_JOB);
+  expect(await itemOf(parent, "res label")).toMatchObject({ closed_reason: "wontfix" });
+  expect(a.store.get("res")).toMatchObject({ ref: undefined, planRef: undefined, binding: undefined, autoItem: undefined });
+});
+
+test("the plugin's close of an item with a child issue no agent of the run closes is not held: the item is flagged stuck and the lead told once", async () => {
+  const a = lead(undefined, undefined, () => true); const parent = await a.plan(["Lead step"]);
+  await autoStart(a, "held");
+  const item = `${PROJECT}#${(await itemOf(parent, "held label")).short_id}`;
+  await kata(["create", "--parent", item, "--body", "x", "--json", "--", "side issue"]);
+  await a.delegates.apply({ type: "ranTool", id: "held" }, NO_JOB);
+  await a.delegates.apply({ type: "reported", id: "held", text: "Finished the work." }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "held", outcome: "completed" }, NO_JOB);
+  const first = (await a.view()).content[0].text as string;
+  expect(first.split("\n").filter(l => l.includes("no agent of its run closes, so the plugin did not close it"))).toHaveLength(1);
+  expect(first).not.toContain("holds its close");
+  expect(first).not.toContain("was dropped");
+  expect(((await a.view()).content[0].text as string).includes("did not close it")).toBe(false);
+  const shown = await show(item);
+  expect(shown.issue.status).toBe("open");
+  expect(shown.issue.metadata["work.attention"]).toBe("stuck");
+});
+
+test("a restored agent whose item was being worked ends blocked with the session's end named, not a stop", async () => {
+  const a = lead(undefined, undefined, () => true); const parent = await a.plan(["Lead step"]);
+  await autoStart(a, "rst");
+  const entries = withSnapshot(a.entries, (r: any) => { r.ranTool = true; r.report = "Halfway through the files."; });
+  const b = await resume(a, { entries });
+  await b.view();
+  const ref = `${PROJECT}#${(await itemOf(parent, "rst label")).short_id}`;
+  const shown = await show(ref);
+  expect(shown.issue.metadata["todo.status"]).toBe("blocked");
+  expect(String(shown.issue.metadata["work.attention_msg"])).toContain("ended with the session");
+});
+
+test("a Workflow agent with a local plan runs untracked with the per-run line, and the launch line says so", async () => {
+  const a = lead(undefined, undefined, () => true);
+  fault.unreachable = () => true;
+  await a.core.todo.apply(a.ctx, "init", { items: ["Local step"] }, NO_JOB);
+  await autoStart(a, "loc");
+  expect(a.store.get("loc")?.state).toMatch(/untracked|started/);
+  expect(a.store.get("loc")?.autoItem).toBeUndefined();
+  expect(a.core.todo.workflowAdvice(a.ctx)).toContain("untracked");
+  fault.unreachable = undefined;
+});
+
+test("a close Kata's throttle refuses is held, kept out of the stop reminder, and retried with a --dry probe once its wait is over", async () => {
+  const a = lead(undefined, undefined, () => true); const parent = await a.plan(["Lead step"]);
+  await autoStart(a, "thr");
+  const item = `${PROJECT}#${(await itemOf(parent, "thr label")).short_id}`;
+  const calls: string[][] = [];
+  fault.throttled = args => { if (args[0] !== "close" || args.includes("--dry")) { if (args[0] === "close") calls.push(args); return false; } calls.push(args); return calls.filter(c => !c.includes("--dry")).length === 1; };
+  await a.delegates.apply({ type: "ranTool", id: "thr" }, NO_JOB);
+  await a.delegates.apply({ type: "reported", id: "thr", text: "Finished the work." }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "thr", outcome: "completed" }, NO_JOB);
+  expect((await show(item)).issue.status).toBe("open");
+  expect(await a.core.todo.remind(a.ctx, [{ content: "thr label", status: "pending" }])).toBeUndefined();
+  fault.skew = 3 * 60 * 60 * 1000;
+  await a.view(); await a.view();
+  fault.skew = undefined; fault.throttled = undefined;
+  expect((await show(item)).issue).toMatchObject({ status: "closed", closed_reason: "done" });
+  expect(calls.some(c => c.includes("--dry"))).toBe(true);
+});
+
+test("a restored agent that is woken again no longer carries the session's end as its exit", async () => {
+  const a = lead(undefined, undefined, () => true); await a.plan(["Lead step"]);
+  await autoStart(a, "wk");
+  const entries = withSnapshot(a.entries, (r: any) => { r.ranTool = true; r.report = "Halfway through the files."; });
+  const b = await resume(a, { entries });
+  await b.view();
+  expect(b.store.get("wk")?.lostExit).toBe(true);
+  await b.delegates.apply(b.started("wk", "Try again.", { run: "wf_auto" }), NO_JOB);
+  expect(b.store.get("wk")?.lostExit).toBeUndefined();
+});
+
+test("the stuck line says the item is flagged only when it was", () => {
+  expect(autoCloseStuckLine("a", "p#aaaa", ["p#bbbb"], true)).toContain("flagged stuck");
+  expect(autoCloseStuckLine("a", "p#aaaa", ["p#bbbb"], false)).not.toContain("flagged");
 });

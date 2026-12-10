@@ -104,6 +104,7 @@ export const SETTINGS: readonly Setting[] = [
 		omp: { option: "sessionInbox", vars: ["KATA_OMP_SESSION_INBOX"], order: "variable", reason: STORED_ONLY },
 		pi: { vars: ["KATA_PI_SESSION_INBOX"] } } },
 	{ name: "refLinks", kind: "switch", scope: "host", default: true, hosts: { claude: { option: "refLinks", vars: ["KATA_CLAUDE_REF_LINKS"], order: "either-off", reason: EITHER_OFF } } },
+	{ name: "workflowItems", kind: "switch", scope: "host", default: true, hosts: { claude: { option: "workflowItems", vars: ["KATA_CLAUDE_WORKFLOW_ITEMS"], order: "either-off", reason: EITHER_OFF } } },
 	{ name: "contract", kind: "switch", scope: "host", default: true, hosts: {
 		claude: { option: "contract", default: false, reason: "Kata's hook owns the contract there (#152)" },
 		dsh: { option: "contract", reason: "dsh has no hook installer; the plugin supplies the contract" } } },

@@ -74,15 +74,15 @@ async function assignmentNote($: EngineInterface, rt: Runtime, session: Session,
 
 // What a turn end tells the core: how the turn ended and its answer, which is the report. `waiting`: the turn ended while the engine holds
 // the agent for background work of its own, so it is no exit (see `delegateTurn`).
-type Turn = { outcome: DelegateOutcome; report: string; waiting?: boolean; reason?: string };
+type Turn = { outcome: DelegateOutcome; report: string; waiting?: boolean; reason?: string; synthetic?: boolean };
 
-const reported = (rt: Runtime, id: string, report: string) => rt.core.delegates.apply({ type: "reported", id, text: report, turn: true }, NO_JOB);
+const reported = (rt: Runtime, id: string, report: string, synthetic?: boolean) => rt.core.delegates.apply({ type: "reported", id, text: report, turn: true, ...(synthetic ? { synthetic } : {}) }, NO_JOB);
 const exited = (rt: Runtime, id: string, { outcome, waiting, reason }: Pick<Turn, "outcome" | "waiting" | "reason">) =>
 	rt.core.delegates.apply({ type: "exited", id, outcome, ...(waiting ? { waiting } : {}), ...(reason ? { reason } : {}) }, NO_JOB);
 
 // The exit saves the report, so it goes first.
 async function finish(rt: Runtime, id: string, turn: Turn) {
-	if (turn.report) await reported(rt, id, turn.report);
+	if (turn.report) await reported(rt, id, turn.report, turn.synthetic);
 	await exited(rt, id, turn);
 }
 
@@ -213,6 +213,7 @@ async function spawned($: EngineInterface, { rt, ctx }: Entered, e: Spawn, next:
 		call: id,
 		run: e.workflow ? (e.workflow.runId || e.tool_use_id) : undefined,
 		runAgent: e.workflow?.agentIndex,
+		workflowName: e.workflow ? workflowNames.get(e.tool_use_id ?? "") : undefined,
 		itemPhase: e.workflow ? `Workflow: ${workflowNames.get(e.tool_use_id ?? "") ?? (e.workflow.runId || "run")}` : undefined,
 		dir: e.cwd,
 		untracked
@@ -315,7 +316,7 @@ export async function delegateTurn($: EngineInterface, e: TurnEnd) {
 		// A subagent whose loop holds it for work of its own (a background command) is no exit: a teammate's rule, which always idles. Its
 		// next turn takes the issue up again, so the report is posted and the issue is kept. Whether it is held is read after the engine
 		// finalized the turn, so the exit waits for that.
-		if (outcome !== "completed" || record.isTeammate) await waitFor($, rt, finish(rt, record.id, { outcome, report, reason }), EVENT_MS);
+		if (outcome !== "completed" || record.isTeammate) await waitFor($, rt, finish(rt, record.id, { outcome, report, reason, synthetic: !answer && !!report }), EVENT_MS);
 		else if (rt.backgrounded.get(e.agentId)?.size) await waitFor($, rt, finish(rt, record.id, { outcome, report, waiting: true }), EVENT_MS);
 		else {
 			if (report) await waitFor($, rt, reported(rt, record.id, report), EVENT_MS);
