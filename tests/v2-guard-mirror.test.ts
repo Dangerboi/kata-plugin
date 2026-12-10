@@ -73,11 +73,16 @@ test("done on a task whose issue names an open PR is accepted and parks it: open
   await app.close("Other");
   await app.call({ op: "done", task: "Other" });
   expect((await issueOf(parent)).status).toBe("open");
-  // A sync that holds the task completed again writes no second comment.
-  const list = app.list();
-  list[0]!.tasks.find(t => t.content === "Other")!.status = "pending";
-  await app.edit(list);
+  // A fresh host restoring the same session writes no second PR comment.
+  const resumed = host({ sid: app.sid, entries: JSON.parse(JSON.stringify(app.entries)) });
+  await resumed.event("session_start");
+  await resumed.settled();
   expect((await commentsOf(child)).filter((c: any) => JSON.stringify(c).includes(PR))).toHaveLength(1);
+  expect((await issueOf(child)).metadata).toMatchObject({ "work.attention": "needs-human" });
+  // After the merge the agent closes the task with the PR as evidence; the session's end then closes the parent.
+  await kata(["close", child, "--done", "--message", message, "--pr", PR, "--json"]);
+  await resumed.event("session_stop");
+  await eventually(async () => (await issueOf(parent)).status, "closed");
 });
 
 for (const url of ["http://github.com/o/r/pull/9", "not a url"]) test(`done on a task whose work.pr_url is ${JSON.stringify(url)} is still refused`, async () => {
