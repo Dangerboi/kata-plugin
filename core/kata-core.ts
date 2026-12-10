@@ -3318,15 +3318,15 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	// One line per delegate of this lead that ran untracked (its text named no plan item or ticket) and exited, told once; `unnamed.told` goes into the lead's snapshot.
 	// The item it resembles is named only while it is still open; otherwise the line is the generic one.
 	function untrackedNotices(ctx: HostContext): TodoNotice[] {
-		return tellOnce(ctx, r => r.exited && isUntracked(r) && !r.run ? r.unnamed : undefined, (r, u) => {
+		return tellOnce(ctx, r => r.exited && isUntracked(r) && (!r.run || r.unnamed?.parent) ? r.unnamed : undefined, (r, u) => {
 			const match = u.match && resemblanceOpen(state.plan.tasks, u.match) ? u.match : undefined;
-			return { kind: "untracked", name: nameOf(r), ...(match ? { title: match.title, ...(match.ref ? { ref: match.ref } : {}) } : {}) };
+			return { kind: "untracked", name: nameOf(r), ...(u.parent ? { parent: u.parent } : {}), ...(match ? { title: match.title, ...(match.ref ? { ref: match.ref } : {}) } : {}) };
 		});
 	}
 	// The agents of one Workflow run that ran untracked and exited, told once as one line per run (a script's agents otherwise tell one line each).
 	function untrackedRunNotices(ctx: HostContext): TodoNotice[] {
 		const runs = new Map<string, string[]>();
-		for (const n of tellOnce(ctx, r => r.exited && isUntracked(r) && r.run ? r.unnamed : undefined, (r): TodoNotice => ({ kind: "untracked-run", run: r.run!, names: [nameOf(r)] }))) {
+		for (const n of tellOnce(ctx, r => r.exited && isUntracked(r) && r.run && !r.unnamed?.parent ? r.unnamed : undefined, (r): TodoNotice => ({ kind: "untracked-run", run: r.run!, names: [nameOf(r)] }))) {
 			if (n.kind === "untracked-run") runs.set(n.run, [...runs.get(n.run) ?? [], ...n.names]);
 		}
 		return [...runs].map(([run, names]): TodoNotice => ({ kind: "untracked-run", run, names }));
@@ -4934,7 +4934,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 				// Known once the inbox read resolved it; a read still running leaves the line out.
 				const inboxAddress = record ? turnReads?.entry.address : undefined;
 				if (record && assigned) sections.assignment = delegateContext(options.executable, nameOf(record), assigned.ref, assigned.teammate, assigned.binding, { inbox: inboxAddress, citesHandle: record.citesHandle, context: record.contextRefs });
-				else if (isUntracked(record)) sections.assignment = untrackedDelegateContext(nameOf(record), { inbox: inboxAddress });
+				else if (isUntracked(record)) sections.assignment = untrackedDelegateContext(nameOf(record), { inbox: inboxAddress, parent: record.parentNamed });
 				if (options.native) {
 					sections.todoRules = nativeTodoRules(main(ctx));
 					// Known only once this session's plan was read: a rebind still running, or a Kata that is down, leaves it out.

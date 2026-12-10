@@ -212,6 +212,41 @@ test("an Agent call that names a plan item, or the plan parent, carries no untra
 	expect((await h.todo({ op: "start", task: "Document the parser output" })).result).not.toContain("untracked");
 });
 
+test("a spawn that marks the plan parent as its task tells the lead once and binds the delegate to the parent as read-only, untracked", async () => {
+	const h = await started();
+	const [parent] = await sessionParents("claude", h.state.session, true);
+	const launched = await agentCall(h, { prompt: `task: ${parent.qualified_id}\nSurvey the build scripts.`, description: "Parent survey" }, "agent-spawn-parent-task");
+	const lines = (launched.context as string[]).filter((line: string) => line.includes("plan parent"));
+	expect(lines).toEqual([`Kata: ${parent.qualified_id} is this session's plan parent and can't be delegated (subagent Parent survey named it); it closes when its children close (or close it yourself). Plan the work as an item and delegate that.`]);
+	await h.agentCall("agent-spawn-parent-task", "Read", { file_path: "Makefile" });
+	await h.agentTurn("agent-spawn-parent-task", "The build is plain make.");
+	expect((await show(parent.qualified_id)).issue.status).toBe("open");
+	expect((await h.todo({ op: "start", task: "Document the parser output" })).result).not.toContain("plan parent");
+	expect(await closesOf(parent.qualified_id)).toEqual([]);
+});
+
+test("a delegate whose spawn marks the plan parent is told the parent is read-only, not that it has no issue", async () => {
+	const h = await started();
+	const [parent] = await sessionParents("claude", h.state.session, true);
+	const spawned = await h.spawn({ prompt: `task: ${parent.qualified_id}\nSurvey the build scripts.`, description: "Parent survey" }, "agent-parent-bound");
+	const binding = tagged(spawned.prompt);
+	expect(binding).toContain(`${parent.qualified_id} is the lead's plan parent: read it, don't close it; the lead closes it.`);
+	expect(binding).not.toContain("you have no Kata issue");
+	expect(binding).toContain("Do not create, claim, close, comment on or edit Kata issues");
+});
+
+test("a plan parent only cited, or an item marked next to it, changes nothing about the untracked wording", async () => {
+	const h = await started();
+	const [parent] = await sessionParents("claude", h.state.session, true);
+	const cited = await agentCall(h, { prompt: `Research the build system for ${parent.qualified_id} and report back.`, description: "Build survey" }, "agent-cited");
+	expect(cited.context).toBeUndefined();
+	const spawned = await h.spawn({ prompt: `Survey the build scripts for ${parent.qualified_id}.`, description: "Survey" }, "agent-cited-bound");
+	expect(tagged(spawned.prompt)).toContain("you have no Kata issue");
+	const item = await h.spawn({ prompt: `task: ${parent.qualified_id}, but really "Implement parser module" please.`, description: "Parser work" }, "agent-item-marked");
+	expect(tagged(item.prompt)).toContain("Your Kata issue is");
+	expect(tagged(item.prompt)).not.toContain("plan parent");
+});
+
 test("a Workflow agent that says Kata: untracked gets its run's untracked line, and an Agent call that errored its own, after the exit", async () => {
 	const h = await started();
 	await h.spawn({ tool_use_id: "toolu_workflow_u", workflow: { runId: "wf_u", agentIndex: 1 }, prompt: "Please implement the parsing module carefully.\nKata: untracked", description: "Workflow scan" }, "wf-untracked");

@@ -2607,6 +2607,8 @@ function todoNoticeLine(n, advice = TODO_ADVICE) {
     case "delegate-failed":
       return `Kata: ${n.name} failed before it ran a tool or answered, and left no comment: ${escapeMarkup(n.reason)}`;
     case "untracked": {
+      if (n.parent)
+        return `Kata: ${n.parent} is this session's plan parent and can't be delegated (subagent ${n.name} named it); it closes when its children close (or close it yourself). Plan the work as an item and delegate that.`;
       const how = `name a plan item by its exact title or ref to track it, or a "Kata task: <title>" line for work with no item yet${n.now ? "; this run stays untracked, so relaunch it with the item named to track it" : ""}.`;
       return `Kata: subagent ${n.name} ${n.now ? "runs" : "ran"} untracked: its task text named no plan item or ticket. ${n.title ? `It looks like "${n.title}"${n.ref ? ` (${n.ref})` : ""}; ${how}` : `${how[0].toUpperCase()}${how.slice(1)}`}`;
     }
@@ -3023,6 +3025,10 @@ function createDelegates(env) {
   }
   async function unnamedBy(job, r, src, projects) {
     const named = namedTargets(src.tasks, r.text, projects, src.parent);
+    if (src.parent && marksIssue(r.text, src.parent)) {
+      r.parentNamed = src.parent;
+      return { parent: src.parent };
+    }
     if (!src.tasks.length || named.tasks.length || named.tickets.some((ref) => !missing.has(ref)))
       return;
     if (src.parent && (citesIssue(r.text, src.parent) || await namesParentTitle(job, src, r.text)))
@@ -3056,7 +3062,7 @@ function createDelegates(env) {
           return;
         save(job, r);
         const { match } = r.unnamed;
-        return todoNoticeLine({ kind: "untracked", name: nameOf(r), now: true, ...match ? { title: match.title, ...match.ref ? { ref: match.ref } : {} } : {} });
+        return todoNoticeLine({ kind: "untracked", name: nameOf(r), now: true, ...r.unnamed.parent ? { parent: r.unnamed.parent } : {}, ...match ? { title: match.title, ...match.ref ? { ref: match.ref } : {} } : {} });
       }, within);
     } catch (error) {
       env.debug(error);
@@ -3213,6 +3219,7 @@ function createDelegates(env) {
         r.contextRefs = found.context;
       }
       let planRef = found.ref;
+      const parentMarked = !planRef && !r.childOf && src.parent && taskMarker(r.text) === undefined && marksIssue(r.text, src.parent) ? src.parent : undefined;
       if (!planRef && !r.childOf) {
         const title = taskMarker(r.text);
         if (title === undefined && env.trackDelegates && r.run !== undefined) {
@@ -3222,6 +3229,8 @@ function createDelegates(env) {
             return;
           }
           planRef = await makeAgentItem(job, r, src);
+          if (planRef !== undefined && parentMarked)
+            env.tell(`parent-named:${r.id}`, todoNoticeLine({ kind: "untracked", name: nameOf(r), parent: parentMarked }), r.leadSessionId);
         } else
           planRef = title === undefined ? undefined : await makeItem(job, r, title, src);
         if (planRef === undefined) {
@@ -6136,7 +6145,8 @@ When verified, close it: close ${quote(ref)} --done --message '<${PROOF_MIN}+ ch
 }
 var inboxLine = (address) => address ? ` Your Kata inbox is ${address}; requests sent there reach you.` : "";
 function untrackedDelegateContext(name, options = {}) {
-  return `You are subagent ${name}. The lead tracks this work; you have no Kata issue. Do not create, claim, close, comment on or edit Kata issues, even one an inherited KATA_REF names. Reading Kata is fine. Report your results in your reply.${inboxLine(options.inbox)}`;
+  const issue = options.parent ? `${options.parent} is the lead's plan parent: read it, don't close it; the lead closes it.` : "you have no Kata issue.";
+  return `You are subagent ${name}. The lead tracks this work; ${issue} Do not create, claim, close, comment on or edit Kata issues, even one an inherited KATA_REF names. Reading Kata is fine. Report your results in your reply.${inboxLine(options.inbox)}`;
 }
 
 // core/plan-copies.ts
@@ -10101,14 +10111,14 @@ Marked completed in ${listName}; the ticket stays open while other items of it a
     return tellOnce(ctx, (r) => r.exited === "failed" && !r.ranTool ? r.failure : undefined, (r, f) => ({ kind: "delegate-failed", name: nameOf(r), reason: f.reason }));
   }
   function untrackedNotices(ctx) {
-    return tellOnce(ctx, (r) => r.exited && isUntracked(r) && !r.run ? r.unnamed : undefined, (r, u) => {
+    return tellOnce(ctx, (r) => r.exited && isUntracked(r) && (!r.run || r.unnamed?.parent) ? r.unnamed : undefined, (r, u) => {
       const match = u.match && resemblanceOpen(state.plan.tasks, u.match) ? u.match : undefined;
-      return { kind: "untracked", name: nameOf(r), ...match ? { title: match.title, ...match.ref ? { ref: match.ref } : {} } : {} };
+      return { kind: "untracked", name: nameOf(r), ...u.parent ? { parent: u.parent } : {}, ...match ? { title: match.title, ...match.ref ? { ref: match.ref } : {} } : {} };
     });
   }
   function untrackedRunNotices(ctx) {
     const runs = new Map;
-    for (const n of tellOnce(ctx, (r) => r.exited && isUntracked(r) && r.run ? r.unnamed : undefined, (r) => ({ kind: "untracked-run", run: r.run, names: [nameOf(r)] }))) {
+    for (const n of tellOnce(ctx, (r) => r.exited && isUntracked(r) && r.run && !r.unnamed?.parent ? r.unnamed : undefined, (r) => ({ kind: "untracked-run", run: r.run, names: [nameOf(r)] }))) {
       if (n.kind === "untracked-run")
         runs.set(n.run, [...runs.get(n.run) ?? [], ...n.names]);
     }
@@ -11918,7 +11928,7 @@ ${advice.appendFirst}`);
         if (record && assigned)
           sections.assignment = delegateContext(options.executable, nameOf(record), assigned.ref, assigned.teammate, assigned.binding, { inbox: inboxAddress, citesHandle: record.citesHandle, context: record.contextRefs });
         else if (isUntracked(record))
-          sections.assignment = untrackedDelegateContext(nameOf(record), { inbox: inboxAddress });
+          sections.assignment = untrackedDelegateContext(nameOf(record), { inbox: inboxAddress, parent: record.parentNamed });
         if (options.native) {
           sections.todoRules = nativeTodoRules(main(ctx));
           sections.plan = nativePlanSection(ctx);

@@ -1272,4 +1272,22 @@ test("a claim still moves an item whose agent was rolled back, though the rollba
 	await h.todo({ op: "view" });
 	await eventually(async () => ((await show(adopted)).children as any[] ?? []).map(c => c.title), ["Port rolled back"]);
 	expect((await show(old.short_id)).issue.status).toBe("closed");
+
+test("a Workflow agent whose prompt marks the plan parent: tracked, it works an item of its own and the lead is told; untracked, it is bound to the parent as read-only", async () => {
+	const on = await started();
+	const [parent] = await sessionParents("claude", on.state.session, true);
+	const prompt = `task: ${PROJECT}#${parent.short_id}\nLook around and report.`;
+	const tracked = await spawnOf(on, "wf_pt", 1, prompt, "wf-pt1");
+	expect(tagged(tracked.prompt)).not.toContain("plan parent");
+	expect(await itemsOf(on)).toContainEqual(expect.objectContaining({ title: expect.stringContaining("Workflow agent") }));
+	expect((await view(on)).split("\n").filter(line => line.includes("is this session's plan parent"))).toHaveLength(1);
+	const off = host({ options: { kataExecutable: binary, workflowItems: false } });
+	await off.start();
+	await off.todo({ op: "init", items: ["Implement parser module"] });
+	const [offParent] = await sessionParents("claude", off.state.session, true);
+	const bound = await spawnOf(off, "wf_pt2", 1, `task: ${PROJECT}#${offParent.short_id}\nLook around and report.`, "wf-pt2");
+	expect(tagged(bound.prompt)).toContain(`${PROJECT}#${offParent.short_id} is the lead's plan parent: read it, don't close it; the lead closes it.`);
+	expect(tagged(bound.prompt)).not.toContain("you have no Kata issue");
+	await ran(off, "wf-pt2");
+	expect((await view(off)).split("\n").filter(line => line.includes("is this session's plan parent"))).toHaveLength(1);
 });

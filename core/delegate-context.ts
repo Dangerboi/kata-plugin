@@ -17,6 +17,7 @@ const inboxLine = (address?: string) => address ? ` Your Kata inbox is ${address
 
 // A delegate that matched no plan item and named no ticket has no issue. Its
 // context says so instead of sending it to one: the lead tracks the work.
-export function untrackedDelegateContext(name: string, options: { inbox?: string } = {}): string {
-	return `You are subagent ${name}. The lead tracks this work; you have no Kata issue. Do not create, claim, close, comment on or edit Kata issues, even one an inherited KATA_REF names. Reading Kata is fine. Report your results in your reply.${inboxLine(options.inbox)}`;
+export function untrackedDelegateContext(name: string, options: { inbox?: string; parent?: string } = {}): string {
+	const issue = options.parent ? `${options.parent} is the lead's plan parent: read it, don't close it; the lead closes it.` : "you have no Kata issue.";
+	return `You are subagent ${name}. The lead tracks this work; ${issue} Do not create, claim, close, comment on or edit Kata issues, even one an inherited KATA_REF names. Reading Kata is fine. Report your results in your reply.${inboxLine(options.inbox)}`;
 }

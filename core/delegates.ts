@@ -305,7 +305,10 @@ export interface DelegateRecord {
 	refused?: Refused;
 	// Set when the spawn's text was read against a plan with items and named none of them or a ticket (not for a refusal, a blank text, or an event that made it untracked):
 	// `match` is the open item the text most resembles, found while the text was at hand; `told` is set by the todo result that told the lead, or by the host at the spawn (see `untrackedAtSpawn`).
-	unnamed?: { match?: Resemblance; told?: boolean };
+	// `parent`: the text marked the session's plan parent as its task, which cannot be delegated; it is no match and the lead's line says so.
+	unnamed?: { match?: Resemblance; told?: boolean; parent?: string };
+	// The plan parent its untracked spawn marked as its task (see `unnamed.parent`): its brief names the parent as read-only instead of saying it has no issue.
+	parentNamed?: string;
 }
 
 // A record as the lead saves it (in its snapshot while unfinished, in its own finished entry once finished). A prompt is only read to
@@ -715,6 +718,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// or the plan has no items; else the open item it resembles, if any.
 	async function unnamedBy(job: Job, r: DelegateRecord, src: Source, projects: ReadonlySet<string>): Promise<DelegateRecord["unnamed"]> {
 		const named = namedTargets(src.tasks, r.text, projects, src.parent);
+		if (src.parent && marksIssue(r.text, src.parent)) { r.parentNamed = src.parent; return { parent: src.parent }; }
 		// A ref Kata has no issue for names nothing (see `missing`).
 		if (!src.tasks.length || named.tasks.length || named.tickets.some(ref => !missing.has(ref))) return undefined;
 		if (src.parent && (citesIssue(r.text, src.parent) || await namesParentTitle(job, src, r.text))) return undefined;
@@ -744,7 +748,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				if (!r.unnamed || r.unnamed.told) return undefined;
 				save(job, r);
 				const { match } = r.unnamed;
-				return todoNoticeLine({ kind: "untracked", name: nameOf(r), now: true, ...(match ? { title: match.title, ...(match.ref ? { ref: match.ref } : {}) } : {}) });
+				return todoNoticeLine({ kind: "untracked", name: nameOf(r), now: true, ...(r.unnamed.parent ? { parent: r.unnamed.parent } : {}), ...(match ? { title: match.title, ...(match.ref ? { ref: match.ref } : {}) } : {}) });
 			}, within);
 		} catch (error) { env.debug(error); }
 	}
@@ -856,12 +860,14 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			if (found.blocked) { r.blockedOn = { ref: found.blocked.ref, workspace: src.workspace }; r.state = "untracked"; return; }
 			if (found.childOf) { r.childOf = { item: found.childOf, title: found.title ?? "" }; r.contextRefs = found.context; }
 			let planRef = found.ref;
+			const parentMarked = !planRef && !r.childOf && src.parent && taskMarker(r.text) === undefined && marksIssue(r.text, src.parent) ? src.parent : undefined;
 			if (!planRef && !r.childOf) {
 				const title = taskMarker(r.text);
 				if (title === undefined && env.trackDelegates && r.run !== undefined) {
 					// A Workflow agent that names nothing: its own item from its label, unless it or the host opts out.
 					if (!env.trackDelegates() || untrackedMarker(r.text)) { r.state = "untracked"; r.unnamed = await unnamedBy(job, r, src, projects) ?? {}; return; }
 					planRef = await makeAgentItem(job, r, src);
+					if (planRef !== undefined && parentMarked) env.tell(`parent-named:${r.id}`, todoNoticeLine({ kind: "untracked", name: nameOf(r), parent: parentMarked }), r.leadSessionId);
 				} else planRef = title === undefined ? undefined : await makeItem(job, r, title, src);
 				if (planRef === undefined) {
 					r.state = "untracked";
