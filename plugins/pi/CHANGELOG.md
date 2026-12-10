@@ -8,13 +8,13 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 #### Status
 
-- `/kata status` names where each setting that differs from its default came from (`live inbox off (KATA_PI_LIVE_INBOX)`, `executable=… (option)`) and adds a `warnings` row when a value is neither on nor off, when an option and a variable disagree, or when another host's variable is set while this host's own is not. Thanks to @salmonumbrella ([#323](https://github.com/Dangerboi/kata-plugin/issues/323)).
+- `/kata status` names where each setting that differs from its default came from (`live inbox off (KATA_PI_LIVE_INBOX)`, `executable=/opt/kata (KATA_PI_EXECUTABLE)`) and adds a `warnings` row when a value is neither on nor off or when another host's variable is set while this host's own is not. Thanks to @salmonumbrella ([#323](https://github.com/Dangerboi/kata-plugin/issues/323)).
 
 ### Changed
 
 #### Settings
 
-- `KATA_REF_GUARD=block` reads as on, and a switch value that is neither on nor off is skipped and named in `/kata status`. Thanks to @salmonumbrella ([#328](https://github.com/Dangerboi/kata-plugin/issues/328)).
+- `KATA_REF_GUARD=block` reads as on, and a switch value that is neither on nor off is skipped and named in `/kata status`. The variables are trimmed of surrounding spaces. Thanks to @salmonumbrella ([#328](https://github.com/Dangerboi/kata-plugin/issues/328)).
 - The reference lists every variable with its default and order in one table. Thanks to @salmonumbrella ([#351](https://github.com/Dangerboi/kata-plugin/issues/351)).
 
 #### Plans
