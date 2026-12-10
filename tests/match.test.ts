@@ -120,7 +120,9 @@ test(".kata.toml's project name is trimmed, and a basic string's escapes are dec
   const read = (value: string) => projectOfToml(`version = 1\n[project]\nname = ${value}\n`);
   expect(read('" kata "')).toBe("kata");
   expect(read('"caf\\u00e9"')).toBe("café");
-  expect(read('"a\\tb\\"c\\\\"')).toBe('a\tb"c\\');
+  expect(read('"a\\"c\\\\"')).toBe('a"c\\');
+  expect(read('"caf\\xe9"')).toBe("café");
+  for (const bad of ['"a\\tb"', '"a\\u200bb"', '"a\\u00a0b"', '"a\\x00b"', '"a\\ue000b"']) expect(read(bad)).toBeUndefined();
   expect(read("'caf\\u00e9'")).toBe("caf\\u00e9");
   expect(read('"bad\\q"')).toBeUndefined();
   expect(read('"   "')).toBeUndefined();

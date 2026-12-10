@@ -13,7 +13,8 @@ export const ID_CHAR = "[0-9a-hjkmnp-tv-z]";
 // The letter class covers scripts written with spaces between words (Latin, Greek, Cyrillic, Armenian, Georgian, Hebrew, Arabic,
 // Hangul), digits and `_`; Han, kana, Thai, Devanagari and the like are boundaries, so a ref beside CJK or Thai text is still found.
 // A combining mark extends the character before it, so one after a class letter stays in the word (NFD `u\u0308kata`) and one after
-// any other character (a Thai word ending in a mark) is no part of the word.
+// any other character (a Thai word ending in a mark) is no part of the word. At most 8 marks count (the scan stays linear): a letter
+// followed by 9 or more marks no longer extends the word.
 const LETTERS = "\\p{Script=Latin}\\p{Script=Greek}\\p{Script=Cyrillic}\\p{Script=Armenian}\\p{Script=Georgian}\\p{Script=Hebrew}\\p{Script=Arabic}\\p{Script=Hangul}\\p{N}_";
 const NOT_BEFORE = `(?<![${LETTERS}./#-]\\p{M}{0,8})`;
 const NOT_AFTER = `(?![${LETTERS}\\p{M}-])`;

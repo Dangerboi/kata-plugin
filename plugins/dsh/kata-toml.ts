@@ -8,7 +8,10 @@ export function projectOfToml(text: string): string | undefined {
 	const section = /^[ \t]*\[project\][ \t]*(?:#.*)?$(?:\r?\n)([\s\S]*?)(?=^[ \t]*\[|$(?![\s\S]))/m.exec(text)?.[1] ?? "";
 	const match = /^[ \t]*name\s*=\s*(?:"((?:[^"\\\r\n]|\\.)+)"|'([^'\r\n]+)')\s*(?:#.*)?$/m.exec(section);
 	// A basic (double-quoted) string holds TOML escapes; a literal (single-quoted) one holds none.
-	const name = (match?.[1] === undefined ? match?.[2] : unescapeToml(match[1]))?.trim();
+	const raw = match?.[1] === undefined ? match?.[2] : unescapeToml(match[1]);
+	// Kata's ValidateProjectName: non-empty after trimming, and only printable characters (Go's IsPrint: letters, marks, numbers,
+	// punctuation, symbols and the ASCII space, so no control or format character and no other space).
+	const name = raw !== undefined && /^[\p{L}\p{M}\p{N}\p{P}\p{S} ]*$/u.test(raw) ? raw.trim() : undefined;
 	return version && name ? name : undefined;
 }
 
@@ -50,11 +53,11 @@ export async function delegateWhere(host: Pick<Platform, "path" | "readFile" | "
 }
 
 const TOML_ESCAPES: Record<string, string> = { b: "\b", t: "\t", n: "\n", f: "\f", r: "\r", '"': '"', "\\": "\\" };
-// The text of a TOML basic string: \uXXXX, \UXXXXXXXX and the one-letter escapes; an escape TOML does not define leaves the text unreadable.
+// The text of a TOML basic string: \xHH, \uXXXX, \UXXXXXXXX and the one-letter escapes; an escape TOML does not define leaves the text unreadable.
 function unescapeToml(text: string): string | undefined {
 	let bad = false;
-	const out = text.replace(/\\(?:u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|(.))/gs, (_, u4, u8, one) => {
-		const code = u4 ?? u8;
+	const out = text.replace(/\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|(.))/gs, (_, x2, u4, u8, one) => {
+		const code = x2 ?? u4 ?? u8;
 		if (code !== undefined) { const point = parseInt(code, 16); if (point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff)) bad = true; else return String.fromCodePoint(point); }
 		else if (one in TOML_ESCAPES) return TOML_ESCAPES[one];
 		else bad = true;

@@ -6443,7 +6443,8 @@ function projectOfToml(text) {
   const version = /^[ \t]*version\s*=\s*1\s*(?:#.*)?$/m.test(text.split(/^[ \t]*\[/m, 1)[0]);
   const section = /^[ \t]*\[project\][ \t]*(?:#.*)?$(?:\r?\n)([\s\S]*?)(?=^[ \t]*\[|$(?![\s\S]))/m.exec(text)?.[1] ?? "";
   const match = /^[ \t]*name\s*=\s*(?:"((?:[^"\\\r\n]|\\.)+)"|'([^'\r\n]+)')\s*(?:#.*)?$/m.exec(section);
-  const name = (match?.[1] === undefined ? match?.[2] : unescapeToml(match[1]))?.trim();
+  const raw = match?.[1] === undefined ? match?.[2] : unescapeToml(match[1]);
+  const name = raw !== undefined && /^[\p{L}\p{M}\p{N}\p{P}\p{S} ]*$/u.test(raw) ? raw.trim() : undefined;
   return version && name ? name : undefined;
 }
 async function readKataToml(host, origin) {
@@ -6490,8 +6491,8 @@ var TOML_ESCAPES = { b: "\b", t: "\t", n: `
 `, f: "\f", r: "\r", '"': '"', "\\": "\\" };
 function unescapeToml(text) {
   let bad = false;
-  const out = text.replace(/\\(?:u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|(.))/gs, (_, u4, u8, one) => {
-    const code = u4 ?? u8;
+  const out = text.replace(/\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|(.))/gs, (_, x2, u4, u8, one) => {
+    const code = x2 ?? u4 ?? u8;
     if (code !== undefined) {
       const point = parseInt(code, 16);
       if (point > 1114111 || point >= 55296 && point <= 57343)
