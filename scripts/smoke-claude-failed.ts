@@ -38,7 +38,7 @@ const project = kataProject(env, work, "claude-failed-smoke");
 const prompt = [
 	"Plan with your todo tool only, never the Task tools or TodoWrite.",
 	`1. Make a plan of exactly two tasks, titled "${TASK}" and "${OTHER}".`,
-	`2. Hand "${TASK}" to a subagent: call the Agent tool with subagent_type "badmodel" and a prompt that starts with the exact words "${TASK}" and asks it to create notes.txt.`,
+	`2. Hand "${TASK}" to a subagent: call the Agent tool with subagent_type "badmodel" and a prompt that starts with the title in double quotes, exactly \`"${TASK}"\`, and asks it to create notes.txt.`,
 	`3. When it reports back (it may fail), start "${OTHER}" with your todo tool, then copy every line of that todo result that starts with "Kata:" into your answer, and stop.`
 ].join("\n");
 
