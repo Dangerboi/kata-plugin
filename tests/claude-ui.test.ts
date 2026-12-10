@@ -520,6 +520,20 @@ test("with no Kata the session start shows one notice naming the fix, and a todo
 	expect(status).toMatch(/\nNext: Install Kata/);
 });
 
+test("an executable the OS cannot start (a path through a file, a file that is not executable) is Kata cannot be started, not a version problem", async () => {
+  const file = path.join(scratch, "plain-file");
+  await Bun.write(file, "not a program");
+  for (const kataExecutable of [`${file}/kata`, file]) {
+    const h = host({ options: { kataExecutable } });
+    const ui = engineUi(h);
+    await h.start();
+    expect(ui.notices, kataExecutable).toHaveLength(1);
+    expect(ui.notices[0]).toMatch(/cannot be started/);
+    expect(ui.notices[0]).toContain("Install Kata");
+    expect(ui.notices[0]).not.toContain("versioned release");
+  }
+});
+
 test("a Kata below the minimum, and a daemon that is down, each show one notice with their fix", async () => {
 	const old = host({ before: async argv => argv[1] === "version" ? reply('{"kata_api_version":1,"version":"0.23.9"}') : undefined });
 	const oldUi = engineUi(old);

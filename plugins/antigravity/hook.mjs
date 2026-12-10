@@ -374,7 +374,7 @@ function createKata(env) {
       }).find((e) => e && typeof e === "object");
       const detail = envelope?.message ?? (result.stderr || result.stdout || "").trim().split(`
 `).slice(-3).join(" ");
-      const notRun = !result.killed && !envelope && !detail;
+      const notRun = !result.killed && !envelope && (!detail || /^spawn .*\b(ENOENT|EACCES|ENOTDIR)\b/.test(detail));
       if (envelope?.code === "project_not_initialized")
         registered = undefined;
       throw new KataError(`kata ${args[0]} ${result.killed ? `timed out after ${timeout}ms` : notRun ? "could not run" : "failed"}${detail ? `: ${detail}` : ""}`, { exit: result.code, code: envelope?.code, data: envelope?.data && typeof envelope.data === "object" ? envelope.data : undefined, killed: result.killed, notRun });

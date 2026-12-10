@@ -633,6 +633,19 @@ test("pi shows one startup notice with the fix when Kata cannot run, is too old 
   expect(warnings(unreachable).filter((w: string) => /unreachable/.test(w))).toHaveLength(1);
 });
 
+test("pi's exec reports an executable it cannot spawn as exit 1 with the error text: the notice and status name the install fix, not a version problem", async () => {
+  const spawnFailure = () => ({ code: 1, stdout: "", stderr: "spawn /nonexistent/kata ENOENT" });
+  const app = await host({ cwd: outside, before: spawnFailure }); await app.event("session_start", { reason: "startup" });
+  await eventually(async () => warnings(app).length, 1);
+  expect(warnings(app)[0]).toMatch(/cannot be started/);
+  expect(warnings(app)[0]).toContain("Install Kata 0.24.0 or later, or set KATA_PI_EXECUTABLE");
+  expect(warnings(app)[0]).not.toContain("versioned release");
+  await app.commands.get("kata").handler("status", app.ctx);
+  const status = String(app.notices.filter((n: any[]) => n[1] === "info").at(-1)?.[0]);
+  expect(status).toMatch(/\nNext: Install Kata 0\.24\.0 or later, or set KATA_PI_EXECUTABLE/);
+  expect(status).not.toContain("versioned release");
+});
+
 test("pi shows no startup notice when Kata answers, for other session reasons, a child or a host with no UI", async () => {
   const healthy = await host({ cwd: outside }); await healthy.event("session_start", { reason: "startup" });
   await eventually(async () => healthy.calls.some(a => a[0] === "list"), true);
