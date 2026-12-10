@@ -5,6 +5,7 @@ import { dirname } from "node:path";
 import ompKata from "../plugins/oh-my-pi/kata";
 import { EVIDENCE, EXEC_TIMEOUT, fakeHost, MESSAGE, registry, type FakeHostOptions } from "./kata-fixture";
 import { clonePhases, executeTodo, type TodoPhase, type TodoResult } from "./omp-native-todo";
+import { STATUS_POINTER } from "../core/session-status";
 
 /** omp's `todo.backend` setting. One settings object serves the whole process, so every host shares it and its listeners. */
 type SettingsListener = (next: string, prev: string) => unknown;
@@ -84,7 +85,8 @@ class FakeSessionManager {
 const BACKEND_OFF = /Kata is not tracking your todo list/;
 
 /** The warnings among `notices` (`notify` argument lists) that are not the backend-off notice: every mirror failure or refusal, whatever its wording. */
-export const mirrorFailures = (notices: any[][]): any[][] => notices.filter(args => args[1] === "warning" && !BACKEND_OFF.test(String(args[0])));
+// The startup notice (it ends with the status pointer) is a check of its own, not a mirror failure.
+export const mirrorFailures = (notices: any[][]): any[][] => notices.filter(args => args[1] === "warning" && !BACKEND_OFF.test(String(args[0])) && !String(args[0]).endsWith(STATUS_POINTER));
 
 /** Removes the process-level variables the adapter sets while a transcript session is exported, because it spawns Kata outside the fake exec. */
 export const clearTranscriptEnv = () => { for (const key of TRANSCRIPT_ENV) delete process.env[key]; };
@@ -343,6 +345,8 @@ export function ompHost(options: OmpHostOptions) {
     contractReady: host.answered("agent-contract-hook"),
     /** Every warning the adapter showed except the backend-off one: a failing or refused mirror shows only here, because the adapter catches a failing `replace` and tells the user. */
     mirrorFailures: () => mirrorFailures(host.notices),
+    /** Every warning, the startup notice included: an outage is told once, by whichever of the startup check and the first mirror meets it first. */
+    warnings: () => host.notices.filter((args: any[]) => args[1] === "warning" && !BACKEND_OFF.test(String(args[0]))),
     event: async (name: string, data: any = {}, context: any = ctx) => {
       try { return await host.event(name, data, context); }
       finally {

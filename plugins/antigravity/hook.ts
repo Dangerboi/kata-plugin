@@ -3,6 +3,7 @@ import { readFileSync, realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { executableSettingOf, settingByName } from "./core/platform";
 import { createKataCore, type KataCore } from "./core/kata-core";
 import { recordStore, teammateFor, type DelegateRecord } from "./core/delegates";
 import { entryLog, hostContext } from "./core/host-session";
@@ -226,7 +227,8 @@ async function withCore<T>(event: HookEvent, deadline: number, claim: Claim, fn:
 		}, {
 			namespace: NAMESPACE,
 			executable: process.env.KATA_EXECUTABLE || "kata",
-			executableVars: ["KATA_EXECUTABLE"],
+			executableVars: settingByName("executable")!.hosts.antigravity!.vars!,
+			executableSetting: executableSettingOf("antigravity"),
 			native: true,
 			wording: WORDING,
 		});

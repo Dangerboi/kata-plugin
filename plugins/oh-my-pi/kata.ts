@@ -8,7 +8,7 @@ import { mcpCarriesTeammate, mcpDelegateInput } from "./mcp";
 import { delegateWhere } from "./kata-toml";
 import { execKata, exportedTranscript, exportTranscriptSession, nodePlatform, sessionKey, spawnDetached, spawnEvents } from "./node-host";
 import { NO_JOB } from "./kata-cli";
-import { closeEnv, debugTo, readSetting, settingByName, waitAtMost } from "./platform";
+import { closeEnv, debugTo, executableSettingOf, readSetting, settingByName, waitAtMost } from "./platform";
 import { LIMITS } from "./limits";
 import path from "node:path";
 import { isUntracked, recordStore, spawnText, teammateFor } from "./delegates";
@@ -105,7 +105,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			// omp gives no answer when it takes an aside (it keeps a queued one through Esc, but drops one it cannot queue, which rejects the send): a request counts as delivered once the aside is on the session branch (see `before_agent_start`).
 			return { spawn: spawnEvents, deliver: (text: string, done: (committed: boolean) => void) => asides.deliver(() => pi.sendUserMessage(text, { deliverAs: "aside", attribution: "agent" }), text, seen?.sessionManager?.getBranch?.()?.length ?? 0, working(), done) };
 		},
-	}, { env: name => resolved.env(name), namespace: NAMESPACE, executable: EXECUTABLE, executableVars: EXECUTABLE_VARS, debugFile: ompSetting("debugFile"), settingsReport: () => resolved.report(), attentionHarness: "pi", prefetch: true,
+	}, { env: name => resolved.env(name), namespace: NAMESPACE, executable: EXECUTABLE, executableVars: EXECUTABLE_VARS, executableSetting: executableSettingOf("omp"), debugFile: ompSetting("debugFile"), settingsReport: () => resolved.report(), attentionHarness: "pi", prefetch: true,
 		native: true, delegateHost: { parentAgent: delegateKeys(NAMESPACE).parentAgent, status: delegateKeys(NAMESPACE).status },
 		sessionInbox: () => resolved.sessionInbox ? "omp" : undefined });
 	const taskCalls = new Map<string, TaskCall>();
@@ -517,7 +517,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		return update;
 	}, { skip: event => event.reason === "revive" });
 
-	async function begin(ctx: any) {
+	async function begin(ctx: any, startup = false) {
 		if (main(ctx)) { cards.clear(); replay.forget(ctx); }
 		await reload(ctx);
 		if (!main(ctx)) { await core.session.start(ctx, { after: nextUseOf(ctx) }); return; }
@@ -528,11 +528,13 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		exportTranscriptSession(NAMESPACE, sessionId(ctx));
 		const backend = await kataBackend();
 		await core.session.start(ctx);
+		// Detached: the start is not delayed; omp's own notices below stay as they are.
+		if (startup) void core.session.startupNotice(ctx).catch(debug);
 		offNotice(ctx, backend);
 		oldNotice(ctx, backend);
 	}
 
-	on("session_start", (_event, ctx) => begin(ctx));
+	on("session_start", (_event, ctx) => begin(ctx, true));
 	// The audit of the session a switch leaves, until it has ended: `begin` waits for it, so the new session's settings, records and transcript
 	// never replace the leaving session's while one of its Kata calls is still to run.
 	let leaving: Promise<void> | undefined;

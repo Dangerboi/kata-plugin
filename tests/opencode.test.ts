@@ -811,9 +811,24 @@ for (const [hook, shown] of [[true, "kata hook (user)"], [false, "none — run k
 			const { host, id } = await startLead();
 			const [text] = await host.command("kata", id);
 			expect(text).toContain(`contract   ${shown}`);
-			expect(text).toMatch(/\nversions   plugin \d+\.\d+\.\d+ · kata \d+\.\d+\.\d+(?:-\S+)? · opencode 2\.2\.7\nMore: kata doctor$/);
+			expect(text).toMatch(/\nversions   plugin \d+\.\d+\.\d+ · kata \d+\.\d+\.\d+(?:-\S+)? · opencode 2\.2\.7\n/);
+			expect(text.split("\n").at(-1)).toBe(hook ? "More: kata doctor" : "Next: Run kata agent-hook install opencode.");
 			expect(await host.command("kata", id, "nope")).toEqual(["Usage: /kata [status|inbox]"]);
 		});
+	});
+}
+
+for (const [version, below] of [["2.1.0", true], ["2.2.7", false], ["2.4.5", false], [null, false]] as const) {
+	test(`/kata status marks an OpenCode below 2.2.7 and logs it once at setup (host ${version ?? "unreported"})`, async () => {
+		const debugFile = path.join(mkdtempSync(path.join(tmpdir(), "oc-version-")), "debug.log");
+		const { host, id } = await startLead({ version, debugFile });
+		const [text] = await host.command("kata", id);
+		const row = text.split("\n").find((l: string) => l.startsWith("versions"))!;
+		expect(row.includes("(below 2.2.7)")).toBe(below);
+		if (version === null) expect(row).not.toContain("opencode");
+		else expect(row).toContain(`opencode ${version}${below ? " (below 2.2.7)" : ""}`);
+		const logged = (existsSync(debugFile) ? readFileSync(debugFile, "utf8") : "").split("\n").filter(l => /needs OpenCode 2\.2\.7/.test(l));
+		expect(logged).toHaveLength(below ? 1 : 0);
 	});
 }
 

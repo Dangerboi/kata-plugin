@@ -289,13 +289,13 @@ test("a mirror while Kata is unreachable does not throw, and the change lands in
   const init = await app.call({ op: "init", items: ["Write parser", "Write docs"] });
   expect(init.isError, init.content[0].text).toBeUndefined();
   // The outage is told once, as an outage; no other warning.
-  expect(app.mirrorFailures().map(args => String(args[0]))).toEqual([expect.stringContaining("Kata is unreachable")]);
+  expect(app.warnings().map(args => String(args[0]))).toEqual([expect.stringContaining("Kata is unreachable")]);
   expect(await total()).toBe(before);
 
   unreachable = false;
   const appended = await app.call({ op: "append", items: ["Write tests"] });
   expect(appended.isError, appended.content[0].text).toBeUndefined();
-  expect(app.mirrorFailures()).toHaveLength(1);
+  expect(app.warnings()).toHaveLength(1);
   const [parent] = await sessionParents(app.sid);
   expect(parent).toBeDefined();
   expect(await titles(parent.qualified_id)).toEqual(["Write docs", "Write parser", "Write tests"]);
@@ -742,6 +742,32 @@ test("on an omp older than 19.3.0 the plugin says once per session that it canno
   const current = host(); await current.event("session_start");
   await current.event("before_agent_start", { systemPrompt: [] });
   expect(current.notices.filter(n => /cannot refuse/.test(String(n[0])))).toEqual([]);
+});
+
+test("omp shows one startup notice with the fix when Kata cannot run, is too old or is unreachable, and says nothing when Kata answers", async () => {
+  const missing = () => { throw Object.assign(new Error("spawn kata ENOENT"), { code: "ENOENT" }); };
+  const tooOld = (args: string[]) => args[0] === "version" ? { code: 0, stdout: '{"kata_api_version":1,"version":"0.23.9"}', stderr: "" } : undefined;
+  const warned = (app: { notices: any[][] }) => app.notices.filter(n => n[1] === "warning").map(n => String(n[0]));
+  for (const [before, expected, fix] of [[missing, /cannot be started/, "KATA_OMP_EXECUTABLE"], [tooOld, /below the minimum 0\.24\.0/, "Upgrade Kata"], [down, /Kata is unreachable/, "kata doctor"]] as const) {
+    const app = host({ before, sid: `v2-notice-${unique()}` });
+    await app.event("session_start");
+    await eventually(async () => warned(app).length, 1);
+    expect(warned(app)[0]).toMatch(expected);
+    expect(warned(app)[0]).toContain(fix);
+    expect(warned(app)[0]).toEndWith("/kata status for more.");
+  }
+  const healthy = host({ sid: `v2-notice-${unique()}` });
+  await healthy.event("session_start");
+  await healthy.event("before_agent_start", { systemPrompt: [] });
+  expect(warned(healthy)).toEqual([]);
+});
+
+test("an old omp's notice is still shown when Kata is healthy, and beside a Kata problem", async () => {
+  const old = host({ ompVersion: "19.2.1", before: down, sid: `v2-old-down-${unique()}` });
+  await old.event("session_start");
+  await old.event("before_agent_start", { systemPrompt: [] });
+  await eventually(async () => old.notices.some(n => /Kata is unreachable/.test(String(n[0]))), true);
+  expect(old.notices.filter(n => /cannot refuse your todo calls/.test(String(n[0])))).toHaveLength(1);
 });
 
 const textOf = (result: { content: { text: string }[] }) => result.content.map(c => c.text).join("\n");

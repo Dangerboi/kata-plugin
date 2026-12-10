@@ -1,5 +1,5 @@
 import { NO_JOB } from "./kata-cli";
-import { waitAtMost } from "./platform";
+import { executableSettingOf, waitAtMost } from "./platform";
 import { nodePlatform } from "./node-host";
 import { createKataCore, todoText, type Job, type KataCore, type PlanView } from "./kata-core";
 import { sessionIdOf, type HostContext, type SavedEntry } from "./host-types";
@@ -157,6 +157,7 @@ export function createLead(deps: LeadDeps): Lead {
 		namespace: NAMESPACE,
 		executable: deps.settings.executable,
 		executableVars: EXECUTABLE_VARS,
+		executableSetting: executableSettingOf("opencode"),
 		debugFile: deps.settings.debugFile,
 		env: deps.settings.env,
 		settingsReport: () => ({ sources: deps.settings.sources, warnings: deps.settings.warnings }),

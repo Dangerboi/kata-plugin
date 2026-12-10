@@ -1,4 +1,5 @@
 import { LIMITS } from "./limits";
+import { meetsMinimum } from "./kata-cli";
 import { waitAtMost } from "./platform";
 import { nodePlatform } from "./node-host";
 import { createSeam, EXECUTION_ENDED, SESSION_ENDED, type Module } from "./seam";
@@ -48,12 +49,18 @@ const pause = (ms: number, signal: AbortSignal) => new Promise<void>(resolve => 
 	signal.addEventListener("abort", stop, { once: true });
 });
 
+// The oldest OpenCode the plugin is tested against; an older one still loads it.
+const OPENCODE_MINIMUM = "2.2.7";
+
 export default {
 	id: "kata",
 	async setup(ctx: any) {
 		const settings = resolveSettings(ctx.options);
 		const registry = createSeam(ctx, settings);
 		const { seam } = registry;
+		const hostVersion: string | undefined = typeof ctx.app?.version === "string" ? ctx.app.version : undefined;
+		const hostBelow = hostVersion !== undefined && meetsMinimum(hostVersion, OPENCODE_MINIMUM) === false ? OPENCODE_MINIMUM : undefined;
+		if (hostBelow) seam.debug(`kata-opencode needs OpenCode ${OPENCODE_MINIMUM} or later; this is ${hostVersion}. The plugin still loads.`);
 
 		// A lead's core is created at the lead's first context hook or tool call, or for a session with saved state at the setup's
 		// resume or its first event; never at its `session.created` (not delivered).
@@ -92,9 +99,8 @@ export default {
 					const role = await seam.roleOf(sessionID);
 					if (role.kind !== "lead") return MAIN_ONLY;
 					await role.lead.ready();
-					const version = ctx.app?.version;
 					// OpenCode runs this plugin with `context: false`: Kata's hook supplies the contract and the inbox.
-					return kataCommand(role.lead.core.session, role.lead.contextOf(role.lead.id), prompt?.text ?? "", { context: false, nativeInbox: true, harness: NAMESPACE, plugin: PLUGIN_VERSION, host: typeof version === "string" ? `opencode ${version}` : undefined });
+					return kataCommand(role.lead.core.session, role.lead.contextOf(role.lead.id), prompt?.text ?? "", { context: false, nativeInbox: true, harness: NAMESPACE, plugin: PLUGIN_VERSION, host: hostVersion ? `opencode ${hostVersion}` : undefined, hostBelow });
 				});
 				if (error !== undefined) seam.debug(error);
 				await ctx.session.synthetic({ sessionID, text, resume: false });

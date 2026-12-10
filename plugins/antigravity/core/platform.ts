@@ -115,6 +115,8 @@ export const SETTINGS: readonly Setting[] = [
 
 export const settingByName = (name: string): Setting | undefined => SETTINGS.find(setting => setting.name === name);
 export const settingByEnv = (env: string): Setting | undefined => SETTINGS.find(setting => setting.env === env);
+/** The host's names for its executable setting, option first, as a fix names them: `kataExecutable or KATA_CLAUDE_EXECUTABLE`. */
+export const executableSettingOf = (host: HostId): string => { const h = settingByName("executable")!.hosts[host]!; return [h.option, ...(h.vars ?? [])].filter(Boolean).join(" or "); };
 export const settingsOf = (host: HostId): Setting[] => SETTINGS.filter(setting => host in setting.hosts);
 // The variables a host reads for a setting, in read order.
 export const varsOf = (setting: Setting, host: HostId): readonly string[] => setting.hosts[host]?.vars ?? (setting.env ? [setting.env] : []);

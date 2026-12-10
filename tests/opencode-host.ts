@@ -23,7 +23,7 @@ interface OpenCodeHostOptions {
 	/** `ctx.location.directory`. */
 	directory?: string;
 	/** `ctx.app.version`. */
-	version?: string;
+	version?: string | null;
 	/** Registers, before the plugin's `setup`, a `context` hook that adds Kata's own agent-hook block (contract and lead inbox) to every session's system. */
 	nativeContext?: true;
 	/** The event stream ignores its abort signal, as a host iterator may: it ends only when the host shuts down. */
@@ -236,7 +236,7 @@ async function start(options: OpenCodeHostOptions, shared: Shared): Promise<Open
 	};
 
 	const ctx: any = {
-		app: { version: options.version ?? "2.2.7" },
+		app: options.version === null ? {} : { version: options.version ?? "2.2.7" },
 		command: {
 			// Like tools, a transform runs once, when the plugin registers it.
 			transform: async (callback: (editor: any) => void) => callback({ add: (command: any) => void commands.set(command.name, command) }),

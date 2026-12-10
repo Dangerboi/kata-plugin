@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import fc from "fast-check";
 import { daemonUnavailable } from "./kata-errors";
-import { createKata, NO_JOB } from "../core/kata-cli";
+import { createKata, meetsMinimum, NO_JOB } from "../core/kata-cli";
 import type { Exec } from "../core/platform";
 import { nodePlatform } from "../core/node-host";
 
@@ -109,3 +109,7 @@ test("a failed version call is unprovable, not an outage", async () => {
   const kata = client(async () => ({ code: 1, stdout: "", stderr: 'unknown command "version"' }));
   await expect(kata.run(NO_JOB, ["list"], "/fixture")).rejects.toThrow("Install a versioned release");
 });
+
+for (const [version, minimum, expected] of [
+  ["2.1.0", "2.2.7", false], ["2.2.6", "2.2.7", false], ["2.2.7", "2.2.7", true], ["2.4.5", "2.2.7", true], ["3.0.0", "2.2.7", true], ["local", "2.2.7", undefined],
+] as const) test(`meetsMinimum(${version}, ${minimum}) is ${expected}`, () => expect(meetsMinimum(version, minimum)).toBe(expected));

@@ -66,7 +66,7 @@ export interface Settings {
 	warnings: string[];
 }
 
-export const EXECUTABLE_VARS = ["KATA_CLAUDE_EXECUTABLE"];
+export const EXECUTABLE_VARS = settingByName("executable")!.hosts.claude!.vars!;
 
 export function resolveSettings(options: Record<string, unknown> | undefined, env: Map<string, string>): Settings {
 	const from = { options, variable: (name: string) => env.get(name) };
