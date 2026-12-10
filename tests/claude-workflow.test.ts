@@ -1272,6 +1272,7 @@ test("a claim still moves an item whose agent was rolled back, though the rollba
 	await h.todo({ op: "view" });
 	await eventually(async () => ((await show(adopted)).children as any[] ?? []).map(c => c.title), ["Port rolled back"]);
 	expect((await show(old.short_id)).issue.status).toBe("closed");
+});
 
 test("a Workflow agent whose prompt marks the plan parent: tracked, it works an item of its own and the lead is told; untracked, it is bound to the parent as read-only", async () => {
 	const on = await started();

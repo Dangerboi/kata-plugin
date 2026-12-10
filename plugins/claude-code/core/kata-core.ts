@@ -4939,8 +4939,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 				// Known once the inbox read resolved it; a read still running leaves the line out.
 				const inboxAddress = record ? turnReads?.entry.address : undefined;
 				const namedParent = record && (record.autoItem || isUntracked(record)) ? delegates.namedParent(record) : undefined;
-				if (record && assigned) sections.assignment = delegateContext(options.executable, nameOf(record), assigned.ref, assigned.teammate, assigned.binding, { inbox: inboxAddress, citesHandle: record.citesHandle, context: record.contextRefs, parent: namedParent?.ref });
-				else if (record && isUntracked(record)) sections.assignment = untrackedDelegateContext(nameOf(record), { inbox: inboxAddress, parent: namedParent?.ref });
+				if (record && assigned) sections.assignment = delegateContext(options.executable, nameOf(record), assigned.ref, assigned.teammate, assigned.binding, { inbox: inboxAddress, citesHandle: record.citesHandle, context: record.contextRefs });
+				else if (record && (isUntracked(record) || namedParent)) sections.assignment = untrackedDelegateContext(nameOf(record), { inbox: inboxAddress, parent: namedParent?.ref });
 				if (options.native) {
 					sections.todoRules = nativeTodoRules(main(ctx));
 					// Known only once this session's plan was read: a rebind still running, or a Kata that is down, leaves it out.

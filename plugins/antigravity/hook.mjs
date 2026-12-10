@@ -6161,7 +6161,7 @@ function delegateContext(executable, name, ref, teammate, binding, options = {})
 Before you finish, whatever the outcome, comment what changed, how verified, what remains: comment ${quote(ref)} --body-stdin <<'EOF'
 <report>
 EOF
-When verified, close it: close ${quote(ref)} --done --message '<${PROOF_MIN}+ characters>' --evidence '<kind>:<value>' (commit:, test:, pr: merged, reviewed-paths:, external:). When you need someone: meta set ${quote(ref)} work.attention needs-human (or stuck). Leave it open if unfinished, on an unmerged PR (meta set ${quote(ref)} work.pr_url <url>) or if your task says "${LEAVE_OPEN}".${options.context?.length ? ` Context only: ${options.context.join(", ")}. Read them; do not claim, edit or close them.` : ""}${options.parent ? ` ${planParentLine(options.parent)}` : ""}${options.citesHandle ? ` ${HANDLE_REPLY}` : ""}${inboxLine(options.inbox)}`;
+When verified, close it: close ${quote(ref)} --done --message '<${PROOF_MIN}+ characters>' --evidence '<kind>:<value>' (commit:, test:, pr: merged, reviewed-paths:, external:). When you need someone: meta set ${quote(ref)} work.attention needs-human (or stuck). Leave it open if unfinished, on an unmerged PR (meta set ${quote(ref)} work.pr_url <url>) or if your task says "${LEAVE_OPEN}".${options.context?.length ? ` Context only: ${options.context.join(", ")}. Read them; do not claim, edit or close them.` : ""}${options.citesHandle ? ` ${HANDLE_REPLY}` : ""}${inboxLine(options.inbox)}`;
 }
 var planParentLine = (ref) => `${ref} is the lead's plan parent: read it, don't close it; the lead closes it.`;
 var inboxLine = (address) => address ? ` Your Kata inbox is ${address}; requests sent there reach you.` : "";
@@ -11954,8 +11954,8 @@ ${advice.appendFirst}`);
         const inboxAddress = record ? turnReads?.entry.address : undefined;
         const namedParent = record && (record.autoItem || isUntracked(record)) ? delegates.namedParent(record) : undefined;
         if (record && assigned)
-          sections.assignment = delegateContext(options.executable, nameOf(record), assigned.ref, assigned.teammate, assigned.binding, { inbox: inboxAddress, citesHandle: record.citesHandle, context: record.contextRefs, parent: namedParent?.ref });
-        else if (record && isUntracked(record))
+          sections.assignment = delegateContext(options.executable, nameOf(record), assigned.ref, assigned.teammate, assigned.binding, { inbox: inboxAddress, citesHandle: record.citesHandle, context: record.contextRefs });
+        else if (record && (isUntracked(record) || namedParent))
           sections.assignment = untrackedDelegateContext(nameOf(record), { inbox: inboxAddress, parent: namedParent?.ref });
         if (options.native) {
           sections.todoRules = nativeTodoRules(main(ctx));
