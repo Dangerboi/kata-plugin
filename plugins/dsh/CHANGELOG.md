@@ -21,6 +21,10 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 
 - A plan task's Kata issue has no body unless the item gives one; its parent and phase are in the issue's links and `todo.phase`. Thanks to @salmonumbrella ([#383](https://github.com/Dangerboi/kata-plugin/issues/383)).
 
+#### Delegates
+
+- A report the plugin posts for a subagent is posted whole, no longer cut at 4000 characters: it reaches Kata on stdin, and only a report past 160,000 characters (near Kata's 1 MiB request limit) is cut.
+
 #### Status
 
 - `/kata status` leaves out the `contract source` segment when the plugin supplies no contract.

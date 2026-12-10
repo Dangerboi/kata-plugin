@@ -37,6 +37,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
   - A close Kata refuses for open child issues or its close throttle is held and lands when it can, and the lead is told once; an agent that waited on a background command and then finished is settled the same way. A claim made while a run is going moves the run's items off an explicit parent too.
   - An item is the agent's own whatever its label: two agents with one label, or a run launched again, make an item each. The item carries `claude.workflow_name` with the run and agent keys.
   - The launch result always says whether the run is tracked. A claim made while a run is going adopts the claimed issue and moves the run's items to it; items of a Workflow phase no longer count as the plan having started, and a `todo init` leaves them alone.
+- A report the plugin posts for an agent is posted whole, no longer cut at 4000 characters: it reaches Kata on stdin, and only a report past 160,000 characters (near Kata's 1 MiB request limit) is cut.
 
 #### Status
 
