@@ -97,7 +97,7 @@ const hookNotice = ({ hook, harness }: Extract<StartupProblem, { kind: "hook" }>
 export function startupText(problem: StartupProblem, setting: string): string {
 	const what = problem.kind === "notRun" || problem.kind === "unreachable"
 		? `${problem.kind === "notRun" ? "Kata cannot be started" : "Kata is unreachable"} (${firstLine(problem.detail)}). ${fixFor(problem.kind, setting)}`
-		: problem.kind === "below" ? `Kata ${problem.version ? `${problem.version} is` : "is"} below the minimum ${MINIMUM_VERSION}. ${fixFor("below", setting)}`
+		: problem.kind === "below" ? `Kata ${problem.version ? `${problem.version.replace(/^v/, "")} is` : "is"} below the minimum ${MINIMUM_VERSION}. ${fixFor("below", setting)}`
 		: problem.kind === "unproven" ? `Kata ${problem.version ?? "(no version)"} does not prove its release (minimum ${MINIMUM_VERSION}). ${fixFor("unproven", setting)}`
 		: hookNotice(problem as Extract<StartupProblem, { kind: "hook" }>);
 	return `${what} ${STATUS_POINTER}`;
@@ -108,6 +108,9 @@ export function statusText(view: SessionView): string {
 	const fixes: string[] = [];
 	const down = view.scope === "down" && view.outageKind ? fixFor(view.outageKind, setting) : undefined;
 	if (down) fixes.push(down);
+	// The hook row's own fix, so the notice, the row and the footer agree.
+	const hookFixText = view.hook && view.hookHarness ? hookFix(view.hook, view.hookHarness) : undefined;
+	if (hookFixText) fixes.push(hookFixText.charAt(0).toUpperCase() + hookFixText.slice(1) + ".");
 	const refused = refusedFault(view.versions.kata);
 	const refusedFix = refused ? fixFor(refused, setting) : undefined;
 	if (refusedFix) fixes.push(refusedFix);

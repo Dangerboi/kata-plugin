@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { eventually, realKata, unique } from "./kata-fixture";
 import { ompHost, setPluginSettings } from "./omp-host";
-import { TRANSCRIPT_ENV } from "../core/platform";
+import { executableSettingOf, TRANSCRIPT_ENV } from "../core/platform";
 import { MINIMUM_VERSION } from "../core/kata-cli";
 import type { SessionView, StartupProblem } from "../core/session-status";
 import { inboxText, kataCommand, STATUS_POINTER, startupText, statusText, USAGE } from "../core/session-status";
@@ -102,6 +102,25 @@ test("/kata status names the fix beside each failing row and ends with the first
 	// No kind: no fix on the row; a healthy view keeps the doctor pointer.
 	expect(row(view({ scope: "down", outage: "x" }), "workspace")).not.toContain(" — ");
 	expect(last(view())).toBe("More: kata doctor");
+});
+
+test("the footer's first fix is the hook row's when the contract is left to a Kata hook that is missing", () => {
+	const none = statusText(view({ contract: "off", hook: { kind: "none" }, hookHarness: "claude" }));
+	expect(none.split("\n").at(-1)).toBe("Next: Run kata agent-hook install claude.");
+	expect(none).toContain("none — run kata agent-hook install claude");
+	expect(statusText(view({ contract: "off", hook: { kind: "hook", scope: "user" }, hookHarness: "claude" })).split("\n").at(-1)).toBe("More: kata doctor");
+});
+
+test("every host names its executable option and variables from the registry", () => {
+	expect(executableSettingOf("claude")).toBe("kataExecutable or KATA_CLAUDE_EXECUTABLE");
+	expect(executableSettingOf("opencode")).toBe("executable or KATA_OPENCODE_EXECUTABLE");
+	expect(executableSettingOf("dsh")).toBe("executable or KATA_DSH_EXECUTABLE");
+	expect(executableSettingOf("omp")).toBe("KATA_OMP_EXECUTABLE");
+	expect(executableSettingOf("pi")).toBe("KATA_PI_EXECUTABLE or KATA_OMP_EXECUTABLE");
+});
+
+test("a startup notice for a v-prefixed Kata version drops the v, as the status row does", () => {
+	expect(startupText({ kind: "below", version: "v0.23.0" }, "X")).toStartWith("Kata 0.23.0 is below the minimum");
 });
 
 test("a startup notice names the problem, its fix and the status pointer, and never the model's context", () => {

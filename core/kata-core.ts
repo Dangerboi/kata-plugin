@@ -4720,7 +4720,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 				startupChecked = true;
 				const id = sid(ctx) ?? "";
 				const [problem, hooks] = await Promise.all([startupProblem(ctx.cwd), opts.hook ? agentHooks(ctx, opts.hook) : undefined]);
-				if (opts.live && !opts.live()) return undefined;
+				// The session changed while Kata was asked: the answer is for a session no longer in front, and says nothing of the new one.
+				if ((opts.live && !opts.live()) || (starting ?? currentId ?? id) !== id) return undefined;
 				const found: StartupProblem | undefined = problem ?? (opts.hook && hooks && (hooks.contract.kind === "none" || hooks.contract.kind === "attention") ? { kind: "hook", hook: hooks.contract, harness: opts.hook } : undefined);
 				if (!found) return undefined;
 				const text = startupText(found, executableSetting());

@@ -646,6 +646,21 @@ test("pi's exec reports an executable it cannot spawn as exit 1 with the error t
   expect(status).not.toContain("versioned release");
 });
 
+test("a session switched while the startup check waits for Kata gets no startup notice from the old session, and one outage warning in all", async () => {
+  const held = holdKata(args => args[0] === "list", down);
+  const app = await host({ cwd: outside, before: held.before });
+  await app.event("session_start", { reason: "startup" });
+  await held.entered;
+  const next = { ...app.ctx, sessionManager: { ...app.ctx.sessionManager, getSessionId: () => `${app.sid}-new` } };
+  await app.event("session_start", { reason: "new" }, next);
+  const planned = app.tool.execute("fixture", { op: "init", items: ["Local pi task"] }, undefined, undefined, next);
+  held.release();
+  await planned;
+  await Bun.sleep(200);
+  expect(warnings(app).filter((w: string) => /unreachable/.test(w))).toHaveLength(1);
+  expect(warnings(app).filter((w: string) => /\/kata status for more\.$/.test(w))).toEqual([]);
+});
+
 test("pi shows no startup notice when Kata answers, for other session reasons, a child or a host with no UI", async () => {
   const healthy = await host({ cwd: outside }); await healthy.event("session_start", { reason: "startup" });
   await eventually(async () => healthy.calls.some(a => a[0] === "list"), true);

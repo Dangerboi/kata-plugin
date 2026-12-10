@@ -811,7 +811,8 @@ for (const [hook, shown] of [[true, "kata hook (user)"], [false, "none — run k
 			const { host, id } = await startLead();
 			const [text] = await host.command("kata", id);
 			expect(text).toContain(`contract   ${shown}`);
-			expect(text).toMatch(/\nversions   plugin \d+\.\d+\.\d+ · kata \d+\.\d+\.\d+(?:-\S+)? · opencode 2\.2\.7\nMore: kata doctor$/);
+			expect(text).toMatch(/\nversions   plugin \d+\.\d+\.\d+ · kata \d+\.\d+\.\d+(?:-\S+)? · opencode 2\.2\.7\n/);
+			expect(text.split("\n").at(-1)).toBe(hook ? "More: kata doctor" : "Next: Run kata agent-hook install opencode.");
 			expect(await host.command("kata", id, "nope")).toEqual(["Usage: /kata [status|inbox]"]);
 		});
 	});

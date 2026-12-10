@@ -1,6 +1,6 @@
 import type { EngineInterface } from "claude-code";
 import { mcpServers } from "../core/mcp";
-import { debugTo } from "../core/platform";
+import { debugTo, executableSettingOf } from "../core/platform";
 import { LIMITS } from "../core/limits";
 import { recordStore } from "../core/delegates";
 import type { SavedEntry } from "../core/host-types";
@@ -78,7 +78,7 @@ async function create($: EngineInterface): Promise<Runtime> {
 				namespace: NAMESPACE,
 				executable: settings.executable,
 				executableVars: EXECUTABLE_VARS,
-				executableSetting: "kataExecutable or KATA_CLAUDE_EXECUTABLE",
+				executableSetting: executableSettingOf("claude"),
 				debugFile: settings.debugFile,
 				settingsReport: () => ({ sources: settings.sources, warnings: settings.warnings }),
 				widget: (_line, view) => view,

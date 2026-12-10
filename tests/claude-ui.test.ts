@@ -337,7 +337,7 @@ test("/kata is registered beside /todo and answers for the person only", async (
 	expect(status).toMatchObject({ isTextDisplayOnly: true });
 	expect(status.text).toMatch(/^workspace  /);
 	expect(status.text).toContain("contract   none — run kata agent-hook install claude");
-	expect(status.text).toMatch(/\nversions   plugin \d+\.\d+\.\d+ · kata \d+\.\d+\.\d+(?:-\S+)? · claude 2\.1\.334\nMore: kata doctor$/);
+	expect(status.text).toMatch(/\nversions   plugin \d+\.\d+\.\d+ · kata \d+\.\d+\.\d+(?:-\S+)? · claude 2\.1\.334\nNext: Run kata agent-hook install claude\.$/);
 	expect(await run("refresh")).toEqual({ text: "Usage: /kata [status|inbox]", isTextDisplayOnly: true });
 });
 
@@ -565,13 +565,12 @@ test("with the contract option off and no Kata hook the session start says so on
 });
 
 test("a session.load and a subagent never show the startup notice", async () => {
+	// A fresh host that has shown no notice yet: were `session.load` or a subagent able to notify, it would here.
 	const h = host({ options: LOCAL });
 	const ui = engineUi(h);
-	await h.start();
-	expect(ui.notices).toHaveLength(1);
-	await h.fire("session.load", { id: undefined, messages: [] });
+	await h.fire("session.load", { id: "11111111-1111-4111-8111-111111111111", messages: [] });
 	await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-card");
-	expect(ui.notices).toHaveLength(1);
+	expect(ui.notices).toEqual([]);
 });
 
 test("a held Kata does not hold the session start past its bound", async () => {
