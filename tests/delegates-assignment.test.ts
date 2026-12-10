@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { NO_JOB } from "../core/kata-cli";
 import { TEAMMATE, teammateFor } from "../core/delegates";
-import { TODO_WORDING } from "../core/wording";
+import { autoCloseStuckLine, TODO_WORDING } from "../core/wording";
 import { HANDLE_REPLY, namesHandle, taskMarker } from "../core/model";
 import { EVIDENCE, expectRejection, holdNext, MESSAGE, planParent } from "./kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
@@ -991,4 +991,9 @@ test("a restored agent that is woken again no longer carries the session's end a
   expect(b.store.get("wk")?.lostExit).toBe(true);
   await b.delegates.apply(b.started("wk", "Try again.", { run: "wf_auto" }), NO_JOB);
   expect(b.store.get("wk")?.lostExit).toBeUndefined();
+});
+
+test("the stuck line says the item is flagged only when it was", () => {
+  expect(autoCloseStuckLine("a", "p#aaaa", ["p#bbbb"], true)).toContain("flagged stuck");
+  expect(autoCloseStuckLine("a", "p#aaaa", ["p#bbbb"], false)).not.toContain("flagged");
 });

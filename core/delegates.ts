@@ -1503,7 +1503,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			// The close goes through the settlement's own path, which keeps a refused ref's backoff and probes it with `--dry` the next time.
 			try { await env.close(job, args, cwd); return true; }
 			catch (error) { if (!isKataCode(error, "parent_has_open_children") && !isKataCode(error, "sibling_throttle")) throw error; }
-		} else if (!open.every(c => env.store.records().some(o => !!o.childOf?.ref && sameRef(o.childOf.ref, refOfChild(c))))) {
+		} else if (!open.every(c => c.metadata?.[keys.run] === r.run && r.run !== undefined || env.store.records().some(o => !!o.childOf?.ref && sameRef(o.childOf.ref, refOfChild(c))))) {
 			// A child no agent of the run closes would hold the close for good: the item is left open, flagged and handed back, and the lead is told once.
 			const names = open.map(refOfChild);
 			const issue = (await env.kata.show(job, ref, cwd)).issue;
@@ -1512,7 +1512,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				const flagged = await env.work(job, ref, META.attention, "stuck", cwd, decision);
 				await env.work(job, ref, META.attentionMsg, `${nameOf(r)}'s item has open child issues no agent of its run closes (${names.join(", ")}), so the plugin did not close it.`.slice(0, 400), cwd, flagged);
 			}
-			env.tell(`close-stuck:${ref}:${r.id}`, autoCloseStuckLine(nameOf(r), ref, names), r.leadSessionId);
+			env.tell(`close-stuck:${ref}:${r.id}`, autoCloseStuckLine(nameOf(r), ref, names, !!decision), r.leadSessionId);
 			await handBack(job, r, ref, cwd, true, false);
 			return false;
 		}

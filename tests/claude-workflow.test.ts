@@ -1245,3 +1245,31 @@ test("a held drop of an item lands as wontfix, and the item is not left recorded
 	expect(shown.issue.closed_reason).toBe("wontfix");
 	expect(shown.issue.metadata["todo.status"]).toBe("abandoned");
 });
+
+test("the stop reminder leaves out an item whose close the plugin holds", async () => {
+	const h = await started();
+	await labelled(h, "wf_rm", 1, "read:held", "wf-rm1");
+	await h.spawn({ tool_use_id: "toolu_wf_rm", workflow: { runId: "wf_rm", agentIndex: 2 }, prompt: "Help.\nKata task: read:held", description: "" }, "wf-rm2");
+	await ran(h, "wf-rm1");
+	let told = "";
+	await eventually(async () => { told += await view(h); return told.includes("holds its close"); }, true);
+	const stopped = JSON.stringify(await h.stop());
+	expect(stopped).toContain("Document the parser output");
+	expect(stopped).not.toContain("read:held");
+});
+
+test("a claim still moves an item whose agent was rolled back, though the rollback took its run key", async () => {
+	const h = host();
+	await h.start();
+	const spawned = await h.spawn({ tool_use_id: "toolu_wf_rb", workflow: { runId: "wf_rb", agentIndex: 1 }, prompt: "Port it.\nKata task: Port rolled back", description: "" }, "wf-rb1");
+	expect(spawned.deny).toBeUndefined();
+	await h.agentTurn("wf-rb1", "");
+	const [old] = await sessionParents("claude", h.state.session, true);
+	await eventually(async () => (await show(old.short_id)).children?.[0]?.metadata?.["claude.workflow_run"], undefined);
+	const adopted = await issue("Adopted after rollback");
+	const command = `kata claim ${adopted}`;
+	await h.fire("tool.call", { tool: "Bash", tool_use_id: crypto.randomUUID(), command }, async () => ({ isError: (await sh(command)).code !== 0 }));
+	await h.todo({ op: "view" });
+	await eventually(async () => ((await show(adopted)).children as any[] ?? []).map(c => c.title), ["Port rolled back"]);
+	expect((await show(old.short_id)).issue.status).toBe("closed");
+});

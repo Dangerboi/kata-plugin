@@ -1476,7 +1476,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		// Only the runs this session's delegates belong to: another session's items, and the closed items of an earlier run, stay where they are.
 		const runs = new Set(host.delegateStore.records().filter(r => r.leadSessionId === currentId && r.run !== undefined).map(r => r.run!));
 		const runKey = delegateKeys(namespace).run;
-		const runKids = (kids: readonly KataIssue[]) => kids.filter(c => runMade({ phase: String(c.metadata?.[META.phase] ?? "") }) && runs.has(String(c.metadata?.[runKey] ?? "")));
+		// An item a rollback took its run key from is still the run's: its record names it.
+		const made = host.delegateStore.records().filter(r => r.leadSessionId === currentId).flatMap(r => [r.madeItem?.ref, r.ref, r.planRef].filter((x): x is string => !!x));
+		const runKids = (kids: readonly KataIssue[]) => kids.filter(c => runMade({ phase: String(c.metadata?.[META.phase] ?? "") }) && (runs.has(String(c.metadata?.[runKey] ?? "")) || made.some(m => sameRef(m, qualifiedRef(c, from!)))));
 		// An automatic parent with no other children only marks the session; retire it rather than leave an empty child that can never auto-close.
 		const retire = old ? await retireStep(old, async () => {
 			const shown = await kata.show(job, old, state.plan.workspace).catch(error => orForgotten(error, old));
@@ -4269,7 +4271,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		// A Workflow, a subagent or a shell is still running or pending: a stop now is not an idle one, so it neither reminds nor counts. A monitor alone does not hold it.
 		if (waiting) return;
 		const waited = new Set(state.waits.flatMap(w => w.refs));
-		const open = state.plan.tasks.filter(t => (t.status === "pending" || t.status === "in_progress") && leads(t) && !waited.has(t.ref));
+		const open = state.plan.tasks.filter(t => (t.status === "pending" || t.status === "in_progress") && leads(t) && !waited.has(t.ref) && !closing(t.ref));
 		if (open.length === 0 || reminders >= LIMITS.maxReminders || !progressed) return;
 		// Do not push past a question the assistant just asked the user.
 		const last = [...(messages)].reverse().find((m: any) => m?.role === "assistant");
