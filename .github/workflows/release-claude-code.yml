@@ -1,7 +1,9 @@
 # Releases kata-cc. On a claude-code-v<version> tag: checks that every place naming the version agrees and that the
-# plugin passes Claude Code's own checks, then moves release/claude-code (the branch the marketplace's kata-cc entry
-# installs from) to the tag's commit and creates the GitHub release from the changelog section.
-# The branch never moves to a prerelease or back to a lower version. Roll it back by hand (docs/development.md, Releases).
+# plugin passes Claude Code's own checks, drafts the GitHub release from the changelog section, adds a commit holding only
+# plugins/claude-code of the tag to release/claude-code (the branch the marketplace's kata-cc entry installs from), then
+# publishes the release.
+# The branch holds plugin-only commits and no workflow file, so GITHUB_TOKEN can always move it. It never moves to a
+# prerelease, and never to a lower or equal version. Roll it back by hand (docs/development.md, Releases).
 name: Release Claude Code plugin
 
 on:
@@ -93,16 +95,18 @@ jobs:
       - name: Check the vendored copies match core
         run: bun run check:plugins
 
+      - name: Isolate homes
+        run: |
+          isolated=$(mktemp -d "$RUNNER_TEMP/claude.XXXXXX")
+          mkdir -p "$isolated"/{home,claude}
+          { echo "HOME=$isolated/home"; echo "CLAUDE_CONFIG_DIR=$isolated/claude"; } >> "$GITHUB_ENV"
+
       - name: Install the tested Claude Code
         run: |
           npm install --global --prefix "$RUNNER_TEMP/claude-code" "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
           echo "$RUNNER_TEMP/claude-code/bin" >> "$GITHUB_PATH"
-          mkdir -p "$RUNNER_TEMP/claude-home" "$RUNNER_TEMP/claude-config"
 
       - name: Validate and test the plugin in Claude Code
-        env:
-          HOME: ${{ runner.temp }}/claude-home
-          CLAUDE_CONFIG_DIR: ${{ runner.temp }}/claude-config
         run: |
           claude --version
           [ "$(claude --version)" = "$CLAUDE_CODE_VERSION (Claude Code)" ]
@@ -136,41 +140,58 @@ jobs:
           path: .workflow
           persist-credentials: false
 
-      - name: Create the GitHub release from the changelog section
+      - name: Draft the GitHub release from the changelog section
+        id: release
         run: |
-          # A lookup by tag does not find drafts, so list every release's tag.
-          existing=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[].tag_name')
-          if grep -Fxq "$TAG" <<< "$existing"; then echo "::notice::$TAG already has a release."; exit 0; fi
-          awk -v v="$VERSION" -f .workflow/scripts/changelog-section.awk plugins/claude-code/CHANGELOG.md > "$RUNNER_TEMP/notes.md"
-          flags=(); [[ "$VERSION" == *-* ]] && flags+=(--prerelease)
-          gh release create "$TAG" --verify-tag --title "kata-cc $VERSION" --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}"
+          # A lookup by tag does not find drafts, so list every release: tag and draft flag.
+          state=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | [.tag_name, .draft] | @tsv' | awk -F'\t' -v t="$TAG" '$1 == t { print $2; exit }')
+          case "$state" in
+            false) echo "::notice::$TAG already has a published release."; echo "publish=false" >> "$GITHUB_OUTPUT"; exit 0 ;;
+            true) echo "::notice::$TAG already has a draft release; it is published after the branch moves." ;;
+            *)
+              awk -v v="$VERSION" -f .workflow/scripts/changelog-section.awk plugins/claude-code/CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+              flags=(--draft --verify-tag); [[ "$VERSION" == *-* ]] && flags+=(--prerelease)
+              gh release create "$TAG" "${flags[@]}" --title "kata-cc $VERSION" --notes-file "$RUNNER_TEMP/notes.md" ;;
+          esac
+          echo "publish=true" >> "$GITHUB_OUTPUT"
 
-      - name: Move release/claude-code to the tag (after the release exists, so a refused move leaves only the ref to move by hand)
+      - name: Add the plugin folder of the tag to release/claude-code
         run: |
           if [[ "$VERSION" == *-* ]]; then echo "::notice::$VERSION is a prerelease; $BRANCH holds releases only."; exit 0; fi
           # Fail closed: only a confirmed 404 counts as "no branch yet".
           set +e
-          out=$(gh api -H "Accept: application/vnd.github.raw+json" "repos/$GH_REPO/contents/plugins/claude-code/.claude-plugin/plugin.json?ref=$BRANCH" 2>&1)
+          out=$(gh api "repos/$GH_REPO/git/ref/heads/$BRANCH" --jq .object.sha 2>&1)
           status=$?
           set -e
-          if [ "$status" -eq 0 ]; then current=$(jq -r .version <<< "$out")
-          elif grep -q "HTTP 404" <<< "$out"; then current=""
-          else echo "::error::Could not read $BRANCH: $out"; exit 1; fi
-          if [ -n "$current" ] && [ "$(printf '%s\n%s\n' "$current" "$VERSION" | sort -V | tail -n1)" != "$VERSION" ]; then
-            echo "::notice::$BRANCH holds $current; not moving it back to $VERSION."; exit 0
+          tip=""; current=""
+          if [ "$status" -eq 0 ]; then
+            tip="$out"
+            current=$(gh api -H "Accept: application/vnd.github.raw+json" "repos/$GH_REPO/contents/plugins/claude-code/.claude-plugin/plugin.json?ref=$tip" | jq -r .version)
+          elif ! grep -q "HTTP 404" <<< "$out"; then echo "::error::Could not read $BRANCH: $out"; exit 1; fi
+          if [ -n "$current" ] && [ "$(printf '%s\n%s\n' "$current" "$VERSION" | sort -V | tail -n1)" != "$VERSION" -o "$current" = "$VERSION" ]; then
+            echo "::notice::$BRANCH holds $current; not moving it to $VERSION."; exit 0
           fi
-          if [ -n "$current" ]; then
-            # force=false: tags are cut on main, so a newer release is a descendant of the branch tip; GitHub refuses a backwards move.
-            if ! out=$(gh api -X PATCH "repos/$GH_REPO/git/refs/heads/$BRANCH" -f sha="$SHA" -F force=false 2>&1); then
-              echo "::error::Could not move $BRANCH to $SHA: $out"
-              echo "::error::GITHUB_TOKEN cannot change a ref when the move changes a .github/workflows file. Move it by hand with a workflow-scoped token: gh api -X PATCH repos/$GH_REPO/git/refs/heads/$BRANCH -f sha=$SHA -F force=true"
+          # A commit whose tree holds only plugins/claude-code of the tag, on top of the branch's tip.
+          sub=$(git rev-parse HEAD:plugins/claude-code)
+          t1=$(jq -n --arg sub "$sub" '{tree: [{path: "claude-code", mode: "040000", type: "tree", sha: $sub}]}' | gh api -X POST "repos/$GH_REPO/git/trees" --input - --jq .sha)
+          top=$(jq -n --arg t1 "$t1" '{tree: [{path: "plugins", mode: "040000", type: "tree", sha: $t1}]}' | gh api -X POST "repos/$GH_REPO/git/trees" --input - --jq .sha)
+          commit=$(jq -n --arg msg "kata-cc $VERSION (plugins/claude-code of $TAG, $SHA)" --arg tree "$top" --arg tip "$tip" '{message: $msg, tree: $tree, parents: ($tip | if . == "" then [] else [.] end)}' | gh api -X POST "repos/$GH_REPO/git/commits" --input - --jq .sha)
+          if [ -n "$tip" ]; then
+            # force=false: GitHub refuses anything but a fast-forward.
+            if ! out=$(gh api -X PATCH "repos/$GH_REPO/git/refs/heads/$BRANCH" -f sha="$commit" -F force=false 2>&1); then
+              echo "::error::Could not move $BRANCH to $commit: $out"
+              if grep -qi "workflow" <<< "$out"; then
+                echo "::error::GITHUB_TOKEN may not change workflow files. Move it by hand with a workflow-scoped token: gh api -X PATCH repos/$GH_REPO/git/refs/heads/$BRANCH -f sha=$commit -F force=true"
+              else
+                echo "::error::The move is not a fast-forward: $BRANCH changed since it was read. Re-run the workflow."
+              fi
               exit 1
             fi
-          else
-            if ! out=$(gh api -X POST "repos/$GH_REPO/git/refs" -f ref="refs/heads/$BRANCH" -f sha="$SHA" 2>&1); then
-              echo "::error::Could not create $BRANCH at $SHA: $out"
-              echo "::error::Create it by hand with a workflow-scoped token: gh api -X POST repos/$GH_REPO/git/refs -f ref=refs/heads/$BRANCH -f sha=$SHA"
-              exit 1
-            fi
+          elif ! out=$(gh api -X POST "repos/$GH_REPO/git/refs" -f ref="refs/heads/$BRANCH" -f sha="$commit" 2>&1); then
+            echo "::error::Could not create $BRANCH at $commit: $out"; exit 1
           fi
-          echo "::notice::$BRANCH now holds $VERSION ($SHA)."
+          echo "::notice::$BRANCH now holds $VERSION as $commit."
+
+      - name: Publish the release
+        if: steps.release.outputs.publish == 'true'
+        run: gh release edit "$TAG" --draft=false

@@ -69,7 +69,8 @@ jobs:
     needs: verify
     if: needs.verify.outputs.packages != '[]'
     runs-on: ubuntu-latest
-    # Tags of one package publish one after the other, so the second sees the first's `latest`.
+    # Tags of one package publish one after the other. GitHub keeps one pending run per group and a newer one cancels the older,
+    # so three tags of one package at once lose the middle one's publish (docs/development.md, Releases).
     concurrency:
       group: npm-${{ matrix.prefix }}
       cancel-in-progress: false

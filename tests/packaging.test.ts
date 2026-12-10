@@ -282,12 +282,20 @@ test("the release workflows check the changelog section by content, refuse tags 
   }
 });
 
-test("the Claude release makes the release before moving the branch, without force, and says how to finish by hand; npm publishes serialise per package", () => {
+test("the Claude release drafts the release, adds a plugin-only commit without force, then publishes; npm publishes serialise per package", () => {
   const release = readFileSync(path.join(root, ".github/workflows/release-claude-code.yml"), "utf8");
-  expect(release.indexOf("gh release create")).toBeGreaterThan(0);
-  expect(release.indexOf("gh release create")).toBeLessThan(release.indexOf('git/refs/heads/$BRANCH" -f sha'));
+  const at = (text: string) => { const i = release.indexOf(text); expect(i, text).toBeGreaterThan(0); return i; };
+  expect(at("gh release create")).toBeLessThan(at('git/refs/heads/$BRANCH" -f sha'));
+  expect(at('git/refs/heads/$BRANCH" -f sha')).toBeLessThan(at("gh release edit"));
+  expect(release).toContain("--draft");
+  expect(release).toContain("gh release edit \"$TAG\" --draft=false");
   expect(release).toContain("-F force=false");
-  expect(release).toContain("-F force=true");
+  expect(release).not.toContain("force=true\n");
+  // One tree with only plugins/claude-code of the tag, parented on the branch tip.
+  expect(release).toContain("git rev-parse HEAD:plugins/claude-code");
+  expect(release).toContain('path: "plugins"');
+  expect(release).toContain("git/commits");
+  expect(release).toContain("Isolate homes");
   expect(release).toContain("actions/setup-node");
   expect(publishJobs.publish).toContain("group: npm-${{ matrix.prefix }}");
   expect(publishJobs.publish).toContain("cancel-in-progress: false");
