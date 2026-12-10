@@ -1,8 +1,10 @@
+import type { CommandEditor, HostContext, HostEventType } from "./host-api";
+import { launchChecker } from "./launch-check";
 import { LIMITS } from "./limits";
 import { meetsMinimum } from "./kata-cli";
 import { waitAtMost } from "./platform";
 import { nodePlatform } from "./node-host";
-import { createSeam, EXECUTION_ENDED, SESSION_ENDED, type Module } from "./seam";
+import { createSeam, EXECUTION_TYPES, SESSION_ENDED, type Module } from "./seam";
 import type { Lead } from "./lead";
 import { resolveSettings, NAMESPACE } from "./settings";
 import { answerKataCommand, KATA_DESCRIPTION, kataCommand, MAIN_ONLY } from "./session-status";
@@ -10,6 +12,7 @@ import { install as installShellRoute } from "./shell-route";
 import { install as installWriteGuard } from "./write-guard";
 import { install as installSubagents } from "./subagents";
 import { install as installTodowrite } from "./todowrite";
+import { KATA_RPC } from "./tui-rpc";
 
 // Kata plans for OpenCode: `todowrite` backed by Kata, one core per lead session, state saved in `ctx.storage`.
 // Plugin options (opencode.json) and their environment fallbacks are listed in settings.ts and in the core's settings table (core/platform.ts).
@@ -37,8 +40,8 @@ type Message = { role?: string; content?: Part[] };
 
 // Whether the model's context already holds a plan: a completed `todowrite` result in the request window. No error result
 // counts: the hook cannot tell a refusal, which carries the list, from a call that failed before Kata answered.
-function holdsPlan(messages: readonly Message[] | undefined, tool: string): boolean {
-	return (messages ?? []).some(message => message?.role === "tool" && Array.isArray(message.content)
+function holdsPlan(window: readonly unknown[] | undefined, tool: string): boolean {
+	return ((window ?? []) as readonly Message[]).some(message => message?.role === "tool" && Array.isArray(message.content)
 		&& message.content.some(part => part?.type === "tool-result" && part.name === tool && part.result?.type !== "error"));
 }
 
@@ -54,7 +57,7 @@ const OPENCODE_MINIMUM = "2.2.7";
 
 export default {
 	id: "kata",
-	async setup(ctx: any) {
+	async setup(ctx: HostContext) {
 		const settings = resolveSettings(ctx.options);
 		const registry = createSeam(ctx, settings);
 		const { seam } = registry;
@@ -81,27 +84,31 @@ export default {
 			const { sections } = await lead.core.session.beforePrompt(lead.contextOf(lead.id), { contract: false, inbox: false, plan: !held });
 			if (sections.todo && !held) event.system.push({ type: "text", text: sections.todo });
 		});
-		const onLead = (types: readonly string[], act: (lead: Lead, type: string) => Promise<unknown>) => seam.events(types, async (event, role) => {
+		const onLead = (types: readonly HostEventType[], act: (lead: Lead, type: string) => Promise<unknown>) => seam.events(types, async (event, role) => {
 			if (role.kind === "lead") await act(role.lead, event.type);
 		});
-		onLead(Object.keys(EXECUTION_ENDED), lead => lead.settle());
+		onLead(EXECUTION_TYPES, lead => lead.settle());
 		onLead(SESSION_ENDED, (lead, type) => lead.end(type !== "session.deleted"));
 		onLead(["session.unarchived"], lead => lead.revive("alive"));
 		for (const install of MODULES) await install(seam);
 
+		// What `/kata status` says for one session: the text, and the error to debug when Kata could not answer.
+		const statusFor = (sessionID: string, args: string) => answerKataCommand(async () => {
+			const role = await seam.roleOf(sessionID);
+			if (role.kind !== "lead") return MAIN_ONLY;
+			await role.lead.ready();
+			// OpenCode runs this plugin with `context: false`: Kata's hook supplies the contract and the inbox.
+			return kataCommand(role.lead.core.session, role.lead.contextOf(role.lead.id), args, { context: false, nativeInbox: true, harness: NAMESPACE, plugin: PLUGIN_VERSION, host: hostVersion ? `opencode ${hostVersion}` : undefined, hostBelow });
+		});
+
 		// /kata answers as a synthetic message of the session, the one way a plugin command reaches the person; `resume: false` keeps it
-		// from waking the model, which reads it with the next prompt. An OpenCode without commands has no /kata.
-		await ctx.command?.transform?.((editor: any) => editor.add({
+		// from waking the model, which reads it with the next prompt. An OpenCode without commands has no /kata. In the TUI the
+		// same answer opens in a dialog through the RPC below (tui.ts).
+		await ctx.command?.transform?.((editor: CommandEditor) => editor.add({
 			name: "kata",
 			description: KATA_DESCRIPTION,
-			async execute({ sessionID, prompt }: { sessionID: string; prompt?: { text?: string } }) {
-				const { text, error } = await answerKataCommand(async () => {
-					const role = await seam.roleOf(sessionID);
-					if (role.kind !== "lead") return MAIN_ONLY;
-					await role.lead.ready();
-					// OpenCode runs this plugin with `context: false`: Kata's hook supplies the contract and the inbox.
-					return kataCommand(role.lead.core.session, role.lead.contextOf(role.lead.id), prompt?.text ?? "", { context: false, nativeInbox: true, harness: NAMESPACE, plugin: PLUGIN_VERSION, host: hostVersion ? `opencode ${hostVersion}` : undefined, hostBelow });
-				});
+			async execute({ sessionID, prompt }) {
+				const { text, error } = await statusFor(sessionID, prompt.text ?? "");
 				if (error !== undefined) seam.debug(error);
 				await ctx.session.synthetic({ sessionID, text, resume: false });
 			},
@@ -110,6 +117,19 @@ export default {
 		await ctx.tool.hook("execute.before", registry.hooks.before);
 		await ctx.tool.hook("execute.after", registry.hooks.after);
 		await ctx.session.hook("context", registry.hooks.context);
+
+		// The TUI part's calls, registered after the hooks and not awaited: a registration that hangs or fails costs the plugin only its TUI dialog.
+		const launch = launchChecker(settings, seam.debug);
+		void Promise.resolve().then(() => ctx.rpc.register(KATA_RPC, {
+			async status(input) {
+				const { text, error } = await statusFor((input as { sessionID: string }).sessionID, "");
+				if (error !== undefined) seam.debug(error);
+				return { text };
+			},
+			async check() { return launch.check(ctx.location.directory); },
+			async report(input) { seam.debug(`kata-opencode TUI: ${(input as { message: string }).message}`); return {}; },
+			async installHook() { return launch.installHook(ctx.location.directory); },
+		})).catch(seam.debug);
 
 		const stream = new AbortController();
 		const types = registry.eventTypes();

@@ -32,8 +32,13 @@ test("the OpenCode manifest resolves a local folder and an npm install to the pl
   expect(manifest.exports["."]).toBe("./kata.ts");
   expect(manifest.exports["./server"]).toBeUndefined();
   expect(Bun.resolveSync(manifest.name, dir)).toBe(path.join(dir, "kata.ts"));
+  // The TUI part: OpenCode finds it through `exports["./tui"]` and never falls back to the root entry for it.
+  expect(manifest.exports["./tui"]).toBe("./tui.ts");
+  expect(Bun.resolveSync(`${manifest.name}/tui`, dir)).toBe(path.join(dir, "tui.ts"));
   expect(manifest.publishConfig.access).toBe("public");
   expect(manifest.dependencies).toBeUndefined();
+  // The host types are the repo's own typecheck input; the package never depends on them.
+  expect(manifest.peerDependencies).toBeUndefined();
   // Trusted publishing names publish-pi.yml, so every package publishes from a job in that file.
   expect(existsSync(path.join(root, ".github/workflows/publish-opencode.yml"))).toBe(false);
   expect(Object.keys(publishJobs)).toEqual(["verify", "publish", "release"]);
@@ -186,6 +191,22 @@ test("the dsh packages the adapter is typechecked against are pinned exactly at 
   }
 });
 
+test("the OpenCode types the adapter is typechecked against are pinned at the minimum OpenCode and imported as types only", () => {
+  const minimum = /\| OpenCode \| ([^ |]+) \|/.exec(readFileSync(path.join(root, "docs/how-to/install.md"), "utf8"))?.[1];
+  expect(minimum).toBeDefined();
+  expect(json("package.json").devDependencies["@opencode/plugin"]).toBe(minimum);
+  const dir = path.join(root, "plugins", "opencode");
+  // The minimum the adapter itself checks the host against is the same one.
+  expect(/const OPENCODE_MINIMUM = "([^"]+)"/.exec(readFileSync(path.join(dir, "kata.ts"), "utf8"))?.[1]).toBe(minimum);
+  for (const file of readdirSync(dir).filter(name => name.endsWith(".ts"))) {
+    const source = readFileSync(path.join(dir, file), "utf8");
+    // Any way to load `@opencode/*` at run time: a value import or re-export, a bare import, a dynamic import or a require.
+    expect(source.match(/^\s*(?:import|export)\s+(?!type\b)[^;]*?from\s+["']@opencode\/.*$/gm) ?? [], file).toEqual([]);
+    expect(source.match(/^\s*import\s+["']@opencode\/.*$/gm) ?? [], file).toEqual([]);
+    expect(source.match(/(?:\bimport|\brequire)\s*\(\s*["']@opencode\//g) ?? [], file).toEqual([]);
+  }
+});
+
 test("each distributable keeps its complete local import graph inside its folder", () => {
   for (const plugin of ["oh-my-pi", "pi", "opencode", "dsh"]) {
     const dir = path.join(root, "plugins", plugin);
@@ -201,6 +222,7 @@ test("each distributable keeps its complete local import graph inside its folder
     };
     visit(path.join(dir, "kata.ts"));
     expect(visited.has(path.join(dir, "kata-core.ts"))).toBe(true);
+    if (plugin === "opencode") visit(path.join(dir, "tui.ts"));
   }
 });
 

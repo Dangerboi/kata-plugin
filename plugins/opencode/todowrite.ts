@@ -1,3 +1,4 @@
+import type { ToolEditor } from "./host-api";
 import { diffTodoList, LIST_STATUSES, listOf, planTail, type ListItem, type ListOp } from "./list-diff";
 import { RULES } from "./wording";
 import { PROOF_MIN } from "./model";
@@ -143,7 +144,7 @@ async function write(seam: Seam, planner: Planner, input: unknown) {
 }
 
 export function install(seam: Seam): Promise<unknown> {
-	return seam.ctx.tool.transform((editor: any) => editor.add({
+	return seam.ctx.tool.transform((editor: ToolEditor) => editor.add({
 		name: WORDING.tool,
 		description: DESCRIPTION,
 		input: SCHEMA,

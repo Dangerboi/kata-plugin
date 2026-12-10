@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect } from "bun:test";
-import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { daemonUnavailable, siblingThrottle } from "./kata-errors";
 import { assignmentOf, attachmentDescriptor, EVIDENCE, MESSAGE, realKata, unique } from "./kata-fixture";
@@ -13,6 +13,21 @@ const AUTHOR = "opencode-builder";
 
 /** The end of the storage keys a session's saved parts live under, named once for `savedOf` and for tests that gate a read of one. */
 export const SAVED = { entries: "/entries", ended: "/ended" };
+
+// Kata reads its hook configuration from HOME: a throwaway one, with Kata's OpenCode hook installed in it when asked (its attention hooks only for "attention").
+export async function withHome<T>(hook: boolean | "attention", body: () => Promise<T>): Promise<T> {
+	const home = mkdtempSync(path.join(process.env.KATA_TEST_ROOT!, "opencode-home-"));
+	// Kata finds user-scope files through HOME and the XDG directories, which a CI run points elsewhere: all are the throwaway's.
+	const env = { HOME: home, XDG_CONFIG_HOME: path.join(home, "config"), XDG_DATA_HOME: path.join(home, "data") };
+	const saved = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
+	Object.assign(process.env, env);
+	try {
+		if (hook) expect(Bun.spawnSync([process.env.KATA_TEST_EXECUTABLE!, "agent-hook", "install", "opencode", "--api", "v2", hook === "attention" ? "--contract=false" : "--contract-only"], { env: { ...process.env } }).exitCode).toBe(0);
+		return await body();
+	} finally {
+		for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+	}
+}
 
 export const todos = (...items: ([string, string] | Record<string, unknown>)[]) => ({
 	todos: items.map(item => (Array.isArray(item) ? { content: item[0], status: item[1] } : item)),

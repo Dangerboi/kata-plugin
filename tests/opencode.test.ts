@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { LIMITS } from "../plugins/opencode/limits";
 import { attachmentIdOf, EVIDENCE as evidence, eventually, finishes, later, MESSAGE as message, shortened, until, withBound } from "./kata-fixture";
-import { currentList, openCodeKata, PROJECT, qref, SAVED, statusOf, todos, write } from "./opencode-fixture";
+import { currentList, openCodeKata, PROJECT, qref, SAVED, statusOf, todos, withHome, write } from "./opencode-fixture";
 import { expectRules } from "./rules";
 import { PR_BLOCK } from "./open-pr";
 import { type OpenCodeInstance } from "./opencode-host";
@@ -789,21 +789,6 @@ test("a list whose later op is refused still shows the parent line an earlier op
 	expect(result.text).toContain("belongs to teammate someone-else");
 	expect(result.text).toContain(`Kata: parent ${parent} has no owner`);
 });
-
-// Kata reads its hook configuration from HOME: a throwaway one, with Kata's OpenCode hook installed in it when asked (its attention hooks only for "attention").
-async function withHome<T>(hook: boolean | "attention", body: () => Promise<T>): Promise<T> {
-	const home = mkdtempSync(path.join(process.env.KATA_TEST_ROOT!, "opencode-home-"));
-	// Kata finds user-scope files through HOME and the XDG directories, which a CI run points elsewhere: all are the throwaway's.
-	const env = { HOME: home, XDG_CONFIG_HOME: path.join(home, "config"), XDG_DATA_HOME: path.join(home, "data") };
-	const saved = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
-	Object.assign(process.env, env);
-	try {
-		if (hook) expect(Bun.spawnSync([process.env.KATA_TEST_EXECUTABLE!, "agent-hook", "install", "opencode", "--api", "v2", hook === "attention" ? "--contract=false" : "--contract-only"], { env: { ...process.env } }).exitCode).toBe(0);
-		return await body();
-	} finally {
-		for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
-	}
-}
 
 for (const [hook, shown] of [[true, "kata hook (user)"], [false, "none — run kata agent-hook install opencode"]] as const) {
 	test(`/kata status in OpenCode says whether Kata's hook is installed (${hook ? "installed" : "missing"}), shows the versions and points to kata doctor`, async () => {

@@ -3,7 +3,7 @@ import { NO_JOB } from "./kata-cli";
 import { PROMPT_TAGS } from "./kata-core";
 import { lastText, textOf } from "./model";
 import type { Lead } from "./lead";
-import { CallRefused, EXECUTION_ENDED, SESSION_ENDED, type Seam } from "./seam";
+import { CallRefused, EXECUTION_ENDED, EXECUTION_TYPES, SESSION_ENDED, type Seam } from "./seam";
 
 // What OpenCode puts in front of a `subagent` call's prompt to make the child's first message.
 export const SUBAGENT_PREFIX = "You are a subagent spawned by another session.\n";
@@ -32,7 +32,7 @@ interface Call {
 
 // The call a child's first message comes from: the one whose prompt is the whole message after OpenCode's preamble, else the
 // one with the longest prompt the message ends with (one prompt can be the end of another).
-function callFor(calls: Call[], message: any): Call | undefined {
+function callFor(calls: Call[], message: { content?: unknown } | undefined): Call | undefined {
 	// The hook's messages keep their text in content parts.
 	const text = textOf(message?.content);
 	const matching = calls.filter(call => !call.followUp && call.prompt && text.endsWith(call.prompt));
@@ -43,9 +43,12 @@ function callFor(calls: Call[], message: any): Call | undefined {
 }
 
 // The report of a finished foreground call: the child's final reply, without the `<subagent ...>` wrapper of the result text.
-function reportOf(result: any): string {
-	if (typeof result?.output?.output === "string") return result.output.output;
-	const text = (Array.isArray(result?.content) ? result.content : []).map((part: any) => part?.text ?? "").join("\n");
+type CallResult = { output?: unknown; content?: unknown; metadata?: Record<string, unknown> } | string | undefined;
+function reportOf(given: CallResult): string {
+	const result = typeof given === "string" ? undefined : given;
+	const output = (result?.output as { output?: unknown } | undefined)?.output;
+	if (typeof output === "string") return output;
+	const text = (Array.isArray(result?.content) ? result.content : []).map((part: { text?: unknown } | undefined) => part?.text ?? "").join("\n");
 	return /^<subagent\b[^>]*>\n?([\s\S]*?)\n?<\/subagent>$/.exec(text.trim())?.[1] ?? text;
 }
 
@@ -84,7 +87,7 @@ export function install(seam: Seam): void {
 		if (role.kind !== "lead" || event.tool !== "subagent") return;
 		const { lead } = role;
 		await lead.ready();
-		const input = event.input ?? {};
+		const input = (event.input ?? {}) as { prompt?: unknown; description?: unknown; agent?: unknown; background?: unknown; sessionID?: unknown };
 		const call: Call = {
 			id: event.id,
 			prompt: typeof input.prompt === "string" ? input.prompt : "",
@@ -148,7 +151,7 @@ export function install(seam: Seam): void {
 		} else await exit(role.lead, call.run, "completed", reportOf(event.result));
 	});
 
-	seam.events(Object.keys(EXECUTION_ENDED), async (event, role) => {
+	seam.events(EXECUTION_TYPES, async (event, role) => {
 		const sessionID = event.data.sessionID;
 		if (role.kind === "lead") {
 			// The lead's turn ended (and freed every reservation). A call still without a child either was refused by a later
@@ -169,10 +172,10 @@ export function install(seam: Seam): void {
 		// Its last assistant text is its report. A session that is gone by now has none to read, and still exits.
 		let report: string | undefined;
 		try {
-			const messages: any[] = await seam.ctx.session.context({ sessionID });
-			report = lastText(messages.filter(message => message?.type === "assistant").map(message => message.content));
+			const messages = await seam.ctx.session.context({ sessionID });
+			report = lastText(messages.filter(message => message.type === "assistant").map(message => message.content));
 		} catch (error) { seam.debug(error); }
-		await exit(role.lead, run, EXECUTION_ENDED[event.type], report);
+		await exit(role.lead, run, EXECUTION_ENDED[event.type as keyof typeof EXECUTION_ENDED], report);
 	});
 
 	seam.events(SESSION_ENDED, async (event, role) => {

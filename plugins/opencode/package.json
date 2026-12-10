@@ -19,7 +19,8 @@
   ],
   "main": "./kata.ts",
   "exports": {
-    ".": "./kata.ts"
+    ".": "./kata.ts",
+    "./tui": "./tui.ts"
   },
   "files": [
     "*.ts",

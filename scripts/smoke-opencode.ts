@@ -415,6 +415,19 @@ const freePort = () => new Promise<number>(resolve => {
 	});
 });
 
+/**
+ * The TUI's `/kata:status` asks the server plugin over RPC (plugins/opencode/tui-rpc.ts). Route, Basic login (user `opencode`, the
+ * server's password) and `{ input }` / `{ output }` bodies as OpenCode 2.4.5 serves them; a location is always named.
+ */
+async function rpcOf(url: string, directory: string, password: string, method: string, input: object): Promise<{ output?: { text?: string }; type?: string; message?: string }> {
+	const response = await fetch(`${url}/api/rpc/kata/${method}?${new URLSearchParams({ "location[directory]": directory })}`, {
+		method: "POST",
+		headers: { "content-type": "application/json", authorization: `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}` },
+		body: JSON.stringify({ input }),
+	});
+	return response.json() as Promise<{ output?: { text?: string }; type?: string; message?: string }>;
+}
+
 /** Two concurrent leads on one `opencode serve`; the project comes from the plugin option alone (no KATA_DEFAULT_PROJECT anywhere). */
 async function runShared() {
 	console.log(`\n# scenario ${SHARED}`);
@@ -443,12 +456,14 @@ async function runShared() {
 		const runs = await Promise.all(tags.map(tag => opencodeRun(env, work, ["--server", url], `[smoke:${tag}] Plan and do the ${tag} work.`)));
 		runs.forEach((r, n) => report(`lead ${tags[n]} exited cleanly`, r.code === 0, `exit ${r.code}\n${lastLines(r.output)}`));
 		const sessions = runs.map(r => r.events.find(x => x.sessionID)?.sessionID as string | undefined);
+		const status = await rpcOf(url, work, "smoke-password", "status", { sessionID: sessions[0] }).catch((error): Awaited<ReturnType<typeof rpcOf>> => ({ message: String(error) }));
 
 		const issues = await project.issues();
 		const byTitle = (t: string) => issues.find(i => i.title.includes(t));
 		const parents = issues.filter(i => project.children(i.ref).length);
 		const checks: Check[] = [
 			{ name: "the two leads have distinct sessions", ok: !!sessions[0] && !!sessions[1] && sessions[0] !== sessions[1], detail: JSON.stringify(sessions) },
+			{ name: "the TUI's status RPC answers for the first lead", ok: (status.output?.text ?? "").startsWith("workspace "), detail: JSON.stringify(status) },
 			{ name: "every plan item landed in the defaultProject project", ok: tags.every(t => sharedPlan(t).every(c => byTitle(c))), detail: JSON.stringify(issues.map(i => [i.ref, i.title])) },
 			{ name: "exactly two automatic parents exist", ok: parents.length === 2, detail: JSON.stringify(parents.map(p => [p.ref, p.title])) },
 		];

@@ -7,13 +7,15 @@ import { sessionStorage, type SessionStorage } from "./saved";
 import type { DelegateOutcome } from "./delegates";
 import { createKataExec } from "./spawn";
 import { NAMESPACE, type Settings } from "./settings";
+import type { AfterEvent, BeforeEvent, ContextEvent, HostContext, HostEvent, HostEventType } from "./host-api";
 
 // A session's run ended (its turn, for a lead), and how, as a delegate's outcome.
-export const EXECUTION_ENDED: Readonly<Record<string, DelegateOutcome>> = {
+export const EXECUTION_ENDED = {
 	"session.execution.succeeded": "completed",
 	"session.execution.failed": "failed",
 	"session.execution.interrupted": "aborted",
-};
+} as const satisfies Partial<Record<HostEventType, DelegateOutcome>>;
+export const EXECUTION_TYPES = Object.keys(EXECUTION_ENDED) as (keyof typeof EXECUTION_ENDED)[];
 // The session itself ended: nothing more runs in it unless it is unarchived.
 export const SESSION_ENDED = ["session.deleted", "session.archived"] as const;
 
@@ -36,7 +38,7 @@ export class CallRefused extends Error {}
 // handlers are registered, so a module's handlers run after the adapter's. A new module is wired by one `import` and one
 // entry in the `MODULES` list of kata.ts.
 export interface Seam {
-	readonly ctx: any;
+	readonly ctx: HostContext;
 	readonly settings: Settings;
 	readonly storage: SessionStorage;
 	debug(error: unknown): void;
@@ -48,18 +50,18 @@ export interface Seam {
 	// call does not run); any other throw, in any handler, is logged to the debug file and skipped, so a failed lookup never
 	// fails a session's call.
 	// `execute.before`: `event` is `{ tool, sessionID, id, messageID, agent, input }`; the handler may replace `event.input`.
-	before(handler: (event: any) => void | Promise<void>): void;
+	before(handler: (event: BeforeEvent) => void | Promise<void>): void;
 	// `execute.after`: `event` is `{ tool, sessionID, id, input, status, result | error }`.
-	after(handler: (event: any) => void | Promise<void>): void;
+	after(handler: (event: AfterEvent) => void | Promise<void>): void;
 	// The `context` hook: `event` is the session context (`sessionID`, `messages`, `system`, ...). `first`: this instance's first
 	// context hook for the session (OpenCode's own `first` flag is not part of the contract, so it is tracked here).
-	context(handler: (event: any, info: { first: boolean }) => void | Promise<void>): void;
+	context(handler: (event: ContextEvent, info: { first: boolean }) => void | Promise<void>): void;
 	// Session events of the given types (`session.execution.*`, `session.deleted`, ...) from `ctx.event.subscribe`. A
 	// session's events are handled one after another, in the order they arrived; the events of other sessions do not wait
 	// for them. `role`: the session's, resolved once for the event from what this instance and its storage hold, for a session
 	// that may be gone or may never have run here. A lead with nothing saved, and a child no lead in memory tracks, are `other`;
 	// no lead is created from scratch.
-	events(types: readonly string[], handler: (event: SessionEvent, role: Role) => void | Promise<void>): void;
+	events(types: readonly HostEventType[], handler: (event: SessionEvent, role: Role) => void | Promise<void>): void;
 }
 
 // `created`: when OpenCode made the event, in milliseconds.
@@ -77,13 +79,13 @@ interface SessionInfo {
 interface SeamRegistry {
 	seam: Seam;
 	hooks: {
-		before(event: any): Promise<void>;
-		after(event: any): Promise<void>;
-		context(event: any): Promise<void>;
+		before(event: BeforeEvent): Promise<void>;
+		after(event: AfterEvent): Promise<void>;
+		context(event: ContextEvent): Promise<void>;
 	};
-	eventTypes(): string[];
+	eventTypes(): HostEventType[];
 	// Queues an event behind the earlier events of its session and returns at once. An event that names no session is dropped.
-	dispatchEvent(event: any): void;
+	dispatchEvent(event: HostEvent): void;
 	eventsHandled(): Promise<void>;
 	// Starts, in the background, the work an earlier instance left: binds every lead of this location with saved closes or delegates
 	// waiting, and ends the saved sessions OpenCode no longer holds. Never waits for Kata; errors go to the debug file.
@@ -99,7 +101,7 @@ const MAX_DEPTH = 8;
 const RESUME_WAIT_MS = 10_000;
 const OTHER: Role = { kind: "other" };
 
-export function createSeam(ctx: any, settings: Settings): SeamRegistry {
+export function createSeam(ctx: HostContext, settings: Settings): SeamRegistry {
 	const directory: string = ctx.location.directory;
 	const debug = debugTo(settings.debugFile, nodePlatform.appendFile);
 	const exec = createKataExec(settings);
@@ -108,17 +110,17 @@ export function createSeam(ctx: any, settings: Settings): SeamRegistry {
 	const leads = new Map<string, Lead>();
 	const contextSeen = new Set<string>();
 	const handlers = {
-		before: [] as ((event: any) => void | Promise<void>)[],
-		after: [] as ((event: any) => void | Promise<void>)[],
-		context: [] as ((event: any, info: { first: boolean }) => void | Promise<void>)[],
-		events: [] as { types: readonly string[]; handler: (event: SessionEvent, role: Role) => void | Promise<void> }[],
+		before: [] as ((event: BeforeEvent) => void | Promise<void>)[],
+		after: [] as ((event: AfterEvent) => void | Promise<void>)[],
+		context: [] as ((event: ContextEvent, info: { first: boolean }) => void | Promise<void>)[],
+		events: [] as { types: readonly HostEventType[]; handler: (event: SessionEvent, role: Role) => void | Promise<void> }[],
 	};
 
 	function sessionOf(sessionID: string): Promise<SessionInfo | undefined> {
 		let known = sessions.get(sessionID);
 		if (!known) {
 			known = Promise.resolve(ctx.session.get({ sessionID })).then(
-				(session: any) => ({ id: sessionID, ...(typeof session?.parentID === "string" ? { parentID: session.parentID } : {}) }),
+				session => ({ id: sessionID, ...(typeof session?.parentID === "string" ? { parentID: session.parentID } : {}) }),
 				error => { debug(error); sessions.delete(sessionID); return undefined; });
 			sessions.set(sessionID, known);
 		}
@@ -208,12 +210,12 @@ export function createSeam(ctx: any, settings: Settings): SeamRegistry {
 			async context(event) {
 				const first = !contextSeen.has(event.sessionID);
 				contextSeen.add(event.sessionID);
-				await run(handlers.context.map(handler => (e: any) => handler(e, { first })), event);
+				await run(handlers.context.map(handler => (e: ContextEvent) => handler(e, { first })), event);
 			},
 		},
 		eventTypes: () => [...new Set(handlers.events.flatMap(entry => entry.types))],
 		dispatchEvent(event) {
-			const sessionID: unknown = event?.data?.sessionID;
+			const sessionID: unknown = (event.data as { sessionID?: unknown } | undefined)?.sessionID;
 			if (typeof sessionID !== "string" || !sessionID) return;
 			const matching = handlers.events.filter(entry => entry.types.includes(event.type)).map(entry => entry.handler);
 			const handled = (queues.get(sessionID) ?? Promise.resolve()).then(async () => {
@@ -221,7 +223,7 @@ export function createSeam(ctx: any, settings: Settings): SeamRegistry {
 				let role: Role;
 				try { role = await knownRole(sessionID); } catch (error) { debug(error); return; }
 				// A handler list already running stops before its next handler once the deadline has passed; a handler's own calls are not interrupted.
-				await run(matching.map(handler => async (e: SessionEvent) => { if (!abandoned) await handler(e, role); }), event as SessionEvent);
+				await run(matching.map(handler => async (e: SessionEvent) => { if (!abandoned) await handler(e, role); }), event as unknown as SessionEvent);
 			});
 			queues.set(sessionID, handled);
 			void handled.then(() => { if (queues.get(sessionID) === handled) queues.delete(sessionID); });

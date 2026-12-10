@@ -6,7 +6,14 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 ### Added
 
+#### Install and update
+
+- At each TUI start, one check on the server names a Kata that cannot be started, is unreachable or is below the minimum, with its fix, and offers to install Kata's hook for OpenCode when it is missing or writes attention only (`kata agent-hook install opencode`, after you confirm). A "Not now" is remembered until the hook state changes. Headless `opencode run` shows no notice. Thanks to @salmonumbrella ([#341](https://github.com/Dangerboi/kata-plugin/issues/341)).
+- The install guide and README cover `opencode plugin add`, `check`, `update` and `remove`, and say that an entry with a bare package name stays on its installed version. Thanks to @salmonumbrella ([#346](https://github.com/Dangerboi/kata-plugin/issues/346)).
+
 #### Status
+
+- In the TUI, `/kata:status` (also in the command palette) opens the status in a dialog only you see, instead of posting it into the session. Thanks to @salmonumbrella ([#340](https://github.com/Dangerboi/kata-plugin/issues/340)).
 
 - `/kata status` names where each setting that differs from its default came from (`executable=… (option)`, `ref guard off (KATA_REF_GUARD)`) and adds a `warnings` row when a value is neither on nor off, when an option and a variable disagree, or when another host's variable is set while this host's own is not. Thanks to @salmonumbrella ([#323](https://github.com/Dangerboi/kata-plugin/issues/323)).
 - `/kata status` puts the fix beside each failing row (Kata that cannot be started, unreachable, below the minimum or unproven, or Kata's hook missing) and ends with `Next: <fix>` instead of `More: kata doctor` when a row failed. Thanks to @salmonumbrella ([#318](https://github.com/Dangerboi/kata-plugin/issues/318)).
