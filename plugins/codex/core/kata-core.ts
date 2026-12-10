@@ -650,7 +650,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	const delegates = createDelegates({
 		namespace, host: options.delegateHost ?? {}, wording, tell: (key, line, lead, keep = false) => { if (!lead || lead === currentId) tellLead(key, line, undefined, state, keep); }, store: host.delegateStore, persist, kata,
 		actor, owned, work, clearExpiryFlag, serial, plan: () => state.plan,
-		load, drain, cwd: workingDir, teammate: ownTeammate,
+		load, drain, patchItem, cwd: workingDir, teammate: ownTeammate,
 		inbox: sessionAddress,
 		keptInbox: kept => kept && (options.sessionInbox?.() || setting("KATA_INBOX_USER")) ? kept : undefined,
 		derivedInbox: () => derived && derived.sid === currentId && options.sessionInbox?.() ? derived.address : undefined,
@@ -959,6 +959,23 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		holder: c => heldBySession(c, state.ownSessions),
 	});
 
+	function closeNamed(ticket: string, shown: KataIssue) {
+		for (const task of state.named) if (task.ticket === ticket && OPEN.has(task.status)) { task.status = closedTaskStatus(shown.closed_reason); task.blocker = undefined; }
+	}
+
+	// Take the settle's issue as a plan read would, without another Kata call.
+	// The patch runs in the settle's serial job and needs no queue slot.
+	function patchItem(ref: string, issue?: KataIssue) {
+		const parent = state.plan.parent;
+		const task = parent && !state.plan.local && state.plan.tasks.find(t => !t.ticket && sameRef(t.ref, ref));
+		if (issue) {
+			const mapped = parent && planTasks([issue], parent)[0];
+			if (task && mapped) { const { ref, url, at } = task; Object.assign(task, mapped, { ref, url, at }); }
+			if (issue.status === "closed") closeNamed(ref, issue);
+		} else if (task) { task.status = "pending"; task.released = undefined; }
+		redraw();
+	}
+
 	// Whether a closed issue's owner and teammate are this session's; `heldOk`: a teammate that a delegate's keys explain (the lead's return) passes.
 	async function ours(job: Job, ref: string, cwd: string, issue: KataIssue, heldOk = false): Promise<boolean> {
 		const teammate = teammateOf(issue);
@@ -1013,7 +1030,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 					if (child) child.revision = revision;
 					done.add(ticket);
 				} catch (error) { debug(error); tidied = false; }
-				for (const task of state.named) if (task.ticket === ticket && OPEN.has(task.status)) { task.status = closedTaskStatus(shown.closed_reason); task.blocker = undefined; }
+				closeNamed(ticket, shown);
 				if (tidied) state.tidied.add(ticket);
 			} catch (error) { debug(error); if (isUnusable(error)) answered = false; }
 		}));
@@ -1043,10 +1060,13 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	// A successful read of the plan also redraws the plan widget, so a change made outside the lead's own todo call shows at that read:
 	// a delegate closing its item at the lead's next prompt, any other change at the next todo call or stop. A failed read draws nothing
 	// here (a todo call draws its error itself), and a redraw that throws (a host context gone stale) never fails the read. Only the main session draws.
-	async function load(job: Job, cwd: string): Promise<KataIssue[]> {
-		const issues = await readPlan(job, cwd);
+	function redraw() {
 		try { if (currentCtx && main(currentCtx)) refresh(currentCtx); }
 		catch (error) { debug(error); }
+	}
+	async function load(job: Job, cwd: string): Promise<KataIssue[]> {
+		const issues = await readPlan(job, cwd);
+		redraw();
 		return issues;
 	}
 	async function readPlan(job: Job, cwd: string): Promise<KataIssue[]> {
@@ -2374,7 +2394,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		await settlement.close(job, [...args, ...guard], request.cwd);
 		closedCount++;
 		await tidyAfterClose(job, ref, request.cwd, afterClose(decision, "done")).catch(debug);
-		if (state.plan.tasks.some(t => t.ref === ref)) await load(job, state.plan.workspace).catch(debug);
+		if (state.plan.tasks.some(t => t.ref === ref || t.ticket === ref)) await load(job, state.plan.workspace).catch(debug);
 	}
 
 	async function performTask(job: Job, pending: TaskClose) {

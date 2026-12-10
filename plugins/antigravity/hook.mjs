@@ -3352,11 +3352,14 @@ function createDelegates(env) {
     const lead = r.leadTeammate;
     const issue = (await env.kata.show(job, ref, cwd)).issue;
     if (issue.status === "closed") {
+      env.patchItem(ref, issue);
       if (holding(r, issue))
         await returnExited(job, r, ref, cwd, issue);
       return;
     }
     const { wrote } = await releaseTeammate(job, ref, cwd, issue, { from: r.teammate, to: lead || undefined, status: "pending" });
+    if (wrote.status === "pending")
+      env.patchItem(ref);
     if (rebase)
       env.rebaseHeldClose(job, ref, wrote);
     if (!quiet) {
@@ -3626,6 +3629,7 @@ ${newer}` : r.held;
     foldHeld();
     const issue = shown.issue;
     if (issue.status === "closed") {
+      env.patchItem(ref, issue);
       if (r.childOf?.ref)
         r.childOf.closed = true;
       if (holding(r, issue))
@@ -6937,6 +6941,7 @@ function buildCore(host, options, newSession, signals) {
     plan: () => state.plan,
     load,
     drain,
+    patchItem,
     cwd: workingDir,
     teammate: ownTeammate,
     inbox: sessionAddress,
@@ -7246,6 +7251,30 @@ function buildCore(host, options, newSession, signals) {
     delegated: (c) => delegates.heldBy(c.metadata) && teammateOf(c) !== ownTeammate(),
     holder: (c) => heldBySession(c, state.ownSessions)
   });
+  function closeNamed(ticket, shown) {
+    for (const task of state.named)
+      if (task.ticket === ticket && OPEN.has(task.status)) {
+        task.status = closedTaskStatus(shown.closed_reason);
+        task.blocker = undefined;
+      }
+  }
+  function patchItem(ref, issue) {
+    const parent = state.plan.parent;
+    const task = parent && !state.plan.local && state.plan.tasks.find((t) => !t.ticket && sameRef(t.ref, ref));
+    if (issue) {
+      const mapped = parent && planTasks([issue], parent)[0];
+      if (task && mapped) {
+        const { ref, url, at } = task;
+        Object.assign(task, mapped, { ref, url, at });
+      }
+      if (issue.status === "closed")
+        closeNamed(ref, issue);
+    } else if (task) {
+      task.status = "pending";
+      task.released = undefined;
+    }
+    redraw();
+  }
   async function ours(job, ref, cwd, issue, heldOk = false) {
     const teammate = teammateOf(issue);
     if (issue.owner && issue.owner !== await actor(job, cwd, ref))
@@ -7297,11 +7326,7 @@ function buildCore(host, options, newSession, signals) {
           debug(error);
           tidied = false;
         }
-        for (const task of state.named)
-          if (task.ticket === ticket && OPEN.has(task.status)) {
-            task.status = closedTaskStatus(shown.closed_reason);
-            task.blocker = undefined;
-          }
+        closeNamed(ticket, shown);
         if (tidied)
           state.tidied.add(ticket);
       } catch (error) {
@@ -7335,14 +7360,17 @@ ${task.content}` : task.ref || task.content;
     if (state.bound)
       state.planRead = true;
   };
-  async function load(job, cwd) {
-    const issues = await readPlan(job, cwd);
+  function redraw() {
     try {
       if (currentCtx && main(currentCtx))
         refresh(currentCtx);
     } catch (error) {
       debug(error);
     }
+  }
+  async function load(job, cwd) {
+    const issues = await readPlan(job, cwd);
+    redraw();
     return issues;
   }
   async function readPlan(job, cwd) {
@@ -8811,7 +8839,7 @@ Evidence: ${shownEvidence(sent).join(", ")}`, cwd);
     await settlement.close(job, [...args, ...guard], request.cwd);
     closedCount++;
     await tidyAfterClose(job, ref, request.cwd, afterClose(decision, "done")).catch(debug);
-    if (state.plan.tasks.some((t) => t.ref === ref))
+    if (state.plan.tasks.some((t) => t.ref === ref || t.ticket === ref))
       await load(job, state.plan.workspace).catch(debug);
   }
   async function performTask(job, pending) {
