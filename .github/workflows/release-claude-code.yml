@@ -144,8 +144,9 @@ jobs:
         id: release
         run: |
           set -o pipefail
-          # A lookup by tag does not find drafts, so list every release: tag and draft flag.
-          state=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | [.tag_name, .draft] | @tsv' | awk -F'\t' -v t="$TAG" '$1 == t { print $2; exit }')
+          # A lookup by tag does not find drafts, so list every release and keep the draft flag of this tag's (gh filters, so no reader closes the pipe early).
+          state=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | select(.tag_name == env.TAG) | .draft')
+          state=${state%%$'\n'*}
           case "$state" in
             false) echo "::notice::$TAG already has a published release."; echo "publish=false" >> "$GITHUB_OUTPUT"; exit 0 ;;
             true) echo "::notice::$TAG already has a draft release; it is published after the branch moves." ;;
@@ -183,7 +184,7 @@ jobs:
             # force=false: GitHub refuses anything but a fast-forward.
             if ! out=$(gh api -X PATCH "repos/$GH_REPO/git/refs/heads/$BRANCH" -f sha="$commit" -F force=false 2>&1); then
               echo "::error::Could not move $BRANCH to $commit: $out"
-              echo "::error::The move is not a fast-forward: $BRANCH changed since it was read. Re-run the workflow."
+              echo "::error::If $BRANCH changed since it was read, re-run the workflow; otherwise see the answer above."
               exit 1
             fi
           elif ! out=$(gh api -X POST "repos/$GH_REPO/git/refs" -f ref="refs/heads/$BRANCH" -f sha="$commit" 2>&1); then

@@ -14,7 +14,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Install and update
 
-- The marketplace installs kata-cc from the `release/claude-code` branch, which gets a plugin-only commit of each release; a fresh install no longer gets unreleased changes from `main`. A marketplace added from a local folder installs that branch too: run a checkout with `claude --plugin-dir`. Fetching it needs git 2.25 or later. Thanks to @salmonumbrella ([#319](https://github.com/Dangerboi/kata-plugin/issues/319)).
+- The marketplace installs kata-cc from the `release/claude-code` branch, which gets a plugin-only commit of each stable release; a fresh install no longer gets unreleased changes from `main`. A marketplace added from a local folder installs that branch too: run a checkout with `claude --plugin-dir`. Fetching it needs git 2.25 or later. Thanks to @salmonumbrella ([#319](https://github.com/Dangerboi/kata-plugin/issues/319)).
 
 ### Fixed
 
