@@ -5,7 +5,7 @@ import { EVIDENCE, MESSAGE, inboxChildren, realKata, unique, until, poll } from 
 import { dshHost, type DshHost } from "./dsh-host";
 import { quote } from "../core/shell-lex";
 import * as dsh from "../plugins/dsh/kata";
-import { shellOutcome } from "../plugins/dsh/host";
+import { createKataExec, shellOutcome } from "../plugins/dsh/host";
 import type { DomainSpec } from "@deepseek-ai/dsh-storage-domain";
 import { OPTIONS, resolveSettings } from "../plugins/dsh/settings";
 import { nodePlatform } from "../plugins/dsh/node-host";
@@ -1283,3 +1283,17 @@ test("dsh's stop reminder names only what todo_write can do, and leaves an item 
 	expect(text).toContain("kata close --wontfix");
 	expect(text).toContain("keep the remaining items in the list");
 });
+
+test("a Kata call still running when the plugin's teardown ends is killed, not left to its timeout", async () => {
+	const hanging = path.join(store.scratch, "dsh-hang-forever.sh");
+	writeFileSync(hanging, `#!/bin/bash\nexec sleep 30\n`);
+	chmodSync(hanging, 0o755);
+	const stop = new AbortController();
+	const exec = createKataExec(dshHost({ cwd, config: {} }).ctx.subprocess as never, resolveSettings({}), stop.signal);
+	const call = exec(hanging, ["list"], { cwd, timeout: 120_000 });
+	await pause(300);
+	const started = Date.now();
+	stop.abort();
+	expect((await call).killed).toBe(true);
+	expect(Date.now() - started).toBeLessThan(5000);
+}, 15_000);

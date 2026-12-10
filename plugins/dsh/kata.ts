@@ -65,7 +65,9 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 	const report = createReporter(settings);
 	const { debug } = report;
 	for (const warning of settings.warnings) report.log(warning);
-	const exec = createKataExec(ctx.subprocess, settings);
+	// Aborted once the teardown is done: a Kata call nothing waited for dies with the plugin instead of outliving the host.
+	const teardown = new AbortController();
+	const exec = createKataExec(ctx.subprocess, settings, teardown.signal);
 	// A domain dsh cannot open (no backend) fails the plugin's start, where dsh reports it. A record the plugin cannot read does not: it is skipped.
 	const store = await openLeadStore(ctx.storageDomain);
 	const unreadable = store.unreadableCount();
@@ -104,6 +106,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		}
 		await Promise.allSettled([...ending]);
 		await store.close().catch(report.step("store"));
+		teardown.abort();
 	});
 
 	const leads = new Map<string, Lead>();
