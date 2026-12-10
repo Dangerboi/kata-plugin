@@ -1,6 +1,6 @@
 {
   "name": "@dangerboi/kata-pi",
-  "version": "3.7.0",
+  "version": "3.8.0",
   "type": "module",
   "description": "Kata-backed plans and evidence-checked completion for stock pi",
   "license": "MIT",
