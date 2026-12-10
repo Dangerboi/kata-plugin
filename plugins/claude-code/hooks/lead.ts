@@ -49,6 +49,7 @@ async function create($: EngineInterface): Promise<Runtime> {
 		todoClears: 0,
 		rewrites: new Map(),
 		cards: cardQueue(),
+		planWrites: cardQueue(),
 		core: createKataCore(
 			{
 				platform,

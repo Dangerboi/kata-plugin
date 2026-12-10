@@ -4,6 +4,12 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ## [Unreleased]
 
+### Fixed
+
+#### Display
+
+- The plan band updates as each Agent or Workflow agent exits, so a waiting lead sees items close; an agent's shell close shows when its turn ends. Thanks to @salmonumbrella ([#310](https://github.com/Dangerboi/kata-plugin/issues/310)).
+
 ## [3.6.0] - 2026-12-09
 
 ### Changed

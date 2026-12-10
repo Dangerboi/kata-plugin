@@ -384,6 +384,7 @@ interface DelegatesEnv {
 	// Queues `fn` as one job of the core. Called with the job of the code that queues it, a job queued inside a batch joins it.
 	serial<T>(fn: (job: Job) => Promise<T>, within: Job): Promise<T>;
 	plan(): Plan;
+	patchItem(ref: string, issue?: KataIssue): void;
 	load(job: Job, cwd: string): Promise<unknown>;
 	drain(job: Job): Promise<void>;
 	cwd(): string;
@@ -1072,8 +1073,9 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const lead = r.leadTeammate;
 		const issue: KataIssue = (await env.kata.show(job, ref, cwd)).issue;
 		// The lead closed it meanwhile: nothing to hand back, and what the delegate marks is returned.
-		if (issue.status === "closed") { if (holding(r, issue)) await returnExited(job, r, ref, cwd, issue); return; }
+		if (issue.status === "closed") { env.patchItem(ref, issue); if (holding(r, issue)) await returnExited(job, r, ref, cwd, issue); return; }
 		const { wrote } = await releaseTeammate(job, ref, cwd, issue, { from: r.teammate, to: lead || undefined, status: "pending" });
+		if (wrote.status === "pending") env.patchItem(ref);
 		if (rebase) env.rebaseHeldClose(job, ref, wrote);
 		if (!quiet) {
 			await env.kata.run(job, reviewLabelArgs(ref), cwd);
@@ -1310,6 +1312,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		// Closed: the delegate holding the issue returns it to the lead; only an assigned delegate reports on it (a failed or
 		// cut-off assignment never did).
 		if (issue.status === "closed") {
+			env.patchItem(ref, issue);
 			if (r.childOf?.ref) r.childOf.closed = true;
 			if (holding(r, issue)) await returnExited(job, r, ref, cwd, issue);
 			// A delegate posts nothing more on a closed issue once it went on after an earlier run (a follow-up), or went idle, its first turn that closes it

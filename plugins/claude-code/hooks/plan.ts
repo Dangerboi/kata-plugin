@@ -27,15 +27,11 @@ export function cardOf($: EngineInterface, id: string) {
 
 // The context's `ui` for the core: `setWidget` takes each plan change, `notify` its warnings. Nothing here may fail the call
 // that caused it; what fails goes to `debug`.
-export function planUi($: EngineInterface, debug: (error: unknown) => void) {
+export function planUi($: EngineInterface, debug: (error: unknown) => void, queue: { tail: Promise<unknown> }) {
 	return {
 		setWidget(_key: string, content: unknown) {
 			const shown = content === undefined ? null : Array.isArray(content) ? { phases: [], error: String(content[0] ?? "") } : (content as PlanView);
-			try {
-				$.state.set(plan, shown).catch(debug);
-			} catch (error) {
-				debug(error);
-			}
+			queue.tail = queue.tail.then(() => $.state.set(plan, shown)).then(() => undefined, debug);
 		},
 		notify(message: string) {
 			try {
