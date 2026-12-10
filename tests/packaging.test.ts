@@ -263,3 +263,21 @@ test("the Claude marketplace installs kata-cc from the release branch the releas
   expect(release).toContain(`BRANCH: ${listed.source.ref}`);
   expect([...release.matchAll(/uses: (\S+)/g)].map(match => match[1]).filter(use => !use.startsWith("./") && !/@[0-9a-f]{40}$/.test(use))).toEqual([]);
 });
+
+test("the release workflows check the changelog section by content, refuse tags off main, find drafts, and run the changelog script from the workflow's own commit", () => {
+  const read = (file: string) => readFileSync(path.join(root, file), "utf8");
+  const release = read(".github/workflows/release-claude-code.yml");
+  expect(release).not.toContain("-s <(");
+  expect(release).toContain("grep -q '[^[:space:]]'");
+  expect(release).toContain("fetch-depth: 0");
+  expect(release).toContain("git merge-base --is-ancestor HEAD origin/main");
+  expect(release).toContain("--paginate");
+  expect(release).not.toContain("releases/tags/");
+  // Same install as the CI workflow.
+  expect(release).toContain('npm install --global --prefix "$RUNNER_TEMP/claude-code"');
+  expect(release).toContain("DISABLE_AUTOUPDATER");
+  for (const text of [release, flow]) {
+    expect(text).not.toMatch(/-f scripts\/changelog-section\.awk/);
+    expect(text).toContain("path: .workflow");
+  }
+});

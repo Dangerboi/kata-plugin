@@ -155,11 +155,19 @@ jobs:
           ref: ${{ inputs.tag || github.ref }}
           persist-credentials: false
 
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          sparse-checkout: scripts/changelog-section.awk
+          sparse-checkout-cone-mode: false
+          path: .workflow
+          persist-credentials: false
+
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: "24"
           package-manager-cache: false
 
+      # .workflow holds the changelog script from the commit this workflow runs at, so a re-run of an older tag works.
       - name: Draft the GitHub release from the changelog
         env:
           GH_TOKEN: ${{ github.token }}
@@ -174,7 +182,7 @@ jobs:
           fi
           name=$(node -p "require('./plugins/$DIR/package.json').name")
           version=$(node -p "require('./plugins/$DIR/package.json').version")
-          awk -v v="$version" -f scripts/changelog-section.awk "plugins/$DIR/CHANGELOG.md" > "$RUNNER_TEMP/notes.md"
+          awk -v v="$version" -f .workflow/scripts/changelog-section.awk "plugins/$DIR/CHANGELOG.md" > "$RUNNER_TEMP/notes.md"
           if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then
             echo "::error::plugins/$DIR/CHANGELOG.md has no section for $version."
             exit 1

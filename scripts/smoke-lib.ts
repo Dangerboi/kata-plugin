@@ -1,7 +1,7 @@
 // omp loads the scenario file, and so this module, inside its own process: nothing here may read argv or install a handler at load.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -105,18 +105,24 @@ export const claudeEnv = (home: string): NodeJS.ProcessEnv => ({
 /**
  * Lets the developer's Claude login work under the throwaway `home` by linking only the credential store: nothing when
  * ANTHROPIC_API_KEY is set, `Library/Keychains` on macOS, `.claude/.credentials.json` elsewhere. The teardown removes the link.
- * On Linux a token Claude Code rotates by atomic rename replaces the link inside the throwaway home; the real file is never written,
- * so prefer ANTHROPIC_API_KEY for long runs there.
+ * The credential file is read from CLAUDE_CONFIG_DIR when set. On Linux a token Claude Code rotates by atomic rename replaces
+ * the link inside the throwaway home; the teardown copies that regular file back over the real one when it is newer, so the
+ * rotated refresh token is not lost.
  */
-export function linkClaudeCredentials(home: string, { realHome = os.homedir(), platform = process.platform, apiKey = process.env.ANTHROPIC_API_KEY } = {}) {
+export function linkClaudeCredentials(home: string, { realHome = os.homedir(), platform = process.platform, apiKey = process.env.ANTHROPIC_API_KEY, configDir = process.env.CLAUDE_CONFIG_DIR } = {}) {
 	if (apiKey) return;
 	const [from, to] = platform === "darwin"
 		? [path.join(realHome, "Library/Keychains"), path.join(home, "Library/Keychains")]
-		: [path.join(realHome, ".claude/.credentials.json"), path.join(home, ".claude/.credentials.json")];
+		: [path.join(configDir || path.join(realHome, ".claude"), ".credentials.json"), path.join(home, ".claude/.credentials.json")];
 	if (!existsSync(from)) return;
 	mkdirSync(path.dirname(to), { recursive: true });
 	symlinkSync(from, to);
-	defer(() => rmSync(to, { force: true }));
+	defer(() => {
+		// A token Claude Code rotated by atomic rename replaced the link with a regular file: keep it, or the real refresh token is lost.
+		const rotated = lstatSync(to, { throwIfNoEntry: false });
+		if (platform !== "darwin" && rotated?.isFile() && rotated.mtimeMs > statSync(from).mtimeMs) copyFileSync(to, from);
+		rmSync(to, { force: true });
+	});
 }
 
 export async function waitFor(condition: () => boolean | Promise<boolean>, ms: number, step = 100): Promise<boolean> {

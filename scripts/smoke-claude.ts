@@ -8,7 +8,7 @@
 // Run it before a release and after each Claude Code release; never from CI. The Kata store is a throwaway one (a fresh
 // KATA_HOME, in a fresh Git folder). Claude Code runs under a throwaway HOME: your settings, hooks, installed plugins and
 // projects are never read or written. Only your login's credential store is linked in (an ANTHROPIC_API_KEY in the
-// environment is used instead when set). On Linux a rotated token stays in the throwaway home, so prefer ANTHROPIC_API_KEY.
+// environment is used instead when set); a token Claude Code rotates during the run is copied back at teardown.
 // Every CLAUDE_CODE_* variable is dropped, CLAUDE_CODE_OAUTH_TOKEN and the Bedrock or Vertex switches included, so a login
 // through those reports "needs a login". The mod loads from this checkout with `--plugin-dir`; it is not installed.
 // Model behaviour can fail a run that the plugin did right, so a failure prints the store to tell the two apart.

@@ -45,6 +45,7 @@ const prompt = [
 // The lead's own transcript: its todo results are what the lead was told, whatever its final answer repeats.
 function transcript(): string {
 	const projects = path.join(home, ".claude", "projects");
+	if (!existsSync(projects)) return "";
 	const file = readdirSync(projects).map(dir => path.join(projects, dir, `${sessionId}.jsonl`)).find(existsSync);
 	return file ? readFileSync(file, "utf8") : "";
 }

@@ -32,11 +32,29 @@ jobs:
       TAG: ${{ inputs.tag || github.ref_name }}
       # The tested Claude Code in docs/how-to/install.md (Compatibility).
       CLAUDE_CODE_VERSION: "2.1.337"
+      DISABLE_AUTOUPDATER: "1"
+      DISABLE_UPDATES: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          fetch-depth: 0
           persist-credentials: false
+
+      # The changelog script comes from the commit the workflow runs at, so a re-run of an older tag works.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          sparse-checkout: scripts/changelog-section.awk
+          sparse-checkout-cone-mode: false
+          path: .workflow
+          persist-credentials: false
+
+      - name: Check the tag's commit is on main
+        run: |
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::$TAG points at $(git rev-parse --short HEAD), which is not on main; nothing is released."
+            exit 1
+          fi
 
       - name: Check the tag, manifests, PLUGIN_VERSION and changelog name one version
         id: versions
@@ -52,7 +70,8 @@ jobs:
           check "PLUGIN_VERSION in plugins/claude-code/hooks/settings.ts" "$(sed -nE 's/^export const PLUGIN_VERSION = "([^"]+)";$/\1/p' plugins/claude-code/hooks/settings.ts)"
           check "the newest release heading of plugins/claude-code/CHANGELOG.md" "$(sed -nE 's/^## \[([0-9][^]]*)\].*/\1/p' plugins/claude-code/CHANGELOG.md | head -n1)"
           [ "$failed" = 0 ] || exit 1
-          if [ ! -s <(awk -v v="$version" -f scripts/changelog-section.awk plugins/claude-code/CHANGELOG.md) ]; then
+          awk -v v="$version" -f .workflow/scripts/changelog-section.awk plugins/claude-code/CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then
             echo "::error::The [$version] section of plugins/claude-code/CHANGELOG.md is empty."; exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -71,8 +90,8 @@ jobs:
 
       - name: Install the tested Claude Code
         run: |
-          npm install --prefix "$RUNNER_TEMP/claude" "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
-          echo "$RUNNER_TEMP/claude/node_modules/.bin" >> "$GITHUB_PATH"
+          npm install --global --prefix "$RUNNER_TEMP/claude-code" "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
+          echo "$RUNNER_TEMP/claude-code/bin" >> "$GITHUB_PATH"
           mkdir -p "$RUNNER_TEMP/claude-home" "$RUNNER_TEMP/claude-config"
 
       - name: Validate and test the plugin in Claude Code
@@ -80,7 +99,7 @@ jobs:
           HOME: ${{ runner.temp }}/claude-home
           CLAUDE_CONFIG_DIR: ${{ runner.temp }}/claude-config
         run: |
-          claude --version
+          [ "$(claude --version)" = "$CLAUDE_CODE_VERSION (Claude Code)" ]
           bun run validate:claude
           bun run test:claude
 
@@ -101,6 +120,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.verify.outputs.sha }}
+          persist-credentials: false
+
+      # The changelog script comes from the commit the workflow runs at, so a re-run of an older tag works.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          sparse-checkout: scripts/changelog-section.awk
+          sparse-checkout-cone-mode: false
+          path: .workflow
           persist-credentials: false
 
       - name: Move release/claude-code to the tag
@@ -126,12 +153,9 @@ jobs:
 
       - name: Create the GitHub release from the changelog section
         run: |
-          set +e
-          out=$(gh api "repos/$GH_REPO/releases/tags/$TAG" 2>&1)
-          status=$?
-          set -e
-          if [ "$status" -eq 0 ]; then echo "::notice::$TAG already has a release."; exit 0; fi
-          grep -q "HTTP 404" <<< "$out" || { echo "::error::Could not look up the release of $TAG: $out"; exit 1; }
-          awk -v v="$VERSION" -f scripts/changelog-section.awk plugins/claude-code/CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          # A lookup by tag does not find drafts, so list every release's tag.
+          existing=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[].tag_name')
+          if grep -Fxq "$TAG" <<< "$existing"; then echo "::notice::$TAG already has a release."; exit 0; fi
+          awk -v v="$VERSION" -f .workflow/scripts/changelog-section.awk plugins/claude-code/CHANGELOG.md > "$RUNNER_TEMP/notes.md"
           flags=(); [[ "$VERSION" == *-* ]] && flags+=(--prerelease)
           gh release create "$TAG" --verify-tag --title "kata-cc $VERSION" --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}"
