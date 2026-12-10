@@ -768,3 +768,40 @@ test("a replay that hits a deleted child leaves nothing to drop and the exit sti
   expect(a.store.get("om2")).toMatchObject({ state: expect.stringMatching(/^(settled|recorded)$/) });
   expect(a.store.get("om2")?.childOf).toBeUndefined();
 });
+
+test("a deleted orphan child whose replay is refused as a mismatch leaves nothing to drop", async () => {
+  const a = lead(); await a.plan(["Build the rho widget"]);
+  const text = 'Complete "Build the rho widget"';
+  const [item] = await a.delegates.check([text], "rho-1", { run: "r1" }, NO_JOB);
+  await a.delegates.apply(a.started("rho1", text, { call: "rho-1", run: "r1" }), NO_JOB);
+  await a.delegates.check([text], "rho-2", { run: "r1" }, NO_JOB);
+  fault.rewrite = (args, out) => { if (args[0] === "create") throw new Error("connection lost after the create"); return out; };
+  await a.delegates.apply(a.started("rho2", text, { call: "rho-2", run: "r1" }), NO_JOB);
+  fault.rewrite = undefined;
+  const kid = ((await show(item.ref!)).children as any[]).find(k => k.title !== "Build the rho widget");
+  await deleteIssue(`${PROJECT}#${kid.short_id}`);
+  const record = a.store.get("rho2")!; record.childOf!.title = "another title"; a.store.put(record as any);
+  await a.delegates.apply({ type: "exited", id: "rho2", outcome: "completed" }, NO_JOB);
+  expect(a.store.get("rho2")).toMatchObject({ state: expect.stringMatching(/^(settled|recorded)$/) });
+  expect(a.store.get("rho2")?.childOf).toBeUndefined();
+});
+
+test("a drop that fails keeps the orphan unresolved, so the next try replays and drops it", async () => {
+  const a = lead(); await a.plan(["Build the sigma widget"]);
+  const text = 'Complete "Build the sigma widget"';
+  const [item] = await a.delegates.check([text], "sg-1", { run: "r1" }, NO_JOB);
+  await a.delegates.apply(a.started("sg1", text, { call: "sg-1", run: "r1" }), NO_JOB);
+  await a.delegates.check([text], "sg-2", { run: "r1" }, NO_JOB);
+  fault.rewrite = (args, out) => { if (args[0] === "create") throw new Error("connection lost after the create"); return out; };
+  await a.delegates.apply(a.started("sg2", text, { call: "sg-2", run: "r1" }), NO_JOB);
+  fault.rewrite = undefined;
+  await a.delegates.apply({ type: "exited", id: "sg1", outcome: "completed" }, NO_JOB);
+  fault.failing = args => args[0] === "close";
+  await a.delegates.apply({ type: "nextUse", id: "sg2" }, NO_JOB);
+  fault.failing = undefined;
+  expect(a.store.get("sg2")?.childOf?.ref).toBeUndefined();
+  await a.delegates.apply({ type: "nextUse", id: "sg2" }, NO_JOB);
+  const kids = ((await show(item.ref!)).children as any[]).filter(k => k.title !== "Build the sigma widget");
+  expect(kids).toHaveLength(1);
+  expect((await show(`${PROJECT}#${kids[0].short_id}`)).issue.status).toBe("closed");
+});

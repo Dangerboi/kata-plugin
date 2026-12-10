@@ -398,7 +398,7 @@ interface DelegatesEnv {
 	// Makes a plan item of the lead's plan (under its parent) and returns its ref. The same `key` and title make the same item again (`fresh` false); `gone`: the item is closed or was removed, and is not brought back, so a retry or a second spawn of one run makes no second child.
 	append(job: Job, item: { title: string; phase?: string; key: string }): Promise<{ ref: string; fresh: boolean; gone?: "closed" | "removed" }>;
 	// Makes an issue under `parent` for a Workflow agent that shares the item: the same `key` makes the same issue again.
-	appendChild(job: Job, child: { parent: string; workspace: string; title: string; key: string; body: string; run?: string }): Promise<{ ref: string }>;
+	appendChild(job: Job, child: { parent: string; workspace: string; title: string; key: string; body: string; run?: string }): Promise<{ ref: string } | { deleted: unknown }>;
 	// The plan parent an untracked delegate's report goes on, for a lead's delegate: the plan's own, else the automatic parent
 	// made for it (never one beside an explicit parent). Undefined while there is none to have: Kata is unreachable, or a local
 	// plan waits for its replay.
@@ -854,6 +854,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			// Set before the create goes out: Kata may take it while the answer is lost, and the settle then replays it under the same key.
 			r.childOf.asked = true; save(job, r);
 			const made = await env.appendChild(job, childArgs(r, src.workspace));
+			if ("deleted" in made) throw made.deleted;
 			r.childOf.ref = made.ref;
 			r.planRef = made.ref;
 			r.ticket = true;
@@ -995,13 +996,13 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	}
 
 	// A child create the plugin sent but never saw answered: Kata may hold the child. Replaying the keyed create names it; the child is then closed as dropped.
-	// A child Kata no longer holds (its key refused as deleted, or the issue gone) leaves nothing to drop.
+	// A child Kata no longer holds (its key answered as deleted, or the issue gone) leaves nothing to drop.
 	async function dropOrphan(job: Job, r: DelegateRecord, cwd: string) {
 		let ref = r.childOf!.ref;
+		// The ref is kept only once the drop is done: a failed show or close replays the create again, and a record with a ref and no drop would skip this.
 		if (!ref) {
-			try { ref = (await env.appendChild(job, childArgs(r, cwd))).ref; }
-			catch (error) { if (!isKataCode(error, "idempotency_deleted")) throw error; }
-			if (ref) { r.childOf!.ref = ref; save(job, r); }
+			const made = await env.appendChild(job, childArgs(r, cwd));
+			if ("ref" in made) ref = made.ref;
 		}
 		if (ref) {
 			const shown = await env.kata.show(job, ref, cwd).then(v => v.issue, e => { if (isKataCode(e, "issue_not_found")) return undefined; throw e; });

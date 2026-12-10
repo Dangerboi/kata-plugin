@@ -677,7 +677,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		async appendChild(job, child) {
 			const args = ["--parent", child.parent, "--project", projectOf(child.parent), "--body", child.body, ...(child.run === undefined ? [] : ["--meta", `${delegateKeys(namespace).run}=${child.run}`]), "--", child.title];
 			const created = await keyedCreate(job, child.key, args, child.workspace);
-			if ("deleted" in created) throw created.error;
+			if ("deleted" in created) return { deleted: created.error };
 			return { ref: created.ref };
 		},
 		async recordParent(job) {

@@ -3145,6 +3145,8 @@ function createDelegates(env) {
       r.childOf.asked = true;
       save(job, r);
       const made = await env.appendChild(job, childArgs(r, src.workspace));
+      if ("deleted" in made)
+        throw made.deleted;
       r.childOf.ref = made.ref;
       r.planRef = made.ref;
       r.ticket = true;
@@ -3300,16 +3302,9 @@ function createDelegates(env) {
   async function dropOrphan(job, r, cwd) {
     let ref = r.childOf.ref;
     if (!ref) {
-      try {
-        ref = (await env.appendChild(job, childArgs(r, cwd))).ref;
-      } catch (error) {
-        if (!isKataCode(error, "idempotency_deleted"))
-          throw error;
-      }
-      if (ref) {
-        r.childOf.ref = ref;
-        save(job, r);
-      }
+      const made = await env.appendChild(job, childArgs(r, cwd));
+      if ("ref" in made)
+        ref = made.ref;
     }
     if (ref) {
       const shown = await env.kata.show(job, ref, cwd).then((v) => v.issue, (e) => {
@@ -7019,7 +7014,7 @@ function buildCore(host, options, newSession, signals) {
       const args = ["--parent", child.parent, "--project", projectOf(child.parent), "--body", child.body, ...child.run === undefined ? [] : ["--meta", `${delegateKeys(namespace).run}=${child.run}`], "--", child.title];
       const created = await keyedCreate(job, child.key, args, child.workspace);
       if ("deleted" in created)
-        throw created.error;
+        return { deleted: created.error };
       return { ref: created.ref };
     },
     async recordParent(job) {
