@@ -1,6 +1,6 @@
 import { createRequire } from "node:module";
 import { expect, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 const root = path.resolve(import.meta.dir, "..");
 const json = (name: string) => JSON.parse(readFileSync(path.join(root, name), "utf8"));
@@ -131,15 +131,20 @@ test("the Antigravity release manifests and hook commands stay aligned", () => {
   });
 });
 
+// The paths `npm pack --dry-run` would publish from a plugin folder; the dry run still runs prepack and postpack.
+function packedFiles(dir: string): string[] {
+  const run = Bun.spawnSync(["npm", "pack", "--dry-run", "--json"], { cwd: dir, stderr: "pipe" });
+  expect(run.exitCode).toBe(0);
+  const out = run.stdout.toString();
+  // npm 11 prints an array of packs, npm 12 an object keyed by package name.
+  const packed = JSON.parse(out.slice(out.search(/^[[{]/m)));
+  return (Array.isArray(packed) ? packed[0] : Object.values<{ files: { path: string }[] }>(packed)[0]).files.map((f: { path: string }) => f.path);
+}
+
 for (const plugin of ["pi", "oh-my-pi", "opencode"]) {
   test(`the ${plugin} npm tarball carries the license, changelog and every module, and leaves the folder clean`, () => {
     const dir = path.join(root, "plugins", plugin);
-    const run = Bun.spawnSync(["npm", "pack", "--dry-run", "--json"], { cwd: dir, stderr: "pipe" });
-    expect(run.exitCode).toBe(0);
-    const out = run.stdout.toString();
-    // npm 11 prints an array of packs, npm 12 an object keyed by package name.
-    const packed = JSON.parse(out.slice(out.search(/^[[{]/m)));
-    const files = (Array.isArray(packed) ? packed[0] : Object.values<{ files: { path: string }[] }>(packed)[0]).files.map((f: { path: string }) => f.path);
+    const files = packedFiles(dir);
     expect(files).toEqual(expect.arrayContaining(["LICENSE", "CHANGELOG.md", "README.md", "package.json"]));
     // Every module the entry reaches ships: the tarball holds each .ts file the folder has.
     for (const file of readdirSync(dir).filter(name => name.endsWith(".ts"))) expect(files).toContain(file);
@@ -147,14 +152,71 @@ for (const plugin of ["pi", "oh-my-pi", "opencode"]) {
   });
 }
 
-test("the dsh package is private, loads its built entry and ships its bundle layer", () => {
+test("the dsh npm tarball carries the built entry, its bundle layer and the license, no source, and leaves the checkout's build alone", () => {
+  // prepack builds lib/kata.js, and a profile may link this checkout: pack a copy so the suite never swaps the build a running dsh loads.
+  const source = path.join(root, "plugins", "dsh");
+  const built = path.join(source, "lib", "kata.js");
+  const before = existsSync(built) ? statSync(built).mtimeMs : undefined;
+  const copy = mkdtempSync(path.join(process.env.KATA_TEST_ROOT!, "dsh-pack-"));
+  const dir = path.join(copy, "plugins", "dsh");
+  const lib = path.join(source, "lib");
+  cpSync(source, dir, { recursive: true, filter: file => file !== lib && !file.startsWith(lib + path.sep) });
+  cpSync(path.join(root, "LICENSE"), path.join(copy, "LICENSE"));
+  expect(packedFiles(dir).sort()).toEqual(["CHANGELOG.md", "LICENSE", "README.md", "cordis.patch.yml", "lib/kata.js", "package.json"]);
+  expect(existsSync(path.join(dir, "LICENSE"))).toBe(false);
+  expect(existsSync(built) ? statSync(built).mtimeMs : undefined).toBe(before);
+  // The package declares no dependencies, so the bundle may import Node's built-ins only: anything else fails to load after an npm install.
+  const imports = [...readFileSync(path.join(dir, "lib/kata.js"), "utf8").matchAll(/^import\b[^;]*?\bfrom\s*"([^"]+)"|^import\s*"([^"]+)"/gm)].map(match => match[1] ?? match[2]);
+  expect(imports.length).toBeGreaterThan(0);
+  expect(imports.filter(specifier => !specifier.startsWith("node:"))).toEqual([]);
+});
+
+test("every package's tag starts the publish workflow, and both jobs that pack kata-dsh install Bun alone", () => {
+  const tags = JSON.parse(flow.match(/^ {4}tags: (\[.*\])$/m)![1]);
+  for (const { prefix } of packages) expect(tags).toContain(`${prefix}-v*`);
+  // prepack builds kata-dsh with Bun; `kata-version: none` keeps Kata out, above all from the job that holds the id-token.
+  const bun = /uses: \.\/\.github\/actions\/setup-kata\n\s+with:\n\s+kata-version: none\n/;
+  // Only a tree with plugins/dsh installs Bun: some tags from before it carry copies of the action that refuse `kata-version: none`.
+  expect(publishJobs.verify).toMatch(new RegExp(`if: hashFiles\\('plugins/dsh/package\\.json'\\) != ''\\n\\s+${bun.source}`));
+  expect(publishJobs.publish).toMatch(new RegExp(`if: matrix\\.dir == 'dsh'\\n\\s+${bun.source}`));
+});
+
+// The dispatched run takes PACKAGES from main but checks out the tag, which can predate a package's folder.
+function packOldTree(tag: string) {
+  const loop = flow.split("\n").find(line => line.trimStart().startsWith("for p in "))!.trim();
+  const tree = mkdtempSync(path.join(process.env.KATA_TEST_ROOT!, "old-tag-"));
+  mkdirSync(path.join(tree, "plugins", "pi"), { recursive: true });
+  writeFileSync(path.join(tree, "plugins", "pi", "package.json"), "{}");
+  const bin = path.join(tree, "bin");
+  mkdirSync(bin);
+  writeFileSync(path.join(bin, "npm"), `#!/bin/sh\npwd >> "${tree}/packed"\n`, { mode: 0o755 });
+  const run = Bun.spawnSync(["bash", "-e", "-c", loop], { cwd: tree, stdout: "pipe", stderr: "pipe", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, PACKAGES: JSON.stringify(packages), TAG: tag } });
+  const packed = existsSync(path.join(tree, "packed")) ? readFileSync(path.join(tree, "packed"), "utf8").trim().split("\n").map(dir => path.relative(tree, dir)) : [];
+  return { exitCode: run.exitCode, output: run.stdout.toString() + run.stderr.toString(), packed };
+}
+
+test("a tag dispatched by hand packs only the packages its tree has", () => {
+  const run = packOldTree("pi-v1.0.0");
+  expect(run.exitCode, run.output).toBe(0);
+  expect(run.packed).toEqual([path.join("plugins", "pi")]);
+});
+
+test("a tag whose own package folder is missing fails verify", () => {
+  const run = packOldTree("omp-v1.0.0");
+  expect(run.exitCode).not.toBe(0);
+  expect(run.output).toContain("omp-v1.0.0 names plugins/oh-my-pi, which its tree lacks.");
+});
+
+test("the dsh package publishes from the shared workflow, loads its built entry and ships its bundle layer", () => {
   const manifest = json("plugins/dsh/package.json");
   expect(manifest.name).toBe("@dangerboi/kata-dsh");
   expect(manifest.type).toBe("module");
-  // dsh installs the plugin from a checkout (`dsh plugin add <folder>` links it): there is no npm package, so nothing publishes it.
-  expect(manifest.private).toBe(true);
-  expect(manifest.publishConfig).toBeUndefined();
-  expect(manifest.scripts.prepack).toBeUndefined();
+  // `dsh plugin add @dangerboi/kata-dsh` installs it from npm; `dsh plugin add <folder>` links a checkout.
+  expect(manifest.private).toBeUndefined();
+  expect(manifest.publishConfig.access).toBe("public");
+  expect(packages).toContainEqual({ prefix: "dsh", dir: "dsh" });
+  // The publish job builds the entry in prepack, so a tarball never carries a stale or missing lib/kata.js.
+  expect(manifest.scripts.prepack).toStartWith("bun run build && ");
   expect(manifest.scripts.build).toContain("--outfile=lib/kata.js");
   // dsh imports a plugin under Node, which cannot load the TypeScript source from node_modules: the entry is the built file.
   expect(manifest.main).toBe("./lib/kata.js");

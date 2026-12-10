@@ -6,6 +6,10 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 
 ### Added
 
+#### Install and update
+
+- kata-dsh is on npm as `@dangerboi/kata-dsh`: `dsh plugin --profile <profile> add @dangerboi/kata-dsh` installs it with its bundle layer, no checkout or build needed. The package holds the built plugin only. A checkout still installs as before.
+
 #### Status
 
 - `/kata status` names where each setting that differs from its default came from (`live inbox off (KATA_DSH_LIVE_INBOX)`, `executable=… (option)`) and adds a `warnings` row when a value is neither on nor off, when an option and a variable disagree, or when another host's variable is set while this host's own is not. Thanks to @salmonumbrella ([#323](https://github.com/Dangerboi/kata-plugin/issues/323)).

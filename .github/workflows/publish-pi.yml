@@ -1,18 +1,19 @@
-# Publishes @dangerboi/kata-pi, @dangerboi/kata-omp and @dangerboi/kata-opencode to npm through trusted publishing (OIDC): no token, no one-time code.
-# npm trusts this file by name (publish-pi.yml) for Dangerboi/kata-plugin, for all three packages; renaming it breaks publishing.
-# Each package releases on its own tag: pi-v<version>, omp-v<version> and opencode-v<version> each publish their own package,
+# Publishes @dangerboi/kata-pi, @dangerboi/kata-omp, @dangerboi/kata-opencode and @dangerboi/kata-dsh to npm through trusted publishing (OIDC): no token, no one-time code.
+# npm trusts this file by name (publish-pi.yml) for Dangerboi/kata-plugin, for all four packages; renaming it breaks publishing.
+# Each package releases on its own tag: pi-v<version>, omp-v<version>, opencode-v<version> and dsh-v<version> each publish their own package,
 # which fails when the tag does not name the package's version. Claude Code's claude-code-v<version> tags publish nothing here.
+# kata-dsh ships the file its prepack script builds with Bun, so the jobs that pack it install the pinned Bun first.
 # A package is one entry of the PACKAGES table in the verify job.
 # The id-token is granted to the publish job only, and contents: write to the release job only (it drafts the GitHub release).
 name: Publish npm packages
 
 on:
   push:
-    tags: ["pi-v*", "omp-v*", "opencode-v*"]
+    tags: ["pi-v*", "omp-v*", "opencode-v*", "dsh-v*"]
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag to publish (for example pi-v1.13.0, omp-v2.13.0 or opencode-v1.3.0)
+        description: Release tag to publish (for example pi-v1.13.0, omp-v2.13.0, opencode-v1.3.0 or dsh-v0.2.0)
         required: true
 
 permissions: {}
@@ -26,7 +27,9 @@ concurrency:
 jobs:
   verify:
     # Nothing publishes before the committed copies of core match core and every package packs. It needs only the tag's own
-    # files and Node (which runs TypeScript), so a re-run of a tag from before this job works too, and it gets no publish rights.
+    # files, Node (which runs TypeScript) and, for kata-dsh's build, Bun from the tag's setup action (a tag without plugins/dsh
+    # installs none: older copies of the action do not take kata-version none), so a re-run of a tag from before this job works
+    # too, and it gets no publish rights.
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -53,15 +56,23 @@ jobs:
           node-version: "24"
           package-manager-cache: false
 
+      - name: Install Bun
+        if: hashFiles('plugins/dsh/package.json') != ''
+        uses: ./.github/actions/setup-kata
+        with:
+          kata-version: none
+
       - run: node scripts/vendor-core.ts --check
 
       - name: Pack every package and select the one the tag names
         id: select
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
-          PACKAGES: '[{"prefix":"pi","dir":"pi"},{"prefix":"omp","dir":"oh-my-pi"},{"prefix":"opencode","dir":"opencode"}]'
+          PACKAGES: '[{"prefix":"pi","dir":"pi"},{"prefix":"omp","dir":"oh-my-pi"},{"prefix":"opencode","dir":"opencode"},{"prefix":"dsh","dir":"dsh"}]'
+        # A tag dispatched by hand runs this file from main against the tag's tree, which may predate a package: skip a folder it lacks,
+        # unless the tag names that package.
         run: |
-          for dir in $(node -p 'JSON.parse(process.env.PACKAGES).map(p => p.dir).join(" ")'); do (cd "plugins/$dir" && npm pack --dry-run); done
+          for p in $(node -p 'JSON.parse(process.env.PACKAGES).map(p => p.prefix + ":" + p.dir).join(" ")'); do dir=${p#*:}; if [ -f "plugins/$dir/package.json" ]; then (cd "plugins/$dir" && npm pack --dry-run); else case "$TAG" in "${p%%:*}-v"*) echo "::error::$TAG names plugins/$dir, which its tree lacks."; exit 1 ;; esac; fi; done
           echo "packages=$(node -p 'JSON.stringify(JSON.parse(process.env.PACKAGES).filter(p => process.env.TAG.startsWith(p.prefix + "-v")))')" >> "$GITHUB_OUTPUT"
 
   publish:
@@ -92,6 +103,12 @@ jobs:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
           package-manager-cache: false
+
+      - name: Install Bun
+        if: matrix.dir == 'dsh'
+        uses: ./.github/actions/setup-kata
+        with:
+          kata-version: none
 
       - name: Check the tag matches the package version
         id: check
