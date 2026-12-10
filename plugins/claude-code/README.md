@@ -64,6 +64,8 @@ Set with `/plugin configure kata-cc@kata-plugin` or `--config KEY=VALUE` at inst
 | `kataExecutable` | `KATA_CLAUDE_EXECUTABLE` | `kata` | The Kata executable the plugin runs. |
 | `debugFile` | `KATA_CLAUDE_DEBUG` | none | Path of the diagnostic log. |
 
+`/kata status` shows which source set each non-default value and warns about a value it cannot read; the [reference](https://github.com/Dangerboi/kata-plugin/blob/main/docs/reference/claude-code.md#settings) has every setting, with its order.
+
 ## Documentation
 
 - [Claude Code reference](https://github.com/Dangerboi/kata-plugin/blob/main/docs/reference/claude-code.md)

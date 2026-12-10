@@ -17,19 +17,22 @@ The plugin replaces OpenCode's `todowrite` tool, adds a plan section to the lead
 
 ## Settings
 
-Plugin options sit next to the package in `opencode.json`. Each option falls back to a variable in the server's environment. The option wins when both are set; a value counts only when it is a non-blank string, and it is trimmed.
+Plugin options sit next to the package in `opencode.json`. Each option falls back to a variable in the server's environment. The Order column says which source decides: `option` takes the option when it is set (a value counts only when it is a non-blank string, and it is trimmed); `either off` is for `refGuard`, where a JSON `true` is the default and says nothing, so either source turning it off wins. `/kata status` shows where each non-default value came from and warns about a value it cannot read, two sources that disagree, and another host's variable for the same setting (`KATA_OMP_LIVE_INBOX` set on a host that reads another name).
 
-| Option | Variable | Meaning |
-| --- | --- | --- |
-| `executable` | `KATA_OPENCODE_EXECUTABLE` | The Kata executable the plugin itself runs; defaults to `kata`. The `shell` tool is not rewritten to use it. |
-| `ref` | `KATA_REF` | Explicit parent issue every session of the plugin plans under. For one session, pass `ref` in its first `todowrite` call instead. |
-| `defaultProject` | `KATA_DEFAULT_PROJECT` | Existing Kata project that collects the plans of folders without a project; issues carry a label naming the repo. |
-| `author` | `KATA_AUTHOR` | Existing actor; also set in the environment of every Kata process the plugin starts. |
-| `teammate` | `KATA_TEAMMATE` | Optional teammate for the lead; also set in the environment of every Kata process. |
-| `refGuard` | `KATA_REF_GUARD` | `off`, `0`, `false`, `no` or the JSON `false` stops the refusal of writes and Git messages that name a Kata ref ([below](#kata-refs-in-repository-content)). On by default. |
-| | `KATA_AGENTSVIEW_LABELS` | `off`, `0`, `false` or `no` in the server's environment stops the labels the plugin puts on AgentsView sessions ([below](#agentsview-labels)); on by default. No option. |
-| | `KATA_HTTP_TIMEOUT` | Kata's own per-request wait for a slow daemon (`30s`, `2m`), read from the server's environment. A delegate rollback's claim re-time takes it when it is longer than its 5 s, and `kata whoami` when it is longer than its 1.5 s, up to 10 s ([limits](../explanation/limits.md)). No option. |
-| `debugFile` | `KATA_OPENCODE_DEBUG` | Optional append-only diagnostic log. |
+| Setting | Scope | Default | Variable | Order | Effect |
+| --- | --- | --- | --- | --- | --- |
+| `ref` | shared | none | `KATA_REF` | option | Explicit parent issue every session of the plugin plans under. For one session, pass `ref` in its first `todowrite` call instead. |
+| `teammate` | shared | none | `KATA_TEAMMATE` | option | Optional teammate for the lead; also set in the environment of every Kata process. |
+| `author` | shared | none | `KATA_AUTHOR` | option | Existing actor; also set in the environment of every Kata process the plugin starts. |
+| `defaultProject` | shared | none | `KATA_DEFAULT_PROJECT` | option | Existing Kata project that collects the plans of folders without a project; issues carry a label naming the repo. |
+| `refGuard` | shared | on | `KATA_REF_GUARD` | either off | `off`, `0`, `false`, `no` or the JSON `false` stops the refusal of writes and Git messages that name a Kata ref ([below](#kata-refs-in-repository-content)). On by default. |
+|  | shared | on | `KATA_AGENTSVIEW_LABELS` | — | `off`, `0`, `false` or `no` stops the labels the plugin puts on AgentsView sessions ([below](#agentsview-labels)); on by default. No option. |
+|  | shared | none | `KATA_INBOX_USER` | — | The session's inbox address, `<actor>/<name>`. A bare `<actor>` is a personal inbox: the session reads none and says so once. |
+|  | shared | `15` | `KATA_INBOX_POLL_SECONDS` | — | Seconds between inbox checks on tool results; `0` checks on every result. A value that is not a number of zero or more is ignored. |
+|  | shared | none | `KATA_CLOSE_TRANSCRIPT_ENABLED` | — | Never set by the plugin. A value in the environment that launches the host overrides Kata's `[close.transcript]` config (`false` stops closes recording the session); unset or empty, Kata's config decides. |
+|  | shared | none | `KATA_HTTP_TIMEOUT` | — | Kata's own per-request wait for a slow daemon (`30s`, `2m`). The plugin's fixed waits on `kata daemon locate`, `kata whoami` and a delegate rollback's claim re-time take it when it is longer, up to 10 s ([limits](../explanation/limits.md)). No option. |
+| `executable` | host | `kata` | `KATA_OPENCODE_EXECUTABLE` | option | The Kata executable the plugin itself runs; defaults to `kata`. The `shell` tool is not rewritten to use it. |
+| `debugFile` | host | none | `KATA_OPENCODE_DEBUG` | option | Optional append-only diagnostic log. |
 
 Variables come from the OpenCode server process, not from the shell that starts a client. The default background service does not see variables set in the launching shell; only `opencode run --standalone` does. Use plugin options, or the service's own environment. `KATA_CLOSE_TRANSCRIPT_ENABLED` is read from the same server environment at each close (see below).
 

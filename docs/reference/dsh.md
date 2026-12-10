@@ -17,21 +17,27 @@ The plugin checks dsh's own `todo_write` tool against the Kata plan ([The `todo_
 
 ## Settings
 
-Options go in the plugin row's `config` in the profile's `cordis.patch.yml`. Each falls back to a variable in the environment dsh was started with; the option wins when both are set, and a value counts only when it is a non-blank string, trimmed.
+Options go in the plugin row's `config` in the profile's `cordis.patch.yml`. Each falls back to a variable in the environment dsh was started with; the Order column says which source decides: `option` takes the option when it is set (a value counts only when it is a non-blank string, and it is trimmed); `either off` is for `refGuard`, where a JSON `true` is the default and says nothing, so either source turning it off wins. `/kata status` shows where each non-default value came from and warns about an option the plugin does not know, a value it cannot read, two sources that disagree, and another host's variable for the same setting; the warnings are also logged once at start.
 
-| Option | Variable | Meaning |
-| --- | --- | --- |
-| `executable` | `KATA_DSH_EXECUTABLE` | The Kata executable the plugin itself runs; defaults to `kata`. |
-| `ref` | `KATA_REF` | Explicit parent issue every session plans under. |
-| `defaultProject` | `KATA_DEFAULT_PROJECT` | Existing Kata project that collects the plans of folders without a project. |
-| `author` | `KATA_AUTHOR` | Existing actor; also set in the environment of every Kata process the plugin starts. |
-| `teammate` | `KATA_TEAMMATE` | Optional teammate for the lead; also set in the environment of every Kata process the plugin starts. |
-| `refGuard` | `KATA_REF_GUARD` | `off`, `0`, `false`, `no` or the JSON `false` stops the refusal of writes that name a Kata ref ([below](#kata-refs-in-repository-content)). On by default. |
-| `contract` | | `false`, `off`, `0` or `no` leaves the Kata contract out of the system prompt, for a profile where another extension supplies it; the `todo_write` rules stay. On by default; a value that is neither on nor off warns and leaves it on. |
-| `todoTool` | | Name of the todo tool; defaults to `todo_write`. |
-| `subagentTool` | | Name of the subagent tool; defaults to `subagent`. |
-| `liveInbox` | `KATA_DSH_LIVE_INBOX` | Live delivery to an idle lead; defaults to on. Set to `false` or `off` for per-step delivery only. |
-| `debugFile` | `KATA_DSH_DEBUG` | Optional append-only diagnostic log: every error the plugin survives, and every `[kata]` line below. |
+| Setting | Scope | Default | Variable | Order | Effect |
+| --- | --- | --- | --- | --- | --- |
+| `ref` | shared | none | `KATA_REF` | option | Explicit parent issue every session plans under. |
+| `teammate` | shared | none | `KATA_TEAMMATE` | option | Optional teammate for the lead; also set in the environment of every Kata process the plugin starts. |
+| `author` | shared | none | `KATA_AUTHOR` | option | Existing actor; also set in the environment of every Kata process the plugin starts. |
+| `defaultProject` | shared | none | `KATA_DEFAULT_PROJECT` | option | Existing Kata project that collects the plans of folders without a project. |
+|  | shared | none | `KATA_CONTRACT_SOURCE` | — | A file whose text replaces the Kata contract. A relative path is read from the session folder and must stay inside it, and a path starting with `~/` from the home folder; use an absolute path otherwise. Empty: Kata's built-in contract. |
+| `refGuard` | shared | on | `KATA_REF_GUARD` | either off | `off`, `0`, `false`, `no` or the JSON `false` stops the refusal of writes that name a Kata ref ([below](#kata-refs-in-repository-content)). On by default. |
+|  | shared | on | `KATA_AGENTSVIEW_LABELS` | — | `off`, `0`, `false` or `no` stops the labels the plugin puts on AgentsView sessions ([below](#agentsview-labels)); on by default. No option. |
+|  | shared | none | `KATA_INBOX_USER` | — | The session's inbox address, `<actor>/<name>`. A bare `<actor>` is a personal inbox: the session reads none and says so once. |
+|  | shared | `15` | `KATA_INBOX_POLL_SECONDS` | — | Seconds between inbox checks on tool results; `0` checks on every result. A value that is not a number of zero or more is ignored. |
+|  | shared | none | `KATA_CLOSE_TRANSCRIPT_ENABLED` | — | Never set by the plugin. A value in the environment that launches the host overrides Kata's `[close.transcript]` config (`false` stops closes recording the session); unset or empty, Kata's config decides. |
+|  | shared | none | `KATA_HTTP_TIMEOUT` | — | Kata's own per-request wait for a slow daemon (`30s`, `2m`). The plugin's fixed waits on `kata daemon locate`, `kata whoami` and a delegate rollback's claim re-time take it when it is longer, up to 10 s ([limits](../explanation/limits.md)). No option. |
+| `executable` | host | `kata` | `KATA_DSH_EXECUTABLE` | option | The Kata executable the plugin itself runs; defaults to `kata`. |
+| `debugFile` | host | none | `KATA_DSH_DEBUG` | option | Optional append-only diagnostic log: every error the plugin survives, and every `[kata]` line below. |
+| `liveInbox` | host | on | `KATA_DSH_LIVE_INBOX` | option | Live delivery to an idle lead; defaults to on. Set to `false` or `off` for per-step delivery only. |
+| `contract` | host | on | — | — | | `false`, `off`, `0` or `no` leaves the Kata contract out of the system prompt, for a profile where another extension supplies it; the `todo_write` rules stay. On by default; a value that is neither on nor off warns and leaves it on. |
+| `todoTool` | host | `todo_write` | — | — | | Name of the todo tool; defaults to `todo_write`. |
+| `subagentTool` | host | `subagent` | — | — | | Name of the subagent tool; defaults to `subagent`. |
 
 The plugin names what it cannot do on stderr, the channel dsh shows for plugins, in lines that start `[kata] `, and never puts them in the model's context. The first lead of a process writes one line: the first problem found, with its fix (the executable is missing: set `executable` or `KATA_DSH_EXECUTABLE`; Kata is below the minimum, with both versions; the daemon is unreachable: run `kata doctor`; the contract was not fetched, with the first line of the error), or `ready: workspace <folder> (project <name>), kata <version>`. A step that fails (the todo check, a subagent bind, a settle, an end, the saved state) writes one line per kind of step per process, `[kata] <step>: <first line of the error>`; an unreachable Kata is reported only by the first line and by `/kata status`. An option the plugin does not know (`refguard` for `refGuard`, a case-insensitive near match is named), a text option that is not text and a switch that is neither on nor off each write one line at start and show in a `warnings` row of `/kata status`, which is absent when there are none.
 
