@@ -74,20 +74,21 @@ test("the omp package is listed as an omp plugin and publishes from the shared w
   expect(packages).toContainEqual({ prefix: "omp", dir: "oh-my-pi" });
 });
 
-test("omp settings schema and reference match the resolver", async () => {
-  const { KEYS, PLUGIN_NAME, REF_GUARD_VALUES } = await import("../plugins/oh-my-pi/settings");
+test("omp settings schema matches the registry", async () => {
+  const { PLUGIN_NAME, REF_GUARD_VALUES } = await import("../plugins/oh-my-pi/settings");
+  const { settingsOf } = await import("../core/platform");
   const manifest = json("plugins/oh-my-pi/package.json");
   expect(PLUGIN_NAME).toBe(manifest.name);
   const settings = manifest.omp.settings;
-  const docs = readFileSync(path.join(root, "docs/reference/oh-my-pi.md"), "utf8");
-  expect(Object.keys(settings).sort()).toEqual(Object.keys(KEYS).sort());
-  for (const [name, key] of Object.entries(KEYS)) {
-    expect(settings[name].default).toBe(key.default);
-    expect(settings[name].env).toBe(key.env);
-    expect(settings[name].type).toBe(settings[name].values ? "enum" : typeof key.default);
-    expect(docs).toContain(`| \`${key.env}\` | \`${name}\` | \`${JSON.stringify(key.default)}\` |`);
+  const stored = settingsOf("omp").filter(setting => setting.hosts.omp?.option);
+  expect(Object.keys(settings).sort()).toEqual(stored.map(setting => setting.hosts.omp!.option!).sort());
+  for (const setting of stored) {
+    const entry = settings[setting.hosts.omp!.option!];
+    expect(entry.env).toBe(setting.hosts.omp!.vars?.[0] ?? setting.env);
+    if (setting.accepts?.includes("block")) {
+      expect(entry).toMatchObject({ type: "enum", values: [...REF_GUARD_VALUES], default: "block" });
+    } else expect(entry).toMatchObject({ type: setting.kind === "switch" ? "boolean" : "string", default: setting.default });
   }
-  expect(settings.refGuard.values).toEqual([...REF_GUARD_VALUES]);
 });
 
 test("each plugin's newest changelog release is the version its manifest ships", () => {

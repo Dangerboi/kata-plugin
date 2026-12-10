@@ -9,7 +9,7 @@ import { canonicalPath } from "../core/kata-core";
 import { kataShell } from "../core/shell";
 import { explicitParent } from "../core/plan-parent";
 import { slotKey } from "../core/inbox";
-import { CORE_ENV, debugTo, TRANSCRIPT_ENV, waitAtMost, type Timers } from "../core/platform";
+import { CORE_ENV, debugTo, INTERNAL_ENV, SETTINGS, TRANSCRIPT_ENV, varsOf, waitAtMost, HOSTS, type Timers } from "../core/platform";
 import { readEnv } from "../plugins/claude-code/hooks/settings";
 import { spawnDetached } from "../core/node-host";
 import { entryLog } from "../core/host-session";
@@ -161,11 +161,15 @@ test("the Claude Code adapter asks its host for every variable the core reads", 
 // Named only to recognise them in a shell command's text (core/shell.ts OWN_STORE); the core never reads them from its environment.
 const NAMED_IN_COMMANDS = ["KATA_SERVER", "KATA_DSN"];
 
+// The registry names the host variables (platform.ts, one of the core files), so they are known by it.
+const internal = new Set<string>(INTERNAL_ENV);
+const registered = new Set(SETTINGS.flatMap(setting => HOSTS.flatMap(host => setting.hosts[host] ? varsOf(setting, host) : [])));
+
 test("CORE_ENV lists every KATA_ variable the core names, except the transcript variables it only sets and the store variables it only spots in commands", () => {
   const coreDir = path.resolve(import.meta.dir, "../core");
   const named = new Set<string>();
   for (const name of readdirSync(coreDir).filter(n => n.endsWith(".ts"))) {
     for (const match of readFileSync(path.join(coreDir, name), "utf8").matchAll(/"(KATA_[A-Z_]+)"/g)) named.add(match[1]);
   }
-  expect([...named].filter(name => !(CORE_ENV as readonly string[]).includes(name) && !(TRANSCRIPT_ENV as readonly string[]).includes(name) && !NAMED_IN_COMMANDS.includes(name))).toEqual([]);
+  expect([...named].filter(name => !(CORE_ENV as readonly string[]).includes(name) && !registered.has(name) && !internal.has(name) && !(TRANSCRIPT_ENV as readonly string[]).includes(name) && !NAMED_IN_COMMANDS.includes(name))).toEqual([]);
 });

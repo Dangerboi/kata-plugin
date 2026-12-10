@@ -129,6 +129,19 @@ test("/kata status names the contract's source, its failure reason and the confi
 	expect(lines(view({ contract: "not-fetched", contractError: "prompt source must be a text file", contractSource: "docs/contract.md", settings: source })).contract).toBe("unavailable from docs/contract.md — prompt source must be a text file");
 });
 
+test("/kata status names where a non-default setting came from, and warns between the settings and the versions", () => {
+	const settings = { executable: "kata", refGuard: true, liveInbox: false, debug: false, sources: { liveInbox: "env:KATA_CLAUDE_LIVE_INBOX", executable: "option" }, warnings: ['KATA_REF_GUARD="disable" is not on/off; treated as on', "x wins over y"] };
+	const text = statusText(view({ settings }));
+	expect(text).toContain("settings   executable=kata (option) · ref guard on · live inbox off (KATA_CLAUDE_LIVE_INBOX) · debug off · contract source built-in");
+	const rows = text.split("\n").map(line => line.slice(0, 11).trim());
+	expect(rows.indexOf("warnings")).toBe(rows.indexOf("settings") + 1);
+	expect(rows.indexOf("versions")).toBe(rows.indexOf("warnings") + 1);
+	expect(text).toContain('warnings   KATA_REF_GUARD="disable" is not on/off; treated as on · x wins over y');
+	expect(statusText(view())).not.toContain("warnings");
+	// A contract another extension supplies shows no contract source to configure.
+	expect(statusText(view({ contract: "off", settings: { ...settings, contractSource: "a.md" } }))).not.toContain("contract source");
+});
+
 test("/kata inbox labels the trusted lines for the person and counts the rest", () => {
 	const row = '- issue="kp#1" message="hi"';
 	const shown = inboxText({ address: "alice/lead", text: "\n- issue=\"kp#1\" message=\"hi\"", counts: { trusted: 1, foreign: 2 } }).split("\n");
@@ -274,8 +287,8 @@ test("omp /kata status shows the stored live inbox and ref guard settings", asyn
 		await app.command("status");
 		return app.notes().at(-1)!.split("\n").find(line => line.startsWith("settings"))!;
 	};
-	expect(await settingsLine({ liveInbox: true, refGuard: "off" })).toContain("· ref guard off · live inbox on ·");
-	expect(await settingsLine({ liveInbox: false, refGuard: "block" })).toContain("· ref guard on · live inbox off ·");
+	expect(await settingsLine({ liveInbox: true, refGuard: "off" })).toContain("· ref guard off (option) · live inbox on ·");
+	expect(await settingsLine({ liveInbox: false, refGuard: "block" })).toContain("· ref guard on · live inbox off (option) ·");
 });
 
 const statusRows = async (app: ReturnType<typeof omp>) => {

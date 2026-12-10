@@ -699,7 +699,7 @@ test("an unknown option and an unreadable switch warn, and the ref guard and con
 	expect(resolveSettings({ contract: "off" }, {})).toMatchObject({ contract: false, warnings: [] });
 	expect(resolveSettings({ contract: "no" }, {}).contract).toBe(false);
 	expect(resolveSettings({ contract: false }, {}).contract).toBe(false);
-	expect(resolveSettings({ contract: "maybe" }, {})).toMatchObject({ contract: true, warnings: ['contract: "maybe" is not on or off; the default stays'] });
+	expect(resolveSettings({ contract: "maybe" }, {})).toMatchObject({ contract: true, warnings: ['contract option "maybe" is not on/off; treated as on'] });
 	expect(resolveSettings({ executable: 5, debugFile: ["x"] }, {}).warnings).toEqual(["executable must be text, not 5; it is ignored", 'debugFile must be text, not ["x"]; it is ignored']);
 	expect(resolveSettings({}, {}).warnings).toEqual([]);
 	// Every option the reference documents is known.

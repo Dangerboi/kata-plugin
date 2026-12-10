@@ -159,6 +159,7 @@ export function createLead(deps: LeadDeps): Lead {
 		executableVars: EXECUTABLE_VARS,
 		debugFile: deps.settings.debugFile,
 		env: deps.settings.env,
+		settingsReport: () => ({ sources: deps.settings.sources, warnings: deps.settings.warnings }),
 		autoStart: false,
 		closeParent: "shutdown",
 		abandoned: deps.abandoned,

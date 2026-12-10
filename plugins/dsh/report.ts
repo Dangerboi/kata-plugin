@@ -53,10 +53,3 @@ export function startLine(view: SessionView, settings: Settings): string {
 	return `ready: workspace ${view.workspace} (${where}), kata ${kata?.version?.replace(/^v/, "") ?? "unknown"}`;
 }
 
-// `/kata status` with the settings warnings as a row of its own, above the closing pointer; a status without warnings is unchanged.
-export function withWarnings(status: string, warnings: readonly string[]): string {
-	if (!warnings.length) return status;
-	const lines = status.split("\n");
-	const last = lines.pop()!;
-	return [...lines, `${"warnings".padEnd(11)}${warnings.join(" · ")}`, last].join("\n");
-}

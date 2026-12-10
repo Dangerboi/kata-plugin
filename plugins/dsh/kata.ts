@@ -19,7 +19,7 @@ import { LIMITS } from "./limits";
 import { answerKataCommand, KATA_DESCRIPTION, kataCommand, MAIN_ONLY, USAGE } from "./session-status";
 import { blocksText, createKataExec, kataMessage, openLeadStore, shellOutcome, type KataMessage } from "./host";
 import { createLead, type Lead } from "./lead";
-import { createReporter, startLine, withWarnings } from "./report";
+import { createReporter, startLine } from "./report";
 import { NAMESPACE, resolveSettings } from "./settings";
 import { owes, savedSnapshot } from "./kata-core";
 import { checkList, firstLine, gate, listOfCall, storedButNotApplied } from "./todo";
@@ -491,7 +491,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 				if (rawInput.trim() === "refresh") return await role.lead.core.session.refreshPlan(role.lead.contextOf(role.lead.id)) ? "Kata plan refreshed." : "Kata plan could not be refreshed.";
 				const answer = await kataCommand(role.lead.core.session, role.lead.contextOf(role.lead.id), rawInput.trim(), { attention: true, context: settings.contract, plugin: PLUGIN_VERSION, host: "dsh" });
 				if (answer === USAGE) return "Usage: /kata [status|inbox|refresh]";
-				return ["", "status"].includes(rawInput.trim()) ? withWarnings(answer, settings.warnings) : answer;
+				return answer;
 			});
 			if (error !== undefined) { debug(error); return { kind: "error", text }; }
 			if (text === "Kata plan could not be refreshed.") return { kind: "error", text };

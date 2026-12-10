@@ -1,5 +1,5 @@
 import type { EngineInterface } from "claude-code";
-import { coreSetting, CORE_ENV, optionSetting, switchValue, trimmed, type CoreEnvName } from "../core/platform";
+import { coreValue, CORE_ENV, readSetting, settingByEnv, settingByName, settingsReport, type CoreEnvName, type Source } from "../core/platform";
 
 // The host's name: the core's namespace (what it writes to Kata and to the saved entries) and the agent a close's transcript is for.
 export const NAMESPACE = "claude";
@@ -59,30 +59,33 @@ export interface Settings {
 	sessionInbox: boolean;
 	// Whether the todo card links each task's ref to its issue's web page (the `refLinks` option, KATA_CLAUDE_REF_LINKS): either one turns it off.
 	refLinks: boolean;
-	// The core's lookup for its settings (`CORE_SETTINGS`), from the options plugin.json declares (`refGuard`, `contractSource`):
-	// an option wins over the variable (a boolean option only turns the setting off); anything else is left to the core's environment.
+	// The core's lookup for its settings (`SETTINGS` in the core's platform.ts): the options plugin.json declares (`refGuard`, `contractSource`) and the variables, read by the registry's rules.
 	env(name: string): string | undefined;
+	// For `/kata status`: where each non-default value came from, and what was wrong with the sources.
+	sources: Partial<Record<string, Source>>;
+	warnings: string[];
 }
 
 export const EXECUTABLE_VARS = ["KATA_CLAUDE_EXECUTABLE"];
 
 export function resolveSettings(options: Record<string, unknown> | undefined, env: Map<string, string>): Settings {
-	const context = options?.contract === true;
-	const liveInbox = options?.liveInbox !== false && switchValue(env.get("KATA_CLAUDE_LIVE_INBOX")) !== false;
-	const sessionInbox = options?.sessionInbox !== false && switchValue(env.get("KATA_CLAUDE_SESSION_INBOX")) !== false;
-	const refLinks = options?.refLinks !== false && switchValue(env.get("KATA_CLAUDE_REF_LINKS")) !== false;
+	const from = { options, variable: (name: string) => env.get(name) };
+	const read = (name: string) => readSetting(settingByName(name)!, "claude", from);
+	const context = read("contract").value === true;
+	const report = settingsReport("claude", from, read("contractSource").source !== "default" && !context ? ["contractSource is set but the contract option is off; nothing reads it"] : []);
 	return {
-		executable: trimmed(options?.kataExecutable) ?? env.get("KATA_CLAUDE_EXECUTABLE") ?? "kata",
-		debugFile: trimmed(options?.debugFile) ?? env.get("KATA_CLAUDE_DEBUG"),
+		executable: String(read("executable").value),
+		debugFile: String(read("debugFile").value) || undefined,
 		contractOption: context,
 		context,
-		liveInbox,
-		sessionInbox,
-		refLinks,
+		liveInbox: read("liveInbox").value === true,
+		sessionInbox: read("sessionInbox").value === true,
+		refLinks: read("refLinks").value === true,
 		env: name => {
-			const setting = coreSetting(name);
-			if (!setting) return undefined;
-			return optionSetting(setting, options?.[setting.option]);
-		}
+			const setting = settingByEnv(name);
+			return setting?.hosts.claude?.option ? coreValue(setting, readSetting(setting, "claude", from)) : undefined;
+		},
+		sources: report.sources,
+		warnings: report.warnings
 	};
 }

@@ -7,6 +7,7 @@ import { entryLog, hostContext } from "../core/host-session";
 import type { SavedEntry } from "../core/host-types";
 import { execKata, nodePlatform } from "../core/node-host";
 import { ID_CHAR } from "../core/refs";
+import { switchValue } from "../core/platform";
 import { WORDING } from "./codex-wording";
 import { LIMITS } from "../core/limits";
 import { mcpServers, mcpVerb, type McpServers } from "../core/mcp";
@@ -90,8 +91,8 @@ export function planChange(state: CodexState, recipient: string, plan: string | 
 // The recipient's context was reset or never existed: it holds nothing.
 export const forget = (state: CodexState, recipient: string) => { delete (state.told ??= {})[recipient]; };
 
-// Whether a spawn whose task_name names no plan item gets an item of its own (`KATA_CODEX_DELEGATES=off` leaves it untracked).
-export const trackFreeSpawns = (): boolean => process.env.KATA_CODEX_DELEGATES?.trim().toLowerCase() !== "off";
+// Whether a spawn whose task_name names no plan item gets an item of its own (`KATA_CODEX_DELEGATES=off`, `0`, `false` or `no` leaves it untracked).
+export const trackFreeSpawns = (): boolean => switchValue(process.env.KATA_CODEX_DELEGATES) !== false;
 
 // The plan phase a free-form spawn's item lands in.
 export const SPAWN_PHASE = "Codex subagents";

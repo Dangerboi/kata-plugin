@@ -8,7 +8,7 @@ import { mcpCarriesTeammate, mcpDelegateInput } from "./mcp";
 import { delegateWhere } from "./kata-toml";
 import { execKata, exportedTranscript, exportTranscriptSession, nodePlatform, sessionKey, spawnDetached, spawnEvents } from "./node-host";
 import { NO_JOB } from "./kata-cli";
-import { closeEnv, debugTo, waitAtMost } from "./platform";
+import { closeEnv, debugTo, readSetting, settingByName, waitAtMost } from "./platform";
 import { LIMITS } from "./limits";
 import path from "node:path";
 import { isUntracked, recordStore, spawnText, teammateFor } from "./delegates";
@@ -23,8 +23,9 @@ import type { DelegateOutcome, DelegateRecord } from "./delegates";
 
 const NAMESPACE = "omp";
 const BACKEND_ID = "kata";
-const EXECUTABLE = process.env.KATA_OMP_EXECUTABLE || "kata";
-const EXECUTABLE_VARS = ["KATA_OMP_EXECUTABLE"];
+const ompSetting = (name: string) => readSetting(settingByName(name)!, "omp", { variable: variable => process.env[variable] }).value as string;
+const EXECUTABLE = ompSetting("executable");
+const EXECUTABLE_VARS = settingByName("executable")!.hosts.omp!.vars!;
 // The first omp that asks a todo backend's `apply`; an older one never refuses the lead's todo calls (see `oldNotice`).
 const OMP_MINIMUM = "19.3.0";
 // The version `/kata status` reports; the package manifest's, which tests/packaging.test.ts keeps equal.
@@ -50,7 +51,7 @@ type Kind = "main" | "sub" | "none";
 const kindOf = (ctx: any): Kind => ctx?.agent?.kind === "main" ? "main" : ctx?.agent?.kind === "sub" ? "sub" : "none";
 
 export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) {
-	const debug = debugTo(process.env.KATA_OMP_DEBUG, nodePlatform.appendFile);
+	const debug = debugTo(ompSetting("debugFile"), nodePlatform.appendFile);
 	const main = (ctx: any) => kindOf(ctx) === "main";
 	const sessionKeyOf = (ctx: { cwd: string; sessionManager?: { getSessionFile?(): string | undefined } } | undefined): string | undefined => {
 		const file = ctx?.sessionManager?.getSessionFile?.();
@@ -104,7 +105,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			// omp gives no answer when it takes an aside (it keeps a queued one through Esc, but drops one it cannot queue, which rejects the send): a request counts as delivered once the aside is on the session branch (see `before_agent_start`).
 			return { spawn: spawnEvents, deliver: (text: string, done: (committed: boolean) => void) => asides.deliver(() => pi.sendUserMessage(text, { deliverAs: "aside", attribution: "agent" }), text, seen?.sessionManager?.getBranch?.()?.length ?? 0, working(), done) };
 		},
-	}, { env: name => resolved.env(name), namespace: NAMESPACE, executable: EXECUTABLE, executableVars: EXECUTABLE_VARS, debugFile: process.env.KATA_OMP_DEBUG, attentionHarness: "pi", prefetch: true,
+	}, { env: name => resolved.env(name), namespace: NAMESPACE, executable: EXECUTABLE, executableVars: EXECUTABLE_VARS, debugFile: ompSetting("debugFile"), settingsReport: () => resolved.report(), attentionHarness: "pi", prefetch: true,
 		native: true, delegateHost: { parentAgent: delegateKeys(NAMESPACE).parentAgent, status: delegateKeys(NAMESPACE).status },
 		sessionInbox: () => resolved.sessionInbox ? "omp" : undefined });
 	const taskCalls = new Map<string, TaskCall>();

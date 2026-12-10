@@ -10,7 +10,7 @@ import { delegateWhere } from "./kata-toml";
 import { DESCRIPTION, TODO_WORDING } from "./wording";
 import type { ChildParent } from "./pi-child";
 import { NO_JOB } from "./kata-cli";
-import { debugTo, switchValue, transcriptEnv, type CoreEnvName, type Platform } from "./platform";
+import { debugTo, readSetting, settingByName, settingsReport, transcriptEnv, type CoreEnvName, type Platform } from "./platform";
 import { execKata, exportTranscriptSession, nodePlatform, spawnEvents } from "./node-host";
 import { recordStore, spawnText, type DelegateRecord } from "./delegates";
 import { delegateKeys, isRecord, isSessionAddress, lastText } from "./model";
@@ -25,9 +25,8 @@ const PLUGIN_VERSION = "3.7.0";
 const DELEGATE_ENTRY = entryName(NAMESPACE, "delegate");
 const SELF = fileURLToPath(import.meta.url);
 
-// pi also reads omp's names for the executable and the debug file; KATA_PI_LIVE_INBOX has no omp fallback.
-const ENV = { executable: ["KATA_PI_EXECUTABLE", "KATA_OMP_EXECUTABLE"], debug: ["KATA_PI_DEBUG", "KATA_OMP_DEBUG"], liveInbox: "KATA_PI_LIVE_INBOX", sessionInbox: "KATA_PI_SESSION_INBOX" } as const;
-const firstSet = (names: readonly string[]) => names.map(name => process.env[name]).find(Boolean);
+// A setting as pi reads it (variables only; the executable and the debug file also take omp's names), live per access: tests and users change the environment while pi runs.
+export const piSetting = (name: string, env: Record<string, string | undefined> = process.env) => readSetting(settingByName(name)!, "pi", { variable: variable => env[variable] });
 
 // Match the native adapter's capability/scope selection, including a project
 // root boundary. Recheck at prompt time: either factory can load first.
@@ -127,7 +126,7 @@ export default async function piKata(pi: ExtensionAPI) {
 	// An inherited lead ref is not the child's assigned issue. Keep this binding
 	// isolation separate from the native adapter's session-attention ownership.
 	if (initial) instanceEnv.set("KATA_REF", undefined);
-	const debug = debugTo(firstSet(ENV.debug), nodePlatform.appendFile);
+	const debug = debugTo(String(piSetting("debugFile").value), nodePlatform.appendFile);
 	let current: DelegateRecord | undefined;
 	function savedOf(ctx: ExtensionContext): { record: DelegateRecord; marker?: PiParent } | undefined {
 		const data = (ctx.sessionManager.getBranch() as any[]).filter(e => e.type === "custom" && e.customType === DELEGATE_ENTRY && e.data?.id === ctx.sessionManager.getSessionId()).at(-1)?.data;
@@ -145,8 +144,8 @@ export default async function piKata(pi: ExtensionAPI) {
 	);
 	const { Type } = await import("typebox");
 	const piVersion = await import("@earendil-works/pi-coding-agent").then(host => host.VERSION, () => undefined);
-	const EXECUTABLE_VARS = [...ENV.executable];
-	const executable = firstSet(ENV.executable) || "kata";
+	const EXECUTABLE_VARS = settingByName("executable")!.hosts.pi!.vars!;
+	const executable = String(piSetting("executable").value);
 	// The folder of a main session that may follow the live inbox, set at session start.
 	let liveCwd: string | undefined, liveCtx: ExtensionContext | undefined;
 	// A turn is running between the end of our `before_agent_start` and `agent_end`. pi reports itself busy during a turn start's setup too, where a message is queued into the run that is starting and so cannot be judged by that same turn start.
@@ -158,7 +157,7 @@ export default async function piKata(pi: ExtensionAPI) {
 		platform,
 		get liveInbox() {
 			const cwd = liveCwd;
-			if (cwd === undefined || switchValue(process.env[ENV.liveInbox]) === false) return undefined;
+			if (cwd === undefined || piSetting("liveInbox").value === false) return undefined;
 			// pi gives no answer for a message (and no signal when it drops one, as on Esc, which clears its queues): a request counts as delivered once the message is on the session branch (see `before_agent_start`); one sent during a turn must be there by the next turn start, one sent otherwise by the turn start after its own.
 			return { spawn: spawnEvents, deliver: (text: string, done: (committed: boolean) => void) => {
 				if (nativeSupplies(cwd)) return done(false);
@@ -174,8 +173,8 @@ export default async function piKata(pi: ExtensionAPI) {
 		allowUI: ctx => ctx.hasUI === true,
 		isMain: () => role.kind !== "child",
 		delegateStore: store,
-	}, { namespace: NAMESPACE, executable, executableVars: EXECUTABLE_VARS, wording: PI_WORDING, explicitRef: () => childParent() ? undefined : explicit, debugFile: firstSet(ENV.debug), delegateHost: { alsoHeldBy: [delegateKeys("omp").subagent] },
-		sessionInbox: () => role.kind === "main" && !shared && switchValue(process.env[ENV.sessionInbox]) !== false ? "pi" : undefined });
+	}, { namespace: NAMESPACE, executable, executableVars: EXECUTABLE_VARS, wording: PI_WORDING, explicitRef: () => childParent() ? undefined : explicit, debugFile: String(piSetting("debugFile").value), settingsReport: () => settingsReport("pi", { variable: name => process.env[name] }), delegateHost: { alsoHeldBy: [delegateKeys("omp").subagent] },
+		sessionInbox: () => role.kind === "main" && !shared && piSetting("sessionInbox").value !== false ? "pi" : undefined });
 
 	let lead: Lead = { workspace: path.resolve(process.cwd()) };
 	// pi diffs the `kata_todo` section against the last one the conversation holds and appends a changed one. `placed`: the text
