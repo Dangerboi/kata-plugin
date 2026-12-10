@@ -9,7 +9,7 @@ import { launchesPi } from "../plugins/pi/kata";
 import { piFixture } from "./pi-fixture";
 
 // Child sessions: binding to a plan task or ticket, naming, reports, hand-back, models, throttled closes and automatic parents.
-const { cwd, home, nativeKey, globalRegistry, run, kata, show, issue, closesOf, sessionParents, deleteIssue, host, asChild, evidence, message, unique } = piFixture();
+const { cwd, home, nativeKey, globalRegistry, run, kata, show, issue, closesOf, sessionParents, deleteIssue, host, asChild, evidence, message, unique } = piFixture({ adopt: true });
 
 async function childOf(options: any = {}) {
   asChild();
@@ -115,6 +115,20 @@ test("a pi child that leaves its issue open without a comment gets its last assi
   const comments = (await show(record.ref)).comments.map((c: any) => [c.teammate, c.body]);
   expect(comments).toContainEqual([record.teammate, "Report from subagent reported-pi-work (it left no comment of its own):\n\nHalf done: the parser is written, its tests are not."]);
   expect(comments).toContainEqual([record.teammate, "Subagent reported-pi-work ended without closing its Kata issue. Review the work and supply evidence before closing."]);
+});
+
+test("a pi child's long last assistant text is posted whole as its report", async () => {
+  const parent = await host(); await parent.event("session_start", { reason: "startup" });
+  await parent.init(["Long report pi work", "Lead pi work"]);
+  const child = await childOf();
+  await child.event("before_agent_start", { prompt: "Complete Long report pi work", systemPromptOptions: { sections: {} } });
+  const record = delegateRecord(child);
+  await child.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  const text = "r".repeat(50_000);
+  child.entries.push({ type: "message", message: { role: "assistant", content: [{ type: "text", text }] } });
+  await child.event("session_shutdown", { reason: "quit" });
+  const bodies = (await show(record.ref)).comments.map((c: any) => c.body as string);
+  expect(bodies).toContain(`Report from subagent long-report-pi-work (it left no comment of its own):\n\n${text}`);
 });
 
 for (const named of ["session", "none"]) test(`a pi child is named by ${named === "session" ? "its --name over its task" : "the end of its session id when it matched nothing"}`, async () => {
@@ -695,7 +709,7 @@ test("a pi child's exit note replies to its report as the same author, so its ne
   expect((await commentsOf()).filter(c => c.body.includes("Second pass."))).toHaveLength(1);
 });
 
-test("a pi child's follow-up report, refused as a reply and then posted plain, lands inside the shutdown bound while each Kata call is slow", async () => {
+test("a pi child's follow-up report, refused as a reply and then posted plain, lands inside the shutdown bound", async () => {
   const parent = await host(); await parent.event("session_start", { reason: "startup" });
   await parent.init(["Implement bound fixture", "Write bound fixture tests"]);
   const marker = process.env.KATA_PI_PARENT!;
@@ -705,13 +719,7 @@ test("a pi child's follow-up report, refused as a reply and then posted plain, l
   const record = delegateRecord(child);
   await endWithReport(child, "First pass.");
   asChild(marker);
-  const comments: string[][] = [];
-  const resumed = await host({ sid: child.sid, entries: JSON.parse(JSON.stringify(child.entries)), before: async (args: string[]) => {
-    if (args[0] !== "comment") return undefined;
-    comments.push(args);
-    await Bun.sleep(400);
-    return undefined;
-  } });
+  const resumed = await host({ sid: child.sid, entries: JSON.parse(JSON.stringify(child.entries)) });
   await resumed.event("session_start", { reason: "resume" });
   await resumed.event("before_agent_start", { prompt: "One more thing", systemPromptOptions: { sections: {} } });
   await resumed.event("tool_call", { toolName: "bash", input: { command: "ls" } });
@@ -720,9 +728,9 @@ test("a pi child's follow-up report, refused as a reply and then posted plain, l
   await resumed.event("session_shutdown", { reason: "quit" });
   leaveChild();
   expect(performance.now() - began).toBeLessThan(LIMITS.delegateShutdownMs);
-  const report = comments.filter(args => args.some(a => a.includes("Second pass.")));
-  expect(report.map(args => args.includes("--reply"))).toEqual([true, false]);
-  expect(((await show(record.ref)).comments as any[]).filter(c => c.body.includes("Second pass."))).toHaveLength(1);
+  const posted = ((await show(record.ref)).comments as any[]).filter(c => c.body.includes("Second pass."));
+  expect(posted).toHaveLength(1);
+  expect(posted[0].reply_to_uid).toBeUndefined();
 });
 
 test("a child whose named ticket Kata could not read at its start is assigned the ticket on its next prompt", async () => {

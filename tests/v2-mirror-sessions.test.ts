@@ -157,7 +157,7 @@ test("with omp's queue, three rapid list changes during a slow mirror leave Kata
   const hold = holdNext(args => args[0] === "claim");
   // The fixture's `host` passes no `queuedReplace`, so this host is built on the fake directly.
   const sid = `v2-queued-${unique()}`;
-  const app = ompHost({ run: (args, opts) => run(args, opts.cwd, opts.timeout), cwd, sid, sessionFile: `${scratch}/${sid}.jsonl`, before: hold.before, queuedReplace: true,
+  const app = ompHost({ run: (args, opts) => run(args, opts.cwd, opts.timeout, undefined, opts.input), cwd, sid, sessionFile: `${scratch}/${sid}.jsonl`, before: hold.before, queuedReplace: true,
     afterEvent: clearTranscriptEnv });
   await app.event("session_start");
   const parent = await app.init([parserTask, docsTask, testsTask]);
@@ -240,7 +240,7 @@ test("a session's newest list still lands when another session's list is mirrore
   const entries: any[] = [];
   const ctxOf = (id: string) => ({ cwd, sessionManager: { getSessionId: () => id, getBranch: () => entries } });
   const core = createKataCore({ platform: nodePlatform, appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
-    exec: async (_file, args, opts) => await hold.before(args, opts) ?? run(args, opts.cwd, opts.timeout), delegateStore: memoryDelegateStore() },
+    exec: async (_file, args, opts) => await hold.before(args, opts) ?? run(args, opts.cwd, opts.timeout, undefined, opts.input), delegateStore: memoryDelegateStore() },
     { namespace: "omp", executable: kataBinary, executableVars: ["KATA_OMP_EXECUTABLE"], native: true });
   const list = (inProgress?: string) => [{ name: "Tasks", tasks: [parserTask, docsTask].map(content => ({ content, status: content === inProgress ? "in_progress" as const : "pending" as const })) }];
   const a = ctxOf(sessionA), b = ctxOf(sessionB);
@@ -261,7 +261,7 @@ test("a queued list of a session that runs after /new is diffed against that ses
   let armed = false;
   const hold = holdKata(() => armed);
   const sid = `v2-queued-new-${unique()}`;
-  const app = ompHost({ run: (args, opts) => run(args, opts.cwd, opts.timeout), cwd, sid, sessionFile: `${scratch}/${sid}.jsonl`, before: hold.before, queuedReplace: true,
+  const app = ompHost({ run: (args, opts) => run(args, opts.cwd, opts.timeout, undefined, opts.input), cwd, sid, sessionFile: `${scratch}/${sid}.jsonl`, before: hold.before, queuedReplace: true,
     afterEvent: clearTranscriptEnv });
   await app.event("session_start");
   const parent = await app.init([parserTask, docsTask]);
@@ -298,7 +298,7 @@ test("a queued list of a session that runs after /new is diffed against that ses
 });
 
 // A raw host for this file's store: omp's todo backend handed to the test.
-const rawOmpHost = (sid: string, before: (args: string[], opts: any) => any) => rawHost(sid, { run: (args, opts) => run(args, opts.cwd, opts.timeout), cwd, before });
+const rawOmpHost = (sid: string, before: (args: string[], opts: any) => any) => rawHost(sid, { run: (args, opts) => run(args, opts.cwd, opts.timeout, undefined, opts.input), cwd, before });
 const listOf = (...tasks: [string, "pending" | "in_progress" | "completed"][]) => [{ name: "Tasks", tasks: tasks.map(([content, status]) => ({ content, status })) }];
 
 test("a list captured while the session's previous mirror still runs is diffed against that mirror's snapshot, not a duplicate of a task the agent closed", async () => {
@@ -611,7 +611,7 @@ test("omp's list notice carries a queued lead notice once, and never another ses
   const entries: any[] = [];
   const ctxOf = (id: string) => ({ cwd, sessionManager: { getSessionId: () => id, getBranch: () => entries } });
   const core = createKataCore({ platform: nodePlatform, appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
-    exec: async (_file, args, opts) => run(args, opts.cwd, opts.timeout), delegateStore: memoryDelegateStore() },
+    exec: async (_file, args, opts) => run(args, opts.cwd, opts.timeout, undefined, opts.input), delegateStore: memoryDelegateStore() },
     { namespace: "omp", executable: kataBinary, executableVars: ["KATA_OMP_EXECUTABLE"], native: true });
   const phases = [{ name: "Tasks", tasks: [parserTask, docsTask].map(content => ({ content, status: "pending" as const })) }];
   const a = ctxOf(sessionA), b = ctxOf(sessionB);

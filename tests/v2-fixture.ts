@@ -17,7 +17,7 @@ export function v2Fixture() {
   function host(options: any = {}) {
     const sid = options.sid === null ? undefined : options.sid || `v2-${unique()}`;
     const app = ompHost({
-      run: (args, opts) => run(args, opts.cwd, opts.timeout, opts.env), cwd: options.cwd || cwd, sid, agent: options.agent, entries: options.entries,
+      run: (args, opts) => run(args, opts.cwd, opts.timeout, opts.env, opts.input), cwd: options.cwd || cwd, sid, agent: options.agent, entries: options.entries,
       execKata: options.execKata, sessionFile: options.sessionFile || `${scratch}/${sid}.jsonl`, header: options.header, snapshot: options.snapshot, before: options.before, ompVersion: options.ompVersion, noTranscriptPresenters: options.noTranscriptPresenters, sendMessage: options.sendMessage,
       // Keep the exported transcript pair only for tests that need it after an event.
       afterEvent: () => { if (!options.transcript) clearTranscriptEnv(); },

@@ -147,6 +147,23 @@ test("a background spawn binds at the child's first context hook, and its last a
 	expect(comments).toContain("completed without closing its Kata issue");
 });
 
+test("a background child's long last assistant text is posted whole as its report", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "pending"]));
+	const { child } = await spawn(host, id, { prompt: "Implement parser module in the background.", background: true });
+	const text = "r".repeat(50_000);
+	let system = "";
+	await finish(host, child, async (_child, prompt) => {
+		system = prompt;
+		await useTool(host, child);
+		return text;
+	});
+	await turnEnd(host, id);
+	const comments = (await commentsOf(assignmentOf(system).ref)).join("\n");
+	expect(comments).toContain(text);
+	expect(comments).not.toContain("(cut at");
+});
+
 test("the lead's next todowrite result names the finding of a subagent that settled: its ref and the handle of the comment holding its report", async () => {
 	const { host, id } = await startLead();
 	await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "pending"]));

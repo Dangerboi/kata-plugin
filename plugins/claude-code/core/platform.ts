@@ -283,4 +283,4 @@ export function closeEnv(env: Pick<Platform["env"], "get">, args: readonly strin
 export type ExecResult = { code: number; stdout: string; stderr?: string; killed?: boolean };
 // What an end checks first (see `ownedBy`): the issue it reads must still have this owner and one of these teammates.
 export type OwnerGuard = { show: string[]; owner: string; teammates: string[] };
-export type Exec = (file: string, args: string[], options: { cwd: string; timeout: number; ctx?: any; env?: Record<string, string> }) => Promise<ExecResult>;
+export type Exec = (file: string, args: string[], options: { cwd: string; timeout: number; ctx?: any; env?: Record<string, string>; input?: string }) => Promise<ExecResult>;

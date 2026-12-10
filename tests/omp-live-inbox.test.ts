@@ -13,7 +13,7 @@ const followed = (app: { answered: string[][] }) => app.answered.filter(a => a[0
 
 function host(options: { agent?: object; sessionFile?: string; before?: (args: string[]) => unknown; /** `reject`: omp drops the aside and rejects its promise (PromptDroppedError); `silent`: it neither commits nor says. */ drop?: "reject" | "silent" } = {}) {
 	const sid = `live-${unique()}`, sent: any[][] = [], answered: string[][] = [];
-	const app = ompHost({ run: async (args, opts) => { const result = await run(args, opts.cwd, opts.timeout); answered.push(args); return result; }, before: options.before, cwd, sid, sessionFile: options.sessionFile ?? `${scratch}/${sid}.jsonl`, agent: options.agent,
+	const app = ompHost({ run: async (args, opts) => { const result = await run(args, opts.cwd, opts.timeout, undefined, opts.input); answered.push(args); return result; }, before: options.before, cwd, sid, sessionFile: options.sessionFile ?? `${scratch}/${sid}.jsonl`, agent: options.agent,
 		// omp commits an aside to the branch as a user message; a dropped one (a rewind, a new session) rejects its promise with PromptDroppedError.
 		sendUserMessage: (...args) => {
 			sent.push(args);

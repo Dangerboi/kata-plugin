@@ -166,7 +166,7 @@ export default async function piKata(pi: ExtensionAPI) {
 		},
 		exec: (file, args, { ctx: _ctx, env, ...options }) => {
 			const extra = shared ? { ...Object.fromEntries([...overlay].map(([name, value]) => [name, value ?? ""])), ...env } : env;
-			return extra && Object.keys(extra).length ? execKata(file, args, { ...options, env: extra }) : pi.exec(file, args, options);
+			return (extra && Object.keys(extra).length) || options.input !== undefined ? execKata(file, args, { ...options, env: extra }) : pi.exec(file, args, options);
 		},
 		appendEntry: (...args) => pi.appendEntry(...args),
 		getSessionName: () => pi.getSessionName(),

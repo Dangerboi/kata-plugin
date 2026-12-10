@@ -86,7 +86,7 @@ test("a lead turn with no exited delegate ends within the short bound even when 
 test("a lead turn with an exited delegate waits for its slow hand back before the turn ends", async () => {
   let recent: any[] = [], slow = false, labelled = false;
   const held = holdKata(args => slow && args[0] === "label", async (args, opts) => {
-    const out = await run(args, opts.cwd, opts.timeout);
+    const out = await run(args, opts.cwd, opts.timeout, undefined, opts.input);
     labelled = out.code === 0;
     return out;
   });

@@ -15,7 +15,7 @@ const open = async (address: string, options: { live?: boolean; before?: (args: 
 	if (options.live === false) process.env.KATA_OMP_LIVE_INBOX = "0";
 	const sent: unknown[][] = [];
 	const sid = `plain-${++sessions}-${Date.now()}`;
-	const app = ompHost({ run: (args, opts) => run(args, opts.cwd, opts.timeout), cwd: outside, sid, before: options.before, sessionFile: `${scratch}/${sid}.jsonl`,
+	const app = ompHost({ run: (args, opts) => run(args, opts.cwd, opts.timeout, undefined, opts.input), cwd: outside, sid, before: options.before, sessionFile: `${scratch}/${sid}.jsonl`,
 		sendUserMessage: (...args: unknown[]) => { sent.push(args); app.ctx.sessionManager.getBranch().push({ type: "message", message: { role: "user", content: [{ type: "text", text: String(args[0]) }] } }); }, afterEvent: clearTranscriptEnv });
 	apps.push(app);
 	Object.assign(app.ctx, { hasUI: true });

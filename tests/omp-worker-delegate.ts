@@ -6,7 +6,7 @@ import { ompHost } from "./omp-host";
 
 const { binary, env, cwd, sessionFile, id, parentId, guardCommand, doneItem } = workerData as { binary: string; env: NodeJS.ProcessEnv; cwd: string; sessionFile: string; id: string; parentId: string; guardCommand?: string; doneItem?: string };
 const run = isolatedKata(binary, env, cwd);
-const child = ompHost({ cwd, sessionFile, agent: { kind: "sub", id, parentId }, run: (args, opts) => run(args, opts.cwd, opts.timeout) });
+const child = ompHost({ cwd, sessionFile, agent: { kind: "sub", id, parentId }, run: (args, opts) => run(args, opts.cwd, opts.timeout, undefined, opts.input) });
 // omp's agent loop keeps a real worker alive; the adapter's own channel is unref'd, so hold one open while the tool call waits.
 const alive = new BroadcastChannel("omp-worker-delegate:alive");
 await child.event("session_start");

@@ -303,7 +303,7 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: R
     const store = recordStore(() => records, ctx => ctx?.agent?.id ? records.get(ctx.agent.id) : undefined, record => records.set(record.id, record));
     const root = createKataCore({
       platform: nodePlatform,
-      exec: (file, args, options) => execKata(file, args, { cwd: options.cwd, timeout: options.timeout, env: options.env }),
+      exec: (file, args, options) => execKata(file, args, { cwd: options.cwd, timeout: options.timeout, env: options.env, input: options.input }),
       appendEntry: (type, data) => log.append(type, data),
       delegateStore: store,
       isMain: ctx => !ctx?.agent,

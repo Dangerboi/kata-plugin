@@ -87,7 +87,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		exec: (file, args, { ctx, ...options }) => {
 			const pair = transcriptPairOf(ctx);
 			const env = options.env ?? (pair && closeEnv(nodePlatform.env, args, pair.agent, pair.id));
-			return env ? runtime.execKata(file, args, { ...options, env }) : pi.exec(file, args, options);
+			return env || options.input !== undefined ? runtime.execKata(file, args, { ...options, env }) : pi.exec(file, args, options);
 		},
 		appendEntry: (type, data) => {
 			// A snapshot or finished-delegate entry the core writes for a session that is no longer omp's live main session would land in

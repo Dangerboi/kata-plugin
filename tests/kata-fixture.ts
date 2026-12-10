@@ -3,7 +3,6 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { assertIsolated } from "./isolation";
 import { SCRUBBED_ENV } from "../scripts/scrubbed-env";
 import { recordStore, type DelegateRecord, type DelegateStore } from "../core/delegates";
@@ -18,14 +17,20 @@ export function memoryDelegateStore(): DelegateStore & { drop(id: string): void 
     drop: id => { records.delete(id); } };
 }
 
-const exec = promisify(execFile);
 // One Kata call may take this long; the runner's per-test timeout is longer.
 export const EXEC_TIMEOUT = 5000;
 export function isolatedKata(binary: string, env: NodeJS.ProcessEnv, cwd: string) {
-  return async (args: string[], workspace = cwd, timeout = EXEC_TIMEOUT, extraEnv: NodeJS.ProcessEnv = {}) => {
+  return (args: string[], workspace = cwd, timeout = EXEC_TIMEOUT, extraEnv: NodeJS.ProcessEnv = {}, input?: string) => {
     assertIsolated(env);
-    try { return { ...await exec(binary, args, { env: { ...env, ...extraEnv }, cwd: workspace, timeout }), code: 0, killed: false }; }
-    catch (error: any) { return { stdout: error.stdout || "", stderr: error.stderr || error.message, code: error.code || 1, killed: !!error.killed }; }
+    return new Promise<{ stdout: string; stderr: string; code: any; killed: boolean }>(resolve => {
+      const child = execFile(binary, args, { env: { ...env, ...extraEnv }, cwd: workspace, timeout }, (error: any, stdout, stderr) => {
+        if (!error) return resolve({ stdout, stderr, code: 0, killed: false });
+        resolve({ stdout: error.stdout || stdout || "", stderr: error.stderr || stderr || error.message, code: error.code || 1, killed: !!error.killed });
+      });
+      // Kata reads a body from stdin: close it, or the call waits for the timeout.
+      child.stdin?.on("error", () => {});
+      child.stdin?.end(input);
+    });
   };
 }
 

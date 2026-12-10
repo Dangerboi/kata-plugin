@@ -66,6 +66,23 @@ test("a spawn that names a plan item gets that item's issue in its prompt, and i
 	expect((await commentsOf(ref)).join("\n")).toContain("The parser module is implemented and verified.");
 });
 
+test("a delegate's long report is posted whole, with its body on stdin and none in the argument list", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Please implement parser module, then verify it.", description: "Parser work" }, "agent-long-report");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-long-report", "Read", { file_path: "src/parser.ts" });
+	const text = "r".repeat(50_000);
+	await h.agentTurn("agent-long-report", text);
+	const reports = (await commentsOf(ref)).filter(body => body.startsWith("Report from subagent"));
+	expect(reports).toHaveLength(1);
+	expect(reports[0]).toContain(text);
+	expect(reports[0]).not.toContain("(cut at");
+	const posted = h.calls.filter(c => c.argv[1] === "comment" && c.argv.includes(ref) && c.argv.includes("--teammate"));
+	expect(posted.length).toBeGreaterThan(0);
+	for (const call of posted.filter(c => c.init.stdin?.startsWith("Report from subagent"))) expect(call.argv).not.toContain("--body");
+	expect(posted.some(c => c.argv.includes("--body-stdin") && c.init.stdin?.includes(text))).toBe(true);
+});
+
 test("the lead's next todo result names the finding of a subagent that settled; the subagent's own todo result never does", async () => {
 	const h = await started();
 	const spawned = await h.spawn({ prompt: "Please implement parser module, then verify it.", description: "Parser work" }, "agent-finding");
@@ -1246,13 +1263,13 @@ test("a held report trimmed to make room for the next turn's report carries the 
 	const { ref } = assignmentOf(tagged(spawned.prompt));
 	await h.agentCall("agent-held-cut", "Read");
 	failFor = ref;
-	await h.agentTurn("agent-held-cut", `FIRST ${"a".repeat(3500)}`);
+	await h.agentTurn("agent-held-cut", `FIRST ${"a".repeat(100_000)}`);
 	await h.turnStart("agent-held-cut");
 	failFor = "";
-	const second = `SECOND ${"b".repeat(3000)}`;
+	const second = `SECOND ${"b".repeat(90_000)}`;
 	await h.agentTurn("agent-held-cut", second);
 	const comments = (await commentsOf(ref)).join("\n");
-	expect(comments).toContain("(cut at 4000 characters)");
+	expect(comments).toContain("(cut at 160000 characters)");
 	expect(comments).toContain(second);
 	expect(comments).toContain("FIRST");
 }, 30_000);

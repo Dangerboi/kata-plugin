@@ -304,7 +304,7 @@ function claudeHost(options: {
 				if (answered !== undefined) return answered;
 				return new Promise((resolve, reject) => {
 					calls.push({ argv, init });
-					execFile(
+					const child = execFile(
 						argv[0]!,
 						argv.slice(1),
 						{ cwd: init.cwd, env: { ...process.env, ...(env.HOME ? { HOME: env.HOME } : {}), ...init.env }, timeout: init.timeoutMs, killSignal: "SIGKILL" },
@@ -314,6 +314,8 @@ function claudeHost(options: {
 							reject(error);
 						}
 					);
+					child.stdin?.on("error", () => {});
+					child.stdin?.end(init.stdin ?? "");
 				});
 			}
 		}

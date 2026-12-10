@@ -65,15 +65,20 @@ export function exportedTranscript(): { agent: string; id: string } | undefined 
 
 // Runs Kata without a shell, for an adapter whose host cannot put an environment on the call. Like pi.exec, a non-zero exit
 // or any spawn failure other than a missing executable is a result, a timeout or abort reports `killed`, and ENOENT rejects.
-export function execKata(file: string, args: string[], options: { cwd: string; timeout: number; env?: Record<string, string> }): Promise<Required<ExecResult>> {
+export function execKata(file: string, args: string[], options: { cwd: string; timeout: number; env?: Record<string, string>; input?: string }): Promise<Required<ExecResult>> {
 	return new Promise((resolve, reject) => {
-		execFile(file, args, { cwd: options.cwd, timeout: options.timeout, killSignal: "SIGKILL", maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...options.env } },
+		const child = execFile(file, args, { cwd: options.cwd, timeout: options.timeout, killSignal: "SIGKILL", maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...options.env } },
 			(error, stdout, stderr) => {
 				if (!error) return resolve({ code: 0, stdout, stderr, killed: false });
 				const failure = error as NodeJS.ErrnoException & { killed?: boolean };
 				if (failure.code === "ENOENT") return reject(error);
 				resolve({ code: typeof failure.code === "number" ? failure.code : 1, stdout, stderr, killed: failure.name === "AbortError" || !!failure.killed });
 			});
+		if (options.input !== undefined) {
+			// A Kata that exits before reading its stdin must not crash the host: its exit code reports the failure.
+			child.stdin?.on("error", () => {});
+			child.stdin?.end(options.input);
+		}
 	});
 }
 
