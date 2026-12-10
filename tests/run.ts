@@ -34,20 +34,34 @@ mkdirSync(env.HOME);
 // calls start inherit it as well. A value already set is kept.
 env.GOMAXPROCS ??= "1";
 // Parallel workers each get their own Kata home beside the run's KATA_HOME, so no two processes share a store.
-// The default takes what the machine can give now: its CPUs less those busy (the 1-minute load), but at least a quarter
-// of them so a loaded machine still runs in parallel, and no more workers than its available memory holds at
-// WORKER_BYTES each (a `bun test` and its Kata daemon peak near 250 MB; host subprocesses add to some files). CI runners
-// (2 to 4 CPUs) and a shared developer machine get fewer; a large idle one gets one per CPU. On 12 CPUs, with the file
-// order of 2026-11-30, the suite took 136 s with 8 workers and 122 s with 12; with the order below, 85 s with 12.
-// KATA_TEST_JOBS overrides it.
+// The default takes what the machine can give now: the CPUs this process may use less those busy over the half second
+// before the run (a load average would still count a check that just ended, such as the gate's suite before its
+// compat-min), but at least a quarter of them and two, so a loaded machine still runs in parallel. On Linux it also
+// takes no more workers than the available memory holds at WORKER_BYTES each (a `bun test` and its Kata daemon measured
+// about 210 MB; host subprocesses add to some files), within a cgroup's memory limit; elsewhere no figure is reliable
+// (macOS reports only its few free pages), so memory sets no bound. CI runners (2 to 4 CPUs) and a shared developer
+// machine get fewer workers; a large idle one gets one per CPU: on 32 idle CPUs the suite took 161 s with 32 workers
+// and 214 s with 12 (2026-12-10). KATA_TEST_JOBS overrides it.
 const WORKER_BYTES = 512 * 1024 * 1024;
-const availableMemory = () => {
-  // MemAvailable counts the page cache the kernel can drop; os.freemem() (MemFree) does not, and reads low on a busy host.
-  try { const kb = /^MemAvailable:\s+(\d+) kB$/m.exec(readFileSync("/proc/meminfo", "utf8"))?.[1]; if (kb) return Number(kb) * 1024; } catch { /* not Linux */ }
-  return os.freemem();
-};
+const readText = (file: string) => { try { return readFileSync(file, "utf8"); } catch { return undefined; } };
+function availableMemory(): number {
+  // MemAvailable counts the page cache the kernel can drop; MemFree does not, and reads low on a busy host.
+  const kb = /^MemAvailable:\s+(\d+) kB$/m.exec(readText("/proc/meminfo") ?? "")?.[1];
+  if (!kb) return Infinity;
+  // A cgroup v2 limit (a container, a systemd slice) caps what this process tree may use, whatever the host has free.
+  const max = Number(readText("/sys/fs/cgroup/memory.max")), used = Number(readText("/sys/fs/cgroup/memory.current"));
+  return Math.min(Number(kb) * 1024, Number.isFinite(max) && Number.isFinite(used) ? max - used : Infinity);
+}
+// The share of the host's CPU time spent busy over `ms`, from two readings of every CPU's counters.
+function busyShare(ms: number): number {
+  const sum = () => os.cpus().reduce((acc, cpu) => { const t = cpu.times; acc.idle += t.idle; acc.all += t.user + t.nice + t.sys + t.irq + t.idle; return acc; }, { idle: 0, all: 0 });
+  const before = sum();
+  Bun.sleepSync(ms);
+  const after = sum(), all = after.all - before.all;
+  return all > 0 ? 1 - (after.idle - before.idle) / all : 0;
+}
 const cpus = os.availableParallelism();
-const idleCpus = Math.max(Math.ceil(cpus / 4), cpus - Math.round(os.loadavg()[0]));
+const idleCpus = Math.max(Math.min(cpus, 2), Math.ceil(cpus / 4), cpus - Math.round(busyShare(500) * os.cpus().length));
 const DEFAULT_JOBS = Math.max(1, Math.min(idleCpus, Math.floor(availableMemory() / WORKER_BYTES)));
 const JOBS = Math.max(1, Math.floor(Number(process.env.KATA_TEST_JOBS ?? DEFAULT_JOBS)) || DEFAULT_JOBS);
 for (const key of SCRUBBED_ENV) delete env[key];
