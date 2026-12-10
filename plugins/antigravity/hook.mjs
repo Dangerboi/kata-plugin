@@ -3857,6 +3857,8 @@ ${newer}` : r.held;
   }
   async function returnAfterClose(job, r, ref, cwd) {
     const closed = (await env.kata.show(job, ref, cwd)).issue;
+    if (closed.status === "closed")
+      env.patchItem(ref, closed);
     if (closed.status === "closed" && holding(r, closed))
       await returnExited(job, r, ref, cwd, closed);
   }
