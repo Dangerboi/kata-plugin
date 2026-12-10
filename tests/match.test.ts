@@ -131,6 +131,24 @@ test(".kata.toml's project name is trimmed, and a basic string's escapes are dec
   expect(read('"\\ufeffkata"')).toBeUndefined();
 });
 
+test(".kata.toml's legacy identity names the project when the name is missing or blank", () => {
+  const read = (lines: string) => projectOfToml(`version = 1\n[project]\n${lines}\n`);
+  expect(read('identity = "github.com/x/kata"')).toBe("kata");
+  expect(read('identity = "git@github.com:kata"')).toBe("kata");
+  expect(read('identity = "kata"')).toBe("kata");
+  expect(read("identity = 'github.com/x/kata'")).toBe("kata");
+  expect(read('name = ""\nidentity = "github.com/x/kata"')).toBe("kata");
+  expect(read('name = "  "\nidentity = "github.com/x/kata"')).toBe("kata");
+  expect(read('name = "own"\nidentity = "github.com/x/kata"')).toBe("own");
+  expect(read('identity = " github.com/x/kata\\t"')).toBe("kata");
+  expect(read('identity = "github.com/x/ kata"')).toBe(" kata");
+  expect(read('identity = "github.com/x/kata/"')).toBeUndefined();
+  expect(read('name = "bad\\q"\nidentity = "github.com/x/kata"')).toBeUndefined();
+  expect(read('name = kata\nidentity = "github.com/x/kata"')).toBeUndefined();
+  expect(read('name = "own"\nidentity = github.com')).toBeUndefined();
+  expect(projectOfToml('[project]\nidentity = "github.com/x/kata"\n')).toBeUndefined();
+});
+
 test("a task marker does not read a ref inside a longer non-ASCII project name", () => {
   expect(taskPosition("task: ükata#abcd", "kata#abcd")).toBe(false);
   expect(taskPosition("task: ükata#abcd", "ükata#abcd")).toBe(true);
