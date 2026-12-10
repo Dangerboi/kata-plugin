@@ -21,7 +21,8 @@ const { cwd, show, kata, sessionParents, commentsOf, binary } = store;
 // The adapter's executable: the real binary, behind a wrapper that records every call.
 const calls = path.join(store.scratch, "dsh-calls.log");
 const wrapper = path.join(store.scratch, "dsh-kata.sh");
-writeFileSync(wrapper, `#!/bin/bash\necho "$@" >> "${calls}"\nexec "${binary}" "$@"\n`);
+const down = path.join(store.scratch, "dsh-down");
+writeFileSync(wrapper, `#!/bin/bash\necho "$@" >> "${calls}"\nif [ -e "${down}" ]; then echo "kata is down" >&2; exit 1; fi\nexec "${binary}" "$@"\n`);
 chmodSync(wrapper, 0o755);
 const kataCalls = () => (existsSync(calls) ? readFileSync(calls, "utf8").split("\n").filter(Boolean) : []);
 
@@ -266,6 +267,31 @@ test("the plan is written to Kata after the tool body ran, and the result names 
 	const { parent, children } = await planOf(id);
 	expect(children.map((c: any) => c.title)).toEqual(["Written after"]);
 	expect(run.text).toContain(qref(parent));
+});
+
+test("a list Kata cannot be reached for after the tool stored it says so and leaves no parent", async () => {
+	const { host, id } = await startLead();
+	const run = await host.callTool(id, "todo_write", todos(["Lost write", "pending"]), async args => {
+		writeFileSync(down, "");
+		return { value: { todos: args.todos }, text: "Updated todo list: 1 items." };
+	});
+	rmSync(down, { force: true });
+	expect(run.text).toContain("dsh stored this list, but Kata did not apply all of it");
+	expect(run.text).toContain("kata is down");
+	expect(await sessionParents("dsh", id, true)).toEqual([]);
+});
+
+test("a list whose plan changed between the check and the write says Kata did not apply all of it", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["First", "pending"]));
+	const [first] = (await planOf(id)).children;
+	const run = await host.callTool(id, "todo_write", todos(["First", "pending"], ["Second", "pending"]), async args => {
+		await kata(["meta", "set", qref(first), "todo.status", "in_progress", "--json"]);
+		return { value: { todos: args.todos }, text: "Updated todo list: 2 items." };
+	});
+	expect(run.text).toContain("dsh stored this list, but Kata did not apply all of it");
+	expect(run.text).toContain(`"First" is already started in Kata`);
+	expect(run.text).not.toContain("the plan changed since the check");
 });
 
 test("with Kata out of reach the list goes into a session-local plan, and nothing can be completed", async () => {

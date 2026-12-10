@@ -354,7 +354,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 			let written;
 			try { written = await gate(planner, items); }
 			catch (error) { return `Kata did not take this list into the plan (${error instanceof Error ? error.message : String(error)}), though dsh stored it. The next todo_write reconciles it.`; }
-			if ("refusal" in written) return `dsh stored this list, but Kata did not apply it: the plan changed since the check. ${written.refusal}`;
+			if ("refusal" in written) return `dsh stored this list, but Kata did not apply all of it: ${written.refusal}`;
 			// The call's result carries the plan the lead holds: the next step does not send it again.
 			if (role.kind === "lead") planTold.add(lead.id);
 			return written.text || undefined;
@@ -400,8 +400,8 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		return { ...decision, content: [...(decision.content ?? result.content), { type: "text", text }] };
 	});
 
-	// Every outcome of a tool call, including one dsh refused or cancelled before it ran (dsh runs `tools/post-execute` for it with `isError`, which
-	// writes nothing to Kata): what the plugin kept for the call is released.
+	// Every outcome of a tool call, including one dsh refused before it ran (dsh runs `tools/post-execute` for a refusal with `isError`, which
+	// writes nothing to Kata) and one cancelled at the start of its preparation (a final result that skips `tools/post-execute`): what the plugin kept for the call is released.
 	ctx.on("tools/result", exec => {
 		spawns.delete(exec.callId);
 		const role = roleOf(exec.agent?.id);
