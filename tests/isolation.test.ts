@@ -1,10 +1,10 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { CORE_ENV, TRANSCRIPT_ENV } from "../core/platform";
-import { cleanEnv } from "../scripts/smoke-lib";
+import { claudeEnv, cleanEnv, linkClaudeCredentials, teardown } from "../scripts/smoke-lib";
 import { SCRUBBED_ENV } from "../scripts/scrubbed-env";
 import { assertIsolated, FIXTURE_ACTORS, FIXTURE_PROJECT, ROOT_MARKER, snapshot, assertUnchanged } from "./isolation";
 assertIsolated();
@@ -115,4 +115,62 @@ test("the smoke runners drop every scrubbed variable and KATA_HOME a developer's
   } finally {
     for (const [name, value] of saved) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
   }
+});
+
+test("the Claude smoke environment is a throwaway home with no outer Claude session in it", () => {
+  const names = ["CLAUDE_CODE_FOO", "CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "KEEP_ME"];
+  const saved = names.map(name => [name, process.env[name]] as const);
+  try {
+    for (const name of names) process.env[name] = "x";
+    const env = claudeEnv("/scratch/home");
+    expect(env.HOME).toBe("/scratch/home");
+    expect(env.XDG_CONFIG_HOME).toBe("/scratch/home/config");
+    for (const name of ["CLAUDE_CODE_FOO", "CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT", "CLAUDE_CONFIG_DIR"]) expect(env[name], name).toBeUndefined();
+    expect(env.KEEP_ME).toBe("x");
+  } finally {
+    for (const [name, value] of saved) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
+  }
+});
+
+test("linking the Claude login links only the credential file, never with an API key, and the teardown removes it", () => {
+  const real = scratch("claude-real-"), home = scratch("claude-home-");
+  mkdirSync(path.join(real, ".claude"));
+  writeFileSync(path.join(real, ".claude/.credentials.json"), "{}");
+  linkClaudeCredentials(home, { realHome: real, platform: "linux", apiKey: "sk" });
+  expect(readdirSync(home)).toEqual([]);
+  linkClaudeCredentials(home, { realHome: real, platform: "linux", apiKey: undefined });
+  expect(readdirSync(path.join(home, ".claude"))).toEqual([".credentials.json"]);
+  expect(lstatSync(path.join(home, ".claude/.credentials.json")).isSymbolicLink()).toBe(true);
+  teardown();
+  expect(readdirSync(path.join(home, ".claude"))).toEqual([]);
+  expect(existsSync(path.join(real, ".claude/.credentials.json"))).toBe(true);
+});
+
+test("the Claude login is read from CLAUDE_CONFIG_DIR when set, and a rotated OAuth block is merged back without touching other keys", () => {
+  const real = scratch("claude-cfg-"), home = scratch("claude-home2-");
+  const creds = path.join(real, ".credentials.json");
+  writeFileSync(creds, JSON.stringify({ claudeAiOauth: { accessToken: "a", expiresAt: 1 }, other: "keep" }), { mode: 0o600 });
+  linkClaudeCredentials(home, { realHome: "/nonexistent", platform: "linux", apiKey: undefined, configDir: real });
+  const link = path.join(home, ".claude/.credentials.json");
+  expect(readlinkSync(link)).toBe(creds);
+  // Claude Code refreshes by renaming a new file over the link.
+  writeFileSync(link + ".tmp", JSON.stringify({ claudeAiOauth: { accessToken: "b", expiresAt: 2 }, other: "scratch" }));
+  renameSync(link + ".tmp", link);
+  teardown();
+  expect(JSON.parse(readFileSync(creds, "utf8"))).toEqual({ claudeAiOauth: { accessToken: "b", expiresAt: 2 }, other: "keep" });
+  expect(statSync(creds).mode & 0o777).toBe(0o600);
+  expect(existsSync(link)).toBe(false);
+});
+
+test("a scratch login that expires no later than the real one is not copied back", () => {
+  const real = scratch("claude-cfg2-"), home = scratch("claude-home3-");
+  const creds = path.join(real, ".credentials.json");
+  const original = JSON.stringify({ claudeAiOauth: { accessToken: "a", expiresAt: 5 } });
+  writeFileSync(creds, original);
+  linkClaudeCredentials(home, { realHome: "/nonexistent", platform: "linux", apiKey: undefined, configDir: real });
+  const link = path.join(home, ".claude/.credentials.json");
+  writeFileSync(link + ".tmp", JSON.stringify({ claudeAiOauth: { accessToken: "old", expiresAt: 3 } }));
+  renameSync(link + ".tmp", link);
+  teardown();
+  expect(readFileSync(creds, "utf8")).toBe(original);
 });

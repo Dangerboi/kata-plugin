@@ -11,7 +11,10 @@
       "name": "kata-cc",
       "description": "Kata work tracking for Claude Code: a Kata-backed todo tool, delegate tracking, a plan band and a live inbox",
       "version": "3.6.0",
-      "source": "./plugins/claude-code"
+      "homepage": "https://github.com/Dangerboi/kata-plugin/blob/main/docs/reference/claude-code.md",
+      "repository": "https://github.com/Dangerboi/kata-plugin",
+      "keywords": ["kata", "issues", "todo", "tasks", "subagents", "planning"],
+      "source": { "source": "git-subdir", "url": "Dangerboi/kata-plugin", "path": "plugins/claude-code", "ref": "release/claude-code" }
     },
     {
       "name": "kata-codex",

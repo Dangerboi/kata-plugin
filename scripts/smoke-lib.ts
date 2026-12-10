@@ -1,7 +1,7 @@
 // omp loads the scenario file, and so this module, inside its own process: nothing here may read argv or install a handler at load.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -93,6 +93,45 @@ export const syntheticHome = (dir: string) => ({
 	HOME: dir,
 	XDG_CONFIG_HOME: path.join(dir, "config"), XDG_DATA_HOME: path.join(dir, "data"), XDG_CACHE_HOME: path.join(dir, "cache"), XDG_STATE_HOME: path.join(dir, "state"),
 });
+
+/** The variables an outer Claude Code session exports to its children. `CLAUDE_CONFIG_DIR` and `XDG_*` go with `FOREIGN_AGENT_ENV`. */
+export const CLAUDE_SESSION_ENV = /^(CLAUDE_CODE_.*|CLAUDECODE|CLAUDE_PID|CLAUDE_EFFORT)$/;
+/** The environment of a Claude smoke: no outer Claude session, no caller HOME or CLAUDE_CONFIG_DIR (Claude Code then uses `<home>/.claude`), and no auto-update into the throwaway home. */
+export const claudeEnv = (home: string): NodeJS.ProcessEnv => ({
+	...cleanEnv(new RegExp(`${FOREIGN_AGENT_ENV.source}|${CLAUDE_SESSION_ENV.source}`)),
+	...syntheticHome(home),
+	DISABLE_AUTOUPDATER: "1",
+});
+/**
+ * Lets the developer's Claude login work under the throwaway `home` by linking only the credential store: nothing when
+ * ANTHROPIC_API_KEY is set, `Library/Keychains` on macOS, `.claude/.credentials.json` elsewhere. The teardown removes the link.
+ * Linux only: the credential file is read from CLAUDE_CONFIG_DIR when set. (macOS keeps the login in the keychain, keyed by
+ * config dir, so a link to `Library/Keychains` is the best this does there.) A token Claude Code rotates by atomic rename
+ * replaces the link inside the throwaway home; the teardown writes its `claudeAiOauth` block into the real file when its
+ * `expiresAt` is later, keeping the real file's other keys, so the rotated refresh token is not lost.
+ */
+function keepRotatedLogin(scratch: string, real: string) {
+	try {
+		const next = JSON.parse(readFileSync(scratch, "utf8")), current = JSON.parse(readFileSync(real, "utf8"));
+		if (!(next.claudeAiOauth?.expiresAt > current.claudeAiOauth?.expiresAt)) return;
+		// Only the OAuth block moves; every other key of the real file stays, as does its mode.
+		writeFileSync(real, `${JSON.stringify({ ...current, claudeAiOauth: next.claudeAiOauth })}\n`, { mode: 0o600 });
+	} catch (error) { console.error(`teardown: the rotated Claude login was not copied back: ${String(error)}`); }
+}
+export function linkClaudeCredentials(home: string, { realHome = os.homedir(), platform = process.platform, apiKey = process.env.ANTHROPIC_API_KEY, configDir = process.env.CLAUDE_CONFIG_DIR } = {}) {
+	if (apiKey) return;
+	const [from, to] = platform === "darwin"
+		? [path.join(realHome, "Library/Keychains"), path.join(home, "Library/Keychains")]
+		: [path.join(configDir || path.join(realHome, ".claude"), ".credentials.json"), path.join(home, ".claude/.credentials.json")];
+	if (!existsSync(from)) return;
+	mkdirSync(path.dirname(to), { recursive: true });
+	symlinkSync(from, to);
+	defer(() => {
+		// A token Claude Code rotated by atomic rename replaced the link with a regular file: carry its OAuth block over, or the real refresh token is lost.
+		if (lstatSync(to, { throwIfNoEntry: false })?.isFile()) keepRotatedLogin(to, from);
+		rmSync(to, { force: true });
+	});
+}
 
 export async function waitFor(condition: () => boolean | Promise<boolean>, ms: number, step = 100): Promise<boolean> {
 	for (const end = Date.now() + ms; !(await condition());) {

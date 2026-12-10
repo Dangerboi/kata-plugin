@@ -1,0 +1,197 @@
+# Releases kata-cc. On a claude-code-v<version> tag: checks that every place naming the version agrees and that the
+# plugin passes Claude Code's own checks, drafts the GitHub release from the changelog section, adds a commit holding only
+# plugins/claude-code of the tag to release/claude-code (the branch the marketplace's kata-cc entry installs from), then
+# publishes the release.
+# The branch holds plugin-only commits and no workflow file, so GITHUB_TOKEN can always move it. It never moves to a
+# prerelease, and never to a lower or equal version. Roll it back by hand (docs/development.md, Releases).
+name: Release Claude Code plugin
+
+on:
+  push:
+    tags: ["claude-code-v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to run again (for example claude-code-v3.7.0)
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: release-claude-code-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.versions.outputs.version }}
+      sha: ${{ steps.versions.outputs.sha }}
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      # The tested Claude Code in docs/how-to/install.md (Compatibility).
+      CLAUDE_CODE_VERSION: "2.1.337"
+      DISABLE_AUTOUPDATER: "1"
+      DISABLE_UPDATES: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The changelog script comes from the commit the workflow runs at, so a re-run of an older tag works.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          sparse-checkout: scripts/changelog-section.awk
+          sparse-checkout-cone-mode: false
+          path: .workflow
+          persist-credentials: false
+
+      - name: Check the tag's commit is on main
+        run: |
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::$TAG points at $(git rev-parse --short HEAD), which is not on main; nothing is released."
+            exit 1
+          fi
+
+      - name: Check the tag, manifests, PLUGIN_VERSION and changelog name one version
+        id: versions
+        run: |
+          version="${TAG#claude-code-v}"
+          if [[ "$TAG" != claude-code-v* || ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::$TAG is not claude-code-v<version>."; exit 1
+          fi
+          failed=0
+          check() { if [ "$2" != "$version" ]; then echo "::error::$1 says '$2'; the tag says $version."; failed=1; fi; }
+          check "plugins/claude-code/.claude-plugin/plugin.json" "$(jq -r .version plugins/claude-code/.claude-plugin/plugin.json)"
+          check "the kata-cc entry of .claude-plugin/marketplace.json" "$(jq -r '.plugins[] | select(.name == "kata-cc") | .version' .claude-plugin/marketplace.json)"
+          check "PLUGIN_VERSION in plugins/claude-code/hooks/settings.ts" "$(sed -nE 's/^export const PLUGIN_VERSION = "([^"]+)";$/\1/p' plugins/claude-code/hooks/settings.ts)"
+          check "the newest release heading of plugins/claude-code/CHANGELOG.md" "$(sed -nE 's/^## \[([0-9][^]]*)\].*/\1/p' plugins/claude-code/CHANGELOG.md | head -n1)"
+          [ "$failed" = 0 ] || exit 1
+          awk -v v="$version" -f .workflow/scripts/changelog-section.awk plugins/claude-code/CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then
+            echo "::error::The [$version] section of plugins/claude-code/CHANGELOG.md is empty."; exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Install Bun
+        uses: ./.github/actions/setup-kata
+        with:
+          kata-version: none
+
+      - name: Install dependencies
+        run: bun install --ignore-scripts --frozen-lockfile
+
+      - name: Check the vendored copies match core
+        run: bun run check:plugins
+
+      - name: Isolate homes
+        run: |
+          isolated=$(mktemp -d "$RUNNER_TEMP/claude.XXXXXX")
+          mkdir -p "$isolated"/{home,claude}
+          { echo "HOME=$isolated/home"; echo "CLAUDE_CONFIG_DIR=$isolated/claude"; } >> "$GITHUB_ENV"
+
+      - name: Install the tested Claude Code
+        run: |
+          npm install --global --prefix "$RUNNER_TEMP/claude-code" "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
+          echo "$RUNNER_TEMP/claude-code/bin" >> "$GITHUB_PATH"
+
+      - name: Validate and test the plugin in Claude Code
+        run: |
+          claude --version
+          [ "$(claude --version)" = "$CLAUDE_CODE_VERSION (Claude Code)" ]
+          bun run validate:claude
+          bun run test:claude
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      VERSION: ${{ needs.verify.outputs.version }}
+      SHA: ${{ needs.verify.outputs.sha }}
+      BRANCH: release/claude-code
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+          persist-credentials: false
+
+      # The changelog script comes from the commit the workflow runs at, so a re-run of an older tag works.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          sparse-checkout: scripts/changelog-section.awk
+          sparse-checkout-cone-mode: false
+          path: .workflow
+          persist-credentials: false
+
+      - name: Draft the GitHub release from the changelog section
+        id: release
+        run: |
+          set -o pipefail
+          # A lookup by tag does not find drafts, so list every release and keep the draft flag of this tag's (gh filters, so no reader closes the pipe early).
+          state=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | select(.tag_name == env.TAG) | .draft')
+          state=${state%%$'\n'*}
+          case "$state" in
+            false) echo "::notice::$TAG already has a published release."; echo "publish=false" >> "$GITHUB_OUTPUT"; exit 0 ;;
+            true) echo "::notice::$TAG already has a draft release; it is published after the branch moves." ;;
+            *)
+              awk -v v="$VERSION" -f .workflow/scripts/changelog-section.awk plugins/claude-code/CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+              flags=(--draft --verify-tag); [[ "$VERSION" == *-* ]] && flags+=(--prerelease)
+              gh release create "$TAG" "${flags[@]}" --title "kata-cc $VERSION" --notes-file "$RUNNER_TEMP/notes.md" ;;
+          esac
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+
+      - name: Add the plugin folder of the tag to release/claude-code
+        run: |
+          set -o pipefail
+          if [[ "$VERSION" == *-* ]]; then echo "::notice::$VERSION is a prerelease; $BRANCH holds releases only."; exit 0; fi
+          # Fail closed: only a confirmed 404 counts as "no branch yet".
+          set +e
+          out=$(gh api "repos/$GH_REPO/git/ref/heads/$BRANCH" --jq .object.sha 2>&1)
+          status=$?
+          set -e
+          tip=""; current=""
+          if [ "$status" -eq 0 ]; then
+            tip="$out"
+            current=$(gh api -H "Accept: application/vnd.github.raw+json" "repos/$GH_REPO/contents/plugins/claude-code/.claude-plugin/plugin.json?ref=$tip" | jq -r .version)
+            if [ -z "$current" ] || [ "$current" = null ]; then echo "::error::$BRANCH at $tip has no plugin version; not moving it."; exit 1; fi
+          elif ! grep -q "HTTP 404" <<< "$out"; then echo "::error::Could not read $BRANCH: $out"; exit 1; fi
+          if [ -n "$current" ] && [ "$(printf '%s\n%s\n' "$current" "$VERSION" | sort -V | tail -n1)" != "$VERSION" -o "$current" = "$VERSION" ]; then
+            echo "::notice::$BRANCH holds $current; not moving it to $VERSION."; exit 0
+          fi
+          # A commit whose tree holds only plugins/claude-code of the tag, on top of the branch's tip.
+          sub=$(git rev-parse HEAD:plugins/claude-code)
+          t1=$(jq -n --arg sub "$sub" '{tree: [{path: "claude-code", mode: "040000", type: "tree", sha: $sub}]}' | gh api -X POST "repos/$GH_REPO/git/trees" --input - --jq .sha)
+          top=$(jq -n --arg t1 "$t1" '{tree: [{path: "plugins", mode: "040000", type: "tree", sha: $t1}]}' | gh api -X POST "repos/$GH_REPO/git/trees" --input - --jq .sha)
+          commit=$(jq -n --arg msg "kata-cc $VERSION (plugins/claude-code of $TAG, $SHA)" --arg tree "$top" --arg tip "$tip" '{message: $msg, tree: $tree, parents: ($tip | if . == "" then [] else [.] end)}' | gh api -X POST "repos/$GH_REPO/git/commits" --input - --jq .sha)
+          if [ -n "$tip" ]; then
+            # force=false: GitHub refuses anything but a fast-forward.
+            if ! out=$(gh api -X PATCH "repos/$GH_REPO/git/refs/heads/$BRANCH" -f sha="$commit" -F force=false 2>&1); then
+              echo "::error::Could not move $BRANCH to $commit: $out"
+              echo "::error::If $BRANCH changed since it was read, re-run the workflow; otherwise see the answer above."
+              exit 1
+            fi
+          elif ! out=$(gh api -X POST "repos/$GH_REPO/git/refs" -f ref="refs/heads/$BRANCH" -f sha="$commit" 2>&1); then
+            echo "::error::Could not create $BRANCH at $commit: $out"; exit 1
+          fi
+          echo "::notice::$BRANCH now holds $VERSION as $commit."
+
+      - name: Publish the release
+        if: steps.release.outputs.publish == 'true'
+        run: gh release edit "$TAG" --draft=false

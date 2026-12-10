@@ -6,8 +6,11 @@
 // THIS RUN IS PAID. Claude Code has no scripted model provider, so a real model does the work: it needs a Claude Code
 // login (`claude auth login`; a subscription is billed as usage, an API key by the token) and spends a few cents on haiku.
 // Run it before a release and after each Claude Code release; never from CI. The Kata store is a throwaway one (a fresh
-// KATA_HOME, in a fresh Git folder), but Claude Code itself runs with your own config directory and its login, so it may
-// update that directory as in any run. The mod loads from this checkout with `--plugin-dir`; it is not installed.
+// KATA_HOME, in a fresh Git folder). Claude Code runs under a throwaway HOME: your settings, hooks, installed plugins and
+// projects are never read or written. Only your login's credential store is linked in (an ANTHROPIC_API_KEY in the
+// environment is used instead when set); a token Claude Code rotates during the run is copied back at teardown.
+// Every CLAUDE_CODE_* variable is dropped, CLAUDE_CODE_OAUTH_TOKEN and the Bedrock or Vertex switches included, so a login
+// through those reports "needs a login". The mod loads from this checkout with `--plugin-dir`; it is not installed.
 // Model behaviour can fail a run that the plugin did right, so a failure prints the store to tell the two apart.
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -15,7 +18,7 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { ownComment } from "../core/delegates";
 import {
-	cleanEnv,
+	claudeEnv,
 	closeCount,
 	closeEvent,
 	closeEvidence,
@@ -26,6 +29,7 @@ import {
 	eventsOf,
 	kataProject,
 	labelled,
+	linkClaudeCredentials,
 	lastLines,
 	option,
 	report,
@@ -50,20 +54,23 @@ const WRITE = "Write notes",
 	BUILD = "Await build",
 	SHELL = "Shell close";
 
-const login = spawnSync("claude", ["auth", "status"], { encoding: "utf8", timeout: 30_000 });
+const tmp = scratchRoot("claude-kata-smoke-");
+const work = path.join(tmp, "repo"),
+	kataHome = path.join(tmp, "kata");
+const home = path.join(tmp, "home");
+mkdirSync(work);
+mkdirSync(kataHome);
+mkdirSync(home);
+// No outer Claude Code session or config in the environment, and a throwaway HOME with only the login linked in.
+const env: NodeJS.ProcessEnv = { ...claudeEnv(home), KATA_HOME: kataHome, KATA_CLOSE_TRANSCRIPT_ENABLED: "true" };
+linkClaudeCredentials(home);
+const login = spawnSync("claude", ["auth", "status"], { env, encoding: "utf8", timeout: 30_000 });
 if (login.status !== 0 || !/"loggedIn":\s*true/.test(login.stdout)) {
+	teardown();
 	console.error("smoke:claude needs a Claude Code login (`claude auth login`). The run is paid.");
 	process.exit(2);
 }
 console.log(`smoke:claude is a paid run: one headless claude -p on ${model}.`);
-
-const tmp = scratchRoot("claude-kata-smoke-");
-const work = path.join(tmp, "repo"),
-	kataHome = path.join(tmp, "kata");
-mkdirSync(work);
-mkdirSync(kataHome);
-// Also drop the session id of an outer Claude Code: a smoke started from inside a session must not inherit its identity.
-const env: NodeJS.ProcessEnv = { ...cleanEnv(/^CLAUDE_CODE_SESSION_ID$/), KATA_HOME: kataHome, KATA_CLOSE_TRANSCRIPT_ENABLED: "true" };
 const sessionId = randomUUID();
 const project = kataProject(env, work, PROJECT);
 

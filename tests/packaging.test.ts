@@ -36,12 +36,17 @@ test("the OpenCode manifest resolves a local folder and an npm install to the pl
   expect(manifest.dependencies).toBeUndefined();
   // Trusted publishing names publish-pi.yml, so every package publishes from a job in that file.
   expect(existsSync(path.join(root, ".github/workflows/publish-opencode.yml"))).toBe(false);
-  expect(Object.keys(publishJobs)).toEqual(["verify", "publish"]);
+  expect(Object.keys(publishJobs)).toEqual(["verify", "publish", "release"]);
   // The job with publish rights runs pinned actions, and only after the verify job.
   expect(publishJobs.publish).toContain("needs: verify");
   expect([...flow.matchAll(/uses: (\S+)/g)].map(match => match[1]).filter(use => !use.startsWith("./") && !/@[0-9a-f]{40}$/.test(use))).toEqual([]);
   expect(packages).toContainEqual({ prefix: "opencode", dir: "opencode" });
-  expect(flow).toContain("id-token: write");
+  expect(flow).toMatch(/^permissions: \{\}$/m);
+  expect(publishJobs.publish).toContain("id-token: write");
+  expect(publishJobs.verify).not.toContain("id-token");
+  expect(publishJobs.release).not.toContain("id-token");
+  expect(publishJobs.publish).toContain("E404");
+  expect(publishJobs.publish).toContain('npm publish --tag "$NPM_TAG"');
 });
 
 test("the Codex manifest exposes its hook bundle and shared marketplace entry", () => {
@@ -198,10 +203,103 @@ test("each distributable keeps its complete local import graph inside its folder
   }
 });
 
-test("the Claude marketplace lists the plugin folder under the plugin manifest's own name and version", () => {
+test("a tag publishes only from main, and its release notes are its changelog section", () => {
+  expect(publishJobs.verify).toContain("fetch-depth: 0");
+  expect(publishJobs.verify).toContain("git merge-base --is-ancestor HEAD origin/main");
+  expect(publishJobs.release).toContain("needs: [verify, publish]");
+  expect(publishJobs.release).toContain("contents: write");
+  expect(publishJobs.publish + publishJobs.verify).not.toContain("contents: write");
+  const cut = (version: string, text: string) => Bun.spawnSync(["awk", "-v", `v=${version}`, "-f", "scripts/changelog-section.awk"], { cwd: root, stdin: Buffer.from(text) }).stdout.toString();
+  const log = "# Changelog\n\n## [Unreleased]\n\n- x\n\n## [1.1.0] - 2026-01-02\n\n### Added\n- b\n\n## [1.0.0] - 2026-01-01\n- a\n\n[Unreleased]: https://e/1\n[1.0.0]: https://e/2\n";
+  expect(cut("1.1.0", log)).toBe("\n### Added\n- b\n\n");
+  expect(cut("1.0.0", log)).toBe("- a\n\n");
+  expect(cut("9.9.9", log)).toBe("");
+  for (const { dir } of packages) expect(cut(json(`plugins/${dir}/package.json`).version, readFileSync(path.join(root, "plugins", dir, "CHANGELOG.md"), "utf8")).trim()).not.toBe("");
+});
+
+test("the omp marketplace lists the plugin folders, and the install id the docs and the smoke use is built from it", () => {
+  const read = (file: string) => readFileSync(path.join(root, file), "utf8");
+  const marketplace = json(".omp-plugin/marketplace.json");
+  const names = marketplace.plugins.map((plugin: any) => plugin.name);
+  expect(new Set(names).size).toBe(names.length);
+  expect(Object.fromEntries(marketplace.plugins.map((plugin: any) => [plugin.name, plugin.source]))).toEqual({ kata: "./plugins/oh-my-pi", "kata-pi": "./plugins/pi" });
+  for (const plugin of marketplace.plugins) expect(existsSync(path.join(root, plugin.source, "package.json")), plugin.name).toBe(true);
+  const entry = marketplace.plugins.find((plugin: any) => plugin.source === "./plugins/oh-my-pi");
+  const id = `${entry.name}@${marketplace.name}`;
+  const install = read("docs/how-to/install.md");
+  expect(install).toContain(`omp plugin install ${id}`);
+  expect(install).toContain(`omp plugin upgrade ${id}`);
+  expect(install).toContain(`identifies the plugin as \`${id}\``);
+  expect(read("docs/reference/oh-my-pi.md")).toContain(`Plugin ID: \`${id}\``);
+  expect(read("scripts/smoke-omp-scenarios.ts")).toContain(`const MARKETPLACE_ID = "${id}";`);
+});
+
+test("the Claude Code versions CI pins are the minimum and tested versions the docs and the type header name", () => {
+  const read = (file: string) => readFileSync(path.join(root, file), "utf8");
+  const pinned = JSON.parse(read(".github/workflows/claude-code.yml").match(/^\s+claude: (\[.*\])$/m)![1]);
+  const row = /\| Claude Code \| (\d+\.\d+\.\d+) \| (\d+\.\d+\.\d+) \|/.exec(read("docs/how-to/install.md"))!;
+  expect(pinned).toEqual([row[1], row[2]]);
+  expect(read(".github/workflows/release-claude-code.yml")).toContain(`CLAUDE_CODE_VERSION: "${row[2]}"`);
+  expect(read("plugins/claude-code/README.md")).toContain(`Claude Code ${row[2]}, the tested version (${row[1]} is the minimum)`);
+  expect(read("plugins/claude-code/types/claude-code.d.ts")).toContain(`declared by Claude Code ${row[2]}.`);
+  // Strict only on the marketplace: on the plugin it reports the vendored core's TypeScript warnings.
+  expect(json("package.json").scripts["validate:claude"].match(/--strict/g)).toHaveLength(1);
+});
+
+test("the Claude marketplace installs kata-cc from the release branch the release workflow moves", () => {
   const marketplace = json(".claude-plugin/marketplace.json");
   const manifest = json("plugins/claude-code/.claude-plugin/plugin.json");
   const listed = marketplace.plugins.find((plugin: any) => plugin.name === manifest.name);
-  expect(listed).toMatchObject({ name: manifest.name, version: manifest.version });
-  expect(existsSync(path.join(root, listed.source, ".claude-plugin/plugin.json"))).toBe(true);
+  // A folder path would install main, unreleased changes included; Claude Code and Codex both read git-subdir.
+  expect(listed).toMatchObject({ name: manifest.name, version: manifest.version, source: { source: "git-subdir", url: "Dangerboi/kata-plugin", path: "plugins/claude-code", ref: "release/claude-code" } });
+  expect(existsSync(path.join(root, listed.source.path, ".claude-plugin/plugin.json"))).toBe(true);
+  expect(manifest.homepage).toMatch(/^https:\/\//);
+  expect(manifest.repository).toMatch(/^https:\/\//);
+  expect(manifest.keywords.length).toBeGreaterThan(0);
+  expect(listed.homepage).toBe(manifest.homepage);
+  expect(listed.repository).toBe(manifest.repository);
+  expect(listed.keywords).toEqual(manifest.keywords);
+  const release = readFileSync(path.join(root, ".github/workflows/release-claude-code.yml"), "utf8");
+  expect(release).toContain(`BRANCH: ${listed.source.ref}`);
+  expect([...release.matchAll(/uses: (\S+)/g)].map(match => match[1]).filter(use => !use.startsWith("./") && !/@[0-9a-f]{40}$/.test(use))).toEqual([]);
+});
+
+test("the release workflows check the changelog section by content, refuse tags off main, find drafts, and run the changelog script from the workflow's own commit", () => {
+  const read = (file: string) => readFileSync(path.join(root, file), "utf8");
+  const release = read(".github/workflows/release-claude-code.yml");
+  expect(release).not.toContain("-s <(");
+  expect(release).toContain("grep -q '[^[:space:]]'");
+  expect(release).toContain("fetch-depth: 0");
+  expect(release).toContain("git merge-base --is-ancestor HEAD origin/main");
+  expect(release).toContain("--paginate");
+  expect(release).not.toContain("releases/tags/");
+  // Same install as the CI workflow.
+  expect(release).toContain('npm install --global --prefix "$RUNNER_TEMP/claude-code"');
+  expect(release).toContain("DISABLE_AUTOUPDATER");
+  for (const text of [release, flow]) {
+    expect(text).not.toMatch(/-f scripts\/changelog-section\.awk/);
+    expect(text).toContain("path: .workflow");
+  }
+});
+
+test("the Claude release drafts the release, adds a plugin-only commit without force, then publishes; npm publishes serialise per package", () => {
+  const release = readFileSync(path.join(root, ".github/workflows/release-claude-code.yml"), "utf8");
+  const at = (text: string) => { const i = release.indexOf(text); expect(i, text).toBeGreaterThan(0); return i; };
+  expect(at("gh release create")).toBeLessThan(at('git/refs/heads/$BRANCH" -f sha'));
+  expect(at('git/refs/heads/$BRANCH" -f sha')).toBeLessThan(at("gh release edit"));
+  expect(release).toContain("--draft");
+  expect(release).toContain("gh release edit \"$TAG\" --draft=false");
+  expect(release).toContain("-F force=false");
+  expect(release).not.toContain("force=true\n");
+  // One tree with only plugins/claude-code of the tag, parented on the branch tip.
+  expect(release).toContain("git rev-parse HEAD:plugins/claude-code");
+  expect(release).toContain('path: "plugins"');
+  expect(release).toContain("git/commits");
+  expect(release.match(/set -o pipefail/g)).toHaveLength(2);
+  expect(release).toContain("has no plugin version");
+  expect(release).not.toContain("workflow-scoped");
+  expect(release).toContain("Isolate homes");
+  expect(release).toContain("actions/setup-node");
+  expect(publishJobs.publish).toContain("group: npm-${{ matrix.prefix }}");
+  expect(publishJobs.publish).toContain("cancel-in-progress: false");
 });

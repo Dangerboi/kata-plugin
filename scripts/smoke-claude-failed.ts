@@ -3,33 +3,35 @@
 //
 //   bun run smoke:claude-failed [--model haiku]
 //
-// THIS RUN IS PAID (a few cents on haiku), needs `claude auth login`, and uses a fresh KATA_HOME; see smoke-claude.ts.
+// THIS RUN IS PAID (a few cents on haiku), needs `claude auth login`, and uses a fresh KATA_HOME and a throwaway HOME; see smoke-claude.ts.
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { cleanEnv, commentsOn, kataProject, lastLines, option, report, reportChecks, runToEnd, scratchRoot, teardown, verdict, type Check, type Issue } from "./smoke-lib";
+import { claudeEnv, commentsOn, kataProject, lastLines, linkClaudeCredentials, option, report, reportChecks, runToEnd, scratchRoot, teardown, verdict, type Check, type Issue } from "./smoke-lib";
 
 const root = path.resolve(import.meta.dirname, "..");
 const model = option("--model") ?? "haiku";
 const TASK = "Write notes",
 	OTHER = "Verify notes";
 
-const login = spawnSync("claude", ["auth", "status"], { encoding: "utf8", timeout: 30_000 });
+const tmp = scratchRoot("claude-failed-smoke-");
+const work = path.join(tmp, "repo"),
+	kataHome = path.join(tmp, "kata"),
+	home = path.join(tmp, "home");
+mkdirSync(path.join(work, ".claude/agents"), { recursive: true });
+mkdirSync(kataHome);
+mkdirSync(home);
+writeFileSync(path.join(work, ".claude/agents/badmodel.md"), "---\nname: badmodel\ndescription: Does notes work.\nmodel: claude-nonexistent-9\n---\nYou do the task you are given.\n");
+const env: NodeJS.ProcessEnv = { ...claudeEnv(home), KATA_HOME: kataHome };
+linkClaudeCredentials(home);
+const login = spawnSync("claude", ["auth", "status"], { env, encoding: "utf8", timeout: 30_000 });
 if (login.status !== 0 || !/"loggedIn":\s*true/.test(login.stdout)) {
+	teardown();
 	console.error("smoke:claude-failed needs a Claude Code login (`claude auth login`). The run is paid.");
 	process.exit(2);
 }
 console.log(`smoke:claude-failed is a paid run: one headless claude -p on ${model}.`);
-
-const tmp = scratchRoot("claude-failed-smoke-");
-const work = path.join(tmp, "repo"),
-	kataHome = path.join(tmp, "kata");
-mkdirSync(path.join(work, ".claude/agents"), { recursive: true });
-mkdirSync(kataHome);
-writeFileSync(path.join(work, ".claude/agents/badmodel.md"), "---\nname: badmodel\ndescription: Does notes work.\nmodel: claude-nonexistent-9\n---\nYou do the task you are given.\n");
-const env: NodeJS.ProcessEnv = { ...cleanEnv(/^CLAUDE_CODE_SESSION_ID$/), KATA_HOME: kataHome, };
 const sessionId = randomUUID();
 const project = kataProject(env, work, "claude-failed-smoke");
 
@@ -42,7 +44,8 @@ const prompt = [
 
 // The lead's own transcript: its todo results are what the lead was told, whatever its final answer repeats.
 function transcript(): string {
-	const projects = path.join(process.env.CLAUDE_CONFIG_DIR ?? path.join(os.homedir(), ".claude"), "projects");
+	const projects = path.join(home, ".claude", "projects");
+	if (!existsSync(projects)) return "";
 	const file = readdirSync(projects).map(dir => path.join(projects, dir, `${sessionId}.jsonl`)).find(existsSync);
 	return file ? readFileSync(file, "utf8") : "";
 }

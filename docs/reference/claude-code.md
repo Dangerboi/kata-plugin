@@ -126,7 +126,7 @@ Replies to a subagent's comments reach the lead too: the next `todo` result carr
 
 ## Testing the mod
 
-`bun run validate:claude` runs `claude plugin validate` on the marketplace and on the mod, and `bun run test:claude` runs `claude plugin test`. Both need Claude Code on `PATH`, so they run locally and not in CI. `bun run smoke:claude` runs a real headless `claude -p`; it needs a login and is paid ([development](../development.md#smoke-test-against-a-real-claude-code)).
+`bun run validate:claude` runs `claude plugin validate` on the marketplace and on the mod, and `bun run test:claude` runs `claude plugin test`. CI runs both on the minimum and the tested Claude Code. `bun run smoke:claude` runs a real headless `claude -p`; it needs a login and is paid ([development](../development.md#smoke-test-against-a-real-claude-code)).
 
 See [limits](../explanation/limits.md#claude-code).
 

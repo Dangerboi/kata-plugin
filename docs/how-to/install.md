@@ -164,14 +164,9 @@ claude plugin marketplace add Dangerboi/kata-plugin
 claude plugin install kata-cc@kata-plugin
 ```
 
-`kata-cc` runs in Claude Code only. Codex reads this repository's Claude Code marketplace too, so `codex plugin add kata-cc@kata-plugin` installs it and reports it enabled, but Codex cannot load it and it tracks nothing there.
+`kata-cc` runs in Claude Code only. Codex reads this repository's Claude Code marketplace too, so `codex plugin add kata-cc@kata-plugin` installs it (from the `release/claude-code` branch) and reports it enabled, but Codex cannot load it and it tracks nothing there.
 
-The plugin is active in the session you install it in and in every later one; there is no restart. It replaces Claude Code's task tools with Kata's `todo` in every folder, with no configuration. It has no npm package: the marketplace installs from the repository's Git. A marketplace added from a local folder reads the plugin from that folder in place:
-
-```sh
-claude plugin marketplace add /path/to/kata-plugin
-claude plugin install kata-cc@kata-plugin
-```
+The plugin is active in the session you install it in and in every later one; there is no restart. It replaces Claude Code's task tools with Kata's `todo` in every folder, with no configuration. It has no npm package: the marketplace installs it from the `release/claude-code` branch of the repository, which gets a plugin-only commit of each stable release, so unreleased changes on `main` never reach an install. Claude Code needs git 2.25 or later on `PATH` to fetch it. A marketplace added from a local folder installs from that branch too, not from the folder. To run a checkout, load its folder with `--plugin-dir` (below); for that run it takes the place of an installed `kata-cc`.
 
 To update, refresh the marketplace first, then update and reload:
 
@@ -180,9 +175,9 @@ claude plugin marketplace update kata-plugin
 claude plugin update kata-cc@kata-plugin
 ```
 
-Then run `/reload-plugins` in a running session. A change reaches an installed copy only when the plugin's `version` moved.
+Then run `/reload-plugins` in a running session. A change reaches an installed copy only when a release moves the branch to a new `version`.
 
-For one run without installing, load the folder: `claude --plugin-dir /path/to/kata-plugin/plugins/claude-code`.
+To run a checkout, or for one run without installing: `claude --plugin-dir /path/to/kata-plugin/plugins/claude-code`.
 
 Run `kata agent setup claude` for Kata's contract and attention; it is required unless the plugin's `contract` option is on. The option replaces the contract; the inbox is always the plugin's. With it on, the plugin writes session attention itself unless Kata's attention hooks are installed. Check it with `/kata status`. See [Use with Kata agent hooks](use-with-kata-agent-hooks.md#claude-code). Options (`liveInbox`, `refGuard`, `contract`, `kataExecutable`, `debugFile`) are listed in the [reference](../reference/claude-code.md#settings). Optional: send the plans of repos that have no Kata project to one Kata project by exporting `KATA_DEFAULT_PROJECT` where Claude Code runs. The close of each task records the Claude Code session ([Record agent sessions on closes](record-session-transcripts.md)).
 
