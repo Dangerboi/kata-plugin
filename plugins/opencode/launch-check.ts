@@ -8,8 +8,6 @@ import { STATUS_POINTER, startupText, type StartupProblem } from "./session-stat
 import { NAMESPACE, type Settings } from "./settings";
 import type { LaunchProblem } from "./tui-rpc";
 
-// The check's budget on the server: the probe, then the two hook reads of `readAgentHook` (tui.ts sizes its call to fit, with a margin).
-export const CHECK_BUDGET_MS = LIMITS.probeMs + 2 * LIMITS.agentHookMs;
 // An install writes the user's OpenCode configuration and may meet a cold Kata: `agentHookMs` (3 s) is a read's limit, too short for it.
 const INSTALL_MS = LIMITS.probeMs;
 
@@ -31,7 +29,7 @@ export function launchChecker(settings: Settings, debug: (error: unknown) => voi
 
 	return {
 		// The first problem, in the order of the startup notice: Kata cannot run, its version is refused, its daemon is unreachable, then its hook is missing.
-		async check(directory: string): Promise<{ problem?: LaunchProblem; text?: string; hook?: "none" | "attention" }> {
+		async check(directory: string): Promise<{ problem?: LaunchProblem; text?: string; hook?: "none" | "attention" | "unknown" }> {
 			// A cold daemon takes longer than a hook read: this probe has the budget the startup notice gives it.
 			try { await kata.run(NO_JOB, ["list", "--limit", "1"], directory, { timeout: LIMITS.probeMs }); }
 			catch (error) {
@@ -48,6 +46,7 @@ export function launchChecker(settings: Settings, debug: (error: unknown) => voi
 			}
 			const hook = await readAgentHook(read(directory), NAMESPACE);
 			// A hook that writes attention only leaves the model without the contract, as a missing one does.
+			if (hook.kind === "unknown") return { hook: "unknown" };
 			return hook.kind === "none" || hook.kind === "attention" ? { problem: "hook", hook: hook.kind, text: withoutPointer({ kind: "hook", hook, harness: NAMESPACE }) } : {};
 		},
 		async installHook(directory: string): Promise<{ ok: boolean; text: string }> {

@@ -1,5 +1,6 @@
 import type { TuiContext } from "./host-api";
 import { answerKataCommand, KATA_DESCRIPTION } from "./session-status";
+import { LIMITS } from "./limits";
 import { KATA_RPC, RPC_RETRY_MS, type CheckAnswer, type InstallAnswer, type StatusAnswer } from "./tui-rpc";
 
 // The TUI part of the plugin (`exports["./tui"]`; OpenCode loads it beside the server part). It runs no Kata: it asks the server
@@ -9,8 +10,9 @@ import { KATA_RPC, RPC_RETRY_MS, type CheckAnswer, type InstallAnswer, type Stat
 const TITLE = "Kata status";
 const NEEDS_SESSION = "Open a session: /kata:status answers for the current session.";
 const NO_FOLDER = "Kata status: OpenCode did not say which folder this session is in, so it cannot ask the server about it.";
-// The launch check on the server takes at most a probe (15 s) and two hook reads (3 s each), 21 s; the call waits a little longer and retries while the server loads.
-const CHECK_MS = 25_000;
+// The launch check on the server runs, one after another, the version probe, the `list` probe and the two hook reads of the contract
+// (3 + 15 + 3 + 3 = 24 s at worst); the call adds slack for the server still loading its plugins, whose `rpc.unavailable` answers it retries.
+const CHECK_MS = LIMITS.versionProbeMs + LIMITS.probeMs + 2 * LIMITS.agentHookMs + 6000;
 // The same wait for a status the person asked for, and for an install (which has its own 15 s limit on the server).
 const STATUS_MS = 25_000;
 const INSTALL_MS = 25_000;
@@ -62,12 +64,14 @@ export function tuiPlugin(timing: Timing = { retryMs: RPC_RETRY_MS, checkMs: CHE
 		mark(draft => { draft.checked = true; });
 		const [saved, save] = context.storage.store("launch", { initial: { declined: "" } });
 		const { client, location } = rpcOf(context, context.location);
-		const report = (message: string) => client.report({ message }, { location }).catch(() => {});
+		// Best effort and never waited for: a diagnostics line must not hold up a dialog. One line, bounded (the server refuses a longer one).
+		const report = (message: string) => void client.report({ message: message.replace(/\s+/g, " ").slice(0, 2000) }, { location }).catch(() => {});
 		const signal = AbortSignal.timeout(timing.checkMs);
 		let found: CheckAnswer;
 		try { found = await call(() => client.check({}, { location, signal }), signal) as CheckAnswer; }
-		catch (error) { return void await report(`launch check failed: ${messageOf(error)}`); }
-		if (!found.problem) { if (saved.declined) await save(draft => { draft.declined = ""; }); return; }
+		catch (error) { return report(`launch check failed: ${messageOf(error)}`); }
+		// An unreadable hook state says nothing about the hook: the decline stands.
+		if (!found.problem) { if (found.hook !== "unknown" && saved.declined) await save(draft => { draft.declined = ""; }); return; }
 		if (found.problem !== "hook") return context.ui.dialog.alert({ title: "Kata", message: `${found.text} /kata:status for more.` });
 		if (saved.declined === found.hook) return;
 		const yes = await context.ui.dialog.confirm({
@@ -83,7 +87,7 @@ export function tuiPlugin(timing: Timing = { retryMs: RPC_RETRY_MS, checkMs: CHE
 			message = answer.text;
 		} catch (error) {
 			message = `Could not install the hook: ${messageOf(error)}`;
-			await report(message);
+			report(message);
 		}
 		await context.ui.dialog.alert({ title: "Kata", message });
 	}

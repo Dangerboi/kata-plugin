@@ -205,6 +205,27 @@ test("a decline is forgotten once the hook is in place, so a later loss is offer
 	});
 });
 
+test("a hook state that cannot be read keeps the decline instead of forgetting it", async () => {
+	await withHome(false, async () => {
+		const host = await startHost({ executable: stub(`case "$*" in *"agent-hook status"*) echo '{"error":{"code":"x","message":"cold"}}' >&2; exit 1;; esac\nexec '${wrapper}' "$@"`) });
+		const durable = { launch: { declined: "none" } };
+		const tui = tuiOn(host, { confirm: true, durable });
+		await checked(tui);
+		expect(durable.launch.declined).toBe("none");
+		expect(tui.confirms).toEqual([]);
+		expect(tui.alerts).toEqual([]);
+	});
+});
+
+test("the install failure alert does not wait for, or depend on, the diagnostics report", async () => {
+	await withHome(false, async () => {
+		const host = await startHost();
+		const tui = tuiOn(host, { confirm: true, rpcErrors: { installHook: [{ type: "rpc.internal", message: "boom" }], report: [{ type: "rpc.internal", message: "no sink" }] } });
+		await waitFor(() => tui.alerts.length > 0);
+		expect(tui.alerts.map(alert => alert.message)).toEqual(["Could not install the hook: boom"]);
+	});
+});
+
 test("a failed install says it could not install the hook, and so does a rejected call", async () => {
 	await withHome(false, async () => {
 		const failing = await startHost({ executable: stub(`case "$*" in *"agent-hook install"*) echo '{"error":{"code":"x","message":"disk full"}}' >&2; exit 1;; esac\nexec '${wrapper}' "$@"`) });
