@@ -36,12 +36,17 @@ test("the OpenCode manifest resolves a local folder and an npm install to the pl
   expect(manifest.dependencies).toBeUndefined();
   // Trusted publishing names publish-pi.yml, so every package publishes from a job in that file.
   expect(existsSync(path.join(root, ".github/workflows/publish-opencode.yml"))).toBe(false);
-  expect(Object.keys(publishJobs)).toEqual(["verify", "publish"]);
+  expect(Object.keys(publishJobs)).toEqual(["verify", "publish", "release"]);
   // The job with publish rights runs pinned actions, and only after the verify job.
   expect(publishJobs.publish).toContain("needs: verify");
   expect([...flow.matchAll(/uses: (\S+)/g)].map(match => match[1]).filter(use => !use.startsWith("./") && !/@[0-9a-f]{40}$/.test(use))).toEqual([]);
   expect(packages).toContainEqual({ prefix: "opencode", dir: "opencode" });
-  expect(flow).toContain("id-token: write");
+  expect(flow).toMatch(/^permissions: \{\}$/m);
+  expect(publishJobs.publish).toContain("id-token: write");
+  expect(publishJobs.verify).not.toContain("id-token");
+  expect(publishJobs.release).not.toContain("id-token");
+  expect(publishJobs.publish).toContain("E404");
+  expect(publishJobs.publish).toContain('npm publish --tag "$NPM_TAG"');
 });
 
 test("the Codex manifest exposes its hook bundle and shared marketplace entry", () => {
@@ -198,10 +203,63 @@ test("each distributable keeps its complete local import graph inside its folder
   }
 });
 
-test("the Claude marketplace lists the plugin folder under the plugin manifest's own name and version", () => {
+test("a tag publishes only from main, and its release notes are its changelog section", () => {
+  expect(publishJobs.verify).toContain("fetch-depth: 0");
+  expect(publishJobs.verify).toContain("git merge-base --is-ancestor HEAD origin/main");
+  expect(publishJobs.release).toContain("needs: [verify, publish]");
+  expect(publishJobs.release).toContain("contents: write");
+  expect(publishJobs.publish + publishJobs.verify).not.toContain("contents: write");
+  const cut = (version: string, text: string) => Bun.spawnSync(["awk", "-v", `v=${version}`, "-f", "scripts/changelog-section.awk"], { cwd: root, stdin: Buffer.from(text) }).stdout.toString();
+  const log = "# Changelog\n\n## [Unreleased]\n\n- x\n\n## [1.1.0] - 2026-01-02\n\n### Added\n- b\n\n## [1.0.0] - 2026-01-01\n- a\n\n[Unreleased]: https://e/1\n[1.0.0]: https://e/2\n";
+  expect(cut("1.1.0", log)).toBe("\n### Added\n- b\n\n");
+  expect(cut("1.0.0", log)).toBe("- a\n\n");
+  expect(cut("9.9.9", log)).toBe("");
+  for (const { dir } of packages) expect(cut(json(`plugins/${dir}/package.json`).version, readFileSync(path.join(root, "plugins", dir, "CHANGELOG.md"), "utf8")).trim()).not.toBe("");
+});
+
+test("the omp marketplace lists the plugin folders, and the install id the docs and the smoke use is built from it", () => {
+  const read = (file: string) => readFileSync(path.join(root, file), "utf8");
+  const marketplace = json(".omp-plugin/marketplace.json");
+  const names = marketplace.plugins.map((plugin: any) => plugin.name);
+  expect(new Set(names).size).toBe(names.length);
+  expect(Object.fromEntries(marketplace.plugins.map((plugin: any) => [plugin.name, plugin.source]))).toEqual({ kata: "./plugins/oh-my-pi", "kata-pi": "./plugins/pi" });
+  for (const plugin of marketplace.plugins) expect(existsSync(path.join(root, plugin.source, "package.json")), plugin.name).toBe(true);
+  const entry = marketplace.plugins.find((plugin: any) => plugin.source === "./plugins/oh-my-pi");
+  const id = `${entry.name}@${marketplace.name}`;
+  const install = read("docs/how-to/install.md");
+  expect(install).toContain(`omp plugin install ${id}`);
+  expect(install).toContain(`omp plugin upgrade ${id}`);
+  expect(install).toContain(`identifies the plugin as \`${id}\``);
+  expect(read("docs/reference/oh-my-pi.md")).toContain(`Plugin ID: \`${id}\``);
+  expect(read("scripts/smoke-omp-scenarios.ts")).toContain(`const MARKETPLACE_ID = "${id}";`);
+});
+
+test("the Claude Code versions CI pins are the minimum and tested versions the docs and the type header name", () => {
+  const read = (file: string) => readFileSync(path.join(root, file), "utf8");
+  const pinned = JSON.parse(read(".github/workflows/claude-code.yml").match(/^\s+claude: (\[.*\])$/m)![1]);
+  const row = /\| Claude Code \| (\d+\.\d+\.\d+) \| (\d+\.\d+\.\d+) \|/.exec(read("docs/how-to/install.md"))!;
+  expect(pinned).toEqual([row[1], row[2]]);
+  expect(read(".github/workflows/release-claude-code.yml")).toContain(`CLAUDE_CODE_VERSION: "${row[2]}"`);
+  expect(read("plugins/claude-code/README.md")).toContain(`Claude Code ${row[2]}, the tested version (${row[1]} is the minimum)`);
+  expect(read("plugins/claude-code/types/claude-code.d.ts")).toContain(`declared by Claude Code ${row[2]}.`);
+  // Strict only on the marketplace: on the plugin it reports the vendored core's TypeScript warnings.
+  expect(json("package.json").scripts["validate:claude"].match(/--strict/g)).toHaveLength(1);
+});
+
+test("the Claude marketplace installs kata-cc from the release branch the release workflow moves", () => {
   const marketplace = json(".claude-plugin/marketplace.json");
   const manifest = json("plugins/claude-code/.claude-plugin/plugin.json");
   const listed = marketplace.plugins.find((plugin: any) => plugin.name === manifest.name);
-  expect(listed).toMatchObject({ name: manifest.name, version: manifest.version });
-  expect(existsSync(path.join(root, listed.source, ".claude-plugin/plugin.json"))).toBe(true);
+  // A folder path would install main, unreleased changes included; Claude Code and Codex both read git-subdir.
+  expect(listed).toMatchObject({ name: manifest.name, version: manifest.version, source: { source: "git-subdir", url: "Dangerboi/kata-plugin", path: "plugins/claude-code", ref: "release/claude-code" } });
+  expect(existsSync(path.join(root, listed.source.path, ".claude-plugin/plugin.json"))).toBe(true);
+  expect(manifest.homepage).toMatch(/^https:\/\//);
+  expect(manifest.repository).toMatch(/^https:\/\//);
+  expect(manifest.keywords.length).toBeGreaterThan(0);
+  expect(listed.homepage).toBe(manifest.homepage);
+  expect(listed.repository).toBe(manifest.repository);
+  expect(listed.keywords).toEqual(manifest.keywords);
+  const release = readFileSync(path.join(root, ".github/workflows/release-claude-code.yml"), "utf8");
+  expect(release).toContain(`BRANCH: ${listed.source.ref}`);
+  expect([...release.matchAll(/uses: (\S+)/g)].map(match => match[1]).filter(use => !use.startsWith("./") && !/@[0-9a-f]{40}$/.test(use))).toEqual([]);
 });
