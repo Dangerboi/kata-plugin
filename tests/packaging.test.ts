@@ -176,7 +176,7 @@ test("every package's tag starts the publish workflow, and both jobs that pack k
   for (const { prefix } of packages) expect(tags).toContain(`${prefix}-v*`);
   // prepack builds kata-dsh with Bun; `kata-version: none` keeps Kata out, above all from the job that holds the id-token.
   const bun = /uses: \.\/\.github\/actions\/setup-kata\n\s+with:\n\s+kata-version: none\n/;
-  // Only a tree with plugins/dsh installs Bun: tags from before it carry copies of the action that refuse `kata-version: none`.
+  // Only a tree with plugins/dsh installs Bun: some tags from before it carry copies of the action that refuse `kata-version: none`.
   expect(publishJobs.verify).toMatch(new RegExp(`if: hashFiles\\('plugins/dsh/package\\.json'\\) != ''\\n\\s+${bun.source}`));
   expect(publishJobs.publish).toMatch(new RegExp(`if: matrix\\.dir == 'dsh'\\n\\s+${bun.source}`));
 });
