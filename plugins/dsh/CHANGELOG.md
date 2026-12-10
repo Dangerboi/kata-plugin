@@ -4,6 +4,23 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+#### Plans
+
+- A plan task's Kata issue has no body unless the item gives one; its parent and phase are in the issue's links and `todo.phase`. Thanks to @salmonumbrella ([#383](https://github.com/Dangerboi/kata-plugin/issues/383)).
+
+### Fixed
+
+#### Settings
+
+- `off`, `0`, `false` or `no` as the debug file turns diagnostics off instead of writing to a file of that name. Thanks to @salmonumbrella ([#342](https://github.com/Dangerboi/kata-plugin/issues/342)).
+
+#### Plans
+
+- A ref inside a word of a non-ASCII project name (`ükata#abcd` when a project `kata` exists) is no longer read as a `kata` ref.
+- A `todo_write` list reaches Kata only after dsh's tool stored it: a call the user denies, a guard refuses or the tool rejects no longer leaves tasks or a parent issue in Kata.
+
 ## [0.1.0] - 2026-12-09
 
 First release, contributed by @salmonumbrella ([#205](https://github.com/Dangerboi/kata-plugin/pull/205)).

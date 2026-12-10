@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { itemTicket, type Status, type Task } from "../core/model";
 import { TODO_WORDING } from "../core/wording";
-import { qualifiedRefs } from "../core/refs";
+import { projectOfToml } from "../core/kata-toml";
+import { citesIssue, qualifiedRefs } from "../core/refs";
 import { namedTargets, namedTasks, Refusal, resolveSpawn, taskPosition, type Held } from "../core/delegates";
 
 const task = (ref: string, content: string, status: Status = "pending", extra: Partial<Task> = {}): Task => ({ ref, content, phase: "Tasks", status, ...extra });
@@ -81,6 +82,58 @@ test("only a project name with a valid short id is a qualified ref", () => {
   expect(qualifiedRefs("kata#abcde1x extra")).toEqual(["kata#abcde1x"]);
   expect(qualifiedRefs(`kata#${"a".repeat(27)}`)).toEqual([]);
   expect(qualifiedRefs("kata#bc7q-2 and kata#bc7qX")).toEqual([]);
+});
+
+test("a ref boundary is a Unicode letter or digit, not only an ASCII word character", () => {
+  expect(qualifiedRefs("Research ükata#abcd", new Set(["kata"]))).toEqual([]);
+  expect(qualifiedRefs("see ükata#abcd", new Set(["kata", "ükata"]))).toEqual(["ükata#abcd"]);
+  expect(qualifiedRefs("café#bc7q done")).toEqual(["café#bc7q"]);
+  expect(citesIssue("see café#bc7q", "café#bc7q")).toBe(true);
+});
+
+test("a ref beside CJK text is still found; a combining mark joins the word", () => {
+  expect(qualifiedRefs("修复kata#abcd的问题", new Set(["kata"]))).toEqual(["kata#abcd"]);
+  expect(citesIssue("修复kata#abcd的问题", "kata#abcd")).toBe(true);
+  expect(qualifiedRefs("see u\u0308kata#abcd", new Set(["kata"]))).toEqual([]);
+});
+
+test("a ref right after a Thai, Devanagari or NFD kana word that ends in a combining mark is found", () => {
+  for (const text of ["ที่kata#abcd", "इसेkata#abcd", "か\u3099kata#abcd"]) expect(qualifiedRefs(text, new Set(["kata"]))).toEqual(["kata#abcd"]);
+});
+
+test(".kata.toml's project name is read as written, any printable text", () => {
+  for (const name of ["项目", "my proj", "ükata", "plain-name.1"]) expect(projectOfToml(`version = 1\n[project]\nname = "${name}"\n`)).toBe(name);
+  expect(projectOfToml("version = 1\n[project]\nname = 'single'\n")).toBe("single");
+  expect(projectOfToml('[project]\nname = "no-version"\n')).toBeUndefined();
+});
+
+test("a long run of combining marks does not make ref scanning slow", () => {
+  for (const text of ["\u0308".repeat(40_000) + "kata#abcd", "a" + "\u0308".repeat(40_000), "kata#abcd" + "\u0308".repeat(40_000)]) {
+    const started = performance.now();
+    qualifiedRefs(text, new Set(["kata"]));
+    expect(performance.now() - started).toBeLessThan(200);
+  }
+  expect(qualifiedRefs("ที่kata#abcd इसेkata#abcd か\u3099kata#abcd", new Set(["kata"]))).toEqual(["kata#abcd"]);
+});
+
+test(".kata.toml's project name is trimmed, and a basic string's escapes are decoded", () => {
+  const read = (value: string) => projectOfToml(`version = 1\n[project]\nname = ${value}\n`);
+  expect(read('" kata "')).toBe("kata");
+  expect(read('"caf\\u00e9"')).toBe("café");
+  expect(read('"a\\"c\\\\"')).toBe('a"c\\');
+  expect(read('"caf\\xe9"')).toBe("café");
+  for (const bad of ['"a\\tb"', '"a\\u200bb"', '"a\\u00a0b"', '"a\\x00b"', '"a\\ue000b"']) expect(read(bad)).toBeUndefined();
+  expect(read("'caf\\u00e9'")).toBe("caf\\u00e9");
+  expect(read('"bad\\q"')).toBeUndefined();
+  expect(read('"   "')).toBeUndefined();
+  // Kata trims with Go's TrimSpace before it checks the name, so edge whitespace of any kind is dropped, and U+FEFF (no space to Go) is refused.
+  for (const edged of ['"kata\\t"', '"\\u00a0kata"', '"kata\\n"', '"kata\\u2003"', '"\\u0085kata"']) expect(read(edged)).toBe("kata");
+  expect(read('"\\ufeffkata"')).toBeUndefined();
+});
+
+test("a task marker does not read a ref inside a longer non-ASCII project name", () => {
+  expect(taskPosition("task: ükata#abcd", "kata#abcd")).toBe(false);
+  expect(taskPosition("task: ükata#abcd", "ükata#abcd")).toBe(true);
 });
 
 test("qualifiedRefs counts only refs of the given registered projects", () => {

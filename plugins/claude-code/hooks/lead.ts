@@ -88,16 +88,19 @@ async function create($: EngineInterface): Promise<Runtime> {
 }
 
 // With the `contract` option on, Kata's own contract hook (user or project scope) supplies the contract instead: the plugin then
-// behaves as with the option off. A read that fails or finds no hook keeps the option's answer.
-// The same read decides session attention: with the option on and no Kata attention hook the plugin writes it (harness `claude`),
-// otherwise it writes none, so there is never a second writer; an unknown read leaves attention off.
+// leaves the contract to it. A read that fails or finds no hook keeps the option's answer.
+// The same read decides session attention, with one writer per ref: with no Kata attention hook the plugin writes it (harness `claude`);
+// with Kata's hook, the hook writes it for KATA_REF and the plugin for every other ref it starts attention on (claims, /todo ref,
+// restored parents); an unknown read leaves attention off.
 async function standDown($: EngineInterface, rt: Runtime, ctx: RunContext): Promise<AttentionDecision> {
 	const { settings } = rt;
 	if (!settings.contractOption) return {};
 	const read = await waitFor($, rt, rt.core.session.agentHooks(ctx, NAMESPACE), LIMITS.agentHookMs);
 	settings.context = read?.contract.kind !== "hook";
 	const attention = read?.attention ?? { kind: "unknown" as const, reason: "kata agent-hook status did not answer in time" };
-	return { harness: attention.kind === "none" ? NAMESPACE : undefined, read: attention };
+	if (attention.kind === "none") return { harness: NAMESPACE, read: attention };
+	if (attention.kind === "hook") return { harness: NAMESPACE, hookOwnsRef: true, read: attention };
+	return { read: attention };
 }
 
 // Run beside the session start, so a slow Kata holds the first hook for `LIMITS.sessionReadyMs` in all, not for both waits one after the other.

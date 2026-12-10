@@ -16,7 +16,28 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 - The marketplace installs kata-cc from the `release/claude-code` branch, which gets a plugin-only commit of each stable release; a fresh install no longer gets unreleased changes from `main`. A marketplace added from a local folder installs that branch too: run a checkout with `claude --plugin-dir`. Fetching it needs git 2.25 or later. Thanks to @salmonumbrella ([#319](https://github.com/Dangerboi/kata-plugin/issues/319)).
 
+#### Plans
+
+- A plan task's Kata issue has no body unless the item gives one; its parent and phase are in the issue's links and `todo.phase`. Thanks to @salmonumbrella ([#383](https://github.com/Dangerboi/kata-plugin/issues/383)).
+
 ### Fixed
+
+#### Settings
+
+- `off`, `0`, `false` or `no` as the debug file turns diagnostics off instead of writing to a file of that name. Thanks to @salmonumbrella ([#342](https://github.com/Dangerboi/kata-plugin/issues/342)).
+
+#### Plans
+
+- A ref inside a word of a non-ASCII project name (`ükata#abcd` when a project `kata` exists) is no longer read as a `kata` ref.
+
+#### Delegates
+
+- A Workflow agent whose child issue was created in Kata while the plugin lost the answer no longer leaves that child open, blocking its item's close.
+- A subagent that ends its turn while a background command runs is no longer handed back for review when the command was started with `run_in_background` as the text `"true"`, or was moved to the background by Claude Code from a foreground call.
+
+#### Inbox and attention
+
+- With Kata's attention-only hook installed, the plugin writes session attention again for the issues it starts attention on (a claimed ticket, a `/todo ref` parent, a restored parent), and leaves `KATA_REF` to Kata's hook; `/kata status` shows both writers. With `KATA_REF` set, a claim, `/todo ref` or `work.attention ok` mark starts no attention, with or without the hook.
 
 #### Display
 

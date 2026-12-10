@@ -66,30 +66,46 @@ for (const install of ["none", "contract"] as const) {
 	});
 }
 
-test("contract on with Kata's attention hook at user scope: the plugin writes none and /kata status names the hook", async () => {
+test("contract on with Kata's attention hook at user scope: the plugin writes none for KATA_REF, and /kata status names both writers", async () => {
 	const ref = await explicitRef("Hook attention lead");
 	const home = await homeWith("all");
 	const h = host({ env: { HOME: home, KATA_REF: ref }, options: options(true) });
 	await h.start();
-	const other = host({ env: { HOME: home }, options: options(true) });
-	await other.start();
-	await claimed(other, "Claimed under a hook");
-	expect(await rowOf(h)).toBe("kata hook (user)");
+	expect(await rowOf(h)).toBe("kata hook (KATA_REF); plugin (other refs)");
 	await h.end();
-	await other.end();
-	expect(attentionCalls(h)).toEqual([]);
-	expect(attentionCalls(other)).toEqual([]);
+	expect(attentionCalls(h).some(argv => argv.includes(ref))).toBe(false);
 });
 
-test("contract on with Kata's attention hook at project scope: the plugin writes none", async () => {
+// `--contract=false` (attention hooks only) arrived in Kata 0.26.0; older Kata in the compatibility job skips this.
+const attentionOnly = new TextDecoder().decode(Bun.spawnSync([binary, "agent-hook", "install", "--help"]).stdout).includes("attention only");
+
+test.skipIf(!attentionOnly)("contract on with Kata's attention hook (--contract=false): the plugin writes attention for a ticket the lead claims, and none for KATA_REF", async () => {
+	const ref = await explicitRef("Split attention lead");
+	const home = mkdtempSync(path.join(scratch, "attention-home-"));
+	await kata(["agent-hook", "install", "claude", "--contract=false", "--executable", binary, "--json"], undefined, { HOME: home });
+	const pinned = host({ env: { HOME: home, KATA_REF: ref }, options: options(true) });
+	await pinned.start();
+	await pinned.end();
+	expect(attentionCalls(pinned).some(argv => argv.includes(ref))).toBe(false);
+	const h = host({ env: { HOME: home }, options: options(true) });
+	await h.start();
+	expect(attentionCalls(h)).toEqual([]);
+	const mine = await claimed(h, "Claimed beside the hook");
+	await eventually(async () => attentionCalls(h, "start").some(argv => argv.some(arg => arg.endsWith(mine))), true);
+	await eventually(async () => (await stateOf(mine)).state, "ok");
+	await h.end();
+	expect(attentionCalls(h, "end").some(argv => argv.some(arg => arg.endsWith(mine)))).toBe(true);
+});
+
+test("contract on with Kata's attention hook at project scope: the plugin writes none for KATA_REF", async () => {
 	const ref = await explicitRef("Project hook attention lead");
 	try {
 		await kata(["agent-hook", "install", "claude", "--scope", "project", "--executable", binary, "--json"], undefined, { HOME: await homeWith("none") });
 		const h = host({ env: { HOME: await homeWith("none"), KATA_REF: ref }, options: options(true) });
 		await h.start();
-		expect(await rowOf(h)).toBe("kata hook (project)");
+		expect(await rowOf(h)).toBe("kata hook (KATA_REF); plugin (other refs)");
 		await h.end();
-		expect(attentionCalls(h)).toEqual([]);
+		expect(attentionCalls(h).some(argv => argv.includes(ref))).toBe(false);
 	} finally { rmSync(path.join(cwd, ".claude"), { recursive: true, force: true }); }
 });
 

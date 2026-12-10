@@ -86,10 +86,14 @@ export const switchValue = (value: unknown): boolean | undefined => {
 	}
 };
 
-// The sink for errors the plugin survives: a line in `file`, nothing without one. Debugging must never interrupt work.
+// The debug file a setting names: none for no value or an off switch (`off`, `0`, `false`, `no`), which is no file name.
+export const debugFileOf = (file: string | undefined): string | undefined => file && switchValue(file) !== false ? file : undefined;
+
+// The sink for errors the plugin survives: a line in the debug file, nothing without one. Debugging must never interrupt work.
 export const debugTo = (file: string | undefined, append: Platform["appendFile"]) => (error: unknown) => {
-	if (!file) return;
-	try { append(file, `${new Date().toISOString()} ${String(error)}\n`); } catch { /* Ignored: see above. */ }
+	const target = debugFileOf(file);
+	if (!target) return;
+	try { append(target, `${new Date().toISOString()} ${String(error)}\n`); } catch { /* Ignored: see above. */ }
 };
 // What an error says: its message, or the thrown value as text when it has none.
 export const messageOf = (error: unknown): string => (error as Error)?.message ?? String(error);

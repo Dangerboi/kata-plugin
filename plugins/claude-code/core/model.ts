@@ -322,7 +322,7 @@ export function outputRefs(text: string): { lines: string[]; refs: string[] } {
 // The ticket a todo item names: a strict `<project>#<short_id>: <action>` prefix.
 // A bare short id, a ref inside the text, or a prefix with no action is no name.
 export function itemTicket(content: string): { ref: string; action: string } | undefined {
-	const match = new RegExp(`^(${QUALIFIED_REF}):\\s+(\\S[\\s\\S]*)$`).exec(content.trim());
+	const match = new RegExp(`^(${QUALIFIED_REF}):\\s+(\\S[\\s\\S]*)$`, "u").exec(content.trim());
 	return match ? { ref: match[1], action: match[2] } : undefined;
 }
 

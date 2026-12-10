@@ -110,6 +110,14 @@ test("debugTo writes the error to its file, and nothing without one", () => {
   expect(written).toHaveLength(1);
 });
 
+test("off, 0, false and no as the debug file turn the file off instead of naming one", () => {
+  const written: [string, string][] = [];
+  for (const off of ["off", "0", "No", " false "]) debugTo(off, (file, text) => written.push([file, text]))("quiet");
+  expect(written).toEqual([]);
+  debugTo("/log", (file, text) => written.push([file, text]))("loud");
+  expect(written).toHaveLength(1);
+});
+
 test("detached spawn reports asynchronous and synchronous failures without throwing", async () => {
   const errors: unknown[] = [];
   const waiting: { count: number; resolve: () => void }[] = [];

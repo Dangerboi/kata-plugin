@@ -5,11 +5,11 @@ import { EVIDENCE, MESSAGE, inboxChildren, realKata, unique, until, poll } from 
 import { dshHost, type DshHost } from "./dsh-host";
 import { quote } from "../core/shell-lex";
 import * as dsh from "../plugins/dsh/kata";
-import { shellOutcome } from "../plugins/dsh/host";
+import { createKataExec, shellOutcome } from "../plugins/dsh/host";
 import type { DomainSpec } from "@deepseek-ai/dsh-storage-domain";
 import { OPTIONS, resolveSettings } from "../plugins/dsh/settings";
 import { nodePlatform } from "../plugins/dsh/node-host";
-import { gate, listOfCall } from "../plugins/dsh/todo";
+import { gate, listOfCall, storedButNotApplied, type Refusal } from "../plugins/dsh/todo";
 import type { Planner } from "../plugins/dsh/lead";
 
 const PROJECT = "dshtest";
@@ -21,7 +21,8 @@ const { cwd, show, kata, sessionParents, commentsOf, binary } = store;
 // The adapter's executable: the real binary, behind a wrapper that records every call.
 const calls = path.join(store.scratch, "dsh-calls.log");
 const wrapper = path.join(store.scratch, "dsh-kata.sh");
-writeFileSync(wrapper, `#!/bin/bash\necho "$@" >> "${calls}"\nexec "${binary}" "$@"\n`);
+const down = path.join(store.scratch, "dsh-down");
+writeFileSync(wrapper, `#!/bin/bash\necho "$@" >> "${calls}"\nif [ -e "${down}" ]; then echo "kata is down" >&2; exit 7; fi\nexec "${binary}" "$@"\n`);
 chmodSync(wrapper, 0o755);
 const kataCalls = () => (existsSync(calls) ? readFileSync(calls, "utf8").split("\n").filter(Boolean) : []);
 
@@ -89,6 +90,26 @@ test("refusal plans can be sent to dsh after a block or drop", async () => {
 		const json = refusal.slice(refusal.lastIndexOf("\n") + 1);
 		expect(listOfCall(JSON.parse(json))).toEqual([blocked, dropped, duplicate, start]);
 	}
+});
+
+test("only an outage is reported as Kata being unreachable when the plan cannot be read", async () => {
+	const failing = (kata: Record<string, unknown>) => ({
+		batch: async (fn: any) => fn({}), accepted: () => [], accept: async () => {},
+		todo: async () => ({ text: "read failed", isError: true, kata }),
+	}) as unknown as Planner;
+	const items = [{ content: "Anything", status: "pending" as const }];
+	const refused = await gate(failing({ notice: "Kata agent identity changed" }), items);
+	expect(refused).toMatchObject({ refusal: expect.stringContaining("Kata could not read the plan"), stage: "read" });
+	expect("outage" in refused).toBe(false);
+	const neutral = storedButNotApplied(refused as Refusal);
+	expect(neutral).toContain("Kata could not read its plan");
+	expect(neutral).toContain("Kata agent identity changed");
+	expect(neutral).toContain("The next todo_write reconciles it");
+	expect(neutral).not.toContain("changed nothing");
+	expect(neutral).not.toContain("reached");
+	const down = await gate(failing({ notice: "down", outage: true }), items);
+	expect(down).toMatchObject({ outage: true });
+	expect(storedButNotApplied(down as Refusal)).toContain("Kata could not be reached, so nothing was written to Kata (down)");
 });
 
 test("resending a blocked item while adding work leaves the block in place", async () => {
@@ -231,6 +252,69 @@ test("a list dsh rejects itself writes nothing to Kata", async () => {
 	expect(kataCalls().slice(before).filter(call => call.startsWith("create"))).toEqual([]);
 	await host.callTool(id, "todo_write", { todos: [{ content: "Bad item", status: "pending", extra: true }] }, () => ({ error: "unknown key" }));
 	expect(await sessionParents("dsh", id, true)).toEqual([]);
+});
+
+test("a list the user denies writes nothing to Kata, and a later allowed list does", async () => {
+	const { host, id } = await startLead();
+	host.setPreDecision("ask");
+	host.setApproval("denied");
+	const refused = await host.callTool(id, "todo_write", todos(["Denied work", "pending"]));
+	expect(refused.denied).toBeTruthy();
+	expect(await sessionParents("dsh", id, true)).toEqual([]);
+	host.setApproval("allowed");
+	expect((await host.callTool(id, "todo_write", todos(["Allowed work", "pending"]))).denied).toBeUndefined();
+	expect((await planOf(id)).children.map((c: any) => c.title)).toEqual(["Allowed work"]);
+	host.setPreDecision("allow");
+});
+
+test("a well-formed list whose tool body fails writes nothing to Kata", async () => {
+	const { host, id } = await startLead();
+	const before = kataCalls().length;
+	const run = await host.callTool(id, "todo_write", todos(["Two active", "in_progress"], ["Also active", "in_progress"]), () => ({ error: "only one item may be in_progress" }));
+	expect(run.executed).toBe(true);
+	expect(kataCalls().slice(before).filter(call => call.startsWith("create"))).toEqual([]);
+	expect(await sessionParents("dsh", id, true)).toEqual([]);
+});
+
+test("the plan is written to Kata after the tool body ran, and the result names it", async () => {
+	const { host, id } = await startLead();
+	let during: unknown[] | undefined;
+	const run = await host.callTool(id, "todo_write", todos(["Written after", "pending"]), async args => {
+		during = await sessionParents("dsh", id, true);
+		return { value: { todos: args.todos }, text: "Updated todo list: 1 items." };
+	});
+	expect(during).toEqual([]);
+	const { parent, children } = await planOf(id);
+	expect(children.map((c: any) => c.title)).toEqual(["Written after"]);
+	expect(run.text).toContain(qref(parent));
+});
+
+test("a list Kata cannot be reached for after the tool stored it says so, without claiming nothing changed", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Kept", "pending"]));
+	const run = await host.callTool(id, "todo_write", todos(["Kept", "pending"], ["Lost write", "pending"]), async args => {
+		writeFileSync(down, "");
+		return { value: { todos: args.todos }, text: "Updated todo list: 2 items." };
+	});
+	rmSync(down, { force: true });
+	expect(run.text).toContain("dsh stored this list, but Kata could not be reached, so nothing was written to Kata");
+	expect(run.text).toContain("kata is down");
+	expect(run.text).toContain("The next todo_write reconciles it");
+	expect((await planOf(id)).children.map((c: any) => c.title)).toEqual(["Kept"]);
+});
+
+test("a list whose plan changed between the check and the write says Kata took none of it", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["First", "pending"]));
+	const [first] = (await planOf(id)).children;
+	const run = await host.callTool(id, "todo_write", todos(["First", "pending"], ["Second", "pending"]), async args => {
+		await kata(["meta", "set", qref(first), "todo.status", "in_progress", "--json"]);
+		return { value: { todos: args.todos }, text: "Updated todo list: 2 items." };
+	});
+	expect(run.text).toContain("dsh stored this list, but Kata took none of it");
+	expect(run.text).not.toContain("Nothing was changed");
+	expect(run.text).toContain("The next todo_write reconciles it");
+	expect(run.text).toContain(`"First" is already started in Kata`);
 });
 
 test("with Kata out of reach the list goes into a session-local plan, and nothing can be completed", async () => {
@@ -1219,3 +1303,17 @@ test("dsh's stop reminder names only what todo_write can do, and leaves an item 
 	expect(text).toContain("kata close --wontfix");
 	expect(text).toContain("keep the remaining items in the list");
 });
+
+test("a Kata call still running when the plugin's teardown ends is killed, not left to its timeout", async () => {
+	const hanging = path.join(store.scratch, "dsh-hang-forever.sh");
+	writeFileSync(hanging, `#!/bin/bash\nexec sleep 30\n`);
+	chmodSync(hanging, 0o755);
+	const stop = new AbortController();
+	const exec = createKataExec(dshHost({ cwd, config: {} }).ctx.subprocess as never, resolveSettings({}), stop.signal);
+	const call = exec(hanging, ["list"], { cwd, timeout: 120_000 });
+	await pause(300);
+	const started = Date.now();
+	stop.abort();
+	expect((await call).killed).toBe(true);
+	expect(Date.now() - started).toBeLessThan(5000);
+}, 15_000);

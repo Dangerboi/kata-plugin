@@ -29,9 +29,11 @@ const kataVariables = (): Record<string, string> =>
 // process. The sandbox dsh puts around the model's own shell does not apply to these calls. Attention and live inbox use separate spawns in lead.ts. A non-zero exit is a
 // result; a timeout reports `killed`. A spawn failure rejects, as a missing executable does for the other hosts.
 // dsh has no transcript reader in Kata, so a close records none: the pair the process may have inherited from another harness is switched off.
-export function createKataExec(subprocess: Subprocess, settings: Settings): KataExec {
+// `stop` ends every call still running when it aborts (the plugin's teardown): a call dsh does not wait for must not leave its
+// process behind the host. Such a call reports `killed`.
+export function createKataExec(subprocess: Subprocess, settings: Settings, stop?: AbortSignal): KataExec {
 	return async (file, args, { cwd, timeout, env }) => {
-		const signal = AbortSignal.timeout(timeout);
+		const signal = stop ? AbortSignal.any([AbortSignal.timeout(timeout), stop]) : AbortSignal.timeout(timeout);
 		const handle = subprocess.spawn({
 			argv: [file, ...args], cwd, graceMs: GRACE_MS, signal,
 			env: { ...kataVariables(), ...settings.kataEnv, ...closeEnv(nodePlatform.env, args, NAMESPACE, undefined), ...env },

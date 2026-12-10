@@ -151,7 +151,7 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 	const agentOf = (id: string) => { const found = agents.get(id); if (!found) throw new Error(`no agent ${id}`); return found; };
 
 	async function callTool(agentId: string, name: string, args: unknown, body?: ToolBody): Promise<ToolRun> {
-		const exec = { callId: `call_${++calls}`, rootCallId: `call_${calls}`, name, arguments: Object.freeze(structuredClone(args)), agent: agentOf(agentId) };
+		const exec = { callId: `call_${++calls}`, rootCallId: `call_${calls}`, name, arguments: Object.freeze(structuredClone(args)), agent: agentOf(agentId), signal: new AbortController().signal };
 		// The model's call is in the session log before any plugin sees it.
 		await emit("session/event", { id: agentId }, { type: "tool/call", seq: sessionEvents.length, time: Date.now(), data: { callId: exec.callId, name } });
 		const decision: PreToolDecision = await waterfall("tools/pre-execute", [exec], async () => (preDecision === "deny" ? { kind: "deny", reason: "dsh refused this call" } : { kind: preDecision }) satisfies PreToolDecision);

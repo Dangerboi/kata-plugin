@@ -13,7 +13,7 @@ import type { OwnerGuard, Platform } from "./platform";
 type AttentionStart = { id: string; cwd: string; ref?: string; hostCwd: string; hostRef?: string; parent?: string };
 export type ParentStart = "started" | "skipped" | "failed";
 // Who writes a session's attention when the host decides it at the session's start: `harness` is the one Kata's hook is told (undefined: the host writes none), `read` what Kata's status said.
-export type AttentionDecision = { harness?: string; read?: AgentHook };
+export type AttentionDecision = { harness?: string; hookOwnsRef?: boolean; read?: AgentHook };
 
 interface AttentionDeps {
 	// The harness name Kata's `agent-hook attention-native` is told; absent: no attention at all.
@@ -42,7 +42,7 @@ type Owned = Pick<OwnerGuard, "show" | "owner"> & { teammate: string; lead: stri
 // `harness`: the one the ref's start was made under, which its end is told.
 type Entry = { cwd: string; sessions: Set<string>; guard: Owned; harness: string };
 type Attended = Map<string, Entry>;
-type Session = { id: string; harness?: string; cwd: string; ref?: string; hostCwd: string; hostRef?: string; marker?: string; guard?: OwnerGuard; attended: Attended; starting: Map<string, number> };
+type Session = { id: string; harness?: string; hookOwnsRef: boolean; cwd: string; ref?: string; hostCwd: string; hostRef?: string; marker?: string; guard?: OwnerGuard; attended: Attended; starting: Map<string, number> };
 
 const HOST_MARKER = "KATA_ATTENTION_HOST";
 
@@ -50,6 +50,8 @@ export function createAttention(deps: AttentionDeps) {
 	const { kata, platform } = deps;
 	// Fixed at creation for a host that knows its harness; a host that learns it after its start (`use`) begins without.
 	let harness = deps.harness;
+	// Kata's own hook writes attention for the host's ref (`KATA_REF`); this plugin writes it for every other ref it starts attention on.
+	let hookOwnsRef = false;
 	let current: Session | undefined;
 	// The session a switch is replacing while the new one starts: its refs' ends wait behind that start, so a quit in the meantime ends them from here.
 	let departing: Session | undefined;
@@ -86,7 +88,7 @@ export function createAttention(deps: AttentionDeps) {
 	// Starts or ends the session's own ref, and for a start with a host ref publishes the marker omp's bash tool passes on.
 	async function run(job: Job, mode: "start" | "end", session: Session) {
 		const ref = session.ref;
-		if (!ref || !session.harness) return;
+		if (!ref || !session.harness || session.hookOwnsRef) return;
 		try {
 			// The native hook guards revisions, not the actor or teammate.
 			session.guard = ownGuard(ref, session.cwd, await deps.owned(job, ref, session.cwd));
@@ -131,9 +133,10 @@ export function createAttention(deps: AttentionDeps) {
 
 	return {
 		get enabled() { return !!harness; },
+		get hookOwnsRef() { return hookOwnsRef; },
 
 		// Turns attention on for `next`, or off (undefined). Takes effect for the next start, end or parent start; a session already attended keeps what it holds.
-		use(next: string | undefined) { harness = next; },
+		use(next: string | undefined, ownsRef = false) { harness = next; hookOwnsRef = ownsRef; },
 
 		// A main session starts: the session it replaces ends, then this one's attention starts. A session already attended does nothing.
 		// `startParent` starts attention for the plan's explicit parent a restored session already has (see `startParent`).
@@ -147,7 +150,7 @@ export function createAttention(deps: AttentionDeps) {
 				if (previous) { await endAttended(job, previous); departing = undefined; }
 				return;
 			}
-			const session: Session = current = { id: next.id, harness, cwd: next.cwd, ref: next.ref, hostCwd: next.hostCwd, hostRef: next.hostRef, attended: new Map(), starting: new Map() };
+			const session: Session = current = { id: next.id, harness, hookOwnsRef, cwd: next.cwd, ref: next.ref, hostCwd: next.hostCwd, hostRef: next.hostRef, attended: new Map(), starting: new Map() };
 			// Both refs this step may start stay marked until its carry-over below is done.
 			const marked = [session.ref, next.parent].filter((ref): ref is string => !!ref);
 			for (const ref of marked) starting(session, ref, 1);

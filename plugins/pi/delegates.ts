@@ -21,7 +21,7 @@ const itemTitle = (t: Pick<Task, "content">): string => itemTicket(t.content)?.a
 const quotesTitle = (text: string, title: string): boolean =>
 	new RegExp(`["'\`\u201c\u2018]\\s*${escapeRegExp(title.trim())}\\s*["'\`\u201d\u2019]`, "i").test(text);
 // Whether the text marks what `pattern` matches as the work: right after `task` or `plan item` with a required `:` or `=`; markdown emphasis or code marks may wrap the marker and the ref.
-const marks = (text: string, pattern: string): boolean => new RegExp(`(?<![a-z0-9])(?:task|plan item)(?![a-z0-9])[*_\`]*\\s*[:=][*_\`\\s]*${pattern}`, "i").test(text);
+const marks = (text: string, pattern: string): boolean => new RegExp(`(?<![a-z0-9])(?:task|plan item)(?![a-z0-9])[*_\`]*\\s*[:=][*_\`\\s]*${pattern}`, "iu").test(text);
 // Whether the text marks exactly this ref as the work.
 const marksRef = (text: string, ref: string): boolean => marks(text, wholeRef(ref).source);
 // Whether the text marks the ref as the work, written as itself or as the full id of the same issue.
@@ -210,7 +210,7 @@ export interface DelegateRecord {
 	runAgent?: number;
 	// The item this Workflow agent shares with the agent of its run that holds it: it works `ref`, a child issue made under `item` (named `title`) when it is decided;
 	// `told` is set by the todo result that told the lead.
-	childOf?: { item: string; title: string; ref?: string; told?: boolean; closed?: boolean };
+	childOf?: { item: string; title: string; ref?: string; told?: boolean; closed?: boolean; asked?: true };
 	// The plan phase a `Kata task:` line of this agent's prompt makes its item under, when the host says (a Workflow's, for Claude Code).
 	itemPhase?: string;
 	// The plan item its `Kata task:` line made, with the phase it went under; `told` is set by the todo result that told the lead.
@@ -399,7 +399,7 @@ interface DelegatesEnv {
 	// Makes a plan item of the lead's plan (under its parent) and returns its ref. The same `key` and title make the same item again (`fresh` false); `gone`: the item is closed or was removed, and is not brought back, so a retry or a second spawn of one run makes no second child.
 	append(job: Job, item: { title: string; phase?: string; key: string }): Promise<{ ref: string; fresh: boolean; gone?: "closed" | "removed" }>;
 	// Makes an issue under `parent` for a Workflow agent that shares the item: the same `key` makes the same issue again.
-	appendChild(job: Job, child: { parent: string; workspace: string; title: string; key: string; body: string; run?: string }): Promise<{ ref: string }>;
+	appendChild(job: Job, child: { parent: string; workspace: string; title: string; key: string; body: string; run?: string; withoutParent?: true }): Promise<{ ref: string } | { deleted: unknown }>;
 	// The plan parent an untracked delegate's report goes on, for a lead's delegate: the plan's own, else the automatic parent
 	// made for it (never one beside an explicit parent). Undefined while there is none to have: Kata is unreachable, or a local
 	// plan waits for its replay.
@@ -837,6 +837,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		src ??= await source(job, scope);
 		// The agent that held the item when this spawn was checked may have been denied, or handed the item back, since: with no holder of its run left the spawn resolves again, as one that reserved nothing.
 		if (r.childOf && !r.childOf.ref && (r.run === undefined || taken(r).get(r.childOf.item) !== r.run)) {
+			if (r.childOf.asked) await dropOrphan(job, r, src.workspace);
 			r.childOf = undefined; r.planRef = undefined; r.contextRefs = undefined;
 			return decide(job, r);
 		}
@@ -849,10 +850,12 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				r.childOf = undefined; r.planRef = undefined; r.state = "untracked";
 				return;
 			}
-			const { item, title } = r.childOf;
+			const { item } = r.childOf;
 			r.planRef = undefined;
-			const made = await env.appendChild(job, { parent: item, workspace: src.workspace, title: `${nameOf(r)}: ${title}`.slice(0, TITLE_MAX), key: `${ns}-child:${r.leadSessionId}:${r.id}:${item}`, run: r.run,
-				body: `Work of ${nameOf(r)}, an agent of the Workflow run ${r.run} that shares ${item} with the agent that holds it. ${item} closes only after its children.` });
+			// Set before the create goes out: Kata may take it while the answer is lost, and the settle then replays it under the same key.
+			r.childOf.asked = true; save(job, r);
+			const made = await env.appendChild(job, childArgs(r, src.workspace));
+			if ("deleted" in made) throw made.deleted;
 			r.childOf.ref = made.ref;
 			r.planRef = made.ref;
 			r.ticket = true;
@@ -986,11 +989,40 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		await retimeClaim(job, ref, cwd, actor, restore);
 	}
 
+	// The create of a Workflow agent's child issue: one key per spawn, so a replay answers with the first issue.
+	function childArgs(r: DelegateRecord, workspace: string) {
+		const { item, title } = r.childOf!;
+		return { parent: item, workspace, title: `${nameOf(r)}: ${title}`.slice(0, TITLE_MAX), key: `${ns}-child:${r.leadSessionId}:${r.id}:${item}`, run: r.run,
+			body: `Work of ${nameOf(r)}, an agent of the Workflow run ${r.run} that shares ${item} with the agent that holds it. ${item} closes only after its children.` };
+	}
+
+	// A child create the plugin sent but never saw answered: Kata may hold the child. Replaying the keyed create names it; the child is then closed as dropped.
+	// A child Kata no longer holds (its key answered as deleted, or the issue gone) leaves nothing to drop.
+	async function dropOrphan(job: Job, r: DelegateRecord, cwd: string) {
+		let ref = r.childOf!.ref;
+		// The ref is kept only once the drop is done: a failed show or close replays the create again, and a record with a ref and no drop would skip this.
+		if (!ref) {
+			// A replay naming a parent Kata no longer has (`issue_not_found`) fails before Kata looks up the key, and a deleted item leaves its child open:
+			// the same keyed create without the parent is answered with the original issue (adopted), or finds none when the child is gone too.
+			// A key Kata never saw makes a parentless issue here, which is closed as dropped like any other.
+			const made = await env.appendChild(job, childArgs(r, cwd)).catch(error => {
+				if (!isKataCode(error, "issue_not_found")) throw error;
+				return env.appendChild(job, { ...childArgs(r, cwd), withoutParent: true });
+			});
+			if (made && "ref" in made) ref = made.ref;
+		}
+		if (ref) {
+			const shown = await env.kata.show(job, ref, cwd).then(v => v.issue, e => { if (isKataCode(e, "issue_not_found")) return undefined; throw e; });
+			if (shown) await dropChild(job, r, ref, cwd, shown);
+		}
+		r.childOf = undefined; save(job, r);
+	}
+
 	// Closes the child issue of an agent that did no work as wontfix. The issue is the agent's own (its teammate), or no one's after a failed assignment.
 	async function dropChild(job: Job, r: DelegateRecord, ref: string, cwd: string, issue: KataIssue) {
 		if (issue.status !== "open") return;
-		const why = r.ranTool ? "ran without this child issue, its assignment having failed" : "ended before it ran a tool";
-		await env.kata.run(job, ["close", ref, "--wontfix", "--if-match", String(issue.revision), "--message", `${nameOf(r)}, an agent of the Workflow run ${r.run}, ${why}, so this child issue of ${r.childOf!.item} was dropped with no work done under it. Nothing was changed.`], cwd);
+		const why = r.ranTool ? "ran without this issue, its assignment having failed" : "ended before it ran a tool";
+		await env.kata.run(job, ["close", ref, "--wontfix", "--if-match", String(issue.revision), "--message", `${nameOf(r)}, an agent of the Workflow run ${r.run}, ${why}, so this issue, made under ${r.childOf!.item} for its work, was dropped with no work done under it. Nothing was changed.`], cwd);
 	}
 
 	// The lead's claim lost its TTL when the delegate was assigned: give it the time left to the saved deadline. `claim --ttl` has no
@@ -1282,6 +1314,10 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// One exited delegate settles; every step can run again after a failure.
 	// True when an exit that arrived during the idle settle is now the record's exit and settles next.
 	async function settleOne(job: Job, r: DelegateRecord): Promise<boolean | void> {
+		// A child create the plugin sent but never saw answered: Kata may hold the child. Replaying the keyed create names it, and an agent that never got it is dropped from it.
+		const orphan = !!r.childOf && !r.ref && !r.planRef && r.state !== "untracked";
+		const workspace = orphan && (r.childOf!.asked || r.childOf!.ref) ? (await source(job, scopeOf(r))).workspace : undefined;
+		if (workspace !== undefined) await dropOrphan(job, r, workspace);
 		const ref = refOf(r);
 		// The report of an earlier turn whose post failed (or that a later turn followed before it was posted) goes ahead of this exit's, whoever
 		// set the exit; the newer one is kept whole. Folded again after the issue is read: a turn can end while that read waits.

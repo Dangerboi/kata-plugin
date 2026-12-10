@@ -7,8 +7,11 @@ import { fileURLToPath } from "node:url";
 
 // core/refs.ts
 var ID_CHAR = "[0-9a-hjkmnp-tv-z]";
-var QUALIFIED_REF = `(?<![\\w./#-])[A-Za-z0-9_][\\w.-]*#${ID_CHAR}{4,26}(?![\\w-])`;
-var QUALIFIED_REF_ONLY = new RegExp(`^${QUALIFIED_REF}$`, "i");
+var LETTERS = "\\p{Script=Latin}\\p{Script=Greek}\\p{Script=Cyrillic}\\p{Script=Armenian}\\p{Script=Georgian}\\p{Script=Hebrew}\\p{Script=Arabic}\\p{Script=Hangul}\\p{N}_";
+var NOT_BEFORE = `(?<![${LETTERS}./#-]\\p{M}{0,8})`;
+var NOT_AFTER = `(?![${LETTERS}\\p{M}-])`;
+var QUALIFIED_REF = `${NOT_BEFORE}[${LETTERS}]\\p{M}{0,8}(?:[${LETTERS}]\\p{M}{0,8}|[.-])*#${ID_CHAR}{4,26}${NOT_AFTER}`;
+var QUALIFIED_REF_ONLY = new RegExp(`^${QUALIFIED_REF}$`, "iu");
 var SHORT_ID_ONLY = new RegExp(`^${ID_CHAR}{4,26}$`, "i");
 var FULL_ID_REF = new RegExp(`(?:^|#)${ID_CHAR}{26}$`, "i");
 var projectOf = (ref) => ref.split("#")[0];
@@ -19,16 +22,16 @@ var qualifiedRef = (issue, parent) => issue.qualified_id || qualify(issue.short_
 var sameRef = (a, b) => a.includes("#") && b.includes("#") ? a === b : shortIdOf(a) === shortIdOf(b);
 var hasRef = (ref, target) => ref === target || shortIdOf(ref) === target;
 var escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-var wholeRef = (id, flags) => new RegExp(`(?<![\\w./#-])${escapeRegExp(id)}(?![\\w-])`, flags);
+var wholeRef = (id, flags = "") => new RegExp(`${NOT_BEFORE}${escapeRegExp(id)}${NOT_AFTER}`, flags.includes("u") ? flags : `${flags}u`);
 var issuePattern = (ref) => {
   const at = ref.lastIndexOf("#"), short = ref.slice(at + 1);
   if (at < 0 || short.length > 26)
     return wholeRef(ref).source;
-  return `(?<![\\w./#-])${escapeRegExp(ref.slice(0, at))}#(?:${ID_CHAR}{${26 - short.length}})?${escapeRegExp(short)}(?![\\w-])`;
+  return `${NOT_BEFORE}${escapeRegExp(ref.slice(0, at))}#(?:${ID_CHAR}{${26 - short.length}})?${escapeRegExp(short)}${NOT_AFTER}`;
 };
-var citesIssue = (text, ref) => new RegExp(issuePattern(ref), "i").test(text);
+var citesIssue = (text, ref) => new RegExp(issuePattern(ref), "iu").test(text);
 function qualifiedRefs(text, projects) {
-  const refs = [...new Set([...text.matchAll(new RegExp(QUALIFIED_REF, "g"))].map((match) => match[0]))];
+  const refs = [...new Set([...text.matchAll(new RegExp(QUALIFIED_REF, "gu"))].map((match) => match[0]))];
   return projects ? refs.filter((ref) => projects.has(projectOf(ref))) : refs;
 }
 var handleSuffix = (handle) => handle.slice(handle.lastIndexOf(":") + 1);
@@ -167,11 +170,13 @@ var switchValue = (value) => {
       return;
   }
 };
+var debugFileOf = (file) => file && switchValue(file) !== false ? file : undefined;
 var debugTo = (file, append) => (error) => {
-  if (!file)
+  const target = debugFileOf(file);
+  if (!target)
     return;
   try {
-    append(file, `${new Date().toISOString()} ${String(error)}
+    append(target, `${new Date().toISOString()} ${String(error)}
 `);
   } catch {}
 };
@@ -724,7 +729,7 @@ function outputRefs(text) {
   return { lines, refs: qualifiedRefs(text) };
 }
 function itemTicket(content) {
-  const match = new RegExp(`^(${QUALIFIED_REF}):\\s+(\\S[\\s\\S]*)$`).exec(content.trim());
+  const match = new RegExp(`^(${QUALIFIED_REF}):\\s+(\\S[\\s\\S]*)$`, "u").exec(content.trim());
   return match ? { ref: match[1], action: match[2] } : undefined;
 }
 function slug(text, keepCase = false) {
@@ -2587,7 +2592,7 @@ var unresolvedRefLine = (ref) => `Kata: ${ref} in a subagent's task text is no K
 // core/delegates.ts
 var itemTitle = (t) => itemTicket(t.content)?.action ?? t.content;
 var quotesTitle = (text, title) => new RegExp(`["'\`“‘]\\s*${escapeRegExp(title.trim())}\\s*["'\`”’]`, "i").test(text);
-var marks = (text, pattern) => new RegExp(`(?<![a-z0-9])(?:task|plan item)(?![a-z0-9])[*_\`]*\\s*[:=][*_\`\\s]*${pattern}`, "i").test(text);
+var marks = (text, pattern) => new RegExp(`(?<![a-z0-9])(?:task|plan item)(?![a-z0-9])[*_\`]*\\s*[:=][*_\`\\s]*${pattern}`, "iu").test(text);
 var marksRef = (text, ref) => marks(text, wholeRef(ref).source);
 var marksIssue = (text, ref) => marks(text, issuePattern(ref));
 function taskPosition(text, ref) {
@@ -3119,6 +3124,8 @@ function createDelegates(env) {
     }
     src ??= await source(job, scope);
     if (r.childOf && !r.childOf.ref && (r.run === undefined || taken(r).get(r.childOf.item) !== r.run)) {
+      if (r.childOf.asked)
+        await dropOrphan(job, r, src.workspace);
       r.childOf = undefined;
       r.planRef = undefined;
       r.contextRefs = undefined;
@@ -3133,16 +3140,13 @@ function createDelegates(env) {
         r.state = "untracked";
         return;
       }
-      const { item, title } = r.childOf;
+      const { item } = r.childOf;
       r.planRef = undefined;
-      const made = await env.appendChild(job, {
-        parent: item,
-        workspace: src.workspace,
-        title: `${nameOf(r)}: ${title}`.slice(0, TITLE_MAX),
-        key: `${ns}-child:${r.leadSessionId}:${r.id}:${item}`,
-        run: r.run,
-        body: `Work of ${nameOf(r)}, an agent of the Workflow run ${r.run} that shares ${item} with the agent that holds it. ${item} closes only after its children.`
-      });
+      r.childOf.asked = true;
+      save(job, r);
+      const made = await env.appendChild(job, childArgs(r, src.workspace));
+      if ("deleted" in made)
+        throw made.deleted;
       r.childOf.ref = made.ref;
       r.planRef = made.ref;
       r.ticket = true;
@@ -3284,11 +3288,45 @@ function createDelegates(env) {
     r.archived = undefined;
     await retimeClaim(job, ref, cwd, actor, restore);
   }
+  function childArgs(r, workspace) {
+    const { item, title } = r.childOf;
+    return {
+      parent: item,
+      workspace,
+      title: `${nameOf(r)}: ${title}`.slice(0, TITLE_MAX),
+      key: `${ns}-child:${r.leadSessionId}:${r.id}:${item}`,
+      run: r.run,
+      body: `Work of ${nameOf(r)}, an agent of the Workflow run ${r.run} that shares ${item} with the agent that holds it. ${item} closes only after its children.`
+    };
+  }
+  async function dropOrphan(job, r, cwd) {
+    let ref = r.childOf.ref;
+    if (!ref) {
+      const made = await env.appendChild(job, childArgs(r, cwd)).catch((error) => {
+        if (!isKataCode(error, "issue_not_found"))
+          throw error;
+        return env.appendChild(job, { ...childArgs(r, cwd), withoutParent: true });
+      });
+      if (made && "ref" in made)
+        ref = made.ref;
+    }
+    if (ref) {
+      const shown = await env.kata.show(job, ref, cwd).then((v) => v.issue, (e) => {
+        if (isKataCode(e, "issue_not_found"))
+          return;
+        throw e;
+      });
+      if (shown)
+        await dropChild(job, r, ref, cwd, shown);
+    }
+    r.childOf = undefined;
+    save(job, r);
+  }
   async function dropChild(job, r, ref, cwd, issue) {
     if (issue.status !== "open")
       return;
-    const why = r.ranTool ? "ran without this child issue, its assignment having failed" : "ended before it ran a tool";
-    await env.kata.run(job, ["close", ref, "--wontfix", "--if-match", String(issue.revision), "--message", `${nameOf(r)}, an agent of the Workflow run ${r.run}, ${why}, so this child issue of ${r.childOf.item} was dropped with no work done under it. Nothing was changed.`], cwd);
+    const why = r.ranTool ? "ran without this issue, its assignment having failed" : "ended before it ran a tool";
+    await env.kata.run(job, ["close", ref, "--wontfix", "--if-match", String(issue.revision), "--message", `${nameOf(r)}, an agent of the Workflow run ${r.run}, ${why}, so this issue, made under ${r.childOf.item} for its work, was dropped with no work done under it. Nothing was changed.`], cwd);
   }
   async function retimeClaim(job, ref, cwd, actor, restore) {
     if (restore.claimed || !restore.expires)
@@ -3591,6 +3629,10 @@ ${r.report}`
     save(job, r);
   }
   async function settleOne(job, r) {
+    const orphan = !!r.childOf && !r.ref && !r.planRef && r.state !== "untracked";
+    const workspace = orphan && (r.childOf.asked || r.childOf.ref) ? (await source(job, scopeOf(r))).workspace : undefined;
+    if (workspace !== undefined)
+      await dropOrphan(job, r, workspace);
     const ref = refOf(r);
     const foldHeld = () => {
       if (!r.held)
@@ -5997,6 +6039,7 @@ var HOST_MARKER = "KATA_ATTENTION_HOST";
 function createAttention(deps) {
   const { kata, platform } = deps;
   let harness = deps.harness;
+  let hookOwnsRef = false;
   let current;
   let departing;
   const launcher = `${deps.namespace}-${platform.pid}-${performance.timeOrigin}`;
@@ -6032,7 +6075,7 @@ function createAttention(deps) {
   };
   async function run(job, mode, session) {
     const ref = session.ref;
-    if (!ref || !session.harness)
+    if (!ref || !session.harness || session.hookOwnsRef)
       return;
     try {
       session.guard = ownGuard(ref, session.cwd, await deps.owned(job, ref, session.cwd));
@@ -6082,8 +6125,12 @@ function createAttention(deps) {
     get enabled() {
       return !!harness;
     },
-    use(next) {
+    get hookOwnsRef() {
+      return hookOwnsRef;
+    },
+    use(next, ownsRef = false) {
       harness = next;
+      hookOwnsRef = ownsRef;
     },
     async enter(job, next, startParent) {
       const previous = current;
@@ -6102,7 +6149,7 @@ function createAttention(deps) {
         }
         return;
       }
-      const session = current = { id: next.id, harness, cwd: next.cwd, ref: next.ref, hostCwd: next.hostCwd, hostRef: next.hostRef, attended: new Map, starting: new Map };
+      const session = current = { id: next.id, harness, hookOwnsRef, cwd: next.cwd, ref: next.ref, hostCwd: next.hostCwd, hostRef: next.hostRef, attended: new Map, starting: new Map };
       const marked = [session.ref, next.parent].filter((ref) => !!ref);
       for (const ref of marked)
         starting(session, ref, 1);
@@ -6395,9 +6442,12 @@ function createLabels(deps) {
 function projectOfToml(text) {
   const version = /^[ \t]*version\s*=\s*1\s*(?:#.*)?$/m.test(text.split(/^[ \t]*\[/m, 1)[0]);
   const section = /^[ \t]*\[project\][ \t]*(?:#.*)?$(?:\r?\n)([\s\S]*?)(?=^[ \t]*\[|$(?![\s\S]))/m.exec(text)?.[1] ?? "";
-  const match = /^[ \t]*name\s*=\s*(["'])([A-Za-z0-9_][\w.-]*)\1\s*(?:#.*)?$/m.exec(section);
-  return version ? match?.[2] : undefined;
+  const match = /^[ \t]*name\s*=\s*(?:"((?:[^"\\\r\n]|\\.)+)"|'([^'\r\n]+)')\s*(?:#.*)?$/m.exec(section);
+  const raw = match?.[1] === undefined ? match?.[2] : unescapeToml(match[1]);
+  const name = raw === undefined ? undefined : raw.replace(GO_SPACE_EDGES, "");
+  return version && name && /^[\p{L}\p{M}\p{N}\p{P}\p{S} ]*$/u.test(name) ? name : undefined;
 }
+var GO_SPACE_EDGES = /^[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g;
 async function readKataToml(host, origin) {
   return (await findKataToml(host, origin))?.text;
 }
@@ -6437,6 +6487,26 @@ async function delegateWhere(host, shell, command, cwd, workspace) {
     return rel === "" || !(rel === ".." || /^\.\.[\\/]/.test(rel) || /^([a-zA-Z]:)?[\\/]/.test(rel));
   };
   return { cwd, resolve: dirOf, within, projectAt: (parts) => found.get(dirOf(parts)), ...workspace ? { workspaceProject: found.get(dirOf([workspace])) } : {} };
+}
+var TOML_ESCAPES = { b: "\b", t: "\t", n: `
+`, f: "\f", r: "\r", e: "\x1B", '"': '"', "\\": "\\" };
+function unescapeToml(text) {
+  let bad = false;
+  const out = text.replace(/\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|(.))/gs, (_, x2, u4, u8, one) => {
+    const code = x2 ?? u4 ?? u8;
+    if (code !== undefined) {
+      const point = parseInt(code, 16);
+      if (point > 1114111 || point >= 55296 && point <= 57343)
+        bad = true;
+      else
+        return String.fromCodePoint(point);
+    } else if (one in TOML_ESCAPES)
+      return TOML_ESCAPES[one];
+    else
+      bad = true;
+    return "";
+  });
+  return bad ? undefined : out;
 }
 
 // core/host-types.ts
@@ -6967,10 +7037,10 @@ function buildCore(host, options, newSession, signals) {
       return out;
     },
     async appendChild(job, child) {
-      const args = ["--parent", child.parent, "--project", projectOf(child.parent), "--body", child.body, ...child.run === undefined ? [] : ["--meta", `${delegateKeys(namespace).run}=${child.run}`], "--", child.title];
+      const args = [...child.withoutParent ? [] : ["--parent", child.parent], "--project", projectOf(child.parent), "--body", child.body, ...child.run === undefined ? [] : ["--meta", `${delegateKeys(namespace).run}=${child.run}`], "--", child.title];
       const created = await keyedCreate(job, child.key, args, child.workspace);
       if ("deleted" in created)
-        throw created.error;
+        return { deleted: created.error };
       return { ref: created.ref };
     },
     async recordParent(job) {
@@ -7352,7 +7422,6 @@ function buildCore(host, options, newSession, signals) {
     }
   }
   let loaded = [];
-  let loadedParent;
   const windowKey = (task) => task.ticket ? `${task.ticket}
 ${task.content}` : task.ref || task.content;
   const noteAppeared = () => state.seen.appear(state.plan.tasks.map(windowKey));
@@ -7394,7 +7463,6 @@ ${task.content}` : task.ref || task.content;
     const ref = state.plan.parent;
     try {
       const shown = await showParent(job, ref, cwd);
-      loadedParent = { ref, title: shown.issue.title };
       await rehome(job, shown, ref, cwd);
       const children = shown.children ?? [];
       loaded = children;
@@ -7531,13 +7599,6 @@ ${task.content}` : task.ref || task.content;
         return;
       }
       const cwd = state.plan.workspace;
-      if (!loadedParent || !namesPlanParent(state.plan.parent, state.aliases, loadedParent.ref)) {
-        const parent = state.plan.parent;
-        loadedParent = await showParent(job, parent, cwd).then((shown) => ({ ref: parent, title: shown.issue.title }), (error) => {
-          debug(error);
-          return;
-        });
-      }
       const pool = [];
       for (const t of local)
         await create(job, t.phase, t.content, cwd, pool, t.status);
@@ -7916,7 +7977,6 @@ The task stays open: check it, then set it in ${listName}.`, cwd).catch(debug);
   }
   async function create(job, phase, content, cwd, pool, status = "pending", given, keyed, made) {
     const parent = state.plan.parent;
-    const body = given ?? (loadedParent && namesPlanParent(parent, state.aliases, loadedParent.ref) ? `Part of ${parent}: ${loadedParent.title}. Todo task in phase "${phase}".` : `Todo task in phase "${phase}".`);
     const blockers = blockersFor(phase, pool);
     const planned = (ref) => namesPlanParent(parent, state.aliases, ref) || callTickets.some((t) => sameRef(t, ref)) || [...pool, ...state.named].some((t) => sameRef(t.ref, ref) || !!t.ticket && sameRef(t.ticket, ref));
     const cites = content.includes("#") ? qualifiedRefs(content, await kata.projectNames(job, cwd)).filter((ref) => !planned(ref)) : [];
@@ -7926,8 +7986,7 @@ The task stays open: check it, then set it in ${listName}.`, cwd).catch(debug);
       parent,
       "--project",
       projectOf(parent),
-      "--body",
-      body,
+      ...given === undefined ? [] : ["--body", given],
       "--meta",
       `${META.phase}=${phase}`,
       "--meta",
@@ -8971,7 +9030,7 @@ ${wording.leftOut}`);
     reminders = 0;
     if (begin.attention) {
       const decided = await begin.attention;
-      attention.use(decided.harness);
+      attention.use(decided.harness, decided.hookOwnsRef);
       attentionRead = decided.read;
     }
     if (id)
@@ -9379,7 +9438,7 @@ ${planText}` : planText, notice });
         const notice = [deletionNotice(), messageOf(err), option].filter(Boolean).join(`
 
 `);
-        return { ...withNotice(notice, planText), failed: err instanceof ClosePending ? "pending" : "error" };
+        return { ...withNotice(notice, planText), failed: err instanceof ClosePending ? "pending" : "error", ...outageOf(err) ? { outage: true } : {} };
       } finally {
         persist(job);
         refresh(ctx);
@@ -9424,10 +9483,10 @@ ${planText}` : planText, notice });
       const text = `${shape} Nothing changed; send it as the tool schema describes.`;
       return { content: [{ type: "text", text }], details: { op: params.op, kata: { notice: text } }, isError: true };
     }
-    const { text, notice, failed } = await todoCall(params, ctx, within, { quiet });
+    const { text, notice, failed, outage } = await todoCall(params, ctx, within, { quiet });
     return {
       content: [{ type: "text", text }],
-      details: failed === "identity" ? { op: params.op, kata: { notice } } : details(params.op, notice),
+      details: failed === "identity" ? { op: params.op, kata: { notice } } : outage ? { op: params.op, kata: { ...details(params.op, notice).kata, outage: true } } : details(params.op, notice),
       ...failed && failed !== "pending" ? { isError: true } : {}
     };
   }
@@ -11335,7 +11394,8 @@ ${advice.appendFirst}`);
     const release = kata.release();
     return {
       hook,
-      attention: opts.attention ? attention.enabled ? "plugin" : attentionHook : undefined,
+      attention: opts.attention ? attention.enabled && !attention.hookOwnsRef ? "plugin" : attentionHook : undefined,
+      attentionSplit: opts.attention && attention.enabled && attention.hookOwnsRef,
       hookHarness: opts.harness,
       versions: { plugin: opts.plugin, kata: release, host: opts.host },
       workspace: path.resolve(ctx.cwd),
@@ -11352,7 +11412,7 @@ ${advice.appendFirst}`);
       contract: opts.context === false ? "off" : contract ? new TextEncoder().encode(contract).length : "not-fetched",
       contractError: opts.context === false || contract ? undefined : reads?.contractError,
       contractSource: opts.context === false ? undefined : contractSource,
-      settings: { executable: options.executable, refGuard: refGuardOn(), liveInbox: !!host.liveInbox, debug: !!options.debugFile, contractSource }
+      settings: { executable: options.executable, refGuard: refGuardOn(), liveInbox: !!host.liveInbox, debug: !!debugFileOf(options.debugFile), contractSource }
     };
   }
   const completion = createTicketCompletion(kata, () => ({ session: currentId, cwd: workingDir(), defaultProject: setting("KATA_DEFAULT_PROJECT") }), debug, platform);
@@ -11393,7 +11453,7 @@ ${advice.appendFirst}`);
             starting = undefined;
         });
         deriveThenReconcile(ctx);
-        await bounded(switching, explicit && attention.enabled && id ? LIMITS.attentionStartMs : begin.wait);
+        await bounded(switching, explicit && attention.enabled && !attention.hookOwnsRef && id ? LIMITS.attentionStartMs : begin.wait);
         return lead();
       },
       async leave(ctx, { abandon, started } = {}) {

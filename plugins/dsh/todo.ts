@@ -5,8 +5,8 @@ import { OPEN } from "./model";
 import type { Planner, TodoResult } from "./lead";
 import { WORDING } from "./dsh-wording";
 
-// dsh's `todo_write` checked against the Kata plan before the native tool runs (`tools/pre-execute`): an allowed call has
-// made its changes in Kata, and the native tool then records the list, its `todo/write` event and the `todos` projection.
+// dsh's `todo_write` is checked against the Kata plan before the native tool runs (`tools/pre-execute`, changing nothing); its
+// changes are made in Kata once the tool has stored the list (`tools/post-execute`).
 // dsh items carry no evidence, so an item is completed in Kata first (`kata close` in the shell, with its evidence) and only then sent completed.
 
 const STATUSES = new Set(["pending", "in_progress", "completed"]);
@@ -82,24 +82,53 @@ function asListItems(plan: readonly PlanItem[], items: readonly Item[]): ListIte
 	});
 }
 
-export type GateResult = { refusal: string } | { text: string };
+// `stage`: where Kata stopped it. `read`: the plan could not be read (`cause`, and `outage` when Kata was out of reach); `check`: the list
+// disagrees with the plan; `write`: Kata refused a change after earlier ones may have landed.
+export type Refusal = { refusal: string; stage: "read" | "check" | "write"; cause?: string; outage?: true };
+export const firstLine = (text: string) => text.split("\n", 1)[0];
 
-// Checks one `todo_write` list and makes its changes in Kata. A refusal changed nothing, or says what it did change before Kata refused.
+// What the result says when Kata stopped a list dsh already stored: what Kata did, why, and that the next call reconciles it.
+export const storedButNotApplied = (stopped: Refusal): string => stopped.stage === "read"
+	? `dsh stored this list, but ${stopped.outage ? "Kata could not be reached" : "Kata could not read its plan"}, so nothing was written to Kata (${firstLine(stopped.cause ?? "")}). The next todo_write reconciles it.`
+	: stopped.stage === "check"
+		? `dsh stored this list, but Kata took none of it: the plan no longer agrees with it. The next todo_write reconciles it.\n${stopped.refusal.split("\n").slice(1).join("\n")}`
+		: `dsh stored this list, but Kata may have applied only part of it. The next todo_write reconciles it. ${stopped.refusal}`;
+
+export type GateResult = Refusal | { text: string };
+
+type Checked = Refusal | { result: TodoResult; accepted: Set<string>; hasPlan: boolean; ops: ListOp[] };
+
+// Reads the Kata plan and decides what the list asks of it, changing nothing.
+async function check(planner: Planner, job: Parameters<Parameters<Planner["batch"]>[0]>[0], items: Item[]): Promise<Checked> {
+	const result = await planner.todo("view", {}, job, true);
+	if (result.isError) return { refusal: `Kata could not read the plan, so todo_write changed nothing. ${result.text}`, stage: "read", cause: result.kata.notice || result.text, ...(result.kata.outage ? { outage: true as const } : {}) };
+	const plan = planOf(result);
+	const hasPlan = !!result.kata.parent || plan.length > 0;
+	const accepted = new Set(planner.accepted());
+	const problems = dshProblems(plan, accepted, items, !!result.kata.local);
+	if (problems.length) return { refusal: ["Refused: this list disagrees with the Kata plan. Nothing was changed.", ...problems.map(p => `- ${p}`), planTail(plan)].join("\n"), stage: "check" };
+	const diff = diffTodoList(plan, accepted, asListItems(plan, items), WORDING);
+	if ("refusal" in diff) return { refusal: ["Refused: this list disagrees with the Kata plan. Nothing was changed.", ...diff.problems.map(p => `- ${p}`), planTail(plan)].join("\n"), stage: "check" };
+	return { result, accepted, hasPlan, ops: diff.ops };
+}
+
+// Checks one `todo_write` list against the Kata plan without changing anything (`tools/pre-execute`).
+export function checkList(planner: Planner, items: Item[]): Promise<Refusal | undefined> {
+	return planner.batch(async job => {
+		const checked = await check(planner, job, items);
+		return "refusal" in checked ? checked : undefined;
+	});
+}
+
+// Checks one `todo_write` list and makes its changes in Kata (`tools/post-execute`, once dsh stored the list). A refusal changed nothing, or says what it did change before Kata refused.
 export function gate(planner: Planner, items: Item[]): Promise<GateResult> {
 	return planner.batch(async job => {
-		let result = await planner.todo("view", {}, job, true);
-		if (result.isError) return { refusal: `Kata could not read the plan, so todo_write changed nothing. ${result.text}` };
-		const plan = planOf(result);
-		const hasPlan = !!result.kata.parent || plan.length > 0;
-		const accepted = new Set(planner.accepted());
-		const problems = dshProblems(plan, accepted, items, !!result.kata.local);
-		if (problems.length) return { refusal: ["Refused: this list disagrees with the Kata plan. Nothing was changed.", ...problems.map(p => `- ${p}`), planTail(plan)].join("\n") };
-		const diff = diffTodoList(plan, accepted, asListItems(plan, items), WORDING);
-		if ("refusal" in diff) return { refusal: ["Refused: this list disagrees with the Kata plan. Nothing was changed.", ...diff.problems.map(p => `- ${p}`), planTail(plan)].join("\n") };
-
+		const checked = await check(planner, job, items);
+		if ("refusal" in checked) return checked;
+		let { result, accepted, hasPlan } = checked;
 		let init = !hasPlan, ran = false;
 		const stayed: string[] = [];
-		for (const op of diff.ops) {
+		for (const op of checked.ops) {
 			const held = op.op === "start" ? heldOf(result).get(op.task) : undefined;
 			if (op.op === "start" && held) { stayed.push(`"${op.task}" stays pending in Kata: its ticket ${held.ref} is held by your subagent ${held.delegate}. Send it pending until the subagent lets go.`); continue; }
 			const [name, params] = coreOp(op, init);
@@ -109,7 +138,7 @@ export function gate(planner: Planner, items: Item[]): Promise<GateResult> {
 			ran = true;
 			if (result.isError) {
 				await planner.accept([...accepted]);
-				return { refusal: [result.kata.notice || result.text, ...stayed, `Earlier changes of this call may have been applied. ${planTail(planOf(result))}`].join("\n") };
+				return { refusal: [result.kata.notice || result.text, ...stayed, `Earlier changes of this call may have been applied. ${planTail(planOf(result))}`].join("\n"), stage: "write" };
 			}
 		}
 		await planner.accept(items.map(item => item.content));
@@ -117,4 +146,3 @@ export function gate(planner: Planner, items: Item[]): Promise<GateResult> {
 		return { text: [result.text, ...stayed].filter(Boolean).join("\n") };
 	});
 }
-

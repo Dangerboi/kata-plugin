@@ -81,13 +81,13 @@ test("todo body becomes the automatic parent's body on init and a single appende
 	expect((await h.todo({ op: "init", items: ["Body first"], body: "Why this plan exists." })).isError).toBeUndefined();
 	const parent = await parentOf(h.state.session);
 	expect((await show(parent.short_id)).issue.body).toBe("Why this plan exists.");
-	expect((await childrenOf(parent)).find(c => c.title === "Body first").body).toContain(`Todo task in phase "Tasks".`);
+	expect((await childrenOf(parent)).find(c => c.title === "Body first").body ?? "").toBe("");
 
 	expect((await h.todo({ op: "append", items: ["Body second"], body: "What this task is for." })).isError).toBeUndefined();
 	expect((await h.todo({ op: "append", items: ["Body third"] })).isError).toBeUndefined();
 	const children = await childrenOf(parent);
 	expect(children.find(c => c.title === "Body second").body).toBe("What this task is for.");
-	expect(children.find(c => c.title === "Body third").body).toContain("Todo task in phase");
+	expect(children.find(c => c.title === "Body third").body ?? "").toBe("");
 
 	const many = await h.todo({ op: "append", items: ["Body fourth", "Body fifth"], body: "One body" });
 	expect(many.isError).toBe(true);
