@@ -46,6 +46,50 @@ test("done passes after the child's close, and Kata keeps that close with its ev
   expect(closes[0].payload.reason).toBe("done");
 });
 
+test("omp completes /kata subcommands", async () => {
+  const app = host(); await app.event("session_start");
+  const names = (prefix: string) => app.commands.get("kata").getArgumentCompletions(prefix)?.map((c: any) => c.value) ?? null;
+  expect(names("")).toEqual(["status", "inbox"]);
+  expect(names("in")).toEqual(["inbox"]);
+  expect(names("zz")).toBeNull();
+});
+
+const PR = "https://github.com/o/r/pull/9";
+
+test("done on a task whose issue names an open PR is accepted and parks it: open, completed, waiting on the merge, one comment", async () => {
+  const app = host(); await app.event("session_start");
+  const parent = await app.init(["Ship feature", "Other"]);
+  const child = await childRef(parent, "Ship feature");
+  await kata(["meta", "set", child, "work.pr_url", PR, "--json"]);
+  const done = await app.call({ op: "done", task: "Ship feature" });
+  expect(done.isError, done.content[0]?.text).toBeUndefined();
+  const shown = await issueOf(child);
+  expect(shown.status).toBe("open");
+  expect(shown.metadata).toMatchObject({ "todo.status": "completed", "work.attention": "needs-human", "work.attention_msg": `Waiting on merge of ${PR}` });
+  expect(await labelsOf(child)).not.toContain("needs-review");
+  expect((await commentsOf(child)).filter((c: any) => JSON.stringify(c).includes(PR))).toHaveLength(1);
+  expect(app.mirrorFailures()).toEqual([]);
+  // The task is still open for the parent: the other task's close does not close it.
+  await app.close("Other");
+  await app.call({ op: "done", task: "Other" });
+  expect((await issueOf(parent)).status).toBe("open");
+  // A sync that holds the task completed again writes no second comment.
+  const list = app.list();
+  list[0]!.tasks.find(t => t.content === "Other")!.status = "pending";
+  await app.edit(list);
+  expect((await commentsOf(child)).filter((c: any) => JSON.stringify(c).includes(PR))).toHaveLength(1);
+});
+
+for (const url of ["http://github.com/o/r/pull/9", "not a url"]) test(`done on a task whose work.pr_url is ${JSON.stringify(url)} is still refused`, async () => {
+  const app = host(); await app.event("session_start");
+  const parent = await app.init(["Ship feature", "Other"]);
+  const child = await childRef(parent, "Ship feature");
+  await kata(["meta", "set", child, "work.pr_url", url, "--json"]);
+  const refused = await app.call({ op: "done", task: "Ship feature" });
+  expect(refused.isError).toBe(true);
+  expect(refused.content[0].text).toContain(closeCommand(child));
+});
+
 test("an init with no op that leaves out an open task is refused like op init, naming it", async () => {
   const app = host(); await app.event("session_start");
   const parent = await app.init(["Write parser", "Write docs"]);

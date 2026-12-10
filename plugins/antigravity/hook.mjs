@@ -674,11 +674,13 @@ var parkedOn = (meta) => {
   const url = meta[META.prUrl];
   return meta[META.attention] === "needs-human" && typeof url === "string" && url ? url : undefined;
 };
+var HTTPS_URL = /^https:\/\/[^\s/?#@]+(?:[/?#]\S*)?$/;
+var httpsUrl = (value) => typeof value === "string" && HTTPS_URL.test(value) ? value : undefined;
 function parkedPr(evidence) {
   const cited = (evidence ?? []).map((e) => e.trim()).filter((e) => e.startsWith("pr:")).map((e) => e.slice("pr:".length).trim());
   if (!cited.length)
     return;
-  if (cited.length !== 1 || !/^https:\/\/[^\s/?#@]+(?:[/?#]\S*)?$/.test(cited[0]))
+  if (cited.length !== 1 || !HTTPS_URL.test(cited[0]))
     throw new Error(`block takes at most one pr:<https URL> in evidence (got ${cited.map((c) => `pr:${c}`).join(", ")}); nothing changed.`);
   return cited[0];
 }
@@ -704,7 +706,8 @@ function tasksOf(children, parent, rule) {
       handedBack: status === "pending" && hasLabel(c, NEEDS_REVIEW) ? handedBackBy(meta[META.attentionMsg]) : undefined,
       status,
       blocker: status === "blocked" ? meta[META.attentionMsg] : undefined,
-      pr: status === "blocked" ? parkedOn(meta) : undefined
+      pr: status === "blocked" ? parkedOn(meta) : undefined,
+      prUrl: c.status === "closed" ? undefined : httpsUrl(meta[META.prUrl])
     };
   });
 }
@@ -2646,7 +2649,7 @@ function todoNoticeLine(n, advice = TODO_ADVICE) {
 var nativeTodoRules = (lead) => [
   "Your todo list is mirrored into Kata: each task is a Kata issue under one parent issue.",
   `- Close before done: run ${closeCommand("<ref>")}, then call todo done (refused while the task is open in Kata). A subagent closes the task you delegated to it. An item for a ticket starts with \`<project>#<id>: <action>\` (a bare id is plain text) and ${lead ? `is different: mark it done once its work is done here; the ticket stays open, so close it the same way ${RULES.ticketClose}.` : "works the same for the ticket you were assigned: its last open item needs the ticket closed first. For another ticket, mark the item done once its work is done here; that does not close the ticket: leave closing it to the lead, and say so in your report."}`,
-  `- ${RULES.openPr("leave the task and its issue open")}`,
+  `- ${RULES.openPr("leave the task and its issue open")}${lead ? " With work.pr_url set, todo done is accepted and the task stays open until the PR merges; close it then." : ""}`,
   "- todo drop and rm close the task's issue as wontfix; a ticket item only gets a comment.",
   `- ${RULES.contract("a task", "The plugin creates and claims the issues of your list", "`kata create` or `kata claim`", false)}`,
   ...lead ? [`- Plan parent: ${RULES.parent(`before the first init, run \`kata claim <ref>\` (${CLAIM_SHAPE}) or ask the user to run \`/todo ref <ref>\` for`)}`] : [],
@@ -9778,6 +9781,18 @@ ${planText}` : planText, notice });
     const labelled = markReview(job, task, true, cwd);
     await (mirrored ? labelled.catch(afterLanded("label")) : labelled);
   }
+  async function parkOnPr(job, task, key, cwd) {
+    await kata.run(job, ["comment", task.ref, "--idempotency-key", key, "--body", `Todo item done: "${task.content}"
+Marked completed in ${listName}: its work is done here and waits on ${task.prUrl}. The issue stays open; close it with the merged PR as evidence once the PR is merged.`], cwd);
+    try {
+      let decision = await owned(kata.fresh(job), task.ref, cwd, { mayClaim: "check", revision: task.revision });
+      decision = await work(job, task.ref, META.status, "completed", cwd, decision);
+      decision = await work(job, task.ref, META.attention, "needs-human", cwd, decision);
+      await work(job, task.ref, META.attentionMsg, `Waiting on merge of ${task.prUrl}`, cwd, decision);
+    } catch (error) {
+      throw new AfterLanded("status", error);
+    }
+  }
   async function doneTicket(job, task, cwd) {
     const ticket = task.ticket, delegated = delegates.holds(ticket);
     let decision;
@@ -9804,7 +9819,10 @@ Marked completed in ${listName}: its work is done here. The ticket stays open${d
     if (flagged.has(flag) || !task.ticket && task.review)
       return;
     if (!task.ticket) {
-      await flagForReview(job, task, key, `"${task.content}" was marked completed in ${listName} without a Kata close, so it stays open. Close it with its evidence, or set it back to pending in ${listName}.`, cwd, true);
+      if (task.prUrl)
+        await parkOnPr(job, task, key, cwd);
+      else
+        await flagForReview(job, task, key, `"${task.content}" was marked completed in ${listName} without a Kata close, so it stays open. Close it with its evidence, or set it back to pending in ${listName}.`, cwd, true);
     } else {
       if (lastOfTicket)
         await doneTicket(job, task, cwd);
@@ -10464,7 +10482,7 @@ ${advice.appendFirst}`);
       for (const t of own.filter((t) => !t.ticket)) {
         if (delegatedTask(t))
           lines.push(`"${t.content}" is delegated as ${t.ref}: its subagent holds it. Leave it, or wait for the subagent to finish.`);
-        else
+        else if (!t.prUrl)
           closes.push(`"${t.content}" is open in Kata as ${t.ref}. Close it first: ${closeCommand(t.ref)}.`);
       }
       for (const ticket of new Set(own.filter((t) => t.ticket).map((t) => t.ticket))) {

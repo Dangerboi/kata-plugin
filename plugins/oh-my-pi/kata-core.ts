@@ -257,6 +257,16 @@ const itemKey = (item: { phase: string; content: string }) => `${item.phase}\u00
 
 const TODO_OPS = ["init", "start", "done", "rm", "drop", "block", "unblock", "append", "view"] as const;
 export const TODO_COMMANDS = ["start", "done", "drop", "rm", "append", "block", "unblock", "takeover"] as const;
+export const TODO_COMMAND_HELP: Record<(typeof TODO_COMMANDS)[number], string> = {
+	start: "Mark a task in progress",
+	done: "Mark a task done (its Kata issue must be closed first)",
+	drop: "Drop a task and close its issue as wontfix",
+	rm: "Remove a task and close its issue as wontfix",
+	append: "Add a task to the plan",
+	block: "Mark a task blocked, with a reason",
+	unblock: "Put a blocked task back to pending",
+	takeover: "Take over a task another session started",
+};
 // The `/todo` subcommands a native host routes to `todo.command`; its own `/todo` handles the rest.
 export const NATIVE_TODO_COMMANDS = ["takeover", "ref", "workspace"] as const;
 
@@ -3065,6 +3075,18 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		await (mirrored ? labelled.catch(afterLanded("label")) : labelled);
 	}
 
+	// A plan task marked completed while its issue names an open PR (`work.pr_url`): its work is done here and waits on the merge. The issue stays open
+	// with `todo.status=completed` and attention asking for the merge; the close, with the merged PR as evidence, stays the agent's. The comment's key makes it once-only.
+	async function parkOnPr(job: Job, task: Task, key: string, cwd: string): Promise<void> {
+		await kata.run(job, ["comment", task.ref, "--idempotency-key", key, "--body", `Todo item done: "${task.content}"\nMarked completed in ${listName}: its work is done here and waits on ${task.prUrl}. The issue stays open; close it with the merged PR as evidence once the PR is merged.`], cwd);
+		try {
+			let decision = await owned(kata.fresh(job), task.ref, cwd, { mayClaim: "check", revision: task.revision });
+			decision = await work(job, task.ref, META.status, "completed", cwd, decision);
+			decision = await work(job, task.ref, META.attention, "needs-human", cwd, decision);
+			await work(job, task.ref, META.attentionMsg, `Waiting on merge of ${task.prUrl}`, cwd, decision);
+		} catch (error) { throw new AfterLanded("status", error); }
+	}
+
 	// A ticket's last open item is done. The ticket is read and checked as the actor's own before anything is written, so a ticket another actor or
 	// teammate claimed, or a delegate holds, gets no comment. An open ticket gets the comment and then `todo.status=completed`, and stays open, with
 	// its attention and claim as they were. A ticket closed since (the agent's own close) is no error: the item is simply completed. A write that
@@ -3095,7 +3117,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		const flag = `${key}:${lastOfTicket}`;
 		if (flagged.has(flag) || (!task.ticket && task.review)) return;
 		if (!task.ticket) {
-			await flagForReview(job, task, key, `"${task.content}" was marked completed in ${listName} without a Kata close, so it stays open. Close it with its evidence, or set it back to pending in ${listName}.`, cwd, true);
+			if (task.prUrl) await parkOnPr(job, task, key, cwd);
+			else await flagForReview(job, task, key, `"${task.content}" was marked completed in ${listName} without a Kata close, so it stays open. Close it with its evidence, or set it back to pending in ${listName}.`, cwd, true);
 		} else {
 			if (lastOfTicket) await doneTicket(job, task, cwd);
 			else {
@@ -3728,7 +3751,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			const closes: string[] = [];
 			for (const t of own.filter(t => !t.ticket)) {
 				if (delegatedTask(t)) lines.push(`"${t.content}" is delegated as ${t.ref}: its subagent holds it. Leave it, or wait for the subagent to finish.`);
-				else closes.push(`"${t.content}" is open in Kata as ${t.ref}. Close it first: ${closeCommand(t.ref)}.`);
+				else if (!t.prUrl) closes.push(`"${t.content}" is open in Kata as ${t.ref}. Close it first: ${closeCommand(t.ref)}.`);
 			}
 			for (const ticket of new Set(own.filter(t => t.ticket).map(t => t.ticket!))) {
 				const item = own.find(t => t.ticket === ticket)!;
