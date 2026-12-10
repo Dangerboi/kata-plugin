@@ -212,9 +212,9 @@ test("an Agent call that names a plan item, or the plan parent, carries no untra
 	expect((await h.todo({ op: "start", task: "Document the parser output" })).result).not.toContain("untracked");
 });
 
-test("a Workflow agent whose prompt names nothing gets its run's untracked line, and an Agent call that errored its own, after the exit", async () => {
+test("a Workflow agent that says Kata: untracked gets its run's untracked line, and an Agent call that errored its own, after the exit", async () => {
 	const h = await started();
-	await h.spawn({ tool_use_id: "toolu_workflow_u", workflow: { runId: "wf_u", agentIndex: 1 }, prompt: "Please implement the parsing module carefully.", description: "Workflow scan" }, "wf-untracked");
+	await h.spawn({ tool_use_id: "toolu_workflow_u", workflow: { runId: "wf_u", agentIndex: 1 }, prompt: "Please implement the parsing module carefully.\nKata: untracked", description: "Workflow scan" }, "wf-untracked");
 	await h.agentCall("wf-untracked", "Read");
 	await h.agentTurn("wf-untracked", "The parsing module reads fine.");
 	const failedId = "toolu_agent_failed";
