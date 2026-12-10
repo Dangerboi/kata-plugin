@@ -68,8 +68,9 @@ jobs:
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
           PACKAGES: '[{"prefix":"pi","dir":"pi"},{"prefix":"omp","dir":"oh-my-pi"},{"prefix":"opencode","dir":"opencode"},{"prefix":"dsh","dir":"dsh"}]'
+        # A tag dispatched by hand runs this file from main against the tag's tree, which may predate a package: skip a folder it lacks.
         run: |
-          for dir in $(node -p 'JSON.parse(process.env.PACKAGES).map(p => p.dir).join(" ")'); do (cd "plugins/$dir" && npm pack --dry-run); done
+          for dir in $(node -p 'JSON.parse(process.env.PACKAGES).map(p => p.dir).join(" ")'); do [ -f "plugins/$dir/package.json" ] || continue; (cd "plugins/$dir" && npm pack --dry-run); done
           echo "packages=$(node -p 'JSON.stringify(JSON.parse(process.env.PACKAGES).filter(p => process.env.TAG.startsWith(p.prefix + "-v")))')" >> "$GITHUB_OUTPUT"
 
   publish:
