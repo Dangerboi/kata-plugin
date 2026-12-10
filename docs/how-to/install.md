@@ -166,7 +166,7 @@ claude plugin install kata-cc@kata-plugin
 
 `kata-cc` runs in Claude Code only. Codex reads this repository's Claude Code marketplace too, so `codex plugin add kata-cc@kata-plugin` installs it (from the `release/claude-code` branch) and reports it enabled, but Codex cannot load it and it tracks nothing there.
 
-The plugin is active in the session you install it in and in every later one; there is no restart. It replaces Claude Code's task tools with Kata's `todo` in every folder, with no configuration. It has no npm package: the marketplace installs it from the `release/claude-code` branch of the repository, which moves to each `claude-code-v<version>` tag, so unreleased changes on `main` never reach an install. Claude Code needs git 2.25 or later on `PATH` to fetch it. A marketplace added from a local folder installs from that branch too, not from the folder. To run a checkout, load its folder with `--plugin-dir` (below); for that run it takes the place of an installed `kata-cc`.
+The plugin is active in the session you install it in and in every later one; there is no restart. It replaces Claude Code's task tools with Kata's `todo` in every folder, with no configuration. It has no npm package: the marketplace installs it from the `release/claude-code` branch of the repository, which gets a plugin-only commit of each release, so unreleased changes on `main` never reach an install. Claude Code needs git 2.25 or later on `PATH` to fetch it. A marketplace added from a local folder installs from that branch too, not from the folder. To run a checkout, load its folder with `--plugin-dir` (below); for that run it takes the place of an installed `kata-cc`.
 
 To update, refresh the marketplace first, then update and reload:
 

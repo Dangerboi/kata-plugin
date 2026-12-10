@@ -295,6 +295,9 @@ test("the Claude release drafts the release, adds a plugin-only commit without f
   expect(release).toContain("git rev-parse HEAD:plugins/claude-code");
   expect(release).toContain('path: "plugins"');
   expect(release).toContain("git/commits");
+  expect(release.match(/set -o pipefail/g)).toHaveLength(2);
+  expect(release).toContain("has no plugin version");
+  expect(release).not.toContain("workflow-scoped");
   expect(release).toContain("Isolate homes");
   expect(release).toContain("actions/setup-node");
   expect(publishJobs.publish).toContain("group: npm-${{ matrix.prefix }}");
