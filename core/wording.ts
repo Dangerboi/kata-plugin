@@ -275,8 +275,8 @@ export const citedLine = (items: readonly { item: string; cited: string; ref: st
 	`Kata: ${items.map(i => `"${i.item}" cites ${i.cited} and got its own issue ${i.ref}`).join("; ")}. To work a cited ticket itself, drop its item and append "${items.length === 1 ? items[0].cited : "<ticket>"}: <action>".`;
 
 // The Workflow tool: what the lead is told about the agents of a script, of a run and of a refusal.
-export const workflowUntrackedLine = `Kata: this Workflow's agents run untracked: no agent prompt in its script names an open plan item that the plugin can see (a prompt computed at run time may name one it misses). To track an agent, put one open item's exact title in quotes or "task: <ref>" in its prompt, one item per agent, or a "Kata task: <title>" line for work with no item yet; stop the run and relaunch it to track these agents.`;
-export const workflowUnreadableLine = `Kata: the plugin could not read this Workflow's script. Its agents are tracked only when each prompt names one open plan item by its exact title in quotes or "task: <ref>".`;
+export const workflowTrackedLine = (parent?: string) => `Kata: this Workflow's agents are tracked${parent ? ` under ${parent}` : ""}${parent ? "" : " (an automatic parent is made at the first agent)"}. An agent whose prompt names an open plan item works it; any other gets an item from its label under "Workflow: <name>", closed with its report when it ends. Put "Kata: untracked" on a line of its own in a prompt to leave that agent out, or a "Kata task: <title>" line to name its item yourself.`;
+export const workflowOffLine = `Kata: this Workflow's agents are not tracked by default (the workflowItems option is off). An agent is tracked when its prompt names one open plan item by its exact title in quotes or "task: <ref>", or has a "Kata task: <title>" line.`;
 export const workflowDenial = (reason: string) => `Kata refused this Workflow agent, so it did not run: ${reason} Change this agent's prompt, then run it again.`;
 export const markerNoPlanLine = (name: string, title: string, planFirst: string) => `Kata: subagent ${name} has a "Kata task: ${title}" line, but the plan has no parent issue yet, so no item was made and it runs untracked. ${planFirst}`;
 export const markerRemovedLine = (name: string, title: string, ref: string) => `Kata: subagent ${name}'s "Kata task: ${title}" names ${ref}, which was removed from the plan, so it ran untracked with ${ref} as context. To work it again, append "${title}" to the plan.`;
@@ -308,13 +308,13 @@ export function todoNoticeLine(n: TodoNotice, advice: ToolAdvice = TODO_ADVICE):
 		}
 		case "untracked-run": {
 			const c = n.names.length;
-			return `Kata: ${c} agent${c === 1 ? "" : "s"} of Workflow run ${n.run} ran untracked (${agentNames(n.names)}): ${c === 1 ? "its prompt" : "their prompts"} named no plan item. To track a Workflow agent, put one open item's exact title in quotes or "task: <ref>" in its prompt, one item per agent, or a "Kata task: <title>" line for work with no item yet.`;
+			return `Kata: ${c} agent${c === 1 ? "" : "s"} of Workflow run ${n.run} ran untracked (${agentNames(n.names)}): ${c === 1 ? "its prompt" : "their prompts"} said "Kata: untracked", workflowItems is off, or the plan could not take an item. A Workflow agent is tracked when its prompt names an open plan item or has a "Kata task: <title>" line; with workflowItems on, any other agent gets an item from its label.`;
 		}
 		case "workflow-refused": {
 			const c = n.names.length;
 			return `Kata: ${c} agent${c === 1 ? "" : "s"} of Workflow run ${n.run} ${c === 1 ? "was" : "were"} refused and did not run (${agentNames(n.names)}): ${n.reason}`;
 		}
-		case "items-made": return `Kata: Workflow run ${n.run} added ${n.count} plan item${n.count === 1 ? "" : "s"} under phase "${n.phase}" from "Kata task:" lines.`;
+		case "items-made": return `Kata: Workflow run ${n.run} added ${n.count} plan item${n.count === 1 ? "" : "s"} under phase "${n.phase}" from "Kata task:" lines or agent labels.`;
 		case "run-children": return `Kata: ${n.count} agent${n.count === 1 ? " of" : "s of"} Workflow run ${n.run} ${n.count === 1 ? "works" : "work"} ${n.item} through ${n.count === 1 ? "a child issue" : "child issues"} of ${n.count === 1 ? "its" : "their"} own, since another agent of the run holds it. ${n.item} closes only after its children.`;
 		case "item-made": return `Kata: subagent ${n.name} added plan item "${n.title}" (${n.ref}) from its "Kata task:" line.`;
 		case "claim": return claimLine(n);

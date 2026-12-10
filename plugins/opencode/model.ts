@@ -221,7 +221,7 @@ export const sessionParentKeys = (namespace: string) => ({ auto: `${namespace}.a
 export const delegateKeys = (namespace: string) => ({
 	subagent: `${namespace}.subagent_id`, archive: `${namespace}.delegate_session_id`,
 	status: `${namespace}.status`, parentAgent: `${namespace}.parent_agent_id`,
-	name: `${namespace}.subagent_name`, run: `${namespace}.workflow_run`, runAgent: `${namespace}.workflow_agent`,
+	name: `${namespace}.subagent_name`, run: `${namespace}.workflow_run`, runAgent: `${namespace}.workflow_agent`, workflowName: `${namespace}.workflow_name`,
 });
 // The id AgentsView lists a delegate's session under: the host's own session id behind the prefix AgentsView gives that host's sessions.
 const ARCHIVE_PREFIX: Record<string, string> = { claude: "agent-", omp: "omp:", pi: "pi:", opencode: "opencode:" };
@@ -283,6 +283,9 @@ export function parseAssignment(text: string): { ref: string; teammate: string }
 	const match = /Your Kata issue is ([^;\s]+); your teammate is (\S+?)\.(?:\s|$)/.exec(text);
 	return match ? { ref: match[1], teammate: match[2] } : undefined;
 }
+
+// A `Kata: untracked` line in a spawn's text: the agent is left out of tracking.
+export const untrackedMarker = (text: string): boolean => /^[ \t]*Kata: untracked[ \t]*\r?$/m.test(text);
 
 // The title a spawn's text asks to be made a plan item and worked: its `Kata task: <title>` line.
 export function taskMarker(text: string): string | undefined {

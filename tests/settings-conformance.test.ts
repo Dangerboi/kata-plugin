@@ -17,7 +17,7 @@ const clean = (list: string[]) => list.filter(text => /is not on\/off|must be te
 
 // What each host's resolver exposes directly; any other setting of the host reaches the core through `env(variable)`.
 const FIELDS: Partial<Record<HostId, Record<string, (settings: any) => boolean | string>>> = {
-	claude: { executable: s => s.executable, debugFile: s => s.debugFile ?? "", contract: s => s.contractOption, liveInbox: s => s.liveInbox, sessionInbox: s => s.sessionInbox, refLinks: s => s.refLinks },
+	claude: { executable: s => s.executable, debugFile: s => s.debugFile ?? "", contract: s => s.contractOption, liveInbox: s => s.liveInbox, sessionInbox: s => s.sessionInbox, refLinks: s => s.refLinks, workflowItems: s => s.workflowItems },
 	omp: { liveInbox: s => s.liveInbox, sessionInbox: s => s.sessionInbox },
 	opencode: { executable: s => s.executable, debugFile: s => s.debugFile ?? "" },
 	dsh: { executable: s => s.executable, debugFile: s => s.debugFile ?? "", contract: s => s.contract, liveInbox: s => s.liveInbox, todoTool: s => s.todoTool, subagentTool: s => s.subagentTool },

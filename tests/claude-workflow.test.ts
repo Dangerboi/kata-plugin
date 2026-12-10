@@ -5,7 +5,7 @@ import { kataMcp } from "./mcp-fixture";
 
 // The Workflow tool on the Claude mod, against a real Kata: a hand-made `$` stands in for the engine.
 const fixture = claudeKata("claude-workflow");
-const { host, show, text, sh, commentsOf, sessionParents, issue } = fixture;
+const { host, show, text, sh, commentsOf, sessionParents, issue, binary } = fixture;
 const mcp = kataMcp(fixture);
 afterAll(() => mcp.stop());
 
@@ -30,27 +30,31 @@ const itemsOf = async (h: ClaudeHost) => {
 const tagged = (prompt: string) => /<kata_binding>\n([\s\S]*?)\n<\/kata_binding>/.exec(prompt)?.[1] ?? "";
 const view = async (h: ClaudeHost) => (await h.todo({ op: "view" })).result as string;
 
-test("a Workflow script whose prompts name no open item gets the untracked-run line; one that quotes an item, or no plan, does not", async () => {
+test("the launch line says the run is tracked, under the plan parent or an automatic one, and says why not when workflowItems is off", async () => {
 	const h = await started();
-	const none = await launch(h, `export const meta = { name: "research" };\nagent({ prompt: "Scan the repo" });`);
-	expect(none.context?.join("\n")).toContain("run untracked");
-	const named = await launch(h, `export const meta = { name: "research" };\nagent({ prompt: 'Work on "Implement parser module"' });`);
-	expect(named.context).toBeUndefined();
+	const [parent] = await sessionParents("claude", h.state.session, true);
+	const tracked = await launch(h, `export const meta = { name: "research" };\nagent({ prompt: "Scan the repo" });`);
+	expect(tracked.context?.join("\n")).toContain(`agents are tracked under ${PROJECT}#${parent.short_id}`);
+	expect(tracked.context?.join("\n")).toContain("Kata: untracked");
 	const bare = host();
 	await bare.start();
-	expect((await launch(bare, `agent({ prompt: "Scan the repo" });`)).context).toBeUndefined();
+	expect((await launch(bare, `agent({ prompt: "Scan the repo" });`)).context?.join("\n")).toContain("an automatic parent is made at the first agent");
+	const off = host({ options: { kataExecutable: binary, workflowItems: false } });
+	await off.start();
+	expect((await launch(off, `agent({ prompt: "Scan the repo" });`)).context?.join("\n")).toContain("workflowItems option is off");
 });
 
-test("the untracked agents of one Workflow run are told as one line", async () => {
+test("the agents of a Workflow run left out of tracking are told as one line", async () => {
 	const h = await started();
 	for (const [i, id] of ["wf-u1", "wf-u2", "wf-u3"].entries()) {
-		await spawnOf(h, "wf_u", i + 1, "Please look around the repository.", id);
+		await spawnOf(h, "wf_u", i + 1, "Please look around the repository.\nKata: untracked", id);
 		await ran(h, id);
 	}
 	const lines = (await view(h)).split("\n").filter(line => line.includes("Workflow run wf_u"));
 	expect(lines).toHaveLength(1);
-	expect(lines[0]).toContain("3 agents of Workflow run wf_u");
+	expect(lines[0]).toContain("3 agents of Workflow run wf_u ran untracked");
 	expect((await view(h)).includes("Workflow run wf_u")).toBe(false);
+	expect(await itemsOf(h)).toHaveLength(2);
 });
 
 test("a Workflow agent Kata refuses is denied, and the refusals of a run are told as one line", async () => {
@@ -80,26 +84,13 @@ test("an Agent call's refusal adds no Workflow line", async () => {
 	expect(await view(h)).not.toContain("refused and did not run");
 });
 
-test("a named workflow whose prompts come from its args is not told to relaunch, and a remote or failed launch records no wait", async () => {
-	const h = await started();
-	const viaArgs = await h.fire("tool.call", { tool: "Workflow", tool_use_id: "toolu_args", script: "agent({ prompt: args.prompt });", args: { prompt: 'Work on "Implement parser module"' } }, () => ({ result: { status: "async_launched", taskId: "t" } }));
-	expect(viaArgs.context).toBeUndefined();
+test("a remote or failed Workflow launch records no wait", async () => {
 	for (const [id, result, marked] of [["toolu_remote", { status: "remote_launched", taskId: "r" }, false], ["toolu_failed", { status: "async_launched", error: "no such script" }, false], ["toolu_ok", { status: "async_launched", taskId: "k" }, true]] as const) {
 		const other = await started();
 		await other.todo({ op: "start", task: "Implement parser module" });
 		await other.fire("tool.call", { tool: "Workflow", tool_use_id: id, script: "x" }, () => ({ result }));
 		expect((await view(other)).includes("waiting on Workflow"), id).toBe(marked);
 	}
-});
-
-test("a quoted title inside a workflow's args is read as written", async () => {
-	const h = await started();
-	const done = await h.fire("tool.call", { tool: "Workflow", tool_use_id: "toolu_nested", script: "x", args: { stages: [{ prompt: 'Work on "Implement parser module"' }] } }, () => ({ result: { status: "async_launched", taskId: "n" } }));
-	expect(done.context).toBeUndefined();
-	// A short title is named only as a whole prompt, so each argument string is read on its own.
-	const short = await started(["Fix lexer", "Tidy docs"]);
-	const whole = await short.fire("tool.call", { tool: "Workflow", tool_use_id: "toolu_short", script: "agent({ prompt: args.prompt });", args: { prompt: "Fix lexer" } }, () => ({ result: { status: "async_launched", taskId: "s" } }));
-	expect(whole.context).toBeUndefined();
 });
 
 test("a Workflow agent's Kata task line makes a plan item in the run's phase and binds it; a second spawn of the title makes none", async () => {
@@ -115,12 +106,6 @@ test("a Workflow agent's Kata task line makes a plan item in the run's phase and
 	await h.spawn({ tool_use_id: "toolu_wfk", workflow: { runId: "wf_k", agentIndex: 2 }, prompt, description: "" }, "wf-k2");
 	expect((await itemsOf(h)).filter(c => c.title === "Port module alpha")).toHaveLength(1);
 	expect(await view(h)).toContain("Workflow run wf_k added 1 plan item");
-});
-
-test("a Workflow script with a Kata task line gets no untracked-run line", async () => {
-	const h = await started();
-	const out = await launch(h, `export const meta = { name: "research" };\nagent({ prompt: "Kata task: Port module alpha" });`);
-	expect(out.context).toBeUndefined();
 });
 
 test("an Agent call with a Kata task line makes its item in the plan's last phase", async () => {
@@ -916,4 +901,192 @@ test("an agent cut off after its close was held keeps the hold: the close lands 
 	await closeDone(child);
 	await landed(h, item);
 	expect((await show(item)).issue.closed_reason).toBe("done");
+});
+
+// Workflow agents tracked by default: an agent whose prompt names nothing gets an item from its label, which the plugin settles.
+const labelled = (h: ClaudeHost, run: string, index: number, description: string, id: string, prompt = "Look around and report.", call = `toolu_${run}`) =>
+	h.spawn({ tool_use_id: call, workflow: { runId: run, agentIndex: index }, prompt, description }, id);
+const itemOfLabel = async (h: ClaudeHost, title: string) => (await itemsOf(h)).find(c => c.title === title);
+
+test("nine agents of one run that name nothing each get an item from their label, closed as done with their report; the agent is told no issue", async () => {
+	const h = await started();
+	await launch(h, `export const meta = { name: "research" };\nagent({ prompt: "Look around" });`, "toolu_wf_nine");
+	const ids = Array.from({ length: 9 }, (_, i) => `wf-n${i + 1}`);
+	const first = await labelled(h, "wf_nine", 1, "read:1", ids[0], "Look around and report.", "toolu_wf_nine");
+	expect(tagged(first.prompt)).not.toContain("Your Kata issue is");
+	for (const [i, id] of ids.entries()) {
+		if (i > 0) await labelled(h, "wf_nine", i + 1, `read:${i + 1}`, id, "Look around and report.", "toolu_wf_nine");
+		await ran(h, id);
+	}
+	await eventually(async () => ((await itemsOf(h)).filter(c => c.metadata["todo.phase"] === "Workflow: research").map(c => c.status)), Array(9).fill("closed"));
+	const made = (await itemsOf(h)).filter(c => c.metadata["todo.phase"] === "Workflow: research");
+	expect(made.map(c => c.title).sort()).toEqual(ids.map((_, i) => `read:${i + 1}`).sort());
+	for (const c of made) {
+		expect(c.closed_reason).toBe("done");
+		const shown = await show(c.qualified_id ?? c.short_id);
+		expect(shown.issue.metadata["claude.workflow_run"]).toBe("wf_nine");
+		expect(shown.issue.metadata["claude.workflow_name"]).toBe("research");
+		expect(shown.issue.metadata["claude.subagent_id"]).toBeUndefined();
+		expect((shown.comments ?? []).some((comment: any) => comment.body.includes("Done reading."))).toBe(true);
+	}
+	expect(new Set(made.map(c => (c.metadata ?? {})["claude.workflow_agent"])).size).toBe(9);
+	// The plan's own items are not touched, and the lead is told once.
+	expect((await itemsOf(h)).filter(c => c.metadata["todo.phase"] !== "Workflow: research").map(c => c.status)).toEqual(["open", "open"]);
+	const told = (await view(h)).split("\n").filter(line => line.includes("Workflow run wf_nine added"));
+	expect(told).toHaveLength(1);
+	expect(told[0]).toContain("9 plan items");
+	expect((await view(h)).includes("Workflow run wf_nine")).toBe(false);
+});
+
+test("two agents with the same label, and an agent relaunched under the same label, each get their own item", async () => {
+	const h = await started();
+	await labelled(h, "wf_same", 1, "scan", "wf-same1");
+	await labelled(h, "wf_same", 2, "scan", "wf-same2");
+	await ran(h, "wf-same1");
+	await ran(h, "wf-same2");
+	await eventually(async () => (await itemsOf(h)).filter(c => c.title === "scan").map(c => c.status), ["closed", "closed"]);
+	// A later run with the same label finds the closed items and makes new ones.
+	await labelled(h, "wf_same_again", 1, "scan", "wf-same3", "Look around and report.", "toolu_again");
+	expect((await itemsOf(h)).filter(c => c.title === "scan")).toHaveLength(3);
+	expect((await itemsOf(h)).filter(c => c.title === "scan" && c.status === "open")).toHaveLength(1);
+});
+
+test("with no plan, the items of a run go under the automatic parent, whose body lists no agent", async () => {
+	const h = host();
+	await h.start();
+	await labelled(h, "wf_auto", 1, "read:a", "wf-a1");
+	await labelled(h, "wf_auto", 2, "read:b", "wf-a2");
+	const [parent] = await sessionParents("claude", h.state.session, true);
+	const shown = await show(parent.short_id);
+	expect((shown.children as any[]).map(c => c.title).sort()).toEqual(["read:a", "read:b"]);
+	expect(shown.issue.body ?? "").not.toMatch(/^- /m);
+	await ran(h, "wf-a1");
+	await ran(h, "wf-a2");
+	await eventually(async () => ((await show(parent.short_id)).children as any[]).map(c => c.status), ["closed", "closed"]);
+});
+
+test("an agent that creates the item under a parent the audit already closed still has its item", async () => {
+	const h = host();
+	await h.start();
+	await labelled(h, "wf_cl", 1, "read:a", "wf-cl1");
+	await ran(h, "wf-cl1");
+	const [parent] = await sessionParents("claude", h.state.session, true);
+	await eventually(async () => ((await show(parent.short_id)).children as any[]).map(c => c.status), ["closed"]);
+	await h.todo({ op: "view" });
+	await labelled(h, "wf_cl", 2, "read:b", "wf-cl2");
+	expect(((await show(parent.short_id)).children as any[]).map(c => c.title).sort()).toEqual(["read:a", "read:b"]);
+});
+
+test("an agent that fails or is stopped after working leaves its item blocked and flagged stuck with the reason, and the lead hears nothing per agent", async () => {
+	const h = await started();
+	await labelled(h, "wf_f", 1, "read:fail", "wf-f1");
+	await labelled(h, "wf_f", 2, "read:stop", "wf-f2");
+	await h.agentCall("wf-f1", "Read");
+	await h.agentTurn("wf-f1", "", { reason: "error" });
+	await h.agentCall("wf-f2", "Read");
+	await h.agentTurn("wf-f2", "Halfway there.", { isAborted: true });
+	await eventually(async () => (await itemOfLabel(h, "read:fail"))?.metadata["claude.subagent_id"], undefined);
+	await eventually(async () => (await itemOfLabel(h, "read:stop"))?.metadata["claude.subagent_id"], undefined);
+	for (const [label, said] of [["read:fail", "read:fail failed"], ["read:stop", "read:stop was stopped"]] as const) {
+		const item = await itemOfLabel(h, label);
+		expect(item.status).toBe("open");
+		const shown = await show(item.qualified_id ?? item.short_id);
+		expect(shown.issue.metadata["todo.status"]).toBe("blocked");
+		expect(shown.issue.metadata["work.attention"]).toBe("stuck");
+		expect(shown.issue.metadata["work.attention_msg"]).toContain(said);
+		expect((shown.comments ?? []).some((c: any) => c.body.startsWith("Report from subagent"))).toBe(true);
+	}
+	expect(await view(h)).not.toContain("finding");
+});
+
+test("an agent that ran no tool and said nothing, or whose spawn another hook denied, has its item closed as wontfix", async () => {
+	const h = await started();
+	await labelled(h, "wf_nil", 1, "read:idle", "wf-nil1");
+	await h.agentTurn("wf-nil1", "");
+	await eventually(async () => (await itemOfLabel(h, "read:idle"))?.status, "closed");
+	expect((await itemOfLabel(h, "read:idle")).closed_reason).toBe("wontfix");
+	const denied = await h.spawn({ tool_use_id: "toolu_wf_nil", workflow: { runId: "wf_nil", agentIndex: 2 }, prompt: "Look around.", description: "read:denied" }, "wf-nil2", () => ({ deny: "refused by another hook" }));
+	expect(denied.deny).toBe("refused by another hook");
+	await eventually(async () => (await itemOfLabel(h, "read:denied"))?.status, "closed");
+	expect((await itemOfLabel(h, "read:denied")).closed_reason).toBe("wontfix");
+});
+
+test("an agent with no description gets a title from its place in the run", async () => {
+	const h = await started();
+	await labelled(h, "wf_nd", 4, "", "wf-nd4");
+	expect(await itemOfLabel(h, "Workflow agent 4")).toBeDefined();
+});
+
+test("an agent whose prompt says to leave its issue open keeps the quiet hand back and its item open", async () => {
+	const h = await started();
+	await labelled(h, "wf_lo", 1, "read:keep", "wf-lo1", "Look around and report. Leave the Kata issue open.");
+	await ran(h, "wf-lo1");
+	await eventually(async () => (await itemOfLabel(h, "read:keep"))?.metadata["claude.subagent_id"], undefined);
+	expect((await itemOfLabel(h, "read:keep")).status).toBe("open");
+});
+
+test("a prompt that quotes an item, names a ticket or has its own Kata task line gets no second item", async () => {
+	const h = await started();
+	const quoted = await labelled(h, "wf_q", 1, "read:quoted", "wf-q1", 'Work on "Implement parser module"');
+	expect(tagged(quoted.prompt)).toContain("Your Kata issue is");
+	await labelled(h, "wf_q", 2, "read:own", "wf-q2", "Port it.\nKata task: Port module alpha");
+	const items = await itemsOf(h);
+	expect(items.map(c => c.title).sort()).toEqual(["Document the parser output", "Implement parser module", "Port module alpha"]);
+	expect(items.find(c => c.title === "read:quoted")).toBeUndefined();
+});
+
+test("a prompt that cites only the plan parent is tracked", async () => {
+	const h = await started();
+	const [parent] = await sessionParents("claude", h.state.session, true);
+	await labelled(h, "wf_pp", 1, "read:parent", "wf-pp1", `Work for ${PROJECT}#${parent.short_id}: look around.`);
+	expect(await itemOfLabel(h, "read:parent")).toBeDefined();
+});
+
+test("a Kata: untracked line, or workflowItems off, leaves an agent untracked with its report on the plan parent and one line for the run", async () => {
+	// One host at a time: the mod's runtime is the last one registered.
+	for (const [options, prompt, id] of [[{ kataExecutable: binary, workflowItems: false }, "Look around and report.", "wf-off1"], [undefined, "Look around and report.\nKata: untracked", "wf-mk1"]] as const) {
+		const h = options ? host({ options }) : host();
+		await h.start();
+		await h.todo({ op: "init", items: ["Implement parser module"] });
+		const spawned = await labelled(h, "wf_off", 1, "read:off", id, prompt);
+		expect(tagged(spawned.prompt)).not.toContain("Your Kata issue is");
+		await ran(h, id);
+		const [parent] = await sessionParents("claude", h.state.session, true);
+		let seen = "";
+		await eventually(async () => { seen += await view(h); return (await commentsOf(parent.short_id)).some(body => body.includes("Done reading.")); }, true);
+		expect((await itemsOf(h)).map(c => c.title)).toEqual(["Implement parser module"]);
+		expect(seen.split("\n").filter(line => line.includes("1 agent of Workflow run wf_off ran untracked"))).toHaveLength(1);
+	}
+});
+
+test("a Kata task line is honoured with workflowItems off", async () => {
+	const off = host({ options: { kataExecutable: binary, workflowItems: false } });
+	await off.start();
+	await off.todo({ op: "init", items: ["Implement parser module"] });
+	await labelled(off, "wf_offk", 1, "read:k", "wf-offk1", "Port it.\nKata task: Port module alpha");
+	expect((await itemsOf(off)).map(c => c.title)).toContain("Port module alpha");
+});
+
+test("a todo init that leaves out items of a run's agents is not refused", async () => {
+	const h = await started();
+	await labelled(h, "wf_init", 1, "read:a", "wf-i1");
+	const out = await h.todo({ op: "init", items: ["Implement parser module", "Document the parser output", "A third task"] });
+	expect(out.isError, String(out.result)).toBeUndefined();
+});
+
+test("a claim made after some agents spawned adopts the issue: their items move to it and the automatic parent is retired", async () => {
+	const h = host();
+	await h.start();
+	for (let i = 1; i <= 5; i++) await labelled(h, "wf_ad", i, `read:${i}`, `wf-ad${i}`);
+	const [old] = await sessionParents("claude", h.state.session, true);
+	const adopted = await issue("Adopted plan");
+	const command = `kata claim ${adopted}`;
+	await h.fire("tool.call", { tool: "Bash", tool_use_id: crypto.randomUUID(), command }, async () => ({ isError: (await sh(command)).code !== 0 }));
+	await h.todo({ op: "view" });
+	await eventually(async () => ((await show(adopted)).children as any[] ?? []).length, 5);
+	for (let i = 6; i <= 9; i++) await labelled(h, "wf_ad", i, `read:${i}`, `wf-ad${i}`);
+	expect(((await show(adopted)).children as any[]).map(c => c.title).sort()).toEqual(Array.from({ length: 9 }, (_, i) => `read:${i + 1}`).sort());
+	const retired = (await show(old.short_id)).issue;
+	expect(retired.status).toBe("closed");
+	expect(retired.closed_reason).toBe("superseded");
 });

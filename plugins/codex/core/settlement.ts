@@ -109,7 +109,7 @@ export const openChildren = (view: KataShow, ticket: string): string[] => (view.
 // it has). A block, a restart, another agent taking the item up, or any other write that moves one of them means the item is no longer the finished one the close was made for.
 export function heldMark(namespace: string, issue: KataIssue): HeldMark {
 	const keys = delegateKeys(namespace), meta = issue.metadata;
-	return { status: String(meta?.[META.status] ?? ""), teammate: teammateOf(issue), agent: [keys.name, keys.run, keys.runAgent].map(key => String(meta?.[key] ?? "")).join("\u0000") };
+	return { status: String(meta?.[META.status] ?? ""), teammate: teammateOf(issue), agent: [keys.name, keys.run, keys.runAgent, keys.workflowName].map(key => String(meta?.[key] ?? "")).join("\u0000") };
 }
 function heldChange(namespace: string, issue: KataIssue, mark: HeldMark | undefined): string | undefined {
 	if (!mark) return undefined;

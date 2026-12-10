@@ -30,6 +30,13 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 - A plan task's Kata issue has no body unless the item gives one; its parent and phase are in the issue's links and `todo.phase`. Thanks to @salmonumbrella ([#383](https://github.com/Dangerboi/kata-plugin/issues/383)).
 
+#### Delegates
+
+- Workflow agents are tracked by default: an agent whose prompt names no item gets one from its label under `Workflow: <name>`, closed with its report when it finishes. `workflowItems: false` or `KATA_CLAUDE_WORKFLOW_ITEMS=off` turns this off; a `Kata: untracked` line leaves one agent out. Thanks to @salmonumbrella ([#324](https://github.com/Dangerboi/kata-plugin/issues/324)).
+  - The agent is told no issue and closes nothing: the plugin posts its answer as a report on the item and closes the item as done with `external:` evidence, or hands it back blocked and flagged stuck, with the reason, when the agent failed or was stopped after working. An agent that ran no tool and said nothing has its item closed as wontfix.
+  - An item is the agent's own whatever its label: two agents with one label, or a run launched again, make an item each. The item carries `claude.workflow_name` with the run and agent keys.
+  - The launch result always says whether the run is tracked. A claim made while a run is going adopts the claimed issue and moves the run's items to it; items of a Workflow phase no longer count as the plan having started, and a `todo init` leaves them alone.
+
 #### Status
 
 - `/kata status` leaves out the `contract source` segment when the plugin supplies no contract.

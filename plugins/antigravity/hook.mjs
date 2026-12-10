@@ -56,6 +56,7 @@ var SETTINGS = [
     pi: { vars: ["KATA_PI_SESSION_INBOX"] }
   } },
   { name: "refLinks", kind: "switch", scope: "host", default: true, hosts: { claude: { option: "refLinks", vars: ["KATA_CLAUDE_REF_LINKS"], order: "either-off", reason: EITHER_OFF } } },
+  { name: "workflowItems", kind: "switch", scope: "host", default: true, hosts: { claude: { option: "workflowItems", vars: ["KATA_CLAUDE_WORKFLOW_ITEMS"], order: "either-off", reason: EITHER_OFF } } },
   { name: "contract", kind: "switch", scope: "host", default: true, hosts: {
     claude: { option: "contract", default: false, reason: "Kata's hook owns the contract there (#152)" },
     dsh: { option: "contract", reason: "dsh has no hook installer; the plugin supplies the contract" }
@@ -718,7 +719,8 @@ var delegateKeys = (namespace) => ({
   parentAgent: `${namespace}.parent_agent_id`,
   name: `${namespace}.subagent_name`,
   run: `${namespace}.workflow_run`,
-  runAgent: `${namespace}.workflow_agent`
+  runAgent: `${namespace}.workflow_agent`,
+  workflowName: `${namespace}.workflow_name`
 });
 var ARCHIVE_PREFIX = { claude: "agent-", omp: "omp:", pi: "pi:", opencode: "opencode:" };
 var archiveId = (namespace, sessionId) => (namespace in ARCHIVE_PREFIX) ? `${ARCHIVE_PREFIX[namespace]}${sessionId}` : undefined;
@@ -763,6 +765,7 @@ var HANDLE = /(?<![\w/.:#@-])(?:[\w.-]+#)?(?:c|(?!(?:test|docbank|sha256|head|at
 var namesHandle = (text) => !!text && HANDLE.test(text);
 var HANDLE_REPLY = "Your task names a comment. Answer it with a typed reply on your own issue (comment <your ref> --confirm|--refute <handle> --body-stdin, with at least 40 characters of evidence; --supersede <handle> replaces it) instead of a plain comment. A bare c:<suffix> reads only on its own issue: qualify it with that issue as <issue>:<suffix>.";
 var assignmentText = (ref, teammate) => `Your Kata issue is ${ref}; your teammate is ${teammate}.`;
+var untrackedMarker = (text) => /^[ \t]*Kata: untracked[ \t]*\r?$/m.test(text);
 function taskMarker(text) {
   return /^[ \t]*Kata task:[ \t]*(\S[^\r\n]*?)[ \t]*\r?$/m.exec(text)?.[1];
 }
@@ -2569,8 +2572,8 @@ var REFS_PENDING = "Kata: refs not assigned yet; they come with the next prompt.
 var workFolderLine = (project, folder, planProject, w) => `Kata: this work is in ${project} (${folder}); the plan is in ${planProject}. To plan there, ${w.planIn(folder)}.`;
 var delegateFolderLine = (name, folder, project, ref, parent) => `Kata: ${name} works in ${folder}, in project ${project}, and its issue ${ref} is in ${projectOf(ref)}. To track it in ${project}, run \`kata create --project ${project} --parent ${parent} --body "Part of plan ${parent}: <what it is for>" "<title>"\` (without --parent if Kata refuses the link with 409 federated_read_only, naming the plan in the body), plan it as a ticket item \`${project}#<id>: <action>\` and delegate that.`;
 var citedLine = (items) => `Kata: ${items.map((i) => `"${i.item}" cites ${i.cited} and got its own issue ${i.ref}`).join("; ")}. To work a cited ticket itself, drop its item and append "${items.length === 1 ? items[0].cited : "<ticket>"}: <action>".`;
-var workflowUntrackedLine = `Kata: this Workflow's agents run untracked: no agent prompt in its script names an open plan item that the plugin can see (a prompt computed at run time may name one it misses). To track an agent, put one open item's exact title in quotes or "task: <ref>" in its prompt, one item per agent, or a "Kata task: <title>" line for work with no item yet; stop the run and relaunch it to track these agents.`;
-var workflowUnreadableLine = `Kata: the plugin could not read this Workflow's script. Its agents are tracked only when each prompt names one open plan item by its exact title in quotes or "task: <ref>".`;
+var workflowTrackedLine = (parent) => `Kata: this Workflow's agents are tracked${parent ? ` under ${parent}` : ""}${parent ? "" : " (an automatic parent is made at the first agent)"}. An agent whose prompt names an open plan item works it; any other gets an item from its label under "Workflow: <name>", closed with its report when it ends. Put "Kata: untracked" on a line of its own in a prompt to leave that agent out, or a "Kata task: <title>" line to name its item yourself.`;
+var workflowOffLine = `Kata: this Workflow's agents are not tracked by default (the workflowItems option is off). An agent is tracked when its prompt names one open plan item by its exact title in quotes or "task: <ref>", or has a "Kata task: <title>" line.`;
 var markerNoPlanLine = (name, title, planFirst) => `Kata: subagent ${name} has a "Kata task: ${title}" line, but the plan has no parent issue yet, so no item was made and it runs untracked. ${planFirst}`;
 var markerRemovedLine = (name, title, ref) => `Kata: subagent ${name}'s "Kata task: ${title}" names ${ref}, which was removed from the plan, so it ran untracked with ${ref} as context. To work it again, append "${title}" to the plan.`;
 var markerLocalLine = (name, title) => `Kata: subagent ${name} has a "Kata task: ${title}" line, but the plan is local (Kata was unreachable when it was made), so no item was made and it runs untracked.`;
@@ -2601,14 +2604,14 @@ function todoNoticeLine(n, advice = TODO_ADVICE) {
     }
     case "untracked-run": {
       const c = n.names.length;
-      return `Kata: ${c} agent${c === 1 ? "" : "s"} of Workflow run ${n.run} ran untracked (${agentNames(n.names)}): ${c === 1 ? "its prompt" : "their prompts"} named no plan item. To track a Workflow agent, put one open item's exact title in quotes or "task: <ref>" in its prompt, one item per agent, or a "Kata task: <title>" line for work with no item yet.`;
+      return `Kata: ${c} agent${c === 1 ? "" : "s"} of Workflow run ${n.run} ran untracked (${agentNames(n.names)}): ${c === 1 ? "its prompt" : "their prompts"} said "Kata: untracked", workflowItems is off, or the plan could not take an item. A Workflow agent is tracked when its prompt names an open plan item or has a "Kata task: <title>" line; with workflowItems on, any other agent gets an item from its label.`;
     }
     case "workflow-refused": {
       const c = n.names.length;
       return `Kata: ${c} agent${c === 1 ? "" : "s"} of Workflow run ${n.run} ${c === 1 ? "was" : "were"} refused and did not run (${agentNames(n.names)}): ${n.reason}`;
     }
     case "items-made":
-      return `Kata: Workflow run ${n.run} added ${n.count} plan item${n.count === 1 ? "" : "s"} under phase "${n.phase}" from "Kata task:" lines.`;
+      return `Kata: Workflow run ${n.run} added ${n.count} plan item${n.count === 1 ? "" : "s"} under phase "${n.phase}" from "Kata task:" lines or agent labels.`;
     case "run-children":
       return `Kata: ${n.count} agent${n.count === 1 ? " of" : "s of"} Workflow run ${n.run} ${n.count === 1 ? "works" : "work"} ${n.item} through ${n.count === 1 ? "a child issue" : "child issues"} of ${n.count === 1 ? "its" : "their"} own, since another agent of the run holds it. ${n.item} closes only after its children.`;
     case "item-made":
@@ -2824,7 +2827,8 @@ function createDelegates(env) {
   const IDENTITY = [
     [keys.name, (r) => r.name ? nameOf(r) : undefined],
     [keys.run, (r) => r.run],
-    [keys.runAgent, (r) => r.runAgent === undefined ? undefined : String(r.runAgent)]
+    [keys.runAgent, (r) => r.runAgent === undefined ? undefined : String(r.runAgent)],
+    [keys.workflowName, (r) => r.workflowName]
   ];
   const RELEASED = [...MARKS.map(([key]) => key).filter((key) => key !== keySubagent && key !== META.status), ...IDENTITY.map(([key]) => key), keyArchive, keySubagent];
   const HELD = [keySubagent, ...host.alsoHeldBy ?? []];
@@ -3119,6 +3123,27 @@ function createDelegates(env) {
     r.markerTold = undefined;
     return made.ref;
   }
+  async function makeAgentItem(job, r, src) {
+    if (r.parent)
+      return;
+    const lead = r.leadSessionId;
+    if (src.local || !src.parent) {
+      r.unnamed = {};
+      return;
+    }
+    const cap = LIMITS.spawnItemsPerRun;
+    if (r.run && itemsOfRun(lead, r.run) >= cap) {
+      env.tell(`marker-cap:${r.run}`, runCapLine(r.run, cap), lead);
+      return;
+    }
+    const title = (r.name?.replace(/\s+/g, " ").trim() || `Workflow agent ${r.runAgent ?? r.id}`).slice(0, TITLE_MAX);
+    const made = await env.append(job, { title, phase: r.itemPhase, key: `${r.run}:${r.id}`, distinct: true });
+    if (made.gone)
+      return;
+    r.madeItem = { title, phase: r.itemPhase ?? "", ref: made.ref, told: false };
+    r.autoItem = true;
+    return made.ref;
+  }
   const itemsOfRun = (lead, run) => env.store.records(lead).filter((o) => o.run === run && (o.madeItem || o.childOf?.ref)).length;
   async function decide(job, r) {
     const scope = scopeOf(r);
@@ -3172,7 +3197,15 @@ function createDelegates(env) {
       let planRef = found.ref;
       if (!planRef && !r.childOf) {
         const title = taskMarker(r.text);
-        planRef = title === undefined ? undefined : await makeItem(job, r, title, src);
+        if (title === undefined && env.trackDelegates && r.run !== undefined) {
+          if (!env.trackDelegates() || untrackedMarker(r.text)) {
+            r.state = "untracked";
+            r.unnamed = {};
+            return;
+          }
+          planRef = await makeAgentItem(job, r, src);
+        } else
+          planRef = title === undefined ? undefined : await makeItem(job, r, title, src);
         if (planRef === undefined) {
           r.state = "untracked";
           if (!r.markerTold)
@@ -3391,7 +3424,8 @@ function createDelegates(env) {
     if (issue.status !== "open")
       return;
     const why = r.ranTool ? "ran without this issue, its assignment having failed" : "ended before it ran a tool";
-    await env.kata.run(job, ["close", ref, "--wontfix", "--if-match", String(issue.revision), "--message", `${nameOf(r)}, an agent of the Workflow run ${r.run}, ${why}, so this issue, made under ${r.childOf.item} for its work, was dropped with no work done under it. Nothing was changed.`], cwd);
+    const what = r.childOf ? `this issue, made under ${r.childOf.item} for its work,` : `its item ${ref}`;
+    await env.kata.run(job, ["close", ref, "--wontfix", "--if-match", String(issue.revision), "--message", `${nameOf(r)}, an agent of the Workflow run ${r.run}, ${why}, so ${what} was dropped with no work done under it. Nothing was changed.`], cwd);
   }
   async function retimeClaim(job, ref, cwd, actor, restore) {
     if (restore.claimed || !restore.expires)
@@ -3451,7 +3485,7 @@ function createDelegates(env) {
       ifFrom = false;
     }
   }
-  async function handBack(job, r, ref, cwd, quiet, rebase) {
+  async function handBack(job, r, ref, cwd, quiet, rebase, status = "pending") {
     const lead = r.leadTeammate;
     const issue = (await env.kata.show(job, ref, cwd)).issue;
     if (issue.status === "closed") {
@@ -3460,9 +3494,11 @@ function createDelegates(env) {
         await returnExited(job, r, ref, cwd, issue);
       return;
     }
-    const { wrote } = await releaseTeammate(job, ref, cwd, issue, { from: r.teammate, to: lead || undefined, status: "pending" });
+    const { wrote } = await releaseTeammate(job, ref, cwd, issue, { from: r.teammate, to: lead || undefined, status });
     if (wrote.status === "pending")
       env.patchItem(ref);
+    else if (wrote.status)
+      env.patchItem(ref, (await env.kata.show(job, ref, cwd)).issue);
     if (rebase)
       env.rebaseHeldClose(job, ref, wrote);
     if (!quiet) {
@@ -3775,6 +3811,8 @@ ${newer}` : r.held;
       save(job, r);
       return !!next;
     }
+    if (r.autoItem && !r.leaveOpen && !r.followUp && r.state === "assigned" && (r.ranTool || r.report))
+      return settleAuto(job, r, ref, cwd, shown, exited);
     const idle = (r.state === "assigned" || r.state === "started") && !r.ranTool;
     const untouched = r.state !== "assigned" && !r.restore;
     if (idle || untouched) {
@@ -3783,6 +3821,10 @@ ${newer}` : r.held;
         await dropChild(job, r, ref, cwd, issue);
         r.childOf = r.ref = r.planRef = r.binding = undefined;
         r.ticket = false;
+        return settled();
+      }
+      if (r.autoItem && !r.followUp) {
+        await dropAuto(job, r, ref, cwd, issue);
         return settled();
       }
       if (r.followUp)
@@ -3807,6 +3849,42 @@ ${newer}` : r.held;
       await env.work(job, ref, META.attentionMsg, handBackAttention(nameOf(r), r.exited), cwd, flagged);
     }
     await handBack(job, r, ref, cwd, quiet, quiet && holds);
+    r.state = "handed-back";
+    save(job, r);
+  }
+  async function returnAfterClose(job, r, ref, cwd) {
+    const closed = (await env.kata.show(job, ref, cwd)).issue;
+    if (closed.status === "closed" && holding(r, closed))
+      await returnExited(job, r, ref, cwd, closed);
+  }
+  async function dropAuto(job, r, ref, cwd, issue) {
+    await dropChild(job, r, ref, cwd, issue);
+    await returnAfterClose(job, r, ref, cwd);
+    r.madeItem = undefined;
+    r.autoItem = undefined;
+  }
+  async function settleAuto(job, r, ref, cwd, shown, exited) {
+    const name = nameOf(r);
+    await postReport(job, r, ref, cwd, shown, exited);
+    if (r.finding)
+      r.finding.told = true;
+    const issue = (await env.kata.show(job, ref, cwd)).issue;
+    if (exited === "completed") {
+      const run = r.run ?? "", where = `Workflow agent ${name}, run ${run}`;
+      if (issue.status === "open") {
+        await env.kata.run(job, doneCloseArgs(ref, issue.revision, `${name}, agent ${r.runAgent ?? "?"} of the Workflow run ${run}, finished; its report is on this issue. The plugin closed it for the agent.`, [`external:${where}`], { key: `${ns}-autoclose:${r.leadSessionId}:${r.id}` }), cwd);
+      }
+      await returnAfterClose(job, r, ref, cwd);
+      r.state = "settled";
+      save(job, r);
+      return;
+    }
+    const decision = await claimForSettle(job, ref, cwd, issue, r.teammate);
+    if (decision) {
+      const flagged = await env.work(job, ref, META.attention, "stuck", cwd, decision);
+      await env.work(job, ref, META.attentionMsg, (exited === "failed" ? `${name} failed: ${r.failure?.reason ?? "no reason given"}` : exited === "aborted" ? `${name} was stopped${r.failure?.reason ? `: ${r.failure.reason}` : ""}` : `${name} ended with the session`).slice(0, 400), cwd, flagged);
+    }
+    await handBack(job, r, ref, cwd, true, false, "blocked");
     r.state = "handed-back";
     save(job, r);
   }
@@ -5055,7 +5133,7 @@ var LEAD = "lead";
 var openChildren = (view, ticket) => (view.children ?? []).filter((c) => c.status !== "closed").map((c) => qualifiedRef(c, ticket));
 function heldMark(namespace, issue) {
   const keys = delegateKeys(namespace), meta = issue.metadata;
-  return { status: String(meta?.[META.status] ?? ""), teammate: teammateOf(issue), agent: [keys.name, keys.run, keys.runAgent].map((key) => String(meta?.[key] ?? "")).join("\x00") };
+  return { status: String(meta?.[META.status] ?? ""), teammate: teammateOf(issue), agent: [keys.name, keys.run, keys.runAgent, keys.workflowName].map((key) => String(meta?.[key] ?? "")).join("\x00") };
 }
 function heldChange(namespace, issue, mark) {
   if (!mark)
@@ -7107,11 +7185,12 @@ function buildCore(host, options, newSession, signals) {
     teammate: ownTeammate,
     inbox: sessionAddress,
     keptInbox: (kept) => kept && (options.sessionInbox?.() || setting("KATA_INBOX_USER")) ? kept : undefined,
+    ...options.trackDelegates ? { trackDelegates: options.trackDelegates } : {},
     derivedInbox: () => derived && derived.sid === currentId && options.sessionInbox?.() ? derived.address : undefined,
     async append(job, item) {
       const cwd = state.plan.workspace, phase = item.phase ?? defaultPhase();
       const wanted = item.title.trim().toLowerCase();
-      const gone = loaded.find((c) => typeof c.metadata?.[META.phase] === "string" && c.title.trim().toLowerCase() === wanted && (c.status === "closed" || c.metadata?.[META.removed] === true));
+      const gone = item.distinct ? undefined : loaded.find((c) => typeof c.metadata?.[META.phase] === "string" && c.title.trim().toLowerCase() === wanted && (c.status === "closed" || c.metadata?.[META.removed] === true));
       if (gone)
         return { ref: qualifiedRef(gone, state.plan.parent), fresh: false, gone: gone.metadata?.[META.removed] === true ? "removed" : "closed" };
       let out;
@@ -7177,7 +7256,7 @@ function buildCore(host, options, newSession, signals) {
     native: savedNative(state.native)
   });
   function persist(job) {
-    state.planned ||= state.plan.tasks.length > 0;
+    state.planned ||= state.plan.tasks.some((t) => !runMade(t));
     if (planOpen())
       state.namedParentTold = false;
     if (!currentId || !isLeadCall(job))
@@ -7407,7 +7486,8 @@ function buildCore(host, options, newSession, signals) {
       state.ownerChecked = current;
     saveParent({ parent: current, workspace: state.plan.workspace, sessionId: state.plan.sessionId, auto: state.plan.auto, label: state.plan.label });
   }
-  const defaultPhase = () => [...state.plan.tasks].reverse().find((t) => !t.phase.startsWith("Workflow: "))?.phase ?? "Tasks";
+  const runMade = (t) => t.phase.startsWith("Workflow: ");
+  const defaultPhase = () => [...state.plan.tasks].reverse().find((t) => !runMade(t))?.phase ?? "Tasks";
   const planTasks = (children, parent) => tasksOf(children.filter((c) => typeof c?.metadata?.[META.phase] === "string" && c.metadata[META.removed] !== true), parent, {
     delegated: (c) => delegates.heldBy(c.metadata) && teammateOf(c) !== ownTeammate(),
     holder: (c) => heldBySession(c, state.ownSessions)
@@ -7968,7 +8048,7 @@ The task stays open: check it, then set it in ${listName}.`, cwd).catch(debug);
     rescopeFollower().catch(debug);
     saveParent(binding);
   }
-  const hasPlanned = () => state.planned ||= state.plan.tasks.length > 0;
+  const hasPlanned = () => state.planned ||= state.plan.tasks.some((t) => !runMade(t));
   async function retireStep(old, fn) {
     try {
       return await fn();
@@ -7984,15 +8064,29 @@ The task stays open: check it, then set it in ${listName}.`, cwd).catch(debug);
   async function adopt(job, ref, ctx, workspace = ctx.cwd) {
     const parent = await kata.pin(job, ref, workspace);
     const old = state.plan.auto && state.plan.parent && state.plan.parent !== parent ? state.plan.parent : undefined;
+    let moving = [];
     const retire = old ? await retireStep(old, async () => {
       const shown = await kata.show(job, old, state.plan.workspace).catch((error) => orForgotten(error, old));
-      if (shown?.issue.status !== "open" || shown.children?.length)
+      const kids = shown?.children ?? [];
+      if (shown?.issue.status !== "open" || kids.length && !kids.every((c) => runMade({ phase: String(c.metadata?.[META.phase] ?? "") })))
         return;
+      moving = kids;
       return (await owned(job, old, state.plan.workspace, { revision: shown.issue.revision })).revision;
     }) : undefined;
     await dropExpiry(job, parent, workspace);
-    if (old && retire !== undefined) {
-      await retireStep(old, () => kata.run(job, ["close", old, "--if-match", String(retire), "--superseded-by", parent, "--message", `This session adopted ${parent} as its plan parent.`], state.plan.workspace));
+    let at = retire;
+    if (old && at !== undefined && moving.length) {
+      try {
+        for (const child of moving)
+          await kata.run(job, ["edit", qualifiedRef(child, old), "--parent", parent], state.plan.workspace);
+        at = (await kata.show(job, old, state.plan.workspace)).issue.revision;
+      } catch (error) {
+        debug(error);
+        at = undefined;
+      }
+    }
+    if (old && at !== undefined) {
+      await retireStep(old, () => kata.run(job, ["close", old, "--if-match", String(at), "--superseded-by", parent, "--message", `This session adopted ${parent} as its plan parent.`], state.plan.workspace));
       settlement.dropAutoParent(old);
     }
     setParent({ parent, workspace: path.resolve(workspace), sessionId: sessionIdOf(ctx), auto: false });
@@ -9027,7 +9121,7 @@ Evidence: ${shownEvidence(sent).join(", ")}`, cwd);
     persist(job);
   }
   function refuseDropped(replace, tasks, wanted) {
-    const open = tasks.filter((t) => OPEN.has(t.status) && !wanted.has(itemKey(t)));
+    const open = tasks.filter((t) => OPEN.has(t.status) && !runMade(t) && !wanted.has(itemKey(t)));
     const delegated = replace ? open.filter(delegatedTask) : [];
     if (delegated.length)
       throw new Error(`init refused: ${delegated.length} ${delegated.length === 1 ? "task is" : "tasks are"} delegated (${delegated.map((t) => t.ticket ?? t.ref).join(", ")}). Wait for ${delegated.length === 1 ? "it" : "them"}, or append instead.`);
@@ -9224,7 +9318,7 @@ To close them there as replaced, call init again with replace: true.`);
         const tasks = planTasks((await showParent(job, parent, workspace)).children ?? [], parent);
         refuseDropped(params.replace === true, [...tasks, ...state.named], wanted);
         const kept = tasks.filter((t) => wanted.has(itemKey(t)));
-        const affected = new Set(tasks.filter((t) => !kept.includes(t)));
+        const affected = new Set(tasks.filter((t) => !kept.includes(t) && !runMade(t)));
         const next = nextTask(kept);
         if (next)
           affected.add(next);
@@ -9250,7 +9344,7 @@ To close them there as replaced, call init again with replace: true.`);
         if (wanted.has(itemKey(task)))
           settlement.cancelRemoval(task.ref);
       for (const task of state.plan.tasks) {
-        if (!wanted.has(itemKey(task)))
+        if (!wanted.has(itemKey(task)) && !runMade(task))
           await remove(job, task, { message: "replaced by a new todo plan" }, cwd);
       }
       const have = new Set(state.plan.tasks.map(itemKey));
@@ -11686,7 +11780,7 @@ ${advice.appendFirst}`);
         const record = turnReads?.record ?? (!main(ctx) && !turnReads ? host.delegateStore.of(ctx) : undefined);
         const assigned = record ? delegates.assignment(ctx) : undefined;
         const inboxAddress = record ? turnReads?.entry.address : undefined;
-        if (record && assigned)
+        if (record && assigned && !record.autoItem)
           sections.assignment = delegateContext(options.executable, nameOf(record), assigned.ref, assigned.teammate, assigned.binding, { inbox: inboxAddress, citesHandle: record.citesHandle, context: record.contextRefs });
         else if (isUntracked(record))
           sections.assignment = untrackedDelegateContext(nameOf(record), { inbox: inboxAddress });
@@ -11773,16 +11867,10 @@ ${advice.appendFirst}`);
     todo: {
       apply: (ctx, op, params, within, quiet = false) => execute({ ...params, op }, ctx, within, quiet),
       tell: (ctx, key, line) => tellLead(key, line, ctx),
-      workflowAdvice(ctx, script) {
-        if (!main(ctx) || sessionIdOf(ctx) !== currentId || !state.plan.tasks.some((t) => OPEN.has(t.status)))
+      workflowAdvice(ctx) {
+        if (!main(ctx) || sessionIdOf(ctx) !== currentId)
           return;
-        if (script === undefined)
-          return workflowUnreadableLine;
-        if (/(?:^|["'`]|\\n)[ \t]*Kata task:[ \t]*\S/m.test(script))
-          return;
-        if (namedTasks(state.plan.tasks.filter((t) => OPEN.has(t.status)), script, state.plan.parent).length > 0)
-          return;
-        return workflowUntrackedLine;
+        return options.trackDelegates?.() ? workflowTrackedLine(state.plan.parent && !state.plan.local ? state.plan.parent : undefined) : workflowOffLine;
       },
       refused(ctx, spawn) {
         if (main(ctx) && sessionIdOf(ctx) === currentId)

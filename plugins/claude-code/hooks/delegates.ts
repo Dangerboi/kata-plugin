@@ -213,6 +213,7 @@ async function spawned($: EngineInterface, { rt, ctx }: Entered, e: Spawn, next:
 		call: id,
 		run: e.workflow ? (e.workflow.runId || e.tool_use_id) : undefined,
 		runAgent: e.workflow?.agentIndex,
+		workflowName: e.workflow ? workflowNames.get(e.tool_use_id ?? "") : undefined,
 		itemPhase: e.workflow ? `Workflow: ${workflowNames.get(e.tool_use_id ?? "") ?? (e.workflow.runId || "run")}` : undefined,
 		dir: e.cwd,
 		untracked

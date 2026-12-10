@@ -594,6 +594,32 @@ test("a run that already made the capped number of items by Kata task lines runs
   expect((await show(parent)).children.some((c: any) => c.title === "One more")).toBe(false);
 });
 
+test("a run that already made the capped number of items runs its next default-tracked agent untracked", async () => {
+  const a = lead(undefined, undefined, () => true); const parent = await a.plan(["Lead step"]);
+  for (let i = 0; i < 250; i++) a.store.put({ id: `capd-${i}`, sessionId: `capd-${i}`, leadSessionId: a.id, leadTeammate: LEAD, teammate: `mate-capd-${i}`, state: "settled", run: "wf_capd", madeItem: { title: `T${i}`, phase: "P", told: true }, exited: "completed", text: "" } as any);
+  await a.delegates.apply(a.started("late", "Look around.", { run: "wf_capd", itemPhase: "Workflow: capd", name: "late agent" }), NO_JOB);
+  expect(a.store.get("late")?.state).toBe("untracked");
+  expect(a.store.get("late")?.autoItem).toBeUndefined();
+  expect(((await a.view()).content[0].text as string)).toContain("Workflow run wf_capd reached 250 plan items");
+  expect((await show(parent)).children.some((c: any) => c.title === "late agent")).toBe(false);
+});
+
+test("a default-tracked agent that names nothing gets an item; a host that never tracks, or an agent outside a run, gets none", async () => {
+  const tracking = lead(undefined, undefined, () => true), plain = lead();
+  const parent = await tracking.plan(["Lead step"]);
+  await tracking.delegates.apply(tracking.started("auto", "Look around.", { run: "wf_auto", itemPhase: "Workflow: auto", name: "auto agent" }), NO_JOB);
+  await tracking.delegates.apply(tracking.started("solo", "Look around."), NO_JOB);
+  expect(tracking.store.get("auto")).toMatchObject({ state: "assigned", autoItem: true });
+  expect(tracking.store.get("solo")?.state).toBe("untracked");
+  const made = (await show(parent)).children.filter((c: any) => c.title === "auto agent");
+  expect(made).toHaveLength(1);
+  expect(made[0].metadata["todo.phase"]).toBe("Workflow: auto");
+  const other = await plain.plan(["Lead step"]);
+  await plain.delegates.apply(plain.started("never", "Look around.", { run: "wf_never", itemPhase: "Workflow: never", name: "never agent" }), NO_JOB);
+  expect(plain.store.get("never")?.state).toBe("untracked");
+  expect((await show(other)).children.some((c: any) => c.title === "never agent")).toBe(false);
+});
+
 test("an agent with no Workflow run makes its Kata task item in the plan's last phase", async () => {
   const a = lead(); const parent = await a.plan(["Lead step"]);
   await a.delegates.apply(a.started("solo", "Kata task: Solo job"), NO_JOB);
