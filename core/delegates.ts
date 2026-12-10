@@ -3,6 +3,7 @@ import { taskMarker, untrackedMarker, namesHandle, asksLeaveOpen, refusesLeaveOp
 import { closeHeldAgentLine, closeHeldLine, autoCloseHeldLine, autoCloseStuckLine, runCapLine, markerClosedLine, markerWaitingLine, markerLocalLine, markerNoPlanLine, markerRemovedLine, markerTakenLine, todoNoticeLine, unresolvedRefLine, type ToolWording } from "./wording";
 import { escapeRegExp, FULL_ID_REF, citesIssue, hasRef, issuePattern, projectOf, qualifiedRefs, sameRef, shortIdOf, wholeRef } from "./refs";
 import { isKataCode, isUnusable, KataError, type Job, type Kata } from "./kata-cli";
+import { namesPlanParent } from "./plan-parent";
 import { slotAddress, toSlot } from "./inbox";
 import { kataWait, LIMITS } from "./limits";
 import { messageOf } from "./platform";
@@ -60,10 +61,10 @@ export function namesTitle(text: string, title: string): boolean {
 // ticket item its ticket's qualified ref, unless that ticket is the plan
 // `parent`, which is no work target. A title inside a longer title the text
 // names yields to the longer one; a task named only by a ref shadows nothing.
-export function namedTasks(tasks: Task[], text: string, parent?: string): Task[] {
+export function namedTasks(tasks: Task[], text: string, parent?: string, former?: ReadonlySet<string>): Task[] {
 	const titled = (title: string) => namesTitle(text, title);
 	const cited = (ref: string) => citesIssue(text, ref);
-	const named = tasks.filter(t => OPEN.has(t.status) && !isParent(t.ticket, parent) && (titled(t.content) || (!!t.ticket && quotesTitle(text, itemTitle(t))) || cited(t.ref) || (!!t.ticket && cited(t.ticket)) ||
+	const named = tasks.filter(t => OPEN.has(t.status) && !isParent(t.ticket, parent) && !(t.ticket && former?.has(t.ticket)) && (titled(t.content) || (!!t.ticket && quotesTitle(text, itemTitle(t))) || cited(t.ref) || (!!t.ticket && cited(t.ticket)) ||
 		namesShortId(text, t)));
 	const byTitle = named.filter(t => titled(t.content));
 	return named.filter(t => !byTitle.some(other => other !== t && other.content.length > t.content.length && other.content.toLowerCase().includes(t.content.toLowerCase())));
@@ -72,8 +73,8 @@ export function namedTasks(tasks: Task[], text: string, parent?: string): Task[]
 // Everything a delegation prompt names: plan tasks, and qualified refs that are
 // no plan item (the plan parent itself is no work target). Only refs of the
 // registered `projects` are tickets; any other look-alike is text.
-export function namedTargets(tasks: Task[], text: string, projects: ReadonlySet<string>, parent?: string): { tasks: Task[]; tickets: string[] } {
-	return { tasks: namedTasks(tasks, text, parent), tickets: qualifiedRefs(text, projects).filter(ref => !isParent(ref, parent) && !tasks.some(t => isIssue(ref, t.ref) || (OPEN.has(t.status) && !!t.ticket && isIssue(ref, t.ticket)))) };
+export function namedTargets(tasks: Task[], text: string, projects: ReadonlySet<string>, parent?: string, former?: ReadonlySet<string>): { tasks: Task[]; tickets: string[] } {
+	return { tasks: namedTasks(tasks, text, parent, former), tickets: qualifiedRefs(text, projects).filter(ref => !isParent(ref, parent) && !former?.has(ref) && !tasks.some(t => isIssue(ref, t.ref) || (OPEN.has(t.status) && !!t.ticket && isIssue(ref, t.ticket)))) };
 }
 
 // Why a spawn cannot be delegated as it is. `targets`: the tickets and plan items it named, when it named more than one.
@@ -100,8 +101,8 @@ const THE_TASK = "The task";
 
 // The one decision of what a spawn's text works in a plan, for check() and for a delegate that starts with nothing reserved.
 // `spawn` is how a refusal calls the spawn; its advice is in the words of the host's todo tool.
-export function resolveSpawn(text: string, plan: Pick<Plan, "tasks" | "parent" | "local">, taken: Held, projects: ReadonlySet<string>, spawn: string, wording: ToolWording, ignore: ReadonlySet<string> = new Set(), run?: string): Resolved {
-	let { tasks: named, tickets: others } = namedTargets(plan.tasks, text, projects, plan.parent);
+export function resolveSpawn(text: string, plan: Pick<Plan, "tasks" | "parent" | "local"> & { former?: ReadonlySet<string> }, taken: Held, projects: ReadonlySet<string>, spawn: string, wording: ToolWording, ignore: ReadonlySet<string> = new Set(), run?: string): Resolved {
+	let { tasks: named, tickets: others } = namedTargets(plan.tasks, text, projects, plan.parent, plan.former);
 	if (ignore.size) others = others.filter(ref => !ignore.has(ref));
 	// An explicit target is an item quoted by its title or a ref marked as the work. With exactly one, a ref that is only cited is context.
 	const explicit = new Set([
@@ -597,7 +598,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 
 	// A task parked on its PR's merge is done as far as a delegate's prompt goes: it is never assigned.
 	const unparked = (tasks: Task[]) => tasks.some(t => t.waiting) ? tasks.map(t => t.waiting ? { ...t, status: "completed" as const } : t) : tasks;
-	type Source = Pick<Plan, "tasks" | "parent" | "workspace" | "label" | "auto"> & { local: boolean };
+	type Source = Pick<Plan, "tasks" | "parent" | "workspace" | "label" | "auto"> & { local: boolean; former?: ReadonlySet<string> };
 	async function source(job: Job, scope: Scope): Promise<Source> {
 		if (scope.parent) {
 			const workspace = scope.workspace!;
@@ -612,7 +613,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const first = env.plan();
 		await env.load(job, first.workspace);
 		const plan = env.plan();
-		return { tasks: unparked(plan.tasks), parent: plan.parent, workspace: plan.workspace, label: plan.label, auto: plan.auto, local: !!plan.local };
+		return { tasks: unparked(plan.tasks), parent: plan.parent, workspace: plan.workspace, label: plan.label, auto: plan.auto, local: !!plan.local, former: env.parentAliases() };
 	}
 
 	// Makes what a spawn named certain: a ticket must be the lead's to delegate (a ticket keeps the actor and teammate rule
@@ -724,7 +725,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// What a text that named no plan item or ticket is told as: undefined when it did name one, or the plan parent (a ref or its quoted title; its report goes there anyway),
 	// or the plan has no items; else the open item it resembles, if any.
 	async function unnamedBy(job: Job, r: DelegateRecord, src: Source, projects: ReadonlySet<string>): Promise<DelegateRecord["unnamed"]> {
-		const named = namedTargets(src.tasks, r.text, projects, src.parent);
+		const named = namedTargets(src.tasks, r.text, projects, src.parent, src.former);
 		// A ref Kata has no issue for names nothing (see `missing`).
 		if (named.tasks.length || named.tickets.some(ref => !missing.has(ref))) return undefined;
 		// A Workflow agent that is tracked gets an item of its own; decide tells the lead for it.
@@ -751,7 +752,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		// Only the lead's own core knows its plan; a delegate's brief is built at its start, from the mark as it was made.
 		if (r.parent || r.leadSessionId !== env.sessionId()) return named;
 		const { parent, auto } = env.plan();
-		return parent && (parent === named.ref || env.parentAliases().has(named.ref)) ? { ref: parent, auto: !!auto } : undefined;
+		return parent && namesPlanParent(parent, env.parentAliases(), named.ref) ? { ref: parent, auto: !!auto } : undefined;
 	};
 	const scopeOf = (r: DelegateRecord): Scope => ({ parent: r.parent, workspace: r.workspace, label: r.parentLabel, leadTeammate: r.leadTeammate, teammate: r.teammate, leadSession: r.leadSessionId });
 

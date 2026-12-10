@@ -3318,14 +3318,25 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	// One line per delegate of this lead that ran untracked (its text named no plan item or ticket) and exited, told once; `unnamed.told` goes into the lead's snapshot.
 	// The item it resembles is named only while it is still open; otherwise the line is the generic one.
 	function untrackedNotices(ctx: HostContext): TodoNotice[] {
-		// A mark of the plan parent that the plan has since moved off is no news; a run's agents that marked it are told as one line.
-		const runs = new Set<string>();
-		return tellOnce(ctx, r => r.exited && isUntracked(r) && (!r.run || r.unnamed?.parent) ? (r.unnamed?.parent && !delegates.namedParent(r) ? undefined : r.unnamed) : undefined, (r, u) => {
+		// A mark of the plan parent that the plan has since moved off is no news (and is told, so it is not read again); a run is told once, whichever of its agents exits first.
+		const stale = (r: DelegateRecord) => {
+			if (!r.unnamed || r.unnamed.told || !r.unnamed.parent || delegates.namedParent(r)) return false;
+			r.unnamed.told = true;
+			host.delegateStore.put(r);
+			return true;
+		};
+		return tellOnce(ctx, r => r.exited && isUntracked(r) && (!r.run || r.unnamed?.parent) ? (stale(r) ? undefined : r.unnamed) : undefined, (r, u) => {
 			const parent = u.parent ? delegates.namedParent(r) : undefined;
 			if (parent) return { kind: "untracked", name: nameOf(r), parent, ...(r.run ? { run: r.run } : {}) };
 			const match = u.match && resemblanceOpen(state.plan.tasks, u.match) ? u.match : undefined;
 			return { kind: "untracked", name: nameOf(r), ...(match ? { title: match.title, ...(match.ref ? { ref: match.ref } : {}) } : {}) };
-		}).filter(n => n.kind !== "untracked" || !n.run || !n.parent || !runs.has(n.run) && !!runs.add(n.run));
+		}).filter(n => {
+			if (n.kind !== "untracked" || !n.run || !n.parent) return true;
+			const key = `parent-named:${n.run}`;
+			if (state.lead.has(key) || state.lead.queued(key)) return false;
+			state.lead.told(key);
+			return true;
+		});
 	}
 	// The agents of one Workflow run that ran untracked and exited, told once as one line per run (a script's agents otherwise tell one line each).
 	function untrackedRunNotices(ctx: HostContext): TodoNotice[] {

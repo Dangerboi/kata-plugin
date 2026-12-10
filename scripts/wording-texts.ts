@@ -126,8 +126,11 @@ export function notices(host: Host): string[] {
 		line({ kind: "parent-open", ref: PARENT }),
 		line({ kind: "delegate-failed", name: DELEGATES[2], reason: "the model refused the task" }),
 		line({ kind: "untracked", name: DELEGATES[2], title: ITEMS[4].content, ref: ITEMS[4].ref, now: true }),
-		line({ kind: "untracked", name: DELEGATES[2], parent: { ref: PARENT, auto: true } }),
-		line({ kind: "untracked", name: DELEGATES[2], run: "wf_1", parent: { ref: PARENT, auto: false, item: true } }),
+		// The lead's line for a spawn that marks the plan parent: one wording for every host, so it is measured once.
+		...(host === "claude-code" ? [
+			line({ kind: "untracked", name: DELEGATES[2], parent: { ref: PARENT, auto: true } }),
+			line({ kind: "untracked", name: DELEGATES[2], run: "wf_1", parent: { ref: PARENT, auto: false, item: true } }),
+		] : []),
 		line({ kind: "claim", ref: ref("z9y8"), parent: PARENT, why: "kept" }),
 		w.lookalikeLine({ ref: ITEMS[4].ref, content: ITEMS[4].content }, [{ ref: ref("x7w6"), title: "Changelog for the retry fix" }]),
 		w.WONTFIX_OPTION,

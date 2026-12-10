@@ -1308,6 +1308,21 @@ test("the agents of a Workflow run that mark the plan parent are told as one lin
 		const lines = (await view(h)).split("\n").filter(line => line.includes("plan parent"));
 		expect(lines, id).toHaveLength(1);
 		expect(lines[0]).toContain(`an agent of Workflow run wf_${id} named it`);
-		expect(lines[0]).toContain(options ? "Plan the work as an item" : "works an item of its own");
+		expect(lines[0]).toContain(options ? "Plan the work as an item" : "items of their own");
 	}
+});
+
+test("a Workflow run that marks the plan parent is told once across separate exits, tracked and untracked agents alike", async () => {
+	const h = host({ options: { kataExecutable: binary, workflowItems: false } });
+	await h.start();
+	await h.todo({ op: "init", items: ["Implement parser module"] });
+	const [parent] = await sessionParents("claude", h.state.session, true);
+	const prompt = `task: ${PROJECT}#${parent.short_id}\nLook around.`;
+	let told = 0;
+	for (const i of [1, 2, 3]) {
+		await spawnOf(h, "wf_sep", i, prompt, `wf-sep-${i}`);
+		await ran(h, `wf-sep-${i}`);
+		told += (await view(h)).split("\n").filter(line => line.includes("plan parent")).length;
+	}
+	expect(told).toBe(1);
 });

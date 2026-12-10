@@ -282,6 +282,35 @@ test("an untracked marker of the plan parent is told as nothing once the plan mo
 	expect(((await h.todo({ op: "view" })).result as string)).not.toContain("plan parent");
 });
 
+test("an automatic parent with no items: a spawn marking it tells the lead and binds the delegate to it as read-only", async () => {
+	const h = host();
+	await h.start();
+	await agentCall(h, { prompt: "Survey the build scripts.", description: "First survey" }, "agent-first");
+	await h.agentCall("agent-first", "Read", { file_path: "Makefile" });
+	await h.agentTurn("agent-first", "Slow ones: build-all.sh.");
+	const [parent] = await sessionParents("claude", h.state.session, true);
+	const launched = await agentCall(h, { prompt: `task: ${parent.qualified_id}\nSurvey the lint scripts.`, description: "Second survey" }, "agent-second");
+	const lines = (launched.context as string[] | undefined ?? []).filter(line => line.includes("plan parent"));
+	expect(lines).toHaveLength(1);
+	expect(lines[0]).toContain("it closes when its children close");
+	const bound = await h.spawn({ prompt: `task: ${parent.qualified_id}\nSurvey the test scripts.`, description: "Third survey" }, "agent-third");
+	expect(tagged(bound.prompt)).toContain(`${parent.qualified_id} is the lead's plan parent: read it, don't close it; the lead closes it.`);
+	expect(tagged(bound.prompt)).not.toContain("you have no Kata issue");
+});
+
+test("a spawn that marks the plan parent by its ref from before a kata move is recognised", async () => {
+	const h = await started();
+	const [parent] = await sessionParents("claude", h.state.session, true);
+	const target = `claudemoved${crypto.randomUUID().slice(0, 6).replace(/-/g, "")}`;
+	await kata(["projects", "create", target, "--json"]);
+	await kata(["move", parent.qualified_id, target, "--json"]);
+	expect((await h.todo({ op: "append", items: ["After the move"] })).isError).toBeUndefined();
+	const launched = await agentCall(h, { prompt: `task: ${parent.qualified_id}\nSurvey.`, description: "Old ref" }, "agent-old-ref");
+	const lines = (launched.context as string[] | undefined ?? []).filter(line => line.includes("plan parent"));
+	expect(lines).toHaveLength(1);
+	expect(lines[0]).toContain(`${target}#${parent.short_id} is this session's plan parent`);
+});
+
 test("a Workflow agent that says Kata: untracked gets its run's untracked line, and an Agent call that errored its own, after the exit", async () => {
 	const h = await started();
 	await h.spawn({ tool_use_id: "toolu_workflow_u", workflow: { runId: "wf_u", agentIndex: 1 }, prompt: "Please implement the parsing module carefully.\nKata: untracked", description: "Workflow scan" }, "wf-untracked");
