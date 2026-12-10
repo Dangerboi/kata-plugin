@@ -144,7 +144,7 @@ export function readSetting(setting: Setting, host: HostId, from: { options?: Re
 	const sources: { source: Source; raw: unknown; name: string; of: string; label: string }[] = [];
 	const key = hostSetting.option;
 	const option = key !== undefined && from.options && key in from.options ? [{ source: "option" as Source, raw: from.options[key], name: key, of: `${key} option`, label: `${key} option` }] : [];
-	const variables = varsOf(setting, host).map(name => { const raw = from.variable(name); return { source: `env:${name}` as Source, raw, name, of: `${name}=${typeof raw === "string" ? raw.trim() : String(raw)}`, label: name }; });
+	const variables = varsOf(setting, host).map(name => { const raw = from.variable(name); return { source: `env:${name}` as Source, raw, name, of: `${name}=${shown(raw)}`, label: name }; });
 	sources.push(...order === "variable" ? [...variables, ...option] : [...option, ...variables]);
 	const candidates: Candidate[] = [];
 	const unreadable: string[] = [];
@@ -168,7 +168,8 @@ export function readSetting(setting: Setting, host: HostId, from: { options?: Re
 	const winner = order === "either-off" ? candidates.find(c => c.value === false) ?? candidates[0] : candidates[0];
 	const value = winner?.value ?? fallback;
 	if (order !== "either-off" && winner && winner.value !== "") {
-		const loser = candidates.find(c => c !== winner && c.value !== winner.value && c.value !== fallback);
+		// Two variables of one host (pi's own and omp's alias) are a fallback chain, not a conflict: only the option against a variable is.
+		const loser = candidates.find(c => c !== winner && c.value !== winner.value && c.value !== fallback && (c.source === "option" || winner.source === "option"));
 		if (loser) warnings.push(`${winner.of} wins over ${loser.source === "option" ? `the ${loser.of}` : loser.of}`);
 	}
 	const word = (on: boolean) => on ? "on" : "off";

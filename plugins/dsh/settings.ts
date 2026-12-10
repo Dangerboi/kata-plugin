@@ -9,6 +9,9 @@ export interface Settings {
 	// The contract as a system-prompt section; off when another extension supplies Kata's contract.
 	contract: boolean;
 	liveInbox: boolean;
+	// The names of the todo and subagent tools the plugin watches.
+	todoTool: string;
+	subagentTool: string;
 	env(name: string): string | undefined;
 	// Added to the environment of every Kata process the plugin runs: the settings Kata itself reads.
 	kataEnv: Record<string, string>;
@@ -51,6 +54,8 @@ export function resolveSettings(options: Record<string, unknown> | undefined, en
 		debugFile: String(read("debugFile").value) || undefined,
 		contract: read("contract").value === true,
 		liveInbox: read("liveInbox").value === true,
+		todoTool: String(read("todoTool").value),
+		subagentTool: String(read("subagentTool").value),
 		env: name => forCore[name],
 		sources: report.sources,
 		warnings: [...optionWarnings(options ?? {}), ...report.warnings],

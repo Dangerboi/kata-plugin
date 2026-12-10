@@ -119,13 +119,13 @@ test("omp's KATA_OMP_LIVE_INBOX=0 beats a stored liveInbox: true, and the status
 	expect(settings.report()).toEqual({ sources: { liveInbox: "env:KATA_OMP_LIVE_INBOX" }, warnings: [] });
 	const reversed = omp({ liveInbox: false }, { KATA_OMP_LIVE_INBOX: "1" });
 	expect(reversed.liveInbox).toBe(true);
-	expect(reversed.report().warnings).toEqual(["KATA_OMP_LIVE_INBOX=1 wins over the liveInbox option"]);
+	expect(reversed.report().warnings).toEqual(['KATA_OMP_LIVE_INBOX="1" wins over the liveInbox option']);
 });
 
 test("a stored option beats a variable on Claude Code, and says so when they differ", () => {
 	const settings = claude({ kataExecutable: "/a" }, new Map([["KATA_CLAUDE_EXECUTABLE", "/b"]]));
 	expect(settings.executable).toBe("/a");
-	expect(settings.warnings).toEqual(["kataExecutable option wins over KATA_CLAUDE_EXECUTABLE=/b"]);
+	expect(settings.warnings).toEqual(['kataExecutable option wins over KATA_CLAUDE_EXECUTABLE="/b"']);
 	expect(settings.sources.executable).toBe("option");
 });
 
@@ -133,7 +133,8 @@ test("Claude Code's contract defaults to off, dsh's to on, and a contractSource 
 	expect(claude({}, new Map()).contractOption).toBe(false);
 	expect(claude({ contract: true }, new Map()).contractOption).toBe(true);
 	expect(dsh({}, {}).contract).toBe(true);
-	expect(claude({ contractSource: "a.md" }, new Map()).warnings).toEqual(["contractSource is set but the contract option is off; nothing reads it"]);
+	expect(claude({ contractSource: "a.md" }, new Map()).warnings).toEqual(["the contractSource option is set but the contract option is off; nothing reads it"]);
+	expect(claude({}, new Map([["KATA_CONTRACT_SOURCE", "b.md"]])).warnings).toEqual(["KATA_CONTRACT_SOURCE is set but the contract option is off; nothing reads it"]);
 	expect(claude({ contractSource: "a.md", contract: true }, new Map()).warnings).toEqual([]);
 });
 
@@ -221,4 +222,46 @@ test("the registry is consistent: shared variables are core variables, and every
 			if (entry.order) expect(entry.option !== undefined && varsOf(setting, host).length > 0, `${setting.name} on ${host} orders one source`).toBe(true);
 		}
 	}
+});
+
+test("two variables of one host are a fallback chain: pi's own and omp's executable never warn about each other, an option against a variable does", () => {
+	expect(piSetting("executable", { KATA_PI_EXECUTABLE: "/a", KATA_OMP_EXECUTABLE: "/b" })).toMatchObject({ value: "/a", warnings: [] });
+	expect(settingsReport("pi", { variable: name => ({ KATA_PI_DEBUG: "/a", KATA_OMP_DEBUG: "/b" })[name] }).warnings).toEqual([]);
+	expect(claude({ kataExecutable: "/a" }, new Map([["KATA_CLAUDE_EXECUTABLE", "/b"]])).warnings).toHaveLength(1);
+});
+
+test("a conflict warning shows the losing value escaped and capped, like an unreadable one", () => {
+	const long = "x".repeat(80);
+	const [warning] = claude({ kataExecutable: "/a" }, new Map([["KATA_CLAUDE_EXECUTABLE", `/b\n${long}`]])).warnings;
+	expect(warning).not.toContain("\n");
+	expect(warning!.length).toBeLessThan(120);
+	expect(warning).toContain('KATA_CLAUDE_EXECUTABLE="/b\\n');
+});
+
+test("Codex's KATA_CODEX_DELEGATES reads 0, false and no as off, like off", async () => {
+	const { trackFreeSpawns } = await import("../plugins/codex/scripts/codex-runtime");
+	const before = process.env.KATA_CODEX_DELEGATES;
+	try {
+		for (const [value, tracked] of [["off", false], ["0", false], ["false", false], [" No ", false], ["on", true], ["1", true], ["bogus", true], ["", true]] as const) {
+			process.env.KATA_CODEX_DELEGATES = value;
+			expect(trackFreeSpawns(), value).toBe(tracked);
+		}
+		delete process.env.KATA_CODEX_DELEGATES;
+		expect(trackFreeSpawns()).toBe(true);
+	} finally { if (before === undefined) delete process.env.KATA_CODEX_DELEGATES; else process.env.KATA_CODEX_DELEGATES = before; }
+});
+
+test("Claude Code's readEnv asks for every variable the registry gives Claude, and EXECUTABLE_VARS is the registry's", async () => {
+	const { readEnv, EXECUTABLE_VARS } = await import("../plugins/claude-code/hooks/settings");
+	const asked: string[] = [];
+	await readEnv({ env: { get: async (name: string) => { asked.push(name); return undefined; } } } as never);
+	const wanted = SETTINGS.flatMap(setting => setting.hosts.claude ? varsOf(setting, "claude") : []);
+	expect(wanted.length).toBeGreaterThan(8);
+	for (const name of wanted) expect(asked, name).toContain(name);
+	expect([...EXECUTABLE_VARS]).toEqual([...settingByName("executable")!.hosts.claude!.vars!]);
+});
+
+test("dsh reads its tool names through the registry, trimmed", () => {
+	expect(dsh({ todoTool: " my_todo ", subagentTool: "  " }, {})).toMatchObject({ todoTool: "my_todo", subagentTool: "subagent" });
+	expect(dsh(undefined, {})).toMatchObject({ todoTool: "todo_write", subagentTool: "subagent" });
 });

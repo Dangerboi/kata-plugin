@@ -60,7 +60,7 @@ const str = (value: unknown) => typeof value === "string" && value ? value : und
 
 export async function apply(ctx: Context, config: Record<string, unknown> | undefined) {
 	const settings = resolveSettings(config ?? {});
-	const TOOLS = { todo: str(config?.todoTool) ?? "todo_write", subagent: str(config?.subagentTool) ?? "subagent", shell: "bash", message: "send_message" };
+	const TOOLS = { todo: settings.todoTool, subagent: settings.subagentTool, shell: "bash", message: "send_message" };
 	const agents = new Map<string, Agent>();
 	const report = createReporter(settings);
 	const { debug } = report;
