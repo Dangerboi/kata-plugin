@@ -289,13 +289,13 @@ test("a mirror while Kata is unreachable does not throw, and the change lands in
   const init = await app.call({ op: "init", items: ["Write parser", "Write docs"] });
   expect(init.isError, init.content[0].text).toBeUndefined();
   // The outage is told once, as an outage; no other warning.
-  expect(app.mirrorFailures().map(args => String(args[0]))).toEqual([expect.stringContaining("Kata is unreachable")]);
+  expect(app.warnings().map(args => String(args[0]))).toEqual([expect.stringContaining("Kata is unreachable")]);
   expect(await total()).toBe(before);
 
   unreachable = false;
   const appended = await app.call({ op: "append", items: ["Write tests"] });
   expect(appended.isError, appended.content[0].text).toBeUndefined();
-  expect(app.mirrorFailures()).toHaveLength(1);
+  expect(app.warnings()).toHaveLength(1);
   const [parent] = await sessionParents(app.sid);
   expect(parent).toBeDefined();
   expect(await titles(parent.qualified_id)).toEqual(["Write docs", "Write parser", "Write tests"]);

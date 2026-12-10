@@ -345,6 +345,8 @@ export function ompHost(options: OmpHostOptions) {
     contractReady: host.answered("agent-contract-hook"),
     /** Every warning the adapter showed except the backend-off one: a failing or refused mirror shows only here, because the adapter catches a failing `replace` and tells the user. */
     mirrorFailures: () => mirrorFailures(host.notices),
+    /** Every warning, the startup notice included: an outage is told once, by whichever of the startup check and the first mirror meets it first. */
+    warnings: () => host.notices.filter((args: any[]) => args[1] === "warning" && !BACKEND_OFF.test(String(args[0]))),
     event: async (name: string, data: any = {}, context: any = ctx) => {
       try { return await host.event(name, data, context); }
       finally {
