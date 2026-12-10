@@ -3701,9 +3701,17 @@ function createDelegates(env) {
     const landed = replying && r.finding?.key?.startsWith(keyPrefix);
     const target = !replying ? undefined : landed ? r.finding.after : replyTarget(r, ref);
     const key = landed ? r.finding.key : `${keyPrefix}${target ?? ""}`;
-    const { out, replied } = await commentOrReply(job, ref, cwd, ["--teammate", r.teammate, "--idempotency-key", key, "--body-stdin"], target, `${REPORT_HEADING} ${nameOf(r)}${note ? ` (${note})` : ""}:
+    let posted;
+    try {
+      posted = await commentOrReply(job, ref, cwd, ["--teammate", r.teammate, "--idempotency-key", key, "--body-stdin"], target, `${REPORT_HEADING} ${nameOf(r)}${note ? ` (${note})` : ""}:
 
 ${r.report}`);
+    } catch (error) {
+      if (isKataCode(error, "idempotency_mismatch"))
+        return { uid: undefined, key, after: undefined };
+      throw error;
+    }
+    const { out, replied } = posted;
     try {
       return { uid: JSON.parse(out).comment?.uid, key, after: replied };
     } catch {

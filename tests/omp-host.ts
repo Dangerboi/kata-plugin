@@ -105,9 +105,9 @@ function loadAdapter(options: OmpHostOptions, makeManager?: (entries: any[]) => 
   const detached: Promise<any>[] = [];
   const presenters: ((block: any) => unknown)[] = [];
   const runtime = {
-    execKata: options.execKata ?? ((file: string, args: string[], opts: any) => host.api.exec(file, args, opts)),
+    execKata: options.execKata ?? ((file: string, args: string[], opts: any) => host.execKata(file, args, opts)),
     spawnDetached: (file: string, args: string[], opts: any) => {
-      detached.push(host.api.exec(file, args, opts));
+      detached.push(host.execKata(file, args, opts));
     },
   };
   // omp's pi.exec ignores the env option; the separate runtime port is the path that can carry it.

@@ -625,6 +625,27 @@ test("a settle that fails after its report was posted is retried and names the s
   expect(lines).toEqual([`Kata: fb1 finished ${ref}; its finding is ${handleIn(ref, reports[0])}`]);
 });
 
+test("a report Kata already holds under its key with a shorter body settles the delegate instead of staying owed", async () => {
+  const a = await withParent(["Build the fb3 widget"]);
+  const ref = await refOf(a.parent, "Build the fb3 widget");
+  await a.delegates.apply(a.started("fb3", "Build the fb3 widget"), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: "fb3" }, NO_JOB);
+  await a.delegates.apply({ type: "reported", id: "fb3", text: "Built fb3, in full." }, NO_JOB);
+  // A host that exited mid-write left a shortened copy of the report under the key the settle's retry will use.
+  let planted = false;
+  fault.holding = async args => {
+    const at = args.indexOf("--idempotency-key");
+    if (args[0] !== "comment" || at < 0 || !args[at + 1].includes("-report:") || planted) return;
+    planted = true;
+    await kata(["comment", ref, "--teammate", "mate-fb3", "--idempotency-key", args[at + 1], "--body", "Report from subagent fb3: Built", "--json"]);
+  };
+  await a.delegates.apply({ type: "exited", id: "fb3", outcome: "completed" }, NO_JOB);
+  fault.holding = undefined;
+  expect(planted).toBe(true);
+  expect(savedDelegates(a.entries)).toMatchObject([{ id: "fb3", state: "handed-back" }]);
+  expect(labels(await show(ref))).toContain("needs-review");
+});
+
 test("a read that fails after the report was posted still settles the delegate, with no line and no saved finding", async () => {
   const a = await withParent(["Build the fb2 widget"]);
   const ref = await refOf(a.parent, "Build the fb2 widget");

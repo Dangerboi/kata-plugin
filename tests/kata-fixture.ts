@@ -210,17 +210,19 @@ export function fakeHost(options: FakeHostOptions) {
     registerTodoBackend: (value: any) => { todoBackend = value; },
     appendEntry: (customType: string, data: any) => entries.push({ type: "custom", customType, data }),
     on: handlers.on,
-    async exec(file: string, args: string[], opts: any) {
-      if (options.agentsview?.claims(file)) return options.agentsview.run(args, opts);
-      calls.push(args);
-      if (options.exec) return options.exec(file, args, opts);
-      const result = await options.before?.(args, opts) ?? await options.run(args, opts);
-      answer(args[0]).resolve();
-      return result;
-    },
+    // pi.exec takes no stdin; `execKata` is the runtime route that does.
+    exec: (file: string, args: string[], { input: _input, ...opts }: any) => execKata(file, args, opts),
   };
+  async function execKata(file: string, args: string[], opts: any) {
+    if (options.agentsview?.claims(file)) return options.agentsview.run(args, opts);
+    calls.push(args);
+    if (options.exec) return options.exec(file, args, opts);
+    const result = await options.before?.(args, opts) ?? await options.run(args, opts);
+    answer(args[0]).resolve();
+    return result;
+  }
   const call = (params: any, context: any = ctx, callId = "fixture") => tool.execute(callId, params, undefined, undefined, context);
-  return { api, ctx, sid: options.sid, entries, calls, notices, widgets, handlers: handlers.callbacks,
+  return { api, execKata, ctx, sid: options.sid, entries, calls, notices, widgets, handlers: handlers.callbacks,
     get tool() { return tool; },
     /** The todo backend the adapter registered, if any. */
     get todoBackend() { return todoBackend; },

@@ -83,6 +83,19 @@ test("a delegate's long report is posted whole, with its body on stdin and none 
 	expect(posted.some(c => c.argv.includes("--body-stdin") && c.init.stdin?.includes(text))).toBe(true);
 });
 
+test("a delegate's report of characters that JSON escapes to six bytes each is cut to the limit and still accepted by Kata", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Please implement parser module, then verify it.", description: "Parser work" }, "agent-worst-report");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-worst-report", "Read", { file_path: "src/parser.ts" });
+	// Kata's Go encoder writes "<" as \u003c: the request body of the cut report is as large as a report can make it.
+	await h.agentTurn("agent-worst-report", "<".repeat(170_000));
+	const reports = (await commentsOf(ref)).filter(body => body.startsWith("Report from subagent"));
+	expect(reports).toHaveLength(1);
+	expect(reports[0]).toContain("<".repeat(160_000));
+	expect(reports[0].endsWith("(cut at 160000 characters)")).toBe(true);
+});
+
 test("the lead's next todo result names the finding of a subagent that settled; the subagent's own todo result never does", async () => {
 	const h = await started();
 	const spawned = await h.spawn({ prompt: "Please implement parser module, then verify it.", description: "Parser work" }, "agent-finding");

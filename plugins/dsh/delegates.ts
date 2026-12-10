@@ -1335,8 +1335,14 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const landed = replying && r.finding?.key?.startsWith(keyPrefix);
 		const target = !replying ? undefined : landed ? r.finding!.after : replyTarget(r, ref);
 		const key = landed ? r.finding!.key! : `${keyPrefix}${target ?? ""}`;
-		const { out, replied } = await commentOrReply(job, ref, cwd, ["--teammate", r.teammate, "--idempotency-key", key, "--body-stdin"], target,
-			`${REPORT_HEADING} ${nameOf(r)}${note ? ` (${note})` : ""}:\n\n${r.report}`);
+		let posted: { out: string; replied?: string };
+		try {
+			posted = await commentOrReply(job, ref, cwd, ["--teammate", r.teammate, "--idempotency-key", key, "--body-stdin"], target,
+				`${REPORT_HEADING} ${nameOf(r)}${note ? ` (${note})` : ""}:\n\n${r.report}`);
+		// Kata already holds a comment under this key with another body: a first post cut short by a host that exited mid-write. It
+		// stays what was posted; refusing every retry would leave the record owed for good.
+		} catch (error) { if (isKataCode(error, "idempotency_mismatch")) return { uid: undefined, key, after: undefined }; throw error; }
+		const { out, replied } = posted;
 		try { return { uid: JSON.parse(out).comment?.uid, key, after: replied }; } catch { return { uid: undefined, key, after: replied }; }
 	}
 

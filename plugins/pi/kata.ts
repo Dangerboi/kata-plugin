@@ -106,7 +106,7 @@ function startingText(event: BeforeAgentStartEvent): string {
 	return "";
 }
 
-export default async function piKata(pi: ExtensionAPI) {
+export default async function piKata(pi: ExtensionAPI, runtime: { execKata: typeof execKata } = { execKata }) {
 	// OMP loads this manifest too. Do not register a second todo tool there, or even ask its loader to resolve pi's TypeBox dependency.
 	if (runsInOmp(pi)) return;
 	const bound = boundParent();
@@ -166,7 +166,7 @@ export default async function piKata(pi: ExtensionAPI) {
 		},
 		exec: (file, args, { ctx: _ctx, env, ...options }) => {
 			const extra = shared ? { ...Object.fromEntries([...overlay].map(([name, value]) => [name, value ?? ""])), ...env } : env;
-			return (extra && Object.keys(extra).length) || options.input !== undefined ? execKata(file, args, { ...options, env: extra }) : pi.exec(file, args, options);
+			return (extra && Object.keys(extra).length) || options.input !== undefined ? runtime.execKata(file, args, { ...options, env: extra }) : pi.exec(file, args, options);
 		},
 		appendEntry: (...args) => pi.appendEntry(...args),
 		getSessionName: () => pi.getSessionName(),

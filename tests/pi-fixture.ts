@@ -47,7 +47,7 @@ export function piFixture(options: { adopt?: boolean } = {}) {
       (await import(url)).default(api);
     };
     if (options.nativeOrder === "native-first") await native();
-    await piKata(api);
+    await piKata(api, { execKata: app.execKata });
     if (options.nativeOrder === "plugin-first") await native();
     return { ctx, sid, tool: app.tool, entries: app.entries, calls: app.calls, notices: app.notices, widgets: app.widgets, handlers: app.handlers,
       messages, commands, models, thinking, activeCalls, activeTools: () => active, event: app.event, call: (params: any) => app.call(params),
