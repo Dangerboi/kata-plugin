@@ -41,7 +41,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 #### Plans
 
-- A folder whose `.kata.toml` names its project only by the legacy `identity` key, with no `[project] name`, now counts as that project, as it does for Kata: the identity's last `/`- or `:`-separated segment.
+- A folder whose `.kata.toml` names its project only by the legacy `identity` key, with a missing or blank `[project] name`, now counts as that project, as it does for Kata: the identity's last `/`- or `:`-separated segment.
 - A ref inside a word of a non-ASCII project name (`ükata#abcd` when a project `kata` exists) is no longer read as a `kata` ref.
 
 #### Delegates
