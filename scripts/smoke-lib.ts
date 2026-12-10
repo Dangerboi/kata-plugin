@@ -1,7 +1,7 @@
 // omp loads the scenario file, and so this module, inside its own process: nothing here may read argv or install a handler at load.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -93,6 +93,31 @@ export const syntheticHome = (dir: string) => ({
 	HOME: dir,
 	XDG_CONFIG_HOME: path.join(dir, "config"), XDG_DATA_HOME: path.join(dir, "data"), XDG_CACHE_HOME: path.join(dir, "cache"), XDG_STATE_HOME: path.join(dir, "state"),
 });
+
+/** The variables an outer Claude Code session exports to its children. `CLAUDE_CONFIG_DIR` and `XDG_*` go with `FOREIGN_AGENT_ENV`. */
+export const CLAUDE_SESSION_ENV = /^(CLAUDE_CODE_.*|CLAUDECODE|CLAUDE_PID|CLAUDE_EFFORT)$/;
+/** The environment of a Claude smoke: no outer Claude session, no caller HOME or CLAUDE_CONFIG_DIR (Claude Code then uses `<home>/.claude`), and no auto-update into the throwaway home. */
+export const claudeEnv = (home: string): NodeJS.ProcessEnv => ({
+	...cleanEnv(new RegExp(`${FOREIGN_AGENT_ENV.source}|${CLAUDE_SESSION_ENV.source}`)),
+	...syntheticHome(home),
+	DISABLE_AUTOUPDATER: "1",
+});
+/**
+ * Lets the developer's Claude login work under the throwaway `home` by linking only the credential store: nothing when
+ * ANTHROPIC_API_KEY is set, `Library/Keychains` on macOS, `.claude/.credentials.json` elsewhere. The teardown removes the link.
+ * On Linux a token Claude Code rotates by atomic rename replaces the link inside the throwaway home; the real file is never written,
+ * so prefer ANTHROPIC_API_KEY for long runs there.
+ */
+export function linkClaudeCredentials(home: string, { realHome = os.homedir(), platform = process.platform, apiKey = process.env.ANTHROPIC_API_KEY } = {}) {
+	if (apiKey) return;
+	const [from, to] = platform === "darwin"
+		? [path.join(realHome, "Library/Keychains"), path.join(home, "Library/Keychains")]
+		: [path.join(realHome, ".claude/.credentials.json"), path.join(home, ".claude/.credentials.json")];
+	if (!existsSync(from)) return;
+	mkdirSync(path.dirname(to), { recursive: true });
+	symlinkSync(from, to);
+	defer(() => rmSync(to, { force: true }));
+}
 
 export async function waitFor(condition: () => boolean | Promise<boolean>, ms: number, step = 100): Promise<boolean> {
 	for (const end = Date.now() + ms; !(await condition());) {
