@@ -88,7 +88,7 @@ async function create($: EngineInterface): Promise<Runtime> {
 }
 
 // With the `contract` option on, Kata's own contract hook (user or project scope) supplies the contract instead: the plugin then
-// behaves as with the option off. A read that fails or finds no hook keeps the option's answer.
+// leaves the contract to it. A read that fails or finds no hook keeps the option's answer.
 // The same read decides session attention, with one writer per ref: with no Kata attention hook the plugin writes it (harness `claude`);
 // with Kata's hook, the hook writes it for KATA_REF and the plugin for every other ref it starts attention on (claims, /todo ref,
 // restored parents); an unknown read leaves attention off.

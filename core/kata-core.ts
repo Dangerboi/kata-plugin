@@ -4720,7 +4720,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 				void switching.catch(debug).finally(() => { if (starting === id) starting = undefined; });
 				deriveThenReconcile(ctx);
 				// OMP snapshots the bash environment after this handler returns.
-				await bounded(switching, explicit && attention.enabled && id ? LIMITS.attentionStartMs : begin.wait);
+				await bounded(switching, explicit && attention.enabled && !attention.hookOwnsRef && id ? LIMITS.attentionStartMs : begin.wait);
 				return lead();
 			},
 			// The lead's session is about to be left for another one, and the host emits no shutdown for it (omp's `session_before_switch` of a `/new` or `/resume`):

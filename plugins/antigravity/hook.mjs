@@ -11431,7 +11431,7 @@ ${advice.appendFirst}`);
             starting = undefined;
         });
         deriveThenReconcile(ctx);
-        await bounded(switching, explicit && attention.enabled && id ? LIMITS.attentionStartMs : begin.wait);
+        await bounded(switching, explicit && attention.enabled && !attention.hookOwnsRef && id ? LIMITS.attentionStartMs : begin.wait);
         return lead();
       },
       async leave(ctx, { abandon, started } = {}) {
