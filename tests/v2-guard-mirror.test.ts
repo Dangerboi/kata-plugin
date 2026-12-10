@@ -111,6 +111,17 @@ test("a plan view counts a task parked on its PR as done and marks it", () => {
   expect(text).toContain(`[x] A (p#A) — waiting on merge of ${PR}`);
 });
 
+test("omp's list removal of a parked task forgets it: the issue stays open, waiting on its merge", async () => {
+  const app = host(); await app.event("session_start");
+  const parent = await app.init(["Ship feature", "Other"]);
+  const child = await childRef(parent, "Ship feature");
+  await kata(["meta", "set", child, "work.pr_url", PR, "--json"]);
+  expect((await app.call({ op: "done", task: "Ship feature" })).isError).toBeUndefined();
+  expect((await app.call({ op: "rm", task: "Ship feature" })).isError).toBeUndefined();
+  await app.settled();
+  expect(await issueOf(child)).toMatchObject({ status: "open", metadata: { "todo.status": "completed", "work.attention": "needs-human" } });
+});
+
 test("a parked task that omp's list sets back to pending is unparked in Kata", async () => {
   const app = host(); await app.event("session_start");
   const parent = await app.init(["Ship feature", "Other"]);

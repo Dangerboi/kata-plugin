@@ -2583,6 +2583,7 @@ var markerNoPlanLine = (name, title, planFirst) => `Kata: subagent ${name} has a
 var markerRemovedLine = (name, title, ref) => `Kata: subagent ${name}'s "Kata task: ${title}" names ${ref}, which was removed from the plan, so it ran untracked with ${ref} as context. To work it again, append "${title}" to the plan.`;
 var markerLocalLine = (name, title) => `Kata: subagent ${name} has a "Kata task: ${title}" line, but the plan is local (Kata was unreachable when it was made), so no item was made and it runs untracked.`;
 var markerTakenLine = (name, title, ref) => `Kata: subagent ${name}'s "Kata task: ${title}" names ${ref}, which another agent already works or holds, so it ran untracked with ${ref} as context.`;
+var markerWaitingLine = (name, title, ref, pr) => `Kata: subagent ${name}'s "Kata task: ${title}" names ${ref}, which is done and waits on ${pr ? `the merge of ${pr}` : "its PR"}, so it ran untracked with ${ref} as context. For new work, plan it as an item of its own.`;
 var markerClosedLine = (name, title, ref) => `Kata: subagent ${name}'s "Kata task: ${title}" names ${ref}, which is closed, so it ran untracked with ${ref} as context. To work it again, reopen it (\`kata reopen ${ref}\`) and name it in the prompt.`;
 var runCapLine = (run, cap) => `Kata: Workflow run ${run} reached ${cap} plan items and child issues made for its agents; its later agents run untracked.`;
 var closeHeldLine = (name, ref, children) => `Kata: subagent ${name} tried to close ${ref}, but ${children === 1 ? "a child issue" : `${children} child issues`} of Workflow agents that shared it ${children === 1 ? "is" : "are"} still open, so the plugin holds its close instead of running it. The plugin runs ${name}'s close of ${ref}, with its message and evidence, once ${children === 1 ? "it closes" : "they close"}, unless you block or start the item first: Kata refuses a drop while its children are open.`;
@@ -3106,6 +3107,11 @@ function createDelegates(env) {
       return !open.holder && sameRun(open.ref) ? sharedOf(open.ref) : takenOf(open.ref);
     if (!open) {
       const closed = src.tasks.find((t) => !OPEN.has(t.status) && same(t));
+      if (closed?.waiting) {
+        env.tell(`marker-waiting:${closed.ref}`, markerWaitingLine(name, title, closed.ref, closed.prUrl), lead);
+        r.contextRefs = [closed.ref];
+        return;
+      }
       if (closed)
         return closedOf(closed.ref);
     }
@@ -8714,7 +8720,7 @@ Evidence: ${shownEvidence(sent).join(", ")}`, cwd);
     const wait = state.waits.find((w) => w.refs.includes(t.ref));
     return wait ? ` — waiting on Workflow ${wait.label}` : "";
   };
-  async function remove(job, task, change, cwd) {
+  async function remove(job, task, change, cwd, forget = false) {
     if (task.ticket) {
       const working = WORKING.has(task.status);
       refuseTicketClose(task, change);
@@ -8726,7 +8732,7 @@ Evidence: ${shownEvidence(sent).join(", ")}`, cwd);
         await settleTicket(job, task, cwd);
       return;
     }
-    if (state.plan.local || task.waiting) {
+    if (state.plan.local || forget && task.waiting) {
       state.plan.tasks = state.plan.tasks.filter((t) => t !== task);
       return;
     }
@@ -8769,7 +8775,7 @@ Evidence: ${shownEvidence(sent).join(", ")}`, cwd);
   function nextTask(tasks) {
     if (!autoStart || tasks.some((t) => t.status === "in_progress" && leads(t)))
       return;
-    return phasesOf(tasks).flatMap((p) => p.tasks).find((t) => t.status === "pending" && leads(t) && !t.ticket && !closing(t.ref));
+    return phasesOf(tasks).flatMap((p) => p.tasks).find((t) => t.status === "pending" && !t.waiting && leads(t) && !t.ticket && !closing(t.ref));
   }
   async function advance(job, cwd) {
     const next = nextTask(state.plan.tasks);
@@ -9442,7 +9448,7 @@ To close them there as replaced, call init again with replace: true.`);
           settlement.cancelRemoval(task.ref);
       for (const task of state.plan.tasks) {
         if (!wanted.has(itemKey(task)) && !runMade(task))
-          await remove(job, task, { message: "replaced by a new todo plan" }, cwd);
+          await remove(job, task, { message: "replaced by a new todo plan" }, cwd, true);
       }
       const have = new Set(state.plan.tasks.map(itemKey));
       const pool = state.plan.tasks.filter((t) => wanted.has(itemKey(t)));
@@ -11139,7 +11145,7 @@ ${advice.appendFirst}`);
     if (waiting)
       return;
     const waited = new Set(state.waits.flatMap((w) => w.refs));
-    const open = state.plan.tasks.filter((t) => (t.status === "pending" || t.status === "in_progress") && leads(t) && !waited.has(t.ref) && !closing(t.ref));
+    const open = state.plan.tasks.filter((t) => (t.status === "pending" || t.status === "in_progress") && !t.waiting && leads(t) && !waited.has(t.ref) && !closing(t.ref));
     if (open.length === 0 || reminders >= LIMITS.maxReminders || !progressed)
       return;
     const last = [...messages].reverse().find((m) => m?.role === "assistant");

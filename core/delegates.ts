@@ -1,6 +1,6 @@
 import type { HeldMark } from "./settlement";
 import { taskMarker, untrackedMarker, namesHandle, asksLeaveOpen, refusesLeaveOpen, ATTENTION_VALUES, closedTaskStatus, delegateKeys, digest, doneCloseArgs, handBackAttention, handBackNotice, hasLabel, heldBySession, heldMessage, isHandBackAttention, isHandBackNotice, itemTicket, META, NEEDS_REVIEW, OPEN, REPORT_HEADING, exitNoteBody, reviewLabelArgs, sessionParentKeys, swept, tasksOf, teammateOf, ownWriteLanded, TITLE_MAX, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
-import { closeHeldAgentLine, closeHeldLine, autoCloseHeldLine, autoCloseStuckLine, runCapLine, markerClosedLine, markerLocalLine, markerNoPlanLine, markerRemovedLine, markerTakenLine, todoNoticeLine, unresolvedRefLine, type ToolWording } from "./wording";
+import { closeHeldAgentLine, closeHeldLine, autoCloseHeldLine, autoCloseStuckLine, runCapLine, markerClosedLine, markerWaitingLine, markerLocalLine, markerNoPlanLine, markerRemovedLine, markerTakenLine, todoNoticeLine, unresolvedRefLine, type ToolWording } from "./wording";
 import { escapeRegExp, FULL_ID_REF, citesIssue, hasRef, issuePattern, projectOf, qualifiedRefs, sameRef, shortIdOf, wholeRef } from "./refs";
 import { isKataCode, isUnusable, KataError, type Job, type Kata } from "./kata-cli";
 import { slotAddress, toSlot } from "./inbox";
@@ -782,6 +782,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (open && (open.delegated || open.holder)) return !open.holder && sameRun(open.ref) ? sharedOf(open.ref) : takenOf(open.ref);
 		if (!open) {
 			const closed = src.tasks.find(t => !OPEN.has(t.status) && same(t));
+			if (closed?.waiting) { env.tell(`marker-waiting:${closed.ref}`, markerWaitingLine(name, title, closed.ref, closed.prUrl), lead); r.contextRefs = [closed.ref]; return undefined; }
 			if (closed) return closedOf(closed.ref);
 		}
 		const cap = LIMITS.spawnItemsPerRun;

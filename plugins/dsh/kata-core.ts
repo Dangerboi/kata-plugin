@@ -2005,7 +2005,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		return wait ? ` — waiting on Workflow ${wait.label}` : "";
 	};
 
-	async function remove(job: Job, task: Task, change: Change, cwd: string): Promise<void> {
+	async function remove(job: Job, task: Task, change: Change, cwd: string, forget = false): Promise<void> {
 		if (task.ticket) {
 			const working = WORKING.has(task.status);
 			refuseTicketClose(task, change);
@@ -2015,8 +2015,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			if (working) await settleTicket(job, task, cwd);
 			return;
 		}
-		// A task parked on its PR's merge is forgotten, not closed: it stays open under its parent and closes with `--pr` after the merge.
-		if (state.plan.local || task.waiting) { state.plan.tasks = state.plan.tasks.filter(t => t !== task); return; }
+		// `forget`: an init that leaves a task parked on its PR's merge out forgets it, not closes it: it stays open under its parent and closes with `--pr` after the merge.
+		// An explicit rm closes it as wontfix like any open task.
+		if (state.plan.local || (forget && task.waiting)) { state.plan.tasks = state.plan.tasks.filter(t => t !== task); return; }
 		const closed = OPEN.has(task.status);
 		if (closed) {
 			try { await transition(job, task, "abandoned", { ...change, remove: true }, cwd); }
@@ -2060,7 +2061,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	// Auto-start, run by init and done only, begins a plain task: a ticket item is never started by it, as claiming a ticket is the model's call, made with an explicit start.
 	function nextTask(tasks: Task[]): Task | undefined {
 		if (!autoStart || tasks.some(t => t.status === "in_progress" && leads(t))) return;
-		return phasesOf(tasks).flatMap(p => p.tasks).find(t => t.status === "pending" && leads(t) && !t.ticket && !closing(t.ref));
+		return phasesOf(tasks).flatMap(p => p.tasks).find(t => t.status === "pending" && !t.waiting && leads(t) && !t.ticket && !closing(t.ref));
 	}
 
 	async function advance(job: Job, cwd: string): Promise<void> {
@@ -2667,7 +2668,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			if (!target) refuseDropped(params.replace === true, state.plan.tasks, wanted);
 			for (const task of state.plan.tasks) if (wanted.has(itemKey(task))) settlement.cancelRemoval(task.ref);
 			for (const task of state.plan.tasks) {
-				if (!wanted.has(itemKey(task)) && !runMade(task)) await remove(job, task, { message: "replaced by a new todo plan" }, cwd);
+				if (!wanted.has(itemKey(task)) && !runMade(task)) await remove(job, task, { message: "replaced by a new todo plan" }, cwd, true);
 			}
 			const have = new Set(state.plan.tasks.map(itemKey));
 			// The tasks removed above no longer block, and the plan is not reloaded between these creates.
@@ -4272,7 +4273,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		// A Workflow, a subagent or a shell is still running or pending: a stop now is not an idle one, so it neither reminds nor counts. A monitor alone does not hold it.
 		if (waiting) return;
 		const waited = new Set(state.waits.flatMap(w => w.refs));
-		const open = state.plan.tasks.filter(t => (t.status === "pending" || t.status === "in_progress") && leads(t) && !waited.has(t.ref) && !closing(t.ref));
+		const open = state.plan.tasks.filter(t => (t.status === "pending" || t.status === "in_progress") && !t.waiting && leads(t) && !waited.has(t.ref) && !closing(t.ref));
 		if (open.length === 0 || reminders >= LIMITS.maxReminders || !progressed) return;
 		// Do not push past a question the assistant just asked the user.
 		const last = [...(messages)].reverse().find((m: any) => m?.role === "assistant");
