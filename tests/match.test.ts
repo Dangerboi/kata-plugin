@@ -90,6 +90,17 @@ test("a ref boundary is a Unicode letter or digit, not only an ASCII word charac
   expect(citesIssue("see café#bc7q", "café#bc7q")).toBe(true);
 });
 
+test("a ref beside CJK text is still found; a combining mark joins the word", () => {
+  expect(qualifiedRefs("修复kata#abcd的问题", new Set(["kata"]))).toEqual(["kata#abcd"]);
+  expect(citesIssue("修复kata#abcd的问题", "kata#abcd")).toBe(true);
+  expect(qualifiedRefs("see u\u0308kata#abcd", new Set(["kata"]))).toEqual([]);
+});
+
+test("a task marker does not read a ref inside a longer non-ASCII project name", () => {
+  expect(taskPosition("task: ükata#abcd", "kata#abcd")).toBe(false);
+  expect(taskPosition("task: ükata#abcd", "ükata#abcd")).toBe(true);
+});
+
 test("qualifiedRefs counts only refs of the given registered projects", () => {
   const projects = new Set(["kata-plugin", "other.proj"]);
   expect(qualifiedRefs("Fix README.md#tasks and CHANGELOG.md#added", projects)).toEqual([]);

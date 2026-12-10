@@ -353,6 +353,15 @@ test("with the contract option on and Kata's contract hook installed, the mod se
 	expect(await statusOf(h)).toContain("contract   kata hook (user)");
 });
 
+test("/kata status reads debug off when the debug file is off, and on for a real path", async () => {
+	for (const [debugFile, shownAs] of [["off", "debug off"], [path.join(scratch, "claude-debug.log"), "debug on"]] as const) {
+		const h = host({ options: { kataExecutable: binary, debugFile } });
+		engineUi(h);
+		await h.start();
+		expect(await statusOf(h)).toMatch(new RegExp(`^settings .*${shownAs}( |$)`, "m"));
+	}
+});
+
 test("with the contract option on and no Kata hook, the mod keeps sending the contract", async () => {
 	const h = host({ env: { HOME: await homeWith(false) }, options: { kataExecutable: binary, contract: true } });
 	engineUi(h);

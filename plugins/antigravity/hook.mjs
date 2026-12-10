@@ -7,9 +7,10 @@ import { fileURLToPath } from "node:url";
 
 // core/refs.ts
 var ID_CHAR = "[0-9a-hjkmnp-tv-z]";
-var NOT_BEFORE = "(?<![\\p{L}\\p{N}_./#-])";
-var NOT_AFTER = "(?![\\p{L}\\p{N}_-])";
-var QUALIFIED_REF = `${NOT_BEFORE}[\\p{L}\\p{N}_][\\p{L}\\p{N}_.-]*#${ID_CHAR}{4,26}${NOT_AFTER}`;
+var WORD_CLASS = "\\p{Script=Latin}\\p{Script=Greek}\\p{Script=Cyrillic}\\p{Script=Armenian}\\p{Script=Georgian}\\p{Script=Hebrew}\\p{Script=Arabic}\\p{Script=Hangul}\\p{M}\\p{N}_";
+var NOT_BEFORE = `(?<![${WORD_CLASS}./#-])`;
+var NOT_AFTER = `(?![${WORD_CLASS}-])`;
+var QUALIFIED_REF = `${NOT_BEFORE}[${WORD_CLASS}][${WORD_CLASS}.-]*#${ID_CHAR}{4,26}${NOT_AFTER}`;
 var QUALIFIED_REF_ONLY = new RegExp(`^${QUALIFIED_REF}$`, "iu");
 var SHORT_ID_ONLY = new RegExp(`^${ID_CHAR}{4,26}$`, "i");
 var FULL_ID_REF = new RegExp(`(?:^|#)${ID_CHAR}{26}$`, "i");
@@ -6428,7 +6429,7 @@ function createLabels(deps) {
 function projectOfToml(text) {
   const version = /^[ \t]*version\s*=\s*1\s*(?:#.*)?$/m.test(text.split(/^[ \t]*\[/m, 1)[0]);
   const section = /^[ \t]*\[project\][ \t]*(?:#.*)?$(?:\r?\n)([\s\S]*?)(?=^[ \t]*\[|$(?![\s\S]))/m.exec(text)?.[1] ?? "";
-  const match = /^[ \t]*name\s*=\s*(["'])([A-Za-z0-9_][\w.-]*)\1\s*(?:#.*)?$/m.exec(section);
+  const match = new RegExp(`^[ \\t]*name\\s*=\\s*(["'])([${WORD_CLASS}][${WORD_CLASS}.-]*)\\1\\s*(?:#.*)?$`, "mu").exec(section);
   return version ? match?.[2] : undefined;
 }
 async function readKataToml(host, origin) {

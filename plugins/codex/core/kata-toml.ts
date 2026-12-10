@@ -1,4 +1,5 @@
 // Generated from core/kata-toml.ts; edit there.
+import { WORD_CLASS } from "./refs";
 import type { Platform } from "./platform";
 import type { Where } from "./shell";
 
@@ -6,7 +7,7 @@ import type { Where } from "./shell";
 export function projectOfToml(text: string): string | undefined {
 	const version = /^[ \t]*version\s*=\s*1\s*(?:#.*)?$/m.test(text.split(/^[ \t]*\[/m, 1)[0]);
 	const section = /^[ \t]*\[project\][ \t]*(?:#.*)?$(?:\r?\n)([\s\S]*?)(?=^[ \t]*\[|$(?![\s\S]))/m.exec(text)?.[1] ?? "";
-	const match = /^[ \t]*name\s*=\s*(["'])([A-Za-z0-9_][\w.-]*)\1\s*(?:#.*)?$/m.exec(section);
+	const match = new RegExp(`^[ \\t]*name\\s*=\\s*(["'])([${WORD_CLASS}][${WORD_CLASS}.-]*)\\1\\s*(?:#.*)?$`, "mu").exec(section);
 	return version ? match?.[2] : undefined;
 }
 
