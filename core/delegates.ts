@@ -398,7 +398,7 @@ interface DelegatesEnv {
 	// Makes a plan item of the lead's plan (under its parent) and returns its ref. The same `key` and title make the same item again (`fresh` false); `gone`: the item is closed or was removed, and is not brought back, so a retry or a second spawn of one run makes no second child.
 	append(job: Job, item: { title: string; phase?: string; key: string }): Promise<{ ref: string; fresh: boolean; gone?: "closed" | "removed" }>;
 	// Makes an issue under `parent` for a Workflow agent that shares the item: the same `key` makes the same issue again.
-	appendChild(job: Job, child: { parent: string; workspace: string; title: string; key: string; body: string; run?: string }): Promise<{ ref: string } | { deleted: unknown }>;
+	appendChild(job: Job, child: { parent: string; workspace: string; title: string; key: string; body: string; run?: string; withoutParent?: true }): Promise<{ ref: string } | { deleted: unknown }>;
 	// The plan parent an untracked delegate's report goes on, for a lead's delegate: the plan's own, else the automatic parent
 	// made for it (never one beside an explicit parent). Undefined while there is none to have: Kata is unreachable, or a local
 	// plan waits for its replay.
@@ -1001,8 +1001,13 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		let ref = r.childOf!.ref;
 		// The ref is kept only once the drop is done: a failed show or close replays the create again, and a record with a ref and no drop would skip this.
 		if (!ref) {
-			// A replay naming a parent Kata no longer has (`issue_not_found`) can never succeed: no child was made under it, so there is nothing to drop.
-			const made = await env.appendChild(job, childArgs(r, cwd)).catch(error => { if (isKataCode(error, "issue_not_found")) return undefined; throw error; });
+			// A replay naming a parent Kata no longer has (`issue_not_found`) fails before Kata looks up the key, and a deleted item leaves its child open:
+			// the same keyed create without the parent is answered with the original issue (adopted), or finds none when the child is gone too.
+			// A key Kata never saw makes a parentless issue here, which is closed as dropped like any other.
+			const made = await env.appendChild(job, childArgs(r, cwd)).catch(error => {
+				if (!isKataCode(error, "issue_not_found")) throw error;
+				return env.appendChild(job, { ...childArgs(r, cwd), withoutParent: true });
+			});
 			if (made && "ref" in made) ref = made.ref;
 		}
 		if (ref) {

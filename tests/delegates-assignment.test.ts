@@ -806,20 +806,34 @@ test("a drop that fails keeps the orphan unresolved, so the next try replays and
   expect((await show(`${PROJECT}#${kids[0].short_id}`)).issue.status).toBe("closed");
 });
 
-test("an orphan child whose item was deleted before the exit leaves nothing to drop, and the report is posted", async () => {
-  const a = lead(); const parent = await a.plan(["Build the tau2 widget", "Lead step"]);
-  const text = 'Complete "Build the tau2 widget"';
-  const [item] = await a.delegates.check([text], "t2-1", { run: "r1" }, NO_JOB);
-  await a.delegates.apply(a.started("t21", text, { call: "t2-1", run: "r1" }), NO_JOB);
-  await a.delegates.check([text], "t2-2", { run: "r1" }, NO_JOB);
+async function orphanUnderDeletedItem(name: string, deleteChild: boolean) {
+  const a = lead(); await a.plan([`Build the ${name} widget`, "Lead step"]);
+  const text = `Complete "Build the ${name} widget"`;
+  const [item] = await a.delegates.check([text], `${name}-1`, { run: "r1" }, NO_JOB);
+  await a.delegates.apply(a.started(`${name}1`, text, { call: `${name}-1`, run: "r1" }), NO_JOB);
+  await a.delegates.check([text], `${name}-2`, { run: "r1" }, NO_JOB);
   fault.rewrite = (args, out) => { if (args[0] === "create") throw new Error("connection lost after the create"); return out; };
-  await a.delegates.apply(a.started("t22", text, { call: "t2-2", run: "r1" }), NO_JOB);
+  await a.delegates.apply(a.started(`${name}2`, text, { call: `${name}-2`, run: "r1" }), NO_JOB);
   fault.rewrite = undefined;
-  const kid = ((await show(item.ref!)).children as any[]).find(k => k.title !== "Build the tau2 widget");
-  await deleteIssue(`${PROJECT}#${kid.short_id}`);
+  const kid = ((await show(item.ref!)).children as any[]).find(k => k.title !== `Build the ${name} widget`);
+  const child = `${PROJECT}#${kid.short_id}`;
+  if (deleteChild) await deleteIssue(child);
   await deleteIssue(item.ref!);
-  await a.delegates.apply({ type: "reported", id: "t22", text: "Built the tau2 widget." } as any, NO_JOB);
-  await a.delegates.apply({ type: "exited", id: "t22", outcome: "completed" }, NO_JOB);
-  expect(a.store.get("t22")).toMatchObject({ state: expect.stringMatching(/^(settled|recorded)$/) });
-  expect(a.store.get("t22")?.childOf).toBeUndefined();
+  await a.delegates.apply({ type: "reported", id: `${name}2`, text: `Built the ${name} widget.` }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: `${name}2`, outcome: "completed" }, NO_JOB);
+  return { a, child, id: `${name}2` };
+}
+
+test("an orphan child whose item was deleted is still closed as dropped, and the settle finishes", async () => {
+  const { a, child, id } = await orphanUnderDeletedItem("tau2", false);
+  expect((await show(child)).issue.status).toBe("closed");
+  expect((await closesOf(child.split("#")[1]))[0].payload.message as string).toContain("dropped with no work done");
+  expect(a.store.get(id)).toMatchObject({ state: expect.stringMatching(/^(settled|recorded)$/) });
+  expect(a.store.get(id)?.childOf).toBeUndefined();
+});
+
+test("an orphan child deleted along with its item leaves nothing to drop, and the settle finishes", async () => {
+  const { a, id } = await orphanUnderDeletedItem("upsi", true);
+  expect(a.store.get(id)).toMatchObject({ state: expect.stringMatching(/^(settled|recorded)$/) });
+  expect(a.store.get(id)?.childOf).toBeUndefined();
 });

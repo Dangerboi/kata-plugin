@@ -3303,9 +3303,9 @@ function createDelegates(env) {
     let ref = r.childOf.ref;
     if (!ref) {
       const made = await env.appendChild(job, childArgs(r, cwd)).catch((error) => {
-        if (isKataCode(error, "issue_not_found"))
-          return;
-        throw error;
+        if (!isKataCode(error, "issue_not_found"))
+          throw error;
+        return env.appendChild(job, { ...childArgs(r, cwd), withoutParent: true });
       });
       if (made && "ref" in made)
         ref = made.ref;
@@ -7036,7 +7036,7 @@ function buildCore(host, options, newSession, signals) {
       return out;
     },
     async appendChild(job, child) {
-      const args = ["--parent", child.parent, "--project", projectOf(child.parent), "--body", child.body, ...child.run === undefined ? [] : ["--meta", `${delegateKeys(namespace).run}=${child.run}`], "--", child.title];
+      const args = [...child.withoutParent ? [] : ["--parent", child.parent], "--project", projectOf(child.parent), "--body", child.body, ...child.run === undefined ? [] : ["--meta", `${delegateKeys(namespace).run}=${child.run}`], "--", child.title];
       const created = await keyedCreate(job, child.key, args, child.workspace);
       if ("deleted" in created)
         return { deleted: created.error };
