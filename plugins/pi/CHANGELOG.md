@@ -14,7 +14,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 #### Settings
 
-- `off`, `0`, `false` or `no` as the debug file turns diagnostics off instead of writing to a file of that name.
+- `off`, `0`, `false` or `no` as the debug file turns diagnostics off instead of writing to a file of that name. Thanks to @salmonumbrella ([#342](https://github.com/Dangerboi/kata-plugin/issues/342)).
 
 #### Plans
 

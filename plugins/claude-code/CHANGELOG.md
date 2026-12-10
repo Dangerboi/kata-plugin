@@ -24,7 +24,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Settings
 
-- `off`, `0`, `false` or `no` as the debug file turns diagnostics off instead of writing to a file of that name.
+- `off`, `0`, `false` or `no` as the debug file turns diagnostics off instead of writing to a file of that name. Thanks to @salmonumbrella ([#342](https://github.com/Dangerboi/kata-plugin/issues/342)).
 
 #### Plans
 
