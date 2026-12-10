@@ -171,24 +171,39 @@ test("the dsh npm tarball carries the built entry, its bundle layer and the lice
   expect(imports.filter(specifier => !specifier.startsWith("node:"))).toEqual([]);
 });
 
-test("every package's tag starts the publish workflow, and the job that publishes kata-dsh installs Bun for its build", () => {
+test("every package's tag starts the publish workflow, and both jobs that pack kata-dsh install Bun alone", () => {
   const tags = JSON.parse(flow.match(/^ {4}tags: (\[.*\])$/m)![1]);
   for (const { prefix } of packages) expect(tags).toContain(`${prefix}-v*`);
-  expect(publishJobs.publish).toMatch(/if: matrix\.dir == 'dsh'\n\s+uses: \.\/\.github\/actions\/setup-kata\n/);
+  // prepack builds kata-dsh with Bun; `kata-version: none` keeps Kata out, above all from the job that holds the id-token.
+  const bun = /uses: \.\/\.github\/actions\/setup-kata\n\s+with:\n\s+kata-version: none\n/;
+  expect(publishJobs.verify).toMatch(bun);
+  expect(publishJobs.publish).toMatch(new RegExp(`if: matrix\\.dir == 'dsh'\\n\\s+${bun.source}`));
 });
 
-test("a tag dispatched by hand packs only the packages its tree has", () => {
-  // The dispatched run takes PACKAGES from main but checks out the tag, which can predate a package's folder.
-  const loop = flow.split("\n").find(line => line.trimStart().startsWith("for dir in "))!.trim();
+// The dispatched run takes PACKAGES from main but checks out the tag, which can predate a package's folder.
+function packOldTree(tag: string) {
+  const loop = flow.split("\n").find(line => line.trimStart().startsWith("for p in "))!.trim();
   const tree = mkdtempSync(path.join(process.env.KATA_TEST_ROOT!, "old-tag-"));
   mkdirSync(path.join(tree, "plugins", "pi"), { recursive: true });
   writeFileSync(path.join(tree, "plugins", "pi", "package.json"), "{}");
   const bin = path.join(tree, "bin");
   mkdirSync(bin);
   writeFileSync(path.join(bin, "npm"), `#!/bin/sh\npwd >> "${tree}/packed"\n`, { mode: 0o755 });
-  const run = Bun.spawnSync(["bash", "-e", "-c", loop], { cwd: tree, stderr: "pipe", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, PACKAGES: JSON.stringify(packages) } });
-  expect(run.exitCode, run.stderr.toString()).toBe(0);
-  expect(readFileSync(path.join(tree, "packed"), "utf8").trim().split("\n").map(dir => path.relative(tree, dir))).toEqual([path.join("plugins", "pi")]);
+  const run = Bun.spawnSync(["bash", "-e", "-c", loop], { cwd: tree, stdout: "pipe", stderr: "pipe", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, PACKAGES: JSON.stringify(packages), TAG: tag } });
+  const packed = existsSync(path.join(tree, "packed")) ? readFileSync(path.join(tree, "packed"), "utf8").trim().split("\n").map(dir => path.relative(tree, dir)) : [];
+  return { exitCode: run.exitCode, output: run.stdout.toString() + run.stderr.toString(), packed };
+}
+
+test("a tag dispatched by hand packs only the packages its tree has", () => {
+  const run = packOldTree("pi-v1.0.0");
+  expect(run.exitCode, run.output).toBe(0);
+  expect(run.packed).toEqual([path.join("plugins", "pi")]);
+});
+
+test("a tag whose own package folder is missing fails verify", () => {
+  const run = packOldTree("omp-v1.0.0");
+  expect(run.exitCode).not.toBe(0);
+  expect(run.output).toContain("omp-v1.0.0 names plugins/oh-my-pi, which its tree lacks.");
 });
 
 test("the dsh package publishes from the shared workflow, loads its built entry and ships its bundle layer", () => {
