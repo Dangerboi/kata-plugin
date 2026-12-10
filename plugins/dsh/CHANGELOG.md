@@ -10,7 +10,7 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 
 #### Install and update
 
-- kata-dsh installs from npm: `dsh plugin --profile <profile> add @dangerboi/kata-dsh` installs it with its bundle layer, no checkout or build needed, and `add @dangerboi/kata-dsh@latest` updates it. The package holds the built plugin only. A checkout still installs as before.
+- kata-dsh is on npm as `@dangerboi/kata-dsh`: `dsh plugin --profile <profile> add @dangerboi/kata-dsh` installs it with its bundle layer, no checkout or build needed. The package holds the built plugin only. A checkout still installs as before.
 
 #### Status
 
