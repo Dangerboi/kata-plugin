@@ -805,3 +805,21 @@ test("a drop that fails keeps the orphan unresolved, so the next try replays and
   expect(kids).toHaveLength(1);
   expect((await show(`${PROJECT}#${kids[0].short_id}`)).issue.status).toBe("closed");
 });
+
+test("an orphan child whose item was deleted before the exit leaves nothing to drop, and the report is posted", async () => {
+  const a = lead(); const parent = await a.plan(["Build the tau2 widget", "Lead step"]);
+  const text = 'Complete "Build the tau2 widget"';
+  const [item] = await a.delegates.check([text], "t2-1", { run: "r1" }, NO_JOB);
+  await a.delegates.apply(a.started("t21", text, { call: "t2-1", run: "r1" }), NO_JOB);
+  await a.delegates.check([text], "t2-2", { run: "r1" }, NO_JOB);
+  fault.rewrite = (args, out) => { if (args[0] === "create") throw new Error("connection lost after the create"); return out; };
+  await a.delegates.apply(a.started("t22", text, { call: "t2-2", run: "r1" }), NO_JOB);
+  fault.rewrite = undefined;
+  const kid = ((await show(item.ref!)).children as any[]).find(k => k.title !== "Build the tau2 widget");
+  await deleteIssue(`${PROJECT}#${kid.short_id}`);
+  await deleteIssue(item.ref!);
+  await a.delegates.apply({ type: "reported", id: "t22", text: "Built the tau2 widget." } as any, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "t22", outcome: "completed" }, NO_JOB);
+  expect(a.store.get("t22")).toMatchObject({ state: expect.stringMatching(/^(settled|recorded)$/) });
+  expect(a.store.get("t22")?.childOf).toBeUndefined();
+});

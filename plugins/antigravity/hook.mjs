@@ -3302,8 +3302,12 @@ function createDelegates(env) {
   async function dropOrphan(job, r, cwd) {
     let ref = r.childOf.ref;
     if (!ref) {
-      const made = await env.appendChild(job, childArgs(r, cwd));
-      if ("ref" in made)
+      const made = await env.appendChild(job, childArgs(r, cwd)).catch((error) => {
+        if (isKataCode(error, "issue_not_found"))
+          return;
+        throw error;
+      });
+      if (made && "ref" in made)
         ref = made.ref;
     }
     if (ref) {

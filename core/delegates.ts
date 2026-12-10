@@ -1001,8 +1001,9 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		let ref = r.childOf!.ref;
 		// The ref is kept only once the drop is done: a failed show or close replays the create again, and a record with a ref and no drop would skip this.
 		if (!ref) {
-			const made = await env.appendChild(job, childArgs(r, cwd));
-			if ("ref" in made) ref = made.ref;
+			// A replay naming a parent Kata no longer has (`issue_not_found`) can never succeed: no child was made under it, so there is nothing to drop.
+			const made = await env.appendChild(job, childArgs(r, cwd)).catch(error => { if (isKataCode(error, "issue_not_found")) return undefined; throw error; });
+			if (made && "ref" in made) ref = made.ref;
 		}
 		if (ref) {
 			const shown = await env.kata.show(job, ref, cwd).then(v => v.issue, e => { if (isKataCode(e, "issue_not_found")) return undefined; throw e; });
