@@ -7,6 +7,7 @@ import { MCP_TOOL_PATTERN } from "../core/mcp";
 import { assistantMessage, codexSpawnText, bindsOrCloses, inboxIntervalMs, PLAN_UPDATED, pendingChange, pendingPlan, planChange } from "../plugins/codex/scripts/codex-runtime";
 import { fixturePath, payload, rolloutLine, schemaOf } from "./codex-fixtures";
 import { validate } from "./json-schema";
+import { PLUGIN_VERSION } from "../plugins/codex/version";
 import { spawn } from "node:child_process";
 import { chmodSync, existsSync, readdirSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -704,7 +705,7 @@ test("status prints one row per check with the fix beside each failing one", () 
   const f = statusFixture({ version: "0.23.0", contract: false, attention: false, config: "[features]\nx = 1\n" });
   try {
     const out = f.status();
-    expect(out).toContain("kata-codex 0.2.0");
+    expect(out).toContain(`kata-codex ${PLUGIN_VERSION}`);
     expect(out).toMatch(/^bun +\d+\.\d+\.\d+$/m);
     expect(out).toMatch(/^kata +0\.23\.0 — Kata 0\.24\.0 or later is required: upgrade Kata$/m);
     expect(out).toMatch(/^contract hook +none — run kata agent-hook install codex$/m);
