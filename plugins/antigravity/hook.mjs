@@ -169,11 +169,13 @@ var switchValue = (value) => {
       return;
   }
 };
+var debugFileOf = (file) => file && switchValue(file) !== false ? file : undefined;
 var debugTo = (file, append) => (error) => {
-  if (!file)
+  const target = debugFileOf(file);
+  if (!target)
     return;
   try {
-    append(file, `${new Date().toISOString()} ${String(error)}
+    append(target, `${new Date().toISOString()} ${String(error)}
 `);
   } catch {}
 };
@@ -11343,7 +11345,7 @@ ${advice.appendFirst}`);
       contract: opts.context === false ? "off" : contract ? new TextEncoder().encode(contract).length : "not-fetched",
       contractError: opts.context === false || contract ? undefined : reads?.contractError,
       contractSource: opts.context === false ? undefined : contractSource,
-      settings: { executable: options.executable, refGuard: refGuardOn(), liveInbox: !!host.liveInbox, debug: !!options.debugFile, contractSource }
+      settings: { executable: options.executable, refGuard: refGuardOn(), liveInbox: !!host.liveInbox, debug: !!debugFileOf(options.debugFile), contractSource }
     };
   }
   const completion = createTicketCompletion(kata, () => ({ session: currentId, cwd: workingDir(), defaultProject: setting("KATA_DEFAULT_PROJECT") }), debug, platform);
