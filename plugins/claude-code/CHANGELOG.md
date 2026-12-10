@@ -33,6 +33,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 #### Delegates
 
 - A Workflow agent whose child issue was created in Kata while the plugin lost the answer no longer leaves that child open, blocking its item's close.
+- A subagent that ends its turn while a background command runs is no longer handed back for review when the command was started with `run_in_background` as the text `"true"`, or was moved to the background by Claude Code from a foreground call.
 
 #### Inbox and attention
 
