@@ -2030,6 +2030,17 @@ for (const [name, input] of [
 	}, 30_000);
 }
 
+test("a foreground Bash whose output quotes the background line is no background command: the turn end hands the issue back", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-bg-quoted");
+	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-bg-quoted", "Bash", { command: "grep -r running docs" }, () => ({ ref: 1, result: { stdout: "Command running in background with ID: fake1. Output is being written to: x" }, text: "Command running in background with ID: fake1. Output is being written to: x" }));
+	h.agents.length = 0;
+	await h.agentTurn("agent-bg-quoted", "Read the docs, nothing closed.");
+	expect((await show(ref)).issue.metadata.teammate).not.toBe(teammate);
+	expect(await labelsOf(ref)).toContain("needs-review");
+}, 30_000);
+
 test("a subagent that stopped its background command before its turn ended is not waiting", async () => {
 	const h = await started();
 	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-bg-killed");
