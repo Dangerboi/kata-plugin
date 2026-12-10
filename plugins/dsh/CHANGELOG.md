@@ -36,6 +36,10 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 - A ref inside a word of a non-ASCII project name (`ükata#abcd` when a project `kata` exists) is no longer read as a `kata` ref.
 - A `todo_write` list reaches Kata only after dsh's tool stored it: a call the user denies, a guard refuses or the tool rejects no longer leaves tasks or a parent issue in Kata.
 
+#### Delegates
+
+- A spawn whose text marks the session's plan parent as its task (`task: <parent>`) no longer runs untracked without a word: the lead is told the parent can't be delegated, and the delegate is told it is the lead's plan parent, to read and not close. Thanks to @salmonumbrella ([#384](https://github.com/Dangerboi/kata-plugin/issues/384)).
+
 ## [0.1.0] - 2026-12-09
 
 First release, contributed by @salmonumbrella ([#205](https://github.com/Dangerboi/kata-plugin/pull/205)).

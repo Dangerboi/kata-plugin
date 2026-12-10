@@ -4,6 +4,7 @@ import { taskMarker, untrackedMarker, namesHandle, asksLeaveOpen, refusesLeaveOp
 import { closeHeldAgentLine, closeHeldLine, autoCloseHeldLine, autoCloseStuckLine, runCapLine, markerClosedLine, markerWaitingLine, markerLocalLine, markerNoPlanLine, markerRemovedLine, markerTakenLine, todoNoticeLine, unresolvedRefLine, type ToolWording } from "./wording";
 import { escapeRegExp, FULL_ID_REF, citesIssue, hasRef, issuePattern, projectOf, qualifiedRefs, sameRef, shortIdOf, wholeRef } from "./refs";
 import { isKataCode, isUnusable, KataError, type Job, type Kata } from "./kata-cli";
+import { namesPlanParent } from "./plan-parent";
 import { slotAddress, toSlot } from "./inbox";
 import { kataWait, LIMITS } from "./limits";
 import { messageOf } from "./platform";
@@ -61,10 +62,10 @@ export function namesTitle(text: string, title: string): boolean {
 // ticket item its ticket's qualified ref, unless that ticket is the plan
 // `parent`, which is no work target. A title inside a longer title the text
 // names yields to the longer one; a task named only by a ref shadows nothing.
-export function namedTasks(tasks: Task[], text: string, parent?: string): Task[] {
+export function namedTasks(tasks: Task[], text: string, parent?: string, former?: ReadonlySet<string>): Task[] {
 	const titled = (title: string) => namesTitle(text, title);
 	const cited = (ref: string) => citesIssue(text, ref);
-	const named = tasks.filter(t => OPEN.has(t.status) && !isParent(t.ticket, parent) && (titled(t.content) || (!!t.ticket && quotesTitle(text, itemTitle(t))) || cited(t.ref) || (!!t.ticket && cited(t.ticket)) ||
+	const named = tasks.filter(t => OPEN.has(t.status) && !isParent(t.ticket, parent) && !(t.ticket && former?.has(t.ticket)) && (titled(t.content) || (!!t.ticket && quotesTitle(text, itemTitle(t))) || cited(t.ref) || (!!t.ticket && cited(t.ticket)) ||
 		namesShortId(text, t)));
 	const byTitle = named.filter(t => titled(t.content));
 	return named.filter(t => !byTitle.some(other => other !== t && other.content.length > t.content.length && other.content.toLowerCase().includes(t.content.toLowerCase())));
@@ -73,8 +74,8 @@ export function namedTasks(tasks: Task[], text: string, parent?: string): Task[]
 // Everything a delegation prompt names: plan tasks, and qualified refs that are
 // no plan item (the plan parent itself is no work target). Only refs of the
 // registered `projects` are tickets; any other look-alike is text.
-export function namedTargets(tasks: Task[], text: string, projects: ReadonlySet<string>, parent?: string): { tasks: Task[]; tickets: string[] } {
-	return { tasks: namedTasks(tasks, text, parent), tickets: qualifiedRefs(text, projects).filter(ref => !isParent(ref, parent) && !tasks.some(t => isIssue(ref, t.ref) || (OPEN.has(t.status) && !!t.ticket && isIssue(ref, t.ticket)))) };
+export function namedTargets(tasks: Task[], text: string, projects: ReadonlySet<string>, parent?: string, former?: ReadonlySet<string>): { tasks: Task[]; tickets: string[] } {
+	return { tasks: namedTasks(tasks, text, parent, former), tickets: qualifiedRefs(text, projects).filter(ref => !isParent(ref, parent) && !former?.has(ref) && !tasks.some(t => isIssue(ref, t.ref) || (OPEN.has(t.status) && !!t.ticket && isIssue(ref, t.ticket)))) };
 }
 
 // Why a spawn cannot be delegated as it is. `targets`: the tickets and plan items it named, when it named more than one.
@@ -101,8 +102,8 @@ const THE_TASK = "The task";
 
 // The one decision of what a spawn's text works in a plan, for check() and for a delegate that starts with nothing reserved.
 // `spawn` is how a refusal calls the spawn; its advice is in the words of the host's todo tool.
-export function resolveSpawn(text: string, plan: Pick<Plan, "tasks" | "parent" | "local">, taken: Held, projects: ReadonlySet<string>, spawn: string, wording: ToolWording, ignore: ReadonlySet<string> = new Set(), run?: string): Resolved {
-	let { tasks: named, tickets: others } = namedTargets(plan.tasks, text, projects, plan.parent);
+export function resolveSpawn(text: string, plan: Pick<Plan, "tasks" | "parent" | "local"> & { former?: ReadonlySet<string> }, taken: Held, projects: ReadonlySet<string>, spawn: string, wording: ToolWording, ignore: ReadonlySet<string> = new Set(), run?: string): Resolved {
+	let { tasks: named, tickets: others } = namedTargets(plan.tasks, text, projects, plan.parent, plan.former);
 	if (ignore.size) others = others.filter(ref => !ignore.has(ref));
 	// An explicit target is an item quoted by its title or a ref marked as the work. With exactly one, a ref that is only cited is context.
 	const explicit = new Set([
@@ -306,7 +307,11 @@ export interface DelegateRecord {
 	refused?: Refused;
 	// Set when the spawn's text was read against a plan with items and named none of them or a ticket (not for a refusal, a blank text, or an event that made it untracked):
 	// `match` is the open item the text most resembles, found while the text was at hand; `told` is set by the todo result that told the lead, or by the host at the spawn (see `untrackedAtSpawn`).
-	unnamed?: { match?: Resemblance; told?: boolean };
+	// `parent`: the text marked the session's plan parent as its task (see `parentNamed`); it is no match and the lead's line says so.
+	unnamed?: { match?: Resemblance; told?: boolean; parent?: true };
+	// The spawn's text marked the plan parent as its task, which cannot be delegated: its brief names the parent as read-only. `ref` and `auto` are read when it was marked;
+	// `namedParent` reads the parent as it is now and drops the mark once the plan moved to another parent.
+	parentNamed?: { ref: string; auto: boolean };
 }
 
 // A record as the lead saves it (in its snapshot while unfinished, in its own finished entry once finished). A prompt is only read to
@@ -396,6 +401,10 @@ interface DelegatesEnv {
 	// Queues `fn` as one job of the core. Called with the job of the code that queues it, a job queued inside a batch joins it.
 	serial<T>(fn: (job: Job) => Promise<T>, within: Job): Promise<T>;
 	plan(): Plan;
+	// The refs the plan parent had before `kata move`.
+	parentAliases(): ReadonlySet<string>;
+	// The session this core serves.
+	sessionId(): string | undefined;
 	patchItem(ref: string, issue?: KataIssue): void;
 	load(job: Job, cwd: string): Promise<unknown>;
 	drain(job: Job): Promise<void>;
@@ -463,6 +472,8 @@ export interface Delegates {
 	// A delegate that began and named no plan item or ticket (see DelegateRecord `unnamed`) is told to the lead at once: the line, or undefined when it is or may be
 	// tracked. The host puts it in the spawn's result and then says it reached the lead (`toldAtSpawn`).
 	untrackedAtSpawn(id: string, within: Job): Promise<string | undefined>;
+	// The plan parent the delegate's spawn marked as its task, as the plan has it now; undefined when it marked none or the plan moved on.
+	namedParent(r: DelegateRecord): { ref: string; auto: boolean } | undefined;
 	// The line `untrackedAtSpawn` made reached the lead: the exit tells nothing more.
 	toldAtSpawn(id: string, within: Job): Promise<void>;
 	// Reads what the texts of a call's spawns work (see check) against the lead's plan: the text of the refusal that makes the
@@ -588,7 +599,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 
 	// A task parked on its PR's merge is done as far as a delegate's prompt goes: it is never assigned.
 	const unparked = (tasks: Task[]) => tasks.some(t => t.waiting) ? tasks.map(t => t.waiting ? { ...t, status: "completed" as const } : t) : tasks;
-	type Source = Pick<Plan, "tasks" | "parent" | "workspace" | "label" | "auto"> & { local: boolean };
+	type Source = Pick<Plan, "tasks" | "parent" | "workspace" | "label" | "auto"> & { local: boolean; former?: ReadonlySet<string> };
 	async function source(job: Job, scope: Scope): Promise<Source> {
 		if (scope.parent) {
 			const workspace = scope.workspace!;
@@ -603,7 +614,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const first = env.plan();
 		await env.load(job, first.workspace);
 		const plan = env.plan();
-		return { tasks: unparked(plan.tasks), parent: plan.parent, workspace: plan.workspace, label: plan.label, auto: plan.auto, local: !!plan.local };
+		return { tasks: unparked(plan.tasks), parent: plan.parent, workspace: plan.workspace, label: plan.label, auto: plan.auto, local: !!plan.local, former: env.parentAliases() };
 	}
 
 	// Makes what a spawn named certain: a ticket must be the lead's to delegate (a ticket keeps the actor and teammate rule
@@ -715,9 +726,15 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// What a text that named no plan item or ticket is told as: undefined when it did name one, or the plan parent (a ref or its quoted title; its report goes there anyway),
 	// or the plan has no items; else the open item it resembles, if any.
 	async function unnamedBy(job: Job, r: DelegateRecord, src: Source, projects: ReadonlySet<string>): Promise<DelegateRecord["unnamed"]> {
-		const named = namedTargets(src.tasks, r.text, projects, src.parent);
+		const named = namedTargets(src.tasks, r.text, projects, src.parent, src.former);
 		// A ref Kata has no issue for names nothing (see `missing`).
-		if (!src.tasks.length || named.tasks.length || named.tickets.some(ref => !missing.has(ref))) return undefined;
+		if (named.tasks.length || named.tickets.some(ref => !missing.has(ref))) return undefined;
+		// A Workflow agent that is tracked gets an item of its own; decide tells the lead for it.
+		if (src.parent && marksParent(r.text, src.parent) && !(r.run !== undefined && env.trackDelegates?.() && !untrackedMarker(r.text))) {
+			r.parentNamed = { ref: src.parent, auto: !!src.auto };
+			return { parent: true };
+		}
+		if (!src.tasks.length) return undefined;
 		if (src.parent && (citesIssue(r.text, src.parent) || await namesParentTitle(job, src, r.text))) return undefined;
 		const held = taken(r), match = resemblingItem(src.tasks, r.text, { skip: t => isParent(t.ticket, src.parent) || held.has(t.ref) || held.has(t.ticket ?? t.ref) || !!t.delegated || !!t.holder, local: src.local });
 		return match ? { match } : {};
@@ -727,6 +744,17 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		try { return namesTitle(text, (await env.kata.show(job, src.parent!, src.workspace)).issue.title); }
 		catch (error) { env.debug(error); return false; }
 	}
+	// Whether the text marks the plan parent (or a ref it had before a move) as its task, in any form a plan item is marked with: `task: <ref>`, `task: #<short id>`, or a ref that starts the first line.
+	const marksParent = (text: string, parent: string): boolean => [parent, ...env.parentAliases()].some(ref => taskPosition(text, ref)) || marks(text, `#?${escapeRegExp(shortIdOf(parent))}(?![\\w-])`);
+	// The plan parent a spawn marked as its task, as it is now: undefined once the plan has another parent.
+	const namedParent = (r: DelegateRecord): { ref: string; auto: boolean } | undefined => {
+		const named = r.parentNamed;
+		if (!named) return undefined;
+		// Only the lead's own core knows its plan; a delegate's brief is built at its start, from the mark as it was made.
+		if (r.parent || r.leadSessionId !== env.sessionId()) return named;
+		const { parent, auto } = env.plan();
+		return parent && namesPlanParent(parent, env.parentAliases(), named.ref) ? { ref: parent, auto: !!auto } : undefined;
+	};
 	const scopeOf = (r: DelegateRecord): Scope => ({ parent: r.parent, workspace: r.workspace, label: r.parentLabel, leadTeammate: r.leadTeammate, teammate: r.teammate, leadSession: r.leadSessionId });
 
 	// The line that tells a spawn that named nothing at once, or undefined when the delegate is (or may be) tracked. It marks nothing told: the host calls
@@ -743,8 +771,11 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 					r.unnamed = await unnamedBy(job, r, src, await env.kata.projectNames(job, src.workspace));
 				}
 				if (!r.unnamed || r.unnamed.told) return undefined;
+				const parent = r.unnamed.parent ? namedParent(r) : undefined;
+				if (r.unnamed.parent && !parent) return undefined;
 				save(job, r);
 				const { match } = r.unnamed;
+				if (parent) return todoNoticeLine({ kind: "untracked", name: nameOf(r), now: true, parent, ...(r.run ? { run: r.run } : {}) });
 				return todoNoticeLine({ kind: "untracked", name: nameOf(r), now: true, ...(match ? { title: match.title, ...(match.ref ? { ref: match.ref } : {}) } : {}) });
 			}, within);
 		} catch (error) { env.debug(error); }
@@ -857,12 +888,17 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			if (found.blocked) { r.blockedOn = { ref: found.blocked.ref, workspace: src.workspace }; r.state = "untracked"; return; }
 			if (found.childOf) { r.childOf = { item: found.childOf, title: found.title ?? "" }; r.contextRefs = found.context; }
 			let planRef = found.ref;
+			const parentMarked = !planRef && !r.childOf && src.parent && taskMarker(r.text) === undefined && marksParent(r.text, src.parent) ? { ref: src.parent, auto: !!src.auto } : undefined;
 			if (!planRef && !r.childOf) {
 				const title = taskMarker(r.text);
 				if (title === undefined && env.trackDelegates && r.run !== undefined) {
 					// A Workflow agent that names nothing: its own item from its label, unless it or the host opts out.
 					if (!env.trackDelegates() || untrackedMarker(r.text)) { r.state = "untracked"; r.unnamed = await unnamedBy(job, r, src, projects) ?? {}; return; }
 					planRef = await makeAgentItem(job, r, src);
+					if (planRef !== undefined && parentMarked) {
+						r.parentNamed = parentMarked;
+						env.tell(`parent-named:${r.run}`, todoNoticeLine({ kind: "untracked", name: nameOf(r), run: r.run, parent: { ...parentMarked, item: true } }), r.leadSessionId);
+					}
 				} else planRef = title === undefined ? undefined : await makeItem(job, r, title, src);
 				if (planRef === undefined) {
 					r.state = "untracked";
@@ -1748,6 +1784,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		check,
 		release: call => { reservations.delete(call); checks.delete(call); },
 		untrackedAtSpawn,
+		namedParent,
 		toldAtSpawn,
 		async reserve(texts, call, within, run) {
 			try { await check(texts, call, run === undefined ? undefined : { run }, within); }

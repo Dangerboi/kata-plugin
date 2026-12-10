@@ -100,7 +100,7 @@ export const antigravityRules = () => AGY_TODO_RULES();
 // A bound delegate's context, and an untracked delegate's.
 export const binding = (host: Host, name: string) =>
 	copies[host].delegate.delegateContext("kata", name, ITEMS[2].ref, `${name.toLowerCase()}-teammate`, { parent: PARENT, workspace: "/home/user/project" });
-export const untracked = (host: Host, name: string) => copies[host].delegate.untrackedDelegateContext(name);
+export const untracked = (host: Host, name: string, parent?: string) => copies[host].delegate.untrackedDelegateContext(name, parent ? { parent } : {});
 
 // The `Kata:` lines a session meets: each delegate's finding, and every other kind once.
 export function notices(host: Host): string[] {
@@ -126,6 +126,11 @@ export function notices(host: Host): string[] {
 		line({ kind: "parent-open", ref: PARENT }),
 		line({ kind: "delegate-failed", name: DELEGATES[2], reason: "the model refused the task" }),
 		line({ kind: "untracked", name: DELEGATES[2], title: ITEMS[4].content, ref: ITEMS[4].ref, now: true }),
+		// The lead's line for a spawn that marks the plan parent: one wording for every host, so it is measured once.
+		...(host === "claude-code" ? [
+			line({ kind: "untracked", name: DELEGATES[2], parent: { ref: PARENT, auto: true } }),
+			line({ kind: "untracked", name: DELEGATES[2], run: "wf_1", parent: { ref: PARENT, auto: false, item: true } }),
+		] : []),
 		line({ kind: "claim", ref: ref("z9y8"), parent: PARENT, why: "kept" }),
 		w.lookalikeLine({ ref: ITEMS[4].ref, content: ITEMS[4].content }, [{ ref: ref("x7w6"), title: "Changelog for the retry fix" }]),
 		w.WONTFIX_OPTION,
@@ -148,6 +153,7 @@ export function ruleTexts(): Record<string, string> {
 		"antigravity lead rules": antigravityRules(),
 		...Object.fromEntries(HOSTS.map(host => [`binding (${host})`, binding(host, DELEGATES[0])])),
 		...Object.fromEntries(HOSTS.map(host => [`untracked (${host})`, untracked(host, DELEGATES[2])])),
+		...Object.fromEntries(HOSTS.map(host => [`untracked parent (${host})`, untracked(host, DELEGATES[2], PARENT)])),
 		"reminder (claude-code)": reminder("claude-code", p, 1),
 		"reminder (pi)": reminder("pi", p, 1),
 		"reminder (dsh)": reminder("dsh", p, 1),

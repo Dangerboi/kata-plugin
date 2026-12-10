@@ -669,7 +669,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	const withNamed = (base: Task[]) => state.named.length ? [...base.filter(t => !t.ticket), ...state.named].sort((a, b) => (a.at || 0) - (b.at || 0)) : base;
 	const delegates = createDelegates({
 		namespace, host: options.delegateHost ?? {}, wording, tell: (key, line, lead, keep = false) => { if (!lead || lead === currentId) tellLead(key, line, undefined, state, keep); }, store: host.delegateStore, persist, kata,
-		actor, owned, work, clearExpiryFlag, serial, plan: () => state.plan,
+		actor, owned, work, clearExpiryFlag, serial, plan: () => state.plan, parentAliases: () => state.aliases, sessionId: () => currentId,
 		load, drain, patchItem, cwd: workingDir, teammate: ownTeammate,
 		inbox: sessionAddress,
 		keptInbox: kept => kept && (options.sessionInbox?.() || setting("KATA_INBOX_USER")) ? kept : undefined,
@@ -3318,15 +3318,30 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	// One line per delegate of this lead that ran untracked (its text named no plan item or ticket) and exited, told once; `unnamed.told` goes into the lead's snapshot.
 	// The item it resembles is named only while it is still open; otherwise the line is the generic one.
 	function untrackedNotices(ctx: HostContext): TodoNotice[] {
-		return tellOnce(ctx, r => r.exited && isUntracked(r) && !r.run ? r.unnamed : undefined, (r, u) => {
+		// A mark of the plan parent that the plan has since moved off is no news (and is told, so it is not read again); a run is told once, whichever of its agents exits first.
+		const stale = (r: DelegateRecord) => {
+			if (!r.unnamed || r.unnamed.told || !r.unnamed.parent || delegates.namedParent(r)) return false;
+			r.unnamed.told = true;
+			host.delegateStore.put(r);
+			return true;
+		};
+		return tellOnce(ctx, r => r.exited && isUntracked(r) && (!r.run || r.unnamed?.parent) ? (stale(r) ? undefined : r.unnamed) : undefined, (r, u) => {
+			const parent = u.parent ? delegates.namedParent(r) : undefined;
+			if (parent) return { kind: "untracked", name: nameOf(r), parent, ...(r.run ? { run: r.run } : {}) };
 			const match = u.match && resemblanceOpen(state.plan.tasks, u.match) ? u.match : undefined;
 			return { kind: "untracked", name: nameOf(r), ...(match ? { title: match.title, ...(match.ref ? { ref: match.ref } : {}) } : {}) };
+		}).filter(n => {
+			if (n.kind !== "untracked" || !n.run || !n.parent) return true;
+			const key = `parent-named:${n.run}`;
+			if (state.lead.has(key) || state.lead.queued(key)) return false;
+			state.lead.told(key);
+			return true;
 		});
 	}
 	// The agents of one Workflow run that ran untracked and exited, told once as one line per run (a script's agents otherwise tell one line each).
 	function untrackedRunNotices(ctx: HostContext): TodoNotice[] {
 		const runs = new Map<string, string[]>();
-		for (const n of tellOnce(ctx, r => r.exited && isUntracked(r) && r.run ? r.unnamed : undefined, (r): TodoNotice => ({ kind: "untracked-run", run: r.run!, names: [nameOf(r)] }))) {
+		for (const n of tellOnce(ctx, r => r.exited && isUntracked(r) && r.run && !r.unnamed?.parent ? r.unnamed : undefined, (r): TodoNotice => ({ kind: "untracked-run", run: r.run!, names: [nameOf(r)] }))) {
 			if (n.kind === "untracked-run") runs.set(n.run, [...runs.get(n.run) ?? [], ...n.names]);
 		}
 		return [...runs].map(([run, names]): TodoNotice => ({ kind: "untracked-run", run, names }));
@@ -4933,8 +4948,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 				const assigned = record ? delegates.assignment(ctx) : undefined;
 				// Known once the inbox read resolved it; a read still running leaves the line out.
 				const inboxAddress = record ? turnReads?.entry.address : undefined;
+				const namedParent = record && (record.autoItem || isUntracked(record)) ? delegates.namedParent(record) : undefined;
 				if (record && assigned) sections.assignment = delegateContext(options.executable, nameOf(record), assigned.ref, assigned.teammate, assigned.binding, { inbox: inboxAddress, citesHandle: record.citesHandle, context: record.contextRefs });
-				else if (isUntracked(record)) sections.assignment = untrackedDelegateContext(nameOf(record), { inbox: inboxAddress });
+				else if (record && (isUntracked(record) || namedParent)) sections.assignment = untrackedDelegateContext(nameOf(record), { inbox: inboxAddress, parent: namedParent?.ref });
 				if (options.native) {
 					sections.todoRules = nativeTodoRules(main(ctx));
 					// Known only once this session's plan was read: a rebind still running, or a Kata that is down, leaves it out.

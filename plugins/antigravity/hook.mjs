@@ -2607,6 +2607,8 @@ function todoNoticeLine(n, advice = TODO_ADVICE) {
     case "delegate-failed":
       return `Kata: ${n.name} failed before it ran a tool or answered, and left no comment: ${escapeMarkup(n.reason)}`;
     case "untracked": {
+      if (n.parent)
+        return `Kata: ${n.parent.ref} is this session's plan parent and can't be delegated (${n.run ? `an agent of Workflow run ${n.run}` : `subagent ${n.name}`} named it); ${n.parent.auto ? "it closes when its children close (or close it yourself)" : "it never closes by itself, so close it yourself"}. ${n.parent.item ? "The run's agents are tracked on items of their own instead." : "Plan the work as an item and delegate that."}`;
       const how = `name a plan item by its exact title or ref to track it, or a "Kata task: <title>" line for work with no item yet${n.now ? "; this run stays untracked, so relaunch it with the item named to track it" : ""}.`;
       return `Kata: subagent ${n.name} ${n.now ? "runs" : "ran"} untracked: its task text named no plan item or ticket. ${n.title ? `It looks like "${n.title}"${n.ref ? ` (${n.ref})` : ""}; ${how}` : `${how[0].toUpperCase()}${how.slice(1)}`}`;
     }
@@ -2696,15 +2698,15 @@ function namesTitle(text, title) {
     return true;
   return title.trim().split(/\s+/).length >= 3 && new RegExp(`(?<![\\w])${phrase}(?![\\w])`, "i").test(text);
 }
-function namedTasks(tasks, text, parent) {
+function namedTasks(tasks, text, parent, former) {
   const titled = (title) => namesTitle(text, title);
   const cited = (ref) => citesIssue(text, ref);
-  const named = tasks.filter((t) => OPEN.has(t.status) && !isParent(t.ticket, parent) && (titled(t.content) || !!t.ticket && quotesTitle(text, itemTitle(t)) || cited(t.ref) || !!t.ticket && cited(t.ticket) || namesShortId(text, t)));
+  const named = tasks.filter((t) => OPEN.has(t.status) && !isParent(t.ticket, parent) && !(t.ticket && former?.has(t.ticket)) && (titled(t.content) || !!t.ticket && quotesTitle(text, itemTitle(t)) || cited(t.ref) || !!t.ticket && cited(t.ticket) || namesShortId(text, t)));
   const byTitle = named.filter((t) => titled(t.content));
   return named.filter((t) => !byTitle.some((other) => other !== t && other.content.length > t.content.length && other.content.toLowerCase().includes(t.content.toLowerCase())));
 }
-function namedTargets(tasks, text, projects, parent) {
-  return { tasks: namedTasks(tasks, text, parent), tickets: qualifiedRefs(text, projects).filter((ref) => !isParent(ref, parent) && !tasks.some((t) => isIssue(ref, t.ref) || OPEN.has(t.status) && !!t.ticket && isIssue(ref, t.ticket))) };
+function namedTargets(tasks, text, projects, parent, former) {
+  return { tasks: namedTasks(tasks, text, parent, former), tickets: qualifiedRefs(text, projects).filter((ref) => !isParent(ref, parent) && !former?.has(ref) && !tasks.some((t) => isIssue(ref, t.ref) || OPEN.has(t.status) && !!t.ticket && isIssue(ref, t.ticket))) };
 }
 
 class Refusal extends Error {
@@ -2719,7 +2721,7 @@ class Refusal extends Error {
 var ALREADY = (what, ref, wording) => `${what} ${ref} is already delegated. Wait for the agent that holds it, ${wording.ownItem ? `name another open item, or ${wording.ownItem}` : "or name another open item"}.`;
 var THE_TASK = "The task";
 function resolveSpawn(text, plan, taken, projects, spawn, wording, ignore = new Set, run) {
-  let { tasks: named, tickets: others } = namedTargets(plan.tasks, text, projects, plan.parent);
+  let { tasks: named, tickets: others } = namedTargets(plan.tasks, text, projects, plan.parent, plan.former);
   if (ignore.size)
     others = others.filter((ref) => !ignore.has(ref));
   const explicit = new Set([
@@ -2902,7 +2904,7 @@ function createDelegates(env) {
     const first = env.plan();
     await env.load(job, first.workspace);
     const plan = env.plan();
-    return { tasks: unparked(plan.tasks), parent: plan.parent, workspace: plan.workspace, label: plan.label, auto: plan.auto, local: !!plan.local };
+    return { tasks: unparked(plan.tasks), parent: plan.parent, workspace: plan.workspace, label: plan.label, auto: plan.auto, local: !!plan.local, former: env.parentAliases() };
   }
   async function reserve(job, found, which, workspace, leadTeammate, text) {
     if (!found.ticket)
@@ -3022,8 +3024,14 @@ function createDelegates(env) {
     r.state = "untracked";
   }
   async function unnamedBy(job, r, src, projects) {
-    const named = namedTargets(src.tasks, r.text, projects, src.parent);
-    if (!src.tasks.length || named.tasks.length || named.tickets.some((ref) => !missing.has(ref)))
+    const named = namedTargets(src.tasks, r.text, projects, src.parent, src.former);
+    if (named.tasks.length || named.tickets.some((ref) => !missing.has(ref)))
+      return;
+    if (src.parent && marksParent(r.text, src.parent) && !(r.run !== undefined && env.trackDelegates?.() && !untrackedMarker(r.text))) {
+      r.parentNamed = { ref: src.parent, auto: !!src.auto };
+      return { parent: true };
+    }
+    if (!src.tasks.length)
       return;
     if (src.parent && (citesIssue(r.text, src.parent) || await namesParentTitle(job, src, r.text)))
       return;
@@ -3038,6 +3046,16 @@ function createDelegates(env) {
       return false;
     }
   }
+  const marksParent = (text, parent) => [parent, ...env.parentAliases()].some((ref) => taskPosition(text, ref)) || marks(text, `#?${escapeRegExp(shortIdOf(parent))}(?![\\w-])`);
+  const namedParent = (r) => {
+    const named = r.parentNamed;
+    if (!named)
+      return;
+    if (r.parent || r.leadSessionId !== env.sessionId())
+      return named;
+    const { parent, auto } = env.plan();
+    return parent && namesPlanParent(parent, env.parentAliases(), named.ref) ? { ref: parent, auto: !!auto } : undefined;
+  };
   const scopeOf = (r) => ({ parent: r.parent, workspace: r.workspace, label: r.parentLabel, leadTeammate: r.leadTeammate, teammate: r.teammate, leadSession: r.leadSessionId });
   async function untrackedAtSpawn(id, within) {
     try {
@@ -3054,8 +3072,13 @@ function createDelegates(env) {
         }
         if (!r.unnamed || r.unnamed.told)
           return;
+        const parent = r.unnamed.parent ? namedParent(r) : undefined;
+        if (r.unnamed.parent && !parent)
+          return;
         save(job, r);
         const { match } = r.unnamed;
+        if (parent)
+          return todoNoticeLine({ kind: "untracked", name: nameOf(r), now: true, parent, ...r.run ? { run: r.run } : {} });
         return todoNoticeLine({ kind: "untracked", name: nameOf(r), now: true, ...match ? { title: match.title, ...match.ref ? { ref: match.ref } : {} } : {} });
       }, within);
     } catch (error) {
@@ -3213,6 +3236,7 @@ function createDelegates(env) {
         r.contextRefs = found.context;
       }
       let planRef = found.ref;
+      const parentMarked = !planRef && !r.childOf && src.parent && taskMarker(r.text) === undefined && marksParent(r.text, src.parent) ? { ref: src.parent, auto: !!src.auto } : undefined;
       if (!planRef && !r.childOf) {
         const title = taskMarker(r.text);
         if (title === undefined && env.trackDelegates && r.run !== undefined) {
@@ -3222,6 +3246,10 @@ function createDelegates(env) {
             return;
           }
           planRef = await makeAgentItem(job, r, src);
+          if (planRef !== undefined && parentMarked) {
+            r.parentNamed = parentMarked;
+            env.tell(`parent-named:${r.run}`, todoNoticeLine({ kind: "untracked", name: nameOf(r), run: r.run, parent: { ...parentMarked, item: true } }), r.leadSessionId);
+          }
         } else
           planRef = title === undefined ? undefined : await makeItem(job, r, title, src);
         if (planRef === undefined) {
@@ -4224,6 +4252,7 @@ ${newer}` : r.held;
       checks.delete(call);
     },
     untrackedAtSpawn,
+    namedParent,
     toldAtSpawn,
     async reserve(texts, call, within, run) {
       try {
@@ -6134,9 +6163,11 @@ Before you finish, whatever the outcome, comment what changed, how verified, wha
 EOF
 When verified, close it: close ${quote(ref)} --done --message '<${PROOF_MIN}+ characters>' --evidence '<kind>:<value>' (commit:, test:, pr: merged, reviewed-paths:, external:). When you need someone: meta set ${quote(ref)} work.attention needs-human (or stuck). Leave it open if unfinished, on an unmerged PR (meta set ${quote(ref)} work.pr_url <url>) or if your task says "${LEAVE_OPEN}".${options.context?.length ? ` Context only: ${options.context.join(", ")}. Read them; do not claim, edit or close them.` : ""}${options.citesHandle ? ` ${HANDLE_REPLY}` : ""}${inboxLine(options.inbox)}`;
 }
+var planParentLine = (ref) => `${ref} is the lead's plan parent: read it, don't close it; the lead closes it.`;
 var inboxLine = (address) => address ? ` Your Kata inbox is ${address}; requests sent there reach you.` : "";
 function untrackedDelegateContext(name, options = {}) {
-  return `You are subagent ${name}. The lead tracks this work; you have no Kata issue. Do not create, claim, close, comment on or edit Kata issues, even one an inherited KATA_REF names. Reading Kata is fine. Report your results in your reply.${inboxLine(options.inbox)}`;
+  const issue = options.parent ? planParentLine(options.parent) : "you have no Kata issue.";
+  return `You are subagent ${name}. The lead tracks this work; ${issue} Do not create, claim, close, comment on or edit Kata issues, even one an inherited KATA_REF names. Reading Kata is fine. Report your results in your reply.${inboxLine(options.inbox)}`;
 }
 
 // core/plan-copies.ts
@@ -7266,6 +7297,8 @@ function buildCore(host, options, newSession, signals) {
     clearExpiryFlag,
     serial,
     plan: () => state.plan,
+    parentAliases: () => state.aliases,
+    sessionId: () => currentId,
     load,
     drain,
     patchItem,
@@ -10101,14 +10134,32 @@ Marked completed in ${listName}; the ticket stays open while other items of it a
     return tellOnce(ctx, (r) => r.exited === "failed" && !r.ranTool ? r.failure : undefined, (r, f) => ({ kind: "delegate-failed", name: nameOf(r), reason: f.reason }));
   }
   function untrackedNotices(ctx) {
-    return tellOnce(ctx, (r) => r.exited && isUntracked(r) && !r.run ? r.unnamed : undefined, (r, u) => {
+    const stale = (r) => {
+      if (!r.unnamed || r.unnamed.told || !r.unnamed.parent || delegates.namedParent(r))
+        return false;
+      r.unnamed.told = true;
+      host.delegateStore.put(r);
+      return true;
+    };
+    return tellOnce(ctx, (r) => r.exited && isUntracked(r) && (!r.run || r.unnamed?.parent) ? stale(r) ? undefined : r.unnamed : undefined, (r, u) => {
+      const parent = u.parent ? delegates.namedParent(r) : undefined;
+      if (parent)
+        return { kind: "untracked", name: nameOf(r), parent, ...r.run ? { run: r.run } : {} };
       const match = u.match && resemblanceOpen(state.plan.tasks, u.match) ? u.match : undefined;
       return { kind: "untracked", name: nameOf(r), ...match ? { title: match.title, ...match.ref ? { ref: match.ref } : {} } : {} };
+    }).filter((n) => {
+      if (n.kind !== "untracked" || !n.run || !n.parent)
+        return true;
+      const key = `parent-named:${n.run}`;
+      if (state.lead.has(key) || state.lead.queued(key))
+        return false;
+      state.lead.told(key);
+      return true;
     });
   }
   function untrackedRunNotices(ctx) {
     const runs = new Map;
-    for (const n of tellOnce(ctx, (r) => r.exited && isUntracked(r) && r.run ? r.unnamed : undefined, (r) => ({ kind: "untracked-run", run: r.run, names: [nameOf(r)] }))) {
+    for (const n of tellOnce(ctx, (r) => r.exited && isUntracked(r) && r.run && !r.unnamed?.parent ? r.unnamed : undefined, (r) => ({ kind: "untracked-run", run: r.run, names: [nameOf(r)] }))) {
       if (n.kind === "untracked-run")
         runs.set(n.run, [...runs.get(n.run) ?? [], ...n.names]);
     }
@@ -11915,10 +11966,11 @@ ${advice.appendFirst}`);
         const record = turnReads?.record ?? (!main(ctx) && !turnReads ? host.delegateStore.of(ctx) : undefined);
         const assigned = record ? delegates.assignment(ctx) : undefined;
         const inboxAddress = record ? turnReads?.entry.address : undefined;
+        const namedParent = record && (record.autoItem || isUntracked(record)) ? delegates.namedParent(record) : undefined;
         if (record && assigned)
           sections.assignment = delegateContext(options.executable, nameOf(record), assigned.ref, assigned.teammate, assigned.binding, { inbox: inboxAddress, citesHandle: record.citesHandle, context: record.contextRefs });
-        else if (isUntracked(record))
-          sections.assignment = untrackedDelegateContext(nameOf(record), { inbox: inboxAddress });
+        else if (record && (isUntracked(record) || namedParent))
+          sections.assignment = untrackedDelegateContext(nameOf(record), { inbox: inboxAddress, parent: namedParent?.ref });
         if (options.native) {
           sections.todoRules = nativeTodoRules(main(ctx));
           sections.plan = nativePlanSection(ctx);

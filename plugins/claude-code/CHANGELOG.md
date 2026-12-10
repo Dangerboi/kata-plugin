@@ -56,6 +56,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 - A Workflow agent whose child issue was created in Kata while the plugin lost the answer no longer leaves that child open, blocking its item's close.
 - A subagent that ends its turn while a background command runs is no longer handed back for review when the command was started with `run_in_background` as the text `"true"`, or was moved to the background by Claude Code from a foreground call.
+- A spawn whose text marks the session's plan parent as its task (`task: <parent>`) no longer runs untracked without a word: the lead is told the parent can't be delegated, and the delegate is told it is the lead's plan parent, to read and not close. Thanks to @salmonumbrella ([#384](https://github.com/Dangerboi/kata-plugin/issues/384)).
 
 #### Inbox and attention
 
