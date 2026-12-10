@@ -77,6 +77,11 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
       - name: Install Bun
         uses: ./.github/actions/setup-kata
         with:
@@ -99,6 +104,7 @@ jobs:
           HOME: ${{ runner.temp }}/claude-home
           CLAUDE_CONFIG_DIR: ${{ runner.temp }}/claude-config
         run: |
+          claude --version
           [ "$(claude --version)" = "$CLAUDE_CODE_VERSION (Claude Code)" ]
           bun run validate:claude
           bun run test:claude
@@ -130,7 +136,16 @@ jobs:
           path: .workflow
           persist-credentials: false
 
-      - name: Move release/claude-code to the tag
+      - name: Create the GitHub release from the changelog section
+        run: |
+          # A lookup by tag does not find drafts, so list every release's tag.
+          existing=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[].tag_name')
+          if grep -Fxq "$TAG" <<< "$existing"; then echo "::notice::$TAG already has a release."; exit 0; fi
+          awk -v v="$VERSION" -f .workflow/scripts/changelog-section.awk plugins/claude-code/CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          flags=(); [[ "$VERSION" == *-* ]] && flags+=(--prerelease)
+          gh release create "$TAG" --verify-tag --title "kata-cc $VERSION" --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}"
+
+      - name: Move release/claude-code to the tag (after the release exists, so a refused move leaves only the ref to move by hand)
         run: |
           if [[ "$VERSION" == *-* ]]; then echo "::notice::$VERSION is a prerelease; $BRANCH holds releases only."; exit 0; fi
           # Fail closed: only a confirmed 404 counts as "no branch yet".
@@ -145,17 +160,17 @@ jobs:
             echo "::notice::$BRANCH holds $current; not moving it back to $VERSION."; exit 0
           fi
           if [ -n "$current" ]; then
-            gh api -X PATCH "repos/$GH_REPO/git/refs/heads/$BRANCH" -f sha="$SHA" -F force=true > /dev/null
+            # force=false: tags are cut on main, so a newer release is a descendant of the branch tip; GitHub refuses a backwards move.
+            if ! out=$(gh api -X PATCH "repos/$GH_REPO/git/refs/heads/$BRANCH" -f sha="$SHA" -F force=false 2>&1); then
+              echo "::error::Could not move $BRANCH to $SHA: $out"
+              echo "::error::GITHUB_TOKEN cannot change a ref when the move changes a .github/workflows file. Move it by hand with a workflow-scoped token: gh api -X PATCH repos/$GH_REPO/git/refs/heads/$BRANCH -f sha=$SHA -F force=true"
+              exit 1
+            fi
           else
-            gh api -X POST "repos/$GH_REPO/git/refs" -f ref="refs/heads/$BRANCH" -f sha="$SHA" > /dev/null
+            if ! out=$(gh api -X POST "repos/$GH_REPO/git/refs" -f ref="refs/heads/$BRANCH" -f sha="$SHA" 2>&1); then
+              echo "::error::Could not create $BRANCH at $SHA: $out"
+              echo "::error::Create it by hand with a workflow-scoped token: gh api -X POST repos/$GH_REPO/git/refs -f ref=refs/heads/$BRANCH -f sha=$SHA"
+              exit 1
+            fi
           fi
           echo "::notice::$BRANCH now holds $VERSION ($SHA)."
-
-      - name: Create the GitHub release from the changelog section
-        run: |
-          # A lookup by tag does not find drafts, so list every release's tag.
-          existing=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[].tag_name')
-          if grep -Fxq "$TAG" <<< "$existing"; then echo "::notice::$TAG already has a release."; exit 0; fi
-          awk -v v="$VERSION" -f .workflow/scripts/changelog-section.awk plugins/claude-code/CHANGELOG.md > "$RUNNER_TEMP/notes.md"
-          flags=(); [[ "$VERSION" == *-* ]] && flags+=(--prerelease)
-          gh release create "$TAG" --verify-tag --title "kata-cc $VERSION" --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}"

@@ -281,3 +281,14 @@ test("the release workflows check the changelog section by content, refuse tags 
     expect(text).toContain("path: .workflow");
   }
 });
+
+test("the Claude release makes the release before moving the branch, without force, and says how to finish by hand; npm publishes serialise per package", () => {
+  const release = readFileSync(path.join(root, ".github/workflows/release-claude-code.yml"), "utf8");
+  expect(release.indexOf("gh release create")).toBeGreaterThan(0);
+  expect(release.indexOf("gh release create")).toBeLessThan(release.indexOf('git/refs/heads/$BRANCH" -f sha'));
+  expect(release).toContain("-F force=false");
+  expect(release).toContain("-F force=true");
+  expect(release).toContain("actions/setup-node");
+  expect(publishJobs.publish).toContain("group: npm-${{ matrix.prefix }}");
+  expect(publishJobs.publish).toContain("cancel-in-progress: false");
+});

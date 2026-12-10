@@ -1,7 +1,7 @@
 // omp loads the scenario file, and so this module, inside its own process: nothing here may read argv or install a handler at load.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -105,10 +105,19 @@ export const claudeEnv = (home: string): NodeJS.ProcessEnv => ({
 /**
  * Lets the developer's Claude login work under the throwaway `home` by linking only the credential store: nothing when
  * ANTHROPIC_API_KEY is set, `Library/Keychains` on macOS, `.claude/.credentials.json` elsewhere. The teardown removes the link.
- * The credential file is read from CLAUDE_CONFIG_DIR when set. On Linux a token Claude Code rotates by atomic rename replaces
- * the link inside the throwaway home; the teardown copies that regular file back over the real one when it is newer, so the
- * rotated refresh token is not lost.
+ * Linux only: the credential file is read from CLAUDE_CONFIG_DIR when set. (macOS keeps the login in the keychain, keyed by
+ * config dir, so a link to `Library/Keychains` is the best this does there.) A token Claude Code rotates by atomic rename
+ * replaces the link inside the throwaway home; the teardown writes its `claudeAiOauth` block into the real file when its
+ * `expiresAt` is later, keeping the real file's other keys, so the rotated refresh token is not lost.
  */
+function keepRotatedLogin(scratch: string, real: string) {
+	try {
+		const next = JSON.parse(readFileSync(scratch, "utf8")), current = JSON.parse(readFileSync(real, "utf8"));
+		if (!(next.claudeAiOauth?.expiresAt > current.claudeAiOauth?.expiresAt)) return;
+		// Only the OAuth block moves; every other key of the real file stays, as does its mode.
+		writeFileSync(real, `${JSON.stringify({ ...current, claudeAiOauth: next.claudeAiOauth })}\n`, { mode: 0o600 });
+	} catch (error) { console.error(`teardown: the rotated Claude login was not copied back: ${String(error)}`); }
+}
 export function linkClaudeCredentials(home: string, { realHome = os.homedir(), platform = process.platform, apiKey = process.env.ANTHROPIC_API_KEY, configDir = process.env.CLAUDE_CONFIG_DIR } = {}) {
 	if (apiKey) return;
 	const [from, to] = platform === "darwin"
@@ -118,9 +127,8 @@ export function linkClaudeCredentials(home: string, { realHome = os.homedir(), p
 	mkdirSync(path.dirname(to), { recursive: true });
 	symlinkSync(from, to);
 	defer(() => {
-		// A token Claude Code rotated by atomic rename replaced the link with a regular file: keep it, or the real refresh token is lost.
-		const rotated = lstatSync(to, { throwIfNoEntry: false });
-		if (platform !== "darwin" && rotated?.isFile() && rotated.mtimeMs > statSync(from).mtimeMs) copyFileSync(to, from);
+		// A token Claude Code rotated by atomic rename replaced the link with a regular file: carry its OAuth block over, or the real refresh token is lost.
+		if (lstatSync(to, { throwIfNoEntry: false })?.isFile()) keepRotatedLogin(to, from);
 		rmSync(to, { force: true });
 	});
 }

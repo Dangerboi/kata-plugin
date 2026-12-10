@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { CORE_ENV, TRANSCRIPT_ENV } from "../core/platform";
@@ -146,18 +146,31 @@ test("linking the Claude login links only the credential file, never with an API
   expect(existsSync(path.join(real, ".claude/.credentials.json"))).toBe(true);
 });
 
-test("the Claude login is read from CLAUDE_CONFIG_DIR when set, and a token rotated during the run is copied back", () => {
+test("the Claude login is read from CLAUDE_CONFIG_DIR when set, and a rotated OAuth block is merged back without touching other keys", () => {
   const real = scratch("claude-cfg-"), home = scratch("claude-home2-");
   const creds = path.join(real, ".credentials.json");
-  writeFileSync(creds, "old");
+  writeFileSync(creds, JSON.stringify({ claudeAiOauth: { accessToken: "a", expiresAt: 1 }, other: "keep" }), { mode: 0o600 });
   linkClaudeCredentials(home, { realHome: "/nonexistent", platform: "linux", apiKey: undefined, configDir: real });
   const link = path.join(home, ".claude/.credentials.json");
   expect(readlinkSync(link)).toBe(creds);
   // Claude Code refreshes by renaming a new file over the link.
-  writeFileSync(link + ".tmp", "rotated");
-  utimesSync(link + ".tmp", new Date(Date.now() + 5000), new Date(Date.now() + 5000));
+  writeFileSync(link + ".tmp", JSON.stringify({ claudeAiOauth: { accessToken: "b", expiresAt: 2 }, other: "scratch" }));
   renameSync(link + ".tmp", link);
   teardown();
-  expect(readFileSync(creds, "utf8")).toBe("rotated");
+  expect(JSON.parse(readFileSync(creds, "utf8"))).toEqual({ claudeAiOauth: { accessToken: "b", expiresAt: 2 }, other: "keep" });
+  expect(statSync(creds).mode & 0o777).toBe(0o600);
   expect(existsSync(link)).toBe(false);
+});
+
+test("a scratch login that expires no later than the real one is not copied back", () => {
+  const real = scratch("claude-cfg2-"), home = scratch("claude-home3-");
+  const creds = path.join(real, ".credentials.json");
+  const original = JSON.stringify({ claudeAiOauth: { accessToken: "a", expiresAt: 5 } });
+  writeFileSync(creds, original);
+  linkClaudeCredentials(home, { realHome: "/nonexistent", platform: "linux", apiKey: undefined, configDir: real });
+  const link = path.join(home, ".claude/.credentials.json");
+  writeFileSync(link + ".tmp", JSON.stringify({ claudeAiOauth: { accessToken: "old", expiresAt: 3 } }));
+  renameSync(link + ".tmp", link);
+  teardown();
+  expect(readFileSync(creds, "utf8")).toBe(original);
 });
