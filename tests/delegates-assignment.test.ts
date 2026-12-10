@@ -8,7 +8,7 @@ import { delegatesFixture } from "./delegates-fixture";
 import { expectRules } from "./rules";
 
 // Delegate assignment: a started delegate takes its plan task or ticket, `check` refuses and reserves, and what the lead may still start.
-const { PROJECT, cwd, kata, show, issue, labels, fault, lead, LEAD, taskOf, qref, refOf, ticketRef, closeByDelegate, heldByAnotherDelegate, savedDelegates, requestsFor, resume, closesOf } = delegatesFixture();
+const { PROJECT, cwd, kata, show, issue, labels, fault, lead, LEAD, taskOf, qref, refOf, ticketRef, closeByDelegate, heldByAnotherDelegate, savedDelegates, requestsFor, resume, closesOf, deleteIssue } = delegatesFixture();
 
 test("a started delegate matching a plan task is assigned it: claim, teammate, delegate keys, in progress, attention ok", async () => {
   const a = lead(); const parent = await a.plan(["Build the alpha widget", "Lead keeps leading"]);
@@ -735,4 +735,36 @@ test("a child create Kata refused leaves no open child after its agent exits", a
   fault.failing = undefined;
   await a.delegates.apply({ type: "exited", id: "chi2", outcome: "completed" }, NO_JOB);
   for (const k of (await show(item.ref!)).children as any[]) expect((await show(`${PROJECT}#${k.short_id}`)).issue.status).toBe("closed");
+});
+
+test("a retry after the run's holder settled still drops the child Kata made while the answer was lost", async () => {
+  const a = lead(); await a.plan(["Build the psi widget"]);
+  const text = 'Complete "Build the psi widget"';
+  const [item] = await a.delegates.check([text], "psi-1", { run: "r1" }, NO_JOB);
+  await a.delegates.apply(a.started("psi1", text, { call: "psi-1", run: "r1" }), NO_JOB);
+  await a.delegates.check([text], "psi-2", { run: "r1" }, NO_JOB);
+  fault.rewrite = (args, out) => { if (args[0] === "create") throw new Error("connection lost after the create"); return out; };
+  await a.delegates.apply(a.started("psi2", text, { call: "psi-2", run: "r1" }), NO_JOB);
+  fault.rewrite = undefined;
+  await a.delegates.apply({ type: "exited", id: "psi1", outcome: "completed" }, NO_JOB);
+  await a.delegates.apply({ type: "nextUse", id: "psi2" }, NO_JOB);
+  const kids = (await show(item.ref!)).children as any[];
+  expect(kids.filter(k => k.title !== "Build the psi widget")).toHaveLength(1);
+  expect((await show(`${PROJECT}#${kids.find(k => k.title !== "Build the psi widget").short_id}`)).issue.status).toBe("closed");
+});
+
+test("a replay that hits a deleted child leaves nothing to drop and the exit still settles", async () => {
+  const a = lead(); await a.plan(["Build the omega widget"]);
+  const text = 'Complete "Build the omega widget"';
+  const [item] = await a.delegates.check([text], "om-1", { run: "r1" }, NO_JOB);
+  await a.delegates.apply(a.started("om1", text, { call: "om-1", run: "r1" }), NO_JOB);
+  await a.delegates.check([text], "om-2", { run: "r1" }, NO_JOB);
+  fault.rewrite = (args, out) => { if (args[0] === "create") throw new Error("connection lost after the create"); return out; };
+  await a.delegates.apply(a.started("om2", text, { call: "om-2", run: "r1" }), NO_JOB);
+  fault.rewrite = undefined;
+  const kid = ((await show(item.ref!)).children as any[]).find(k => k.title !== "Build the omega widget");
+  await deleteIssue(`${PROJECT}#${kid.short_id}`);
+  await a.delegates.apply({ type: "exited", id: "om2", outcome: "completed" }, NO_JOB);
+  expect(a.store.get("om2")).toMatchObject({ state: expect.stringMatching(/^(settled|recorded)$/) });
+  expect(a.store.get("om2")?.childOf).toBeUndefined();
 });

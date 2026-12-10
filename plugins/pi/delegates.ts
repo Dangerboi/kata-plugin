@@ -837,6 +837,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		src ??= await source(job, scope);
 		// The agent that held the item when this spawn was checked may have been denied, or handed the item back, since: with no holder of its run left the spawn resolves again, as one that reserved nothing.
 		if (r.childOf && !r.childOf.ref && (r.run === undefined || taken(r).get(r.childOf.item) !== r.run)) {
+			if (r.childOf.asked) await dropOrphan(job, r, src.workspace);
 			r.childOf = undefined; r.planRef = undefined; r.contextRefs = undefined;
 			return decide(job, r);
 		}
@@ -992,6 +993,22 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const { item, title } = r.childOf!;
 		return { parent: item, workspace, title: `${nameOf(r)}: ${title}`.slice(0, TITLE_MAX), key: `${ns}-child:${r.leadSessionId}:${r.id}:${item}`, run: r.run,
 			body: `Work of ${nameOf(r)}, an agent of the Workflow run ${r.run} that shares ${item} with the agent that holds it. ${item} closes only after its children.` };
+	}
+
+	// A child create the plugin sent but never saw answered: Kata may hold the child. Replaying the keyed create names it; the child is then closed as dropped.
+	// A child Kata no longer holds (its key refused as deleted, or the issue gone) leaves nothing to drop.
+	async function dropOrphan(job: Job, r: DelegateRecord, cwd: string) {
+		let ref = r.childOf!.ref;
+		if (!ref) {
+			try { ref = (await env.appendChild(job, childArgs(r, cwd))).ref; }
+			catch (error) { if (!isKataCode(error, "idempotency_deleted")) throw error; }
+			if (ref) { r.childOf!.ref = ref; save(job, r); }
+		}
+		if (ref) {
+			const shown = await env.kata.show(job, ref, cwd).then(v => v.issue, e => { if (isKataCode(e, "issue_not_found")) return undefined; throw e; });
+			if (shown) await dropChild(job, r, ref, cwd, shown);
+		}
+		r.childOf = undefined; save(job, r);
 	}
 
 	// Closes the child issue of an agent that did no work as wontfix. The issue is the agent's own (its teammate), or no one's after a failed assignment.
@@ -1293,15 +1310,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		// A child create the plugin sent but never saw answered: Kata may hold the child. Replaying the keyed create names it, and an agent that never got it is dropped from it.
 		const orphan = !!r.childOf && !r.ref && !r.planRef && r.state !== "untracked";
 		const workspace = orphan && (r.childOf!.asked || r.childOf!.ref) ? (await source(job, scopeOf(r))).workspace : undefined;
-		if (workspace !== undefined && r.childOf!.asked && !r.childOf!.ref) {
-			r.childOf!.ref = (await env.appendChild(job, childArgs(r, workspace))).ref; save(job, r);
-		}
-		if (workspace !== undefined && r.childOf?.ref) {
-			const cwd = workspace;
-			const shown = await env.kata.show(job, r.childOf.ref, cwd).then(v => v.issue, e => { if (isKataCode(e, "issue_not_found")) return undefined; throw e; });
-			if (shown) await dropChild(job, r, r.childOf.ref, cwd, shown);
-			r.childOf = undefined; save(job, r);
-		}
+		if (workspace !== undefined) await dropOrphan(job, r, workspace);
 		const ref = refOf(r);
 		// The report of an earlier turn whose post failed (or that a later turn followed before it was posted) goes ahead of this exit's, whoever
 		// set the exit; the newer one is kept whole. Folded again after the issue is read: a turn can end while that read waits.
