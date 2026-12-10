@@ -1,9 +1,0 @@
-node_modules/
-.vscode/
-plugins/pi/LICENSE
-.kata.local.toml
-# omp's /ratchet keeps each flow's state, runs and transcripts here (the wording eval's flow among them).
-.omp/ratchet/
-
-# The engine writes its own declaration here each time it loads the plugin; the committed one is plugins/claude-code/types/claude-code.d.ts.
-plugins/claude-code/.claude-plugin/types/
