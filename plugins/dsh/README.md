@@ -4,13 +4,13 @@
 
 dsh’s `allowParallelInProgress` setting must stay `true`.
 
-There is no npm package: install it from a checkout of this repository. dsh's plugin manager runs `pnpm add`, so pnpm must be on your `PATH`.
+dsh's plugin manager runs `pnpm add`, so pnpm must be on your `PATH`. Install the package into a profile; dsh adds its bundle layer, which inserts the plugin row:
 
 ```sh
-git clone https://github.com/Dangerboi/kata-plugin
-cd kata-plugin/plugins/dsh && bun run build
-dsh plugin --profile <profile> add <absolute path to kata-plugin/plugins/dsh>
+dsh plugin --profile <profile> add @dangerboi/kata-dsh
 ```
+
+To run a checkout instead: `cd kata-plugin/plugins/dsh && bun run build`, then `dsh plugin --profile <profile> add <absolute path to kata-plugin/plugins/dsh>`.
 
 Requires dsh 0.2.3-alpha.3 or later within 0.2, and Kata 0.24.0 or later (Kata starts its daemon on first use). Tested with dsh 0.2.3-alpha.4 and Kata 0.26.0. No Kata hook step: the plugin supplies Kata's contract, inbox and session attention. Check it with `/kata status`.
 

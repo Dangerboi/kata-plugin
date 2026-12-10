@@ -29,7 +29,7 @@ export const name = "kata";
 // `agents` lists the sessions already live when the plugin loads again (a config edit, a reload), which it takes up.
 export const inject = ["subprocess", "storageDomain", "systemPrompt", "commands", "agents"];
 // The version `/kata status` reports; the package manifest's, which tests/packaging.test.ts keeps equal.
-export const PLUGIN_VERSION = "0.1.0";
+export const PLUGIN_VERSION = "0.2.0";
 
 // The contract goes in after dsh's own plan and team policy sections.
 const CONTRACT_ORDER = 650;

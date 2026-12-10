@@ -1,6 +1,6 @@
 {
   "name": "@dangerboi/kata-dsh",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "description": "Kata-backed plans and evidence-checked completion for the DeepSeek Harness (dsh)",
   "license": "MIT",
