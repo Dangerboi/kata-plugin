@@ -213,7 +213,15 @@ To remove it, run `codex plugin remove kata-codex@kata-plugin` and `kata agent-h
 
 ## dsh
 
-Needs the dsh version in [Compatibility](#compatibility). kata-dsh has no npm package: it installs from a checkout of this repository. Build the plugin first (dsh loads `lib/kata.js`, not the TypeScript source), then add the folder to a profile, which links it and installs its bundle layer. dsh's plugin manager runs `pnpm add`, so pnpm must be on your `PATH`.
+Needs the dsh version in [Compatibility](#compatibility). Install the npm package into a profile; dsh installs it with its bundle layer, which adds the plugin row. dsh's plugin manager runs `pnpm add`, so pnpm must be on your `PATH`.
+
+```sh
+dsh plugin --profile <profile> add @dangerboi/kata-dsh
+```
+
+To update, add the newest release over it with `dsh plugin --profile <profile> add @dangerboi/kata-dsh@latest`; dsh loads it at its next start. `dsh plugin --profile <profile> remove @dangerboi/kata-dsh` removes the package and its bundle layer.
+
+To run a checkout instead, build the plugin first (dsh loads `lib/kata.js`, not the TypeScript source), then add the folder, which the profile links:
 
 ```sh
 git clone https://github.com/Dangerboi/kata-plugin
