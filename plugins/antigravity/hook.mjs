@@ -11427,7 +11427,14 @@ ${advice.appendFirst}`);
             starting = undefined;
         });
         deriveThenReconcile(ctx);
-        await bounded(switching, explicit && attention.enabled && !attention.hookOwnsRef && id ? LIMITS.attentionStartMs : begin.wait);
+        if (explicit && attention.enabled && id) {
+          const began = performance.now();
+          const owns = begin.attention ? (await bounded(begin.attention.catch(() => {
+            return;
+          }), LIMITS.attentionStartMs))?.hookOwnsRef : attention.hookOwnsRef;
+          await bounded(switching, owns ? begin.wait : Math.max(0, LIMITS.attentionStartMs - (performance.now() - began)));
+        } else
+          await bounded(switching, begin.wait);
         return lead();
       },
       async leave(ctx, { abandon, started } = {}) {

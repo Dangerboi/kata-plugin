@@ -37,7 +37,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Inbox and attention
 
-- With Kata's attention-only hook installed, the plugin writes session attention again for the issues it starts attention on (a claimed ticket, a `/todo ref` parent, a restored parent), and leaves `KATA_REF` to Kata's hook; `/kata status` shows both writers. With `KATA_REF` set, a claim or `/todo ref` starts no attention, with or without the hook.
+- With Kata's attention-only hook installed, the plugin writes session attention again for the issues it starts attention on (a claimed ticket, a `/todo ref` parent, a restored parent), and leaves `KATA_REF` to Kata's hook; `/kata status` shows both writers. With `KATA_REF` set, a claim, `/todo ref` or `work.attention ok` mark starts no attention, with or without the hook.
 
 #### Display
 

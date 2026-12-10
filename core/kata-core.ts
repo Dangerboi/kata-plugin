@@ -4698,7 +4698,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			// `forked`: this session is a fork that replaces its source in this process (pi's /fork); it inherits the source's tasks.
 			// `live`: ids of the delegates whose runs are still going (a host that loads the plugin again under running children): a resumed lead takes their records back unexited, with nothing settled for them.
 			// `attention`: who writes this session's attention, decided from a status read that runs beside the start (`harness`: the one Kata's hook is told, undefined: the plugin writes none; `read`: what the status said, for /kata status); no attention starts before it settles.
-			// `wait`: how long the start waits for the bind (default 250 ms; an explicit ref on a host with an attention harness waits for the attention start instead).
+			// `wait`: how long the start waits for the bind (default 250 ms; an explicit ref on a host with an attention harness waits for the attention start instead, unless Kata's hook writes that ref's attention).
 			async start(ctx: HostContext, begin: { after?: Promise<unknown>; child?: string; forked?: boolean; wait?: number; attention?: Promise<AttentionDecision>; live?: ReadonlySet<string> } = {}): Promise<Lead | undefined> {
 				if (!main(ctx)) {
 					if (begin.child !== undefined && !await probe(NO_JOB, begin.child)) return undefined;
@@ -4720,7 +4720,12 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 				void switching.catch(debug).finally(() => { if (starting === id) starting = undefined; });
 				deriveThenReconcile(ctx);
 				// OMP snapshots the bash environment after this handler returns.
-				await bounded(switching, explicit && attention.enabled && !attention.hookOwnsRef && id ? LIMITS.attentionStartMs : begin.wait);
+				// With an explicit ref the start waits for its attention start, unless this session's decision leaves that ref to Kata's hook.
+				if (explicit && attention.enabled && id) {
+					const began = performance.now();
+					const owns = begin.attention ? (await bounded(begin.attention.catch(() => undefined), LIMITS.attentionStartMs))?.hookOwnsRef : attention.hookOwnsRef;
+					await bounded(switching, owns ? begin.wait : Math.max(0, LIMITS.attentionStartMs - (performance.now() - began)));
+				} else await bounded(switching, begin.wait);
 				return lead();
 			},
 			// The lead's session is about to be left for another one, and the host emits no shutdown for it (omp's `session_before_switch` of a `/new` or `/resume`):
