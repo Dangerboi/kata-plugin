@@ -4720,12 +4720,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 				void switching.catch(debug).finally(() => { if (starting === id) starting = undefined; });
 				deriveThenReconcile(ctx);
 				// OMP snapshots the bash environment after this handler returns.
-				// With an explicit ref the start waits for its attention start, unless this session's decision leaves that ref to Kata's hook.
-				if (explicit && attention.enabled && id) {
-					const began = performance.now();
-					const owns = begin.attention ? (await bounded(begin.attention.catch(() => undefined), LIMITS.attentionStartMs))?.hookOwnsRef : attention.hookOwnsRef;
-					await bounded(switching, owns ? begin.wait : Math.max(0, LIMITS.attentionStartMs - (performance.now() - began)));
-				} else await bounded(switching, begin.wait);
+				await bounded(switching, explicit && attention.enabled && !attention.hookOwnsRef && id ? LIMITS.attentionStartMs : begin.wait);
 				return lead();
 			},
 			// The lead's session is about to be left for another one, and the host emits no shutdown for it (omp's `session_before_switch` of a `/new` or `/resume`):
