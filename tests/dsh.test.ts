@@ -22,7 +22,7 @@ const { cwd, show, kata, sessionParents, commentsOf, binary } = store;
 const calls = path.join(store.scratch, "dsh-calls.log");
 const wrapper = path.join(store.scratch, "dsh-kata.sh");
 const down = path.join(store.scratch, "dsh-down");
-writeFileSync(wrapper, `#!/bin/bash\necho "$@" >> "${calls}"\nif [ -e "${down}" ]; then echo "kata is down" >&2; exit 1; fi\nexec "${binary}" "$@"\n`);
+writeFileSync(wrapper, `#!/bin/bash\necho "$@" >> "${calls}"\nif [ -e "${down}" ]; then echo "kata is down" >&2; exit 7; fi\nexec "${binary}" "$@"\n`);
 chmodSync(wrapper, 0o755);
 const kataCalls = () => (existsSync(calls) ? readFileSync(calls, "utf8").split("\n").filter(Boolean) : []);
 
@@ -90,6 +90,18 @@ test("refusal plans can be sent to dsh after a block or drop", async () => {
 		const json = refusal.slice(refusal.lastIndexOf("\n") + 1);
 		expect(listOfCall(JSON.parse(json))).toEqual([blocked, dropped, duplicate, start]);
 	}
+});
+
+test("only an outage is reported as Kata being unreachable when the plan cannot be read", async () => {
+	const failing = (kata: Record<string, unknown>) => ({
+		batch: async (fn: any) => fn({}), accepted: () => [], accept: async () => {},
+		todo: async () => ({ text: "read failed", isError: true, kata }),
+	}) as unknown as Planner;
+	const items = [{ content: "Anything", status: "pending" as const }];
+	const refused = await gate(failing({ notice: "Kata agent identity changed" }), items);
+	expect(refused).toEqual({ refusal: expect.stringContaining("Kata could not read the plan") });
+	expect("unread" in refused).toBe(false);
+	expect(await gate(failing({ notice: "down", outage: true }), items)).toMatchObject({ unread: true });
 });
 
 test("resending a blocked item while adding work leaves the block in place", async () => {

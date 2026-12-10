@@ -9436,7 +9436,7 @@ ${planText}` : planText, notice });
         const notice = [deletionNotice(), messageOf(err), option].filter(Boolean).join(`
 
 `);
-        return { ...withNotice(notice, planText), failed: err instanceof ClosePending ? "pending" : "error" };
+        return { ...withNotice(notice, planText), failed: err instanceof ClosePending ? "pending" : "error", ...outageOf(err) ? { outage: true } : {} };
       } finally {
         persist(job);
         refresh(ctx);
@@ -9481,10 +9481,10 @@ ${planText}` : planText, notice });
       const text = `${shape} Nothing changed; send it as the tool schema describes.`;
       return { content: [{ type: "text", text }], details: { op: params.op, kata: { notice: text } }, isError: true };
     }
-    const { text, notice, failed } = await todoCall(params, ctx, within, { quiet });
+    const { text, notice, failed, outage } = await todoCall(params, ctx, within, { quiet });
     return {
       content: [{ type: "text", text }],
-      details: failed === "identity" ? { op: params.op, kata: { notice } } : details(params.op, notice),
+      details: failed === "identity" ? { op: params.op, kata: { notice } } : outage ? { op: params.op, kata: { ...details(params.op, notice).kata, outage: true } } : details(params.op, notice),
       ...failed && failed !== "pending" ? { isError: true } : {}
     };
   }

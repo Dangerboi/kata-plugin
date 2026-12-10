@@ -89,7 +89,7 @@ type Checked = { refusal: string; unread?: true } | { result: TodoResult; accept
 // Reads the Kata plan and decides what the list asks of it, changing nothing.
 async function check(planner: Planner, job: Parameters<Parameters<Planner["batch"]>[0]>[0], items: Item[]): Promise<Checked> {
 	const result = await planner.todo("view", {}, job, true);
-	if (result.isError) return { refusal: `Kata could not read the plan, so todo_write changed nothing. ${result.text}`, unread: true };
+	if (result.isError) return { refusal: `Kata could not read the plan, so todo_write changed nothing. ${result.text}`, ...(result.kata.outage ? { unread: true as const } : {}) };
 	const plan = planOf(result);
 	const hasPlan = !!result.kata.parent || plan.length > 0;
 	const accepted = new Set(planner.accepted());

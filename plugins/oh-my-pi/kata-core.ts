@@ -2813,7 +2813,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	// One todo call, from the tool or from /todo: one job that binds the session, applies the op and, when it failed, reloads
 	// the plan so the result shows it as Kata has it. `text` is the notice and the plan. `failed`: "pending" when the only
 	// failure is a close Kata deferred, "identity" when the call came from another agent than the one the plan is bound for.
-	type TodoOutcome = { text: string; notice: string; failed?: "error" | "pending" | "identity" };
+	type TodoOutcome = { text: string; notice: string; failed?: "error" | "pending" | "identity"; outage?: true };
 	const withNotice = (notice: string, planText: string) => ({ text: notice ? `${notice}\n\n${planText}` : planText, notice });
 	// The lead's session only: a delegate's call, or a call of a session the core has left behind, takes nothing.
 	// A line taken is told: the snapshot is saved again, so a reload does not bring it back.
@@ -2864,7 +2864,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 				// A drop or rm that closed or deferred a task as wontfix before it failed says what else a close can cite.
 				const option = quiet || (params.op !== "drop" && params.op !== "rm") ? "" : wontfixClosed > 0 ? WONTFIX_OPTION : wontfixDeferred > 0 ? WONTFIX_DEFERRED_OPTION : "";
 				const notice = [deletionNotice(), messageOf(err), option].filter(Boolean).join("\n\n");
-				return { ...withNotice(notice, planText), failed: err instanceof ClosePending ? "pending" : "error" };
+				return { ...withNotice(notice, planText), failed: err instanceof ClosePending ? "pending" : "error", ...(outageOf(err) ? { outage: true as const } : {}) };
 			} finally {
 				persist(job);
 				refresh(ctx);
@@ -2912,10 +2912,11 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			const text = `${shape} Nothing changed; send it as the tool schema describes.`;
 			return { content: [{ type: "text" as const, text }], details: { op: params.op as string, kata: { notice: text } }, isError: true as const };
 		}
-		const { text, notice, failed } = await todoCall(params, ctx, within, { quiet });
+		const { text, notice, failed, outage } = await todoCall(params, ctx, within, { quiet });
 		return {
 			content: [{ type: "text" as const, text }],
-			details: failed === "identity" ? { op: params.op as string, kata: { notice } } : details(params.op, notice),
+			// `outage`: the failure is Kata being out of reach, not a refusal.
+			details: failed === "identity" ? { op: params.op as string, kata: { notice } } : outage ? { op: params.op as string, kata: { ...details(params.op, notice).kata, outage: true as const } } : details(params.op, notice),
 			...(failed && failed !== "pending" ? { isError: true as const } : {}),
 		};
 	}

@@ -14,7 +14,7 @@ import type { Reporter } from "./report";
 // How long a hook waits for a session's first binding to its plan before it carries on without the plan.
 const READY_MS = 10_000;
 
-export type TodoResult = { text: string; kata: Partial<PlanView> & { notice?: string }; isError: boolean };
+export type TodoResult = { text: string; kata: Partial<PlanView> & { notice?: string; outage?: true }; isError: boolean };
 
 // A session's own plan, as the todo gate uses it: the core holds one session's plan, so a delegate has a core of its own.
 export interface Planner {
