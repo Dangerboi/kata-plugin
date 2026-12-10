@@ -1,7 +1,12 @@
 import { expect, test } from "bun:test";
+import type { HostContext, HostEvent } from "../plugins/opencode/host-api";
 import { createSeam } from "../plugins/opencode/seam";
 
 const EVENT = "session.execution.succeeded";
+
+// The seam reads only these members of the host context and the `sessionID` of an event's data: the one cast at the boundary.
+const host = (ctx: ReturnType<typeof fakeCtx>) => ctx as unknown as HostContext;
+const eventOf = (data: Record<string, unknown>) => ({ type: EVENT, data }) as unknown as HostEvent;
 
 function fakeCtx() {
 	const rows = new Map<string, unknown>();
@@ -18,15 +23,15 @@ function fakeCtx() {
 }
 
 test("events still queued when the cleanup gives up are dropped, and the handler already running finishes", async () => {
-	const registry = createSeam(fakeCtx(), {} as any);
+	const registry = createSeam(host(fakeCtx()), {} as any);
 	const gate = Promise.withResolvers<void>();
 	const handled: string[] = [];
 	registry.seam.events([EVENT], async event => {
-		const label = (event as any).data.label as string;
+		const label = event.data.label as string;
 		if (label === "running") await gate.promise;
 		handled.push(label);
 	});
-	for (const label of ["running", "late"]) registry.dispatchEvent({ type: EVENT, data: { sessionID: "oc-1", label } });
+	for (const label of ["running", "late"]) registry.dispatchEvent(eventOf({ sessionID: "oc-1", label }));
 	await Bun.sleep(50);
 	registry.abandon();
 	gate.resolve();
@@ -35,10 +40,10 @@ test("events still queued when the cleanup gives up are dropped, and the handler
 });
 
 test("without an abandon every dispatched event is handled", async () => {
-	const registry = createSeam(fakeCtx(), {} as any);
+	const registry = createSeam(host(fakeCtx()), {} as any);
 	const handled: string[] = [];
-	registry.seam.events([EVENT], event => void handled.push((event as any).data.label));
-	for (const label of ["a", "b"]) registry.dispatchEvent({ type: EVENT, data: { sessionID: "oc-1", label } });
+	registry.seam.events([EVENT], event => void handled.push(event.data.label as string));
+	for (const label of ["a", "b"]) registry.dispatchEvent(eventOf({ sessionID: "oc-1", label }));
 	await registry.eventsHandled();
 	expect(handled).toEqual(["a", "b"]);
 });

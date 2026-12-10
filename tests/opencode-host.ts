@@ -7,11 +7,14 @@
 //   packages/core/src/tool/runtime.ts       `effectiveName`, `normalizeContent`
 // Deviations are listed next to the code that makes them.
 
+import type { Plugin } from "@opencode/plugin";
+import type { Plugin as TuiPlugin } from "@opencode/plugin/tui";
+
 type Json = unknown;
 
 export interface OpenCodePlugin {
 	readonly id: string;
-	readonly setup: (ctx: any) => Promise<(() => Promise<void> | void) | void> | (() => Promise<void> | void) | void;
+	readonly setup: (ctx: Plugin.Context) => Promise<(() => Promise<void> | void) | void> | (() => Promise<void> | void) | void;
 }
 
 type ToolExecute = (input: any, context: any) => any;
@@ -69,6 +72,24 @@ export interface ToolCallResult {
 	executed: boolean;
 }
 
+// What the adapter reads of `ctx`, as the published types have it. The fake's `ctx` must have exactly these members, each of the shape
+// the types give (`Loose` relaxes only what a fake cannot match: function signatures and branded strings), so a renamed or invented
+// member fails `bun run typecheck`.
+type Used = {
+	app: Pick<Plugin.Context["app"], "version">;
+	command: Pick<Plugin.Context["command"], "transform">;
+	location: Pick<Plugin.Context["location"], "directory" | "project">;
+	options: Plugin.Context["options"];
+	rpc: Pick<Plugin.Context["rpc"], "register">;
+	storage: Plugin.Context["storage"];
+	tool: Pick<Plugin.Context["tool"], "transform" | "hook">;
+	session: Pick<Plugin.Context["session"], "hook" | "get" | "synthetic" | "context">;
+	event: Plugin.Context["event"];
+};
+type Loose<T> = { [K in keyof T]: T[K] extends (...a: never[]) => unknown ? (...a: never[]) => unknown : T[K] extends string ? string : T[K] extends object ? Loose<T[K]> : T[K] };
+
+interface RpcHandlers { [method: string]: (input: unknown, context: { signal: AbortSignal; error: unknown }) => Promise<unknown> }
+
 interface Shared {
 	sessions: Map<string, FakeSession>;
 	/** One KV for every plugin and location, like `KV.Service`; survives `restart()`. Values are JSON strings. */
@@ -79,6 +100,8 @@ interface Shared {
 export interface OpenCodeInstance {
 	readonly ctx: any;
 	readonly shared: Shared;
+	/** Every text posted with `ctx.session.synthetic`, in order, across commands. */
+	readonly posted: string[];
 	readonly sessions: Map<string, FakeSession>;
 	/** Registration errors the tool editor reported (invalid definitions are skipped, like OpenCode). */
 	readonly registrationErrors: { name: string; message: string }[];
@@ -96,6 +119,12 @@ export interface OpenCodeInstance {
 	callTool(sessionID: string, toolName: string, input: unknown, options?: ToolCallOptions): Promise<ToolCallResult>;
 	/** Runs the `context` hooks; returns the system text parts they left. */
 	context(sessionID: string): Promise<{ system: string[] }>;
+	/**
+	 * A TUI's call of a plugin RPC (`context.client.rpc(definition).<method>(input, { location, signal })`). Rejects with the client's
+	 * plain `{ type, message }` object: `rpc.unavailable` for an unregistered id or method and for a call that names no location of
+	 * this instance (a call without one goes to the server's working directory), `rpc.internal` for a handler that throws.
+	 */
+	rpc(id: string, method: string, input: unknown, options?: { location?: { directory: string }; signal?: AbortSignal }): Promise<unknown>;
 	/** Pushes one event to every matching `ctx.event.subscribe` stream and lets consumers run. `created`: when OpenCode made the event; default now. */
 	emit(type: string, data?: Record<string, unknown>, created?: number): Promise<void>;
 	/** Runs the plugin's cleanup, ends event streams and drops its hooks and tools. Idempotent. */
@@ -174,6 +203,8 @@ async function start(options: OpenCodeHostOptions, shared: Shared): Promise<Open
 	let registry = new Map<string, any>();
 	const commands = new Map<string, any>();
 	let posted: string[] = [];
+	const allPosted: string[] = [];
+	const rpcs = new Map<string, RpcHandlers>();
 	const gets: string[] = [];
 	let stopped = false, cleanup: ((() => Promise<void> | void) & { eventsHandled?(): Promise<void> }) | undefined;
 
@@ -235,14 +266,20 @@ async function start(options: OpenCodeHostOptions, shared: Shared): Promise<Open
 		return Promise.resolve();
 	};
 
-	const ctx: any = {
-		app: options.version === null ? {} : { version: options.version ?? "2.2.7" },
+	const rpcRegister = async (definition: { id: string }, handlers: RpcHandlers) => {
+		rpcs.set(definition.id, handlers);
+		return { dispose: async () => void rpcs.delete(definition.id), events: { emit: async () => {} } };
+	};
+
+	const ctx = {
+		app: options.version === null ? ({} as { version: string }) : { version: options.version ?? "2.2.7" },
 		command: {
 			// Like tools, a transform runs once, when the plugin registers it.
 			transform: async (callback: (editor: any) => void) => callback({ add: (command: any) => void commands.set(command.name, command) }),
 		},
 		location: { directory, project: { id: "prj_fake", directory, canonical: directory } },
 		options: options.options ?? {},
+		rpc: { register: rpcRegister },
 		storage,
 		tool: {
 			transform: async (callback: (editor: any) => void) => transform(callback),
@@ -269,6 +306,7 @@ async function start(options: OpenCodeHostOptions, shared: Shared): Promise<Open
 			synthetic: async (input: { sessionID: string; text: string; resume?: boolean }) => {
 				if (input.resume !== false) throw new Error("synthetic message would resume the session (pass resume: false)");
 				posted.push(input.text);
+				allPosted.push(input.text);
 			},
 			// SessionDomain.context: the session's messages (SessionMessage.Info[]), the only message read the Promise ctx offers.
 			context: async (input: { sessionID: string }) => clone(requireSession(input.sessionID).messages),
@@ -323,12 +361,12 @@ async function start(options: OpenCodeHostOptions, shared: Shared): Promise<Open
 				},
 			}),
 		},
-	};
+	} satisfies Loose<Used>;
 
 	// Domains the fake does not model fail loudly instead of returning undefined.
-	const guarded = new Proxy(ctx, {
+	const guarded = new Proxy(ctx as Record<PropertyKey, unknown>, {
 		get: (target, key) => (key in target || typeof key === "symbol" || key === "then" || key === "toJSON" ? target[key] : unsupported(String(key))),
-	});
+	}) as unknown as Plugin.Context;
 
 	const nextID = (prefix: string) => `${prefix}_${String(shared.counter.next++).padStart(4, "0")}`;
 
@@ -380,6 +418,22 @@ async function start(options: OpenCodeHostOptions, shared: Shared): Promise<Open
 	const self: OpenCodeInstance = {
 		ctx: guarded,
 		shared,
+		posted: allPosted,
+		async rpc(id, method, input, rpcOptions = {}) {
+			const handler = rpcs.get(id)?.[method];
+			if (!handler || rpcOptions.location?.directory !== directory) throw { type: "rpc.unavailable", message: `RPC is unavailable: ${id}` };
+			const signal = rpcOptions.signal ?? new AbortController().signal;
+			const aborted = new Promise<never>((_, reject) => {
+				const stop = () => reject({ type: "rpc.aborted", message: "The RPC call was aborted" });
+				if (signal.aborted) stop(); else signal.addEventListener("abort", stop, { once: true });
+			});
+			const answer = handler(clone(input), { signal, error: (type: string, message: string) => ({ type, message }) }).then(
+				value => clone(value),
+				error => { throw typeof error?.type === "string" ? error : { type: "rpc.internal", message: error instanceof Error ? error.message : String(error) }; });
+			// The abort rejects first when the signal fires; the handler's own outcome is then dropped, as a client that stopped waiting drops it.
+			answer.catch(() => {});
+			return Promise.race([answer, aborted]);
+		},
 		sessions: shared.sessions,
 		registrationErrors,
 		gets,
@@ -448,6 +502,7 @@ async function start(options: OpenCodeHostOptions, shared: Shared): Promise<Open
 			} finally {
 				for (const subscriber of [...subscribers]) subscriber.end();
 				hooks.before.length = hooks.after.length = hooks.context.length = 0;
+				rpcs.clear();
 				registry = new Map();
 			}
 		},
@@ -464,4 +519,94 @@ async function start(options: OpenCodeHostOptions, shared: Shared): Promise<Open
 	const result = await plugin.setup(guarded);
 	if (typeof result === "function") cleanup = result as typeof cleanup;
 	return self;
+}
+
+// The TUI context a plugin's TUI part gets (`@opencode/plugin/tui`), reduced to what plugins/opencode/tui.ts reads, and its answers scripted.
+type UsedTui = {
+	location: { directory: string };
+	keymap: Pick<TuiPlugin.Context["keymap"], "layer">;
+	storage: Pick<TuiPlugin.Context["storage"], "memory">;
+	client: Pick<TuiPlugin.Context["client"], "rpc">;
+	ui: {
+		dialog: Pick<TuiPlugin.Context["ui"]["dialog"], "alert" | "confirm">;
+		router: Pick<TuiPlugin.Context["ui"]["router"], "current">;
+	};
+};
+
+export interface OpenCodeTuiOptions {
+	/** The route the TUI shows; default the home screen. */
+	route?: { type: "home" } | { type: "session"; sessionID: string };
+	/** `storage.memory`'s state, shared by every TUI context made with the same object (a reload gets a fresh context on the same store). */
+	storage?: Record<string, object>;
+	/** The answer of each `ui.dialog.confirm`; default declined. */
+	confirm?: boolean | undefined;
+	/** Rejections the next calls of a method get, in order, before any reaches the host. */
+	rpcErrors?: Record<string, unknown[]>;
+	/** `location` of the TUI; default the host's folder. */
+	directory?: string;
+}
+
+export interface FakeTui {
+	/** What to give the plugin's `setup`. */
+	readonly context: TuiPlugin.Context;
+	/** The commands the plugin's keymap layers registered. */
+	readonly commands: { id?: string; title?: string; group?: string; palette?: true; slash?: { name: string }; run: (input?: string) => unknown }[];
+	readonly alerts: { title: string; message: string }[];
+	readonly confirms: { title: string; message: string; label?: { confirm?: string; cancel?: string } }[];
+	/** Every RPC call the plugin made, with the options it passed. */
+	readonly rpcCalls: { id: string; method: string; input: unknown; options: unknown }[];
+	/** Runs a command by id; returns once its `run` returned (the dialogs it opens settle later: wait with `until`). */
+	run(id: string): void;
+}
+
+export function openCodeTui(host: OpenCodeInstance, options: OpenCodeTuiOptions = {}): FakeTui {
+	const commands: FakeTui["commands"] = [];
+	const alerts: FakeTui["alerts"] = [];
+	const confirms: FakeTui["confirms"] = [];
+	const rpcCalls: FakeTui["rpcCalls"] = [];
+	const memory = options.storage ?? {};
+	const errors = Object.fromEntries(Object.entries(options.rpcErrors ?? {}).map(([method, list]) => [method, [...list]]));
+	const directory = options.directory ?? host.ctx.location.directory;
+	const context = {
+		location: { directory },
+		keymap: { layer: (factory: () => { commands?: readonly unknown[] }) => void commands.push(...(factory().commands ?? []) as FakeTui["commands"]) },
+		storage: {
+			memory: (key: string, { initial }: { initial: object }) => {
+				const store = (memory[key] ??= structuredClone(initial));
+				return [store, (mutation: (draft: object) => void) => mutation(store)] as const;
+			},
+		},
+		client: {
+			rpc: (definition: { id: string; methods: Record<string, unknown> }) => Object.fromEntries(Object.keys(definition.methods).map(method => [method, async (input: unknown, callOptions?: unknown) => {
+				rpcCalls.push({ id: definition.id, method, input, options: callOptions });
+				if (errors[method]?.length) throw errors[method].shift();
+				return host.rpc(definition.id, method, input, callOptions as Parameters<OpenCodeInstance["rpc"]>[3]);
+			}])),
+		},
+		ui: {
+			dialog: {
+				alert: async (alert: { title: string; message: string }) => void alerts.push({ ...alert }),
+				confirm: async (confirm: FakeTui["confirms"][number]) => (confirms.push({ ...confirm, ...confirm.label ? { label: { ...confirm.label } } : {} }), options.confirm),
+			},
+			router: { current: () => options.route ?? { type: "home" } },
+		},
+	} satisfies Loose<UsedTui>;
+	return {
+		context: context as unknown as TuiPlugin.Context,
+		commands, alerts, confirms, rpcCalls,
+		run(id) {
+			const command = commands.find(c => c.id === id);
+			if (!command) throw new Error(`fake TUI has no command ${id}`);
+			void command.run();
+		},
+	};
+}
+
+/** Polls until `done` holds; fails after `ms`. */
+export async function waitFor(done: () => boolean, ms = 5000): Promise<void> {
+	const end = Date.now() + ms;
+	while (!done()) {
+		if (Date.now() > end) throw new Error("fake TUI: the condition did not hold in time");
+		await Bun.sleep(5);
+	}
 }

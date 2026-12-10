@@ -27,7 +27,7 @@ interface KeyValue {
 	get(key: string): Promise<unknown>;
 	set(key: string, value: unknown): Promise<void>;
 	remove(key: string): Promise<void>;
-	scan(input: { prefix: string; after?: string; limit: number }): Promise<{ entries: Row[]; next?: string }>;
+	scan(input: { prefix: string; after?: string; limit: number }): Promise<{ entries: readonly Row[]; next?: string }>;
 }
 
 export function sessionStorage(storage: KeyValue, directory: string): SessionStorage {
