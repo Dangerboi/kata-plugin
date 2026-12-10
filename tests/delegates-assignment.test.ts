@@ -719,6 +719,9 @@ test("a child Kata made while the plugin lost the answer is dropped when its age
   expect(a.store.get("phi2")?.childOf).toBeUndefined();
   expect(((await show(item.ref!)).children as any[]).filter(k => k.status === "open")).toHaveLength(0);
   expect((await show(item.ref!)).children).toHaveLength(1);
+  await a.delegates.apply({ type: "exited", id: "phi1", outcome: "completed" }, NO_JOB);
+  const done = await a.core.todo.apply(a.ctx, "done", { task: "Build the phi widget", message: "Finished the phi widget and checked it with the fixture.", evidence: ["test:delegates fixture"] }, NO_JOB);
+  expect(done.isError).toBeUndefined();
 });
 
 test("a child create Kata refused leaves no open child after its agent exits", async () => {
