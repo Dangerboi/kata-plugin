@@ -19,6 +19,7 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 #### Plans
 
 - A ref inside a word of a non-ASCII project name (`ükata#abcd` when a project `kata` exists) is no longer read as a `kata` ref.
+- A `todo_write` list reaches Kata only after dsh's tool stored it: a call the user denies, a guard refuses or the tool rejects no longer leaves tasks or a parent issue in Kata.
 
 ## [0.1.0] - 2026-12-09
 

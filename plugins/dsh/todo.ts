@@ -5,8 +5,8 @@ import { OPEN } from "./model";
 import type { Planner, TodoResult } from "./lead";
 import { WORDING } from "./dsh-wording";
 
-// dsh's `todo_write` checked against the Kata plan before the native tool runs (`tools/pre-execute`): an allowed call has
-// made its changes in Kata, and the native tool then records the list, its `todo/write` event and the `todos` projection.
+// dsh's `todo_write` is checked against the Kata plan before the native tool runs (`tools/pre-execute`, changing nothing); its
+// changes are made in Kata once the tool has stored the list (`tools/post-execute`).
 // dsh items carry no evidence, so an item is completed in Kata first (`kata close` in the shell, with its evidence) and only then sent completed.
 
 const STATUSES = new Set(["pending", "in_progress", "completed"]);
@@ -84,22 +84,39 @@ function asListItems(plan: readonly PlanItem[], items: readonly Item[]): ListIte
 
 export type GateResult = { refusal: string } | { text: string };
 
-// Checks one `todo_write` list and makes its changes in Kata. A refusal changed nothing, or says what it did change before Kata refused.
+type Checked = { refusal: string } | { result: TodoResult; accepted: Set<string>; hasPlan: boolean; ops: ListOp[] };
+
+// Reads the Kata plan and decides what the list asks of it, changing nothing.
+async function check(planner: Planner, job: Parameters<Parameters<Planner["batch"]>[0]>[0], items: Item[]): Promise<Checked> {
+	const result = await planner.todo("view", {}, job, true);
+	if (result.isError) return { refusal: `Kata could not read the plan, so todo_write changed nothing. ${result.text}` };
+	const plan = planOf(result);
+	const hasPlan = !!result.kata.parent || plan.length > 0;
+	const accepted = new Set(planner.accepted());
+	const problems = dshProblems(plan, accepted, items, !!result.kata.local);
+	if (problems.length) return { refusal: ["Refused: this list disagrees with the Kata plan. Nothing was changed.", ...problems.map(p => `- ${p}`), planTail(plan)].join("\n") };
+	const diff = diffTodoList(plan, accepted, asListItems(plan, items), WORDING);
+	if ("refusal" in diff) return { refusal: ["Refused: this list disagrees with the Kata plan. Nothing was changed.", ...diff.problems.map(p => `- ${p}`), planTail(plan)].join("\n") };
+	return { result, accepted, hasPlan, ops: diff.ops };
+}
+
+// Checks one `todo_write` list against the Kata plan without changing anything (`tools/pre-execute`).
+export function checkList(planner: Planner, items: Item[]): Promise<{ refusal: string } | undefined> {
+	return planner.batch(async job => {
+		const checked = await check(planner, job, items);
+		return "refusal" in checked ? { refusal: checked.refusal } : undefined;
+	});
+}
+
+// Checks one `todo_write` list and makes its changes in Kata (`tools/post-execute`, once dsh stored the list). A refusal changed nothing, or says what it did change before Kata refused.
 export function gate(planner: Planner, items: Item[]): Promise<GateResult> {
 	return planner.batch(async job => {
-		let result = await planner.todo("view", {}, job, true);
-		if (result.isError) return { refusal: `Kata could not read the plan, so todo_write changed nothing. ${result.text}` };
-		const plan = planOf(result);
-		const hasPlan = !!result.kata.parent || plan.length > 0;
-		const accepted = new Set(planner.accepted());
-		const problems = dshProblems(plan, accepted, items, !!result.kata.local);
-		if (problems.length) return { refusal: ["Refused: this list disagrees with the Kata plan. Nothing was changed.", ...problems.map(p => `- ${p}`), planTail(plan)].join("\n") };
-		const diff = diffTodoList(plan, accepted, asListItems(plan, items), WORDING);
-		if ("refusal" in diff) return { refusal: ["Refused: this list disagrees with the Kata plan. Nothing was changed.", ...diff.problems.map(p => `- ${p}`), planTail(plan)].join("\n") };
-
+		const checked = await check(planner, job, items);
+		if ("refusal" in checked) return checked;
+		let { result, accepted, hasPlan } = checked;
 		let init = !hasPlan, ran = false;
 		const stayed: string[] = [];
-		for (const op of diff.ops) {
+		for (const op of checked.ops) {
 			const held = op.op === "start" ? heldOf(result).get(op.task) : undefined;
 			if (op.op === "start" && held) { stayed.push(`"${op.task}" stays pending in Kata: its ticket ${held.ref} is held by your subagent ${held.delegate}. Send it pending until the subagent lets go.`); continue; }
 			const [name, params] = coreOp(op, init);
@@ -117,4 +134,3 @@ export function gate(planner: Planner, items: Item[]): Promise<GateResult> {
 		return { text: [result.text, ...stayed].filter(Boolean).join("\n") };
 	});
 }
-

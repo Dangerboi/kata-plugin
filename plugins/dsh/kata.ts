@@ -22,7 +22,7 @@ import { createLead, type Lead } from "./lead";
 import { createReporter, startLine, withWarnings } from "./report";
 import { NAMESPACE, resolveSettings } from "./settings";
 import { owes, savedSnapshot } from "./kata-core";
-import { gate, listOfCall } from "./todo";
+import { checkList, gate, listOfCall } from "./todo";
 import { todoRules } from "./dsh-wording";
 
 export const name = "kata";
@@ -112,8 +112,6 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 	const contracts = new Map<string, string>();
 	const spawns = new Map<string, Spawn>();
 	const catalog = new Map<string, { childId: string; name: string; bound?: true }[]>();
-	// What a todo call made in Kata, for its result.
-	const todoText = new Map<string, string>();
 	const planTold = new Set<string>();
 
 	function leadFor(id: string, directory: string, start = true): Lead {
@@ -278,6 +276,9 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		return message ? { ...decision, messages: [...decision.messages, message] } : decision;
 	});
 
+	// The plan a todo call writes to: a lead's own, or the issue a subagent was assigned; none for a subagent without one.
+	const plannerOf = (role: { kind: "lead" | "child" }, id: string, lead: Lead) => role.kind === "lead" ? lead : lead.child(id).assignment ? lead.delegatePlan(id) : undefined;
+
 	// Before a tool runs. The rest of the chain decides first: allowed and permission-prompted calls go through Kata.
 	async function beforeTool(exec: Execution): Promise<string | undefined> {
 		const role = roleOf(exec.agent?.id);
@@ -287,16 +288,15 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		if (role.kind === "child" && lead.child(id).record) await lead.core.delegates.used(id, NO_JOB);
 
 		if (exec.name === TOOLS.todo) {
-			const items = listOfCall(exec.arguments);
-			// A list dsh will reject itself changes nothing in Kata. A subagent plans in Kata only under the issue it was assigned.
-			if (!items) return;
-			const planner = role.kind === "lead" ? lead : lead.child(id).assignment ? lead.delegatePlan(id) : undefined;
+			// A list dsh will reject itself changes nothing in Kata, and neither does a list only checked here: the changes wait for the
+			// tool's result (see afterTool).
+			if (!listOfCall(exec.arguments)) return;
+			const planner = plannerOf(role, id, lead);
 			if (!planner) return;
+			// A cancelled call is not checked: the Kata read would only delay the cancellation.
+			if (exec.signal.aborted) return;
 			await lead.ready();
-			const result = await gate(planner, items);
-			if ("refusal" in result) return result.refusal;
-			if (result.text) todoText.set(exec.callId, result.text);
-			return;
+			return (await checkList(planner, listOfCall(exec.arguments)!))?.refusal;
 		}
 		if (exec.name === TOOLS.subagent && role.kind === "lead") {
 			const args = (exec.arguments ?? {}) as Record<string, unknown>;
@@ -336,7 +336,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 			const reason = await role.lead.core.tools.refGuard(role.lead.contextOf(exec.agent!.id), { tool: exec.name, input: exec.arguments }).catch(error => { debug(error); return undefined; });
 			if (reason) return { kind: "deny", reason };
 		}
-		// A failed lookup never refuses a call; a refusal of a todo call that could not reach Kata does (see gate).
+		// A failed lookup never refuses a call; a refusal of a todo call that could not reach Kata does (see checkList).
 		const reason = await beforeTool(exec).catch(error => { report.step(exec.name === TOOLS.todo ? "todo gate" : "tool check")(error); return exec.name === TOOLS.todo ? `Kata could not check this list, so todo_write changed nothing: ${error instanceof Error ? error.message : String(error)}` : undefined; });
 		return reason ? { kind: "deny", reason } : decision;
 	});
@@ -347,10 +347,17 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		if (role.kind === "other") return;
 		const id = exec.agent!.id, { lead } = role;
 		if (exec.name === TOOLS.todo) {
+			// dsh runs post-execute for a call that failed too, and then nothing is written to Kata.
 			if (result.isError) return undefined;
+			const items = listOfCall(exec.arguments), planner = items && plannerOf(role, id, lead);
+			if (!items || !planner) return undefined;
+			let written;
+			try { written = await gate(planner, items); }
+			catch (error) { return `Kata did not take this list into the plan (${error instanceof Error ? error.message : String(error)}), though dsh stored it. The next todo_write reconciles it.`; }
+			if ("refusal" in written) return `dsh stored this list, but Kata did not apply it: the plan changed since the check. ${written.refusal}`;
 			// The call's result carries the plan the lead holds: the next step does not send it again.
 			if (role.kind === "lead") planTold.add(lead.id);
-			return todoText.get(exec.callId);
+			return written.text || undefined;
 		}
 		if (exec.name === TOOLS.subagent && role.kind === "lead") {
 			const spawn = spawns.get(exec.callId);
@@ -388,17 +395,15 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 
 	ctx.on("tools/post-execute", async (exec: Execution, result: ExecutionResult, next: () => Promise<PostToolDecision>) => {
 		const text = await afterTool(exec, result).catch(error => { report.step(exec.name === TOOLS.subagent ? "delegate bind" : "tool result")(error); return undefined; });
-		todoText.delete(exec.callId);
 		const decision = await next();
 		if (!text || decision.kind !== "accept" || decision.value !== undefined) return decision;
 		return { ...decision, content: [...(decision.content ?? result.content), { type: "text", text }] };
 	});
 
-	// Every outcome of a tool call, including one dsh refused or cancelled before it ran (which skips `tools/post-execute`): what the
-	// plugin kept for the call is released.
+	// Every outcome of a tool call, including one dsh refused or cancelled before it ran (dsh runs `tools/post-execute` for it with `isError`, which
+	// writes nothing to Kata): what the plugin kept for the call is released.
 	ctx.on("tools/result", exec => {
 		spawns.delete(exec.callId);
-		todoText.delete(exec.callId);
 		const role = roleOf(exec.agent?.id);
 		if (role.kind === "lead" && exec.name === TOOLS.subagent) { role.lead.release(exec.callId); releaseUnbound(role.lead); }
 	});

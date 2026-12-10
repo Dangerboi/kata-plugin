@@ -233,6 +233,41 @@ test("a list dsh rejects itself writes nothing to Kata", async () => {
 	expect(await sessionParents("dsh", id, true)).toEqual([]);
 });
 
+test("a list the user denies writes nothing to Kata, and a later allowed list does", async () => {
+	const { host, id } = await startLead();
+	host.setPreDecision("ask");
+	host.setApproval("denied");
+	const refused = await host.callTool(id, "todo_write", todos(["Denied work", "pending"]));
+	expect(refused.denied).toBeTruthy();
+	expect(await sessionParents("dsh", id, true)).toEqual([]);
+	host.setApproval("allowed");
+	expect((await host.callTool(id, "todo_write", todos(["Allowed work", "pending"]))).denied).toBeUndefined();
+	expect((await planOf(id)).children.map((c: any) => c.title)).toEqual(["Allowed work"]);
+	host.setPreDecision("allow");
+});
+
+test("a well-formed list whose tool body fails writes nothing to Kata", async () => {
+	const { host, id } = await startLead();
+	const before = kataCalls().length;
+	const run = await host.callTool(id, "todo_write", todos(["Two active", "in_progress"], ["Also active", "in_progress"]), () => ({ error: "only one item may be in_progress" }));
+	expect(run.executed).toBe(true);
+	expect(kataCalls().slice(before).filter(call => call.startsWith("create"))).toEqual([]);
+	expect(await sessionParents("dsh", id, true)).toEqual([]);
+});
+
+test("the plan is written to Kata after the tool body ran, and the result names it", async () => {
+	const { host, id } = await startLead();
+	let during: unknown[] | undefined;
+	const run = await host.callTool(id, "todo_write", todos(["Written after", "pending"]), async args => {
+		during = await sessionParents("dsh", id, true);
+		return { value: { todos: args.todos }, text: "Updated todo list: 1 items." };
+	});
+	expect(during).toEqual([]);
+	const { parent, children } = await planOf(id);
+	expect(children.map((c: any) => c.title)).toEqual(["Written after"]);
+	expect(run.text).toContain(qref(parent));
+});
+
 test("with Kata out of reach the list goes into a session-local plan, and nothing can be completed", async () => {
 	const { host, id } = await startLead({ executable: path.join(store.scratch, "no-such-kata") });
 	const run = await host.callTool(id, "todo_write", todos(["Unreachable", "in_progress"]));
