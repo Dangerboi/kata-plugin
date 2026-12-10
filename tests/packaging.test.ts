@@ -196,10 +196,14 @@ test("the OpenCode types the adapter is typechecked against are pinned at the mi
   expect(minimum).toBeDefined();
   expect(json("package.json").devDependencies["@opencode/plugin"]).toBe(minimum);
   const dir = path.join(root, "plugins", "opencode");
+  // The minimum the adapter itself checks the host against is the same one.
+  expect(/const OPENCODE_MINIMUM = "([^"]+)"/.exec(readFileSync(path.join(dir, "kata.ts"), "utf8"))?.[1]).toBe(minimum);
   for (const file of readdirSync(dir).filter(name => name.endsWith(".ts"))) {
-    for (const line of readFileSync(path.join(dir, file), "utf8").split("\n").filter(line => /from\s+["']@opencode\//.test(line))) {
-      expect(line, file).toMatch(/^\s*(import|export) type\b/);
-    }
+    const source = readFileSync(path.join(dir, file), "utf8");
+    // Any way to load `@opencode/*` at run time: a value import or re-export, a bare import, a dynamic import or a require.
+    expect(source.match(/^\s*(?:import|export)\s+(?!type\b)[^;]*?from\s+["']@opencode\/.*$/gm) ?? [], file).toEqual([]);
+    expect(source.match(/^\s*import\s+["']@opencode\/.*$/gm) ?? [], file).toEqual([]);
+    expect(source.match(/(?:\bimport|\brequire)\s*\(\s*["']@opencode\//g) ?? [], file).toEqual([]);
   }
 });
 

@@ -13,8 +13,11 @@ export const KATA_RPC = {
 		// The launch check: what keeps Kata from serving this folder's sessions, if anything. `text` is the notice without its pointer to `/kata:status`.
 		check: {
 			input: object({}, []),
-			output: object({ problem: { enum: ["run", "version", "daemon", "hook"] }, text: { type: "string" } }, []),
+			// `hook`: what Kata's hook supplies, when `problem` is `hook` (a missing hook, or one that writes attention only).
+			output: object({ problem: { enum: ["run", "version", "daemon", "hook"] }, text: { type: "string" }, hook: { enum: ["none", "attention"] } }, []),
 		},
+		// A failure of the TUI's own side of the launch check, for the server's diagnostics: the TUI has no sink of its own.
+		report: { input: object({ message: { type: "string" } }, ["message"]), output: object({}, []) },
 		// `kata agent-hook install opencode`, on the machine the server runs on.
 		installHook: { input: object({}, []), output: object({ ok: { type: "boolean" }, text: { type: "string" } }, ["ok", "text"]) },
 	},
@@ -23,8 +26,8 @@ export const KATA_RPC = {
 export type LaunchProblem = "run" | "version" | "daemon" | "hook";
 // What the methods answer; the definition's schemas are JSON Schema, which the types do not read.
 export type StatusAnswer = { text: string };
-export type CheckAnswer = { problem?: LaunchProblem; text?: string };
+export type CheckAnswer = { problem?: LaunchProblem; text?: string; hook?: "none" | "attention" };
 export type InstallAnswer = { ok: boolean; text: string };
 
-// Delays before each retry of a call the server answered `rpc.unavailable`: a location's plugins may still be loading.
+// Delays between retries of a call the server answered `rpc.unavailable` (a location's plugins may still be loading); the last repeats until the call's own signal fires.
 export const RPC_RETRY_MS = [250, 750, 1500] as const;

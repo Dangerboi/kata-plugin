@@ -1,15 +1,15 @@
 import { expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { openCodeKata, withHome } from "./opencode-fixture";
 import { openCodeTui, waitFor, type FakeTui, type OpenCodeInstance, type OpenCodeTuiOptions } from "./opencode-host";
 import { tuiPlugin, type Timing } from "../plugins/opencode/tui";
 
-const { startHost, newSession, kataCalls, forgetCalls, holdCalls, releaseCalls, kataDown } = openCodeKata("opencode-tui");
+const { startHost, newSession, kataCalls, forgetCalls, holdCalls, releaseCalls, kataDown, cwd, wrapper } = openCodeKata("opencode-tui");
 
 // Short retries: the production delays are for a server still loading its plugins.
-const FAST: Timing = { retryMs: [1, 1, 1], checkMs: 5000 };
+const FAST: Timing = { retryMs: [1, 1, 1], checkMs: 5000, statusMs: 5000, installMs: 5000 };
 const STATUS = "kata.status";
 const UNAVAILABLE = { type: "rpc.unavailable", message: "RPC is unavailable: kata" };
 
@@ -20,50 +20,86 @@ function tuiOn(host: OpenCodeInstance, options?: OpenCodeTuiOptions, timing = FA
 	return tui;
 }
 const inSession = (host: OpenCodeInstance) => ({ type: "session", sessionID: newSession(host).id }) as const;
-const settle = () => Bun.sleep(150);
-const statusCalls = (tui: FakeTui) => tui.rpcCalls.filter(call => call.method === "status");
+const callsOf = (tui: FakeTui, method: string) => tui.rpcCalls.filter(call => call.method === method);
+/** The launch check's `check` call has ended, and the plugin has had its turns to act on the answer. */
+async function checked(tui: FakeTui) {
+	await waitFor(() => callsOf(tui, "check").some(call => call.settled));
+	for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve));
+}
+/** Runs `/kata:status` and waits for its dialog. */
+async function status(tui: FakeTui) {
+	tui.run(STATUS);
+	await waitFor(() => tui.alerts.some(alert => alert.title === "Kata status"));
+	return tui.alerts.filter(alert => alert.title === "Kata status");
+}
+const stub = (body: string) => {
+	const file = path.join(mkdtempSync(path.join(tmpdir(), "oc-stub-")), "kata");
+	writeFileSync(file, `#!/bin/sh\n${body}\n`);
+	chmodSync(file, 0o755);
+	return file;
+};
 
 test("the TUI part registers one palette and slash command", async () => {
-	const host = await startHost();
-	const tui = tuiOn(host);
-	expect(tui.commands.map(({ id, title, group, palette, slash }) => ({ id, title, group, palette, slash }))).toEqual([{ id: STATUS, title: "Kata status", group: "Kata", palette: true, slash: { name: "kata:status" } }]);
+	await withHome(true, async () => {
+		const host = await startHost();
+		const tui = tuiOn(host);
+		expect(tui.commands.map(({ id, title, group, palette, slash }) => ({ id, title, group, palette, slash }))).toEqual([{ id: STATUS, title: "Kata status", group: "Kata", palette: true, slash: { name: "kata:status" } }]);
+	});
 });
 
 test("/kata:status in a session opens the status in one dialog and posts nothing into the session", async () => {
 	await withHome(true, async () => {
 		const host = await startHost();
 		const tui = tuiOn(host, { route: inSession(host) });
-		tui.run(STATUS);
-		await waitFor(() => tui.alerts.length > 0);
-		await settle();
-		expect(tui.alerts).toHaveLength(1);
-		expect(tui.alerts[0].title).toBe("Kata status");
-		expect(tui.alerts[0].message).toMatch(/^workspace /);
-		expect(tui.alerts[0].message).toMatch(/More: kata doctor$/);
+		const [alert, ...more] = await status(tui);
+		expect(more).toEqual([]);
+		expect(alert.message).toMatch(/^workspace /);
+		expect(alert.message).toMatch(/More: kata doctor$/);
 		expect(host.posted).toEqual([]);
 		// The call names its location: without it the server answers for its own working directory.
-		expect(statusCalls(tui)).toHaveLength(1);
-		expect(statusCalls(tui)[0].options).toMatchObject({ location: { directory: host.ctx.location.directory } });
+		expect(callsOf(tui, "status")).toHaveLength(1);
+		expect(callsOf(tui, "status")[0].options).toMatchObject({ location: { directory: host.ctx.location.directory } });
+	});
+});
+
+test("/kata:status asks for the folder the session is in, not the one the TUI started in", async () => {
+	await withHome(true, async () => {
+		const host = await startHost();
+		const route = inSession(host);
+		// The TUI started elsewhere; the session reports the folder this server instance serves.
+		const tui = tuiOn(host, { route, directory: "/elsewhere", sessionDirectories: { [route.sessionID]: host.ctx.location.directory } });
+		const [alert] = await status(tui);
+		expect(alert.message).toMatch(/^workspace /);
+		expect(callsOf(tui, "status")[0].options).toMatchObject({ location: { directory: host.ctx.location.directory } });
+	});
+});
+
+test("/kata:status with no location for the session or the TUI says so, without calling the server", async () => {
+	await withHome(true, async () => {
+		const host = await startHost();
+		const tui = tuiOn(host, { route: inSession(host), directory: null });
+		const [alert] = await status(tui);
+		expect(alert.message).toContain("did not say which folder");
+		expect(alert.message).not.toContain("undefined");
+		expect(callsOf(tui, "status")).toEqual([]);
 	});
 });
 
 test("/kata:status in a child session says the status is the main session's", async () => {
-	const host = await startHost();
-	const tui = tuiOn(host, { route: { type: "session", sessionID: host.createSession({ parentID: newSession(host).id }).id } });
-	tui.run(STATUS);
-	await waitFor(() => tui.alerts.length > 0);
-	await settle();
-	expect(tui.alerts.map(alert => alert.message)).toEqual(["/kata answers in the main session only."]);
+	await withHome(true, async () => {
+		const host = await startHost();
+		const tui = tuiOn(host, { route: { type: "session", sessionID: host.createSession({ parentID: newSession(host).id }).id } });
+		expect((await status(tui)).map(alert => alert.message)).toEqual(["/kata answers in the main session only."]);
+	});
 });
 
 test("/kata:status on the home screen asks for a session and calls no status RPC", async () => {
-	const host = await startHost();
-	const tui = tuiOn(host, { route: { type: "home" } });
-	tui.run(STATUS);
-	await waitFor(() => tui.alerts.length > 0);
-	await settle();
-	expect(tui.alerts).toEqual([{ title: "Kata status", message: "Open a session: /kata:status answers for the current session." }]);
-	expect(statusCalls(tui)).toEqual([]);
+	await withHome(true, async () => {
+		const host = await startHost();
+		const tui = tuiOn(host, { route: { type: "home" } });
+		expect(await status(tui)).toEqual([{ title: "Kata status", message: "Open a session: /kata:status answers for the current session." }]);
+		expect(callsOf(tui, "status")).toEqual([]);
+	});
 });
 
 test("a failed status call is one alert and no unhandled rejection", async () => {
@@ -71,67 +107,116 @@ test("a failed status call is one alert and no unhandled rejection", async () =>
 	const onRejection = (reason: unknown) => void rejections.push(reason);
 	process.on("unhandledRejection", onRejection);
 	try {
-		const host = await startHost();
-		const tui = tuiOn(host, { route: inSession(host), rpcErrors: { status: [{ type: "rpc.internal", message: "boom" }] } });
-		tui.run(STATUS);
-		await waitFor(() => tui.alerts.length > 0);
-		await settle();
-		expect(rejections).toEqual([]);
-		expect(tui.alerts.map(alert => alert.message)).toEqual(["Kata could not answer /kata: boom"]);
+		await withHome(true, async () => {
+			const host = await startHost();
+			const tui = tuiOn(host, { route: inSession(host), rpcErrors: { status: [{ type: "rpc.internal", message: "boom" }] } });
+			expect((await status(tui)).map(alert => alert.message)).toEqual(["Kata could not answer /kata: boom"]);
+			await checked(tui);
+			expect(rejections).toEqual([]);
+		});
 	} finally {
 		process.off("unhandledRejection", onRejection);
 	}
 });
 
-test("a status call the server answers rpc.unavailable is retried, and a server that never loads ends in one alert", async () => {
+test("a call the server answers rpc.unavailable is retried until its window ends, then ends in one alert", async () => {
 	await withHome(true, async () => {
 		const host = await startHost();
-		const loaded = tuiOn(host, { route: inSession(host), rpcErrors: { status: [UNAVAILABLE, UNAVAILABLE] } });
-		loaded.run(STATUS);
-		await waitFor(() => loaded.alerts.length > 0);
-		await settle();
-		expect(loaded.alerts).toHaveLength(1);
-		expect(loaded.alerts[0].message).toMatch(/^workspace /);
-		expect(statusCalls(loaded)).toHaveLength(3);
+		// Ten refusals: more than any fixed number of tries.
+		const loaded = tuiOn(host, { route: inSession(host), rpcErrors: { status: Array(10).fill(UNAVAILABLE) } });
+		const [alert] = await status(loaded);
+		expect(alert.message).toMatch(/^workspace /);
+		expect(callsOf(loaded, "status")).toHaveLength(11);
 
-		const never = tuiOn(host, { route: inSession(host), rpcErrors: { status: Array(4).fill(UNAVAILABLE) } });
-		never.run(STATUS);
-		await waitFor(() => never.alerts.length > 0);
-		await settle();
-		expect(never.alerts.map(alert => alert.message)).toEqual(["Kata could not answer /kata: RPC is unavailable: kata"]);
-		expect(statusCalls(never)).toHaveLength(4);
+		// A server that never loads: the window (50 ms) ends the retries.
+		const never = tuiOn(host, { route: inSession(host), rpcErrors: { status: Array(100_000).fill(UNAVAILABLE) } }, { ...FAST, statusMs: 50 });
+		const [last] = await status(never);
+		expect(last.message).toBe("Kata could not answer /kata: RPC is unavailable: kata");
 		expect(host.posted).toEqual([]);
 	});
 });
 
 // Launch check
 
-test("a missing hook is offered at launch: confirmed, it installs the hook on the server and says to restart", async () => {
+test("a missing hook is offered at launch: confirmed, it installs the hook in the folder and says to restart", async () => {
 	await withHome(false, async () => {
-		const host = await startHost();
+		const log = path.join(mkdtempSync(path.join(tmpdir(), "oc-cwd-")), "log");
+		const host = await startHost({ executable: stub(`echo "$PWD|$*" >> '${log}'\nexec '${wrapper}' "$@"`) });
 		const tui = tuiOn(host, { confirm: true });
 		await waitFor(() => tui.alerts.length > 0);
-		await settle();
-		expect(tui.confirms).toEqual([{ title: "Kata", message: "Install Kata's hook for OpenCode? This runs `kata agent-hook install opencode` and edits your user OpenCode config.", label: { confirm: "Install", cancel: "Not now" } }]);
-		expect(kataCalls().filter(line => line.startsWith("agent-hook install opencode"))).toHaveLength(1);
+		expect(tui.confirms).toHaveLength(1);
+		expect(tui.confirms[0]).toMatchObject({ title: "Kata", label: { confirm: "Install", cancel: "Not now" } });
+		expect(tui.confirms[0].message).toContain("Kata's contract hook is not set up for opencode");
+		expect(tui.confirms[0].message).toContain("kata agent-hook install opencode` and edits your user OpenCode config");
+		const installs = readFileSync(log, "utf8").split("\n").filter(line => line.includes("|agent-hook install opencode"));
+		expect(installs).toHaveLength(1);
+		expect(installs[0].split("|")[0]).toBe(cwd);
 		expect(tui.alerts).toHaveLength(1);
 		expect(tui.alerts[0].message).toContain("Restart OpenCode");
 		expect(host.posted).toEqual([]);
-		// The hook is there now: a later launch finds nothing to offer.
-		const again = tuiOn(host, { confirm: true });
-		await settle();
-		expect(again.confirms).toEqual([]);
 	});
 });
 
-test("a declined offer installs nothing and shows nothing more", async () => {
+// `--contract=false` (attention hooks only) arrived in Kata 0.26.0; older Kata in the compatibility job skips this.
+const attentionOnly = new TextDecoder().decode(Bun.spawnSync([process.env.KATA_TEST_EXECUTABLE!, "agent-hook", "install", "--help"]).stdout).includes("attention only");
+
+test.skipIf(!attentionOnly)("a hook that writes attention only is offered the full install at launch", async () => {
+	const saved = process.env.KATA_INBOX_USER;
+	process.env.KATA_INBOX_USER = "oc-builder/attention-only";
+	try {
+		await withHome("attention", async () => {
+			const host = await startHost();
+			const tui = tuiOn(host, { confirm: true });
+			await waitFor(() => tui.alerts.length > 0);
+			expect(tui.confirms).toHaveLength(1);
+			expect(tui.confirms[0].message).toContain("Run kata agent-hook install opencode");
+			expect(kataCalls().filter(line => line.startsWith("agent-hook install opencode"))).toHaveLength(1);
+		});
+	} finally {
+		if (saved === undefined) delete process.env.KATA_INBOX_USER; else process.env.KATA_INBOX_USER = saved;
+	}
+});
+
+test("a declined offer installs nothing and is not made again for the same hook state, also after a restart", async () => {
 	await withHome(false, async () => {
 		const host = await startHost();
-		const tui = tuiOn(host, { confirm: false });
-		await waitFor(() => tui.confirms.length > 0);
-		await settle();
+		const durable = {};
+		const first = tuiOn(host, { confirm: false, durable });
+		await checked(first);
+		expect(first.confirms).toHaveLength(1);
 		expect(kataCalls().filter(line => line.startsWith("agent-hook install"))).toEqual([]);
-		expect(tui.alerts).toEqual([]);
+		expect(first.alerts).toEqual([]);
+		// A new TUI process: its memory is gone, the decline is kept.
+		const second = tuiOn(host, { confirm: true, durable });
+		await checked(second);
+		expect(second.confirms).toEqual([]);
+		expect(second.alerts).toEqual([]);
+	});
+});
+
+test("a decline is forgotten once the hook is in place, so a later loss is offered again", async () => {
+	await withHome(false, async () => {
+		const host = await startHost();
+		const durable = {};
+		await checked(tuiOn(host, { confirm: false, durable }));
+		expect(Bun.spawnSync([process.env.KATA_TEST_EXECUTABLE!, "agent-hook", "install", "opencode", "--api", "v2", "--contract-only"], { env: { ...process.env } }).exitCode).toBe(0);
+		await checked(tuiOn(host, { confirm: true, durable }));
+		expect(durable).toMatchObject({ launch: { declined: "" } });
+	});
+});
+
+test("a failed install says it could not install the hook, and so does a rejected call", async () => {
+	await withHome(false, async () => {
+		const failing = await startHost({ executable: stub(`case "$*" in *"agent-hook install"*) echo '{"error":{"code":"x","message":"disk full"}}' >&2; exit 1;; esac\nexec '${wrapper}' "$@"`) });
+		const tui = tuiOn(failing, { confirm: true });
+		await waitFor(() => tui.alerts.length > 0);
+		expect(tui.alerts).toHaveLength(1);
+		expect(tui.alerts[0].message).toMatch(/^Could not install the hook: .*disk full/);
+
+		const host = await startHost();
+		const rejected = tuiOn(host, { confirm: true, rpcErrors: { installHook: [{ type: "rpc.internal", message: "boom" }] } });
+		await waitFor(() => rejected.alerts.length > 0);
+		expect(rejected.alerts.map(alert => alert.message)).toEqual(["Could not install the hook: boom"]);
 	});
 });
 
@@ -139,63 +224,82 @@ test("an installed hook and a working Kata show no dialog at launch", async () =
 	await withHome(true, async () => {
 		const host = await startHost();
 		const tui = tuiOn(host);
-		await waitFor(() => kataCalls().some(line => line.startsWith("agent-hook status")));
-		await settle();
+		await checked(tui);
 		expect(tui.confirms).toEqual([]);
 		expect(tui.alerts).toEqual([]);
 		expect(host.posted).toEqual([]);
 	});
 });
 
-test("a Kata that cannot start is named once at launch, with the fix", async () => {
-	const host = await startHost({ executable: "/nonexistent/kata" });
-	const tui = tuiOn(host);
-	await waitFor(() => tui.alerts.length > 0);
-	await settle();
-	expect(tui.alerts).toHaveLength(1);
-	expect(tui.alerts[0].title).toBe("Kata");
-	expect(tui.alerts[0].message).toContain("Kata cannot be started");
-	expect(tui.alerts[0].message).toContain("Install Kata");
-	expect(tui.alerts[0].message).toMatch(/ \/kata:status for more\.$/);
-	expect(tui.confirms).toEqual([]);
-	expect(host.posted).toEqual([]);
+test("a Kata that cannot start is named once at launch, with the fix in the plugin's own words", async () => {
+	await withHome(true, async () => {
+		const host = await startHost({ executable: "/nonexistent/kata" });
+		const tui = tuiOn(host);
+		await waitFor(() => tui.alerts.length > 0);
+		expect(tui.alerts).toHaveLength(1);
+		expect(tui.alerts[0].title).toBe("Kata");
+		expect(tui.alerts[0].message).toContain("Kata cannot be started");
+		expect(tui.alerts[0].message).toContain("or set executable or KATA_OPENCODE_EXECUTABLE to its path");
+		expect(tui.alerts[0].message).toMatch(/ \/kata:status for more\.$/);
+		expect(tui.confirms).toEqual([]);
+		expect(host.posted).toEqual([]);
+	});
 });
 
 test("a Kata below the minimum is named once at launch", async () => {
-	const stub = path.join(mkdtempSync(path.join(tmpdir(), "oc-old-kata-")), "kata");
-	writeFileSync(stub, `#!/bin/sh\nprintf '%s\\n' '{"kata_api_version":1,"version":"0.23.0"}'\n`);
-	chmodSync(stub, 0o755);
-	const host = await startHost({ executable: stub });
-	const tui = tuiOn(host);
-	await waitFor(() => tui.alerts.length > 0);
-	await settle();
-	expect(tui.alerts).toHaveLength(1);
-	expect(tui.alerts[0].message).toContain("Upgrade Kata");
-	expect(tui.alerts[0].message).toMatch(/ \/kata:status for more\.$/);
+	await withHome(true, async () => {
+		const host = await startHost({ executable: stub(`printf '%s\\n' '{"kata_api_version":1,"version":"0.23.0"}'`) });
+		const tui = tuiOn(host);
+		await waitFor(() => tui.alerts.length > 0);
+		expect(tui.alerts).toHaveLength(1);
+		expect(tui.alerts[0].message).toContain("Upgrade Kata");
+		expect(tui.alerts[0].message).toMatch(/ \/kata:status for more\.$/);
+	});
 });
+
+test("a slow Kata is not mistaken for an unreachable one: the probe has the startup notice's budget", async () => {
+	await withHome(true, async () => {
+		// Answers after 4 s: longer than a hook read's 3 s, within the probe's 15 s.
+		const host = await startHost({ executable: stub(`if [ "$1" = list ]; then sleep 4; fi\nexec '${wrapper}' "$@"`) });
+		const tui = tuiOn(host, undefined, { ...FAST, checkMs: 20_000 });
+		await checked(tui);
+		expect(tui.alerts).toEqual([]);
+	});
+}, 30_000);
 
 test("an unreachable Kata daemon is named once at launch", async () => {
-	kataDown();
-	const host = await startHost();
-	const tui = tuiOn(host);
-	await waitFor(() => tui.alerts.length > 0);
-	await settle();
-	expect(tui.alerts).toHaveLength(1);
-	expect(tui.alerts[0].message).toContain("Kata is unreachable");
-	expect(tui.alerts[0].message).toContain("kata doctor");
+	await withHome(true, async () => {
+		kataDown();
+		const host = await startHost();
+		const tui = tuiOn(host);
+		await waitFor(() => tui.alerts.length > 0);
+		expect(tui.alerts).toHaveLength(1);
+		expect(tui.alerts[0].message).toContain("Kata is unreachable");
+		expect(tui.alerts[0].message).toContain("kata doctor");
+	});
 });
 
-test("a launch check that hangs shows nothing, however late Kata answers", async () => {
+test("a launch check retried past the server's loading shows its answer", async () => {
 	await withHome(false, async () => {
 		const host = await startHost();
+		const tui = tuiOn(host, { confirm: false, rpcErrors: { check: Array(8).fill(UNAVAILABLE) } });
+		await waitFor(() => tui.confirms.length > 0);
+		expect(callsOf(tui, "check")).toHaveLength(9);
+	});
+});
+
+test("a launch check that hangs shows nothing, and the TUI's failure reaches the server's diagnostics", async () => {
+	await withHome(false, async () => {
+		const debugFile = path.join(mkdtempSync(path.join(tmpdir(), "oc-debug-")), "debug.log");
+		const host = await startHost({ debugFile });
 		holdCalls("agent-hook");
-		const tui = tuiOn(host, { confirm: true }, { retryMs: [1], checkMs: 100 });
-		await waitFor(() => kataCalls().some(line => line.startsWith("agent-hook")));
-		await Bun.sleep(150);
+		const tui = tuiOn(host, { confirm: true }, { ...FAST, checkMs: 100 });
+		await checked(tui);
+		await waitFor(() => callsOf(tui, "report").some(call => call.settled));
 		releaseCalls();
-		await Bun.sleep(200);
 		expect(tui.confirms).toEqual([]);
 		expect(tui.alerts).toEqual([]);
+		expect(existsSync(debugFile) ? readFileSync(debugFile, "utf8") : "").toContain("kata-opencode TUI: launch check failed");
 	});
 });
 
@@ -203,12 +307,11 @@ test("a TUI that loads the part again checks Kata only once", async () => {
 	await withHome(true, async () => {
 		const host = await startHost();
 		const storage = {};
-		tuiOn(host, { storage });
-		await waitFor(() => kataCalls().some(line => line.startsWith("agent-hook status")));
-		await settle();
+		const first = tuiOn(host, { storage });
+		await checked(first);
 		forgetCalls();
 		const reloaded = tuiOn(host, { storage });
-		await settle();
+		for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve));
 		expect(kataCalls()).toEqual([]);
 		expect(reloaded.rpcCalls).toEqual([]);
 		expect(reloaded.alerts).toEqual([]);

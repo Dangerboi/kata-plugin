@@ -8,8 +8,8 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 #### Install and update
 
-- The first TUI launch offers to install Kata's hook for OpenCode when it is missing (`kata agent-hook install opencode`, after you confirm), and names once any other problem that keeps Kata from serving the folder (not found, unreachable, below the minimum) with its fix. Headless `opencode run` shows no notice. Thanks to @salmonumbrella ([#341](https://github.com/Dangerboi/kata-plugin/issues/341)).
-- The install guide covers `opencode plugin add`, `check`, `update` and `remove`. Thanks to @salmonumbrella ([#346](https://github.com/Dangerboi/kata-plugin/issues/346)).
+- At each TUI start, one check on the server names a Kata that cannot be started, is unreachable or is below the minimum, with its fix, and offers to install Kata's hook for OpenCode when it is missing or writes attention only (`kata agent-hook install opencode`, after you confirm). A "Not now" is remembered until the hook state changes. Headless `opencode run` shows no notice. Thanks to @salmonumbrella ([#341](https://github.com/Dangerboi/kata-plugin/issues/341)).
+- The install guide and README cover `opencode plugin add`, `check`, `update` and `remove`, and say that an entry with a bare package name stays on its installed version. Thanks to @salmonumbrella ([#346](https://github.com/Dangerboi/kata-plugin/issues/346)).
 
 #### Status
 

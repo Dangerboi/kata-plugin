@@ -523,9 +523,10 @@ async function start(options: OpenCodeHostOptions, shared: Shared): Promise<Open
 
 // The TUI context a plugin's TUI part gets (`@opencode/plugin/tui`), reduced to what plugins/opencode/tui.ts reads, and its answers scripted.
 type UsedTui = {
-	location: { directory: string };
+	location: { directory: string } | undefined;
 	keymap: Pick<TuiPlugin.Context["keymap"], "layer">;
-	storage: Pick<TuiPlugin.Context["storage"], "memory">;
+	storage: Pick<TuiPlugin.Context["storage"], "memory" | "store">;
+	data: { session: Pick<TuiPlugin.Context["data"]["session"], "get"> };
 	client: Pick<TuiPlugin.Context["client"], "rpc">;
 	ui: {
 		dialog: Pick<TuiPlugin.Context["ui"]["dialog"], "alert" | "confirm">;
@@ -542,8 +543,12 @@ export interface OpenCodeTuiOptions {
 	confirm?: boolean | undefined;
 	/** Rejections the next calls of a method get, in order, before any reaches the host. */
 	rpcErrors?: Record<string, unknown[]>;
-	/** `location` of the TUI; default the host's folder. */
-	directory?: string;
+	/** `location` of the TUI; default the host's folder. `null`: the TUI reports none. */
+	directory?: string | null;
+	/** The folder `data.session.get` reports for a session (default: none reported, so the TUI's own location is used). */
+	sessionDirectories?: Record<string, string>;
+	/** The durable `storage.store` state (a decline survives a TUI restart): pass the same object to the next TUI. */
+	durable?: Record<string, object>;
 }
 
 export interface FakeTui {
@@ -554,7 +559,7 @@ export interface FakeTui {
 	readonly alerts: { title: string; message: string }[];
 	readonly confirms: { title: string; message: string; label?: { confirm?: string; cancel?: string } }[];
 	/** Every RPC call the plugin made, with the options it passed. */
-	readonly rpcCalls: { id: string; method: string; input: unknown; options: unknown }[];
+	readonly rpcCalls: { id: string; method: string; input: unknown; options: unknown; /** The call has resolved or rejected. */ settled: boolean }[];
 	/** Runs a command by id; returns once its `run` returned (the dialogs it opens settle later: wait with `until`). */
 	run(id: string): void;
 }
@@ -566,21 +571,30 @@ export function openCodeTui(host: OpenCodeInstance, options: OpenCodeTuiOptions 
 	const rpcCalls: FakeTui["rpcCalls"] = [];
 	const memory = options.storage ?? {};
 	const errors = Object.fromEntries(Object.entries(options.rpcErrors ?? {}).map(([method, list]) => [method, [...list]]));
-	const directory = options.directory ?? host.ctx.location.directory;
+	const durable = options.durable ?? {};
+	const directory = options.directory === null ? undefined : options.directory ?? host.ctx.location.directory;
 	const context = {
-		location: { directory },
+		location: directory === undefined ? undefined : { directory },
+		data: { session: { get: (sessionID: string) => options.sessionDirectories?.[sessionID] === undefined ? undefined : { id: sessionID, location: { directory: options.sessionDirectories[sessionID] } } } },
 		keymap: { layer: (factory: () => { commands?: readonly unknown[] }) => void commands.push(...(factory().commands ?? []) as FakeTui["commands"]) },
 		storage: {
 			memory: (key: string, { initial }: { initial: object }) => {
 				const store = (memory[key] ??= structuredClone(initial));
 				return [store, (mutation: (draft: object) => void) => mutation(store)] as const;
 			},
+			store: (key: string, { initial }: { initial: object }) => {
+				const store = (durable[key] ??= structuredClone(initial));
+				return [store, async (mutation: (draft: object) => void) => mutation(store)] as const;
+			},
 		},
 		client: {
 			rpc: (definition: { id: string; methods: Record<string, unknown> }) => Object.fromEntries(Object.keys(definition.methods).map(method => [method, async (input: unknown, callOptions?: unknown) => {
-				rpcCalls.push({ id: definition.id, method, input, options: callOptions });
-				if (errors[method]?.length) throw errors[method].shift();
-				return host.rpc(definition.id, method, input, callOptions as Parameters<OpenCodeInstance["rpc"]>[3]);
+				const entry = { id: definition.id, method, input, options: callOptions, settled: false };
+				rpcCalls.push(entry);
+				try {
+					if (errors[method]?.length) throw errors[method].shift();
+					return await host.rpc(definition.id, method, input, callOptions as Parameters<OpenCodeInstance["rpc"]>[3]);
+				} finally { entry.settled = true; }
 			}])),
 		},
 		ui: {

@@ -114,23 +114,22 @@ export default {
 			},
 		}));
 
-		// The TUI part's calls. A host without RPC still loads the plugin; it just has no TUI dialog.
-		const launch = launchChecker(settings, seam.debug);
-		try {
-			await ctx.rpc.register(KATA_RPC, {
-				async status(input) {
-					const { text, error } = await statusFor((input as { sessionID: string }).sessionID, "");
-					if (error !== undefined) seam.debug(error);
-					return { text };
-				},
-				async check() { return launch.check(ctx.location.directory); },
-				async installHook() { return launch.installHook(ctx.location.directory); },
-			});
-		} catch (error) { seam.debug(error); }
-
 		await ctx.tool.hook("execute.before", registry.hooks.before);
 		await ctx.tool.hook("execute.after", registry.hooks.after);
 		await ctx.session.hook("context", registry.hooks.context);
+
+		// The TUI part's calls, registered after the hooks and not awaited: a registration that hangs or fails costs the plugin only its TUI dialog.
+		const launch = launchChecker(settings, seam.debug);
+		void Promise.resolve().then(() => ctx.rpc.register(KATA_RPC, {
+			async status(input) {
+				const { text, error } = await statusFor((input as { sessionID: string }).sessionID, "");
+				if (error !== undefined) seam.debug(error);
+				return { text };
+			},
+			async check() { return launch.check(ctx.location.directory); },
+			async report(input) { seam.debug(`kata-opencode TUI: ${(input as { message: string }).message}`); return {}; },
+			async installHook() { return launch.installHook(ctx.location.directory); },
+		})).catch(seam.debug);
 
 		const stream = new AbortController();
 		const types = registry.eventTypes();
