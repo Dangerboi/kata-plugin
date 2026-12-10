@@ -4720,13 +4720,17 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 				startupChecked = true;
 				const id = sid(ctx) ?? "";
 				const [problem, hooks] = await Promise.all([startupProblem(ctx.cwd), opts.hook ? agentHooks(ctx, opts.hook) : undefined]);
-				// The session changed while Kata was asked: the answer is for a session no longer in front, and says nothing of the new one.
-				if ((opts.live && !opts.live()) || (starting ?? currentId ?? id) !== id) return undefined;
+				if (opts.live && !opts.live()) return undefined;
 				const found: StartupProblem | undefined = problem ?? (opts.hook && hooks && (hooks.contract.kind === "none" || hooks.contract.kind === "attention") ? { kind: "hook", hook: hooks.contract, harness: opts.hook } : undefined);
 				if (!found) return undefined;
 				const text = startupText(found, executableSetting());
-				if (found.kind === "notRun" || found.kind === "unreachable") { if (warnedFor === id) return text; warnedFor = id; }
-				uiOf(ctx)?.notify?.(text, "warning");
+				const outage = found.kind === "notRun" || found.kind === "unreachable";
+				// The session changed while Kata was asked. An outage is told per session, and the new session meets it itself; a release or hook problem
+				// holds for the whole process, so the session now in front is told.
+				const changed = (starting ?? currentId ?? id) !== id;
+				if (changed && outage) return undefined;
+				if (outage) { if (warnedFor === id) return text; warnedFor = id; }
+				uiOf(changed && currentCtx ? currentCtx : ctx)?.notify?.(text, "warning");
 				return text;
 			},
 			inbox: sessionInbox,

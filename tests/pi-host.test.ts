@@ -661,6 +661,21 @@ test("a session switched while the startup check waits for Kata gets no startup 
   expect(warnings(app).filter((w: string) => /\/kata status for more\.$/.test(w))).toEqual([]);
 });
 
+test("a release problem found while the session is being switched is told to the session now in front", async () => {
+  const held = holdKata(args => args[0] === "version", () => ({ code: 0, stdout: '{"kata_api_version":1,"version":"0.23.9"}', stderr: "" }));
+  const app = await host({ cwd: outside, before: held.before });
+  await app.event("session_start", { reason: "startup" });
+  await held.entered;
+  const next = { ...app.ctx, ui: { ...app.ctx.ui, notify: (...args: any[]) => app.notices.push(["NEW", ...args]) }, sessionManager: { ...app.ctx.sessionManager, getSessionId: () => `${app.sid}-new` } };
+  await app.event("session_start", { reason: "new" }, next);
+  held.release();
+  await eventually(async () => app.notices.filter((n: any[]) => /below the minimum/.test(String(n[0] === "NEW" ? n[1] : n[0]))).length, 1);
+  await Bun.sleep(150);
+  const told = app.notices.filter((n: any[]) => /below the minimum/.test(String(n[0] === "NEW" ? n[1] : n[0])));
+  expect(told).toHaveLength(1);
+  expect(told[0]![0]).toBe("NEW");
+});
+
 test("pi shows no startup notice when Kata answers, for other session reasons, a child or a host with no UI", async () => {
   const healthy = await host({ cwd: outside }); await healthy.event("session_start", { reason: "startup" });
   await eventually(async () => healthy.calls.some(a => a[0] === "list"), true);

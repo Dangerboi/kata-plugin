@@ -9,7 +9,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 #### Status
 
 - `/kata status` names where each setting that differs from its default came from (`executable=… (option)`, `ref guard off (KATA_REF_GUARD)`) and adds a `warnings` row when a value is neither on nor off, when an option and a variable disagree, or when another host's variable is set while this host's own is not. Thanks to @salmonumbrella ([#323](https://github.com/Dangerboi/kata-plugin/issues/323)).
-- `/kata status` puts the fix beside each failing row (Kata that cannot be started, unreachable, below the minimum or unproven) and ends with `Next: <fix>` instead of `More: kata doctor` when a row failed. Thanks to @salmonumbrella ([#318](https://github.com/Dangerboi/kata-plugin/issues/318)).
+- `/kata status` puts the fix beside each failing row (Kata that cannot be started, unreachable, below the minimum or unproven, or Kata's hook missing) and ends with `Next: <fix>` instead of `More: kata doctor` when a row failed. Thanks to @salmonumbrella ([#318](https://github.com/Dangerboi/kata-plugin/issues/318)).
 - `/kata status` marks an OpenCode older than 2.2.7 (`opencode 2.1.0 (below 2.2.7)`), and the plugin logs it once at setup. Thanks to @salmonumbrella ([#345](https://github.com/Dangerboi/kata-plugin/issues/345)).
 
 ### Changed

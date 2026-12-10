@@ -7,7 +7,7 @@ import { entryLog, hostContext } from "../core/host-session";
 import type { SavedEntry } from "../core/host-types";
 import { execKata, nodePlatform } from "../core/node-host";
 import { ID_CHAR } from "../core/refs";
-import { switchValue } from "../core/platform";
+import { executableSettingOf, settingByName, switchValue } from "../core/platform";
 import { WORDING } from "./codex-wording";
 import { LIMITS } from "../core/limits";
 import { mcpServers, mcpVerb, type McpServers } from "../core/mcp";
@@ -310,7 +310,8 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: R
     }, {
       namespace,
       executable: process.env.KATA_CODEX_EXECUTABLE || "kata",
-      executableVars: ["KATA_CODEX_EXECUTABLE"],
+      executableVars: settingByName("executable")!.hosts.codex!.vars!,
+      executableSetting: executableSettingOf("codex"),
       env: name => process.env[name],
       closeParent: "shutdown",
       native: true,
