@@ -79,6 +79,7 @@ async function create($: EngineInterface): Promise<Runtime> {
 				executable: settings.executable,
 				executableVars: EXECUTABLE_VARS,
 				debugFile: settings.debugFile,
+				settingsReport: () => ({ sources: settings.sources, warnings: settings.warnings }),
 				widget: (_line, view) => view,
 				sessionInbox: () => (settings.sessionInbox ? "cc" : undefined)
 			}

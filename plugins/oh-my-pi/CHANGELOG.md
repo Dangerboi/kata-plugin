@@ -4,11 +4,25 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+#### Status
+
+- `/kata status` names where each setting that differs from its default came from (`live inbox off (KATA_OMP_LIVE_INBOX)`, `executable=/opt/kata (KATA_OMP_EXECUTABLE)`) and adds a `warnings` row when a value is neither on nor off, when an option and a variable disagree, or when another host's variable is set while this host's own is not. Thanks to @salmonumbrella ([#323](https://github.com/Dangerboi/kata-plugin/issues/323)).
+
 ### Changed
+
+#### Settings
+
+- `KATA_REF_GUARD=block` reads as on, and a switch value that is neither on nor off is skipped and named in `/kata status`. A stored `defaultProject` or `contractSource`, and the executable and debug-file variables, are trimmed of surrounding spaces. Thanks to @salmonumbrella ([#328](https://github.com/Dangerboi/kata-plugin/issues/328)).
 
 #### Plans
 
 - A plan task's Kata issue has no body unless the item gives one; its parent and phase are in the issue's links and `todo.phase`. Thanks to @salmonumbrella ([#383](https://github.com/Dangerboi/kata-plugin/issues/383)).
+
+#### Status
+
+- `/kata status` leaves out the `contract source` segment when the plugin supplies no contract.
 
 ### Fixed
 

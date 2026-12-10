@@ -36,6 +36,20 @@ test("pi /kata answers through notify, draws nothing and prints the usage for an
 	expect(app.statuses).toEqual([]);
 });
 
+test("pi /kata status warns about a switch it cannot read, and shows the variable that set a value", async () => {
+	process.env.KATA_PI_LIVE_INBOX = "disabled";
+	try {
+		const app = await pi();
+		await app.event("session_start", { reason: "startup" });
+		await app.kata("status");
+		expect(app.notes().at(-1)).toMatch(/^warnings {3}KATA_PI_LIVE_INBOX="disabled" is not on\/off; treated as on$/m);
+		process.env.KATA_PI_LIVE_INBOX = "off";
+		await app.kata("status");
+		expect(app.notes().at(-1)).toContain("live inbox off (KATA_PI_LIVE_INBOX)");
+		expect(app.notes().at(-1)).not.toMatch(/^warnings/m);
+	} finally { delete process.env.KATA_PI_LIVE_INBOX; }
+});
+
 // Kata reads its hook configuration from HOME: a throwaway one, with Kata's pi hook installed in it when asked.
 // Where Kata looks follows HOME, PI_CODING_AGENT_DIR and the XDG directories, which a CI run points elsewhere: every one is the throwaway's.
 function homeWith(hook: boolean): Record<string, string> {

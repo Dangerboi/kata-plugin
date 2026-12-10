@@ -1,8 +1,9 @@
 /// <reference types="bun" />
-// `bun run check:docs`: every Markdown page in git carries the frontmatter docs/development.md ("Docs and skills") asks for.
+// `bun run check:docs`: every Markdown page in git carries the frontmatter docs/development.md ("Docs and skills") asks for, and each host reference page's Settings table matches the settings registry.
 
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { defaultOf, settingsOf, varsOf, type HostId, type Setting } from "../core/platform";
 
 const PAGE_KEYS = ["type", "title", "description", "generated"];
 const FOLDER_TYPES: Record<string, string> = {
@@ -97,9 +98,56 @@ for (const path of files.filter(needsFrontmatter)) {
 	}
 	for (const problem of problems) failures.push(`${path}: ${problem}`);
 }
+
+// The settings tables of the host reference pages are the registry (core/platform.ts `SETTINGS`) written out: one row per setting the
+// host reads, with the same default, variables and order; only the Effect column is free text. A page that drifts fails here.
+const SETTINGS_PAGES: Record<string, string> = { claude: "claude-code", omp: "oh-my-pi", opencode: "opencode", pi: "pi", dsh: "dsh", codex: "codex" };
+const SETTINGS_HEADER = "| Setting | Scope | Default | Variable | Order | Effect |";
+
+function settingCells(setting: Setting, host: HostId): string[] {
+	const entry = setting.hosts[host]!;
+	const fallback = defaultOf(setting, host);
+	const names = varsOf(setting, host);
+	const sources = (entry.option ? 1 : 0) + names.length;
+	const order = sources < 2 || !entry.option || names.length === 0 ? "—" : entry.order === "variable" ? "variable" : entry.order === "either-off" ? "either off" : "option";
+	return [
+		entry.option ? `\`${entry.option}\`` : "",
+		setting.scope,
+		typeof fallback === "boolean" ? (fallback ? "on" : "off") : fallback ? `\`${fallback}\`` : "none",
+		names.length ? names.map((name) => `\`${name}\``).join(", ") : "—",
+		order,
+	];
+}
+
+function checkSettingsPage(host: HostId, page: string, failures: string[]): void {
+	const path = `docs/reference/${page}.md`;
+	const lines = readFileSync(path, "utf8").split("\n");
+	const start = lines.indexOf("## Settings");
+	if (start < 0) return void failures.push(`${path}: no "## Settings" section`);
+	const end = lines.findIndex((line, i) => i > start && line.startsWith("## "));
+	const section = lines.slice(start, end < 0 ? undefined : end);
+	const header = section.indexOf(SETTINGS_HEADER);
+	if (header < 0) return void failures.push(`${path}: the Settings table must open with ${SETTINGS_HEADER}`);
+	const rows: string[][] = [];
+	for (const line of section.slice(header + 2)) {
+		if (!line.startsWith("|")) break;
+		rows.push(line.trim().slice(1, -1).split(/(?<!\\)\|/).map((cell) => cell.trim()));
+		const count = rows[rows.length - 1]!.length;
+		if (count !== 6) failures.push(`${path}: Settings row ${rows[rows.length - 1]![0] || rows[rows.length - 1]![3]} has ${count} cells, the header has 6`);
+	}
+	const wanted = settingsOf(host).map((setting) => ({ setting, cells: settingCells(setting, host) }));
+	const named = (cells: string[]) => `${cells[0] || cells[3]}`;
+	for (const { setting, cells } of wanted) {
+		const row = rows.find((candidate) => named(candidate) === named(cells));
+		if (!row) failures.push(`${path}: Settings table has no row for ${cells[0] ? `${setting.name} (${cells[0]})` : cells[3]}`);
+		else if (row.slice(0, 5).join(" | ") !== cells.join(" | ")) failures.push(`${path}: Settings row ${named(cells)} reads ${row.slice(0, 5).join(" | ")}, the registry says ${cells.join(" | ")}`);
+	}
+	for (const row of rows) if (!wanted.some(({ cells }) => named(cells) === named(row))) failures.push(`${path}: Settings table has a row the registry does not: ${named(row)}`);
+}
+for (const [host, page] of Object.entries(SETTINGS_PAGES)) checkSettingsPage(host as HostId, page, failures);
 if (failures.length) {
 	for (const failure of failures) console.error(failure);
 	console.error('docs/development.md ("Docs and skills") gives the rule.');
 	process.exit(1);
 }
-console.log(`${checked} Markdown pages carry their frontmatter.`);
+console.log(`${checked} Markdown pages carry their frontmatter; the ${Object.keys(SETTINGS_PAGES).length} Settings tables match the registry.`);

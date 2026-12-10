@@ -336,6 +336,18 @@ test("/kata is registered beside /todo and answers for the person only", async (
 	expect(await run("refresh")).toEqual({ text: "Usage: /kata [status|inbox]", isTextDisplayOnly: true });
 });
 
+test("/kata status warns about a switch it cannot read and says what it treated it as", async () => {
+	const h = host({ env: { KATA_CLAUDE_LIVE_INBOX: "disabled" } });
+	engineUi(h);
+	await h.start();
+	const status = await h.fire("command.run", { command: "kata", args: "", origin: { kind: "composer" } });
+	expect(status.text).toMatch(/^warnings {3}KATA_CLAUDE_LIVE_INBOX="disabled" is not on\/off; treated as on$/m);
+	const healthy = host();
+	engineUi(healthy);
+	await healthy.start();
+	expect((await healthy.fire("command.run", { command: "kata", args: "", origin: { kind: "composer" } })).text).not.toMatch(/^warnings/m);
+});
+
 // A HOME of its own, with Kata's contract hook installed in it for the Claude user scope when asked.
 async function homeWith(hook: boolean) {
 	const home = mkdtempSync(path.join(scratch, "hook-home-"));

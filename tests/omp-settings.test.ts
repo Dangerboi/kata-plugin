@@ -32,7 +32,7 @@ test("a padded, mixed-case block guard variable still blocks over a stored off s
 
 test("an environment variable beats the stored setting, and an unrecognised one falls back to the stored setting", () => {
   const stored = { defaultProject: " Mixed Project ", liveInbox: "false", refGuard: "block" };
-  expect(resolveSettings(stored, {}).env("KATA_DEFAULT_PROJECT")).toBe(" Mixed Project ");
+  expect(resolveSettings(stored, {}).env("KATA_DEFAULT_PROJECT")).toBe("Mixed Project");
   expect(resolveSettings(stored, { KATA_DEFAULT_PROJECT: "" }).env("KATA_DEFAULT_PROJECT")).toBe("");
   expect(resolveSettings(stored, { KATA_OMP_LIVE_INBOX: " ON " }).liveInbox).toBe(true);
   expect(resolveSettings({ refGuard: "off" }, { KATA_REF_GUARD: " YES " }).env("KATA_REF_GUARD")).toBe("on");
@@ -43,7 +43,7 @@ test("an environment variable beats the stored setting, and an unrecognised one 
   expect(resolveSettings(stored, { KATA_OMP_LIVE_INBOX: "bad", KATA_REF_GUARD: "bogus" })).toMatchObject({ liveInbox: false });
   expect(resolveSettings({ refGuard: "off" }, { KATA_REF_GUARD: "bogus" }).env("KATA_REF_GUARD")).toBe("off");
   expect(resolveSettings(stored, { KATA_REF_GUARD: "bogus" }).env("KATA_REF_GUARD")).toBe("on");
-  expect(resolveSettings({}, {}).env("KATA_REF_GUARD")).toBe("on");
+  expect(resolveSettings({}, {}).env("KATA_REF_GUARD")).toBeUndefined();
 });
 
 test("a stored or variable liveInbox is read by the switch spellings", () => {
@@ -161,6 +161,6 @@ test("a leading ~/ in the stored contractSource is read from the home folder", a
 test("contractSource resolves as variable, then setting, then nothing", () => {
   expect(resolveSettings({ contractSource: "stored.md" }, {}).env("KATA_CONTRACT_SOURCE")).toBe("stored.md");
   expect(resolveSettings({ contractSource: "stored.md" }, { KATA_CONTRACT_SOURCE: "env.md" }).env("KATA_CONTRACT_SOURCE")).toBe("env.md");
-  expect(resolveSettings({}, {}).env("KATA_CONTRACT_SOURCE")).toBe("");
-  expect(resolveSettings({ contractSource: 7 }, {}).env("KATA_CONTRACT_SOURCE")).toBe("");
+  expect(resolveSettings({}, {}).env("KATA_CONTRACT_SOURCE")).toBeUndefined();
+  expect(resolveSettings({ contractSource: 7 }, {}).env("KATA_CONTRACT_SOURCE")).toBeUndefined();
 });

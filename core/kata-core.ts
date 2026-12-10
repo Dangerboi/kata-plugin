@@ -73,7 +73,7 @@ interface CoreOptions {
 	widget?: ((line: string, view: PlanView, ctx: any) => unknown);
 	// false: the core never starts a pending task on its own after a change (OpenCode's todowrite list says what is in progress).
 	autoStart?: boolean;
-	// The host's own lookup of the settings it keeps per session or takes from its options (the `CORE_SETTINGS` variables, KATA_INBOX_USER, USER): asked first, then the platform environment.
+	// The host's own lookup of the settings it keeps per session or takes from its options (the registry's shared variables, KATA_INBOX_USER, USER): asked first, then the platform environment.
 	// A host that serves several sessions from one process cannot hold them in the process environment. A switch is answered as `on` or `off`.
 	env?(name: CoreEnvName): string | undefined;
 	// "shutdown": the automatic parent closes only when the lead's session ends (a shutdown of kind `end`), never in a turn's settle or a drain. Default "drain".
@@ -92,6 +92,8 @@ interface CoreOptions {
 	delegateHost?: DelegateHost;
 	// The host's address prefix ("cc", "omp", "pi") while its session-inbox switch is on: a main session with no KATA_INBOX_USER gets its own address, `<actor>/<prefix>-<folder>-<session>`. Absent or undefined: none is derived.
 	sessionInbox?(): string | undefined;
+	// Where each non-default setting came from and what was wrong with the sources, for `/kata status` (platform.ts `settingsReport`).
+	settingsReport?(): { sources: Partial<Record<string, string>>; warnings: readonly string[] };
 }
 
 // What a session works, as another thread's ref guard needs it: its refs, and the projects it learned without any ref of them.
@@ -4678,7 +4680,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			actor: identity.who, actorError: identity.error, actorLocal: identity.who !== undefined && actorConfirmed.get(currentId) !== identity.who, teammate: ownTeammate(), inbox, refs: candidateRefs(), counts: read?.counts,
 			contract: opts.context === false ? "off" : contract ? new TextEncoder().encode(contract).length : "not-fetched",
 			contractError: opts.context === false || contract ? undefined : reads?.contractError, contractSource: opts.context === false ? undefined : contractSource,
-			settings: { executable: options.executable, refGuard: refGuardOn(), liveInbox: !!host.liveInbox, debug: !!debugFileOf(options.debugFile), contractSource } };
+			settings: { executable: options.executable, refGuard: refGuardOn(), liveInbox: !!host.liveInbox, debug: !!debugFileOf(options.debugFile), contractSource, ...options.settingsReport?.() } };
 	}
 
 	const completion = createTicketCompletion(kata, () => ({ session: currentId, cwd: workingDir(), defaultProject: setting("KATA_DEFAULT_PROJECT") }), debug, platform);

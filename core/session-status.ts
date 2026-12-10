@@ -10,7 +10,8 @@ export type SessionView = {
 	actor?: string; actorError?: string; actorLocal?: boolean; teammate: string;
 	inbox: { address?: string; /** The plugin derived the address for this session. */ derived?: true; none?: "unset" | "personal"; /** The switch is on but Kata names the actor from this source, not its daemon: no address was derived. */ unconfirmed?: string; delivery?: "live" | "per prompt" | "failed" | "kata"; /** Kata's error code of the failed read. */ code?: string };
 	refs: string[]; contract: "off" | "not-fetched" | number; contractError?: string; contractSource?: string; counts?: InboxCounts;
-	settings: { executable: string; refGuard: boolean; liveInbox: boolean; debug: boolean; contractSource?: string };
+	// `sources`: where each non-default value came from (a registry name to `option` or `env:NAME`); `warnings`: what was wrong with the sources.
+	settings: { executable: string; refGuard: boolean; liveInbox: boolean; debug: boolean; contractSource?: string; sources?: Partial<Record<string, string>>; warnings?: readonly string[] };
 	// What Kata's own hook reports, read only when the plugin leaves the contract (or the inbox) to it; `hookHarness` names the harness asked.
 	hook?: AgentHook; hookHarness?: string;
 	// Who writes session attention, when the host asked: this plugin, or what Kata's own hook read says.
@@ -91,6 +92,7 @@ export function statusText(view: SessionView): string {
 	const attention = view.attentionSplit ? "kata hook (KATA_REF); plugin (other refs)" : view.attention === "plugin" ? "plugin" : view.attention && view.hookHarness ? hookText(view.attention, view.hookHarness) + (view.attention.kind === "unknown" ? "; the plugin writes none" : "") : undefined;
 	const on = (flag: boolean) => flag ? "on" : "off";
 	const s = view.settings;
+	const viaOf = (key: string) => { const source = s.sources?.[key]; return source ? ` (${source === "option" ? "option" : source.slice(4)})` : ""; };
 	const rows: [string, string][] = [
 		["workspace", where],
 		["actor", view.actor === undefined ? `unknown${view.actorError ? ` (${firstLine(view.actorError)})` : ""}`
@@ -101,7 +103,8 @@ export function statusText(view: SessionView): string {
 		["contract", contract],
 		...attention ? [["attention", attention] as [string, string]] : [],
 		["requests", requests],
-		["settings", `executable=${s.executable} · ref guard ${on(s.refGuard)} · live inbox ${on(s.liveInbox)} · debug ${on(s.debug)} · contract source ${s.contractSource ?? "built-in"}`],
+		["settings", `executable=${s.executable}${viaOf("executable")} · ref guard ${on(s.refGuard)}${viaOf("refGuard")} · live inbox ${on(s.liveInbox)}${viaOf("liveInbox")} · debug ${on(s.debug)}${viaOf("debugFile")}${view.contract === "off" ? "" : ` · contract source ${s.contractSource ?? "built-in"}${viaOf("contractSource")}`}`],
+		...s.warnings?.length ? [["warnings", s.warnings.join(" · ")] as [string, string]] : [],
 		["versions", versionsText(view.versions)],
 	];
 	return [...rows.map(([label, value]) => `${label.padEnd(11)}${value}`), "More: kata doctor"].join("\n");

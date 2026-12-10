@@ -150,6 +150,64 @@ function goDurationMs(raw) {
 var kataWait = (limit, httpTimeout) => Math.max(limit, Math.min(goDurationMs(httpTimeout) ?? 0, LIMITS.httpWaitCapMs));
 
 // core/platform.ts
+var HOSTS = ["claude", "omp", "opencode", "pi", "dsh", "codex", "antigravity"];
+var everyHost = (extra = {}) => Object.fromEntries(HOSTS.map((host) => [host, extra[host] ?? {}]));
+var EITHER_OFF = "the option's default says nothing, so either source turning it off wins";
+var STORED_ONLY = "omp stores only what the user set, so a variable set at launch beats it (tern-kata's KATA_OMP_LIVE_INBOX=0, #97)";
+var JSON_TRUE = "a JSON true is the default and says nothing, so either source turning it off wins";
+var SETTINGS = [
+  { name: "ref", env: "KATA_REF", kind: "text", scope: "shared", default: "", hosts: everyHost({ opencode: { option: "ref" }, dsh: { option: "ref" } }) },
+  { name: "teammate", env: "KATA_TEAMMATE", kind: "text", scope: "shared", default: "", kataReads: true, hosts: everyHost({ opencode: { option: "teammate" }, dsh: { option: "teammate" } }) },
+  { name: "author", env: "KATA_AUTHOR", kind: "text", scope: "shared", default: "", kataReads: true, hosts: everyHost({ opencode: { option: "author" }, dsh: { option: "author" } }) },
+  { name: "defaultProject", env: "KATA_DEFAULT_PROJECT", kind: "text", scope: "shared", default: "", hosts: everyHost({ opencode: { option: "defaultProject" }, dsh: { option: "defaultProject" }, omp: { option: "defaultProject", order: "variable", reason: STORED_ONLY } }) },
+  { name: "contractSource", env: "KATA_CONTRACT_SOURCE", kind: "text", scope: "shared", default: "", hosts: { claude: { option: "contractSource" }, omp: { option: "contractSource", order: "variable", reason: STORED_ONLY }, pi: {}, dsh: {}, antigravity: {} } },
+  { name: "refGuard", env: "KATA_REF_GUARD", kind: "switch", scope: "shared", default: true, accepts: ["block"], hosts: everyHost({
+    claude: { option: "refGuard", order: "either-off", reason: "plugin.json gives the boolean a default of true, which cannot be told from a choice, so either source turning it off wins" },
+    omp: { option: "refGuard", order: "variable", reason: STORED_ONLY },
+    opencode: { option: "refGuard", order: "either-off", reason: JSON_TRUE },
+    dsh: { option: "refGuard", order: "either-off", reason: JSON_TRUE }
+  }) },
+  { name: "agentsviewLabels", env: "KATA_AGENTSVIEW_LABELS", kind: "switch", scope: "shared", default: true, hosts: everyHost() },
+  { name: "inboxUser", env: "KATA_INBOX_USER", kind: "text", scope: "shared", default: "", hosts: everyHost() },
+  { name: "inboxPollSeconds", env: "KATA_INBOX_POLL_SECONDS", kind: "text", scope: "shared", default: "15", hosts: everyHost() },
+  { name: "closeTranscript", env: "KATA_CLOSE_TRANSCRIPT_ENABLED", kind: "text", scope: "shared", default: "", hosts: everyHost() },
+  { name: "httpTimeout", env: "KATA_HTTP_TIMEOUT", kind: "text", scope: "shared", default: "", hosts: everyHost() },
+  { name: "executable", kind: "text", scope: "host", default: "kata", hosts: {
+    claude: { option: "kataExecutable", vars: ["KATA_CLAUDE_EXECUTABLE"] },
+    omp: { vars: ["KATA_OMP_EXECUTABLE"] },
+    opencode: { option: "executable", vars: ["KATA_OPENCODE_EXECUTABLE"] },
+    pi: { vars: ["KATA_PI_EXECUTABLE", "KATA_OMP_EXECUTABLE"], reason: "pi also loads omp's variable so one setting serves both" },
+    dsh: { option: "executable", vars: ["KATA_DSH_EXECUTABLE"] },
+    codex: { vars: ["KATA_CODEX_EXECUTABLE"] },
+    antigravity: { vars: ["KATA_EXECUTABLE"] }
+  } },
+  { name: "debugFile", kind: "text", scope: "host", default: "", hosts: {
+    claude: { option: "debugFile", vars: ["KATA_CLAUDE_DEBUG"], reason: "`$.fs` has no append, so each line rewrites the file; the 1,000,000-character cap bounds that" },
+    omp: { vars: ["KATA_OMP_DEBUG"] },
+    opencode: { option: "debugFile", vars: ["KATA_OPENCODE_DEBUG"] },
+    pi: { vars: ["KATA_PI_DEBUG", "KATA_OMP_DEBUG"], reason: "pi also loads omp's variable so one setting serves both" },
+    dsh: { option: "debugFile", vars: ["KATA_DSH_DEBUG"] }
+  } },
+  { name: "liveInbox", kind: "switch", scope: "host", default: true, hosts: {
+    claude: { option: "liveInbox", vars: ["KATA_CLAUDE_LIVE_INBOX"], order: "either-off", reason: EITHER_OFF },
+    omp: { option: "liveInbox", vars: ["KATA_OMP_LIVE_INBOX"], order: "variable", reason: STORED_ONLY },
+    pi: { vars: ["KATA_PI_LIVE_INBOX"] },
+    dsh: { option: "liveInbox", vars: ["KATA_DSH_LIVE_INBOX"] }
+  } },
+  { name: "sessionInbox", kind: "switch", scope: "host", default: true, hosts: {
+    claude: { option: "sessionInbox", vars: ["KATA_CLAUDE_SESSION_INBOX"], order: "either-off", reason: EITHER_OFF },
+    omp: { option: "sessionInbox", vars: ["KATA_OMP_SESSION_INBOX"], order: "variable", reason: STORED_ONLY },
+    pi: { vars: ["KATA_PI_SESSION_INBOX"] }
+  } },
+  { name: "refLinks", kind: "switch", scope: "host", default: true, hosts: { claude: { option: "refLinks", vars: ["KATA_CLAUDE_REF_LINKS"], order: "either-off", reason: EITHER_OFF } } },
+  { name: "contract", kind: "switch", scope: "host", default: true, hosts: {
+    claude: { option: "contract", default: false, reason: "Kata's hook owns the contract there (#152)" },
+    dsh: { option: "contract", reason: "dsh has no hook installer; the plugin supplies the contract" }
+  } },
+  { name: "delegates", kind: "switch", scope: "host", default: true, hosts: { codex: { vars: ["KATA_CODEX_DELEGATES"], reason: "Codex encrypts a spawn's message, so a spawn naming no item cannot be matched" } } },
+  { name: "todoTool", kind: "text", scope: "host", default: "todo_write", hosts: { dsh: { option: "todoTool" } } },
+  { name: "subagentTool", kind: "text", scope: "host", default: "subagent", hosts: { dsh: { option: "subagentTool" } } }
+];
 var switchValue = (value) => {
   if (typeof value === "boolean")
     return value;
@@ -11412,7 +11470,7 @@ ${advice.appendFirst}`);
       contract: opts.context === false ? "off" : contract ? new TextEncoder().encode(contract).length : "not-fetched",
       contractError: opts.context === false || contract ? undefined : reads?.contractError,
       contractSource: opts.context === false ? undefined : contractSource,
-      settings: { executable: options.executable, refGuard: refGuardOn(), liveInbox: !!host.liveInbox, debug: !!debugFileOf(options.debugFile), contractSource }
+      settings: { executable: options.executable, refGuard: refGuardOn(), liveInbox: !!host.liveInbox, debug: !!debugFileOf(options.debugFile), contractSource, ...options.settingsReport?.() }
     };
   }
   const completion = createTicketCompletion(kata, () => ({ session: currentId, cwd: workingDir(), defaultProject: setting("KATA_DEFAULT_PROJECT") }), debug, platform);

@@ -6,6 +6,10 @@
 
 ### Changed
 
+#### Settings
+
+- `KATA_CODEX_DELEGATES` also reads `0`, `false` and `no` as off. Thanks to @salmonumbrella ([#328](https://github.com/Dangerboi/kata-plugin/issues/328)).
+
 #### Plans
 
 - A plan task's Kata issue has no body unless the item gives one; its parent and phase are in the issue's links and `todo.phase`. Thanks to @salmonumbrella ([#383](https://github.com/Dangerboi/kata-plugin/issues/383)).
