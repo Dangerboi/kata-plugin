@@ -26,6 +26,8 @@ export const eventsOf = (i: Issue | undefined, type: string) => i?.events.filter
 export const closeCount = (i?: Issue) => eventsOf(i, "issue.closed").length;
 export const commentsOn = (i?: Issue) => eventsOf(i, "issue.commented").map(e => String(e.payload?.body ?? ""));
 export const labelled = (i?: Issue) => !!i?.events.some(e => /label/.test(e.type) && JSON.stringify(e.payload).includes("needs-review"));
+/** True only when the last needs-review label event on the issue added it: a hand-back the agent cleared before closing does not count. */
+export const stillHandedBack = (i?: Issue) => (i?.events ?? []).reduce((on, e) => /label/.test(e.type) && JSON.stringify(e.payload).includes("needs-review") ? !e.type.includes("unlabel") : on, false);
 export const closeEvent = (i?: Issue) => eventsOf(i, "issue.closed")[0]?.payload;
 export const closeEvidence = (i?: Issue): { type?: string; command?: string }[] => closeEvent(i)?.evidence ?? [];
 /** The teammate an issue carried when it first closed, replayed from its creation and metadata events. */

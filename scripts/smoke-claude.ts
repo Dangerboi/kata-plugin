@@ -28,7 +28,6 @@ import {
 	delegateKeys,
 	eventsOf,
 	kataProject,
-	labelled,
 	linkClaudeCredentials,
 	lastLines,
 	option,
@@ -36,6 +35,7 @@ import {
 	reportChecks,
 	runToEnd,
 	scratchRoot,
+	stillHandedBack,
 	teardown,
 	verdict,
 	waitFor,
@@ -138,7 +138,7 @@ function checks(issues: Issue[], exit: { code: number | null; output: string }):
 				build?.status === "closed" &&
 				closeCount(build) === 1 &&
 				eventsOf(build, "issue.commented").some(e => ownComment(e.payload, closingTeammate(build))) &&
-				!labelled(build) &&
+				!stillHandedBack(build) &&
 				!commentsOn(build).some(body => body.includes("without closing")) &&
 				!afterClose(build).some(e => e.type === "issue.commented") &&
 				build.metadata[CLAUDE.subagent] === undefined &&
@@ -157,7 +157,7 @@ function checks(issues: Issue[], exit: { code: number | null; output: string }):
 		},
 		{
 			name: "no task was handed back for review",
-			ok: tasks.every(i => !i.events.some(e => JSON.stringify(e.payload).includes("needs-review"))),
+			ok: tasks.every(i => !stillHandedBack(i)),
 			detail: JSON.stringify(tasks.map(i => [i.ref, i.events.map(e => e.type)]))
 		},
 		{
