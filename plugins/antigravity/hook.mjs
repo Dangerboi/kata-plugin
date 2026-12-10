@@ -5144,7 +5144,8 @@ function heldChange(namespace, issue, mark) {
   if (!mark)
     return;
   const now = heldMark(namespace, issue);
-  if (now.agent !== mark.agent)
+  const saved = mark.agent.split("\x00");
+  if (now.agent.split("\x00").slice(0, saved.length).join("\x00") !== mark.agent)
     return "another agent took the item up";
   if (now.status !== mark.status)
     return `its status is now ${now.status || "unset"} in Kata, not ${mark.status || "unset"}`;

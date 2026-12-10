@@ -113,7 +113,9 @@ export function heldMark(namespace: string, issue: KataIssue): HeldMark {
 function heldChange(namespace: string, issue: KataIssue, mark: HeldMark | undefined): string | undefined {
 	if (!mark) return undefined;
 	const now = heldMark(namespace, issue);
-	if (now.agent !== mark.agent) return "another agent took the item up";
+	// A mark saved by a version before `workflowName` has one part fewer: only the parts it has are compared.
+	const saved = mark.agent.split("\u0000");
+	if (now.agent.split("\u0000").slice(0, saved.length).join("\u0000") !== mark.agent) return "another agent took the item up";
 	if (now.status !== mark.status) return `its status is now ${now.status || "unset"} in Kata, not ${mark.status || "unset"}`;
 	if (now.teammate !== mark.teammate) return "its teammate changed in Kata";
 	return undefined;

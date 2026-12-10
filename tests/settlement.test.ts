@@ -231,7 +231,7 @@ test("a ticket close waits for its open children, retried at each drain with no 
 test("a held close rebased to the values its holder's hand back wrote lands on the item as it now stands, with no read of it", async () => {
   const ticket = await create("Handed back");
   const s = build();
-  const held = { key: "k", args: ["close", ticket, "--done"], holder: "agent-1", mark: { status: "in_progress", teammate: "agent-mate", agent: "\0\0" } };
+  const held = { key: "k", args: ["close", ticket, "--done"], holder: "agent-1", mark: { status: "in_progress", teammate: "agent-mate", agent: "\0\0\0" } };
   s.settlement.holdClose(ticket, held, cwd);
   expect(s.settlement.heldBy(ticket)).toBe("agent-1");
   s.settlement.rebaseHeldClose(ticket, { status: "", teammate: "" });
@@ -242,6 +242,14 @@ test("a held close rebased to the values its holder's hand back wrote lands on t
   await s.settlement.drain(NO_JOB);
   expect(s.performed).toEqual([ticket]);
   expect(s.settlement.heldBy(other)).toBeUndefined();
+});
+
+test("a held close saved with a three-part agent mark (before workflow_name) still matches an item with no workflow name", async () => {
+  const ticket = await create("Saved by the previous release");
+  const s = build();
+  s.settlement.holdClose(ticket, { key: "k", args: ["close", ticket, "--done"], holder: "agent-1", mark: { status: "", teammate: "", agent: "\0\0" } }, cwd);
+  await s.settlement.drain(NO_JOB);
+  expect(s.performed).toEqual([ticket]);
 });
 
 test("a held ticket close is abandoned when a session item for the ticket is open again", async () => {
