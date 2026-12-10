@@ -1278,7 +1278,7 @@ test("a Workflow agent whose prompt marks the plan parent: tracked, it works an 
 	const [parent] = await sessionParents("claude", on.state.session, true);
 	const prompt = `task: ${PROJECT}#${parent.short_id}\nLook around and report.`;
 	const tracked = await spawnOf(on, "wf_pt", 1, prompt, "wf-pt1");
-	expect(tagged(tracked.prompt)).not.toContain("plan parent");
+	expect(tagged(tracked.prompt)).toContain(`${PROJECT}#${parent.short_id} is the lead's plan parent: read it, don't close it`);
 	expect(await itemsOf(on)).toContainEqual(expect.objectContaining({ title: expect.stringContaining("Workflow agent") }));
 	expect((await view(on)).split("\n").filter(line => line.includes("is this session's plan parent"))).toHaveLength(1);
 	const off = host({ options: { kataExecutable: binary, workflowItems: false } });
@@ -1290,4 +1290,23 @@ test("a Workflow agent whose prompt marks the plan parent: tracked, it works an 
 	expect(tagged(bound.prompt)).not.toContain("you have no Kata issue");
 	await ran(off, "wf-pt2");
 	expect((await view(off)).split("\n").filter(line => line.includes("is this session's plan parent"))).toHaveLength(1);
+});
+
+test("the agents of a Workflow run that mark the plan parent are told as one line per run, and a tracked agent's brief names the parent as read-only", async () => {
+	for (const options of [undefined, { kataExecutable: binary, workflowItems: false }] as const) {
+		const h = options ? host({ options }) : host();
+		await h.start();
+		await h.todo({ op: "init", items: ["Implement parser module"] });
+		const [parent] = await sessionParents("claude", h.state.session, true);
+		const id = options ? "off" : "on";
+		for (const i of [1, 2, 3]) {
+			const spawned = await spawnOf(h, `wf_${id}`, i, `task: ${PROJECT}#${parent.short_id}\nLook around.`, `wf-${id}-${i}`);
+			expect(tagged(spawned.prompt)).toContain(`${PROJECT}#${parent.short_id} is the lead's plan parent: read it, don't close it; the lead closes it.`);
+			await ran(h, `wf-${id}-${i}`);
+		}
+		const lines = (await view(h)).split("\n").filter(line => line.includes("plan parent"));
+		expect(lines, id).toHaveLength(1);
+		expect(lines[0]).toContain(`an agent of Workflow run wf_${id} named it`);
+		expect(lines[0]).toContain(options ? "Plan the work as an item" : "works an item of its own");
+	}
 });

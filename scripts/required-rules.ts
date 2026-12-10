@@ -26,7 +26,7 @@ const TODO = [...TOOLS, ...OMP, DSH_LEAD, AGY_LEAD];
 const TODO_CODEX = [...TODO, ...CODEX];
 const LISTS = [...TODO_CODEX, DSH_DELEGATE];
 const BINDINGS = HOSTS.map(host => `binding (${host})`);
-const UNTRACKED = HOSTS.map(host => `untracked (${host})`);
+const UNTRACKED = HOSTS.flatMap(host => [`untracked (${host})`, `untracked parent (${host})`]);
 const REMINDERS = ["reminder (claude-code)", "reminder (pi)"];
 
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

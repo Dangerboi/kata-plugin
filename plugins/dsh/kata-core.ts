@@ -670,7 +670,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	const withNamed = (base: Task[]) => state.named.length ? [...base.filter(t => !t.ticket), ...state.named].sort((a, b) => (a.at || 0) - (b.at || 0)) : base;
 	const delegates = createDelegates({
 		namespace, host: options.delegateHost ?? {}, wording, tell: (key, line, lead, keep = false) => { if (!lead || lead === currentId) tellLead(key, line, undefined, state, keep); }, store: host.delegateStore, persist, kata,
-		actor, owned, work, clearExpiryFlag, serial, plan: () => state.plan,
+		actor, owned, work, clearExpiryFlag, serial, plan: () => state.plan, parentAliases: () => state.aliases, sessionId: () => currentId,
 		load, drain, patchItem, cwd: workingDir, teammate: ownTeammate,
 		inbox: sessionAddress,
 		keptInbox: kept => kept && (options.sessionInbox?.() || setting("KATA_INBOX_USER")) ? kept : undefined,
@@ -3319,10 +3319,14 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	// One line per delegate of this lead that ran untracked (its text named no plan item or ticket) and exited, told once; `unnamed.told` goes into the lead's snapshot.
 	// The item it resembles is named only while it is still open; otherwise the line is the generic one.
 	function untrackedNotices(ctx: HostContext): TodoNotice[] {
-		return tellOnce(ctx, r => r.exited && isUntracked(r) && (!r.run || r.unnamed?.parent) ? r.unnamed : undefined, (r, u) => {
+		// A mark of the plan parent that the plan has since moved off is no news; a run's agents that marked it are told as one line.
+		const runs = new Set<string>();
+		return tellOnce(ctx, r => r.exited && isUntracked(r) && (!r.run || r.unnamed?.parent) ? (r.unnamed?.parent && !delegates.namedParent(r) ? undefined : r.unnamed) : undefined, (r, u) => {
+			const parent = u.parent ? delegates.namedParent(r) : undefined;
+			if (parent) return { kind: "untracked", name: nameOf(r), parent, ...(r.run ? { run: r.run } : {}) };
 			const match = u.match && resemblanceOpen(state.plan.tasks, u.match) ? u.match : undefined;
-			return { kind: "untracked", name: nameOf(r), ...(u.parent ? { parent: u.parent } : {}), ...(match ? { title: match.title, ...(match.ref ? { ref: match.ref } : {}) } : {}) };
-		});
+			return { kind: "untracked", name: nameOf(r), ...(match ? { title: match.title, ...(match.ref ? { ref: match.ref } : {}) } : {}) };
+		}).filter(n => n.kind !== "untracked" || !n.run || !n.parent || !runs.has(n.run) && !!runs.add(n.run));
 	}
 	// The agents of one Workflow run that ran untracked and exited, told once as one line per run (a script's agents otherwise tell one line each).
 	function untrackedRunNotices(ctx: HostContext): TodoNotice[] {
@@ -4934,8 +4938,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 				const assigned = record ? delegates.assignment(ctx) : undefined;
 				// Known once the inbox read resolved it; a read still running leaves the line out.
 				const inboxAddress = record ? turnReads?.entry.address : undefined;
-				if (record && assigned) sections.assignment = delegateContext(options.executable, nameOf(record), assigned.ref, assigned.teammate, assigned.binding, { inbox: inboxAddress, citesHandle: record.citesHandle, context: record.contextRefs });
-				else if (isUntracked(record)) sections.assignment = untrackedDelegateContext(nameOf(record), { inbox: inboxAddress, parent: record.parentNamed });
+				const namedParent = record && (record.autoItem || isUntracked(record)) ? delegates.namedParent(record) : undefined;
+				if (record && assigned) sections.assignment = delegateContext(options.executable, nameOf(record), assigned.ref, assigned.teammate, assigned.binding, { inbox: inboxAddress, citesHandle: record.citesHandle, context: record.contextRefs, parent: namedParent?.ref });
+				else if (record && isUntracked(record)) sections.assignment = untrackedDelegateContext(nameOf(record), { inbox: inboxAddress, parent: namedParent?.ref });
 				if (options.native) {
 					sections.todoRules = nativeTodoRules(main(ctx));
 					// Known only once this session's plan was read: a rebind still running, or a Kata that is down, leaves it out.

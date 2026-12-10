@@ -35,6 +35,21 @@ test("a delegate that matches nothing is untracked: holding no issue, with an ex
   expect((await show(parent)).children).toEqual(before.children);
 });
 
+test("a delegate whose task marks the plan parent is bound to it as read-only, and the lead is told once at the exit", async () => {
+  const a = lead(); const parent = await a.plan(["Build the omega widget"]);
+  const delegate = a.delegate("omega-scout");
+  await a.delegates.apply(a.started("omega-scout", `task: ${parent}\nSurvey the build system`), NO_JOB);
+  const assignment = await delegate.assignment();
+  expect(assignment).toContain(`${parent} is the lead's plan parent: read it, don't close it; the lead closes it.`);
+  expect(assignment).not.toContain("you have no Kata issue");
+  await a.delegates.apply({ type: "exited", id: "omega-scout", outcome: "completed" }, NO_JOB);
+  const told = (((await a.view()).content[0].text as string)).split("\n").filter(line => line.includes("plan parent"));
+  expect(told).toHaveLength(1);
+  expect(told[0]).toContain(`${parent} is this session's plan parent and can't be delegated (subagent omega-scout named it)`);
+  expect((await show(parent)).issue.status).not.toBe("closed");
+  expect((((await a.view()).content[0].text as string)).includes("plan parent")).toBe(false);
+});
+
 test("an automatic parent stays open while a delegate runs, and closes once it has exited", async () => {
   const a = lead(); const parent = await a.plan(["Build the nu widget"]);
   const ref = await refOf(parent, "Build the nu widget");

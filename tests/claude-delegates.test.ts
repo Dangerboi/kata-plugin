@@ -14,7 +14,7 @@ import path from "node:path";
 
 // Subagents and Workflow agents on the Claude mod, against a real Kata: a hand-made `$` stands in for the engine.
 const fixture = claudeKata("claude-delegates");
-const { host, kata, show, text, commentsOf, closesOf, sh, sessionParents, binary } = fixture;
+const { host, kata, show, text, commentsOf, closesOf, sh, sessionParents, binary, issue } = fixture;
 const mcp = kataMcp(fixture);
 afterAll(() => mcp.stop());
 
@@ -245,6 +245,41 @@ test("a plan parent only cited, or an item marked next to it, changes nothing ab
 	const item = await h.spawn({ prompt: `task: ${parent.qualified_id}, but really "Implement parser module" please.`, description: "Parser work" }, "agent-item-marked");
 	expect(tagged(item.prompt)).toContain("Your Kata issue is");
 	expect(tagged(item.prompt)).not.toContain("plan parent");
+});
+
+test("the plan parent is recognised in every form a plan item is marked with, and an explicit parent is told it never closes itself", async () => {
+	const ref = `${PROJECT}#${await issue("Explicit parent of the spawns")}`;
+	const short = ref.split("#")[1];
+	const h = host();
+	await h.start();
+	expect((await h.todo({ op: "init", items: ["Implement parser module"], ref })).isError).toBeUndefined();
+	const forms = [`task: ${short}\nSurvey.`, `task: #${short}\nSurvey.`, `${ref}: survey the build scripts`, `Task = ${ref}\nSurvey.`];
+	for (const [i, prompt] of forms.entries()) {
+		const launched = await agentCall(h, { prompt, description: `Form ${i}` }, `agent-form-${i}`);
+		const lines = (launched.context as string[] | undefined ?? []).filter(line => line.includes("plan parent"));
+		expect(lines, prompt).toHaveLength(1);
+		expect(lines[0]).toContain("it never closes by itself, so close it yourself");
+		expect(lines[0]).not.toContain("closes when its children close");
+	}
+});
+
+test("a blocked item marked beside the plan parent keeps the blocked item's own handling, not the parent line", async () => {
+	const h = await started();
+	const [parent] = await sessionParents("claude", h.state.session, true);
+	await h.todo({ op: "block", task: "Implement parser module", reason: "waiting" });
+	const launched = await agentCall(h, { prompt: `task: ${parent.qualified_id} is the plan; the work is "Implement parser module".`, description: "Blocked work" }, "agent-blocked-beside");
+	expect((launched.context as string[] | undefined ?? []).filter(line => line.includes("plan parent"))).toEqual([]);
+});
+
+test("an untracked marker of the plan parent is told as nothing once the plan moved to another parent", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: `task: ${(await sessionParents("claude", h.state.session, true))[0].qualified_id}\nSurvey.`, description: "Stale mark" }, "agent-stale-mark");
+	expect(tagged(spawned.prompt)).toContain("plan parent");
+	const adopted = `${PROJECT}#${await issue("Adopted plan")}`;
+	expect((await h.todo({ op: "init", items: ["Under the adopted parent"], ref: adopted })).isError).toBeUndefined();
+	await h.agentCall("agent-stale-mark", "Read", { file_path: "Makefile" });
+	await h.agentTurn("agent-stale-mark", "Done reading.");
+	expect(((await h.todo({ op: "view" })).result as string)).not.toContain("plan parent");
 });
 
 test("a Workflow agent that says Kata: untracked gets its run's untracked line, and an Agent call that errored its own, after the exit", async () => {
