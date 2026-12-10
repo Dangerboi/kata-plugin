@@ -892,6 +892,23 @@ test("an outage while a follow-up's reply posts is retried at the next settle an
   expect(posted[0].reply_to_uid).toBe(first.uid);
 });
 
+// A held report is bounded by every path that sets it from events (the first fold of a settle trims it before a failed settle holds the result again), so a record
+// holding more than the limit with no newer report is set up on the store, as a snapshot saved before the limit applied would restore it.
+test("reports held back with no newer report are posted cut to the report limit", async () => {
+  const a = await withParent(["Build the fh1 widget"]);
+  const ref = await refOf(a.parent, "Build the fh1 widget");
+  await a.delegates.apply(a.started("fh1", "Build the fh1 widget", { isTeammate: true }), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: "fh1" }, NO_JOB);
+  (a as any).store.get("fh1").held = `${"a".repeat(100_000)}\n\n${"b".repeat(100_000)}`;
+  await a.delegates.apply({ type: "exited", id: "fh1", outcome: "aborted" }, NO_JOB);
+  const [report, ...others] = await reportsBy(ref, "mate-fh1");
+  expect(others).toEqual([]);
+  expect(report.body.endsWith("\n\n(cut at 160000 characters)")).toBe(true);
+  expect(report.body).toContain("a".repeat(100_000));
+  expect(report.body).not.toContain("b".repeat(100_000));
+  expect(report.body.length).toBeLessThan(160_000 + 200);
+});
+
 test("a settle retried after a follow-up's reply landed finds that reply again and posts nothing twice", async () => {
   const a = await withParent(["Build the fg8 widget"]);
   const ref = await refOf(a.parent, "Build the fg8 widget");
