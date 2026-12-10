@@ -710,6 +710,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		},
 		describeParent: (job, where, delegate) => describeParent(job, where, delegate),
 		holdClose: (job, ref, cwd, args, holder, run, mark) => holdAgentClose(job, ref, cwd, args, holder, run, mark),
+		close: (job, args, cwd) => settlement.close(job, args, cwd),
 		heldBy: ref => settlement.heldBy(ref),
 		cancelHeldClose: ref => { settlement.cancelHeldClose(ref); },
 		dropHeldClose: (ref, reason) => { if (settlement.cancelHeldClose(ref)) { dropHeld(ref, reason); } },
@@ -1472,7 +1473,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		const old = from && state.plan.auto ? from : undefined;
 		// The items of Workflow agents (see `trackDelegates`) the old parent holds, whatever its kind, move to the adopted parent: they are the run's, not a plan's.
 		let moving: KataIssue[] = [];
-		const runKids = (kids: readonly KataIssue[]) => kids.filter(c => runMade({ phase: String(c.metadata?.[META.phase] ?? "") }));
+		// Only the runs this session's delegates belong to: another session's items, and the closed items of an earlier run, stay where they are.
+		const runs = new Set(host.delegateStore.records().filter(r => r.leadSessionId === currentId && r.run !== undefined).map(r => r.run!));
+		const runKey = delegateKeys(namespace).run;
+		const runKids = (kids: readonly KataIssue[]) => kids.filter(c => runMade({ phase: String(c.metadata?.[META.phase] ?? "") }) && runs.has(String(c.metadata?.[runKey] ?? "")));
 		// An automatic parent with no other children only marks the session; retire it rather than leave an empty child that can never auto-close.
 		const retire = old ? await retireStep(old, async () => {
 			const shown = await kata.show(job, old, state.plan.workspace).catch(error => orForgotten(error, old));
@@ -2423,7 +2427,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		const guard = args.some(arg => arg === "--docbank" || arg.startsWith("--docbank=")) ? [] : ["--if-match", String(decision.revision), "--idempotency-key", request.key];
 		await settlement.close(job, [...args, ...guard], request.cwd);
 		closedCount++;
-		await tidyAfterClose(job, ref, request.cwd, afterClose(decision, "done")).catch(debug);
+		// The close's own reason decides what the item is left as: a held drop is wontfix, not done.
+		const reason = args.includes("--wontfix") ? "wontfix" : args.includes("--duplicate-of") ? "duplicate" : args.includes("--superseded-by") ? "superseded" : args.includes("--audit-no-change") ? "audit-no-change" : "done";
+		await tidyAfterClose(job, ref, request.cwd, afterClose(decision, reason)).catch(debug);
 		if (state.plan.tasks.some(t => t.ref === ref || t.ticket === ref)) await load(job, state.plan.workspace).catch(debug);
 	}
 
@@ -5049,7 +5055,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 				await bounded(reloadPlan(ctx, "always") ?? Promise.resolve(true));
 				const rows = todos.filter(todo => todo.status === "pending" || todo.status === "in_progress").flatMap(todo => {
 					const task = state.plan.tasks.find(t => t.content === todo.content && OPEN.has(t.status));
-					return task && leads(task) ? [{ ...itemRow(todo.content, task.ticket ?? task.ref), ticket: !!task.ticket }] : [];
+					return task && leads(task) && !closing(task.ref) ? [{ ...itemRow(todo.content, task.ticket ?? task.ref), ticket: !!task.ticket }] : [];
 				});
 				return rows.length ? reminderRefs(rows) : undefined;
 			},

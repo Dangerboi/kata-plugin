@@ -1,6 +1,6 @@
 import type { HeldMark } from "./settlement";
 import { taskMarker, untrackedMarker, namesHandle, asksLeaveOpen, refusesLeaveOpen, ATTENTION_VALUES, closedTaskStatus, delegateKeys, digest, doneCloseArgs, handBackAttention, handBackNotice, hasLabel, heldBySession, heldMessage, isHandBackAttention, isHandBackNotice, itemTicket, META, NEEDS_REVIEW, OPEN, REPORT_HEADING, exitNoteBody, reviewLabelArgs, sessionParentKeys, swept, tasksOf, teammateOf, ownWriteLanded, TITLE_MAX, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
-import { closeHeldAgentLine, closeHeldLine, autoCloseHeldLine, runCapLine, markerClosedLine, markerLocalLine, markerNoPlanLine, markerRemovedLine, markerTakenLine, todoNoticeLine, unresolvedRefLine, type ToolWording } from "./wording";
+import { closeHeldAgentLine, closeHeldLine, autoCloseHeldLine, autoCloseStuckLine, runCapLine, markerClosedLine, markerLocalLine, markerNoPlanLine, markerRemovedLine, markerTakenLine, todoNoticeLine, unresolvedRefLine, type ToolWording } from "./wording";
 import { escapeRegExp, FULL_ID_REF, citesIssue, hasRef, issuePattern, projectOf, qualifiedRefs, sameRef, shortIdOf, wholeRef } from "./refs";
 import { isKataCode, isUnusable, KataError, type Job, type Kata } from "./kata-cli";
 import { slotAddress, toSlot } from "./inbox";
@@ -432,6 +432,8 @@ interface DelegatesEnv {
 	retryLater(): void;
 	// A tracked delegate with an issue runs in `dir`, a folder that is not the lead's: the lead core says whether it is in another project than the issue's.
 	inFolder(delegate: { name: string; ref: string; dir: string; parent?: string; leadSessionId: string }): Promise<void>;
+	// Runs a `kata close` argv through the settlement: a ref its throttle refused is probed with `--dry` first and backs off.
+	close(job: Job, args: string[], cwd: string): Promise<string>;
 	// Whether a Workflow agent that names no item gets one from its label: undefined for a host that never does that.
 	trackDelegates?(): boolean;
 	debug(error: unknown): void;
@@ -1494,9 +1496,23 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// True when the close ran now.
 	async function closeOrHold(job: Job, r: DelegateRecord, ref: string, cwd: string, args: string[]): Promise<boolean> {
 		const open = ((await env.kata.show(job, ref, cwd)).children ?? []).filter(c => c.status !== "closed");
+		const refOfChild = (c: KataIssue) => c.qualified_id ?? `${projectOf(ref)}#${c.short_id}`;
 		if (!open.length) {
-			try { await env.kata.run(job, args, cwd); return true; }
+			// The close goes through the settlement's own path, which keeps a refused ref's backoff and probes it with `--dry` the next time.
+			try { await env.close(job, args, cwd); return true; }
 			catch (error) { if (!isKataCode(error, "parent_has_open_children") && !isKataCode(error, "sibling_throttle")) throw error; }
+		} else if (!open.every(c => env.store.records().some(o => !!o.childOf?.ref && sameRef(o.childOf.ref, refOfChild(c))))) {
+			// A child no agent of the run closes would hold the close for good: the item is left open, flagged and handed back, and the lead is told once.
+			const names = open.map(refOfChild);
+			const issue = (await env.kata.show(job, ref, cwd)).issue;
+			const decision = await claimForSettle(job, ref, cwd, issue, r.teammate);
+			if (decision) {
+				const flagged = await env.work(job, ref, META.attention, "stuck", cwd, decision);
+				await env.work(job, ref, META.attentionMsg, `${nameOf(r)}'s item has open child issues no agent of its run closes (${names.join(", ")}), so the plugin did not close it.`.slice(0, 400), cwd, flagged);
+			}
+			env.tell(`close-stuck:${ref}:${r.id}`, autoCloseStuckLine(nameOf(r), ref, names), r.leadSessionId);
+			await handBack(job, r, ref, cwd, true, false);
+			return false;
 		}
 		await env.holdClose(job, ref, cwd, unguarded(args), r.id, r.run, assignedMark(r));
 		if (open.length) env.tell(`close-held:${ref}:${r.id}`, autoCloseHeldLine(nameOf(r), ref, open.length), r.leadSessionId);
@@ -1614,7 +1630,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (r && !FINAL.has(r.state)) await takeBackExit(job, r);
 		else {
 			if (r && resumable(r)) {
-				Object.assign(r, { exited: undefined, waiting: undefined, failure: undefined, idled: undefined, queuedExit: undefined, report: undefined, held: undefined, followUp: true, ranTool: false }, r.reportedOn || r.blockedOn ? { state: "untracked" } : { state: "started", restore: undefined, error: undefined });
+				Object.assign(r, { exited: undefined, waiting: undefined, failure: undefined, idled: undefined, queuedExit: undefined, report: undefined, held: undefined, followUp: true, ranTool: false, lostExit: undefined, reportSynthetic: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" } : { state: "started", restore: undefined, error: undefined });
 			} else r = fresh(event);
 			save(job, r);
 		}

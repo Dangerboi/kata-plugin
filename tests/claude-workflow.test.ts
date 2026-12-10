@@ -1213,3 +1213,35 @@ test("an agent left untracked keeps its named teammate, and its issue-less comme
 	const comment = await h.agentCall("wf-tm1", "Bash", { command: "kata comment nowhere --body hi" });
 	expect(JSON.stringify(comment)).toContain("scan-tm");
 });
+
+test("a claim moves only the items of runs this session started, leaving an earlier run's closed item under the automatic parent", async () => {
+	const h = host();
+	await h.start();
+	await labelled(h, "wf_mine", 1, "read:mine", "wf-mine1");
+	const [old] = await sessionParents("claude", h.state.session, true);
+	const stray = await text(["create", "--parent", `${PROJECT}#${old.short_id}`, "--body", "x", "--meta", "todo.phase=Workflow: earlier", "--meta", "claude.workflow_run=wf_earlier", "--json", "--", "earlier item"]);
+	expect(stray).toContain("earlier item");
+	const adopted = await issue("Adopted for runs");
+	const command = `kata claim ${adopted}`;
+	await h.fire("tool.call", { tool: "Bash", tool_use_id: crypto.randomUUID(), command }, async () => ({ isError: (await sh(command)).code !== 0 }));
+	await h.todo({ op: "view" });
+	await eventually(async () => ((await show(adopted)).children as any[] ?? []).map(c => c.title), ["read:mine"]);
+	expect(((await show(old.short_id)).children as any[]).map(c => c.title)).toEqual(["earlier item"]);
+	expect((await show(old.short_id)).issue.status).toBe("open");
+});
+
+test("a held drop of an item lands as wontfix, and the item is not left recorded as completed", async () => {
+	const h = await started();
+	await labelled(h, "wf_w9", 1, "read:w9", "wf-w9a");
+	const second = await h.spawn({ tool_use_id: "toolu_wf_w9", workflow: { runId: "wf_w9", agentIndex: 2 }, prompt: "Help.\nKata task: read:w9", description: "" }, "wf-w9b");
+	const child = refOfPrompt(second.prompt);
+	const item = (await itemOfLabel(h, "read:w9"))!;
+	const itemRef = item.qualified_id ?? item.short_id;
+	await h.agentTurn("wf-w9a", "");
+	await ran(h, "wf-w9b");
+	await closeDone(child);
+	await landed(h, itemRef);
+	const shown = await show(itemRef);
+	expect(shown.issue.closed_reason).toBe("wontfix");
+	expect(shown.issue.metadata["todo.status"]).toBe("abandoned");
+});

@@ -2587,6 +2587,7 @@ var markerClosedLine = (name, title, ref) => `Kata: subagent ${name}'s "Kata tas
 var runCapLine = (run, cap) => `Kata: Workflow run ${run} reached ${cap} plan items and child issues made for its agents; its later agents run untracked.`;
 var closeHeldLine = (name, ref, children) => `Kata: subagent ${name} tried to close ${ref}, but ${children === 1 ? "a child issue" : `${children} child issues`} of Workflow agents that shared it ${children === 1 ? "is" : "are"} still open, so the plugin holds its close instead of running it. The plugin runs ${name}'s close of ${ref}, with its message and evidence, once ${children === 1 ? "it closes" : "they close"}, unless you block or start the item first: Kata refuses a drop while its children are open.`;
 var autoCloseHeldLine = (name, ref, children) => `Kata: ${name}'s item ${ref} has ${children === 1 ? "a child issue" : `${children} child issues`} still open, so the plugin holds its close and runs it once ${children === 1 ? "it closes" : "they close"}, unless you block or start the item first.`;
+var autoCloseStuckLine = (name, ref, open) => `Kata: ${name}'s item ${ref} stays open: ${open.join(", ")} ${open.length === 1 ? "is a child issue" : "are child issues"} no agent of its run closes, so the plugin did not close it. It is flagged stuck: close ${open.length === 1 ? "that child" : "those children"}, then close ${ref}.`;
 var closeHeldAgentLine = (ref, open) => `Your close of ${ref} is held: ${open.length === 1 ? "1 child issue" : `${open.length} child issues`} of this run ${open.length === 1 ? "is" : "are"} still open as far as the plugin knows (${open.join(", ")}). The plugin will run your close as written once ${open.length === 1 ? "it closes" : "they close"}; do not close ${ref} again, and end with your report.`;
 var heldStuckNote = (ref, others) => `The close held for ${ref} was dropped: ${others.join(", ")} ${others.length === 1 ? "is" : "are"} still open and no agent of the run closes ${others.length === 1 ? "it" : "them"}, so the held close would wait for good. ${ref} stays open and needs review: close ${others.length === 1 ? "that child" : "those children"}, then close ${ref}.`;
 var heldStuckLine = (ref, others) => `Kata: ${heldStuckNote(ref, others)}`;
@@ -3879,14 +3880,26 @@ ${newer}` : r.held;
   const unguarded = (args) => args.filter((arg, i) => !["--if-match", "--idempotency-key"].includes(arg) && !["--if-match", "--idempotency-key"].includes(args[i - 1]));
   async function closeOrHold(job, r, ref, cwd, args) {
     const open = ((await env.kata.show(job, ref, cwd)).children ?? []).filter((c) => c.status !== "closed");
+    const refOfChild = (c) => c.qualified_id ?? `${projectOf(ref)}#${c.short_id}`;
     if (!open.length) {
       try {
-        await env.kata.run(job, args, cwd);
+        await env.close(job, args, cwd);
         return true;
       } catch (error) {
         if (!isKataCode(error, "parent_has_open_children") && !isKataCode(error, "sibling_throttle"))
           throw error;
       }
+    } else if (!open.every((c) => env.store.records().some((o) => !!o.childOf?.ref && sameRef(o.childOf.ref, refOfChild(c))))) {
+      const names = open.map(refOfChild);
+      const issue = (await env.kata.show(job, ref, cwd)).issue;
+      const decision = await claimForSettle(job, ref, cwd, issue, r.teammate);
+      if (decision) {
+        const flagged = await env.work(job, ref, META.attention, "stuck", cwd, decision);
+        await env.work(job, ref, META.attentionMsg, `${nameOf(r)}'s item has open child issues no agent of its run closes (${names.join(", ")}), so the plugin did not close it.`.slice(0, 400), cwd, flagged);
+      }
+      env.tell(`close-stuck:${ref}:${r.id}`, autoCloseStuckLine(nameOf(r), ref, names), r.leadSessionId);
+      await handBack(job, r, ref, cwd, true, false);
+      return false;
     }
     await env.holdClose(job, ref, cwd, unguarded(args), r.id, r.run, assignedMark(r));
     if (open.length)
@@ -4043,7 +4056,7 @@ ${newer}` : r.held;
       await takeBackExit(job, r);
     else {
       if (r && resumable(r)) {
-        Object.assign(r, { exited: undefined, waiting: undefined, failure: undefined, idled: undefined, queuedExit: undefined, report: undefined, held: undefined, followUp: true, ranTool: false }, r.reportedOn || r.blockedOn ? { state: "untracked" } : { state: "started", restore: undefined, error: undefined });
+        Object.assign(r, { exited: undefined, waiting: undefined, failure: undefined, idled: undefined, queuedExit: undefined, report: undefined, held: undefined, followUp: true, ranTool: false, lostExit: undefined, reportSynthetic: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" } : { state: "started", restore: undefined, error: undefined });
       } else
         r = fresh(event);
       save(job, r);
@@ -7286,6 +7299,7 @@ function buildCore(host, options, newSession, signals) {
     },
     describeParent: (job, where, delegate) => describeParent(job, where, delegate),
     holdClose: (job, ref, cwd, args, holder, run, mark) => holdAgentClose(job, ref, cwd, args, holder, run, mark),
+    close: (job, args, cwd) => settlement.close(job, args, cwd),
     heldBy: (ref) => settlement.heldBy(ref),
     cancelHeldClose: (ref) => {
       settlement.cancelHeldClose(ref);
@@ -8130,7 +8144,9 @@ The task stays open: check it, then set it in ${listName}.`, cwd).catch(debug);
     const from = state.plan.parent && state.plan.parent !== parent ? state.plan.parent : undefined;
     const old = from && state.plan.auto ? from : undefined;
     let moving = [];
-    const runKids = (kids) => kids.filter((c) => runMade({ phase: String(c.metadata?.[META.phase] ?? "") }));
+    const runs = new Set(host.delegateStore.records().filter((r) => r.leadSessionId === currentId && r.run !== undefined).map((r) => r.run));
+    const runKey = delegateKeys(namespace).run;
+    const runKids = (kids) => kids.filter((c) => runMade({ phase: String(c.metadata?.[META.phase] ?? "") }) && runs.has(String(c.metadata?.[runKey] ?? "")));
     const retire = old ? await retireStep(old, async () => {
       const shown = await kata.show(job, old, state.plan.workspace).catch((error) => orForgotten(error, old));
       const kids = shown?.children ?? [];
@@ -9155,7 +9171,8 @@ Evidence: ${shownEvidence(sent).join(", ")}`, cwd);
     const guard = args.some((arg) => arg === "--docbank" || arg.startsWith("--docbank=")) ? [] : ["--if-match", String(decision.revision), "--idempotency-key", request.key];
     await settlement.close(job, [...args, ...guard], request.cwd);
     closedCount++;
-    await tidyAfterClose(job, ref, request.cwd, afterClose(decision, "done")).catch(debug);
+    const reason = args.includes("--wontfix") ? "wontfix" : args.includes("--duplicate-of") ? "duplicate" : args.includes("--superseded-by") ? "superseded" : args.includes("--audit-no-change") ? "audit-no-change" : "done";
+    await tidyAfterClose(job, ref, request.cwd, afterClose(decision, reason)).catch(debug);
     if (state.plan.tasks.some((t) => t.ref === ref || t.ticket === ref))
       await load(job, state.plan.workspace).catch(debug);
   }
@@ -12021,7 +12038,7 @@ ${advice.appendFirst}`);
         await bounded(reloadPlan(ctx, "always") ?? Promise.resolve(true));
         const rows = todos.filter((todo) => todo.status === "pending" || todo.status === "in_progress").flatMap((todo) => {
           const task = state.plan.tasks.find((t) => t.content === todo.content && OPEN.has(t.status));
-          return task && leads(task) ? [{ ...itemRow(todo.content, task.ticket ?? task.ref), ticket: !!task.ticket }] : [];
+          return task && leads(task) && !closing(task.ref) ? [{ ...itemRow(todo.content, task.ticket ?? task.ref), ticket: !!task.ticket }] : [];
         });
         return rows.length ? reminderRefs(rows) : undefined;
       },

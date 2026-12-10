@@ -923,7 +923,7 @@ test("an item dropped for no work is forgotten by its record, so a resumed agent
   expect(a.store.get("res")).toMatchObject({ ref: undefined, planRef: undefined, binding: undefined, autoItem: undefined });
 });
 
-test("the plugin's close of an item with a child issue no agent of the run closes is held and told once, then dropped and flagged for review", async () => {
+test("the plugin's close of an item with a child issue no agent of the run closes is not held: the item is flagged stuck and the lead told once", async () => {
   const a = lead(undefined, undefined, () => true); const parent = await a.plan(["Lead step"]);
   await autoStart(a, "held");
   const item = `${PROJECT}#${(await itemOf(parent, "held label")).short_id}`;
@@ -932,11 +932,13 @@ test("the plugin's close of an item with a child issue no agent of the run close
   await a.delegates.apply({ type: "reported", id: "held", text: "Finished the work." }, NO_JOB);
   await a.delegates.apply({ type: "exited", id: "held", outcome: "completed" }, NO_JOB);
   const first = (await a.view()).content[0].text as string;
-  expect(first.split("\n").filter(l => l.includes("still open, so the plugin holds its close"))).toHaveLength(1);
-  expect(((await a.view()).content[0].text as string).includes("still open, so the plugin holds its close")).toBe(false);
+  expect(first.split("\n").filter(l => l.includes("no agent of its run closes, so the plugin did not close it"))).toHaveLength(1);
+  expect(first).not.toContain("holds its close");
+  expect(first).not.toContain("was dropped");
+  expect(((await a.view()).content[0].text as string).includes("did not close it")).toBe(false);
   const shown = await show(item);
   expect(shown.issue.status).toBe("open");
-  expect(labels(shown)).toContain("needs-review");
+  expect(shown.issue.metadata["work.attention"]).toBe("stuck");
 });
 
 test("a restored agent whose item was being worked ends blocked with the session's end named, not a stop", async () => {
@@ -960,4 +962,33 @@ test("a Workflow agent with a local plan runs untracked with the per-run line, a
   expect(a.store.get("loc")?.autoItem).toBeUndefined();
   expect(a.core.todo.workflowAdvice(a.ctx)).toContain("untracked");
   fault.unreachable = undefined;
+});
+
+test("a close Kata's throttle refuses is held, kept out of the stop reminder, and retried with a --dry probe once its wait is over", async () => {
+  const a = lead(undefined, undefined, () => true); const parent = await a.plan(["Lead step"]);
+  await autoStart(a, "thr");
+  const item = `${PROJECT}#${(await itemOf(parent, "thr label")).short_id}`;
+  const calls: string[][] = [];
+  fault.throttled = args => { if (args[0] !== "close" || args.includes("--dry")) { if (args[0] === "close") calls.push(args); return false; } calls.push(args); return calls.filter(c => !c.includes("--dry")).length === 1; };
+  await a.delegates.apply({ type: "ranTool", id: "thr" }, NO_JOB);
+  await a.delegates.apply({ type: "reported", id: "thr", text: "Finished the work." }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "thr", outcome: "completed" }, NO_JOB);
+  expect((await show(item)).issue.status).toBe("open");
+  expect(await a.core.todo.remind(a.ctx, [{ content: "thr label", status: "pending" }])).toBeUndefined();
+  fault.skew = 3 * 60 * 60 * 1000;
+  await a.view(); await a.view();
+  fault.skew = undefined; fault.throttled = undefined;
+  expect((await show(item)).issue).toMatchObject({ status: "closed", closed_reason: "done" });
+  expect(calls.some(c => c.includes("--dry"))).toBe(true);
+});
+
+test("a restored agent that is woken again no longer carries the session's end as its exit", async () => {
+  const a = lead(undefined, undefined, () => true); await a.plan(["Lead step"]);
+  await autoStart(a, "wk");
+  const entries = withSnapshot(a.entries, (r: any) => { r.ranTool = true; r.report = "Halfway through the files."; });
+  const b = await resume(a, { entries });
+  await b.view();
+  expect(b.store.get("wk")?.lostExit).toBe(true);
+  await b.delegates.apply(b.started("wk", "Try again.", { run: "wf_auto" }), NO_JOB);
+  expect(b.store.get("wk")?.lostExit).toBeUndefined();
 });
