@@ -3,8 +3,8 @@ import { eventually, realKata, unique } from "./kata-fixture";
 import { ompHost, setPluginSettings } from "./omp-host";
 import { TRANSCRIPT_ENV } from "../core/platform";
 import { MINIMUM_VERSION } from "../core/kata-cli";
-import type { SessionView } from "../core/session-status";
-import { inboxText, kataCommand, statusText, USAGE } from "../core/session-status";
+import type { SessionView, StartupProblem } from "../core/session-status";
+import { inboxText, kataCommand, STATUS_POINTER, startupText, statusText, USAGE } from "../core/session-status";
 import { daemonUnavailable } from "./kata-errors";
 
 // `/kata status|inbox`: the text from plain views, then omp wiring against a real Kata.
@@ -72,10 +72,53 @@ test("with no Kata hook behind it, /kata status and /kata inbox do not say Kata 
 
 test("/kata status shows a Kata below the minimum, one that proves no release, and one that never answered", () => {
 	const versions = (kata: SessionView["versions"]["kata"]) => statusText(view({ versions: { plugin: "1.2.3", kata } })).split("\n").find(l => l.startsWith("versions"))!.slice(11);
-	expect(versions({ version: "0.22.1", meets: false })).toBe(`plugin 1.2.3 · kata 0.22.1 (below ${MINIMUM_VERSION})`);
-	expect(versions({ version: "dev", meets: undefined })).toBe("plugin 1.2.3 · kata dev (unproven)");
-	expect(versions({ version: undefined, meets: undefined })).toBe("plugin 1.2.3 · kata unproven (reports no version)");
+	expect(versions({ version: "0.22.1", meets: false })).toStartWith(`plugin 1.2.3 · kata 0.22.1 (below ${MINIMUM_VERSION})`);
+	expect(versions({ version: "dev", meets: undefined })).toStartWith("plugin 1.2.3 · kata dev (unproven)");
+	expect(versions({ version: undefined, meets: undefined })).toStartWith("plugin 1.2.3 · kata unproven (reports no version)");
 	expect(versions(undefined)).toBe("plugin 1.2.3 · kata unknown");
+});
+
+test("/kata status shows an OpenCode below its minimum, and only that host", () => {
+	const row = (versions: SessionView["versions"]) => statusText(view({ versions })).split("\n").find(l => l.startsWith("versions"))!.slice(11);
+	expect(row({ plugin: "1.2.3", kata: { version: "0.24.0", meets: true }, host: "opencode 2.1.0", hostBelow: "2.2.7" })).toBe("plugin 1.2.3 · kata 0.24.0 · opencode 2.1.0 (below 2.2.7)");
+	expect(row({ plugin: "1.2.3", kata: { version: "0.24.0", meets: true }, host: "opencode 2.4.5" })).toBe("plugin 1.2.3 · kata 0.24.0 · opencode 2.4.5");
+});
+
+test("/kata status names the fix beside each failing row and ends with the first one", () => {
+	const lines = (v: SessionView) => statusText(v).split("\n");
+	const row = (v: SessionView, label: string) => lines(v).find(l => l.startsWith(label))!;
+	const last = (v: SessionView) => lines(v).at(-1)!;
+	const setting = "kataExecutable or KATA_CLAUDE_EXECUTABLE";
+	const notRun = view({ scope: "down", outageKind: "notRun", outage: "kata list could not run: x", settings: { executable: "kata", executableSetting: setting, refGuard: true, liveInbox: false, debug: false } });
+	expect(row(notRun, "workspace")).toContain(setting);
+	expect(last(notRun)).toStartWith("Next: Install Kata");
+	const unreachable = view({ scope: "down", outageKind: "unreachable", outage: "daemon unreachable" });
+	expect(row(unreachable, "workspace")).toContain("kata doctor");
+	expect(last(unreachable)).toStartWith("Next: Run kata doctor");
+	const below = view({ versions: { plugin: "1.2.3", kata: { version: "0.22.1", meets: false } } });
+	expect(row(below, "versions")).toMatch(/upgrade/i);
+	expect(last(below)).toStartWith("Next: Upgrade");
+	expect(row(view({ versions: { plugin: "1.2.3", kata: { version: "dev", meets: undefined } } }), "versions")).toContain("Install a versioned release");
+	// No kind: no fix on the row; a healthy view keeps the doctor pointer.
+	expect(row(view({ scope: "down", outage: "x" }), "workspace")).not.toContain(" — ");
+	expect(last(view())).toBe("More: kata doctor");
+});
+
+test("a startup notice names the problem, its fix and the status pointer, and never the model's context", () => {
+	const setting = "KATA_PI_EXECUTABLE";
+	for (const [problem, parts] of [
+		[{ kind: "notRun", detail: "spawn kata ENOENT\nstack" }, ["cannot be started", "spawn kata ENOENT", `Install Kata ${MINIMUM_VERSION} or later`, setting]],
+		[{ kind: "unreachable", detail: "daemon down" }, ["Kata is unreachable (daemon down)", "kata doctor"]],
+		[{ kind: "below", version: "0.23.0" }, ["Kata 0.23.0 is below the minimum", "Upgrade Kata"]],
+		[{ kind: "unproven", version: "dev" }, ["Kata dev does not prove its release", "Install a versioned release"]],
+		[{ kind: "hook", hook: { kind: "none" }, harness: "claude" }, ["not set up for claude", "Run kata agent-hook install claude"]],
+		[{ kind: "hook", hook: { kind: "attention", scope: "user" }, harness: "claude" }, ["Turn on the plugin's contract option, or run kata agent-hook install claude"]],
+	] as const) {
+		const text = startupText(problem as StartupProblem, setting);
+		for (const part of parts) expect(text).toContain(part);
+		expect(text).toEndWith(STATUS_POINTER);
+		expect(text).not.toContain("\n");
+	}
 });
 
 test("/kata status says when Kata has not confirmed the actor", () => {

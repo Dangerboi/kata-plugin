@@ -609,6 +609,51 @@ test("pi keeps an unreachable Kata local and failures quiet with bounded hooks",
   } finally { held.release(); }
 });
 
+const missing = () => { throw Object.assign(new Error("spawn kata ENOENT"), { code: "ENOENT" }); };
+const tooOld = (args: string[]) => args[0] === "version" ? { code: 0, stdout: '{"kata_api_version":1,"version":"0.23.9"}', stderr: "" } : undefined;
+const warnings = (app: any) => app.notices.filter((n: any[]) => n[1] === "warning").map((n: any[]) => String(n[0]));
+const SETUP = /cannot be started|below the minimum|Kata is unreachable/;
+
+test("pi shows one startup notice with the fix when Kata cannot run, is too old or is unreachable", async () => {
+  const cannot = await host({ cwd: outside, before: missing }); await cannot.event("session_start", { reason: "startup" });
+  await eventually(async () => warnings(cannot).length, 1);
+  expect(warnings(cannot)[0]).toMatch(/cannot be started/);
+  expect(warnings(cannot)[0]).toContain("KATA_PI_EXECUTABLE");
+  expect(warnings(cannot)[0]).toEndWith("/kata status for more.");
+  const old = await host({ cwd: outside, before: tooOld }); await old.event("session_start", { reason: "startup" });
+  await eventually(async () => warnings(old).length, 1);
+  expect(warnings(old)[0]).toMatch(/below the minimum 0\.24\.0/);
+  expect(warnings(old)[0]).toContain("Upgrade Kata");
+  const unreachable = await host({ cwd: outside, before: down }); await unreachable.event("session_start", { reason: "startup" });
+  await eventually(async () => warnings(unreachable).length, 1);
+  expect(warnings(unreachable)[0]).toMatch(/Kata is unreachable/);
+  expect(warnings(unreachable)[0]).toContain("kata doctor");
+  // The first todo call after the notice does not repeat it.
+  await unreachable.init(["Local pi task"]);
+  expect(warnings(unreachable).filter((w: string) => /unreachable/.test(w))).toHaveLength(1);
+});
+
+test("pi shows no startup notice when Kata answers, for other session reasons, a child or a host with no UI", async () => {
+  const healthy = await host({ cwd: outside }); await healthy.event("session_start", { reason: "startup" });
+  await eventually(async () => healthy.calls.some(a => a[0] === "list"), true);
+  await Bun.sleep(50);
+  for (const reason of ["reload", "new", "resume", "fork"]) {
+    const app = await host({ cwd: outside, before: missing }); await app.event("session_start", { reason });
+    await Bun.sleep(50);
+    expect(warnings(app).filter((w: string) => SETUP.test(w)), reason).toEqual([]);
+  }
+  const headless = await host({ cwd: outside, before: missing, hasUI: false }); await headless.event("session_start", { reason: "startup" });
+  await Bun.sleep(50);
+  expect(headless.notices).toEqual([]);
+  const lead = await host({ cwd: outside }); await lead.event("session_start", { reason: "startup" });
+  asChild();
+  const child = await host({ cwd: outside, before: missing }); await child.event("session_start", { reason: "startup" });
+  await Bun.sleep(50);
+  expect(warnings(child).filter((w: string) => SETUP.test(w))).toEqual([]);
+  expect(healthy.notices.filter((n: any[]) => SETUP.test(String(n[0])))).toEqual([]);
+  delete process.env.KATA_PI_PARENT;
+});
+
 test("a task completed in a local plan with a short message and evidence is replayed as a close with the extended text", async () => {
   const dir = path.join(scratch, "pi-short-replay"); mkdirSync(dir); execFileSync("git", ["init", "-q"], { cwd: dir }); execFileSync("git", ["remote", "add", "origin", "https://github.com/someone/pi-short-replay.git"], { cwd: dir });
   let offline = true;

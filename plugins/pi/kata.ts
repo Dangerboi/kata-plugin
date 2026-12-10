@@ -425,6 +425,8 @@ export default async function piKata(pi: ExtensionAPI) {
 			instanceEnv.set("KATA_INBOX_USER", undefined);
 			next = await core.session.start(ctx, { forked }) as Lead;
 		}
+		// One notice per process, from the startup of an interactive main session; detached, so the start is not delayed.
+		if (role.kind === "main" && ctx.hasUI && event?.reason === "startup") void core.session.startupNotice(ctx).catch(debug);
 		const parent = childParent();
 		if (parent?.provider && parent.model) {
 			const inherit = inheritsModel(process.argv);

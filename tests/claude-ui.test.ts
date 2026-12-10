@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import path from "node:path";
+import { LIMITS } from "../core/limits";
 import { webUrl } from "../core/model";
+import { STATUS_POINTER } from "../core/session-status";
+import { daemonUnavailable } from "./kata-errors";
 import { claudeKata, pausedClock, PROJECT, type ClaudeHost } from "./claude-fixture";
 import { assignmentOf, EVIDENCE, eventually, finishes, holdKata, MESSAGE, until } from "./kata-fixture";
 
@@ -17,6 +20,8 @@ const { host, issue, deleteIssue, sessionParents, show, binary, author, kata, sc
 function engineUi(h: ClaudeHost) {
 	const held = new Map<string, unknown>();
 	const toasts: string[] = [];
+	// The startup notice (it ends with the status pointer) is kept apart from the toasts a test counts.
+	const notices: string[] = [];
 	const commands: any[] = [];
 	const engine = { latencyMs: 0, holdPlan: undefined as Promise<void> | undefined };
 	const key = (ref: any) => (ref.id === undefined ? ref.key : `${ref.key}#${ref.id}`);
@@ -37,7 +42,7 @@ function engineUi(h: ClaudeHost) {
 	};
 	h.$.ui = {
 		toast: (text: string) => {
-			toasts.push(text);
+			(text.endsWith(STATUS_POINTER) ? notices : toasts).push(text);
 		},
 		resolve: () => ({ Box: "Box", Text: "Text", Progress: "Progress", Link: "Link" })
 	};
@@ -46,7 +51,7 @@ function engineUi(h: ClaudeHost) {
 			commands.push(spec);
 		}
 	};
-	return { toasts, commands, engine, held };
+	return { toasts, notices, commands, engine, held };
 }
 
 const ENGINE_ROW = { engineRow: true };
@@ -497,13 +502,73 @@ test("a slow Kata adds no rows and holds typing for 400 ms at most; the list sho
 	expect((await rows(h, "#slow")).map(r => r.description)).toEqual(["Slow board ticket"]);
 });
 
-test("with no Kata a todo call shows the person an unreachable notice and is not an error", async () => {
+const reply = (stdout: string, exitCode = 0, stderr = "") => ({ exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false });
+
+test("with no Kata the session start shows one notice naming the fix, and a todo call adds no second one", async () => {
 	const h = host({ options: LOCAL });
 	const ui = engineUi(h);
 	await h.start();
+	expect(ui.notices).toHaveLength(1);
+	expect(ui.notices[0]).toMatch(/cannot be started/);
+	expect(ui.notices[0]).toContain("kataExecutable or KATA_CLAUDE_EXECUTABLE");
 	const init = await h.todo({ op: "init", items: ["Offline task"] });
 	expect(init.isError, init.result).toBeUndefined();
-	expect(ui.toasts.some(t => /unreachable/i.test(t))).toBe(true);
+	expect(ui.notices).toHaveLength(1);
+	expect(ui.toasts.filter(t => /unreachable/i.test(t))).toEqual([]);
+	const status = (await h.fire("command.run", { command: "kata", args: "", origin: { kind: "composer" } })).text as string;
+	expect(status).toMatch(/workspace .*\(Kata unavailable: .*\) — Install Kata \S+ or later, or set kataExecutable or KATA_CLAUDE_EXECUTABLE/);
+	expect(status).toMatch(/\nNext: Install Kata/);
+});
+
+test("a Kata below the minimum, and a daemon that is down, each show one notice with their fix", async () => {
+	const old = host({ before: async argv => argv[1] === "version" ? reply('{"kata_api_version":1,"version":"0.23.9"}') : undefined });
+	const oldUi = engineUi(old);
+	await old.start();
+	expect(oldUi.notices).toHaveLength(1);
+	expect(oldUi.notices[0]).toContain("is below the minimum");
+	expect(oldUi.notices[0]).toContain("Upgrade Kata");
+	const down = host({ before: async argv => argv[1] === "list" ? reply("", 7, daemonUnavailable().stderr) : undefined });
+	const downUi = engineUi(down);
+	await down.start();
+	expect(downUi.notices).toHaveLength(1);
+	expect(downUi.notices[0]).toMatch(/Kata is unreachable/);
+	expect(downUi.notices[0]).toContain("kata doctor");
+});
+
+test("with the contract option off and no Kata hook the session start says so once; with the hook, or the option on, it says nothing", async () => {
+	const missing = host({ env: { HOME: await homeWith(false) }, options: { kataExecutable: binary } });
+	const missingUi = engineUi(missing);
+	await missing.start();
+	expect(missingUi.notices).toHaveLength(1);
+	expect(missingUi.notices[0]).toContain("not set up for claude");
+	expect(missingUi.notices[0]).toContain("kata agent-hook install claude");
+	for (const options of [{ kataExecutable: binary }, { kataExecutable: binary, contract: true }]) {
+		const h = host({ env: { HOME: await homeWith(true) }, options });
+		const ui = engineUi(h);
+		await h.start();
+		expect(ui.notices, JSON.stringify(options)).toEqual([]);
+	}
+});
+
+test("a session.load and a subagent never show the startup notice", async () => {
+	const h = host({ options: LOCAL });
+	const ui = engineUi(h);
+	await h.start();
+	expect(ui.notices).toHaveLength(1);
+	await h.fire("session.load", { id: undefined, messages: [] });
+	await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-card");
+	expect(ui.notices).toHaveLength(1);
+});
+
+test("a held Kata does not hold the session start past its bound", async () => {
+	const slow = holdKata(argv => argv.includes("list"));
+	const h = host({ env: { HOME: await homeWith(true) }, options: { kataExecutable: binary }, before: slow.before });
+	const ui = engineUi(h);
+	const started = Date.now();
+	await h.start();
+	expect(Date.now() - started).toBeLessThan(LIMITS.sessionReadyMs + 2000);
+	slow.release();
+	expect(ui.notices).toEqual([]);
 });
 
 test("a subagent's todo call leaves no card, and the lead's cards stay", async () => {

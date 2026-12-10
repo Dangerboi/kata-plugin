@@ -28,15 +28,18 @@ export const isKataCode = (error: unknown, code: string) => error instanceof Kat
 
 const MINIMUM = [0, 24, 0];
 export const MINIMUM_VERSION = MINIMUM.join(".");
+// The one fix each refusal of an unusable release names; `/kata status` and the startup notice repeat it.
+export const FIX_UPGRADE = "Upgrade Kata and retry.";
+export const FIX_INSTALL = "Install a versioned release (Homebrew, release archive or kata update), or build from a tagged clone with make install.";
 
 // Whether a reported Kata version is at least MINIMUM; undefined when it names no release (`dev`, a commit hash).
 // `make install` reports git describe (`v0.24.0-4-gabc1234`, `-dirty`): a build after a tag has that tag's release.
 // A prerelease precedes its release, so 0.24.0-rc.1 is too old and 0.25.0-rc.1 is not.
-export function meetsMinimum(version: string): boolean | undefined {
+export function meetsMinimum(version: string, minimum: string = MINIMUM_VERSION): boolean | undefined {
 	const release = version.replace(/^(v?\d+\.\d+\.\d+)-(?:\d+-g[0-9a-f]{4,}(?:-dirty)?|dirty)$/, "$1");
 	const match = /^v?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.exec(release);
 	if (!match) return undefined;
-	const order = MINIMUM.map((least, i) => Number(match[i + 1]) - least).find(diff => diff !== 0) ?? 0;
+	const order = minimum.split(".").map(Number).map((least, i) => Number(match[i + 1]) - least).find(diff => diff !== 0) ?? 0;
 	return order > 0 || (order === 0 && !match[4]);
 }
 
@@ -184,10 +187,10 @@ export function createKata(env: {
 			release = { version: typeof version === "string" ? version : undefined, meets };
 			const minimum = MINIMUM.join(".");
 			if (meets === undefined) {
-				throw new KataError(`kata-plugin requires Kata >=${minimum}, but this Kata reports version ${JSON.stringify(version ?? "unknown")}, which does not prove its release. Install a versioned release (Homebrew, release archive or kata update), or build from a tagged clone with make install.`, { exit: 1, code: "unsupported_version" });
+				throw new KataError(`kata-plugin requires Kata >=${minimum}, but this Kata reports version ${JSON.stringify(version ?? "unknown")}, which does not prove its release. ${FIX_INSTALL}`, { exit: 1, code: "unsupported_version" });
 			}
 			if (!meets) {
-				throw new KataError(`kata-plugin requires Kata >=${minimum} (found ${version}). Upgrade Kata and retry.`, { exit: 1, code: "unsupported_version" });
+				throw new KataError(`kata-plugin requires Kata >=${minimum} (found ${version}). ${FIX_UPGRADE}`, { exit: 1, code: "unsupported_version" });
 			}
 		})().catch(error => { compatible = undefined; throw error; }));
 		return invoke(job, args, cwd, options);

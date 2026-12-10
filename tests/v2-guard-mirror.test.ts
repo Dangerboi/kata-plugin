@@ -744,6 +744,32 @@ test("on an omp older than 19.3.0 the plugin says once per session that it canno
   expect(current.notices.filter(n => /cannot refuse/.test(String(n[0])))).toEqual([]);
 });
 
+test("omp shows one startup notice with the fix when Kata cannot run, is too old or is unreachable, and says nothing when Kata answers", async () => {
+  const missing = () => { throw Object.assign(new Error("spawn kata ENOENT"), { code: "ENOENT" }); };
+  const tooOld = (args: string[]) => args[0] === "version" ? { code: 0, stdout: '{"kata_api_version":1,"version":"0.23.9"}', stderr: "" } : undefined;
+  const warned = (app: { notices: any[][] }) => app.notices.filter(n => n[1] === "warning").map(n => String(n[0]));
+  for (const [before, expected, fix] of [[missing, /cannot be started/, "KATA_OMP_EXECUTABLE"], [tooOld, /below the minimum 0\.24\.0/, "Upgrade Kata"], [down, /Kata is unreachable/, "kata doctor"]] as const) {
+    const app = host({ before, sid: `v2-notice-${unique()}` });
+    await app.event("session_start");
+    await eventually(async () => warned(app).length, 1);
+    expect(warned(app)[0]).toMatch(expected);
+    expect(warned(app)[0]).toContain(fix);
+    expect(warned(app)[0]).toEndWith("/kata status for more.");
+  }
+  const healthy = host({ sid: `v2-notice-${unique()}` });
+  await healthy.event("session_start");
+  await healthy.event("before_agent_start", { systemPrompt: [] });
+  expect(warned(healthy)).toEqual([]);
+});
+
+test("an old omp's notice is still shown when Kata is healthy, and beside a Kata problem", async () => {
+  const old = host({ ompVersion: "19.2.1", before: down, sid: `v2-old-down-${unique()}` });
+  await old.event("session_start");
+  await old.event("before_agent_start", { systemPrompt: [] });
+  await eventually(async () => old.notices.some(n => /Kata is unreachable/.test(String(n[0]))), true);
+  expect(old.notices.filter(n => /cannot refuse your todo calls/.test(String(n[0])))).toHaveLength(1);
+});
+
 const textOf = (result: { content: { text: string }[] }) => result.content.map(c => c.text).join("\n");
 // The Kata lines of a result: the plan section it carries names every task's ref.
 const kataLines = (text: string) => text.split("\n").filter(line => line.startsWith("Kata:")).join("\n");

@@ -63,12 +63,19 @@ async function readStatus(read: (args: string[]) => Promise<string>, harness: st
 	return { json: { ...json, harnesses: Array.isArray(json?.harnesses) ? json.harnesses : [] } };
 }
 
+/** The fix for a hook read that does not supply what the plugin leaves to it; undefined when nothing is missing or unknown. */
+export function hookFix(hook: AgentHook, harness: string): string | undefined {
+	const install = `kata agent-hook install ${harness}`;
+	if (hook.kind === "attention") return harness === "claude" ? `turn on the plugin's contract option, or run ${install}` : `run ${install}`;
+	return hook.kind === "none" ? `run ${install}` : undefined;
+}
+
 /**
  * What `/kata status` shows for what Kata's hook supplies (the contract, the inbox or session attention). The fix it names is
  * `kata agent-hook install`, never `kata agent setup`, which keeps a recorded `contract = false` and so would not add the contract.
  */
 export function hookText(hook: AgentHook, harness: string): string {
-	const install = `kata agent-hook install ${harness}`;
-	if (hook.kind === "attention") return `attention only (${hook.scope}) — ${harness === "claude" ? `turn on the plugin's contract option, or run ${install}` : `run ${install}`}`;
-	return hook.kind === "hook" ? `kata hook (${hook.scope})` : hook.kind === "loaded" ? "kata adapter (loaded)" : hook.kind === "none" ? `none — run ${install}` : `unknown — ${hook.reason}`;
+	const fix = hookFix(hook, harness);
+	if (hook.kind === "attention") return `attention only (${hook.scope}) — ${fix}`;
+	return hook.kind === "hook" ? `kata hook (${hook.scope})` : hook.kind === "loaded" ? "kata adapter (loaded)" : hook.kind === "none" ? `none — ${fix}` : `unknown — ${hook.reason}`;
 }

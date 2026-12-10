@@ -288,12 +288,14 @@ var isUnusable = (error) => error instanceof KataError && error.unusable;
 var isKataCode = (error, code) => error instanceof KataError && error.code === code;
 var MINIMUM = [0, 24, 0];
 var MINIMUM_VERSION = MINIMUM.join(".");
-function meetsMinimum(version) {
+var FIX_UPGRADE = "Upgrade Kata and retry.";
+var FIX_INSTALL = "Install a versioned release (Homebrew, release archive or kata update), or build from a tagged clone with make install.";
+function meetsMinimum(version, minimum = MINIMUM_VERSION) {
   const release = version.replace(/^(v?\d+\.\d+\.\d+)-(?:\d+-g[0-9a-f]{4,}(?:-dirty)?|dirty)$/, "$1");
   const match = /^v?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.exec(release);
   if (!match)
     return;
-  const order = MINIMUM.map((least, i) => Number(match[i + 1]) - least).find((diff) => diff !== 0) ?? 0;
+  const order = minimum.split(".").map(Number).map((least, i) => Number(match[i + 1]) - least).find((diff) => diff !== 0) ?? 0;
   return order > 0 || order === 0 && !match[4];
 }
 var READS = new Set(["show", "list", "status", "version", "agent-contract-hook", "inbox", "events", "audit", "whoami"]);
@@ -399,10 +401,10 @@ function createKata(env) {
       release = { version: typeof version === "string" ? version : undefined, meets };
       const minimum = MINIMUM.join(".");
       if (meets === undefined) {
-        throw new KataError(`kata-plugin requires Kata >=${minimum}, but this Kata reports version ${JSON.stringify(version ?? "unknown")}, which does not prove its release. Install a versioned release (Homebrew, release archive or kata update), or build from a tagged clone with make install.`, { exit: 1, code: "unsupported_version" });
+        throw new KataError(`kata-plugin requires Kata >=${minimum}, but this Kata reports version ${JSON.stringify(version ?? "unknown")}, which does not prove its release. ${FIX_INSTALL}`, { exit: 1, code: "unsupported_version" });
       }
       if (!meets) {
-        throw new KataError(`kata-plugin requires Kata >=${minimum} (found ${version}). Upgrade Kata and retry.`, { exit: 1, code: "unsupported_version" });
+        throw new KataError(`kata-plugin requires Kata >=${minimum} (found ${version}). ${FIX_UPGRADE}`, { exit: 1, code: "unsupported_version" });
       }
     })().catch((error) => {
       compatible = undefined;
@@ -6618,17 +6620,37 @@ async function readStatus(read, harness, extra = []) {
   }
   return { json: { ...json, harnesses: Array.isArray(json?.harnesses) ? json.harnesses : [] } };
 }
-function hookText(hook, harness) {
+function hookFix(hook, harness) {
   const install = `kata agent-hook install ${harness}`;
   if (hook.kind === "attention")
-    return `attention only (${hook.scope}) — ${harness === "claude" ? `turn on the plugin's contract option, or run ${install}` : `run ${install}`}`;
-  return hook.kind === "hook" ? `kata hook (${hook.scope})` : hook.kind === "loaded" ? "kata adapter (loaded)" : hook.kind === "none" ? `none — run ${install}` : `unknown — ${hook.reason}`;
+    return harness === "claude" ? `turn on the plugin's contract option, or run ${install}` : `run ${install}`;
+  return hook.kind === "none" ? `run ${install}` : undefined;
+}
+function hookText(hook, harness) {
+  const fix = hookFix(hook, harness);
+  if (hook.kind === "attention")
+    return `attention only (${hook.scope}) — ${fix}`;
+  return hook.kind === "hook" ? `kata hook (${hook.scope})` : hook.kind === "loaded" ? "kata adapter (loaded)" : hook.kind === "none" ? `none — ${fix}` : `unknown — ${hook.reason}`;
 }
 
 // core/session-status.ts
+function fixFor(fault, setting) {
+  return fault === "notRun" ? `Install Kata ${MINIMUM_VERSION} or later, or set ${setting} to its path.` : fault === "unreachable" ? "Run kata doctor to see why." : fault === "below" ? FIX_UPGRADE : FIX_INSTALL;
+}
 var supplies = (hook) => !hook || hook.kind === "hook" || hook.kind === "loaded";
 var KATA_SUBCOMMANDS = ["status", "inbox"];
 var USAGE = `Usage: /kata [${KATA_SUBCOMMANDS.join("|")}]`;
+var firstLine = (text) => text.split(`
+`)[0].trim();
+var STATUS_POINTER = "/kata status for more.";
+var hookNotice = ({ hook, harness }) => {
+  const fix = hookFix(hook, harness) ?? `run kata agent-hook install ${harness}`;
+  return `Kata's contract hook is not set up for ${harness}, so the model gets no Kata contract. ${fix.charAt(0).toUpperCase()}${fix.slice(1)}.`;
+};
+function startupText(problem, setting) {
+  const what = problem.kind === "notRun" || problem.kind === "unreachable" ? `${problem.kind === "notRun" ? "Kata cannot be started" : "Kata is unreachable"} (${firstLine(problem.detail)}). ${fixFor(problem.kind, setting)}` : problem.kind === "below" ? `Kata ${problem.version ? `${problem.version} is` : "is"} below the minimum ${MINIMUM_VERSION}. ${fixFor("below", setting)}` : problem.kind === "unproven" ? `Kata ${problem.version ?? "(no version)"} does not prove its release (minimum ${MINIMUM_VERSION}). ${fixFor("unproven", setting)}` : hookNotice(problem);
+  return `${what} ${STATUS_POINTER}`;
+}
 
 // core/kata-core.ts
 var PROMPT_TAGS = { contract: "kata_contract", inbox: "kata_inbox", assignment: "kata_binding", todo: "kata_todo" };
@@ -6921,6 +6943,11 @@ class UnresolvedItem extends Error {
   }
 }
 var DENIED_CLAIM = /already_claimed|not_found/;
+var kataErrorOf = (error) => error instanceof KataError ? error : error instanceof Error && error.cause !== undefined ? kataErrorOf(error.cause) : undefined;
+var outageKindOf = (error) => {
+  const k = kataErrorOf(error);
+  return k?.info.notRun && k.code !== "abandoned" ? "notRun" : "unreachable";
+};
 var outageOf = (error) => isUnusable(error) || error instanceof Error && error.cause !== undefined && outageOf(error.cause);
 var mapOf = (value) => new Map(Object.entries(typeof value === "object" && value ? value : {}));
 var savedNative = (memory, withLeaf = false) => {
@@ -6987,6 +7014,7 @@ function buildCore(host, options, newSession, signals) {
   let state = newSessionState(path.resolve(platform.cwd()));
   let queue = Promise.resolve();
   let warnedFor;
+  let startupChecked = false;
   let currentId;
   const citedNow = new Map;
   let callTickets = [];
@@ -7615,6 +7643,7 @@ ${task.content}` : task.ref || task.content;
   function wentDown(error) {
     state.scope = "down";
     state.outage = messageOf(error);
+    state.outageKind = outageKindOf(error);
     debug(error);
   }
   function candidate(cwd) {
@@ -11428,6 +11457,25 @@ ${advice.appendFirst}`);
     const hook = await agentHook(ctx, harness);
     return adapterLoaded && hook.kind !== "hook" ? { kind: "loaded" } : hook;
   }
+  const executableSetting = () => options.executableSetting ?? options.executableVars.join(" or ");
+  async function startupProblem(cwd) {
+    if (state.scope === "workspace" || state.scope === "unbound" || state.scope === "bound")
+      return;
+    try {
+      await kata.run(NO_JOB, ["list", "--limit", "1"], cwd, { timeout: LIMITS.probeMs });
+      return;
+    } catch (error) {
+      if (isUnusable(error))
+        return { kind: outageKindOf(error), detail: messageOf(error) };
+      if (isKataCode(error, "unsupported_version")) {
+        const { version, meets } = kata.release() ?? {};
+        return { kind: meets === false ? "below" : "unproven", version };
+      }
+      if (!isKataCode(error, "project_not_initialized"))
+        debug(error);
+      return;
+    }
+  }
   async function sessionView(ctx, opts = {}) {
     await pingKata(ctx.cwd);
     const parent = state.plan.parent, down = state.scope === "down";
@@ -11455,10 +11503,11 @@ ${advice.appendFirst}`);
       attention: opts.attention ? attention.enabled && !attention.hookOwnsRef ? "plugin" : attentionHook : undefined,
       attentionSplit: opts.attention && attention.enabled && attention.hookOwnsRef,
       hookHarness: opts.harness,
-      versions: { plugin: opts.plugin, kata: release, host: opts.host },
+      versions: { plugin: opts.plugin, kata: release, host: opts.host, ...opts.hostBelow ? { hostBelow: opts.hostBelow } : {} },
       workspace: path.resolve(ctx.cwd),
       scope: state.scope,
       outage: state.outage,
+      outageKind: state.scope === "down" ? state.outageKind : undefined,
       project: parent ? projectOf(parent) : candidate(ctx.cwd).project ?? await workspaceProject(ctx.cwd),
       actor: identity.who,
       actorError: identity.error,
@@ -11470,7 +11519,7 @@ ${advice.appendFirst}`);
       contract: opts.context === false ? "off" : contract ? new TextEncoder().encode(contract).length : "not-fetched",
       contractError: opts.context === false || contract ? undefined : reads?.contractError,
       contractSource: opts.context === false ? undefined : contractSource,
-      settings: { executable: options.executable, refGuard: refGuardOn(), liveInbox: !!host.liveInbox, debug: !!debugFileOf(options.debugFile), contractSource, ...options.settingsReport?.() }
+      settings: { executable: options.executable, executableSetting: executableSetting(), refGuard: refGuardOn(), liveInbox: !!host.liveInbox, debug: !!debugFileOf(options.debugFile), contractSource, ...options.settingsReport?.() }
     };
   }
   const completion = createTicketCompletion(kata, () => ({ session: currentId, cwd: workingDir(), defaultProject: setting("KATA_DEFAULT_PROJECT") }), debug, platform);
@@ -11479,6 +11528,26 @@ ${advice.appendFirst}`);
     session: {
       refreshPlan: (ctx) => reloadPlan(ctx, "always") ?? Promise.resolve(false),
       view: sessionView,
+      async startupNotice(ctx, opts = {}) {
+        if (!main(ctx) || startupChecked)
+          return;
+        startupChecked = true;
+        const id = sessionIdOf(ctx) ?? "";
+        const [problem, hooks] = await Promise.all([startupProblem(ctx.cwd), opts.hook ? agentHooks(ctx, opts.hook) : undefined]);
+        if (opts.live && !opts.live())
+          return;
+        const found = problem ?? (opts.hook && hooks && (hooks.contract.kind === "none" || hooks.contract.kind === "attention") ? { kind: "hook", hook: hooks.contract, harness: opts.hook } : undefined);
+        if (!found)
+          return;
+        const text = startupText(found, executableSetting());
+        if (found.kind === "notRun" || found.kind === "unreachable") {
+          if (warnedFor === id)
+            return text;
+          warnedFor = id;
+        }
+        uiOf(ctx)?.notify?.(text, "warning");
+        return text;
+      },
       inbox: sessionInbox,
       agentHook,
       agentHooks,

@@ -8,6 +8,7 @@ import { register } from "../plugins/claude-code/hooks/register";
 import { PLUGIN } from "../plugins/claude-code/hooks/plan";
 import { reset, runtime } from "../plugins/claude-code/hooks/lead";
 import { decideNow } from "../plugins/claude-code/hooks/delegates";
+import { STATUS_POINTER } from "../core/session-status";
 
 export const PROJECT = "claudetest";
 
@@ -119,6 +120,8 @@ function claudeHost(options: {
 	// What `$.session.messages` answers: a test sets the newest rows; `$.ui` records its toasts and invalidations.
 	const thread: any[] = [];
 	const toasts: string[] = [];
+	// The startup notice (it ends with the status pointer) is kept apart, so a test counting its own toasts is not told of Kata's setup.
+	const notices: string[] = [];
 	const invalidated: string[] = [];
 	const rules = options.rules ?? (() => ({ decision: "ask" as const }));
 	const $: any = {
@@ -148,7 +151,7 @@ function claudeHost(options: {
 			}
 		},
 		ui: {
-			toast: (text: string) => void toasts.push(text),
+			toast: (text: string) => void (text.endsWith(STATUS_POINTER) ? notices : toasts).push(text),
 			invalidate: (event: string) => void invalidated.push(event)
 		},
 		prompt: {
@@ -373,6 +376,7 @@ function claudeHost(options: {
 		hooks,
 		thread,
 		toasts,
+		notices,
 		invalidated,
 		spawned,
 		submitted,

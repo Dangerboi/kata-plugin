@@ -517,7 +517,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		return update;
 	}, { skip: event => event.reason === "revive" });
 
-	async function begin(ctx: any) {
+	async function begin(ctx: any, startup = false) {
 		if (main(ctx)) { cards.clear(); replay.forget(ctx); }
 		await reload(ctx);
 		if (!main(ctx)) { await core.session.start(ctx, { after: nextUseOf(ctx) }); return; }
@@ -528,11 +528,13 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		exportTranscriptSession(NAMESPACE, sessionId(ctx));
 		const backend = await kataBackend();
 		await core.session.start(ctx);
+		// Detached: the start is not delayed; omp's own notices below stay as they are.
+		if (startup) void core.session.startupNotice(ctx).catch(debug);
 		offNotice(ctx, backend);
 		oldNotice(ctx, backend);
 	}
 
-	on("session_start", (_event, ctx) => begin(ctx));
+	on("session_start", (_event, ctx) => begin(ctx, true));
 	// The audit of the session a switch leaves, until it has ended: `begin` waits for it, so the new session's settings, records and transcript
 	// never replace the leaving session's while one of its Kata calls is still to run.
 	let leaving: Promise<void> | undefined;

@@ -26,7 +26,7 @@ import { expandHome, findKataToml, projectOfToml, readKataToml } from "./kata-to
 import { closeCommand, nativeTodoRules, TODO_ADVICE, NATIVE_WORDING, RULES, TODO_PARAMS, TODO_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, unboundClaimLine, REFS_PENDING, itemRow, reminderRefs, wontfixCommand, citedLine, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, workFolderLine, delegateFolderLine, waitEndedLine, workflowUnreadableLine, workflowUntrackedLine, heldStuckLine, heldStuckNote, type ClaimWhy, type ToolAdvice, type ToolWording, type TodoNotice } from "./wording";
 import { forkSourceOf, sessionIdOf as sid, type HostContext, type SavedEntry } from "./host-types";
 import { hookText, readAgentHooks, type AgentHook, type AgentHooks } from "./agent-hook";
-import { supplies, type InboxView, type SessionView, type ViewOptions } from "./session-status";
+import { startupText, supplies, type InboxView, type Outage, type SessionView, type StartupProblem, type ViewOptions } from "./session-status";
 
 // Canonical shared source. scripts/vendor-core.ts copies it, and the core modules it imports, into each self-contained
 // plugin; host adapters own their event/schema/identity APIs.
@@ -64,6 +64,8 @@ interface CoreOptions {
 	executable: string;
 	// Environment variable names (without $) a shell command may use for the executable.
 	executableVars: readonly string[];
+	// The host's name for its executable setting, as the fix names it; absent: the variable names joined with " or ".
+	executableSetting?: string;
 	debugFile?: string;
 	explicitRef?(): string | undefined;
 	// The harness name Kata's `agent-hook attention-native` is told when the main session starts and ends (the omp adapter has none of its own; pi's is closest). Absent: no attention hook.
@@ -450,6 +452,9 @@ class UnresolvedItem extends Error {
 type MirrorFailure = { error: unknown; outage: boolean; task?: { content: string; ref?: string }; removed?: "task" | "ticket"; status?: true; landed?: "start" | "label"; again?: true };
 // What Kata's output says of a claim it refused.
 const DENIED_CLAIM = /already_claimed|not_found/;
+const kataErrorOf = (error: unknown): KataError | undefined => error instanceof KataError ? error : error instanceof Error && error.cause !== undefined ? kataErrorOf(error.cause) : undefined;
+// Kata never started (missing executable) is a setup problem; an abandoned call and everything else unusable is Kata not answering.
+const outageKindOf = (error: unknown): Outage => { const k = kataErrorOf(error); return k?.info.notRun && k.code !== "abandoned" ? "notRun" : "unreachable"; };
 const outageOf = (error: unknown): boolean => isUnusable(error) || (error instanceof Error && error.cause !== undefined && outageOf(error.cause));
 const mapOf = <T>(value: unknown) => new Map<string, T>(Object.entries(typeof value === "object" && value ? value as Record<string, T> : {}));
 type NativeMemory = {
@@ -499,6 +504,7 @@ type SessionState = {
 	scope: "unknown" | "workspace" | "unbound" | "bound" | "down";
 	refusal?: Record<string, unknown>;
 	outage: string;
+	outageKind?: Outage;
 	lastSnapshot?: string;
 	// The record each of the lead's finished entries on the branch holds, by delegate (see `persist`). Read from the branch at each bind.
 	finished: Map<string, string>;
@@ -575,6 +581,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	let state = newSessionState(path.resolve(platform.cwd()));
 	let queue: Promise<unknown> = Promise.resolve();
 	let warnedFor: string | undefined;
+	let startupChecked = false;
 	let currentId: string | undefined;
 	// Plan items made since the last result whose text cites a ticket: the next result tells them in one line (see `leadLines`).
 	const citedNow = new Map<string, { item: string; cited: string; ref: string }>();
@@ -1160,7 +1167,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		return done;
 	}
 	function wentDown(error: unknown) {
-		state.scope = "down"; state.outage = messageOf(error); debug(error);
+		state.scope = "down"; state.outage = messageOf(error); state.outageKind = outageKindOf(error); debug(error);
 	}
 
 	function candidate(cwd: string): { project?: string; label?: string; register?: boolean } {
@@ -4657,6 +4664,20 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		return adapterLoaded && hook.kind !== "hook" ? { kind: "loaded" } : hook;
 	}
 
+	const executableSetting = () => options.executableSetting ?? options.executableVars.join(" or ");
+
+	// Kata's answer to the first call of a session, classified; undefined when it answers (or answers for a folder with no project).
+	async function startupProblem(cwd: string): Promise<StartupProblem | undefined> {
+		if (state.scope === "workspace" || state.scope === "unbound" || state.scope === "bound") return undefined;
+		try { await kata.run(NO_JOB, ["list", "--limit", "1"], cwd, { timeout: LIMITS.probeMs }); return undefined; }
+		catch (error) {
+			if (isUnusable(error)) return { kind: outageKindOf(error), detail: messageOf(error) };
+			if (isKataCode(error, "unsupported_version")) { const { version, meets } = kata.release() ?? {}; return { kind: meets === false ? "below" : "unproven", version }; }
+			if (!isKataCode(error, "project_not_initialized")) debug(error);
+			return undefined;
+		}
+	}
+
 	async function sessionView(ctx: HostContext, opts: ViewOptions = {}): Promise<SessionView> {
 		await pingKata(ctx.cwd);
 		// Read once, before the awaits: the actor and the project describe the same plan.
@@ -4676,12 +4697,12 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			if (opts.context === false || opts.nativeInbox) hook = opts.adapterLoaded && read.contract.kind !== "hook" ? { kind: "loaded" } : read.contract;
 		} else if (opts.harness && (opts.context === false || opts.nativeInbox)) hook = await suppliedBy(ctx, opts.harness, opts.adapterLoaded);
 		const release = kata.release();
-		return { hook, attention: opts.attention ? attention.enabled && !attention.hookOwnsRef ? "plugin" : attentionHook : undefined, attentionSplit: opts.attention && attention.enabled && attention.hookOwnsRef, hookHarness: opts.harness, versions: { plugin: opts.plugin, kata: release, host: opts.host },
-			workspace: path.resolve(ctx.cwd), scope: state.scope, outage: state.outage, project: parent ? projectOf(parent) : candidate(ctx.cwd).project ?? await workspaceProject(ctx.cwd),
+		return { hook, attention: opts.attention ? attention.enabled && !attention.hookOwnsRef ? "plugin" : attentionHook : undefined, attentionSplit: opts.attention && attention.enabled && attention.hookOwnsRef, hookHarness: opts.harness, versions: { plugin: opts.plugin, kata: release, host: opts.host, ...opts.hostBelow ? { hostBelow: opts.hostBelow } : {} },
+			workspace: path.resolve(ctx.cwd), scope: state.scope, outage: state.outage, outageKind: state.scope === "down" ? state.outageKind : undefined, project: parent ? projectOf(parent) : candidate(ctx.cwd).project ?? await workspaceProject(ctx.cwd),
 			actor: identity.who, actorError: identity.error, actorLocal: identity.who !== undefined && actorConfirmed.get(currentId) !== identity.who, teammate: ownTeammate(), inbox, refs: candidateRefs(), counts: read?.counts,
 			contract: opts.context === false ? "off" : contract ? new TextEncoder().encode(contract).length : "not-fetched",
 			contractError: opts.context === false || contract ? undefined : reads?.contractError, contractSource: opts.context === false ? undefined : contractSource,
-			settings: { executable: options.executable, refGuard: refGuardOn(), liveInbox: !!host.liveInbox, debug: !!debugFileOf(options.debugFile), contractSource, ...options.settingsReport?.() } };
+			settings: { executable: options.executable, executableSetting: executableSetting(), refGuard: refGuardOn(), liveInbox: !!host.liveInbox, debug: !!debugFileOf(options.debugFile), contractSource, ...options.settingsReport?.() } };
 	}
 
 	const completion = createTicketCompletion(kata, () => ({ session: currentId, cwd: workingDir(), defaultProject: setting("KATA_DEFAULT_PROJECT") }), debug, platform);
@@ -4691,6 +4712,23 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		session: {
 			refreshPlan: (ctx: HostContext) => reloadPlan(ctx, "always") ?? Promise.resolve(false),
 			view: sessionView,
+			// One check, at the first main session's start, of whether Kata can serve it; shows the notice through the host's UI (a warning) and resolves to its text.
+			// Undefined: Kata answers, a delegate's context, or this core already checked. Never rejects for a Kata failure.
+			// `hook`: also read Kata's agent hook for this harness and report a contract it does not supply. `live`: false once the host can no longer
+			// run Kata calls for this start (Claude Code: its hook returned); a later answer is dropped.
+			async startupNotice(ctx: HostContext, opts: { hook?: string; live?: () => boolean } = {}): Promise<string | undefined> {
+				if (!main(ctx) || startupChecked) return undefined;
+				startupChecked = true;
+				const id = sid(ctx) ?? "";
+				const [problem, hooks] = await Promise.all([startupProblem(ctx.cwd), opts.hook ? agentHooks(ctx, opts.hook) : undefined]);
+				if (opts.live && !opts.live()) return undefined;
+				const found: StartupProblem | undefined = problem ?? (opts.hook && hooks && (hooks.contract.kind === "none" || hooks.contract.kind === "attention") ? { kind: "hook", hook: hooks.contract, harness: opts.hook } : undefined);
+				if (!found) return undefined;
+				const text = startupText(found, executableSetting());
+				if (found.kind === "notRun" || found.kind === "unreachable") { if (warnedFor === id) return text; warnedFor = id; }
+				uiOf(ctx)?.notify?.(text, "warning");
+				return text;
+			},
 			inbox: sessionInbox,
 			// Whether Kata's own hook supplies the contract for `harness` in this session's folder; a failed read is `unknown`.
 			agentHook,

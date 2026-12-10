@@ -817,6 +817,20 @@ for (const [hook, shown] of [[true, "kata hook (user)"], [false, "none — run k
 	});
 }
 
+for (const [version, below] of [["2.1.0", true], ["2.2.7", false], ["2.4.5", false], [null, false]] as const) {
+	test(`/kata status marks an OpenCode below 2.2.7 and logs it once at setup (host ${version ?? "unreported"})`, async () => {
+		const debugFile = path.join(mkdtempSync(path.join(tmpdir(), "oc-version-")), "debug.log");
+		const { host, id } = await startLead({ version, debugFile });
+		const [text] = await host.command("kata", id);
+		const row = text.split("\n").find((l: string) => l.startsWith("versions"))!;
+		expect(row.includes("(below 2.2.7)")).toBe(below);
+		if (version === null) expect(row).not.toContain("opencode");
+		else expect(row).toContain(`opencode ${version}${below ? " (below 2.2.7)" : ""}`);
+		const logged = (existsSync(debugFile) ? readFileSync(debugFile, "utf8") : "").split("\n").filter(l => /needs OpenCode 2\.2\.7/.test(l));
+		expect(logged).toHaveLength(below ? 1 : 0);
+	});
+}
+
 // `--contract=false` (attention hooks only) arrived in Kata 0.26.0; older Kata in the compatibility job skips this.
 const attentionOnly = new TextDecoder().decode(Bun.spawnSync([process.env.KATA_TEST_EXECUTABLE!, "agent-hook", "install", "--help"]).stdout).includes("attention only");
 
