@@ -696,7 +696,7 @@ test("a child whose agent ran a tool but whose assignment failed is dropped with
   expect((await show(child)).issue.status).toBe("closed");
   const message = (await closesOf(kids[0].short_id))[0].payload.message as string;
   expect(message).not.toContain("before it ran a tool");
-  expect(message).toContain("ran without this child issue");
+  expect(message).toContain("ran without this issue");
 });
 
 test("a child Kata made while the plugin lost the answer is dropped when its agent exits", async () => {

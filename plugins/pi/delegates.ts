@@ -1021,7 +1021,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// Closes the child issue of an agent that did no work as wontfix. The issue is the agent's own (its teammate), or no one's after a failed assignment.
 	async function dropChild(job: Job, r: DelegateRecord, ref: string, cwd: string, issue: KataIssue) {
 		if (issue.status !== "open") return;
-		const why = r.ranTool ? "ran without this child issue, its assignment having failed" : "ended before it ran a tool";
+		const why = r.ranTool ? "ran without this issue, its assignment having failed" : "ended before it ran a tool";
 		await env.kata.run(job, ["close", ref, "--wontfix", "--if-match", String(issue.revision), "--message", `${nameOf(r)}, an agent of the Workflow run ${r.run}, ${why}, so this issue, made under ${r.childOf!.item} for its work, was dropped with no work done under it. Nothing was changed.`], cwd);
 	}
 

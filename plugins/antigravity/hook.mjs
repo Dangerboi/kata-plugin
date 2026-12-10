@@ -3325,7 +3325,7 @@ function createDelegates(env) {
   async function dropChild(job, r, ref, cwd, issue) {
     if (issue.status !== "open")
       return;
-    const why = r.ranTool ? "ran without this child issue, its assignment having failed" : "ended before it ran a tool";
+    const why = r.ranTool ? "ran without this issue, its assignment having failed" : "ended before it ran a tool";
     await env.kata.run(job, ["close", ref, "--wontfix", "--if-match", String(issue.revision), "--message", `${nameOf(r)}, an agent of the Workflow run ${r.run}, ${why}, so this issue, made under ${r.childOf.item} for its work, was dropped with no work done under it. Nothing was changed.`], cwd);
   }
   async function retimeClaim(job, ref, cwd, actor, restore) {
