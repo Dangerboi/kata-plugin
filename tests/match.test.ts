@@ -142,6 +142,18 @@ test(".kata.toml's legacy identity names the project when the name is missing or
   expect(read('name = "own"\nidentity = "github.com/x/kata"')).toBe("own");
   expect(read('identity = " github.com/x/kata\\t"')).toBe("kata");
   expect(read('identity = "github.com/x/ kata"')).toBe(" kata");
+  // The last separator wins, whichever kind it is.
+  expect(read('identity = "host/a:kata"')).toBe("kata");
+  expect(read('identity = "host:a/kata"')).toBe("kata");
+  // A raw U+2028 or U+2029 in a string is a space Kata trims (Go's TrimSpace), not the end of the line.
+  expect(read('name = "own\u2028"')).toBe("own");
+  expect(read('identity = "github.com/x/kata\u2029"')).toBe("kata");
+  expect(read('name = "own"\nidentity = "github.com/x/kata\u2028"')).toBe("own");
+  // Kata reads a multi-line string; this reader doesn't, so such an identity only matters when there is no name.
+  expect(read('name = "own"\nidentity = """github.com/x/kata"""')).toBe("own");
+  expect(read("name = \"own\"\nidentity = '''github.com/x/kata'''")).toBe("own");
+  expect(read('identity = """github.com/x/kata"""')).toBeUndefined();
+  expect(read('name = """own"""\nidentity = "github.com/x/kata"')).toBeUndefined();
   expect(read('identity = "github.com/x/kata/"')).toBeUndefined();
   expect(read('name = "bad\\q"\nidentity = "github.com/x/kata"')).toBeUndefined();
   expect(read('name = kata\nidentity = "github.com/x/kata"')).toBeUndefined();

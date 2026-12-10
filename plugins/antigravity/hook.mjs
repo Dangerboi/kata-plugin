@@ -6706,19 +6706,24 @@ function projectOfToml(text) {
   const section = /^[ \t]*\[project\][ \t]*(?:#.*)?$(?:\r?\n)([\s\S]*?)(?=^[ \t]*\[|$(?![\s\S]))/m.exec(text)?.[1] ?? "";
   const name = tomlString(section, "name");
   const identity = tomlString(section, "identity");
-  if (name === null || identity === null)
+  if (name === null || identity === null || name === MULTILINE)
     return;
   const own = (name ?? "").replace(GO_SPACE_EDGES, "");
-  const legacy = (identity ?? "").replace(GO_SPACE_EDGES, "");
+  if (!own && identity === MULTILINE)
+    return;
+  const legacy = typeof identity === "string" ? identity.replace(GO_SPACE_EDGES, "") : "";
   const project = own || legacy && lastSegment(legacy);
   return version && project.replace(GO_SPACE_EDGES, "") !== "" && /^[\p{L}\p{M}\p{N}\p{P}\p{S} ]*$/u.test(project) ? project : undefined;
 }
 var lastSegment = (identity) => identity.slice(Math.max(identity.lastIndexOf("/"), identity.lastIndexOf(":")) + 1);
+var MULTILINE = Symbol("multi-line string");
 function tomlString(section, key) {
-  const line = new RegExp(`^[ \\t]*${key}\\s*=(.*)$`, "m").exec(section);
+  const line = new RegExp(`^[ \\t]*${key}\\s*=([^\\r\\n]*)`, "m").exec(section);
   if (!line)
     return;
-  const match = /^\s*(?:"((?:[^"\\\r\n]|\\.)*)"|'([^'\r\n]*)')\s*(?:#.*)?$/.exec(line[1]);
+  if (/^\s*("""|''')/.test(line[1]))
+    return MULTILINE;
+  const match = /^\s*(?:"((?:[^"\\\r\n]|\\.)*)"|'([^'\r\n]*)')\s*(?:#[^\r\n]*)?$/.exec(line[1]);
   if (!match)
     return null;
   return match[1] === undefined ? match[2] : unescapeToml(match[1]) ?? null;

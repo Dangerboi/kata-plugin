@@ -1,19 +1,21 @@
 import type { Platform } from "./platform";
 import type { Where } from "./shell";
 
-// The project a `.kata.toml` names, when it is one Kata reads (`version = 1` before its first table, a quoted `[project] name`).
-// A missing or blank name falls back to the last `/`- or `:`-separated segment of the legacy `identity`, as Kata's ReadProjectConfig does.
+// The project a `.kata.toml` names, when it is one Kata reads (`version = 1` before its first table, a quoted `[project] name`,
+// or, when the name is missing or blank, the last `/`- or `:`-separated segment of the legacy `identity`, as Kata's ReadProjectConfig does).
 export function projectOfToml(text: string): string | undefined {
 	const version = /^[ \t]*version\s*=\s*1\s*(?:#.*)?$/m.test(text.split(/^[ \t]*\[/m, 1)[0]);
 	const section = /^[ \t]*\[project\][ \t]*(?:#.*)?$(?:\r?\n)([\s\S]*?)(?=^[ \t]*\[|$(?![\s\S]))/m.exec(text)?.[1] ?? "";
 	const name = tomlString(section, "name");
 	const identity = tomlString(section, "identity");
-	// Kata fails to decode the whole file when either value is not a TOML string.
-	if (name === null || identity === null) return undefined;
+	// Kata fails to decode the whole file when either value is malformed. It reads a multi-line string, which this reader
+	// doesn't: such a name leaves the project unknown, and such an identity only when there is no name.
+	if (name === null || identity === null || name === MULTILINE) return undefined;
 	// Kata's ReadProjectConfig trims (Go's TrimSpace), then checks ValidateProjectName: non-empty, and only printable characters
 	// (Go's IsPrint: letters, marks, numbers, punctuation, symbols and the ASCII space, so no control or format character and no other space).
 	const own = (name ?? "").replace(GO_SPACE_EDGES, "");
-	const legacy = (identity ?? "").replace(GO_SPACE_EDGES, "");
+	if (!own && identity === MULTILINE) return undefined;
+	const legacy = typeof identity === "string" ? identity.replace(GO_SPACE_EDGES, "") : "";
 	const project = own || (legacy && lastSegment(legacy));
 	return version && project.replace(GO_SPACE_EDGES, "") !== "" && /^[\p{L}\p{M}\p{N}\p{P}\p{S} ]*$/u.test(project) ? project : undefined;
 }
@@ -21,11 +23,16 @@ export function projectOfToml(text: string): string | undefined {
 // The text after the last `/` or `:` of an identity, or all of it when it has neither; not trimmed again.
 const lastSegment = (identity: string) => identity.slice(Math.max(identity.lastIndexOf("/"), identity.lastIndexOf(":")) + 1);
 
-// The string a `[project]` key holds: undefined when the section has no such key, null when it has one that is not a readable string.
-function tomlString(section: string, key: "name" | "identity"): string | null | undefined {
-	const line = new RegExp(`^[ \\t]*${key}\\s*=(.*)$`, "m").exec(section);
+const MULTILINE = Symbol("multi-line string");
+
+// The string a `[project]` key holds: undefined when the section has no such key, null when it has one that is not a TOML string,
+// MULTILINE when it opens a multi-line string.
+function tomlString(section: string, key: "name" | "identity"): string | null | undefined | typeof MULTILINE {
+	// Up to the line's end only: a raw U+2028 or U+2029 inside a string is a character of it, where `.` would stop.
+	const line = new RegExp(`^[ \\t]*${key}\\s*=([^\\r\\n]*)`, "m").exec(section);
 	if (!line) return undefined;
-	const match = /^\s*(?:"((?:[^"\\\r\n]|\\.)*)"|'([^'\r\n]*)')\s*(?:#.*)?$/.exec(line[1]);
+	if (/^\s*("""|''')/.test(line[1])) return MULTILINE;
+	const match = /^\s*(?:"((?:[^"\\\r\n]|\\.)*)"|'([^'\r\n]*)')\s*(?:#[^\r\n]*)?$/.exec(line[1]);
 	if (!match) return null;
 	// A basic (double-quoted) string holds TOML escapes; a literal (single-quoted) one holds none.
 	return match[1] === undefined ? match[2] : unescapeToml(match[1]) ?? null;
