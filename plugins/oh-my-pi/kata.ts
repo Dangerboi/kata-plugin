@@ -15,7 +15,7 @@ import { isUntracked, recordStore, spawnText, teammateFor } from "./delegates";
 import { archiveId, delegateKeys, textOf } from "./model";
 import { forkSourceOf, sessionIdOf as sessionId } from "./host-types";
 import { loadPluginSettings, resolveSettings } from "./settings";
-import { answerKataCommand, KATA_DESCRIPTION, kataCommand, MAIN_ONLY } from "./session-status";
+import { answerKataCommand, completions, KATA_DESCRIPTION, KATA_SUBCOMMAND_HELP, kataCommand, MAIN_ONLY } from "./session-status";
 import { selectedBackend, watchBackend } from "./backend-setting";
 import { promptReplay } from "./prompt-replay";
 import * as bus from "./worker-bus";
@@ -272,6 +272,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	// the main session the latest event came from.
 	pi.registerCommand?.("kata", {
 		description: KATA_DESCRIPTION,
+		getArgumentCompletions: (prefix: string) => completions(KATA_SUBCOMMAND_HELP, prefix),
 		async handler(args: string, ctx: any) {
 			await enter(ctx);
 			const at = main(ctx) ? ctx : !ctx?.agent && seen && main(seen) ? seen : undefined;

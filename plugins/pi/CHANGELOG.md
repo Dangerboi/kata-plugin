@@ -6,6 +6,10 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 ### Added
 
+#### Display
+
+- `/todo` and `/kata` complete their subcommands in the editor, and `/todo`'s description lists `takeover`. Thanks to @salmonumbrella ([#352](https://github.com/Dangerboi/kata-plugin/issues/352)).
+
 #### Status
 
 - `/kata status` names where each setting that differs from its default came from (`live inbox off (KATA_PI_LIVE_INBOX)`, `executable=/opt/kata (KATA_PI_EXECUTABLE)`) and adds a `warnings` row when a value is neither on nor off or when another host's variable is set while this host's own is not. Thanks to @salmonumbrella ([#323](https://github.com/Dangerboi/kata-plugin/issues/323)).
