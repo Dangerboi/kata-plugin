@@ -10,7 +10,7 @@ dsh's plugin manager runs `pnpm add`, so pnpm must be on your `PATH`. Install th
 dsh plugin --profile <profile> add @dangerboi/kata-dsh
 ```
 
-To run a checkout instead: `cd kata-plugin/plugins/dsh && bun run build`, then `dsh plugin --profile <profile> add <absolute path to kata-plugin/plugins/dsh>`.
+To run a checkout instead: `git clone https://github.com/Dangerboi/kata-plugin`, `cd kata-plugin/plugins/dsh && bun run build`, then `dsh plugin --profile <profile> add <absolute path to kata-plugin/plugins/dsh>`.
 
 Requires dsh 0.2.3-alpha.3 or later within 0.2, and Kata 0.24.0 or later (Kata starts its daemon on first use). Tested with dsh 0.2.3-alpha.4 and Kata 0.26.0. No Kata hook step: the plugin supplies Kata's contract, inbox and session attention. Check it with `/kata status`.
 
