@@ -698,3 +698,38 @@ test("a child whose agent ran a tool but whose assignment failed is dropped with
   expect(message).not.toContain("before it ran a tool");
   expect(message).toContain("ran without this child issue");
 });
+
+test("a child Kata made while the plugin lost the answer is dropped when its agent exits", async () => {
+  const a = lead(); await a.plan(["Build the phi widget"]);
+  const text = 'Complete "Build the phi widget"';
+  const [item] = await a.delegates.check([text], "phi-1", { run: "r1" }, NO_JOB);
+  await a.delegates.apply(a.started("phi1", text, { call: "phi-1", run: "r1" }), NO_JOB);
+  await a.delegates.check([text], "phi-2", { run: "r1" }, NO_JOB);
+  fault.rewrite = (args, out) => { if (args[0] === "create") throw new Error("connection lost after the create"); return out; };
+  await a.delegates.apply(a.started("phi2", text, { call: "phi-2", run: "r1" }), NO_JOB);
+  fault.rewrite = undefined;
+  expect(a.store.get("phi2")).toMatchObject({ state: "failed" });
+  expect(a.store.get("phi2")?.childOf?.ref).toBeUndefined();
+  const kids = (await show(item.ref!)).children as any[];
+  expect(kids).toHaveLength(1);
+  await a.delegates.apply({ type: "exited", id: "phi2", outcome: "completed" }, NO_JOB);
+  const child = `${PROJECT}#${kids[0].short_id}`;
+  expect((await show(child)).issue.status).toBe("closed");
+  expect((await closesOf(kids[0].short_id))[0].payload.message as string).toContain("dropped with no work done");
+  expect(a.store.get("phi2")?.childOf).toBeUndefined();
+  expect(((await show(item.ref!)).children as any[]).filter(k => k.status === "open")).toHaveLength(0);
+  expect((await show(item.ref!)).children).toHaveLength(1);
+});
+
+test("a child create Kata refused leaves no open child after its agent exits", async () => {
+  const a = lead(); await a.plan(["Build the chi widget"]);
+  const text = 'Complete "Build the chi widget"';
+  const [item] = await a.delegates.check([text], "chi-1", { run: "r1" }, NO_JOB);
+  await a.delegates.apply(a.started("chi1", text, { call: "chi-1", run: "r1" }), NO_JOB);
+  await a.delegates.check([text], "chi-2", { run: "r1" }, NO_JOB);
+  fault.failing = args => args[0] === "create";
+  await a.delegates.apply(a.started("chi2", text, { call: "chi-2", run: "r1" }), NO_JOB);
+  fault.failing = undefined;
+  await a.delegates.apply({ type: "exited", id: "chi2", outcome: "completed" }, NO_JOB);
+  for (const k of (await show(item.ref!)).children as any[]) expect((await show(`${PROJECT}#${k.short_id}`)).issue.status).toBe("closed");
+});

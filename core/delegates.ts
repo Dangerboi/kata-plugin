@@ -209,7 +209,7 @@ export interface DelegateRecord {
 	runAgent?: number;
 	// The item this Workflow agent shares with the agent of its run that holds it: it works `ref`, a child issue made under `item` (named `title`) when it is decided;
 	// `told` is set by the todo result that told the lead.
-	childOf?: { item: string; title: string; ref?: string; told?: boolean; closed?: boolean };
+	childOf?: { item: string; title: string; ref?: string; told?: boolean; closed?: boolean; asked?: true };
 	// The plan phase a `Kata task:` line of this agent's prompt makes its item under, when the host says (a Workflow's, for Claude Code).
 	itemPhase?: string;
 	// The plan item its `Kata task:` line made, with the phase it went under; `told` is set by the todo result that told the lead.
@@ -848,10 +848,11 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				r.childOf = undefined; r.planRef = undefined; r.state = "untracked";
 				return;
 			}
-			const { item, title } = r.childOf;
+			const { item } = r.childOf;
 			r.planRef = undefined;
-			const made = await env.appendChild(job, { parent: item, workspace: src.workspace, title: `${nameOf(r)}: ${title}`.slice(0, TITLE_MAX), key: `${ns}-child:${r.leadSessionId}:${r.id}:${item}`, run: r.run,
-				body: `Work of ${nameOf(r)}, an agent of the Workflow run ${r.run} that shares ${item} with the agent that holds it. ${item} closes only after its children.` });
+			// Set before the create goes out: Kata may take it while the answer is lost, and the settle then replays it under the same key.
+			r.childOf.asked = true; save(job, r);
+			const made = await env.appendChild(job, childArgs(r, src.workspace));
 			r.childOf.ref = made.ref;
 			r.planRef = made.ref;
 			r.ticket = true;
@@ -983,6 +984,13 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		for (const key of RELEASED) await env.kata.run(job, set(key), cwd);
 		r.archived = undefined;
 		await retimeClaim(job, ref, cwd, actor, restore);
+	}
+
+	// The create of a Workflow agent's child issue: one key per spawn, so a replay answers with the first issue.
+	function childArgs(r: DelegateRecord, workspace: string) {
+		const { item, title } = r.childOf!;
+		return { parent: item, workspace, title: `${nameOf(r)}: ${title}`.slice(0, TITLE_MAX), key: `${ns}-child:${r.leadSessionId}:${r.id}:${item}`, run: r.run,
+			body: `Work of ${nameOf(r)}, an agent of the Workflow run ${r.run} that shares ${item} with the agent that holds it. ${item} closes only after its children.` };
 	}
 
 	// Closes the child issue of an agent that did no work as wontfix. The issue is the agent's own (its teammate), or no one's after a failed assignment.
@@ -1281,6 +1289,18 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// One exited delegate settles; every step can run again after a failure.
 	// True when an exit that arrived during the idle settle is now the record's exit and settles next.
 	async function settleOne(job: Job, r: DelegateRecord): Promise<boolean | void> {
+		// A child create the plugin sent but never saw answered: Kata may hold the child. Replaying the keyed create names it, and an agent that never got it is dropped from it.
+		const orphan = !!r.childOf && !r.ref && !r.planRef && r.state !== "untracked";
+		const workspace = orphan && (r.childOf!.asked || r.childOf!.ref) ? (await source(job, scopeOf(r))).workspace : undefined;
+		if (workspace !== undefined && r.childOf!.asked && !r.childOf!.ref) {
+			r.childOf!.ref = (await env.appendChild(job, childArgs(r, workspace))).ref; save(job, r);
+		}
+		if (workspace !== undefined && r.childOf?.ref) {
+			const cwd = workspace;
+			const shown = await env.kata.show(job, r.childOf.ref, cwd).then(v => v.issue, e => { if (isKataCode(e, "issue_not_found")) return undefined; throw e; });
+			if (shown) await dropChild(job, r, r.childOf.ref, cwd, shown);
+			r.childOf = undefined; save(job, r);
+		}
 		const ref = refOf(r);
 		// The report of an earlier turn whose post failed (or that a later turn followed before it was posted) goes ahead of this exit's, whoever
 		// set the exit; the newer one is kept whole. Folded again after the issue is read: a turn can end while that read waits.

@@ -3137,16 +3137,11 @@ function createDelegates(env) {
         r.state = "untracked";
         return;
       }
-      const { item, title } = r.childOf;
+      const { item } = r.childOf;
       r.planRef = undefined;
-      const made = await env.appendChild(job, {
-        parent: item,
-        workspace: src.workspace,
-        title: `${nameOf(r)}: ${title}`.slice(0, TITLE_MAX),
-        key: `${ns}-child:${r.leadSessionId}:${r.id}:${item}`,
-        run: r.run,
-        body: `Work of ${nameOf(r)}, an agent of the Workflow run ${r.run} that shares ${item} with the agent that holds it. ${item} closes only after its children.`
-      });
+      r.childOf.asked = true;
+      save(job, r);
+      const made = await env.appendChild(job, childArgs(r, src.workspace));
       r.childOf.ref = made.ref;
       r.planRef = made.ref;
       r.ticket = true;
@@ -3287,6 +3282,17 @@ function createDelegates(env) {
       await env.kata.run(job, set(key), cwd);
     r.archived = undefined;
     await retimeClaim(job, ref, cwd, actor, restore);
+  }
+  function childArgs(r, workspace) {
+    const { item, title } = r.childOf;
+    return {
+      parent: item,
+      workspace,
+      title: `${nameOf(r)}: ${title}`.slice(0, TITLE_MAX),
+      key: `${ns}-child:${r.leadSessionId}:${r.id}:${item}`,
+      run: r.run,
+      body: `Work of ${nameOf(r)}, an agent of the Workflow run ${r.run} that shares ${item} with the agent that holds it. ${item} closes only after its children.`
+    };
   }
   async function dropChild(job, r, ref, cwd, issue) {
     if (issue.status !== "open")
@@ -3595,6 +3601,24 @@ ${r.report}`
     save(job, r);
   }
   async function settleOne(job, r) {
+    const orphan = !!r.childOf && !r.ref && !r.planRef && r.state !== "untracked";
+    const workspace = orphan && (r.childOf.asked || r.childOf.ref) ? (await source(job, scopeOf(r))).workspace : undefined;
+    if (workspace !== undefined && r.childOf.asked && !r.childOf.ref) {
+      r.childOf.ref = (await env.appendChild(job, childArgs(r, workspace))).ref;
+      save(job, r);
+    }
+    if (workspace !== undefined && r.childOf?.ref) {
+      const cwd = workspace;
+      const shown = await env.kata.show(job, r.childOf.ref, cwd).then((v) => v.issue, (e) => {
+        if (isKataCode(e, "issue_not_found"))
+          return;
+        throw e;
+      });
+      if (shown)
+        await dropChild(job, r, r.childOf.ref, cwd, shown);
+      r.childOf = undefined;
+      save(job, r);
+    }
     const ref = refOf(r);
     const foldHeld = () => {
       if (!r.held)
