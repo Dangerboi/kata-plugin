@@ -8,9 +8,9 @@ import { fileURLToPath } from "node:url";
 // core/refs.ts
 var ID_CHAR = "[0-9a-hjkmnp-tv-z]";
 var LETTERS = "\\p{Script=Latin}\\p{Script=Greek}\\p{Script=Cyrillic}\\p{Script=Armenian}\\p{Script=Georgian}\\p{Script=Hebrew}\\p{Script=Arabic}\\p{Script=Hangul}\\p{N}_";
-var NOT_BEFORE = `(?<![${LETTERS}./#-]\\p{M}*)`;
+var NOT_BEFORE = `(?<![${LETTERS}./#-]\\p{M}{0,8})`;
 var NOT_AFTER = `(?![${LETTERS}\\p{M}-])`;
-var QUALIFIED_REF = `${NOT_BEFORE}[${LETTERS}]\\p{M}*(?:[${LETTERS}]\\p{M}*|[.-])*#${ID_CHAR}{4,26}${NOT_AFTER}`;
+var QUALIFIED_REF = `${NOT_BEFORE}[${LETTERS}]\\p{M}{0,8}(?:[${LETTERS}]\\p{M}{0,8}|[.-])*#${ID_CHAR}{4,26}${NOT_AFTER}`;
 var QUALIFIED_REF_ONLY = new RegExp(`^${QUALIFIED_REF}$`, "iu");
 var SHORT_ID_ONLY = new RegExp(`^${ID_CHAR}{4,26}$`, "i");
 var FULL_ID_REF = new RegExp(`(?:^|#)${ID_CHAR}{26}$`, "i");
@@ -6438,9 +6438,9 @@ function createLabels(deps) {
 function projectOfToml(text) {
   const version = /^[ \t]*version\s*=\s*1\s*(?:#.*)?$/m.test(text.split(/^[ \t]*\[/m, 1)[0]);
   const section = /^[ \t]*\[project\][ \t]*(?:#.*)?$(?:\r?\n)([\s\S]*?)(?=^[ \t]*\[|$(?![\s\S]))/m.exec(text)?.[1] ?? "";
-  const match = /^[ \t]*name\s*=\s*(?:"([^"\r\n]+)"|'([^'\r\n]+)')\s*(?:#.*)?$/m.exec(section);
-  const name = match?.[1] ?? match?.[2];
-  return version && name?.trim() ? name : undefined;
+  const match = /^[ \t]*name\s*=\s*(?:"((?:[^"\\\r\n]|\\.)+)"|'([^'\r\n]+)')\s*(?:#.*)?$/m.exec(section);
+  const name = (match?.[1] === undefined ? match?.[2] : unescapeToml(match[1]))?.trim();
+  return version && name ? name : undefined;
 }
 async function readKataToml(host, origin) {
   return (await findKataToml(host, origin))?.text;
@@ -6481,6 +6481,26 @@ async function delegateWhere(host, shell, command, cwd, workspace) {
     return rel === "" || !(rel === ".." || /^\.\.[\\/]/.test(rel) || /^([a-zA-Z]:)?[\\/]/.test(rel));
   };
   return { cwd, resolve: dirOf, within, projectAt: (parts) => found.get(dirOf(parts)), ...workspace ? { workspaceProject: found.get(dirOf([workspace])) } : {} };
+}
+var TOML_ESCAPES = { b: "\b", t: "\t", n: `
+`, f: "\f", r: "\r", '"': '"', "\\": "\\" };
+function unescapeToml(text) {
+  let bad = false;
+  const out = text.replace(/\\(?:u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|(.))/gs, (_, u4, u8, one) => {
+    const code = u4 ?? u8;
+    if (code !== undefined) {
+      const point = parseInt(code, 16);
+      if (point > 1114111 || point >= 55296 && point <= 57343)
+        bad = true;
+      else
+        return String.fromCodePoint(point);
+    } else if (one in TOML_ESCAPES)
+      return TOML_ESCAPES[one];
+    else
+      bad = true;
+    return "";
+  });
+  return bad ? undefined : out;
 }
 
 // core/host-types.ts

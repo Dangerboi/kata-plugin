@@ -107,6 +107,25 @@ test(".kata.toml's project name is read as written, any printable text", () => {
   expect(projectOfToml('[project]\nname = "no-version"\n')).toBeUndefined();
 });
 
+test("a long run of combining marks does not make ref scanning slow", () => {
+  for (const text of ["\u0308".repeat(40_000) + "kata#abcd", "a" + "\u0308".repeat(40_000), "kata#abcd" + "\u0308".repeat(40_000)]) {
+    const started = performance.now();
+    qualifiedRefs(text, new Set(["kata"]));
+    expect(performance.now() - started).toBeLessThan(200);
+  }
+  expect(qualifiedRefs("ที่kata#abcd इसेkata#abcd か\u3099kata#abcd", new Set(["kata"]))).toEqual(["kata#abcd"]);
+});
+
+test(".kata.toml's project name is trimmed, and a basic string's escapes are decoded", () => {
+  const read = (value: string) => projectOfToml(`version = 1\n[project]\nname = ${value}\n`);
+  expect(read('" kata "')).toBe("kata");
+  expect(read('"caf\\u00e9"')).toBe("café");
+  expect(read('"a\\tb\\"c\\\\"')).toBe('a\tb"c\\');
+  expect(read("'caf\\u00e9'")).toBe("caf\\u00e9");
+  expect(read('"bad\\q"')).toBeUndefined();
+  expect(read('"   "')).toBeUndefined();
+});
+
 test("a task marker does not read a ref inside a longer non-ASCII project name", () => {
   expect(taskPosition("task: ükata#abcd", "kata#abcd")).toBe(false);
   expect(taskPosition("task: ükata#abcd", "ükata#abcd")).toBe(true);

@@ -5,9 +5,10 @@ import type { Where } from "./shell";
 export function projectOfToml(text: string): string | undefined {
 	const version = /^[ \t]*version\s*=\s*1\s*(?:#.*)?$/m.test(text.split(/^[ \t]*\[/m, 1)[0]);
 	const section = /^[ \t]*\[project\][ \t]*(?:#.*)?$(?:\r?\n)([\s\S]*?)(?=^[ \t]*\[|$(?![\s\S]))/m.exec(text)?.[1] ?? "";
-	const match = /^[ \t]*name\s*=\s*(?:"([^"\r\n]+)"|'([^'\r\n]+)')\s*(?:#.*)?$/m.exec(section);
-	const name = match?.[1] ?? match?.[2];
-	return version && name?.trim() ? name : undefined;
+	const match = /^[ \t]*name\s*=\s*(?:"((?:[^"\\\r\n]|\\.)+)"|'([^'\r\n]+)')\s*(?:#.*)?$/m.exec(section);
+	// A basic (double-quoted) string holds TOML escapes; a literal (single-quoted) one holds none.
+	const name = (match?.[1] === undefined ? match?.[2] : unescapeToml(match[1]))?.trim();
+	return version && name ? name : undefined;
 }
 
 // The `.kata.toml` Kata reads for a folder: the nearest one above it, up to the git root, found without starting the daemon.
@@ -45,4 +46,18 @@ export async function delegateWhere(host: Pick<Platform, "path" | "readFile" | "
 	if (workspace) await read(dirOf([workspace]));
 	const within = (dir: string, base: string) => { const rel = host.path.relative(base, dir); return rel === "" || !(rel === ".." || /^\.\.[\\/]/.test(rel) || /^([a-zA-Z]:)?[\\/]/.test(rel)); };
 	return { cwd, resolve: dirOf, within, projectAt: parts => found.get(dirOf(parts)), ...(workspace ? { workspaceProject: found.get(dirOf([workspace])) } : {}) };
+}
+
+const TOML_ESCAPES: Record<string, string> = { b: "\b", t: "\t", n: "\n", f: "\f", r: "\r", '"': '"', "\\": "\\" };
+// The text of a TOML basic string: \uXXXX, \UXXXXXXXX and the one-letter escapes; an escape TOML does not define leaves the text unreadable.
+function unescapeToml(text: string): string | undefined {
+	let bad = false;
+	const out = text.replace(/\\(?:u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|(.))/gs, (_, u4, u8, one) => {
+		const code = u4 ?? u8;
+		if (code !== undefined) { const point = parseInt(code, 16); if (point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff)) bad = true; else return String.fromCodePoint(point); }
+		else if (one in TOML_ESCAPES) return TOML_ESCAPES[one];
+		else bad = true;
+		return "";
+	});
+	return bad ? undefined : out;
 }
