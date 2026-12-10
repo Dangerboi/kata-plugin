@@ -17,7 +17,7 @@ The plugin replaces OpenCode's `todowrite` tool, adds a plan section to the lead
 
 ## Settings
 
-Plugin options sit next to the package in `opencode.json`. Each option falls back to a variable in the server's environment. The Order column says which source decides: `option` takes the option when it is set (a value counts only when it is a non-blank string, and it is trimmed); `either off` is for `refGuard`, where a JSON `true` is the default and says nothing, so either source turning it off wins. `/kata status` shows where each non-default value came from and warns about a value it cannot read, two sources that disagree, and another host's variable for the same setting (`KATA_OMP_LIVE_INBOX` set on a host that reads another name).
+Plugin options sit next to the package in `opencode.json`. Each option falls back to a variable in the server's environment. The Order column says which source decides: `option` takes the option when it is set (a value counts only when it is a non-blank string, and it is trimmed); `either off` is for `refGuard`, where a JSON `true` is the default and says nothing, so either source turning it off wins. `/kata status` shows where each non-default value came from and warns about a value it cannot read, two sources that disagree, and another host's variable for the same setting (`KATA_OMP_EXECUTABLE` set while `KATA_OPENCODE_EXECUTABLE` and the `executable` option are not).
 
 | Setting | Scope | Default | Variable | Order | Effect |
 | --- | --- | --- | --- | --- | --- |
@@ -25,7 +25,7 @@ Plugin options sit next to the package in `opencode.json`. Each option falls bac
 | `teammate` | shared | none | `KATA_TEAMMATE` | option | Optional teammate for the lead; also set in the environment of every Kata process. |
 | `author` | shared | none | `KATA_AUTHOR` | option | Existing actor; also set in the environment of every Kata process the plugin starts. |
 | `defaultProject` | shared | none | `KATA_DEFAULT_PROJECT` | option | Existing Kata project that collects the plans of folders without a project; issues carry a label naming the repo. |
-| `refGuard` | shared | on | `KATA_REF_GUARD` | either off | `off`, `0`, `false`, `no` or the JSON `false` stops the refusal of writes and Git messages that name a Kata ref ([below](#kata-refs-in-repository-content)). On by default. |
+| `refGuard` | shared | on | `KATA_REF_GUARD` | either off | `off`, `0`, `false` or `no` (or the JSON `false`) stops the refusal of writes and Git messages that name a Kata ref ([below](#kata-refs-in-repository-content)); either source turning it off wins. `block`, `1`, `true`, `on` and `yes` keep it. Case and surrounding spaces are ignored. |
 |  | shared | on | `KATA_AGENTSVIEW_LABELS` | — | `off`, `0`, `false` or `no` stops the labels the plugin puts on AgentsView sessions ([below](#agentsview-labels)); on by default. No option. |
 |  | shared | none | `KATA_INBOX_USER` | — | The session's inbox address, `<actor>/<name>`. A bare `<actor>` is a personal inbox: the session reads none and says so once. |
 |  | shared | `15` | `KATA_INBOX_POLL_SECONDS` | — | Seconds between inbox checks on tool results; `0` checks on every result. A value that is not a number of zero or more is ignored. |

@@ -131,7 +131,9 @@ function checkSettingsPage(host: HostId, page: string, failures: string[]): void
 	const rows: string[][] = [];
 	for (const line of section.slice(header + 2)) {
 		if (!line.startsWith("|")) break;
-		rows.push(line.slice(1, line.lastIndexOf("|")).split(" | ").map((cell) => cell.trim()));
+		rows.push(line.trim().slice(1, -1).split(/(?<!\\)\|/).map((cell) => cell.trim()));
+		const count = rows[rows.length - 1]!.length;
+		if (count !== 6) failures.push(`${path}: Settings row ${rows[rows.length - 1]![0] || rows[rows.length - 1]![3]} has ${count} cells, the header has 6`);
 	}
 	const wanted = settingsOf(host).map((setting) => ({ setting, cells: settingCells(setting, host) }));
 	const named = (cells: string[]) => `${cells[0] || cells[3]}`;

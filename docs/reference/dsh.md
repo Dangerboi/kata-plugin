@@ -26,7 +26,7 @@ Options go in the plugin row's `config` in the profile's `cordis.patch.yml`. Eac
 | `author` | shared | none | `KATA_AUTHOR` | option | Existing actor; also set in the environment of every Kata process the plugin starts. |
 | `defaultProject` | shared | none | `KATA_DEFAULT_PROJECT` | option | Existing Kata project that collects the plans of folders without a project. |
 |  | shared | none | `KATA_CONTRACT_SOURCE` | — | A file whose text replaces the Kata contract. A relative path is read from the session folder and must stay inside it, and a path starting with `~/` from the home folder; use an absolute path otherwise. Empty: Kata's built-in contract. |
-| `refGuard` | shared | on | `KATA_REF_GUARD` | either off | `off`, `0`, `false`, `no` or the JSON `false` stops the refusal of writes that name a Kata ref ([below](#kata-refs-in-repository-content)). On by default. |
+| `refGuard` | shared | on | `KATA_REF_GUARD` | either off | `off`, `0`, `false` or `no` (or the JSON `false`) stops the refusal of writes and Git messages that name a Kata ref ([below](#kata-refs-in-repository-content)); either source turning it off wins. `block`, `1`, `true`, `on` and `yes` keep it. Case and surrounding spaces are ignored. |
 |  | shared | on | `KATA_AGENTSVIEW_LABELS` | — | `off`, `0`, `false` or `no` stops the labels the plugin puts on AgentsView sessions ([below](#agentsview-labels)); on by default. No option. |
 |  | shared | none | `KATA_INBOX_USER` | — | The session's inbox address, `<actor>/<name>`. A bare `<actor>` is a personal inbox: the session reads none and says so once. |
 |  | shared | `15` | `KATA_INBOX_POLL_SECONDS` | — | Seconds between inbox checks on tool results; `0` checks on every result. A value that is not a number of zero or more is ignored. |
@@ -35,9 +35,9 @@ Options go in the plugin row's `config` in the profile's `cordis.patch.yml`. Eac
 | `executable` | host | `kata` | `KATA_DSH_EXECUTABLE` | option | The Kata executable the plugin itself runs; defaults to `kata`. |
 | `debugFile` | host | none | `KATA_DSH_DEBUG` | option | Optional append-only diagnostic log: every error the plugin survives, and every `[kata]` line below. |
 | `liveInbox` | host | on | `KATA_DSH_LIVE_INBOX` | option | Live delivery to an idle lead; defaults to on. Set to `false` or `off` for per-step delivery only. |
-| `contract` | host | on | — | — | | `false`, `off`, `0` or `no` leaves the Kata contract out of the system prompt, for a profile where another extension supplies it; the `todo_write` rules stay. On by default; a value that is neither on nor off warns and leaves it on. |
-| `todoTool` | host | `todo_write` | — | — | | Name of the todo tool; defaults to `todo_write`. |
-| `subagentTool` | host | `subagent` | — | — | | Name of the subagent tool; defaults to `subagent`. |
+| `contract` | host | on | — | — | `false`, `off`, `0` or `no` leaves the Kata contract out of the system prompt, for a profile where another extension supplies it; the `todo_write` rules stay. On by default; a value that is neither on nor off warns and leaves it on. |
+| `todoTool` | host | `todo_write` | — | — | Name of the todo tool; defaults to `todo_write`. |
+| `subagentTool` | host | `subagent` | — | — | Name of the subagent tool; defaults to `subagent`. |
 
 The plugin names what it cannot do on stderr, the channel dsh shows for plugins, in lines that start `[kata] `, and never puts them in the model's context. The first lead of a process writes one line: the first problem found, with its fix (the executable is missing: set `executable` or `KATA_DSH_EXECUTABLE`; Kata is below the minimum, with both versions; the daemon is unreachable: run `kata doctor`; the contract was not fetched, with the first line of the error), or `ready: workspace <folder> (project <name>), kata <version>`. A step that fails (the todo check, a subagent bind, a settle, an end, the saved state) writes one line per kind of step per process, `[kata] <step>: <first line of the error>`; an unreachable Kata is reported only by the first line and by `/kata status`. An option the plugin does not know (`refguard` for `refGuard`, a case-insensitive near match is named), a text option that is not text and a switch that is neither on nor off each write one line at start and show in a `warnings` row of `/kata status`, which is absent when there are none.
 

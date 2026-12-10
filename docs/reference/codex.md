@@ -25,16 +25,16 @@ The plugin has no settings file. Its variables must be in the environment Codex 
 
 | Setting | Scope | Default | Variable | Order | Effect |
 | --- | --- | --- | --- | --- | --- |
-|  | shared | none | `KATA_REF` | — | | Plan parent that wins over the session's own. |
+|  | shared | none | `KATA_REF` | — | Plan parent that wins over the session's own. |
 |  | shared | none | `KATA_TEAMMATE` | — | Optional lead teammate. |
 |  | shared | none | `KATA_AUTHOR` | — | Existing actor. |
-|  | shared | none | `KATA_DEFAULT_PROJECT` | — | | Existing Kata project that collects the plans of folders without a project. |
-|  | shared | on | `KATA_REF_GUARD` | — | `off` (also `0`, `false`, `no`) stops the refusal of writes and Git messages that name a Kata ref. |
+|  | shared | none | `KATA_DEFAULT_PROJECT` | — | Existing Kata project that collects the plans of folders without a project. |
+|  | shared | on | `KATA_REF_GUARD` | — | `off`, `0`, `false` or `no` stops the refusal of writes and Git messages that name a Kata ref; `block`, `1`, `true`, `on` and `yes` keep it. Case and surrounding spaces are ignored. |
 |  | shared | on | `KATA_AGENTSVIEW_LABELS` | — | `off` (also `0`, `false`, `no`) stops the labels the plugin puts on AgentsView sessions. |
 |  | shared | none | `KATA_INBOX_USER` | — | The session's inbox address, `<actor>/<name>`; derived when unset. A bare `<actor>` is a personal inbox: the session reads none and says so once. |
 |  | shared | `15` | `KATA_INBOX_POLL_SECONDS` | — | Seconds between inbox checks on tool results; `0` checks on every result. |
 |  | shared | none | `KATA_CLOSE_TRANSCRIPT_ENABLED` | — | Never set by the plugin. A value in the environment that launches the host overrides Kata's `[close.transcript]` config (`false` stops closes recording the session); unset or empty, Kata's config decides. |
-|  | shared | none | `KATA_HTTP_TIMEOUT` | — | | Kata's own per-request wait for a slow daemon (`30s`, `2m`). |
+|  | shared | none | `KATA_HTTP_TIMEOUT` | — | Kata's own per-request wait for a slow daemon (`30s`, `2m`). |
 |  | host | `kata` | `KATA_CODEX_EXECUTABLE` | — | The Kata executable the hooks and `status.ts` run. |
 |  | host | on | `KATA_CODEX_DELEGATES` | — | `off` leaves a spawn whose `task_name` names no plan item untracked ([Delegates](#delegates)). |
 
@@ -46,7 +46,7 @@ These are not settings of the plugin: variables it reads from the environment, o
 | `PLUGIN_DATA` | set by Codex | Where session state is written. When unset, `$XDG_STATE_HOME/kata-codex`, else `~/.local/state/kata-codex`. |
 | `XDG_STATE_HOME` | `~/.local/state` | Base of the fallback state folder above. |
 | `CODEX_HOME` | `~/.codex` | Where `status.ts` and the update_plan notice look for `config.toml` and the plugin's data folder. |
-| `BUN_INSTALL` | | One of the folders `run.sh` searches for Bun. | | One of the folders `run.sh` searches for Bun. |
+| `BUN_INSTALL` | | One of the folders `run.sh` searches for Bun. |
 
 ## Plan
 
