@@ -15,7 +15,7 @@ const INSTALL_MS = LIMITS.probeMs;
 export function launchChecker(settings: Settings, debug: (error: unknown) => void) {
 	const exec = createKataExec(settings);
 	const kata = createKata({
-		exec: (file, args, { cwd, timeout }) => exec("", file, args, { cwd, timeout }),
+		exec: (file, args, { cwd, timeout, input }) => exec("", file, args, { cwd, timeout, input }),
 		path: nodePlatform.path,
 		executable: settings.executable,
 		teammate: () => undefined,

@@ -14,7 +14,7 @@ const issue = async () => {
   const ref = `omptest#${await store.issue("OMP attention lead")}`;
   await text(["claim", ref]); return ref;
 };
-const kataRun = (args: string[], opts: Parameters<NonNullable<Parameters<typeof ompHost>[0]["run"]>>[1]) => run(args, opts.cwd, opts.timeout, opts.env);
+const kataRun = (args: string[], opts: Parameters<NonNullable<Parameters<typeof ompHost>[0]["run"]>>[1]) => run(args, opts.cwd, opts.timeout, opts.env, opts.input);
 const apps: ReturnType<typeof ompHost>[] = [];
 function host(before?: Parameters<typeof ompHost>[0]["before"], dir = cwd) {
   const app = ompHost({ cwd: dir, sid: `attention-${unique()}`, before, run: kataRun });
@@ -191,7 +191,7 @@ test("real detached shutdown leaves a claimed ticket assigned to someone else as
   const ctx = { cwd, sessionManager: { getSessionId: () => `claimed-${processHost.pid}`, getBranch: () => entries } };
   const core = createKataCore({
     platform: { ...nodePlatform, pid: processHost.pid },
-    exec: (_file, args, opts) => run(args, opts.cwd, opts.timeout, opts.env),
+    exec: (_file, args, opts) => run(args, opts.cwd, opts.timeout, opts.env, opts.input),
     detached: spawnDetached,
     appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
     delegateStore: memoryDelegateStore(),
@@ -226,7 +226,7 @@ function leadCore(options: { detached?: typeof spawnDetached; executable?: strin
   const ctxOf = (id: string) => ({ cwd, sessionManager: { getSessionId: () => id, getBranch: () => entries } });
   const core = createKataCore({
     platform: options.platformPid ? { ...nodePlatform, pid: options.platformPid } : nodePlatform,
-    exec: async (_file, args, opts) => args[0] === "show" && options.failShow?.() && args.includes(options.failShow()!) ? { code: 1, stdout: "", stderr: "unreachable" } : run(args, opts.cwd, opts.timeout, opts.env),
+    exec: async (_file, args, opts) => args[0] === "show" && options.failShow?.() && args.includes(options.failShow()!) ? { code: 1, stdout: "", stderr: "unreachable" } : run(args, opts.cwd, opts.timeout, opts.env, opts.input),
     ...options.detached && { detached: options.detached },
     appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
     delegateStore: delegates,
@@ -619,7 +619,7 @@ for (const change of ["none", "actor", "teammate"] as const) test(`real detached
     const ctx = { cwd, sessionManager: { getSessionId: () => `spawn-${change}-${processHost.pid}`, getBranch: () => entries } };
     const core = createKataCore({
       platform: { ...nodePlatform, pid: processHost.pid },
-      exec: (_file, args, opts) => run(args, opts.cwd, opts.timeout, opts.env),
+      exec: (_file, args, opts) => run(args, opts.cwd, opts.timeout, opts.env, opts.input),
       detached: spawnDetached,
       appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
       delegateStore: memoryDelegateStore(),
@@ -666,7 +666,7 @@ test("a host with a detached spawn gets its detached ends at once, whatever slow
   const ctx = { cwd, sessionManager: { getSessionId: () => `detached-${unique()}`, getBranch: () => entries } };
   const core = createKataCore({
     platform: nodePlatform,
-    exec: async (_file, args, opts) => { if (slow && args[0] !== "agent-hook") await gate; return run(args, opts.cwd, opts.timeout, opts.env); },
+    exec: async (_file, args, opts) => { if (slow && args[0] !== "agent-hook") await gate; return run(args, opts.cwd, opts.timeout, opts.env, opts.input); },
     detached: (_file, args) => { spawned.push(args); },
     appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
     delegateStore: memoryDelegateStore(),
@@ -687,7 +687,7 @@ test("a host without a detached spawn still ends attention at shutdown", async (
   const ctx = { cwd, sessionManager: { getSessionId: () => `awaited-${unique()}`, getBranch: () => entries } };
   const core = createKataCore({
     platform: nodePlatform,
-    exec: (_file, args, opts) => run(args, opts.cwd, opts.timeout, opts.env),
+    exec: (_file, args, opts) => run(args, opts.cwd, opts.timeout, opts.env, opts.input),
     appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
     delegateStore: memoryDelegateStore(),
   }, { namespace: "omp", executable: binary, executableVars: [], attentionHarness: "pi" });

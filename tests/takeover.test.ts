@@ -28,7 +28,7 @@ function repo(name: string, remote = `https://github.com/someone/${name}.git`) {
 const status = (dir: string) => execFileSync("git", ["status", "--porcelain", "--ignored"], { cwd: dir }).toString();
 function host(options: any = {}) {
   const sid = `takeover-${unique()}`;
-  return ompHost({ run: (args, opts) => run(args, opts.cwd, opts.timeout), cwd: options.cwd, sid, sessionFile: `${scratch}/${sid}.jsonl`, before: options.before, callId: "takeover" });
+  return ompHost({ run: (args, opts) => run(args, opts.cwd, opts.timeout, undefined, opts.input), cwd: options.cwd, sid, sessionFile: `${scratch}/${sid}.jsonl`, before: options.before, callId: "takeover" });
 }
 const warnings = (app: { notices: any[][] }) => app.notices.filter(n => n[1] === "warning");
 const tasks = (...contents: string[]) => [{ name: "Tasks", tasks: contents.map((content, i) => ({ content, status: i === 0 ? "in_progress" as const : "pending" as const })) }];

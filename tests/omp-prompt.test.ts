@@ -148,7 +148,7 @@ test("unknown inbox reads preserve the snapshot until an authoritative empty res
   await kata(["notify", ref, "--to", "v2-builder/review95", "--message", "pending request", "--json"]);
   const readFinished = Promise.withResolvers<void>();
   const held = holdKata(args => args[0] === "inbox", async (args, opts) => {
-    const result = await run(args, opts.cwd, opts.timeout);
+    const result = await run(args, opts.cwd, opts.timeout, undefined, opts.input);
     readFinished.resolve();
     return result;
   });

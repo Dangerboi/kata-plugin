@@ -111,7 +111,7 @@ test("stored default project collects plans from an unregistered folder", async 
   const folder = path.join(store.scratch, "unregistered-settings-folder");
   mkdirSync(folder, { recursive: true });
   setPluginSettings(() => ({ defaultProject: "omptest" }));
-  const app = ompHost({ cwd: folder, sid: "settings-project", run: (args, opts) => run(args, opts.cwd, opts.timeout) });
+  const app = ompHost({ cwd: folder, sid: "settings-project", run: (args, opts) => run(args, opts.cwd, opts.timeout, undefined, opts.input) });
   await app.event("session_start");
   await app.call({ op: "init", items: ["Stored project item"] });
   const found = await store.kata(["list", "--project", "omptest", "--status", "all", "--json"]);

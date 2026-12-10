@@ -812,7 +812,7 @@ const phaseOf = (...tasks: string[]) => [{ name: "Tasks", tasks: tasks.map(conte
 
 test("a newer list that reaches the plugin while apply's catch-up waits in the queue is the one Kata holds in the end", async () => {
   const hold = holdNext(args => args[0] === "create" && args.some(a => a.includes("Write docs")));
-  const { app, event, replace } = rawOmpHost(`v2-newer-${unique()}`, { run: (args, opts) => run(args, opts.cwd, opts.timeout), cwd, before: hold.before });
+  const { app, event, replace } = rawOmpHost(`v2-newer-${unique()}`, { run: (args, opts) => run(args, opts.cwd, opts.timeout, undefined, opts.input), cwd, before: hold.before });
   await event("session_start");
   await replace(phaseOf("Write parser"));
   const parent = (await kata(["list", "--all", "--status", "all", "--json"])).issues.find((i: any) => i.title === "Write parser" && i.parent).parent.qualified_id;

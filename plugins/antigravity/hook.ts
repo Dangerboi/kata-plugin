@@ -220,7 +220,7 @@ async function withCore<T>(event: HookEvent, deadline: number, claim: Claim, fn:
 		const log = entryLog({ entries: state.entries, save: async entries => { state.entries = entries; }, debug: () => {} });
 		const root = createKataCore({
 			platform: nodePlatform,
-			exec: (file, args, options) => execKata(file, args, { cwd: options.cwd, timeout: options.timeout, env: options.env }),
+			exec: (file, args, options) => execKata(file, args, { cwd: options.cwd, timeout: options.timeout, env: options.env, input: options.input }),
 			appendEntry: (type, data) => log.append(type, data),
 			delegateStore: recordStore(() => records, ctx => ctx?.agent?.id ? records.get(ctx.agent.id) : undefined),
 			isMain: ctx => !ctx?.agent,
@@ -280,7 +280,7 @@ const repeated = (items: { content: string }[]) => items.find((item, at) => item
 // The limit kills a single-process `kata`; a wrapper whose child keeps the output open runs to the event's budget, and the answer is still `ask`.
 async function openTicket(items: { content: string; status: NativeStatus }[], before: Map<string, NativeStatus>, ctx: HostContext, event: HookEvent): Promise<string | undefined> {
 	const tickets = new Set(items.filter(item => item.status === "completed" && before.has(item.content) && before.get(item.content) !== "completed").map(item => itemTicket(item.content)?.ref).filter((ref): ref is string => !!ref));
-	const kata = createKata({ path, exec: (file, args, options) => execKata(file, args, { cwd: options.cwd, timeout: options.timeout, env: options.env }), executable: process.env.KATA_EXECUTABLE || "kata", teammate: () => undefined, ctx: () => ctx, session: () => String(event.conversationId), debug: () => {} });
+	const kata = createKata({ path, exec: (file, args, options) => execKata(file, args, { cwd: options.cwd, timeout: options.timeout, env: options.env, input: options.input }), executable: process.env.KATA_EXECUTABLE || "kata", teammate: () => undefined, ctx: () => ctx, session: () => String(event.conversationId), debug: () => {} });
 	for (const ref of tickets) {
 		if (items.some(item => item.status !== "completed" && itemTicket(item.content)?.ref === ref)) continue;
 		const shown = await kata.show(NO_JOB, ref, cwdOf(event), { timeout: LIMITS.antigravityShowMs }).catch(() => undefined);

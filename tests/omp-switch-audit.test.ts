@@ -23,11 +23,11 @@ async function start(before?: (args: string[], opts: any) => Promise<unknown>): 
   return app;
 }
 // An untracked subagent's report on the session's automatic parent, which holds no child: returns the parent.
-async function leaveReport(app: Host, id: string): Promise<string> {
+async function leaveReport(app: Host, id: string, text = "The layout is flat."): Promise<string> {
   const sid = app.sid;
   await app.call({ op: "view" });
   await app.emit("task:subagent:lifecycle", { id, agent: "scout", status: "started", description: "Survey the layout" });
-  await app.emit("task:subagent:event", { id, event: { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "The layout is flat." }] } } });
+  await app.emit("task:subagent:event", { id, event: { type: "message_end", message: { role: "assistant", content: [{ type: "text", text }] } } });
   await app.emit("task:subagent:lifecycle", { id, agent: "scout", status: "completed", description: "Survey the layout" });
   let parent = "";
   await eventually(async () => {
@@ -41,6 +41,13 @@ const reports = async (parent: string) => ((await show(parent)).comments ?? []).
 const status = async (parent: string) => (await show(parent)).issue.status;
 // Work queued behind the switch: it ends once the switch's audit and bind have.
 const settled = (app: Host) => app.call({ op: "view" });
+
+test("an untracked subagent's long report is posted whole, through the route that carries stdin", async () => {
+  const app = await start();
+  const text = "r".repeat(50_000);
+  const parent = await leaveReport(app, "long-report-scout", text);
+  expect(((await show(parent)).comments as any[]).some(c => c.body.startsWith("Report from subagent") && c.body.endsWith(text))).toBe(true);
+});
 
 test("a switch to a new session closes the leaving session's report-only parent as wontfix, as the leaving session", async () => {
   const app = await start();

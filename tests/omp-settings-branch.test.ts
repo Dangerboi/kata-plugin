@@ -11,7 +11,7 @@ for (const [initial, next] of [[false, true], [true, false]] as const) test(`bra
   setPluginSettings(() => ({ liveInbox }));
   process.env.KATA_INBOX_USER = `v2-builder/branch-${initial}`;
   const sent: string[] = [];
-  const app = ompHost({ cwd: store.cwd, sid: `branch-${initial}`, run: (args, opts) => store.run(args, opts.cwd, opts.timeout), sendUserMessage: (text) => { sent.push(text); } });
+  const app = ompHost({ cwd: store.cwd, sid: `branch-${initial}`, run: (args, opts) => store.run(args, opts.cwd, opts.timeout, undefined, opts.input), sendUserMessage: (text) => { sent.push(text); } });
   apps.push(app);
   await app.event("session_start");
   if (initial) expect(await until(() => app.calls.some(a => a[0] === "inbox"))).toBe(true);
@@ -40,7 +40,7 @@ for (const [initial, next] of [[false, true], [true, false]] as const) test(`bra
 test("an unchanged live setting keeps the existing follower on branch", async () => {
   setPluginSettings(() => ({ liveInbox: true }));
   process.env.KATA_INBOX_USER = "v2-builder/branch-unchanged";
-  const app = ompHost({ cwd: store.cwd, sid: "branch-unchanged", run: (args, opts) => store.run(args, opts.cwd, opts.timeout), sendUserMessage: () => {} });
+  const app = ompHost({ cwd: store.cwd, sid: "branch-unchanged", run: (args, opts) => store.run(args, opts.cwd, opts.timeout, undefined, opts.input), sendUserMessage: () => {} });
   apps.push(app);
   await app.event("session_start");
   expect(await until(() => inboxChildren(store.cwd).length === 1)).toBe(true);

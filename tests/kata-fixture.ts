@@ -3,7 +3,6 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { assertIsolated } from "./isolation";
 import { SCRUBBED_ENV } from "../scripts/scrubbed-env";
 import { recordStore, type DelegateRecord, type DelegateStore } from "../core/delegates";
@@ -18,14 +17,20 @@ export function memoryDelegateStore(): DelegateStore & { drop(id: string): void 
     drop: id => { records.delete(id); } };
 }
 
-const exec = promisify(execFile);
 // One Kata call may take this long; the runner's per-test timeout is longer.
 export const EXEC_TIMEOUT = 5000;
 export function isolatedKata(binary: string, env: NodeJS.ProcessEnv, cwd: string) {
-  return async (args: string[], workspace = cwd, timeout = EXEC_TIMEOUT, extraEnv: NodeJS.ProcessEnv = {}) => {
+  return (args: string[], workspace = cwd, timeout = EXEC_TIMEOUT, extraEnv: NodeJS.ProcessEnv = {}, input?: string) => {
     assertIsolated(env);
-    try { return { ...await exec(binary, args, { env: { ...env, ...extraEnv }, cwd: workspace, timeout }), code: 0, killed: false }; }
-    catch (error: any) { return { stdout: error.stdout || "", stderr: error.stderr || error.message, code: error.code || 1, killed: !!error.killed }; }
+    return new Promise<{ stdout: string; stderr: string; code: any; killed: boolean }>(resolve => {
+      const child = execFile(binary, args, { env: { ...env, ...extraEnv }, cwd: workspace, timeout }, (error: any, stdout, stderr) => {
+        if (!error) return resolve({ stdout, stderr, code: 0, killed: false });
+        resolve({ stdout: error.stdout || stdout || "", stderr: error.stderr || stderr || error.message, code: error.code || 1, killed: !!error.killed });
+      });
+      // Kata reads a body from stdin: close it, or the call waits for the timeout.
+      child.stdin?.on("error", () => {});
+      child.stdin?.end(input);
+    });
   };
 }
 
@@ -205,17 +210,19 @@ export function fakeHost(options: FakeHostOptions) {
     registerTodoBackend: (value: any) => { todoBackend = value; },
     appendEntry: (customType: string, data: any) => entries.push({ type: "custom", customType, data }),
     on: handlers.on,
-    async exec(file: string, args: string[], opts: any) {
-      if (options.agentsview?.claims(file)) return options.agentsview.run(args, opts);
-      calls.push(args);
-      if (options.exec) return options.exec(file, args, opts);
-      const result = await options.before?.(args, opts) ?? await options.run(args, opts);
-      answer(args[0]).resolve();
-      return result;
-    },
+    // pi.exec takes no stdin; `execKata` is the runtime route that does.
+    exec: (file: string, args: string[], { input: _input, ...opts }: any) => execKata(file, args, opts),
   };
+  async function execKata(file: string, args: string[], opts: any) {
+    if (options.agentsview?.claims(file)) return options.agentsview.run(args, opts);
+    calls.push(args);
+    if (options.exec) return options.exec(file, args, opts);
+    const result = await options.before?.(args, opts) ?? await options.run(args, opts);
+    answer(args[0]).resolve();
+    return result;
+  }
   const call = (params: any, context: any = ctx, callId = "fixture") => tool.execute(callId, params, undefined, undefined, context);
-  return { api, ctx, sid: options.sid, entries, calls, notices, widgets, handlers: handlers.callbacks,
+  return { api, execKata, ctx, sid: options.sid, entries, calls, notices, widgets, handlers: handlers.callbacks,
     get tool() { return tool; },
     /** The todo backend the adapter registered, if any. */
     get todoBackend() { return todoBackend; },

@@ -190,7 +190,7 @@ test("init with a bare short id that resolves in the session project refuses to 
   const beta = await issue("Beta parent");
   await issue("Beta open child", { parent: beta, meta: ["todo.phase=Tasks", "todo.status=pending"] });
   // Short ids are random per project, so route the bare id to the session project's ticket.
-  const app = await start({ before: (args: string[], opts: any) => args.includes(alpha) ? run(args.map(a => a === alpha ? `pitest#${beta}` : a), opts.cwd, opts.timeout) : undefined });
+  const app = await start({ before: (args: string[], opts: any) => args.includes(alpha) ? run(args.map(a => a === alpha ? `pitest#${beta}` : a), opts.cwd, opts.timeout, undefined, opts.input) : undefined });
   await app.call({ op: "init", ref: `pialpha#${alpha}`, items: ["Alpha child"] });
   const mark = app.calls.length;
   const result = await app.call({ op: "init", ref: alpha, items: ["Alpha child"] });

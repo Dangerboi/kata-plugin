@@ -6,7 +6,7 @@ import { ompHost } from "./omp-host";
 // An omp delegate's issue carries the id its session has in AgentsView: the id in its session file's header, once that is readable.
 const store = realKata({ prefix: "omp-delegate-archive", author: "v2-builder", project: "omparchive", adopt: true });
 const { scratch, cwd, run, show, binary, env } = store;
-const kataRun = (args: string[], opts: Parameters<NonNullable<Parameters<typeof ompHost>[0]["run"]>>[1]) => run(args, opts.cwd, opts.timeout, opts.env);
+const kataRun = (args: string[], opts: Parameters<NonNullable<Parameters<typeof ompHost>[0]["run"]>>[1]) => run(args, opts.cwd, opts.timeout, opts.env, opts.input);
 const apps: ReturnType<typeof ompHost>[] = [];
 afterEach(async () => { for (const app of apps.splice(0)) await app.event("session_shutdown"); });
 

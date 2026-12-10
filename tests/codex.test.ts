@@ -945,6 +945,20 @@ test("a Codex spawn with a free-form task_name gets its own plan item, in the Co
   expect(await f.issues("reader_one")).toHaveLength(1);
 });
 
+test("a Codex child's long last message is posted whole as its report", { timeout: 60000 }, async () => {
+  const f = await freeSpawnLead("long-report-real");
+  f.spawn("c1", "reader_long");
+  f.start("reader-long", "reader_long");
+  const [line] = await f.issues("reader_long");
+  const ref = /issue=(codextest#[a-z0-9]+)/.exec(line!)![1]!;
+  const text = "r".repeat(50_000);
+  f.run(E.childBashPre({ agent_id: "reader-long", tool_input: { command: "ls" } }));
+  expect(f.run(E.subStop({ agent_id: "reader-long", last_assistant_message: text })).status).toBe(0);
+  expect(f.run(E.stop()).status).toBe(0);
+  const bodies = JSON.parse(await f.show(ref)).comments.map((c: any) => c.body as string);
+  expect(bodies.some((body: string) => body.startsWith("Report from subagent") && body.includes(text))).toBe(true);
+});
+
 test("a Codex spawn named by an item's encoded ref binds that item and makes no second one", { timeout: 60000 }, async () => {
   const f = await freeSpawnLead("encoded-real");
   const ref = f.refOf("Write the docs encoded-real");

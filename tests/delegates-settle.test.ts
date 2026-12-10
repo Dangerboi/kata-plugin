@@ -625,6 +625,27 @@ test("a settle that fails after its report was posted is retried and names the s
   expect(lines).toEqual([`Kata: fb1 finished ${ref}; its finding is ${handleIn(ref, reports[0])}`]);
 });
 
+test("a report Kata already holds under its key with a shorter body settles the delegate instead of staying owed", async () => {
+  const a = await withParent(["Build the fb3 widget"]);
+  const ref = await refOf(a.parent, "Build the fb3 widget");
+  await a.delegates.apply(a.started("fb3", "Build the fb3 widget"), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: "fb3" }, NO_JOB);
+  await a.delegates.apply({ type: "reported", id: "fb3", text: "Built fb3, in full." }, NO_JOB);
+  // A host that exited mid-write left a shortened copy of the report under the key the settle's retry will use.
+  let planted = false;
+  fault.holding = async args => {
+    const at = args.indexOf("--idempotency-key");
+    if (args[0] !== "comment" || at < 0 || !args[at + 1].includes("-report:") || planted) return;
+    planted = true;
+    await kata(["comment", ref, "--teammate", "mate-fb3", "--idempotency-key", args[at + 1], "--body", "Report from subagent fb3: Built", "--json"]);
+  };
+  await a.delegates.apply({ type: "exited", id: "fb3", outcome: "completed" }, NO_JOB);
+  fault.holding = undefined;
+  expect(planted).toBe(true);
+  expect(savedDelegates(a.entries)).toMatchObject([{ id: "fb3", state: "handed-back" }]);
+  expect(labels(await show(ref))).toContain("needs-review");
+});
+
 test("a read that fails after the report was posted still settles the delegate, with no line and no saved finding", async () => {
   const a = await withParent(["Build the fb2 widget"]);
   const ref = await refOf(a.parent, "Build the fb2 widget");
@@ -869,6 +890,23 @@ test("an outage while a follow-up's reply posts is retried at the next settle an
   const posted = (await reportsBy(ref, "mate-fg7")).filter((c: any) => c.body.includes("Second."));
   expect(posted).toHaveLength(1);
   expect(posted[0].reply_to_uid).toBe(first.uid);
+});
+
+// A held report is bounded by every path that sets it from events (the first fold of a settle trims it before a failed settle holds the result again), so a record
+// holding more than the limit with no newer report is set up on the store, as a snapshot saved before the limit applied would restore it.
+test("reports held back with no newer report are posted cut to the report limit", async () => {
+  const a = await withParent(["Build the fh1 widget"]);
+  const ref = await refOf(a.parent, "Build the fh1 widget");
+  await a.delegates.apply(a.started("fh1", "Build the fh1 widget", { isTeammate: true }), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: "fh1" }, NO_JOB);
+  (a as any).store.get("fh1").held = `${"a".repeat(100_000)}\n\n${"b".repeat(100_000)}`;
+  await a.delegates.apply({ type: "exited", id: "fh1", outcome: "aborted" }, NO_JOB);
+  const [report, ...others] = await reportsBy(ref, "mate-fh1");
+  expect(others).toEqual([]);
+  expect(report.body.endsWith("\n\n(cut at 160000 characters)")).toBe(true);
+  expect(report.body).toContain("a".repeat(100_000));
+  expect(report.body).not.toContain("b".repeat(100_000));
+  expect(report.body.length).toBeLessThan(160_000 + 200);
 });
 
 test("a settle retried after a follow-up's reply landed finds that reply again and posts nothing twice", async () => {

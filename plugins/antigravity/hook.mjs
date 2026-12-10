@@ -333,24 +333,24 @@ function createKata(env) {
     const flags = [...plain || args.slice(0, end).includes("--json") ? [] : ["--json"], ...teammate !== undefined && !plain ? ["--teammate", teammate] : [], ...workspace ? ["--workspace", env.path.resolve(cwd)] : []];
     return [...args.slice(0, end), ...flags, ...args.slice(end)];
   }
-  async function invoke(job, input, cwd, { timeout = LIMITS.kataCallMs, workspace = true, env: childEnv } = {}) {
+  async function invoke(job, input, cwd, { timeout = LIMITS.kataCallMs, workspace = true, env: childEnv, input: stdin } = {}) {
     const args = argv(input, cwd, workspace);
     if (!isRead(args)) {
       writes.count++;
       try {
-        return await call(job, args, cwd, timeout, childEnv);
+        return await call(job, args, cwd, timeout, childEnv, stdin);
       } finally {
         writes.count++;
       }
     }
     const store = args[0] === "show" ? job.reads : undefined;
     if (!store?.open)
-      return call(job, args, cwd, timeout, childEnv);
+      return call(job, args, cwd, timeout, childEnv, stdin);
     const key = args.join("\x00");
     const seen = store.seen.get(key);
     if (seen && seen.writes === writes.count)
       return seen.out;
-    const out = call(job, args, cwd, timeout, childEnv);
+    const out = call(job, args, cwd, timeout, childEnv, stdin);
     store.seen.set(key, { writes: writes.count, out });
     out.catch(() => {
       if (store.seen.get(key)?.out === out)
@@ -358,12 +358,12 @@ function createKata(env) {
     });
     return out;
   }
-  async function call(job, args, cwd, timeout, childEnv) {
+  async function call(job, args, cwd, timeout, childEnv, input) {
     if (env.abandoned?.())
       throw new KataAbandoned;
     let result;
     try {
-      result = await env.exec(env.executable, args, { cwd, timeout, ctx: job.ctx ?? env.ctx(), env: childEnv });
+      result = await env.exec(env.executable, args, { cwd, timeout, ctx: job.ctx ?? env.ctx(), env: childEnv, ...input === undefined ? {} : { input } });
     } catch (error) {
       if (error?.code !== "ENOENT")
         throw error;
@@ -2812,7 +2812,8 @@ var recordStore = (records, of, put = (record) => {
   put,
   of
 });
-var REPORT_LIMIT = 4000;
+var REPORT_LIMIT = 160000;
+var ARGV_REPORT_MAX = 8000;
 var FAILURE_MAX = 300;
 var oneLine2 = (text) => {
   const line = text.replace(/\s+/g, " ").trim();
@@ -3682,10 +3683,10 @@ function createDelegates(env) {
     await clearMarks(job, ref, cwd, issue, { revision: (await releaseTeammate(job, ref, cwd, issue, { from: r.teammate, to: r.leadTeammate || undefined })).revision, outcome: r.exited, release: true });
   }
   const REPLY_REFUSED = ["comment_not_found", "duplicate_reply", "issue_closed"];
-  async function commentOrReply(job, ref, cwd, args, target) {
+  async function commentOrReply(job, ref, cwd, args, target, input) {
     if (target) {
       try {
-        return { out: await env.kata.run(job, ["comment", ref, ...args, "--reply", target], cwd), replied: target };
+        return { out: await env.kata.run(job, ["comment", ref, ...args, "--reply", target], cwd, { input }), replied: target };
       } catch (error) {
         if (isKataCode(error, "issue_closed"))
           return { out: "{}" };
@@ -3693,7 +3694,7 @@ function createDelegates(env) {
           throw error;
       }
     }
-    return { out: await env.kata.run(job, ["comment", ref, ...args], cwd) };
+    return { out: await env.kata.run(job, ["comment", ref, ...args], cwd, { input }) };
   }
   const replyTarget = (r, ref) => r.finding && sameRef(r.finding.ref, ref) ? r.finding.handle : undefined;
   async function commentReport(job, r, ref, cwd, note, replying = false) {
@@ -3701,16 +3702,19 @@ function createDelegates(env) {
     const landed = replying && r.finding?.key?.startsWith(keyPrefix);
     const target = !replying ? undefined : landed ? r.finding.after : replyTarget(r, ref);
     const key = landed ? r.finding.key : `${keyPrefix}${target ?? ""}`;
-    const { out, replied } = await commentOrReply(job, ref, cwd, [
-      "--teammate",
-      r.teammate,
-      "--idempotency-key",
-      key,
-      "--body",
-      `${REPORT_HEADING} ${nameOf(r)}${note ? ` (${note})` : ""}:
+    const body = `${REPORT_HEADING} ${nameOf(r)}${note ? ` (${note})` : ""}:
 
-${r.report}`
-    ], target);
+${r.report}`;
+    const long = body.length > ARGV_REPORT_MAX;
+    let posted;
+    try {
+      posted = await commentOrReply(job, ref, cwd, ["--teammate", r.teammate, "--idempotency-key", key, ...long ? ["--body-stdin"] : ["--body", body]], target, long ? body : undefined);
+    } catch (error) {
+      if (isKataCode(error, "idempotency_mismatch"))
+        return { uid: undefined, key, after: undefined };
+      throw error;
+    }
+    const { out, replied } = posted;
     try {
       return { uid: JSON.parse(out).comment?.uid, key, after: replied };
     } catch {
@@ -3794,7 +3798,7 @@ ${r.report}`
 (cut at ${REPORT_LIMIT} characters)`, room = Math.max(0, REPORT_LIMIT - newer.length - 2 - marker.length);
       r.report = newer ? `${r.held.length > room ? `${r.held.slice(0, room)}${marker}` : r.held}
 
-${newer}` : r.held;
+${newer}` : cut(r.held);
       r.held = undefined;
     };
     if (r.failure && r.ranTool && !r.report)
@@ -12280,7 +12284,7 @@ function exportTranscriptSession(agent, sessionId) {
 }
 function execKata(file, args, options) {
   return new Promise((resolve, reject) => {
-    execFile(file, args, { cwd: options.cwd, timeout: options.timeout, killSignal: "SIGKILL", maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...options.env } }, (error, stdout, stderr) => {
+    const child = execFile(file, args, { cwd: options.cwd, timeout: options.timeout, killSignal: "SIGKILL", maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...options.env } }, (error, stdout, stderr) => {
       if (!error)
         return resolve({ code: 0, stdout, stderr, killed: false });
       const failure = error;
@@ -12288,6 +12292,10 @@ function execKata(file, args, options) {
         return reject(error);
       resolve({ code: typeof failure.code === "number" ? failure.code : 1, stdout, stderr, killed: failure.name === "AbortError" || !!failure.killed });
     });
+    if (options.input !== undefined) {
+      child.stdin?.on("error", () => {});
+      child.stdin?.end(options.input);
+    }
   });
 }
 var GUARDED = `const { execFileSync } = require("node:child_process");
@@ -12534,7 +12542,7 @@ async function withCore(event, deadline, claim, fn) {
     }, debug: () => {} });
     const root = createKataCore({
       platform: nodePlatform,
-      exec: (file, args, options) => execKata(file, args, { cwd: options.cwd, timeout: options.timeout, env: options.env }),
+      exec: (file, args, options) => execKata(file, args, { cwd: options.cwd, timeout: options.timeout, env: options.env, input: options.input }),
       appendEntry: (type, data) => log.append(type, data),
       delegateStore: recordStore(() => records, (ctx) => ctx?.agent?.id ? records.get(ctx.agent.id) : undefined),
       isMain: (ctx) => !ctx?.agent
@@ -12595,7 +12603,7 @@ async function withCore(event, deadline, claim, fn) {
 var repeated = (items) => items.find((item, at) => items.findIndex((other) => other.content === item.content) !== at)?.content;
 async function openTicket(items, before, ctx, event) {
   const tickets = new Set(items.filter((item) => item.status === "completed" && before.has(item.content) && before.get(item.content) !== "completed").map((item) => itemTicket(item.content)?.ref).filter((ref) => !!ref));
-  const kata = createKata({ path: path2, exec: (file, args, options) => execKata(file, args, { cwd: options.cwd, timeout: options.timeout, env: options.env }), executable: process.env.KATA_EXECUTABLE || "kata", teammate: () => {
+  const kata = createKata({ path: path2, exec: (file, args, options) => execKata(file, args, { cwd: options.cwd, timeout: options.timeout, env: options.env, input: options.input }), executable: process.env.KATA_EXECUTABLE || "kata", teammate: () => {
     return;
   }, ctx: () => ctx, session: () => String(event.conversationId), debug: () => {} });
   for (const ref of tickets) {

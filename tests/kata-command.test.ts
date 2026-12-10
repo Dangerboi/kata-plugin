@@ -253,7 +253,7 @@ afterEach(async () => {
 function omp(options: { agent?: object; live?: boolean; whoami?: object } = {}) {
 	const sid = `kcmd-${unique()}`, statuses: [string, string | undefined][] = [];
 	const outage = { down: false };
-	const app = ompHost({ run: (args, opts) => run(args, opts.cwd, opts.timeout), before: (args: string[]) => outage.down ? daemonUnavailable() : options.whoami && args[0] === "whoami" ? { code: 0, stdout: JSON.stringify(options.whoami), stderr: "" } : undefined, cwd, sid, sessionFile: `${scratch}/${sid}.jsonl`, agent: options.agent, ...options.live && { sendUserMessage: () => {} },
+	const app = ompHost({ run: (args, opts) => run(args, opts.cwd, opts.timeout, undefined, opts.input), before: (args: string[]) => outage.down ? daemonUnavailable() : options.whoami && args[0] === "whoami" ? { code: 0, stdout: JSON.stringify(options.whoami), stderr: "" } : undefined, cwd, sid, sessionFile: `${scratch}/${sid}.jsonl`, agent: options.agent, ...options.live && { sendUserMessage: () => {} },
 		afterEvent: () => { for (const key of TRANSCRIPT_ENV) delete process.env[key]; } });
 	Object.assign(app.ctx, { hasUI: true });
 	app.ctx.ui.setStatus = (key: string, value: string | undefined) => statuses.push([key, value]);
@@ -327,7 +327,7 @@ test("a sub-agent omp context gets no /kata answer", async () => {
 test("omp /kata status shows a failed contract fetch's reason and the custom source it was read from", async () => {
 	process.env.KATA_CONTRACT_SOURCE = "missing-folder-source";
 	const sid = `kcmd-${unique()}`;
-	const app = ompHost({ run: (args, opts) => run(args, opts.cwd, opts.timeout), before: (args: string[]) => args[0] === "agent-contract-hook" ? { code: 1, stdout: "", stderr: "hook broke" } : undefined, cwd, sid, sessionFile: `${scratch}/${sid}.jsonl`,
+	const app = ompHost({ run: (args, opts) => run(args, opts.cwd, opts.timeout, undefined, opts.input), before: (args: string[]) => args[0] === "agent-contract-hook" ? { code: 1, stdout: "", stderr: "hook broke" } : undefined, cwd, sid, sessionFile: `${scratch}/${sid}.jsonl`,
 		afterEvent: () => { for (const key of TRANSCRIPT_ENV) delete process.env[key]; } });
 	apps.push(app);
 	try {

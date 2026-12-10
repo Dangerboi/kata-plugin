@@ -359,6 +359,26 @@ test("a subagent is bound by its spawn result and hands back a closed assignment
   expect((await show(ref)).comments.map((comment: any) => comment.body).join("\n")).toContain("3 entries");
 });
 
+test("a subagent's long final message is posted whole as its report", async () => {
+  const lead = conversation();
+  await lead.event("SessionStart");
+  const content = "# Tasks\n\n- [ ] Count files\n- [ ] Write summary\n";
+  await written(lead, writeTask(lead, content), content, "Created file.");
+  const ref = refOf((await childrenOf(lead.id)).find(child => child.title === "Count files"));
+  const child = conversation(lead.id);
+  const spawn = lead.tool("invoke_subagent", { Prompt: "Plan item \"Count files\": run ls and report how many entries there are.", Role: "File Counter", TypeName: "self" });
+  await spawn.pre();
+  await spawn.post(`Created the following subagent:\n{\n  "conversationId":  "${child.id}",\n  "logAbsoluteUri":  "file:///tmp/ag/home/.gemini/antigravity-cli/brain/${child.id}/.system_generated/logs/transcript.jsonl",\n  "workspaceUris":  [\n    "file:///tmp/ag/ws"\n  ]\n}\nThe subagent will send you a message when it has completed its task or requires guidance. There is no need to poll for its response.`);
+  await child.event("SessionStart");
+  await close(ref);
+  const text = "r".repeat(50_000);
+  await child.tool("send_message", { Message: text, Recipient: lead.id }).post(`Message sent to "${lead.id}".`);
+  await lead.event("Stop", stop(false));
+  await child.event("Stop", stop());
+  await lead.event("Stop", stop());
+  expect((await show(ref)).comments.some((comment: any) => comment.body.includes(text))).toBe(true);
+});
+
 test("an untracked child uses its delegate record teammate", async () => {
   const lead = conversation();
   await lead.event("SessionStart");

@@ -13,7 +13,7 @@ import type { SubprocessRuntime, SubprocessOutputReader } from "@deepseek-ai/dsh
 // the built plugin imports nothing from @deepseek-ai). Only this file and kata.ts touch the host.
 export type Subprocess = Pick<SubprocessRuntime, "spawn">;
 
-export type KataExec = (file: string, args: string[], options: { cwd: string; timeout: number; env?: Record<string, string> }) => Promise<ExecResult>;
+export type KataExec = (file: string, args: string[], options: { cwd: string; timeout: number; env?: Record<string, string>; input?: string }) => Promise<ExecResult>;
 
 // dsh's spawn requires both. The output cap bounds the memory a runaway Kata process can fill in the plugin; a whole plan
 // or event page stays far under it. The grace is how long a Kata process that ignores the timeout's abort holds the call before it is killed.
@@ -32,12 +32,12 @@ const kataVariables = (): Record<string, string> =>
 // `stop` ends every call still running when it aborts (the plugin's teardown): a call dsh does not wait for must not leave its
 // process behind the host. Such a call reports `killed`.
 export function createKataExec(subprocess: Subprocess, settings: Settings, stop?: AbortSignal): KataExec {
-	return async (file, args, { cwd, timeout, env }) => {
+	return async (file, args, { cwd, timeout, env, input }) => {
 		const signal = stop ? AbortSignal.any([AbortSignal.timeout(timeout), stop]) : AbortSignal.timeout(timeout);
 		const handle = subprocess.spawn({
 			argv: [file, ...args], cwd, graceMs: GRACE_MS, signal,
 			env: { ...kataVariables(), ...settings.kataEnv, ...closeEnv(nodePlatform.env, args, NAMESPACE, undefined), ...env },
-			stdio: { stdin: "ignore", stdout: { maxBytes: OUTPUT_BYTES }, stderr: { maxBytes: OUTPUT_BYTES } },
+			stdio: { stdin: input === undefined ? "ignore" : { data: input }, stdout: { maxBytes: OUTPUT_BYTES }, stderr: { maxBytes: OUTPUT_BYTES } },
 		});
 		const outcome = await handle.done;
 		const text = (reader?: SubprocessOutputReader) => reader?.readFrom(0).text ?? "";

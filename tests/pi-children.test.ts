@@ -117,6 +117,20 @@ test("a pi child that leaves its issue open without a comment gets its last assi
   expect(comments).toContainEqual([record.teammate, "Subagent reported-pi-work ended without closing its Kata issue. Review the work and supply evidence before closing."]);
 });
 
+test("a pi child's long last assistant text is posted whole as its report", async () => {
+  const parent = await host(); await parent.event("session_start", { reason: "startup" });
+  await parent.init(["Long report pi work", "Lead pi work"]);
+  const child = await childOf();
+  await child.event("before_agent_start", { prompt: "Complete Long report pi work", systemPromptOptions: { sections: {} } });
+  const record = delegateRecord(child);
+  await child.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  const text = "r".repeat(50_000);
+  child.entries.push({ type: "message", message: { role: "assistant", content: [{ type: "text", text }] } });
+  await child.event("session_shutdown", { reason: "quit" });
+  const bodies = (await show(record.ref)).comments.map((c: any) => c.body as string);
+  expect(bodies).toContain(`Report from subagent long-report-pi-work (it left no comment of its own):\n\n${text}`);
+});
+
 for (const named of ["session", "none"]) test(`a pi child is named by ${named === "session" ? "its --name over its task" : "the end of its session id when it matched nothing"}`, async () => {
   const parent = await host(); await parent.event("session_start", { reason: "startup" });
   await parent.init(["Named pi work", "Other lead work"]);

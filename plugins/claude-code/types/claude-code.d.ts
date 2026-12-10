@@ -201,7 +201,7 @@ declare module "claude-code" {
 			write(path: string, text: string): Promise<unknown>;
 		};
 		process: {
-			run(argv: readonly string[], options?: { cwd?: string; env?: Record<string, string>; timeoutMs?: number }): Promise<RunResult>;
+			run(argv: readonly string[], options?: { cwd?: string; env?: Record<string, string>; stdin?: string; timeoutMs?: number }): Promise<RunResult>;
 			spawn(options: { argv: readonly string[]; cwd?: string; env?: Record<string, string> }): AsyncGenerator<SpawnChunk, { code: number | null; signal: string | null }>;
 		};
 		clock: {

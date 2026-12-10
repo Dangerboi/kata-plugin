@@ -80,9 +80,10 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 			for (const [key, value] of Object.entries(process.env)) if (value !== undefined && !SENSITIVE.test(key) && !key.startsWith("DSH_")) env[key] = value;
 			for (const [key, value] of Object.entries(spec.env ?? {})) if (value === undefined) delete env[key]; else env[key] = value;
 			const out: Buffer[] = [], err: Buffer[] = [];
-			const child = spawn(spec.argv[0], spec.argv.slice(1), { cwd: spec.cwd, env, stdio: ["ignore", "pipe", "pipe"], signal: spec.signal });
-			child.stdout.on("data", chunk => out.push(chunk));
-			child.stderr.on("data", chunk => err.push(chunk));
+			const child = spawn(spec.argv[0], spec.argv.slice(1), { cwd: spec.cwd, env, stdio: [typeof spec.stdio.stdin === "object" ? "pipe" : "ignore", "pipe", "pipe"] as ["pipe" | "ignore", "pipe", "pipe"], signal: spec.signal });
+			if (typeof spec.stdio.stdin === "object") { child.stdin!.on("error", () => {}); child.stdin!.end(spec.stdio.stdin.data); }
+			child.stdout!.on("data", chunk => out.push(chunk));
+			child.stderr!.on("data", chunk => err.push(chunk));
 			const done = new Promise<{ exitCode: number | null; signal: string | null }>((resolve, reject) => {
 				child.on("error", error => (error as NodeJS.ErrnoException).name === "AbortError" ? resolve({ exitCode: null, signal: "SIGTERM" }) : reject(error));
 				child.on("close", (exitCode, signal) => resolve({ exitCode, signal }));

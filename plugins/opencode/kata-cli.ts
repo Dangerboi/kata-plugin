@@ -74,7 +74,7 @@ export interface Kata {
 	// Build the same CLI flags for a detached call as for an awaited one.
 	argv(args: string[], cwd: string, workspace?: boolean): string[];
 	// `workspace: false` leaves out `--workspace <cwd>`.
-	run(job: Job, args: string[], cwd: string, options?: { timeout?: number; workspace?: boolean; env?: Record<string, string> }): Promise<string>;
+	run(job: Job, args: string[], cwd: string, options?: { timeout?: number; workspace?: boolean; env?: Record<string, string>; input?: string }): Promise<string>;
 	show(job: Job, ref: string, cwd: string, options?: { timeout?: number }): Promise<KataShow>;
 	// The registered projects, read once per session and again with `fresh` (a project registered later).
 	projects(job: Job, cwd: string, fresh?: boolean): Promise<Project[]>;
@@ -132,28 +132,28 @@ export function createKata(env: {
 		return [...args.slice(0, end), ...flags, ...args.slice(end)];
 	}
 
-	async function invoke(job: Job, input: string[], cwd: string, { timeout = LIMITS.kataCallMs, workspace = true, env: childEnv }: { timeout?: number; workspace?: boolean; env?: Record<string, string> } = {}): Promise<string> {
+	async function invoke(job: Job, input: string[], cwd: string, { timeout = LIMITS.kataCallMs, workspace = true, env: childEnv, input: stdin }: { timeout?: number; workspace?: boolean; env?: Record<string, string>; input?: string } = {}): Promise<string> {
 		const args = argv(input, cwd, workspace);
 		if (!isRead(args)) {
 			// Counted when it starts and when it ends, so a read that overlapped it is not reused either.
 			writes.count++;
-			try { return await call(job, args, cwd, timeout, childEnv); } finally { writes.count++; }
+			try { return await call(job, args, cwd, timeout, childEnv, stdin); } finally { writes.count++; }
 		}
 		const store = args[0] === "show" ? job.reads : undefined;
-		if (!store?.open) return call(job, args, cwd, timeout, childEnv);
+		if (!store?.open) return call(job, args, cwd, timeout, childEnv, stdin);
 		const key = args.join("\0");
 		const seen = store.seen.get(key);
 		if (seen && seen.writes === writes.count) return seen.out;
-		const out = call(job, args, cwd, timeout, childEnv);
+		const out = call(job, args, cwd, timeout, childEnv, stdin);
 		store.seen.set(key, { writes: writes.count, out });
 		out.catch(() => { if (store.seen.get(key)?.out === out) store.seen.delete(key); });
 		return out;
 	}
 
-	async function call(job: Job, args: string[], cwd: string, timeout: number, childEnv?: Record<string, string>): Promise<string> {
+	async function call(job: Job, args: string[], cwd: string, timeout: number, childEnv?: Record<string, string>, input?: string): Promise<string> {
 		if (env.abandoned?.()) throw new KataAbandoned();
 		let result: ExecResult;
-		try { result = await env.exec(env.executable, args, { cwd, timeout, ctx: job.ctx ?? env.ctx(), env: childEnv }); }
+		try { result = await env.exec(env.executable, args, { cwd, timeout, ctx: job.ctx ?? env.ctx(), env: childEnv, ...(input === undefined ? {} : { input }) }); }
 		catch (error) {
 			if ((error as { code?: unknown })?.code !== "ENOENT") throw error;
 			throw new KataError(`kata ${args[0]} could not run: ${messageOf(error)}`, { exit: -1, notRun: true });
@@ -176,7 +176,7 @@ export function createKata(env: {
 	// or upgrading Kata can recover without restarting the host; outages stay outages.
 	let compatible: Promise<void> | undefined;
 	let release: { version?: string; meets?: boolean } | undefined;
-	async function run(job: Job, args: string[], cwd: string, options?: { timeout?: number; workspace?: boolean; env?: Record<string, string> }): Promise<string> {
+	async function run(job: Job, args: string[], cwd: string, options?: { timeout?: number; workspace?: boolean; env?: Record<string, string>; input?: string }): Promise<string> {
 		await (compatible ??= (async () => {
 			let version: unknown, output = "";
 			try { output = await invoke(job, ["version", "--json"], cwd, { timeout: LIMITS.versionProbeMs, workspace: false }); }

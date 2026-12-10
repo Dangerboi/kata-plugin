@@ -877,6 +877,21 @@ test("a subagent's last message stays its report when no tool call came after it
 	expect((await commentsOf(qref(task))).join("\n")).toContain("HAND-BACK-MESSAGE");
 });
 
+test("a subagent's long last message is posted whole as its report", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Report at length", "pending"]));
+	const [task] = (await planOf(id)).children;
+	const { childId } = await host.spawnSubagent(id, { prompt: 'Work "Report at length".', description: "Report at length", name: "lengthy" });
+	await host.step(childId!);
+	await host.callTool(childId!, "bash", { command: "echo work", description: "work" });
+	const text = "r".repeat(50_000);
+	await host.endSubagent(id, childId!, "completed", text);
+	await host.turnStopping(id);
+	const comments = (await commentsOf(qref(task))).join("\n");
+	expect(comments).toContain(text);
+	expect(comments).not.toContain("(cut at");
+});
+
 test("a child the lead continues after the lead's exit and resume is not waited for, and runs untracked", async () => {
 	const storage = new Map<string, Map<string, unknown>>();
 	const first = await startLead({ liveInbox: false }, storage);
