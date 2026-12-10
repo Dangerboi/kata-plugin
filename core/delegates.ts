@@ -585,6 +585,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		return held;
 	};
 
+	// A task parked on its PR's merge is done as far as a delegate's prompt goes: it is never assigned.
+	const unparked = (tasks: Task[]) => tasks.some(t => t.waiting) ? tasks.map(t => t.waiting ? { ...t, status: "completed" as const } : t) : tasks;
 	type Source = Pick<Plan, "tasks" | "parent" | "workspace" | "label" | "auto"> & { local: boolean };
 	async function source(job: Job, scope: Scope): Promise<Source> {
 		if (scope.parent) {
@@ -595,12 +597,12 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			const foreign = (c: KataIssue) => heldBy(c.metadata) || (!!c.owner && (c.owner !== actor || ![lead, mate].includes(teammateOf(c))));
 			// Every open child of the parent can be named; the lead's lineage is the one session it names.
 			const tasks = tasksOf((shown.children ?? []).filter(c => c.status === "open"), scope.parent, { delegated: foreign, holder: c => heldBySession(c, scope.leadSession ? [scope.leadSession] : []) });
-			return { tasks, parent: scope.parent, workspace, label: scope.label, auto: false, local: false };
+			return { tasks: unparked(tasks), parent: scope.parent, workspace, label: scope.label, auto: false, local: false };
 		}
 		const first = env.plan();
 		await env.load(job, first.workspace);
 		const plan = env.plan();
-		return { tasks: plan.tasks, parent: plan.parent, workspace: plan.workspace, label: plan.label, auto: plan.auto, local: !!plan.local };
+		return { tasks: unparked(plan.tasks), parent: plan.parent, workspace: plan.workspace, label: plan.label, auto: plan.auto, local: !!plan.local };
 	}
 
 	// Makes what a spawn named certain: a ticket must be the lead's to delegate (a ticket keeps the actor and teammate rule

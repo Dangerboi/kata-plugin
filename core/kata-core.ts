@@ -366,7 +366,7 @@ export function render(plan: Plan, wording: ToolWording, delegation: (task: Task
 	if (plan.error) return `Kata state unavailable${plan.parent ? ` for ${plan.parent}` : ""}: ${plan.error}. ${wording.refresh}`;
 	if (!plan.parent && !plan.local && plan.tasks.length === 0) return `No todo plan. ${wording.plan}`;
 	if (plan.tasks.length === 0) return `Kata parent ${plan.parent}: no tasks.${plan.auto && wording.bind ? ` To plan under another issue, use ${wording.bind("<issue>")}.` : ""}`;
-	const done = plan.tasks.filter(t => t.status === "completed").length;
+	const done = plan.tasks.filter(t => t.status === "completed" || t.waiting).length;
 	const lines = [`${plan.local ? "Session-local plan (Kata is unreachable; it replays into Kata when Kata returns)" : plan.parent ? `Kata parent ${plan.parent}` : "Kata tickets (no parent issue)"}: ${done}/${plan.tasks.length} done`];
 	for (const phase of phasesOf(plan.tasks)) {
 		lines.push(`${phase.name}:`);
@@ -1153,7 +1153,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			ui.setWidget(WIDGET, undefined);
 			return;
 		}
-		const done = state.plan.tasks.filter(t => t.status === "completed").length;
+		const done = state.plan.tasks.filter(t => t.status === "completed" || t.waiting).length;
 		const active = state.plan.tasks.find(t => t.status === "in_progress");
 		const blocked = state.plan.tasks.filter(t => t.status === "blocked").length;
 		const line = `Kata ${state.plan.parent ?? "tickets"} · ${done}/${state.plan.tasks.length} done${blocked ? ` · ${blocked} blocked` : ""}${active ? ` · ▶ ${active.content}` : ""}`;
@@ -1680,6 +1680,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	async function transition(job: Job, task: Task, to: Status, change: Change, cwd: string, validated?: KataIssue, asked = true): Promise<void> {
 		const from = task.status;
 		await transitionWrite(job, task, to, change, cwd, validated, asked);
+		if (OPEN.has(to) && !task.ticket) task.waiting = undefined;
 		// The lead's own block, restart or pause of an item that carries a held close ends it, once its write landed (a refused one leaves the hold): a later start must not bring that close back on the item's new state. A done or drop leaves it to their own paths.
 		if (to !== "completed" && to !== "abandoned" && !(from === to && to !== "blocked") && settlement.cancelHeldClose(task.ticket ?? task.ref)) persist(job);
 	}
@@ -2011,7 +2012,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			if (working) await settleTicket(job, task, cwd);
 			return;
 		}
-		if (state.plan.local) { state.plan.tasks = state.plan.tasks.filter(t => t !== task); return; }
+		// A task parked on its PR's merge is forgotten, not closed: it stays open under its parent and closes with `--pr` after the merge.
+		if (state.plan.local || task.waiting) { state.plan.tasks = state.plan.tasks.filter(t => t !== task); return; }
 		const closed = OPEN.has(task.status);
 		if (closed) {
 			try { await transition(job, task, "abandoned", { ...change, remove: true }, cwd); }
@@ -3147,7 +3149,6 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	// An item that starts or pauses again is done afresh the next time: its done and notice keys are cleared, so the second done takes the whole path
 	// (its comment keeps its key: the same item's second done comment would repeat the first).
 	function unflag(task: Task): void {
-		if (!task.ticket) { const plain = `${namespace}-native-done:${digest(task.ref)}`; flagged.delete(`${plain}:true`); flagged.delete(`${plain}:false`); task.waiting = undefined; return; }
 		const flag = flagKey(task);
 		flagged.delete(`${flag}:true`); flagged.delete(`${flag}:false`);
 		toldDone.delete(noteKey(task, "native-done"));
@@ -3590,6 +3591,17 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 						// Closed in Kata before omp's list said completed: the completed transition's bookkeeping, without closing again.
 						const task = current();
 						if (task?.review && !state.plan.local) await markReview(job, task, false, cwd);
+						break;
+					}
+					case "unpark": {
+						const task = current();
+						if (!task) break;
+						try {
+							let decision = await owned(kata.fresh(job), task.ref, cwd, { mayClaim: "check", revision: task.revision });
+							decision = await clearAttention(job, task.ref, cwd, decision);
+							await work(job, task.ref, META.status, "pending", cwd, decision);
+							task.waiting = undefined;
+						} catch (error) { throw new AfterLanded("status", error); }
 						break;
 					}
 					case "pause": { const task = current(); if (task) await transition(job, task, "pending", {}, cwd); break; }

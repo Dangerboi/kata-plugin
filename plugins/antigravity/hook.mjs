@@ -2887,6 +2887,7 @@ function createDelegates(env) {
       }
     return held;
   };
+  const unparked = (tasks) => tasks.some((t) => t.waiting) ? tasks.map((t) => t.waiting ? { ...t, status: "completed" } : t) : tasks;
   async function source(job, scope) {
     if (scope.parent) {
       const workspace = scope.workspace;
@@ -2895,12 +2896,12 @@ function createDelegates(env) {
       const lead = scope.leadTeammate ?? "", mate = scope.teammate ?? "";
       const foreign = (c) => heldBy(c.metadata) || !!c.owner && (c.owner !== actor || ![lead, mate].includes(teammateOf(c)));
       const tasks = tasksOf((shown.children ?? []).filter((c) => c.status === "open"), scope.parent, { delegated: foreign, holder: (c) => heldBySession(c, scope.leadSession ? [scope.leadSession] : []) });
-      return { tasks, parent: scope.parent, workspace, label: scope.label, auto: false, local: false };
+      return { tasks: unparked(tasks), parent: scope.parent, workspace, label: scope.label, auto: false, local: false };
     }
     const first = env.plan();
     await env.load(job, first.workspace);
     const plan = env.plan();
-    return { tasks: plan.tasks, parent: plan.parent, workspace: plan.workspace, label: plan.label, auto: plan.auto, local: !!plan.local };
+    return { tasks: unparked(plan.tasks), parent: plan.parent, workspace: plan.workspace, label: plan.label, auto: plan.auto, local: !!plan.local };
   }
   async function reserve(job, found, which, workspace, leadTeammate, text) {
     if (!found.ticket)
@@ -6170,7 +6171,7 @@ function diffNativeList(tasks, prev, next, led, isParent) {
   const removals = [], settles = [], adds = [], starts = [];
   const lastFlag = new Map;
   for (const task of tasks)
-    if (OPEN.has(task.status) && !listed.has(task.content) && prev.has(task.content) && led(task))
+    if (OPEN.has(task.status) && !task.waiting && !listed.has(task.content) && prev.has(task.content) && led(task))
       removals.push({ step: "rm", task });
   for (const [content, item] of listed) {
     const wanted = item.status;
@@ -6220,6 +6221,10 @@ function diffNativeList(tasks, prev, next, led, isParent) {
       for (const c of mine)
         if (c.status === "in_progress")
           settles.push({ step: "pause", task: c });
+    } else if (wanted === "pending" && before === "completed") {
+      for (const c of mine)
+        if (c.waiting)
+          settles.push({ step: "unpark", task: c });
     }
   }
   return [...removals, ...settles, ...adds, ...starts];
@@ -7017,7 +7022,7 @@ function render(plan, wording, delegation) {
     return `No todo plan. ${wording.plan}`;
   if (plan.tasks.length === 0)
     return `Kata parent ${plan.parent}: no tasks.${plan.auto && wording.bind ? ` To plan under another issue, use ${wording.bind("<issue>")}.` : ""}`;
-  const done = plan.tasks.filter((t) => t.status === "completed").length;
+  const done = plan.tasks.filter((t) => t.status === "completed" || t.waiting).length;
   const lines = [`${plan.local ? "Session-local plan (Kata is unreachable; it replays into Kata when Kata returns)" : plan.parent ? `Kata parent ${plan.parent}` : "Kata tickets (no parent issue)"}: ${done}/${plan.tasks.length} done`];
   for (const phase of phasesOf(plan.tasks)) {
     lines.push(`${phase.name}:`);
@@ -7768,7 +7773,7 @@ ${task.content}` : task.ref || task.content;
       ui.setWidget(WIDGET, undefined);
       return;
     }
-    const done = state.plan.tasks.filter((t) => t.status === "completed").length;
+    const done = state.plan.tasks.filter((t) => t.status === "completed" || t.waiting).length;
     const active = state.plan.tasks.find((t) => t.status === "in_progress");
     const blocked = state.plan.tasks.filter((t) => t.status === "blocked").length;
     const line = `Kata ${state.plan.parent ?? "tickets"} · ${done}/${state.plan.tasks.length} done${blocked ? ` · ${blocked} blocked` : ""}${active ? ` · ▶ ${active.content}` : ""}`;
@@ -8359,6 +8364,8 @@ The task stays open: check it, then set it in ${listName}.`, cwd).catch(debug);
   async function transition(job, task, to, change, cwd, validated, asked = true) {
     const from = task.status;
     await transitionWrite(job, task, to, change, cwd, validated, asked);
+    if (OPEN.has(to) && !task.ticket)
+      task.waiting = undefined;
     if (to !== "completed" && to !== "abandoned" && !(from === to && to !== "blocked") && settlement.cancelHeldClose(task.ticket ?? task.ref))
       persist(job);
   }
@@ -8718,7 +8725,7 @@ Evidence: ${shownEvidence(sent).join(", ")}`, cwd);
         await settleTicket(job, task, cwd);
       return;
     }
-    if (state.plan.local) {
+    if (state.plan.local || task.waiting) {
       state.plan.tasks = state.plan.tasks.filter((t) => t !== task);
       return;
     }
@@ -9927,13 +9934,6 @@ Marked completed in ${listName}; the ticket stays open while other items of it a
     flagged.add(flag);
   }
   function unflag(task) {
-    if (!task.ticket) {
-      const plain = `${namespace}-native-done:${digest(task.ref)}`;
-      flagged.delete(`${plain}:true`);
-      flagged.delete(`${plain}:false`);
-      task.waiting = undefined;
-      return;
-    }
     const flag = flagKey(task);
     flagged.delete(`${flag}:true`);
     flagged.delete(`${flag}:false`);
@@ -10404,6 +10404,20 @@ Marked completed in ${listName}; the ticket stays open while other items of it a
             const task = current();
             if (task?.review && !state.plan.local)
               await markReview(job, task, false, cwd);
+            break;
+          }
+          case "unpark": {
+            const task = current();
+            if (!task)
+              break;
+            try {
+              let decision = await owned(kata.fresh(job), task.ref, cwd, { mayClaim: "check", revision: task.revision });
+              decision = await clearAttention(job, task.ref, cwd, decision);
+              await work(job, task.ref, META.status, "pending", cwd, decision);
+              task.waiting = undefined;
+            } catch (error) {
+              throw new AfterLanded("status", error);
+            }
             break;
           }
           case "pause": {

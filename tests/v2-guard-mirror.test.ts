@@ -4,6 +4,7 @@ import { v2Fixture } from "./v2-fixture";
 import { kataViews, rawOmpHost } from "./omp-host";
 import { LIMITS as OMP_LIMITS } from "../plugins/oh-my-pi/limits";
 import { closeCommand } from "../core/wording";
+import { render } from "../core/kata-core";
 
 // The omp adapter against a real Kata, on omp's native `todo`: the backend's `apply` that refuses calls before they commit and the mirror that follows
 // the list into Kata (the todo backend's `replace`). Edge cases of both, one behaviour per test.
@@ -97,6 +98,33 @@ test("a parked task does not block an init that leaves it out", async () => {
   expect((await app.call({ op: "done", task: "Ship feature" })).isError).toBeUndefined();
   const init = await app.call({ op: "init", items: ["Other"] });
   expect(init.isError, init.content[0]?.text).toBeUndefined();
+  // Left out of the list, it is forgotten, not closed: it waits on its merge under the parent.
+  await app.settled();
+  expect(await issueOf(child)).toMatchObject({ status: "open", metadata: { "todo.status": "completed", "work.attention": "needs-human" } });
+  expect(app.mirrorFailures()).toEqual([]);
+});
+
+test("a plan view counts a task parked on its PR as done and marks it", () => {
+  const task = (content: string, waiting?: true) => ({ ref: `p#${content}`, content, phase: "Tasks", status: "pending" as const, prUrl: waiting ? PR : undefined, waiting });
+  const text = render({ workspace: "/w", parent: "p#par", tasks: [task("A", true), task("B")] }, {} as any, () => "");
+  expect(text).toContain("1/2 done");
+  expect(text).toContain(`[x] A (p#A) — waiting on merge of ${PR}`);
+});
+
+test("a parked task that omp's list sets back to pending is unparked in Kata", async () => {
+  const app = host(); await app.event("session_start");
+  const parent = await app.init(["Ship feature", "Other"]);
+  const child = await childRef(parent, "Ship feature");
+  await kata(["meta", "set", child, "work.pr_url", PR, "--json"]);
+  expect((await app.call({ op: "done", task: "Ship feature" })).isError).toBeUndefined();
+  const list = app.list();
+  list[0]!.tasks.find(t => t.content === "Ship feature")!.status = "pending";
+  await app.edit(list);
+  await app.settled();
+  const shown = await issueOf(child);
+  expect(shown.status).toBe("open");
+  expect(shown.metadata["todo.status"]).toBe("pending");
+  expect(shown.metadata["work.attention"]).toBe("ok");
 });
 
 test("a parked task parks again on a new PR after start and done", async () => {
