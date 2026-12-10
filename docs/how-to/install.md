@@ -111,6 +111,8 @@ Needs the OpenCode version in [Compatibility](#compatibility). Add the package t
 }
 ```
 
+Or install it globally with `opencode plugin add @dangerboi/kata-opencode`, which adds it to your global configuration; set its options in `opencode.json`. To see whether a newer release is out, run `opencode plugin check`, and update with `opencode plugin update @dangerboi/kata-opencode` (without a package name it updates every outdated plugin). To remove a global install, run `opencode plugin remove @dangerboi/kata-opencode`; for an entry in `opencode.json` delete it from `plugins`. The plugin's per-session state stays in OpenCode's plugin storage.
+
 To load a checkout instead of the npm package, point `package` (or a plain string entry) at the absolute path of the `plugins/opencode` directory:
 
 ```json
@@ -133,7 +135,7 @@ The plugin does not inject Kata's contract, inbox or attention, so Kata's hook i
 kata agent-hook install opencode
 ```
 
-Check it with `/kata status`. Install it without `--contract=false`: that option (Kata 0.26.0 or later) installs attention only, which leaves OpenCode with no contract and no inbox, and `/kata status` then shows `attention only (user) — run kata agent-hook install opencode`. See [Use with Kata agent hooks](use-with-kata-agent-hooks.md#opencode). Optional: record the agent session on each close; the plugin sets agent `opencode` and the session id ([Record agent sessions on closes](record-session-transcripts.md)).
+Check it with `/kata status` (in the TUI, `/kata:status` opens it in a dialog). The first TUI launch offers to install the hook when it is missing, and names any other setup problem (Kata not found, unreachable or too old) once; a headless `opencode run` gets no such notice, so `/kata status` stays the check there. Install it without `--contract=false`: that option (Kata 0.26.0 or later) installs attention only, which leaves OpenCode with no contract and no inbox, and `/kata status` then shows `attention only (user) — run kata agent-hook install opencode`. See [Use with Kata agent hooks](use-with-kata-agent-hooks.md#opencode). Optional: record the agent session on each close; the plugin sets agent `opencode` and the session id ([Record agent sessions on closes](record-session-transcripts.md)).
 
 To check another release, run `bun run smoke:opencode` from a checkout (see [development](../development.md#smoke-test-against-a-real-opencode)).
 
