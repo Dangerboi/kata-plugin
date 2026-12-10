@@ -9,7 +9,7 @@ import { createKataExec, shellOutcome } from "../plugins/dsh/host";
 import type { DomainSpec } from "@deepseek-ai/dsh-storage-domain";
 import { OPTIONS, resolveSettings } from "../plugins/dsh/settings";
 import { nodePlatform } from "../plugins/dsh/node-host";
-import { gate, listOfCall } from "../plugins/dsh/todo";
+import { gate, listOfCall, storedButNotApplied, type Refusal } from "../plugins/dsh/todo";
 import type { Planner } from "../plugins/dsh/lead";
 
 const PROJECT = "dshtest";
@@ -99,9 +99,17 @@ test("only an outage is reported as Kata being unreachable when the plan cannot 
 	}) as unknown as Planner;
 	const items = [{ content: "Anything", status: "pending" as const }];
 	const refused = await gate(failing({ notice: "Kata agent identity changed" }), items);
-	expect(refused).toEqual({ refusal: expect.stringContaining("Kata could not read the plan") });
-	expect("unread" in refused).toBe(false);
-	expect(await gate(failing({ notice: "down", outage: true }), items)).toMatchObject({ unread: true });
+	expect(refused).toMatchObject({ refusal: expect.stringContaining("Kata could not read the plan"), stage: "read" });
+	expect("outage" in refused).toBe(false);
+	const neutral = storedButNotApplied(refused as Refusal);
+	expect(neutral).toContain("Kata could not read its plan");
+	expect(neutral).toContain("Kata agent identity changed");
+	expect(neutral).toContain("The next todo_write reconciles it");
+	expect(neutral).not.toContain("changed nothing");
+	expect(neutral).not.toContain("reached");
+	const down = await gate(failing({ notice: "down", outage: true }), items);
+	expect(down).toMatchObject({ outage: true });
+	expect(storedButNotApplied(down as Refusal)).toContain("Kata could not be reached, so nothing was written to Kata (down)");
 });
 
 test("resending a blocked item while adding work leaves the block in place", async () => {
@@ -289,14 +297,13 @@ test("a list Kata cannot be reached for after the tool stored it says so, withou
 		return { value: { todos: args.todos }, text: "Updated todo list: 2 items." };
 	});
 	rmSync(down, { force: true });
-	expect(run.text).toContain("dsh stored this list, but Kata could not be reached to apply it");
+	expect(run.text).toContain("dsh stored this list, but Kata could not be reached, so nothing was written to Kata");
 	expect(run.text).toContain("kata is down");
 	expect(run.text).toContain("The next todo_write reconciles it");
-	expect(run.text).not.toContain("changed nothing");
 	expect((await planOf(id)).children.map((c: any) => c.title)).toEqual(["Kept"]);
 });
 
-test("a list whose plan changed between the check and the write says Kata did not apply all of it", async () => {
+test("a list whose plan changed between the check and the write says Kata took none of it", async () => {
 	const { host, id } = await startLead();
 	await host.callTool(id, "todo_write", todos(["First", "pending"]));
 	const [first] = (await planOf(id)).children;
@@ -304,9 +311,9 @@ test("a list whose plan changed between the check and the write says Kata did no
 		await kata(["meta", "set", qref(first), "todo.status", "in_progress", "--json"]);
 		return { value: { todos: args.todos }, text: "Updated todo list: 2 items." };
 	});
-	expect(run.text).toContain("dsh stored this list, but Kata did not apply all of it");
+	expect(run.text).toContain("dsh stored this list, but Kata took none of it");
+	expect(run.text).toContain("The next todo_write reconciles it");
 	expect(run.text).toContain(`"First" is already started in Kata`);
-	expect(run.text).not.toContain("the plan changed since the check");
 });
 
 test("with Kata out of reach the list goes into a session-local plan, and nothing can be completed", async () => {

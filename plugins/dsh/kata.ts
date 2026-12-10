@@ -14,7 +14,7 @@ import { NO_JOB } from "./kata-cli";
 import { FINAL, spawnText, type DelegateOutcome } from "./delegates";
 import { delegateWhere } from "./kata-toml";
 import { nodePlatform } from "./node-host";
-import { waitAtMost } from "./platform";
+import { messageOf, waitAtMost } from "./platform";
 import { LIMITS } from "./limits";
 import { answerKataCommand, KATA_DESCRIPTION, kataCommand, MAIN_ONLY, USAGE } from "./session-status";
 import { blocksText, createKataExec, kataMessage, openLeadStore, shellOutcome, type KataMessage } from "./host";
@@ -22,7 +22,7 @@ import { createLead, type Lead } from "./lead";
 import { createReporter, startLine, withWarnings } from "./report";
 import { NAMESPACE, resolveSettings } from "./settings";
 import { owes, savedSnapshot } from "./kata-core";
-import { checkList, gate, listOfCall } from "./todo";
+import { checkList, firstLine, gate, listOfCall, storedButNotApplied } from "./todo";
 import { todoRules } from "./dsh-wording";
 
 export const name = "kata";
@@ -356,9 +356,8 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 			if (!items || !planner) return undefined;
 			let written;
 			try { written = await gate(planner, items); }
-			catch (error) { return `Kata did not take this list into the plan (${error instanceof Error ? error.message : String(error)}), though dsh stored it. The next todo_write reconciles it.`; }
-			if ("refusal" in written && written.unread) return `dsh stored this list, but Kata could not be reached to apply it (${written.refusal.replace(/^Kata could not read the plan, so todo_write changed nothing\. /, "")}). The next todo_write reconciles it.`;
-			if ("refusal" in written) return `dsh stored this list, but Kata did not apply all of it: ${written.refusal}`;
+			catch (error) { return `dsh stored this list, but Kata may not have applied it (${firstLine(messageOf(error))}). The next todo_write reconciles it.`; }
+			if ("refusal" in written) return storedButNotApplied(written);
 			// The call's result carries the plan the lead holds: the next step does not send it again.
 			if (role.kind === "lead") planTold.add(lead.id);
 			return written.text || undefined;
