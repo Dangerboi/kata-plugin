@@ -27,8 +27,9 @@ concurrency:
 jobs:
   verify:
     # Nothing publishes before the committed copies of core match core and every package packs. It needs only the tag's own
-    # files, Node (which runs TypeScript) and, for kata-dsh's build, Bun from the tag's setup action (a tag older than that
-    # action installs none), so a re-run of a tag from before this job works too, and it gets no publish rights.
+    # files, Node (which runs TypeScript) and, for kata-dsh's build, Bun from the tag's setup action (a tag without plugins/dsh
+    # installs none: older copies of the action do not take kata-version none), so a re-run of a tag from before this job works
+    # too, and it gets no publish rights.
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -56,7 +57,7 @@ jobs:
           package-manager-cache: false
 
       - name: Install Bun
-        if: hashFiles('.github/actions/setup-kata/action.yml') != ''
+        if: hashFiles('plugins/dsh/package.json') != ''
         uses: ./.github/actions/setup-kata
         with:
           kata-version: none
