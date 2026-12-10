@@ -37,10 +37,18 @@ test("/kata status says what Kata's hook supplies where the plugin leaves the co
 	const left = { contract: "off", inbox: { address: "alice/lead", delivery: "kata" }, counts: undefined, hookHarness: "claude" } as const;
 	expect(lines(view({ ...left, hook: { kind: "hook", scope: "user" } }))).toMatchObject({ contract: "kata hook (user)", inbox: "alice/lead · kata hook (user)" });
 	expect(lines(view({ ...left, hook: { kind: "hook", scope: "project" } })).contract).toBe("kata hook (project)");
-	expect(lines(view({ ...left, hook: { kind: "none" } }))).toMatchObject({ contract: "none — run kata agent setup claude", inbox: "alice/lead · none — run kata agent setup claude" });
+	expect(lines(view({ ...left, hook: { kind: "none" } }))).toMatchObject({ contract: "none — run kata agent-hook install claude", inbox: "alice/lead · none — run kata agent-hook install claude" });
 	expect(lines(view({ ...left, hookHarness: "opencode", hook: { kind: "none" } })).contract).toBe("none — run kata agent-hook install opencode");
 	expect(lines(view({ ...left, hook: { kind: "unknown", reason: "kata agent-hook status failed: boom" } })).contract).toBe("unknown — kata agent-hook status failed: boom");
 	expect(lines(view({ contract: "off" })).contract).toBe("off — kata agent-hook supplies it");
+});
+
+test("/kata status names the install that adds the contract where Kata's hook writes attention only", () => {
+	const lines = (v: SessionView) => Object.fromEntries(statusText(v).split("\n").map(l => [l.slice(0, 11).trim(), l.slice(11)]));
+	const left = { contract: "off", inbox: { address: "alice/lead", delivery: "kata" }, counts: undefined, hookHarness: "claude" } as const;
+	expect(lines(view({ ...left, hook: { kind: "attention", scope: "user" } })).contract).toBe("attention only (user) — turn on the plugin's contract option, or run kata agent-hook install claude");
+	expect(lines(view({ ...left, hookHarness: "opencode", hook: { kind: "attention", scope: "project" } })).contract).toBe("attention only (project) — run kata agent-hook install opencode");
+	expect(lines(view({ ...left, hookHarness: "opencode", hook: { kind: "attention", scope: "user" } })).requests).toBe("attention only (user) — run kata agent-hook install opencode");
 });
 
 test("with no Kata hook behind it, /kata status and /kata inbox do not say Kata supplies the inbox", () => {

@@ -4,6 +4,19 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 ## [Unreleased]
 
+## [2.7.0] - 2026-12-09
+
+### Changed
+
+#### Repository content
+
+- The ref guard also checks `str_replace_editor` writes in `file_text`, `insert_text` and `new_str`. Thanks to @salmonumbrella ([#205](https://github.com/Dangerboi/kata-plugin/pull/205)).
+
+#### Status
+
+- `/kata status` recognises Kata's hook installed without the contract (`kata agent-hook install opencode --contract=false`), which leaves OpenCode with no contract and no inbox: the contract line shows `attention only (user)` or `attention only (project)` with the fix, `run kata agent-hook install opencode`.
+  - The requests line shows the same text, and `/kata inbox` says Kata is not supplying the inbox, with the same fix.
+
 ## [2.6.0] - 2026-12-08
 
 ### Added
@@ -686,7 +699,8 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 - `bun run smoke:opencode` runs the OpenCode plugin in a real headless OpenCode with a scripted model provider and checks the result in a real Kata daemon. It runs locally and is not part of CI.
 
-[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/opencode-v2.6.0...HEAD
+[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/opencode-v2.7.0...HEAD
+[2.7.0]: https://github.com/Dangerboi/kata-plugin/compare/opencode-v2.6.0...opencode-v2.7.0
 [2.6.0]: https://github.com/Dangerboi/kata-plugin/compare/opencode-v2.5.0...opencode-v2.6.0
 [2.5.0]: https://github.com/Dangerboi/kata-plugin/compare/opencode-v2.4.0...opencode-v2.5.0
 [2.4.0]: https://github.com/Dangerboi/kata-plugin/compare/opencode-v2.3.0...opencode-v2.4.0

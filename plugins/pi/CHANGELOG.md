@@ -10,6 +10,18 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 - The plan widget updates as each child exits, so a waiting lead sees items close; a child's shell close shows when its turn ends. Thanks to @salmonumbrella ([#310](https://github.com/Dangerboi/kata-plugin/issues/310)).
 
+## [3.7.0] - 2026-12-09
+
+### Changed
+
+#### Contract
+
+- The docs describe `kata agent-hook install pi --contract=false` (Kata 0.26.0 or later) for Kata's session attention with the plugin's contract and actor-filtered inbox; Kata then adds neither to a subagent's prompt, whichever extension loads first.
+
+#### Repository content
+
+- The ref guard also checks `str_replace_editor` writes in `file_text`, `insert_text` and `new_str`. Thanks to @salmonumbrella ([#205](https://github.com/Dangerboi/kata-plugin/pull/205)).
+
 ## [3.6.0] - 2026-12-08
 
 ### Added
@@ -1096,7 +1108,8 @@ Every change in this release is by @salmonumbrella ([#4](https://github.com/Dang
   - An automatic parent closes only when every child has accepted evidence.
   - An interrupted parent setup recovers with its original session identity.
 
-[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/pi-v3.6.0...HEAD
+[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/pi-v3.7.0...HEAD
+[3.7.0]: https://github.com/Dangerboi/kata-plugin/compare/pi-v3.6.0...pi-v3.7.0
 [3.6.0]: https://github.com/Dangerboi/kata-plugin/compare/pi-v3.5.0...pi-v3.6.0
 [3.5.0]: https://github.com/Dangerboi/kata-plugin/compare/pi-v3.4.0...pi-v3.5.0
 [3.4.0]: https://github.com/Dangerboi/kata-plugin/compare/pi-v3.3.0...pi-v3.4.0

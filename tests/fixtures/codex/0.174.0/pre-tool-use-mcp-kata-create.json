@@ -1,0 +1,17 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000013",
+  "turn_id": "00000000-0000-4000-8000-000000000014",
+  "transcript_path": "/work/codex/sessions/00000000-0000-4000-8000-000000000016.jsonl",
+  "cwd": "/work/ws",
+  "hook_event_name": "PreToolUse",
+  "model": "gpt-6-luna",
+  "permission_mode": "bypassPermissions",
+  "tool_name": "mcp__kata__kata_create",
+  "tool_input": {
+    "title": "MCP lead issue",
+    "project": "codextest",
+    "body": "Issue created at the user's request to exercise the Kata MCP create and child comment workflow.",
+    "idempotency_key": "mcp-lead-issue-2026-12-09"
+  },
+  "tool_use_id": "exec-00000000-0000-4000-8000-000000000021"
+}

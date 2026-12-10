@@ -80,7 +80,64 @@ test("Claude's attention reads from the same status as the contract: either dire
 	expect(await read("claude")).toEqual({ kind: "hook", scope: "project" });
 });
 
+test("Codex's attention reads from the same status rows as its contract: either direction at user scope, else a project row", async () => {
+	const status = (configured: Record<string, boolean>) => async () => JSON.stringify({ harnesses: [{ harness: "codex", configured }] });
+	const both = (user: Record<string, boolean>, project: Record<string, boolean>) => async (args: string[]) => status(args.includes("--scope") ? project : user)();
+	const hooks = (user: Record<string, boolean>, project: Record<string, boolean> = {}) => readAgentHooks(both(user, project), "codex");
+	expect(await hooks({})).toEqual({ contract: { kind: "none" }, attention: { kind: "none" } });
+	expect(await hooks({ contract: true })).toEqual({ contract: { kind: "hook", scope: "user" }, attention: { kind: "none" } });
+	expect(await hooks({ contract: true, attention_end: true })).toEqual({ contract: { kind: "hook", scope: "user" }, attention: { kind: "hook", scope: "user" } });
+	expect((await hooks({ attention_start: true })).attention).toEqual({ kind: "hook", scope: "user" });
+	expect(await hooks({}, { contract: true, attention_start: true })).toEqual({ contract: { kind: "hook", scope: "project" }, attention: { kind: "hook", scope: "project" } });
+	expect(await hooks({ contract: true }, { attention_end: true })).toEqual({ contract: { kind: "hook", scope: "user" }, attention: { kind: "hook", scope: "project" } });
+	expect((await readAgentHooks(async args => { if (args.includes("--scope")) throw new Error("boom"); return status({ contract: true })(); }, "codex")).attention).toMatchObject({ kind: "unknown" });
+	expect((await readAgentHooks(async () => "not json", "codex")).attention).toMatchObject({ kind: "unknown" });
+});
+
+test("a real Kata's Codex hook reads as contract and attention at user scope once installed", async () => {
+	const { kata } = area();
+	const read = async () => readAgentHooks(kata, "codex");
+	expect(await read()).toEqual({ contract: { kind: "none" }, attention: { kind: "none" } });
+	await kata(["agent-hook", "install", "codex"]);
+	expect(await read()).toEqual({ contract: { kind: "hook", scope: "user" }, attention: { kind: "hook", scope: "user" } });
+});
+
 test("a failed status read leaves Claude's attention unknown, and other harnesses have none to read", async () => {
 	expect((await readAgentHooks(async () => "not json", "claude")).attention).toMatchObject({ kind: "unknown" });
 	expect((await readAgentHooks(async () => JSON.stringify({ harnesses: [{ harness: "pi", configured: { contract: true } }] }), "pi")).attention).toBeUndefined();
+});
+
+// `--contract=false` (attention hooks only) arrived in Kata 0.26.0; older Kata in the compatibility job skips these.
+const attentionOnly = (await store.run(["agent-hook", "install", "--help"], scratch)).stdout.includes("attention only");
+
+test.skipIf(!attentionOnly)("Kata's hook installed without the contract reads as attention only, at the scope that has it", async () => {
+	const claude = area();
+	await claude.kata(["agent-hook", "install", "claude", "--contract=false"]);
+	expect(await readAgentHooks(claude.kata, "claude")).toEqual({ contract: { kind: "attention", scope: "user" }, attention: { kind: "hook", scope: "user" } });
+	const opencode = area();
+	await opencode.kata(["agent-hook", "install", "opencode", "--api", "v2", "--contract=false"]);
+	expect(await opencode.read("opencode")).toEqual({ kind: "attention", scope: "user" });
+	const pi = area();
+	await pi.kata(["agent-hook", "install", "pi", "--scope", "project", "--contract=false"]);
+	expect(await pi.read("pi")).toEqual({ kind: "attention", scope: "project" });
+	await pi.kata(["agent-hook", "install", "pi", "--contract-only"]);
+	expect(await pi.read("pi")).toEqual({ kind: "hook", scope: "user" });
+});
+
+test.skipIf(!attentionOnly)("a contract hook at either scope wins over an attention-only one, a user attention-only hook over a project one, and Claude's project attention entry alone reads as attention only", async () => {
+	const opencode = area();
+	await opencode.kata(["agent-hook", "install", "opencode", "--api", "v2", "--contract=false"]);
+	await opencode.kata(["agent-hook", "install", "opencode", "--api", "v2", "--local", "--contract-only"]);
+	expect(await opencode.read("opencode")).toEqual({ kind: "hook", scope: "project" });
+	const claude = area();
+	await claude.kata(["agent-hook", "install", "claude", "--scope", "project", "--contract=false"]);
+	expect(await readAgentHooks(claude.kata, "claude")).toEqual({ contract: { kind: "attention", scope: "project" }, attention: { kind: "hook", scope: "project" } });
+	const pi = area();
+	await pi.kata(["agent-hook", "install", "pi", "--scope", "project", "--contract=false"]);
+	await pi.kata(["agent-hook", "install", "pi", "--contract=false"]);
+	expect(await pi.read("pi")).toEqual({ kind: "attention", scope: "user" });
+	const both = area();
+	await both.kata(["agent-hook", "install", "claude", "--contract=false"]);
+	await both.kata(["agent-hook", "install", "claude", "--scope", "project", "--contract-only"]);
+	expect(await both.read("claude")).toEqual({ kind: "hook", scope: "project" });
 });

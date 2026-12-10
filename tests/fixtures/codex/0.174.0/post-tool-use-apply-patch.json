@@ -1,0 +1,15 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000017",
+  "turn_id": "00000000-0000-4000-8000-000000000018",
+  "transcript_path": "/work/codex/sessions/00000000-0000-4000-8000-000000000020.jsonl",
+  "cwd": "/work/ws",
+  "hook_event_name": "PostToolUse",
+  "model": "gpt-6-luna",
+  "permission_mode": "bypassPermissions",
+  "tool_name": "apply_patch",
+  "tool_input": {
+    "command": "*** Begin Patch\n*** Add File: notes.txt\n+note\n*** End Patch"
+  },
+  "tool_response": "Exit code: 0\nWall time: 0 seconds\nOutput:\nSuccess. Updated the following files:\nA notes.txt\n",
+  "tool_use_id": "exec-00000000-0000-4000-8000-000000000019"
+}

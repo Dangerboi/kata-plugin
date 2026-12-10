@@ -10,6 +10,26 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 - The plan band updates as each Agent or Workflow agent exits, so a waiting lead sees items close; an agent's shell close shows when its turn ends. Thanks to @salmonumbrella ([#310](https://github.com/Dangerboi/kata-plugin/issues/310)).
 
+## [3.6.0] - 2026-12-09
+
+### Changed
+
+#### Contract
+
+- With the `contract` option on, the docs offer `kata agent-hook install claude --contract=false` (Kata 0.26.0 or later): Kata writes session attention and the plugin supplies the contract.
+  - `kata agent setup --check claude` and `kata doctor` then report the hooks as ok.
+  - Kata's hook writes attention only for the `KATA_REF` issue, so any ticket other than `KATA_REF`, such as claimed tickets, keeps session attention only without it.
+
+#### Repository content
+
+- The ref guard also checks `str_replace_editor` writes in `file_text`, `insert_text` and `new_str`. Thanks to @salmonumbrella ([#205](https://github.com/Dangerboi/kata-plugin/pull/205)).
+
+#### Status
+
+- `/kata status` recognises Kata's hook installed without the contract: the contract line shows `attention only (user)` or `attention only (project)` with its fix.
+  - The fix reads `turn on the plugin's contract option, or run kata agent-hook install claude`.
+  - The `none` text names `kata agent-hook install claude` too, instead of `kata agent setup claude`, which does not add the contract back once it was turned off.
+
 ## [3.5.0] - 2026-12-08
 
 ### Added
@@ -768,7 +788,8 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 - `bun run validate:claude` and `bun run test:claude` run `claude plugin validate` and `claude plugin test`, and `bun run smoke:claude` runs a real headless `claude -p` on haiku against a throwaway Kata store. The smoke run needs a Claude Code login and is paid; none of them runs in CI.
 
-[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.5.0...HEAD
+[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.6.0...HEAD
+[3.6.0]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.5.0...claude-code-v3.6.0
 [3.5.0]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.4.0...claude-code-v3.5.0
 [3.4.0]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.3.0...claude-code-v3.4.0
 [3.3.0]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.2.0...claude-code-v3.3.0

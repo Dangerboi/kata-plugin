@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { existsSync, readFileSync } from "node:fs";
 import { selectAffected } from "./affected";
 
 const files: Record<string, string> = {
@@ -71,5 +72,12 @@ describe("selectAffected", () => {
 
   test("a change to the selector itself runs everything", () => {
     expect(selectAffected(["tests/affected.ts"], candidates, read)).toEqual({ all: "tests/affected.ts changed" });
+  });
+
+  test("a Codex fixture or schema selects the Codex test that reads it", () => {
+    const real = (file: string) => existsSync(file) ? readFileSync(file, "utf8") : undefined;
+    for (const file of ["tests/fixtures/codex/0.174.0/stop.json", "tests/fixtures/codex/0.174.0/child-rollout.jsonl", "tests/fixtures/codex/schema/stop.command.output.schema.json", "tests/fixtures/codex/0.174.0/post-tool-use-mcp-kata-create.json"]) {
+      expect(selectAffected([file], ["tests/codex.test.ts", "tests/plain.test.ts"], file => file === "tests/plain.test.ts" ? files[file] : real(file))).toEqual({ selected: ["tests/codex.test.ts"] });
+    }
   });
 });

@@ -42,9 +42,11 @@ export function entryLog(init: { entries?: readonly SavedEntry[]; save(entries: 
 
 // The core's view of one session: its folder, id, saved entries and, for a delegate, the agent. `entries` and `header` are read
 // at each call, as the session changes under them.
-export function hostContext(init: { cwd: string; id: string; entries: () => readonly SavedEntry[]; header?: () => { parentSession: string } | undefined; delegate?: string }): HostContext {
+// `ui` is the host's own notify (and widget) channel, for a host whose core warnings reach the user.
+export function hostContext(init: { cwd: string; id: string; entries: () => readonly SavedEntry[]; header?: () => { parentSession: string } | undefined; delegate?: string; ui?: HostContext["ui"] }): HostContext {
 	return {
 		cwd: init.cwd,
+		...(init.ui ? { ui: init.ui } : {}),
 		...(init.delegate ? { agent: { kind: "sub", id: init.delegate } } : {}),
 		sessionManager: { getSessionId: () => init.id, getBranch: init.entries, getHeader: init.header ?? (() => undefined) },
 	};
