@@ -23,7 +23,7 @@ import { createPiChild } from "./pi-child";
 import { createLabels } from "./agentsview";
 import { kataWait, LIMITS } from "./limits";
 import { expandHome, findKataToml, projectOfToml, readKataToml } from "./kata-toml";
-import { closeCommand, nativeTodoRules, TODO_ADVICE, NATIVE_WORDING, RULES, TODO_PARAMS, TODO_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, unboundClaimLine, REFS_PENDING, itemRow, reminderRefs, wontfixCommand, citedLine, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, workFolderLine, delegateFolderLine, waitEndedLine, workflowOffLine, workflowTrackedLine, heldStuckLine, heldStuckNote, type ClaimWhy, type ToolAdvice, type ToolWording, type TodoNotice } from "./wording";
+import { closeCommand, nativeTodoRules, TODO_ADVICE, NATIVE_WORDING, RULES, TODO_PARAMS, TODO_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, unboundClaimLine, REFS_PENDING, itemRow, reminderRefs, wontfixCommand, citedLine, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, workFolderLine, delegateFolderLine, waitEndedLine, workflowLocalLine, workflowOffLine, workflowTrackedLine, heldStuckLine, heldStuckNote, type ClaimWhy, type ToolAdvice, type ToolWording, type TodoNotice } from "./wording";
 import { forkSourceOf, sessionIdOf as sid, type HostContext, type SavedEntry } from "./host-types";
 import { hookText, readAgentHooks, type AgentHook, type AgentHooks } from "./agent-hook";
 import { startupText, supplies, type InboxView, type Outage, type SessionView, type StartupProblem, type ViewOptions } from "./session-status";
@@ -1469,24 +1469,27 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	// parent, which is still open and automatic (so nothing is stranded), and the claimed issue without its expiry.
 	async function adopt(job: Job, ref: string, ctx: HostContext, workspace = ctx.cwd) {
 		const parent = await kata.pin(job, ref, workspace);
-		const old = state.plan.auto && state.plan.parent && state.plan.parent !== parent ? state.plan.parent : undefined;
-		// An automatic parent with no children only marks the session; retire it rather than leave an empty child that can never auto-close.
-		// Children the old parent holds that are all items of Workflow agents (see `trackDelegates`) move to the adopted parent first: they are the run's, not a plan's.
+		const from = state.plan.parent && state.plan.parent !== parent ? state.plan.parent : undefined;
+		const old = from && state.plan.auto ? from : undefined;
+		// The items of Workflow agents (see `trackDelegates`) the old parent holds, whatever its kind, move to the adopted parent: they are the run's, not a plan's.
 		let moving: KataIssue[] = [];
+		const runKids = (kids: readonly KataIssue[]) => kids.filter(c => runMade({ phase: String(c.metadata?.[META.phase] ?? "") }));
+		// An automatic parent with no other children only marks the session; retire it rather than leave an empty child that can never auto-close.
 		const retire = old ? await retireStep(old, async () => {
 			const shown = await kata.show(job, old, state.plan.workspace).catch(error => orForgotten(error, old));
 			const kids = shown?.children ?? [];
-			if (shown?.issue.status !== "open" || (kids.length && !kids.every(c => runMade({ phase: String(c.metadata?.[META.phase] ?? "") })))) return undefined;
-			moving = kids;
+			moving = runKids(kids);
+			if (shown?.issue.status !== "open" || moving.length !== kids.length) return undefined;
 			return (await owned(job, old, state.plan.workspace, { revision: shown.issue.revision })).revision;
 		}) : undefined;
+		if (from && !old) moving = runKids((await kata.show(job, from, state.plan.workspace).catch(error => { debug(error); return undefined; }))?.children ?? []);
 		// A failed drop fails adopt: the explicit parent was asked for, so its claim must not be left to Kata's sweep.
 		await dropExpiry(job, parent, workspace);
 		let at = retire;
-		if (old && at !== undefined && moving.length) {
+		if (from && moving.length) {
 			try {
-				for (const child of moving) await kata.run(job, ["edit", qualifiedRef(child, old), "--parent", parent], state.plan.workspace);
-				at = (await kata.show(job, old, state.plan.workspace)).issue.revision;
+				for (const child of moving) await kata.run(job, ["edit", qualifiedRef(child, from), "--parent", parent], state.plan.workspace);
+				if (at !== undefined) at = (await kata.show(job, from, state.plan.workspace)).issue.revision;
 			} catch (error) {
 				// A move that failed leaves the rest where it is, and the old parent open with them.
 				debug(error);
@@ -2616,7 +2619,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			const moving = params.workspace !== undefined ? await planFolder(params, ctx) : undefined;
 			if (moving?.moves) {
 				if (!needsParent(desired.map(d => d.content))) throw new Error("workspace places the plan's parent issue, and a plan of only ticket items has none, so nothing changed. Leave workspace out.");
-				const left = state.plan.tasks.filter(t => !t.ticket && OPEN.has(t.status));
+				const left = state.plan.tasks.filter(t => !t.ticket && !runMade(t) && OPEN.has(t.status));
 				if (left.length && params.replace !== true) throw new Error(`init with workspace makes a new plan in ${moving.project}, and the open tasks of ${state.plan.parent} would stay in ${projectOf(state.plan.parent!)}, so nothing changed:\n${left.map(t => `- ${MARK[t.status]} ${t.content}`).join("\n")}\nTo close them there as replaced, call init again with replace: true.`);
 				refuseDropped(params.replace === true, state.plan.tasks, new Set(state.plan.tasks.filter(t => t.ticket && wanted.has(itemKey(t))).map(itemKey)));
 				await movePlan(job, ctx, params, moving, left);
@@ -4905,7 +4908,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 				const assigned = record ? delegates.assignment(ctx) : undefined;
 				// Known once the inbox read resolved it; a read still running leaves the line out.
 				const inboxAddress = record ? turnReads?.entry.address : undefined;
-				if (record && assigned && !record.autoItem) sections.assignment = delegateContext(options.executable, nameOf(record), assigned.ref, assigned.teammate, assigned.binding, { inbox: inboxAddress, citesHandle: record.citesHandle, context: record.contextRefs });
+				if (record && assigned) sections.assignment = delegateContext(options.executable, nameOf(record), assigned.ref, assigned.teammate, assigned.binding, { inbox: inboxAddress, citesHandle: record.citesHandle, context: record.contextRefs });
 				else if (isUntracked(record)) sections.assignment = untrackedDelegateContext(nameOf(record), { inbox: inboxAddress });
 				if (options.native) {
 					sections.todoRules = nativeTodoRules(main(ctx));
@@ -4983,7 +4986,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			// What a Workflow call owes the lead: whether its agents are tracked. Undefined for a delegate or another session.
 			workflowAdvice(ctx: HostContext): string | undefined {
 				if (!main(ctx) || sid(ctx) !== currentId) return undefined;
-				return options.trackDelegates?.() ? workflowTrackedLine(state.plan.parent && !state.plan.local ? state.plan.parent : undefined) : workflowOffLine;
+				if (!options.trackDelegates?.()) return workflowOffLine;
+				return state.plan.local ? workflowLocalLine : workflowTrackedLine(state.plan.parent);
 			},
 			// A Workflow agent Kata refused: told to the lead with the run's other refusals.
 			refused(ctx: HostContext, spawn: { run: string; name: string; reason: string }): void {
