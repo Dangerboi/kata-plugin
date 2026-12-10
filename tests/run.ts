@@ -34,10 +34,49 @@ mkdirSync(env.HOME);
 // calls start inherit it as well. A value already set is kept.
 env.GOMAXPROCS ??= "1";
 // Parallel workers each get their own Kata home beside the run's KATA_HOME, so no two processes share a store.
-// The default never runs more workers than the machine has CPUs (CI runners have 2 to 4). On 12 CPUs, with the file
-// order of 2026-11-30, the suite took 136 s with 8 workers and 122 s with 12; with the order below, 85 s with 12.
-const DEFAULT_JOBS = Math.min(12, os.availableParallelism());
-const JOBS = Math.max(1, Math.floor(Number(process.env.KATA_TEST_JOBS ?? DEFAULT_JOBS)) || DEFAULT_JOBS);
+// The default takes what the machine can give now: the CPUs this process may use less those busy over the half second
+// before the run (a load average would still count a check that just ended, such as the gate's suite before its
+// compat-min), but at least a quarter of them and two, so a loaded machine still runs in parallel. On Linux it also
+// takes no more workers than the available memory holds at WORKER_BYTES each (a `bun test` and its Kata daemon measured
+// about 210 MB; host subprocesses add to some files), within a cgroup's memory limit; elsewhere no figure is reliable
+// (macOS reports only its few free pages), so memory sets no bound. CI runners (2 to 4 CPUs) and a shared developer
+// machine get fewer workers; a large idle one gets one per CPU: on 32 idle CPUs the suite took 161 s with 32 workers
+// and 214 s with 12 (2026-12-10). KATA_TEST_JOBS overrides it.
+const WORKER_BYTES = 512 * 1024 * 1024;
+const readText = (file: string) => { try { return readFileSync(file, "utf8"); } catch { return undefined; } };
+function availableMemory(): number {
+  // MemAvailable counts the page cache the kernel can drop; MemFree does not, and reads low on a busy host.
+  const kb = /^MemAvailable:\s+(\d+) kB$/m.exec(readText("/proc/meminfo") ?? "")?.[1];
+  if (!kb) return Infinity;
+  // A cgroup v2 limit (a container, a systemd scope or slice) caps what this process tree may use, whatever the host has
+  // free: the tightest limit on the way from this process's cgroup up to the root, less what it uses beyond page cache.
+  let free = Number(kb) * 1024;
+  const own = /^0::(\/.*)$/m.exec(readText("/proc/self/cgroup") ?? "")?.[1];
+  for (let dir = own; dir !== undefined; dir = dir === "/" ? undefined : path.posix.dirname(dir)) {
+    const base = path.posix.join("/sys/fs/cgroup", dir);
+    const max = Number(readText(`${base}/memory.max`)), used = Number(readText(`${base}/memory.current`));
+    const cache = Number(/^inactive_file (\d+)$/m.exec(readText(`${base}/memory.stat`) ?? "")?.[1] ?? 0);
+    if (Number.isFinite(max) && Number.isFinite(used)) free = Math.min(free, max - (used - cache));
+  }
+  return free;
+}
+// The share of the host's CPU time spent busy over `ms`, from two readings of every CPU's counters.
+function busyShare(ms: number): number {
+  const sum = () => os.cpus().reduce((acc, cpu) => { const t = cpu.times; acc.idle += t.idle; acc.all += t.user + t.nice + t.sys + t.irq + t.idle; return acc; }, { idle: 0, all: 0 });
+  const before = sum();
+  Bun.sleepSync(ms);
+  const after = sum(), all = after.all - before.all;
+  return all > 0 ? 1 - (after.idle - before.idle) / all : 0;
+}
+// Measured only when a pool will run and KATA_TEST_JOBS does not set it: the sample costs half a second.
+function defaultJobs(): number {
+  const cpus = os.availableParallelism();
+  // The host-wide busy share applies to the CPUs this process may use (a quota or affinity gives fewer than the host has).
+  const idleCpus = Math.max(Math.min(cpus, 2), Math.ceil(cpus / 4), cpus - Math.round(busyShare(500) * cpus));
+  return Math.max(1, Math.min(idleCpus, Math.floor(availableMemory() / WORKER_BYTES)));
+}
+let jobs: number | undefined;
+const poolSize = () => jobs ??= Math.floor(Number(process.env.KATA_TEST_JOBS)) >= 1 ? Math.floor(Number(process.env.KATA_TEST_JOBS)) : defaultJobs();
 for (const key of SCRUBBED_ENV) delete env[key];
 // No test reaches an `agentsview`, real or recorded, unless it turns labels on with its own stand-in.
 env.KATA_AGENTSVIEW_LABELS = "off";
@@ -136,7 +175,7 @@ const shardMatch = shardSpec?.match(/^(\d+)\/(\d+)$/);
 const [SHARD, SHARDS] = shardMatch ? [Number(shardMatch[1]), Number(shardMatch[2])] : [1, 1];
 if (shardSpec && !(shardMatch && SHARD >= 1 && SHARD <= SHARDS)) throw new Error(`KATA_TEST_SHARD must be <i>/<n> with 1 <= i <= n, got ${shardSpec}.`);
 
-// One `bun test` per file in a pool of JOBS workers, each with its own KATA_HOME under the root.
+// One `bun test` per file in a pool of poolSize() workers, each with its own KATA_HOME under the root.
 // A file's output is printed whole when it ends, so parallel files never interleave.
 async function runPool(files: string[], bunTest: string[]): Promise<number> {
   const queue = slowFirst(files);
@@ -158,8 +197,8 @@ async function runPool(files: string[], bunTest: string[]): Promise<number> {
       if (code === 0) passed++; else { failed++; failures.push(file); }
     }
   };
-  await Promise.all(Array.from({ length: Math.min(JOBS, queue.length) }, (_, n) => worker(n)));
-  console.log(`\n${files.length} test files: ${passed} passed, ${failed} failed${signalled ? ", interrupted" : ""}, ${((Date.now() - started) / 1000).toFixed(1)} s with ${JOBS} workers.`);
+  await Promise.all(Array.from({ length: Math.min(poolSize(), queue.length) }, (_, n) => worker(n)));
+  console.log(`\n${files.length} test files: ${passed} passed, ${failed} failed${signalled ? ", interrupted" : ""}, ${((Date.now() - started) / 1000).toFixed(1)} s with ${poolSize()} workers.`);
   for (const file of failures) console.log(`  FAILED ${file}`);
   return failed ? 1 : 0;
 }
@@ -206,10 +245,14 @@ try {
   const changed = args[0] === "changed" ? [args[1] ? `--changed=${args[1]}` : "--changed"] : [];
   const revisions = [process.execPath, "tests/revision-conformance.ts"];
   const everything = !args.length || args[0] === "all";
+  // Two or more test files named with nothing else (compat-min's selection, say) run in the pool too; a name list with
+  // `bun test` flags such as `-t` keeps one `bun test` for all of them, so the flags apply as written.
+  const named = !everything && !changed.length && args.length > 1 && args.every(arg => arg.endsWith(".test.ts"));
   // `bun test` with no file names would run every test file under the directory, so an empty slice runs nothing at all.
   const suites: (() => Promise<number>)[] = args[0] === "revisions" ? [() => runOne(revisions)]
     : everything && !shardTests.length ? []
-    : everything && JOBS > 1 ? [() => runPool(shardTests, bunTest)]
+    : everything && poolSize() > 1 ? [() => runPool(shardTests, bunTest)]
+    : named && poolSize() > 1 ? [() => runPool(args, bunTest)]
     : [() => runOne([...bunTest, ...changed, ...(changed.length ? allTests : everything ? shardTests : args)])];
   if (everything && !shardTests.length) console.log("No test files in this slice.");
   if (args[0] === "all" && SHARD === SHARDS && revisionsSelected) suites.push(() => runOne(revisions));
