@@ -259,7 +259,7 @@ const TODO_OPS = ["init", "start", "done", "rm", "drop", "block", "unblock", "ap
 export const TODO_COMMANDS = ["start", "done", "drop", "rm", "append", "block", "unblock", "takeover"] as const;
 export const TODO_COMMAND_HELP: Record<(typeof TODO_COMMANDS)[number], string> = {
 	start: "Mark a task in progress",
-	done: "Mark a task done (its Kata issue must be closed first)",
+	done: "Mark a task done, closing its issue with your attestation as the evidence",
 	drop: "Drop a task and close its issue as wontfix",
 	rm: "Remove a task and close its issue as wontfix",
 	append: "Add a task to the plan",
@@ -352,7 +352,7 @@ function blockersFor(phase: string, tasks: Task[]): string[] {
 	const phases = phasesOf(tasks);
 	const at = phases.findIndex(p => p.name === phase);
 	for (let i = (at < 0 ? phases.length : at) - 1; i >= 0; i--) {
-		const open = phases[i]!.tasks.filter(t => !t.ticket && OPEN.has(t.status));
+		const open = phases[i]!.tasks.filter(t => !t.ticket && OPEN.has(t.status) && !t.waiting);
 		if (open.length) return open.map(t => t.ref);
 	}
 	return [];
@@ -371,7 +371,7 @@ export function render(plan: Plan, wording: ToolWording, delegation: (task: Task
 	const lines = [`${plan.local ? "Session-local plan (Kata is unreachable; it replays into Kata when Kata returns)" : plan.parent ? `Kata parent ${plan.parent}` : "Kata tickets (no parent issue)"}: ${done}/${plan.tasks.length} done`];
 	for (const phase of phasesOf(plan.tasks)) {
 		lines.push(`${phase.name}:`);
-		for (const t of phase.tasks) lines.push(`  ${MARK[t.status]} ${listedName(t)}${t.blocker ? ` — blocked: ${t.blocker}` : ""}${t.holder ? ` — started by session ${t.holder}` : ""}${delegation(t) || handedBackMark(t)}`);
+		for (const t of phase.tasks) lines.push(`  ${t.waiting ? MARK.completed : MARK[t.status]} ${listedName(t)}${t.waiting && t.prUrl ? ` — waiting on merge of ${t.prUrl}` : ""}${t.blocker ? ` — blocked: ${t.blocker}` : ""}${t.holder ? ` — started by session ${t.holder}` : ""}${delegation(t) || handedBackMark(t)}`);
 	}
 	return lines.join("\n");
 }
@@ -2458,7 +2458,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	// ---------------------------------------------------------------------- ops
 
 	function refuseDropped(replace: boolean, tasks: Task[], wanted: Set<string>): void {
-		const open = tasks.filter(t => OPEN.has(t.status) && !runMade(t) && !wanted.has(itemKey(t)));
+		const open = tasks.filter(t => OPEN.has(t.status) && !t.waiting && !runMade(t) && !wanted.has(itemKey(t)));
 		// A replace that would remove tasks their delegates hold is refused whole, before any write.
 		const delegated = replace ? open.filter(delegatedTask) : [];
 		if (delegated.length) throw new Error(`init refused: ${delegated.length} ${delegated.length === 1 ? "task is" : "tasks are"} delegated (${delegated.map(t => t.ticket ?? t.ref).join(", ")}). Wait for ${delegated.length === 1 ? "it" : "them"}, or append instead.`);
@@ -2619,7 +2619,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			const moving = params.workspace !== undefined ? await planFolder(params, ctx) : undefined;
 			if (moving?.moves) {
 				if (!needsParent(desired.map(d => d.content))) throw new Error("workspace places the plan's parent issue, and a plan of only ticket items has none, so nothing changed. Leave workspace out.");
-				const left = state.plan.tasks.filter(t => !t.ticket && !runMade(t) && OPEN.has(t.status));
+				const left = state.plan.tasks.filter(t => !t.ticket && !runMade(t) && OPEN.has(t.status) && !t.waiting);
 				if (left.length && params.replace !== true) throw new Error(`init with workspace makes a new plan in ${moving.project}, and the open tasks of ${state.plan.parent} would stay in ${projectOf(state.plan.parent!)}, so nothing changed:\n${left.map(t => `- ${MARK[t.status]} ${t.content}`).join("\n")}\nTo close them there as replaced, call init again with replace: true.`);
 				refuseDropped(params.replace === true, state.plan.tasks, new Set(state.plan.tasks.filter(t => t.ticket && wanted.has(itemKey(t))).map(itemKey)));
 				await movePlan(job, ctx, params, moving, left);
@@ -3080,13 +3080,16 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 
 	// A plan task marked completed while its issue names an open PR (`work.pr_url`): its work is done here and waits on the merge. The issue stays open
 	// with `todo.status=completed` and attention asking for the merge; the close, with the merged PR as evidence, stays the agent's. The comment's key makes it once-only.
-	async function parkOnPr(job: Job, task: Task, key: string, cwd: string): Promise<void> {
-		await kata.run(job, ["comment", task.ref, "--idempotency-key", key, "--body", `Todo item done: "${task.content}"\nMarked completed in ${listName}: its work is done here and waits on ${task.prUrl}. The issue stays open; close it with the merged PR as evidence once the PR is merged.`], cwd);
+	async function parkOnPr(job: Job, task: Task, cwd: string): Promise<void> {
+		let decision = await owned(kata.fresh(job), task.ref, cwd, { mayClaim: "check", revision: task.revision });
+		// The comment's key holds the PR: a task parked again on another PR gets its own comment, and the same PR after a restart none.
+		await kata.run(job, ["comment", task.ref, "--idempotency-key", `${namespace}-native-parked:${digest(task.ref, task.prUrl!)}`, "--body", `Todo item done: "${task.content}"\nMarked completed in ${listName}: its work is done here and waits on ${task.prUrl}. The issue stays open; close it with the merged PR as evidence once the PR is merged.`], cwd);
 		try {
-			let decision = await owned(kata.fresh(job), task.ref, cwd, { mayClaim: "check", revision: task.revision });
-			decision = await work(job, task.ref, META.status, "completed", cwd, decision);
 			decision = await work(job, task.ref, META.attention, "needs-human", cwd, decision);
-			await work(job, task.ref, META.attentionMsg, `Waiting on merge of ${task.prUrl}`, cwd, decision);
+			decision = await work(job, task.ref, META.attentionMsg, `Waiting on merge of ${task.prUrl}`, cwd, decision);
+			await work(job, task.ref, META.status, "completed", cwd, decision);
+			if (task.review) await markReview(job, task, false, cwd);
+			task.waiting = true;
 		} catch (error) { throw new AfterLanded("status", error); }
 	}
 
@@ -3118,9 +3121,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	async function flagCompleted(job: Job, task: Task, lastOfTicket: boolean, cwd: string, superseded = false): Promise<void> {
 		const key = task.ticket ? flagKey(task) : `${namespace}-native-done:${digest(task.ref)}`;
 		const flag = `${key}:${lastOfTicket}`;
-		if (flagged.has(flag) || (!task.ticket && task.review)) return;
+		// A plain task that names a PR and is not yet parked on it is done afresh whatever an earlier flag said.
+		if ((flagged.has(flag) && !(!task.ticket && task.prUrl && !task.waiting)) || (!task.ticket && task.review && !task.prUrl)) return;
 		if (!task.ticket) {
-			if (task.prUrl) await parkOnPr(job, task, key, cwd);
+			if (task.prUrl) await parkOnPr(job, task, cwd);
 			else await flagForReview(job, task, key, `"${task.content}" was marked completed in ${listName} without a Kata close, so it stays open. Close it with its evidence, or set it back to pending in ${listName}.`, cwd, true);
 		} else {
 			if (lastOfTicket) await doneTicket(job, task, cwd);
@@ -3138,6 +3142,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	// An item that starts or pauses again is done afresh the next time: its done and notice keys are cleared, so the second done takes the whole path
 	// (its comment keeps its key: the same item's second done comment would repeat the first).
 	function unflag(task: Task): void {
+		if (!task.ticket) { const plain = `${namespace}-native-done:${digest(task.ref)}`; flagged.delete(`${plain}:true`); flagged.delete(`${plain}:false`); task.waiting = undefined; return; }
 		const flag = flagKey(task);
 		flagged.delete(`${flag}:true`); flagged.delete(`${flag}:false`);
 		toldDone.delete(noteKey(task, "native-done"));
@@ -3735,7 +3740,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		const open = state.plan.tasks.filter(t => OPEN.has(t.status));
 		if ("init" in aim) {
 			const { kept, was } = aim.init;
-			const left = open.filter(t => !t.ticket && !kept.has(t.content) && !delegatedTask(t));
+			const left = open.filter(t => !t.ticket && !t.waiting && !kept.has(t.content) && !delegatedTask(t));
 			const lines = left.filter(t => t.holder).map(held);
 			const free = left.filter(t => !t.holder);
 			// A task omp's list held can be dropped there; one it never held (it came from Kata) must be appended first, or omp's drop finds nothing.

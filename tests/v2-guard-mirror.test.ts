@@ -73,6 +73,10 @@ test("done on a task whose issue names an open PR is accepted and parks it: open
   await app.close("Other");
   await app.call({ op: "done", task: "Other" });
   expect((await issueOf(parent)).status).toBe("open");
+  // The session's end leaves the parent open while the PR task is parked.
+  await app.event("session_stop");
+  await app.settled();
+  expect((await issueOf(parent)).status).toBe("open");
   // A fresh host restoring the same session writes no second PR comment.
   const resumed = host({ sid: app.sid, entries: JSON.parse(JSON.stringify(app.entries)) });
   await resumed.event("session_start");
@@ -83,6 +87,50 @@ test("done on a task whose issue names an open PR is accepted and parks it: open
   await kata(["close", child, "--done", "--message", message, "--pr", PR, "--json"]);
   await resumed.event("session_stop");
   await eventually(async () => (await issueOf(parent)).status, "closed");
+});
+
+test("a parked task does not block an init that leaves it out", async () => {
+  const app = host(); await app.event("session_start");
+  const parent = await app.init(["Ship feature", "Other"]);
+  const child = await childRef(parent, "Ship feature");
+  await kata(["meta", "set", child, "work.pr_url", PR, "--json"]);
+  expect((await app.call({ op: "done", task: "Ship feature" })).isError).toBeUndefined();
+  const init = await app.call({ op: "init", items: ["Other"] });
+  expect(init.isError, init.content[0]?.text).toBeUndefined();
+});
+
+test("a parked task parks again on a new PR after start and done", async () => {
+  const PR2 = "https://github.com/o/r/pull/10";
+  const app = host(); await app.event("session_start");
+  const parent = await app.init(["Ship feature", "Other"]);
+  const child = await childRef(parent, "Ship feature");
+  await kata(["meta", "set", child, "work.pr_url", PR, "--json"]);
+  expect((await app.call({ op: "done", task: "Ship feature" })).isError).toBeUndefined();
+  expect((await app.call({ op: "start", task: "Ship feature" })).isError).toBeUndefined();
+  expect((await issueOf(child)).metadata).toMatchObject({ "todo.status": "in_progress" });
+  await kata(["meta", "set", child, "work.pr_url", PR2, "--json"]);
+  const again = await app.call({ op: "done", task: "Ship feature" });
+  expect(again.isError, again.content[0]?.text).toBeUndefined();
+  expect((await issueOf(child)).metadata).toMatchObject({ "todo.status": "completed", "work.attention": "needs-human", "work.attention_msg": `Waiting on merge of ${PR2}` });
+  expect((await commentsOf(child)).filter((c: any) => JSON.stringify(c).includes(PR2))).toHaveLength(1);
+  expect(app.mirrorFailures()).toEqual([]);
+});
+
+test("a task already labeled needs-review is parked on its PR and loses the label", async () => {
+  const app = host(); await app.event("session_start");
+  const parent = await app.init(["Ship feature", "Other"]);
+  const child = await childRef(parent, "Ship feature");
+  const list = app.list();
+  list[0]!.tasks[0]!.status = "completed";
+  await app.edit(list);
+  expect(await labelsOf(child)).toContain("needs-review");
+  await kata(["meta", "set", child, "work.pr_url", PR, "--json"]);
+  list[0]!.tasks[0]!.status = "pending";
+  await app.edit(list);
+  const done = await app.call({ op: "done", task: "Ship feature" });
+  expect(done.isError, done.content[0]?.text).toBeUndefined();
+  expect((await issueOf(child)).metadata).toMatchObject({ "todo.status": "completed", "work.attention": "needs-human" });
+  expect(await labelsOf(child)).not.toContain("needs-review");
 });
 
 for (const url of ["http://github.com/o/r/pull/9", "not a url"]) test(`done on a task whose work.pr_url is ${JSON.stringify(url)} is still refused`, async () => {

@@ -707,7 +707,8 @@ function tasksOf(children, parent, rule) {
       status,
       blocker: status === "blocked" ? meta[META.attentionMsg] : undefined,
       pr: status === "blocked" ? parkedOn(meta) : undefined,
-      prUrl: c.status === "closed" ? undefined : httpsUrl(meta[META.prUrl])
+      prUrl: c.status === "closed" ? undefined : httpsUrl(meta[META.prUrl]),
+      waiting: c.status !== "closed" && meta[META.status] === "completed" && httpsUrl(meta[META.prUrl]) ? true : undefined
     };
   });
 }
@@ -6989,7 +6990,7 @@ function blockersFor(phase, tasks) {
   const phases = phasesOf(tasks);
   const at = phases.findIndex((p) => p.name === phase);
   for (let i = (at < 0 ? phases.length : at) - 1;i >= 0; i--) {
-    const open = phases[i].tasks.filter((t) => !t.ticket && OPEN.has(t.status));
+    const open = phases[i].tasks.filter((t) => !t.ticket && OPEN.has(t.status) && !t.waiting);
     if (open.length)
       return open.map((t) => t.ref);
   }
@@ -7008,7 +7009,7 @@ function render(plan, wording, delegation) {
   for (const phase of phasesOf(plan.tasks)) {
     lines.push(`${phase.name}:`);
     for (const t of phase.tasks)
-      lines.push(`  ${MARK[t.status]} ${listedName(t)}${t.blocker ? ` — blocked: ${t.blocker}` : ""}${t.holder ? ` — started by session ${t.holder}` : ""}${delegation(t) || handedBackMark(t)}`);
+      lines.push(`  ${t.waiting ? MARK.completed : MARK[t.status]} ${listedName(t)}${t.waiting && t.prUrl ? ` — waiting on merge of ${t.prUrl}` : ""}${t.blocker ? ` — blocked: ${t.blocker}` : ""}${t.holder ? ` — started by session ${t.holder}` : ""}${delegation(t) || handedBackMark(t)}`);
   }
   return lines.join(`
 `);
@@ -9192,7 +9193,7 @@ Evidence: ${shownEvidence(sent).join(", ")}`, cwd);
     persist(job);
   }
   function refuseDropped(replace, tasks, wanted) {
-    const open = tasks.filter((t) => OPEN.has(t.status) && !runMade(t) && !wanted.has(itemKey(t)));
+    const open = tasks.filter((t) => OPEN.has(t.status) && !t.waiting && !runMade(t) && !wanted.has(itemKey(t)));
     const delegated = replace ? open.filter(delegatedTask) : [];
     if (delegated.length)
       throw new Error(`init refused: ${delegated.length} ${delegated.length === 1 ? "task is" : "tasks are"} delegated (${delegated.map((t) => t.ticket ?? t.ref).join(", ")}). Wait for ${delegated.length === 1 ? "it" : "them"}, or append instead.`);
@@ -9366,7 +9367,7 @@ ${wording.leftOut}`);
       if (moving?.moves) {
         if (!needsParent(desired.map((d) => d.content)))
           throw new Error("workspace places the plan's parent issue, and a plan of only ticket items has none, so nothing changed. Leave workspace out.");
-        const left = state.plan.tasks.filter((t) => !t.ticket && !runMade(t) && OPEN.has(t.status));
+        const left = state.plan.tasks.filter((t) => !t.ticket && !runMade(t) && OPEN.has(t.status) && !t.waiting);
         if (left.length && params.replace !== true)
           throw new Error(`init with workspace makes a new plan in ${moving.project}, and the open tasks of ${state.plan.parent} would stay in ${projectOf(state.plan.parent)}, so nothing changed:
 ${left.map((t) => `- ${MARK[t.status]} ${t.content}`).join(`
@@ -9849,14 +9850,17 @@ ${planText}` : planText, notice });
     const labelled = markReview(job, task, true, cwd);
     await (mirrored ? labelled.catch(afterLanded("label")) : labelled);
   }
-  async function parkOnPr(job, task, key, cwd) {
-    await kata.run(job, ["comment", task.ref, "--idempotency-key", key, "--body", `Todo item done: "${task.content}"
+  async function parkOnPr(job, task, cwd) {
+    let decision = await owned(kata.fresh(job), task.ref, cwd, { mayClaim: "check", revision: task.revision });
+    await kata.run(job, ["comment", task.ref, "--idempotency-key", `${namespace}-native-parked:${digest(task.ref, task.prUrl)}`, "--body", `Todo item done: "${task.content}"
 Marked completed in ${listName}: its work is done here and waits on ${task.prUrl}. The issue stays open; close it with the merged PR as evidence once the PR is merged.`], cwd);
     try {
-      let decision = await owned(kata.fresh(job), task.ref, cwd, { mayClaim: "check", revision: task.revision });
-      decision = await work(job, task.ref, META.status, "completed", cwd, decision);
       decision = await work(job, task.ref, META.attention, "needs-human", cwd, decision);
-      await work(job, task.ref, META.attentionMsg, `Waiting on merge of ${task.prUrl}`, cwd, decision);
+      decision = await work(job, task.ref, META.attentionMsg, `Waiting on merge of ${task.prUrl}`, cwd, decision);
+      await work(job, task.ref, META.status, "completed", cwd, decision);
+      if (task.review)
+        await markReview(job, task, false, cwd);
+      task.waiting = true;
     } catch (error) {
       throw new AfterLanded("status", error);
     }
@@ -9884,11 +9888,11 @@ Marked completed in ${listName}: its work is done here. The ticket stays open${d
   async function flagCompleted(job, task, lastOfTicket, cwd, superseded = false) {
     const key = task.ticket ? flagKey(task) : `${namespace}-native-done:${digest(task.ref)}`;
     const flag = `${key}:${lastOfTicket}`;
-    if (flagged.has(flag) || !task.ticket && task.review)
+    if (flagged.has(flag) && !(!task.ticket && task.prUrl && !task.waiting) || !task.ticket && task.review && !task.prUrl)
       return;
     if (!task.ticket) {
       if (task.prUrl)
-        await parkOnPr(job, task, key, cwd);
+        await parkOnPr(job, task, cwd);
       else
         await flagForReview(job, task, key, `"${task.content}" was marked completed in ${listName} without a Kata close, so it stays open. Close it with its evidence, or set it back to pending in ${listName}.`, cwd, true);
     } else {
@@ -9906,6 +9910,13 @@ Marked completed in ${listName}; the ticket stays open while other items of it a
     flagged.add(flag);
   }
   function unflag(task) {
+    if (!task.ticket) {
+      const plain = `${namespace}-native-done:${digest(task.ref)}`;
+      flagged.delete(`${plain}:true`);
+      flagged.delete(`${plain}:false`);
+      task.waiting = undefined;
+      return;
+    }
     const flag = flagKey(task);
     flagged.delete(`${flag}:true`);
     flagged.delete(`${flag}:false`);
@@ -10523,7 +10534,7 @@ Marked completed in ${listName}; the ticket stays open while other items of it a
     const open = state.plan.tasks.filter((t) => OPEN.has(t.status));
     if ("init" in aim) {
       const { kept, was } = aim.init;
-      const left = open.filter((t) => !t.ticket && !kept.has(t.content) && !delegatedTask(t));
+      const left = open.filter((t) => !t.ticket && !t.waiting && !kept.has(t.content) && !delegatedTask(t));
       const lines = left.filter((t) => t.holder).map(held);
       const free = left.filter((t) => !t.holder);
       const listed = (tasks) => tasks.map((t) => `- "${t.content}" (${t.ref})`).join(`
