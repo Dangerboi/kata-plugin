@@ -715,40 +715,45 @@ test("two profiles' sidecars, each with its own data and executable, keep separa
 
 // ---- what the data folder keeps ----
 
-test("an ended session untouched for a week leaves the data folder with its routes; a recent or unended one stays, and so does a young route", async () => {
-	const dataDir = mkdtempSync(path.join(scratch, "data-")), now = Date.now(), old = now - SIDECAR_LIMITS.pruneMs - 60_000;
+test("an ended session untouched for a week, or any session for a month, leaves the data folder with its routes; newer ones and young routes stay", async () => {
+	const dataDir = mkdtempSync(path.join(scratch, "data-")), now = Date.now(), day = 24 * 3_600_000;
 	const write = (id: string, ended: boolean, at: number) => {
 		const file = path.join(dataDir, `${id}.json`);
 		writeFileSync(file, JSON.stringify({ version: 1, entries: [], delegates: [], told: {}, pending: [], reminders: 0, surface: "local", compacted: false, ended, lists: {} }));
 		utimesSync(file, at / 1000, at / 1000);
 	};
-	write("old-ended", true, old);
+	write("old-ended", true, now - 8 * day);
 	write("new-ended", true, now);
-	write("old-live", false, old);
+	write("old-live", false, now - 8 * day);
+	write("ancient-live", false, now - 31 * day);
 	writeFileSync(path.join(dataDir, "routes.json"), JSON.stringify({
-		"child-of-old": { root: "old-ended", child: "sa-0-a" }, "sa-0-a": { root: "old-ended", child: "sa-0-a" },
-		"child-of-new": { root: "new-ended", child: "sa-0-b" },
+		"child-of-old": { root: "old-ended", child: "sa-0-a" },
 		"child-of-live": { root: "old-live", child: "sa-0-c" },
-		"old-off-child": { root: "off-lead", child: "sa-0-d", at: old },
+		"child-of-ancient": { root: "ancient-live", child: "sa-0-g" },
+		"old-off-child": { root: "off-lead", child: "sa-0-d", at: now - 8 * day },
 		"young-off-child": { root: "off-lead-2", child: "sa-0-e", at: now },
 		"unstamped-off-child": { root: "off-lead-3", child: "sa-0-f" },
 	}));
+	// Changes appended since the last sweep, the last line cut short by a crash.
+	writeFileSync(path.join(dataDir, "routes.jsonl"), `${JSON.stringify({ "sa-0-a": { root: "old-ended", child: "sa-0-a" } })}\n${JSON.stringify({ "child-of-new": { root: "new-ended", child: "sa-0-b" } })}\n{"cut`);
 	const s = sidecar({}, dataDir);
-	expect(s.files()).toEqual(["new-ended.json", "old-live.json"]);
-	expect(Object.keys(JSON.parse(readFileSync(path.join(dataDir, "routes.json"), "utf8"))).sort())
-		.toEqual(["child-of-live", "child-of-new", "unstamped-off-child", "young-off-child"]);
+	expect(await poll(async () => s.files(), files => files.length === 2, 5_000)).toEqual(["new-ended.json", "old-live.json"]);
+	expect(await poll(async () => readdirSync(dataDir).includes("routes.jsonl"), gone => !gone, 5_000)).toBe(false);
+	const routes = JSON.parse(readFileSync(path.join(dataDir, "routes.json"), "utf8"));
+	expect(Object.keys(routes).sort()).toEqual(["child-of-live", "child-of-new", "unstamped-off-child", "young-off-child"]);
+	// A route saved without a time now carries one, and ages from it.
+	expect(typeof routes["unstamped-off-child"].at).toBe("number");
 	await s.drain();
 });
 
-test("a delegation's routes reach routes.json once its children have started, and a sidecar that exits writes the rest", async () => {
+test("a child's route survives a sidecar that dies right after the child started: the next sidecar routes it to its lead", async () => {
 	const dataDir = mkdtempSync(path.join(scratch, "data-")), s = sidecar({}, dataDir), l = lead(s);
-	const routed = () => { try { return Object.values(JSON.parse(readFileSync(path.join(dataDir, "routes.json"), "utf8"))).length; } catch { return 0; } };
 	await l.prompt();
-	await l.child(0);
-	await l.child(1);
-	// Two children, each by session id and by subagent id: one write for all four.
-	expect(await poll(async () => routed(), n => n === 4, 2_000)).toBe(4);
-	await l.child(2);
+	const child = await l.child(0);
+	// No drain: the process was killed.
+	const next = sidecar({}, dataDir);
+	const told = ((await next.send("pre_llm_call", fixture("delegate-joined", "pre_llm_call", 1, { session_id: child.session, task_id: child.sub, parent_session_id: l.id }))) as { context?: string } | null)?.context ?? "";
+	expect(told).not.toContain(CONTRACT);
+	await next.drain();
 	await s.drain();
-	expect(routed()).toBe(6);
 });

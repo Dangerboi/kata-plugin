@@ -2,7 +2,8 @@
 import { createInterface } from "node:readline";
 
 // sidecar/sidecar.ts
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync as appendFileSync2, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { readdir, readFile as readFile2, stat as stat2 } from "node:fs/promises";
 import path2 from "node:path";
 
 // sidecar/core/refs.ts
@@ -12842,7 +12843,8 @@ function targetsOf(previous, next, op) {
 // sidecar/sidecar.ts
 var NO_HOOKS = { contract: false, attention: false };
 var PROMPT_BUDGET = 9000;
-var SIDECAR_LIMITS = { promptWaitMs: 9000, drainMs: 5000, shutdownMs: 1e4, pruneMs: 7 * 24 * 3600000, pruneEveryMs: 24 * 3600000, routesWriteMs: 200 };
+var DAY = 24 * 3600000;
+var SIDECAR_LIMITS = { promptWaitMs: 9000, drainMs: 5000, shutdownMs: 1e4, pruneMs: 7 * DAY, staleMs: 30 * DAY, pruneEveryMs: DAY };
 var str2 = (value) => typeof value === "string" ? value : "";
 var block = (message) => ({ action: "block", message });
 var EMPTY = { items: [], revision: 0, titles: {} };
@@ -12853,10 +12855,14 @@ function createSidecar(init) {
   mkdirSync(init.dataDir, { recursive: true });
   const roots = new Map;
   const spawns = new Map;
-  const routesFile = path2.join(init.dataDir, "routes.json");
-  const routes = readJson(routesFile) ?? {};
+  const routesFile = path2.join(init.dataDir, "routes.json"), routesLog = path2.join(init.dataDir, "routes.jsonl");
+  const routes = { ...readJson(routesFile), ...readLog(routesLog) };
+  let unstamped = false;
   for (const route of Object.values(routes))
-    route.at ??= Date.now();
+    if (route.at === undefined) {
+      route.at = Date.now();
+      unstamped = true;
+    }
   function readJson(file) {
     try {
       return JSON.parse(readFileSync(file, "utf8"));
@@ -12866,66 +12872,96 @@ function createSidecar(init) {
       return;
     }
   }
+  function readLog(file) {
+    let text = "";
+    try {
+      text = readFileSync(file, "utf8");
+    } catch (error) {
+      if (error.code !== "ENOENT")
+        debug(error);
+    }
+    const read = {};
+    for (const line of text.split(`
+`)) {
+      try {
+        if (line)
+          Object.assign(read, JSON.parse(line));
+      } catch {}
+    }
+    return read;
+  }
   function writeJson(file, value) {
     const temporary = `${file}.${process.pid}.tmp`;
     writeFileSync(temporary, JSON.stringify(value));
     renameSync(temporary, file);
   }
   const rootFile = (id) => path2.join(init.dataDir, fileName(id));
-  let routesTimer;
-  function flushRoutes() {
-    clearTimeout(routesTimer);
-    routesTimer = undefined;
+  function saveRoutes(changed) {
     try {
-      writeJson(routesFile, { ...readJson(routesFile), ...routes });
+      appendFileSync2(routesLog, `${JSON.stringify(changed)}
+`);
     } catch (error) {
       debug(error);
     }
   }
-  const saveRoutes = () => {
-    routesTimer ??= setTimeout(flushRoutes, SIDECAR_LIMITS.routesWriteMs);
-  };
-  let pruned = 0;
-  function prune(now = Date.now()) {
-    pruned = now;
-    const held = new Set([...roots.keys()].map(fileName)), gone = new Set;
-    let names = [];
-    try {
-      names = readdirSync(init.dataDir);
-    } catch (error) {
+  let pruned = 0, pruning;
+  function prune() {
+    pruned = Date.now();
+    return pruning ??= sweep(pruned).catch(debug).finally(() => {
+      pruning = undefined;
+    });
+  }
+  async function sweep(now) {
+    const held = () => new Set([...roots.keys()].map(fileName)), gone = new Set;
+    for (const name of await readdir(init.dataDir).catch((error) => {
       debug(error);
-    }
-    for (const name of names) {
-      if (!name.endsWith(".json") || name === "routes.json" || held.has(name))
+      return [];
+    })) {
+      if (!name.endsWith(".json") || name === "routes.json")
         continue;
       const file = path2.join(init.dataDir, name);
       try {
-        if (now - statSync(file).mtimeMs < SIDECAR_LIMITS.pruneMs || readJson(file)?.ended !== true)
+        const age = now - (await stat2(file)).mtimeMs;
+        if (age < SIDECAR_LIMITS.pruneMs || age < SIDECAR_LIMITS.staleMs && JSON.parse(await readFile2(file, "utf8"))?.ended !== true)
+          continue;
+        if (held().has(name))
           continue;
         unlinkSync(file);
         gone.add(name);
       } catch (error) {
-        debug(error);
+        if (error.code !== "ENOENT")
+          debug(error);
       }
     }
-    Object.assign(routes, { ...readJson(routesFile), ...routes });
-    let changed = false;
-    for (const [key, route] of Object.entries(routes)) {
+    const folded = `${routesLog}.${process.pid}.fold`;
+    let logged = true;
+    try {
+      renameSync(routesLog, folded);
+    } catch (error) {
+      logged = false;
+      if (error.code !== "ENOENT")
+        debug(error);
+    }
+    const table = { ...readJson(routesFile), ...logged ? readLog(folded) : {}, ...routes };
+    const kept = held();
+    let changed = logged || unstamped;
+    for (const [key, route] of Object.entries(table)) {
       const name = fileName(route.root);
-      const stale = gone.has(name) || !held.has(name) && now - (route.at ?? now) >= SIDECAR_LIMITS.pruneMs && !existsSync(path2.join(init.dataDir, name));
-      if (stale) {
+      if (gone.has(name) || !kept.has(name) && now - (route.at ?? now) >= SIDECAR_LIMITS.pruneMs && !existsSync(path2.join(init.dataDir, name))) {
+        delete table[key];
         delete routes[key];
         changed = true;
-      }
+      } else
+        routes[key] = route;
     }
-    if (changed) {
-      clearTimeout(routesTimer);
-      routesTimer = undefined;
-      try {
-        writeJson(routesFile, routes);
-      } catch (error) {
-        debug(error);
-      }
+    try {
+      if (changed)
+        writeJson(routesFile, table);
+      unstamped = false;
+      if (logged)
+        unlinkSync(folded);
+    } catch (error) {
+      debug(error);
     }
   }
   prune();
@@ -13335,7 +13371,7 @@ function createSidecar(init) {
     const id = str2(data.child_subagent_id);
     const lead = { root: rootId, child: id, surface: surfaceOf(parent, extra), at: Date.now() };
     routes[str2(data.child_session_id)] = routes[id] = lead;
-    saveRoutes();
+    saveRoutes({ [str2(data.child_session_id)]: lead, [id]: lead });
     if (off(lead, extra))
       return Promise.resolve();
     const root = rootOf(rootId, extra);
@@ -13425,8 +13461,8 @@ function createSidecar(init) {
           const old = str2(data.old_session_id);
           if (old) {
             const surface = routes[old] ? undefined : surfaceOf({ root: old }, extra);
-            routes[str2(data.session_id)] = routes[old] ?? { root: old, ...surface === "cron" ? { surface } : {}, at: Date.now() };
-            saveRoutes();
+            const route = routes[str2(data.session_id)] = routes[old] ?? { root: old, ...surface === "cron" ? { surface } : {}, at: Date.now() };
+            saveRoutes({ [str2(data.session_id)]: route });
           }
           const route = routeOf(data.session_id);
           if (ended(route.root) || off(route, extra) || !roots.has(route.root) && !readJson(rootFile(route.root)))
@@ -13454,8 +13490,6 @@ function createSidecar(init) {
       }
     },
     async drain() {
-      if (routesTimer)
-        flushRoutes();
       await Promise.all([...roots.values()].filter((root) => !root.saved.ended || !root.stored).map(async (root) => {
         if (!root.saved.ended)
           await waitAtMost(root.queue.then(() => root.oneshot ? shutdown(root, root.cwd) : root.core.todo.batch(ctxOf(root, root.cwd), async () => {})), root.oneshot ? SIDECAR_LIMITS.shutdownMs : SIDECAR_LIMITS.drainMs, debug, nodePlatform);
