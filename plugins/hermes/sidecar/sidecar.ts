@@ -194,7 +194,7 @@ export function createSidecar(init: Init) {
 		const { ctx, core } = await begin(root, extra.cwd);
 		// A cron run is one turn of a session Hermes never finalizes: its end is the session's.
 		if (root.id.startsWith("cron_")) return shutdown(root, extra);
-		if (!data.completed || data.interrupted || root.saved.reminders >= LIMITS.maxReminders) return void await core.session.settle(ctx);
+		if (!data.completed || data.interrupted || root.saved.reminders >= LIMITS.maxReminders) { await core.session.settle(ctx); return; }
 		const reminder = await core.session.stop(ctx, [], undefined, false, false, root.saved.reminders);
 		if (reminder) { root.saved.pending.push(reminder); root.saved.reminders++; }
 	}
