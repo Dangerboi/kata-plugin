@@ -1,4 +1,5 @@
 import type { EngineInterface } from "claude-code";
+import { isRead } from "../core/kata-cli";
 import { closeEnv, type ExecResult, type Platform, type Timers } from "../core/platform";
 import type { DelegateRecord } from "../core/delegates";
 import { sessionIdOf, type HostContext } from "../core/host-types";
@@ -25,7 +26,7 @@ export interface RunContext extends HostContext {
 	run: (
 		argv: readonly string[],
 		init: { cwd?: string; env?: Record<string, string>; stdin?: string; timeoutMs?: number }
-	) => Promise<{ exitCode: number; stdout: string; stderr: string }>;
+	) => Promise<{ exitCode: number; stdout: string; stderr: string; isStdoutTruncated?: boolean }>;
 	timers: Timers;
 }
 
@@ -89,13 +90,26 @@ export function platformOf($: EngineInterface, env: Map<string, string>, state: 
 // executable could not start (ENOENT, which the core reads as "Kata is missing"). A call with a context runs through that
 // event's own `run`, which ends with the event.
 export function execOf($: EngineInterface, env: Map<string, string>, latest: () => RunContext | undefined) {
+	// `$.process.run` keeps 4 MiB of stdout; an issue holding long delegate reports prints more in `kata show --json`. Such a read
+	// runs on `$.process.spawn`, which keeps all of it, within what is left of its time; the reads it was cut for go there from the
+	// start after that. A write prints far less, so a cut one is reported, not repeated.
+	const spawned = backgroundOf($, env, latest), large = new Set<string>();
 	return async (file: string, args: string[], options: { cwd: string; timeout: number; ctx?: RunContext; env?: Record<string, string>; input?: string }): Promise<ExecResult> => {
 		const ctx = options.ctx ?? latest();
 		const child = { ...options.env, ...closeEnv({ get: name => env.get(name) }, args, NAMESPACE, sessionIdOf(ctx)) };
 		const begun = await $.clock.now();
+		const read = isRead(args) && options.input === undefined, key = [file, ...args].join("\0");
+		const whole = async () => spawned(file, args, { cwd: options.cwd, timeout: Math.max(1, options.timeout - ((await $.clock.now()) - begun)), ctx, env: options.env });
+		if (read && large.has(key)) return whole();
 		try {
 			const run = ctx?.run ?? ((argv, init) => $.process.run(argv, init));
 			const out = await run([file, ...args], { cwd: options.cwd, timeoutMs: options.timeout, ...(Object.keys(child).length ? { env: child } : {}), ...(options.input !== undefined ? { stdin: options.input } : {}) });
+			if (out.isStdoutTruncated) {
+				if (!read) return { code: 1, stdout: "", stderr: `kata ${args[0]} printed more than Claude Code keeps of a command's output`, killed: false };
+				if (large.size >= 256) large.clear();
+				large.add(key);
+				return await whole();
+			}
 			return { code: out.exitCode, stdout: out.stdout, stderr: out.stderr, killed: false };
 		} catch (error) {
 			if ((await $.clock.now()) - begun >= options.timeout * 0.9) return { code: 1, stdout: "", stderr: String(error), killed: true };
@@ -110,9 +124,9 @@ export function execOf($: EngineInterface, env: Map<string, string>, latest: () 
 // on the stream or the module unloading. So the child runs on a spawn loop, its pieces collected here, a timeout by `return()`
 // (the kill). Semantics as `execOf`: a non-zero exit is a result; a timeout is `killed`; a child that cannot start is ENOENT.
 export function backgroundOf($: EngineInterface, env: Map<string, string>, latest: () => RunContext | undefined) {
-	return async (file: string, args: string[], options: { cwd: string; timeout: number; ctx?: RunContext }): Promise<ExecResult> => {
-		const pair = closeEnv({ get: name => env.get(name) }, args, NAMESPACE, sessionIdOf(options.ctx ?? latest()));
-		const stream = $.process.spawn({ argv: [file, ...args], cwd: options.cwd, ...(pair ? { env: pair } : {}) });
+	return async (file: string, args: string[], options: { cwd: string; timeout: number; ctx?: RunContext; env?: Record<string, string> }): Promise<ExecResult> => {
+		const child = { ...options.env, ...closeEnv({ get: name => env.get(name) }, args, NAMESPACE, sessionIdOf(options.ctx ?? latest())) };
+		const stream = $.process.spawn({ argv: [file, ...args], cwd: options.cwd, ...(Object.keys(child).length ? { env: child } : {}) });
 		let timedOut = false;
 		const timer = $.clock.after(options.timeout, () => {
 			timedOut = true;

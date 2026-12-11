@@ -75,6 +75,23 @@ test("todo init, start, done and view run against Kata; done closes from evidenc
 	expect((await h.todo({ op: "view" })).result).toContain("[/] Test the parser");
 });
 
+test("a plan parent whose comments print more than $.process.run keeps is still read: the plan shows, and an item closes", async () => {
+	// The engine keeps 4 MiB of a run's stdout; 16 KiB reaches that cut with one long report.
+	const h = host({ stdoutLimit: 16_384 });
+	await h.start();
+	await h.todo({ op: "init", items: ["Read the long report", "Act on it"] });
+	const parent = await parentOf(h.state.session);
+	await kata(["comment", parent.short_id, "--body", `Report from a delegate:\n${"A long finding. ".repeat(4_000)}`, "--json"]);
+	const view = await h.todo({ op: "view" });
+	expect(view.isError, view.result).toBeUndefined();
+	expect(view.result).toContain("Act on it");
+	const done = await h.todo({ op: "done", task: "Read the long report", message: MESSAGE, evidence: EVIDENCE });
+	expect(done.isError, done.result).toBeUndefined();
+	expect(done.result).toContain("[x] Read the long report");
+	const closed = (await childrenOf(parent)).find(c => c.title === "Read the long report");
+	expect((await show(closed.short_id)).issue.status).toBe("closed");
+});
+
 test("todo body becomes the automatic parent's body on init and a single appended task's body on append, and is refused where it has no issue to land on", async () => {
 	const h = host();
 	await h.start();

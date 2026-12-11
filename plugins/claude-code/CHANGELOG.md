@@ -4,6 +4,10 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ## [Unreleased]
 
+### Fixed
+
+- A plan parent holding long delegate reports no longer breaks every read of the plan: a Kata read whose output passes the 4 MiB Claude Code keeps of a command runs again in a way that keeps all of it.
+
 ## [3.7.0] - 2026-12-11
 
 ### Added

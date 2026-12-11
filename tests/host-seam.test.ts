@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
-import { readdirSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { expect, test } from "bun:test";
 import { digest } from "../core/model";
 import { sha256Hex } from "../core/sha256";
@@ -132,6 +133,19 @@ test("detached spawn reports asynchronous and synchronous failures without throw
   expect(String(errors[0])).toContain("ENOENT");
   expect(() => spawnDetached("bad\0file", [], { cwd: process.cwd() }, debug)).not.toThrow();
   await reportsReached(2);
+});
+
+test("a guarded detached end reads an issue whose show prints megabytes of comments, and runs", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "guarded-")), marker = path.join(dir, "ran"), shown = path.join(dir, "show.json"), file = path.join(dir, "kata");
+  try {
+    writeFileSync(shown, JSON.stringify({ issue: { owner: "lead", metadata: {} }, comments: [{ body: "x".repeat(3 * 1024 * 1024) }] }));
+    writeFileSync(file, `#!/bin/sh\nif [ "$1" = show ]; then cat "${shown}"; else touch "${marker}"; fi\n`);
+    chmodSync(file, 0o755);
+    spawnDetached(file, ["agent-hook", "attention-native", "end"], { cwd: dir, guard: { show: ["show", "proj#a1"], owner: "lead", teammates: [""] } });
+    const deadline = Date.now() + 8_000;
+    while (!existsSync(marker) && Date.now() < deadline) await Bun.sleep(50);
+    expect(existsSync(marker)).toBe(true);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 // What a host-neutral core may not reach: any import that is not a relative one, and the Node/Bun globals below.

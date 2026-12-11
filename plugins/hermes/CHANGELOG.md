@@ -6,6 +6,10 @@
 
 - The plugin data folder no longer keeps every session: an ended session's file and routes are deleted once nothing has written them for 7 days, any session's after 30. A subagent's start appends its route to `routes.jsonl` instead of rewriting `routes.json`.
 
+### Fixed
+
+- A session's attention end on an issue with more than 1 MiB of comments (long delegate reports) now runs: the ownership check before it could not read the issue.
+
 ## [0.1.0] - 2026-12-11
 
 ### Added
