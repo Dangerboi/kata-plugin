@@ -3,8 +3,9 @@
 //
 //   bun run smoke:hermes [--verbose]
 //
-// Two runs of one scripted session: one with Kata's own hermes hooks installed and accepted (the contract is Kata's), one without
-// (the contract is the plugin's). Each run gets a fresh Git folder, KATA_HOME, HOME and HERMES_HOME. No credentials or network are needed
+// Three runs of one scripted session: with Kata's own hermes hooks installed and accepted and the gateway in the session's Kata
+// workspace (the contract is Kata's), with the hooks and the gateway outside any workspace (Kata's hook gives none, so the plugin
+// does), and without the hooks (the plugin's). Each run gets a fresh Git folder, KATA_HOME, HOME and HERMES_HOME. No credentials or network are needed
 // once Hermes is installed.
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -42,15 +43,15 @@ const SCRIPTS: Record<string, Turn[]> = {
 // A `-z` run's session runs in a Hermes gateway process. The smoke starts that gateway itself, in the folder Kata's hooks should
 // read: Hermes runs shell hooks in its own folder, and Kata's contract hook gives the contract only inside a Kata workspace.
 // With `--idle-exit` the gateway exits once idle this long, and the session ends with it.
-const IDLE_EXIT = 3;
+const IDLE_EXIT = 10;
 // The plugin's own contract, through KATA_CONTRACT_SOURCE: it tells the plugin's contract from Kata's hook's.
 const PLUGIN_CONTRACT = "kata-hermes-smoke: the plugin's contract.";
 const scratch = scratchRoot("kata-hermes-smoke-");
 const hermes = installHermes();
 out(`Hermes ${HERMES_VERSION}: ${hermes}`);
 
-/** One run. `kataHooks`: Kata's own hermes hooks installed and approved, and the gateway in the session's Kata workspace. */
-async function run(name: string, kataHooks: boolean) {
+/** One run. `kataHooks`: Kata's own hermes hooks installed and approved; `inWorkspace`: the gateway runs in the session's Kata workspace. */
+async function run(name: string, kataHooks: boolean, inWorkspace: boolean) {
 	out(`\n# run ${name}`);
 	const dir = path.join(scratch, name), home = path.join(dir, "hermes-home"), user = path.join(dir, "home"), cwd = path.join(dir, "work");
 	mkdirSync(cwd, { recursive: true });
@@ -70,8 +71,9 @@ async function run(name: string, kataHooks: boolean) {
 		if (kataHooks) store.kata(["agent-hook", "install", "hermes", "--config", path.join(home, "config.yaml")]);
 		const validate = await runToEnd(hermes, ["plugins", "validate", path.join(root, "plugins/hermes")], { env, cwd, timeout: 120_000 });
 		report("hermes plugins validate passes", validate.code === 0, lastLines(validate.output, 10));
-		gateway = startChild(hermes, ["gateway", "run", "--quiet", "--idle-exit"], { env, cwd: kataHooks ? cwd : dir, timeout: 300_000 });
-		const ready = await waitFor(() => existsSync(path.join(home, "gateway.sock")), 60_000, 200);
+		gateway = startChild(hermes, ["gateway", "run", "--quiet", "--idle-exit"], { env, cwd: inWorkspace ? cwd : dir, timeout: 300_000 });
+		// A socket path too long for the system gets a pointer file instead.
+		const ready = await waitFor(() => existsSync(path.join(home, "gateway.sock")) || existsSync(path.join(home, "gateway.sock.path")), 60_000, 200);
 		report("the gateway started", ready, lastLines(gateway.output.text));
 		const result = await runHermes(hermes, ["-z", "kata-hermes-smoke: write both files."], { home, scratchHome: user, cwd, env: kataEnv });
 		report("hermes -z exited cleanly", result.code === 0, lastLines(result.output, 30));
@@ -93,7 +95,7 @@ async function run(name: string, kataHooks: boolean) {
 				{ name: "each item closed done by its child", ok: items.every(item => item?.status === "closed" && closeCount(item) === 1 && (closeEvent(item)?.reason ?? "done") === "done") },
 				{ name: "each close under its own child's teammate", ok: teammates.every(Boolean) && new Set(teammates).size === 2, detail: teammates.join(", ") },
 				{ name: "the plan parent is closed once the session's gateway exits", ok: parentClosed && parent?.status === "closed", detail: parent?.status },
-				kataHooks
+				kataHooks && inWorkspace
 					? { name: "the first lead request holds Kata's hook's contract once, and not the plugin's", ok: count(CONTRACT) === 1 && count(PLUGIN_CONTRACT) === 0, detail: `${count(CONTRACT)} and ${count(PLUGIN_CONTRACT)} times` }
 					: { name: "the first lead request holds the plugin's contract once", ok: count(PLUGIN_CONTRACT) === 1 && count(CONTRACT) === 0, detail: `${count(PLUGIN_CONTRACT)} and ${count(CONTRACT)} times` },
 			];
@@ -107,7 +109,8 @@ async function run(name: string, kataHooks: boolean) {
 }
 
 try {
-	await run("kata-hooks", true);
-	await run("plugin-only", false);
+	await run("kata-hooks", true, true);
+	await run("kata-hooks-outside", true, false);
+	await run("plugin-only", false, false);
 } finally { teardown(); }
 process.exit(verdict());

@@ -12959,7 +12959,7 @@ function createSidecar(init) {
     ctx.ui = { notify: (message) => void root.saved.pending.push(message) };
     return ctx;
   }
-  const hooksRead = !init.kataHooks.contract || !init.hookCwd ? Promise.resolve(init.kataHooks) : findKataToml(nodePlatform, init.hookCwd).then((found) => found ? init.kataHooks : { ...init.kataHooks, contract: false }, () => ({ ...init.kataHooks, contract: false }));
+  const hooksRead = (init.hookCwd ? findKataToml(nodePlatform, init.hookCwd).then((found) => !!found, () => false) : Promise.resolve(false)).then((inWorkspace) => ({ contract: init.kataHooks.contract && inWorkspace, attention: init.kataHooks.attention && (inWorkspace || /#/.test(process.env.KATA_REF ?? "")) }));
   async function begin(root, cwd, child) {
     const ctx = ctxOf(root, cwd, child), core = child ? root.core.delegate(child) : root.core;
     if (!child)

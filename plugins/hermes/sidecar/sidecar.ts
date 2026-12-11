@@ -172,11 +172,11 @@ export function createSidecar(init: Init) {
 		return ctx;
 	}
 
-	// Kata's contract hook reads its workspace from the folder Hermes runs it in, Hermes's own, not the session's, and gives the
-	// contract only inside a Kata workspace: Hermes 1.0.2 runs every CLI and one-shot session in a gateway started in Hermes's own
-	// folder, where it gives none. Its attention hooks resolve KATA_REF from any folder.
-	const hooksRead: Promise<KataHooks> = !init.kataHooks.contract || !init.hookCwd ? Promise.resolve(init.kataHooks)
-		: findKataToml(nodePlatform, init.hookCwd).then(found => found ? init.kataHooks : { ...init.kataHooks, contract: false }, () => ({ ...init.kataHooks, contract: false }));
+	// Kata's hooks read their workspace from the folder Hermes runs them in, Hermes's own, not the session's: Hermes 1.0.2 runs every
+	// CLI and one-shot session in a gateway started in its own folder, usually outside any workspace. There the contract hook gives no
+	// contract, and the attention hooks resolve only a KATA_REF that names its project.
+	const hooksRead: Promise<KataHooks> = (init.hookCwd ? findKataToml(nodePlatform, init.hookCwd).then(found => !!found, () => false) : Promise.resolve(false))
+		.then(inWorkspace => ({ contract: init.kataHooks.contract && inWorkspace, attention: init.kataHooks.attention && (inWorkspace || /#/.test(process.env.KATA_REF ?? "")) }));
 
 	// The core for an event and its context, its session started once.
 	async function begin(root: Root, cwd: string, child?: string) {

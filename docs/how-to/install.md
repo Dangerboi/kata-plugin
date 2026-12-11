@@ -270,7 +270,7 @@ Needs the Hermes Agent version in [Compatibility](#compatibility) and Node 22 or
 hermes plugins install Dangerboi/kata-plugin#plugins/hermes --enable
 ```
 
-Hermes loads the plugin at its next start and tracks every session of the profile with no further setup. Optional: install Kata's hook, which then supplies the contract and the attention of `KATA_REF`:
+Hermes loads the plugin at its next start and tracks every session of the profile with no further setup. Optional: install Kata's hook, which then supplies the contract when Hermes runs in a Kata workspace (Hermes 1.0.2 runs CLI sessions in a gateway started in its own folder, usually in none) and the attention of `KATA_REF`:
 
 ```sh
 kata agent-hook install hermes

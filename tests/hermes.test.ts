@@ -602,6 +602,16 @@ test("a Kata status read that fails is read again by the next session; a Kata wi
 	expect(await l.command("status")).toContain("writes no session attention");
 });
 
+test("with Kata's own attention hooks running outside any workspace, a bare KATA_REF's attention is the plugin's: Kata's hook cannot resolve it", async () => {
+	const id = await issue("Hermes bare attention");
+	await kata(["claim", `${PROJECT}#${id}`, "--json"]);
+	process.env.KATA_REF = id;
+	const kataLog = loggingKata();
+	const l = lead(sidecar({ options: { executable: kataLog.file }, kataHooks: { contract: false, attention: true }, hookCwd: scratch }));
+	await l.prompt();
+	expect(attentionCalls(kataLog.calls(), "start")).toHaveLength(1);
+});
+
 test("a cron run with Kata's own attention hooks: the plugin starts and ends KATA_REF's attention, as Kata's end needs a finalize cron never fires", async () => {
 	process.env.KATA_REF = `${PROJECT}#${await issue("Hermes cron attention")}`;
 	await kata(["claim", process.env.KATA_REF, "--json"]);
