@@ -2,7 +2,8 @@
 import { createInterface } from "node:readline";
 
 // sidecar/sidecar.ts
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync as appendFileSync2, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { readdir, readFile as readFile2, stat as stat2 } from "node:fs/promises";
 import path2 from "node:path";
 
 // sidecar/core/refs.ts
@@ -12842,7 +12843,8 @@ function targetsOf(previous, next, op) {
 // sidecar/sidecar.ts
 var NO_HOOKS = { contract: false, attention: false };
 var PROMPT_BUDGET = 9000;
-var SIDECAR_LIMITS = { promptWaitMs: 9000, drainMs: 5000, shutdownMs: 1e4 };
+var DAY = 24 * 3600000;
+var SIDECAR_LIMITS = { promptWaitMs: 9000, drainMs: 5000, shutdownMs: 1e4, pruneMs: 7 * DAY, staleMs: 30 * DAY, pruneEveryMs: DAY };
 var str2 = (value) => typeof value === "string" ? value : "";
 var block = (message) => ({ action: "block", message });
 var EMPTY = { items: [], revision: 0, titles: {} };
@@ -12853,8 +12855,22 @@ function createSidecar(init) {
   mkdirSync(init.dataDir, { recursive: true });
   const roots = new Map;
   const spawns = new Map;
-  const routesFile = path2.join(init.dataDir, "routes.json");
-  const routes = readJson(routesFile) ?? {};
+  const routesFile = path2.join(init.dataDir, "routes.json"), routesLog = path2.join(init.dataDir, "routes.jsonl");
+  const folds = () => {
+    try {
+      return readdirSync(init.dataDir).filter((name) => /^routes\.jsonl\..+\.fold$/.test(name)).map((name) => path2.join(init.dataDir, name));
+    } catch (error) {
+      debug(error);
+      return [];
+    }
+  };
+  const routes = Object.assign({ ...readJson(routesFile) }, ...folds().map(readLog), readLog(routesLog));
+  let unstamped = false;
+  for (const route of Object.values(routes))
+    if (route.at === undefined) {
+      route.at = Date.now();
+      unstamped = true;
+    }
   function readJson(file) {
     try {
       return JSON.parse(readFileSync(file, "utf8"));
@@ -12864,19 +12880,117 @@ function createSidecar(init) {
       return;
     }
   }
+  function readLog(file) {
+    let text = "";
+    try {
+      text = readFileSync(file, "utf8");
+    } catch (error) {
+      if (error.code !== "ENOENT")
+        debug(error);
+    }
+    const read = {};
+    for (const line of text.split(`
+`)) {
+      try {
+        if (line)
+          Object.assign(read, JSON.parse(line));
+      } catch {}
+    }
+    return read;
+  }
   function writeJson(file, value) {
     const temporary = `${file}.${process.pid}.tmp`;
     writeFileSync(temporary, JSON.stringify(value));
     renameSync(temporary, file);
   }
   const rootFile = (id) => path2.join(init.dataDir, fileName(id));
-  const saveRoutes = () => {
+  function saveRoutes(changed) {
     try {
-      writeJson(routesFile, { ...readJson(routesFile), ...routes });
+      appendFileSync2(routesLog, `
+${JSON.stringify(changed)}`);
     } catch (error) {
       debug(error);
     }
+  }
+  let pruned = 0, pruning;
+  const alive = (pid) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (error) {
+      return error.code === "EPERM";
+    }
   };
+  function prune() {
+    pruned = Date.now();
+    return pruning ??= sweep(pruned).catch(debug).finally(() => {
+      pruning = undefined;
+    });
+  }
+  async function sweep(now) {
+    const held = () => new Set([...roots.keys()].map(fileName)), gone = new Set;
+    for (const name of await readdir(init.dataDir).catch((error) => {
+      debug(error);
+      return [];
+    })) {
+      if (!name.endsWith(".json") || name === "routes.json")
+        continue;
+      const file = path2.join(init.dataDir, name);
+      try {
+        const age = now - (await stat2(file)).mtimeMs;
+        if (age < SIDECAR_LIMITS.pruneMs || age < SIDECAR_LIMITS.staleMs && JSON.parse(await readFile2(file, "utf8"))?.ended !== true)
+          continue;
+        if (held().has(name) || now - statSync(file).mtimeMs < SIDECAR_LIMITS.pruneMs)
+          continue;
+        unlinkSync(file);
+        gone.add(name);
+      } catch (error) {
+        if (error.code !== "ENOENT")
+          debug(error);
+      }
+    }
+    try {
+      renameSync(routesLog, `${routesLog}.${process.pid}.fold`);
+    } catch (error) {
+      if (error.code !== "ENOENT")
+        debug(error);
+    }
+    const logs = folds().filter((log) => {
+      const pid = Number(/\.(\d+)\.fold$/.exec(log)?.[1]);
+      return pid === process.pid || !alive(pid);
+    });
+    const table = Object.assign({ ...readJson(routesFile) }, ...logs.map(readLog), routes);
+    const kept = held();
+    let changed = logs.length > 0 || unstamped;
+    for (const [key, route] of Object.entries(table)) {
+      const name = fileName(route.root);
+      if (kept.has(name) || (route.at ?? now) > now) {
+        routes[key] = route;
+        continue;
+      }
+      if (gone.has(name) || now - (route.at ?? now) >= SIDECAR_LIMITS.pruneMs && !existsSync(path2.join(init.dataDir, name))) {
+        delete table[key];
+        delete routes[key];
+        changed = true;
+      } else
+        routes[key] = route;
+    }
+    try {
+      if (changed)
+        writeJson(routesFile, table);
+      unstamped = false;
+      for (const log of logs) {
+        try {
+          unlinkSync(log);
+        } catch (error) {
+          debug(error);
+        }
+      }
+    } catch (error) {
+      debug(error);
+    }
+  }
+  prune();
   function save(root) {
     root.saved.entries = root.log.entries;
     root.saved.delegates = [...root.records.values()];
@@ -13273,15 +13387,17 @@ function createSidecar(init) {
     await root.core.session.shutdown(ctxOf(root, cwd), { kind: "end" });
     root.core.session.halt();
     root.saved.ended = true;
+    if (Date.now() - pruned >= SIDECAR_LIMITS.pruneEveryMs)
+      prune();
   }
   function childStart(data, extra) {
     const parent = routeOf(data.parent_session_id), rootId = parent.root;
     if (ended(rootId))
       return Promise.resolve();
     const id = str2(data.child_subagent_id);
-    const lead = { root: rootId, child: id, surface: surfaceOf(parent, extra) };
+    const lead = { root: rootId, child: id, surface: surfaceOf(parent, extra), at: Date.now() };
     routes[str2(data.child_session_id)] = routes[id] = lead;
-    saveRoutes();
+    saveRoutes({ [str2(data.child_session_id)]: lead, [id]: lead });
     if (off(lead, extra))
       return Promise.resolve();
     const root = rootOf(rootId, extra);
@@ -13371,8 +13487,8 @@ function createSidecar(init) {
           const old = str2(data.old_session_id);
           if (old) {
             const surface = routes[old] ? undefined : surfaceOf({ root: old }, extra);
-            routes[str2(data.session_id)] = routes[old] ?? { root: old, ...surface === "cron" ? { surface } : {} };
-            saveRoutes();
+            const route = routes[str2(data.session_id)] = routes[old] ?? { root: old, ...surface === "cron" ? { surface } : {}, at: Date.now() };
+            saveRoutes({ [str2(data.session_id)]: route });
           }
           const route = routeOf(data.session_id);
           if (ended(route.root) || off(route, extra) || !roots.has(route.root) && !readJson(rootFile(route.root)))

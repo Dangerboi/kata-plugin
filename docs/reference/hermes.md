@@ -7,7 +7,7 @@ generated: { by: omp/claude-opus-5-5, at: "2026-12-11T12:00:00Z" }
 
 # Hermes Agent
 
-`kata-hermes` is a directory plugin for Hermes Agent 1.0.2 or later. A Python shim (`__init__.py`, `client.py`) forwards Hermes's plugin hooks to a Node sidecar (`sidecar.mjs`, bundled from `sidecar/` and the shared core), one sidecar per Hermes process. The sidecar keeps each lead session's state in the profile's plugin data folder (`plugin-data/kata`): one file per lead session, `routes.json`, which maps each subagent's ids and each compacted session's new id to its lead, and `sidecar.log`, which holds the sidecar's stderr. A sidecar that starts again, or a Hermes that restarts, takes each session back from those files.
+`kata-hermes` is a directory plugin for Hermes Agent 1.0.2 or later. A Python shim (`__init__.py`, `client.py`) forwards Hermes's plugin hooks to a Node sidecar (`sidecar.mjs`, bundled from `sidecar/` and the shared core), one sidecar per Hermes process. The sidecar keeps each lead session's state in the profile's plugin data folder (`plugin-data/kata`): one file per lead session, `routes.json` and `routes.jsonl` (the changes since the last sweep), which map each subagent's ids and each compacted session's new id to its lead, and `sidecar.log`, which holds the sidecar's stderr. A sidecar that starts again, or a Hermes that restarts, takes each session back from those files. The file of a session that ended, and its routes, are deleted once nothing has written them for 7 days, and the file of any session after 30 days; the sidecar sweeps when it starts and at most once a day after.
 
 ## Install
 

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createSidecar, SIDECAR_LIMITS, type Extra, type Init } from "../plugins/hermes/sidecar/sidecar";
 import { applyWrite, type HermesItem } from "../plugins/hermes/sidecar/todo";
@@ -711,4 +711,52 @@ test("two profiles' sidecars, each with its own data and executable, keep separa
 	expect((await planOf(lb.id)).map(t => t.title)).toEqual(["Profile B step"]);
 	expect(kataLog.calls().some(call => call.includes("Profile B step"))).toBe(true);
 	expect(kataLog.calls().some(call => call.includes("Profile A step"))).toBe(false);
+});
+
+// ---- what the data folder keeps ----
+
+test("an ended session untouched for a week, or any session for a month, leaves the data folder with its routes; newer ones and young routes stay", async () => {
+	const dataDir = mkdtempSync(path.join(scratch, "data-")), now = Date.now(), day = 24 * 3_600_000;
+	const write = (id: string, ended: boolean, at: number) => {
+		const file = path.join(dataDir, `${id}.json`);
+		writeFileSync(file, JSON.stringify({ version: 1, entries: [], delegates: [], told: {}, pending: [], reminders: 0, surface: "local", compacted: false, ended, lists: {} }));
+		utimesSync(file, at / 1000, at / 1000);
+	};
+	write("old-ended", true, now - 8 * day);
+	write("new-ended", true, now);
+	write("old-live", false, now - 8 * day);
+	write("ancient-live", false, now - 31 * day);
+	writeFileSync(path.join(dataDir, "routes.json"), JSON.stringify({
+		"child-of-old": { root: "old-ended", child: "sa-0-a" },
+		"child-of-live": { root: "old-live", child: "sa-0-c" },
+		"child-of-ancient": { root: "ancient-live", child: "sa-0-g" },
+		"old-off-child": { root: "off-lead", child: "sa-0-d", at: now - 8 * day },
+		"young-off-child": { root: "off-lead-2", child: "sa-0-e", at: now },
+		"unstamped-off-child": { root: "off-lead-3", child: "sa-0-f" },
+	}));
+	// Changes appended since the last sweep, one cut short by a crash before the next.
+	writeFileSync(path.join(dataDir, "routes.jsonl"), `\n${JSON.stringify({ "sa-0-a": { root: "old-ended", child: "sa-0-a" } })}\n{"cut\n${JSON.stringify({ "child-of-new": { root: "new-ended", child: "sa-0-b" } })}`);
+	// The log a sweep moved aside and died before folding (no process has that id).
+	writeFileSync(path.join(dataDir, "routes.jsonl.99999999.fold"), `\n${JSON.stringify({ "child-from-fold": { root: "new-ended", child: "sa-0-h" } })}`);
+	const s = sidecar({}, dataDir);
+	expect(await poll(async () => s.files(), files => files.length === 2, 5_000)).toEqual(["new-ended.json", "old-live.json"]);
+	expect(await poll(async () => readdirSync(dataDir).some(name => name.endsWith(".fold")), left => !left, 5_000)).toBe(false);
+	expect(await poll(async () => readdirSync(dataDir).includes("routes.jsonl"), gone => !gone, 5_000)).toBe(false);
+	const routes = JSON.parse(readFileSync(path.join(dataDir, "routes.json"), "utf8"));
+	expect(Object.keys(routes).sort()).toEqual(["child-from-fold", "child-of-live", "child-of-new", "unstamped-off-child", "young-off-child"]);
+	// A route saved without a time now carries one, and ages from it.
+	expect(typeof routes["unstamped-off-child"].at).toBe("number");
+	await s.drain();
+});
+
+test("a child's route survives a sidecar that dies right after the child started: the next sidecar routes it to its lead", async () => {
+	const dataDir = mkdtempSync(path.join(scratch, "data-")), s = sidecar({}, dataDir), l = lead(s);
+	await l.prompt();
+	const child = await l.child(0);
+	// No drain: the process was killed.
+	const next = sidecar({}, dataDir);
+	const told = ((await next.send("pre_llm_call", fixture("delegate-joined", "pre_llm_call", 1, { session_id: child.session, task_id: child.sub, parent_session_id: l.id }))) as { context?: string } | null)?.context ?? "";
+	expect(told).not.toContain(CONTRACT);
+	await next.drain();
+	await s.drain();
 });

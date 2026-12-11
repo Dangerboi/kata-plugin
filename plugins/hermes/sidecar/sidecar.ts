@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { createKataCore, type KataCore } from "./core/kata-core";
 import { randomUUID } from "node:crypto";
@@ -52,12 +53,17 @@ type Saved = { version: 1; entries: SavedEntry[]; delegates: DelegateRecord[]; t
 // `hooks`: what Kata's own hooks supply this session, read by its lead's events.
 type Root = { id: string; core: KataCore; log: ReturnType<typeof entryLog>; records: Map<string, DelegateRecord>; queue: Promise<unknown>; saved: Saved; started: Set<string>; noticed: boolean; cwd: string; oneshot: boolean; stored: boolean; hooks: KataHooks };
 // `surface`: a child's lead's, as its start found it: a child's own events report its own context (no kanban card, no cron id).
-type Route = { root: string; child?: string; surface?: Surface };
+// `at`: when it was written, for a route whose root left no file to age by (a session its surface setting leaves untracked).
+type Route = { root: string; child?: string; surface?: Surface; at?: number };
 
 // What a prompt may carry in all: Hermes spills a context past 10,000 characters to a file.
 const PROMPT_BUDGET = 9_000;
 // `promptWaitMs`: the shim waits 10 s for a prompt's or a todo_list result's answer, so one ready later than this is dropped and marks nothing as told.
-export const SIDECAR_LIMITS = { promptWaitMs: 9_000, drainMs: 5_000, shutdownMs: 10_000 };
+// `pruneMs`: how long an ended session's file and routes outlive its last write (a background child keeps running after its lead's
+// end, and its route must find the lead); `staleMs`: the same for a session that never ended (a Hermes that crashed);
+// `pruneEveryMs`: how often a long-running sidecar sweeps.
+const DAY = 24 * 3_600_000;
+export const SIDECAR_LIMITS = { promptWaitMs: 9_000, drainMs: 5_000, shutdownMs: 10_000, pruneMs: 7 * DAY, staleMs: 30 * DAY, pruneEveryMs: DAY };
 // A payload field as text: Hermes sends ids, names and results as strings; anything else reads as none.
 const str = (value: unknown) => typeof value === "string" ? value : "";
 const block = (message: string) => ({ action: "block", message });
@@ -72,12 +78,27 @@ export function createSidecar(init: Init) {
 	// A lead's delegate_task spawn between its pre_tool_call and its result, by root: the call's id and each task's text, which its
 	// children's starts take their items from. Memory only: a sidecar that starts again holds no reservation.
 	const spawns = new Map<string, { call: string; texts: string[] }>();
-	const routesFile = path.join(init.dataDir, "routes.json");
-	const routes: Record<string, Route> = readJson(routesFile) ?? {};
+	// Routes live in routes.json, written whole only when the sidecar sweeps the folder, and in routes.jsonl, where each change is
+	// appended as it happens: no change waits, and two Hermes processes on one profile append side by side.
+	const routesFile = path.join(init.dataDir, "routes.json"), routesLog = path.join(init.dataDir, "routes.jsonl");
+	// A log moved aside by a sweep that died before writing routes.json is read too.
+	const folds = () => { try { return readdirSync(init.dataDir).filter(name => /^routes\.jsonl\..+\.fold$/.test(name)).map(name => path.join(init.dataDir, name)); } catch (error) { debug(error); return []; } };
+	const routes: Record<string, Route> = Object.assign({ ...readJson(routesFile) }, ...folds().map(readLog), readLog(routesLog));
+	// Routes written before they carried a time age from now; the first sweep writes them with it.
+	let unstamped = false;
+	for (const route of Object.values(routes)) if (route.at === undefined) { route.at = Date.now(); unstamped = true; }
 
 	function readJson(file: string): any {
 		try { return JSON.parse(readFileSync(file, "utf8")); }
 		catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") debug(error); return undefined; }
+	}
+	// The routes a log holds, later lines winning. Each record starts its own line, so one cut short by a crash is skipped alone.
+	function readLog(file: string): Record<string, Route> {
+		let text = "";
+		try { text = readFileSync(file, "utf8"); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") debug(error); }
+		const read: Record<string, Route> = {};
+		for (const line of text.split("\n")) { try { if (line) Object.assign(read, JSON.parse(line)); } catch { /* a record cut short */ } }
+		return read;
 	}
 	function writeJson(file: string, value: unknown) {
 		const temporary = `${file}.${process.pid}.tmp`;
@@ -85,8 +106,59 @@ export function createSidecar(init: Init) {
 		renameSync(temporary, file);
 	}
 	const rootFile = (id: string) => path.join(init.dataDir, fileName(id));
-	// Another Hermes process on this profile writes the same file: its routes are kept, this process's win.
-	const saveRoutes = () => { try { writeJson(routesFile, { ...readJson(routesFile), ...routes }); } catch (error) { debug(error); } };
+	function saveRoutes(changed: Record<string, Route>) {
+		try { appendFileSync(routesLog, `\n${JSON.stringify(changed)}`); } catch (error) { debug(error); }
+	}
+
+	// The sweep: drops the file of each session that ended and was not written for `pruneMs` (any session, for `staleMs`), with every
+	// route to it, and each route older than `pruneMs` whose session left no file; then folds routes.jsonl into routes.json. A session
+	// in memory keeps both. It runs beside the sidecar's work, reading only the files old enough to go.
+	let pruned = 0, pruning: Promise<void> | undefined;
+	const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; } };
+	function prune(): Promise<void> {
+		pruned = Date.now();
+		return pruning ??= sweep(pruned).catch(debug).finally(() => { pruning = undefined; });
+	}
+	async function sweep(now: number) {
+		const held = () => new Set([...roots.keys()].map(fileName)), gone = new Set<string>();
+		for (const name of await readdir(init.dataDir).catch(error => { debug(error); return [] as string[]; })) {
+			if (!name.endsWith(".json") || name === "routes.json") continue;
+			const file = path.join(init.dataDir, name);
+			try {
+				const age = now - (await stat(file)).mtimeMs;
+				if (age < SIDECAR_LIMITS.pruneMs || (age < SIDECAR_LIMITS.staleMs && JSON.parse(await readFile(file, "utf8"))?.ended !== true)) continue;
+				// Checked again with no await before the delete: a session loaded or written meanwhile keeps its file.
+				if (held().has(name) || now - statSync(file).mtimeMs < SIDECAR_LIMITS.pruneMs) continue;
+				unlinkSync(file);
+				gone.add(name);
+			} catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") debug(error); }
+		}
+		// From here on synchronous. The log is moved aside first: what another process appends meanwhile starts a new one.
+		try { renameSync(routesLog, `${routesLog}.${process.pid}.fold`); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") debug(error); }
+		// This sweep's own log, and those of processes that died mid-sweep; a live process folds its own.
+		const logs = folds().filter(log => { const pid = Number(/\.(\d+)\.fold$/.exec(log)?.[1]); return pid === process.pid || !alive(pid); });
+		const table: Record<string, Route> = Object.assign({ ...readJson(routesFile) }, ...logs.map(readLog), routes);
+		const kept = held();
+		let changed = logs.length > 0 || unstamped;
+		for (const [key, route] of Object.entries(table)) {
+			const name = fileName(route.root);
+			// A session in memory, or a route written since the sweep began (a session it dropped, resumed meanwhile), stays.
+			if (kept.has(name) || (route.at ?? now) > now) { routes[key] = route; continue; }
+			if (gone.has(name) || (now - (route.at ?? now) >= SIDECAR_LIMITS.pruneMs && !existsSync(path.join(init.dataDir, name)))) {
+				delete table[key];
+				delete routes[key];
+				changed = true;
+			} else routes[key] = route;
+		}
+		try {
+			if (changed) writeJson(routesFile, table);
+			unstamped = false;
+			// A crash before this leaves the folded logs for the next start or sweep to read again, routes this sweep dropped
+			// included: they come back until a later sweep drops them again.
+			for (const log of logs) { try { unlinkSync(log); } catch (error) { debug(error); } }
+		} catch (error) { debug(error); }
+	}
+	void prune();
 	function save(root: Root) {
 		root.saved.entries = root.log.entries;
 		root.saved.delegates = [...root.records.values()];
@@ -459,6 +531,7 @@ export function createSidecar(init: Init) {
 		await root.core.session.shutdown(ctxOf(root, cwd), { kind: "end" });
 		root.core.session.halt();
 		root.saved.ended = true;
+		if (Date.now() - pruned >= SIDECAR_LIMITS.pruneEveryMs) void prune();
 	}
 
 	// A child of a lead started: its events route to the lead's root from here on.
@@ -467,9 +540,9 @@ export function createSidecar(init: Init) {
 		const parent = routeOf(data.parent_session_id), rootId = parent.root;
 		if (ended(rootId)) return Promise.resolve();
 		const id = str(data.child_subagent_id);
-		const lead: Route = { root: rootId, child: id, surface: surfaceOf(parent, extra) };
+		const lead: Route = { root: rootId, child: id, surface: surfaceOf(parent, extra), at: Date.now() };
 		routes[str(data.child_session_id)] = routes[id] = lead;
-		saveRoutes();
+		saveRoutes({ [str(data.child_session_id)]: lead, [id]: lead });
 		if (off(lead, extra)) return Promise.resolve();
 		const root = rootOf(rootId, extra);
 		return queued(root, async () => {
@@ -556,8 +629,8 @@ export function createSidecar(init: Init) {
 					// comes from the id; a gateway's `/compress` runs outside a turn and reports `local`, and its later turns report `gateway` again.
 					if (old) {
 						const surface = routes[old] ? undefined : surfaceOf({ root: old }, extra);
-						routes[str(data.session_id)] = routes[old] ?? { root: old, ...surface === "cron" ? { surface } : {} };
-						saveRoutes();
+						const route = routes[str(data.session_id)] = routes[old] ?? { root: old, ...surface === "cron" ? { surface } : {}, at: Date.now() };
+						saveRoutes({ [str(data.session_id)]: route });
 					}
 					// The compacted history no longer holds what the session was told: it is told again, the lead's contract included.
 					// A session that never ran here was told nothing to tell again: no root is made for it (a `/compress` outside a turn
