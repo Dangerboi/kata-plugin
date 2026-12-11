@@ -32,7 +32,7 @@ export const WORDING: ToolWording = {
 // What todo_list does in Kata, which Hermes's own description of the tool cannot say: the rules nothing refuses and the commands the tool
 // cannot carry. It goes to the lead's prompt once; a subagent's assignment says what it needs.
 export const todoRules = () => [
-	"Your todo_list is mirrored into Kata: each item that no other item names as its parent is a Kata issue under one parent issue; an item other items name as parent is a phase heading, not an issue.",
+	"Your todo_list is mirrored into Kata: each item that no other item names as its parent is a Kata issue under one parent issue; an item other items name as parent is a phase heading, not an issue, so give subtasks to a heading item, never to an open task.",
 	`- Close before done: run ${closeCommand("<ref>")}, then mark its item completed (refused while the task is open in Kata). A subagent closes the task you delegated to it, even though delegate_task says children cannot close tracked work. An item for a ticket starts with \`<project>#<id>: <action>\` (a bare id is plain text) and is different: mark an earlier item completed once its work is done here; the ticket stays open, so close it the same way ${RULES.ticketClose}: close the ticket with evidence before marking its last item completed.`,
 	`- ${RULES.openPr("leave the task and its issue open")}`,
 	"- Mark an item cancelled to drop it: cancelled closes the issue as wontfix; a ticket item only gets a comment. Removing an item from the todo_list is refused while its issue is open.",

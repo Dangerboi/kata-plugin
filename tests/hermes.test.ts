@@ -1,14 +1,16 @@
 import { expect, test } from "bun:test";
-import { spawn } from "node:child_process";
-import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createSidecar, SIDECAR_LIMITS, type Extra, type Init } from "../plugins/hermes/sidecar/sidecar";
+import { applyWrite, type HermesItem } from "../plugins/hermes/sidecar/todo";
 import { fixture } from "./hermes-fixtures";
-import { poll, realKata, unique } from "./kata-fixture";
+import { EVIDENCE, MESSAGE, poll, realKata, unique } from "./kata-fixture";
+import { LIMITS } from "../plugins/hermes/sidecar/core/limits";
 
 // The Hermes sidecar against a real Kata, fed the kwargs Hermes 1.0.2 passed its hooks (tests/fixtures/hermes), with fresh ids.
 const PROJECT = "hermestest";
-const { kata, cwd, scratch, issue } = realKata({ prefix: "hermes", author: "hermes-builder", project: PROJECT, adopt: true });
+const { kata, show, cwd, scratch, issue, sessionParents, events } = realKata({ prefix: "hermes", author: "hermes-builder", project: PROJECT, adopt: true });
 const CONTRACT = "Use kata for requested changes";
 const LOCAL: Extra = { cwd, surface: "local" };
 
@@ -34,13 +36,64 @@ function lead(s: Sidecar, id = `local-${unique()}-${crypto.randomUUID()}`) {
 		end: () => s.send("on_session_end", fixture("todo", "on_session_end", 0, ids)),
 		child: async (index: number) => {
 			const child = `child-${unique()}`, sub = `sa-${index}-${crypto.randomUUID().slice(0, 8)}`;
+			const childIds = { session_id: child, task_id: sub };
 			await s.send("subagent_start", fixture("delegate-joined", "subagent_start", 0, { parent_session_id: id, child_session_id: child, child_subagent_id: sub }));
 			return {
-				prompt: async () => ((await s.send("pre_llm_call", fixture("delegate-joined", "pre_llm_call", 1, { session_id: child, task_id: sub, parent_session_id: id }))) as { context?: string } | null)?.context ?? "",
+				sub,
+				prompt: async () => ((await s.send("pre_llm_call", fixture("delegate-joined", "pre_llm_call", 1, { ...childIds, parent_session_id: id }))) as { context?: string } | null)?.context ?? "",
+				todo: todoOf(s, childIds),
+				shell: shellOf(s, childIds),
+				pre: (tool_name: string, args: Record<string, unknown>) => s.send("pre_tool_call", fixture("delegate-joined", "pre_tool_call", 0, { ...childIds, tool_name, args })) as Promise<Answer>,
+				stop: (status = "completed", summary = "Done.") => s.send("subagent_stop", fixture("delegate-joined", "subagent_stop", 0, { parent_session_id: id, child_session_id: child, child_status: status, child_summary: summary })),
 			};
+		},
+		todo: todoOf(s, ids),
+		shell: shellOf(s, ids),
+		// A delegate_task call: its check, then (unless blocked) its result, with the children `between` starts in between.
+		delegate: async (args: Record<string, unknown>, between: () => Promise<unknown> = async () => {}) => {
+			const call = `call_${unique()}`;
+			const pre = await s.send("pre_tool_call", fixture("delegate-joined", "pre_tool_call", 0, { ...ids, tool_call_id: call, args })) as Answer;
+			if (pre) return pre;
+			await between();
+			await s.send("transform_tool_result", fixture("delegate-joined", "transform_tool_result", 0, { ...ids, tool_call_id: call, args }, kw => kw.tool_name === "delegate_task"));
+			return null;
 		},
 	};
 }
+type Answer = { action: string; message?: string; args?: Record<string, unknown> } | null;
+
+// A todo_list call of one session as Hermes runs it: the check, then (unless blocked) the list Hermes keeps, as its result.
+function todoOf(s: Sidecar, ids: { session_id: string; task_id: string }) {
+	let items: HermesItem[] = [], revision = 0;
+	return async (args: Record<string, unknown>): Promise<{ blocked?: string; result?: string | null }> => {
+		const pre = await s.send("pre_tool_call", fixture("todo", "pre_tool_call", 0, { ...ids, args })) as Answer;
+		if (pre?.action === "block") return { blocked: pre.message };
+		const next = applyWrite(items, args) ?? items;
+		if (JSON.stringify(next) !== JSON.stringify(items)) revision++;
+		items = next;
+		const result = JSON.stringify({ todos: items, revision, summary: {} });
+		return { result: await s.send("transform_tool_result", fixture("todo", "transform_tool_result", 0, { ...ids, args, result })) as string | null };
+	};
+}
+
+// A terminal call as Hermes runs it: the check, the command as the check left it, run here, then its result.
+function shellOf(s: Sidecar, ids: { session_id: string; task_id: string }) {
+	return async (command: string): Promise<{ blocked?: string; routed: string; code: number | null }> => {
+		const pre = await s.send("pre_tool_call", fixture("terminal", "pre_tool_call", 0, { ...ids, args: { command } })) as Answer;
+		if (pre?.action === "block") return { blocked: pre.message, routed: command, code: null };
+		const routed = pre?.action === "modify" ? String(pre.args!.command) : command;
+		const run = spawnSync("sh", ["-c", routed], { cwd, encoding: "utf8", env: process.env });
+		const result = JSON.stringify({ output: `${run.stdout}${run.stderr}`, exit_code: run.status, error: null });
+		await s.send("transform_tool_result", fixture("terminal", "transform_tool_result", 0, { ...ids, args: { command }, result }));
+		return { routed, code: run.status };
+	};
+}
+const closeWith = (ref: string) => `kata close ${ref} --done --message '${MESSAGE}' --test '${EVIDENCE[0].slice("test:".length)}'`;
+async function planOf(lead: string): Promise<any[]> {
+	const [parent] = await sessionParents("hermes", lead);
+	return parent ? (await show(parent.short_id)).children : [];
+}
+const refOf = (issue: any) => `${PROJECT}#${issue.short_id}`;
 const count = (text: string, part: string) => text.split(part).length - 1;
 
 test("the lead's first prompt carries the contract once, and none when Kata's hook supplies it", async () => {
@@ -239,4 +292,249 @@ test("a session that never ran here is not started just to be ended", async () =
 	await s.send("on_session_reset", { session_id: `local-${unique()}-new` });
 	await lead(s, `local-${unique()}-never`).finalize();
 	expect(s.files()).toEqual(after);
+});
+
+// ---- todo_list mirror, delegates and attribution ----
+
+const plan = (...items: [string, string, string?][]) => ({ todos: items.map(([id, content, status = "pending"]) => ({ id, content, status })) });
+
+test("a todo_list becomes the plan; completing an item whose issue is open is refused with the close to run", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Write alpha"], ["2", "Write beta"]));
+	const tasks = await planOf(l.id);
+	expect(tasks.map(t => t.title).sort()).toEqual(["Write alpha", "Write beta"]);
+	const alpha = refOf(tasks.find(t => t.title === "Write alpha"));
+	const refused = await l.todo({ todos: [{ id: "1", status: "completed" }], merge: true });
+	expect(refused.blocked).toContain(`kata close ${alpha}`);
+	await l.shell(closeWith(alpha));
+	expect((await l.todo({ todos: [{ id: "1", status: "completed" }], merge: true })).blocked).toBeUndefined();
+	expect((await show(alpha)).issue.status).toBe("closed");
+});
+
+test("the same list again writes nothing; a status merge changes one issue; cancelled closes as wontfix; leaving an open item out is refused", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Alpha step"], ["2", "Beta step"], ["3", "Gamma step"]));
+	const count = (await events()).length;
+	await l.todo(plan(["1", "Alpha step"], ["2", "Beta step"], ["3", "Gamma step"]));
+	expect((await events()).length).toBe(count);
+	await l.todo({ todos: [{ id: "1", status: "in_progress" }], merge: true });
+	const changed = (await events()).slice(count);
+	expect(new Set(changed.map(e => e.issue_short_id)).size).toBe(1);
+	const tasks = await planOf(l.id), ref = (title: string) => refOf(tasks.find(t => t.title === title));
+	await l.todo({ todos: [{ id: "2", status: "cancelled" }], merge: true });
+	const beta = await show(ref("Beta step"));
+	expect(beta.issue.status).toBe("closed");
+	expect(beta.issue.closed_reason ?? JSON.stringify(beta)).toContain("wontfix");
+	expect((await l.todo(plan(["1", "Alpha step", "in_progress"], ["2", "Beta step", "cancelled"]))).blocked).toContain("Gamma step");
+});
+
+test("a rename by id renames the issue; two items with one content are two issues", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Draft notes"], ["2", "Draft notes"]));
+	let tasks = await planOf(l.id);
+	expect(tasks.map(t => t.title).sort()).toEqual(["Draft notes", "Draft notes (2)"]);
+	const first = refOf(tasks.find(t => t.title === "Draft notes"));
+	await l.todo({ todos: [{ id: "1", content: "Draft release notes" }], merge: true });
+	tasks = await planOf(l.id);
+	expect(tasks).toHaveLength(2);
+	expect((await show(first)).issue.title).toBe("Draft release notes");
+});
+
+test("a lead's kata close carries the session for its transcript", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Close me"]));
+	const ref = refOf((await planOf(l.id))[0]);
+	const { routed } = await l.shell(closeWith(ref));
+	expect(routed).toContain("KATA_TRANSCRIPT_AGENT='hermes'");
+	expect(routed).toContain(l.id);
+});
+
+test("delegate_task binds each task's child to the item it names; each closes its own issue as its own teammate", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Write alpha"], ["2", "Write beta"]));
+	const tasks = await planOf(l.id), alpha = refOf(tasks.find(t => t.title === "Write alpha")), beta = refOf(tasks.find(t => t.title === "Write beta"));
+	let a!: Awaited<ReturnType<typeof l.child>>, b!: Awaited<ReturnType<typeof l.child>>;
+	const closes: string[] = [];
+	expect(await l.delegate({ tasks: [{ goal: 'Do "Write alpha".' }, { goal: 'Do "Write beta".', context: "Use the shell." }] }, async () => {
+		a = await l.child(0); b = await l.child(1);
+		for (const [child, ref] of [[a, alpha], [b, beta]] as const) {
+			expect(await child.prompt()).toContain(ref);
+			const { routed, code } = await child.shell(closeWith(ref));
+			closes.push(routed);
+			expect(code).toBe(0);
+			await child.stop();
+		}
+	})).toBeNull();
+	for (const ref of [alpha, beta]) expect((await show(ref)).issue.status).toBe("closed");
+	const records = s.saved(s.files().find(f => f.startsWith(l.id))!).delegates;
+	for (const [i, child] of [a, b].entries()) expect(closes[i]).toContain(`--teammate '${records.find((r: any) => r.id === child.sub).teammate}'`);
+	expect(new Set(records.map((r: any) => r.teammate)).size).toBe(2);
+});
+
+test("a single goal binds one child; action list reserves nothing; a stop with no start does nothing; an interrupted child is aborted", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Solo step"]));
+	const ref = refOf((await planOf(l.id))[0]);
+	// A list call names an item and reserves nothing: a child Hermes starts meanwhile is untracked.
+	await l.delegate({ action: "list", goal: 'Work on "Solo step".' }, async () => { await l.child(0); });
+	expect(s.saved(s.files().find(f => f.startsWith(l.id))!).delegates[0].state).toBe("untracked");
+	let child!: Awaited<ReturnType<typeof l.child>>;
+	await l.delegate({ goal: 'Work on "Solo step".' }, async () => {
+		child = await l.child(0);
+		expect(await child.prompt()).toContain(ref);
+		await child.stop("interrupted", "");
+	});
+	await s.send("subagent_stop", fixture("delegate-joined", "subagent_stop", 0, { parent_session_id: l.id, child_session_id: `never-${unique()}` }));
+	const saved = s.saved(s.files().find(f => f.startsWith(l.id))!);
+	expect(saved.delegates).toHaveLength(2);
+	expect(saved.delegates.find((r: any) => r.id === child.sub).exited).toBe("aborted");
+});
+
+test("a child's `USER=x kata …` still runs as the lead's actor, and its Kata MCP call goes under its teammate", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Guarded step"]));
+	const ref = refOf((await planOf(l.id))[0]);
+	await l.delegate({ goal: 'Do "Guarded step".' }, async () => {
+		const child = await l.child(0);
+		await child.prompt();
+		const { routed, code } = await child.shell(`USER=mallory kata comment ${ref} --body pinned`);
+		expect(routed).toContain("KATA_AUTHOR='hermes-builder'");
+		expect(code).toBe(0);
+		expect((await show(ref)).comments.find((c: any) => c.body === "pinned").author).toBe("hermes-builder");
+		const mcp = await child.pre("mcp__kata__kata_comment", { ref, body: "progress", idempotency_key: `k-${unique()}` });
+		expect(mcp).toEqual({ action: "modify", args: { teammate: s.saved(s.files().find(f => f.startsWith(l.id))!).delegates[0].teammate } });
+	});
+});
+
+test("a child's own todo_list may not leave out its assigned item", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Assigned step"]));
+	await l.delegate({ goal: 'Do "Assigned step".' }, async () => {
+		const child = await l.child(0);
+		await child.prompt();
+		const first = await child.todo(plan(["a", "Sub one"], ["b", "Sub two"]));
+		expect(first.blocked).toBeUndefined();
+		expect((await child.todo(plan(["a", "Sub one"]))).blocked).toContain("Sub two");
+	});
+});
+
+test("/new ends the plan once: the automatic parent closes, and the reset after it does nothing", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Only step"]));
+	const ref = refOf((await planOf(l.id))[0]);
+	await l.shell(closeWith(ref));
+	await l.todo({ todos: [{ id: "1", status: "completed" }], merge: true });
+	const [parent] = await sessionParents("hermes", l.id, true);
+	await l.finalize();
+	// The CLI's reset names the new session; the gateway's names the old one too.
+	await s.send("on_session_reset", { session_id: `local-${unique()}-new` });
+	await s.send("on_session_reset", { session_id: `local-${unique()}-new`, old_session_id: l.id });
+	const closes = (await events()).filter(e => e.type === "issue.closed" && e.issue_short_id === parent.short_id);
+	expect(closes).toHaveLength(1);
+});
+
+test("a turn's reminder of open items reaches the next prompt, at most LIMITS.maxReminders times", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Open step"]));
+	let reminders = 0;
+	for (let turn = 0; turn < LIMITS.maxReminders + 2; turn++) {
+		// A reminder waits for work done since the last one.
+		await l.read();
+		await l.end();
+		if ((await l.prompt()).includes("Open step")) reminders++;
+	}
+	expect(reminders).toBe(LIMITS.maxReminders);
+});
+
+test("a sidecar started again rehydrates the plan with no second parent", async () => {
+	const first = sidecar(), l = lead(first);
+	await l.prompt();
+	await l.todo(plan(["1", "Kept step"]));
+	await first.drain();
+	const again = sidecar({}, first.dataDir), m = lead(again, l.id);
+	await m.prompt();
+	await m.todo(plan(["1", "Kept step"], ["2", "Added step"]));
+	expect(await sessionParents("hermes", l.id, true)).toHaveLength(1);
+	expect((await planOf(l.id)).map(t => t.title).sort()).toEqual(["Added step", "Kept step"]);
+});
+
+test("a background delegate_task returns before its children start their work: each still binds to its item", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Bg alpha"], ["2", "Bg beta"]));
+	const tasks = await planOf(l.id);
+	const call = `call_${unique()}`, args = { tasks: [{ goal: 'Do "Bg alpha".' }, { goal: 'Do "Bg beta".' }] };
+	expect(await s.send("pre_tool_call", fixture("delegate-joined", "pre_tool_call", 0, { session_id: l.id, task_id: l.id, tool_call_id: call, args }))).toBeNull();
+	// Hermes starts both children, then answers the call at once; none of these waits for the one before.
+	const starts = [l.child(0), l.child(1)];
+	const result = s.send("transform_tool_result", fixture("delegate-joined", "transform_tool_result", 0, { session_id: l.id, task_id: l.id, tool_call_id: call, args }, kw => kw.tool_name === "delegate_task"));
+	const [a, b] = await Promise.all(starts);
+	await result;
+	expect(await a.prompt()).toContain(refOf(tasks.find(t => t.title === "Bg alpha")));
+	expect(await b.prompt()).toContain(refOf(tasks.find(t => t.title === "Bg beta")));
+});
+
+test("a write, a replacement patch or a V4A patch that puts a Kata ref into the repository is refused", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Guard refs"]));
+	const ref = refOf((await planOf(l.id))[0]);
+	const pre = (tool_name: string, args: Record<string, unknown>) => s.send("pre_tool_call", fixture("write", "pre_tool_call", 0, { session_id: l.id, task_id: l.id, tool_name, args })) as Promise<Answer>;
+	expect((await pre("write_file", { path: path.join(cwd, "notes.txt"), content: `see ${ref}` }))?.action).toBe("block");
+	expect((await pre("patch", { path: path.join(cwd, "notes.txt"), old_string: "a", new_string: `fixes ${ref}` }))?.action).toBe("block");
+	expect((await pre("patch", { mode: "patch", patch: `*** Begin Patch\n*** Add File: ${path.join(cwd, "n.txt")}\n+fixes ${ref}\n*** End Patch` }))?.action).toBe("block");
+	expect(await pre("write_file", { path: path.join(cwd, "notes.txt"), content: "no ref here" })).toBeNull();
+});
+
+test("a merge that gives an open item a subtask is refused: the item would become a heading and its issue would close", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Parent step"]));
+	expect((await l.todo({ todos: [{ id: "1a", content: "Child step", parent: "1" }], merge: true })).blocked).toContain("Parent step");
+	// Headings from the start are fine: only items are issues.
+	const m = lead(s);
+	await m.prompt();
+	await m.todo({ todos: [{ id: "h", content: "Docs" }, { id: "d1", content: "Write the guide", parent: "h" }] });
+	expect((await planOf(m.id)).map(t => t.title)).toEqual(["Write the guide"]);
+});
+
+test("a new item with a title a rename left behind gets an issue of its own", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Draft notes"]));
+	await l.todo({ todos: [{ id: "1", content: "Draft release notes" }], merge: true });
+	await l.todo({ todos: [{ id: "2", content: "Draft notes" }], merge: true });
+	const tasks = await planOf(l.id);
+	expect(tasks).toHaveLength(2);
+	expect(new Set(tasks.map(t => t.short_id)).size).toBe(2);
+});
+
+test("a rename Kata could not be reached for is made by the next pass, the refusal check's own included", async () => {
+	// A kata whose title edits find it out of reach (exit 7) while the file `down` exists, and that is itself otherwise.
+	const dir = mkdtempSync(path.join(scratch, "flaky-")), flaky = path.join(dir, "kata");
+	writeFileSync(flaky, `#!/bin/sh\nfor a; do if [ "$a" = --title ] && [ -e "${dir}/down" ]; then exit 7; fi; done\nexec "${process.env.KATA_TEST_EXECUTABLE}" "$@"\n`);
+	chmodSync(flaky, 0o755);
+	const s = sidecar({ options: { executable: flaky } }), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Old title"], ["2", "Other step"]));
+	const old = refOf((await planOf(l.id)).find(t => t.title === "Old title"));
+	writeFileSync(path.join(dir, "down"), "");
+	await l.todo({ todos: [{ id: "1", content: "New title" }], merge: true });
+	expect((await show(old)).issue.title).toBe("Old title");
+	rmSync(path.join(dir, "down"));
+	// A start: its refusal check first mirrors the list it has not seen.
+	await l.todo({ todos: [{ id: "2", status: "in_progress" }], merge: true });
+	const shown = await show(old);
+	expect([shown.issue.title, shown.issue.status]).toEqual(["New title", "open"]);
+	expect(await planOf(l.id)).toHaveLength(2);
 });

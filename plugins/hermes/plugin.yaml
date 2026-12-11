@@ -5,6 +5,7 @@ author: Dangerboi
 requires_hermes: ">=1.0.2"
 provides_hooks:
   - pre_llm_call
+  - pre_tool_call
   - transform_tool_result
   - on_session_end
   - on_session_finalize
