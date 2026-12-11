@@ -12676,12 +12676,14 @@ function coerced(value, kind) {
     return typeof value === "string" ? { true: true, false: false }[value.trim().toLowerCase()] ?? value : value;
   if (value === undefined || value === null)
     return value;
-  const list = Array.isArray(value) ? value : typeof value === "string" && Array.isArray(json(value)) ? json(value) : [value];
-  return list.map((element) => {
-    const parsed = typeof element === "string" ? json(element) : undefined;
-    return isRecord(parsed) ? parsed : element;
-  });
+  if (Array.isArray(value))
+    return value.map((element) => {
+      const parsed = typeof element === "string" ? json(element) : undefined;
+      return isRecord(parsed) ? parsed : element;
+    });
+  return typeof value === "string" && Array.isArray(json(value)) ? json(value) : [value];
 }
+var truthy = (value) => Array.isArray(value) ? value.length > 0 : isRecord(value) ? Object.keys(value).length > 0 : !!value;
 function settled(list) {
   const items = ordered(list).slice(0, MAX_ITEMS);
   const byId = new Map(items.map((item) => [item.id, item]));
@@ -12720,7 +12722,7 @@ function applyWrite(previous, args) {
   if (!Array.isArray(given))
     return;
   const todos = dedupe(given);
-  if (coerced(args.merge, "boolean") !== true) {
+  if (!truthy(coerced(args.merge, "boolean"))) {
     const items = todos.map(validated);
     return items.some((item) => !item) ? undefined : settled(items);
   }
@@ -12769,11 +12771,11 @@ function resultList(result) {
 }
 function titlesOf(items, previous = [], previousTitles = {}, retired = {}) {
   const titles = {}, taken = new Set;
-  const free = (title, id) => !taken.has(title) && (retired[title] ?? id) === id;
+  const free = (title) => !taken.has(title) && !(title in retired);
   const before = new Map(previous.map((item) => [item.id, item.content]));
   for (const item of items) {
     const kept = before.get(item.id) === item.content ? previousTitles[item.id] : undefined;
-    if (kept && free(kept, item.id)) {
+    if (kept && free(kept)) {
       titles[item.id] = kept;
       taken.add(kept);
     }
@@ -12782,7 +12784,7 @@ function titlesOf(items, previous = [], previousTitles = {}, retired = {}) {
     if (titles[item.id])
       continue;
     let title = item.content;
-    for (let n = 1;!free(title, item.id); n++)
+    for (let n = 1;!free(title); n++)
       title = `${item.content} (${item.id}${n > 1 ? ` ${n}` : ""})`;
     titles[item.id] = title;
     taken.add(title);

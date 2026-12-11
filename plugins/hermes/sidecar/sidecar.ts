@@ -272,7 +272,7 @@ export function createSidecar(init: Init) {
 			await core.todo.mirror(ctx, phases, { renames });
 			// A child's result waits for its own pass; the lead's waits for the plan that pass leaves.
 			const { notice, plan } = await core.todo.result(ctx, phases, child ? { applies: true } : { plan: true });
-			// Too late for this result: what the mirror did is owed to the lead's next prompt (a child's lines are its own, and are told again by its next result).
+			// Too late for this result: what the mirror did is owed to the lead's next prompt. A child has no such prompt section, so its lines are lost.
 			if (Date.now() > deadline) { if (notice && !child) root.saved.pending.push(notice); return null; }
 			// The result carries the plan: the next prompt need not.
 			if (plan) root.saved.told[`${root.id}:plan`] = plan;

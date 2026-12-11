@@ -54,8 +54,12 @@ test("a title already taken by another item gets the id, and a renumbered list r
 	expect(renamesOf(old, titlesOf(after, before, old))).toEqual([]);
 	// A title a rename left behind is not taken by a new item: Kata would hand it the renamed issue.
 	expect(titlesOf([{ id: "9", content: "First", status: "pending" }], [], {}, { First: "1" })).toEqual({ 9: "First (9)" });
-	// The id that left it takes it back.
-	expect(titlesOf([{ id: "1", content: "First", status: "pending" }], [], {}, { First: "1" })).toEqual({ 1: "First" });
+	// The id that left it does not take it back either: a new create under it would replay the renamed issue.
+	expect(titlesOf([{ id: "1", content: "First", status: "pending" }], [], {}, { First: "1" })).toEqual({ 1: "First (1)" });
+	// Text that is no JSON array is one item, left as text: Hermes's store makes an invalid item of it.
+	expect(applyWrite([], { todos: JSON.stringify({ id: "1", content: "Fix bug" }) })).toEqual([{ id: "?", content: "(invalid item)", status: "pending" }]);
+	// Any value Python counts as true merges.
+	expect(applyWrite([{ id: "1", content: "Kept", status: "pending" }], { todos: [{ id: "1", status: "completed" }], merge: 1 })).toEqual([{ id: "1", content: "Kept", status: "completed" }]);
 	// An object where Hermes wants a list is a one-item list, as Hermes's coercion makes it.
 	expect(applyWrite([], { todos: { id: "3", content: "Lone" } })).toEqual([{ id: "3", content: "Lone", status: "pending" }]);
 });

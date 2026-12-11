@@ -7,8 +7,8 @@ import type { NativePhase, NativeRename, NativeStatus } from "./core/native-mirr
 export type HermesStatus = "pending" | "in_progress" | "completed" | "cancelled";
 export type HermesItem = { id: string; content: string; status: HermesStatus; parent?: string };
 // The list as Hermes last returned it, its revision, and the title each item's id has in Kata. `retired`: each title a rename left
-// behind, with the id that left it; only that id takes it again: Kata keys a task's issue by its first title, so another item under it
-// would land on the renamed issue.
+// behind, with the id that left it. No item takes it again, that id included: Kata keys a task's issue by its first title, so an item
+// created under it would land on the renamed issue.
 export type HermesList = { items: HermesItem[]; revision: number; titles: Record<string, string>; retired?: Record<string, string> };
 
 const STATUSES: ReadonlySet<string> = new Set(["pending", "in_progress", "completed", "cancelled"]);
@@ -28,15 +28,17 @@ function validated(item: unknown): HermesItem | undefined {
 }
 
 const json = (value: string): unknown => { try { return JSON.parse(value); } catch { return undefined; } };
-// What Hermes's argument coercion (tools/arg_coercion.py) makes of an argument before the tool runs. An array: JSON text that is an array
-// is parsed, any other value but null is wrapped as a one-item list, and an element that is JSON text of an object is parsed. A boolean:
-// "true" and "false".
+// What Hermes's argument coercion (tools/arg_coercion.py) makes of an argument before the tool runs. An array: a native array's elements
+// that are JSON text of an object are parsed, JSON text that is an array is parsed (its elements left as they are), and any other value but
+// null is wrapped as a one-item list. A boolean: "true" and "false".
 export function coerced(value: unknown, kind: "array" | "boolean"): unknown {
 	if (kind === "boolean") return typeof value === "string" ? ({ true: true, false: false } as Record<string, boolean>)[value.trim().toLowerCase()] ?? value : value;
 	if (value === undefined || value === null) return value;
-	const list = Array.isArray(value) ? value : typeof value === "string" && Array.isArray(json(value)) ? json(value) as unknown[] : [value];
-	return list.map(element => { const parsed = typeof element === "string" ? json(element) : undefined; return isRecord(parsed) ? parsed : element; });
+	if (Array.isArray(value)) return value.map(element => { const parsed = typeof element === "string" ? json(element) : undefined; return isRecord(parsed) ? parsed : element; });
+	return typeof value === "string" && Array.isArray(json(value)) ? json(value) : [value];
 }
+// Python's truth of a value, as Hermes's `if merge:` reads it.
+const truthy = (value: unknown) => Array.isArray(value) ? value.length > 0 : isRecord(value) ? Object.keys(value).length > 0 : !!value;
 
 // What Hermes's store does to a list after every write, in its order: a list with no parents moves its in_progress item ahead of the first
 // pending one before it, then items past the cap are dropped, a parent naming no item is dropped and a cycle is cut where it closes.
@@ -77,7 +79,7 @@ export function applyWrite(previous: readonly HermesItem[], args: { todos?: unkn
 	const given = coerced(args.todos, "array");
 	if (!Array.isArray(given)) return undefined;
 	const todos = dedupe(given);
-	if (coerced(args.merge, "boolean") !== true) {
+	if (!truthy(coerced(args.merge, "boolean"))) {
 		const items = todos.map(validated);
 		return items.some(item => !item) ? undefined : settled(items as HermesItem[]);
 	}
@@ -114,16 +116,16 @@ export function resultList(result: unknown): { items: HermesItem[]; revision: nu
 // An item whose id and content are unchanged keeps the title it had, so a title never moves to another item.
 export function titlesOf(items: readonly HermesItem[], previous: readonly HermesItem[] = [], previousTitles: Readonly<Record<string, string>> = {}, retired: Readonly<Record<string, string>> = {}): Record<string, string> {
 	const titles: Record<string, string> = {}, taken = new Set<string>();
-	const free = (title: string, id: string) => !taken.has(title) && (retired[title] ?? id) === id;
+	const free = (title: string) => !taken.has(title) && !(title in retired);
 	const before = new Map(previous.map(item => [item.id, item.content]));
 	for (const item of items) {
 		const kept = before.get(item.id) === item.content ? previousTitles[item.id] : undefined;
-		if (kept && free(kept, item.id)) { titles[item.id] = kept; taken.add(kept); }
+		if (kept && free(kept)) { titles[item.id] = kept; taken.add(kept); }
 	}
 	for (const item of items) {
 		if (titles[item.id]) continue;
 		let title = item.content;
-		for (let n = 1; !free(title, item.id); n++) title = `${item.content} (${item.id}${n > 1 ? ` ${n}` : ""})`;
+		for (let n = 1; !free(title); n++) title = `${item.content} (${item.id}${n > 1 ? ` ${n}` : ""})`;
 		titles[item.id] = title;
 		taken.add(title);
 	}
