@@ -609,6 +609,18 @@ test("a cron run with Kata's own attention hooks: the plugin starts and ends KAT
 	expect(attentionCalls(kataLog.calls(), "start")).toHaveLength(1);
 });
 
+test("a cron run with cron off stays off after a compaction gives it an id without the cron_ prefix", async () => {
+	process.env.KATA_HERMES_CRON = "0";
+	const s = sidecar({}, undefined, { ...LOCAL, surface: "cron" }), c = lead(s, `cron_job${unique()}_20261211`);
+	expect(await c.prompt()).toBe("");
+	const renamed = lead(s, `local-${unique()}`);
+	await s.send("post_compaction", { session_id: renamed.id, old_session_id: c.id });
+	s.surface("local");
+	expect(await renamed.prompt()).toBe("");
+	await renamed.todo(plan(["1", "Nightly step"]));
+	expect(s.files()).toEqual([]);
+});
+
 test("a kanban worker with kanban off stays off when its child's own events report another surface", async () => {
 	const s = sidecar({ options: { kanban: false } }, undefined, { ...LOCAL, surface: "kanban" }), l = lead(s);
 	expect(await l.prompt()).toBe("");

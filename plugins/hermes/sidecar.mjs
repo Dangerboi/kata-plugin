@@ -13366,7 +13366,7 @@ function createSidecar(init) {
         case "post_compaction": {
           const old = str2(data.old_session_id);
           if (old) {
-            routes[str2(data.session_id)] = routes[old] ?? { root: old };
+            routes[str2(data.session_id)] = routes[old] ?? { root: old, surface: surfaceOf({ root: old }, extra) };
             saveRoutes();
           }
           const route = routeOf(data.session_id);

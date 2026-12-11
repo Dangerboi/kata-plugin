@@ -541,7 +541,8 @@ export function createSidecar(init: Init) {
 				}
 				case "post_compaction": {
 					const old = str(data.old_session_id);
-					if (old) { routes[str(data.session_id)] = routes[old] ?? { root: old }; saveRoutes(); }
+					// A lead's new id keeps its surface: a cron run's new id has no `cron_` prefix (the shim reports the old id's surface here).
+					if (old) { routes[str(data.session_id)] = routes[old] ?? { root: old, surface: surfaceOf({ root: old }, extra) }; saveRoutes(); }
 					// The compacted history no longer holds what the session was told: it is told again, the lead's contract included.
 					const route = routeOf(data.session_id);
 					if (ended(route.root) || off(route, extra)) return null;
