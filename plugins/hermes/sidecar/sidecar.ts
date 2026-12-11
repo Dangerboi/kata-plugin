@@ -83,14 +83,16 @@ export function createSidecar(init: Init) {
 		const stored = readJson(rootFile(id));
 		const saved: Saved = { version: 1, entries: stored?.entries ?? [], delegates: stored?.delegates ?? [], told: stored?.told ?? {}, pending: stored?.pending ?? [], reminders: stored?.reminders ?? 0, surface: stored?.surface ?? extra.surface, compacted: stored?.compacted ?? false, ended: stored?.ended === true };
 		const root = { id, queue: Promise.resolve(), saved, cwd: extra.cwd, oneshot: extra.oneshot === true } as Root;
-		build(root);
+		// An ended session gets its core only if a prompt resumes it.
+		if (!saved.ended) build(root);
 		roots.set(id, root);
 		return root;
 	}
 
 	// The root's core, from what it saved: at its load, and again when a prompt resumes the session after its end.
 	function build(root: Root) {
-		const records = new Map(root.saved.delegates.map(record => [record.id, record]));
+		// Copies: a halted core still finishing its end must not write into the records of the core that resumes the session.
+		const records = new Map(structuredClone(root.saved.delegates).map(record => [record.id, record]));
 		const log = entryLog({ entries: root.saved.entries, save: async () => {}, debug });
 		const core = createKataCore({
 			platform: { ...nodePlatform, pid: init.pid },
@@ -134,18 +136,23 @@ export function createSidecar(init: Init) {
 
 	// Runs `fn` after the root's earlier events, then saves the root. An event whose session has ended by its turn (before it came,
 	// or while it waited behind the end) does nothing; with `resume` (the lead's own prompt), it takes the session up again instead.
+	// An ended root with nothing queued behind leaves memory; its file says it ended, and the next event loads it from there.
 	function queued<T>(root: Root, fn: () => Promise<T>, resume = false): Promise<T | null> {
 		const run = async (): Promise<T | null> => {
-			if (root.saved.ended) {
-				if (!resume) return null;
-				root.saved.ended = false;
-				build(root);
+			try {
+				if (root.saved.ended) {
+					if (!resume) return null;
+					build(root);
+					root.saved.ended = false;
+				}
+				try { return await fn(); }
+				finally { await root.log.flush(); save(root); }
+			} finally {
+				if (root.saved.ended && root.queue === tail && roots.get(root.id) === root) roots.delete(root.id);
 			}
-			try { return await fn(); }
-			finally { await root.log.flush(); save(root); }
 		};
 		const result = root.queue.then(run, run);
-		root.queue = result.catch(() => undefined);
+		const tail = root.queue = result.catch(() => undefined);
 		return result;
 	}
 

@@ -12616,12 +12616,13 @@ function createSidecar(init) {
     const stored = readJson(rootFile(id));
     const saved = { version: 1, entries: stored?.entries ?? [], delegates: stored?.delegates ?? [], told: stored?.told ?? {}, pending: stored?.pending ?? [], reminders: stored?.reminders ?? 0, surface: stored?.surface ?? extra.surface, compacted: stored?.compacted ?? false, ended: stored?.ended === true };
     const root = { id, queue: Promise.resolve(), saved, cwd: extra.cwd, oneshot: extra.oneshot === true };
-    build(root);
+    if (!saved.ended)
+      build(root);
     roots.set(id, root);
     return root;
   }
   function build(root) {
-    const records = new Map(root.saved.delegates.map((record) => [record.id, record]));
+    const records = new Map(structuredClone(root.saved.delegates).map((record) => [record.id, record]));
     const log = entryLog({ entries: root.saved.entries, save: async () => {}, debug });
     const core = createKataCore({
       platform: { ...nodePlatform, pid: init.pid },
@@ -12661,21 +12662,26 @@ function createSidecar(init) {
   }
   function queued(root, fn, resume = false) {
     const run = async () => {
-      if (root.saved.ended) {
-        if (!resume)
-          return null;
-        root.saved.ended = false;
-        build(root);
-      }
       try {
-        return await fn();
+        if (root.saved.ended) {
+          if (!resume)
+            return null;
+          build(root);
+          root.saved.ended = false;
+        }
+        try {
+          return await fn();
+        } finally {
+          await root.log.flush();
+          save(root);
+        }
       } finally {
-        await root.log.flush();
-        save(root);
+        if (root.saved.ended && root.queue === tail && roots.get(root.id) === root)
+          roots.delete(root.id);
       }
     };
     const result = root.queue.then(run, run);
-    root.queue = result.catch(() => {
+    const tail = root.queue = result.catch(() => {
       return;
     });
     return result;
