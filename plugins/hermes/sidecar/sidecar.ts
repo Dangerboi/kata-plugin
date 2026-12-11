@@ -97,7 +97,7 @@ export function createSidecar(init: Init) {
 		let text = "";
 		try { text = readFileSync(file, "utf8"); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") debug(error); }
 		const read: Record<string, Route> = {};
-		for (const line of text.split("\n")) { try { if (line) Object.assign(read, JSON.parse(line)); } catch { /* a torn last line */ } }
+		for (const line of text.split("\n")) { try { if (line) Object.assign(read, JSON.parse(line)); } catch { /* a record cut short */ } }
 		return read;
 	}
 	function writeJson(file: string, value: unknown) {
@@ -114,6 +114,7 @@ export function createSidecar(init: Init) {
 	// route to it, and each route older than `pruneMs` whose session left no file; then folds routes.jsonl into routes.json. A session
 	// in memory keeps both. It runs beside the sidecar's work, reading only the files old enough to go.
 	let pruned = 0, pruning: Promise<void> | undefined;
+	const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; } };
 	function prune(): Promise<void> {
 		pruned = Date.now();
 		return pruning ??= sweep(pruned).catch(debug).finally(() => { pruning = undefined; });
@@ -134,7 +135,8 @@ export function createSidecar(init: Init) {
 		}
 		// From here on synchronous. The log is moved aside first: what another process appends meanwhile starts a new one.
 		try { renameSync(routesLog, `${routesLog}.${process.pid}.fold`); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") debug(error); }
-		const logs = folds();
+		// This sweep's own log, and those of processes that died mid-sweep; a live process folds its own.
+		const logs = folds().filter(log => { const pid = Number(/\.(\d+)\.fold$/.exec(log)?.[1]); return pid === process.pid || !alive(pid); });
 		const table: Record<string, Route> = Object.assign({ ...readJson(routesFile) }, ...logs.map(readLog), routes);
 		const kept = held();
 		let changed = logs.length > 0 || unstamped;
@@ -151,8 +153,9 @@ export function createSidecar(init: Init) {
 		try {
 			if (changed) writeJson(routesFile, table);
 			unstamped = false;
-			// A crash before this leaves the folded logs for the next start or sweep to read again: routes.json holds them already.
-			for (const log of logs) unlinkSync(log);
+			// A crash before this leaves the folded logs for the next start or sweep to read again, routes this sweep dropped
+			// included: they come back until a later sweep drops them again.
+			for (const log of logs) { try { unlinkSync(log); } catch (error) { debug(error); } }
 		} catch (error) { debug(error); }
 	}
 	void prune();

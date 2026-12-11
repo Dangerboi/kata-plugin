@@ -12913,6 +12913,14 @@ ${JSON.stringify(changed)}`);
     }
   }
   let pruned = 0, pruning;
+  const alive = (pid) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (error) {
+      return error.code === "EPERM";
+    }
+  };
   function prune() {
     pruned = Date.now();
     return pruning ??= sweep(pruned).catch(debug).finally(() => {
@@ -12947,7 +12955,10 @@ ${JSON.stringify(changed)}`);
       if (error.code !== "ENOENT")
         debug(error);
     }
-    const logs = folds();
+    const logs = folds().filter((log) => {
+      const pid = Number(/\.(\d+)\.fold$/.exec(log)?.[1]);
+      return pid === process.pid || !alive(pid);
+    });
     const table = Object.assign({ ...readJson(routesFile) }, ...logs.map(readLog), routes);
     const kept = held();
     let changed = logs.length > 0 || unstamped;
@@ -12968,8 +12979,13 @@ ${JSON.stringify(changed)}`);
       if (changed)
         writeJson(routesFile, table);
       unstamped = false;
-      for (const log of logs)
-        unlinkSync(log);
+      for (const log of logs) {
+        try {
+          unlinkSync(log);
+        } catch (error) {
+          debug(error);
+        }
+      }
     } catch (error) {
       debug(error);
     }
