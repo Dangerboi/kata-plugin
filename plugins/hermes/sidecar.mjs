@@ -12661,6 +12661,9 @@ function createSidecar(init) {
     const run = async () => {
       let target = root;
       if (root.saved.ended || roots.get(root.id) !== root) {
+        const live = roots.get(root.id);
+        if (live && live !== root && !live.saved.ended)
+          return queued(live, fn, resume);
         if (!resume)
           return null;
         target = roots.get(root.id) ?? rootOf(root.id, resume);
@@ -12759,8 +12762,8 @@ function createSidecar(init) {
     } else if (mcpVerb(tool))
       event = { toolName: tool, input: args, content: data.result };
     if (event)
-      queued(root, async () => {
-        await core.tools.result(ctx, event);
+      queued(root, async (live) => {
+        await (route.child ? live.core.delegate(route.child) : live.core).tools.result(ctxOf(live, extra.cwd, route.child), event);
       }).catch(debug);
     return notice ?? null;
   }
@@ -12794,11 +12797,11 @@ function createSidecar(init) {
     routes[str2(data.child_session_id)] = routes[id] = { root: rootId, child: id };
     saveRoutes();
     const root = rootOf(rootId, extra);
-    return queued(root, async () => {
-      if (root.records.has(id))
+    return queued(root, async (live) => {
+      if (live.records.has(id))
         return;
       const index = Number(/^sa-(\d+)-/.exec(id)?.[1] ?? 0);
-      await root.core.delegates.start({ id, sessionId: str2(data.child_session_id), leadSessionId: root.id, text: str2(data.child_goal), index, untracked: true }, NO_JOB);
+      await live.core.delegates.start({ id, sessionId: str2(data.child_session_id), leadSessionId: live.id, text: str2(data.child_goal), index, untracked: true }, NO_JOB);
     });
   }
   function childStop(data, extra) {
@@ -12806,14 +12809,14 @@ function createSidecar(init) {
     if (!route?.child || ended(route.root))
       return Promise.resolve();
     const root = rootOf(route.root, extra), id = route.child;
-    return queued(root, async () => {
-      if (!root.records.has(id))
+    return queued(root, async (live) => {
+      if (!live.records.has(id))
         return;
       const summary = str2(data.child_summary);
       if (summary.trim())
-        await root.core.delegates.apply({ type: "reported", id, text: summary }, NO_JOB);
+        await live.core.delegates.apply({ type: "reported", id, text: summary }, NO_JOB);
       const status = str2(data.child_status);
-      await root.core.delegates.apply(status === "completed" ? { type: "exited", id, outcome: "completed" } : status === "interrupted" ? { type: "exited", id, outcome: "aborted" } : { type: "exited", id, outcome: "failed", reason: `the child ended with status ${status}` }, NO_JOB);
+      await live.core.delegates.apply(status === "completed" ? { type: "exited", id, outcome: "completed" } : status === "interrupted" ? { type: "exited", id, outcome: "aborted" } : { type: "exited", id, outcome: "failed", reason: `the child ended with status ${status}` }, NO_JOB);
     });
   }
   async function command(data, extra) {
@@ -12824,8 +12827,8 @@ function createSidecar(init) {
     if (ended(route.root))
       return over;
     const root = rootOf(route.root, extra);
-    const answer = await queued(root, async () => {
-      const { ctx, core } = await begin(root, extra.cwd);
+    const answer = await queued(root, async (live) => {
+      const { ctx, core } = await begin(live, extra.cwd);
       const args = str2(data.args).trim();
       if (args === "refresh")
         return await core.session.refreshPlan(ctx) ? "Kata plan refreshed." : "Kata plan could not be refreshed.";
@@ -12876,12 +12879,12 @@ function createSidecar(init) {
           if (ended(route.root))
             return null;
           const root = rootOf(route.root, extra);
-          return queued(root, async () => {
+          return queued(root, async (live) => {
             if (!route.child)
-              root.saved.compacted = true;
-            for (const key of Object.keys(root.saved.told))
-              if (key.startsWith(`${route.child ?? root.id}:`))
-                delete root.saved.told[key];
+              live.saved.compacted = true;
+            for (const key of Object.keys(live.saved.told))
+              if (key.startsWith(`${route.child ?? live.id}:`))
+                delete live.saved.told[key];
             return null;
           });
         }

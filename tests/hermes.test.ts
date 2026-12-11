@@ -164,9 +164,12 @@ test("a child still running after its lead's session ended is left alone, and th
 	// The lead's prompt queued behind its own end resumes it.
 	const ending = sidecar(), m = lead(ending);
 	await m.prompt();
-	const ended = m.finalize(), resumed = m.prompt();
+	const ended = m.finalize(), resumed = m.prompt(), asked = ending.send("command", { session_id: m.id, args: "status" });
 	await ended;
 	await resumed;
+	// An event queued behind the resuming prompt runs on the resumed session.
+	expect(await asked).toContain("Kata");
+	expect(await asked).not.toContain("has ended");
 	expect(ending.saved(ending.files()[0]).ended).toBe(false);
 });
 
@@ -178,7 +181,7 @@ test("a tool result the shim cannot extend takes no inbox line; the next one tha
 	await l.prompt();
 	await kata(["notify", `${PROJECT}#${await issue("Hermes appends")}`, "--to", address, "--message", "hermes-ping-7713", "--json"]);
 	const blocked = () => s.send("transform_tool_result", { session_id: l.id, task_id: l.id, tool_name: "read_file", appends: false });
-	// Long enough for the inbox read the first call starts to land.
+	// Long enough for an inbox read to land, had these calls started one.
 	for (let i = 0; i < 15; i++) { expect(await blocked()).toBeNull(); await new Promise(resolve => setTimeout(resolve, 200)); }
 	expect(await poll(() => l.read(), result => !!result?.includes("hermes-ping-7713"), 10_000)).toContain("hermes-ping-7713");
 });
