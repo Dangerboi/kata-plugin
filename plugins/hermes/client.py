@@ -20,7 +20,8 @@ class _Call:
 
 class Sidecar:
     """A sidecar started on first use. A call that runs out of time answers None and leaves the process running; a process that
-    exits answers every waiting call None at once and is started again by the next call; after ``MAX_STARTS`` starts it stays off."""
+    exits (or does not answer its start) answers every waiting call None at once and is started again by the next call; after
+    ``MAX_STARTS`` starts it stays off, and ``problem`` says why."""
 
     def __init__(self, argv, env, log_path, hello):
         self.argv, self.env, self.log_path, self.hello = argv, env, log_path, hello
@@ -28,79 +29,94 @@ class Sidecar:
         self.problem = None
         self._starts = 0
         self._ids = itertools.count(1)
+        # The waiting calls of the running process; each start gets a new map, so an old process's exit answers only its own.
         self._pending = {}
         self._write = threading.Lock()
         self._state = threading.Lock()
 
     def call(self, type_, data, extra, timeout):
-        """Sends a request; waits at most ``timeout`` seconds for its reply. ``timeout=None``: sends it and returns None at once."""
-        proc = self._ensure()
-        if proc is None:
-            return None
-        return self._send(proc, type_, data, extra, timeout)
+        """Sends a request; waits at most ``timeout`` seconds for its reply. ``timeout=None``: sends it and returns None at once.
+        A request the pipe refuses (the process died unseen) goes once more, to a process started again."""
+        for _ in range(2):
+            proc, pending = self._ensure()
+            if proc is None:
+                return None
+            sent, value = self._send(proc, pending, type_, data, extra, timeout)
+            if sent:
+                return value
+            self._lost(proc, pending)
+        return None
 
-    def _send(self, proc, type_, data, extra, timeout):
+    def _send(self, proc, pending, type_, data, extra, timeout):
         request_id = next(self._ids)
         call = _Call()
         if timeout is not None:
-            self._pending[request_id] = call
+            pending[request_id] = call
         line = json.dumps({"id": request_id, "type": type_, "data": data, **extra}, default=str)
         try:
             with self._write:
                 proc.stdin.write(line + "\n")
                 proc.stdin.flush()
         except (OSError, ValueError):
-            self._pending.pop(request_id, None)
-            return None
+            pending.pop(request_id, None)
+            return False, None
         if timeout is None:
-            return None
+            return True, None
         call.done.wait(timeout)
-        self._pending.pop(request_id, None)
-        return call.value
+        pending.pop(request_id, None)
+        return True, call.value
 
     def _ensure(self):
+        # Started and greeted under the lock: no other request reaches a process before its hello.
         with self._state:
             if self.proc is not None or self.problem is not None:
-                return self.proc
+                return self.proc, self._pending
             if self._starts >= MAX_STARTS:
                 self.problem = f"the Kata sidecar exited {MAX_STARTS} times; restart Hermes to try again"
-                return None
+                return None, None
             self._starts += 1
             try:
                 with open(self.log_path, "a", encoding="utf-8") as log:
+                    # A session of its own: the terminal's Ctrl+C reaches Hermes, not the sidecar, which finishes its work when Hermes exits.
                     proc = subprocess.Popen(self.argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True,
-                                            bufsize=1, cwd=str(PLUGIN_DIR), env=self.env)
+                                            encoding="utf-8", bufsize=1, cwd=str(PLUGIN_DIR), env=self.env,
+                                            start_new_session=True)
             except OSError as error:
                 self.problem = f"the Kata sidecar did not start: {error}"
-                return None
-            threading.Thread(target=self._read, args=(proc,), daemon=True, name="kata-sidecar-reader").start()
-            self.proc = proc
-        if self._send(proc, "hello", self.hello, {"cwd": str(PLUGIN_DIR), "surface": "local"}, HELLO_TIMEOUT) is None:
-            with self._state:
-                self.problem = "the Kata sidecar did not answer its start"
-                self.proc = None
-            proc.kill()
-            return None
-        return proc
+                return None, None
+            pending = {}
+            threading.Thread(target=self._read, args=(proc, pending), daemon=True, name="kata-sidecar-reader").start()
+            sent, answer = self._send(proc, pending, "hello", self.hello, {"cwd": str(PLUGIN_DIR), "surface": "local"}, HELLO_TIMEOUT)
+            if not sent or answer is None:
+                proc.kill()
+                return None, None
+            self.proc, self._pending = proc, pending
+            return proc, pending
 
-    def _read(self, proc):
-        for line in proc.stdout:
-            try:
-                message = json.loads(line)
-            except ValueError:
-                continue
-            call = self._pending.get(message.get("id"))
-            if call is not None:
-                call.value = message.get("value")
-                call.done.set()
+    def _lost(self, proc, pending):
+        with self._state:
+            if self.proc is proc:
+                self.proc = None
+        for call in list(pending.values()):
+            call.done.set()
+
+    def _read(self, proc, pending):
+        try:
+            for line in proc.stdout:
+                try:
+                    message = json.loads(line)
+                except ValueError:
+                    continue
+                call = pending.get(message.get("id"))
+                if call is not None:
+                    call.value = message.get("value")
+                    call.done.set()
+        except (OSError, ValueError):
+            pass
         proc.wait()
         for pipe in (proc.stdin, proc.stdout):
             try:
                 pipe.close()
             except OSError:
                 pass
-        with self._state:
-            if self.proc is proc:
-                self.proc = None
-        for call in list(self._pending.values()):
-            call.done.set()
+        self._lost(proc, pending)

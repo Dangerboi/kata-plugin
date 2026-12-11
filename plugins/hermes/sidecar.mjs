@@ -213,6 +213,8 @@ var SETTINGS = [
   { name: "delegates", kind: "switch", scope: "host", default: true, hosts: { codex: { vars: ["KATA_CODEX_DELEGATES"], reason: "Codex encrypts a spawn's message, so a spawn naming no item cannot be matched" } } },
   { name: "todoTool", kind: "text", scope: "host", default: "todo_write", hosts: { dsh: { option: "todoTool" } } },
   { name: "subagentTool", kind: "text", scope: "host", default: "subagent", hosts: { dsh: { option: "subagentTool" } } },
+  hermesSwitch("tracking", "KATA_HERMES_TRACKING"),
+  { name: "node", kind: "text", scope: "host", default: "", hosts: { hermes: { option: "node" } } },
   hermesSwitch("cron", "KATA_HERMES_CRON"),
   hermesSwitch("gateway", "KATA_HERMES_GATEWAY"),
   hermesSwitch("kanban", "KATA_HERMES_KANBAN")
@@ -12538,18 +12540,6 @@ var WORDING = {
     nextCall: "todo_list call"
   }
 };
-var todoRules = () => [
-  "Your todo_list is mirrored into Kata: each item that no other item names as its parent is a Kata issue under one parent issue; an item other items name as parent is a phase heading, not an issue.",
-  `- Close before done: run ${closeCommand("<ref>")}, then mark its item completed (refused while the task is open in Kata). A subagent closes the task you delegated to it, even though delegate_task says children cannot close tracked work. An item for a ticket starts with \`<project>#<id>: <action>\` (a bare id is plain text) and is different: mark an earlier item completed once its work is done here; the ticket stays open, so close it the same way ${RULES.ticketClose}: close the ticket with evidence before marking its last item completed.`,
-  `- ${RULES.openPr("leave the task and its issue open")}`,
-  "- Mark an item cancelled to drop it: cancelled closes the issue as wontfix; a ticket item only gets a comment. Removing an item from the todo_list is refused while its issue is open.",
-  `- ${RULES.contract("a task", "The plugin creates and claims the issues of your list", "`kata create` or `kata claim`", false)}`,
-  `- Plan parent: ${RULES.parent(`before the first todo_list, run \`kata claim <ref>\` (${CLAIM_SHAPE}) for`)}`,
-  `- ${RULES.delegate({ list: "todo_list", where: "the delegate_task goal", title: "content", agent: "subagent" })}`,
-  "- There is no blocked status. To record a wait, run `kata comment <ref> --body-stdin <<'EOF'`, then what you wait for, then a line holding only `EOF`; leave the item as it is.",
-  RULES.refusal
-].join(`
-`);
 
 // sidecar/settings.ts
 var EXECUTABLE_VARS = settingByName("executable").hosts.hermes.vars;
@@ -12574,7 +12564,7 @@ var PLUGIN_VERSION = "0.1.0";
 
 // sidecar/sidecar.ts
 var PROMPT_BUDGET = 9000;
-var DRAIN_MS = 5000;
+var SIDECAR_LIMITS = { promptWaitMs: 9000, drainMs: 5000, shutdownMs: 1e4 };
 var str2 = (value) => typeof value === "string" ? value : "";
 var fileName = (id) => `${id.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 160) || "unknown"}.json`;
 function createSidecar(init) {
@@ -12594,14 +12584,14 @@ function createSidecar(init) {
     }
   }
   function writeJson(file, value) {
-    const temporary = `${file}.tmp`;
+    const temporary = `${file}.${process.pid}.tmp`;
     writeFileSync(temporary, JSON.stringify(value));
     renameSync(temporary, file);
   }
   const rootFile = (id) => path2.join(init.dataDir, fileName(id));
   const saveRoutes = () => {
     try {
-      writeJson(routesFile, routes);
+      writeJson(routesFile, { ...readJson(routesFile), ...routes });
     } catch (error) {
       debug(error);
     }
@@ -12621,7 +12611,7 @@ function createSidecar(init) {
     if (known)
       return known;
     const stored = readJson(rootFile(id));
-    const saved = { version: 1, entries: stored?.entries ?? [], delegates: stored?.delegates ?? [], told: stored?.told ?? {}, pending: stored?.pending ?? [], reminders: stored?.reminders ?? 0, surface: stored?.surface ?? extra.surface, compacted: stored?.compacted ?? false, ended: false };
+    const saved = { version: 1, entries: stored?.entries ?? [], delegates: stored?.delegates ?? [], told: stored?.told ?? {}, pending: stored?.pending ?? [], reminders: stored?.reminders ?? 0, surface: stored?.surface ?? extra.surface, oneshot: stored?.oneshot ?? extra.oneshot === true, compacted: stored?.compacted ?? false, ended: false };
     const records = new Map(saved.delegates.map((record) => [record.id, record]));
     const log = entryLog({ entries: saved.entries, save: async () => {}, debug });
     const core = createKataCore({
@@ -12687,45 +12677,50 @@ function createSidecar(init) {
       if (!part)
         continue;
       const added = part.text.length + (taken.length ? 2 : 0);
-      if (size + added > PROMPT_BUDGET)
+      if (size + added > PROMPT_BUDGET && taken.length)
         continue;
-      taken.push(part.text);
+      taken.push(part);
       size += added;
-      part.told();
     }
-    return taken.join(`
-
-`);
+    return taken;
   }
-  async function prompt(root, extra, child) {
+  function given(taken, deadline) {
+    if (!taken.length || Date.now() > deadline)
+      return null;
+    for (const part of taken)
+      part.told();
+    return { context: taken.map((part) => part.text).join(`
+
+`) };
+  }
+  async function prompt(root, extra, deadline, child) {
     const { ctx, core } = await begin(root, extra.cwd, child);
     if (child) {
       await root.core.delegates.woken(child, NO_JOB);
       const { sections } = await core.session.beforePrompt(ctx, { contract: false, inbox: true });
-      const text = fit([fresh(root, child, "assignment", sections.assignment), fresh(root, child, "inbox", sections.inbox)]);
-      return text ? { context: text } : null;
+      return given(fit([fresh(root, child, "assignment", sections.assignment), fresh(root, child, "inbox", sections.inbox)]), deadline);
     }
     const { sections } = await core.session.beforePrompt(ctx, { contract: !init.kataHooks.contract || root.saved.compacted, inbox: true });
     if (!root.noticed) {
       root.noticed = true;
       await core.session.startupNotice(ctx, {}).catch(debug);
     }
-    const pending = root.saved.pending.splice(0).map((text) => ({ text, told: () => {} }));
     const view = await core.todo.view(ctx);
-    const parts = [
-      ...pending,
+    const pending = root.saved.pending.splice(0);
+    const owed = pending.map((text) => ({ text, told: () => {
+      pending.splice(pending.indexOf(text), 1);
+    } }));
+    const answer = given(fit([
+      ...owed,
       fresh(root, root.id, "contract", sections.contract),
-      fresh(root, root.id, "rules", sections.todoRules && todoRules()),
       fresh(root, root.id, "inbox", sections.inbox),
       fresh(root, root.id, "plan", sections.plan),
       fresh(root, root.id, "notice", view)
-    ];
-    const text = fit(parts);
-    for (const part of pending)
-      if (!text.includes(part.text))
-        root.saved.pending.push(part.text);
-    root.saved.compacted = false;
-    return text ? { context: text } : null;
+    ]), deadline);
+    root.saved.pending.unshift(...pending);
+    if (answer)
+      root.saved.compacted = false;
+    return answer;
   }
   function toolResult(data, extra) {
     const route = routeOf(data.session_id, data.task_id), root = roots.get(route.root);
@@ -12751,14 +12746,12 @@ function createSidecar(init) {
       queued(root, async () => {
         await core.tools.result(ctx, event);
       }).catch(debug);
-    return notice ? `${str2(data.result)}
-
-${notice}` : null;
+    return notice ?? null;
   }
   async function turnEnd(root, data, extra) {
     const { ctx, core } = await begin(root, extra.cwd);
     if (root.id.startsWith("cron_"))
-      return shutdown(root, extra);
+      return shutdown(root, extra.cwd);
     if (!data.completed || data.interrupted || root.saved.reminders >= LIMITS.maxReminders) {
       await core.session.settle(ctx);
       return;
@@ -12769,10 +12762,21 @@ ${notice}` : null;
       root.saved.reminders++;
     }
   }
-  async function shutdown(root, extra) {
-    await root.core.session.shutdown(ctxOf(root, extra.cwd), { kind: "end" });
+  async function shutdown(root, cwd) {
+    if (root.saved.ended)
+      return;
+    await root.core.session.shutdown(ctxOf(root, cwd), { kind: "end" });
+    root.core.session.halt();
     root.saved.ended = true;
     roots.delete(root.id);
+    let pruned = false;
+    for (const [key, route] of Object.entries(routes))
+      if (route.root === root.id) {
+        delete routes[key];
+        pruned = true;
+      }
+    if (pruned)
+      saveRoutes();
   }
   function childStart(data, extra) {
     const { root: rootId } = routeOf(data.parent_session_id);
@@ -12803,10 +12807,10 @@ ${notice}` : null;
     });
   }
   async function command(data, extra) {
-    const id = str2(data.session_id);
-    if (!id || routes[id]?.child)
+    const route = routeOf(data.session_id);
+    if (!route.root || route.child)
       return MAIN_ONLY;
-    const root = rootOf(id, extra);
+    const root = rootOf(route.root, extra);
     return queued(root, async () => {
       const { ctx, core } = await begin(root, extra.cwd);
       const args = str2(data.args).trim();
@@ -12821,8 +12825,8 @@ ${notice}` : null;
       switch (type) {
         case "pre_llm_call": {
           const route = routeOf(data.session_id, data.task_id);
-          const root = rootOf(route.root, extra);
-          return queued(root, () => prompt(root, extra, route.child));
+          const root = rootOf(route.root, extra), deadline = Date.now() + SIDECAR_LIMITS.promptWaitMs;
+          return queued(root, () => prompt(root, extra, deadline, route.child));
         }
         case "transform_tool_result":
           return toolResult(data, extra);
@@ -12836,11 +12840,11 @@ ${notice}` : null;
         }
         case "on_session_finalize":
         case "on_session_reset": {
-          const id = str2(data.old_session_id) || str2(data.session_id);
-          if (!id || routes[id]?.child || !roots.has(id) && (readJson(rootFile(id))?.ended ?? true))
+          const route = routeOf(str2(data.old_session_id) || str2(data.session_id));
+          if (!route.root || route.child || !roots.has(route.root) && (readJson(rootFile(route.root))?.ended ?? true))
             return null;
-          const root = rootOf(id, extra);
-          await queued(root, () => shutdown(root, extra));
+          const root = rootOf(route.root, extra);
+          await queued(root, () => shutdown(root, extra.cwd));
           return null;
         }
         case "post_compaction": {
@@ -12849,14 +12853,12 @@ ${notice}` : null;
             routes[str2(data.session_id)] = routes[old] ?? { root: old };
             saveRoutes();
           }
-          const route = routeOf(data.session_id);
-          if (route.child)
-            return null;
-          const root = rootOf(route.root, extra);
+          const route = routeOf(data.session_id), root = rootOf(route.root, extra);
           return queued(root, async () => {
-            root.saved.compacted = true;
+            if (!route.child)
+              root.saved.compacted = true;
             for (const key of Object.keys(root.saved.told))
-              if (key.startsWith(`${root.id}:`))
+              if (key.startsWith(`${route.child ?? root.id}:`))
                 delete root.saved.told[key];
             return null;
           });
@@ -12875,7 +12877,8 @@ ${notice}` : null;
     },
     async drain() {
       await Promise.all([...roots.values()].map(async (root) => {
-        await waitAtMost(root.queue.then(() => root.core.todo.batch(ctxOf(root, nodePlatform.cwd()), async () => {})), DRAIN_MS, debug, nodePlatform);
+        const cwd = nodePlatform.cwd();
+        await waitAtMost(root.queue.then(() => root.saved.oneshot ? shutdown(root, cwd) : root.core.todo.batch(ctxOf(root, cwd), async () => {})), root.saved.oneshot ? SIDECAR_LIMITS.shutdownMs : SIDECAR_LIMITS.drainMs, debug, nodePlatform);
         await root.log.flush();
         save(root);
       }));
@@ -12888,6 +12891,7 @@ var sidecar;
 var reply = (message) => process.stdout.write(`${JSON.stringify(message)}
 `);
 var pending = new Set;
+process.stdout.on("error", () => {});
 async function answer(request) {
   if (request.type === "hello") {
     sidecar ??= createSidecar(request.data);

@@ -10,6 +10,8 @@ type Request = { id: number; type: string; data: Record<string, unknown>; cwd: s
 let sidecar: Sidecar | undefined;
 const reply = (message: Record<string, unknown>) => process.stdout.write(`${JSON.stringify(message)}\n`);
 const pending = new Set<Promise<unknown>>();
+// Hermes gone, a reply has no reader: the write fails (EPIPE) and the drain still runs.
+process.stdout.on("error", () => {});
 
 async function answer(request: Request): Promise<unknown> {
 	if (request.type === "hello") {

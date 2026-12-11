@@ -116,6 +116,9 @@ export const SETTINGS: readonly Setting[] = [
 	{ name: "delegates", kind: "switch", scope: "host", default: true, hosts: { codex: { vars: ["KATA_CODEX_DELEGATES"], reason: "Codex encrypts a spawn's message, so a spawn naming no item cannot be matched" } } },
 	{ name: "todoTool", kind: "text", scope: "host", default: "todo_write", hosts: { dsh: { option: "todoTool" } } },
 	{ name: "subagentTool", kind: "text", scope: "host", default: "subagent", hosts: { dsh: { option: "subagentTool" } } },
+	// Hermes: the profile's whole tracking, read by the Python shim before any sidecar starts, and the Node that runs the sidecar.
+	hermesSwitch("tracking", "KATA_HERMES_TRACKING"),
+	{ name: "node", kind: "text", scope: "host", default: "", hosts: { hermes: { option: "node" } } },
 	// Where a Hermes session runs: a cron job, a messaging gateway, a kanban worker. Each surface can be left untracked.
 	hermesSwitch("cron", "KATA_HERMES_CRON"),
 	hermesSwitch("gateway", "KATA_HERMES_GATEWAY"),

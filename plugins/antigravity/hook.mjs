@@ -68,6 +68,8 @@ var SETTINGS = [
   { name: "delegates", kind: "switch", scope: "host", default: true, hosts: { codex: { vars: ["KATA_CODEX_DELEGATES"], reason: "Codex encrypts a spawn's message, so a spawn naming no item cannot be matched" } } },
   { name: "todoTool", kind: "text", scope: "host", default: "todo_write", hosts: { dsh: { option: "todoTool" } } },
   { name: "subagentTool", kind: "text", scope: "host", default: "subagent", hosts: { dsh: { option: "subagentTool" } } },
+  hermesSwitch("tracking", "KATA_HERMES_TRACKING"),
+  { name: "node", kind: "text", scope: "host", default: "", hosts: { hermes: { option: "node" } } },
   hermesSwitch("cron", "KATA_HERMES_CRON"),
   hermesSwitch("gateway", "KATA_HERMES_GATEWAY"),
   hermesSwitch("kanban", "KATA_HERMES_KANBAN")

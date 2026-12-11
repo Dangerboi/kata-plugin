@@ -11,7 +11,7 @@ import { execKata, nodePlatform, spawnDetached } from "./core/node-host";
 import { debugTo, executableSettingOf, waitAtMost } from "./core/platform";
 import type { AttentionDecision } from "./core/attention";
 import { kataCommand, MAIN_ONLY, USAGE } from "./core/session-status";
-import { todoRules, WORDING } from "./hermes-wording";
+import { WORDING } from "./hermes-wording";
 import { EXECUTABLE_VARS, NAMESPACE, resolveSettings } from "./settings";
 import { PLUGIN_VERSION } from "./version";
 
@@ -21,20 +21,22 @@ import { PLUGIN_VERSION } from "./version";
 // sidecar that starts again (Hermes restarted it, or Hermes itself restarted) takes the session back where it was.
 
 export type Surface = "local" | "gateway" | "cron" | "kanban";
-export type Extra = { cwd: string; surface: Surface };
+// `oneshot`: the session is a finite run (`hermes -z`, `chat -q`), which may end without a finalize.
+export type Extra = { cwd: string; surface: Surface; oneshot?: boolean };
 export type Init = { pid: number; dataDir: string; options: Record<string, unknown>; kataHooks: { contract: boolean; attention: boolean } };
 type Data = Record<string, unknown>;
 
 // `told`: each prompt section by `<session>:<section>`, as last given, so a section goes again only when it changed. `pending`: notices
 // owed to the lead's next prompt. `compacted`: the lead's history was compressed, so the next prompt carries everything again.
 // `ended`: the session's last event was its end, so a second end (the CLI's `/new` finalizes, then resets) has nothing to do.
-type Saved = { version: 1; entries: SavedEntry[]; delegates: DelegateRecord[]; told: Record<string, string>; pending: string[]; reminders: number; surface: Surface; compacted: boolean; ended: boolean };
+type Saved = { version: 1; entries: SavedEntry[]; delegates: DelegateRecord[]; told: Record<string, string>; pending: string[]; reminders: number; surface: Surface; oneshot: boolean; compacted: boolean; ended: boolean };
 type Root = { id: string; core: KataCore; log: ReturnType<typeof entryLog>; records: Map<string, DelegateRecord>; queue: Promise<unknown>; saved: Saved; started: Set<string>; noticed: boolean };
 type Route = { root: string; child?: string };
 
 // What a prompt may carry in all: Hermes spills a context past 10,000 characters to a file.
 const PROMPT_BUDGET = 9_000;
-const DRAIN_MS = 5_000;
+// `promptWaitMs`: the shim waits 10 s for a prompt's answer, so one ready later than this is dropped and marks nothing as told.
+export const SIDECAR_LIMITS = { promptWaitMs: 9_000, drainMs: 5_000, shutdownMs: 10_000 };
 // A payload field as text: Hermes sends ids, names and results as strings; anything else reads as none.
 const str = (value: unknown) => typeof value === "string" ? value : "";
 const fileName = (id: string) => `${id.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 160) || "unknown"}.json`;
@@ -52,12 +54,13 @@ export function createSidecar(init: Init) {
 		catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") debug(error); return undefined; }
 	}
 	function writeJson(file: string, value: unknown) {
-		const temporary = `${file}.tmp`;
+		const temporary = `${file}.${process.pid}.tmp`;
 		writeFileSync(temporary, JSON.stringify(value));
 		renameSync(temporary, file);
 	}
 	const rootFile = (id: string) => path.join(init.dataDir, fileName(id));
-	const saveRoutes = () => { try { writeJson(routesFile, routes); } catch (error) { debug(error); } };
+	// Another Hermes process on this profile writes the same file: its routes are kept, this process's win.
+	const saveRoutes = () => { try { writeJson(routesFile, { ...readJson(routesFile), ...routes }); } catch (error) { debug(error); } };
 	function save(root: Root) {
 		root.saved.entries = root.log.entries;
 		root.saved.delegates = [...root.records.values()];
@@ -70,7 +73,7 @@ export function createSidecar(init: Init) {
 		const known = roots.get(id);
 		if (known) return known;
 		const stored = readJson(rootFile(id));
-		const saved: Saved = { version: 1, entries: stored?.entries ?? [], delegates: stored?.delegates ?? [], told: stored?.told ?? {}, pending: stored?.pending ?? [], reminders: stored?.reminders ?? 0, surface: stored?.surface ?? extra.surface, compacted: stored?.compacted ?? false, ended: false };
+		const saved: Saved = { version: 1, entries: stored?.entries ?? [], delegates: stored?.delegates ?? [], told: stored?.told ?? {}, pending: stored?.pending ?? [], reminders: stored?.reminders ?? 0, surface: stored?.surface ?? extra.surface, oneshot: stored?.oneshot ?? extra.oneshot === true, compacted: stored?.compacted ?? false, ended: false };
 		const records = new Map(saved.delegates.map(record => [record.id, record]));
 		const log = entryLog({ entries: saved.entries, save: async () => {}, debug });
 		const core = createKataCore({
@@ -126,52 +129,58 @@ export function createSidecar(init: Init) {
 		return result;
 	}
 
-	// `<session>:<name>` as last given: the text when it changed (marked given by `told` once it goes), "" when it did not.
-	const fresh = (root: Root, session: string, name: string, text: string | undefined) => text && root.saved.told[`${session}:${name}`] !== text ? { text, told: () => { root.saved.told[`${session}:${name}`] = text; } } : undefined;
-	// Joins the parts that fit the prompt's budget; a part left out is given at a later prompt.
-	function fit(parts: ({ text: string; told: () => void } | undefined)[]): string {
-		const taken: string[] = [];
+	type Part = { text: string; told: () => void };
+	// `<session>:<name>` as last given: the text when it changed (marked given by `told` once it goes), undefined when it did not.
+	const fresh = (root: Root, session: string, name: string, text: string | undefined): Part | undefined => text && root.saved.told[`${session}:${name}`] !== text ? { text, told: () => { root.saved.told[`${session}:${name}`] = text; } } : undefined;
+	// The parts that fit the prompt's budget, in order; one left out is given at a later prompt. A part larger than the whole budget
+	// goes alone (Hermes spills it to a file), so it is not held back for ever.
+	function fit(parts: (Part | undefined)[]): Part[] {
+		const taken: Part[] = [];
 		let size = 0;
 		for (const part of parts) {
 			if (!part) continue;
 			const added = part.text.length + (taken.length ? 2 : 0);
-			if (size + added > PROMPT_BUDGET) continue;
-			taken.push(part.text);
+			if (size + added > PROMPT_BUDGET && taken.length) continue;
+			taken.push(part);
 			size += added;
-			part.told();
 		}
-		return taken.join("\n\n");
+		return taken;
+	}
+	// The prompt's context, its parts marked as told; none when the answer comes too late for the shim, which has gone on without it.
+	function given(taken: Part[], deadline: number): { context: string } | null {
+		if (!taken.length || Date.now() > deadline) return null;
+		for (const part of taken) part.told();
+		return { context: taken.map(part => part.text).join("\n\n") };
 	}
 
-	async function prompt(root: Root, extra: Extra, child?: string): Promise<unknown> {
+	async function prompt(root: Root, extra: Extra, deadline: number, child?: string): Promise<unknown> {
 		const { ctx, core } = await begin(root, extra.cwd, child);
 		if (child) {
 			await root.core.delegates.woken(child, NO_JOB);
 			const { sections } = await core.session.beforePrompt(ctx, { contract: false, inbox: true });
-			const text = fit([fresh(root, child, "assignment", sections.assignment), fresh(root, child, "inbox", sections.inbox)]);
-			return text ? { context: text } : null;
+			return given(fit([fresh(root, child, "assignment", sections.assignment), fresh(root, child, "inbox", sections.inbox)]), deadline);
 		}
 		const { sections } = await core.session.beforePrompt(ctx, { contract: !init.kataHooks.contract || root.saved.compacted, inbox: true });
 		// The startup check reports through `ui.notify`, which owes the line to this prompt.
 		if (!root.noticed) { root.noticed = true; await core.session.startupNotice(ctx, {}).catch(debug); }
-		const pending = root.saved.pending.splice(0).map(text => ({ text, told: () => {} }));
 		const view = await core.todo.view(ctx);
-		const parts = [
-			...pending,
+		const pending = root.saved.pending.splice(0);
+		const owed = pending.map(text => ({ text, told: () => { pending.splice(pending.indexOf(text), 1); } }));
+		const answer = given(fit([
+			...owed,
 			fresh(root, root.id, "contract", sections.contract),
-			fresh(root, root.id, "rules", sections.todoRules && todoRules()),
 			fresh(root, root.id, "inbox", sections.inbox),
 			fresh(root, root.id, "plan", sections.plan),
 			fresh(root, root.id, "notice", view),
-		];
-		const text = fit(parts);
-		// A notice that did not fit waits for the next prompt.
-		for (const part of pending) if (!text.includes(part.text)) root.saved.pending.push(part.text);
-		root.saved.compacted = false;
-		return text ? { context: text } : null;
+		]), deadline);
+		// A notice that did not go waits for the next prompt.
+		root.saved.pending.unshift(...pending);
+		if (answer) root.saved.compacted = false;
+		return answer;
 	}
 
-	// A tool ran: the inbox line owed to this session (no Kata call), and Kata commands the shell or Kata's MCP tools ran.
+	// A tool ran: the inbox line owed to this session (no Kata call), which the shim adds to the tool's result, and Kata commands
+	// the shell or Kata's MCP tools ran.
 	function toolResult(data: Data, extra: Extra): string | null {
 		const route = routeOf(data.session_id, data.task_id), root = roots.get(route.root);
 		if (!root) return null;
@@ -187,22 +196,28 @@ export function createSidecar(init: Init) {
 			event = { toolName: "bash", input: { command: args.command, cwd: args.workdir || extra.cwd }, content: output, details: { exitCode } };
 		} else if (mcpVerb(tool)) event = { toolName: tool, input: args, content: data.result };
 		if (event) queued(root, async () => { await core.tools.result(ctx, event); }).catch(debug);
-		return notice ? `${str(data.result)}\n\n${notice}` : null;
+		return notice ?? null;
 	}
 
 	async function turnEnd(root: Root, data: Data, extra: Extra) {
 		const { ctx, core } = await begin(root, extra.cwd);
 		// A cron run is one turn of a session Hermes never finalizes: its end is the session's.
-		if (root.id.startsWith("cron_")) return shutdown(root, extra);
+		if (root.id.startsWith("cron_")) return shutdown(root, extra.cwd);
 		if (!data.completed || data.interrupted || root.saved.reminders >= LIMITS.maxReminders) { await core.session.settle(ctx); return; }
 		const reminder = await core.session.stop(ctx, [], undefined, false, false, root.saved.reminders);
 		if (reminder) { root.saved.pending.push(reminder); root.saved.reminders++; }
 	}
 
-	async function shutdown(root: Root, extra: Extra) {
-		await root.core.session.shutdown(ctxOf(root, extra.cwd), { kind: "end" });
+	// The session is over: its Kata work settles and its automatic parent closes. Once only: a second end queued behind the first finds it ended.
+	async function shutdown(root: Root, cwd: string) {
+		if (root.saved.ended) return;
+		await root.core.session.shutdown(ctxOf(root, cwd), { kind: "end" });
+		root.core.session.halt();
 		root.saved.ended = true;
 		roots.delete(root.id);
+		let pruned = false;
+		for (const [key, route] of Object.entries(routes)) if (route.root === root.id) { delete routes[key]; pruned = true; }
+		if (pruned) saveRoutes();
 	}
 
 	// A child of a lead started: its events route to the lead's root from here on.
@@ -236,9 +251,9 @@ export function createSidecar(init: Init) {
 	}
 
 	async function command(data: Data, extra: Extra): Promise<string> {
-		const id = str(data.session_id);
-		if (!id || routes[id]?.child) return MAIN_ONLY;
-		const root = rootOf(id, extra);
+		const route = routeOf(data.session_id);
+		if (!route.root || route.child) return MAIN_ONLY;
+		const root = rootOf(route.root, extra);
 		return queued(root, async () => {
 			const { ctx, core } = await begin(root, extra.cwd);
 			const args = str(data.args).trim();
@@ -253,8 +268,8 @@ export function createSidecar(init: Init) {
 			switch (type) {
 				case "pre_llm_call": {
 					const route = routeOf(data.session_id, data.task_id);
-					const root = rootOf(route.root, extra);
-					return queued(root, () => prompt(root, extra, route.child));
+					const root = rootOf(route.root, extra), deadline = Date.now() + SIDECAR_LIMITS.promptWaitMs;
+					return queued(root, () => prompt(root, extra, deadline, route.child));
 				}
 				case "transform_tool_result": return toolResult(data, extra);
 				case "on_session_end": {
@@ -265,21 +280,21 @@ export function createSidecar(init: Init) {
 					return null;
 				}
 				case "on_session_finalize": case "on_session_reset": {
-					const id = str(data.old_session_id) || str(data.session_id);
-					if (!id || routes[id]?.child || (!roots.has(id) && (readJson(rootFile(id))?.ended ?? true))) return null;
-					const root = rootOf(id, extra);
-					await queued(root, () => shutdown(root, extra));
+					// A compaction may have renamed the session: its end names the new id, which routes to the root.
+					const route = routeOf(str(data.old_session_id) || str(data.session_id));
+					if (!route.root || route.child || (!roots.has(route.root) && (readJson(rootFile(route.root))?.ended ?? true))) return null;
+					const root = rootOf(route.root, extra);
+					await queued(root, () => shutdown(root, extra.cwd));
 					return null;
 				}
 				case "post_compaction": {
 					const old = str(data.old_session_id);
 					if (old) { routes[str(data.session_id)] = routes[old] ?? { root: old }; saveRoutes(); }
-					const route = routeOf(data.session_id);
-					if (route.child) return null;
-					const root = rootOf(route.root, extra);
+					// The compacted history no longer holds what the session was told: it is told again, the lead's contract included.
+					const route = routeOf(data.session_id), root = rootOf(route.root, extra);
 					return queued(root, async () => {
-						root.saved.compacted = true;
-						for (const key of Object.keys(root.saved.told)) if (key.startsWith(`${root.id}:`)) delete root.saved.told[key];
+						if (!route.child) root.saved.compacted = true;
+						for (const key of Object.keys(root.saved.told)) if (key.startsWith(`${route.child ?? root.id}:`)) delete root.saved.told[key];
 						return null;
 					});
 				}
@@ -289,10 +304,12 @@ export function createSidecar(init: Init) {
 				default: return null;
 			}
 		},
-		// stdin closed: Hermes is exiting. The queued Kata work finishes (bounded) and every root is saved; nothing shuts down, as Hermes may resume the session.
+		// stdin closed: Hermes is exiting. The queued Kata work finishes (bounded) and every root is saved. A finite run's session ends
+		// here, as Hermes finalizes none for `-z`; any other session may be resumed, so it stays as it is.
 		async drain(): Promise<void> {
 			await Promise.all([...roots.values()].map(async root => {
-				await waitAtMost(root.queue.then(() => root.core.todo.batch(ctxOf(root, nodePlatform.cwd()), async () => {})), DRAIN_MS, debug, nodePlatform);
+				const cwd = nodePlatform.cwd();
+				await waitAtMost(root.queue.then(() => root.saved.oneshot ? shutdown(root, cwd) : root.core.todo.batch(ctxOf(root, cwd), async () => {})), root.saved.oneshot ? SIDECAR_LIMITS.shutdownMs : SIDECAR_LIMITS.drainMs, debug, nodePlatform);
 				await root.log.flush();
 				save(root);
 			}));

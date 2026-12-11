@@ -94,6 +94,14 @@ class PluginTest(unittest.TestCase):
         self.assertEqual(sent[0], ("transform_tool_result", {"session_id": "s1", "task_id": "s1", "tool_name": "read_file"}))
         self.assertEqual(sent[1][1]["args"], {"command": "ls"})
 
+    def test_added_text_follows_the_tools_own_result(self):
+        ctx, plugin = self.started("added")
+        transform = ctx.hooks["transform_tool_result"]
+        self.assertEqual(transform(tool_name="read_file", args={"path": "x"}, result="file text", session_id="s1", task_id="s1"), "file text\n\nadded")
+        self.assertEqual(transform(tool_name="terminal", args={"command": "ls"}, result="", session_id="s1", task_id="s1"), "added")
+        quiet, _ = self.started("echo")
+        self.assertIsNone(quiet.hooks["transform_tool_result"](tool_name="read_file", result="file text", session_id="s1", task_id="s1"))
+
     def test_kata_hooks(self):
         approved = []
         specs = []

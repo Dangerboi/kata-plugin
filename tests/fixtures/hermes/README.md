@@ -2,7 +2,7 @@
 
 What Hermes Agent passes its plugin hooks, recorded from a real run so the Kata plugin's tests (`tests/hermes.test.ts`, through `tests/hermes-fixtures.ts`) feed it schema-true payloads instead of hand-written ones.
 
-- Release: Hermes Agent **v1.0.2**, tag object `1b2bfa83bc7b66bfeafaacacaf711e560df19ee6` (`gh api repos/NousResearch/hermes-agent/git/ref/tags/v1.0.2`), installed from the tag's source with its `uv.lock` (`scripts/hermes-lib.ts`).
+- Release: Hermes Agent **v1.0.2**, commit `750c82d8c6ea29fe0d431cd71d4baef86692eb64` (the annotated tag `1b2bfa83` points at it: `gh api repos/NousResearch/hermes-agent/git/ref/tags/v1.0.2`), installed from the tag's source with its `uv.lock` (`scripts/hermes-lib.ts`).
 - Recorded by `bun scripts/hermes-capture.ts [scenario...]`: each scenario runs Hermes once on a fresh `HERMES_HOME` with the recording plugin in `scripts/hermes-capture/` enabled, against the scripted provider of `scripts/smoke-opencode-provider.ts`, and writes `1.0.2/<scenario>.jsonl`, one `{"hook", "kwargs"}` line per hook call. `conversation_history`, `middleware_trace` and `tool_call_history` are dropped; home paths read `~`, `$HERMES_HOME` and `<scratch>`.
 
 | Scenario | Run | What it records |
@@ -32,6 +32,6 @@ What Hermes Agent passes its plugin hooks, recorded from a real run so the Kata 
 ## Shapes not captured
 
 - **Gateway `/new`**: `on_session_reset` with `session_id` the new session and `old_session_id` the old one (`gateway/slash_commands_session.py:273-279`); the CLI's `/new` fires `on_session_finalize` for the old session, then `on_session_reset` with only the new `session_id` (`hermes_cli/cli_session_mixin.py:495-510`, `:661`).
-- **Cron run**: a session id `cron_<job>_<stamp>` that is never finalized; the run's one `on_session_end` is its end.
+- **Cron run**: a session id `cron_<job>_<stamp>` (`cron/scheduler.py:2440`) that no plugin hook finalizes (`_finalize_cron_session`, `cron/scheduler.py:2017`, closes only Hermes's own session row); the run's one `on_session_end` is its end.
 - **Compaction**: `post_compaction` with `session_id`, `old_session_id` (non-empty only when compression rotated the id), `kind` and `reason` (`agent/compaction_events.py:240-250`).
-- **An MCP call**: tool hooks name it `mcp__<server>__<tool>`; the plugin reads Kata's by `core/mcp.ts`'s pattern.
+- **An MCP call**: tool hooks name it `mcp__<server>__<tool>` (`tools/mcp/schema.py:169`); the plugin reads Kata's by `core/mcp.ts`'s pattern.

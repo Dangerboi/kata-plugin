@@ -1,5 +1,6 @@
 import os
 import tempfile
+import threading
 import time
 import unittest
 
@@ -32,6 +33,19 @@ class ClientTest(unittest.TestCase):
     def test_echo_replies_by_id(self):
         s = self.sidecar("echo")
         self.assertEqual(s.call("x", {"reply": {"context": "hi"}}, {"cwd": "/", "surface": "local"}, 5), {"context": "hi"})
+
+    def test_requests_sent_while_it_starts_reach_it_after_its_hello(self):
+        s = self.sidecar("echo")
+        answers = {}
+
+        def ask(n):
+            answers[n] = s.call("x", {"reply": n}, {"cwd": "/", "surface": "local"}, 5)
+        threads = [threading.Thread(target=ask, args=(n,)) for n in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(answers, {n: n for n in range(8)})
 
     def test_exit_answers_a_waiting_call_at_once(self):
         s = self.sidecar("exit-after-hello")

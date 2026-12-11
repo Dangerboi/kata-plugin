@@ -20,7 +20,8 @@ KATA_MCP = re.compile(r"(?:^|[^a-z0-9])kata_(claim|close|create|show|search|list
 FULL_RESULT = {"terminal", "delegate_task", "todo_list"}
 # `ctx.session_surface()` of a session on this machine; anything else is a messaging gateway's chat.
 LOCAL_SURFACES = {"", "cli", "tui", "desktop", "acp", "oneshot", "subagent"}
-SETTINGS = ("executable", "debugFile", "cron", "gateway", "kanban")
+# The settings the sidecar reads and reports in `/kata status`; `tracking` and `node` are decided here, and reported there.
+SETTINGS = ("tracking", "node", "executable", "debugFile", "cron", "gateway", "kanban")
 KATA_DESCRIPTION = "Show this session's Kata actor, inbox, refs and contract"
 NODE_MISSING = ("Node.js was not found: set plugins.entries.kata.settings.node to a Node 22+ executable, "
                 "or put node on PATH")
@@ -111,7 +112,14 @@ class Plugin:
             cwd = self.ctx.session_cwd() or ""
         except Exception:
             pass
-        return {"cwd": cwd or os.getcwd(), "surface": self._surface(session)}
+        return {"cwd": cwd or os.getcwd(), "surface": self._surface(session), "oneshot": self._oneshot()}
+
+    def _oneshot(self):
+        try:
+            from agent.oneshot_footprint import is_single_query_session
+            return bool(is_single_query_session())
+        except Exception:
+            return False
 
     def _surface(self, session):
         if str(session or "").startswith("cron_"):
@@ -153,11 +161,16 @@ class Plugin:
         return value
 
     def transform_tool_result(self, **kw):
+        """The tool's result with what the sidecar adds to it (an inbox line, a plan); None leaves the result as it is."""
         tool = str(kw.get("tool_name") or "")
         if tool in FULL_RESULT or KATA_MCP.search(tool):
-            return self.forward("transform_tool_result", kw, 10 if tool == "todo_list" else 2)
-        brief = {key: kw.get(key) for key in ("session_id", "task_id", "tool_name")}
-        return self.forward("transform_tool_result", brief, 2)
+            added = self.forward("transform_tool_result", kw, 10 if tool == "todo_list" else 2)
+        else:
+            added = self.forward("transform_tool_result", {key: kw.get(key) for key in ("session_id", "task_id", "tool_name")}, 2)
+        if not isinstance(added, str) or not added:
+            return None
+        result = kw.get("result")
+        return f"{result}\n\n{added}" if isinstance(result, str) and result else added
 
     def on_session_end(self, **kw):
         self.forward("on_session_end", kw, None)
@@ -185,7 +198,8 @@ class Plugin:
             return self.problem
         answer = client.call("command", {"args": raw_args or "", "session_id": kw.get("session_id")},
                              self._extra(kw.get("session_id")), 10)
-        if self.problem:
+        if client.problem:
+            self.problem = client.problem
             return self.problem
         return answer if isinstance(answer, str) else "Kata did not answer /kata in time."
 

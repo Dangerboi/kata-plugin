@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { createSidecar, type Init } from "../plugins/hermes/sidecar/sidecar";
+import { createSidecar, SIDECAR_LIMITS, type Extra, type Init } from "../plugins/hermes/sidecar/sidecar";
 import { fixture } from "./hermes-fixtures";
 import { poll, realKata, unique } from "./kata-fixture";
 
@@ -9,11 +9,14 @@ import { poll, realKata, unique } from "./kata-fixture";
 const PROJECT = "hermestest";
 const { kata, cwd, scratch, issue } = realKata({ prefix: "hermes", author: "hermes-builder", project: PROJECT, adopt: true });
 const CONTRACT = "Use kata for requested changes";
-const extra = { cwd, surface: "local" as const };
+const LOCAL: Extra = { cwd, surface: "local" };
 
-function sidecar(init: Partial<Init> = {}, dataDir = mkdtempSync(path.join(scratch, "data-"))) {
+function sidecar(init: Partial<Init> = {}, dataDir = mkdtempSync(path.join(scratch, "data-")), extra: Extra = LOCAL) {
 	const s = createSidecar({ pid: process.pid, dataDir, options: {}, kataHooks: { contract: false, attention: false }, ...init });
-	return { ...s, dataDir, send: (type: string, data: Record<string, unknown>) => s.handle(type, data, extra) };
+	// The roots it saved, by file, and one root's saved state.
+	const files = () => readdirSync(dataDir).filter(name => name.endsWith(".json") && name !== "routes.json").sort();
+	const saved = (file: string) => JSON.parse(readFileSync(path.join(dataDir, file), "utf8"));
+	return { ...s, dataDir, files, saved, send: (type: string, data: Record<string, unknown>) => s.handle(type, data, extra) };
 }
 type Sidecar = ReturnType<typeof sidecar>;
 
@@ -23,7 +26,10 @@ function lead(s: Sidecar, id = `local-${unique()}-${crypto.randomUUID()}`) {
 	return {
 		id,
 		prompt: async () => ((await s.send("pre_llm_call", fixture("todo", "pre_llm_call", 0, ids))) as { context?: string } | null)?.context ?? "",
-		tool: (overrides: Record<string, unknown>) => s.send("transform_tool_result", fixture("terminal", "transform_tool_result", 0, { ...ids, ...overrides })) as Promise<string | null>,
+		tool: (overrides: Record<string, unknown> = {}) => s.send("transform_tool_result", fixture("terminal", "transform_tool_result", 0, { ...ids, ...overrides })) as Promise<string | null>,
+		// What the shim sends for a tool whose result the sidecar does not read: who ran it, nothing else.
+		read: () => s.send("transform_tool_result", { ...ids, tool_name: "read_file" }) as Promise<string | null>,
+		finalize: () => s.send("on_session_finalize", fixture("write", "on_session_finalize", 0, { session_id: id })),
 		end: () => s.send("on_session_end", fixture("todo", "on_session_end", 0, ids)),
 		child: async (index: number) => {
 			const child = `child-${unique()}`, sub = `sa-${index}-${crypto.randomUUID().slice(0, 8)}`;
@@ -63,7 +69,7 @@ test("an unchanged plan goes to the lead once over ten turns", async () => {
 	expect(plans).toBe(1);
 });
 
-test("an inbox request reaches the lead once: on a tool result mid-turn, not again at the next prompt", async () => {
+test("an inbox request reaches the lead once: as the line added to a tool's result mid-turn, not again at the next prompt", async () => {
 	const address = `hermes-builder/lead-${unique()}`;
 	process.env.KATA_INBOX_USER = address;
 	process.env.KATA_INBOX_POLL_SECONDS = "1";
@@ -71,13 +77,14 @@ test("an inbox request reaches the lead once: on a tool result mid-turn, not aga
 	await l.prompt();
 	const ref = `${PROJECT}#${await issue("Hermes inbox")}`;
 	await kata(["notify", ref, "--to", address, "--message", "hermes-ping-5521", "--json"]);
-	const carried = (await poll(() => l.tool({}), result => !!result?.includes("hermes-ping-5521"), 10_000)) ?? "";
-	expect(carried).toContain("hermes-ping-5521");
-	expect(carried.startsWith(`{"output": "hi"`)).toBe(true);
+	// The line comes back alone: the shim adds it after the tool's own result, which a read_file never sends.
+	const added = (await poll(() => l.read(), result => !!result?.includes("hermes-ping-5521"), 10_000)) ?? "";
+	expect(added.startsWith("<kata_inbox>")).toBe(true);
+	expect(await l.tool()).toBeNull();
 	expect(await l.prompt()).not.toContain("hermes-ping-5521");
 });
 
-test("a compaction makes the next prompt carry the contract again, even when Kata's hook supplies it, on the same root", async () => {
+test("a compaction that renames the session keeps its root: the next prompt carries the contract again, and the end under the new id ends it", async () => {
 	process.env.KATA_REF = `${PROJECT}#${await issue("Hermes compaction")}`;
 	const s = sidecar({ kataHooks: { contract: true, attention: false } }), l = lead(s);
 	expect(await l.prompt()).toContain("Current plan");
@@ -88,6 +95,42 @@ test("a compaction makes the next prompt carry the contract again, even when Kat
 	expect(count(text, CONTRACT)).toBe(1);
 	expect(text).toContain("Current plan");
 	expect(count(await next.prompt(), CONTRACT)).toBe(0);
+	expect(await s.send("command", { session_id: renamed, args: "status" })).toContain(process.env.KATA_REF);
+	expect(s.files()).toHaveLength(1);
+	await next.finalize();
+	expect(s.files()).toHaveLength(1);
+	expect(s.saved(s.files()[0]).ended).toBe(true);
+});
+
+test("a prompt answered after the shim stopped waiting marks nothing as told: the next prompt carries it", async () => {
+	const l = lead(sidecar());
+	const wait = SIDECAR_LIMITS.promptWaitMs;
+	SIDECAR_LIMITS.promptWaitMs = -1;
+	try { expect(await l.prompt()).toBe(""); }
+	finally { SIDECAR_LIMITS.promptWaitMs = wait; }
+	expect(count(await l.prompt(), CONTRACT)).toBe(1);
+});
+
+test("a lead's shell `kata claim` that succeeds makes the issue the plan's parent", async () => {
+	const ref = `${PROJECT}#${await issue("Hermes claimed")}`;
+	const l = lead(sidecar());
+	await l.prompt();
+	await kata(["claim", ref, "--json"]);
+	await l.tool({ args: { command: `kata claim ${ref}` }, result: JSON.stringify({ output: "claimed", exit_code: 0, error: null }) });
+	expect(await poll(() => l.prompt(), text => text.includes(`Kata parent ${ref}`), 8_000)).toContain(`Kata parent ${ref}`);
+});
+
+test("a cron run's turn end and a finite run's exit each end their session", async () => {
+	const cron = sidecar(), c = lead(cron, `cron_job${unique()}_20261211`);
+	await c.prompt();
+	await c.end();
+	expect(cron.saved(cron.files()[0]).ended).toBe(true);
+	const oneshot = sidecar({}, undefined, { ...LOCAL, oneshot: true }), o = lead(oneshot);
+	await o.prompt();
+	await o.end();
+	expect(oneshot.saved(oneshot.files()[0]).ended).toBe(false);
+	await oneshot.drain();
+	expect(oneshot.saved(oneshot.files()[0]).ended).toBe(true);
 });
 
 test("a sidecar started again on the same data takes the session back without repeating what it told", async () => {
@@ -104,15 +147,14 @@ test("a sidecar started again on the same data takes the session back without re
 	expect(text).not.toContain("Current plan");
 });
 
-test("a session ends once, and one that never ran here is not started just to be ended", async () => {
+test("a session that never ran here is not started just to be ended", async () => {
 	const s = sidecar(), l = lead(s);
 	await l.prompt();
-	const files = () => readdirSync(s.dataDir).filter(name => name !== "routes.json").sort();
-	await s.send("on_session_finalize", { session_id: l.id, platform: "cli", reason: "new" });
-	const after = files();
+	await l.finalize();
+	const after = s.files();
 	expect(after).toHaveLength(1);
-	await s.send("on_session_reset", { session_id: l.id });
-	await s.send("on_session_finalize", { session_id: `local-${unique()}-never` });
-	expect(files()).toEqual(after);
-	expect(existsSync(path.join(s.dataDir, after[0]))).toBe(true);
+	// The CLI's /new resets with the new session's id, which never ran.
+	await s.send("on_session_reset", { session_id: `local-${unique()}-new` });
+	await lead(s, `local-${unique()}-never`).finalize();
+	expect(s.files()).toEqual(after);
 });
