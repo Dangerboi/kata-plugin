@@ -20,7 +20,7 @@ export const trimmed = (value: unknown): string | undefined => typeof value === 
 // The settings registry: every setting a host reads, from which sources, in which order, with which default. `readSetting` is
 // the one reader, so a host's resolver is a thin wrapper, `/kata status` can say where each value came from and warn about a
 // value it cannot read, and docs and tests check the table instead of restating it.
-export const HOSTS = ["claude", "omp", "opencode", "pi", "dsh", "codex", "antigravity"] as const;
+export const HOSTS = ["claude", "omp", "opencode", "pi", "dsh", "codex", "antigravity", "hermes"] as const;
 export type HostId = (typeof HOSTS)[number];
 // Which source decides when a host has an option and a variable. `option`: the first one set. `variable`: variables first.
 // `either-off`: off if any source reads off (a switch whose option default says nothing).
@@ -63,13 +63,15 @@ const everyHost = (extra: Partial<Record<HostId, HostSetting>> = {}): Partial<Re
 const EITHER_OFF = "the option's default says nothing, so either source turning it off wins";
 const STORED_ONLY = "omp stores only what the user set, so a variable set at launch beats it (tern-kata's KATA_OMP_LIVE_INBOX=0, #97)";
 const JSON_TRUE = "a JSON true is the default and says nothing, so either source turning it off wins";
+const HERMES_VARIABLE = "a KATA_* variable set for one launch overrides the profile's plugins.entries.kata.settings (#364)";
+const hermesSwitch = (name: string, variable: string): Setting => ({ name, kind: "switch", scope: "host", default: true, hosts: { hermes: { option: name, vars: [variable], order: "variable", reason: HERMES_VARIABLE } } });
 
 export const SETTINGS: readonly Setting[] = [
 	{ name: "ref", env: "KATA_REF", kind: "text", scope: "shared", default: "", hosts: everyHost({ opencode: { option: "ref" }, dsh: { option: "ref" } }) },
 	{ name: "teammate", env: "KATA_TEAMMATE", kind: "text", scope: "shared", default: "", kataReads: true, hosts: everyHost({ opencode: { option: "teammate" }, dsh: { option: "teammate" } }) },
 	{ name: "author", env: "KATA_AUTHOR", kind: "text", scope: "shared", default: "", kataReads: true, hosts: everyHost({ opencode: { option: "author" }, dsh: { option: "author" } }) },
 	{ name: "defaultProject", env: "KATA_DEFAULT_PROJECT", kind: "text", scope: "shared", default: "", hosts: everyHost({ opencode: { option: "defaultProject" }, dsh: { option: "defaultProject" }, omp: { option: "defaultProject", order: "variable", reason: STORED_ONLY } }) },
-	{ name: "contractSource", env: "KATA_CONTRACT_SOURCE", kind: "text", scope: "shared", default: "", hosts: { claude: { option: "contractSource" }, omp: { option: "contractSource", order: "variable", reason: STORED_ONLY }, pi: {}, dsh: {}, antigravity: {} } },
+	{ name: "contractSource", env: "KATA_CONTRACT_SOURCE", kind: "text", scope: "shared", default: "", hosts: { claude: { option: "contractSource" }, omp: { option: "contractSource", order: "variable", reason: STORED_ONLY }, pi: {}, dsh: {}, antigravity: {}, hermes: {} } },
 	{ name: "refGuard", env: "KATA_REF_GUARD", kind: "switch", scope: "shared", default: true, accepts: ["block"], hosts: everyHost({
 		claude: { option: "refGuard", order: "either-off", reason: "plugin.json gives the boolean a default of true, which cannot be told from a choice, so either source turning it off wins" },
 		omp: { option: "refGuard", order: "variable", reason: STORED_ONLY },
@@ -87,13 +89,15 @@ export const SETTINGS: readonly Setting[] = [
 		pi: { vars: ["KATA_PI_EXECUTABLE", "KATA_OMP_EXECUTABLE"], reason: "pi also loads omp's variable so one setting serves both" },
 		dsh: { option: "executable", vars: ["KATA_DSH_EXECUTABLE"] },
 		codex: { vars: ["KATA_CODEX_EXECUTABLE"] },
-		antigravity: { vars: ["KATA_EXECUTABLE"] } } },
+		antigravity: { vars: ["KATA_EXECUTABLE"] },
+		hermes: { option: "executable", vars: ["KATA_HERMES_EXECUTABLE"], order: "variable", reason: HERMES_VARIABLE } } },
 	{ name: "debugFile", kind: "text", scope: "host", default: "", hosts: {
 		claude: { option: "debugFile", vars: ["KATA_CLAUDE_DEBUG"], reason: "`$.fs` has no append, so each line rewrites the file; the 1,000,000-character cap bounds that" },
 		omp: { vars: ["KATA_OMP_DEBUG"] },
 		opencode: { option: "debugFile", vars: ["KATA_OPENCODE_DEBUG"] },
 		pi: { vars: ["KATA_PI_DEBUG", "KATA_OMP_DEBUG"], reason: "pi also loads omp's variable so one setting serves both" },
-		dsh: { option: "debugFile", vars: ["KATA_DSH_DEBUG"] } } },
+		dsh: { option: "debugFile", vars: ["KATA_DSH_DEBUG"] },
+		hermes: { option: "debugFile", vars: ["KATA_HERMES_DEBUG"], order: "variable", reason: HERMES_VARIABLE } } },
 	{ name: "liveInbox", kind: "switch", scope: "host", default: true, hosts: {
 		claude: { option: "liveInbox", vars: ["KATA_CLAUDE_LIVE_INBOX"], order: "either-off", reason: EITHER_OFF },
 		omp: { option: "liveInbox", vars: ["KATA_OMP_LIVE_INBOX"], order: "variable", reason: STORED_ONLY },
@@ -111,6 +115,10 @@ export const SETTINGS: readonly Setting[] = [
 	{ name: "delegates", kind: "switch", scope: "host", default: true, hosts: { codex: { vars: ["KATA_CODEX_DELEGATES"], reason: "Codex encrypts a spawn's message, so a spawn naming no item cannot be matched" } } },
 	{ name: "todoTool", kind: "text", scope: "host", default: "todo_write", hosts: { dsh: { option: "todoTool" } } },
 	{ name: "subagentTool", kind: "text", scope: "host", default: "subagent", hosts: { dsh: { option: "subagentTool" } } },
+	// Where a Hermes session runs: a cron job, a messaging gateway, a kanban worker. Each surface can be left untracked.
+	hermesSwitch("cron", "KATA_HERMES_CRON"),
+	hermesSwitch("gateway", "KATA_HERMES_GATEWAY"),
+	hermesSwitch("kanban", "KATA_HERMES_KANBAN"),
 ];
 
 export const settingByName = (name: string): Setting | undefined => SETTINGS.find(setting => setting.name === name);

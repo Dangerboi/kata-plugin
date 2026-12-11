@@ -14,7 +14,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { antigravityRules, binding, DELEGATES, dshRules, notices, codexRules, ompRules, plan, planSection, reminder, todoResult, toolText, type Host } from "./wording-texts";
+import { antigravityRules, binding, hermesRules, DELEGATES, dshRules, notices, codexRules, ompRules, plan, planSection, reminder, todoResult, toolText, type Host } from "./wording-texts";
 
 const LEAD = 60, COMPACTED_AFTER = 30, DELEGATE_REQUESTS = 25;
 const DELEGATED = DELEGATES.length * DELEGATE_REQUESTS;
@@ -48,23 +48,25 @@ type Part = { text: string; label: string; weight: number };
 const per = (label: string, text: string, requests: number): Part => ({ label, text, weight: requests });
 
 function components(): Record<string, Part[]> {
-	const results = (host: Exclude<Host, "antigravity">) => CALLS.map((call, i) => per(`${host} result ${i + 1}`, todoResult(host, call.plan), later(call.at)));
+	const results = (host: Exclude<Host, "antigravity" | "hermes">) => CALLS.map((call, i) => per(`${host} result ${i + 1}`, todoResult(host, call.plan), later(call.at)));
 	const sections = (host: Host) => SECTIONS.map((s, i) => per(`${host} plan section ${i + 1}`, planSection(host, s.plan), later(s.at)));
 	const noticeParts = (host: Host) => notices(host).map((line, i, all) => per(`${host} notice ${i + 1}`, line, later(noticeAt(i, all.length))));
 	const hostsWithTool = ["claude-code", "pi"] as const;
 	return {
 		cc_description: hostsWithTool.map(host => per(`${host} todo tool`, toolText(host), LEAD + DELEGATED)),
 		opencode_system: [per("opencode todowrite tool", toolText("opencode"), LEAD + DELEGATED), ...sections("opencode")],
-		cc_binding: (["claude-code", "pi", "omp", "opencode", "codex", "dsh", "antigravity"] as const).flatMap(host => DELEGATES.map(name => per(`${host} binding ${name}`, binding(host, name), DELEGATE_REQUESTS))),
+		cc_binding: (["claude-code", "pi", "omp", "opencode", "codex", "dsh", "antigravity", "hermes"] as const).flatMap(host => DELEGATES.map(name => per(`${host} binding ${name}`, binding(host, name), DELEGATE_REQUESTS))),
 		omp_rules: [per("omp lead rules", ompRules(true), LEAD), per("omp delegate rules", ompRules(false), DELEGATED)],
 		dsh_system: [per("dsh lead rules", dshRules(true), LEAD), per("dsh delegate rules", dshRules(false), DELEGATED), ...sections("dsh")],
 		codex_rules: [per("codex lead rules", codexRules(true), LEAD)],
 		// Antigravity injects its rules once per conversation, as a step the model keeps in its history.
 		antigravity_rules: [per("antigravity lead rules", antigravityRules(), later(1))],
+		// Hermes appends its rules to the lead's first prompt once, and its history replays them.
+		hermes_rules: [per("hermes lead rules", hermesRules(), later(1))],
 		todo_results: [...results("claude-code"), ...results("pi"), ...results("opencode"), ...results("dsh")],
-		plan_section: [...sections("claude-code"), ...sections("pi"), ...sections("omp"), ...sections("codex"), ...sections("antigravity")],
-		notices: (["claude-code", "pi", "omp", "opencode", "codex", "dsh", "antigravity"] as const).flatMap(noticeParts),
-		reminder: REMINDERS.flatMap(r => (["claude-code", "pi", "codex", "dsh", "antigravity"] as const).map(host => per(`${host} reminder ${r.count}`, reminder(host, r.plan, r.count), later(r.at)))),
+		plan_section: [...sections("claude-code"), ...sections("pi"), ...sections("omp"), ...sections("codex"), ...sections("antigravity"), ...sections("hermes")],
+		notices: (["claude-code", "pi", "omp", "opencode", "codex", "dsh", "antigravity", "hermes"] as const).flatMap(noticeParts),
+		reminder: REMINDERS.flatMap(r => (["claude-code", "pi", "codex", "dsh", "antigravity", "hermes"] as const).map(host => per(`${host} reminder ${r.count}`, reminder(host, r.plan, r.count), later(r.at)))),
 	};
 }
 

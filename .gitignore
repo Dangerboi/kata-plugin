@@ -7,3 +7,5 @@ plugins/pi/LICENSE
 
 # The engine writes its own declaration here each time it loads the plugin; the committed one is plugins/claude-code/types/claude-code.d.ts.
 plugins/claude-code/.claude-plugin/types/
+# Python bytecode from the Hermes shim and its tests.
+__pycache__/

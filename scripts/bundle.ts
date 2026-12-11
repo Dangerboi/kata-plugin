@@ -2,23 +2,28 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 
-// The committed Antigravity bundle is checked byte for byte against a build by the Bun CI installs (BUN_VERSION in
+// The committed bundles are checked byte for byte against a build by the Bun CI installs (BUN_VERSION in
 // .github/actions/setup-kata/action.yml), and another Bun version can bundle differently. Both the build and the check
 // therefore run that version, through `bun` itself when it already is that version and through `npx bun@<version>` otherwise.
 const root = path.resolve(import.meta.dirname, "..");
-export const pluginDir = path.join(root, "plugins/antigravity");
-export const bundleFile = path.join(pluginDir, "hook.mjs");
+// Each plugin that ships one bundled file: its folder, the entry in it and the bundle it commits.
+export const BUNDLES = {
+  antigravity: { dir: "plugins/antigravity", entry: "hook.ts", out: "hook.mjs" },
+  hermes: { dir: "plugins/hermes", entry: "sidecar/main.ts", out: "sidecar.mjs" },
+} as const;
+export type BundleName = keyof typeof BUNDLES;
+export const bundleFile = (name: BundleName) => path.join(root, BUNDLES[name].dir, BUNDLES[name].out);
 
-const pinned = () => {
+export const pinned = () => {
   const match = /BUN_VERSION:\s*"([^"]+)"/.exec(readFileSync(path.join(root, ".github/actions/setup-kata/action.yml"), "utf8"));
   if (!match) throw new Error("BUN_VERSION is not set in .github/actions/setup-kata/action.yml.");
   return match[1];
 };
 
-export function buildBundle(outfile: string): void {
+export function buildBundle(name: BundleName, outfile: string): void {
   const version = pinned();
-  const args = ["build", "hook.ts", "--target", "node", "--format", "esm", "--outfile", outfile];
-  const options = { cwd: pluginDir, encoding: "utf8" as const };
+  const args = ["build", BUNDLES[name].entry, "--target", "node", "--format", "esm", "--outfile", outfile];
+  const options = { cwd: path.join(root, BUNDLES[name].dir), encoding: "utf8" as const };
   let result;
   if (Bun.version === version) result = spawnSync(process.execPath, args, options);
   // npx is a script on Windows, which only a shell runs; its arguments are quoted for it, paths with spaces included.
@@ -28,6 +33,8 @@ export function buildBundle(outfile: string): void {
 }
 
 if (import.meta.main) {
-  buildBundle(bundleFile);
-  console.log(`Built ${path.relative(root, bundleFile)} with Bun ${pinned()}.`);
+  for (const name of Object.keys(BUNDLES) as BundleName[]) {
+    buildBundle(name, bundleFile(name));
+    console.log(`Built ${path.relative(root, bundleFile(name))} with Bun ${pinned()}.`);
+  }
 }

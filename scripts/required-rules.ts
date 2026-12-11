@@ -6,7 +6,7 @@
 import { LEAVE_OPEN, PROOF_MIN } from "../core/model";
 
 // The hosts whose texts carry the rules. `scripts/wording-texts.ts` builds them, and check:rules fails on a name it does not build.
-const HOSTS = ["claude-code", "pi", "omp", "opencode", "codex", "dsh", "antigravity"];
+const HOSTS = ["claude-code", "pi", "omp", "opencode", "codex", "dsh", "antigravity", "hermes"];
 
 const TOOLS = ["todo (claude-code)", "todo (pi)", "todowrite (opencode)"];
 const OMP_LEAD = "omp lead rules", OMP_DELEGATE = "omp delegate rules";
@@ -18,10 +18,11 @@ const DSH_LEAD = "dsh lead rules";
 const DSH_DELEGATE = "dsh delegate rules";
 const DSH_LISTS = [DSH_LEAD, DSH_DELEGATE];
 const AGY_LEAD = "antigravity lead rules";
-const LEADS = [...TOOLS, OMP_LEAD, ...CODEX, DSH_LEAD, AGY_LEAD];
+const HERMES_LEAD = "hermes lead rules";
+const LEADS = [...TOOLS, OMP_LEAD, ...CODEX, DSH_LEAD, AGY_LEAD, HERMES_LEAD];
 // The ref parameter of the other hosts' todo tool names the plan's issue; dsh's `todo_write` has none (the parent comes from KATA_REF or the session), so the rule about searching for an issue before naming it does not apply to dsh.
-const REF_PARAMETER = [...TOOLS, OMP_LEAD, ...CODEX, AGY_LEAD];
-const TODO = [...TOOLS, ...OMP, DSH_LEAD, AGY_LEAD];
+const REF_PARAMETER = [...TOOLS, OMP_LEAD, ...CODEX, AGY_LEAD, HERMES_LEAD];
+const TODO = [...TOOLS, ...OMP, DSH_LEAD, AGY_LEAD, HERMES_LEAD];
 // Codex binds a spawn by its task_name alone, so its delegate sentence is not the `TODO` one; every other rule of TODO holds in its rules too.
 const TODO_CODEX = [...TODO, ...CODEX];
 const LISTS = [...TODO_CODEX, DSH_DELEGATE];
@@ -42,7 +43,7 @@ export const REQUIRED_RULES: Rule[] = [
 	{ id: "bound-delegate-closes", says: "a bound delegate closes its own issue", in: TODO, all: [near("bound", "closes", "own issue")] },
 	{ id: "ticket-item-prefix", says: "a ticket item starts with its qualified ref; a bare id is plain text", in: LISTS, all: [/`<project>#<(short_)?id>: <action>`/, near("bare id", "plain text")] },
 	{ id: "ticket-last-item", says: "a ticket closes with its last open item", in: [...TOOLS, OMP_DELEGATE], all: [near("last open item", "(closes the ticket|ticket closed)")] },
-	{ id: "ticket-stays-open", says: "the lead's done on a ticket item leaves the ticket open until its work is merged", in: [OMP_LEAD, ...CODEX, AGY_LEAD], all: [/ticket stays open/i, /merged/i] },
+	{ id: "ticket-stays-open", says: "the lead's done on a ticket item leaves the ticket open until its work is merged", in: [OMP_LEAD, ...CODEX, AGY_LEAD, HERMES_LEAD], all: [/ticket stays open/i, /merged/i] },
 	{ id: "init-new-parent", says: "with no ref and no KATA_REF the plan uses the session's parent or a new one", in: LEADS, all: [/session's parent/i, /new one/i] },
 	{ id: "kata-ref-wins", says: "KATA_REF wins over the ref the agent names", in: LEADS, all: [near("KATA_REF", "wins")] },
 	{ id: "search-parent-first", says: "search for the plan's issue before naming it", in: REF_PARAMETER, all: [/\bsearch\b/i] },
@@ -50,14 +51,14 @@ export const REQUIRED_RULES: Rule[] = [
 	{ id: "never-close", says: "never `kata close` a plan item by hand", in: TOOLS, all: [near("never", "kata close")] },
 	{ id: "close-before-done", says: "omp: close the task's issue yourself, then mark it done", in: OMP, all: [/kata close <ref> --done/, /todo done/] },
 	{ id: "open-pr", says: "an unmerged PR is not evidence", in: [...LISTS, ...BINDINGS], all: [/\bPR\b[^.]*\b(not merged|unmerged)\b|\b(not merged|unmerged)\b[^.]*\bPR\b/i] },
-	{ id: "pr-url", says: "record an unmerged PR in work.pr_url", in: [...OMP, ...CODEX, ...DSH_LISTS, AGY_LEAD, ...BINDINGS], all: [/work\.pr_url/] },
+	{ id: "pr-url", says: "record an unmerged PR in work.pr_url", in: [...OMP, ...CODEX, ...DSH_LISTS, AGY_LEAD, HERMES_LEAD, ...BINDINGS], all: [/work\.pr_url/] },
 	{ id: "evidence-kinds", says: "the evidence a close takes", in: [...LISTS, ...BINDINGS], all: [/(\bcommit:|--commit\b)/, /(\btest:|--test\b)/, /(\bpr:|--pr\b)/] },
 	{ id: "message-length", says: `a close needs a message of ${PROOF_MIN}+ characters`, in: [...LISTS, ...BINDINGS], all: [new RegExp(`${PROOF_MIN}\\+ characters`)] },
 	{ id: "unverified-holds", says: "unverified work is held, not done", in: TOOLS, all: [/unverified/i] },
 	{ id: "verified-close", says: "a delegate closes its issue only when verified, and leaves it open if unfinished", in: BINDINGS, all: [/\bverified\b/i, /unfinished/i] },
 	{ id: "task-identity", says: "a task is named by its text (or ref), no generated ids", in: TOOLS, all: [/\b(name|identifie)\w*\b[^.]*\b(text|content)\b/i] },
 	{ id: "follow-refusal", says: "a refusal says what to do next: follow it", in: LISTS, all: [near("refusal", "follow")] },
-	{ id: "wait-as-comment", says: "omp has no blocked status: record a wait as a comment", in: [...OMP, ...CODEX, AGY_LEAD], all: [/no blocked status/i, /kata comment <ref>/] },
+	{ id: "wait-as-comment", says: "omp has no blocked status: record a wait as a comment", in: [...OMP, ...CODEX, AGY_LEAD, HERMES_LEAD], all: [/no blocked status/i, /kata comment <ref>/] },
 	{ id: "binding-claimed", says: "a bound delegate's issue is already claimed", in: BINDINGS, all: [near("do not", "kata claim")] },
 	{ id: "binding-report", says: "a delegate comments its report before it finishes, whatever the outcome", in: BINDINGS, all: [/before you finish/i, /--body-stdin/] },
 	{ id: "binding-teammate", says: "a delegate runs Kata as its teammate, never --as or KATA_AUTHOR", in: BINDINGS, all: [/--teammate/, /--as\b/, /KATA_AUTHOR/] },
@@ -66,6 +67,7 @@ export const REQUIRED_RULES: Rule[] = [
 	{ id: "codex-task-name", says: "a Codex spawn names its plan item by task_name, and any other name makes a new item", in: CODEX, all: [/task_name/, /new plan item/i] },
 	{ id: "codex-reminder-stop", says: "a user's stop is obeyed: keep the rest in the list", in: ["reminder (codex)"], all: [/asked you to stop/i, /keep the remaining steps/i] },
 	{ id: "antigravity-reminder-stop", says: "a user's stop is obeyed: keep the rest in task.md", in: ["reminder (antigravity)"], all: [/asked you to stop/i, /keep the remaining items/i] },
+	{ id: "hermes-reminder-stop", says: "a user's stop is obeyed: keep the rest pending in the todo_list", in: ["reminder (hermes)"], all: [/asked you to stop/i, /keep the remaining items/i] },
 	{ id: "dsh-reminder-stop", says: "a user's stop is obeyed: keep the rest in the list", in: ["reminder (dsh)"], all: [/asked you to stop/i, /keep the remaining items/i] },
 	{ id: "reminder-stop", says: "a user's stop is obeyed: block the rest with that reason", in: REMINDERS, all: [/asked you to stop/i, /\bblock\b/i] },
 ];
