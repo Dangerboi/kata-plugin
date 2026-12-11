@@ -143,7 +143,8 @@ export function createSidecar(init: Init) {
 		const run = async (): Promise<T | null> => {
 			try {
 				if (root.saved.ended) {
-					if (!resume) return null;
+					// An end that never reached the root's file is saved again by every event that comes after it.
+					if (!resume) { if (!root.stored) save(root); return null; }
 					build(root);
 					root.saved.ended = false;
 				}

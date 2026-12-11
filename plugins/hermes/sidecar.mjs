@@ -12666,8 +12666,11 @@ function createSidecar(init) {
     const run = async () => {
       try {
         if (root.saved.ended) {
-          if (!resume)
+          if (!resume) {
+            if (!root.stored)
+              save(root);
             return null;
+          }
           build(root);
           root.saved.ended = false;
         }

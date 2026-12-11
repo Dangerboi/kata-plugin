@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { createSidecar, SIDECAR_LIMITS, type Extra, type Init } from "../plugins/hermes/sidecar/sidecar";
 import { fixture } from "./hermes-fixtures";
@@ -212,6 +212,21 @@ test("the sidecar process ends a one-shot run's session when Hermes closes its s
 	} finally { node.kill(); }
 	expect(JSON.parse(readFileSync(path.join(dataDir, `${id}.json`), "utf8")).ended).toBe(true);
 }, 30_000);
+
+test.skipIf(process.platform === "win32")("an end its root's file missed is written by the next event that reaches the root (a reset), or at the latest by the drain", async () => {
+	for (const next of ["event", "drain"] as const) {
+		const s = sidecar(), l = lead(s);
+		await l.prompt();
+		const [file] = s.files();
+		chmodSync(s.dataDir, 0o500);
+		try { await l.finalize(); }
+		finally { chmodSync(s.dataDir, 0o700); }
+		expect(s.saved(file).ended).toBe(false);
+		if (next === "event") await s.send("on_session_reset", { session_id: l.id });
+		else await s.drain();
+		expect(s.saved(file).ended).toBe(true);
+	}
+});
 
 test("a session that never ran here is not started just to be ended", async () => {
 	const s = sidecar(), l = lead(s);
