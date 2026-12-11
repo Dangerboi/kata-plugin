@@ -101,7 +101,7 @@ for (const path of files.filter(needsFrontmatter)) {
 
 // The settings tables of the host reference pages are the registry (core/platform.ts `SETTINGS`) written out: one row per setting the
 // host reads, with the same default, variables and order; only the Effect column is free text. A page that drifts fails here.
-const SETTINGS_PAGES: Record<string, string> = { claude: "claude-code", omp: "oh-my-pi", opencode: "opencode", pi: "pi", dsh: "dsh", codex: "codex" };
+const SETTINGS_PAGES: Record<string, string> = { claude: "claude-code", omp: "oh-my-pi", opencode: "opencode", pi: "pi", dsh: "dsh", codex: "codex", hermes: "hermes" };
 const SETTINGS_HEADER = "| Setting | Scope | Default | Variable | Order | Effect |";
 
 function settingCells(setting: Setting, host: HostId): string[] {

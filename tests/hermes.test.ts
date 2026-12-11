@@ -104,7 +104,12 @@ test("the lead's first prompt carries the contract once, and none when Kata's ho
 	const first = await own.prompt();
 	expect(count(first, CONTRACT)).toBe(1);
 	expect(count(await own.prompt(), CONTRACT)).toBe(0);
-	expect(count(await lead(sidecar({ kataHooks: { contract: true, attention: false } })).prompt(), CONTRACT)).toBe(0);
+	expect(count(await lead(sidecar({ kataHooks: { contract: true, attention: false }, hookCwd: cwd })).prompt(), CONTRACT)).toBe(0);
+	// Kata's hook runs in Hermes's folder and gives the contract only inside a Kata workspace, any one.
+	expect(count(await lead(sidecar({ kataHooks: { contract: true, attention: false }, hookCwd: scratch })).prompt(), CONTRACT)).toBe(1);
+	const other = mkdtempSync(path.join(scratch, "other-"));
+	writeFileSync(path.join(other, ".kata.toml"), 'project = "other"\n');
+	expect(count(await lead(sidecar({ kataHooks: { contract: true, attention: false }, hookCwd: other })).prompt(), CONTRACT)).toBe(0);
 });
 
 test("a child's prompt carries its assignment, neither the contract nor the lead's plan", async () => {
@@ -143,7 +148,7 @@ test("an inbox request reaches the lead once: as the line added to a tool's resu
 
 test("a compaction that renames the session keeps its root: the next prompt carries the contract again, and the end under the new id ends it", async () => {
 	process.env.KATA_REF = `${PROJECT}#${await issue("Hermes compaction")}`;
-	const s = sidecar({ kataHooks: { contract: true, attention: false } }), l = lead(s);
+	const s = sidecar({ kataHooks: { contract: true, attention: false }, hookCwd: cwd }), l = lead(s);
 	expect(await l.prompt()).toContain("Current plan");
 	const renamed = `local-${unique()}-renamed`;
 	await s.send("post_compaction", { session_id: renamed, old_session_id: l.id });
@@ -595,6 +600,16 @@ test("a Kata status read that fails is read again by the next session; a Kata wi
 	const lacking = loggingKata(`echo '{"harnesses":[]}'; exit 0`), l = lead(sidecar({ options: { executable: lacking.file } }));
 	await l.prompt();
 	expect(await l.command("status")).toContain("writes no session attention");
+});
+
+test("with Kata's own attention hooks running outside any workspace, a bare KATA_REF's attention is the plugin's: Kata's hook cannot resolve it", async () => {
+	const id = await issue("Hermes bare attention");
+	await kata(["claim", `${PROJECT}#${id}`, "--json"]);
+	process.env.KATA_REF = id;
+	const kataLog = loggingKata();
+	const l = lead(sidecar({ options: { executable: kataLog.file }, kataHooks: { contract: false, attention: true }, hookCwd: scratch }));
+	await l.prompt();
+	expect(attentionCalls(kataLog.calls(), "start")).toHaveLength(1);
 });
 
 test("a cron run with Kata's own attention hooks: the plugin starts and ends KATA_REF's attention, as Kata's end needs a finalize cron never fires", async () => {

@@ -1,6 +1,6 @@
 # Kata Plugin
 
-Kata work tracking for oh-my-pi, pi, OpenCode, Claude Code, Codex, dsh (the DeepSeek Harness) and Antigravity. Plans, and the delegations that name their items or a ticket, become Kata issues with attributed ownership and evidence for completion. Kata validates each close; automatic parents close after their children finish.
+Kata work tracking for oh-my-pi, pi, OpenCode, Claude Code, Codex, dsh (the DeepSeek Harness), Antigravity and Hermes Agent. Plans, and the delegations that name their items or a ticket, become Kata issues with attributed ownership and evidence for completion. Kata validates each close; automatic parents close after their children finish.
 
 | Plugin | Tracks |
 | --- | --- |
@@ -11,6 +11,7 @@ Kata work tracking for oh-my-pi, pi, OpenCode, Claude Code, Codex, dsh (the Deep
 | [Codex](docs/reference/codex.md) | Native `update_plan` lists and the subagents a lead spawns |
 | [dsh](docs/reference/dsh.md) | Plans, as dsh's own `todo_write` checked against Kata, and the `subagent` delegates that work them |
 | [Antigravity](docs/reference/antigravity.md) | Plans, as the lead's `task.md` checklist, and the `invoke_subagent` children that work them |
+| [Hermes Agent](docs/reference/hermes.md) | Plans, as Hermes's own `todo_list` checked against Kata, and the `delegate_task` children that work them |
 
 ## Quick start
 
@@ -25,6 +26,7 @@ Install the plugin for your host, run the Kata hook step if the table asks for i
 | Codex | `codex plugin marketplace add Dangerboi/kata-plugin`<br>`codex plugin add kata-codex@kata-plugin` | Required: `kata agent-hook install codex` | `sh ~/.codex/plugins/cache/kata-plugin/kata-codex/<version>/scripts/run.sh status` |
 | dsh | `dsh plugin --profile <profile> add @dangerboi/kata-dsh` (needs pnpm on PATH) | None | `/kata status` |
 | Antigravity | `agy plugin install plugins/antigravity` | Required: `kata agent-hook install antigravity` ([what it adds](docs/how-to/use-with-kata-agent-hooks.md#antigravity)) | `agy plugin validate --strict plugins/antigravity` |
+| Hermes Agent | `hermes plugins install Dangerboi/kata-plugin#plugins/hermes --enable`, in each profile; needs Node 22 or later | Optional: `kata agent-hook install hermes`, then approve its hooks in an interactive `hermes`, or set `hooks_auto_accept: true` for the gateway and cron ([what it adds](docs/how-to/use-with-kata-agent-hooks.md#hermes)) | `/kata status` |
 
 Kata starts its daemon on first use. The [install guide](docs/how-to/install.md) has the other install routes (npm for oh-my-pi, a local checkout), updates and plugin options; [Use with Kata agent hooks](docs/how-to/use-with-kata-agent-hooks.md) says what each hook adds. Then follow the [first session tutorial](docs/tutorials/first-session.md).
 
@@ -46,7 +48,7 @@ Claude Code:
 
 https://github.com/user-attachments/assets/250e6602-7761-4e98-b266-ad2356caae85
 
-Host behavior, inbox delivery, the ref guard and per-host settings are in the references: [oh-my-pi](docs/reference/oh-my-pi.md), [pi](docs/reference/pi.md), [OpenCode](docs/reference/opencode.md), [Claude Code](docs/reference/claude-code.md), [Codex](docs/reference/codex.md), [dsh](docs/reference/dsh.md) and [Antigravity](docs/reference/antigravity.md).
+Host behavior, inbox delivery, the ref guard and per-host settings are in the references: [oh-my-pi](docs/reference/oh-my-pi.md), [pi](docs/reference/pi.md), [OpenCode](docs/reference/opencode.md), [Claude Code](docs/reference/claude-code.md), [Codex](docs/reference/codex.md), [dsh](docs/reference/dsh.md), [Antigravity](docs/reference/antigravity.md) and [Hermes Agent](docs/reference/hermes.md).
 
 Needs Kata and the selected harness at the versions in the [compatibility table](docs/how-to/install.md#compatibility). Plan tools report incompatible installations; see [runtime compatibility](docs/how-to/install.md#runtime-compatibility). The omp plugin delegates session attention to `kata agent-hook attention-native`. Bun and Node are needed for development.
 

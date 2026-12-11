@@ -6,7 +6,7 @@ import { FINAL, recordStore, teammateFor, type DelegateRecord } from "./core/del
 import { entryLog, hostContext } from "./core/host-session";
 import type { HostContext, SavedEntry } from "./core/host-types";
 import { createKata, NO_JOB } from "./core/kata-cli";
-import { delegateWhere } from "./core/kata-toml";
+import { delegateWhere, findKataToml } from "./core/kata-toml";
 import { isRecord, itemTicket } from "./core/model";
 import { sameRef } from "./core/refs";
 import type { NativePhase } from "./core/native-mirror";
@@ -31,7 +31,10 @@ import { applyWrite, coerced, opsOf, phasesOf, renamesOf, resultList, targetsOf,
 export type Surface = "local" | "gateway" | "cron" | "kanban";
 // `oneshot`: the session is a finite run (`hermes -z`, `chat -q`), which may end without a finalize.
 export type Extra = { cwd: string; surface: Surface; oneshot?: boolean };
-export type Init = { pid: number; dataDir: string; options: Record<string, unknown>; kataHooks: { contract: boolean; attention: boolean } };
+// `kataHooks`: Kata's own hermes hooks Hermes runs (installed and approved); `hookCwd`: the folder they run in, Hermes's own.
+export type Init = { pid: number; dataDir: string; options: Record<string, unknown>; kataHooks: KataHooks; hookCwd?: string };
+type KataHooks = { contract: boolean; attention: boolean };
+const NO_HOOKS: KataHooks = { contract: false, attention: false };
 type Data = Record<string, unknown>;
 
 // `told`: each prompt section by `<session>:<section>`, as last given, so a section goes again only when it changed. `pending`: notices
@@ -46,7 +49,8 @@ type Saved = { version: 1; entries: SavedEntry[]; delegates: DelegateRecord[]; t
 // folder for (the drain at its exit) runs.
 // `oneshot`: this launch is a finite run (see Extra), so its exit ends the session. `stored`: the root's file holds its state as last
 // saved (false after a failed write).
-type Root = { id: string; core: KataCore; log: ReturnType<typeof entryLog>; records: Map<string, DelegateRecord>; queue: Promise<unknown>; saved: Saved; started: Set<string>; noticed: boolean; cwd: string; oneshot: boolean; stored: boolean };
+// `hooks`: what Kata's own hooks supply this session, read by its lead's events.
+type Root = { id: string; core: KataCore; log: ReturnType<typeof entryLog>; records: Map<string, DelegateRecord>; queue: Promise<unknown>; saved: Saved; started: Set<string>; noticed: boolean; cwd: string; oneshot: boolean; stored: boolean; hooks: KataHooks };
 // `surface`: a child's lead's, as its start found it: a child's own events report its own context (no kanban card, no cron id).
 type Route = { root: string; child?: string; surface?: Surface };
 
@@ -117,7 +121,7 @@ export function createSidecar(init: Init) {
 		if (root.saved.surface === "kanban") return { read: { kind: "unknown", reason: "a kanban worker's attention is its board's" } };
 		const missing = await capable(cwd);
 		if (missing) return { read: missing };
-		return { harness: NAMESPACE, ...init.kataHooks.attention && !root.oneshot && root.saved.surface !== "cron" ? { hookOwnsRef: true } : {} };
+		return { harness: NAMESPACE, ...root.hooks.attention && !root.oneshot && root.saved.surface !== "cron" ? { hookOwnsRef: true } : {} };
 	}
 
 	// Whether the session ended: its events go nowhere, save the lead's next prompt, which resumes it.
@@ -128,7 +132,7 @@ export function createSidecar(init: Init) {
 		if (known) { known.oneshot = extra.oneshot === true; return known; }
 		const stored = readJson(rootFile(id));
 		const saved: Saved = { version: 1, entries: stored?.entries ?? [], delegates: stored?.delegates ?? [], told: stored?.told ?? {}, pending: stored?.pending ?? [], reminders: stored?.reminders ?? 0, surface: stored?.surface ?? extra.surface, compacted: stored?.compacted ?? false, ended: stored?.ended === true, lists: stored?.lists ?? {} };
-		const root = { id, queue: Promise.resolve(), saved, cwd: extra.cwd, oneshot: extra.oneshot === true, stored: stored !== undefined } as Root;
+		const root = { id, queue: Promise.resolve(), saved, cwd: extra.cwd, oneshot: extra.oneshot === true, stored: stored !== undefined, hooks: NO_HOOKS } as Root;
 		// An ended session gets its core only if a prompt resumes it.
 		if (!saved.ended) build(root);
 		roots.set(id, root);
@@ -168,9 +172,16 @@ export function createSidecar(init: Init) {
 		return ctx;
 	}
 
+	// Kata's hooks read their workspace from the folder Hermes runs them in, Hermes's own, not the session's: Hermes 1.0.2 runs every
+	// CLI and one-shot session in a gateway started in its own folder, usually outside any workspace. There the contract hook gives no
+	// contract, and the attention hooks resolve only a KATA_REF that names its project.
+	const hooksRead: Promise<KataHooks> = (init.hookCwd ? findKataToml(nodePlatform, init.hookCwd).then(found => !!found, () => false) : Promise.resolve(false))
+		.then(inWorkspace => ({ contract: init.kataHooks.contract && inWorkspace, attention: init.kataHooks.attention && (inWorkspace || /#/.test(process.env.KATA_REF ?? "")) }));
+
 	// The core for an event and its context, its session started once.
 	async function begin(root: Root, cwd: string, child?: string) {
 		const ctx = ctxOf(root, cwd, child), core = child ? root.core.delegate(child) : root.core;
+		if (!child) root.hooks = await hooksRead;
 		const key = child ?? root.id;
 		if (!root.started.has(key)) {
 			root.started.add(key);
@@ -234,7 +245,7 @@ export function createSidecar(init: Init) {
 			return given(fit([fresh(root, child, "assignment", sections.assignment), fresh(root, child, "inbox", sections.inbox)]), deadline);
 		}
 		release(root);
-		const { sections } = await core.session.beforePrompt(ctx, { contract: !init.kataHooks.contract || root.saved.compacted, inbox: true });
+		const { sections } = await core.session.beforePrompt(ctx, { contract: !root.hooks.contract || root.saved.compacted, inbox: true });
 		// The startup check reports through `ui.notify`, which owes the line to this prompt.
 		if (!root.noticed) { root.noticed = true; await core.session.startupNotice(ctx, {}).catch(debug); }
 		const view = await core.todo.view(ctx);
@@ -497,7 +508,7 @@ export function createSidecar(init: Init) {
 			const { ctx, core } = await begin(root, extra.cwd);
 			const args = str(data.args).trim();
 			if (args === "refresh") return await core.session.refreshPlan(ctx) ? "Kata plan refreshed." : "Kata plan could not be refreshed.";
-			const text = await kataCommand(core.session, ctx, args, { attention: true, harness: NAMESPACE, context: !init.kataHooks.contract, plugin: PLUGIN_VERSION, host: "hermes" });
+			const text = await kataCommand(core.session, ctx, args, { attention: true, harness: NAMESPACE, context: !root.hooks.contract, plugin: PLUGIN_VERSION, host: "hermes" });
 			return text === USAGE ? "Usage: /kata [status|inbox|refresh]" : text;
 		});
 		return answer ?? over;

@@ -1,13 +1,13 @@
 ---
 type: Guide
 title: Install the Kata plugin for your host
-description: How to install the Kata plugin for oh-my-pi, pi, OpenCode, Claude Code, Codex, dsh and Antigravity, with the Kata and host versions each release was tested against.
+description: How to install the Kata plugin for oh-my-pi, pi, OpenCode, Claude Code, Codex, dsh, Antigravity and Hermes Agent, with the Kata and host versions each release was tested against.
 generated: { by: claude-code/claude-fable-5-2, at: "2026-12-04T07:40:38Z" }
 ---
 
 # Install
 
-Install Kata 0.24.0 or later, or 0.25.0 or later for Antigravity (see [Compatibility](#compatibility)). Oh-my-pi, pi, OpenCode, Claude Code, Codex, dsh and Antigravity need no Kata project in the folder: a folder without a Kata project uses `KATA_DEFAULT_PROJECT` or its inferred project (see the [oh-my-pi reference](../reference/oh-my-pi.md)). These plugins use `agent-contract-hook`, revision guards, typed evidence, `audit closes`, and `events`.
+Install Kata 0.24.0 or later, or 0.25.0 or later for Antigravity and for Hermes session attention (see [Compatibility](#compatibility)). Oh-my-pi, pi, OpenCode, Claude Code, Codex, dsh, Antigravity and Hermes need no Kata project in the folder: a folder without a Kata project uses `KATA_DEFAULT_PROJECT` or its inferred project (see the [oh-my-pi reference](../reference/oh-my-pi.md)). These plugins use `agent-contract-hook`, revision guards, typed evidence, `audit closes`, and `events`.
 
 ## Compatibility
 
@@ -20,6 +20,7 @@ Install Kata 0.24.0 or later, or 0.25.0 or later for Antigravity (see [Compatibi
 | Codex | 0.174.0 | 0.174.0 | 0.24.0 | 0.26.0 | Needs `[tools.update_plan] enabled = true` and trusted hooks ([Codex reference](../reference/codex.md)). |
 | dsh | 0.2.3-alpha.3 (the declared `engines.dsh` range `>=0.2.3-alpha.3 <0.3.0-0`; dsh checks it, see [dsh](#dsh)) | 0.2.3-alpha.4 | 0.24.0 | 0.26.0 | The DeepSeek Harness. Its plugin API is alpha, so the range stops below 0.3.0: a new minor can break the plugin API, and the range widens only after the plugin is retested on it. |
 | Antigravity | 1.5.23 | 1.5.25 | 0.25.0 | 0.26.0 | Kata 0.25.0 is the first whose hook starts session attention and supplies the contract on SessionStart. The tests feed hook payloads captured from agy 1.5.23; agy 1.5.25 was run live. |
+| Hermes Agent | 1.0.2 | 1.0.2 | 0.24.0 | 0.26.0 | Session attention needs Kata 0.25.0, the first whose `hermes` harness writes it. Install in each profile; the sidecar needs Node 22 or later ([Hermes](#hermes)). |
 
 To check another host release, see the smoke tests in [development](../development.md).
 
@@ -260,3 +261,21 @@ kata agent-hook install antigravity
 ```
 
 Kata's hook supplies the contract and starts session attention; the plugin supplies the plan, the inbox and delegate binding (see the [reference](../reference/antigravity.md) and [Use with Kata agent hooks](use-with-kata-agent-hooks.md#antigravity)). Install it without `--contract=false`: on Kata 0.26.0 or later that option installs attention only, and the plugin supplies no contract in its place. It stores state under `PLUGIN_DATA`, which agy sets for an installed plugin (a hook run by hand uses `${XDG_STATE_HOME:-~/.local/state}/kata-antigravity`). Reinstall from the updated checkout after upgrading the plugin, and rerun `kata agent-hook install antigravity` after upgrading Kata.
+
+## Hermes
+
+Needs the Hermes Agent version in [Compatibility](#compatibility) and Node 22 or later for the plugin's sidecar (the `node` setting, else the Node Hermes installed, else `node` on `PATH`). Hermes keeps plugins per profile, so install and enable the plugin in each profile that should track work:
+
+```sh
+hermes plugins install Dangerboi/kata-plugin#plugins/hermes --enable
+```
+
+Hermes loads the plugin at its next start and tracks every session of the profile with no further setup. Optional: install Kata's hook, which then supplies the contract when Hermes runs in a Kata workspace (Hermes 1.0.2 runs CLI sessions in a gateway started in its own folder, usually in none) and the attention of a `KATA_REF` that names its project:
+
+```sh
+kata agent-hook install hermes
+```
+
+Hermes runs Kata's shell hooks only once they are approved: approve them when an interactive `hermes` asks, or set `hooks_auto_accept: true` in the profile's `config.yaml`. The gateway and cron cannot ask, so without one of the two Hermes skips the hooks there and the plugin supplies the contract itself. Check the install with `/kata status`. Settings, updates and removal are in the [reference](../reference/hermes.md).
+
+To check another Hermes release, run `bun run smoke:hermes` from a checkout (see [development](../development.md#smoke-test-against-a-real-hermes)).
