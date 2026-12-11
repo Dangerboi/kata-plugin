@@ -209,7 +209,8 @@ class Plugin:
         self.forward("on_session_reset", kw, 8, kw.get("old_session_id") or kw.get("session_id"))
 
     def post_compaction(self, **kw):
-        self.forward("post_compaction", kw, None)
+        # The new id lost a cron run's `cron_` prefix: the surface is read from the old one.
+        self.forward("post_compaction", kw, None, kw.get("old_session_id") or kw.get("session_id"))
 
     def subagent_start(self, **kw):
         self.forward("subagent_start", kw, None, kw.get("parent_session_id"))
