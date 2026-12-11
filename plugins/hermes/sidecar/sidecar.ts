@@ -35,6 +35,8 @@ type Route = { root: string; child?: string };
 // What a prompt may carry in all: Hermes spills a context past 10,000 characters to a file.
 const PROMPT_BUDGET = 9_000;
 const DRAIN_MS = 5_000;
+// A payload field as text: Hermes sends ids, names and results as strings; anything else reads as none.
+const str = (value: unknown) => typeof value === "string" ? value : "";
 const fileName = (id: string) => `${id.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 160) || "unknown"}.json`;
 
 export function createSidecar(init: Init) {
@@ -62,7 +64,7 @@ export function createSidecar(init: Init) {
 		try { writeJson(rootFile(root.id), root.saved); } catch (error) { debug(error); }
 	}
 
-	const routeOf = (session: unknown, task?: unknown): Route => routes[String(session)] ?? (task ? routes[String(task)] : undefined) ?? { root: String(session) };
+	const routeOf = (session: unknown, task?: unknown): Route => routes[str(session)] ?? routes[str(task)] ?? { root: str(session) };
 
 	function rootOf(id: string, extra: Extra): Root {
 		const known = roots.get(id);
@@ -177,15 +179,15 @@ export function createSidecar(init: Init) {
 		const notice = core.tools.inbox(ctx);
 		// The inbox this result carries is told: the next prompt's inbox section repeats it only once it changed.
 		if (notice) root.saved.told[`${route.child ?? root.id}:inbox`] = core.tools.delivered(ctx) ?? "";
-		const tool = String(data.tool_name ?? ""), args = (data.args ?? {}) as Record<string, unknown>;
+		const tool = str(data.tool_name), args = (data.args ?? {}) as Record<string, unknown>;
 		let event: Parameters<KataCore["tools"]["result"]>[1] | undefined;
 		if (tool === "terminal" && typeof args.command === "string") {
 			let output: unknown = data.result, exitCode: number | null = null;
-			try { const parsed = JSON.parse(String(data.result)); output = parsed.output; exitCode = typeof parsed.exit_code === "number" ? parsed.exit_code : null; } catch { /* not JSON: no exit code */ }
+			try { const parsed = JSON.parse(str(data.result)); output = parsed.output; exitCode = typeof parsed.exit_code === "number" ? parsed.exit_code : null; } catch { /* not JSON: no exit code */ }
 			event = { toolName: "bash", input: { command: args.command, cwd: args.workdir || extra.cwd }, content: output, details: { exitCode } };
 		} else if (mcpVerb(tool)) event = { toolName: tool, input: args, content: data.result };
-		if (event) void queued(root, async () => { await core.tools.result(ctx, event); }).catch(debug);
-		return notice ? `${String(data.result ?? "")}\n\n${notice}` : null;
+		if (event) queued(root, async () => { await core.tools.result(ctx, event); }).catch(debug);
+		return notice ? `${str(data.result)}\n\n${notice}` : null;
 	}
 
 	async function turnEnd(root: Root, data: Data, extra: Extra) {
@@ -206,27 +208,27 @@ export function createSidecar(init: Init) {
 	// A child of a lead started: its events route to the lead's root from here on.
 	function childStart(data: Data, extra: Extra) {
 		const { root: rootId } = routeOf(data.parent_session_id);
-		const id = String(data.child_subagent_id);
-		routes[String(data.child_session_id)] = routes[id] = { root: rootId, child: id };
+		const id = str(data.child_subagent_id);
+		routes[str(data.child_session_id)] = routes[id] = { root: rootId, child: id };
 		saveRoutes();
 		const root = rootOf(rootId, extra);
 		return queued(root, async () => {
 			if (root.records.has(id)) return;
 			// Hermes names a child by its subagent id, `sa-<task index>-<hex>`.
 			const index = Number(/^sa-(\d+)-/.exec(id)?.[1] ?? 0);
-			await root.core.delegates.start({ id, sessionId: String(data.child_session_id), leadSessionId: root.id, text: String(data.child_goal ?? ""), index, untracked: true }, NO_JOB);
+			await root.core.delegates.start({ id, sessionId: str(data.child_session_id), leadSessionId: root.id, text: str(data.child_goal), index, untracked: true }, NO_JOB);
 		});
 	}
 
 	function childStop(data: Data, extra: Extra) {
-		const route = routes[String(data.child_session_id)];
+		const route = routes[str(data.child_session_id)];
 		if (!route?.child) return Promise.resolve();
 		const root = rootOf(route.root, extra), id = route.child;
 		return queued(root, async () => {
 			if (!root.records.has(id)) return;
-			const summary = String(data.child_summary ?? "");
+			const summary = str(data.child_summary);
 			if (summary.trim()) await root.core.delegates.apply({ type: "reported", id, text: summary }, NO_JOB);
-			const status = String(data.child_status ?? "");
+			const status = str(data.child_status);
 			await root.core.delegates.apply(status === "completed" ? { type: "exited", id, outcome: "completed" }
 				: status === "interrupted" ? { type: "exited", id, outcome: "aborted" }
 				: { type: "exited", id, outcome: "failed", reason: `the child ended with status ${status}` }, NO_JOB);
@@ -234,12 +236,12 @@ export function createSidecar(init: Init) {
 	}
 
 	async function command(data: Data, extra: Extra): Promise<string> {
-		const id = data.session_id;
-		if (!id || routes[String(id)]?.child) return MAIN_ONLY;
-		const root = rootOf(String(id), extra);
+		const id = str(data.session_id);
+		if (!id || routes[id]?.child) return MAIN_ONLY;
+		const root = rootOf(id, extra);
 		return queued(root, async () => {
 			const { ctx, core } = await begin(root, extra.cwd);
-			const args = String(data.args ?? "").trim();
+			const args = str(data.args).trim();
 			if (args === "refresh") return await core.session.refreshPlan(ctx) ? "Kata plan refreshed." : "Kata plan could not be refreshed.";
 			const answer = await kataCommand(core.session, ctx, args, { attention: true, context: !init.kataHooks.contract, plugin: PLUGIN_VERSION, host: "hermes" });
 			return answer === USAGE ? "Usage: /kata [status|inbox|refresh]" : answer;
@@ -263,15 +265,15 @@ export function createSidecar(init: Init) {
 					return null;
 				}
 				case "on_session_finalize": case "on_session_reset": {
-					const id = String(data.old_session_id || data.session_id || "");
+					const id = str(data.old_session_id) || str(data.session_id);
 					if (!id || routes[id]?.child || (!roots.has(id) && (readJson(rootFile(id))?.ended ?? true))) return null;
 					const root = rootOf(id, extra);
 					await queued(root, () => shutdown(root, extra));
 					return null;
 				}
 				case "post_compaction": {
-					const old = String(data.old_session_id ?? "");
-					if (old) { routes[String(data.session_id)] = routes[old] ?? { root: old }; saveRoutes(); }
+					const old = str(data.old_session_id);
+					if (old) { routes[str(data.session_id)] = routes[old] ?? { root: old }; saveRoutes(); }
 					const route = routeOf(data.session_id);
 					if (route.child) return null;
 					const root = rootOf(route.root, extra);

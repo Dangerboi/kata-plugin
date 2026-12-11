@@ -29,8 +29,6 @@ lines.on("line", line => {
 	pending.add(work);
 	void work.finally(() => pending.delete(work));
 });
-lines.on("close", async () => {
-	await Promise.all(pending);
-	await sidecar?.drain();
-	process.exit(0);
+lines.on("close", () => {
+	void Promise.all(pending).then(() => sidecar?.drain()).finally(() => process.exit(0));
 });

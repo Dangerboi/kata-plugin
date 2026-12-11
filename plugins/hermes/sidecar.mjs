@@ -12575,6 +12575,7 @@ var PLUGIN_VERSION = "0.1.0";
 // sidecar/sidecar.ts
 var PROMPT_BUDGET = 9000;
 var DRAIN_MS = 5000;
+var str2 = (value) => typeof value === "string" ? value : "";
 var fileName = (id) => `${id.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 160) || "unknown"}.json`;
 function createSidecar(init) {
   const settings = resolveSettings(init.options);
@@ -12614,7 +12615,7 @@ function createSidecar(init) {
       debug(error);
     }
   }
-  const routeOf = (session, task) => routes[String(session)] ?? (task ? routes[String(task)] : undefined) ?? { root: String(session) };
+  const routeOf = (session, task) => routes[str2(session)] ?? routes[str2(task)] ?? { root: str2(session) };
   function rootOf(id, extra) {
     const known = roots.get(id);
     if (known)
@@ -12734,12 +12735,12 @@ function createSidecar(init) {
     const notice = core.tools.inbox(ctx);
     if (notice)
       root.saved.told[`${route.child ?? root.id}:inbox`] = core.tools.delivered(ctx) ?? "";
-    const tool = String(data.tool_name ?? ""), args = data.args ?? {};
+    const tool = str2(data.tool_name), args = data.args ?? {};
     let event;
     if (tool === "terminal" && typeof args.command === "string") {
       let output = data.result, exitCode = null;
       try {
-        const parsed = JSON.parse(String(data.result));
+        const parsed = JSON.parse(str2(data.result));
         output = parsed.output;
         exitCode = typeof parsed.exit_code === "number" ? parsed.exit_code : null;
       } catch {}
@@ -12750,7 +12751,7 @@ function createSidecar(init) {
       queued(root, async () => {
         await core.tools.result(ctx, event);
       }).catch(debug);
-    return notice ? `${String(data.result ?? "")}
+    return notice ? `${str2(data.result)}
 
 ${notice}` : null;
   }
@@ -12773,40 +12774,40 @@ ${notice}` : null;
   }
   function childStart(data, extra) {
     const { root: rootId } = routeOf(data.parent_session_id);
-    const id = String(data.child_subagent_id);
-    routes[String(data.child_session_id)] = routes[id] = { root: rootId, child: id };
+    const id = str2(data.child_subagent_id);
+    routes[str2(data.child_session_id)] = routes[id] = { root: rootId, child: id };
     saveRoutes();
     const root = rootOf(rootId, extra);
     return queued(root, async () => {
       if (root.records.has(id))
         return;
       const index = Number(/^sa-(\d+)-/.exec(id)?.[1] ?? 0);
-      await root.core.delegates.start({ id, sessionId: String(data.child_session_id), leadSessionId: root.id, text: String(data.child_goal ?? ""), index, untracked: true }, NO_JOB);
+      await root.core.delegates.start({ id, sessionId: str2(data.child_session_id), leadSessionId: root.id, text: str2(data.child_goal), index, untracked: true }, NO_JOB);
     });
   }
   function childStop(data, extra) {
-    const route = routes[String(data.child_session_id)];
+    const route = routes[str2(data.child_session_id)];
     if (!route?.child)
       return Promise.resolve();
     const root = rootOf(route.root, extra), id = route.child;
     return queued(root, async () => {
       if (!root.records.has(id))
         return;
-      const summary = String(data.child_summary ?? "");
+      const summary = str2(data.child_summary);
       if (summary.trim())
         await root.core.delegates.apply({ type: "reported", id, text: summary }, NO_JOB);
-      const status = String(data.child_status ?? "");
+      const status = str2(data.child_status);
       await root.core.delegates.apply(status === "completed" ? { type: "exited", id, outcome: "completed" } : status === "interrupted" ? { type: "exited", id, outcome: "aborted" } : { type: "exited", id, outcome: "failed", reason: `the child ended with status ${status}` }, NO_JOB);
     });
   }
   async function command(data, extra) {
-    const id = data.session_id;
-    if (!id || routes[String(id)]?.child)
+    const id = str2(data.session_id);
+    if (!id || routes[id]?.child)
       return MAIN_ONLY;
-    const root = rootOf(String(id), extra);
+    const root = rootOf(id, extra);
     return queued(root, async () => {
       const { ctx, core } = await begin(root, extra.cwd);
-      const args = String(data.args ?? "").trim();
+      const args = str2(data.args).trim();
       if (args === "refresh")
         return await core.session.refreshPlan(ctx) ? "Kata plan refreshed." : "Kata plan could not be refreshed.";
       const answer = await kataCommand(core.session, ctx, args, { attention: true, context: !init.kataHooks.contract, plugin: PLUGIN_VERSION, host: "hermes" });
@@ -12833,7 +12834,7 @@ ${notice}` : null;
         }
         case "on_session_finalize":
         case "on_session_reset": {
-          const id = String(data.old_session_id || data.session_id || "");
+          const id = str2(data.old_session_id) || str2(data.session_id);
           if (!id || routes[id]?.child || !roots.has(id) && (readJson(rootFile(id))?.ended ?? true))
             return null;
           const root = rootOf(id, extra);
@@ -12841,9 +12842,9 @@ ${notice}` : null;
           return null;
         }
         case "post_compaction": {
-          const old = String(data.old_session_id ?? "");
+          const old = str2(data.old_session_id);
           if (old) {
-            routes[String(data.session_id)] = routes[old] ?? { root: old };
+            routes[str2(data.session_id)] = routes[old] ?? { root: old };
             saveRoutes();
           }
           const route = routeOf(data.session_id);
@@ -12908,8 +12909,6 @@ lines.on("line", (line) => {
   pending.add(work);
   work.finally(() => pending.delete(work));
 });
-lines.on("close", async () => {
-  await Promise.all(pending);
-  await sidecar?.drain();
-  process.exit(0);
+lines.on("close", () => {
+  Promise.all(pending).then(() => sidecar?.drain()).finally(() => process.exit(0));
 });
