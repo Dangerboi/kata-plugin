@@ -13,7 +13,7 @@ Install Kata 0.24.0 or later, or 0.25.0 or later for Antigravity (see [Compatibi
 
 | Host | Minimum host | Tested host | Minimum Kata | Tested Kata | Notes |
 | --- | --- | --- | --- | --- | --- |
-| oh-my-pi | 19.3.0 | 19.4.9 | 0.24.0 | 0.26.0 | An older omp gets a notice instead of the todo backend. Transcript presenters need 19.4.0 or later with `extensionRenderers.transcriptPresenters`. |
+| oh-my-pi | 19.3.0 | 19.4.11 | 0.24.0 | 0.26.0 | An older omp gets a notice instead of the todo backend. Transcript presenters need 19.4.0 or later with `extensionRenderers.transcriptPresenters`. |
 | pi | 1.2.0 (the declared peer range; not checked at run time) | 1.8.0 | 0.24.0 | 0.26.0 | Optional: pi-subagents 0.90.0 (tested); its children bind themselves to Kata ([Pi reference](../reference/pi.md#pi-subagents)). |
 | OpenCode | 2.2.7 | 2.4.5 | 0.24.0 | 0.26.0 | An older OpenCode still loads the plugin; `/kata status` marks it `(below 2.2.7)`. |
 | Claude Code | 2.1.334 | 2.1.337 | 0.24.0 | 0.26.0 | The mod API is early access: a later Claude Code release can need a plugin update. An older Claude Code may lack `session.load`, which the plugin hooks: 2.1.332 refuses to load it. |
@@ -213,7 +213,15 @@ To remove it, run `codex plugin remove kata-codex@kata-plugin` and `kata agent-h
 
 ## dsh
 
-Needs the dsh version in [Compatibility](#compatibility). kata-dsh has no npm package: it installs from a checkout of this repository. Build the plugin first (dsh loads `lib/kata.js`, not the TypeScript source), then add the folder to a profile, which links it and installs its bundle layer. dsh's plugin manager runs `pnpm add`, so pnpm must be on your `PATH`.
+Needs the dsh version in [Compatibility](#compatibility). Install the npm package into a profile; dsh installs it with its bundle layer, which adds the plugin row. dsh's plugin manager runs `pnpm add`, so pnpm must be on your `PATH`.
+
+```sh
+dsh plugin --profile <profile> add @dangerboi/kata-dsh
+```
+
+To update, add the newest release over it with `dsh plugin --profile <profile> add @dangerboi/kata-dsh@latest`; dsh loads it at its next start. `dsh plugin --profile <profile> remove @dangerboi/kata-dsh` removes the package and its bundle layer.
+
+To run a checkout instead, build the plugin first (dsh loads `lib/kata.js`, not the TypeScript source), then add the folder, which the profile links:
 
 ```sh
 git clone https://github.com/Dangerboi/kata-plugin
@@ -221,7 +229,7 @@ cd kata-plugin/plugins/dsh && bun run build
 dsh plugin --profile <profile> add <absolute path to kata-plugin/plugins/dsh>
 ```
 
-The profile links the folder, so after a `git pull` run `bun run build` again; dsh loads the new `lib/kata.js` at its next start.
+The profile links the folder, so after a `git pull` run `bun run build` again; dsh loads the new `lib/kata.js` at its next start. A profile holds one copy of the package. To move from a linked checkout to npm, run `dsh plugin --profile <profile> add @dangerboi/kata-dsh@latest`: the bare name without `@latest` leaves the link in place even though pnpm prints that it replaced it. Adding the folder replaces an npm install. Restart dsh afterwards.
 
 dsh checks the plugin's `engines.dsh` range (`>=0.2.3-alpha.3 <0.3.0-0`, prereleases count) in `@deepseek-ai/dsh-app-boot`, in `evaluatePluginCompatibility`, both when you run `dsh plugin add` and when the profile boots. A dsh outside the range is an error that names `dsh plugin allow-version`; see [troubleshooting](troubleshoot.md). The range has a ceiling, `<0.3.0-0`, which also excludes the prereleases of 0.3.0 (a plain `<0.3.0` would admit `0.3.0-alpha.1`). It is there because dsh is alpha and a new minor may break the plugin API: each new dsh minor is retested before the range widens (a release step in [development](../development.md#releases)). The npm `latest` tag of the `@deepseek-ai` packages can lag the alpha releases, so install the dsh named in [Compatibility](#compatibility) by its exact version, not `latest` (which today is `0.2.2-rc.5`, below the range's floor): `npm i -g @deepseek-ai/dsh@0.2.3-alpha.4`. Do not use the `alpha` tag: it may point at a 0.3.0 alpha, outside the range. `dsh --version` prints the dsh you have. The Desktop app bundles its own dsh runtime, and its plugin manager is the Desktop-installed command, not the npm one (the npm CLI refuses plugin management for the `desktop` profile): run `--version` on that command, and install kata-dsh there only when it prints a version inside the range.
 

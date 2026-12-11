@@ -1,6 +1,6 @@
 {
   "name": "kata-cc",
-  "version": "3.6.0",
+  "version": "3.7.0",
   "description": "Kata work tracking for Claude Code: a Kata-backed todo tool, delegate tracking, a plan band and a live inbox",
   "author": { "name": "Dangerboi" },
   "homepage": "https://github.com/Dangerboi/kata-plugin/blob/main/docs/reference/claude-code.md",

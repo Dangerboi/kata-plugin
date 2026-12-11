@@ -22,7 +22,7 @@ import { todoRules, WORDING } from "./agy-wording";
 // root conversation, runs the core for the event, and saves it again: the core owns the plan mirror, its parent, delegate
 // binding and settlement, the inbox and the ref guard. This file reads agy's payloads and shapes agy's answers.
 
-export const PLUGIN_VERSION = "0.2.0";
+export const PLUGIN_VERSION = "0.3.0";
 const NAMESPACE = "antigravity";
 
 // agy abandons a hook that runs past about 30 s and runs the tool as if no hook had answered. An event gets this long in all: past it
