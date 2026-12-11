@@ -12714,7 +12714,7 @@ function ordered(items) {
 }
 function dedupe(todos) {
   const last = new Map;
-  todos.forEach((item, at) => last.set(isRecord(item) ? text(item.id) || "?" : `\x00${at}`, at));
+  todos.forEach((item, at) => last.set(isRecord(item) ? text(item.id) || "?" : `__invalid_${at}`, at));
   return [...last.values()].sort((a, b) => a - b).map((at) => todos[at]);
 }
 function applyWrite(previous, args) {
@@ -12729,7 +12729,7 @@ function applyWrite(previous, args) {
   const items = previous.map((item) => ({ ...item }));
   for (const todo of todos) {
     if (!isRecord(todo))
-      break;
+      return items;
     const id = text(todo.id);
     if (!id)
       continue;
@@ -12748,7 +12748,7 @@ function applyWrite(previous, args) {
       current.status = statusOf(fields.status);
     if ("parent" in fields) {
       const parent = text(fields.parent);
-      if (parent && parent !== id)
+      if (parent)
         current.parent = parent;
       else
         delete current.parent;

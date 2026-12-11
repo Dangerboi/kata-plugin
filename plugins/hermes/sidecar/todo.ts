@@ -68,7 +68,7 @@ function ordered(items: HermesItem[]): HermesItem[] {
 // Collapses repeated ids, the last one kept at its own position.
 function dedupe(todos: unknown[]): unknown[] {
 	const last = new Map<string, number>();
-	todos.forEach((item, at) => last.set(isRecord(item) ? text(item.id) || "?" : `\0${at}`, at));
+	todos.forEach((item, at) => last.set(isRecord(item) ? text(item.id) || "?" : `__invalid_${at}`, at));
 	return [...last.values()].sort((a, b) => a - b).map(at => todos[at]);
 }
 
@@ -86,8 +86,8 @@ export function applyWrite(previous: readonly HermesItem[], args: { todos?: unkn
 	const items = previous.map(item => ({ ...item }));
 	for (const todo of todos) {
 		// Hermes's merge fails on an element that is no object (it calls `.get` on it): the call is an error, but the elements before it
-		// stay applied to its list, and the next result shows them.
-		if (!isRecord(todo)) break;
+		// stay applied to its list, unordered and unsettled, and the next result shows them.
+		if (!isRecord(todo)) return items;
 		const id = text(todo.id);
 		if (!id) continue;
 		const current = items.find(item => item.id === id);
@@ -100,7 +100,8 @@ export function applyWrite(previous: readonly HermesItem[], args: { todos?: unkn
 		const fields = todo as Record<string, unknown>;
 		if (text(fields.content)) current.content = capped(text(fields.content));
 		if (STATUSES.has(text(fields.status).toLowerCase())) current.status = statusOf(fields.status);
-		if ("parent" in fields) { const parent = text(fields.parent); if (parent && parent !== id) current.parent = parent; else delete current.parent; }
+		// A merge takes any parent, its own id included; the settle after it cuts that loop.
+		if ("parent" in fields) { const parent = text(fields.parent); if (parent) current.parent = parent; else delete current.parent; }
 	}
 	// Hermes rebuilds a merged list keeping each item's first place, then orders and settles it.
 	return settled(items);
