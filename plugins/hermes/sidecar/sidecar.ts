@@ -35,8 +35,9 @@ type Saved = { version: 1; entries: SavedEntry[]; delegates: DelegateRecord[]; t
 // (`core`, `log`, `records`, `started`, `noticed`), as a halted core cannot run again.
 // `cwd`: the folder of the lead's latest event (until one comes, of the event that loaded the root), where an end Hermes gives no
 // folder for (the drain at its exit) runs.
-// `oneshot`: this launch is a finite run (see Extra), so its exit ends the session.
-type Root = { id: string; core: KataCore; log: ReturnType<typeof entryLog>; records: Map<string, DelegateRecord>; queue: Promise<unknown>; saved: Saved; started: Set<string>; noticed: boolean; cwd: string; oneshot: boolean };
+// `oneshot`: this launch is a finite run (see Extra), so its exit ends the session. `stored`: the root's file holds its state as last
+// saved (false after a failed write).
+type Root = { id: string; core: KataCore; log: ReturnType<typeof entryLog>; records: Map<string, DelegateRecord>; queue: Promise<unknown>; saved: Saved; started: Set<string>; noticed: boolean; cwd: string; oneshot: boolean; stored: boolean };
 type Route = { root: string; child?: string };
 
 // What a prompt may carry in all: Hermes spills a context past 10,000 characters to a file.
@@ -67,11 +68,10 @@ export function createSidecar(init: Init) {
 	const rootFile = (id: string) => path.join(init.dataDir, fileName(id));
 	// Another Hermes process on this profile writes the same file: its routes are kept, this process's win.
 	const saveRoutes = () => { try { writeJson(routesFile, { ...readJson(routesFile), ...routes }); } catch (error) { debug(error); } };
-	// Whether the root's state reached its file.
-	function save(root: Root): boolean {
+	function save(root: Root) {
 		root.saved.entries = root.log.entries;
 		root.saved.delegates = [...root.records.values()];
-		try { writeJson(rootFile(root.id), root.saved); return true; } catch (error) { debug(error); return false; }
+		try { writeJson(rootFile(root.id), root.saved); root.stored = true; } catch (error) { debug(error); root.stored = false; }
 	}
 
 	const routeOf = (session: unknown, task?: unknown): Route => routes[str(session)] ?? routes[str(task)] ?? { root: str(session) };
@@ -84,7 +84,7 @@ export function createSidecar(init: Init) {
 		if (known) { known.oneshot = extra.oneshot === true; return known; }
 		const stored = readJson(rootFile(id));
 		const saved: Saved = { version: 1, entries: stored?.entries ?? [], delegates: stored?.delegates ?? [], told: stored?.told ?? {}, pending: stored?.pending ?? [], reminders: stored?.reminders ?? 0, surface: stored?.surface ?? extra.surface, compacted: stored?.compacted ?? false, ended: stored?.ended === true };
-		const root = { id, queue: Promise.resolve(), saved, cwd: extra.cwd, oneshot: extra.oneshot === true } as Root;
+		const root = { id, queue: Promise.resolve(), saved, cwd: extra.cwd, oneshot: extra.oneshot === true, stored: stored !== undefined } as Root;
 		// An ended session gets its core only if a prompt resumes it.
 		if (!saved.ended) build(root);
 		roots.set(id, root);
@@ -141,7 +141,6 @@ export function createSidecar(init: Init) {
 	// An ended root with nothing queued behind leaves memory once its file says it ended; the next event loads it from there.
 	function queued<T>(root: Root, fn: () => Promise<T>, resume = false): Promise<T | null> {
 		const run = async (): Promise<T | null> => {
-			let saved = false;
 			try {
 				if (root.saved.ended) {
 					if (!resume) return null;
@@ -149,9 +148,9 @@ export function createSidecar(init: Init) {
 					root.saved.ended = false;
 				}
 				try { return await fn(); }
-				finally { await root.log.flush(); saved = save(root); }
+				finally { await root.log.flush(); save(root); }
 			} finally {
-				if (saved && root.saved.ended && root.queue === tail && roots.get(root.id) === root) roots.delete(root.id);
+				if (root.stored && root.saved.ended && root.queue === tail && roots.get(root.id) === root) roots.delete(root.id);
 			}
 		};
 		const result = root.queue.then(run, run);
@@ -349,8 +348,9 @@ export function createSidecar(init: Init) {
 		// stdin closed: Hermes is exiting. The queued Kata work finishes (bounded) and every root is saved. A finite run's session ends
 		// here, as Hermes finalizes none for `-z`; any other session may be resumed, so it stays as it is.
 		async drain(): Promise<void> {
-			await Promise.all([...roots.values()].filter(root => !root.saved.ended).map(async root => {
-				await waitAtMost(root.queue.then(() => root.oneshot ? shutdown(root, root.cwd) : root.core.todo.batch(ctxOf(root, root.cwd), async () => {})), root.oneshot ? SIDECAR_LIMITS.shutdownMs : SIDECAR_LIMITS.drainMs, debug, nodePlatform);
+			// An ended root is saved again only when its end never reached its file.
+			await Promise.all([...roots.values()].filter(root => !root.saved.ended || !root.stored).map(async root => {
+				if (!root.saved.ended) await waitAtMost(root.queue.then(() => root.oneshot ? shutdown(root, root.cwd) : root.core.todo.batch(ctxOf(root, root.cwd), async () => {})), root.oneshot ? SIDECAR_LIMITS.shutdownMs : SIDECAR_LIMITS.drainMs, debug, nodePlatform);
 				await root.log.flush();
 				save(root);
 			}));

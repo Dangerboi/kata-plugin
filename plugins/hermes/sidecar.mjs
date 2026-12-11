@@ -12601,10 +12601,10 @@ function createSidecar(init) {
     root.saved.delegates = [...root.records.values()];
     try {
       writeJson(rootFile(root.id), root.saved);
-      return true;
+      root.stored = true;
     } catch (error) {
       debug(error);
-      return false;
+      root.stored = false;
     }
   }
   const routeOf = (session, task) => routes[str2(session)] ?? routes[str2(task)] ?? { root: str2(session) };
@@ -12617,7 +12617,7 @@ function createSidecar(init) {
     }
     const stored = readJson(rootFile(id));
     const saved = { version: 1, entries: stored?.entries ?? [], delegates: stored?.delegates ?? [], told: stored?.told ?? {}, pending: stored?.pending ?? [], reminders: stored?.reminders ?? 0, surface: stored?.surface ?? extra.surface, compacted: stored?.compacted ?? false, ended: stored?.ended === true };
-    const root = { id, queue: Promise.resolve(), saved, cwd: extra.cwd, oneshot: extra.oneshot === true };
+    const root = { id, queue: Promise.resolve(), saved, cwd: extra.cwd, oneshot: extra.oneshot === true, stored: stored !== undefined };
     if (!saved.ended)
       build(root);
     roots.set(id, root);
@@ -12664,7 +12664,6 @@ function createSidecar(init) {
   }
   function queued(root, fn, resume = false) {
     const run = async () => {
-      let saved = false;
       try {
         if (root.saved.ended) {
           if (!resume)
@@ -12676,10 +12675,10 @@ function createSidecar(init) {
           return await fn();
         } finally {
           await root.log.flush();
-          saved = save(root);
+          save(root);
         }
       } finally {
-        if (saved && root.saved.ended && root.queue === tail && roots.get(root.id) === root)
+        if (root.stored && root.saved.ended && root.queue === tail && roots.get(root.id) === root)
           roots.delete(root.id);
       }
     };
@@ -12905,8 +12904,9 @@ function createSidecar(init) {
       }
     },
     async drain() {
-      await Promise.all([...roots.values()].filter((root) => !root.saved.ended).map(async (root) => {
-        await waitAtMost(root.queue.then(() => root.oneshot ? shutdown(root, root.cwd) : root.core.todo.batch(ctxOf(root, root.cwd), async () => {})), root.oneshot ? SIDECAR_LIMITS.shutdownMs : SIDECAR_LIMITS.drainMs, debug, nodePlatform);
+      await Promise.all([...roots.values()].filter((root) => !root.saved.ended || !root.stored).map(async (root) => {
+        if (!root.saved.ended)
+          await waitAtMost(root.queue.then(() => root.oneshot ? shutdown(root, root.cwd) : root.core.todo.batch(ctxOf(root, root.cwd), async () => {})), root.oneshot ? SIDECAR_LIMITS.shutdownMs : SIDECAR_LIMITS.drainMs, debug, nodePlatform);
         await root.log.flush();
         save(root);
       }));

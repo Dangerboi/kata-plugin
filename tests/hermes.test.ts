@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { createSidecar, SIDECAR_LIMITS, type Extra, type Init } from "../plugins/hermes/sidecar/sidecar";
 import { fixture } from "./hermes-fixtures";
@@ -168,6 +168,12 @@ test("a child still running after its lead's session ended is left alone, and th
 	await n.prompt();
 	expect(await later.send("command", { session_id: n.id, args: "status" })).not.toContain("has ended");
 	expect(later.saved(later.files()[0]).ended).toBe(false);
+	// An end with an event queued behind it still leaves memory: with its file gone, the session loads as new, not as ended.
+	const busy = sidecar(), b = lead(busy);
+	await b.prompt();
+	await Promise.all([b.finalize(), b.tool()]);
+	rmSync(path.join(busy.dataDir, busy.files()[0]));
+	expect(await busy.send("command", { session_id: b.id, args: "status" })).not.toContain("has ended");
 	// The lead's prompt queued behind its own end resumes it.
 	const ending = sidecar(), m = lead(ending);
 	await m.prompt();
