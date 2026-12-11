@@ -1,6 +1,6 @@
 import type { EngineInterface } from "claude-code";
 import { mcpServers } from "../core/mcp";
-import { debugTo } from "../core/platform";
+import { debugTo, executableSettingOf } from "../core/platform";
 import { LIMITS } from "../core/limits";
 import { recordStore } from "../core/delegates";
 import type { SavedEntry } from "../core/host-types";
@@ -49,6 +49,7 @@ async function create($: EngineInterface): Promise<Runtime> {
 		todoClears: 0,
 		rewrites: new Map(),
 		cards: cardQueue(),
+		planWrites: cardQueue(),
 		core: createKataCore(
 			{
 				platform,
@@ -77,9 +78,12 @@ async function create($: EngineInterface): Promise<Runtime> {
 				namespace: NAMESPACE,
 				executable: settings.executable,
 				executableVars: EXECUTABLE_VARS,
+				executableSetting: executableSettingOf("claude"),
 				debugFile: settings.debugFile,
+				settingsReport: () => ({ sources: settings.sources, warnings: settings.warnings }),
 				widget: (_line, view) => view,
-				sessionInbox: () => (settings.sessionInbox ? "cc" : undefined)
+				sessionInbox: () => (settings.sessionInbox ? "cc" : undefined),
+				trackDelegates: () => settings.workflowItems
 			}
 		)
 	};
@@ -87,39 +91,48 @@ async function create($: EngineInterface): Promise<Runtime> {
 }
 
 // With the `contract` option on, Kata's own contract hook (user or project scope) supplies the contract instead: the plugin then
-// behaves as with the option off. A read that fails or finds no hook keeps the option's answer.
-// The same read decides session attention: with the option on and no Kata attention hook the plugin writes it (harness `claude`),
-// otherwise it writes none, so there is never a second writer; an unknown read leaves attention off.
+// leaves the contract to it. A read that fails or finds no hook keeps the option's answer.
+// The same read decides session attention, with one writer per ref: with no Kata attention hook the plugin writes it (harness `claude`);
+// with Kata's hook, the hook writes it for KATA_REF and the plugin for every other ref it starts attention on (claims, /todo ref,
+// restored parents); an unknown read leaves attention off.
 async function standDown($: EngineInterface, rt: Runtime, ctx: RunContext): Promise<AttentionDecision> {
 	const { settings } = rt;
 	if (!settings.contractOption) return {};
 	const read = await waitFor($, rt, rt.core.session.agentHooks(ctx, NAMESPACE), LIMITS.agentHookMs);
 	settings.context = read?.contract.kind !== "hook";
 	const attention = read?.attention ?? { kind: "unknown" as const, reason: "kata agent-hook status did not answer in time" };
-	return { harness: attention.kind === "none" ? NAMESPACE : undefined, read: attention };
+	if (attention.kind === "none") return { harness: NAMESPACE, read: attention };
+	if (attention.kind === "hook") return { harness: NAMESPACE, hookOwnsRef: true, read: attention };
+	return { read: attention };
 }
 
 // Run beside the session start, so a slow Kata holds the first hook for `LIMITS.sessionReadyMs` in all, not for both waits one after the other.
 // The start's attention waits for the read's answer.
-async function bindWith($: EngineInterface, rt: Runtime, ctx: RunContext) {
+// At the session's start the same wait also covers the startup notice: a Kata call still running when the hook returns is cancelled, so a late answer is dropped.
+async function bindWith($: EngineInterface, rt: Runtime, ctx: RunContext, startup: boolean) {
 	const stood = standDown($, rt, ctx);
+	let open = startup;
+	const noticed = startup ? waitFor($, rt, rt.core.session.startupNotice(ctx, { hook: rt.settings.contractOption ? undefined : NAMESPACE, live: () => open }), LIMITS.sessionReadyMs) : undefined;
 	try {
 		await rt.core.session.start(ctx, { wait: LIMITS.sessionReadyMs, attention: stood });
 	} finally {
 		await stood;
+		await noticed;
+		open = false;
 	}
 }
 
 // A call that finds another session id (/clear, /resume, /branch, which fire no `session.start`) switches the core to it, as
 // omp's session switch does. Calls queue, so parallel hooks bind once. The session a /branch leaves is marked by its
 // `session.load` (`rt.branching`): the next other id binds as its fork.
-export function enter($: EngineInterface): Promise<Entered> {
-	const run = chain.then(() => attach($));
+// `startup`: this is the `session.start` hook, which alone shows the startup notice.
+export function enter($: EngineInterface, startup = false): Promise<Entered> {
+	const run = chain.then(() => attach($, startup));
 	chain = run.catch(() => undefined);
 	return run;
 }
 
-async function attach($: EngineInterface): Promise<Entered> {
+async function attach($: EngineInterface, startup: boolean): Promise<Entered> {
 	const id = await $.session.id();
 	const folder = await $.session.cwd();
 	const rt = (current ??= await create($));
@@ -157,7 +170,7 @@ async function attach($: EngineInterface): Promise<Entered> {
 	};
 	const ctx = (rt.latest = contextOf($, rt, session));
 	// The saved plan, pending closes and unfinished delegates of a resumed session are picked up by the core's bind.
-	await bindWith($, rt, ctx);
+	await bindWith($, rt, ctx, startup);
 	await rememberOrigin($, id).catch(rt.debug);
 	void $.clock.now().then(now => pruneSessions($, now, id)).catch(rt.debug);
 	return { rt, ctx };

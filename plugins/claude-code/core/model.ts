@@ -13,7 +13,7 @@ export const NO_PROOF_REASONS: ReadonlySet<string> = new Set(["wontfix", "duplic
 export const closedTaskStatus = (closedReason?: string): "completed" | "abandoned" => NO_PROOF_REASONS.has(closedReason ?? "") ? "abandoned" : "completed";
 // `released`: started in Kata but marked by no session (its session released it).
 // `holder`: another lead session that started this plan task and has not released it (see heldBySession).
-export type Task = { ref: string; content: string; phase: string; status: Status; ticket?: string; url?: string; at?: number; blocker?: string; delegated?: boolean; holder?: string; released?: boolean; review?: boolean; handedBack?: string; revision?: number; proof?: { message?: string; evidence?: string[] }; pr?: string };
+export type Task = { ref: string; content: string; phase: string; status: Status; ticket?: string; url?: string; at?: number; blocker?: string; delegated?: boolean; holder?: string; released?: boolean; review?: boolean; handedBack?: string; revision?: number; proof?: { message?: string; evidence?: string[] }; pr?: string; /** The https `work.pr_url` of an open task: the PR its work waits on. */ prUrl?: string; /** Parked on the merge of its `prUrl`: marked done in the list, its issue open. */ waiting?: true };
 export type Binding = { parent: string; workspace: string; sessionId?: string; auto?: boolean; label?: string };
 export type Plan = Partial<Binding> & { workspace: string; tasks: Task[]; local?: boolean; error?: string };
 // `linked`: the Docbank selector each `attachment:<id>` in `evidence` came from (a `docbank:` value the plugin linked before the close), kept so the record can show both.
@@ -168,10 +168,12 @@ const parkedOn = (meta: Record<string, unknown>): string | undefined => {
 };
 // What a block's `evidence` names as the PR the task waits on: the one `pr:<https URL>` entry (a space after `pr:` is dropped), undefined when there is none; other kinds are ignored.
 // More than one entry, or a value that is not an `https` URL, is refused.
+const HTTPS_URL = /^https:\/\/[^\s/?#@]+(?:[/?#]\S*)?$/;
+const httpsUrl = (value: unknown): string | undefined => typeof value === "string" && HTTPS_URL.test(value) ? value : undefined;
 export function parkedPr(evidence?: readonly string[]): string | undefined {
 	const cited = (evidence ?? []).map(e => e.trim()).filter(e => e.startsWith("pr:")).map(e => e.slice("pr:".length).trim());
 	if (!cited.length) return undefined;
-	if (cited.length !== 1 || !/^https:\/\/[^\s/?#@]+(?:[/?#]\S*)?$/.test(cited[0])) throw new Error(`block takes at most one pr:<https URL> in evidence (got ${cited.map(c => `pr:${c}`).join(", ")}); nothing changed.`);
+	if (cited.length !== 1 || !HTTPS_URL.test(cited[0])) throw new Error(`block takes at most one pr:<https URL> in evidence (got ${cited.map(c => `pr:${c}`).join(", ")}); nothing changed.`);
 	return cited[0];
 }
 
@@ -201,6 +203,8 @@ export function tasksOf(children: readonly KataIssue[], parent: string, rule: { 
 				status,
 				blocker: status === "blocked" ? meta[META.attentionMsg] as string | undefined : undefined,
 				pr: status === "blocked" ? parkedOn(meta) : undefined,
+				prUrl: c.status === "closed" ? undefined : httpsUrl(meta[META.prUrl]),
+				waiting: c.status !== "closed" && meta[META.status] === "completed" && httpsUrl(meta[META.prUrl]) ? true as const : undefined,
 			};
 		});
 }
@@ -221,7 +225,7 @@ export const sessionParentKeys = (namespace: string) => ({ auto: `${namespace}.a
 export const delegateKeys = (namespace: string) => ({
 	subagent: `${namespace}.subagent_id`, archive: `${namespace}.delegate_session_id`,
 	status: `${namespace}.status`, parentAgent: `${namespace}.parent_agent_id`,
-	name: `${namespace}.subagent_name`, run: `${namespace}.workflow_run`, runAgent: `${namespace}.workflow_agent`,
+	name: `${namespace}.subagent_name`, run: `${namespace}.workflow_run`, runAgent: `${namespace}.workflow_agent`, workflowName: `${namespace}.workflow_name`,
 });
 // The id AgentsView lists a delegate's session under: the host's own session id behind the prefix AgentsView gives that host's sessions.
 const ARCHIVE_PREFIX: Record<string, string> = { claude: "agent-", omp: "omp:", pi: "pi:", opencode: "opencode:" };
@@ -284,6 +288,9 @@ export function parseAssignment(text: string): { ref: string; teammate: string }
 	return match ? { ref: match[1], teammate: match[2] } : undefined;
 }
 
+// A `Kata: untracked` line in a spawn's text: the agent is left out of tracking.
+export const untrackedMarker = (text: string): boolean => /^[ \t]*Kata: untracked[ \t]*\r?$/m.test(text);
+
 // The title a spawn's text asks to be made a plan item and worked: its `Kata task: <title>` line.
 export function taskMarker(text: string): string | undefined {
 	return /^[ \t]*Kata task:[ \t]*(\S[^\r\n]*?)[ \t]*\r?$/m.exec(text)?.[1];
@@ -322,7 +329,7 @@ export function outputRefs(text: string): { lines: string[]; refs: string[] } {
 // The ticket a todo item names: a strict `<project>#<short_id>: <action>` prefix.
 // A bare short id, a ref inside the text, or a prefix with no action is no name.
 export function itemTicket(content: string): { ref: string; action: string } | undefined {
-	const match = new RegExp(`^(${QUALIFIED_REF}):\\s+(\\S[\\s\\S]*)$`).exec(content.trim());
+	const match = new RegExp(`^(${QUALIFIED_REF}):\\s+(\\S[\\s\\S]*)$`, "u").exec(content.trim());
 	return match ? { ref: match[1], action: match[2] } : undefined;
 }
 

@@ -24,7 +24,7 @@ export interface RunContext extends HostContext {
 	held: Session;
 	run: (
 		argv: readonly string[],
-		init: { cwd?: string; env?: Record<string, string>; timeoutMs?: number }
+		init: { cwd?: string; env?: Record<string, string>; stdin?: string; timeoutMs?: number }
 	) => Promise<{ exitCode: number; stdout: string; stderr: string }>;
 	timers: Timers;
 }
@@ -89,13 +89,13 @@ export function platformOf($: EngineInterface, env: Map<string, string>, state: 
 // executable could not start (ENOENT, which the core reads as "Kata is missing"). A call with a context runs through that
 // event's own `run`, which ends with the event.
 export function execOf($: EngineInterface, env: Map<string, string>, latest: () => RunContext | undefined) {
-	return async (file: string, args: string[], options: { cwd: string; timeout: number; ctx?: RunContext; env?: Record<string, string> }): Promise<ExecResult> => {
+	return async (file: string, args: string[], options: { cwd: string; timeout: number; ctx?: RunContext; env?: Record<string, string>; input?: string }): Promise<ExecResult> => {
 		const ctx = options.ctx ?? latest();
 		const child = { ...options.env, ...closeEnv({ get: name => env.get(name) }, args, NAMESPACE, sessionIdOf(ctx)) };
 		const begun = await $.clock.now();
 		try {
 			const run = ctx?.run ?? ((argv, init) => $.process.run(argv, init));
-			const out = await run([file, ...args], { cwd: options.cwd, timeoutMs: options.timeout, ...(Object.keys(child).length ? { env: child } : {}) });
+			const out = await run([file, ...args], { cwd: options.cwd, timeoutMs: options.timeout, ...(Object.keys(child).length ? { env: child } : {}), ...(options.input !== undefined ? { stdin: options.input } : {}) });
 			return { code: out.exitCode, stdout: out.stdout, stderr: out.stderr, killed: false };
 		} catch (error) {
 			if ((await $.clock.now()) - begun >= options.timeout * 0.9) return { code: 1, stdout: "", stderr: String(error), killed: true };

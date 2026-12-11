@@ -20,7 +20,7 @@ async function registerCommands($: EngineInterface) {
 
 export const onStart: Hook<"session.start"> = async ($, e, next) => {
 	try {
-		await enter($);
+		await enter($, true);
 	} catch (error) {
 		runtime()?.debug(error);
 	}

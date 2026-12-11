@@ -4,6 +4,72 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ## [Unreleased]
 
+## [3.7.0] - 2026-12-11
+
+### Added
+
+#### Install and update
+
+- `/plugin` shows the plugin's homepage, repository and keywords before and after install. Thanks to @salmonumbrella ([#325](https://github.com/Dangerboi/kata-plugin/issues/325)).
+
+#### Status
+
+- `/kata status` names where each setting that differs from its default came from (`live inbox off (KATA_CLAUDE_LIVE_INBOX)`, `executable=… (option)`) and adds a `warnings` row when a value is neither on nor off or when an option and a variable disagree. Thanks to @salmonumbrella ([#323](https://github.com/Dangerboi/kata-plugin/issues/323)).
+- `/kata status` puts the fix beside each failing row (Kata that cannot be started, unreachable, below the minimum or unproven, or Kata's hook missing) and ends with `Next: <fix>` instead of `More: kata doctor` when a row failed. Thanks to @salmonumbrella ([#318](https://github.com/Dangerboi/kata-plugin/issues/318)).
+- A session's start shows one notice when Kata cannot be started, is below the minimum or does not prove its release, or is unreachable, naming the fix (and, with the `contract` option off, when Kata's contract hook is missing). Thanks to @salmonumbrella ([#320](https://github.com/Dangerboi/kata-plugin/issues/320)).
+
+### Changed
+
+#### Install and update
+
+- The marketplace installs kata-cc from the `release/claude-code` branch, which gets a plugin-only commit of each stable release; a fresh install no longer gets unreleased changes from `main`. A marketplace added from a local folder installs that branch too: run a checkout with `claude --plugin-dir`. Fetching it needs git 2.25 or later. Thanks to @salmonumbrella ([#319](https://github.com/Dangerboi/kata-plugin/issues/319)).
+
+#### Settings
+
+- `KATA_REF_GUARD=block` reads as on, and a switch value that is neither on nor off is skipped and named in `/kata status`. An option holding an unreadable value no longer hides a readable variable, and an option that spells on no longer beats `KATA_REF_GUARD=off`. The executable and debug-file variables are trimmed of surrounding spaces, as the options are. Thanks to @salmonumbrella ([#328](https://github.com/Dangerboi/kata-plugin/issues/328)).
+
+#### Plans
+
+- A plan task's Kata issue has no body unless the item gives one; its parent and phase are in the issue's links and `todo.phase`. Thanks to @salmonumbrella ([#383](https://github.com/Dangerboi/kata-plugin/issues/383)).
+
+#### Delegates
+
+- Workflow agents are tracked by default: an agent whose prompt names no item gets one from its label under `Workflow: <name>`, closed with its report when it finishes. `workflowItems: false` or `KATA_CLAUDE_WORKFLOW_ITEMS=off` turns this off; a `Kata: untracked` line leaves one agent out. Thanks to @salmonumbrella ([#324](https://github.com/Dangerboi/kata-plugin/issues/324)).
+  - The agent is told no issue and closes nothing: the plugin posts its answer as a report on the item and closes the item as done with `external:` evidence, or hands it back blocked and flagged stuck, with the reason, when the agent failed or was stopped after working. An agent that ran no tool and said nothing has its item closed as wontfix.
+  - A close Kata refuses for open child issues or its close throttle is held and lands when it can, and the lead is told once; an agent that waited on a background command and then finished is settled the same way. A claim made while a run is going moves the run's items off an explicit parent too.
+  - An item is the agent's own whatever its label: two agents with one label, or a run launched again, make an item each. The item carries `claude.workflow_name` with the run and agent keys.
+  - The launch result always says whether the run is tracked. A claim made while a run is going adopts the claimed issue and moves the run's items to it; items of a Workflow phase no longer count as the plan having started, and a `todo init` leaves them alone.
+- A report the plugin posts for an agent is posted whole, no longer cut at 4000 characters: one over 8,000 characters reaches Kata on stdin, and only a report past 160,000 characters (near Kata's 1 MiB request limit) is cut.
+
+#### Status
+
+- `/kata status` leaves out the `contract source` segment when the plugin supplies no contract.
+
+### Fixed
+
+#### Settings
+
+- `off`, `0`, `false` or `no` as the debug file turns diagnostics off instead of writing to a file of that name. Thanks to @salmonumbrella ([#342](https://github.com/Dangerboi/kata-plugin/issues/342)).
+
+#### Plans
+
+- A folder whose `.kata.toml` names its project only by the legacy `identity` key, with a missing or blank `[project] name`, now counts as that project, as it does for Kata: the identity's last `/`- or `:`-separated segment.
+- A ref inside a word of a non-ASCII project name (`ükata#abcd` when a project `kata` exists) is no longer read as a `kata` ref.
+
+#### Delegates
+
+- A Workflow agent whose child issue was created in Kata while the plugin lost the answer no longer leaves that child open, blocking its item's close.
+- A subagent that ends its turn while a background command runs is no longer handed back for review when the command was started with `run_in_background` as the text `"true"`, or was moved to the background by Claude Code from a foreground call.
+- A spawn whose text marks the session's plan parent as its task (`task: <parent>`) no longer runs untracked without a word: the lead is told the parent can't be delegated, and the delegate is told it is the lead's plan parent, to read and not close. Thanks to @salmonumbrella ([#384](https://github.com/Dangerboi/kata-plugin/issues/384)).
+
+#### Inbox and attention
+
+- With Kata's attention-only hook installed, the plugin writes session attention again for the issues it starts attention on (a claimed ticket, a `/todo ref` parent, a restored parent), and leaves `KATA_REF` to Kata's hook; `/kata status` shows both writers. With `KATA_REF` set, a claim, `/todo ref` or `work.attention ok` mark starts no attention, with or without the hook.
+
+#### Display
+
+- The plan band updates as each Agent or Workflow agent exits, so a waiting lead sees items close; an agent's shell close shows when its turn ends. Thanks to @salmonumbrella ([#310](https://github.com/Dangerboi/kata-plugin/issues/310)).
+
 ## [3.6.0] - 2026-12-09
 
 ### Changed
@@ -782,7 +848,8 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 - `bun run validate:claude` and `bun run test:claude` run `claude plugin validate` and `claude plugin test`, and `bun run smoke:claude` runs a real headless `claude -p` on haiku against a throwaway Kata store. The smoke run needs a Claude Code login and is paid; none of them runs in CI.
 
-[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.6.0...HEAD
+[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.7.0...HEAD
+[3.7.0]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.6.0...claude-code-v3.7.0
 [3.6.0]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.5.0...claude-code-v3.6.0
 [3.5.0]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.4.0...claude-code-v3.5.0
 [3.4.0]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.3.0...claude-code-v3.4.0

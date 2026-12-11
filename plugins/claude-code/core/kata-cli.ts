@@ -29,15 +29,18 @@ export const isKataCode = (error: unknown, code: string) => error instanceof Kat
 
 const MINIMUM = [0, 24, 0];
 export const MINIMUM_VERSION = MINIMUM.join(".");
+// The one fix each refusal of an unusable release names; `/kata status` and the startup notice repeat it.
+export const FIX_UPGRADE = "Upgrade Kata and retry.";
+export const FIX_INSTALL = "Install a versioned release (Homebrew, release archive or kata update), or build from a tagged clone with make install.";
 
 // Whether a reported Kata version is at least MINIMUM; undefined when it names no release (`dev`, a commit hash).
 // `make install` reports git describe (`v0.24.0-4-gabc1234`, `-dirty`): a build after a tag has that tag's release.
 // A prerelease precedes its release, so 0.24.0-rc.1 is too old and 0.25.0-rc.1 is not.
-export function meetsMinimum(version: string): boolean | undefined {
+export function meetsMinimum(version: string, minimum: string = MINIMUM_VERSION): boolean | undefined {
 	const release = version.replace(/^(v?\d+\.\d+\.\d+)-(?:\d+-g[0-9a-f]{4,}(?:-dirty)?|dirty)$/, "$1");
 	const match = /^v?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.exec(release);
 	if (!match) return undefined;
-	const order = MINIMUM.map((least, i) => Number(match[i + 1]) - least).find(diff => diff !== 0) ?? 0;
+	const order = minimum.split(".").map(Number).map((least, i) => Number(match[i + 1]) - least).find(diff => diff !== 0) ?? 0;
 	return order > 0 || (order === 0 && !match[4]);
 }
 
@@ -71,7 +74,7 @@ export interface Kata {
 	// Build the same CLI flags for a detached call as for an awaited one.
 	argv(args: string[], cwd: string, workspace?: boolean): string[];
 	// `workspace: false` leaves out `--workspace <cwd>`.
-	run(job: Job, args: string[], cwd: string, options?: { timeout?: number; workspace?: boolean; env?: Record<string, string> }): Promise<string>;
+	run(job: Job, args: string[], cwd: string, options?: { timeout?: number; workspace?: boolean; env?: Record<string, string>; input?: string }): Promise<string>;
 	show(job: Job, ref: string, cwd: string, options?: { timeout?: number }): Promise<KataShow>;
 	// The registered projects, read once per session and again with `fresh` (a project registered later).
 	projects(job: Job, cwd: string, fresh?: boolean): Promise<Project[]>;
@@ -129,28 +132,28 @@ export function createKata(env: {
 		return [...args.slice(0, end), ...flags, ...args.slice(end)];
 	}
 
-	async function invoke(job: Job, input: string[], cwd: string, { timeout = LIMITS.kataCallMs, workspace = true, env: childEnv }: { timeout?: number; workspace?: boolean; env?: Record<string, string> } = {}): Promise<string> {
+	async function invoke(job: Job, input: string[], cwd: string, { timeout = LIMITS.kataCallMs, workspace = true, env: childEnv, input: stdin }: { timeout?: number; workspace?: boolean; env?: Record<string, string>; input?: string } = {}): Promise<string> {
 		const args = argv(input, cwd, workspace);
 		if (!isRead(args)) {
 			// Counted when it starts and when it ends, so a read that overlapped it is not reused either.
 			writes.count++;
-			try { return await call(job, args, cwd, timeout, childEnv); } finally { writes.count++; }
+			try { return await call(job, args, cwd, timeout, childEnv, stdin); } finally { writes.count++; }
 		}
 		const store = args[0] === "show" ? job.reads : undefined;
-		if (!store?.open) return call(job, args, cwd, timeout, childEnv);
+		if (!store?.open) return call(job, args, cwd, timeout, childEnv, stdin);
 		const key = args.join("\0");
 		const seen = store.seen.get(key);
 		if (seen && seen.writes === writes.count) return seen.out;
-		const out = call(job, args, cwd, timeout, childEnv);
+		const out = call(job, args, cwd, timeout, childEnv, stdin);
 		store.seen.set(key, { writes: writes.count, out });
 		out.catch(() => { if (store.seen.get(key)?.out === out) store.seen.delete(key); });
 		return out;
 	}
 
-	async function call(job: Job, args: string[], cwd: string, timeout: number, childEnv?: Record<string, string>): Promise<string> {
+	async function call(job: Job, args: string[], cwd: string, timeout: number, childEnv?: Record<string, string>, input?: string): Promise<string> {
 		if (env.abandoned?.()) throw new KataAbandoned();
 		let result: ExecResult;
-		try { result = await env.exec(env.executable, args, { cwd, timeout, ctx: job.ctx ?? env.ctx(), env: childEnv }); }
+		try { result = await env.exec(env.executable, args, { cwd, timeout, ctx: job.ctx ?? env.ctx(), env: childEnv, ...(input === undefined ? {} : { input }) }); }
 		catch (error) {
 			if ((error as { code?: unknown })?.code !== "ENOENT") throw error;
 			throw new KataError(`kata ${args[0]} could not run: ${messageOf(error)}`, { exit: -1, notRun: true });
@@ -160,7 +163,8 @@ export function createKata(env: {
 			const envelope = [result.stdout, result.stderr].map(text => { try { return JSON.parse((text ?? "").trim().split("\n").pop() ?? "").error; } catch { return undefined; } }).find(e => e && typeof e === "object");
 			const detail = envelope?.message ?? (result.stderr || result.stdout || "").trim().split("\n").slice(-3).join(" ");
 			// A host that fails to spawn reports a bare failure with no output at all; Kata always says something.
-			const notRun = !result.killed && !envelope && !detail;
+			// Some hosts (pi's exec) report a spawn failure as exit 1 with the error text on stderr; Kata itself never prints a bare errno name.
+			const notRun = !result.killed && !envelope && (!detail || /^spawn .*\b(ENOENT|EACCES|ENOTDIR)\b/.test(detail));
 			// A renamed project's old name no longer resolves: drop the cached list so the next lookup reloads it.
 			if (envelope?.code === "project_not_initialized") registered = undefined;
 			throw new KataError(`kata ${args[0]} ${result.killed ? `timed out after ${timeout}ms` : notRun ? "could not run" : "failed"}${detail ? `: ${detail}` : ""}`, { exit: result.code, code: envelope?.code, data: envelope?.data && typeof envelope.data === "object" ? envelope.data : undefined, killed: result.killed, notRun });
@@ -172,7 +176,7 @@ export function createKata(env: {
 	// or upgrading Kata can recover without restarting the host; outages stay outages.
 	let compatible: Promise<void> | undefined;
 	let release: { version?: string; meets?: boolean } | undefined;
-	async function run(job: Job, args: string[], cwd: string, options?: { timeout?: number; workspace?: boolean; env?: Record<string, string> }): Promise<string> {
+	async function run(job: Job, args: string[], cwd: string, options?: { timeout?: number; workspace?: boolean; env?: Record<string, string>; input?: string }): Promise<string> {
 		await (compatible ??= (async () => {
 			let version: unknown, output = "";
 			try { output = await invoke(job, ["version", "--json"], cwd, { timeout: LIMITS.versionProbeMs, workspace: false }); }
@@ -185,10 +189,10 @@ export function createKata(env: {
 			release = { version: typeof version === "string" ? version : undefined, meets };
 			const minimum = MINIMUM.join(".");
 			if (meets === undefined) {
-				throw new KataError(`kata-plugin requires Kata >=${minimum}, but this Kata reports version ${JSON.stringify(version ?? "unknown")}, which does not prove its release. Install a versioned release (Homebrew, release archive or kata update), or build from a tagged clone with make install.`, { exit: 1, code: "unsupported_version" });
+				throw new KataError(`kata-plugin requires Kata >=${minimum}, but this Kata reports version ${JSON.stringify(version ?? "unknown")}, which does not prove its release. ${FIX_INSTALL}`, { exit: 1, code: "unsupported_version" });
 			}
 			if (!meets) {
-				throw new KataError(`kata-plugin requires Kata >=${minimum} (found ${version}). Upgrade Kata and retry.`, { exit: 1, code: "unsupported_version" });
+				throw new KataError(`kata-plugin requires Kata >=${minimum} (found ${version}). ${FIX_UPGRADE}`, { exit: 1, code: "unsupported_version" });
 			}
 		})().catch(error => { compatible = undefined; throw error; }));
 		return invoke(job, args, cwd, options);

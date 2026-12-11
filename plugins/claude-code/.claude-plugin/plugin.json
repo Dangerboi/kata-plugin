@@ -1,8 +1,11 @@
 {
   "name": "kata-cc",
-  "version": "3.6.0",
+  "version": "3.7.0",
   "description": "Kata work tracking for Claude Code: a Kata-backed todo tool, delegate tracking, a plan band and a live inbox",
   "author": { "name": "Dangerboi" },
+  "homepage": "https://github.com/Dangerboi/kata-plugin/blob/main/docs/reference/claude-code.md",
+  "repository": "https://github.com/Dangerboi/kata-plugin",
+  "keywords": ["kata", "issues", "todo", "tasks", "subagents", "planning"],
   "license": "MIT",
   "types": "./types/index.d.ts",
   "userConfig": {
@@ -22,6 +25,12 @@
       "type": "boolean",
       "title": "Link task refs in the todo card",
       "description": "Link each task's ref in the todo card to its Kata issue's web page, where the issue has one (Kata prints a web_url when its web UI is served). Terminal only: Claude Code draws the link as a terminal hyperlink, or as the ref followed by the URL where the terminal has none. On unless this is off or KATA_CLAUDE_REF_LINKS is off, 0, false or no; either one turns it off.",
+      "default": true
+    },
+    "workflowItems": {
+      "type": "boolean",
+      "title": "Track Workflow agents by default",
+      "description": "Give each Workflow agent whose prompt names no plan item one from its label, under the phase \"Workflow: <name>\", closed with the agent's report when it finishes. On unless this is off or KATA_CLAUDE_WORKFLOW_ITEMS is off, 0, false or no; either one turns it off. A \"Kata: untracked\" line in one agent's prompt leaves that agent out.",
       "default": true
     },
     "refGuard": {
