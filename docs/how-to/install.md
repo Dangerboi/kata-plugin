@@ -219,7 +219,7 @@ Needs the dsh version in [Compatibility](#compatibility). Install the npm packag
 dsh plugin --profile <profile> add @dangerboi/kata-dsh
 ```
 
-To update, add the newest release over it with `dsh plugin --profile <profile> add @dangerboi/kata-dsh@latest`; dsh loads it at its next start. `dsh plugin --profile <profile> remove @dangerboi/kata-dsh` removes the package and its bundle layer.
+To update, add the newest release over it with `dsh plugin --profile <profile> add @dangerboi/kata-dsh@latest`; dsh loads it at its next start. pnpm installs a version only once it is a day old (its `minimumReleaseAge` default), so in the first day after a release `@latest` leaves the installed version in place without a word; name the version instead (`add @dangerboi/kata-dsh@<version>`). `dsh plugin --profile <profile> remove @dangerboi/kata-dsh` removes the package and its bundle layer.
 
 To run a checkout instead, build the plugin first (dsh loads `lib/kata.js`, not the TypeScript source), then add the folder, which the profile links:
 
