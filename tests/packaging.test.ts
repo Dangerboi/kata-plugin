@@ -306,6 +306,7 @@ test("a tag publishes only from main, and its release notes are its changelog se
     const run = Bun.spawnSync(["bash", "-c", `${title}; printf %s "$name"`], { cwd: root, env: { ...process.env, DIR: dir } });
     expect(run.stdout.toString()).toBe(json(`plugins/${dir}/package.json`).name.replace("@dangerboi/", ""));
   }
+  expect(publishJobs.release).toContain('--title "$name $version"');
 });
 
 test("the omp marketplace lists the plugin folders, and the install id the docs and the smoke use is built from it", () => {
