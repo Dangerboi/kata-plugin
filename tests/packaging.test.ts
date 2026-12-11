@@ -51,7 +51,6 @@ test("the OpenCode manifest resolves a local folder and an npm install to the pl
   expect(publishJobs.verify).not.toContain("id-token");
   expect(publishJobs.release).not.toContain("id-token");
   expect(publishJobs.publish).toContain("E404");
-  expect(publishJobs.publish).toContain('npm publish --tag "$NPM_TAG"');
 });
 
 test("the Codex manifest exposes its hook bundle and shared marketplace entry", () => {
@@ -181,14 +180,20 @@ test("the dsh npm tarball carries the built entry, its bundle layer and the lice
   expect(imports.filter(specifier => !specifier.startsWith("node:"))).toEqual([]);
 });
 
-test("every package's tag starts the publish workflow, and both jobs that pack kata-dsh install Bun alone", () => {
+test("every package's tag starts the publish workflow; the verify job packs it, and the job holding the id-token runs no repository code", () => {
   const tags = JSON.parse(flow.match(/^ {4}tags: (\[.*\])$/m)![1]);
   for (const { prefix } of packages) expect(tags).toContain(`${prefix}-v*`);
-  // prepack builds kata-dsh with Bun; `kata-version: none` keeps Kata out, above all from the job that holds the id-token.
+  // prepack builds kata-dsh with Bun; `kata-version: none` keeps Kata out of the verify job, which packs the tarball.
   const bun = /uses: \.\/\.github\/actions\/setup-kata\n\s+with:\n\s+kata-version: none\n/;
   // Only a tree with plugins/dsh installs Bun: some tags from before it carry copies of the action that refuse `kata-version: none`.
   expect(publishJobs.verify).toMatch(new RegExp(`if: hashFiles\\('plugins/dsh/package\\.json'\\) != ''\\n\\s+${bun.source}`));
-  expect(publishJobs.publish).toMatch(new RegExp(`if: matrix\\.dir == 'dsh'\\n\\s+${bun.source}`));
+  expect(publishJobs.verify).toContain("npm pack --pack-destination");
+  expect(publishJobs.verify).toContain("actions/upload-artifact@");
+  // The publish job checks out nothing, runs no action of the repository's and no package script: it publishes the packed tarball.
+  expect(publishJobs.publish).not.toContain("actions/checkout@");
+  expect(publishJobs.publish).not.toContain("uses: ./");
+  expect(publishJobs.publish).toContain("actions/download-artifact@");
+  expect(publishJobs.publish).toContain('npm publish "$RUNNER_TEMP/packs/$PREFIX.tgz" --tag "$NPM_TAG" --ignore-scripts');
 });
 
 // The dispatched run takes PACKAGES from main but checks out the tag, which can predate a package's folder.
@@ -225,7 +230,7 @@ test("the dsh package publishes from the shared workflow, loads its built entry 
   expect(manifest.private).toBeUndefined();
   expect(manifest.publishConfig.access).toBe("public");
   expect(packages).toContainEqual({ prefix: "dsh", dir: "dsh" });
-  // The publish job builds the entry in prepack, so a tarball never carries a stale or missing lib/kata.js.
+  // Packing builds the entry in prepack, so a tarball never carries a stale or missing lib/kata.js.
   expect(manifest.scripts.prepack).toStartWith("bun run build && ");
   expect(manifest.scripts.build).toContain("--outfile=lib/kata.js");
   // dsh imports a plugin under Node, which cannot load the TypeScript source from node_modules: the entry is the built file.

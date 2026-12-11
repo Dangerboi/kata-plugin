@@ -2,9 +2,11 @@
 # npm trusts this file by name (publish-pi.yml) for Dangerboi/kata-plugin, for all four packages; renaming it breaks publishing.
 # Each package releases on its own tag: pi-v<version>, omp-v<version>, opencode-v<version> and dsh-v<version> each publish their own package,
 # which fails when the tag does not name the package's version. Claude Code's claude-code-v<version> tags publish nothing here.
-# kata-dsh ships the file its prepack script builds with Bun, so the jobs that pack it install the pinned Bun first.
+# kata-dsh ships the file its prepack script builds with Bun, so the verify job, which packs every package, installs the pinned Bun first.
 # A package is one entry of the PACKAGES table in the verify job.
 # The id-token is granted to the publish job only, and contents: write to the release job only (it drafts the GitHub release).
+# The publish job checks out nothing and runs no package script: it publishes the tarball the verify job packed, so no build tool
+# and no code from the repository runs while it holds the id-token. What it publishes is still what the verify job's build made.
 name: Publish npm packages
 
 on:
@@ -75,6 +77,31 @@ jobs:
           for p in $(node -p 'JSON.parse(process.env.PACKAGES).map(p => p.prefix + ":" + p.dir).join(" ")'); do dir=${p#*:}; if [ -f "plugins/$dir/package.json" ]; then (cd "plugins/$dir" && npm pack --dry-run); else case "$TAG" in "${p%%:*}-v"*) echo "::error::$TAG names plugins/$dir, which its tree lacks."; exit 1 ;; esac; fi; done
           echo "packages=$(node -p 'JSON.stringify(JSON.parse(process.env.PACKAGES).filter(p => process.env.TAG.startsWith(p.prefix + "-v")))')" >> "$GITHUB_OUTPUT"
 
+      # The tarball the publish job publishes as it is, named after its package's prefix. It carries the tag's commit as gitHead,
+      # which npm adds only when it packs a Git folder at publish time.
+      - name: Pack the package the tag names
+        if: steps.select.outputs.packages != '[]'
+        env:
+          SELECTED: ${{ steps.select.outputs.packages }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/packs"
+          commit=$(git rev-parse HEAD)
+          for p in $(node -p 'JSON.parse(process.env.SELECTED).map(p => p.prefix + ":" + p.dir).join(" ")'); do
+            (cd "plugins/${p#*:}" && npm pkg set "gitHead=$commit")
+            file=$(cd "plugins/${p#*:}" && npm pack --pack-destination "$RUNNER_TEMP/packs" | tail -n1)
+            mv "$RUNNER_TEMP/packs/$file" "$RUNNER_TEMP/packs/${p%%:*}.tgz"
+          done
+
+      - name: Keep the tarball for the publish job
+        if: steps.select.outputs.packages != '[]'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packs
+          path: ${{ runner.temp }}/packs/*.tgz
+          if-no-files-found: error
+          # As long as GitHub lets a run's failed jobs run again.
+          retention-days: 30
+
   publish:
     name: publish ${{ matrix.prefix }}
     needs: verify
@@ -93,32 +120,29 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.verify.outputs.packages) }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ inputs.tag || github.ref }}
-          persist-credentials: false
-
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
           package-manager-cache: false
 
-      - name: Install Bun
-        if: matrix.dir == 'dsh'
-        uses: ./.github/actions/setup-kata
+      - name: Fetch the tarball the verify job packed
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          kata-version: none
+          name: packs
+          path: ${{ runner.temp }}/packs
 
       - name: Check the tag matches the package version
         id: check
-        working-directory: plugins/${{ matrix.dir }}
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
           PREFIX: ${{ matrix.prefix }}
         run: |
-          name=$(node -p "require('./package.json').name")
-          version=$(node -p "require('./package.json').version")
+          # The name and version the tarball itself carries.
+          mkdir -p "$RUNNER_TEMP/manifest"
+          tar -xzf "$RUNNER_TEMP/packs/$PREFIX.tgz" -C "$RUNNER_TEMP/manifest" package/package.json
+          name=$(node -p "require(process.argv[1]).name" "$RUNNER_TEMP/manifest/package/package.json")
+          version=$(node -p "require(process.argv[1]).version" "$RUNNER_TEMP/manifest/package/package.json")
           if [ "$TAG" != "$PREFIX-v$version" ]; then
             echo "::error::Tag $TAG does not match $name $version; the tag must be $PREFIX-v$version."
             exit 1
@@ -153,12 +177,13 @@ jobs:
           esac
           { echo "publish=true"; echo "tag=$npm_tag"; } >> "$GITHUB_OUTPUT"
 
+      # A tarball runs no lifecycle script when it is published; --ignore-scripts says so outright.
       - name: Publish
         if: steps.check.outputs.publish == 'true'
-        working-directory: plugins/${{ matrix.dir }}
         env:
           NPM_TAG: ${{ steps.check.outputs.tag }}
-        run: npm publish --tag "$NPM_TAG"
+          PREFIX: ${{ matrix.prefix }}
+        run: npm publish "$RUNNER_TEMP/packs/$PREFIX.tgz" --tag "$NPM_TAG" --ignore-scripts
 
   release:
     name: release ${{ matrix.prefix }}
