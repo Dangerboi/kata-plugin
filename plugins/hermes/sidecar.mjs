@@ -12963,8 +12963,7 @@ function createSidecar(init) {
     const key = child ?? root.id;
     if (!root.started.has(key)) {
       root.started.add(key);
-      const attention = attentionOf(root, cwd);
-      await core.session.start(ctx, child ? { wait: 2000 } : { wait: 2000, attention }).catch(debug);
+      await core.session.start(ctx, child ? { wait: 2000 } : { wait: 2000, attention: attentionOf(root, cwd) }).catch(debug);
     }
     return { ctx, core };
   }
@@ -13272,11 +13271,11 @@ function createSidecar(init) {
     root.saved.ended = true;
   }
   function childStart(data, extra) {
-    const { root: rootId } = routeOf(data.parent_session_id);
+    const parent = routeOf(data.parent_session_id), rootId = parent.root;
     if (ended(rootId))
       return Promise.resolve();
     const id = str2(data.child_subagent_id);
-    const lead = { root: rootId, child: id, surface: surfaceOf({ root: rootId }, extra) };
+    const lead = { root: rootId, child: id, surface: surfaceOf(parent, extra) };
     routes[str2(data.child_session_id)] = routes[id] = lead;
     saveRoutes();
     if (off(lead, extra))

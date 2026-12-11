@@ -42,6 +42,7 @@ function lead(s: Sidecar, id = `local-${unique()}-${crypto.randomUUID()}`) {
 			await s.send("subagent_start", fixture("delegate-joined", "subagent_start", 0, { parent_session_id: id, child_session_id: child, child_subagent_id: sub }));
 			return {
 				sub,
+				session: child,
 				prompt: async () => ((await s.send("pre_llm_call", fixture("delegate-joined", "pre_llm_call", 1, { ...childIds, parent_session_id: id }))) as { context?: string } | null)?.context ?? "",
 				todo: todoOf(s, childIds),
 				shell: shellOf(s, childIds),
@@ -616,6 +617,10 @@ test("a kanban worker with kanban off stays off when its child's own events repo
 		s.surface("local");
 		await child.prompt();
 		await child.pre("terminal", { command: "ls" });
+		// The child's own child: its start reports the child's context.
+		const grandchild = `child-${unique()}`;
+		await s.send("subagent_start", fixture("delegate-joined", "subagent_start", 0, { parent_session_id: child.session, parent_subagent_id: child.sub, child_session_id: grandchild, child_subagent_id: `sa-0-${unique()}` }));
+		await s.send("pre_llm_call", fixture("delegate-joined", "pre_llm_call", 1, { session_id: grandchild, parent_session_id: child.session }));
 		await child.stop();
 		s.surface("kanban");
 	});

@@ -174,8 +174,7 @@ export function createSidecar(init: Init) {
 		const key = child ?? root.id;
 		if (!root.started.has(key)) {
 			root.started.add(key);
-			const attention = attentionOf(root, cwd);
-			await core.session.start(ctx, child ? { wait: 2_000 } : { wait: 2_000, attention }).catch(debug);
+			await core.session.start(ctx, child ? { wait: 2_000 } : { wait: 2_000, attention: attentionOf(root, cwd) }).catch(debug);
 		}
 		return { ctx, core };
 	}
@@ -453,10 +452,11 @@ export function createSidecar(init: Init) {
 
 	// A child of a lead started: its events route to the lead's root from here on.
 	function childStart(data: Data, extra: Extra) {
-		const { root: rootId } = routeOf(data.parent_session_id);
+		// A grandchild's start reports its parent child's context: the surface is the one that child's route keeps.
+		const parent = routeOf(data.parent_session_id), rootId = parent.root;
 		if (ended(rootId)) return Promise.resolve();
 		const id = str(data.child_subagent_id);
-		const lead: Route = { root: rootId, child: id, surface: surfaceOf({ root: rootId }, extra) };
+		const lead: Route = { root: rootId, child: id, surface: surfaceOf(parent, extra) };
 		routes[str(data.child_session_id)] = routes[id] = lead;
 		saveRoutes();
 		if (off(lead, extra)) return Promise.resolve();
