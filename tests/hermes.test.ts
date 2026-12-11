@@ -19,7 +19,8 @@ function sidecar(init: Partial<Init> = {}, dataDir = mkdtempSync(path.join(scrat
 	// The roots it saved, by file, and one root's saved state.
 	const files = () => readdirSync(dataDir).filter(name => name.endsWith(".json") && name !== "routes.json").sort();
 	const saved = (file: string) => JSON.parse(readFileSync(path.join(dataDir, file), "utf8"));
-	return { ...s, dataDir, files, saved, send: (type: string, data: Record<string, unknown>) => s.handle(type, data, extra) };
+	// `surface`: the surface the next events report (a child's own context is no kanban worker's, nor a cron run's).
+	return { ...s, dataDir, files, saved, send: (type: string, data: Record<string, unknown>) => s.handle(type, data, extra), surface: (surface: Extra["surface"]) => { extra = { ...extra, surface }; } };
 }
 type Sidecar = ReturnType<typeof sidecar>;
 
@@ -34,6 +35,7 @@ function lead(s: Sidecar, id = `local-${unique()}-${crypto.randomUUID()}`) {
 		read: () => s.send("transform_tool_result", { ...ids, tool_name: "read_file" }) as Promise<string | null>,
 		finalize: () => s.send("on_session_finalize", fixture("write", "on_session_finalize", 0, { session_id: id })),
 		end: () => s.send("on_session_end", fixture("todo", "on_session_end", 0, ids)),
+		command: (args: string) => s.send("command", { session_id: id, args }) as Promise<string>,
 		child: async (index: number) => {
 			const child = `child-${unique()}`, sub = `sa-${index}-${crypto.randomUUID().slice(0, 8)}`;
 			const childIds = { session_id: child, task_id: sub };
@@ -541,10 +543,10 @@ test("a rename Kata could not be reached for is made by the next pass, the refus
 
 // ---- attention and surfaces ----
 
-// A kata that logs each call's arguments, one line each, and is the real one otherwise.
-function loggingKata() {
+// A kata that logs each call's arguments, one line each, and is the real one otherwise. `status`: shell run before an `agent-hook status`.
+function loggingKata(status = "") {
 	const dir = mkdtempSync(path.join(scratch, "logged-")), file = path.join(dir, "kata"), log = path.join(dir, "calls");
-	writeFileSync(file, `#!/bin/sh\necho "$*" >> "${log}"\nexec "${process.env.KATA_TEST_EXECUTABLE}" "$@"\n`);
+	writeFileSync(file, `#!/bin/sh\necho "$*" >> "${log}"\ncase "$*" in "agent-hook status"*) ${status || ":"};; esac\nexec "${process.env.KATA_TEST_EXECUTABLE}" "$@"\n`);
 	chmodSync(file, 0o755);
 	return { file, calls: () => { try { return readFileSync(log, "utf8").split("\n").filter(Boolean); } catch { return []; } } };
 }
@@ -579,9 +581,55 @@ test("with Kata's own attention hooks approved, the plugin writes no attention f
 	expect(kataLog.calls().filter(call => call.startsWith("agent-hook attention-native"))).toEqual([]);
 });
 
+test("a Kata status read that fails is read again by the next session; a Kata without the capability is named in /kata status", async () => {
+	process.env.KATA_REF = `${PROJECT}#${await issue("Hermes attention retry")}`;
+	await kata(["claim", process.env.KATA_REF, "--json"]);
+	const marker = path.join(mkdtempSync(path.join(scratch, "marker-")), "failed");
+	const kataLog = loggingKata(`[ -f "${marker}" ] || { touch "${marker}"; exit 1; }`);
+	const s = sidecar({ options: { executable: kataLog.file } });
+	await lead(s).prompt();
+	expect(attentionCalls(kataLog.calls(), "start")).toHaveLength(0);
+	await lead(s).prompt();
+	expect(attentionCalls(kataLog.calls(), "start")).toHaveLength(1);
+	const lacking = loggingKata(`echo '{"harnesses":[]}'; exit 0`), l = lead(sidecar({ options: { executable: lacking.file } }));
+	await l.prompt();
+	expect(await l.command("status")).toContain("writes no session attention");
+});
+
+test("a cron run with Kata's own attention hooks: the plugin starts and ends KATA_REF's attention, as Kata's end needs a finalize cron never fires", async () => {
+	process.env.KATA_REF = `${PROJECT}#${await issue("Hermes cron attention")}`;
+	await kata(["claim", process.env.KATA_REF, "--json"]);
+	const kataLog = loggingKata();
+	const s = sidecar({ options: { executable: kataLog.file }, kataHooks: { contract: false, attention: true } }, undefined, { ...LOCAL, surface: "cron" });
+	const c = lead(s, `cron_job${unique()}_20261211`);
+	await c.prompt();
+	await c.end();
+	expect(await poll(async () => attentionCalls(kataLog.calls(), "end").length, n => n === 1, 5_000)).toBe(1);
+	expect(attentionCalls(kataLog.calls(), "start")).toHaveLength(1);
+});
+
+test("a kanban worker with kanban off stays off when its child's own events report another surface", async () => {
+	const s = sidecar({ options: { kanban: false } }, undefined, { ...LOCAL, surface: "kanban" }), l = lead(s);
+	expect(await l.prompt()).toBe("");
+	await l.delegate({ goal: "Do the card." }, async () => {
+		const child = await l.child(0);
+		s.surface("local");
+		await child.prompt();
+		await child.pre("terminal", { command: "ls" });
+		await child.stop();
+		s.surface("kanban");
+	});
+	await l.todo(plan(["1", "Card step"]));
+	expect(s.files()).toEqual([]);
+	expect(await sessionParents("hermes", l.id)).toEqual([]);
+});
+
 test("a kanban worker without KATA_REF plans nothing: no plan parent for its todo_list, its children untracked", async () => {
 	const s = sidecar({}, undefined, { ...LOCAL, surface: "kanban" }), l = lead(s);
-	await l.prompt();
+	const told = await l.prompt();
+	expect(told).toContain(CONTRACT);
+	expect(told).not.toContain("todo_list is mirrored");
+	expect(await l.command("status")).toContain("kanban worker's attention is its board's");
 	const written = await l.todo(plan(["1", "Card step"]));
 	expect(written.blocked).toBeUndefined();
 	await l.delegate({ goal: 'Do "Card step".' }, async () => { await l.child(0); });
