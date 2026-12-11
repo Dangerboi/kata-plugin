@@ -12319,9 +12319,10 @@ function exportTranscriptSession(agent, sessionId) {
   if (sessionId)
     Object.assign(process.env, transcriptEnv(nodePlatform.env, agent, sessionId));
 }
+var MAX_OUTPUT = 64 * 1024 * 1024;
 function execKata(file, args, options) {
   return new Promise((resolve, reject) => {
-    const child = execFile(file, args, { cwd: options.cwd, timeout: options.timeout, killSignal: "SIGKILL", maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...options.env } }, (error, stdout, stderr) => {
+    const child = execFile(file, args, { cwd: options.cwd, timeout: options.timeout, killSignal: "SIGKILL", maxBuffer: MAX_OUTPUT, env: { ...process.env, ...options.env } }, (error, stdout, stderr) => {
       if (!error)
         return resolve({ code: 0, stdout, stderr, killed: false });
       const failure = error;
@@ -12341,7 +12342,7 @@ ${ownedBy}
 const [file, guard, args] = process.argv.slice(1).map((value, index) => index ? JSON.parse(value) : value);
 delete process.env.BUN_BE_BUN;
 try {
-	const { issue } = JSON.parse(execFileSync(file, guard.show, { encoding: "utf8", timeout: 5000 }));
+	const { issue } = JSON.parse(execFileSync(file, guard.show, { encoding: "utf8", timeout: 5000, maxBuffer: ${MAX_OUTPUT} }));
 	if (ownedBy(issue, guard)) execFileSync(file, args, { stdio: "ignore", timeout: 5000 });
 } catch {}`;
 var followers = globalThis[Symbol.for("kata.followers.v1")] ??= (() => {

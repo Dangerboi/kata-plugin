@@ -64,11 +64,14 @@ export function exportedTranscript(): { agent: string; id: string } | undefined 
 	return agent && id ? { agent, id } : undefined;
 }
 
+// What a Kata call may print: an issue's `show` holds every comment, long delegate reports included.
+const MAX_OUTPUT = 64 * 1024 * 1024;
+
 // Runs Kata without a shell, for an adapter whose host cannot put an environment on the call. Like pi.exec, a non-zero exit
 // or any spawn failure other than a missing executable is a result, a timeout or abort reports `killed`, and ENOENT rejects.
 export function execKata(file: string, args: string[], options: { cwd: string; timeout: number; env?: Record<string, string>; input?: string }): Promise<Required<ExecResult>> {
 	return new Promise((resolve, reject) => {
-		const child = execFile(file, args, { cwd: options.cwd, timeout: options.timeout, killSignal: "SIGKILL", maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...options.env } },
+		const child = execFile(file, args, { cwd: options.cwd, timeout: options.timeout, killSignal: "SIGKILL", maxBuffer: MAX_OUTPUT, env: { ...process.env, ...options.env } },
 			(error, stdout, stderr) => {
 				if (!error) return resolve({ code: 0, stdout, stderr, killed: false });
 				const failure = error as NodeJS.ErrnoException & { killed?: boolean };
@@ -91,7 +94,7 @@ ${ownedBy}
 const [file, guard, args] = process.argv.slice(1).map((value, index) => index ? JSON.parse(value) : value);
 delete process.env.BUN_BE_BUN;
 try {
-	const { issue } = JSON.parse(execFileSync(file, guard.show, { encoding: "utf8", timeout: 5000 }));
+	const { issue } = JSON.parse(execFileSync(file, guard.show, { encoding: "utf8", timeout: 5000, maxBuffer: ${MAX_OUTPUT} }));
 	if (ownedBy(issue, guard)) execFileSync(file, args, { stdio: "ignore", timeout: 5000 });
 } catch {}`;
 

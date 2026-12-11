@@ -1,4 +1,5 @@
 import type { EngineInterface } from "claude-code";
+import { isRead } from "../core/kata-cli";
 import { closeEnv, type ExecResult, type Platform, type Timers } from "../core/platform";
 import type { DelegateRecord } from "../core/delegates";
 import { sessionIdOf, type HostContext } from "../core/host-types";
@@ -25,7 +26,7 @@ export interface RunContext extends HostContext {
 	run: (
 		argv: readonly string[],
 		init: { cwd?: string; env?: Record<string, string>; stdin?: string; timeoutMs?: number }
-	) => Promise<{ exitCode: number; stdout: string; stderr: string }>;
+	) => Promise<{ exitCode: number; stdout: string; stderr: string; isStdoutTruncated?: boolean }>;
 	timers: Timers;
 }
 
@@ -96,6 +97,12 @@ export function execOf($: EngineInterface, env: Map<string, string>, latest: () 
 		try {
 			const run = ctx?.run ?? ((argv, init) => $.process.run(argv, init));
 			const out = await run([file, ...args], { cwd: options.cwd, timeoutMs: options.timeout, ...(Object.keys(child).length ? { env: child } : {}), ...(options.input !== undefined ? { stdin: options.input } : {}) });
+			// `$.process.run` keeps 4 MiB of stdout; an issue holding long delegate reports prints more in `kata show --json`. A read
+			// runs again on `$.process.spawn`, which keeps all of it; a write prints far less, so a cut one is reported, not repeated.
+			if (out.isStdoutTruncated) {
+				if (isRead(args) && options.input === undefined) return await backgroundOf($, env, latest)(file, args, { cwd: options.cwd, timeout: options.timeout, ctx, env: options.env });
+				return { code: 1, stdout: "", stderr: `kata ${args[0]} printed more than Claude Code keeps of a command's output`, killed: false };
+			}
 			return { code: out.exitCode, stdout: out.stdout, stderr: out.stderr, killed: false };
 		} catch (error) {
 			if ((await $.clock.now()) - begun >= options.timeout * 0.9) return { code: 1, stdout: "", stderr: String(error), killed: true };
@@ -110,9 +117,9 @@ export function execOf($: EngineInterface, env: Map<string, string>, latest: () 
 // on the stream or the module unloading. So the child runs on a spawn loop, its pieces collected here, a timeout by `return()`
 // (the kill). Semantics as `execOf`: a non-zero exit is a result; a timeout is `killed`; a child that cannot start is ENOENT.
 export function backgroundOf($: EngineInterface, env: Map<string, string>, latest: () => RunContext | undefined) {
-	return async (file: string, args: string[], options: { cwd: string; timeout: number; ctx?: RunContext }): Promise<ExecResult> => {
-		const pair = closeEnv({ get: name => env.get(name) }, args, NAMESPACE, sessionIdOf(options.ctx ?? latest()));
-		const stream = $.process.spawn({ argv: [file, ...args], cwd: options.cwd, ...(pair ? { env: pair } : {}) });
+	return async (file: string, args: string[], options: { cwd: string; timeout: number; ctx?: RunContext; env?: Record<string, string> }): Promise<ExecResult> => {
+		const child = { ...options.env, ...closeEnv({ get: name => env.get(name) }, args, NAMESPACE, sessionIdOf(options.ctx ?? latest())) };
+		const stream = $.process.spawn({ argv: [file, ...args], cwd: options.cwd, ...(Object.keys(child).length ? { env: child } : {}) });
 		let timedOut = false;
 		const timer = $.clock.after(options.timeout, () => {
 			timedOut = true;

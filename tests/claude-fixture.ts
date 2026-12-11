@@ -91,6 +91,8 @@ function claudeHost(options: {
 	/** The reason the host drops a prompt a plugin submits (the person pressed Stop): none, and the prompt goes through. */
 	dropSubmit?: () => string | undefined;
 	rules?: (e: { tool: string; input: any; tool_use_id?: string }) => { decision: "allow" | "ask" | "deny"; reason?: string; hook?: string };
+	/** The bytes of stdout `$.process.run` keeps, as the engine's 4 MiB: a test lowers it to reach the cut with less data. */
+	stdoutLimit?: number;
 }) {
 	reset();
 	const state = { session: options.session ?? crypto.randomUUID(), cwd: options.cwd };
@@ -307,10 +309,12 @@ function claudeHost(options: {
 					const child = execFile(
 						argv[0]!,
 						argv.slice(1),
-						{ cwd: init.cwd, env: { ...process.env, ...(env.HOME ? { HOME: env.HOME } : {}), ...init.env }, timeout: init.timeoutMs, killSignal: "SIGKILL" },
-						(error: any, stdout, stderr) => {
-							if (!error) return resolve({ exitCode: 0, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false });
-							if (typeof error.code === "number") return resolve({ exitCode: error.code, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false });
+						{ cwd: init.cwd, env: { ...process.env, ...(env.HOME ? { HOME: env.HOME } : {}), ...init.env }, timeout: init.timeoutMs, killSignal: "SIGKILL", maxBuffer: 64 * 1024 * 1024 },
+						(error: any, whole, stderr) => {
+							const limit = options.stdoutLimit ?? 4 * 1024 * 1024, bytes = Buffer.from(whole);
+							const isStdoutTruncated = bytes.length > limit, stdout = isStdoutTruncated ? bytes.subarray(0, limit).toString() : whole;
+							if (!error) return resolve({ exitCode: 0, stdout, stderr, isStdoutTruncated, isStderrTruncated: false });
+							if (typeof error.code === "number") return resolve({ exitCode: error.code, stdout, stderr, isStdoutTruncated, isStderrTruncated: false });
 							reject(error);
 						}
 					);
