@@ -12728,7 +12728,9 @@ function applyWrite(previous, args) {
   }
   const items = previous.map((item) => ({ ...item }));
   for (const todo of todos) {
-    const id = isRecord(todo) ? text(todo.id) : "";
+    if (!isRecord(todo))
+      return;
+    const id = text(todo.id);
     if (!id)
       continue;
     const current = items.find((item) => item.id === id);
@@ -12770,8 +12772,8 @@ function resultList(result) {
   return { items, revision: typeof parsed.revision === "number" ? parsed.revision : 0 };
 }
 function titlesOf(items, previous = [], previousTitles = {}, retired = {}) {
-  const titles = {}, taken = new Set;
-  const free = (title) => !taken.has(title) && !(title in retired);
+  const titles = Object.create(null), taken = new Set;
+  const free = (title) => !taken.has(title) && !Object.hasOwn(retired, title);
   const before = new Map(previous.map((item) => [item.id, item.content]));
   for (const item of items) {
     const kept = before.get(item.id) === item.content ? previousTitles[item.id] : undefined;

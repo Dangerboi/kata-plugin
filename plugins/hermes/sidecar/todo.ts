@@ -85,7 +85,9 @@ export function applyWrite(previous: readonly HermesItem[], args: { todos?: unkn
 	}
 	const items = previous.map(item => ({ ...item }));
 	for (const todo of todos) {
-		const id = isRecord(todo) ? text(todo.id) : "";
+		// Hermes's merge fails on an element that is no object (it calls `.get` on it): the call is an error, which writes nothing here to check.
+		if (!isRecord(todo)) return undefined;
+		const id = text(todo.id);
 		if (!id) continue;
 		const current = items.find(item => item.id === id);
 		if (!current) {
@@ -115,8 +117,9 @@ export function resultList(result: unknown): { items: HermesItem[]; revision: nu
 // Each item's title: its content, or `<content> (<id>)` (then `(<id> 2)`, …) when an earlier item or a retired title already holds it.
 // An item whose id and content are unchanged keeps the title it had, so a title never moves to another item.
 export function titlesOf(items: readonly HermesItem[], previous: readonly HermesItem[] = [], previousTitles: Readonly<Record<string, string>> = {}, retired: Readonly<Record<string, string>> = {}): Record<string, string> {
-	const titles: Record<string, string> = {}, taken = new Set<string>();
-	const free = (title: string) => !taken.has(title) && !(title in retired);
+	// Ids and titles are any text, `constructor` included: no prototype to read through.
+	const titles: Record<string, string> = Object.create(null), taken = new Set<string>();
+	const free = (title: string) => !taken.has(title) && !Object.hasOwn(retired, title);
 	const before = new Map(previous.map(item => [item.id, item.content]));
 	for (const item of items) {
 		const kept = before.get(item.id) === item.content ? previousTitles[item.id] : undefined;
