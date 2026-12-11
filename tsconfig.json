@@ -21,6 +21,7 @@
     "plugins/codex/**/*.ts",
     "plugins/dsh/*.ts",
     "plugins/antigravity/*.ts",
+    "plugins/hermes/sidecar/**/*.ts",
     "scripts/*.ts",
     "evals/**/*.ts"
   ]

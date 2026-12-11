@@ -97,7 +97,7 @@ test("omp settings schema matches the registry", async () => {
 });
 
 test("each plugin's newest changelog release is the version its manifest ships", () => {
-  const manifests = { pi: "package.json", "oh-my-pi": "package.json", opencode: "package.json", "claude-code": ".claude-plugin/plugin.json", codex: ".codex-plugin/plugin.json", dsh: "package.json", antigravity: "package.json" };
+  const manifests = { pi: "package.json", "oh-my-pi": "package.json", opencode: "package.json", "claude-code": ".claude-plugin/plugin.json", codex: ".codex-plugin/plugin.json", dsh: "package.json", antigravity: "package.json", hermes: "package.json" };
   for (const [plugin, manifest] of Object.entries(manifests)) {
     // pi's package changelog parser: a "## " heading that starts with a version, else the section is skipped.
     const versions = readFileSync(path.join(root, "plugins", plugin, "CHANGELOG.md"), "utf8").split("\n")
@@ -109,7 +109,7 @@ test("each plugin's newest changelog release is the version its manifest ships",
 });
 
 test("the version `/kata status` reports is the version each plugin's manifest ships", () => {
-  const sources = { pi: ["kata.ts", "package.json"], "oh-my-pi": ["kata.ts", "package.json"], opencode: ["kata.ts", "package.json"], "claude-code": ["hooks/settings.ts", ".claude-plugin/plugin.json"], codex: ["version.ts", ".codex-plugin/plugin.json"], dsh: ["kata.ts", "package.json"], antigravity: ["hook.ts", "package.json"] };
+  const sources = { pi: ["kata.ts", "package.json"], "oh-my-pi": ["kata.ts", "package.json"], opencode: ["kata.ts", "package.json"], "claude-code": ["hooks/settings.ts", ".claude-plugin/plugin.json"], codex: ["version.ts", ".codex-plugin/plugin.json"], dsh: ["kata.ts", "package.json"], antigravity: ["hook.ts", "package.json"], hermes: ["sidecar/version.ts", "package.json"] };
   for (const [plugin, [source, manifest]] of Object.entries(sources)) {
     const reported = readFileSync(path.join(root, "plugins", plugin, source), "utf8").match(/^(?:export )?const PLUGIN_VERSION = "([^"]+)";$/m)?.[1];
     expect({ plugin, reported }).toEqual({ plugin, reported: json(`plugins/${plugin}/${manifest}`).version });
@@ -129,6 +129,16 @@ test("the Antigravity release manifests and hook commands stay aligned", () => {
     PostToolUse: { PostToolUse: [{ matcher: "write_file|edit_file|run_command|invoke_subagent|send_message", hooks: [command] }] },
     Stop: { Stop: [{ command: command.command }] },
   });
+});
+
+test("the Hermes plugin's manifest, version and hooks stay aligned", () => {
+  const dir = path.join(root, "plugins/hermes");
+  const manifest = readFileSync(path.join(dir, "plugin.yaml"), "utf8");
+  expect(manifest.match(/^version: "([^"]+)"$/m)?.[1]).toBe(json("plugins/hermes/package.json").version);
+  expect(existsSync(path.join(dir, "sidecar.mjs"))).toBe(true);
+  const registered = [...readFileSync(path.join(dir, "__init__.py"), "utf8").matchAll(/ctx\.register_hook\("([a-z_]+)"/g)].map(match => match[1]).sort();
+  const provided = [...(manifest.match(/^provides_hooks:\n((?:\s+- .+\n)+)/m)?.[1] ?? "").matchAll(/- (\S+)/g)].map(match => match[1]).sort();
+  expect(registered).toEqual(provided);
 });
 
 // The paths `npm pack --dry-run` would publish from a plugin folder; the dry run still runs prepack and postpack.

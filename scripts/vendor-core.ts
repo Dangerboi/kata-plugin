@@ -18,6 +18,7 @@ const targets = [
 	{ dir: "plugins/claude-code/core", importer: "plugins/claude-code/hooks" },
 	{ dir: "plugins/codex/core", importer: "plugins/codex/scripts" },
 	{ dir: "plugins/antigravity/core", importer: "plugins/antigravity" },
+	{ dir: "plugins/hermes/sidecar/core", importer: "plugins/hermes/sidecar" },
 ];
 
 const SPECIFIER = /(?:from|import\s*\(?)\s*["'](\.[^"']*)["']/g;

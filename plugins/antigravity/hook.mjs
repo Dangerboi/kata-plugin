@@ -6,17 +6,19 @@ import path2 from "node:path";
 import { fileURLToPath } from "node:url";
 
 // core/platform.ts
-var HOSTS = ["claude", "omp", "opencode", "pi", "dsh", "codex", "antigravity"];
+var HOSTS = ["claude", "omp", "opencode", "pi", "dsh", "codex", "antigravity", "hermes"];
 var everyHost = (extra = {}) => Object.fromEntries(HOSTS.map((host) => [host, extra[host] ?? {}]));
 var EITHER_OFF = "the option's default says nothing, so either source turning it off wins";
 var STORED_ONLY = "omp stores only what the user set, so a variable set at launch beats it (tern-kata's KATA_OMP_LIVE_INBOX=0, #97)";
 var JSON_TRUE = "a JSON true is the default and says nothing, so either source turning it off wins";
+var HERMES_VARIABLE = "a KATA_* variable set for one launch overrides the profile's plugins.entries.kata.settings (#364)";
+var hermesSwitch = (name, variable) => ({ name, kind: "switch", scope: "host", default: true, hosts: { hermes: { option: name, vars: [variable], order: "variable", reason: HERMES_VARIABLE } } });
 var SETTINGS = [
   { name: "ref", env: "KATA_REF", kind: "text", scope: "shared", default: "", hosts: everyHost({ opencode: { option: "ref" }, dsh: { option: "ref" } }) },
   { name: "teammate", env: "KATA_TEAMMATE", kind: "text", scope: "shared", default: "", kataReads: true, hosts: everyHost({ opencode: { option: "teammate" }, dsh: { option: "teammate" } }) },
   { name: "author", env: "KATA_AUTHOR", kind: "text", scope: "shared", default: "", kataReads: true, hosts: everyHost({ opencode: { option: "author" }, dsh: { option: "author" } }) },
   { name: "defaultProject", env: "KATA_DEFAULT_PROJECT", kind: "text", scope: "shared", default: "", hosts: everyHost({ opencode: { option: "defaultProject" }, dsh: { option: "defaultProject" }, omp: { option: "defaultProject", order: "variable", reason: STORED_ONLY } }) },
-  { name: "contractSource", env: "KATA_CONTRACT_SOURCE", kind: "text", scope: "shared", default: "", hosts: { claude: { option: "contractSource" }, omp: { option: "contractSource", order: "variable", reason: STORED_ONLY }, pi: {}, dsh: {}, antigravity: {} } },
+  { name: "contractSource", env: "KATA_CONTRACT_SOURCE", kind: "text", scope: "shared", default: "", hosts: { claude: { option: "contractSource" }, omp: { option: "contractSource", order: "variable", reason: STORED_ONLY }, pi: {}, dsh: {}, antigravity: {}, hermes: {} } },
   { name: "refGuard", env: "KATA_REF_GUARD", kind: "switch", scope: "shared", default: true, accepts: ["block"], hosts: everyHost({
     claude: { option: "refGuard", order: "either-off", reason: "plugin.json gives the boolean a default of true, which cannot be told from a choice, so either source turning it off wins" },
     omp: { option: "refGuard", order: "variable", reason: STORED_ONLY },
@@ -35,14 +37,16 @@ var SETTINGS = [
     pi: { vars: ["KATA_PI_EXECUTABLE", "KATA_OMP_EXECUTABLE"], reason: "pi also loads omp's variable so one setting serves both" },
     dsh: { option: "executable", vars: ["KATA_DSH_EXECUTABLE"] },
     codex: { vars: ["KATA_CODEX_EXECUTABLE"] },
-    antigravity: { vars: ["KATA_EXECUTABLE"] }
+    antigravity: { vars: ["KATA_EXECUTABLE"] },
+    hermes: { option: "executable", vars: ["KATA_HERMES_EXECUTABLE"], order: "variable", reason: HERMES_VARIABLE }
   } },
   { name: "debugFile", kind: "text", scope: "host", default: "", hosts: {
     claude: { option: "debugFile", vars: ["KATA_CLAUDE_DEBUG"], reason: "`$.fs` has no append, so each line rewrites the file; the 1,000,000-character cap bounds that" },
     omp: { vars: ["KATA_OMP_DEBUG"] },
     opencode: { option: "debugFile", vars: ["KATA_OPENCODE_DEBUG"] },
     pi: { vars: ["KATA_PI_DEBUG", "KATA_OMP_DEBUG"], reason: "pi also loads omp's variable so one setting serves both" },
-    dsh: { option: "debugFile", vars: ["KATA_DSH_DEBUG"] }
+    dsh: { option: "debugFile", vars: ["KATA_DSH_DEBUG"] },
+    hermes: { option: "debugFile", vars: ["KATA_HERMES_DEBUG"], order: "variable", reason: HERMES_VARIABLE }
   } },
   { name: "liveInbox", kind: "switch", scope: "host", default: true, hosts: {
     claude: { option: "liveInbox", vars: ["KATA_CLAUDE_LIVE_INBOX"], order: "either-off", reason: EITHER_OFF },
@@ -63,7 +67,12 @@ var SETTINGS = [
   } },
   { name: "delegates", kind: "switch", scope: "host", default: true, hosts: { codex: { vars: ["KATA_CODEX_DELEGATES"], reason: "Codex encrypts a spawn's message, so a spawn naming no item cannot be matched" } } },
   { name: "todoTool", kind: "text", scope: "host", default: "todo_write", hosts: { dsh: { option: "todoTool" } } },
-  { name: "subagentTool", kind: "text", scope: "host", default: "subagent", hosts: { dsh: { option: "subagentTool" } } }
+  { name: "subagentTool", kind: "text", scope: "host", default: "subagent", hosts: { dsh: { option: "subagentTool" } } },
+  hermesSwitch("tracking", "KATA_HERMES_TRACKING"),
+  { name: "node", kind: "text", scope: "host", default: "", hosts: { hermes: { option: "node" } } },
+  hermesSwitch("cron", "KATA_HERMES_CRON"),
+  hermesSwitch("gateway", "KATA_HERMES_GATEWAY"),
+  hermesSwitch("kanban", "KATA_HERMES_KANBAN")
 ];
 var settingByName = (name) => SETTINGS.find((setting) => setting.name === name);
 var executableSettingOf = (host) => {

@@ -1,0 +1,15 @@
+name: hermes-capture
+version: "0.0.0"
+description: "Records every hook's kwargs as JSONL for the Kata plugin's test fixtures"
+provides_hooks:
+  - pre_llm_call
+  - pre_tool_call
+  - transform_tool_result
+  - post_tool_call
+  - subagent_start
+  - subagent_stop
+  - on_session_start
+  - on_session_end
+  - on_session_finalize
+  - on_session_reset
+  - post_compaction

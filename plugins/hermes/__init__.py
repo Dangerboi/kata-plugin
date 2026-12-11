@@ -1,0 +1,221 @@
+"""Kata tracking for Hermes: a thin pipe from Hermes's plugin hooks to the Kata sidecar (sidecar.mjs, run on Node).
+
+Every hook forwards its kwargs to the sidecar, which answers in Hermes's own return shape; all of Kata's logic lives there.
+``register`` does no I/O: ``hermes plugins validate`` calls it with a stub context. The sidecar starts on the first hook.
+"""
+import os
+import re
+import shutil
+import threading
+from pathlib import Path
+
+from .client import PLUGIN_DIR, Sidecar
+
+OFF_WORDS = {"0", "false", "off", "no"}
+# Large, or the conversation itself: the sidecar reads none of them.
+DROPPED = ("conversation_history", "middleware_trace", "tool_call_history")
+# Kata's MCP tools, as core/mcp.ts MCP_TOOL_PATTERN matches them.
+KATA_MCP = re.compile(r"(?:^|[^a-z0-9])kata_(claim|close|create|show|search|list|next|comment|notify)$", re.I)
+# A tool result the sidecar reads whole; for any other tool it needs only who ran it, for the inbox.
+FULL_RESULT = {"terminal", "delegate_task", "todo_list"}
+# `ctx.session_surface()` of a session on this machine; anything else is a messaging gateway's chat.
+LOCAL_SURFACES = {"", "cli", "tui", "desktop", "acp", "oneshot", "subagent"}
+# The settings the sidecar reads and reports in `/kata status`; `tracking` and `node` are decided here, and reported there.
+SETTINGS = ("tracking", "node", "executable", "debugFile", "cron", "gateway", "kanban")
+KATA_DESCRIPTION = "Show this session's Kata actor, inbox, refs and contract"
+NODE_MISSING = ("Node.js was not found: set plugins.entries.kata.settings.node to a Node 22+ executable, "
+                "or put node on PATH")
+
+
+def _off(value):
+    return isinstance(value, bool) and not value or isinstance(value, str) and value.strip().lower() in OFF_WORDS
+
+
+class Plugin:
+    def __init__(self, ctx):
+        self.ctx = ctx
+        self.sidecar = None
+        self.problem = None
+        self.told_problem = False
+        self._tracking = None
+        self._lock = threading.Lock()
+
+    def tracking(self):
+        if self._tracking is None:
+            value = os.environ.get("KATA_HERMES_TRACKING")
+            if value is None or not value.strip():
+                value = self.ctx.get_config("tracking")
+            self._tracking = not _off(value)
+        return self._tracking
+
+    def _node(self):
+        configured = self.ctx.get_config("node")
+        if configured:
+            return configured
+        try:
+            from hermes_constants import find_node_executable
+            found = find_node_executable("node")
+            if found:
+                return found
+        except Exception:
+            pass
+        return shutil.which("node")
+
+    def _argv(self, node):
+        return [node, str(PLUGIN_DIR / "sidecar.mjs")]
+
+    def _kata_hooks(self):
+        """Which of Kata's own Hermes hooks are installed and allowed to run: the contract, and attention (both its start and end)."""
+        try:
+            from agent.shell_hooks import allowlist_entry_for, iter_configured_hooks
+            from hermes_cli.config import load_config
+            try:
+                from agent.shell_hooks import _resolve_effective_accept
+            except ImportError:
+                def _resolve_effective_accept(cfg, accept):
+                    return False
+            cfg = load_config()
+            accepted = _resolve_effective_accept(cfg, False)
+            specs = iter_configured_hooks(cfg)
+
+            def runs(event, pattern):
+                return any(spec.event == event and re.search(pattern, spec.command or "")
+                           and (accepted or allowlist_entry_for(spec.event, spec.command)) for spec in specs)
+            return {
+                "contract": runs("pre_llm_call", r"agent-hook\s+contract\s+hermes\b"),
+                "attention": runs("on_session_start", r"attention-native\s+hermes\s+start")
+                and runs("on_session_finalize", r"attention-native\s+hermes\s+end"),
+            }
+        except Exception:
+            return {"contract": False, "attention": False}
+
+    def _client(self):
+        with self._lock:
+            if self.sidecar is None and self.problem is None:
+                node = self._node()
+                if not node:
+                    self.problem = NODE_MISSING
+                    return None
+                options = {key: value for key in SETTINGS if (value := self.ctx.get_config(key)) is not None}
+                data_dir = Path(self.ctx.state.data_dir)
+                data_dir.mkdir(parents=True, exist_ok=True)
+                hello = {"pid": os.getpid(), "dataDir": str(data_dir), "options": options, "kataHooks": self._kata_hooks()}
+                self.sidecar = Sidecar(self._argv(node), dict(os.environ), str(data_dir / "sidecar.log"), hello)
+            sidecar = self.sidecar
+        if sidecar is not None and sidecar.problem:
+            self.problem = sidecar.problem
+        return sidecar
+
+    def _extra(self, session):
+        cwd = ""
+        try:
+            cwd = self.ctx.session_cwd() or ""
+        except Exception:
+            pass
+        return {"cwd": cwd or os.getcwd(), "surface": self._surface(session), "oneshot": self._oneshot()}
+
+    def _oneshot(self):
+        try:
+            from agent.oneshot_footprint import is_single_query_session
+            return bool(is_single_query_session())
+        except Exception:
+            return False
+
+    def _surface(self, session):
+        if str(session or "").startswith("cron_"):
+            return "cron"
+        try:
+            from agent.delegation_context import owned_kanban_task
+            if owned_kanban_task():
+                return "kanban"
+        except Exception:
+            pass
+        try:
+            if (self.ctx.session_surface() or "") not in LOCAL_SURFACES:
+                return "gateway"
+        except Exception:
+            pass
+        return "local"
+
+    def forward(self, hook, kw, timeout, session=None):
+        if not self.tracking():
+            return None
+        client = self._client()
+        if client is None:
+            return None
+        data = {key: value for key, value in kw.items() if key not in DROPPED}
+        value = client.call(hook, data, self._extra(kw.get("session_id") if session is None else session), timeout)
+        if client.problem:
+            self.problem = client.problem
+        return value
+
+    # ---- hooks ----
+
+    def pre_llm_call(self, **kw):
+        if not self.tracking():
+            return None
+        value = self.forward("pre_llm_call", kw, 10)
+        if self.problem and not self.told_problem and not kw.get("parent_session_id"):
+            self.told_problem = True
+            return {"context": "Kata plugin is off in this Hermes process: " + self.problem}
+        return value
+
+    def transform_tool_result(self, **kw):
+        """The tool's result with what the sidecar adds to it (an inbox line, a plan); None leaves the result as it is."""
+        tool = str(kw.get("tool_name") or "")
+        result = kw.get("result")
+        # A result that is not text stays as it is (a string returned here would replace it), so nothing is added to it.
+        appends = isinstance(result, str)
+        if tool in FULL_RESULT or KATA_MCP.search(tool):
+            added = self.forward("transform_tool_result", {**kw, "appends": appends}, 10 if tool == "todo_list" else 2)
+        else:
+            brief = {key: kw.get(key) for key in ("session_id", "task_id", "tool_name")}
+            added = self.forward("transform_tool_result", {**brief, "appends": appends}, 2)
+        if not appends or not isinstance(added, str) or not added:
+            return None
+        return f"{result}\n\n{added}" if result else added
+
+    def on_session_end(self, **kw):
+        self.forward("on_session_end", kw, None)
+
+    def on_session_finalize(self, **kw):
+        self.forward("on_session_finalize", kw, 8)
+
+    def on_session_reset(self, **kw):
+        self.forward("on_session_reset", kw, 8, kw.get("old_session_id") or kw.get("session_id"))
+
+    def post_compaction(self, **kw):
+        self.forward("post_compaction", kw, None)
+
+    def subagent_start(self, **kw):
+        self.forward("subagent_start", kw, None, kw.get("parent_session_id"))
+
+    def subagent_stop(self, **kw):
+        self.forward("subagent_stop", kw, None, kw.get("parent_session_id"))
+
+    def command(self, raw_args="", **kw):
+        if not self.tracking():
+            return "Kata tracking is off (tracking setting)."
+        client = self._client()
+        if client is None or self.problem:
+            return self.problem
+        answer = client.call("command", {"args": raw_args or "", "session_id": kw.get("session_id")},
+                             self._extra(kw.get("session_id")), 10)
+        if client.problem:
+            self.problem = client.problem
+            return self.problem
+        return answer if isinstance(answer, str) else "Kata did not answer /kata in time."
+
+
+def register(ctx):
+    plugin = Plugin(ctx)
+    ctx.register_hook("pre_llm_call", plugin.pre_llm_call)
+    ctx.register_hook("transform_tool_result", plugin.transform_tool_result)
+    ctx.register_hook("on_session_end", plugin.on_session_end)
+    ctx.register_hook("on_session_finalize", plugin.on_session_finalize)
+    ctx.register_hook("on_session_reset", plugin.on_session_reset)
+    ctx.register_hook("post_compaction", plugin.post_compaction)
+    ctx.register_hook("subagent_start", plugin.subagent_start)
+    ctx.register_hook("subagent_stop", plugin.subagent_stop)
+    ctx.register_command("kata", plugin.command, description=KATA_DESCRIPTION, args_hint="status | inbox | refresh")
+    return plugin

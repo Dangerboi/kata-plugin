@@ -9,5 +9,6 @@ Each plugin keeps its own changelog and releases on its own tag:
 - Codex, `kata-codex`: [plugins/codex/CHANGELOG.md](plugins/codex/CHANGELOG.md), tags `codex-v<version>`
 - dsh, `kata-dsh`: [plugins/dsh/CHANGELOG.md](plugins/dsh/CHANGELOG.md), tags `dsh-v<version>`
 - Antigravity, `kata-antigravity`: [plugins/antigravity/CHANGELOG.md](plugins/antigravity/CHANGELOG.md), tags `antigravity-v<version>`
+- Hermes, `kata-hermes`: [plugins/hermes/CHANGELOG.md](plugins/hermes/CHANGELOG.md), tags `hermes-v<version>`
 
 Up to kata-plugin 1.12.0 this file held one changelog for every plugin, and pi and omp released together under `v<version>` tags. Each plugin's changelog now holds its own part of that history.
