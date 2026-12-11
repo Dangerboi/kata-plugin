@@ -12729,7 +12729,7 @@ function applyWrite(previous, args) {
   const items = previous.map((item) => ({ ...item }));
   for (const todo of todos) {
     if (!isRecord(todo))
-      return;
+      break;
     const id = text(todo.id);
     if (!id)
       continue;
@@ -12819,7 +12819,7 @@ function phasesOf2(items, titles) {
 }
 function renamesOf(previous, next) {
   const now = new Set(Object.values(next)), before = new Set(Object.values(previous));
-  return Object.entries(next).flatMap(([id, to]) => id !== "?" && previous[id] !== undefined && previous[id] !== to && !now.has(previous[id]) && !before.has(to) ? [{ id, from: previous[id], to }] : []);
+  return Object.entries(next).flatMap(([id, to]) => id !== "?" && Object.hasOwn(previous, id) && previous[id] !== to && !now.has(previous[id]) && !before.has(to) ? [{ id, from: previous[id], to }] : []);
 }
 function opsOf(previous, next) {
   const status = (phases) => new Map(phases.flatMap((phase) => phase.tasks.map((task) => [task.content, task.status])));

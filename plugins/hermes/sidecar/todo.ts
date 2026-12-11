@@ -85,8 +85,9 @@ export function applyWrite(previous: readonly HermesItem[], args: { todos?: unkn
 	}
 	const items = previous.map(item => ({ ...item }));
 	for (const todo of todos) {
-		// Hermes's merge fails on an element that is no object (it calls `.get` on it): the call is an error, which writes nothing here to check.
-		if (!isRecord(todo)) return undefined;
+		// Hermes's merge fails on an element that is no object (it calls `.get` on it): the call is an error, but the elements before it
+		// stay applied to its list, and the next result shows them.
+		if (!isRecord(todo)) break;
 		const id = text(todo.id);
 		if (!id) continue;
 		const current = items.find(item => item.id === id);
@@ -161,7 +162,7 @@ export function phasesOf(items: readonly HermesItem[], titles: Readonly<Record<s
 // list, or that another item held before, is no rename: the list was renumbered, and each title keeps its issue.
 export function renamesOf(previous: Readonly<Record<string, string>>, next: Readonly<Record<string, string>>): (NativeRename & { id: string })[] {
 	const now = new Set(Object.values(next)), before = new Set(Object.values(previous));
-	return Object.entries(next).flatMap(([id, to]) => id !== "?" && previous[id] !== undefined && previous[id] !== to && !now.has(previous[id]) && !before.has(to) ? [{ id, from: previous[id], to }] : []);
+	return Object.entries(next).flatMap(([id, to]) => id !== "?" && Object.hasOwn(previous, id) && previous[id] !== to && !now.has(previous[id]) && !before.has(to) ? [{ id, from: previous[id], to }] : []);
 }
 
 // The ops a write is, in the core's terms, for its refusal checks: `init` when a task of the earlier list is not a task of the new one

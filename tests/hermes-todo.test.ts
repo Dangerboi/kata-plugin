@@ -60,8 +60,10 @@ test("a title already taken by another item gets the id, and a renumbered list r
 	expect(applyWrite([], { todos: JSON.stringify({ id: "1", content: "Fix bug" }) })).toEqual([{ id: "?", content: "(invalid item)", status: "pending" }]);
 	// Ids and contents that name Object's own members are plain text.
 	expect(titlesOf([{ id: "constructor", content: "toString", status: "pending" }])).toEqual({ constructor: "toString" });
-	// A merge with an element that is no object is an error in Hermes: nothing to check.
-	expect(applyWrite([], { todos: ["x", { id: "1", content: "A" }], merge: true })).toBeUndefined();
+	// A merge with an element that is no object is an error in Hermes, which keeps what the elements before it changed.
+	expect(applyWrite([{ id: "1", content: "A", status: "pending" }], { todos: [{ id: "1", status: "completed" }, "x", { id: "2", content: "B" }], merge: true }))
+		.toEqual([{ id: "1", content: "A", status: "completed" }]);
+	expect(renamesOf({}, { constructor: "Item" })).toEqual([]);
 	// Any value Python counts as true merges.
 	expect(applyWrite([{ id: "1", content: "Kept", status: "pending" }], { todos: [{ id: "1", status: "completed" }], merge: 1 })).toEqual([{ id: "1", content: "Kept", status: "completed" }]);
 	// An object where Hermes wants a list is a one-item list, as Hermes's coercion makes it.
