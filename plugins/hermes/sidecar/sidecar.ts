@@ -30,8 +30,9 @@ type Data = Record<string, unknown>;
 // owed to the lead's next prompt. `compacted`: the lead's history was compressed, so the next prompt carries everything again.
 // `ended`: the session's last event was its end, so a second end (the CLI's `/new` finalizes, then resets) has nothing to do.
 type Saved = { version: 1; entries: SavedEntry[]; delegates: DelegateRecord[]; told: Record<string, string>; pending: string[]; reminders: number; surface: Surface; compacted: boolean; ended: boolean };
-// One per session id for the life of the process, so all of a session's events share one queue. A session that ended keeps its root;
-// the prompt that resumes it builds a new core in it (`core`, `log`, `records`, `started`, `noticed`), as a halted core cannot run again.
+// One per session id while the session has events, so all of them share one queue. An ended root leaves memory once nothing waits
+// behind its end; loaded again (its file says it ended), it has no core until the prompt that resumes the session builds one in it
+// (`core`, `log`, `records`, `started`, `noticed`), as a halted core cannot run again.
 // `cwd`: the folder of the lead's latest event (until one comes, of the event that loaded the root), where an end Hermes gives no
 // folder for (the drain at its exit) runs.
 // `oneshot`: this launch is a finite run (see Extra), so its exit ends the session.
@@ -66,10 +67,11 @@ export function createSidecar(init: Init) {
 	const rootFile = (id: string) => path.join(init.dataDir, fileName(id));
 	// Another Hermes process on this profile writes the same file: its routes are kept, this process's win.
 	const saveRoutes = () => { try { writeJson(routesFile, { ...readJson(routesFile), ...routes }); } catch (error) { debug(error); } };
-	function save(root: Root) {
+	// Whether the root's state reached its file.
+	function save(root: Root): boolean {
 		root.saved.entries = root.log.entries;
 		root.saved.delegates = [...root.records.values()];
-		try { writeJson(rootFile(root.id), root.saved); } catch (error) { debug(error); }
+		try { writeJson(rootFile(root.id), root.saved); return true; } catch (error) { debug(error); return false; }
 	}
 
 	const routeOf = (session: unknown, task?: unknown): Route => routes[str(session)] ?? routes[str(task)] ?? { root: str(session) };
@@ -89,7 +91,7 @@ export function createSidecar(init: Init) {
 		return root;
 	}
 
-	// The root's core, from what it saved: at its load, and again when a prompt resumes the session after its end.
+	// The root's core, from what it saved: when a live session's root loads, and when a prompt resumes an ended one.
 	function build(root: Root) {
 		// Copies: a halted core still finishing its end must not write into the records of the core that resumes the session.
 		const records = new Map(structuredClone(root.saved.delegates).map(record => [record.id, record]));
@@ -136,9 +138,10 @@ export function createSidecar(init: Init) {
 
 	// Runs `fn` after the root's earlier events, then saves the root. An event whose session has ended by its turn (before it came,
 	// or while it waited behind the end) does nothing; with `resume` (the lead's own prompt), it takes the session up again instead.
-	// An ended root with nothing queued behind leaves memory; its file says it ended, and the next event loads it from there.
+	// An ended root with nothing queued behind leaves memory once its file says it ended; the next event loads it from there.
 	function queued<T>(root: Root, fn: () => Promise<T>, resume = false): Promise<T | null> {
 		const run = async (): Promise<T | null> => {
+			let saved = false;
 			try {
 				if (root.saved.ended) {
 					if (!resume) return null;
@@ -146,9 +149,9 @@ export function createSidecar(init: Init) {
 					root.saved.ended = false;
 				}
 				try { return await fn(); }
-				finally { await root.log.flush(); save(root); }
+				finally { await root.log.flush(); saved = save(root); }
 			} finally {
-				if (root.saved.ended && root.queue === tail && roots.get(root.id) === root) roots.delete(root.id);
+				if (saved && root.saved.ended && root.queue === tail && roots.get(root.id) === root) roots.delete(root.id);
 			}
 		};
 		const result = root.queue.then(run, run);

@@ -12601,8 +12601,10 @@ function createSidecar(init) {
     root.saved.delegates = [...root.records.values()];
     try {
       writeJson(rootFile(root.id), root.saved);
+      return true;
     } catch (error) {
       debug(error);
+      return false;
     }
   }
   const routeOf = (session, task) => routes[str2(session)] ?? routes[str2(task)] ?? { root: str2(session) };
@@ -12662,6 +12664,7 @@ function createSidecar(init) {
   }
   function queued(root, fn, resume = false) {
     const run = async () => {
+      let saved = false;
       try {
         if (root.saved.ended) {
           if (!resume)
@@ -12673,10 +12676,10 @@ function createSidecar(init) {
           return await fn();
         } finally {
           await root.log.flush();
-          save(root);
+          saved = save(root);
         }
       } finally {
-        if (root.saved.ended && root.queue === tail && roots.get(root.id) === root)
+        if (saved && root.saved.ended && root.queue === tail && roots.get(root.id) === root)
           roots.delete(root.id);
       }
     };

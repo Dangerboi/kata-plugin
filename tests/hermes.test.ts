@@ -161,6 +161,13 @@ test("a child still running after its lead's session ended is left alone, and th
 	expect(await s.send("command", { session_id: l.id, args: "status" })).toBe("This session's Kata work has ended; its next prompt resumes it.");
 	expect(s.files()).toEqual(after);
 	expect(s.saved(after[0]).ended).toBe(true);
+	// The lead's prompt after its end (the ended root has left memory by then) resumes it.
+	const later = sidecar(), n = lead(later);
+	await n.prompt();
+	await n.finalize();
+	await n.prompt();
+	expect(await later.send("command", { session_id: n.id, args: "status" })).not.toContain("has ended");
+	expect(later.saved(later.files()[0]).ended).toBe(false);
 	// The lead's prompt queued behind its own end resumes it.
 	const ending = sidecar(), m = lead(ending);
 	await m.prompt();
