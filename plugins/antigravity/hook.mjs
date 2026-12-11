@@ -7262,6 +7262,7 @@ function buildCore(host, options, newSession, signals) {
   const configuredRef = () => options.explicitRef?.() ?? setting("KATA_REF");
   const autoStart = options.autoStart !== false && !options.native;
   const mirrorStamps = new Map;
+  const pendingRenames = new Map;
   const lists = createAppliedLists(platform);
   const seenIds = new Set;
   const flagged = new Set;
@@ -10364,7 +10365,7 @@ Marked completed in ${listName}; the ticket stays open while other items of it a
 `);
   };
   const todoNotice = async (ctx, phases, options = {}) => (await todoResult(ctx, phases, options)).notice;
-  async function mirrorList(job, ctx, phases) {
+  async function mirrorList(job, ctx, phases, renames = []) {
     const plainOpenRefs = () => new Set(state.plan.tasks.filter((t) => !t.ticket && OPEN.has(t.status)).map((t) => t.ref));
     const remember = (items, failed = new Set) => {
       const next = new Map, phaseOf = new Map;
@@ -10456,6 +10457,24 @@ Marked completed in ${listName}; the ticket stays open while other items of it a
     }
     const failed = new Set;
     await reopenResumedItems(job, failures);
+    for (const { from, to } of renames) {
+      const task = state.plan.tasks.find((t) => t.content === from && OPEN.has(t.status) && !t.ticket && leads(t));
+      if (!task || state.plan.local || state.plan.tasks.some((t) => t.content === to))
+        continue;
+      try {
+        await kata.run(job, ["edit", task.ref, "--title", to], state.plan.workspace);
+      } catch (error) {
+        debug(error);
+        continue;
+      }
+      task.content = to;
+      for (const memory of [state.native.prev, state.native.phase]) {
+        if (!memory.has(from))
+          continue;
+        memory.set(to, memory.get(from));
+        memory.delete(from);
+      }
+    }
     const steps = diffNativeList(state.plan.tasks, state.native.prev, items, leads, (ticket) => !!state.plan.parent && sameRef(ticket, state.plan.parent));
     for (const step of steps) {
       try {
@@ -10601,10 +10620,10 @@ Marked completed in ${listName}; the ticket stays open while other items of it a
     state.native.leaf = last.id;
     seenIds.add(last.id);
   }
-  async function mirrorPass(job, ctx, phases) {
+  async function mirrorPass(job, ctx, phases, renames) {
     let failures;
     try {
-      failures = await mirrorList(job, ctx, phases);
+      failures = await mirrorList(job, ctx, phases, renames);
     } catch (error) {
       failures = [failureOf(error)];
     } finally {
@@ -10615,15 +10634,19 @@ Marked completed in ${listName}; the ticket stays open while other items of it a
     return !failures.length;
   }
   const listApplied = (ctx, phases, ok, seq = lists.arrive()) => lists.applied(sessionIdOf(ctx) ?? "", listDigest(phases), ok, seq);
-  function mirror(ctx, phases) {
+  function mirror(ctx, phases, { renames = [] } = {}) {
     const session = sessionIdOf(ctx) ?? "", mine = (mirrorStamps.get(session) ?? 0) + 1, digest = listDigest(phases), seq = lists.arrive();
     mirrorStamps.set(session, mine);
+    if (renames.length)
+      pendingRenames.set(session, [...pendingRenames.get(session) ?? [], ...renames]);
     return serial(async (job) => {
       if (mine !== mirrorStamps.get(session)) {
         lists.skipped(session, digest);
         return false;
       }
-      const clean = await mirrorPass(job, ctx, phases);
+      const taken = pendingRenames.get(session) ?? [];
+      pendingRenames.delete(session);
+      const clean = await mirrorPass(job, ctx, phases, taken);
       if (mirrorStamps.get(session) === mine)
         mirrorStamps.delete(session);
       listApplied(ctx, phases, clean, seq);

@@ -1,19 +1,25 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createKataCore, type KataCore } from "./core/kata-core";
-import { recordStore, type DelegateRecord } from "./core/delegates";
+import { randomUUID } from "node:crypto";
+import { recordStore, teammateFor, type DelegateRecord } from "./core/delegates";
 import { entryLog, hostContext } from "./core/host-session";
 import type { HostContext, SavedEntry } from "./core/host-types";
-import { NO_JOB } from "./core/kata-cli";
+import { createKata, NO_JOB } from "./core/kata-cli";
+import { delegateWhere } from "./core/kata-toml";
+import { isRecord, itemTicket } from "./core/model";
+import type { NativePhase } from "./core/native-mirror";
 import { LIMITS } from "./core/limits";
-import { mcpVerb } from "./core/mcp";
+import { mcpDelegateInput, mcpVerb } from "./core/mcp";
 import { execKata, nodePlatform, spawnDetached } from "./core/node-host";
 import { debugTo, executableSettingOf, waitAtMost } from "./core/platform";
 import type { AttentionDecision } from "./core/attention";
 import { kataCommand, MAIN_ONLY, USAGE } from "./core/session-status";
-import { WORDING } from "./hermes-wording";
+import { closeCommand } from "./core/wording";
+import { todoRules, WORDING } from "./hermes-wording";
 import { EXECUTABLE_VARS, NAMESPACE, resolveSettings } from "./settings";
 import { PLUGIN_VERSION } from "./version";
+import { applyWrite, opsOf, phasesOf, renamesOf, resultList, targetsOf, titlesOf, type HermesList } from "./todo";
 
 // One sidecar serves one Hermes plugin instance (one profile home): every session of that Hermes process, lead or child. A lead session
 // is a root: it has a core of its own, and its children's events run on that core's delegate cores. Each root's events run one after
@@ -29,7 +35,8 @@ type Data = Record<string, unknown>;
 // `told`: each prompt section by `<session>:<section>`, as last given, so a section goes again only when it changed. `pending`: notices
 // owed to the lead's next prompt. `compacted`: the lead's history was compressed, so the next prompt carries everything again.
 // `ended`: the session's last event was its end, so a second end (the CLI's `/new` finalizes, then resets) has nothing to do.
-type Saved = { version: 1; entries: SavedEntry[]; delegates: DelegateRecord[]; told: Record<string, string>; pending: string[]; reminders: number; surface: Surface; compacted: boolean; ended: boolean };
+// `lists`: each todo_list as Hermes last returned it, the lead's under "lead" and a child's under its subagent id.
+type Saved = { version: 1; entries: SavedEntry[]; delegates: DelegateRecord[]; told: Record<string, string>; pending: string[]; reminders: number; surface: Surface; compacted: boolean; ended: boolean; lists: Record<string, HermesList> };
 // One per session id while the session has events, so all of them share one queue. An ended root leaves memory once nothing waits
 // behind its end; loaded again (its file says it ended), it has no core until the prompt that resumes the session builds one in it
 // (`core`, `log`, `records`, `started`, `noticed`), as a halted core cannot run again.
@@ -46,6 +53,8 @@ const PROMPT_BUDGET = 9_000;
 export const SIDECAR_LIMITS = { promptWaitMs: 9_000, drainMs: 5_000, shutdownMs: 10_000 };
 // A payload field as text: Hermes sends ids, names and results as strings; anything else reads as none.
 const str = (value: unknown) => typeof value === "string" ? value : "";
+const block = (message: string) => ({ action: "block", message });
+const EMPTY: HermesList = { items: [], revision: 0, titles: {} };
 const fileName = (id: string) => `${id.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 160) || "unknown"}.json`;
 
 export function createSidecar(init: Init) {
@@ -53,6 +62,9 @@ export function createSidecar(init: Init) {
 	const debug = debugTo(settings.debugFile, nodePlatform.appendFile);
 	mkdirSync(init.dataDir, { recursive: true });
 	const roots = new Map<string, Root>();
+	// A lead's delegate_task spawn between its pre_tool_call and its result, by root: the call's id and each task's text, which its
+	// children's starts take their items from. Memory only: a sidecar that starts again holds no reservation.
+	const spawns = new Map<string, { call: string; texts: string[] }>();
 	const routesFile = path.join(init.dataDir, "routes.json");
 	const routes: Record<string, Route> = readJson(routesFile) ?? {};
 
@@ -83,7 +95,7 @@ export function createSidecar(init: Init) {
 		const known = roots.get(id);
 		if (known) { known.oneshot = extra.oneshot === true; return known; }
 		const stored = readJson(rootFile(id));
-		const saved: Saved = { version: 1, entries: stored?.entries ?? [], delegates: stored?.delegates ?? [], told: stored?.told ?? {}, pending: stored?.pending ?? [], reminders: stored?.reminders ?? 0, surface: stored?.surface ?? extra.surface, compacted: stored?.compacted ?? false, ended: stored?.ended === true };
+		const saved: Saved = { version: 1, entries: stored?.entries ?? [], delegates: stored?.delegates ?? [], told: stored?.told ?? {}, pending: stored?.pending ?? [], reminders: stored?.reminders ?? 0, surface: stored?.surface ?? extra.surface, compacted: stored?.compacted ?? false, ended: stored?.ended === true, lists: stored?.lists ?? {} };
 		const root = { id, queue: Promise.resolve(), saved, cwd: extra.cwd, oneshot: extra.oneshot === true, stored: stored !== undefined } as Root;
 		// An ended session gets its core only if a prompt resumes it.
 		if (!saved.ended) build(root);
@@ -199,6 +211,7 @@ export function createSidecar(init: Init) {
 		const answer = given(fit([
 			...owed,
 			fresh(root, root.id, "contract", sections.contract),
+			fresh(root, root.id, "rules", sections.todoRules && todoRules()),
 			fresh(root, root.id, "inbox", sections.inbox),
 			fresh(root, root.id, "plan", sections.plan),
 			fresh(root, root.id, "notice", view),
@@ -211,9 +224,14 @@ export function createSidecar(init: Init) {
 
 	// A tool ran: the inbox line owed to this session (no Kata call), which the shim adds to the tool's result, and Kata commands
 	// the shell or Kata's MCP tools ran.
-	function toolResult(data: Data, extra: Extra): string | null {
+	function toolResult(data: Data, extra: Extra): Promise<unknown> | string | null {
 		const route = routeOf(data.session_id, data.task_id), root = roots.get(route.root);
 		if (!root || root.saved.ended) return null;
+		if (data.tool_name === "todo_list") return queued(root, () => todoResult(root, data, extra, route.child));
+		if (data.tool_name === "delegate_task" && !route.child) {
+			const spawn = spawns.get(root.id);
+			if (spawn) { root.core.delegates.release(spawn.call); spawns.delete(root.id); }
+		}
 		if (!route.child) root.cwd = extra.cwd;
 		const ctx = ctxOf(root, extra.cwd, route.child), core = route.child ? root.core.delegate(route.child) : root.core;
 		// `appends: false`: the shim cannot add text to this result (it is not text), so the inbox line waits for another.
@@ -227,10 +245,134 @@ export function createSidecar(init: Init) {
 			try { const parsed = JSON.parse(str(data.result)); output = parsed.output; exitCode = typeof parsed.exit_code === "number" ? parsed.exit_code : null; } catch { /* not JSON: no exit code */ }
 			event = { toolName: "bash", input: { command: args.command, cwd: args.workdir || extra.cwd }, content: output, details: { exitCode } };
 		} else if (mcpVerb(tool)) event = { toolName: tool, input: args, content: data.result };
-		if (event) queued(root, async () => {
+		// Any other tool is still work done in the turn, which a stop reminder waits for.
+		else event = { toolName: tool };
+		queued(root, async () => {
 			await (route.child ? root.core.delegate(route.child) : root.core).tools.result(ctxOf(root, extra.cwd, route.child), event);
 		}).catch(debug);
 		return notice ?? null;
+	}
+
+	// A todo_list result: the list Hermes keeps now goes to Kata (a title changed under its id renames its issue), and the result gets
+	// the plan and what the mirror did. A result no newer than the list last mirrored changes nothing.
+	async function todoResult(root: Root, data: Data, extra: Extra, child?: string): Promise<string | null> {
+		const { ctx, core } = await begin(root, extra.cwd, child);
+		const inbox = data.appends === false ? undefined : core.tools.inbox(ctx);
+		if (inbox) root.saved.told[`${child ?? root.id}:inbox`] = core.tools.delivered(ctx) ?? "";
+		const parsed = resultList(data.result), key = child ?? "lead", list = root.saved.lists[key] ?? EMPTY;
+		await core.tools.result(ctx, { toolName: "todo_list" });
+		// A read, or the same result again, changes nothing. A lower revision is Hermes's store starting over (a restored session): it is mirrored.
+		if (!parsed || (parsed.revision === list.revision && JSON.stringify(parsed.items) === JSON.stringify(list.items))) return inbox ?? null;
+		const titles = titlesOf(parsed.items, list.items, list.titles), phases = phasesOf(parsed.items, titles);
+		root.saved.lists[key] = { items: parsed.items, revision: parsed.revision, titles };
+		await core.todo.mirror(ctx, phases, { renames: renamesOf(list.titles, titles) });
+		// A child's result waits for its own pass; the lead's waits for the plan that pass leaves.
+		const { notice, plan } = await core.todo.result(ctx, phases, child ? { applies: true } : { plan: true });
+		// The result carries the plan: the next prompt need not.
+		if (plan) root.saved.told[`${root.id}:plan`] = plan;
+		return [notice, plan, inbox].filter(Boolean).join("\n\n") || null;
+	}
+
+	// Before a tool runs: the answer that blocks it or rewrites its arguments, or null to let it run.
+	async function preTool(root: Root, data: Data, extra: Extra, child?: string): Promise<unknown> {
+		const { ctx, core } = await begin(root, extra.cwd, child);
+		// A child running again after its stop (answered after a question) takes its record back.
+		if (child) await root.core.delegates.retryAssignment(child, NO_JOB);
+		const tool = str(data.tool_name), args = isRecord(data.args) ? data.args : {};
+		switch (tool) {
+			case "todo_list": return todoGate(root, ctx, core, args, child);
+			case "delegate_task": return child ? null : spawnGate(root, ctx, core, data, args);
+			case "terminal": {
+				const command = str(args.command);
+				if (!command) return null;
+				const cwd = str(args.workdir) || extra.cwd;
+				const refused = await core.tools.refGuard(ctx, { tool: "bash", input: { command, cwd } });
+				if (refused) return block(refused);
+				let routed: string;
+				if (!child) routed = core.shell.withTranscript(command, { env: nodePlatform.env, agent: NAMESPACE, id: root.id });
+				else {
+					const binding = core.delegates.assignment(ctx)?.binding;
+					try {
+						const where = binding ? await delegateWhere(nodePlatform, core.shell, command, cwd, binding.workspace) : undefined;
+						const pinned = await core.delegates.pinnedEnv(command, cwd, binding?.parent);
+						routed = core.shell.delegate(command, teammateOf(root, child), binding, { env: nodePlatform.env, agent: NAMESPACE, id: child }, pinned, where);
+					} catch (error) { return block(error instanceof Error ? error.message : String(error)); }
+				}
+				routed = core.shell.useExecutable(routed);
+				return routed === command ? null : { action: "modify", args: { command: routed } };
+			}
+			case "write_file": {
+				const refused = await core.tools.refGuard(ctx, { tool: "write", input: { path: args.path, content: args.content } });
+				return refused ? block(refused) : null;
+			}
+			case "patch": {
+				const refused = await core.tools.refGuard(ctx, { tool: "edit", input: { path: args.path, edits: [{ oldText: args.old_string, newText: args.new_string }] } });
+				return refused ? block(refused) : null;
+			}
+			default: {
+				// A child's Kata MCP call goes under its teammate.
+				if (!child || !mcpVerb(tool)) return null;
+				const input = mcpDelegateInput(tool, args, teammateOf(root, child));
+				return input ? { action: "modify", args: { teammate: input.teammate } } : null;
+			}
+		}
+	}
+
+	const teammateOf = (root: Root, child: string) => root.records.get(child)?.teammate ?? teammateFor(child, root.id);
+
+	// A todo_list write, checked as the core checks a native list: the ops it makes, refused by Kata's rules. A title changed under its id
+	// is checked under the title Kata still has, as the mirror renames the issue before it compares the lists.
+	async function todoGate(root: Root, ctx: HostContext, core: KataCore, args: Record<string, unknown>, child?: string): Promise<unknown> {
+		const list = root.saved.lists[child ?? "lead"] ?? EMPTY;
+		const next = applyWrite(list.items, args);
+		if (!next) return null;
+		const titles = titlesOf(next, list.items, list.titles);
+		for (const id of Object.keys(titles)) if (id !== "?" && list.titles[id] !== undefined) titles[id] = list.titles[id];
+		const previous = phasesOf(list.items, list.titles), upcoming = phasesOf(next, titles);
+		const held = new Set(previous.flatMap(phase => phase.tasks.map(task => task.content)));
+		const unheld = upcoming.flatMap(phase => phase.tasks).find(task => task.status === "completed" && !held.has(task.content));
+		if (unheld) return block(`Add "${unheld.content}" as pending first, then close its issue with kata close before marking it completed.`);
+		for (const op of opsOf(previous, upcoming, args.merge !== true)) {
+			const refusal = child
+				? await core.todo.guard(ctx, op === "init" ? { op, list: upcoming.map(phase => ({ phase: phase.name, items: phase.tasks.map(task => task.content) })) } : { op, task: targetsOf(previous, upcoming, op) })
+				: await core.todo.applyRefusal(ctx, { op, previous, next: upcoming });
+			if (refusal) return block(refusal);
+		}
+		const open = child ? undefined : await openTicket(root, ctx, previous, upcoming);
+		return open ? block(open) : null;
+	}
+
+	// todo_list has no evidence-bearing op: the last item of a ticket is completed only once the ticket is closed in Kata. A read that does
+	// not answer in time refuses nothing.
+	async function openTicket(root: Root, ctx: HostContext, previous: NativePhase[], next: NativePhase[]): Promise<string | undefined> {
+		const before = new Map(previous.flatMap(phase => phase.tasks.map(task => [task.content, task.status] as const)));
+		const items = next.flatMap(phase => phase.tasks);
+		const tickets = new Set(items.filter(item => item.status === "completed" && before.has(item.content) && before.get(item.content) !== "completed").map(item => itemTicket(item.content)?.ref).filter((ref): ref is string => !!ref));
+		if (!tickets.size) return undefined;
+		const kata = createKata({ path, exec: (file, args, options) => execKata(file, args, { cwd: options.cwd, timeout: options.timeout, env: options.env, input: options.input }), executable: settings.executable, teammate: () => undefined, ctx: () => ctx, session: () => root.id, debug });
+		for (const ref of tickets) {
+			if (items.some(item => item.status !== "completed" && item.status !== "abandoned" && itemTicket(item.content)?.ref === ref)) continue;
+			const shown = await kata.show(NO_JOB, ref, ctx.cwd, { timeout: LIMITS.antigravityShowMs }).catch(() => undefined);
+			if (shown?.issue.status === "open") return `The last open item of ticket ${ref} cannot be completed while the ticket is open. Close it first: ${closeCommand(ref)}.`;
+		}
+		return undefined;
+	}
+
+	// A lead's delegate_task spawn: refused when core refuses it (a task another session holds), else its tasks are reserved for its
+	// children until the call's result.
+	async function spawnGate(root: Root, ctx: HostContext, core: KataCore, data: Data, args: Record<string, unknown>): Promise<unknown> {
+		if ((str(args.action) || "spawn") !== "spawn") return null;
+		const part = (task: unknown) => isRecord(task) ? [str(task.goal), str(task.context)].filter(Boolean).join("\n\n") : "";
+		const texts = Array.isArray(args.tasks) ? args.tasks.map(part) : [part(args)];
+		if (!texts.some(Boolean)) return null;
+		await core.tools.call(ctx, { startsChild: true });
+		const prior = spawns.get(root.id);
+		if (prior) { core.delegates.release(prior.call); spawns.delete(root.id); }
+		const call = str(data.tool_call_id) || randomUUID();
+		const refusal = await core.delegates.reserve(texts, call, NO_JOB);
+		if (refusal) return block(refusal);
+		spawns.set(root.id, { call, texts });
+		return null;
 	}
 
 	async function turnEnd(root: Root, data: Data, extra: Extra) {
@@ -260,9 +402,10 @@ export function createSidecar(init: Init) {
 		const root = rootOf(rootId, extra);
 		return queued(root, async () => {
 			if (root.records.has(id)) return;
-			// Hermes names a child by its subagent id, `sa-<task index>-<hex>`.
+			// Hermes names a child by its subagent id, `sa-<task index>-<hex>`. A lead's spawn reserved its tasks; a child's own children run untracked.
 			const index = Number(/^sa-(\d+)-/.exec(id)?.[1] ?? 0);
-			await root.core.delegates.start({ id, sessionId: str(data.child_session_id), leadSessionId: root.id, text: str(data.child_goal), index, untracked: true }, NO_JOB);
+			const spawn = data.parent_subagent_id ? undefined : spawns.get(root.id);
+			await root.core.delegates.start({ id, sessionId: str(data.child_session_id), leadSessionId: root.id, text: spawn?.texts[index] ?? str(data.child_goal), index, ...spawn ? { call: spawn.call } : { untracked: true } }, NO_JOB);
 		});
 	}
 
@@ -310,6 +453,12 @@ export function createSidecar(init: Init) {
 					return queued(root, () => prompt(root, extra, deadline, route.child), !route.child);
 				}
 				case "transform_tool_result": return toolResult(data, extra);
+				case "pre_tool_call": {
+					const route = routeOf(data.session_id, data.task_id);
+					if (ended(route.root)) return null;
+					const root = rootOf(route.root, extra);
+					return queued(root, () => preTool(root, data, extra, route.child));
+				}
 				case "on_session_end": {
 					const route = routeOf(data.session_id, data.task_id);
 					if (route.child || ended(route.root)) return null;

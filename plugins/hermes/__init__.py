@@ -18,6 +18,8 @@ DROPPED = ("conversation_history", "middleware_trace", "tool_call_history")
 KATA_MCP = re.compile(r"(?:^|[^a-z0-9])kata_(claim|close|create|show|search|list|next|comment|notify)$", re.I)
 # A tool result the sidecar reads whole; for any other tool it needs only who ran it, for the inbox.
 FULL_RESULT = {"terminal", "delegate_task", "todo_list"}
+# The tools the sidecar checks before they run; any other runs without asking it.
+CHECKED = {"todo_list", "delegate_task", "terminal", "write_file", "patch"}
 # `ctx.session_surface()` of a session on this machine; anything else is a messaging gateway's chat.
 LOCAL_SURFACES = {"", "cli", "tui", "desktop", "acp", "oneshot", "subagent"}
 # The settings the sidecar reads and reports in `/kata status`; `tracking` and `node` are decided here, and reported there.
@@ -160,6 +162,14 @@ class Plugin:
             return {"context": "Kata plugin is off in this Hermes process: " + self.problem}
         return value
 
+    def pre_tool_call(self, **kw):
+        """A block or an argument rewrite from the sidecar; None lets the tool run (Hermes blocks it only on a hook that fails)."""
+        tool = str(kw.get("tool_name") or "")
+        if tool not in CHECKED and not KATA_MCP.search(tool):
+            return None
+        answer = self.forward("pre_tool_call", kw, 15)
+        return answer if isinstance(answer, dict) and answer.get("action") in ("block", "modify") else None
+
     def transform_tool_result(self, **kw):
         """The tool's result with what the sidecar adds to it (an inbox line, a plan); None leaves the result as it is."""
         tool = str(kw.get("tool_name") or "")
@@ -210,6 +220,7 @@ class Plugin:
 def register(ctx):
     plugin = Plugin(ctx)
     ctx.register_hook("pre_llm_call", plugin.pre_llm_call)
+    ctx.register_hook("pre_tool_call", plugin.pre_tool_call)
     ctx.register_hook("transform_tool_result", plugin.transform_tool_result)
     ctx.register_hook("on_session_end", plugin.on_session_end)
     ctx.register_hook("on_session_finalize", plugin.on_session_finalize)

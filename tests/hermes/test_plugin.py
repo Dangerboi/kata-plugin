@@ -102,6 +102,25 @@ class PluginTest(unittest.TestCase):
         quiet, _ = self.started("echo")
         self.assertIsNone(quiet.hooks["transform_tool_result"](tool_name="read_file", result="file text", session_id="s1", task_id="s1"))
 
+    def test_only_checked_tools_reach_the_sidecar_before_they_run(self):
+        ctx, plugin = self.started("echo")
+        sent = []
+        real = kata.Sidecar.call
+
+        def spy(self, type_, data, extra, timeout):
+            sent.append(data.get("tool_name"))
+            return real(self, type_, data, extra, timeout)
+        kata.Sidecar.call = spy
+        try:
+            pre = ctx.hooks["pre_tool_call"]
+            self.assertIsNone(pre(tool_name="read_file", args={}, session_id="s1", task_id="s1"))
+            modify = {"action": "modify", "args": {"command": "x"}}
+            self.assertEqual(pre(tool_name="terminal", args={"command": "ls"}, session_id="s1", task_id="s1", reply=modify), modify)
+            self.assertIsNone(pre(tool_name="terminal", args={}, session_id="s1", task_id="s1", reply={"action": "other"}))
+        finally:
+            kata.Sidecar.call = real
+        self.assertEqual(sent, ["terminal", "terminal"])
+
     def test_kata_hooks(self):
         approved = []
         specs = []

@@ -5,6 +5,9 @@ import { OPEN, type Task } from "./model";
 export type NativeStatus = "pending" | "in_progress" | "completed" | "abandoned";
 export type NativePhase = { name: string; tasks: { content: string; status: NativeStatus }[] };
 export type NativeItem = { phase: string; content: string; status: NativeStatus };
+// A host whose items have ids of their own (Hermes's todo_list) reports an item whose title changed under the same id: the mirror renames
+// its issue instead of closing it and opening another.
+export type NativeRename = { from: string; to: string };
 // What the Kata plan must do to follow omp's list, in the order to do it: removals and settlements first (so two tasks are never
 // started at once), then new tasks, then starts.
 export type NativeStep =

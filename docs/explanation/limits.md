@@ -97,3 +97,9 @@ The limits above that name no host apply to the dsh plugin too. These are its ow
 - **No transcript on close — host API.** dsh has no transcript reader in Kata, so a close records no agent session.
 - **Resume through dsh's storage domain — by design.** State lives in the `kata_dsh` domain (table `leads`). A record the plugin cannot read is skipped, left in storage and counted at start; its session starts a new plan.
 - **The version range stops below every 0.3.0 release — host API.** dsh is alpha and a new minor may break the plugin API, so `engines.dsh` is `>=0.2.3-alpha.3 <0.3.0-0` (the `-0` also keeps out 0.3.0's alphas and release candidates, which dsh's check counts as below 0.3.0) and widens only after a retest ([install](../how-to/install.md#dsh)).
+
+## Hermes
+
+The limits above that name no host apply to the Hermes plugin too. These are its own.
+
+- **Repeated content and renames — by design.** Kata's mirror keys a plan task by its title, and Hermes's `todo_list` keys an item by its id. An item whose content an earlier item of the list already holds is titled `<content> (<id>)`, so each item has its own issue. An item whose content changes under the same id renames its issue (`kata edit --title`) instead of closing it and opening another; a rename Kata refuses, or one onto a title another task holds, closes and opens as before.

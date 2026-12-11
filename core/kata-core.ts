@@ -15,7 +15,7 @@ import { kataShell, movesActor, type KataCall } from "./shell";
 import { isShellTool, quote, quoteIfNeeded } from "./shell-lex";
 import { attachmentEvidence, delegateKeys, citedClose, CLAIM_EXPIRED, closedTaskStatus, digest, docbankSelector, doneCloseArgs, evidenceValue, hasLabel, isSessionAddress, heldBySession, hasAutoParentMark, heldMessage, isAutomaticParent, itemTicket, leadArchiveId, META, NEEDS_REVIEW, NO_PROOF_REASONS, nextRevision, OPEN, outputRefs, parkedPr, PLAN_LABEL, PROOF_MIN, proofMessage, proofProblem, reviewLabelArgs, SESSION_KEY, sessionParentKeys, shownEvidence, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, webUrl, WORKING, NAMELESS_PLAN_TITLE, delegateEntry, delegateLabel, delegatesTitle, ownWriteLanded, isRecord, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type Who } from "./model";
 import { FULL_ID_REF, hasRef, projectOf, qualify, QUALIFIED_REF_ONLY, qualifiedRef, qualifiedRefs, SHORT_ID_ONLY, sameRef } from "./refs";
-import { diffNativeList, lastOfTicket, nativeOpen, nativeTargets, type NativeItem, type NativePhase, type NativeStatus } from "./native-mirror";
+import { diffNativeList, lastOfTicket, nativeOpen, nativeTargets, type NativeItem, type NativePhase, type NativeRename, type NativeStatus } from "./native-mirror";
 import { createAttention, type AttentionDecision, type ParentStart } from "./attention";
 import { createAppliedLists, listDigest } from "./applied-lists";
 import { createPiChild } from "./pi-child";
@@ -613,6 +613,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 
 	const autoStart = options.autoStart !== false && !options.native;
 	const mirrorStamps = new Map<string, number>();
+	// Renames a host reported with a list, by session, until a mirror pass of that session runs.
+	const pendingRenames = new Map<string, NativeRename[]>();
 	// Per session, the newest list a mirror pass applied and its outcome: what a lead's todo result waits on (see `todoResult`).
 	const lists = createAppliedLists(platform);
 	// The ids of the entries this core has read: the branch at a bind, a reload or a mirror pass, and every `getEntries` id at a bind or a reload.
@@ -3508,7 +3510,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 
 	// One mirror pass: starts the plan from omp's list when there is none, then brings each plan task in line with it (see diffNativeList). One
 	// task's failure does not stop the others; each distinct failure is returned.
-	async function mirrorList(job: Job, ctx: HostContext, phases: NativePhase[]): Promise<MirrorFailure[]> {
+	async function mirrorList(job: Job, ctx: HostContext, phases: NativePhase[], renames: readonly NativeRename[] = []): Promise<MirrorFailure[]> {
 		const plainOpenRefs = () => new Set(state.plan.tasks.filter(t => !t.ticket && OPEN.has(t.status)).map(t => t.ref));
 		// The list just mirrored becomes `prev`, with each task's phase; a task whose step failed keeps its old entries, so the next mirror sees the change again.
 		const remember = (items: NativeItem[], failed: ReadonlySet<string> = new Set()) => {
@@ -3583,6 +3585,20 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		}
 		const failed = new Set<string>();
 		await reopenResumedItems(job, failures);
+		// An item the host renamed under its own id renames its issue, so the diff below sees one task, not a removal and an addition.
+		// Only an open plain task this session leads, to a title no task holds; a rename Kata refuses leaves the diff to drop and append.
+		for (const { from, to } of renames) {
+			const task = state.plan.tasks.find(t => t.content === from && OPEN.has(t.status) && !t.ticket && leads(t));
+			if (!task || state.plan.local || state.plan.tasks.some(t => t.content === to)) continue;
+			try { await kata.run(job, ["edit", task.ref, "--title", to], state.plan.workspace); }
+			catch (error) { debug(error); continue; }
+			task.content = to;
+			for (const memory of [state.native.prev, state.native.phase] as Map<string, unknown>[]) {
+				if (!memory.has(from)) continue;
+				memory.set(to, memory.get(from));
+				memory.delete(from);
+			}
+		}
 		const steps = diffNativeList(state.plan.tasks, state.native.prev, items, leads, ticket => !!state.plan.parent && sameRef(ticket, state.plan.parent));
 		for (const step of steps) {
 			try {
@@ -3715,9 +3731,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	}
 
 	// The state a mirror pass leaves behind: persisted, then what Kata refused reported. Never rejects on a mirror failure.
-	async function mirrorPass(job: Job, ctx: HostContext, phases: NativePhase[]): Promise<boolean> {
+	async function mirrorPass(job: Job, ctx: HostContext, phases: NativePhase[], renames?: readonly NativeRename[]): Promise<boolean> {
 		let failures: MirrorFailure[];
-		try { failures = await mirrorList(job, ctx, phases); }
+		try { failures = await mirrorList(job, ctx, phases, renames); }
 		catch (error) { failures = [failureOf(error)]; }
 		finally { if (persist(job)) ownSnapshotLanded(ctx); }
 		report(ctx, failures);
@@ -3729,12 +3745,16 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	// omp calls this after it saved its list, with the whole list. Newest wins: a mirror still queued when a newer one of the SAME session
 	// arrives does nothing, since the newer one carries everything; a list of a session left behind still lands. Never rejects. Resolves true
 	// only when this list's own pass ran and Kata took every step of it: a pass that never ran (a newer list took its place) or left a failure is false.
-	function mirror(ctx: HostContext, phases: NativePhase[]): Promise<boolean> {
+	// `renames`: titles the host changed under its own item ids (see NativeRename); they wait for the pass that runs, so a newer list keeps them.
+	function mirror(ctx: HostContext, phases: NativePhase[], { renames = [] }: { renames?: readonly NativeRename[] } = {}): Promise<boolean> {
 		const session = sid(ctx) ?? "", mine = (mirrorStamps.get(session) ?? 0) + 1, digest = listDigest(phases), seq = lists.arrive();
 		mirrorStamps.set(session, mine);
+		if (renames.length) pendingRenames.set(session, [...pendingRenames.get(session) ?? [], ...renames]);
 		return serial(async job => {
 			if (mine !== mirrorStamps.get(session)) { lists.skipped(session, digest); return false; }
-			const clean = await mirrorPass(job, ctx, phases);
+			const taken = pendingRenames.get(session) ?? [];
+			pendingRenames.delete(session);
+			const clean = await mirrorPass(job, ctx, phases, taken);
 			if (mirrorStamps.get(session) === mine) mirrorStamps.delete(session);
 			listApplied(ctx, phases, clean, seq);
 			return clean;
