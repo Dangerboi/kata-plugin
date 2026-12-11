@@ -1,0 +1,61 @@
+name: Hermes plugin
+
+# Runs the plugin in a real Hermes: the pinned release (scripts/hermes-lib.ts) against a scripted provider and a real Kata
+# (bun run smoke:hermes, with and without Kata's own hermes hooks), then checks the Git install layout in a fresh HERMES_HOME.
+# The unit tests run in the compatibility workflow.
+on:
+  pull_request:
+    paths: &paths
+      - core/**
+      - plugins/hermes/**
+      - scripts/*hermes*
+      - scripts/hermes-capture/**
+      - scripts/smoke-lib.ts
+      - scripts/smoke-provider.ts
+      - scripts/smoke-opencode-provider.ts
+      - package.json
+      - .github/actions/**
+      - .github/workflows/hermes.yml
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hermes-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  hermes:
+    name: hermes smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Install Bun and public Kata
+        uses: ./.github/actions/setup-kata
+        with:
+          bin: ${{ runner.temp }}/kata-bin
+          kata-version: "0.26.0"
+      - name: Install dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Smoke test against a real Hermes
+        run: bun run smoke:hermes
+      - name: Git install layout
+        # Hermes's install scan rates the plugin "caution" (it parses shell commands and starts a Node process), which asks for
+        # confirmation at a terminal; --force gives it here.
+        run: |
+          hermes=$(bun scripts/hermes-lib.ts)
+          home=$(mktemp -d "$RUNNER_TEMP/hermes.XXXXXX")
+          HERMES_HOME="$home" "$hermes" plugins install "file://$GITHUB_WORKSPACE#plugins/hermes" --enable --force
+          HERMES_HOME="$home" "$hermes" plugins list | grep -w kata

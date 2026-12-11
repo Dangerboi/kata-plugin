@@ -12840,6 +12840,7 @@ function targetsOf(previous, next, op) {
 }
 
 // sidecar/sidecar.ts
+var NO_HOOKS = { contract: false, attention: false };
 var PROMPT_BUDGET = 9000;
 var SIDECAR_LIMITS = { promptWaitMs: 9000, drainMs: 5000, shutdownMs: 1e4 };
 var str2 = (value) => typeof value === "string" ? value : "";
@@ -12912,7 +12913,7 @@ function createSidecar(init) {
     const missing = await capable(cwd);
     if (missing)
       return { read: missing };
-    return { harness: NAMESPACE, ...init.kataHooks.attention && !root.oneshot && root.saved.surface !== "cron" ? { hookOwnsRef: true } : {} };
+    return { harness: NAMESPACE, ...root.hooks.attention && !root.oneshot && root.saved.surface !== "cron" ? { hookOwnsRef: true } : {} };
   }
   const ended = (id) => roots.get(id)?.saved.ended ?? readJson(rootFile(id))?.ended === true;
   function rootOf(id, extra) {
@@ -12923,7 +12924,7 @@ function createSidecar(init) {
     }
     const stored = readJson(rootFile(id));
     const saved = { version: 1, entries: stored?.entries ?? [], delegates: stored?.delegates ?? [], told: stored?.told ?? {}, pending: stored?.pending ?? [], reminders: stored?.reminders ?? 0, surface: stored?.surface ?? extra.surface, compacted: stored?.compacted ?? false, ended: stored?.ended === true, lists: stored?.lists ?? {} };
-    const root = { id, queue: Promise.resolve(), saved, cwd: extra.cwd, oneshot: extra.oneshot === true, stored: stored !== undefined };
+    const root = { id, queue: Promise.resolve(), saved, cwd: extra.cwd, oneshot: extra.oneshot === true, stored: stored !== undefined, hooks: NO_HOOKS };
     if (!saved.ended)
       build(root);
     roots.set(id, root);
@@ -12958,8 +12959,20 @@ function createSidecar(init) {
     ctx.ui = { notify: (message) => void root.saved.pending.push(message) };
     return ctx;
   }
+  const workspaces = new Map;
+  const workspaceOf = (cwd) => workspaces.get(cwd) ?? workspaces.set(cwd, findKataToml(nodePlatform, cwd).then((found) => found?.folder, () => {
+    return;
+  })).get(cwd);
+  async function hooksFor(cwd) {
+    if (!init.kataHooks.contract && !init.kataHooks.attention)
+      return NO_HOOKS;
+    const [own, hooks] = await Promise.all([workspaceOf(cwd), init.hookCwd ? workspaceOf(init.hookCwd) : undefined]);
+    return own && own === hooks ? init.kataHooks : NO_HOOKS;
+  }
   async function begin(root, cwd, child) {
     const ctx = ctxOf(root, cwd, child), core = child ? root.core.delegate(child) : root.core;
+    if (!child)
+      root.hooks = await hooksFor(cwd);
     const key = child ?? root.id;
     if (!root.started.has(key)) {
       root.started.add(key);
@@ -13030,7 +13043,7 @@ function createSidecar(init) {
       return given(fit([fresh(root, child, "assignment", sections.assignment), fresh(root, child, "inbox", sections.inbox)]), deadline);
     }
     release(root);
-    const { sections } = await core.session.beforePrompt(ctx, { contract: !init.kataHooks.contract || root.saved.compacted, inbox: true });
+    const { sections } = await core.session.beforePrompt(ctx, { contract: !root.hooks.contract || root.saved.compacted, inbox: true });
     if (!root.noticed) {
       root.noticed = true;
       await core.session.startupNotice(ctx, {}).catch(debug);
@@ -13319,7 +13332,7 @@ function createSidecar(init) {
       const args = str2(data.args).trim();
       if (args === "refresh")
         return await core.session.refreshPlan(ctx) ? "Kata plan refreshed." : "Kata plan could not be refreshed.";
-      const text = await kataCommand(core.session, ctx, args, { attention: true, harness: NAMESPACE, context: !init.kataHooks.contract, plugin: PLUGIN_VERSION, host: "hermes" });
+      const text = await kataCommand(core.session, ctx, args, { attention: true, harness: NAMESPACE, context: !root.hooks.contract, plugin: PLUGIN_VERSION, host: "hermes" });
       return text === USAGE ? "Usage: /kata [status|inbox|refresh]" : text;
     });
     return answer ?? over;

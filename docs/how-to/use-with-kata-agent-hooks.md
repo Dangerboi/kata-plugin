@@ -7,7 +7,7 @@ generated: { by: codex/gpt-6, at: "2026-12-08T21:54:53Z" }
 
 # Use with Kata agent hooks
 
-Kata's hooks add the contract, the inbox and session attention, except on Claude Code, Codex and Antigravity, where the plugin supplies the inbox. This plugin adds the plan and delegate tracking (versions: see [compatibility](install.md#compatibility)). Which hosts need the hook:
+Kata's hooks add the contract, the inbox and session attention, except on Claude Code, Codex, Antigravity and Hermes, where the plugin supplies the inbox. This plugin adds the plan and delegate tracking (versions: see [compatibility](install.md#compatibility)). Which hosts need the hook:
 
 | Host | Hook | Command |
 | --- | --- | --- |
@@ -18,6 +18,7 @@ Kata's hooks add the contract, the inbox and session attention, except on Claude
 | Codex | Required for contract and session attention; the plugin supplies the inbox | `kata agent-hook install codex` |
 | dsh | None; the plugin supplies the contract and inbox and writes attention itself | |
 | Antigravity | Required (Kata 0.25.0 or later) for the contract and session attention; the inbox is the plugin's. Attention ends only through the Kata launcher's `EXIT` trap, and a resumed conversation starts attention only through the launcher too (the contract is already in the conversation); rerun the install after upgrading Kata | `kata agent-hook install antigravity` |
+| Hermes | Optional; without it the plugin supplies the contract and writes session attention. With it installed and approved, Kata supplies the contract and the attention of `KATA_REF` (in cron and one-shot runs the plugin still writes that attention); the inbox is the plugin's | `kata agent-hook install hermes`, then approve its hooks ([Hermes](#hermes)) |
 
 Run `/kata status` after the install to check it worked; Codex checks with the bundled [`scripts/status.ts`](../reference/codex.md#status), and Antigravity has no `/kata status`: run `kata agent-hook status antigravity --json` and look for `configured.contract: true`, or start a session and see whether the first plan step reports the hook missing. Where the plugin leaves the contract to Kata, its contract line carries the hook: `kata hook (user)` or `kata hook (project)` when the hook is installed, `attention only (user)` or `attention only (project)` followed by the fix when it is installed without the contract (`--contract=false`), `none — run kata agent-hook install <host>` when it is not, `unknown — <reason>` when Kata could not say. OpenCode and Codex always show it, oh-my-pi never does, and pi and Claude Code show it only while they leave the contract to Kata ([pi](../reference/pi.md), [Claude Code](../reference/claude-code.md#display)).
 
@@ -29,7 +30,7 @@ Where Kata's hook supplies the inbox and where the plugin does, the rules differ
 
 | | Kata's hook | This plugin |
 | --- | --- | --- |
-| Who writes the inbox section | OpenCode; pi under the native adapter | Codex; oh-my-pi; pi without the native adapter; Claude Code, with its `contract` option on or off (its live inbox, when on, keeps the section current); Antigravity |
+| Who writes the inbox section | OpenCode; pi under the native adapter | Codex; oh-my-pi; pi without the native adapter; Claude Code, with its `contract` option on or off (its live inbox, when on, keeps the section current); Antigravity; Hermes |
 | Addresses read | Any: whatever `KATA_INBOX_USER` names, a bare `<actor>` included | Only `<actor>/<name>`; a bare `<actor>` is a personal inbox and the session reads none |
 | Senders shown | Every request, whoever wrote it | Only requests whose `from` is the session's own actor |
 
@@ -100,3 +101,19 @@ kata agent-hook install antigravity
 Required, with Kata 0.25.0 or later: the plugin injects no contract. When the hook is missing, the lead's first plan step says so (`Kata's contract hook for Antigravity is missing: …`), once per conversation (a recheck shows it again only when its line differs from the last one shown, for example after Kata's hook state changed). Kata's hook supplies the contract and starts session attention; the plugin injects the plan, the inbox and a subagent's assignment through `PreInvocation`, and binds subagents to plan items, so nothing needs configuring on the plugin side. Session attention ends only through the Kata launcher's `EXIT` trap (`kata attention-hook end`), and SessionStart does not fire when a conversation is resumed with `--conversation`, so a resume starts attention only when agy is started through the launcher. Rerun `kata agent-hook install antigravity` after upgrading Kata. See the [Antigravity reference](../reference/antigravity.md) and the [install steps](install.md#antigravity).
 
 Do not add `--contract=false` here either: it installs attention only, the plugin supplies no contract in its place, and the first plan step then reports the hook missing as `attention only (user) — run kata agent-hook install antigravity`.
+
+## Hermes
+
+```sh
+kata agent-hook install hermes
+```
+
+Optional. Kata writes three shell hooks into the user's Hermes config (`~/.hermes/config.yaml`; `--config <file>` names another profile's): the contract on `pre_llm_call`, attention start on `on_session_start` and attention end on `on_session_finalize`. Hermes runs a shell hook only once it is approved: approve them when an interactive `hermes` asks (Hermes records the approval), or set `hooks_auto_accept: true` in the profile's `config.yaml`. The messaging gateway and cron cannot ask, so there an unapproved hook is skipped with a warning.
+
+The plugin reads, when its sidecar starts, which of those hooks are configured and approved, and fills in the rest:
+
+- **Contract.** With Kata's contract hook approved, the contract is Kata's; otherwise the plugin gives it. After a context compression the plugin gives it once either way, since the compressed history no longer holds it.
+- **Attention.** With both attention hooks approved, Kata writes the attention of `KATA_REF`, and the plugin writes it for any other ticket. In a cron run and a one-shot run (`hermes -z`) the plugin writes `KATA_REF`'s too: Kata's hook ends attention at `on_session_finalize`, which those runs never fire. Session attention needs Kata 0.25.0 or later.
+- **Inbox.** Always the plugin's.
+
+A hook installed or approved while Hermes runs counts from the next Hermes start. Kata reads its hooks' workspace from the folder Hermes was started in, so they count only for a session whose folder is in the same Kata project (the same `.kata.toml` folder); in any other folder the plugin supplies the contract and attention. `/kata status` shows who supplies the contract and who writes attention.

@@ -21,6 +21,7 @@
     "test": "bun tests/run.ts all",
     "smoke:omp": "bun scripts/vendor-core.ts --check && bun scripts/smoke-omp.ts",
     "smoke:opencode": "bun scripts/vendor-core.ts --check && bun scripts/smoke-opencode.ts",
+    "smoke:hermes": "bun scripts/vendor-core.ts --check && bun scripts/smoke-hermes.ts",
     "smoke:claude": "bun scripts/vendor-core.ts --check && bun scripts/smoke-claude.ts",
     "smoke:claude-failed": "bun scripts/vendor-core.ts --check && bun scripts/smoke-claude-failed.ts",
     "smoke:omp-attention": "bun scripts/vendor-core.ts --check && bun scripts/smoke-omp-attention.ts",
