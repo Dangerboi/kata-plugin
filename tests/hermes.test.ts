@@ -213,7 +213,8 @@ test("the sidecar process ends a one-shot run's session when Hermes closes its s
 	expect(JSON.parse(readFileSync(path.join(dataDir, `${id}.json`), "utf8")).ended).toBe(true);
 }, 30_000);
 
-test.skipIf(process.platform === "win32")("an end its root's file missed is written by the next event that reaches the root (a reset), or at the latest by the drain", async () => {
+// A read-only folder stops writes only for a user other than root, and not on Windows.
+test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("an end its root's file missed is written by the next event that reaches the root (a reset), or at the latest by the drain", async () => {
 	for (const next of ["event", "drain"] as const) {
 		const s = sidecar(), l = lead(s);
 		await l.prompt();
