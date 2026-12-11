@@ -202,7 +202,8 @@ jobs:
             echo "::notice::A release for $TAG exists; nothing to draft."
             exit 0
           fi
-          name=$(node -p "require('./plugins/$DIR/package.json').name")
+          # Releases are titled by the package name without its scope (kata-pi 3.8.0), as the earlier releases are.
+          name=$(node -p "require('./plugins/$DIR/package.json').name.replace(/^@[^/]+\//, '')")
           version=$(node -p "require('./plugins/$DIR/package.json').version")
           awk -v v="$version" -f .workflow/scripts/changelog-section.awk "plugins/$DIR/CHANGELOG.md" > "$RUNNER_TEMP/notes.md"
           if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then
