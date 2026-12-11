@@ -3735,11 +3735,17 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	}
 
 	// The state a mirror pass leaves behind: persisted, then what Kata refused reported. Never rejects on a mirror failure.
-	async function mirrorPass(job: Job, ctx: HostContext, phases: NativePhase[], renames?: NativeRename[]): Promise<boolean> {
+	// Every pass takes the renames waiting for the session (see `mirror`), and puts back the ones it did not settle.
+	async function mirrorPass(job: Job, ctx: HostContext, phases: NativePhase[]): Promise<boolean> {
+		const session = sid(ctx) ?? "", renames = pendingRenames.get(session) ?? [];
+		pendingRenames.delete(session);
 		let failures: MirrorFailure[];
 		try { failures = await mirrorList(job, ctx, phases, renames); }
 		catch (error) { failures = [failureOf(error)]; }
-		finally { if (persist(job)) ownSnapshotLanded(ctx); }
+		finally {
+			if (renames.length) pendingRenames.set(session, [...renames, ...pendingRenames.get(session) ?? []]);
+			if (persist(job)) ownSnapshotLanded(ctx);
+		}
 		report(ctx, failures);
 		return !failures.length;
 	}
@@ -3749,17 +3755,14 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	// omp calls this after it saved its list, with the whole list. Newest wins: a mirror still queued when a newer one of the SAME session
 	// arrives does nothing, since the newer one carries everything; a list of a session left behind still lands. Never rejects. Resolves true
 	// only when this list's own pass ran and Kata took every step of it: a pass that never ran (a newer list took its place) or left a failure is false.
-	// `renames`: titles the host changed under its own item ids (see NativeRename); they wait for the pass that runs, so a newer list keeps them.
+	// `renames`: titles the host changed under its own item ids (see NativeRename); they wait for the next pass of the session that runs, so a newer list keeps them.
 	function mirror(ctx: HostContext, phases: NativePhase[], { renames = [] }: { renames?: readonly NativeRename[] } = {}): Promise<boolean> {
 		const session = sid(ctx) ?? "", mine = (mirrorStamps.get(session) ?? 0) + 1, digest = listDigest(phases), seq = lists.arrive();
 		mirrorStamps.set(session, mine);
 		if (renames.length) pendingRenames.set(session, [...pendingRenames.get(session) ?? [], ...renames]);
 		return serial(async job => {
 			if (mine !== mirrorStamps.get(session)) { lists.skipped(session, digest); return false; }
-			const taken = pendingRenames.get(session) ?? [];
-			pendingRenames.delete(session);
-			const clean = await mirrorPass(job, ctx, phases, taken);
-			if (taken.length) pendingRenames.set(session, [...taken, ...pendingRenames.get(session) ?? []]);
+			const clean = await mirrorPass(job, ctx, phases);
 			if (mirrorStamps.get(session) === mine) mirrorStamps.delete(session);
 			listApplied(ctx, phases, clean, seq);
 			return clean;

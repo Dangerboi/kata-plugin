@@ -10623,13 +10623,17 @@ Marked completed in ${listName}; the ticket stays open while other items of it a
     state.native.leaf = last.id;
     seenIds.add(last.id);
   }
-  async function mirrorPass(job, ctx, phases, renames) {
+  async function mirrorPass(job, ctx, phases) {
+    const session = sessionIdOf(ctx) ?? "", renames = pendingRenames.get(session) ?? [];
+    pendingRenames.delete(session);
     let failures;
     try {
       failures = await mirrorList(job, ctx, phases, renames);
     } catch (error) {
       failures = [failureOf(error)];
     } finally {
+      if (renames.length)
+        pendingRenames.set(session, [...renames, ...pendingRenames.get(session) ?? []]);
       if (persist(job))
         ownSnapshotLanded(ctx);
     }
@@ -10647,11 +10651,7 @@ Marked completed in ${listName}; the ticket stays open while other items of it a
         lists.skipped(session, digest);
         return false;
       }
-      const taken = pendingRenames.get(session) ?? [];
-      pendingRenames.delete(session);
-      const clean = await mirrorPass(job, ctx, phases, taken);
-      if (taken.length)
-        pendingRenames.set(session, [...taken, ...pendingRenames.get(session) ?? []]);
+      const clean = await mirrorPass(job, ctx, phases);
       if (mirrorStamps.get(session) === mine)
         mirrorStamps.delete(session);
       listApplied(ctx, phases, clean, seq);

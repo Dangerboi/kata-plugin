@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createSidecar, SIDECAR_LIMITS, type Extra, type Init } from "../plugins/hermes/sidecar/sidecar";
 import { applyWrite, type HermesItem } from "../plugins/hermes/sidecar/todo";
@@ -517,4 +517,24 @@ test("a new item with a title a rename left behind gets an issue of its own", as
 	const tasks = await planOf(l.id);
 	expect(tasks).toHaveLength(2);
 	expect(new Set(tasks.map(t => t.short_id)).size).toBe(2);
+});
+
+test("a rename Kata could not be reached for is made by the next pass, the refusal check's own included", async () => {
+	// A kata whose title edits find it out of reach (exit 7) while the file `down` exists, and that is itself otherwise.
+	const dir = mkdtempSync(path.join(scratch, "flaky-")), flaky = path.join(dir, "kata");
+	writeFileSync(flaky, `#!/bin/sh\nfor a; do if [ "$a" = --title ] && [ -e "${dir}/down" ]; then exit 7; fi; done\nexec "${process.env.KATA_TEST_EXECUTABLE}" "$@"\n`);
+	chmodSync(flaky, 0o755);
+	const s = sidecar({ options: { executable: flaky } }), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Old title"], ["2", "Other step"]));
+	const old = refOf((await planOf(l.id)).find(t => t.title === "Old title"));
+	writeFileSync(path.join(dir, "down"), "");
+	await l.todo({ todos: [{ id: "1", content: "New title" }], merge: true });
+	expect((await show(old)).issue.title).toBe("Old title");
+	rmSync(path.join(dir, "down"));
+	// A start: its refusal check first mirrors the list it has not seen.
+	await l.todo({ todos: [{ id: "2", status: "in_progress" }], merge: true });
+	const shown = await show(old);
+	expect([shown.issue.title, shown.issue.status]).toEqual(["New title", "open"]);
+	expect(await planOf(l.id)).toHaveLength(2);
 });

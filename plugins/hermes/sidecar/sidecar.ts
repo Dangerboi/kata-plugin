@@ -268,11 +268,12 @@ export function createSidecar(init: Init) {
 		if (parsed && !(parsed.revision === list.revision && JSON.stringify(parsed.items) === JSON.stringify(list.items))) {
 			const titles = titlesOf(parsed.items, list.items, list.titles, list.retired), phases = phasesOf(parsed.items, titles);
 			const renames = renamesOf(list.titles, titles);
-			root.saved.lists[key] = { items: parsed.items, revision: parsed.revision, titles, retired: [...list.retired ?? [], ...renames.map(rename => rename.from)] };
+			root.saved.lists[key] = { items: parsed.items, revision: parsed.revision, titles, retired: { ...list.retired, ...Object.fromEntries(renames.map(rename => [rename.from, rename.id])) } };
 			await core.todo.mirror(ctx, phases, { renames });
 			// A child's result waits for its own pass; the lead's waits for the plan that pass leaves.
 			const { notice, plan } = await core.todo.result(ctx, phases, child ? { applies: true } : { plan: true });
-			if (Date.now() > deadline) return null;
+			// Too late for this result: what the mirror did is owed to the lead's next prompt (a child's lines are its own, and are told again by its next result).
+			if (Date.now() > deadline) { if (notice && !child) root.saved.pending.push(notice); return null; }
 			// The result carries the plan: the next prompt need not.
 			if (plan) root.saved.told[`${root.id}:plan`] = plan;
 			added = [notice, plan].filter((part): part is string => !!part);
@@ -348,6 +349,9 @@ export function createSidecar(init: Init) {
 		const titles = titlesOf(next, list.items, list.titles, list.retired);
 		for (const { from, to } of renamesOf(list.titles, titles)) for (const id of Object.keys(titles)) if (titles[id] === to) titles[id] = from;
 		const previous = phasesOf(list.items, list.titles), upcoming = phasesOf(next, titles);
+		// An open item that gets subtasks would become a heading, and its issue would close.
+		const headed = next.find(item => item.status !== "completed" && item.status !== "cancelled" && next.some(other => other.parent === item.id) && !list.items.some(other => other.parent === item.id) && list.items.some(old => old.id === item.id));
+		if (headed) return block(`"${list.titles[headed.id] ?? headed.content}" is an open task: an item other items name as parent is a phase heading, and its issue would close. Put the subtasks under a new heading item, or complete or cancel it first.`);
 		const held = new Set(previous.flatMap(phase => phase.tasks.map(task => task.content)));
 		const unheld = upcoming.flatMap(phase => phase.tasks).find(task => task.status === "completed" && !held.has(task.content));
 		if (unheld) return block(`Add "${unheld.content}" as pending first, then close its issue with kata close before marking it completed.`);
@@ -424,12 +428,12 @@ export function createSidecar(init: Init) {
 		routes[str(data.child_session_id)] = routes[id] = { root: rootId, child: id };
 		saveRoutes();
 		const root = rootOf(rootId, extra);
-		// The spawn as it stands when Hermes starts the child, before its call's result (a background call returns at once) releases it.
-		const spawn = data.parent_subagent_id ? undefined : spawns.get(root.id);
 		return queued(root, async () => {
 			if (root.records.has(id)) return;
 			// Hermes names a child by its subagent id, `sa-<task index>-<hex>`. A lead's spawn reserved its tasks; a child's own children run untracked.
+			// Read here, in the queue: the spawn's check came before this start and its call's result, which releases it, after.
 			const index = Number(/^sa-(\d+)-/.exec(id)?.[1] ?? 0);
+			const spawn = data.parent_subagent_id ? undefined : spawns.get(root.id);
 			await root.core.delegates.start({ id, sessionId: str(data.child_session_id), leadSessionId: root.id, text: spawn?.texts[index] ?? str(data.child_goal), index, ...spawn ? { call: spawn.call } : { untracked: true } }, NO_JOB);
 		});
 	}

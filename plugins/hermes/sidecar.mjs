@@ -10838,13 +10838,17 @@ Marked completed in ${listName}; the ticket stays open while other items of it a
     state.native.leaf = last.id;
     seenIds.add(last.id);
   }
-  async function mirrorPass(job, ctx, phases, renames) {
+  async function mirrorPass(job, ctx, phases) {
+    const session = sessionIdOf(ctx) ?? "", renames = pendingRenames.get(session) ?? [];
+    pendingRenames.delete(session);
     let failures;
     try {
       failures = await mirrorList(job, ctx, phases, renames);
     } catch (error) {
       failures = [failureOf(error)];
     } finally {
+      if (renames.length)
+        pendingRenames.set(session, [...renames, ...pendingRenames.get(session) ?? []]);
       if (persist(job))
         ownSnapshotLanded(ctx);
     }
@@ -10862,11 +10866,7 @@ Marked completed in ${listName}; the ticket stays open while other items of it a
         lists.skipped(session, digest);
         return false;
       }
-      const taken = pendingRenames.get(session) ?? [];
-      pendingRenames.delete(session);
-      const clean = await mirrorPass(job, ctx, phases, taken);
-      if (taken.length)
-        pendingRenames.set(session, [...taken, ...pendingRenames.get(session) ?? []]);
+      const clean = await mirrorPass(job, ctx, phases);
       if (mirrorStamps.get(session) === mine)
         mirrorStamps.delete(session);
       listApplied(ctx, phases, clean, seq);
@@ -12611,7 +12611,7 @@ var WORDING = {
   }
 };
 var todoRules = () => [
-  "Your todo_list is mirrored into Kata: each item that no other item names as its parent is a Kata issue under one parent issue; an item other items name as parent is a phase heading, not an issue.",
+  "Your todo_list is mirrored into Kata: each item that no other item names as its parent is a Kata issue under one parent issue; an item other items name as parent is a phase heading, not an issue, so give subtasks to a heading item, never to an open task.",
   `- Close before done: run ${closeCommand("<ref>")}, then mark its item completed (refused while the task is open in Kata). A subagent closes the task you delegated to it, even though delegate_task says children cannot close tracked work. An item for a ticket starts with \`<project>#<id>: <action>\` (a bare id is plain text) and is different: mark an earlier item completed once its work is done here; the ticket stays open, so close it the same way ${RULES.ticketClose}: close the ticket with evidence before marking its last item completed.`,
   `- ${RULES.openPr("leave the task and its issue open")}`,
   "- Mark an item cancelled to drop it: cancelled closes the issue as wontfix; a ticket item only gets a comment. Removing an item from the todo_list is refused while its issue is open.",
@@ -12646,6 +12646,10 @@ var PLUGIN_VERSION = "0.1.0";
 
 // sidecar/todo.ts
 var STATUSES = new Set(["pending", "in_progress", "completed", "cancelled"]);
+var MAX_ITEMS = 256;
+var MAX_CONTENT = 4000;
+var CUT = "… [truncated]";
+var capped = (content) => content.length > MAX_CONTENT ? content.slice(0, MAX_CONTENT - CUT.length) + CUT : content;
 var text = (value) => value === undefined || value === null ? "" : String(value).trim();
 var statusOf = (value) => {
   const status = text(value).toLowerCase();
@@ -12654,25 +12658,32 @@ var statusOf = (value) => {
 function validated(item) {
   if (!isRecord(item))
     return { id: "?", content: "(invalid item)", status: "pending" };
-  const id = text(item.id) || "?", content = text(item.content);
+  const id = text(item.id) || "?", content = capped(text(item.content));
   if (!content)
     return;
   const parent = text(item.parent);
   return { id, content, status: statusOf(item.status), ...parent && parent !== id ? { parent } : {} };
 }
-function coerced(value, kind) {
-  if (typeof value !== "string")
-    return value;
-  if (kind === "boolean")
-    return { true: true, false: false }[value.trim().toLowerCase()] ?? value;
+var json = (value) => {
   try {
-    const parsed = JSON.parse(value);
-    return Array.isArray(parsed) ? parsed : value;
+    return JSON.parse(value);
   } catch {
-    return value;
+    return;
   }
+};
+function coerced(value, kind) {
+  if (kind === "boolean")
+    return typeof value === "string" ? { true: true, false: false }[value.trim().toLowerCase()] ?? value : value;
+  if (value === undefined || value === null)
+    return value;
+  const list = Array.isArray(value) ? value : typeof value === "string" && Array.isArray(json(value)) ? json(value) : [value];
+  return list.map((element) => {
+    const parsed = typeof element === "string" ? json(element) : undefined;
+    return isRecord(parsed) ? parsed : element;
+  });
 }
-function settled(items) {
+function settled(list) {
+  const items = ordered(list).slice(0, MAX_ITEMS);
   const byId = new Map(items.map((item) => [item.id, item]));
   for (const item of items)
     if (item.parent && !byId.has(item.parent))
@@ -12689,6 +12700,9 @@ function settled(items) {
       walked.set(node.id, node);
     }
   }
+  return items;
+}
+function ordered(items) {
   const active = items.findIndex((item) => item.status === "in_progress"), pending = items.findIndex((item) => item.status === "pending");
   if (items.some((item) => item.parent) || active < 0 || pending < 0 || pending > active)
     return items;
@@ -12725,7 +12739,7 @@ function applyWrite(previous, args) {
     }
     const fields = todo;
     if (text(fields.content))
-      current.content = text(fields.content);
+      current.content = capped(text(fields.content));
     if (STATUSES.has(text(fields.status).toLowerCase()))
       current.status = statusOf(fields.status);
     if ("parent" in fields) {
@@ -12753,12 +12767,13 @@ function resultList(result) {
   });
   return { items, revision: typeof parsed.revision === "number" ? parsed.revision : 0 };
 }
-function titlesOf(items, previous = [], previousTitles = {}, retired = []) {
-  const titles = {}, taken = new Set(retired);
+function titlesOf(items, previous = [], previousTitles = {}, retired = {}) {
+  const titles = {}, taken = new Set;
+  const free = (title, id) => !taken.has(title) && (retired[title] ?? id) === id;
   const before = new Map(previous.map((item) => [item.id, item.content]));
   for (const item of items) {
     const kept = before.get(item.id) === item.content ? previousTitles[item.id] : undefined;
-    if (kept && !taken.has(kept)) {
+    if (kept && free(kept, item.id)) {
       titles[item.id] = kept;
       taken.add(kept);
     }
@@ -12767,7 +12782,7 @@ function titlesOf(items, previous = [], previousTitles = {}, retired = []) {
     if (titles[item.id])
       continue;
     let title = item.content;
-    for (let n = 1;taken.has(title); n++)
+    for (let n = 1;!free(title, item.id); n++)
       title = `${item.content} (${item.id}${n > 1 ? ` ${n}` : ""})`;
     titles[item.id] = title;
     taken.add(title);
@@ -12800,7 +12815,7 @@ function phasesOf2(items, titles) {
 }
 function renamesOf(previous, next) {
   const now = new Set(Object.values(next)), before = new Set(Object.values(previous));
-  return Object.entries(next).flatMap(([id, to]) => id !== "?" && previous[id] !== undefined && previous[id] !== to && !now.has(previous[id]) && !before.has(to) ? [{ from: previous[id], to }] : []);
+  return Object.entries(next).flatMap(([id, to]) => id !== "?" && previous[id] !== undefined && previous[id] !== to && !now.has(previous[id]) && !before.has(to) ? [{ id, from: previous[id], to }] : []);
 }
 function opsOf(previous, next) {
   const status = (phases) => new Map(phases.flatMap((phase) => phase.tasks.map((task) => [task.content, task.status])));
@@ -13052,11 +13067,14 @@ function createSidecar(init) {
     if (parsed && !(parsed.revision === list.revision && JSON.stringify(parsed.items) === JSON.stringify(list.items))) {
       const titles = titlesOf(parsed.items, list.items, list.titles, list.retired), phases = phasesOf2(parsed.items, titles);
       const renames = renamesOf(list.titles, titles);
-      root.saved.lists[key] = { items: parsed.items, revision: parsed.revision, titles, retired: [...list.retired ?? [], ...renames.map((rename) => rename.from)] };
+      root.saved.lists[key] = { items: parsed.items, revision: parsed.revision, titles, retired: { ...list.retired, ...Object.fromEntries(renames.map((rename) => [rename.from, rename.id])) } };
       await core.todo.mirror(ctx, phases, { renames });
       const { notice, plan } = await core.todo.result(ctx, phases, child ? { applies: true } : { plan: true });
-      if (Date.now() > deadline)
+      if (Date.now() > deadline) {
+        if (notice && !child)
+          root.saved.pending.push(notice);
         return null;
+      }
       if (plan)
         root.saved.told[`${root.id}:plan`] = plan;
       added = [notice, plan].filter((part) => !!part);
@@ -13141,6 +13159,9 @@ function createSidecar(init) {
         if (titles[id] === to)
           titles[id] = from;
     const previous = phasesOf2(list.items, list.titles), upcoming = phasesOf2(next, titles);
+    const headed = next.find((item) => item.status !== "completed" && item.status !== "cancelled" && next.some((other) => other.parent === item.id) && !list.items.some((other) => other.parent === item.id) && list.items.some((old) => old.id === item.id));
+    if (headed)
+      return block(`"${list.titles[headed.id] ?? headed.content}" is an open task: an item other items name as parent is a phase heading, and its issue would close. Put the subtasks under a new heading item, or complete or cancel it first.`);
     const held = new Set(previous.flatMap((phase) => phase.tasks.map((task) => task.content)));
     const unheld = upcoming.flatMap((phase) => phase.tasks).find((task) => task.status === "completed" && !held.has(task.content));
     if (unheld)
@@ -13228,11 +13249,11 @@ function createSidecar(init) {
     routes[str2(data.child_session_id)] = routes[id] = { root: rootId, child: id };
     saveRoutes();
     const root = rootOf(rootId, extra);
-    const spawn = data.parent_subagent_id ? undefined : spawns.get(root.id);
     return queued(root, async () => {
       if (root.records.has(id))
         return;
       const index = Number(/^sa-(\d+)-/.exec(id)?.[1] ?? 0);
+      const spawn = data.parent_subagent_id ? undefined : spawns.get(root.id);
       await root.core.delegates.start({ id, sessionId: str2(data.child_session_id), leadSessionId: root.id, text: spawn?.texts[index] ?? str2(data.child_goal), index, ...spawn ? { call: spawn.call } : { untracked: true } }, NO_JOB);
     });
   }

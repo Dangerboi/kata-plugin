@@ -32,7 +32,7 @@ test("a heading is a phase, repeated content gets its id, cancelled is abandoned
 test("a title keeps to its id, a rename by id is one rename, and the ops a write makes", () => {
 	const merged = listAt(1), renamed = listAt(2);
 	const before = titlesOf(merged), after = titlesOf(renamed, merged, before);
-	expect(renamesOf(before, after)).toEqual([{ from: "Write the guide", to: "Write the user guide" }]);
+	expect(renamesOf(before, after)).toEqual([{ id: "2", from: "Write the guide", to: "Write the user guide" }]);
 	// The first of two items with one content keeps the bare title even when the second comes first later.
 	const swapped = [merged[3], merged[0], merged[1], merged[2]];
 	expect(titlesOf(swapped, merged, before)).toEqual(before);
@@ -53,5 +53,9 @@ test("a title already taken by another item gets the id, and a renumbered list r
 	const old = titlesOf(before);
 	expect(renamesOf(old, titlesOf(after, before, old))).toEqual([]);
 	// A title a rename left behind is not taken by a new item: Kata would hand it the renamed issue.
-	expect(titlesOf([{ id: "9", content: "First", status: "pending" }], [], {}, ["First"])).toEqual({ 9: "First (9)" });
+	expect(titlesOf([{ id: "9", content: "First", status: "pending" }], [], {}, { First: "1" })).toEqual({ 9: "First (9)" });
+	// The id that left it takes it back.
+	expect(titlesOf([{ id: "1", content: "First", status: "pending" }], [], {}, { First: "1" })).toEqual({ 1: "First" });
+	// An object where Hermes wants a list is a one-item list, as Hermes's coercion makes it.
+	expect(applyWrite([], { todos: { id: "3", content: "Lone" } })).toEqual([{ id: "3", content: "Lone", status: "pending" }]);
 });
