@@ -734,13 +734,16 @@ test("an ended session untouched for a week, or any session for a month, leaves 
 		"young-off-child": { root: "off-lead-2", child: "sa-0-e", at: now },
 		"unstamped-off-child": { root: "off-lead-3", child: "sa-0-f" },
 	}));
-	// Changes appended since the last sweep, the last line cut short by a crash.
-	writeFileSync(path.join(dataDir, "routes.jsonl"), `${JSON.stringify({ "sa-0-a": { root: "old-ended", child: "sa-0-a" } })}\n${JSON.stringify({ "child-of-new": { root: "new-ended", child: "sa-0-b" } })}\n{"cut`);
+	// Changes appended since the last sweep, one cut short by a crash before the next.
+	writeFileSync(path.join(dataDir, "routes.jsonl"), `\n${JSON.stringify({ "sa-0-a": { root: "old-ended", child: "sa-0-a" } })}\n{"cut\n${JSON.stringify({ "child-of-new": { root: "new-ended", child: "sa-0-b" } })}`);
+	// The log a sweep moved aside and died before folding.
+	writeFileSync(path.join(dataDir, "routes.jsonl.4242.fold"), `\n${JSON.stringify({ "child-from-fold": { root: "new-ended", child: "sa-0-h" } })}`);
 	const s = sidecar({}, dataDir);
 	expect(await poll(async () => s.files(), files => files.length === 2, 5_000)).toEqual(["new-ended.json", "old-live.json"]);
+	expect(await poll(async () => readdirSync(dataDir).some(name => name.endsWith(".fold")), left => !left, 5_000)).toBe(false);
 	expect(await poll(async () => readdirSync(dataDir).includes("routes.jsonl"), gone => !gone, 5_000)).toBe(false);
 	const routes = JSON.parse(readFileSync(path.join(dataDir, "routes.json"), "utf8"));
-	expect(Object.keys(routes).sort()).toEqual(["child-of-live", "child-of-new", "unstamped-off-child", "young-off-child"]);
+	expect(Object.keys(routes).sort()).toEqual(["child-from-fold", "child-of-live", "child-of-new", "unstamped-off-child", "young-off-child"]);
 	// A route saved without a time now carries one, and ages from it.
 	expect(typeof routes["unstamped-off-child"].at).toBe("number");
 	await s.drain();

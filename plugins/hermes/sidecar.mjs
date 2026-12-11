@@ -2,7 +2,7 @@
 import { createInterface } from "node:readline";
 
 // sidecar/sidecar.ts
-import { appendFileSync as appendFileSync2, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync as appendFileSync2, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { readdir, readFile as readFile2, stat as stat2 } from "node:fs/promises";
 import path2 from "node:path";
 
@@ -12856,7 +12856,15 @@ function createSidecar(init) {
   const roots = new Map;
   const spawns = new Map;
   const routesFile = path2.join(init.dataDir, "routes.json"), routesLog = path2.join(init.dataDir, "routes.jsonl");
-  const routes = { ...readJson(routesFile), ...readLog(routesLog) };
+  const folds = () => {
+    try {
+      return readdirSync(init.dataDir).filter((name) => /^routes\.jsonl\..+\.fold$/.test(name)).map((name) => path2.join(init.dataDir, name));
+    } catch (error) {
+      debug(error);
+      return [];
+    }
+  };
+  const routes = Object.assign({ ...readJson(routesFile) }, ...folds().map(readLog), readLog(routesLog));
   let unstamped = false;
   for (const route of Object.values(routes))
     if (route.at === undefined) {
@@ -12898,8 +12906,8 @@ function createSidecar(init) {
   const rootFile = (id) => path2.join(init.dataDir, fileName(id));
   function saveRoutes(changed) {
     try {
-      appendFileSync2(routesLog, `${JSON.stringify(changed)}
-`);
+      appendFileSync2(routesLog, `
+${JSON.stringify(changed)}`);
     } catch (error) {
       debug(error);
     }
@@ -12924,7 +12932,7 @@ function createSidecar(init) {
         const age = now - (await stat2(file)).mtimeMs;
         if (age < SIDECAR_LIMITS.pruneMs || age < SIDECAR_LIMITS.staleMs && JSON.parse(await readFile2(file, "utf8"))?.ended !== true)
           continue;
-        if (held().has(name))
+        if (held().has(name) || now - statSync(file).mtimeMs < SIDECAR_LIMITS.pruneMs)
           continue;
         unlinkSync(file);
         gone.add(name);
@@ -12933,21 +12941,23 @@ function createSidecar(init) {
           debug(error);
       }
     }
-    const folded = `${routesLog}.${process.pid}.fold`;
-    let logged = true;
     try {
-      renameSync(routesLog, folded);
+      renameSync(routesLog, `${routesLog}.${process.pid}.fold`);
     } catch (error) {
-      logged = false;
       if (error.code !== "ENOENT")
         debug(error);
     }
-    const table = { ...readJson(routesFile), ...logged ? readLog(folded) : {}, ...routes };
+    const logs = folds();
+    const table = Object.assign({ ...readJson(routesFile) }, ...logs.map(readLog), routes);
     const kept = held();
-    let changed = logged || unstamped;
+    let changed = logs.length > 0 || unstamped;
     for (const [key, route] of Object.entries(table)) {
       const name = fileName(route.root);
-      if (gone.has(name) || !kept.has(name) && now - (route.at ?? now) >= SIDECAR_LIMITS.pruneMs && !existsSync(path2.join(init.dataDir, name))) {
+      if (kept.has(name) || (route.at ?? now) > now) {
+        routes[key] = route;
+        continue;
+      }
+      if (gone.has(name) || now - (route.at ?? now) >= SIDECAR_LIMITS.pruneMs && !existsSync(path2.join(init.dataDir, name))) {
         delete table[key];
         delete routes[key];
         changed = true;
@@ -12958,8 +12968,8 @@ function createSidecar(init) {
       if (changed)
         writeJson(routesFile, table);
       unstamped = false;
-      if (logged)
-        unlinkSync(folded);
+      for (const log of logs)
+        unlinkSync(log);
     } catch (error) {
       debug(error);
     }

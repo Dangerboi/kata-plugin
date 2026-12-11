@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { createKataCore, type KataCore } from "./core/kata-core";
@@ -81,7 +81,9 @@ export function createSidecar(init: Init) {
 	// Routes live in routes.json, written whole only when the sidecar sweeps the folder, and in routes.jsonl, where each change is
 	// appended as it happens: no change waits, and two Hermes processes on one profile append side by side.
 	const routesFile = path.join(init.dataDir, "routes.json"), routesLog = path.join(init.dataDir, "routes.jsonl");
-	const routes: Record<string, Route> = { ...readJson(routesFile), ...readLog(routesLog) };
+	// A log moved aside by a sweep that died before writing routes.json is read too.
+	const folds = () => { try { return readdirSync(init.dataDir).filter(name => /^routes\.jsonl\..+\.fold$/.test(name)).map(name => path.join(init.dataDir, name)); } catch (error) { debug(error); return []; } };
+	const routes: Record<string, Route> = Object.assign({ ...readJson(routesFile) }, ...folds().map(readLog), readLog(routesLog));
 	// Routes written before they carried a time age from now; the first sweep writes them with it.
 	let unstamped = false;
 	for (const route of Object.values(routes)) if (route.at === undefined) { route.at = Date.now(); unstamped = true; }
@@ -90,7 +92,7 @@ export function createSidecar(init: Init) {
 		try { return JSON.parse(readFileSync(file, "utf8")); }
 		catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") debug(error); return undefined; }
 	}
-	// The routes a log holds, later lines winning; a line cut short by a crash is skipped.
+	// The routes a log holds, later lines winning. Each record starts its own line, so one cut short by a crash is skipped alone.
 	function readLog(file: string): Record<string, Route> {
 		let text = "";
 		try { text = readFileSync(file, "utf8"); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") debug(error); }
@@ -105,7 +107,7 @@ export function createSidecar(init: Init) {
 	}
 	const rootFile = (id: string) => path.join(init.dataDir, fileName(id));
 	function saveRoutes(changed: Record<string, Route>) {
-		try { appendFileSync(routesLog, `${JSON.stringify(changed)}\n`); } catch (error) { debug(error); }
+		try { appendFileSync(routesLog, `\n${JSON.stringify(changed)}`); } catch (error) { debug(error); }
 	}
 
 	// The sweep: drops the file of each session that ended and was not written for `pruneMs` (any session, for `staleMs`), with every
@@ -124,22 +126,23 @@ export function createSidecar(init: Init) {
 			try {
 				const age = now - (await stat(file)).mtimeMs;
 				if (age < SIDECAR_LIMITS.pruneMs || (age < SIDECAR_LIMITS.staleMs && JSON.parse(await readFile(file, "utf8"))?.ended !== true)) continue;
-				// Checked with no await before the delete: a session loaded meanwhile keeps its file.
-				if (held().has(name)) continue;
+				// Checked again with no await before the delete: a session loaded or written meanwhile keeps its file.
+				if (held().has(name) || now - statSync(file).mtimeMs < SIDECAR_LIMITS.pruneMs) continue;
 				unlinkSync(file);
 				gone.add(name);
 			} catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") debug(error); }
 		}
 		// From here on synchronous. The log is moved aside first: what another process appends meanwhile starts a new one.
-		const folded = `${routesLog}.${process.pid}.fold`;
-		let logged = true;
-		try { renameSync(routesLog, folded); } catch (error) { logged = false; if ((error as NodeJS.ErrnoException).code !== "ENOENT") debug(error); }
-		const table: Record<string, Route> = { ...readJson(routesFile), ...logged ? readLog(folded) : {}, ...routes };
+		try { renameSync(routesLog, `${routesLog}.${process.pid}.fold`); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") debug(error); }
+		const logs = folds();
+		const table: Record<string, Route> = Object.assign({ ...readJson(routesFile) }, ...logs.map(readLog), routes);
 		const kept = held();
-		let changed = logged || unstamped;
+		let changed = logs.length > 0 || unstamped;
 		for (const [key, route] of Object.entries(table)) {
 			const name = fileName(route.root);
-			if (gone.has(name) || (!kept.has(name) && now - (route.at ?? now) >= SIDECAR_LIMITS.pruneMs && !existsSync(path.join(init.dataDir, name)))) {
+			// A session in memory, or a route written since the sweep began (a session it dropped, resumed meanwhile), stays.
+			if (kept.has(name) || (route.at ?? now) > now) { routes[key] = route; continue; }
+			if (gone.has(name) || (now - (route.at ?? now) >= SIDECAR_LIMITS.pruneMs && !existsSync(path.join(init.dataDir, name)))) {
 				delete table[key];
 				delete routes[key];
 				changed = true;
@@ -148,8 +151,8 @@ export function createSidecar(init: Init) {
 		try {
 			if (changed) writeJson(routesFile, table);
 			unstamped = false;
-			// A crash before this replays the folded lines at the next start: they are in routes.json already, so nothing changes.
-			if (logged) unlinkSync(folded);
+			// A crash before this leaves the folded logs for the next start or sweep to read again: routes.json holds them already.
+			for (const log of logs) unlinkSync(log);
 		} catch (error) { debug(error); }
 	}
 	void prune();
