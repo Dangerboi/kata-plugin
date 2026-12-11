@@ -12606,12 +12606,15 @@ function createSidecar(init) {
     }
   }
   const routeOf = (session, task) => routes[str2(session)] ?? routes[str2(task)] ?? { root: str2(session) };
+  const ended = (id) => roots.get(id)?.saved.ended ?? readJson(rootFile(id))?.ended === true;
   function rootOf(id, extra) {
     const known = roots.get(id);
-    if (known)
+    if (known) {
+      known.cwd = extra.cwd;
       return known;
+    }
     const stored = readJson(rootFile(id));
-    const saved = { version: 1, entries: stored?.entries ?? [], delegates: stored?.delegates ?? [], told: stored?.told ?? {}, pending: stored?.pending ?? [], reminders: stored?.reminders ?? 0, surface: stored?.surface ?? extra.surface, oneshot: stored?.oneshot ?? extra.oneshot === true, compacted: stored?.compacted ?? false, ended: false };
+    const saved = { version: 1, entries: stored?.entries ?? [], delegates: stored?.delegates ?? [], told: stored?.told ?? {}, pending: stored?.pending ?? [], reminders: stored?.reminders ?? 0, surface: stored?.surface ?? extra.surface, oneshot: stored?.oneshot ?? extra.oneshot === true, compacted: stored?.compacted ?? false, ended: stored?.ended === true };
     const records = new Map(saved.delegates.map((record) => [record.id, record]));
     const log = entryLog({ entries: saved.entries, save: async () => {}, debug });
     const core = createKataCore({
@@ -12633,7 +12636,7 @@ function createSidecar(init) {
       sessionInbox: () => "hermes",
       settingsReport: () => ({ sources: settings.sources, warnings: settings.warnings })
     });
-    const root = { id, core, log, records, queue: Promise.resolve(), saved, started: new Set, noticed: false };
+    const root = { id, core, log, records, queue: Promise.resolve(), saved, started: new Set, noticed: false, cwd: extra.cwd };
     roots.set(id, root);
     return root;
   }
@@ -12769,17 +12772,11 @@ function createSidecar(init) {
     root.core.session.halt();
     root.saved.ended = true;
     roots.delete(root.id);
-    let pruned = false;
-    for (const [key, route] of Object.entries(routes))
-      if (route.root === root.id) {
-        delete routes[key];
-        pruned = true;
-      }
-    if (pruned)
-      saveRoutes();
   }
   function childStart(data, extra) {
     const { root: rootId } = routeOf(data.parent_session_id);
+    if (ended(rootId))
+      return Promise.resolve();
     const id = str2(data.child_subagent_id);
     routes[str2(data.child_session_id)] = routes[id] = { root: rootId, child: id };
     saveRoutes();
@@ -12793,7 +12790,7 @@ function createSidecar(init) {
   }
   function childStop(data, extra) {
     const route = routes[str2(data.child_session_id)];
-    if (!route?.child)
+    if (!route?.child || ended(route.root))
       return Promise.resolve();
     const root = rootOf(route.root, extra), id = route.child;
     return queued(root, async () => {
@@ -12825,14 +12822,17 @@ function createSidecar(init) {
       switch (type) {
         case "pre_llm_call": {
           const route = routeOf(data.session_id, data.task_id);
+          if (route.child && ended(route.root))
+            return null;
           const root = rootOf(route.root, extra), deadline = Date.now() + SIDECAR_LIMITS.promptWaitMs;
+          root.saved.ended = false;
           return queued(root, () => prompt(root, extra, deadline, route.child));
         }
         case "transform_tool_result":
           return toolResult(data, extra);
         case "on_session_end": {
           const route = routeOf(data.session_id, data.task_id);
-          if (route.child)
+          if (route.child || ended(route.root))
             return null;
           const root = rootOf(route.root, extra);
           await queued(root, () => turnEnd(root, data, extra));
@@ -12853,7 +12853,10 @@ function createSidecar(init) {
             routes[str2(data.session_id)] = routes[old] ?? { root: old };
             saveRoutes();
           }
-          const route = routeOf(data.session_id), root = rootOf(route.root, extra);
+          const route = routeOf(data.session_id);
+          if (ended(route.root))
+            return null;
+          const root = rootOf(route.root, extra);
           return queued(root, async () => {
             if (!route.child)
               root.saved.compacted = true;
@@ -12877,8 +12880,7 @@ function createSidecar(init) {
     },
     async drain() {
       await Promise.all([...roots.values()].map(async (root) => {
-        const cwd = nodePlatform.cwd();
-        await waitAtMost(root.queue.then(() => root.saved.oneshot ? shutdown(root, cwd) : root.core.todo.batch(ctxOf(root, cwd), async () => {})), root.saved.oneshot ? SIDECAR_LIMITS.shutdownMs : SIDECAR_LIMITS.drainMs, debug, nodePlatform);
+        await waitAtMost(root.queue.then(() => root.saved.oneshot ? shutdown(root, root.cwd) : root.core.todo.batch(ctxOf(root, root.cwd), async () => {})), root.saved.oneshot ? SIDECAR_LIMITS.shutdownMs : SIDECAR_LIMITS.drainMs, debug, nodePlatform);
         await root.log.flush();
         save(root);
       }));
@@ -12892,6 +12894,7 @@ var reply = (message) => process.stdout.write(`${JSON.stringify(message)}
 `);
 var pending = new Set;
 process.stdout.on("error", () => {});
+process.on("SIGINT", () => {});
 async function answer(request) {
   if (request.type === "hello") {
     sidecar ??= createSidecar(request.data);

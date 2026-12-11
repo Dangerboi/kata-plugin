@@ -12,6 +12,9 @@ const reply = (message: Record<string, unknown>) => process.stdout.write(`${JSON
 const pending = new Set<Promise<unknown>>();
 // Hermes gone, a reply has no reader: the write fails (EPIPE) and the drain still runs.
 process.stdout.on("error", () => {});
+// The terminal's Ctrl+C reaches every process of its group, this one too on Windows (which has no new session for it): Hermes
+// decides what an interrupt means, and the sidecar ends when Hermes closes its stdin.
+process.on("SIGINT", () => {});
 
 async function answer(request: Request): Promise<unknown> {
 	if (request.type === "hello") {

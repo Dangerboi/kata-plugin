@@ -30,7 +30,8 @@ type Data = Record<string, unknown>;
 // owed to the lead's next prompt. `compacted`: the lead's history was compressed, so the next prompt carries everything again.
 // `ended`: the session's last event was its end, so a second end (the CLI's `/new` finalizes, then resets) has nothing to do.
 type Saved = { version: 1; entries: SavedEntry[]; delegates: DelegateRecord[]; told: Record<string, string>; pending: string[]; reminders: number; surface: Surface; oneshot: boolean; compacted: boolean; ended: boolean };
-type Root = { id: string; core: KataCore; log: ReturnType<typeof entryLog>; records: Map<string, DelegateRecord>; queue: Promise<unknown>; saved: Saved; started: Set<string>; noticed: boolean };
+// `cwd`: the folder of the root's latest event, where an end Hermes gives no folder for (the drain at its exit) runs.
+type Root = { id: string; core: KataCore; log: ReturnType<typeof entryLog>; records: Map<string, DelegateRecord>; queue: Promise<unknown>; saved: Saved; started: Set<string>; noticed: boolean; cwd: string };
 type Route = { root: string; child?: string };
 
 // What a prompt may carry in all: Hermes spills a context past 10,000 characters to a file.
@@ -69,11 +70,14 @@ export function createSidecar(init: Init) {
 
 	const routeOf = (session: unknown, task?: unknown): Route => routes[str(session)] ?? routes[str(task)] ?? { root: str(session) };
 
+	// Whether the session ended: its events go nowhere, save the lead's next prompt, which resumes it.
+	const ended = (id: string) => roots.get(id)?.saved.ended ?? readJson(rootFile(id))?.ended === true;
+
 	function rootOf(id: string, extra: Extra): Root {
 		const known = roots.get(id);
-		if (known) return known;
+		if (known) { known.cwd = extra.cwd; return known; }
 		const stored = readJson(rootFile(id));
-		const saved: Saved = { version: 1, entries: stored?.entries ?? [], delegates: stored?.delegates ?? [], told: stored?.told ?? {}, pending: stored?.pending ?? [], reminders: stored?.reminders ?? 0, surface: stored?.surface ?? extra.surface, oneshot: stored?.oneshot ?? extra.oneshot === true, compacted: stored?.compacted ?? false, ended: false };
+		const saved: Saved = { version: 1, entries: stored?.entries ?? [], delegates: stored?.delegates ?? [], told: stored?.told ?? {}, pending: stored?.pending ?? [], reminders: stored?.reminders ?? 0, surface: stored?.surface ?? extra.surface, oneshot: stored?.oneshot ?? extra.oneshot === true, compacted: stored?.compacted ?? false, ended: stored?.ended === true };
 		const records = new Map(saved.delegates.map(record => [record.id, record]));
 		const log = entryLog({ entries: saved.entries, save: async () => {}, debug });
 		const core = createKataCore({
@@ -95,7 +99,7 @@ export function createSidecar(init: Init) {
 			sessionInbox: () => "hermes",
 			settingsReport: () => ({ sources: settings.sources, warnings: settings.warnings }),
 		});
-		const root: Root = { id, core, log, records, queue: Promise.resolve(), saved, started: new Set(), noticed: false };
+		const root: Root = { id, core, log, records, queue: Promise.resolve(), saved, started: new Set(), noticed: false, cwd: extra.cwd };
 		roots.set(id, root);
 		return root;
 	}
@@ -215,14 +219,12 @@ export function createSidecar(init: Init) {
 		root.core.session.halt();
 		root.saved.ended = true;
 		roots.delete(root.id);
-		let pruned = false;
-		for (const [key, route] of Object.entries(routes)) if (route.root === root.id) { delete routes[key]; pruned = true; }
-		if (pruned) saveRoutes();
 	}
 
 	// A child of a lead started: its events route to the lead's root from here on.
 	function childStart(data: Data, extra: Extra) {
 		const { root: rootId } = routeOf(data.parent_session_id);
+		if (ended(rootId)) return Promise.resolve();
 		const id = str(data.child_subagent_id);
 		routes[str(data.child_session_id)] = routes[id] = { root: rootId, child: id };
 		saveRoutes();
@@ -237,7 +239,7 @@ export function createSidecar(init: Init) {
 
 	function childStop(data: Data, extra: Extra) {
 		const route = routes[str(data.child_session_id)];
-		if (!route?.child) return Promise.resolve();
+		if (!route?.child || ended(route.root)) return Promise.resolve();
 		const root = rootOf(route.root, extra), id = route.child;
 		return queued(root, async () => {
 			if (!root.records.has(id)) return;
@@ -268,13 +270,16 @@ export function createSidecar(init: Init) {
 			switch (type) {
 				case "pre_llm_call": {
 					const route = routeOf(data.session_id, data.task_id);
+					// A child still running after its lead's session ended (a background delegation outlives `/new`) is left alone.
+					if (route.child && ended(route.root)) return null;
 					const root = rootOf(route.root, extra), deadline = Date.now() + SIDECAR_LIMITS.promptWaitMs;
+					root.saved.ended = false;
 					return queued(root, () => prompt(root, extra, deadline, route.child));
 				}
 				case "transform_tool_result": return toolResult(data, extra);
 				case "on_session_end": {
 					const route = routeOf(data.session_id, data.task_id);
-					if (route.child) return null;
+					if (route.child || ended(route.root)) return null;
 					const root = rootOf(route.root, extra);
 					await queued(root, () => turnEnd(root, data, extra));
 					return null;
@@ -291,7 +296,9 @@ export function createSidecar(init: Init) {
 					const old = str(data.old_session_id);
 					if (old) { routes[str(data.session_id)] = routes[old] ?? { root: old }; saveRoutes(); }
 					// The compacted history no longer holds what the session was told: it is told again, the lead's contract included.
-					const route = routeOf(data.session_id), root = rootOf(route.root, extra);
+					const route = routeOf(data.session_id);
+					if (ended(route.root)) return null;
+					const root = rootOf(route.root, extra);
 					return queued(root, async () => {
 						if (!route.child) root.saved.compacted = true;
 						for (const key of Object.keys(root.saved.told)) if (key.startsWith(`${route.child ?? root.id}:`)) delete root.saved.told[key];
@@ -308,8 +315,7 @@ export function createSidecar(init: Init) {
 		// here, as Hermes finalizes none for `-z`; any other session may be resumed, so it stays as it is.
 		async drain(): Promise<void> {
 			await Promise.all([...roots.values()].map(async root => {
-				const cwd = nodePlatform.cwd();
-				await waitAtMost(root.queue.then(() => root.saved.oneshot ? shutdown(root, cwd) : root.core.todo.batch(ctxOf(root, cwd), async () => {})), root.saved.oneshot ? SIDECAR_LIMITS.shutdownMs : SIDECAR_LIMITS.drainMs, debug, nodePlatform);
+				await waitAtMost(root.queue.then(() => root.saved.oneshot ? shutdown(root, root.cwd) : root.core.todo.batch(ctxOf(root, root.cwd), async () => {})), root.saved.oneshot ? SIDECAR_LIMITS.shutdownMs : SIDECAR_LIMITS.drainMs, debug, nodePlatform);
 				await root.log.flush();
 				save(root);
 			}));

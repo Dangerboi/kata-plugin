@@ -53,6 +53,20 @@ class ClientTest(unittest.TestCase):
         self.assertIsNone(s.call("pre_llm_call", {}, {"cwd": "/", "surface": "local"}, 5))
         self.assertLess(time.monotonic() - started, 2.0)
 
+    def test_a_sidecar_that_dies_before_its_hello_costs_no_wait(self):
+        s = self.sidecar("die")
+        started = time.monotonic()
+        for _ in range(3):
+            self.assertIsNone(s.call("on_session_end", {}, {"cwd": "/", "surface": "local"}, None))
+        self.assertLess(time.monotonic() - started, 3.0)
+        self.assertIsNone(s.call("on_session_end", {}, {"cwd": "/", "surface": "local"}, None))
+        self.assertIn("exited 3 times", s.problem)
+
+    def test_a_refused_start_says_why_and_stays_off(self):
+        s = self.sidecar("refuse")
+        self.assertIsNone(s.call("pre_llm_call", {}, {"cwd": "/", "surface": "local"}, 2))
+        self.assertIn("refused its start: EACCES: data dir", s.problem)
+
     def test_three_exits_turn_it_off(self):
         s = self.sidecar("exit-after-hello")
         starts = []

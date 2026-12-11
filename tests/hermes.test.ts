@@ -147,6 +147,19 @@ test("a sidecar started again on the same data takes the session back without re
 	expect(text).not.toContain("Current plan");
 });
 
+test("a child still running after its lead's session ended is left alone, and the lead's next prompt resumes the session", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	const child = await l.child(0);
+	await l.finalize();
+	const after = s.files();
+	expect(await child.prompt()).toBe("");
+	expect(s.files()).toEqual(after);
+	expect(s.saved(after[0]).ended).toBe(true);
+	await l.prompt();
+	expect(s.saved(after[0]).ended).toBe(false);
+});
+
 test("a session that never ran here is not started just to be ended", async () => {
 	const s = sidecar(), l = lead(s);
 	await l.prompt();

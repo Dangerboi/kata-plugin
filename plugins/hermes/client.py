@@ -11,11 +11,12 @@ HELLO_TIMEOUT = 5.0
 
 
 class _Call:
-    __slots__ = ("done", "value")
+    __slots__ = ("done", "value", "error")
 
     def __init__(self):
         self.done = threading.Event()
         self.value = None
+        self.error = None
 
 
 class Sidecar:
@@ -41,9 +42,9 @@ class Sidecar:
             proc, pending = self._ensure()
             if proc is None:
                 return None
-            sent, value = self._send(proc, pending, type_, data, extra, timeout)
+            sent, call = self._send(proc, pending, type_, data, extra, timeout)
             if sent:
-                return value
+                return call.value if call is not None else None
             self._lost(proc, pending)
         return None
 
@@ -64,7 +65,7 @@ class Sidecar:
             return True, None
         call.done.wait(timeout)
         pending.pop(request_id, None)
-        return True, call.value
+        return True, call
 
     def _ensure(self):
         # Started and greeted under the lock: no other request reaches a process before its hello.
@@ -86,19 +87,23 @@ class Sidecar:
                 return None, None
             pending = {}
             threading.Thread(target=self._read, args=(proc, pending), daemon=True, name="kata-sidecar-reader").start()
-            sent, answer = self._send(proc, pending, "hello", self.hello, {"cwd": str(PLUGIN_DIR), "surface": "local"}, HELLO_TIMEOUT)
-            if not sent or answer is None:
+            sent, hello = self._send(proc, pending, "hello", self.hello, {"cwd": str(PLUGIN_DIR), "surface": "local"}, HELLO_TIMEOUT)
+            if not sent or hello.value is None:
                 proc.kill()
+                # A sidecar that answered its start with an error will answer the same way again.
+                if sent and hello.error:
+                    self.problem = f"the Kata sidecar refused its start: {hello.error}"
                 return None, None
             self.proc, self._pending = proc, pending
             return proc, pending
 
     def _lost(self, proc, pending):
+        # The waiting calls first: a start waiting for its hello holds the state lock.
+        for call in list(pending.values()):
+            call.done.set()
         with self._state:
             if self.proc is proc:
                 self.proc = None
-        for call in list(pending.values()):
-            call.done.set()
 
     def _read(self, proc, pending):
         try:
@@ -109,7 +114,7 @@ class Sidecar:
                     continue
                 call = pending.get(message.get("id"))
                 if call is not None:
-                    call.value = message.get("value")
+                    call.value, call.error = message.get("value"), message.get("error")
                     call.done.set()
         except (OSError, ValueError):
             pass

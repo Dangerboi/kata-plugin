@@ -170,7 +170,10 @@ class Plugin:
         if not isinstance(added, str) or not added:
             return None
         result = kw.get("result")
-        return f"{result}\n\n{added}" if isinstance(result, str) and result else added
+        # A result that is not text stays as it is: a string returned here would replace it.
+        if not isinstance(result, str):
+            return None
+        return f"{result}\n\n{added}" if result else added
 
     def on_session_end(self, **kw):
         self.forward("on_session_end", kw, None)
