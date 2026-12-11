@@ -13366,11 +13366,12 @@ function createSidecar(init) {
         case "post_compaction": {
           const old = str2(data.old_session_id);
           if (old) {
-            routes[str2(data.session_id)] = routes[old] ?? { root: old, surface: surfaceOf({ root: old }, extra) };
+            const surface = routes[old] ? undefined : surfaceOf({ root: old }, extra);
+            routes[str2(data.session_id)] = routes[old] ?? { root: old, ...surface === "cron" ? { surface } : {} };
             saveRoutes();
           }
           const route = routeOf(data.session_id);
-          if (ended(route.root) || off(route, extra))
+          if (ended(route.root) || off(route, extra) || !roots.has(route.root) && !readJson(rootFile(route.root)))
             return null;
           const root = rootOf(route.root, extra);
           return queued(root, async () => {

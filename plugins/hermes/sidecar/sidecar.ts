@@ -541,11 +541,18 @@ export function createSidecar(init: Init) {
 				}
 				case "post_compaction": {
 					const old = str(data.old_session_id);
-					// A lead's new id keeps its surface: a cron run's new id has no `cron_` prefix (the shim reports the old id's surface here).
-					if (old) { routes[str(data.session_id)] = routes[old] ?? { root: old, surface: surfaceOf({ root: old }, extra) }; saveRoutes(); }
+					// A cron lead's new id keeps the cron surface: it has no `cron_` prefix (the shim reports the old id's surface here). Only cron
+					// comes from the id; a gateway's `/compress` runs outside a turn and reports `local`, and its later turns report `gateway` again.
+					if (old) {
+						const surface = routes[old] ? undefined : surfaceOf({ root: old }, extra);
+						routes[str(data.session_id)] = routes[old] ?? { root: old, ...surface === "cron" ? { surface } : {} };
+						saveRoutes();
+					}
 					// The compacted history no longer holds what the session was told: it is told again, the lead's contract included.
+					// A session that never ran here was told nothing to tell again: no root is made for it (a `/compress` outside a turn
+					// reports no surface of its own).
 					const route = routeOf(data.session_id);
-					if (ended(route.root) || off(route, extra)) return null;
+					if (ended(route.root) || off(route, extra) || (!roots.has(route.root) && !readJson(rootFile(route.root)))) return null;
 					const root = rootOf(route.root, extra);
 					return queued(root, async () => {
 						if (!route.child) root.saved.compacted = true;

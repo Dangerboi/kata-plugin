@@ -619,6 +619,14 @@ test("a cron run with cron off stays off after a compaction gives it an id witho
 	expect(await renamed.prompt()).toBe("");
 	await renamed.todo(plan(["1", "Nightly step"]));
 	expect(s.files()).toEqual([]);
+	// A gateway chat with gateway off: its `/compress` runs outside a turn and reports `local`; its later turns report the gateway.
+	const gateway = sidecar({ options: { gateway: false } }, undefined, { ...LOCAL, surface: "gateway" }), g = lead(gateway), compressed = lead(gateway);
+	await g.prompt();
+	gateway.surface("local");
+	await gateway.send("post_compaction", { session_id: compressed.id, old_session_id: g.id });
+	gateway.surface("gateway");
+	expect(await compressed.prompt()).toBe("");
+	expect(gateway.files()).toEqual([]);
 });
 
 test("a kanban worker with kanban off stays off when its child's own events report another surface", async () => {
