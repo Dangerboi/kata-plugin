@@ -6,8 +6,9 @@ import type { NativePhase, NativeRename, NativeStatus } from "./core/native-mirr
 
 export type HermesStatus = "pending" | "in_progress" | "completed" | "cancelled";
 export type HermesItem = { id: string; content: string; status: HermesStatus; parent?: string };
-// The list as Hermes last returned it, its revision, and the title each item's id has in Kata.
-export type HermesList = { items: HermesItem[]; revision: number; titles: Record<string, string> };
+// The list as Hermes last returned it, its revision, and the title each item's id has in Kata. `retired`: titles a rename left behind,
+// which a new item does not take: Kata keys a task's issue by its first title, so a new item under it would land on the renamed issue.
+export type HermesList = { items: HermesItem[]; revision: number; titles: Record<string, string>; retired?: string[] };
 
 const STATUSES: ReadonlySet<string> = new Set(["pending", "in_progress", "completed", "cancelled"]);
 const text = (value: unknown) => value === undefined || value === null ? "" : String(value).trim();
@@ -22,6 +23,34 @@ function validated(item: unknown): HermesItem | undefined {
 	return { id, content, status: statusOf(item.status), ...parent && parent !== id ? { parent } : {} };
 }
 
+// What Hermes's argument coercion (tools/arg_coercion.py) makes of a value the model sent as text, before the tool runs: JSON for an array, a boolean from "true"/"false".
+export function coerced(value: unknown, kind: "array" | "boolean"): unknown {
+	if (typeof value !== "string") return value;
+	if (kind === "boolean") return ({ true: true, false: false } as Record<string, boolean>)[value.trim().toLowerCase()] ?? value;
+	try { const parsed: unknown = JSON.parse(value); return Array.isArray(parsed) ? parsed : value; } catch { return value; }
+}
+
+// What Hermes's store does to a list after every write: a parent naming no item is dropped, a cycle is cut where it closes, and a list
+// with no parents moves its in_progress item ahead of the first pending one before it.
+function settled(items: HermesItem[]): HermesItem[] {
+	const byId = new Map(items.map(item => [item.id, item]));
+	for (const item of items) if (item.parent && !byId.has(item.parent)) delete item.parent;
+	for (const item of items) {
+		const walked = new Map([[item.id, item]]);
+		for (let node = item; node.parent;) {
+			const at = walked.get(node.parent);
+			if (at) { delete at.parent; break; }
+			node = byId.get(node.parent)!;
+			walked.set(node.id, node);
+		}
+	}
+	const active = items.findIndex(item => item.status === "in_progress"), pending = items.findIndex(item => item.status === "pending");
+	if (items.some(item => item.parent) || active < 0 || pending < 0 || pending > active) return items;
+	const moved = [...items];
+	moved.splice(pending, 0, moved.splice(active, 1)[0]);
+	return moved;
+}
+
 // Collapses repeated ids, the last one kept at its own position.
 function dedupe(todos: unknown[]): unknown[] {
 	const last = new Map<string, number>();
@@ -33,11 +62,12 @@ function dedupe(todos: unknown[]): unknown[] {
 // Hermes also drops a dangling parent and reorders an unparented list's in_progress item; the mirror reads the list Hermes returns, so
 // this is for the checks made before the call runs.
 export function applyWrite(previous: readonly HermesItem[], args: { todos?: unknown; merge?: unknown }): HermesItem[] | undefined {
-	if (!Array.isArray(args.todos)) return undefined;
-	const todos = dedupe(args.todos);
-	if (args.merge !== true) {
+	const given = coerced(args.todos, "array");
+	if (!Array.isArray(given)) return undefined;
+	const todos = dedupe(given);
+	if (coerced(args.merge, "boolean") !== true) {
 		const items = todos.map(validated);
-		return items.some(item => !item) ? undefined : items as HermesItem[];
+		return items.some(item => !item) ? undefined : settled(items as HermesItem[]);
 	}
 	const items = previous.map(item => ({ ...item }));
 	for (const todo of todos) {
@@ -55,7 +85,8 @@ export function applyWrite(previous: readonly HermesItem[], args: { todos?: unkn
 		if (STATUSES.has(text(fields.status).toLowerCase())) current.status = statusOf(fields.status);
 		if ("parent" in fields) { const parent = text(fields.parent); if (parent && parent !== id) current.parent = parent; else delete current.parent; }
 	}
-	return items;
+	// Hermes rebuilds a merged list keeping each item's first place, then orders and settles it.
+	return settled(items);
 }
 
 // The list in a `todo_list` result (`{"todos": [...], "revision": N, ...}`); undefined for an error or anything else.
@@ -67,10 +98,10 @@ export function resultList(result: unknown): { items: HermesItem[]; revision: nu
 	return { items, revision: typeof parsed.revision === "number" ? parsed.revision : 0 };
 }
 
-// Each item's title: its content, or `<content> (<id>)` when an earlier item already holds that content. An item whose id and content
-// are unchanged keeps the title it had, so a title never moves to another item.
-export function titlesOf(items: readonly HermesItem[], previous: readonly HermesItem[] = [], previousTitles: Readonly<Record<string, string>> = {}): Record<string, string> {
-	const titles: Record<string, string> = {}, taken = new Set<string>();
+// Each item's title: its content, or `<content> (<id>)` (then `(<id> 2)`, …) when an earlier item or a retired title already holds it.
+// An item whose id and content are unchanged keeps the title it had, so a title never moves to another item.
+export function titlesOf(items: readonly HermesItem[], previous: readonly HermesItem[] = [], previousTitles: Readonly<Record<string, string>> = {}, retired: readonly string[] = []): Record<string, string> {
+	const titles: Record<string, string> = {}, taken = new Set<string>(retired);
 	const before = new Map(previous.map(item => [item.id, item.content]));
 	for (const item of items) {
 		const kept = before.get(item.id) === item.content ? previousTitles[item.id] : undefined;
@@ -78,7 +109,8 @@ export function titlesOf(items: readonly HermesItem[], previous: readonly Hermes
 	}
 	for (const item of items) {
 		if (titles[item.id]) continue;
-		const title = taken.has(item.content) ? `${item.content} (${item.id})` : item.content;
+		let title = item.content;
+		for (let n = 1; taken.has(title); n++) title = `${item.content} (${item.id}${n > 1 ? ` ${n}` : ""})`;
 		titles[item.id] = title;
 		taken.add(title);
 	}
@@ -107,19 +139,21 @@ export function phasesOf(items: readonly HermesItem[], titles: Readonly<Record<s
 	return phases;
 }
 
-// The titles that changed for an id both lists hold (a missing id, `?`, names no item).
+// The titles that changed for an id both lists hold (a missing id, `?`, names no item). A title that still names an item of the new
+// list, or that another item held before, is no rename: the list was renumbered, and each title keeps its issue.
 export function renamesOf(previous: Readonly<Record<string, string>>, next: Readonly<Record<string, string>>): NativeRename[] {
-	return Object.entries(next).flatMap(([id, to]) => id !== "?" && previous[id] !== undefined && previous[id] !== to ? [{ from: previous[id], to }] : []);
+	const now = new Set(Object.values(next)), before = new Set(Object.values(previous));
+	return Object.entries(next).flatMap(([id, to]) => id !== "?" && previous[id] !== undefined && previous[id] !== to && !now.has(previous[id]) && !before.has(to) ? [{ from: previous[id], to }] : []);
 }
 
-// The ops a write is, in the core's terms, for its refusal checks: `init` when a replace takes an earlier list's place, then each of
-// start, done and drop that moves some task to its status.
-export function opsOf(previous: readonly NativePhase[], next: readonly NativePhase[], replace: boolean): string[] {
+// The ops a write is, in the core's terms, for its refusal checks: `init` when a task of the earlier list is not a task of the new one
+// (a replace left it out, or a merge made it a heading), then each of start, done and drop that moves some task to its status.
+export function opsOf(previous: readonly NativePhase[], next: readonly NativePhase[]): string[] {
 	const status = (phases: readonly NativePhase[]) => new Map(phases.flatMap(phase => phase.tasks.map(task => [task.content, task.status] as const)));
 	const before = status(previous), after = status(next);
 	const moved = (to: NativeStatus) => [...after].some(([content, now]) => now === to && before.get(content) !== to);
 	return [
-		...replace && before.size ? ["init"] : [],
+		...[...before.keys()].some(content => !after.has(content)) ? ["init"] : [],
 		...moved("in_progress") ? ["start"] : [],
 		...moved("completed") ? ["done"] : [],
 		...moved("abandoned") ? ["drop"] : [],

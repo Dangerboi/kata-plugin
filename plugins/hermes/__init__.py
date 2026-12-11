@@ -3,6 +3,7 @@
 Every hook forwards its kwargs to the sidecar, which answers in Hermes's own return shape; all of Kata's logic lives there.
 ``register`` does no I/O: ``hermes plugins validate`` calls it with a stub context. The sidecar starts on the first hook.
 """
+import json
 import os
 import re
 import shutil
@@ -27,6 +28,19 @@ SETTINGS = ("tracking", "node", "executable", "debugFile", "cron", "gateway", "k
 KATA_DESCRIPTION = "Show this session's Kata actor, inbox, refs and contract"
 NODE_MISSING = ("Node.js was not found: set plugins.entries.kata.settings.node to a Node 22+ executable, "
                 "or put node on PATH")
+
+
+def _with_added(result, added):
+    """The result with the sidecar's text after it. A JSON object result keeps its shape, the text under a `kata` key: Hermes reads some
+    results back (a todo_list result restores the list of a resumed session), and text after the JSON would stop that."""
+    try:
+        data = json.loads(result)
+    except ValueError:
+        data = None
+    if isinstance(data, dict):
+        data["kata"] = f"{data['kata']}\n\n{added}" if isinstance(data.get("kata"), str) else added
+        return json.dumps(data, ensure_ascii=False)
+    return f"{result}\n\n{added}" if result else added
 
 
 def _off(value):
@@ -183,7 +197,7 @@ class Plugin:
             added = self.forward("transform_tool_result", {**brief, "appends": appends}, 2)
         if not appends or not isinstance(added, str) or not added:
             return None
-        return f"{result}\n\n{added}" if result else added
+        return _with_added(result, added)
 
     def on_session_end(self, **kw):
         self.forward("on_session_end", kw, None)

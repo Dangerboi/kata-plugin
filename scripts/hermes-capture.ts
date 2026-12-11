@@ -42,6 +42,12 @@ const SCENARIOS: Scenario[] = [
 				])],
 				// A read.
 				[{ tool: "todo_list", args: {} }],
+				// A replace whose in_progress item Hermes moves ahead of an earlier pending one with the same content.
+				[todo([{ id: "p", content: "Plain", status: "pending" }, { id: "q", content: "Plain", status: "in_progress" }])],
+				// A merge whose arguments came as text, as small models send them.
+				[{ tool: "todo_list", args: { todos: JSON.stringify([{ id: "p", status: "completed" }]), merge: "true" } }],
+				// A replace with a parent cycle and a parent naming no item.
+				[todo([{ id: "a", content: "Loop A", status: "pending", parent: "b" }, { id: "b", content: "Loop B", status: "pending", parent: "a" }, { id: "c", content: "Orphan", status: "pending", parent: "zz" }])],
 				ok("Planned."),
 			],
 		},

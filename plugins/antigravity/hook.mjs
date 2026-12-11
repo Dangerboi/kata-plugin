@@ -10457,13 +10457,16 @@ Marked completed in ${listName}; the ticket stays open while other items of it a
     }
     const failed = new Set;
     await reopenResumedItems(job, failures);
-    for (const { from, to } of renames) {
+    for (;renames.length; renames.shift()) {
+      const { from, to } = renames[0];
       const task = state.plan.tasks.find((t) => t.content === from && OPEN.has(t.status) && !t.ticket && leads(t));
       if (!task || state.plan.local || state.plan.tasks.some((t) => t.content === to))
         continue;
       try {
         await kata.run(job, ["edit", task.ref, "--title", to], state.plan.workspace);
       } catch (error) {
+        if (outageOf(error))
+          throw error;
         debug(error);
         continue;
       }
@@ -10647,6 +10650,8 @@ Marked completed in ${listName}; the ticket stays open while other items of it a
       const taken = pendingRenames.get(session) ?? [];
       pendingRenames.delete(session);
       const clean = await mirrorPass(job, ctx, phases, taken);
+      if (taken.length)
+        pendingRenames.set(session, [...taken, ...pendingRenames.get(session) ?? []]);
       if (mirrorStamps.get(session) === mine)
         mirrorStamps.delete(session);
       listApplied(ctx, phases, clean, seq);

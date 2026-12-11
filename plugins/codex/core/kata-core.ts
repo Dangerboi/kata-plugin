@@ -3511,7 +3511,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 
 	// One mirror pass: starts the plan from omp's list when there is none, then brings each plan task in line with it (see diffNativeList). One
 	// task's failure does not stop the others; each distinct failure is returned.
-	async function mirrorList(job: Job, ctx: HostContext, phases: NativePhase[], renames: readonly NativeRename[] = []): Promise<MirrorFailure[]> {
+	// `renames`: each one this pass settles (renamed, or skipped for good) leaves the array; what is left when the pass ends waits for the next.
+	async function mirrorList(job: Job, ctx: HostContext, phases: NativePhase[], renames: NativeRename[] = []): Promise<MirrorFailure[]> {
 		const plainOpenRefs = () => new Set(state.plan.tasks.filter(t => !t.ticket && OPEN.has(t.status)).map(t => t.ref));
 		// The list just mirrored becomes `prev`, with each task's phase; a task whose step failed keeps its old entries, so the next mirror sees the change again.
 		const remember = (items: NativeItem[], failed: ReadonlySet<string> = new Set()) => {
@@ -3588,11 +3589,13 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		await reopenResumedItems(job, failures);
 		// An item the host renamed under its own id renames its issue, so the diff below sees one task, not a removal and an addition.
 		// Only an open plain task this session leads, to a title no task holds; a rename Kata refuses leaves the diff to drop and append.
-		for (const { from, to } of renames) {
+		// Kata out of reach ends the pass before the diff: the rename and the list are tried again together.
+		for (; renames.length; renames.shift()) {
+			const { from, to } = renames[0];
 			const task = state.plan.tasks.find(t => t.content === from && OPEN.has(t.status) && !t.ticket && leads(t));
 			if (!task || state.plan.local || state.plan.tasks.some(t => t.content === to)) continue;
 			try { await kata.run(job, ["edit", task.ref, "--title", to], state.plan.workspace); }
-			catch (error) { debug(error); continue; }
+			catch (error) { if (outageOf(error)) throw error; debug(error); continue; }
 			task.content = to;
 			for (const memory of [state.native.prev, state.native.phase] as Map<string, unknown>[]) {
 				if (!memory.has(from)) continue;
@@ -3732,7 +3735,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	}
 
 	// The state a mirror pass leaves behind: persisted, then what Kata refused reported. Never rejects on a mirror failure.
-	async function mirrorPass(job: Job, ctx: HostContext, phases: NativePhase[], renames?: readonly NativeRename[]): Promise<boolean> {
+	async function mirrorPass(job: Job, ctx: HostContext, phases: NativePhase[], renames?: NativeRename[]): Promise<boolean> {
 		let failures: MirrorFailure[];
 		try { failures = await mirrorList(job, ctx, phases, renames); }
 		catch (error) { failures = [failureOf(error)]; }
@@ -3756,6 +3759,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			const taken = pendingRenames.get(session) ?? [];
 			pendingRenames.delete(session);
 			const clean = await mirrorPass(job, ctx, phases, taken);
+			if (taken.length) pendingRenames.set(session, [...taken, ...pendingRenames.get(session) ?? []]);
 			if (mirrorStamps.get(session) === mine) mirrorStamps.delete(session);
 			listApplied(ctx, phases, clean, seq);
 			return clean;

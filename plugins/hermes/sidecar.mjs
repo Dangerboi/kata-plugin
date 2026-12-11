@@ -10672,13 +10672,16 @@ Marked completed in ${listName}; the ticket stays open while other items of it a
     }
     const failed = new Set;
     await reopenResumedItems(job, failures);
-    for (const { from, to } of renames) {
+    for (;renames.length; renames.shift()) {
+      const { from, to } = renames[0];
       const task = state.plan.tasks.find((t) => t.content === from && OPEN.has(t.status) && !t.ticket && leads(t));
       if (!task || state.plan.local || state.plan.tasks.some((t) => t.content === to))
         continue;
       try {
         await kata.run(job, ["edit", task.ref, "--title", to], state.plan.workspace);
       } catch (error) {
+        if (outageOf(error))
+          throw error;
         debug(error);
         continue;
       }
@@ -10862,6 +10865,8 @@ Marked completed in ${listName}; the ticket stays open while other items of it a
       const taken = pendingRenames.get(session) ?? [];
       pendingRenames.delete(session);
       const clean = await mirrorPass(job, ctx, phases, taken);
+      if (taken.length)
+        pendingRenames.set(session, [...taken, ...pendingRenames.get(session) ?? []]);
       if (mirrorStamps.get(session) === mine)
         mirrorStamps.delete(session);
       listApplied(ctx, phases, clean, seq);
@@ -12655,18 +12660,55 @@ function validated(item) {
   const parent = text(item.parent);
   return { id, content, status: statusOf(item.status), ...parent && parent !== id ? { parent } : {} };
 }
+function coerced(value, kind) {
+  if (typeof value !== "string")
+    return value;
+  if (kind === "boolean")
+    return { true: true, false: false }[value.trim().toLowerCase()] ?? value;
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed : value;
+  } catch {
+    return value;
+  }
+}
+function settled(items) {
+  const byId = new Map(items.map((item) => [item.id, item]));
+  for (const item of items)
+    if (item.parent && !byId.has(item.parent))
+      delete item.parent;
+  for (const item of items) {
+    const walked = new Map([[item.id, item]]);
+    for (let node = item;node.parent; ) {
+      const at = walked.get(node.parent);
+      if (at) {
+        delete at.parent;
+        break;
+      }
+      node = byId.get(node.parent);
+      walked.set(node.id, node);
+    }
+  }
+  const active = items.findIndex((item) => item.status === "in_progress"), pending = items.findIndex((item) => item.status === "pending");
+  if (items.some((item) => item.parent) || active < 0 || pending < 0 || pending > active)
+    return items;
+  const moved = [...items];
+  moved.splice(pending, 0, moved.splice(active, 1)[0]);
+  return moved;
+}
 function dedupe(todos) {
   const last = new Map;
   todos.forEach((item, at) => last.set(isRecord(item) ? text(item.id) || "?" : `\x00${at}`, at));
   return [...last.values()].sort((a, b) => a - b).map((at) => todos[at]);
 }
 function applyWrite(previous, args) {
-  if (!Array.isArray(args.todos))
+  const given = coerced(args.todos, "array");
+  if (!Array.isArray(given))
     return;
-  const todos = dedupe(args.todos);
-  if (args.merge !== true) {
+  const todos = dedupe(given);
+  if (coerced(args.merge, "boolean") !== true) {
     const items = todos.map(validated);
-    return items.some((item) => !item) ? undefined : items;
+    return items.some((item) => !item) ? undefined : settled(items);
   }
   const items = previous.map((item) => ({ ...item }));
   for (const todo of todos) {
@@ -12694,7 +12736,7 @@ function applyWrite(previous, args) {
         delete current.parent;
     }
   }
-  return items;
+  return settled(items);
 }
 function resultList(result) {
   let parsed;
@@ -12711,8 +12753,8 @@ function resultList(result) {
   });
   return { items, revision: typeof parsed.revision === "number" ? parsed.revision : 0 };
 }
-function titlesOf(items, previous = [], previousTitles = {}) {
-  const titles = {}, taken = new Set;
+function titlesOf(items, previous = [], previousTitles = {}, retired = []) {
+  const titles = {}, taken = new Set(retired);
   const before = new Map(previous.map((item) => [item.id, item.content]));
   for (const item of items) {
     const kept = before.get(item.id) === item.content ? previousTitles[item.id] : undefined;
@@ -12724,7 +12766,9 @@ function titlesOf(items, previous = [], previousTitles = {}) {
   for (const item of items) {
     if (titles[item.id])
       continue;
-    const title = taken.has(item.content) ? `${item.content} (${item.id})` : item.content;
+    let title = item.content;
+    for (let n = 1;taken.has(title); n++)
+      title = `${item.content} (${item.id}${n > 1 ? ` ${n}` : ""})`;
     titles[item.id] = title;
     taken.add(title);
   }
@@ -12755,14 +12799,15 @@ function phasesOf2(items, titles) {
   return phases;
 }
 function renamesOf(previous, next) {
-  return Object.entries(next).flatMap(([id, to]) => id !== "?" && previous[id] !== undefined && previous[id] !== to ? [{ from: previous[id], to }] : []);
+  const now = new Set(Object.values(next)), before = new Set(Object.values(previous));
+  return Object.entries(next).flatMap(([id, to]) => id !== "?" && previous[id] !== undefined && previous[id] !== to && !now.has(previous[id]) && !before.has(to) ? [{ from: previous[id], to }] : []);
 }
-function opsOf(previous, next, replace) {
+function opsOf(previous, next) {
   const status = (phases) => new Map(phases.flatMap((phase) => phase.tasks.map((task) => [task.content, task.status])));
   const before = status(previous), after = status(next);
   const moved = (to) => [...after].some(([content, now]) => now === to && before.get(content) !== to);
   return [
-    ...replace && before.size ? ["init"] : [],
+    ...[...before.keys()].some((content) => !after.has(content)) ? ["init"] : [],
     ...moved("in_progress") ? ["start"] : [],
     ...moved("completed") ? ["done"] : [],
     ...moved("abandoned") ? ["drop"] : []
@@ -12940,6 +12985,7 @@ function createSidecar(init) {
       const { sections } = await core.session.beforePrompt(ctx, { contract: false, inbox: true });
       return given(fit([fresh(root, child, "assignment", sections.assignment), fresh(root, child, "inbox", sections.inbox)]), deadline);
     }
+    release(root);
     const { sections } = await core.session.beforePrompt(ctx, { contract: !init.kataHooks.contract || root.saved.compacted, inbox: true });
     if (!root.noticed) {
       root.noticed = true;
@@ -12967,15 +13013,12 @@ function createSidecar(init) {
     const route = routeOf(data.session_id, data.task_id), root = roots.get(route.root);
     if (!root || root.saved.ended)
       return null;
-    if (data.tool_name === "todo_list")
-      return queued(root, () => todoResult(root, data, extra, route.child));
-    if (data.tool_name === "delegate_task" && !route.child) {
-      const spawn = spawns.get(root.id);
-      if (spawn) {
-        root.core.delegates.release(spawn.call);
-        spawns.delete(root.id);
-      }
+    if (data.tool_name === "todo_list") {
+      const deadline = Date.now() + SIDECAR_LIMITS.promptWaitMs;
+      return queued(root, () => todoResult(root, data, extra, deadline, route.child));
     }
+    if (data.tool_name === "delegate_task" && !route.child)
+      queued(root, async () => release(root)).catch(debug);
     if (!route.child)
       root.cwd = extra.cwd;
     const ctx = ctxOf(root, extra.cwd, route.child), core = route.child ? root.core.delegate(route.child) : root.core;
@@ -13001,22 +13044,29 @@ function createSidecar(init) {
     }).catch(debug);
     return notice ?? null;
   }
-  async function todoResult(root, data, extra, child) {
+  async function todoResult(root, data, extra, deadline, child) {
     const { ctx, core } = await begin(root, extra.cwd, child);
+    const parsed = resultList(data.result), key = child ?? "lead", list = root.saved.lists[key] ?? EMPTY;
+    await core.tools.result(ctx, { toolName: "todo_list" });
+    let added = [];
+    if (parsed && !(parsed.revision === list.revision && JSON.stringify(parsed.items) === JSON.stringify(list.items))) {
+      const titles = titlesOf(parsed.items, list.items, list.titles, list.retired), phases = phasesOf2(parsed.items, titles);
+      const renames = renamesOf(list.titles, titles);
+      root.saved.lists[key] = { items: parsed.items, revision: parsed.revision, titles, retired: [...list.retired ?? [], ...renames.map((rename) => rename.from)] };
+      await core.todo.mirror(ctx, phases, { renames });
+      const { notice, plan } = await core.todo.result(ctx, phases, child ? { applies: true } : { plan: true });
+      if (Date.now() > deadline)
+        return null;
+      if (plan)
+        root.saved.told[`${root.id}:plan`] = plan;
+      added = [notice, plan].filter((part) => !!part);
+    }
+    if (Date.now() > deadline)
+      return null;
     const inbox = data.appends === false ? undefined : core.tools.inbox(ctx);
     if (inbox)
       root.saved.told[`${child ?? root.id}:inbox`] = core.tools.delivered(ctx) ?? "";
-    const parsed = resultList(data.result), key = child ?? "lead", list = root.saved.lists[key] ?? EMPTY;
-    await core.tools.result(ctx, { toolName: "todo_list" });
-    if (!parsed || parsed.revision === list.revision && JSON.stringify(parsed.items) === JSON.stringify(list.items))
-      return inbox ?? null;
-    const titles = titlesOf(parsed.items, list.items, list.titles), phases = phasesOf2(parsed.items, titles);
-    root.saved.lists[key] = { items: parsed.items, revision: parsed.revision, titles };
-    await core.todo.mirror(ctx, phases, { renames: renamesOf(list.titles, titles) });
-    const { notice, plan } = await core.todo.result(ctx, phases, child ? { applies: true } : { plan: true });
-    if (plan)
-      root.saved.told[`${root.id}:plan`] = plan;
-    return [notice, plan, inbox].filter(Boolean).join(`
+    return [...added, inbox].filter(Boolean).join(`
 
 `) || null;
   }
@@ -13039,14 +13089,15 @@ function createSidecar(init) {
         if (refused)
           return block(refused);
         let routed;
+        const session = str2(data.session_id) || root.id;
         if (!child)
-          routed = core.shell.withTranscript(command, { env: nodePlatform.env, agent: NAMESPACE, id: root.id });
+          routed = core.shell.withTranscript(command, { env: nodePlatform.env, agent: NAMESPACE, id: session });
         else {
           const binding = core.delegates.assignment(ctx)?.binding;
           try {
             const where = binding ? await delegateWhere(nodePlatform, core.shell, command, cwd, binding.workspace) : undefined;
             const pinned = await core.delegates.pinnedEnv(command, cwd, binding?.parent);
-            routed = core.shell.delegate(command, teammateOf(root, child), binding, { env: nodePlatform.env, agent: NAMESPACE, id: child }, pinned, where);
+            routed = core.shell.delegate(command, teammateOf(root, child), binding, { env: nodePlatform.env, agent: NAMESPACE, id: session }, pinned, where);
           } catch (error) {
             return block(error instanceof Error ? error.message : String(error));
           }
@@ -13059,7 +13110,8 @@ function createSidecar(init) {
         return refused ? block(refused) : null;
       }
       case "patch": {
-        const refused = await core.tools.refGuard(ctx, { tool: "edit", input: { path: args.path, edits: [{ oldText: args.old_string, newText: args.new_string }] } });
+        const call = typeof args.patch === "string" ? { tool: "patch", input: args } : { tool: "edit", input: { path: args.path, edits: [{ oldText: args.old_string, newText: args.new_string }] } };
+        const refused = await core.tools.refGuard(ctx, call);
         return refused ? block(refused) : null;
       }
       default: {
@@ -13071,21 +13123,29 @@ function createSidecar(init) {
     }
   }
   const teammateOf = (root, child) => root.records.get(child)?.teammate ?? teammateFor(child, root.id);
+  function release(root) {
+    const spawn = spawns.get(root.id);
+    if (spawn) {
+      root.core.delegates.release(spawn.call);
+      spawns.delete(root.id);
+    }
+  }
   async function todoGate(root, ctx, core, args, child) {
     const list = root.saved.lists[child ?? "lead"] ?? EMPTY;
     const next = applyWrite(list.items, args);
     if (!next)
       return null;
-    const titles = titlesOf(next, list.items, list.titles);
-    for (const id of Object.keys(titles))
-      if (id !== "?" && list.titles[id] !== undefined)
-        titles[id] = list.titles[id];
+    const titles = titlesOf(next, list.items, list.titles, list.retired);
+    for (const { from, to } of renamesOf(list.titles, titles))
+      for (const id of Object.keys(titles))
+        if (titles[id] === to)
+          titles[id] = from;
     const previous = phasesOf2(list.items, list.titles), upcoming = phasesOf2(next, titles);
     const held = new Set(previous.flatMap((phase) => phase.tasks.map((task) => task.content)));
     const unheld = upcoming.flatMap((phase) => phase.tasks).find((task) => task.status === "completed" && !held.has(task.content));
     if (unheld)
       return block(`Add "${unheld.content}" as pending first, then close its issue with kata close before marking it completed.`);
-    for (const op of opsOf(previous, upcoming, args.merge !== true)) {
+    for (const op of opsOf(previous, upcoming)) {
       const refusal = child ? await core.todo.guard(ctx, op === "init" ? { op, list: upcoming.map((phase) => ({ phase: phase.name, items: phase.tasks.map((task) => task.content) })) } : { op, task: targetsOf(previous, upcoming, op) }) : await core.todo.applyRefusal(ctx, { op, previous, next: upcoming });
       if (refusal)
         return block(refusal);
@@ -13105,6 +13165,8 @@ function createSidecar(init) {
     for (const ref of tickets) {
       if (items.some((item) => item.status !== "completed" && item.status !== "abandoned" && itemTicket(item.content)?.ref === ref))
         continue;
+      if ([...root.records.values()].some((record) => !FINAL.has(record.state) && [record.ref, record.planRef].some((held) => !!held && sameRef(held, ref))))
+        continue;
       const shown = await kata.show(NO_JOB, ref, ctx.cwd, { timeout: LIMITS.antigravityShowMs }).catch(() => {
         return;
       });
@@ -13119,7 +13181,8 @@ function createSidecar(init) {
     const part = (task) => isRecord(task) ? [str2(task.goal), str2(task.context)].filter(Boolean).join(`
 
 `) : "";
-    const texts = Array.isArray(args.tasks) ? args.tasks.map(part) : [part(args)];
+    const tasks = coerced(args.tasks, "array");
+    const texts = Array.isArray(tasks) && tasks.length ? tasks.map(part) : [part(args)];
     if (!texts.some(Boolean))
       return null;
     await core.tools.call(ctx, { startsChild: true });
@@ -13136,6 +13199,7 @@ function createSidecar(init) {
     return null;
   }
   async function turnEnd(root, data, extra) {
+    release(root);
     const { ctx, core } = await begin(root, extra.cwd);
     if (root.id.startsWith("cron_"))
       return shutdown(root, extra.cwd);
@@ -13164,11 +13228,11 @@ function createSidecar(init) {
     routes[str2(data.child_session_id)] = routes[id] = { root: rootId, child: id };
     saveRoutes();
     const root = rootOf(rootId, extra);
+    const spawn = data.parent_subagent_id ? undefined : spawns.get(root.id);
     return queued(root, async () => {
       if (root.records.has(id))
         return;
       const index = Number(/^sa-(\d+)-/.exec(id)?.[1] ?? 0);
-      const spawn = data.parent_subagent_id ? undefined : spawns.get(root.id);
       await root.core.delegates.start({ id, sessionId: str2(data.child_session_id), leadSessionId: root.id, text: spawn?.texts[index] ?? str2(data.child_goal), index, ...spawn ? { call: spawn.call } : { untracked: true } }, NO_JOB);
     });
   }

@@ -3,10 +3,10 @@ import { applyWrite, opsOf, phasesOf, renamesOf, resultList, titlesOf, type Herm
 import { fixture } from "./hermes-fixtures";
 
 // The todo_list calls Hermes 1.0.2 made in the capture, in order: each call's args and the list its result returned.
-const calls = [0, 1, 2, 3, 4].map(i => fixture("todo", "transform_tool_result", i, {}, kw => kw.tool_name === "todo_list"));
+const calls = [0, 1, 2, 3, 4, 5, 6, 7].map(i => fixture("todo", "transform_tool_result", i, {}, kw => kw.tool_name === "todo_list"));
 const listAt = (i: number) => resultList(calls[i].result)!.items;
 
-test("each captured write, applied to the list before it, gives the list Hermes returned", () => {
+test("each captured write, applied to the list before it, gives the list Hermes returned: reordered, coerced and settled as Hermes does", () => {
 	let list: HermesItem[] = [];
 	for (const [i, call] of calls.entries()) {
 		const next = applyWrite(list, call.args as Record<string, unknown>);
@@ -15,7 +15,7 @@ test("each captured write, applied to the list before it, gives the list Hermes 
 		list = next;
 	}
 	expect(applyWrite(list, { todos: [{ id: "x", content: " " }] })).toBeUndefined();
-	expect(applyWrite(list, { todos: [{ id: "1", status: "nonsense" }], merge: true })?.[0].status).toBe("completed");
+	expect(applyWrite(listAt(3), { todos: [{ id: "1", status: "nonsense" }], merge: true })?.[0].status).toBe("completed");
 });
 
 test("a heading is a phase, repeated content gets its id, cancelled is abandoned", () => {
@@ -37,7 +37,21 @@ test("a title keeps to its id, a rename by id is one rename, and the ops a write
 	const swapped = [merged[3], merged[0], merged[1], merged[2]];
 	expect(titlesOf(swapped, merged, before)).toEqual(before);
 	const phases = (items: HermesItem[]) => phasesOf(items, titlesOf(items));
-	expect(opsOf(phases(listAt(0)), phases(listAt(1)), false)).toEqual(["start"]);
-	expect(opsOf(phases(listAt(2)), phases(listAt(3)), true)).toEqual(["init", "done", "drop"]);
-	expect(opsOf([], phases(listAt(0)), true)).toEqual([]);
+	expect(opsOf(phases(listAt(0)), phases(listAt(1)))).toEqual(["start"]);
+	expect(opsOf(phases(listAt(2)), phases(listAt(3)))).toEqual(["init", "done", "drop"]);
+	expect(opsOf([], phases(listAt(0)))).toEqual([]);
+	// A merge that gives an item a subtask turns it into a heading: its task leaves the plan, which the init check sees.
+	const nested = applyWrite(listAt(1), { todos: [{ id: "1a", content: "Alpha part", parent: "1" }], merge: true })!;
+	expect(opsOf(phases(listAt(1)), phases(nested))).toContain("init");
+});
+
+test("a title already taken by another item gets the id, and a renumbered list renames nothing", () => {
+	const items: HermesItem[] = [{ id: "a", content: "X (2)", status: "pending" }, { id: "2", content: "X", status: "pending" }, { id: "3", content: "X", status: "pending" }];
+	expect(new Set(Object.values(titlesOf(items))).size).toBe(3);
+	const before: HermesItem[] = [{ id: "1", content: "First", status: "pending" }, { id: "2", content: "Second", status: "pending" }];
+	const after: HermesItem[] = [{ id: "1", content: "New", status: "pending" }, { id: "2", content: "First", status: "pending" }, { id: "3", content: "Second", status: "pending" }];
+	const old = titlesOf(before);
+	expect(renamesOf(old, titlesOf(after, before, old))).toEqual([]);
+	// A title a rename left behind is not taken by a new item: Kata would hand it the renamed issue.
+	expect(titlesOf([{ id: "9", content: "First", status: "pending" }], [], {}, ["First"])).toEqual({ 9: "First (9)" });
 });

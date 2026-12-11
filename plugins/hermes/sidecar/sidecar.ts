@@ -2,12 +2,13 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createKataCore, type KataCore } from "./core/kata-core";
 import { randomUUID } from "node:crypto";
-import { recordStore, teammateFor, type DelegateRecord } from "./core/delegates";
+import { FINAL, recordStore, teammateFor, type DelegateRecord } from "./core/delegates";
 import { entryLog, hostContext } from "./core/host-session";
 import type { HostContext, SavedEntry } from "./core/host-types";
 import { createKata, NO_JOB } from "./core/kata-cli";
 import { delegateWhere } from "./core/kata-toml";
 import { isRecord, itemTicket } from "./core/model";
+import { sameRef } from "./core/refs";
 import type { NativePhase } from "./core/native-mirror";
 import { LIMITS } from "./core/limits";
 import { mcpDelegateInput, mcpVerb } from "./core/mcp";
@@ -19,7 +20,7 @@ import { closeCommand } from "./core/wording";
 import { todoRules, WORDING } from "./hermes-wording";
 import { EXECUTABLE_VARS, NAMESPACE, resolveSettings } from "./settings";
 import { PLUGIN_VERSION } from "./version";
-import { applyWrite, opsOf, phasesOf, renamesOf, resultList, targetsOf, titlesOf, type HermesList } from "./todo";
+import { applyWrite, coerced, opsOf, phasesOf, renamesOf, resultList, targetsOf, titlesOf, type HermesList } from "./todo";
 
 // One sidecar serves one Hermes plugin instance (one profile home): every session of that Hermes process, lead or child. A lead session
 // is a root: it has a core of its own, and its children's events run on that core's delegate cores. Each root's events run one after
@@ -49,7 +50,7 @@ type Route = { root: string; child?: string };
 
 // What a prompt may carry in all: Hermes spills a context past 10,000 characters to a file.
 const PROMPT_BUDGET = 9_000;
-// `promptWaitMs`: the shim waits 10 s for a prompt's answer, so one ready later than this is dropped and marks nothing as told.
+// `promptWaitMs`: the shim waits 10 s for a prompt's or a todo_list result's answer, so one ready later than this is dropped and marks nothing as told.
 export const SIDECAR_LIMITS = { promptWaitMs: 9_000, drainMs: 5_000, shutdownMs: 10_000 };
 // A payload field as text: Hermes sends ids, names and results as strings; anything else reads as none.
 const str = (value: unknown) => typeof value === "string" ? value : "";
@@ -202,6 +203,7 @@ export function createSidecar(init: Init) {
 			const { sections } = await core.session.beforePrompt(ctx, { contract: false, inbox: true });
 			return given(fit([fresh(root, child, "assignment", sections.assignment), fresh(root, child, "inbox", sections.inbox)]), deadline);
 		}
+		release(root);
 		const { sections } = await core.session.beforePrompt(ctx, { contract: !init.kataHooks.contract || root.saved.compacted, inbox: true });
 		// The startup check reports through `ui.notify`, which owes the line to this prompt.
 		if (!root.noticed) { root.noticed = true; await core.session.startupNotice(ctx, {}).catch(debug); }
@@ -227,11 +229,12 @@ export function createSidecar(init: Init) {
 	function toolResult(data: Data, extra: Extra): Promise<unknown> | string | null {
 		const route = routeOf(data.session_id, data.task_id), root = roots.get(route.root);
 		if (!root || root.saved.ended) return null;
-		if (data.tool_name === "todo_list") return queued(root, () => todoResult(root, data, extra, route.child));
-		if (data.tool_name === "delegate_task" && !route.child) {
-			const spawn = spawns.get(root.id);
-			if (spawn) { root.core.delegates.release(spawn.call); spawns.delete(root.id); }
+		if (data.tool_name === "todo_list") {
+			const deadline = Date.now() + SIDECAR_LIMITS.promptWaitMs;
+			return queued(root, () => todoResult(root, data, extra, deadline, route.child));
 		}
+		// The call is over: what its spawns reserved and no child took is free again, after the children's starts queued before it.
+		if (data.tool_name === "delegate_task" && !route.child) void queued(root, async () => release(root)).catch(debug);
 		if (!route.child) root.cwd = extra.cwd;
 		const ctx = ctxOf(root, extra.cwd, route.child), core = route.child ? root.core.delegate(route.child) : root.core;
 		// `appends: false`: the shim cannot add text to this result (it is not text), so the inbox line waits for another.
@@ -255,22 +258,29 @@ export function createSidecar(init: Init) {
 
 	// A todo_list result: the list Hermes keeps now goes to Kata (a title changed under its id renames its issue), and the result gets
 	// the plan and what the mirror did. A result no newer than the list last mirrored changes nothing.
-	async function todoResult(root: Root, data: Data, extra: Extra, child?: string): Promise<string | null> {
+	// What it adds is marked as told only when the shim still waits for it.
+	async function todoResult(root: Root, data: Data, extra: Extra, deadline: number, child?: string): Promise<string | null> {
 		const { ctx, core } = await begin(root, extra.cwd, child);
-		const inbox = data.appends === false ? undefined : core.tools.inbox(ctx);
-		if (inbox) root.saved.told[`${child ?? root.id}:inbox`] = core.tools.delivered(ctx) ?? "";
 		const parsed = resultList(data.result), key = child ?? "lead", list = root.saved.lists[key] ?? EMPTY;
 		await core.tools.result(ctx, { toolName: "todo_list" });
+		let added: string[] = [];
 		// A read, or the same result again, changes nothing. A lower revision is Hermes's store starting over (a restored session): it is mirrored.
-		if (!parsed || (parsed.revision === list.revision && JSON.stringify(parsed.items) === JSON.stringify(list.items))) return inbox ?? null;
-		const titles = titlesOf(parsed.items, list.items, list.titles), phases = phasesOf(parsed.items, titles);
-		root.saved.lists[key] = { items: parsed.items, revision: parsed.revision, titles };
-		await core.todo.mirror(ctx, phases, { renames: renamesOf(list.titles, titles) });
-		// A child's result waits for its own pass; the lead's waits for the plan that pass leaves.
-		const { notice, plan } = await core.todo.result(ctx, phases, child ? { applies: true } : { plan: true });
-		// The result carries the plan: the next prompt need not.
-		if (plan) root.saved.told[`${root.id}:plan`] = plan;
-		return [notice, plan, inbox].filter(Boolean).join("\n\n") || null;
+		if (parsed && !(parsed.revision === list.revision && JSON.stringify(parsed.items) === JSON.stringify(list.items))) {
+			const titles = titlesOf(parsed.items, list.items, list.titles, list.retired), phases = phasesOf(parsed.items, titles);
+			const renames = renamesOf(list.titles, titles);
+			root.saved.lists[key] = { items: parsed.items, revision: parsed.revision, titles, retired: [...list.retired ?? [], ...renames.map(rename => rename.from)] };
+			await core.todo.mirror(ctx, phases, { renames });
+			// A child's result waits for its own pass; the lead's waits for the plan that pass leaves.
+			const { notice, plan } = await core.todo.result(ctx, phases, child ? { applies: true } : { plan: true });
+			if (Date.now() > deadline) return null;
+			// The result carries the plan: the next prompt need not.
+			if (plan) root.saved.told[`${root.id}:plan`] = plan;
+			added = [notice, plan].filter((part): part is string => !!part);
+		}
+		if (Date.now() > deadline) return null;
+		const inbox = data.appends === false ? undefined : core.tools.inbox(ctx);
+		if (inbox) root.saved.told[`${child ?? root.id}:inbox`] = core.tools.delivered(ctx) ?? "";
+		return [...added, inbox].filter(Boolean).join("\n\n") || null;
 	}
 
 	// Before a tool runs: the answer that blocks it or rewrites its arguments, or null to let it run.
@@ -289,13 +299,15 @@ export function createSidecar(init: Init) {
 				const refused = await core.tools.refGuard(ctx, { tool: "bash", input: { command, cwd } });
 				if (refused) return block(refused);
 				let routed: string;
-				if (!child) routed = core.shell.withTranscript(command, { env: nodePlatform.env, agent: NAMESPACE, id: root.id });
+				// The transcript Hermes keeps for the session is under its current id (a compaction may have rotated it).
+				const session = str(data.session_id) || root.id;
+				if (!child) routed = core.shell.withTranscript(command, { env: nodePlatform.env, agent: NAMESPACE, id: session });
 				else {
 					const binding = core.delegates.assignment(ctx)?.binding;
 					try {
 						const where = binding ? await delegateWhere(nodePlatform, core.shell, command, cwd, binding.workspace) : undefined;
 						const pinned = await core.delegates.pinnedEnv(command, cwd, binding?.parent);
-						routed = core.shell.delegate(command, teammateOf(root, child), binding, { env: nodePlatform.env, agent: NAMESPACE, id: child }, pinned, where);
+						routed = core.shell.delegate(command, teammateOf(root, child), binding, { env: nodePlatform.env, agent: NAMESPACE, id: session }, pinned, where);
 					} catch (error) { return block(error instanceof Error ? error.message : String(error)); }
 				}
 				routed = core.shell.useExecutable(routed);
@@ -306,7 +318,9 @@ export function createSidecar(init: Init) {
 				return refused ? block(refused) : null;
 			}
 			case "patch": {
-				const refused = await core.tools.refGuard(ctx, { tool: "edit", input: { path: args.path, edits: [{ oldText: args.old_string, newText: args.new_string }] } });
+				// Hermes's patch takes a V4A body (`patch`) or one replacement (`old_string`, `new_string`).
+				const call = typeof args.patch === "string" ? { tool: "patch", input: args } : { tool: "edit", input: { path: args.path, edits: [{ oldText: args.old_string, newText: args.new_string }] } };
+				const refused = await core.tools.refGuard(ctx, call);
 				return refused ? block(refused) : null;
 			}
 			default: {
@@ -319,6 +333,11 @@ export function createSidecar(init: Init) {
 	}
 
 	const teammateOf = (root: Root, child: string) => root.records.get(child)?.teammate ?? teammateFor(child, root.id);
+	// Frees a lead's spawn reservation: at the call's result, and at the lead's next turn or turn end, by when Hermes decided a call it never answered.
+	function release(root: Root) {
+		const spawn = spawns.get(root.id);
+		if (spawn) { root.core.delegates.release(spawn.call); spawns.delete(root.id); }
+	}
 
 	// A todo_list write, checked as the core checks a native list: the ops it makes, refused by Kata's rules. A title changed under its id
 	// is checked under the title Kata still has, as the mirror renames the issue before it compares the lists.
@@ -326,13 +345,13 @@ export function createSidecar(init: Init) {
 		const list = root.saved.lists[child ?? "lead"] ?? EMPTY;
 		const next = applyWrite(list.items, args);
 		if (!next) return null;
-		const titles = titlesOf(next, list.items, list.titles);
-		for (const id of Object.keys(titles)) if (id !== "?" && list.titles[id] !== undefined) titles[id] = list.titles[id];
+		const titles = titlesOf(next, list.items, list.titles, list.retired);
+		for (const { from, to } of renamesOf(list.titles, titles)) for (const id of Object.keys(titles)) if (titles[id] === to) titles[id] = from;
 		const previous = phasesOf(list.items, list.titles), upcoming = phasesOf(next, titles);
 		const held = new Set(previous.flatMap(phase => phase.tasks.map(task => task.content)));
 		const unheld = upcoming.flatMap(phase => phase.tasks).find(task => task.status === "completed" && !held.has(task.content));
 		if (unheld) return block(`Add "${unheld.content}" as pending first, then close its issue with kata close before marking it completed.`);
-		for (const op of opsOf(previous, upcoming, args.merge !== true)) {
+		for (const op of opsOf(previous, upcoming)) {
 			const refusal = child
 				? await core.todo.guard(ctx, op === "init" ? { op, list: upcoming.map(phase => ({ phase: phase.name, items: phase.tasks.map(task => task.content) })) } : { op, task: targetsOf(previous, upcoming, op) })
 				: await core.todo.applyRefusal(ctx, { op, previous, next: upcoming });
@@ -352,6 +371,8 @@ export function createSidecar(init: Init) {
 		const kata = createKata({ path, exec: (file, args, options) => execKata(file, args, { cwd: options.cwd, timeout: options.timeout, env: options.env, input: options.input }), executable: settings.executable, teammate: () => undefined, ctx: () => ctx, session: () => root.id, debug });
 		for (const ref of tickets) {
 			if (items.some(item => item.status !== "completed" && item.status !== "abandoned" && itemTicket(item.content)?.ref === ref)) continue;
+			// A ticket a running delegate works is its to close.
+			if ([...root.records.values()].some(record => !FINAL.has(record.state) && [record.ref, record.planRef].some(held => !!held && sameRef(held, ref)))) continue;
 			const shown = await kata.show(NO_JOB, ref, ctx.cwd, { timeout: LIMITS.antigravityShowMs }).catch(() => undefined);
 			if (shown?.issue.status === "open") return `The last open item of ticket ${ref} cannot be completed while the ticket is open. Close it first: ${closeCommand(ref)}.`;
 		}
@@ -363,7 +384,9 @@ export function createSidecar(init: Init) {
 	async function spawnGate(root: Root, ctx: HostContext, core: KataCore, data: Data, args: Record<string, unknown>): Promise<unknown> {
 		if ((str(args.action) || "spawn") !== "spawn") return null;
 		const part = (task: unknown) => isRecord(task) ? [str(task.goal), str(task.context)].filter(Boolean).join("\n\n") : "";
-		const texts = Array.isArray(args.tasks) ? args.tasks.map(part) : [part(args)];
+		// Hermes takes `tasks` as JSON text too, and an empty `tasks` beside a `goal` as the single-goal form.
+		const tasks = coerced(args.tasks, "array");
+		const texts = Array.isArray(tasks) && tasks.length ? tasks.map(part) : [part(args)];
 		if (!texts.some(Boolean)) return null;
 		await core.tools.call(ctx, { startsChild: true });
 		const prior = spawns.get(root.id);
@@ -376,6 +399,7 @@ export function createSidecar(init: Init) {
 	}
 
 	async function turnEnd(root: Root, data: Data, extra: Extra) {
+		release(root);
 		const { ctx, core } = await begin(root, extra.cwd);
 		// A cron run is one turn of a session Hermes never finalizes: its end is the session's.
 		if (root.id.startsWith("cron_")) return shutdown(root, extra.cwd);
@@ -400,11 +424,12 @@ export function createSidecar(init: Init) {
 		routes[str(data.child_session_id)] = routes[id] = { root: rootId, child: id };
 		saveRoutes();
 		const root = rootOf(rootId, extra);
+		// The spawn as it stands when Hermes starts the child, before its call's result (a background call returns at once) releases it.
+		const spawn = data.parent_subagent_id ? undefined : spawns.get(root.id);
 		return queued(root, async () => {
 			if (root.records.has(id)) return;
 			// Hermes names a child by its subagent id, `sa-<task index>-<hex>`. A lead's spawn reserved its tasks; a child's own children run untracked.
 			const index = Number(/^sa-(\d+)-/.exec(id)?.[1] ?? 0);
-			const spawn = data.parent_subagent_id ? undefined : spawns.get(root.id);
 			await root.core.delegates.start({ id, sessionId: str(data.child_session_id), leadSessionId: root.id, text: spawn?.texts[index] ?? str(data.child_goal), index, ...spawn ? { call: spawn.call } : { untracked: true } }, NO_JOB);
 		});
 	}
