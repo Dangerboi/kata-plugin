@@ -116,7 +116,11 @@ class Plugin:
                 data_dir = Path(self.ctx.state.data_dir)
                 data_dir.mkdir(parents=True, exist_ok=True)
                 # Kata's own hooks run in this process's folder: Kata reads their workspace from it.
-                hello = {"pid": os.getpid(), "dataDir": str(data_dir), "options": options, "kataHooks": self._kata_hooks(), "hookCwd": os.getcwd()}
+                try:
+                    hook_cwd = os.getcwd()
+                except OSError:
+                    hook_cwd = ""
+                hello = {"pid": os.getpid(), "dataDir": str(data_dir), "options": options, "kataHooks": self._kata_hooks(), "hookCwd": hook_cwd}
                 self.sidecar = Sidecar(self._argv(node), dict(os.environ), str(data_dir / "sidecar.log"), hello)
             sidecar = self.sidecar
         if sidecar is not None and sidecar.problem:

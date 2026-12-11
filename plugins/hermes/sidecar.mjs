@@ -12959,20 +12959,11 @@ function createSidecar(init) {
     ctx.ui = { notify: (message) => void root.saved.pending.push(message) };
     return ctx;
   }
-  const workspaces = new Map;
-  const workspaceOf = (cwd) => workspaces.get(cwd) ?? workspaces.set(cwd, findKataToml(nodePlatform, cwd).then((found) => found?.folder, () => {
-    return;
-  })).get(cwd);
-  async function hooksFor(cwd) {
-    if (!init.kataHooks.contract && !init.kataHooks.attention)
-      return NO_HOOKS;
-    const [own, hooks] = await Promise.all([workspaceOf(cwd), init.hookCwd ? workspaceOf(init.hookCwd) : undefined]);
-    return own && own === hooks ? init.kataHooks : NO_HOOKS;
-  }
+  const hooksRead = !init.kataHooks.contract || !init.hookCwd ? Promise.resolve(init.kataHooks) : findKataToml(nodePlatform, init.hookCwd).then((found) => found ? init.kataHooks : { ...init.kataHooks, contract: false }, () => ({ ...init.kataHooks, contract: false }));
   async function begin(root, cwd, child) {
     const ctx = ctxOf(root, cwd, child), core = child ? root.core.delegate(child) : root.core;
     if (!child)
-      root.hooks = await hooksFor(cwd);
+      root.hooks = await hooksRead;
     const key = child ?? root.id;
     if (!root.started.has(key)) {
       root.started.add(key);

@@ -172,20 +172,16 @@ export function createSidecar(init: Init) {
 		return ctx;
 	}
 
-	// Kata reads the workspace of its hermes hooks from the folder Hermes runs them in, Hermes's own, not the session's: a session in
-	// another workspace (a gateway serves sessions in any folder, and Hermes 1.0.2 runs every CLI session in one) gets nothing from them.
-	const workspaces = new Map<string, Promise<string | undefined>>();
-	const workspaceOf = (cwd: string) => workspaces.get(cwd) ?? workspaces.set(cwd, findKataToml(nodePlatform, cwd).then(found => found?.folder, () => undefined)).get(cwd)!;
-	async function hooksFor(cwd: string): Promise<KataHooks> {
-		if (!init.kataHooks.contract && !init.kataHooks.attention) return NO_HOOKS;
-		const [own, hooks] = await Promise.all([workspaceOf(cwd), init.hookCwd ? workspaceOf(init.hookCwd) : undefined]);
-		return own && own === hooks ? init.kataHooks : NO_HOOKS;
-	}
+	// Kata's contract hook reads its workspace from the folder Hermes runs it in, Hermes's own, not the session's, and gives the
+	// contract only inside a Kata workspace: Hermes 1.0.2 runs every CLI and one-shot session in a gateway started in Hermes's own
+	// folder, where it gives none. Its attention hooks resolve KATA_REF from any folder.
+	const hooksRead: Promise<KataHooks> = !init.kataHooks.contract || !init.hookCwd ? Promise.resolve(init.kataHooks)
+		: findKataToml(nodePlatform, init.hookCwd).then(found => found ? init.kataHooks : { ...init.kataHooks, contract: false }, () => ({ ...init.kataHooks, contract: false }));
 
 	// The core for an event and its context, its session started once.
 	async function begin(root: Root, cwd: string, child?: string) {
 		const ctx = ctxOf(root, cwd, child), core = child ? root.core.delegate(child) : root.core;
-		if (!child) root.hooks = await hooksFor(cwd);
+		if (!child) root.hooks = await hooksRead;
 		const key = child ?? root.id;
 		if (!root.started.has(key)) {
 			root.started.add(key);

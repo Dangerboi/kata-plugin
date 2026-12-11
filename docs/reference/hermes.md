@@ -19,7 +19,7 @@ hermes plugins install Dangerboi/kata-plugin#plugins/hermes --enable
 
 Hermes clones the repository and installs the `plugins/hermes` folder as the plugin `kata`. Its install scan rates the plugin `caution` (it parses shell commands and starts a Node process) and asks you to confirm; a script without a terminal passes `--force` instead. `--enable` adds `kata` to the profile's `plugins.enabled`; without it, Hermes asks, and `hermes plugins enable kata` turns it on later. Hermes refuses to load the plugin on a release below 1.0.2 (`requires_hermes` in `plugin.yaml`). The plugin needs Kata 0.24.0 or later, and 0.25.0 or later for session attention (see [Compatibility](../how-to/install.md#compatibility)).
 
-The sidecar needs Node 22 or later. The shim runs the first of: the `node` setting, the Node Hermes installed for itself, `node` on `PATH`. With no Node, the plugin is off for that Hermes process: the lead's next prompt says so once (`Kata plugin is off in this Hermes process: Node.js was not found: …`) and `/kata` answers with the same reason. A sidecar that exits is started again by the next hook; after three starts it stays off until Hermes restarts.
+The sidecar needs Node 22 or later. The shim runs the first of: the `node` setting, the Node Hermes installed for itself, `node` on `PATH`. With no Node, the plugin is off for that Hermes process: the lead's next prompt says so once (`Kata plugin is off in this Hermes process: Node.js was not found: …`) and `/kata` answers with the same reason. A sidecar that exits is started again by the next hook; after three starts it stays off until that Hermes process restarts.
 
 ### Kata's hook
 
@@ -31,7 +31,7 @@ kata agent-hook install hermes
 
 Kata writes its hooks into the user's Hermes config, `~/.hermes/config.yaml` (`kata agent-hook status hermes --json` shows the path it uses); for another profile, name that profile's file with `--config <profile home>/config.yaml`. Hermes runs a shell hook only once it is approved. Start an interactive `hermes` once and approve Kata's hooks when Hermes asks (it records the approval in its allowlist), or set `hooks_auto_accept: true` in the profile's `config.yaml` (`--accept-hooks` and `HERMES_ACCEPT_HOOKS=1` do the same for one launch). The messaging gateway and cron have no terminal to ask in, so there a hook nobody approved is skipped with a warning.
 
-When the sidecar starts, the plugin reads whether Kata's contract hook (`pre_llm_call`) and both attention hooks (`on_session_start` and `on_session_finalize`) are configured and approved. A hook installed or approved later counts from the next Hermes start. Kata reads its hooks' workspace from the folder of the Hermes process that runs them, not from the session's, so the hooks count for a session only when the session's folder is in the same Kata project (the same `.kata.toml` folder) as that one. Hermes 1.0.2 runs CLI and one-shot sessions in a gateway process started in Hermes's own folder, so there the plugin usually gives the contract and attention itself. Rerun `kata agent-hook install hermes` after upgrading Kata.
+When the sidecar starts, the plugin reads whether Kata's contract hook (`pre_llm_call`) and both attention hooks (`on_session_start` and `on_session_finalize`) are configured and approved. A hook installed or approved later counts once the Hermes process running the session starts again. Kata's contract hook reads its workspace from the folder of the Hermes process that runs it, not from the session's, and gives the contract only inside a Kata workspace. Hermes 1.0.2 runs CLI and one-shot sessions in a gateway process started in Hermes's own folder, usually in none, so there the plugin gives the contract itself. The attention hooks work from any folder. Rerun `kata agent-hook install hermes` after upgrading Kata.
 
 ### Update and remove
 
@@ -41,7 +41,7 @@ hermes plugins remove kata
 kata agent-hook uninstall hermes
 ```
 
-Restart Hermes after an update: a running Hermes keeps the sidecar it started.
+Hermes runs a session's plugins in the process that runs the session: for CLI and `hermes -z` sessions, a gateway it starts, which exits after `gateway.unmanaged_idle_exit_seconds` idle (600 by default); a running one keeps the sidecar it started, so an update takes effect once that process starts again.
 
 ## Settings
 
@@ -57,7 +57,7 @@ plugins:
         gateway: false
 ```
 
-A `KATA_HERMES_*` variable in the environment Hermes starts with overrides the profile's option for that launch (Order `variable`). The switches read `0`, `false`, `off` or `no` as off. The shim reads `tracking` at the first hook and `node` when it starts the sidecar; the sidecar reads the rest once, when it starts, so a change takes effect at the next Hermes start. `/kata status` names where each setting came from and lists the values it could not read.
+A `KATA_HERMES_*` variable in the environment Hermes starts with overrides the profile's option for that launch (Order `variable`). The switches read `0`, `false`, `off` or `no` as off. The shim reads `tracking` at the first hook and `node` when it starts the sidecar; the sidecar reads the rest once, when it starts, so a change takes effect once the Hermes process running the session starts again (for CLI sessions, the gateway Hermes starts for them). `/kata status` names where each setting came from and lists the values it could not read.
 
 | Setting | Scope | Default | Variable | Order | Effect |
 | --- | --- | --- | --- | --- | --- |
@@ -136,5 +136,5 @@ These gaps are described in [Limits](../explanation/limits.md#hermes):
 - Repeated item content gets an `(<id>)` suffix in its title.
 - Another plugin's `transform_tool_result` string can replace what the plugin adds to a result.
 - A `hermes -z` session ends when the gateway process that ran it exits.
-- Kata's own hooks reach a session only when Hermes's process runs in the session's Kata project.
+- Kata's contract hook gives nothing when Hermes's process runs outside a Kata workspace, which is where Hermes 1.0.2 runs CLI sessions; the plugin gives the contract then.
 - A `pre_tool_call` check that runs past 15 seconds lets the tool run.

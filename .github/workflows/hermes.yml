@@ -13,7 +13,9 @@ on:
       - scripts/smoke-lib.ts
       - scripts/smoke-provider.ts
       - scripts/smoke-opencode-provider.ts
+      - scripts/scrubbed-env.ts
       - package.json
+      - bun.lock
       - .github/actions/**
       - .github/workflows/hermes.yml
   push:
@@ -58,4 +60,4 @@ jobs:
           hermes=$(bun scripts/hermes-lib.ts)
           home=$(mktemp -d "$RUNNER_TEMP/hermes.XXXXXX")
           HERMES_HOME="$home" "$hermes" plugins install "file://$GITHUB_WORKSPACE#plugins/hermes" --enable --force
-          HERMES_HOME="$home" "$hermes" plugins list | grep -w kata
+          HERMES_HOME="$home" "$hermes" plugins list | grep -E "│ kata +│ enabled "

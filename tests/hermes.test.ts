@@ -105,8 +105,11 @@ test("the lead's first prompt carries the contract once, and none when Kata's ho
 	expect(count(first, CONTRACT)).toBe(1);
 	expect(count(await own.prompt(), CONTRACT)).toBe(0);
 	expect(count(await lead(sidecar({ kataHooks: { contract: true, attention: false }, hookCwd: cwd })).prompt(), CONTRACT)).toBe(0);
-	// Kata's hook runs in Hermes's folder: outside the session's workspace it supplies nothing (a gateway Hermes started elsewhere).
+	// Kata's hook runs in Hermes's folder and gives the contract only inside a Kata workspace, any one.
 	expect(count(await lead(sidecar({ kataHooks: { contract: true, attention: false }, hookCwd: scratch })).prompt(), CONTRACT)).toBe(1);
+	const other = mkdtempSync(path.join(scratch, "other-"));
+	writeFileSync(path.join(other, ".kata.toml"), 'project = "other"\n');
+	expect(count(await lead(sidecar({ kataHooks: { contract: true, attention: false }, hookCwd: other })).prompt(), CONTRACT)).toBe(0);
 });
 
 test("a child's prompt carries its assignment, neither the contract nor the lead's plan", async () => {
@@ -577,7 +580,7 @@ test("with Kata's own attention hooks approved, the plugin writes no attention f
 	process.env.KATA_REF = `${PROJECT}#${await issue("Hermes hook attention")}`;
 	await kata(["claim", process.env.KATA_REF, "--json"]);
 	const kataLog = loggingKata();
-	const s = sidecar({ options: { executable: kataLog.file }, kataHooks: { contract: false, attention: true }, hookCwd: cwd }), l = lead(s);
+	const s = sidecar({ options: { executable: kataLog.file }, kataHooks: { contract: false, attention: true } }), l = lead(s);
 	await l.prompt();
 	await l.finalize();
 	await new Promise(resolve => setTimeout(resolve, 500));
@@ -603,7 +606,7 @@ test("a cron run with Kata's own attention hooks: the plugin starts and ends KAT
 	process.env.KATA_REF = `${PROJECT}#${await issue("Hermes cron attention")}`;
 	await kata(["claim", process.env.KATA_REF, "--json"]);
 	const kataLog = loggingKata();
-	const s = sidecar({ options: { executable: kataLog.file }, kataHooks: { contract: false, attention: true }, hookCwd: cwd }, undefined, { ...LOCAL, surface: "cron" });
+	const s = sidecar({ options: { executable: kataLog.file }, kataHooks: { contract: false, attention: true } }, undefined, { ...LOCAL, surface: "cron" });
 	const c = lead(s, `cron_job${unique()}_20261211`);
 	await c.prompt();
 	await c.end();

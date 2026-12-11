@@ -6,12 +6,11 @@
 // Two runs of one scripted session: one with Kata's own hermes hooks installed and accepted (the contract is Kata's), one without
 // (the contract is the plugin's). Each run gets a fresh Git folder, KATA_HOME, HOME and HERMES_HOME. No credentials or network are needed
 // once Hermes is installed.
-import { cpSync, mkdirSync, readFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseAssignment } from "../core/model";
 import { HERMES_VERSION, hermesEnv, hermesHome, installHermes, runHermes } from "./hermes-lib";
-import { closeCount, closeEvent, closingTeammate, kataProject, lastLines, out, report, reportChecks, runToEnd, scratchRoot, teardown, verdict, waitFor } from "./smoke-lib";
+import { closeCount, closeEvent, closingTeammate, flag, kataProject, lastLines, out, report, reportChecks, runToEnd, scratchRoot, startChild, teardown, verdict, waitFor, type Child } from "./smoke-lib";
 import { startProvider, type Turn } from "./smoke-opencode-provider";
 
 const root = path.resolve(import.meta.dirname, "..");
@@ -40,51 +39,68 @@ const SCRIPTS: Record<string, Turn[]> = {
 	"kata-hermes-child-b": child("beta.txt", "b"),
 };
 
-// A `-z` run's session lives in a gateway Hermes starts for it, which exits once idle this long: the session ends with it.
+// A `-z` run's session runs in a Hermes gateway process. The smoke starts that gateway itself, in the folder Kata's hooks should
+// read: Hermes runs shell hooks in its own folder, and Kata's contract hook gives the contract only inside a Kata workspace.
+// With `--idle-exit` the gateway exits once idle this long, and the session ends with it.
 const IDLE_EXIT = 3;
+// The plugin's own contract, through KATA_CONTRACT_SOURCE: it tells the plugin's contract from Kata's hook's.
+const PLUGIN_CONTRACT = "kata-hermes-smoke: the plugin's contract.";
 const scratch = scratchRoot("kata-hermes-smoke-");
 const hermes = installHermes();
 out(`Hermes ${HERMES_VERSION}: ${hermes}`);
 
+/** One run. `kataHooks`: Kata's own hermes hooks installed and approved, and the gateway in the session's Kata workspace. */
 async function run(name: string, kataHooks: boolean) {
 	out(`\n# run ${name}`);
 	const dir = path.join(scratch, name), home = path.join(dir, "hermes-home"), user = path.join(dir, "home"), cwd = path.join(dir, "work");
 	mkdirSync(cwd, { recursive: true });
-	const debugFile = path.join(dir, "sidecar-debug.log");
-	const env = { ...hermesEnv(home, user), KATA_HOME: path.join(dir, "kata-home"), KATA_AUTHOR: "hermes-smoke" };
+	const debugFile = path.join(dir, "sidecar-debug.log"), contractFile = path.join(dir, "contract.md");
+	writeFileSync(contractFile, `${PLUGIN_CONTRACT}\n`);
+	const kataEnv = { KATA_HOME: path.join(dir, "kata-home"), KATA_AUTHOR: "hermes-smoke", KATA_HERMES_DEBUG: debugFile, KATA_CONTRACT_SOURCE: contractFile };
+	const env = hermesEnv(home, user, kataEnv);
 	const store = kataProject(env, cwd, "hermestest");
 	store.startDaemon(user);
 	store.init();
 	const provider = await startProvider(SCRIPTS);
+	let gateway: Child | undefined;
 	try {
 		hermesHome(home, { providerUrl: provider.url, plugins: ["kata"], acceptHooks: kataHooks, extra: { delegation: { oneshot_max_children: 4 }, gateway: { unmanaged_idle_exit_seconds: IDLE_EXIT } } });
+		// The working tree's plugin, as `hermes plugins install` lays it out (CI checks that install, which clones committed files only).
 		cpSync(path.join(root, "plugins/hermes"), path.join(home, "plugins/kata"), { recursive: true, filter: file => !file.includes("__pycache__") && !file.includes(`${path.sep}sidecar${path.sep}`) });
 		if (kataHooks) store.kata(["agent-hook", "install", "hermes", "--config", path.join(home, "config.yaml")]);
 		const validate = await runToEnd(hermes, ["plugins", "validate", path.join(root, "plugins/hermes")], { env, cwd, timeout: 120_000 });
 		report("hermes plugins validate passes", validate.code === 0, lastLines(validate.output, 10));
-		const result = await runHermes(hermes, ["-z", "kata-hermes-smoke: write both files."], { home, scratchHome: user, cwd, env: { KATA_HOME: env.KATA_HOME, KATA_AUTHOR: "hermes-smoke", KATA_HERMES_DEBUG: debugFile } });
-		if (process.argv.includes("--verbose")) out(`${lastLines(result.output, 60)}\n--- sidecar debug ---\n${(() => { try { return readFileSync(debugFile, "utf8"); } catch { return "(none)"; } })()}\n--- logs ---\n${spawnSync("sh", ["-c", `for f in $(find "${home}" -name '*.log'); do echo "== $f"; tail -40 "$f"; done`], { encoding: "utf8" }).stdout}\n--- first lead request ---\n${provider.requests.find(r => r.agent === "kata-hermes-smoke")?.users.join("\n---\n")}`);
-		report("hermes exited cleanly", result.code === 0, lastLines(result.output, 30));
-		// The plan parent closes when the gateway that ran the session exits.
-		const parentClosed = await waitFor(async () => (await store.issues()).some(issue => issue.status === "closed" && store.children(issue.ref).length === 2), (IDLE_EXIT + 60) * 1000, 500);
-		if (process.argv.includes("--verbose")) out(spawnSync("sh", ["-c", `cat "${home}/config.yaml"; grep -rh -i "shell_hook\\|hook " "${home}/logs" | tail -30`], { encoding: "utf8" }).stdout);
+		gateway = startChild(hermes, ["gateway", "run", "--quiet", "--idle-exit"], { env, cwd: kataHooks ? cwd : dir, timeout: 300_000 });
+		const ready = await waitFor(() => existsSync(path.join(home, "gateway.sock")), 60_000, 200);
+		report("the gateway started", ready, lastLines(gateway.output.text));
+		const result = await runHermes(hermes, ["-z", "kata-hermes-smoke: write both files."], { home, scratchHome: user, cwd, env: kataEnv });
+		report("hermes -z exited cleanly", result.code === 0, lastLines(result.output, 30));
+		const exited = await Promise.race([gateway.closed.then(() => true), new Promise<false>(resolve => setTimeout(resolve, (IDLE_EXIT + 60) * 1000, false))]);
+		report("the gateway exited once idle", exited, lastLines(gateway.output.text));
+		// The sidecar settles the session after its gateway exits.
+		const parentClosed = await waitFor(async () => (await store.issues()).some(issue => issue.status === "closed" && store.children(issue.ref).length === 2), 20_000, 500);
+		if (flag("--verbose")) out(`${lastLines(gateway.output.text, 60)}\n--- sidecar debug ---\n${existsSync(debugFile) ? readFileSync(debugFile, "utf8") : "(none)"}\n--- first lead request ---\n${provider.requests.find(r => r.agent === "kata-hermes-smoke")?.users.join("\n---\n")}`);
 		await reportChecks(async () => {
 			const issues = await store.issues();
 			const byTitle = (title: string) => issues.find(issue => issue.title === title);
 			const items = ITEMS.map(byTitle);
 			const parent = issues.find(issue => items.every(item => item && store.children(issue.ref).includes(item.ref)));
-			const first = provider.requests.find(request => request.agent === "kata-hermes-smoke");
-			const told = (first?.users ?? []).join("\n").split(CONTRACT).length - 1;
+			const first = (provider.requests.find(request => request.agent === "kata-hermes-smoke")?.users ?? []).join("\n");
+			const count = (part: string) => first.split(part).length - 1;
 			const teammates = items.map(item => closingTeammate(item));
 			return [
 				{ name: "the plan parent holds both items", ok: !!parent && items.every(Boolean), detail: issues.map(i => i.title).join(", ") },
 				{ name: "each item closed done by its child", ok: items.every(item => item?.status === "closed" && closeCount(item) === 1 && (closeEvent(item)?.reason ?? "done") === "done") },
 				{ name: "each close under its own child's teammate", ok: teammates.every(Boolean) && new Set(teammates).size === 2, detail: teammates.join(", ") },
 				{ name: "the plan parent is closed once the session's gateway exits", ok: parentClosed && parent?.status === "closed", detail: parent?.status },
-				{ name: "the first lead request holds the Kata contract once", ok: told === 1, detail: `${told} times` },
+				kataHooks
+					? { name: "the first lead request holds Kata's hook's contract once, and not the plugin's", ok: count(CONTRACT) === 1 && count(PLUGIN_CONTRACT) === 0, detail: `${count(CONTRACT)} and ${count(PLUGIN_CONTRACT)} times` }
+					: { name: "the first lead request holds the plugin's contract once", ok: count(PLUGIN_CONTRACT) === 1 && count(CONTRACT) === 0, detail: `${count(PLUGIN_CONTRACT)} and ${count(CONTRACT)} times` },
 			];
 		});
 	} finally {
+		// A gateway still running (a run that failed) would outlive the run: stop it before its home goes.
+		if (gateway && gateway.proc.exitCode === null && gateway.proc.signalCode === null) { gateway.proc.kill("SIGTERM"); await Promise.race([gateway.closed, new Promise(resolve => setTimeout(resolve, 15_000))]); }
 		provider.stop();
 		store.stopDaemon();
 	}
