@@ -300,6 +300,12 @@ test("a tag publishes only from main, and its release notes are its changelog se
   expect(cut("1.0.0", log)).toBe("- a\n\n");
   expect(cut("9.9.9", log)).toBe("");
   for (const { dir } of packages) expect(cut(json(`plugins/${dir}/package.json`).version, readFileSync(path.join(root, "plugins", dir, "CHANGELOG.md"), "utf8")).trim()).not.toBe("");
+  // The draft's title is the package name without its scope, like every earlier release (kata-omp 5.7.0).
+  const title = publishJobs.release.match(/^\s+(name=\$\(node -p .*)$/m)![1];
+  for (const { dir } of packages) {
+    const run = Bun.spawnSync(["bash", "-c", `${title}; printf %s "$name"`], { cwd: root, env: { ...process.env, DIR: dir } });
+    expect(run.stdout.toString()).toBe(json(`plugins/${dir}/package.json`).name.replace("@dangerboi/", ""));
+  }
 });
 
 test("the omp marketplace lists the plugin folders, and the install id the docs and the smoke use is built from it", () => {
