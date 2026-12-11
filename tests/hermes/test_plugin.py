@@ -91,7 +91,7 @@ class PluginTest(unittest.TestCase):
             ctx.hooks["transform_tool_result"](tool_name="terminal", args={"command": "ls"}, result="{}", session_id="s1", task_id="s1")
         finally:
             kata.Sidecar.call = real
-        self.assertEqual(sent[0], ("transform_tool_result", {"session_id": "s1", "task_id": "s1", "tool_name": "read_file"}))
+        self.assertEqual(sent[0], ("transform_tool_result", {"session_id": "s1", "task_id": "s1", "tool_name": "read_file", "appends": True}))
         self.assertEqual(sent[1][1]["args"], {"command": "ls"})
 
     def test_added_text_follows_the_tools_own_result(self):

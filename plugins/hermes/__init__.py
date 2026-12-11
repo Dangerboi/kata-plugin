@@ -163,15 +163,15 @@ class Plugin:
     def transform_tool_result(self, **kw):
         """The tool's result with what the sidecar adds to it (an inbox line, a plan); None leaves the result as it is."""
         tool = str(kw.get("tool_name") or "")
-        if tool in FULL_RESULT or KATA_MCP.search(tool):
-            added = self.forward("transform_tool_result", kw, 10 if tool == "todo_list" else 2)
-        else:
-            added = self.forward("transform_tool_result", {key: kw.get(key) for key in ("session_id", "task_id", "tool_name")}, 2)
-        if not isinstance(added, str) or not added:
-            return None
         result = kw.get("result")
-        # A result that is not text stays as it is: a string returned here would replace it.
-        if not isinstance(result, str):
+        # A result that is not text stays as it is (a string returned here would replace it), so nothing is added to it.
+        appends = isinstance(result, str)
+        if tool in FULL_RESULT or KATA_MCP.search(tool):
+            added = self.forward("transform_tool_result", {**kw, "appends": appends}, 10 if tool == "todo_list" else 2)
+        else:
+            brief = {key: kw.get(key) for key in ("session_id", "task_id", "tool_name")}
+            added = self.forward("transform_tool_result", {**brief, "appends": appends}, 2)
+        if not appends or not isinstance(added, str) or not added:
             return None
         return f"{result}\n\n{added}" if result else added
 

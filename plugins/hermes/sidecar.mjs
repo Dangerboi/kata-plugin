@@ -12597,6 +12597,8 @@ function createSidecar(init) {
     }
   };
   function save(root) {
+    if (roots.has(root.id) && roots.get(root.id) !== root)
+      return;
     root.saved.entries = root.log.entries;
     root.saved.delegates = [...root.records.values()];
     try {
@@ -12611,10 +12613,11 @@ function createSidecar(init) {
     const known = roots.get(id);
     if (known) {
       known.cwd = extra.cwd;
+      known.saved.oneshot = extra.oneshot === true;
       return known;
     }
     const stored = readJson(rootFile(id));
-    const saved = { version: 1, entries: stored?.entries ?? [], delegates: stored?.delegates ?? [], told: stored?.told ?? {}, pending: stored?.pending ?? [], reminders: stored?.reminders ?? 0, surface: stored?.surface ?? extra.surface, oneshot: stored?.oneshot ?? extra.oneshot === true, compacted: stored?.compacted ?? false, ended: stored?.ended === true };
+    const saved = { version: 1, entries: stored?.entries ?? [], delegates: stored?.delegates ?? [], told: stored?.told ?? {}, pending: stored?.pending ?? [], reminders: stored?.reminders ?? 0, surface: stored?.surface ?? extra.surface, oneshot: extra.oneshot === true, compacted: stored?.compacted ?? false, ended: stored?.ended === true };
     const records = new Map(saved.delegates.map((record) => [record.id, record]));
     const log = entryLog({ entries: saved.entries, save: async () => {}, debug });
     const core = createKataCore({
@@ -12729,8 +12732,9 @@ function createSidecar(init) {
     const route = routeOf(data.session_id, data.task_id), root = roots.get(route.root);
     if (!root)
       return null;
+    root.cwd = extra.cwd;
     const ctx = ctxOf(root, extra.cwd, route.child), core = route.child ? root.core.delegate(route.child) : root.core;
-    const notice = core.tools.inbox(ctx);
+    const notice = data.appends === false ? undefined : core.tools.inbox(ctx);
     if (notice)
       root.saved.told[`${route.child ?? root.id}:inbox`] = core.tools.delivered(ctx) ?? "";
     const tool = str2(data.tool_name), args = data.args ?? {};
@@ -12807,6 +12811,8 @@ function createSidecar(init) {
     const route = routeOf(data.session_id);
     if (!route.root || route.child)
       return MAIN_ONLY;
+    if (ended(route.root))
+      return "This session's Kata work has ended; its next prompt resumes it.";
     const root = rootOf(route.root, extra);
     return queued(root, async () => {
       const { ctx, core } = await begin(root, extra.cwd);
@@ -12825,8 +12831,13 @@ function createSidecar(init) {
           if (route.child && ended(route.root))
             return null;
           const root = rootOf(route.root, extra), deadline = Date.now() + SIDECAR_LIMITS.promptWaitMs;
-          root.saved.ended = false;
-          return queued(root, () => prompt(root, extra, deadline, route.child));
+          return queued(root, async () => {
+            if (route.child || !root.saved.ended)
+              return prompt(root, extra, deadline, route.child);
+            const live = roots.get(root.id) ?? rootOf(root.id, extra);
+            live.saved.ended = false;
+            return live === root ? prompt(root, extra, deadline) : queued(live, () => prompt(live, extra, deadline));
+          });
         }
         case "transform_tool_result":
           return toolResult(data, extra);
@@ -12902,7 +12913,7 @@ async function answer(request) {
   }
   if (!sidecar)
     throw new Error("hello must come first");
-  return sidecar.handle(request.type, request.data ?? {}, { cwd: request.cwd || process.cwd(), surface: request.surface ?? "local" });
+  return sidecar.handle(request.type, request.data ?? {}, { cwd: request.cwd || process.cwd(), surface: request.surface ?? "local", oneshot: request.oneshot === true });
 }
 var lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
 lines.on("line", (line) => {

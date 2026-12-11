@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { spawn } from "node:child_process";
 import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { createSidecar, SIDECAR_LIMITS, type Extra, type Init } from "../plugins/hermes/sidecar/sidecar";
@@ -159,6 +160,18 @@ test("a child still running after its lead's session ended is left alone, and th
 	await l.prompt();
 	expect(s.saved(after[0]).ended).toBe(false);
 });
+
+test("the sidecar process ends a one-shot run's session when Hermes closes its stdin", async () => {
+	const dataDir = mkdtempSync(path.join(scratch, "data-")), id = `local-${unique()}-z`;
+	const node = spawn("node", [path.join(import.meta.dir, "../plugins/hermes/sidecar.mjs")], { stdio: ["pipe", "pipe", "inherit"] });
+	const lines = [
+		{ id: 0, type: "hello", data: { pid: process.pid, dataDir, options: {}, kataHooks: { contract: false, attention: false } }, cwd, surface: "local" },
+		{ id: 1, type: "pre_llm_call", data: fixture("todo", "pre_llm_call", 0, { session_id: id, task_id: id }), cwd, surface: "local", oneshot: true },
+	];
+	node.stdin.end(lines.map(line => JSON.stringify(line)).join("\n") + "\n");
+	await new Promise(resolve => node.on("close", resolve));
+	expect(JSON.parse(readFileSync(path.join(dataDir, `${id}.json`), "utf8")).ended).toBe(true);
+}, 30_000);
 
 test("a session that never ran here is not started just to be ended", async () => {
 	const s = sidecar(), l = lead(s);

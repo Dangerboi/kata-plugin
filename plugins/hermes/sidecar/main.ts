@@ -5,7 +5,7 @@ import { PLUGIN_VERSION } from "./version";
 // The sidecar's process: one NDJSON request per stdin line, `{id, type, data, cwd, surface}`, one reply per stdout line, `{id, value}` or
 // `{id, error}`, written when its request settles (so replies may come out of order: the id pairs them). The first request is `hello`,
 // which creates the sidecar. stdin closing means Hermes is gone: the sidecar drains and exits.
-type Request = { id: number; type: string; data: Record<string, unknown>; cwd: string; surface: Extra["surface"] };
+type Request = { id: number; type: string; data: Record<string, unknown>; cwd: string; surface: Extra["surface"]; oneshot?: boolean };
 
 let sidecar: Sidecar | undefined;
 const reply = (message: Record<string, unknown>) => process.stdout.write(`${JSON.stringify(message)}\n`);
@@ -22,7 +22,7 @@ async function answer(request: Request): Promise<unknown> {
 		return { version: PLUGIN_VERSION };
 	}
 	if (!sidecar) throw new Error("hello must come first");
-	return sidecar.handle(request.type, request.data ?? {}, { cwd: request.cwd || process.cwd(), surface: request.surface ?? "local" });
+	return sidecar.handle(request.type, request.data ?? {}, { cwd: request.cwd || process.cwd(), surface: request.surface ?? "local", oneshot: request.oneshot === true });
 }
 
 const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
