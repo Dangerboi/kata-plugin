@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createSidecar, SIDECAR_LIMITS, type Extra, type Init } from "../plugins/hermes/sidecar/sidecar";
 import { applyWrite, type HermesItem } from "../plugins/hermes/sidecar/todo";
@@ -711,4 +711,44 @@ test("two profiles' sidecars, each with its own data and executable, keep separa
 	expect((await planOf(lb.id)).map(t => t.title)).toEqual(["Profile B step"]);
 	expect(kataLog.calls().some(call => call.includes("Profile B step"))).toBe(true);
 	expect(kataLog.calls().some(call => call.includes("Profile A step"))).toBe(false);
+});
+
+// ---- what the data folder keeps ----
+
+test("an ended session untouched for a week leaves the data folder with its routes; a recent or unended one stays, and so does a young route", async () => {
+	const dataDir = mkdtempSync(path.join(scratch, "data-")), now = Date.now(), old = now - SIDECAR_LIMITS.pruneMs - 60_000;
+	const write = (id: string, ended: boolean, at: number) => {
+		const file = path.join(dataDir, `${id}.json`);
+		writeFileSync(file, JSON.stringify({ version: 1, entries: [], delegates: [], told: {}, pending: [], reminders: 0, surface: "local", compacted: false, ended, lists: {} }));
+		utimesSync(file, at / 1000, at / 1000);
+	};
+	write("old-ended", true, old);
+	write("new-ended", true, now);
+	write("old-live", false, old);
+	writeFileSync(path.join(dataDir, "routes.json"), JSON.stringify({
+		"child-of-old": { root: "old-ended", child: "sa-0-a" }, "sa-0-a": { root: "old-ended", child: "sa-0-a" },
+		"child-of-new": { root: "new-ended", child: "sa-0-b" },
+		"child-of-live": { root: "old-live", child: "sa-0-c" },
+		"old-off-child": { root: "off-lead", child: "sa-0-d", at: old },
+		"young-off-child": { root: "off-lead-2", child: "sa-0-e", at: now },
+		"unstamped-off-child": { root: "off-lead-3", child: "sa-0-f" },
+	}));
+	const s = sidecar({}, dataDir);
+	expect(s.files()).toEqual(["new-ended.json", "old-live.json"]);
+	expect(Object.keys(JSON.parse(readFileSync(path.join(dataDir, "routes.json"), "utf8"))).sort())
+		.toEqual(["child-of-live", "child-of-new", "unstamped-off-child", "young-off-child"]);
+	await s.drain();
+});
+
+test("a delegation's routes reach routes.json once its children have started, and a sidecar that exits writes the rest", async () => {
+	const dataDir = mkdtempSync(path.join(scratch, "data-")), s = sidecar({}, dataDir), l = lead(s);
+	const routed = () => { try { return Object.values(JSON.parse(readFileSync(path.join(dataDir, "routes.json"), "utf8"))).length; } catch { return 0; } };
+	await l.prompt();
+	await l.child(0);
+	await l.child(1);
+	// Two children, each by session id and by subagent id: one write for all four.
+	expect(await poll(async () => routed(), n => n === 4, 2_000)).toBe(4);
+	await l.child(2);
+	await s.drain();
+	expect(routed()).toBe(6);
 });

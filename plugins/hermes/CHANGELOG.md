@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- The plugin data folder no longer grows with every session: an ended session's file and routes are deleted once nothing has written them for 7 days.
+
 ## [0.1.0] - 2026-12-11
 
 ### Added
