@@ -6,7 +6,7 @@
 # A package is one entry of the PACKAGES table in the verify job.
 # The id-token is granted to the publish job only, and contents: write to the release job only (it drafts the GitHub release).
 # The publish job checks out nothing and runs no package script: it publishes the tarball the verify job packed, so no build tool
-# and no code from the repository runs while it holds the id-token.
+# and no code from the repository runs while it holds the id-token. What it publishes is still what the verify job's build made.
 name: Publish npm packages
 
 on:
@@ -77,14 +77,17 @@ jobs:
           for p in $(node -p 'JSON.parse(process.env.PACKAGES).map(p => p.prefix + ":" + p.dir).join(" ")'); do dir=${p#*:}; if [ -f "plugins/$dir/package.json" ]; then (cd "plugins/$dir" && npm pack --dry-run); else case "$TAG" in "${p%%:*}-v"*) echo "::error::$TAG names plugins/$dir, which its tree lacks."; exit 1 ;; esac; fi; done
           echo "packages=$(node -p 'JSON.stringify(JSON.parse(process.env.PACKAGES).filter(p => process.env.TAG.startsWith(p.prefix + "-v")))')" >> "$GITHUB_OUTPUT"
 
-      # The tarball the publish job publishes as it is, named after its package's prefix.
+      # The tarball the publish job publishes as it is, named after its package's prefix. It carries the tag's commit as gitHead,
+      # which npm adds only when it packs a Git folder at publish time.
       - name: Pack the package the tag names
         if: steps.select.outputs.packages != '[]'
         env:
           SELECTED: ${{ steps.select.outputs.packages }}
         run: |
           mkdir -p "$RUNNER_TEMP/packs"
+          commit=$(git rev-parse HEAD)
           for p in $(node -p 'JSON.parse(process.env.SELECTED).map(p => p.prefix + ":" + p.dir).join(" ")'); do
+            (cd "plugins/${p#*:}" && npm pkg set "gitHead=$commit")
             file=$(cd "plugins/${p#*:}" && npm pack --pack-destination "$RUNNER_TEMP/packs" | tail -n1)
             mv "$RUNNER_TEMP/packs/$file" "$RUNNER_TEMP/packs/${p%%:*}.tgz"
           done
@@ -96,7 +99,8 @@ jobs:
           name: packs
           path: ${{ runner.temp }}/packs/*.tgz
           if-no-files-found: error
-          retention-days: 7
+          # As long as GitHub lets a run's failed jobs run again.
+          retention-days: 30
 
   publish:
     name: publish ${{ matrix.prefix }}
