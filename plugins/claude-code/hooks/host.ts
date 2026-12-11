@@ -90,18 +90,25 @@ export function platformOf($: EngineInterface, env: Map<string, string>, state: 
 // executable could not start (ENOENT, which the core reads as "Kata is missing"). A call with a context runs through that
 // event's own `run`, which ends with the event.
 export function execOf($: EngineInterface, env: Map<string, string>, latest: () => RunContext | undefined) {
+	// `$.process.run` keeps 4 MiB of stdout; an issue holding long delegate reports prints more in `kata show --json`. Such a read
+	// runs on `$.process.spawn`, which keeps all of it, within what is left of its time; the reads it was cut for go there from the
+	// start after that. A write prints far less, so a cut one is reported, not repeated.
+	const spawned = backgroundOf($, env, latest), large = new Set<string>();
 	return async (file: string, args: string[], options: { cwd: string; timeout: number; ctx?: RunContext; env?: Record<string, string>; input?: string }): Promise<ExecResult> => {
 		const ctx = options.ctx ?? latest();
 		const child = { ...options.env, ...closeEnv({ get: name => env.get(name) }, args, NAMESPACE, sessionIdOf(ctx)) };
 		const begun = await $.clock.now();
+		const read = isRead(args) && options.input === undefined, key = [file, ...args].join("\0");
+		const whole = async () => spawned(file, args, { cwd: options.cwd, timeout: Math.max(1, options.timeout - ((await $.clock.now()) - begun)), ctx, env: options.env });
+		if (read && large.has(key)) return whole();
 		try {
 			const run = ctx?.run ?? ((argv, init) => $.process.run(argv, init));
 			const out = await run([file, ...args], { cwd: options.cwd, timeoutMs: options.timeout, ...(Object.keys(child).length ? { env: child } : {}), ...(options.input !== undefined ? { stdin: options.input } : {}) });
-			// `$.process.run` keeps 4 MiB of stdout; an issue holding long delegate reports prints more in `kata show --json`. A read
-			// runs again on `$.process.spawn`, which keeps all of it; a write prints far less, so a cut one is reported, not repeated.
 			if (out.isStdoutTruncated) {
-				if (isRead(args) && options.input === undefined) return await backgroundOf($, env, latest)(file, args, { cwd: options.cwd, timeout: options.timeout, ctx, env: options.env });
-				return { code: 1, stdout: "", stderr: `kata ${args[0]} printed more than Claude Code keeps of a command's output`, killed: false };
+				if (!read) return { code: 1, stdout: "", stderr: `kata ${args[0]} printed more than Claude Code keeps of a command's output`, killed: false };
+				if (large.size >= 256) large.clear();
+				large.add(key);
+				return await whole();
 			}
 			return { code: out.exitCode, stdout: out.stdout, stderr: out.stderr, killed: false };
 		} catch (error) {

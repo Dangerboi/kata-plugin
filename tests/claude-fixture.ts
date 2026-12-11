@@ -312,7 +312,8 @@ function claudeHost(options: {
 						{ cwd: init.cwd, env: { ...process.env, ...(env.HOME ? { HOME: env.HOME } : {}), ...init.env }, timeout: init.timeoutMs, killSignal: "SIGKILL", maxBuffer: 64 * 1024 * 1024 },
 						(error: any, whole, stderr) => {
 							const limit = options.stdoutLimit ?? 4 * 1024 * 1024, bytes = Buffer.from(whole);
-							const isStdoutTruncated = bytes.length > limit, stdout = isStdoutTruncated ? bytes.subarray(0, limit).toString() : whole;
+							// Like the engine, a character the cut splits is dropped.
+							const isStdoutTruncated = bytes.length > limit, stdout = isStdoutTruncated ? bytes.subarray(0, limit).toString().replace(/\uFFFD$/, "") : whole;
 							if (!error) return resolve({ exitCode: 0, stdout, stderr, isStdoutTruncated, isStderrTruncated: false });
 							if (typeof error.code === "number") return resolve({ exitCode: error.code, stdout, stderr, isStdoutTruncated, isStderrTruncated: false });
 							reject(error);

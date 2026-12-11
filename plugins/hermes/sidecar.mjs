@@ -12534,7 +12534,7 @@ var nodePlatform = {
   },
   home: homedir()
 };
-var MAX_OUTPUT = 64 * 1024 * 1024;
+var MAX_OUTPUT = 256 * 1024 * 1024;
 function execKata(file, args, options) {
   return new Promise((resolve, reject) => {
     const child = execFile(file, args, { cwd: options.cwd, timeout: options.timeout, killSignal: "SIGKILL", maxBuffer: MAX_OUTPUT, env: { ...process.env, ...options.env } }, (error, stdout, stderr) => {

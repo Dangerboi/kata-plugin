@@ -64,8 +64,8 @@ export function exportedTranscript(): { agent: string; id: string } | undefined 
 	return agent && id ? { agent, id } : undefined;
 }
 
-// What a Kata call may print: an issue's `show` holds every comment, long delegate reports included.
-const MAX_OUTPUT = 64 * 1024 * 1024;
+// What a Kata call may print: an issue's `show` holds every comment, long delegate reports included (pi's own exec keeps as much).
+const MAX_OUTPUT = 256 * 1024 * 1024;
 
 // Runs Kata without a shell, for an adapter whose host cannot put an environment on the call. Like pi.exec, a non-zero exit
 // or any spawn failure other than a missing executable is a result, a timeout or abort reports `killed`, and ENOENT rejects.
