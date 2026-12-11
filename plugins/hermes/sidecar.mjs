@@ -12612,12 +12612,11 @@ function createSidecar(init) {
   function rootOf(id, extra) {
     const known = roots.get(id);
     if (known) {
-      known.cwd = extra.cwd;
-      known.saved.oneshot = extra.oneshot === true;
+      known.oneshot = extra.oneshot === true;
       return known;
     }
     const stored = readJson(rootFile(id));
-    const saved = { version: 1, entries: stored?.entries ?? [], delegates: stored?.delegates ?? [], told: stored?.told ?? {}, pending: stored?.pending ?? [], reminders: stored?.reminders ?? 0, surface: stored?.surface ?? extra.surface, oneshot: extra.oneshot === true, compacted: stored?.compacted ?? false, ended: stored?.ended === true };
+    const saved = { version: 1, entries: stored?.entries ?? [], delegates: stored?.delegates ?? [], told: stored?.told ?? {}, pending: stored?.pending ?? [], reminders: stored?.reminders ?? 0, surface: stored?.surface ?? extra.surface, compacted: stored?.compacted ?? false, ended: stored?.ended === true };
     const records = new Map(saved.delegates.map((record) => [record.id, record]));
     const log = entryLog({ entries: saved.entries, save: async () => {}, debug });
     const core = createKataCore({
@@ -12639,7 +12638,7 @@ function createSidecar(init) {
       sessionInbox: () => "hermes",
       settingsReport: () => ({ sources: settings.sources, warnings: settings.warnings })
     });
-    const root = { id, core, log, records, queue: Promise.resolve(), saved, started: new Set, noticed: false, cwd: extra.cwd };
+    const root = { id, core, log, records, queue: Promise.resolve(), saved, started: new Set, noticed: false, cwd: extra.cwd, oneshot: extra.oneshot === true };
     roots.set(id, root);
     return root;
   }
@@ -12658,13 +12657,22 @@ function createSidecar(init) {
     }
     return { ctx, core };
   }
-  function queued(root, fn) {
+  function queued(root, fn, resume) {
     const run = async () => {
+      let target = root;
+      if (root.saved.ended || roots.get(root.id) !== root) {
+        if (!resume)
+          return null;
+        target = roots.get(root.id) ?? rootOf(root.id, resume);
+        target.saved.ended = false;
+        if (target !== root)
+          return queued(target, fn);
+      }
       try {
-        return await fn();
+        return await fn(target);
       } finally {
-        await root.log.flush();
-        save(root);
+        await target.log.flush();
+        save(target);
       }
     };
     const result = root.queue.then(run, run);
@@ -12732,7 +12740,8 @@ function createSidecar(init) {
     const route = routeOf(data.session_id, data.task_id), root = roots.get(route.root);
     if (!root)
       return null;
-    root.cwd = extra.cwd;
+    if (!route.child)
+      root.cwd = extra.cwd;
     const ctx = ctxOf(root, extra.cwd, route.child), core = route.child ? root.core.delegate(route.child) : root.core;
     const notice = data.appends === false ? undefined : core.tools.inbox(ctx);
     if (notice)
@@ -12811,17 +12820,19 @@ function createSidecar(init) {
     const route = routeOf(data.session_id);
     if (!route.root || route.child)
       return MAIN_ONLY;
+    const over = "This session's Kata work has ended; its next prompt resumes it.";
     if (ended(route.root))
-      return "This session's Kata work has ended; its next prompt resumes it.";
+      return over;
     const root = rootOf(route.root, extra);
-    return queued(root, async () => {
+    const answer = await queued(root, async () => {
       const { ctx, core } = await begin(root, extra.cwd);
       const args = str2(data.args).trim();
       if (args === "refresh")
         return await core.session.refreshPlan(ctx) ? "Kata plan refreshed." : "Kata plan could not be refreshed.";
-      const answer = await kataCommand(core.session, ctx, args, { attention: true, context: !init.kataHooks.contract, plugin: PLUGIN_VERSION, host: "hermes" });
-      return answer === USAGE ? "Usage: /kata [status|inbox|refresh]" : answer;
+      const text = await kataCommand(core.session, ctx, args, { attention: true, context: !init.kataHooks.contract, plugin: PLUGIN_VERSION, host: "hermes" });
+      return text === USAGE ? "Usage: /kata [status|inbox|refresh]" : text;
     });
+    return answer ?? over;
   }
   return {
     async handle(type, data, extra) {
@@ -12831,13 +12842,9 @@ function createSidecar(init) {
           if (route.child && ended(route.root))
             return null;
           const root = rootOf(route.root, extra), deadline = Date.now() + SIDECAR_LIMITS.promptWaitMs;
-          return queued(root, async () => {
-            if (route.child || !root.saved.ended)
-              return prompt(root, extra, deadline, route.child);
-            const live = roots.get(root.id) ?? rootOf(root.id, extra);
-            live.saved.ended = false;
-            return live === root ? prompt(root, extra, deadline) : queued(live, () => prompt(live, extra, deadline));
-          });
+          if (!route.child)
+            root.cwd = extra.cwd;
+          return queued(root, (live) => prompt(live, extra, deadline, route.child), route.child ? undefined : extra);
         }
         case "transform_tool_result":
           return toolResult(data, extra);
@@ -12846,7 +12853,8 @@ function createSidecar(init) {
           if (route.child || ended(route.root))
             return null;
           const root = rootOf(route.root, extra);
-          await queued(root, () => turnEnd(root, data, extra));
+          root.cwd = extra.cwd;
+          await queued(root, (live) => turnEnd(live, data, extra));
           return null;
         }
         case "on_session_finalize":
@@ -12855,7 +12863,7 @@ function createSidecar(init) {
           if (!route.root || route.child || !roots.has(route.root) && (readJson(rootFile(route.root))?.ended ?? true))
             return null;
           const root = rootOf(route.root, extra);
-          await queued(root, () => shutdown(root, extra.cwd));
+          await queued(root, (live) => shutdown(live, extra.cwd));
           return null;
         }
         case "post_compaction": {
@@ -12891,7 +12899,7 @@ function createSidecar(init) {
     },
     async drain() {
       await Promise.all([...roots.values()].map(async (root) => {
-        await waitAtMost(root.queue.then(() => root.saved.oneshot ? shutdown(root, root.cwd) : root.core.todo.batch(ctxOf(root, root.cwd), async () => {})), root.saved.oneshot ? SIDECAR_LIMITS.shutdownMs : SIDECAR_LIMITS.drainMs, debug, nodePlatform);
+        await waitAtMost(root.queue.then(() => root.oneshot ? shutdown(root, root.cwd) : root.core.todo.batch(ctxOf(root, root.cwd), async () => {})), root.oneshot ? SIDECAR_LIMITS.shutdownMs : SIDECAR_LIMITS.drainMs, debug, nodePlatform);
         await root.log.flush();
         save(root);
       }));

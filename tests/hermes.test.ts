@@ -151,14 +151,36 @@ test("a sidecar started again on the same data takes the session back without re
 test("a child still running after its lead's session ended is left alone, and the lead's next prompt resumes the session", async () => {
 	const s = sidecar(), l = lead(s);
 	await l.prompt();
-	const child = await l.child(0);
-	await l.finalize();
+	const child = await l.child(0), late = await l.child(1);
+	// One event waits behind the end, one comes after it: neither runs on the ended session.
+	const end = l.finalize(), waiting = late.prompt();
+	await end;
+	expect(await waiting).toBe("");
 	const after = s.files();
 	expect(await child.prompt()).toBe("");
+	expect(await s.send("command", { session_id: l.id, args: "status" })).toBe("This session's Kata work has ended; its next prompt resumes it.");
 	expect(s.files()).toEqual(after);
 	expect(s.saved(after[0]).ended).toBe(true);
+	// The lead's prompt queued behind its own end resumes it.
+	const ending = sidecar(), m = lead(ending);
+	await m.prompt();
+	const ended = m.finalize(), resumed = m.prompt();
+	await ended;
+	await resumed;
+	expect(ending.saved(ending.files()[0]).ended).toBe(false);
+});
+
+test("a tool result the shim cannot extend takes no inbox line; the next one that it can extend carries it", async () => {
+	const address = `hermes-builder/lead-${unique()}`;
+	process.env.KATA_INBOX_USER = address;
+	process.env.KATA_INBOX_POLL_SECONDS = "1";
+	const s = sidecar(), l = lead(s);
 	await l.prompt();
-	expect(s.saved(after[0]).ended).toBe(false);
+	await kata(["notify", `${PROJECT}#${await issue("Hermes appends")}`, "--to", address, "--message", "hermes-ping-7713", "--json"]);
+	const blocked = () => s.send("transform_tool_result", { session_id: l.id, task_id: l.id, tool_name: "read_file", appends: false });
+	// Long enough for the inbox read the first call starts to land.
+	for (let i = 0; i < 15; i++) { expect(await blocked()).toBeNull(); await new Promise(resolve => setTimeout(resolve, 200)); }
+	expect(await poll(() => l.read(), result => !!result?.includes("hermes-ping-7713"), 10_000)).toContain("hermes-ping-7713");
 });
 
 test("the sidecar process ends a one-shot run's session when Hermes closes its stdin", async () => {
@@ -168,8 +190,10 @@ test("the sidecar process ends a one-shot run's session when Hermes closes its s
 		{ id: 0, type: "hello", data: { pid: process.pid, dataDir, options: {}, kataHooks: { contract: false, attention: false } }, cwd, surface: "local" },
 		{ id: 1, type: "pre_llm_call", data: fixture("todo", "pre_llm_call", 0, { session_id: id, task_id: id }), cwd, surface: "local", oneshot: true },
 	];
-	node.stdin.end(lines.map(line => JSON.stringify(line)).join("\n") + "\n");
-	await new Promise(resolve => node.on("close", resolve));
+	try {
+		node.stdin.end(lines.map(line => JSON.stringify(line)).join("\n") + "\n");
+		await new Promise(resolve => node.on("close", resolve));
+	} finally { node.kill(); }
 	expect(JSON.parse(readFileSync(path.join(dataDir, `${id}.json`), "utf8")).ended).toBe(true);
 }, 30_000);
 
