@@ -13,5 +13,7 @@
 - An item whose content changes under its id renames its issue, and two items with the same content are two issues.
 - A lead's `delegate_task` binds each child to the plan item its goal names (in quotes, or by ref); the child's `kata` commands and Kata MCP calls run under its own teammate, its own `todo_list` is checked against its assignment, and its summary and status settle its record when its batch ends.
 - A lead's `kata close` records the Hermes session for its transcript; a `terminal`, `write_file` or `patch` call that would put a Kata ref into the repository is refused.
+- A lead session starts Kata attention on the issue it works when Kata's hermes harness supports it, and ends it with the session; with Kata's own attention hooks approved, the plugin leaves `KATA_REF`'s attention to them.
+- `cron`, `gateway` and `kanban` (or `KATA_HERMES_CRON`, `KATA_HERMES_GATEWAY`, `KATA_HERMES_KANBAN`) leave that kind of session untracked; a kanban worker without `KATA_REF` keeps its own `todo_list` and subagents out of Kata.
 - `/kata`, `/kata inbox` and `/kata refresh` in the lead session; `/kata status` names where each setting, `tracking` and `node` included, came from.
 - When Node is missing or the sidecar keeps exiting, the lead's next prompt says why once, and `/kata` says it too.

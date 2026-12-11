@@ -89,6 +89,25 @@ export function createSidecar(init: Init) {
 
 	const routeOf = (session: unknown, task?: unknown): Route => routes[str(session)] ?? routes[str(task)] ?? { root: str(session) };
 
+	// A session of a surface its setting leaves untracked: every event of it and of its children does nothing, and nothing is saved.
+	// The surface is the lead's, as its first event found it.
+	function off(id: string, extra: Extra): boolean {
+		const surface: Surface = roots.get(id)?.saved.surface ?? readJson(rootFile(id))?.surface ?? extra.surface;
+		return (surface === "cron" && !settings.cron) || (surface === "gateway" && !settings.gateway) || (surface === "kanban" && !settings.kanban);
+	}
+	// A kanban worker's session plans nothing of its own: without a KATA_REF its todo_list and delegate_task are left to Hermes, and its
+	// children run untracked. Its contract, inbox and shell attribution stay.
+	const unplanned = (root: Root) => root.saved.surface === "kanban" && !process.env.KATA_REF;
+
+	// Whether Kata's hermes harness can write session attention (`agent-hook status`), read once; the plugin writes it unless Kata's own
+	// attention hooks are installed and approved, which then write it for KATA_REF.
+	let attentionRead: Promise<AttentionDecision> | undefined;
+	const attentionOf = (cwd: string): Promise<AttentionDecision> => attentionRead ??= execKata(settings.executable, ["agent-hook", "status", NAMESPACE, "--json"], { cwd, timeout: 5_000 }).then(result => {
+		const status: { harnesses?: { harness?: string; capabilities?: { attention_start?: boolean; attention_end?: boolean } }[] } = JSON.parse(result.stdout);
+		const capable = result.code === 0 && !!status.harnesses?.some(h => h.harness === NAMESPACE && h.capabilities?.attention_start && h.capabilities.attention_end);
+		return capable ? { harness: NAMESPACE, ...init.kataHooks.attention ? { hookOwnsRef: true } : {} } : {};
+	}).catch(error => { debug(error); return {}; });
+
 	// Whether the session ended: its events go nowhere, save the lead's next prompt, which resumes it.
 	const ended = (id: string) => roots.get(id)?.saved.ended ?? readJson(rootFile(id))?.ended === true;
 
@@ -143,7 +162,8 @@ export function createSidecar(init: Init) {
 		const key = child ?? root.id;
 		if (!root.started.has(key)) {
 			root.started.add(key);
-			const attention = Promise.resolve<AttentionDecision>({});
+			// A kanban worker's session belongs to its card, whose attention is the dispatcher's.
+			const attention = root.saved.surface === "kanban" ? Promise.resolve<AttentionDecision>({}) : attentionOf(cwd);
 			await core.session.start(ctx, child ? { wait: 2_000 } : { wait: 2_000, attention }).catch(debug);
 		}
 		return { ctx, core };
@@ -228,7 +248,7 @@ export function createSidecar(init: Init) {
 	// the shell or Kata's MCP tools ran.
 	function toolResult(data: Data, extra: Extra): Promise<unknown> | string | null {
 		const route = routeOf(data.session_id, data.task_id), root = roots.get(route.root);
-		if (!root || root.saved.ended) return null;
+		if (!root || root.saved.ended || off(root.id, extra)) return null;
 		if (data.tool_name === "todo_list") {
 			const deadline = Date.now() + SIDECAR_LIMITS.promptWaitMs;
 			return queued(root, () => todoResult(root, data, extra, deadline, route.child));
@@ -265,7 +285,7 @@ export function createSidecar(init: Init) {
 		await core.tools.result(ctx, { toolName: "todo_list" });
 		let added: string[] = [];
 		// A read, or the same result again, changes nothing. A lower revision is Hermes's store starting over (a restored session): it is mirrored.
-		if (parsed && !(parsed.revision === list.revision && JSON.stringify(parsed.items) === JSON.stringify(list.items))) {
+		if (parsed && !unplanned(root) && !(parsed.revision === list.revision && JSON.stringify(parsed.items) === JSON.stringify(list.items))) {
 			const titles = titlesOf(parsed.items, list.items, list.titles, list.retired), phases = phasesOf(parsed.items, titles);
 			const renames = renamesOf(list.titles, titles);
 			root.saved.lists[key] = { items: parsed.items, revision: parsed.revision, titles, retired: { ...list.retired, ...Object.fromEntries(renames.map(rename => [rename.from, rename.id])) } };
@@ -291,8 +311,8 @@ export function createSidecar(init: Init) {
 		if (child) await root.core.delegates.retryAssignment(child, NO_JOB);
 		const tool = str(data.tool_name), args = isRecord(data.args) ? data.args : {};
 		switch (tool) {
-			case "todo_list": return todoGate(root, ctx, core, args, child);
-			case "delegate_task": return child ? null : spawnGate(root, ctx, core, data, args);
+			case "todo_list": return unplanned(root) ? null : todoGate(root, ctx, core, args, child);
+			case "delegate_task": return child || unplanned(root) ? null : spawnGate(root, ctx, core, data, args);
 			case "terminal": {
 				const command = str(args.command);
 				if (!command) return null;
@@ -427,20 +447,21 @@ export function createSidecar(init: Init) {
 		const id = str(data.child_subagent_id);
 		routes[str(data.child_session_id)] = routes[id] = { root: rootId, child: id };
 		saveRoutes();
+		if (off(rootId, extra)) return Promise.resolve();
 		const root = rootOf(rootId, extra);
 		return queued(root, async () => {
 			if (root.records.has(id)) return;
 			// Hermes names a child by its subagent id, `sa-<task index>-<hex>`. A lead's spawn reserved its tasks; a child's own children run untracked.
 			// Read here, in the queue: the spawn's check came before this start and its call's result, which releases it, after.
 			const index = Number(/^sa-(\d+)-/.exec(id)?.[1] ?? 0);
-			const spawn = data.parent_subagent_id ? undefined : spawns.get(root.id);
+			const spawn = data.parent_subagent_id || unplanned(root) ? undefined : spawns.get(root.id);
 			await root.core.delegates.start({ id, sessionId: str(data.child_session_id), leadSessionId: root.id, text: spawn?.texts[index] ?? str(data.child_goal), index, ...spawn ? { call: spawn.call } : { untracked: true } }, NO_JOB);
 		});
 	}
 
 	function childStop(data: Data, extra: Extra) {
 		const route = routes[str(data.child_session_id)];
-		if (!route?.child || ended(route.root)) return Promise.resolve();
+		if (!route?.child || ended(route.root) || off(route.root, extra)) return Promise.resolve();
 		const root = rootOf(route.root, extra), id = route.child;
 		return queued(root, async () => {
 			if (!root.records.has(id)) return;
@@ -457,6 +478,7 @@ export function createSidecar(init: Init) {
 		const route = routeOf(data.session_id);
 		if (!route.root || route.child) return MAIN_ONLY;
 		const over = "This session's Kata work has ended; its next prompt resumes it.";
+		if (off(route.root, extra)) return "Kata tracking is off for this kind of session (the cron, gateway or kanban setting).";
 		if (ended(route.root)) return over;
 		const root = rootOf(route.root, extra);
 		const answer = await queued(root, async () => {
@@ -475,7 +497,7 @@ export function createSidecar(init: Init) {
 				case "pre_llm_call": {
 					const route = routeOf(data.session_id, data.task_id);
 					// A child still running after its lead's session ended (a background delegation outlives `/new`) is left alone.
-					if (route.child && ended(route.root)) return null;
+					if ((route.child && ended(route.root)) || off(route.root, extra)) return null;
 					const root = rootOf(route.root, extra), deadline = Date.now() + SIDECAR_LIMITS.promptWaitMs;
 					if (!route.child) root.cwd = extra.cwd;
 					// The lead's own prompt resumes a session that ended.
@@ -484,13 +506,13 @@ export function createSidecar(init: Init) {
 				case "transform_tool_result": return toolResult(data, extra);
 				case "pre_tool_call": {
 					const route = routeOf(data.session_id, data.task_id);
-					if (ended(route.root)) return null;
+					if (ended(route.root) || off(route.root, extra)) return null;
 					const root = rootOf(route.root, extra);
 					return queued(root, () => preTool(root, data, extra, route.child));
 				}
 				case "on_session_end": {
 					const route = routeOf(data.session_id, data.task_id);
-					if (route.child || ended(route.root)) return null;
+					if (route.child || ended(route.root) || off(route.root, extra)) return null;
 					const root = rootOf(route.root, extra);
 					root.cwd = extra.cwd;
 					await queued(root, () => turnEnd(root, data, extra));
@@ -510,7 +532,7 @@ export function createSidecar(init: Init) {
 					if (old) { routes[str(data.session_id)] = routes[old] ?? { root: old }; saveRoutes(); }
 					// The compacted history no longer holds what the session was told: it is told again, the lead's contract included.
 					const route = routeOf(data.session_id);
-					if (ended(route.root)) return null;
+					if (ended(route.root) || off(route.root, extra)) return null;
 					const root = rootOf(route.root, extra);
 					return queued(root, async () => {
 						if (!route.child) root.saved.compacted = true;

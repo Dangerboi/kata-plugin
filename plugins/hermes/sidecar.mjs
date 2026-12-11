@@ -12888,6 +12888,20 @@ function createSidecar(init) {
     }
   }
   const routeOf = (session, task) => routes[str2(session)] ?? routes[str2(task)] ?? { root: str2(session) };
+  function off(id, extra) {
+    const surface = roots.get(id)?.saved.surface ?? readJson(rootFile(id))?.surface ?? extra.surface;
+    return surface === "cron" && !settings.cron || surface === "gateway" && !settings.gateway || surface === "kanban" && !settings.kanban;
+  }
+  const unplanned = (root) => root.saved.surface === "kanban" && !process.env.KATA_REF;
+  let attentionRead;
+  const attentionOf = (cwd) => attentionRead ??= execKata(settings.executable, ["agent-hook", "status", NAMESPACE, "--json"], { cwd, timeout: 5000 }).then((result) => {
+    const status = JSON.parse(result.stdout);
+    const capable = result.code === 0 && !!status.harnesses?.some((h) => h.harness === NAMESPACE && h.capabilities?.attention_start && h.capabilities.attention_end);
+    return capable ? { harness: NAMESPACE, ...init.kataHooks.attention ? { hookOwnsRef: true } : {} } : {};
+  }).catch((error) => {
+    debug(error);
+    return {};
+  });
   const ended = (id) => roots.get(id)?.saved.ended ?? readJson(rootFile(id))?.ended === true;
   function rootOf(id, extra) {
     const known = roots.get(id);
@@ -12937,7 +12951,7 @@ function createSidecar(init) {
     const key = child ?? root.id;
     if (!root.started.has(key)) {
       root.started.add(key);
-      const attention = Promise.resolve({});
+      const attention = root.saved.surface === "kanban" ? Promise.resolve({}) : attentionOf(cwd);
       await core.session.start(ctx, child ? { wait: 2000 } : { wait: 2000, attention }).catch(debug);
     }
     return { ctx, core };
@@ -13030,7 +13044,7 @@ function createSidecar(init) {
   }
   function toolResult(data, extra) {
     const route = routeOf(data.session_id, data.task_id), root = roots.get(route.root);
-    if (!root || root.saved.ended)
+    if (!root || root.saved.ended || off(root.id, extra))
       return null;
     if (data.tool_name === "todo_list") {
       const deadline = Date.now() + SIDECAR_LIMITS.promptWaitMs;
@@ -13068,7 +13082,7 @@ function createSidecar(init) {
     const parsed = resultList(data.result), key = child ?? "lead", list = root.saved.lists[key] ?? EMPTY;
     await core.tools.result(ctx, { toolName: "todo_list" });
     let added = [];
-    if (parsed && !(parsed.revision === list.revision && JSON.stringify(parsed.items) === JSON.stringify(list.items))) {
+    if (parsed && !unplanned(root) && !(parsed.revision === list.revision && JSON.stringify(parsed.items) === JSON.stringify(list.items))) {
       const titles = titlesOf(parsed.items, list.items, list.titles, list.retired), phases = phasesOf2(parsed.items, titles);
       const renames = renamesOf(list.titles, titles);
       root.saved.lists[key] = { items: parsed.items, revision: parsed.revision, titles, retired: { ...list.retired, ...Object.fromEntries(renames.map((rename) => [rename.from, rename.id])) } };
@@ -13099,9 +13113,9 @@ function createSidecar(init) {
     const tool = str2(data.tool_name), args = isRecord(data.args) ? data.args : {};
     switch (tool) {
       case "todo_list":
-        return todoGate(root, ctx, core, args, child);
+        return unplanned(root) ? null : todoGate(root, ctx, core, args, child);
       case "delegate_task":
-        return child ? null : spawnGate(root, ctx, core, data, args);
+        return child || unplanned(root) ? null : spawnGate(root, ctx, core, data, args);
       case "terminal": {
         const command = str2(args.command);
         if (!command)
@@ -13252,18 +13266,20 @@ function createSidecar(init) {
     const id = str2(data.child_subagent_id);
     routes[str2(data.child_session_id)] = routes[id] = { root: rootId, child: id };
     saveRoutes();
+    if (off(rootId, extra))
+      return Promise.resolve();
     const root = rootOf(rootId, extra);
     return queued(root, async () => {
       if (root.records.has(id))
         return;
       const index = Number(/^sa-(\d+)-/.exec(id)?.[1] ?? 0);
-      const spawn = data.parent_subagent_id ? undefined : spawns.get(root.id);
+      const spawn = data.parent_subagent_id || unplanned(root) ? undefined : spawns.get(root.id);
       await root.core.delegates.start({ id, sessionId: str2(data.child_session_id), leadSessionId: root.id, text: spawn?.texts[index] ?? str2(data.child_goal), index, ...spawn ? { call: spawn.call } : { untracked: true } }, NO_JOB);
     });
   }
   function childStop(data, extra) {
     const route = routes[str2(data.child_session_id)];
-    if (!route?.child || ended(route.root))
+    if (!route?.child || ended(route.root) || off(route.root, extra))
       return Promise.resolve();
     const root = rootOf(route.root, extra), id = route.child;
     return queued(root, async () => {
@@ -13281,6 +13297,8 @@ function createSidecar(init) {
     if (!route.root || route.child)
       return MAIN_ONLY;
     const over = "This session's Kata work has ended; its next prompt resumes it.";
+    if (off(route.root, extra))
+      return "Kata tracking is off for this kind of session (the cron, gateway or kanban setting).";
     if (ended(route.root))
       return over;
     const root = rootOf(route.root, extra);
@@ -13299,7 +13317,7 @@ function createSidecar(init) {
       switch (type) {
         case "pre_llm_call": {
           const route = routeOf(data.session_id, data.task_id);
-          if (route.child && ended(route.root))
+          if (route.child && ended(route.root) || off(route.root, extra))
             return null;
           const root = rootOf(route.root, extra), deadline = Date.now() + SIDECAR_LIMITS.promptWaitMs;
           if (!route.child)
@@ -13310,14 +13328,14 @@ function createSidecar(init) {
           return toolResult(data, extra);
         case "pre_tool_call": {
           const route = routeOf(data.session_id, data.task_id);
-          if (ended(route.root))
+          if (ended(route.root) || off(route.root, extra))
             return null;
           const root = rootOf(route.root, extra);
           return queued(root, () => preTool(root, data, extra, route.child));
         }
         case "on_session_end": {
           const route = routeOf(data.session_id, data.task_id);
-          if (route.child || ended(route.root))
+          if (route.child || ended(route.root) || off(route.root, extra))
             return null;
           const root = rootOf(route.root, extra);
           root.cwd = extra.cwd;
@@ -13340,7 +13358,7 @@ function createSidecar(init) {
             saveRoutes();
           }
           const route = routeOf(data.session_id);
-          if (ended(route.root))
+          if (ended(route.root) || off(route.root, extra))
             return null;
           const root = rootOf(route.root, extra);
           return queued(root, async () => {
