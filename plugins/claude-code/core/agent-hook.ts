@@ -1,5 +1,6 @@
 // Generated from core/agent-hook.ts; edit there.
 import { messageOf } from "./platform";
+import { factsOf, settingByName, type HostId } from "./settings";
 
 // Whether Kata's own agent hook supplies the contract, as `kata agent-hook status <harness> --json` reports it offline.
 export type AgentHook =
@@ -13,26 +14,34 @@ export type AgentHook =
 
 const reasonOf = (text: string): string => Array.from(text.replace(/\s+/g, " ").trim()).slice(0, 80).join("") || "unknown error";
 
-/** What `kata agent-hook status` says of one harness: who supplies the contract and, for `claude` and `codex`, who writes session attention (`attention` is read only there). */
-export type AgentHooks = { contract: AgentHook; attention?: AgentHook };
+/** What `kata agent-hook status` says of one harness: who supplies the contract and, for a harness whose host facts say where Kata keeps session attention (`HOST_FACTS`), who writes it (`attention` is read only there). */
+// `writes`: Kata's harness can write session attention at all (both directions, `capabilities`), whatever is installed; false for a status that lists no such harness, undefined when the status could not be read.
+export type AgentHooks = { contract: AgentHook; attention?: AgentHook; writes?: boolean };
 
 /**
  * Reads Kata's agent-hook status for `harness` through `read` (which runs the Kata command with `--json` in the session's folder).
  * User scope is `harnesses[].configured.contract`. Project scope is the workspace's Claude settings for `claude`, and for any other
  * harness a second read with `--scope project`. A hook installed without the contract (attention only) is `attention` at the scope
- * that has it, the contract at either scope winning. For `claude` the same read answers attention: a hook when either direction
+ * that has it, the contract at either scope winning. Where the status keeps attention in the workspace's entries (`workspace-entries`, Claude) the same read answers it: a hook when either direction
  * (`attention_start`, `attention_end`) is configured at user scope or the project settings hold an attention entry, so a half-installed one never gets a second writer.
- * For `codex` attention reads the same way from the status rows: either direction at user scope, else a project-scope row with either.
+ * Where it keeps it in the status rows (`status-rows`, Codex) attention reads the same way: either direction at user scope, else a project-scope row with either.
  * A failed read or an output without the harness is `unknown`, never `none`.
  */
 export async function readAgentHooks(read: (args: string[]) => Promise<string>, harness: string): Promise<AgentHooks> {
 	const status = await readStatus(read, harness);
-	const reads = harness === "codex", readsAttention = reads || harness === "claude";
+	const hooks = await hooksOf(read, harness, status);
+	const own = "unknown" in status ? undefined : status.json.harnesses.find((h: any) => h?.harness === harness);
+	return "unknown" in status ? hooks : { ...hooks, writes: own?.capabilities?.attention_start === true && own.capabilities.attention_end === true };
+}
+
+async function hooksOf(read: (args: string[]) => Promise<string>, harness: string, status: Awaited<ReturnType<typeof readStatus>>): Promise<AgentHooks> {
+	const facts = factsOf(harness)?.agentHook;
+	const reads = facts?.attention === "status-rows", readsAttention = facts?.attention !== undefined;
 	if ("unknown" in status) return { contract: status.unknown, attention: readsAttention ? status.unknown : undefined };
 	const own = status.json.harnesses.find((h: any) => h?.harness === harness);
 	if (!own) { const unknown: AgentHook = { kind: "unknown", reason: `kata agent-hook status reports no ${harness} hook` }; return { contract: unknown, attention: readsAttention ? unknown : undefined }; }
 	const attends = (configured: any) => configured?.attention_start === true || configured?.attention_end === true;
-	if (harness === "claude") {
+	if (facts?.attention === "workspace-entries") {
 		const entries = status.json.workspace?.claude?.entries;
 		const project = (kind: string) => Array.isArray(entries) && entries.some((e: any) => e?.kind === kind);
 		const user = own.configured;
@@ -42,7 +51,6 @@ export async function readAgentHooks(read: (args: string[]) => Promise<string>, 
 			attention: attends(user) ? { kind: "hook", scope: "user" } : project("attention") ? { kind: "hook", scope: "project" } : { kind: "none" }
 		};
 	}
-	// Codex reads its attention from the same status rows as its contract, at user scope and then project scope.
 	const userContract = own.configured?.contract === true, userAttention = own.configured?.attention_start === true || own.configured?.attention_end === true;
 	if (userContract && (!reads || userAttention)) return { contract: { kind: "hook", scope: "user" }, ...(reads ? { attention: { kind: "hook", scope: "user" } as AgentHook } : {}) };
 	const project = await readStatus(read, harness, ["--scope", "project"]);
@@ -54,7 +62,6 @@ export async function readAgentHooks(read: (args: string[]) => Promise<string>, 
 	return { contract, attention };
 }
 
-/** The contract half of `readAgentHooks`. */
 export const readAgentHook = async (read: (args: string[]) => Promise<string>, harness: string): Promise<AgentHook> => (await readAgentHooks(read, harness)).contract;
 
 async function readStatus(read: (args: string[]) => Promise<string>, harness: string, extra: string[] = []): Promise<{ json: { harnesses: any[]; workspace?: any } } | { unknown: AgentHook }> {
@@ -64,17 +71,13 @@ async function readStatus(read: (args: string[]) => Promise<string>, harness: st
 	return { json: { ...json, harnesses: Array.isArray(json?.harnesses) ? json.harnesses : [] } };
 }
 
-/** The fix for a hook read that does not supply what the plugin leaves to it; undefined when nothing is missing or unknown. */
 export function hookFix(hook: AgentHook, harness: string): string | undefined {
 	const install = `kata agent-hook install ${harness}`;
-	if (hook.kind === "attention") return harness === "claude" ? `turn on the plugin's contract option, or run ${install}` : `run ${install}`;
+	if (hook.kind === "attention") return settingByName("contract")?.hosts[harness as HostId]?.option ? `turn on the plugin's contract option, or run ${install}` : `run ${install}`;
 	return hook.kind === "none" ? `run ${install}` : undefined;
 }
 
-/**
- * What `/kata status` shows for what Kata's hook supplies (the contract, the inbox or session attention). The fix it names is
- * `kata agent-hook install`, never `kata agent setup`, which keeps a recorded `contract = false` and so would not add the contract.
- */
+// The fix is `kata agent-hook install`, never `kata agent setup`, which keeps a recorded `contract = false` and so would not add the contract.
 export function hookText(hook: AgentHook, harness: string): string {
 	const fix = hookFix(hook, harness);
 	if (hook.kind === "attention") return `attention only (${hook.scope}) — ${fix}`;

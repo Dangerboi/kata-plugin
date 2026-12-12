@@ -2,14 +2,14 @@
 // What the lead's shell ran that a refused `done` could have cited: passing test commands and commits, kept in memory for the session.
 // Pure: no Kata, no host, no I/O. The core feeds it each successful shell result and asks it for the `Kata:` line a refusal for missing evidence carries.
 import { LIMITS } from "./limits";
-import { provenSegments } from "./shell";
+import { GIT_VALUE_OPTIONS, provenSegments } from "./shell-lex";
 
-export type SeenItem = { kind: "test" | "commit"; value: string; seq: number };
+type SeenItem = { kind: "test" | "commit"; value: string; seq: number };
 // `amends`: a commit that replaced one recorded by an earlier command, so the newest recorded commit goes.
-export type SeenRun = Omit<SeenItem, "seq"> & { amends?: true };
+type SeenRun = Omit<SeenItem, "seq"> & { amends?: true };
 
-// The test commands that count, as the words they start with (after env assignments and `time`/`env`-style prefixes). One table, a test per entry.
-export const TEST_COMMANDS: readonly (readonly string[])[] = [
+// The test commands that count, as the words they start with (after env assignments and `time`/`env`-style prefixes).
+const TEST_COMMANDS: readonly (readonly string[])[] = [
 	["bun", "test"], ["npm", "test"], ["pnpm", "test"], ["yarn", "test"],
 	["bun", "run", "test"], ["npm", "run", "test"], ["pnpm", "run", "test"], ["yarn", "run", "test"],
 	["pytest"], ["python", "-m", "pytest"], ["python3", "-m", "pytest"],
@@ -41,8 +41,6 @@ function runsNoTest(values: readonly string[]): boolean {
 		return value !== undefined && (value === "^$" || (bench && MATCH_NOTHING.has(value)));
 	});
 }
-const GIT_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"]);
-
 type GitCommit = { kind: "commit" | "amend" | "pick"; repo: string; plain: boolean };
 // A git commit, with the repository it runs in (its `-C` and `--git-dir` words) and whether it prints exactly one `[<branch> <sha>]` line:
 // "amend" for `--amend` (it replaces the commit before it), "pick" for a cherry-pick or revert (it makes commits and prints a line each). `-q`, `--dry-run`,
@@ -65,7 +63,6 @@ function isCommit(words: readonly string[]): GitCommit | false {
 	return false;
 }
 
-// The passing runs a successful command proves: each test command whose success its place in the command proves, and, when a commit does, the shas git printed.
 export function passingRuns(command: string, output: string): SeenRun[] {
 	const runs: SeenRun[] = [];
 	const commits: GitCommit[] = [];
@@ -81,7 +78,6 @@ export function passingRuns(command: string, output: string): SeenRun[] {
 		if (text.length <= LIMITS.seenTextMax) runs.push({ kind: "test", value: text });
 	}
 	if (commits.length) {
-		// A command that only cherry-picks or reverts proves no commit of the work: its lines are not listed.
 		if (commits.every(commit => commit.kind === "pick")) return runs;
 		// The lines pair with the commands only when each command printed exactly one: every command plain, as many lines as commands, none from a command
 		// whose success is unproven. Otherwise every printed sha is recorded and no amend drops anything: a replaced sha may stay listed, a surviving one is never lost.
@@ -118,7 +114,6 @@ export function createSeen(): Seen {
 	// A task's window: the sequence after which a call counts for it. Keyed by `windowKey`; a task not in it uses the bind sequence.
 	const since = new Map<string, number>();
 	return {
-		// Each run becomes an entry with the next sequence number; the oldest go once the list is long.
 		record(runs: readonly SeenRun[]): void {
 			for (const { amends, ...run } of runs) {
 				if (amends) for (let at = items.length - 1; at >= 0; at--) if (items[at].kind === "commit") { items.splice(at, 1); break; }
@@ -126,7 +121,6 @@ export function createSeen(): Seen {
 			}
 			if (items.length > LIMITS.seenItemsMax) items.splice(0, items.length - LIMITS.seenItemsMax);
 		},
-		// The task started: calls before this no longer count for it.
 		start(key: string): void { since.set(key, seq); },
 		// The tasks the plan holds now. The first plan read of a bind gives them the bind sequence; a task that shows up later was made after it.
 		appear(keys: readonly string[]): void {
@@ -137,7 +131,6 @@ export function createSeen(): Seen {
 		carry(from: string, to: string): void { since.set(to, since.get(from) ?? bound); },
 		// The session rebinds (`/tree`, a fork) and keeps the record: tasks not seen yet start from here.
 		rebind(): void { bound = seq; loaded = false; },
-		// The `Kata:` line naming the newest tests and commits since the task's window opened, or undefined when there are none.
 		line(key: string): string | undefined {
 			const from = since.get(key) ?? bound;
 			const picked: Record<SeenItem["kind"], string[]> = { test: [], commit: [] };

@@ -2,7 +2,7 @@
 
 [Kata](https://github.com/kenn-io/kata) work tracking for Claude Code. The plugin keeps Claude Code's plan in Kata, a local-first issue tracker for people and coding agents: each plan item is an issue, the delegates that work an item claim it, and every close records evidence and the session that made it. Kata checks each close, and the automatic parent of a session's plan closes once its children are done.
 
-It is a Claude Code mod (a hooks module, `hooks/register.ts`), so it runs inside Claude Code. It works in the terminal, the desktop Code tab and the VS Code chat panel; `claude -p` and the Agent SDK run its hooks and draw nothing.
+It is a Claude Code mod (a hooks module, `src/register.ts`), so it runs inside Claude Code. It works in the terminal, the desktop Code tab and the VS Code chat panel; `claude -p` and the Agent SDK run its hooks and draw nothing.
 
 ## Requirements
 

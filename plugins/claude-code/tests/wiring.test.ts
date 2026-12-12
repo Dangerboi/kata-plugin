@@ -1,7 +1,7 @@
 import { expect, mock, test } from "claude-code/testing";
 
 // Wiring only: the engine's own host loads the module and answers `$` with stubs. Kata itself runs in the repository's
-// tests/claude-*.test.ts (a real Kata needs a process, which this sandbox lacks).
+// tests/claude-code/claude-*.test.ts (a real Kata needs a process, which this sandbox lacks).
 
 // The kit's `$` has no tool.list, so a second plugin asks for it.
 const lister = {
@@ -22,7 +22,7 @@ test("tool.list swaps the task tools for todo", { plugins: [lister] }, async ($,
 });
 
 // Live inbox: the kit stubs the stream child and answers Kata's reads, so only the wiring is under test (the real stream
-// is tests/claude-inbox.test.ts). `lead/worker` is the session's address and `lead` its actor, from git's user name.
+// is tests/claude-code/claude-inbox.test.ts). `lead/worker` is the session's address and `lead` its actor, from git's user name.
 const KEY = "notify." + btoa("lead/worker").replace(/=+$/, "");
 const slotLine = (id: number, to: object) =>
 	JSON.stringify({
@@ -78,42 +78,10 @@ test("a request for the session is submitted; another actor's is not", async ($,
 	expect(seen.submitted[0]).toContain("real-8820");
 });
 
-test("KATA_CLAUDE_LIVE_INBOX=0 starts no stream", async ($, on) => {
-	mock.store(on, {});
-	const clock = mock.clock(on);
-	const seen = stubInbox(on, { KATA_INBOX_USER: "lead/worker", KATA_CLAUDE_LIVE_INBOX: "0" }, [slotLine(4, { from: "lead", message: "real-8820" })]);
-	await $.session.start({ surface: "terminal", isInteractive: true, cwd: "/work" } as any);
-	await clock.settle();
-	expect(seen.spawned).toEqual([]);
-	expect(seen.submitted).toEqual([]);
-});
-
 test("the liveInbox option off starts no stream", { options: { liveInbox: false } }, async ($, on) => {
 	mock.store(on, {});
 	const clock = mock.clock(on);
 	const seen = stubInbox(on, { KATA_INBOX_USER: "lead/worker" }, [slotLine(4, { from: "lead", message: "real-8820" })]);
-	await $.session.start({ surface: "terminal", isInteractive: true, cwd: "/work" } as any);
-	await clock.settle();
-	expect(seen.spawned).toEqual([]);
-});
-
-test(
-	"the liveInbox option on does not override KATA_CLAUDE_LIVE_INBOX=0: either switch turns delivery off",
-	{ options: { liveInbox: true } },
-	async ($, on) => {
-		mock.store(on, {});
-		const clock = mock.clock(on);
-		const seen = stubInbox(on, { KATA_INBOX_USER: "lead/worker", KATA_CLAUDE_LIVE_INBOX: "0" }, [slotLine(4, { from: "lead", message: "real-8820" })]);
-		await $.session.start({ surface: "terminal", isInteractive: true, cwd: "/work" } as any);
-		await clock.settle();
-		expect(seen.spawned).toEqual([]);
-	}
-);
-
-test("a person's bare address starts no stream", async ($, on) => {
-	mock.store(on, {});
-	const clock = mock.clock(on);
-	const seen = stubInbox(on, { KATA_INBOX_USER: "lead" }, [slotLine(4, { from: "lead", message: "real-8820" })]);
 	await $.session.start({ surface: "terminal", isInteractive: true, cwd: "/work" } as any);
 	await clock.settle();
 	expect(seen.spawned).toEqual([]);

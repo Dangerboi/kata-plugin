@@ -4,8 +4,6 @@ import type { KataIssue, KataShow } from "./model";
 import { messageOf, type Exec, type ExecResult, type PathOps } from "./platform";
 import { projectOf } from "./refs";
 
-// The Kata CLI runner: argument building, one call and its error envelope, and the reads an operation reuses.
-
 // A failed Kata call. Kata's own error envelope (`--json`: {error:{kind,code,
 // hint,message,exit_code,data}}) and its documented exit code are kept so callers
 // branch on them, never on message wording.
@@ -14,18 +12,24 @@ export class KataError extends Error {
 		exit: number;
 		code?: string; // the envelope's error code, e.g. project_not_initialized
 		data?: Record<string, unknown>; // the envelope's structured data, e.g. {alias} or {project} on project_not_initialized
-		killed?: boolean; // our timeout killed it
+		killed?: boolean;
 		notRun?: boolean; // Kata never ran: missing executable
+		detail?: string; // what Kata (or its output) said of the failure, without the plugin's own words around it
 	}) { super(message); }
 	get code() { return this.info.code; }
 	get unusable() { return Boolean(this.info.notRun || this.info.killed || this.info.code === "daemon_unavailable" || this.info.exit === 7); }
 }
 // A call the host's deadline refused to start (`env.abandoned`): Kata never ran, so a caller treats it like an unreachable Kata and keeps what it holds saved.
-export class KataAbandoned extends KataError {
+class KataAbandoned extends KataError {
 	constructor() { super("kata call not started: the host's cleanup deadline has passed", { exit: -1, code: "abandoned", notRun: true }); }
 }
 export const isUnusable = (error: unknown) => error instanceof KataError && error.unusable;
 export const isKataCode = (error: unknown, code: string) => error instanceof KataError && error.code === code;
+export const kataErrorOf = (error: unknown): KataError | undefined => error instanceof KataError ? error : error instanceof Error && error.cause !== undefined ? kataErrorOf(error.cause) : undefined;
+export const outageOf = (error: unknown): boolean => isUnusable(error) || (error instanceof Error && error.cause !== undefined && outageOf(error.cause));
+export const reasonOf = (error: unknown, max = 200): string => messageOf(error).replace(/\s+/g, " ").trim().slice(0, max);
+// Kata never started (missing executable) is a setup problem; an abandoned call and everything else unusable is Kata not answering.
+export const outageKindOf = (error: unknown): "notRun" | "unreachable" => { const found = kataErrorOf(error); return found?.info.notRun && !(found instanceof KataAbandoned) ? "notRun" : "unreachable"; };
 
 const MINIMUM = [0, 24, 0];
 export const MINIMUM_VERSION = MINIMUM.join(".");
@@ -33,7 +37,6 @@ export const MINIMUM_VERSION = MINIMUM.join(".");
 export const FIX_UPGRADE = "Upgrade Kata and retry.";
 export const FIX_INSTALL = "Install a versioned release (Homebrew, release archive or kata update), or build from a tagged clone with make install.";
 
-// Whether a reported Kata version is at least MINIMUM; undefined when it names no release (`dev`, a commit hash).
 // `make install` reports git describe (`v0.24.0-4-gabc1234`, `-dirty`): a build after a tag has that tag's release.
 // A prerelease precedes its release, so 0.24.0-rc.1 is too old and 0.25.0-rc.1 is not.
 export function meetsMinimum(version: string, minimum: string = MINIMUM_VERSION): boolean | undefined {
@@ -67,13 +70,10 @@ export interface Job {
 	// The operation the call belongs to and reuses reads in. Absent (an event handler, a timer, a poll): every read reaches Kata.
 	readonly reads?: Reads;
 }
-// A call made by code that no operation or todo call started.
 export const NO_JOB: Job = {};
 
 export interface Kata {
-	// Build the same CLI flags for a detached call as for an awaited one.
 	argv(args: string[], cwd: string, workspace?: boolean): string[];
-	// `workspace: false` leaves out `--workspace <cwd>`.
 	run(job: Job, args: string[], cwd: string, options?: { timeout?: number; workspace?: boolean; env?: Record<string, string>; input?: string }): Promise<string>;
 	show(job: Job, ref: string, cwd: string, options?: { timeout?: number }): Promise<KataShow>;
 	// The registered projects, read once per session and again with `fresh` (a project registered later).
@@ -96,7 +96,7 @@ export interface Kata {
 	fresh(job: Job): Job;
 }
 
-/** The daemon a folder's requests go to (`kata daemon locate`'s `request_base_url`, else its address); undefined when Kata names none. Rejects when the call fails. */
+/** The daemon a folder's requests go to: `kata daemon locate`'s `request_base_url`, else its address. */
 export async function locateDaemon(run: Kata["run"], job: Job, cwd: string, httpTimeout: string | undefined): Promise<string | undefined> {
 	const route = JSON.parse(await run(job, ["daemon", "locate"], cwd, { timeout: kataWait(LIMITS.daemonLocateMs, httpTimeout) }));
 	const daemon = route?.request_base_url || route?.address;
@@ -167,7 +167,7 @@ export function createKata(env: {
 			const notRun = !result.killed && !envelope && (!detail || /^spawn .*\b(ENOENT|EACCES|ENOTDIR)\b/.test(detail));
 			// A renamed project's old name no longer resolves: drop the cached list so the next lookup reloads it.
 			if (envelope?.code === "project_not_initialized") registered = undefined;
-			throw new KataError(`kata ${args[0]} ${result.killed ? `timed out after ${timeout}ms` : notRun ? "could not run" : "failed"}${detail ? `: ${detail}` : ""}`, { exit: result.code, code: envelope?.code, data: envelope?.data && typeof envelope.data === "object" ? envelope.data : undefined, killed: result.killed, notRun });
+			throw new KataError(`kata ${args[0]} ${result.killed ? `timed out after ${timeout}ms` : notRun ? "could not run" : "failed"}${detail ? `: ${detail}` : ""}`, { exit: result.code, code: envelope?.code, data: envelope?.data && typeof envelope.data === "object" ? envelope.data : undefined, killed: result.killed, notRun, detail: detail || undefined });
 		}
 		return result.stdout;
 	}
@@ -187,7 +187,7 @@ export function createKata(env: {
 			} catch { /* Malformed JSON cannot prove a compatible release. */ }
 			const meets = typeof version === "string" ? meetsMinimum(version) : undefined;
 			release = { version: typeof version === "string" ? version : undefined, meets };
-			const minimum = MINIMUM.join(".");
+			const minimum = MINIMUM_VERSION;
 			if (meets === undefined) {
 				throw new KataError(`kata-plugin requires Kata >=${minimum}, but this Kata reports version ${JSON.stringify(version ?? "unknown")}, which does not prove its release. ${FIX_INSTALL}`, { exit: 1, code: "unsupported_version" });
 			}

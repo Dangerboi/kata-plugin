@@ -3,8 +3,7 @@ import { isKataCode, NO_JOB, type Kata } from "./kata-cli";
 import { LIMITS } from "./limits";
 import type { Timers } from "./platform";
 
-// `#` ticket completion: `offer` adds it to the host's editor (omp, pi), `suggest` serves a host that draws its own menu
-// (Claude Code). Both read the per-session ticket lists below.
+// `#` ticket completion: `offer` adds it to the host's editor (omp, pi), `suggest` serves a host that draws its own menu (Claude Code).
 
 export type Ticket = { short_id: string; title: string; qualified_id: string };
 type Suggestions = { items: { value: string; label: string; description?: string }[]; prefix: string } | null;
@@ -26,10 +25,7 @@ type TicketSearch = { defaultProject?: string };
 // One menu row: omp's and pi's menus cap the label column at 32 cells and give the description the rest of the row.
 const rowOf = (t: Ticket) => ({ value: t.qualified_id, label: t.qualified_id, description: t.title });
 
-// The tickets a `#` token at the end of `line` completes to, with the prefix the completion replaces; undefined when the
-// line ends in no ticket token. A digits-only `#1234` stays GitHub's; `#project#1234` reaches an all-digit Kata id.
-// `source(undefined)` is the folder's bound project. Typing never waits on Kata: an abort, a timeout or a failing source
-// finds nothing.
+// A digits-only `#1234` stays GitHub's; `#project#1234` reaches an all-digit Kata id.
 async function findTickets(line: string, source: (project?: string) => Promise<Ticket[]>, timers: Timers, options: TicketSearch, signal: AbortSignal | undefined): Promise<{ prefix: string; tickets: Ticket[] } | undefined> {
 	const match = line.match(TICKET_TOKEN);
 	const project = match?.[1], token = match?.[2] ?? "";
@@ -59,12 +55,7 @@ async function findTickets(line: string, source: (project?: string) => Promise<T
 	}
 }
 
-/**
- * Wraps the host's provider: it always runs, and tickets from `source` whose short
- * id starts with the token or whose title has a word starting with it come first,
- * before its items: omp's prompt actions match almost any token, and Tab/Enter
- * accepts the first item.
- */
+// Tickets come before the host provider's items: omp's prompt actions match almost any token, and Tab/Enter accepts the first item.
 export function ticketAutocomplete(current: TicketAutocompleteProvider, source: (project?: string) => Promise<Ticket[]>, timers: Timers, options: TicketSearch & { active?: () => boolean } = {}): TicketAutocompleteProvider {
 	const ours = new Set<string>();
 	return {
@@ -77,7 +68,7 @@ export function ticketAutocomplete(current: TicketAutocompleteProvider, source: 
 			const [base, found] = await Promise.all([inner, findTickets((lines[cursorLine] ?? "").slice(0, cursorCol), source, timers, options, signal)]);
 			if (!found?.tickets.length) return base;
 			const { prefix, tickets } = found;
-			if (base?.items.length && base.prefix !== prefix) return base; // one list needs one prefix
+			if (base?.items.length && base.prefix !== prefix) return base;
 			for (const t of tickets) ours.add(t.qualified_id);
 			return { prefix, items: [...tickets.map(rowOf), ...(base?.items ?? [])] };
 		},
@@ -100,11 +91,13 @@ const registry = globalThis as { [NEWEST_REGISTRATION]?: object };
 
 // Adds ticket completion to each editor once: omp rebuilds its stack from every registered factory, and a
 // session start runs again on every session switch.
-// `scope`: the session and cwd the tickets are listed for, and the project a bare `#` completes in (KATA_DEFAULT_PROJECT).
-export function createTicketCompletion(kata: Kata, scope: () => { session?: string; cwd: string; defaultProject?: string }, debug: (error: unknown) => void, timers: Timers) {
+export interface TicketCompletion {
+	offer(ui: { addAutocompleteProvider?(factory: (current: any) => TicketAutocompleteProvider): void } | undefined): void;
+	suggest(line: string, signal?: AbortSignal): Promise<{ prefix: string; items: { value: string; label: string; description?: string }[] } | null>;
+}
+
+export function createTicketCompletion(kata: Kata, scope: () => { session?: string; cwd: string; defaultProject?: string }, debug: (error: unknown) => void, timers: Timers): TicketCompletion {
 	const ticketLists = new Map<string, { at: number; tickets: Ticket[]; pending?: Promise<void>; failedAt?: number; error?: unknown }>();
-	// Open issues per project: one list per session, served from cache and refreshed in the background. Only the first load, or a
-	// load after a failure, is awaited; the caller bounds that wait.
 	function tickets(project?: string): Promise<Ticket[]> {
 		const { session, cwd } = scope();
 		const key = `${session ?? ""}\0${cwd}\0${project ?? ""}`;
@@ -127,7 +120,6 @@ export function createTicketCompletion(kata: Kata, scope: () => { session?: stri
 		return list.pending!.then(() => list.at ? list.tickets : Promise.reject(list.error));
 	}
 	const offered = new WeakSet<object>();
-	// Read when a line is searched, so a change to the setting reaches a registration made before it.
 	const searchOptions = <T extends object>(extra?: T) => ({ get defaultProject() { return scope().defaultProject?.trim() || undefined; }, ...extra });
 	return {
 		offer(ui: { addAutocompleteProvider?(factory: (current: any) => TicketAutocompleteProvider): void } | undefined) {

@@ -1,7 +1,11 @@
 import type { EngineInterface } from "claude-code";
-import { entryLog, keepsSaved } from "../core/host-session";
+import { entryLog } from "../core/host-session";
+import { holdsWork, savedSnapshot } from "../core/saved-state";
 import type { SavedEntry } from "../core/host-types";
 import { NAMESPACE } from "./settings";
+
+// Whether a host keeps the saved session of one that ended: the core's rule (see `holdsWork`) over the entries it saved.
+const keepsSaved = (entries: readonly SavedEntry[], namespace: string, owing: boolean): boolean => holdsWork(savedSnapshot(entries, namespace), owing);
 
 // `$.store` is one JSON file for every Claude session on the machine, 4 MiB in all, and reading then writing a key is not
 // atomic. So each session keeps everything it saves under one key of its own, `session/<id>`, which only that session
@@ -18,7 +22,7 @@ const PREFIX = "session/";
 const keyOf = (id: string) => `${PREFIX}${id}`;
 const ENDED_KEEP_MS = 7 * 86_400_000;
 const STALE_MS = 30 * 86_400_000;
-// Pruning also keeps the saved sessions together under this many bytes of JSON (counted as UTF-8, as the store holds them), well inside the store's 4 MiB.
+// Pruning also keeps the saved sessions under this many bytes of JSON (UTF-8), well inside the store's 4 MiB.
 const STORE_BUDGET = 2 * 1024 * 1024;
 const encoder = new TextEncoder();
 
@@ -51,8 +55,7 @@ export function sessionWriter($: EngineInterface, id: string, now: () => Promise
 	};
 }
 
-// Drops what no later start can use: records past their keep time, then, oldest first, while the store is over budget: ended
-// sessions that owe nothing, then ended ones that owe work. A session that owes work is otherwise kept until it is stale, but
+// Drops what no later start can use: records past their keep time, then, oldest first while over budget, ended sessions that owe nothing, then ended ones that owe work:
 // a store over its limit fails the current session's saves, which costs more than an old session's debts.
 export async function pruneSessions($: EngineInterface, now: number, except?: string): Promise<number> {
 	const rows: { key: string; at: number; ended: boolean; owing: boolean; size: number }[] = [];

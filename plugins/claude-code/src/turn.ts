@@ -1,6 +1,6 @@
 import type { Hook } from "claude-code";
 import { delegateTurn, delegateWoken } from "./delegates";
-import { contextOf, findTodoRefusal, markTodoGone } from "./context";
+import { contextOf } from "./context";
 import { enter, runtime } from "./lead";
 
 // Whether the main loop is working (`Runtime.busy`): `turn.start` and `turn.complete` are the only signal there is, Claude Code
@@ -33,17 +33,7 @@ export const onTurnComplete: Hook<"turn.complete"> = async ($, e, next) => {
 		try {
 			// A turn in a session this runtime has not seen yet (after /clear or /resume) switches the core first, which resets the mark.
 			const { ctx } = await enter($);
-			const id = ctx.held.id;
-			const clears = rt.todoClears;
-			const found = await findTodoRefusal($, rt.todoGoneRow, rt.todoGoneIds);
-			// A /clear or /resume during the reads: the rows are another session's, and the new one has not attached yet.
-			// A `todo` call that ran meanwhile cleared the mark: the scan's refusal is the older one.
-			if ((await $.session.id()) === id && rt.todoClears === clears) {
-				rt.todoGoneRow = found.newest;
-				for (const row of found.ids) rt.todoGoneIds.add(row);
-				while (rt.todoGoneIds.size > 400) rt.todoGoneIds.delete(rt.todoGoneIds.values().next().value!);
-				if (found.refused) markTodoGone($, rt);
-			}
+			await rt.todoGone.scan(ctx.held.id);
 		} catch (error) {
 			rt.debug(error);
 		}
