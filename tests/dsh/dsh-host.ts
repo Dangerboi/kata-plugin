@@ -49,6 +49,7 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 	const commands = new Map<string, CommandDefinition>();
 	const storage = options.storage ?? new Map<string, Map<string, unknown>>();
 	const agents = new Map<string, Agent>();
+	let listed = Promise.withResolvers<void>();
 	const sessionEvents: { session: string; type: string; data: unknown }[] = [];
 	// What the native todo tool recorded per agent: the `todo/write` events.
 	const todoWrites = new Map<string, unknown[]>();
@@ -142,7 +143,7 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 		},
 		tools: {},
 		fiber,
-		agents: { list: () => [...agents.values()].filter(live => !gone.has(live.id)) },
+		agents: { list: () => { listed.resolve(); return [...agents.values()].filter(live => !gone.has(live.id)); } },
 	};
 
 	function agent(id: string, parent?: string): Agent {
@@ -187,7 +188,9 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 	}
 
 	const host = {
-		ctx, sections, commands, storage, sessionEvents, todoWrites, errors, followups, steers,
+		ctx, sections, commands, storage, todoWrites, errors, followups, steers,
+		/** Resolves at the next `agents.list()` call: the plugin's teardown makes it right after it marks itself closed. */
+		nextAgentsList(): Promise<void> { listed = Promise.withResolvers<void>(); return listed.promise; },
 		setPreDecision(value: "allow" | "ask" | "deny") { preDecision = value; },
 		setApproval(value: "allowed" | "denied") { approval = value; },
 		/** Holds the answer of the approval seam until `release` is called; `reached` resolves once a call waits for it. */

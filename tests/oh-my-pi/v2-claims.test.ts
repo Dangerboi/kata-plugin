@@ -11,12 +11,12 @@ const adopt = (app: App, ref: string) => app.event("input", { text: `/todo ref $
 const claimHook = (app: App, command: string) => app.event("tool_result", { toolName: "bash", input: { command }, isError: false, details: { exitCode: 0 } });
 // The plugin's clock 50 s later: of a 1 m claim, 10 s are left, inside the 15 s margin.
 const LATER = 50_000;
-async function leftToLapse(title: string, act: (app: App, ref: string, later: () => void) => Promise<void>, atLookup = false) {
+async function leftToLapse(title: string, act: (app: App, ref: string, advance: () => void) => Promise<void>, atLookup = false) {
   const calls: string[][] = [];
-  const later = () => setSystemTime(new Date(Date.now() + LATER));
-  const app = await begin({ before: (args: string[]) => { calls.push(args); if (atLookup && args[0] === "status") later(); return undefined; } });
+  const advance = () => setSystemTime(new Date(Date.now() + LATER));
+  const app = await begin({ before: (args: string[]) => { calls.push(args); if (atLookup && args[0] === "status") advance(); return undefined; } });
   const ref = await issue(title);
-  try { await act(app, ref, later); } finally { setSystemTime(); }
+  try { await act(app, ref, advance); } finally { setSystemTime(); }
   expect(calls.filter(args => args[0] === "assign")).toEqual([]);
   expect(await expiry(ref)).not.toBeNull();
   return calls;
@@ -122,9 +122,9 @@ test("a parent named with /todo ref that nobody owns is adopted when the agent c
 });
 
 test("a claim due within the margin gets no assign and is left to lapse", async () => {
-  await leftToLapse("Due parent", async (app, parent, later) => {
+  await leftToLapse("Due parent", async (app, parent, advance) => {
     await kata(["claim", parent, "--ttl", "1m", "--json"]);
-    later();
+    advance();
     await adopt(app, `v2test#${parent}`);
   });
 });
@@ -138,20 +138,20 @@ test("a claim that comes due while the actor is looked up gets no assign", async
 });
 
 test("a ticket claim due within the margin is left alone when an item starts it", async () => {
-  await leftToLapse("Due ticket", async (app, ticket, later) => {
+  await leftToLapse("Due ticket", async (app, ticket, advance) => {
     await kata(["claim", ticket, "--ttl", "1m", "--json"]);
-    later();
+    advance();
     const init = await app.call({ op: "init", items: [`v2test#${ticket}: write the greeting`] });
     expect(init.isError, init.content[0].text).toBeUndefined();
   });
 });
 
 test("a planned ticket's claim due within the margin is left alone when the agent claims it", async () => {
-  await leftToLapse("Due claimed ticket", async (app, ticket, later) => {
+  await leftToLapse("Due claimed ticket", async (app, ticket, advance) => {
     const init = await app.call({ op: "init", items: [`v2test#${ticket}: write the greeting`] });
     expect(init.isError, init.content[0].text).toBeUndefined();
     await kata(["claim", ticket, "--ttl", "1m", "--json"]);
-    later();
+    advance();
     await claimHook(app, `kata claim v2test#${ticket} --ttl 1m`);
   });
 });

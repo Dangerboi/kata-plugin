@@ -3,11 +3,11 @@
 import { hookText, readAgentHooks, type AgentHook, type AgentHooks } from "./agent-hook";
 import type { SessionState, ShellMemory, Asked } from "./engine-state";
 import type { HostContext } from "./host-types";
-import { isKataCode, KataError, NO_JOB, outageKindOf, type Job, type Kata } from "./kata-cli";
+import { KataError, NO_JOB, type Job, type Kata } from "./kata-cli";
 import { LIMITS } from "./limits";
 import { debugFileOf, messageOf, type Platform } from "./platform";
 import { projectOf } from "./refs";
-import { startupProblemOf, supplies, type InboxView, type SessionView, type StartupProblem, type ViewOptions } from "./session-status";
+import { startupProblemOf, startupProblemOfError, supplies, type InboxView, type SessionView, type StartupProblem, type ViewOptions } from "./session-status";
 import type { SessionInbox } from "./session-inbox";
 
 interface SessionViewEngine {
@@ -75,11 +75,10 @@ export function createSessionView(e: SessionViewEngine) {
 	async function startupProblem(cwd: string): Promise<StartupProblem | undefined> {
 		if (state.scope === "workspace" || state.scope === "unbound" || state.scope === "bound") return undefined;
 		const asked = await askKata(NO_JOB, cwd);
-		if (asked.kind === "down") return { kind: outageKindOf(asked.error), detail: messageOf(asked.error) };
-		if (asked.kind !== "other") return undefined;
-		if (isKataCode(asked.error, "unsupported_version")) { const { version, meets } = kata.release() ?? {}; return { kind: meets === false ? "below" : "unproven", version }; }
-		debug(asked.error);
-		return undefined;
+		if (asked.kind !== "down" && asked.kind !== "other") return undefined;
+		const problem = startupProblemOfError(asked.error, kata.release());
+		if (!problem && asked.kind === "other") debug(asked.error);
+		return problem;
 	}
 
 	async function sessionView(ctx: HostContext, opts: ViewOptions = {}): Promise<SessionView> {

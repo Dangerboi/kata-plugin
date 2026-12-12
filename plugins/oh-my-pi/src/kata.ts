@@ -280,7 +280,8 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		return { id: leadSessionId, delegates: bus.leadDelegates(leadSessionId) };
 	};
 
-	pi.events?.on("task:subagent:lifecycle", (event: any) => {
+	// The handler settles once the lifecycle event's own work has: a start when the delegate's assignment has been written, an exit when its settle ended. omp's bus does not wait for it.
+	pi.events?.on("task:subagent:lifecycle", (event: any): Promise<void> | undefined => {
 		const ctx = seen;
 		if (!ctx || !event?.id) return;
 		const lead = leadOf(ctx);
@@ -290,7 +291,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			bus.releaseOthers(lead.id);
 			const index = event.index ?? 0;
 			const sessionId = event.sessionFile ? sessionKey(event.sessionFile, ctx.cwd) : `${lead.id}:${event.id}`;
-			void lead.delegates.start({
+			return lead.delegates.start({
 				id: event.id, sessionId, archiveId: archiveOf(sessionId), leadSessionId: lead.id,
 				text: spawnText({ prompt: taskCalls.get(event.parentToolCallId)?.texts[index], description: event.description }), context: taskCalls.get(event.parentToolCallId)?.context,
 				description: typeof event.description === "string" && event.description ? event.description : undefined,
@@ -298,8 +299,9 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			});
 		} else if (OUTCOME[event.status]) {
 			noteArchive(lead, event.id);
-			void lead.delegates.apply({ type: "exited", id: event.id, outcome: OUTCOME[event.status]! });
+			return lead.delegates.apply({ type: "exited", id: event.id, outcome: OUTCOME[event.status]! });
 		}
+		return undefined;
 	});
 
 	// Every event of a delegate's session, worker threads included, reaches the main thread here. Its report is its last

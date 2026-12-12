@@ -3,7 +3,7 @@
 // `stream: true` (SSE, `stream_options.include_usage`). Requests without `tools` are auxiliary calls (a session title) and
 // get a fixed answer. Every other request belongs to an agent and gets that agent's next scripted turn (`pickTurn`; an
 // OpenCode subagent's first message is its subagent preamble followed by its prompt), so the server keeps no per-conversation state.
-import { createServer } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { answerOf, pickTurn, requestOf, type Message, type Request, type SmokeContext, type SmokeTurn } from "./smoke-provider";
 
@@ -53,7 +53,7 @@ export async function startProvider(scripts: Record<string, Turn[]>): Promise<Pr
 		}
 		return [...chunks, delta({}, tools ? "tool_calls" : "stop"), usage];
 	};
-	const server = createServer(async (req, res) => {
+	const reply = async (req: IncomingMessage, res: ServerResponse) => {
 		try {
 			if (!new URL(req.url ?? "", "http://localhost").pathname.endsWith("/chat/completions")) { res.writeHead(404).end("not found"); return; }
 			req.setEncoding("utf8");
@@ -66,7 +66,8 @@ export async function startProvider(scripts: Record<string, Turn[]>): Promise<Pr
 		} catch (error) {
 			res.writeHead(500).end(String(error));
 		}
-	});
+	};
+	const server = createServer((req, res) => void reply(req, res));
 	await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
 	return {
 		url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, requests,

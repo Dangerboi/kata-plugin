@@ -11,7 +11,6 @@ import { explicitParent } from "../../core/plan-parent";
 import { slotKey } from "../../core/inbox";
 import { CORE_ENV, debugTo, KATA_STORE_ENV, TRANSCRIPT_ENV, waitAtMost, type Timers } from "../../core/platform";
 import { HOSTS, INTERNAL_ENV, SETTINGS, varsOf } from "../../core/settings";
-import { readEnv } from "../../plugins/claude-code/src/settings";
 import { spawnDetached } from "../../core/node-host";
 import { entryLog } from "../../core/host-session";
 
@@ -150,13 +149,6 @@ test("core/ imports nothing from Node, except the Node host modules", () => {
     for (const imported of transpiler.scanImports(readFileSync(path.join(coreDir, name), "utf8"))) if (!imported.path.startsWith(".")) offenders.push(`${name}: imports ${imported.path}`);
   }
   expect(offenders).toEqual([]);
-});
-
-test("the Claude Code adapter asks its host for every variable the core reads", async () => {
-  const asked: string[] = [];
-  await readEnv({ env: { get: async (name: string) => { asked.push(name); return undefined; } } } as any);
-  expect(CORE_ENV.length).toBeGreaterThan(0);
-  for (const name of CORE_ENV) expect(asked).toContain(name);
 });
 
 // The store variables are named only to recognise them in a shell command's text (core/shell.ts OWN_STORE) and to scrub them from test runs; the core never reads them from its environment.

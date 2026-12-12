@@ -11,7 +11,7 @@ async function delegate(id: string, options: { before?: any } = {}) {
   const lead = host(); await lead.event("session_start"); await lead.init(["Implement widget"]);
   await lead.event("tool_call", { toolName: "task", toolCallId: id, input: { name: "Widget", task: 'Complete "Implement widget"' } });
   const sessionFile = `${scratch}/${id}.jsonl`;
-  lead.emit("task:subagent:lifecycle", { id, status: "started", sessionFile, parentToolCallId: id, index: 0 });
+  await lead.emit("task:subagent:lifecycle", { id, status: "started", sessionFile, parentToolCallId: id, index: 0 });
   return { lead, worker: host({ ...options, sessionFile, agent: { kind: "sub", id, parentId: lead.ctx.agent.id } }) };
 }
 
@@ -64,17 +64,17 @@ test("prompt delivery, invalid interval fallback, failure, and A to B to A chang
     const prompt = await app.event("before_agent_start", { systemPrompt: ["base"] });
     expect(JSON.stringify(prompt)).toContain("A-message");
     const first = reads;
-    expect(await app.event("tool_result", event)).toBeUndefined();
+    await app.event("tool_result", event);
     clock += 14999;
-    expect(await app.event("tool_result", event)).toBeUndefined();
+    await app.event("tool_result", event);
     await drained();
     expect(reads).toBe(first);
     fail = true; clock += 1;
-    expect(await app.event("tool_result", event)).toBeUndefined();
+    await app.event("tool_result", event);
     await waitFor(() => reads === first + 1);
     fail = false; text = "B-message"; clock += 14999;
     await drained();
-    expect(await app.event("tool_result", event)).toBeUndefined();
+    await app.event("tool_result", event);
     await drained();
     expect(reads).toBe(first + 1);
     clock += 1; await app.event("tool_result", event);
@@ -90,8 +90,11 @@ test("prompt delivery, invalid interval fallback, failure, and A to B to A chang
     // The prompt's message announces the clear, so the next tool results stay silent.
     expect(JSON.stringify(emptyPrompt ?? {})).not.toContain("A-message");
     expect(JSON.stringify(emptyPrompt ?? {})).toContain("now empty");
+    const quiet = reads;
     expect(await app.event("tool_result", event)).toBeUndefined();
     expect(await app.event("tool_result", event)).toBeUndefined();
+    await drained();
+    expect(reads).toBe(quiet);
   } finally { clockSpy.mockRestore(); }
 });
 

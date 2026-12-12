@@ -43,7 +43,6 @@ test("a session with no KATA_INBOX_USER derives `<actor>/<host>-<folder>-<id dig
   await start(s, "session-one");
   const address = s.core.session.address();
   expect(address).toBe(`builder/omp-parser-folder-${digest("session-one").slice(0, 6)}`);
-  expect(s.core.session.derivedAddress()).toBe(address);
 });
 
 test("two sessions of one folder whose ids share their first hex digits get different addresses", async () => {
@@ -60,7 +59,6 @@ test("KATA_TEAMMATE names the derived address's session part; an explicit KATA_I
   expect(named.core.session.address()).toBe("builder/lead-mate");
   const explicit = session(confirmed("builder"), { KATA_INBOX_USER: "me/session" });
   await start(explicit, "s");
-  expect(explicit.core.session.derivedAddress()).toBeUndefined();
   expect(explicit.core.session.address()).toBe("me/session");
   expect(explicit.asked()).toBe(0);
 });
@@ -95,6 +93,6 @@ test("a whoami that failed is not asked again within the backoff; once it passes
 test("with the host's session inbox switched off there is no derived address and Kata is not asked", async () => {
   const s = session(confirmed(), {}, { KATA_OMP_SESSION_INBOX: "0" });
   await start(s, "s");
-  expect(s.core.session.derivedAddress()).toBeUndefined();
+  expect(s.core.session.address()).toBeUndefined();
   expect(s.asked()).toBe(0);
 });

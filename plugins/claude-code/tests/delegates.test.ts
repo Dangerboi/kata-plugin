@@ -34,8 +34,7 @@ test("a spawn that names nothing is untracked and told so even when Kata is unre
 		return { model: "haiku", agentId: "a1" };
 	});
 	await $.session.start({ surface: "terminal", isInteractive: false, cwd: "/work" });
-	const started = await $.agent.spawn({ prompt: "Look at the build", description: "Look" } as any);
-	expect(started).toMatchObject({ model: "haiku", agentId: "a1" });
+	await $.agent.spawn({ prompt: "Look at the build", description: "Look" } as any);
 	expect(seen.startsWith("Look at the build")).toBe(true);
 	expect(seen).toContain("<kata_binding>");
 	expect(seen).toContain("no Kata issue");

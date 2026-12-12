@@ -5,7 +5,6 @@ import { throwawayHome } from "../support/isolation";
 import { kataWrapper } from "../support/kata-wrapper";
 import { assignmentOf, EVIDENCE, MESSAGE, realKata, unique } from "../support/kata-fixture";
 import { quote } from "../../core/shell-lex";
-import { parseRefusal } from "../../scripts/smoke-checks";
 import { openCodeHost, type FakeSession, type OpenCodePlugin, type OpenCodeInstance } from "./opencode-host";
 import opencode from "../../plugins/opencode/src/kata";
 
@@ -33,23 +32,21 @@ export const todos = (...items: ([string, string] | Record<string, unknown>)[]) 
 });
 export const write = (host: OpenCodeInstance, id: string, input: unknown) => host.callTool(id, "todowrite", input);
 export const statusOf = (child: any) => (child.status === "closed" ? `closed:${child.closed_reason}` : child.metadata?.["todo.status"]);
-/** The list a refused todowrite ends with, to send back. */
-export const currentList = parseRefusal;
 
 /**
  * A real Kata for OpenCode adapter tests (`realKata`, adopted, one project) and the pieces they share. The adapter's
- * executable is a wrapper that records every call, and the files below switch its behaviour (all removed before each test):
- * `docbank attachments link` is answered here, as the docbank test wrapper does (the store has no Docbank); `throttleCloses` makes `kata close` fail with the sibling throttle, as Kata does after a burst of closes; `kataDown`
- * makes every call fail as when Kata's daemon is unavailable; `holdCalls`
- * makes the calls of one verb (or all) wait until `releaseCalls`. Everything else goes to the real binary. Hosts a test
- * starts are shut down after it.
+ * executable is a recording wrapper (`kataWrapper`) whose switches reset before each test: `throttleCloses` makes `kata close`
+ * fail with the sibling throttle, as Kata does after a burst of closes; `kataDown` makes every call fail as when Kata's daemon
+ * is unavailable; `holdCalls` makes the calls of one verb (or all) wait until `releaseCalls`, and `landedCalls` lists the held
+ * ones that have finished since. `docbank attachments link` is answered by the wrapper (the store has no Docbank); everything
+ * else goes to the real binary. Hosts a test starts are shut down after it.
  */
 export function openCodeKata(prefix: string) {
 	const store = realKata({ prefix, author: AUTHOR, project: PROJECT, adopt: true });
 	const { binary, scratch, cwd, qref, sh } = store;
 
 	const wrapper = kataWrapper(scratch, { target: binary, docbank: true });
-	const { kataCalls, forgetCalls, throttleCloses, kataDown, holdCalls, releaseCalls } = wrapper;
+	const { kataCalls, landedCalls, forgetCalls, throttleCloses, kataDown, holdCalls, releaseCalls } = wrapper;
 
 	const hosts: OpenCodeInstance[] = [];
 	beforeEach(() => wrapper.reset());
@@ -108,7 +105,7 @@ export function openCodeKata(prefix: string) {
 	}
 
 	return {
-		...store, wrapper: wrapper.path, kataCalls, forgetCalls, throttleCloses, kataDown, holdCalls, releaseCalls,
+		...store, wrapper: wrapper.path, kataCalls, landedCalls, forgetCalls, throttleCloses, kataDown, holdCalls, releaseCalls,
 		startHost, startLead, newSession, restart,
 		parentOf, childrenOf, itemsOf, closeEvents, closeAs, resumes,
 	};

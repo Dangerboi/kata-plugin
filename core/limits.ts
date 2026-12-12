@@ -104,10 +104,18 @@ export const LIMITS = {
 	parkedPrSweepMs: 60_000,
 	parkedPrViewMs: 10_000,
 	parkedPrMax: 10,
+	// Kata takes a comment of up to 1 MiB per request (its HTTP default), and JSON spends at most 6 bytes on one UTF-16 unit, so 160,000 characters always fit; a longer report is cut rather than refused and lost.
+	reportChars: 160_000,
+	// The Workflow run plug-in's cap on plan items and child issues made for one run.
+	workflowItemsPerRun: 250,
+	// A retry timer is armed this long after its close is due, so the retry finds it due.
+	timerMarginMs: 100,
 	seenItemsMax: 100,
 	seenShown: 3,
 	seenTextMax: 160,
 	appliedListsKept: 16,
+	// Claude Code's mod: the todo cards it keeps in `$.state`, newest last.
+	cardsKept: 40,
 	retimeMs: 5000,
 	retimeMinS: 60,
 	retimeMaxS: 24 * 60 * 60,

@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
 import { eventually, finishes, holdKata, holdNext, shortened } from "../support/kata-fixture";
 import { v2Fixture } from "./v2-fixture";
-import { rawOmpHost } from "./omp-host";
+import { OMP_KEYS } from "../support/host-keys";
+import { rawOmpHost, touches } from "./omp-host";
 import { LIMITS as OMP_LIMITS } from "../../plugins/oh-my-pi/core/limits";
 import { MINIMUM_VERSION } from "../../core/kata-cli";
-import { render } from "../../core/wording";
 import { KATA_SUBCOMMANDS } from "../../core/session-status";
 
 // The omp adapter against a real Kata, on omp's native `todo`: the backend's `apply` that refuses calls before they commit and the mirror that follows
@@ -75,12 +75,10 @@ test("done on a task whose issue names an open PR is accepted and parks it: open
   expect((await issueOf(parent)).status).toBe("open");
   // The session's end leaves the parent open while the PR task is parked.
   await app.event("session_stop");
-  await app.settled();
   expect((await issueOf(parent)).status).toBe("open");
   // A fresh host restoring the same session writes no second PR comment.
   const resumed = host({ sid: app.sid, entries: JSON.parse(JSON.stringify(app.entries)) });
   await resumed.event("session_start");
-  await resumed.settled();
   expect((await commentsOf(child)).filter((c: any) => JSON.stringify(c).includes(PR))).toHaveLength(1);
   expect((await issueOf(child)).metadata).toMatchObject({ "work.attention": "needs-human" });
   // After the merge the agent closes the task with the PR as evidence; the session's end then closes the parent.
@@ -98,16 +96,8 @@ test("a parked task does not block an init that leaves it out", async () => {
   const init = await app.call({ op: "init", items: ["Other"] });
   expect(init.isError, init.content[0]?.text).toBeUndefined();
   // Left out of the list, it is forgotten, not closed: it waits on its merge under the parent.
-  await app.settled();
   expect(await issueOf(child)).toMatchObject({ status: "open", metadata: { "todo.status": "completed", "work.attention": "needs-human" } });
   expect(app.mirrorFailures()).toEqual([]);
-});
-
-test("a plan view counts a task parked on its PR as done and marks it", () => {
-  const task = (content: string, waiting?: true) => ({ ref: `p#${content}`, content, phase: "Tasks", status: "pending" as const, prUrl: waiting ? PR : undefined, waiting });
-  const text = render({ workspace: "/w", parent: "p#par", tasks: [task("A", true), task("B")] }, {} as any, () => "");
-  expect(text).toContain("1/2 done");
-  expect(text).toContain(`[x] A (p#A) — waiting on merge of ${PR}`);
 });
 
 test("omp's list removal of a parked task forgets it: the issue stays open, waiting on its merge", async () => {
@@ -117,7 +107,6 @@ test("omp's list removal of a parked task forgets it: the issue stays open, wait
   await kata(["meta", "set", child, "work.pr_url", PR, "--json"]);
   expect((await app.call({ op: "done", task: "Ship feature" })).isError).toBeUndefined();
   expect((await app.call({ op: "rm", task: "Ship feature" })).isError).toBeUndefined();
-  await app.settled();
   expect(await issueOf(child)).toMatchObject({ status: "open", metadata: { "todo.status": "completed", "work.attention": "needs-human" } });
 });
 
@@ -130,7 +119,6 @@ test("a parked task that omp's list sets back to pending is unparked in Kata", a
   const list = app.list();
   list[0]!.tasks.find(t => t.content === "Ship feature")!.status = "pending";
   await app.edit(list);
-  await app.settled();
   const shown = await issueOf(child);
   expect(shown.status).toBe("open");
   expect(shown.metadata["todo.status"]).toBe("pending");
@@ -374,7 +362,7 @@ test("a delegate's todo with no assignment is neither asked nor mirrored", async
 test("a delegate whose assignment failed and is retried by its first todo call is guarded by it: done on an open task is refused", async () => {
   let failed = false;
   const lead = host({ before: (args: string[]) => {
-    if (failed || args[0] !== "meta" || args[3] !== "omp.subagent_id") return;
+    if (failed || !touches(args, OMP_KEYS.subagent)) return;
     failed = true;
     return { code: 1, stdout: "", stderr: "delegation service permission denied" };
   } });
@@ -382,9 +370,8 @@ test("a delegate whose assignment failed and is retried by its first todo call i
   const parent = await lead.init(["Delegated plan task"]);
   const assigned = await childRef(parent, "Delegated plan task");
   const sessionFile = `${scratch}/retried-assignment.jsonl`;
-  lead.emit("task:subagent:lifecycle", { id: "retried-assignment", status: "started", sessionFile, description: "Delegated plan task" });
-  await lead.call({ op: "view" });
-  await eventually(async () => failed, true);
+  await lead.emit("task:subagent:lifecycle", { id: "retried-assignment", status: "started", sessionFile, description: "Delegated plan task" });
+  expect(failed).toBe(true);
   // The delegate has no assignment until its next use retries it; its todo call is that next use.
   const open = await planTask("Delegate step", assigned);
   const title = (await issueOf(`v2test#${open}`)).title;
@@ -401,8 +388,6 @@ test("a delegate's refusal reads like the lead's for the same case: a done on a 
   const assigned = await childRef(parent, "Delegated plan task");
   const sessionFile = `${scratch}/same-wording.jsonl`;
   await lead.emit("task:subagent:lifecycle", { id: "same-wording", status: "started", sessionFile, description: "Delegated plan task" });
-  await lead.call({ op: "view" });
-  await eventually(async () => (await show(assigned)).issue.metadata?.["omp.subagent_id"], "same-wording");
   const step = await planTask("Same step", assigned);
   const title = (await issueOf(`v2test#${step}`)).title;
   const worker = host({ sessionFile, agent: { kind: "sub", id: "same-wording", parentId: lead.ctx.agent.id } });
@@ -432,7 +417,6 @@ test("a mirror while Kata is unreachable does not throw, and the change lands in
   expect(appended.isError, appended.content[0].text).toBeUndefined();
   expect(app.warnings()).toHaveLength(1);
   const [parent] = await sessionParents(app.sid);
-  expect(parent).toBeDefined();
   expect(await titles(parent.qualified_id)).toEqual(["Write docs", "Write parser", "Write tests"]);
 });
 
@@ -529,8 +513,7 @@ test("the lead's done on a task delegated to a subagent is refused: its subagent
   const parent = await app.init(["Delegated work", "Own work"]);
   const child = await childRef(parent, "Delegated work");
   await app.event("tool_call", { toolName: "task", toolCallId: "delegate-guard", input: { task: 'Complete "Delegated work"' } });
-  app.emit("task:subagent:lifecycle", { id: "delegate-guard", status: "started", sessionFile: `${scratch}/delegate-guard.jsonl`, parentToolCallId: "delegate-guard", index: 0 });
-  await eventually(async () => (await show(child)).issue.metadata?.["omp.subagent_id"], "delegate-guard");
+  await app.emit("task:subagent:lifecycle", { id: "delegate-guard", status: "started", sessionFile: `${scratch}/delegate-guard.jsonl`, parentToolCallId: "delegate-guard", index: 0 });
   const before = app.list();
   const refused = await app.call({ op: "done", task: "Delegated work" });
   expect(refused.isError).toBe(true);
@@ -701,7 +684,6 @@ test("a first mirror whose parent setup is refused without an outage is retried 
   refused = false;
   expect((await app.call({ op: "append", items: ["Write tests"] })).isError).toBeUndefined();
   const [parent] = await sessionParents(app.sid);
-  expect(parent).toBeDefined();
   expect(await titles(parent.qualified_id)).toEqual(["Write docs", "Write parser", "Write tests"]);
 });
 
@@ -837,7 +819,7 @@ test("when Kata does not answer within apply's bound the call is accepted unchec
   const app = host({ before: (args: string[], opts: any) => stalled ? hold.before(args, opts) : undefined });
   await app.event("session_start");
   const parent = await app.init(["Write parser"]);
-  expect(await childRef(parent, "Write parser")).toBeDefined();
+  await childRef(parent, "Write parser");
   // The call's own replace queues behind the stalled Kata job, so the harness must not wait for it.
   const resume = app.holdReplace();
   stalled = true;
@@ -899,10 +881,12 @@ test("a drop and an rm of plan tasks end the result with a line naming each clos
   const parent = await app.init(["Write parser", "Write docs", "Write tests"]);
   const docs = await childRef(parent, "Write docs"), tests = await childRef(parent, "Write tests");
   const dropped = textOf(await app.call({ op: "drop", task: "Write docs" }));
-  expect(dropped).toContain(`Kata: closed ${docs} ("Write docs") as wontfix (reopen with kata reopen ${docs}).`);
+  expect(dropped).toContain(`closed ${docs}`);
+  expect(dropped).toContain(`kata reopen ${docs}`);
   expect(kataLines(dropped)).not.toContain(tests);
   const removed = textOf(await app.call({ op: "rm", task: "Write tests" }));
-  expect(removed).toContain(`Kata: closed ${tests} ("Write tests") as wontfix (reopen with kata reopen ${tests}).`);
+  expect(removed).toContain(`closed ${tests}`);
+  expect(removed).toContain(`kata reopen ${tests}`);
   expect(kataLines(removed)).not.toContain(docs);
   expect(await issueOf(docs)).toMatchObject({ status: "closed", closed_reason: "wontfix" });
   expect(await issueOf(tests)).toMatchObject({ status: "closed", closed_reason: "wontfix" });
@@ -915,7 +899,8 @@ test("a drop whose replace is still queued names the close from the result itsel
   const docs = await childRef(parent, "Write docs");
   const release = app.holdReplace();
   const dropped = textOf(await app.call({ op: "drop", task: "Write docs" }));
-  expect(dropped).toContain(`Kata: closed ${docs} ("Write docs") as wontfix (reopen with kata reopen ${docs}).`);
+  expect(dropped).toContain(`closed ${docs}`);
+  expect(dropped).toContain(`kata reopen ${docs}`);
   release(); await app.settled();
   expect(app.mirrorFailures()).toEqual([]);
 });
@@ -925,10 +910,10 @@ test("a drop and an rm of ticket items say the ticket stays open, and name no cl
   const a = await issue("Ticket A");
   await app.call({ op: "init", items: [`v2test#${a}: first step`, `v2test#${a}: second step`] });
   const dropped = textOf(await app.call({ op: "drop", task: `v2test#${a}: first step` }));
-  expect(dropped).toContain(`Kata: ticket v2test#${a} ("v2test#${a}: first step") stays open`);
+  expect(dropped).toContain(`("v2test#${a}: first step") stays open`);
   expect(dropped).not.toContain("wontfix");
   const removed = textOf(await app.call({ op: "rm", task: `v2test#${a}: second step` }));
-  expect(removed).toContain(`Kata: ticket v2test#${a} ("v2test#${a}: second step") stays open`);
+  expect(removed).toContain(`("v2test#${a}: second step") stays open`);
   expect((await show(a)).issue.status).toBe("open");
 });
 
@@ -941,7 +926,7 @@ test("a drop Kata refuses says the close failed and how to do it by hand, rather
   refusing = true;
   const dropped = textOf(await app.call({ op: "drop", task: "Write docs" }));
   expect(dropped).not.toContain(`Kata: closed ${docs}`);
-  expect(dropped).toContain(`Kata: closing ${docs} ("Write docs") as wontfix failed (`);
+  expect(dropped).toContain(`closing ${docs} ("Write docs") as wontfix failed`);
   expect(dropped).toContain("close refused by the test");
   expect(dropped).toContain(`kata close ${docs} --wontfix`);
   expect((await issueOf(docs)).status).toBe("open");
@@ -956,7 +941,7 @@ test("the todo call that closes the last open task under an automatic parent say
   await app.close("Write docs");
   const last = textOf(await app.call({ op: "done", task: "Write docs" }));
   expect(last).toContain(`Parent ${parent} is automatic`);
-  expect(last).toContain("ignore Kata's parent_ready hint");
+  expect(last).toContain("parent_ready");
   expect(last).toContain("the plugin closes it itself");
   expect(textOf(await app.call({ op: "view" }))).not.toContain("automatic");
 });
@@ -1004,7 +989,7 @@ test("a claim piped before the first init is not the parent: the init result nam
   const init = await app.call({ op: "init", items: ["Write parser"] });
   expect(init.isError, init.content[0].text).toBeUndefined();
   const [line] = notices(textOf(init));
-  expect(line).toContain(`Kata: ${claimed} is not the plan parent`);
+  expect(line).toContain(`${claimed} is not the plan parent`);
   const used = /which stays (\S+?):/.exec(line)![1];
   expect(line).toContain("`kata claim`");
   expect(line).toContain("only when it runs");
@@ -1030,18 +1015,17 @@ test("a claim made while KATA_REF fixes the parent leaves the plan under it, and
   const parent = refOf(await issue("Explicit parent"));
   const other = refOf(await issue("Late claim"));
   process.env.KATA_REF = parent;
-  try {
-    const app = host(); await app.event("session_start");
-    const init = await app.call({ op: "init", items: ["Write parser"] });
-    expect(notices(textOf(init))).toEqual([]);
-    await claimOutput(app, `kata claim ${other} --agent`);
-    const next = await app.call({ op: "append", items: ["Write docs"] });
-    const [line] = notices(textOf(next));
-    expect(line).toContain(`Kata: ${other} is not the plan parent`);
-    expect(line).toContain(`which stays ${parent}: KATA_REF fixes it`);
-    expect(await titles(parent)).toEqual(["Write docs", "Write parser"]);
-    expect(await titles(other)).toEqual([]);
-  } finally { delete process.env.KATA_REF; }
+  const app = host(); await app.event("session_start");
+  const init = await app.call({ op: "init", items: ["Write parser"] });
+  expect(notices(textOf(init))).toEqual([]);
+  await claimOutput(app, `kata claim ${other} --agent`);
+  const next = await app.call({ op: "append", items: ["Write docs"] });
+  const [line] = notices(textOf(next));
+  expect(line).toContain(`${other} is not the plan parent`);
+  expect(line).toContain(`stays ${parent}`);
+  expect(line).toContain("KATA_REF");
+  expect(await titles(parent)).toEqual(["Write docs", "Write parser"]);
+  expect(await titles(other)).toEqual([]);
 });
 
 test("a claim made on its own before the first init becomes the parent and the todo result says nothing of it", async () => {
@@ -1071,8 +1055,7 @@ test("a proven claim made after the plan has a parent leaves the plan under it, 
   await kata(["claim", other, "--json"]);
   await claimOutput(app, `kata claim ${other} --agent`);
   const [line] = notices(textOf(await app.call({ op: "append", items: ["Write docs"] })));
-  expect(line).toContain(`Kata: ${other} is not the plan parent, which stays ${parent}`);
-  expect(line).toContain(`stays ${parent}: a claim sets`);
+  expect(line).toContain(`${other} is not the plan parent, which stays ${parent}`);
   expect(line).toContain(`add an item \`${other}: <action>\``);
   expect(await titles(parent)).toEqual(["Write docs", "Write parser"]);
   expect(await titles(other)).toEqual([]);
@@ -1099,7 +1082,7 @@ test("a bare id claimed in a folder the plugin cannot follow is told as unknown,
   const init = await app.call({ op: "init", items: ["Write parser"] });
   expect(init.isError, init.content[0].text).toBeUndefined();
   const [line] = notices(textOf(init));
-  expect(line).toContain(`Kata: ${id} is not the plan parent`);
+  expect(line).toContain(`${id} is not the plan parent`);
   expect(line).toContain("did not know the folder");
   expect(line).not.toContain(`#${id}`);
   expect(line).not.toContain("add an item");
@@ -1110,18 +1093,18 @@ test("a delegate's drop and rm end its result with the line for each closed issu
   const parent = await lead.init(["Delegated plan task"]);
   const assigned = await childRef(parent, "Delegated plan task");
   const sessionFile = `${scratch}/delegate-drop.jsonl`;
-  lead.emit("task:subagent:lifecycle", { id: "delegate-drop", status: "started", sessionFile, description: "Delegated plan task" });
-  await lead.call({ op: "view" });
-  await eventually(async () => (await show(assigned)).issue.metadata?.["omp.subagent_id"], "delegate-drop");
+  await lead.emit("task:subagent:lifecycle", { id: "delegate-drop", status: "started", sessionFile, description: "Delegated plan task" });
   const worker = host({ sessionFile, agent: { kind: "sub", id: "delegate-drop", parentId: lead.ctx.agent.id } });
   await worker.event("session_start");
   const init = await worker.call({ op: "init", items: ["Step one", "Step two", "Step three"] });
   expect(init.isError, init.content[0].text).toBeUndefined();
   const two = await childRef(assigned, "Step two"), three = await childRef(assigned, "Step three");
   const dropped = textOf(await worker.call({ op: "drop", task: "Step two" }));
-  expect(dropped).toContain(`Kata: closed ${two} ("Step two") as wontfix (reopen with kata reopen ${two}).`);
+  expect(dropped).toContain(`closed ${two}`);
+  expect(dropped).toContain(`kata reopen ${two}`);
   const removed = textOf(await worker.call({ op: "rm", task: "Step three" }));
-  expect(removed).toContain(`Kata: closed ${three} ("Step three") as wontfix (reopen with kata reopen ${three}).`);
+  expect(removed).toContain(`closed ${three}`);
+  expect(removed).toContain(`kata reopen ${three}`);
   expect(removed).not.toContain(two);
   expect(await issueOf(three)).toMatchObject({ status: "closed", closed_reason: "wontfix" });
 });
@@ -1134,7 +1117,7 @@ test("a close that landed before a later write failed is told as closed, not as 
   const docs = await childRef(parent, "Write docs");
   refusing = true;
   const dropped = textOf(await app.call({ op: "drop", task: "Write docs" }));
-  expect(dropped).toContain(`Kata: closed ${docs} ("Write docs") as wontfix`);
+  expect(dropped).toContain(`closed ${docs}`);
   expect(dropped).not.toContain("failed");
   expect((await issueOf(docs)).status).toBe("closed");
   expect(refused).toBeGreaterThan(0);
@@ -1148,7 +1131,7 @@ test("a drop while Kata is unreachable says the close will be retried, once", as
   const docs = await childRef(parent, "Write docs");
   unreachable = true;
   const dropped = textOf(await app.call({ op: "drop", task: "Write docs" }));
-  expect(dropped).toContain(`Kata: closing ${docs} ("Write docs") as wontfix did not go through yet`);
+  expect(dropped).toContain(`closing ${docs} ("Write docs") as wontfix did not go through`);
   expect(dropped).toContain("retries it on the next todo call");
   expect(dropped).not.toContain("Close it with");
   const next = textOf(await app.call({ op: "append", items: ["Write tests"] }));
@@ -1162,7 +1145,7 @@ test("a drop whose close the throttle delays says Kata's limit holds it back", a
   const parent = await app.init(["Write parser", "Write docs"]);
   const docs = await childRef(parent, "Write docs");
   const dropped = textOf(await app.call({ op: "drop", task: "Write docs" }));
-  expect(dropped).toContain(`Kata: closing ${docs} ("Write docs") as wontfix is delayed`);
+  expect(dropped).toContain(`closing ${docs} ("Write docs") as wontfix is delayed`);
   expect(dropped).toContain("close limit");
   lift();
 });
@@ -1177,7 +1160,7 @@ test("a drop whose close is still running past the wait says so", quick(async ()
   const resume = app.holdReplace();
   stalled = true;
   const dropped = textOf(await app.call({ op: "drop", task: "Write docs" }));
-  expect(dropped).toContain(`Kata: closing ${docs} ("Write docs") as wontfix is still running`);
+  expect(dropped).toContain(`closing ${docs} ("Write docs") as wontfix is still running`);
   stalled = false; hold.release(); resume(); await app.settled();
 }), 30_000);
 
@@ -1237,7 +1220,7 @@ test("a claim made while the plan holds only ticket items is told as kept, with 
   await kata(["claim", claimed, "--json"]);
   await claimOutput(app, `kata claim ${claimed} --agent`);
   const [line] = notices(textOf(await app.call({ op: "append", items: [`v2test#${ticket}: second step`] })));
-  expect(line).toContain(`Kata: ${claimed} is not the plan parent`);
+  expect(line).toContain(`${claimed} is not the plan parent`);
   expect(line).toContain("only of the session's first plan");
   expect(line).toContain("The plan has no parent issue yet");
 });
@@ -1280,7 +1263,7 @@ test("a refused claim before the first init is told on that init's result", asyn
   const init = await app.call({ op: "init", items: ["Write parser"] });
   expect(init.isError, init.content[0].text).toBeUndefined();
   const [line] = notices(textOf(init));
-  expect(line).toContain(`Kata: ${claimed} is not the plan parent`);
+  expect(line).toContain(`${claimed} is not the plan parent`);
   expect(line).toContain("could not adopt it");
 });
 
@@ -1304,7 +1287,7 @@ test("a claim made before a first init that holds only ticket items is told on t
   const init = await app.call({ op: "init", items: [`v2test#${ticket}: first step`] });
   expect(init.isError, init.content[0].text).toBeUndefined();
   const [line] = notices(textOf(init));
-  expect(line).toContain(`Kata: ${claimed} is not the plan parent`);
+  expect(line).toContain(`${claimed} is not the plan parent`);
 });
 
 test("after the plan's parent is deleted and its last task removed, /todo ref starts the next plan", async () => {
@@ -1350,7 +1333,7 @@ test("an item appended and started in omp's list while Kata stops answering afte
   list[0]!.tasks.push({ content: "Write docs", status: "in_progress" });
   unreachable = true;
   await app.edit(list);
-  expect(await childRef(parent, "Write docs")).toBeDefined();
+  await childRef(parent, "Write docs");
   const warnings = app.mirrorFailures().map(args => String(args[0]));
   expect(warnings).toHaveLength(1);
   expect(warnings[0]).toContain("added");

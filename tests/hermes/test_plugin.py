@@ -6,7 +6,7 @@ import types
 import unittest
 from unittest import mock
 
-from support import FACTS, PLUGIN, fake_argv, load_plugin, requests, tempdir
+from support import PLUGIN, fake_argv, load_plugin, requests, tempdir
 
 kata = load_plugin()
 NO_KATA_HOOKS = {"contract": False, "attention": False}
@@ -68,7 +68,7 @@ class PluginTest(unittest.TestCase):
         self.assertIn("kata", ctx.commands)
 
     def test_missing_node_tells_the_lead_once(self):
-        ctx, plugin = self.started("echo", find_node=lambda ctx: None)
+        ctx, _ = self.started("echo", find_node=lambda ctx: None)
         lead = {"session_id": "s1", "task_id": "s1", "parent_session_id": ""}
         first = ctx.hooks["pre_llm_call"](**lead)
         self.assertIn("Node.js was not found", first["context"])
@@ -133,7 +133,7 @@ class PluginTest(unittest.TestCase):
         self.assertEqual([request["surface"] for request in self.sent("pre_llm_call")], ["cron", "local"])
 
     def test_a_chat_of_a_messaging_gateway_reports_the_gateway_surface(self):
-        ctx, plugin = self.started("echo")
+        ctx, _ = self.started("echo")
         ctx.surface = "telegram"
         ctx.hooks["pre_llm_call"](session_id="s1", task_id="s1", parent_session_id="")
         self.assertEqual(self.sent("pre_llm_call")[0]["surface"], "gateway")

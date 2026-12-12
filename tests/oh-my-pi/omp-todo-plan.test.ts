@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { v2Fixture } from "./v2-fixture";
 import { daemonUnavailable } from "../support/kata-errors";
 import { LIMITS } from "../../plugins/oh-my-pi/core/limits";
@@ -19,8 +19,9 @@ const prompt = (app: Host) => app.event("before_agent_start", { systemPrompt: ["
 const textOf = (result: { content: { text: string }[] }) => result.content.map(c => c.text).join("\n");
 // A list change the model's own result did not carry (the user's /todo): the plan the model last read is behind.
 const outside = (app: Host, items: [string, Status][]) => app.edit([{ name: "Tasks", tasks: items.map(([content, status]) => ({ content, status })) }]);
-// A real delay on purpose: the stall window runs on the platform's timers.
-const sleep = (ms: number) => Bun.sleep(ms);
+// The stall window reads the clock, so the test moves it instead of waiting.
+const advance = (ms: number) => setSystemTime(new Date(Date.now() + ms));
+afterEach(() => { setSystemTime(); });
 
 test("a todo result carries the plan once its list is applied, and the next prompt sends none", async () => {
   const app = host(); await app.event("session_start"); await app.contractReady;
@@ -159,12 +160,12 @@ test("a stall ends on its own: results inside the window do not renew it", quick
   const stalled = await app.call({ op: "start", task: "Plan two" });
   expect(textOf(stalled)).not.toContain(PLAN);
   // Inside the window, with Kata still held: no wait, so nothing here may start the window again.
-  await sleep(LIMITS.todoApplyMs * 0.6);
+  advance(LIMITS.todoApplyMs * 0.6);
   const inside = await app.call({ op: "append", items: ["Plan three"] });
   expect(textOf(inside)).not.toContain(PLAN);
   release(); await app.settled();
   // The first stall ended 0.6 windows ago and a renewed one would still run: this result waits for its replace and carries the plan.
-  await sleep(LIMITS.todoApplyMs * 0.6);
+  advance(LIMITS.todoApplyMs * 0.6);
   const after = await app.call({ op: "append", items: ["Plan four"] });
   expect(textOf(after)).toContain(PLAN);
   expect(textOf(after)).toContain("Plan four");

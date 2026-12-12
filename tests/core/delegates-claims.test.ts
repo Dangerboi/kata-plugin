@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { NO_JOB } from "../../core/kata-cli";
 import { LIMITS } from "../../core/limits";
 import { delegatesFixture } from "./delegates-fixture";
 import { delegateKeys, sessionParentKeys } from "../../core/model";
@@ -16,7 +15,7 @@ test("a rollback whose saved work.attention is a value Kata 0.24 refuses unsets 
   const a = lead(); const parent = await a.plan(["Build the chi widget", "Lead step"]);
   const ref = await childRef(parent, "Build the chi widget");
   const before = await show(ref);
-  await a.delegates.apply(a.started("chi", "Build the chi widget"), NO_JOB);
+  await a.delegates.apply(a.started("chi", "Build the chi widget"));
   expect((await show(ref)).issue.metadata["work.attention"]).toBe("ok");
   // An older Kata stored any string: the restore point, not the issue, carries the legacy value.
   const cut = withSnapshot(a.entries, record => { record.restore.meta["work.attention"] = "waiting"; });
@@ -32,9 +31,9 @@ test("a rollback whose saved work.attention is a value Kata 0.24 refuses unsets 
 test("a delegate whose claim expired while it ran has its idle rollback finish: the issue is claimed again and the delegate's keys clear", async () => {
   const a = lead(); const parent = await a.plan(["Build the omega widget", "Lead step"]);
   const ref = await childRef(parent, "Build the omega widget");
-  await a.delegates.apply(a.started("omega", "Build the omega widget"), NO_JOB);
+  await a.delegates.apply(a.started("omega", "Build the omega widget"));
   await sweptClaim(ref);
-  await a.delegates.apply({ type: "exited", id: "omega", outcome: "ended" }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "omega", outcome: "ended" });
   const view = await show(ref);
   expectNoDelegateKeys(view.issue.metadata);
   expect(view.issue.metadata.teammate).toBe(LEAD);
@@ -44,10 +43,10 @@ test("a delegate whose claim expired while it ran has its idle rollback finish: 
 test("a delegate whose claim expired while it ran has its hand back finish: needs-review, needs-human, the delegate's keys clear", async () => {
   const a = lead(); const parent = await a.plan(["Build the digamma widget", "Lead step"]);
   const ref = await childRef(parent, "Build the digamma widget");
-  await a.delegates.apply(a.started("digamma", "Build the digamma widget"), NO_JOB);
-  await a.delegates.apply({ type: "ranTool", id: "digamma" }, NO_JOB);
+  await a.delegates.apply(a.started("digamma", "Build the digamma widget"));
+  await a.delegates.apply({ type: "ranTool", id: "digamma" });
   await sweptClaim(ref);
-  await a.delegates.apply({ type: "exited", id: "digamma", outcome: "completed" }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "digamma", outcome: "completed" });
   const view = await show(ref);
   expect(labels(view)).toContain("needs-review");
   expect(view.issue.metadata).toMatchObject({ teammate: LEAD, "todo.status": "pending", "work.attention": "needs-human" });
@@ -60,9 +59,9 @@ test("a delegate's idle rollback does not undo a person's deliberate unassign, a
   const ref = await childRef(parent, "Build the zeta widget");
   await kata(["meta", "set", ref, "work.attention_msg", "hand-written note", "--json"]);
   const before = await show(ref);
-  await a.delegates.apply(a.started("zeta", "Build the zeta widget"), NO_JOB);
+  await a.delegates.apply(a.started("zeta", "Build the zeta widget"));
   await kata(["unassign", ref, "--json"]);
-  await a.delegates.apply({ type: "exited", id: "zeta", outcome: "ended" }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "zeta", outcome: "ended" });
   const view = await show(ref);
   expect(view.issue.owner ?? null).toBeNull();
   expect(view.issue.metadata["work.attention"]).toBe("ok");
@@ -71,7 +70,7 @@ test("a delegate's idle rollback does not undo a person's deliberate unassign, a
   expect(view.issue.metadata["todo.status"]).toEqual(before.issue.metadata["todo.status"]);
   expect(view.issue.metadata["work.attention_msg"]).toBe("hand-written note");
   expect(a.core.session.owes()).toBe(false);
-  const again = await a.core.todo.apply(a.ctx, "start", { task: "Build the zeta widget" }, NO_JOB);
+  const again = await a.core.todo.apply(a.ctx, "start", { task: "Build the zeta widget" });
   expect(again.failed, again.text).toBeUndefined();
 });
 
@@ -80,9 +79,9 @@ test("a rollback retried after a person assigned the issue to someone else leave
   const ref = await childRef(parent, "Build the ypsilon widget");
   // Unowned when the delegate starts, so the delegate's claim is one its rollback owes a release.
   await kata(["unassign", ref, "--json"]);
-  await a.delegates.apply(a.started("ypsilon", "Build the ypsilon widget"), NO_JOB);
+  await a.delegates.apply(a.started("ypsilon", "Build the ypsilon widget"));
   fault.failing = args => args[0] === "unassign";
-  await a.delegates.apply({ type: "exited", id: "ypsilon", outcome: "ended" }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "ypsilon", outcome: "ended" });
   fault.failing = undefined;
   await kata(["assign", ref, "later-actor", "--json"]);
   await a.view();
@@ -95,10 +94,10 @@ test("a rollback retried after a person assigned the issue to someone else leave
 test("a delegate's hand back does not undo a person's deliberate unassign, and the delegate keys clear", async () => {
   const a = lead(); const parent = await a.plan(["Build the eta widget", "Lead step"]);
   const ref = await childRef(parent, "Build the eta widget");
-  await a.delegates.apply(a.started("eta", "Build the eta widget"), NO_JOB);
-  await a.delegates.apply({ type: "ranTool", id: "eta" }, NO_JOB);
+  await a.delegates.apply(a.started("eta", "Build the eta widget"));
+  await a.delegates.apply({ type: "ranTool", id: "eta" });
   await kata(["unassign", ref, "--json"]);
-  await a.delegates.apply({ type: "exited", id: "eta", outcome: "completed" }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "eta", outcome: "completed" });
   const view = await show(ref);
   expect(view.issue.owner ?? null).toBeNull();
   expect(view.issue.metadata["work.attention"]).toBe("ok");
@@ -109,10 +108,10 @@ test("a delegate's hand back does not undo a person's deliberate unassign, and t
 test("another actor's claim after the sweep does not stall the settle and stays theirs", async () => {
   const a = lead(); const parent = await a.plan(["Build the theta widget", "Lead step"]);
   const ref = await childRef(parent, "Build the theta widget");
-  await a.delegates.apply(a.started("theta", "Build the theta widget"), NO_JOB);
+  await a.delegates.apply(a.started("theta", "Build the theta widget"));
   await sweptClaim(ref);
   await kata(["assign", ref, "later-actor", "--json"]);
-  await a.delegates.apply({ type: "exited", id: "theta", outcome: "ended" }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "theta", outcome: "ended" });
   const view = await show(ref);
   expect(view.issue.owner).toBe("later-actor");
   expectNoDelegateKeys(view.issue.metadata);
@@ -124,7 +123,7 @@ test("a delegate assigned a plan task its lead claimed with a TTL takes it over 
   const ref = await childRef(parent, "Build the stigma widget");
   await kata(["claim", ref, "--ttl", "1m", "--json"]);
   expect((await show(ref)).issue.assignment_expires_on ?? null).not.toBeNull();
-  await a.delegates.apply(a.started("stigma", "Build the stigma widget"), NO_JOB);
+  await a.delegates.apply(a.started("stigma", "Build the stigma widget"));
   const view = (await show(ref)).issue;
   expect(view.metadata).toMatchObject({ teammate: "mate-stigma", [DELEGATE.subagent]: "stigma" });
   expect(view.owner).toBe("lead-actor");
@@ -135,7 +134,7 @@ test("a delegate's session adopts its assigned issue as its plan parent and drop
   const a = lead(); const parent = await a.plan(["Build the heta widget", "Lead step"]);
   const ref = await childRef(parent, "Build the heta widget");
   const delegate = a.delegate("heta");
-  await a.delegates.apply(a.started("heta", "Build the heta widget"), NO_JOB);
+  await a.delegates.apply(a.started("heta", "Build the heta widget"));
   // The assignment took the issue without a TTL; the actor puts one on it again before the delegate's session adopts it.
   await kata(["claim", ref, "--ttl", "1m", "--json"]);
   expect((await show(ref)).issue.assignment_expires_on ?? null).not.toBeNull();
@@ -155,7 +154,7 @@ test("a delegate assigned a task whose lead claim is due within the margin gets 
   fault.failing = args => { calls.push(args); return false; };
   // 50 s later by the core's clock: 10 s of the minute are left, inside the 15 s margin.
   fault.skew = 50_000;
-  await a.delegates.apply(a.started("san", "Build the san widget"), NO_JOB);
+  await a.delegates.apply(a.started("san", "Build the san widget"));
   fault.skew = undefined;
   expect(calls.filter(args => args[0] === "assign")).toEqual([]);
   const view = (await show(ref)).issue;
@@ -167,13 +166,13 @@ test("a delegate assigned a swept issue ends the assignment claimed, ok, with th
   const a = lead(); const parent = await a.plan(["Build the qoppa widget", "Lead step"]);
   const ref = await childRef(parent, "Build the qoppa widget");
   await sweptClaim(ref);
-  await a.delegates.apply(a.started("qoppa", "Build the qoppa widget"), NO_JOB);
+  await a.delegates.apply(a.started("qoppa", "Build the qoppa widget"));
   const assigned = (await show(ref)).issue;
   expect(assigned.metadata[DELEGATE.subagent]).toBe("qoppa");
   expect(assigned.owner).toBe("lead-actor");
   expect(assigned.metadata["work.attention"]).toBe("ok");
   expect(assigned.metadata["work.attention_msg"]).toBeUndefined();
-  await a.delegates.apply({ type: "exited", id: "qoppa", outcome: "ended" }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "qoppa", outcome: "ended" });
   const view = await show(ref);
   expect(view.issue.metadata["work.attention"]).toBe("needs-human");
   expect(view.issue.metadata["work.attention_msg"]).toBe("claim expired without hand-off");
@@ -185,11 +184,11 @@ test("a rollback whose owner changed after it read the issue is refused by Kata:
   const ref = await childRef(parent, "Build the sho widget");
   // Unowned when the delegate starts, so the delegate's claim is one its rollback owes a release.
   await kata(["unassign", ref, "--json"]);
-  await a.delegates.apply(a.started("sho", "Build the sho widget"), NO_JOB);
+  await a.delegates.apply(a.started("sho", "Build the sho widget"));
   // Between the rollback's read and its unassign, another actor takes the claim.
   let taken = false;
   fault.holding = async args => { if (args[0] === "unassign" && !taken) { taken = true; await kata(["assign", ref, "later-actor", "--json"]); } };
-  await a.delegates.apply({ type: "exited", id: "sho", outcome: "ended" }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "sho", outcome: "ended" });
   fault.holding = undefined;
   expect(taken).toBe(true);
   const refused = (await show(ref)).issue;
@@ -215,11 +214,11 @@ async function leadClaim(a: ReturnType<typeof lead>, title: string) {
 
 test("an idle delegate's rollback re-times the lead's claim to the deadline it had before the assignment", async () => {
   const a = lead(); const { ref, expires } = await leadClaim(a, "Build the stigma widget");
-  await a.delegates.apply(a.started("stigma", "Build the stigma widget"), NO_JOB);
+  await a.delegates.apply(a.started("stigma", "Build the stigma widget"));
   const assigned = (await show(ref)).issue;
   expect(assigned.owner).toBe("lead-actor");
   expect(assigned.assignment_expires_on).toBeFalsy();
-  await a.delegates.apply({ type: "exited", id: "stigma", outcome: "ended" }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "stigma", outcome: "ended" });
   const view = await show(ref);
   expect(view.issue.owner).toBe("lead-actor");
   expect(sameDeadline(Date.parse(view.issue.assignment_expires_on), expires)).toBe(true);
@@ -228,24 +227,24 @@ test("an idle delegate's rollback re-times the lead's claim to the deadline it h
 
 test("a rollback releases the delegate's keys before it re-times the lead's claim, and gives the re-time its own bounded wait", async () => {
   const a = lead(); const { ref } = await leadClaim(a, "Build the san widget");
-  await a.delegates.apply(a.started("san", "Build the san widget"), NO_JOB);
+  await a.delegates.apply(a.started("san", "Build the san widget"));
   let keysWhenClaimed: unknown = "unread", waited = 0;
   fault.holding = async (args, opts) => {
     if (args[0] !== "claim" || !args.includes("--ttl")) return;
     waited = opts.timeout;
     keysWhenClaimed = (await show(ref)).issue.metadata[DELEGATE.subagent];
   };
-  await a.delegates.apply({ type: "exited", id: "san", outcome: "ended" }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "san", outcome: "ended" });
   expect(keysWhenClaimed).toBeUndefined();
   expect(waited).toBe(LIMITS.retimeMs);
 });
 
 test("a rollback whose re-time fails has already cleared the delegate's keys, and the next settle re-times the claim", async () => {
   const a = lead(); const { ref, expires } = await leadClaim(a, "Build the tau widget");
-  await a.delegates.apply(a.started("tau", "Build the tau widget"), NO_JOB);
+  await a.delegates.apply(a.started("tau", "Build the tau widget"));
   let failed = 0;
   fault.failing = args => args[0] === "claim" && args.includes("--ttl") && ++failed === 1;
-  await a.delegates.apply({ type: "exited", id: "tau", outcome: "ended" }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "tau", outcome: "ended" });
   expect(failed).toBe(1);
   const first = (await show(ref)).issue;
   expect(first.assignment_expires_on).toBeFalsy();
@@ -258,14 +257,14 @@ test("a rollback whose re-time fails has already cleared the delegate's keys, an
 
 test("a rollback leaves unowned an issue a person unassigned after the rollback's first read, with the lead's deadline saved", async () => {
   const a = lead(); const { ref } = await leadClaim(a, "Build the nu widget");
-  await a.delegates.apply(a.started("nu", "Build the nu widget"), NO_JOB);
+  await a.delegates.apply(a.started("nu", "Build the nu widget"));
   // The person's unassign lands once the teammate is back, before the read the re-time checks the owner on.
   let wrote = false, unassigned = false;
   fault.holding = async args => {
     if (args[0] === "meta" && args[3] === "teammate") wrote = true;
     else if (wrote && !unassigned && args[0] === "show") { unassigned = true; await kata(["unassign", ref, "--json"]); }
   };
-  await a.delegates.apply({ type: "exited", id: "nu", outcome: "ended" }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "nu", outcome: "ended" });
   fault.holding = undefined;
   expect(unassigned).toBe(true);
   const view = (await show(ref)).issue;
@@ -276,11 +275,11 @@ test("a rollback leaves unowned an issue a person unassigned after the rollback'
 
 test("a rollback does not shorten a claim the lead renewed with a TTL while the delegate ran", async () => {
   const a = lead(); const { ref } = await leadClaim(a, "Build the xi widget");
-  await a.delegates.apply(a.started("xi", "Build the xi widget"), NO_JOB);
+  await a.delegates.apply(a.started("xi", "Build the xi widget"));
   // The renewal is not seen by the plugin here (a host that feeds no claims), so the claim keeps its new deadline.
   await kata(["claim", ref, "--ttl", "3h", "--json"]);
   const renewed = Date.parse((await show(ref)).issue.assignment_expires_on);
-  await a.delegates.apply({ type: "exited", id: "xi", outcome: "ended" }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "xi", outcome: "ended" });
   const view = (await show(ref)).issue;
   expect(view.owner).toBe("lead-actor");
   expect(Date.parse(view.assignment_expires_on)).toBe(renewed);
@@ -289,14 +288,14 @@ test("a rollback does not shorten a claim the lead renewed with a TTL while the 
 
 for (const spelling of ["qualified", "short"] as const) test(`a renewal the claim hook drops the TTL of, named by its ${spelling} ref, becomes the deadline an idle delegate's rollback gives back`, async () => {
   const a = lead(); const { ref, expires } = await leadClaim(a, `Build the omicron ${spelling} widget`);
-  await a.delegates.apply(a.started("omicron", `Build the omicron ${spelling} widget`), NO_JOB);
+  await a.delegates.apply(a.started("omicron", `Build the omicron ${spelling} widget`));
   await kata(["claim", ref, "--ttl", "3h", "--json"]);
   const renewed = Date.parse((await show(ref)).issue.assignment_expires_on);
   expect(renewed - expires).toBeGreaterThan(50 * 60_000);
   const named = spelling === "short" ? ref.split("#")[1] : ref;
   await a.core.tools.result(a.ctx, { shell: { command: `kata claim ${named} --ttl 3h` }, isError: false, details: { exitCode: 0 } });
   expect((await show(ref)).issue.assignment_expires_on).toBeFalsy();
-  await a.delegates.apply({ type: "exited", id: "omicron", outcome: "ended" }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "omicron", outcome: "ended" });
   const view = (await show(ref)).issue;
   expect(sameDeadline(Date.parse(view.assignment_expires_on), renewed)).toBe(true);
   expect(view.metadata[DELEGATE.subagent]).toBeUndefined();
@@ -304,10 +303,10 @@ for (const spelling of ["qualified", "short"] as const) test(`a renewal the clai
 
 test("a rollback with a deadline saved leaves a claim another actor took during the run, and the settle finishes", async () => {
   const a = lead(); const { ref } = await leadClaim(a, "Build the pi widget");
-  await a.delegates.apply(a.started("pi", "Build the pi widget"), NO_JOB);
+  await a.delegates.apply(a.started("pi", "Build the pi widget"));
   await kata(["assign", ref, "later-actor", "--json"]);
   const taken = (await show(ref)).issue;
-  await a.delegates.apply({ type: "exited", id: "pi", outcome: "ended" }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "pi", outcome: "ended" });
   const view = (await show(ref)).issue;
   expect(view.owner).toBe("later-actor");
   expect(view.assignment_expires_on ?? null).toEqual(taken.assignment_expires_on ?? null);
@@ -317,9 +316,9 @@ test("a rollback with a deadline saved leaves a claim another actor took during 
 
 test("a hand back after a timed lead claim leaves the claim untimed", async () => {
   const a = lead(); const { ref } = await leadClaim(a, "Build the rho widget");
-  await a.delegates.apply(a.started("rho", "Build the rho widget"), NO_JOB);
-  await a.delegates.apply({ type: "ranTool", id: "rho" }, NO_JOB);
-  await a.delegates.apply({ type: "exited", id: "rho", outcome: "completed" }, NO_JOB);
+  await a.delegates.apply(a.started("rho", "Build the rho widget"));
+  await a.delegates.apply({ type: "ranTool", id: "rho" });
+  await a.delegates.apply({ type: "exited", id: "rho", outcome: "completed" });
   const view = (await show(ref)).issue;
   expect(view.owner).toBe("lead-actor");
   expect(view.assignment_expires_on).toBeFalsy();
@@ -328,9 +327,9 @@ test("a hand back after a timed lead claim leaves the claim untimed", async () =
 
 test("a rollback after the lead's deadline passed during the run re-times the claim to a short one, not the lapsed deadline", async () => {
   const a = lead(); const { ref, expires } = await leadClaim(a, "Build the qoppa2 widget");
-  await a.delegates.apply(a.started("qoppa", "Build the qoppa2 widget"), NO_JOB);
+  await a.delegates.apply(a.started("qoppa", "Build the qoppa2 widget"));
   fault.skew = 3 * 3_600_000;
-  await a.delegates.apply({ type: "exited", id: "qoppa", outcome: "ended" }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "qoppa", outcome: "ended" });
   fault.skew = undefined;
   const view = await show(ref);
   expect(view.issue.owner).toBe("lead-actor");
@@ -345,12 +344,12 @@ test("a renewal that lands while the assignment drops the claim's TTL becomes th
   // The renewal lands after the assignment's first read of the issue, before the read the TTL drop checks the claim on.
   let shows = 0;
   fault.holding = async args => { if (args[0] === "show" && args.includes(ref) && ++shows === 2) await kata(["claim", ref, "--ttl", "3h", "--json"]); };
-  await a.delegates.apply(a.started("koppa", "Build the koppa widget"), NO_JOB);
+  await a.delegates.apply(a.started("koppa", "Build the koppa widget"));
   fault.holding = undefined;
   expect(shows).toBeGreaterThanOrEqual(2);
   const renewed = (await show(ref)).issue;
   expect(renewed.assignment_expires_on).toBeFalsy();
-  await a.delegates.apply({ type: "exited", id: "koppa", outcome: "ended" }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "koppa", outcome: "ended" });
   const view = (await show(ref)).issue;
   expect(view.owner).toBe("lead-actor");
   expect(Date.parse(view.assignment_expires_on) - expires).toBeGreaterThan(50 * 60_000);
@@ -363,7 +362,7 @@ async function assignAfterChange(title: string, id: string, change: (ref: string
   const before = (await show(ref)).issue.metadata;
   let shows = 0;
   fault.holding = async args => { if (args[0] === "show" && args.includes(ref) && ++shows === 2) await change(ref); };
-  await a.delegates.apply(a.started(id, title), NO_JOB);
+  await a.delegates.apply(a.started(id, title));
   fault.holding = undefined;
   return { before, view: (await show(ref)).issue };
 }
@@ -389,14 +388,14 @@ test("an assignment is refused, with no delegate keys left, when someone closes 
 
 test("a write between the rollback's read and its re-time makes the revision check throw, and the next settle does not re-time again", async () => {
   const a = lead(); const { ref } = await leadClaim(a, "Build the sho widget");
-  await a.delegates.apply(a.started("sho2", "Build the sho widget"), NO_JOB);
+  await a.delegates.apply(a.started("sho2", "Build the sho widget"));
   let claims = 0, wrote = false;
   fault.holding = async args => {
     if (args[0] !== "claim" || !args.includes("--ttl")) return;
     claims++;
     if (!wrote) { wrote = true; await kata(["meta", "set", ref, "note", "a person's write", "--json"]); }
   };
-  await a.delegates.apply({ type: "exited", id: "sho2", outcome: "ended" }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "sho2", outcome: "ended" });
   expect(claims).toBe(1);
   expect((await show(ref)).issue.metadata[DELEGATE.subagent]).toBeUndefined();
   await a.view();
@@ -409,9 +408,9 @@ test("a write between the rollback's read and its re-time makes the revision che
 
 test("a retried re-time does nothing once another delegate holds the issue", async () => {
   const a = lead(); const { ref } = await leadClaim(a, "Build the rho widget");
-  await a.delegates.apply(a.started("rho", "Build the rho widget"), NO_JOB);
+  await a.delegates.apply(a.started("rho", "Build the rho widget"));
   fault.failing = args => args[0] === "claim" && args.includes("--ttl");
-  await a.delegates.apply({ type: "exited", id: "rho", outcome: "ended" }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "rho", outcome: "ended" });
   fault.failing = undefined;
   expect((await show(ref)).issue.assignment_expires_on).toBeFalsy();
   // Another delegate works the issue under the claim as it stands.

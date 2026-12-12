@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { webUrl } from "../../core/model";
-import { reminderText, TODO_ADVICE, TODO_WORDING, NATIVE_WORDING, type ToolWording } from "../../core/wording";
+import { reminderText, render, TODO_ADVICE, TODO_WORDING, NATIVE_WORDING, type ToolWording } from "../../core/wording";
 import { WORDING as antigravity } from "../../plugins/antigravity/src/host-wording";
 import { WORDING as codex } from "../../plugins/codex/src/host-wording";
 import { WORDING as dsh } from "../../plugins/dsh/src/host-wording";
@@ -35,4 +35,12 @@ test("an item titled with a todo word is listed as written in every host's remin
 test("only an http(s) web_url with no control byte is a link target", () => {
   for (const bad of [undefined, null, "", 7, "javascript:alert(1)", "file:///etc/passwd", "ftp://host/x", "https://host/\x1b]8;;evil", "https://host/a b", "https://host/\u009b", "https://host/\n"]) expect(webUrl(bad)).toBeUndefined();
   for (const good of ["http://127.0.0.1:7777/kata?issue=01#direct=1", "https://kata.example.com/issues/a1b2"]) expect(webUrl(good)).toBe(good);
+});
+
+test("a plan view counts a task parked on its PR as done and marks it", () => {
+  const PR = "https://github.com/o/r/pull/9";
+  const task = (content: string, waiting?: true) => ({ ref: `p#${content}`, content, phase: "Tasks", status: "pending" as const, prUrl: waiting ? PR : undefined, waiting });
+  const text = render({ workspace: "/w", parent: "p#par", tasks: [task("A", true), task("B")] }, {} as any, () => "");
+  expect(text).toContain("1/2 done");
+  expect(text).toContain(`[x] A (p#A) — waiting on merge of ${PR}`);
 });

@@ -1,8 +1,7 @@
 import { expect, test } from "bun:test";
 import { createLabels } from "../../core/agentsview";
-import { NO_JOB } from "../../core/kata-cli";
 import { LIMITS } from "../../core/limits";
-import { eventually, finishes, planParent } from "../support/kata-fixture";
+import { finishes, planParent } from "../support/kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 import { kataMcp } from "../support/mcp-fixture";
 
@@ -10,69 +9,71 @@ import { kataMcp } from "../support/mcp-fixture";
 // closes itself. `agentsview` is a recorded stand-in; nothing here needs the real one.
 const { PROJECT, binary, env, cwd, kata, issue, fault, agentsview, lead, taskOf, qref, childRef, ticketRef, closeByDelegate } = delegatesFixture();
 const labelsNow = () => agentsview.labels;
-// A label request starts its command in the call that makes it, so a request that ran is recorded when the awaited call returns, and a
-// request that was never made is absent then: no wait is needed to see either. `drain` lets the answer of a finished command be handled.
-const drain = () => new Promise<void>(resolve => setImmediate(resolve));
+const IDLE_MS = 5000;
 
 test("a delegate's own session is labelled with its issue at its first tool use, not at its assignment", async () => {
   const a = lead(); const parent = await a.plan(["Build the sigma widget", "Lead step"]);
   const ref = await childRef(parent, "Build the sigma widget");
-  await a.delegates.apply(a.started("sigma", "Build the sigma widget", { archiveId: "omp:sigma-header" }), NO_JOB);
+  await a.delegates.apply(a.started("sigma", "Build the sigma widget", { archiveId: "omp:sigma-header" }));
   expect(labelsNow()).toEqual([`omp:${a.id} kata=${parent}`]);
-  await a.delegates.apply({ type: "ranTool", id: "sigma" }, NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: "sigma" });
   expect(labelsNow()).toEqual([`omp:${a.id} kata=${parent}`, `omp:sigma-header kata=${ref}`]);
   expect(agentsview.runs[1]).toMatchObject({ args: ["session", "label", "omp:sigma-header", `kata=${ref}`], cwd: process.cwd(), timeout: LIMITS.agentsviewLabelMs });
   expect(agentsview.runs[1].cwd).not.toBe(cwd);
   // The same label asked for again (a repeated tool use, the same id again) runs no second command.
-  await a.delegates.apply({ type: "archived", id: "sigma", archiveId: "omp:sigma-header" }, NO_JOB);
+  await a.delegates.apply({ type: "archived", id: "sigma", archiveId: "omp:sigma-header" });
   expect(agentsview.runs).toHaveLength(2);
 });
 
 test("a delegate whose archive id arrives after its first tool use is labelled once the id is known", async () => {
   const a = lead(); const parent = await a.plan(["Build the tau widget", "Lead step"]);
   const ref = await childRef(parent, "Build the tau widget");
-  await a.delegates.apply(a.started("tau", "Build the tau widget"), NO_JOB);
-  await a.delegates.apply({ type: "ranTool", id: "tau" }, NO_JOB);
+  await a.delegates.apply(a.started("tau", "Build the tau widget"));
+  await a.delegates.apply({ type: "ranTool", id: "tau" });
   expect(labelsNow().filter(l => l.includes(ref))).toEqual([]);
-  await a.delegates.apply({ type: "archived", id: "tau", archiveId: "omp:tau-header" }, NO_JOB);
-  await eventually(async () => labelsNow().filter(l => l.includes(ref)), [`omp:tau-header kata=${ref}`]);
+  await a.delegates.apply({ type: "archived", id: "tau", archiveId: "omp:tau-header" });
+  await a.core.tools.idle(IDLE_MS);
+  expect(labelsNow().filter(l => l.includes(ref))).toEqual([`omp:tau-header kata=${ref}`]);
 });
 
 test("a live delegate whose archive id changes is labelled under the new id", async () => {
   const a = lead(); const parent = await a.plan(["Build the omega widget", "Lead step"]);
   const ref = await childRef(parent, "Build the omega widget");
-  await a.delegates.apply(a.started("omega", "Build the omega widget", { archiveId: "omp:omega-one" }), NO_JOB);
-  await a.delegates.apply({ type: "ranTool", id: "omega" }, NO_JOB);
-  await eventually(async () => labelsNow().filter(l => l.includes(ref)), [`omp:omega-one kata=${ref}`]);
-  await a.delegates.apply(a.started("omega", "Build the omega widget", { archiveId: "omp:omega-two" }), NO_JOB);
-  await eventually(async () => labelsNow().filter(l => l.includes(ref)), [`omp:omega-one kata=${ref}`, `omp:omega-two kata=${ref}`]);
+  await a.delegates.apply(a.started("omega", "Build the omega widget", { archiveId: "omp:omega-one" }));
+  await a.delegates.apply({ type: "ranTool", id: "omega" });
+  await a.core.tools.idle(IDLE_MS);
+  expect(labelsNow().filter(l => l.includes(ref))).toEqual([`omp:omega-one kata=${ref}`]);
+  await a.delegates.apply(a.started("omega", "Build the omega widget", { archiveId: "omp:omega-two" }));
+  await a.core.tools.idle(IDLE_MS);
+  expect(labelsNow().filter(l => l.includes(ref))).toEqual([`omp:omega-one kata=${ref}`, `omp:omega-two kata=${ref}`]);
 });
 
 test("a delegate that ran no tool, and one that holds no issue, are never labelled", async () => {
   const a = lead(); const parent = await a.plan(["Build the upsilon widget", "Lead step"]);
-  await a.delegates.apply(a.started("upsilon", "Build the upsilon widget", { archiveId: "omp:upsilon-header" }), NO_JOB);
-  await a.delegates.apply({ type: "exited", id: "upsilon", outcome: "aborted" }, NO_JOB);
-  await a.delegates.apply(a.started("phi-scout", "Survey the unrelated build system", { archiveId: "omp:phi-header" }), NO_JOB);
-  await a.delegates.apply({ type: "ranTool", id: "phi-scout" }, NO_JOB);
+  await a.delegates.apply(a.started("upsilon", "Build the upsilon widget", { archiveId: "omp:upsilon-header" }));
+  await a.delegates.apply({ type: "exited", id: "upsilon", outcome: "aborted" });
+  await a.delegates.apply(a.started("phi-scout", "Survey the unrelated build system", { archiveId: "omp:phi-header" }));
+  await a.delegates.apply({ type: "ranTool", id: "phi-scout" });
   expect(labelsNow()).toEqual([`omp:${a.id} kata=${parent}`]);
 });
 
 test("a follow-up run of a delegate on the issue it holds labels nothing again", async () => {
   const a = lead(); const parent = await a.plan(["Build the chi widget", "Lead step"]);
   const chi = await childRef(parent, "Build the chi widget");
-  await a.delegates.apply(a.started("chi", "Build the chi widget", { archiveId: "omp:chi-header" }), NO_JOB);
-  await a.delegates.apply({ type: "ranTool", id: "chi" }, NO_JOB);
-  await a.delegates.apply({ type: "exited", id: "chi", outcome: "completed" }, NO_JOB);
+  await a.delegates.apply(a.started("chi", "Build the chi widget", { archiveId: "omp:chi-header" }));
+  await a.delegates.apply({ type: "ranTool", id: "chi" });
+  await a.delegates.apply({ type: "exited", id: "chi", outcome: "completed" });
   await a.view();
-  await a.delegates.apply(a.started("chi", "Also handle empty input", { archiveId: "omp:chi-header" }), NO_JOB);
-  await a.delegates.apply({ type: "ranTool", id: "chi" }, NO_JOB);
+  await a.delegates.apply(a.started("chi", "Also handle empty input", { archiveId: "omp:chi-header" }));
+  await a.delegates.apply({ type: "ranTool", id: "chi" });
   expect(labelsNow().filter(l => l.startsWith("omp:chi-header"))).toEqual([`omp:chi-header kata=${chi}`]);
 });
 
 test("the lead's session is labelled with its plan parent, once, and not with the plan tasks it closes", async () => {
   const a = lead(); const parent = await a.plan(["Build the omega widget", "Build the zeta widget"]);
-  await eventually(async () => labelsNow(), [`omp:${a.id} kata=${parent}`]);
-  const done = await a.core.todo.apply(a.ctx, "done", { task: "Build the omega widget", message: "Built the omega widget and ran its fixture.", evidence: ["test:bun test fixture"] }, NO_JOB);
+  await a.core.tools.idle(IDLE_MS);
+  expect(labelsNow()).toEqual([`omp:${a.id} kata=${parent}`]);
+  const done = await a.core.todo.apply(a.ctx, "done", { task: "Build the omega widget", message: "Built the omega widget and ran its fixture.", evidence: ["test:bun test fixture"] });
   expect(done.failed).toBeUndefined();
   await a.view();
   // Binding the same session again (a reload, a branch switch) asks for the same label.
@@ -83,13 +84,14 @@ test("the lead's session is labelled with its plan parent, once, and not with th
 test("the lead is labelled with a ticket its todo done closes, and not with one that stays open", async () => {
   const a = lead();
   const ticket = await ticketRef("Label ticket"), other = await ticketRef("Other ticket");
-  const init = await a.core.todo.apply(a.ctx, "init", { items: [`${ticket}: write the parser`, `${other}: write the lexer`, `${other}: test the lexer`] }, NO_JOB);
+  const init = await a.core.todo.apply(a.ctx, "init", { items: [`${ticket}: write the parser`, `${other}: write the lexer`, `${other}: test the lexer`] });
   expect(init.failed).toBeUndefined();
-  const worked = await a.core.todo.apply(a.ctx, "done", { task: `${other}: write the lexer`, message: "Wrote the lexer and ran its fixture.", evidence: ["test:bun test fixture"] }, NO_JOB);
+  const worked = await a.core.todo.apply(a.ctx, "done", { task: `${other}: write the lexer`, message: "Wrote the lexer and ran its fixture.", evidence: ["test:bun test fixture"] });
   expect(worked.failed).toBeUndefined();
-  const done = await a.core.todo.apply(a.ctx, "done", { task: `${ticket}: write the parser`, message: "Wrote the parser and ran its fixture.", evidence: ["test:bun test fixture"] }, NO_JOB);
+  const done = await a.core.todo.apply(a.ctx, "done", { task: `${ticket}: write the parser`, message: "Wrote the parser and ran its fixture.", evidence: ["test:bun test fixture"] });
   expect(done.failed).toBeUndefined();
-  await eventually(async () => labelsNow(), [`omp:${a.id} kata=${ticket}`]);
+  await a.core.tools.idle(IDLE_MS);
+  expect(labelsNow()).toEqual([`omp:${a.id} kata=${ticket}`]);
 });
 
 test("the lead is labelled with a ticket whose close Kata held for an open child and the plugin completed later", async () => {
@@ -97,11 +99,12 @@ test("the lead is labelled with a ticket whose close Kata held for an open child
   const bare = await issue("Held umbrella"), ticket = `${PROJECT}#${bare}`;
   const child = `${PROJECT}#${(await kata(["create", "Held child", "--parent", bare, "--json"])).issue.short_id}`;
   const proof = { message: "Wrote it and ran its fixture.", evidence: ["test:bun test fixture"] };
-  expect((await a.core.todo.apply(a.ctx, "init", { items: [`${ticket}: umbrella step`, `${child}: child step`] }, NO_JOB)).failed).toBeUndefined();
-  expect((await a.core.todo.apply(a.ctx, "done", { task: `${ticket}: umbrella step`, ...proof }, NO_JOB)).failed).toBeUndefined();
+  expect((await a.core.todo.apply(a.ctx, "init", { items: [`${ticket}: umbrella step`, `${child}: child step`] })).failed).toBeUndefined();
+  expect((await a.core.todo.apply(a.ctx, "done", { task: `${ticket}: umbrella step`, ...proof })).failed).toBeUndefined();
   expect(labelsNow().filter(l => l.endsWith(`kata=${ticket}`))).toEqual([]);
-  expect((await a.core.todo.apply(a.ctx, "done", { task: `${child}: child step`, ...proof }, NO_JOB)).failed).toBeUndefined();
-  await eventually(async () => labelsNow().filter(l => l.endsWith(`kata=${ticket}`)), [`omp:${a.id} kata=${ticket}`]);
+  expect((await a.core.todo.apply(a.ctx, "done", { task: `${child}: child step`, ...proof })).failed).toBeUndefined();
+  await a.core.tools.idle(IDLE_MS);
+  expect(labelsNow().filter(l => l.endsWith(`kata=${ticket}`))).toEqual([`omp:${a.id} kata=${ticket}`]);
 });
 
 test("the lead is labelled with an issue it closes in its shell, by the qualified ref or by the bare id", async () => {
@@ -110,7 +113,8 @@ test("the lead is labelled with an issue it closes in its shell, by the qualifie
   for (const ref of [qualified, bare]) await kata(["close", ref.split("#").pop()!, "--wontfix", "--message", "Closed by the shell fixture; no work was done on this ticket at all.", "--json"]);
   await a.core.tools.result(a.ctx, { shell: { command: `kata close ${qualified} --wontfix --message x`, cwd }, isError: false });
   await a.core.tools.result(a.ctx, { shell: { command: `kata close ${bare} --wontfix --message x`, cwd }, isError: false });
-  await eventually(async () => labelsNow().sort(), [`omp:${a.id} kata=${qualified}`, `omp:${a.id} kata=${PROJECT}#${bare}`].sort());
+  await a.core.tools.idle(IDLE_MS);
+  expect(labelsNow().sort()).toEqual([`omp:${a.id} kata=${qualified}`, `omp:${a.id} kata=${PROJECT}#${bare}`].sort());
 });
 
 test("the lead is labelled with an issue it closes through MCP, once: a failed or a repeated MCP close labels nothing more", async () => {
@@ -125,7 +129,8 @@ test("the lead is labelled with an issue it closes through MCP, once: a failed o
     const closed = await mcp.call("close", close);
     expect(closed.isError, JSON.stringify(closed)).toBeFalsy();
     await a.core.tools.result(a.ctx, { mcp: "mcp__kata__kata_close", isError: false, structuredContent: closed.structuredContent });
-    await eventually(async () => labelsNow(), [`omp:${a.id} kata=${ticket}`]);
+    await a.core.tools.idle(IDLE_MS);
+  expect(labelsNow()).toEqual([`omp:${a.id} kata=${ticket}`]);
     const repeated = await mcp.call("close", close);
     expect(repeated.structuredContent.changed).toBe(false);
     await a.core.tools.result(a.ctx, { mcp: "mcp__kata__kata_close", isError: false, structuredContent: repeated.structuredContent });
@@ -136,17 +141,17 @@ test("the lead is labelled with an issue it closes through MCP, once: a failed o
 test("a delegate that closes its own issue labels its own session; the lead is not labelled with it", async () => {
   const a = lead(); const parent = await a.plan(["Build the eta widget", "Lead step"]);
   const ref = await childRef(parent, "Build the eta widget");
-  await a.delegates.apply(a.started("eta", "Build the eta widget", { archiveId: "omp:eta-header" }), NO_JOB);
-  await a.delegates.apply({ type: "ranTool", id: "eta" }, NO_JOB);
+  await a.delegates.apply(a.started("eta", "Build the eta widget", { archiveId: "omp:eta-header" }));
+  await a.delegates.apply({ type: "ranTool", id: "eta" });
   await closeByDelegate(ref, "mate-eta");
-  await a.delegates.apply({ type: "exited", id: "eta", outcome: "completed" }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "eta", outcome: "completed" });
   await a.view();
   expect(labelsNow().sort()).toEqual([`omp:${a.id} kata=${parent}`, `omp:eta-header kata=${ref}`].sort());
 });
 
 test("a plugin-made close of the automatic parent labels nothing more", async () => {
   const a = lead(); const parent = await a.plan(["Build the theta widget"]);
-  await a.core.todo.apply(a.ctx, "done", { task: "Build the theta widget", message: "Built the theta widget and ran its fixture.", evidence: ["test:bun test fixture"] }, NO_JOB);
+  await a.core.todo.apply(a.ctx, "done", { task: "Build the theta widget", message: "Built the theta widget and ran its fixture.", evidence: ["test:bun test fixture"] });
   await a.view();
   expect((await kata(["show", parent, "--json"])).issue.status).toBe("closed");
   expect(labelsNow()).toEqual([`omp:${a.id} kata=${parent}`]);
@@ -166,8 +171,8 @@ test("the off switch stops every label command; a spelling it cannot read leaves
 test("a missing agentsview is tried once for the process and never mentioned to the model", async () => {
   agentsview.behavior = "missing";
   const a = lead(); await a.plan(["Build the iota widget", "Lead step"]);
-  await a.delegates.apply(a.started("iota", "Build the iota widget", { archiveId: "omp:iota-header" }), NO_JOB);
-  await a.delegates.apply({ type: "ranTool", id: "iota" }, NO_JOB);
+  await a.delegates.apply(a.started("iota", "Build the iota widget", { archiveId: "omp:iota-header" }));
+  await a.delegates.apply({ type: "ranTool", id: "iota" });
   const view = await a.view();
   expect(agentsview.runs).toHaveLength(1);
   expect(JSON.stringify(view)).not.toMatch(/agentsview|ENOENT/i);
@@ -177,9 +182,9 @@ test("a label command that exits 1 is ignored and not retried", async () => {
   agentsview.behavior = "exit1";
   const a = lead(); const parent = await a.plan(["Build the kappa widget", "Lead step"]);
   const ref = await childRef(parent, "Build the kappa widget");
-  await a.delegates.apply(a.started("kappa", "Build the kappa widget", { archiveId: "omp:kappa-header" }), NO_JOB);
-  await a.delegates.apply({ type: "ranTool", id: "kappa" }, NO_JOB);
-  await a.delegates.apply({ type: "ranTool", id: "kappa" }, NO_JOB);
+  await a.delegates.apply(a.started("kappa", "Build the kappa widget", { archiveId: "omp:kappa-header" }));
+  await a.delegates.apply({ type: "ranTool", id: "kappa" });
+  await a.delegates.apply({ type: "ranTool", id: "kappa" });
   expect(labelsNow()).toEqual([`omp:${a.id} kata=${parent}`, `omp:kappa-header kata=${ref}`]);
 });
 
@@ -190,8 +195,8 @@ test("a label command that hangs holds back neither the plan call nor the delega
     expect(await finishes(a.plan(["Build the lambda widget", "Lead step"]))).toBe(true);
     expect(agentsview.runs[0].timeout).toBe(LIMITS.agentsviewLabelMs);
     const task = await taskOf(planParent(await a.view()), "Build the lambda widget");
-    await a.delegates.apply(a.started("lambda", "Build the lambda widget", { archiveId: "omp:lambda-header" }), NO_JOB);
-    expect(await finishes(a.delegates.apply({ type: "ranTool", id: "lambda" }, NO_JOB))).toBe(true);
+    await a.delegates.apply(a.started("lambda", "Build the lambda widget", { archiveId: "omp:lambda-header" }));
+    expect(await finishes(a.delegates.apply({ type: "ranTool", id: "lambda" }))).toBe(true);
     expect(qref(task)).toContain(PROJECT);
   } finally { agentsview.release(); }
 });
@@ -199,10 +204,11 @@ test("a label command that hangs holds back neither the plan call nor the delega
 test("a Kata outage does not stop the label of a delegate that already holds its issue", async () => {
   const a = lead(); const parent = await a.plan(["Build the mu widget", "Lead step"]);
   const ref = await childRef(parent, "Build the mu widget");
-  await a.delegates.apply(a.started("mu", "Build the mu widget", { archiveId: "omp:mu-header" }), NO_JOB);
+  await a.delegates.apply(a.started("mu", "Build the mu widget", { archiveId: "omp:mu-header" }));
   fault.unreachable = () => true;
-  await a.delegates.apply({ type: "ranTool", id: "mu" }, NO_JOB);
-  await eventually(async () => labelsNow().filter(l => l.startsWith("omp:mu-header")), [`omp:mu-header kata=${ref}`]);
+  await a.delegates.apply({ type: "ranTool", id: "mu" });
+  await a.core.tools.idle(IDLE_MS);
+  expect(labelsNow().filter(l => l.startsWith("omp:mu-header"))).toEqual([`omp:mu-header kata=${ref}`]);
 });
 
 test("a label over AgentsView's 200 bytes and a bare ref are never run", () => {
@@ -231,15 +237,15 @@ test("a label killed at the time limit or failed is asked again; one that succee
     run: async () => { runs++; const o = outcomes.shift() ?? { code: 0 }; if (o === "throw") throw new Error("boom"); return { stdout: "", ...o }; },
     enabled: () => true, debug: () => {}, cwd: () => "/neutral",
   });
-  for (let i = 1; i <= 4; i++) { labels.request("omp:x", "proj#abcd"); await drain(); }
+  for (let i = 1; i <= 4; i++) { labels.request("omp:x", "proj#abcd"); await labels.idle(); }
   expect(runs).toBe(4);
-  labels.request("omp:x", "proj#abcd"); await drain();
+  labels.request("omp:x", "proj#abcd"); await labels.idle();
   expect(runs).toBe(4);
   const attempts = 300;
-  for (let i = 0; i < attempts; i++) { labels.request("omp:x", `proj#n${i}`); await drain(); }
+  for (let i = 0; i < attempts; i++) { labels.request("omp:x", `proj#n${i}`); await labels.idle(); }
   const capped = runs;
   expect(capped).toBeLessThan(attempts);
-  labels.request("omp:x", "proj#more"); await drain();
-  labels.request("omp:other", "proj#more"); await drain();
+  labels.request("omp:x", "proj#more"); await labels.idle();
+  labels.request("omp:other", "proj#more"); await labels.idle();
   expect(runs).toBe(capped + 1);
 });

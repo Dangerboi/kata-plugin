@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { NO_JOB } from "../../core/kata-cli";
 import { delegatesFixture } from "./delegates-fixture";
 import { notInitialized } from "../support/kata-errors";
 import { delegateKeys, sessionParentKeys } from "../../core/model";
@@ -20,9 +19,9 @@ const { kata, show, commentsOf, sessionParents, closesOf, labels, fault, lead, c
 test("an untracked delegate that exits with a report leaves it as a comment on the plan parent, under its teammate, and makes no issue", async () => {
   const a = lead(); const parent = await a.plan(["Build the rho widget"]);
   const before = (await show(parent)).children.length;
-  await a.delegates.apply(a.started("rho-scout", "Survey the unrelated build system"), NO_JOB);
-  await a.delegates.apply({ type: "reported", id: "rho-scout", text: "The build system is plain make, with no generated files." }, NO_JOB);
-  await a.delegates.apply({ type: "exited", id: "rho-scout", outcome: "completed" }, NO_JOB);
+  await a.delegates.apply(a.started("rho-scout", "Survey the unrelated build system"));
+  await a.delegates.apply({ type: "reported", id: "rho-scout", text: "The build system is plain make, with no generated files." });
+  await a.delegates.apply({ type: "exited", id: "rho-scout", outcome: "completed" });
   const view = await show(parent);
   expect(view.children).toHaveLength(before);
   expect(view.issue.status).toBe("open");
@@ -53,14 +52,12 @@ test("a lead with no plan gets an automatic parent for an untracked delegate's r
 test("an explicit parent takes the report, and no automatic parent is made beside it", async () => {
   const explicit = await ticketRef("Explicit epic");
   process.env.KATA_REF = explicit;
-  try {
-    const a = lead(); await a.view();
-    await a.scout("tau-scout", "Nothing unusual in the layout.");
-    expect((await show(explicit)).children ?? []).toEqual([]);
-    expect(texts(await reportsOf(explicit))).toEqual(["Nothing unusual in the layout."]);
-    expect(await sessionParents("omp", a.id, true)).toEqual([]);
-    expect((await show(explicit)).issue.status).toBe("open");
-  } finally { delete process.env.KATA_REF; }
+  const a = lead(); await a.view();
+  await a.scout("tau-scout", "Nothing unusual in the layout.");
+  expect((await show(explicit)).children ?? []).toEqual([]);
+  expect(texts(await reportsOf(explicit))).toEqual(["Nothing unusual in the layout."]);
+  expect(await sessionParents("omp", a.id, true)).toEqual([]);
+  expect((await show(explicit)).issue.status).toBe("open");
 });
 
 test("a report whose comment failed is posted by the next settle, once", async () => {
@@ -76,9 +73,9 @@ test("a report whose comment failed is posted by the next settle, once", async (
 test("a follow-up of an untracked delegate posts its new report on the parent its first run used, even one that repeats the first", async () => {
   const a = lead(); const parent = await a.plan(["Build the phi widget"]);
   await a.scout("phi-scout", "The layout is flat.");
-  await a.delegates.apply(a.started("phi-scout", "List the top-level directories of the repository"), NO_JOB);
-  await a.delegates.apply({ type: "reported", id: "phi-scout", text: "The layout is flat." }, NO_JOB);
-  await a.delegates.apply({ type: "exited", id: "phi-scout", outcome: "completed" }, NO_JOB);
+  await a.delegates.apply(a.started("phi-scout", "List the top-level directories of the repository"));
+  await a.delegates.apply({ type: "reported", id: "phi-scout", text: "The layout is flat." });
+  await a.delegates.apply({ type: "exited", id: "phi-scout", outcome: "completed" });
   const reports = await reportsOf(parent);
   expect(texts(reports)).toEqual(["The layout is flat.", "The layout is flat."]);
   expect(reports[1].body).toContain("after a follow-up");
@@ -88,10 +85,10 @@ test("a follow-up of an untracked delegate posts its new report on the parent it
 test("a lead resumed before a follow-up's report reached the parent posts it from the saved record", async () => {
   const a = lead(); const parent = await a.plan(["Build the psi widget"]);
   await a.scout("psi-scout", "First pass.");
-  await a.delegates.apply(a.started("psi-scout", "List the top-level directories of the repository"), NO_JOB);
-  await a.delegates.apply({ type: "reported", id: "psi-scout", text: "Second pass: two more folders." }, NO_JOB);
+  await a.delegates.apply(a.started("psi-scout", "List the top-level directories of the repository"));
+  await a.delegates.apply({ type: "reported", id: "psi-scout", text: "Second pass: two more folders." });
   fault.failing = args => args[0] === "comment";
-  await a.delegates.apply({ type: "exited", id: "psi-scout", outcome: "completed" }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "psi-scout", outcome: "completed" });
   fault.failing = undefined;
   const b = await resume(a);
   await b.view();
@@ -103,25 +100,25 @@ test("a lead resumed before a follow-up's report reached the parent posts it fro
 test("an untracked delegate whose run left no report keeps its untracked note, and a follow-up's report goes on the plan parent", async () => {
   const a = lead(); const parent = await a.plan(["Build the chi widget"]);
   const delegate = a.delegate("chi-scout");
-  await a.delegates.apply(a.started("chi-scout", "Survey the unrelated build system"), NO_JOB);
-  await a.delegates.apply({ type: "exited", id: "chi-scout", outcome: "completed" }, NO_JOB);
+  await a.delegates.apply(a.started("chi-scout", "Survey the unrelated build system"));
+  await a.delegates.apply({ type: "exited", id: "chi-scout", outcome: "completed" });
   expect(await reportsOf(parent)).toEqual([]);
   expect(await delegate.assignment()).toContain("no Kata issue");
   expect(await delegate.unassigned()).toContain("matched no plan item or ticket");
-  await a.delegates.apply(a.started("chi-scout", "Survey the unrelated build system"), NO_JOB);
-  await a.delegates.apply({ type: "reported", id: "chi-scout", text: "Second pass: it is plain make." }, NO_JOB);
-  await a.delegates.apply({ type: "exited", id: "chi-scout", outcome: "completed" }, NO_JOB);
+  await a.delegates.apply(a.started("chi-scout", "Survey the unrelated build system"));
+  await a.delegates.apply({ type: "reported", id: "chi-scout", text: "Second pass: it is plain make." });
+  await a.delegates.apply({ type: "exited", id: "chi-scout", outcome: "completed" });
   expect(texts(await reportsOf(parent))).toEqual(["Second pass: it is plain make."]);
 });
 
 test("a delegate handed back without a comment of its own gets its latest report posted under its teammate", async () => {
   const a = lead(); const parent = await a.plan(["Build the lambda gadget", "Lead step"]);
   const ref = await childRef(parent, "Build the lambda gadget");
-  await a.delegates.apply(a.started("lambda", "Build the lambda gadget"), NO_JOB);
-  await a.delegates.apply({ type: "ranTool", id: "lambda" }, NO_JOB);
-  await a.delegates.apply({ type: "reported", id: "lambda", text: "Starting on the gadget." }, NO_JOB);
-  await a.delegates.apply({ type: "reported", id: "lambda", text: "Wrote the gadget; its tests fail on the parser, which still needs work." }, NO_JOB);
-  await a.delegates.apply({ type: "exited", id: "lambda", outcome: "completed" }, NO_JOB);
+  await a.delegates.apply(a.started("lambda", "Build the lambda gadget"));
+  await a.delegates.apply({ type: "ranTool", id: "lambda" });
+  await a.delegates.apply({ type: "reported", id: "lambda", text: "Starting on the gadget." });
+  await a.delegates.apply({ type: "reported", id: "lambda", text: "Wrote the gadget; its tests fail on the parser, which still needs work." });
+  await a.delegates.apply({ type: "exited", id: "lambda", outcome: "completed" });
   const reports = await reportsOf(ref);
   expect(reports).toHaveLength(1);
   expect(reports[0].body).toContain("its tests fail on the parser");
@@ -133,12 +130,12 @@ test("a delegate handed back without a comment of its own gets its latest report
 test("a delegate told to leave its issue open hands it back with its report alone; another delegate gets the full hand back", async () => {
   const a = lead(); const parent = await a.plan(["Build the nu gadget", "Build the pi gadget", "Lead step"]);
   const nu = await childRef(parent, "Build the nu gadget"), pi = await childRef(parent, "Build the pi gadget");
-  await a.delegates.apply(a.started("nu", "Build the nu gadget. Leave the  Kata issue open; I close it after my own checks."), NO_JOB);
-  await a.delegates.apply(a.started("pi", "Build the pi gadget"), NO_JOB);
+  await a.delegates.apply(a.started("nu", "Build the nu gadget. Leave the  Kata issue open; I close it after my own checks."));
+  await a.delegates.apply(a.started("pi", "Build the pi gadget"));
   for (const id of ["nu", "pi"]) {
-    await a.delegates.apply({ type: "ranTool", id }, NO_JOB);
-    await a.delegates.apply({ type: "reported", id, text: `The ${id} gadget is built; its tests still fail.` }, NO_JOB);
-    await a.delegates.apply({ type: "exited", id, outcome: "completed" }, NO_JOB);
+    await a.delegates.apply({ type: "ranTool", id });
+    await a.delegates.apply({ type: "reported", id, text: `The ${id} gadget is built; its tests still fail.` });
+    await a.delegates.apply({ type: "exited", id, outcome: "completed" });
   }
   const quiet = await show(nu), loud = await show(pi);
   expect(quiet.issue.metadata["work.attention"]).not.toBe("needs-human");
@@ -154,9 +151,9 @@ test("a delegate told to leave its issue open hands it back with its report alon
 });
 
 const exitsOpen = async (a: ReturnType<typeof lead>, name: string, text: string, outcome: "completed" | "failed" = "completed", extra: Parameters<ReturnType<typeof lead>["started"]>[2] = {}) => {
-  await a.delegates.apply(a.started(name, text, extra), NO_JOB);
-  await a.delegates.apply({ type: "ranTool", id: name }, NO_JOB);
-  await a.delegates.apply({ type: "exited", id: name, outcome }, NO_JOB);
+  await a.delegates.apply(a.started(name, text, extra));
+  await a.delegates.apply({ type: "ranTool", id: name });
+  await a.delegates.apply({ type: "exited", id: name, outcome });
 };
 const raised = async (ref: string) => {
   const view = await show(ref);
@@ -223,9 +220,9 @@ test("a follow-up sets the leave-open flag when it says the phrase, keeps it whe
   const a = lead(); const parent = await a.plan(["Build the kappa gadget", "Lead step"]);
   const ref = await childRef(parent, "Build the kappa gadget");
   const run = async (text: string) => {
-    await a.delegates.apply(a.started("kappa", text), NO_JOB);
-    await a.delegates.apply({ type: "ranTool", id: "kappa" }, NO_JOB);
-    await a.delegates.apply({ type: "exited", id: "kappa", outcome: "completed" }, NO_JOB);
+    await a.delegates.apply(a.started("kappa", text));
+    await a.delegates.apply({ type: "ranTool", id: "kappa" });
+    await a.delegates.apply({ type: "exited", id: "kappa", outcome: "completed" });
     return (await raised(ref)).flagged;
   };
   expect(await run("Build the kappa gadget")).toBe(true);
@@ -249,13 +246,13 @@ test("a lead resumed before a quiet settle finished still hands the delegate bac
 test("a delegate that closed its issue gets its report posted only when it left no comment of its own", async () => {
   const a = lead(); const parent = await a.plan(["Build the mu gadget", "Build the xi gadget", "Lead step"]);
   const mu = await childRef(parent, "Build the mu gadget"), xi = await childRef(parent, "Build the xi gadget");
-  await a.delegates.apply(a.started("mu", "Build the mu gadget"), NO_JOB);
-  await a.delegates.apply(a.started("xi", "Build the xi gadget"), NO_JOB);
+  await a.delegates.apply(a.started("mu", "Build the mu gadget"));
+  await a.delegates.apply(a.started("xi", "Build the xi gadget"));
   await kata(["comment", xi, "--body", "Built the xi gadget; its tests pass.", "--teammate", "mate-xi", "--json"]);
   for (const [id, ref] of [["mu", mu], ["xi", xi]]) {
     await closeByDelegate(ref, `mate-${id}`);
-    await a.delegates.apply({ type: "reported", id, text: `The ${id} gadget is built and verified.` }, NO_JOB);
-    await a.delegates.apply({ type: "exited", id, outcome: "completed" }, NO_JOB);
+    await a.delegates.apply({ type: "reported", id, text: `The ${id} gadget is built and verified.` });
+    await a.delegates.apply({ type: "exited", id, outcome: "completed" });
   }
   expect(texts(await reportsOf(mu))).toEqual(["The mu gadget is built and verified."]);
   expect(await reportsOf(xi)).toHaveLength(0);
@@ -269,18 +266,16 @@ test("a report whose post failed is retried on the parent it was first sent to, 
   fault.failing = undefined;
   const [auto] = await sessionParents("omp", a.id, true);
   process.env.KATA_REF = explicit;
-  try {
-    const b = await resume(a);
-    await b.view();
-    await b.core.session.stop(b.ctx, []);
-  } finally { delete process.env.KATA_REF; }
+  const b = await resume(a);
+  await b.view();
+  await b.core.session.stop(b.ctx, []);
   expect(texts(await reportsOf(auto.qualified_id))).toEqual(["The layout is flat."]);
   expect(await reportsOf(explicit)).toEqual([]);
 });
 
 test("an untracked delegate whose report went on the plan parent is named with the parent and the report's handle, and a follow-up's new report is named again", async () => {
   const a = lead(); const parent = await a.plan(["Build the fe1 widget", "Lead step", "Lead step two"]);
-  const lines = async (task: string) => ((await a.core.todo.apply(a.ctx, "start", { task }, NO_JOB)).text as string).split("\n").filter(line => line.includes("its finding is"));
+  const lines = async (task: string) => ((await a.core.todo.apply(a.ctx, "start", { task })).text as string).split("\n").filter(line => line.includes("its finding is"));
   await a.scout("fe1-scout", "The layout is flat.");
   const [first] = await reportsOf(parent);
   expectFinding(await lines("Lead step"), "fe1-scout", parent, first);
@@ -303,22 +298,22 @@ test("an untracked delegate's follow-up report is a reply to its earlier report 
 
 // The untracked line: the lead's next todo result says a delegate ran untracked and which open plan item its text most resembles.
 const untrackedLines = async (a: ReturnType<typeof lead>, task: string, op: "start" | "view" = "start") => {
-  const result = (await a.core.todo.apply(a.ctx, op, op === "view" ? {} : { task }, NO_JOB)).text as string;
+  const result = (await a.core.todo.apply(a.ctx, op, op === "view" ? {} : { task })).text as string;
   return result.split("\n").filter(line => line.includes("ran untracked"));
 };
 // The line that guesses no item: it says the text named none and carries no "It looks like" guess.
 const expectGeneric = (line: string) => { expect(line).toContain("ran untracked"); expect(line).not.toContain("It looks like"); };
 const runs = async (a: ReturnType<typeof lead>, name: string, text: string) => {
-  await a.delegates.apply(a.started(name, text), NO_JOB);
-  await a.delegates.apply({ type: "exited", id: name, outcome: "completed" }, NO_JOB);
+  await a.delegates.apply(a.started(name, text));
+  await a.delegates.apply({ type: "exited", id: name, outcome: "completed" });
 };
 
 test("a delegate whose text names no item but resembles one is told to the lead once, after it exits, naming the item and its ref", async () => {
   const a = lead(); const parent = await a.plan(["Build the sigma widget", "Lead step", "Lead step two", "Lead step three"]);
   const ref = await childRef(parent, "Build the sigma widget");
-  await a.delegates.apply(a.started("sg1", "Please build a sigma widget with extra layout"), NO_JOB);
+  await a.delegates.apply(a.started("sg1", "Please build a sigma widget with extra layout"));
   expect(await untrackedLines(a, "Lead step")).toEqual([]);
-  await a.delegates.apply({ type: "exited", id: "sg1", outcome: "completed" }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "sg1", outcome: "completed" });
   const shown = await untrackedLines(a, "Lead step two", "view");
   expect(shown).toHaveLength(1);
   expect(shown[0]).toContain("sg1 ran untracked");
@@ -333,9 +328,9 @@ test("a delegate whose text names the plan parent, by its ref or its quoted titl
   await runs(a, "by-ref", `Research the sigma widget layout for ${parent} and report back`);
   await runs(a, "by-title", `Research the sigma widget layout for the plan "${title}" and report back`);
   expect(await untrackedLines(a, "Lead step")).toEqual([]);
-  await a.delegates.apply(a.started("by-ref-2", `Research for ${parent}`), NO_JOB);
-  await a.delegates.apply({ type: "reported", id: "by-ref-2", text: "Nothing odd." }, NO_JOB);
-  await a.delegates.apply({ type: "exited", id: "by-ref-2", outcome: "completed" }, NO_JOB);
+  await a.delegates.apply(a.started("by-ref-2", `Research for ${parent}`));
+  await a.delegates.apply({ type: "reported", id: "by-ref-2", text: "Nothing odd." });
+  await a.delegates.apply({ type: "exited", id: "by-ref-2", outcome: "completed" });
   expect(texts(await reportsOf(parent))).toEqual(["Nothing odd."]);
 });
 
@@ -344,11 +339,9 @@ test("a delegate naming a plan parent whose project name the ref grammar cannot 
   await kata(["projects", "create", other, "--json"]);
   const parent = `${other}#${(await kata(["create", "Odd project epic", "--project", other, "--json"])).issue.short_id}`;
   process.env.KATA_REF = parent;
-  try {
-    const a = lead(); await a.plan(["Build the sigma widget", "Lead step"]);
-    await runs(a, "odd-parent", `Research the layout for ${parent} and report back`);
-    expect(await untrackedLines(a, "Lead step")).toEqual([]);
-  } finally { delete process.env.KATA_REF; }
+  const a = lead(); await a.plan(["Build the sigma widget", "Lead step"]);
+  await runs(a, "odd-parent", `Research the layout for ${parent} and report back`);
+  expect(await untrackedLines(a, "Lead step")).toEqual([]);
 });
 
 test("a delegate naming a plan parent in an unreadable project by its full id is not told it named nothing", async () => {
@@ -357,11 +350,9 @@ test("a delegate naming a plan parent in an unreadable project by its full id is
   const created = (await kata(["create", "Odd project epic", "--project", other, "--json"])).issue;
   const parent = `${other}#${created.short_id}`;
   process.env.KATA_REF = parent;
-  try {
-    const a = lead(); await a.plan(["Build the sigma widget", "Lead step"]);
-    await runs(a, "odd-parent-full", `Research the layout for ${other}#${String(created.uid).toLowerCase()} and report back`);
-    expect(await untrackedLines(a, "Lead step")).toEqual([]);
-  } finally { delete process.env.KATA_REF; }
+  const a = lead(); await a.plan(["Build the sigma widget", "Lead step"]);
+  await runs(a, "odd-parent-full", `Research the layout for ${other}#${String(created.uid).toLowerCase()} and report back`);
+  expect(await untrackedLines(a, "Lead step")).toEqual([]);
 });
 
 test("a failing project lookup does not make a prompt naming the plan parent by its ref look unnamed", async () => {
@@ -374,9 +365,9 @@ test("a failing project lookup does not make a prompt naming the plan parent by 
   fault.failing = args => args[0] === "projects";
   const lines: string[] = [];
   await a.view();
-  await a.delegates.apply(a.started("by-ref-fault", `Research the sigma widget layout for ${parent} and report back`), NO_JOB);
+  await a.delegates.apply(a.started("by-ref-fault", `Research the sigma widget layout for ${parent} and report back`));
   lines.push(...await untrackedLines(a, "Lead step"));
-  await a.delegates.apply({ type: "exited", id: "by-ref-fault", outcome: "completed" }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "by-ref-fault", outcome: "completed" });
   lines.push(...await untrackedLines(a, "Lead step", "view"));
   expect(lines).toEqual([]);
 });
@@ -394,8 +385,8 @@ test("a delegate that exited before its spawn was read, a blank text and an empt
   const a = lead(); await a.view();
   await runs(a, "noplan", "Survey the unrelated build system");
   await a.plan(["Build the sigma widget", "Lead step"]);
-  await a.delegates.apply(a.started("blank", "   "), NO_JOB);
-  await a.delegates.apply({ type: "exited", id: "blank", outcome: "completed" }, NO_JOB);
+  await a.delegates.apply(a.started("blank", "   "));
+  await a.delegates.apply({ type: "exited", id: "blank", outcome: "completed" });
   expect(await untrackedLines(a, "Lead step")).toEqual([]);
 });
 
@@ -408,7 +399,7 @@ test("a delegate matched to an item, or refused for naming two, gets no line", a
 
 test("an item a live delegate holds is never the match", async () => {
   const a = lead(); await a.plan(["Build the sigma widget docs page", "Lead step", "Lead step two"]);
-  await a.delegates.apply(a.started("held", "Build the sigma widget docs page"), NO_JOB);
+  await a.delegates.apply(a.started("held", "Build the sigma widget docs page"));
   await runs(a, "second", "Write sigma widget docs page text");
   const lines = await untrackedLines(a, "Lead step");
   expect(lines).toHaveLength(1);
@@ -441,9 +432,9 @@ test("an item closed before the line is built is not named", async () => {
 test("a delegate with a finding gets the finding line before the untracked lines, and two delegates get a line each", async () => {
   const a = lead(); await a.plan(["Build the omega widget", "Fix the lambda parser", "Lead step"]);
   await a.scout("om1", "The layout is flat.");
-  await a.delegates.apply(a.started("om2", "Please fix lambda parser quickly"), NO_JOB);
-  await a.delegates.apply({ type: "exited", id: "om2", outcome: "completed" }, NO_JOB);
-  const text = (await a.core.todo.apply(a.ctx, "start", { task: "Lead step" }, NO_JOB)).text as string;
+  await a.delegates.apply(a.started("om2", "Please fix lambda parser quickly"));
+  await a.delegates.apply({ type: "exited", id: "om2", outcome: "completed" });
+  const text = (await a.core.todo.apply(a.ctx, "start", { task: "Lead step" })).text as string;
   const lines = text.split("\n").filter(line => line.includes("its finding is") || line.includes("ran untracked"));
   expect(lines).toHaveLength(3);
   expect(lines[0]).toContain("om1 finished");
@@ -455,9 +446,9 @@ test("a delegate with a finding gets the finding line before the untracked lines
 
 test("a resumed lead does not tell the line again; one that never told it does", async () => {
   const a = lead(); await a.plan(["Build the sigma widget", "Lead step", "Lead step two"]);
-  await a.delegates.apply(a.started("rs2", "Please build a sigma widget with extra layout"), NO_JOB);
-  await a.delegates.apply({ type: "reported", id: "rs2", text: "Built it." }, NO_JOB);
-  await a.delegates.apply({ type: "exited", id: "rs2", outcome: "completed" }, NO_JOB);
+  await a.delegates.apply(a.started("rs2", "Please build a sigma widget with extra layout"));
+  await a.delegates.apply({ type: "reported", id: "rs2", text: "Built it." });
+  await a.delegates.apply({ type: "exited", id: "rs2", outcome: "completed" });
   const b = await resume(a);
   expect(await untrackedLines(b, "Lead step")).toEqual([expect.stringContaining("subagent rs2 ran untracked")]);
   const c = await resume(b);
@@ -477,7 +468,7 @@ test("a report that repeats an earlier one after a newer finding is posted as a 
 test("a ticket item a live delegate holds is not named as the item an untracked delegate resembles", async () => {
   const ticket = await ticketRef("Lambda parser ticket");
   const a = lead(); await a.plan([`${ticket}: Fix the lambda parser`, "Lead step"]);
-  await a.delegates.apply(a.started("tk-held", `Work on ${ticket}`), NO_JOB);
+  await a.delegates.apply(a.started("tk-held", `Work on ${ticket}`));
   await runs(a, "tk-second", "Please fix lambda parser quickly");
   const lines = await untrackedLines(a, "Lead step");
   expect(lines).toHaveLength(1);
@@ -501,11 +492,11 @@ for (const leaveOpen of [false, true]) {
   test(`a delegate naming a blocked plan task is not assigned it and reports on the task's issue${leaveOpen ? ", also when told to leave it open" : ""}`, async () => {
     const a = lead(); const parent = await a.plan(["Build the blk gizmo", "Lead step"]);
     const ref = await childRef(parent, "Build the blk gizmo");
-    expect((await a.core.todo.apply(a.ctx, "block", { task: "Build the blk gizmo", reason: "Waiting on the vendor's reply about the blk gizmo." }, NO_JOB)).failed).toBeUndefined();
+    expect((await a.core.todo.apply(a.ctx, "block", { task: "Build the blk gizmo", reason: "Waiting on the vendor's reply about the blk gizmo." })).failed).toBeUndefined();
     const before = (await show(ref)).issue;
-    await a.delegates.apply(a.started("blk-one", `Build the blk gizmo.${phrase}`), NO_JOB);
-    await a.delegates.apply({ type: "reported", id: "blk-one", text: "The vendor has not answered." }, NO_JOB);
-    await a.delegates.apply({ type: "exited", id: "blk-one", outcome: "completed" }, NO_JOB);
+    await a.delegates.apply(a.started("blk-one", `Build the blk gizmo.${phrase}`));
+    await a.delegates.apply({ type: "reported", id: "blk-one", text: "The vendor has not answered." });
+    await a.delegates.apply({ type: "exited", id: "blk-one", outcome: "completed" });
     const view = await show(ref);
     const posted = await reportsOf(ref);
     expect(posted.map(c => c.teammate)).toEqual(["mate-blk-one"]);
@@ -513,7 +504,7 @@ for (const leaveOpen of [false, true]) {
     expect(await reportsOf(parent)).toEqual([]);
     expect(view.issue).toMatchObject({ status: "open", owner: before.owner, metadata: before.metadata });
     const [report] = await reportsOf(ref);
-    const text = (await a.core.todo.apply(a.ctx, "start", { task: "Lead step" }, NO_JOB)).text as string;
+    const text = (await a.core.todo.apply(a.ctx, "start", { task: "Lead step" })).text as string;
     expectFinding(text.split("\n").filter(line => line.includes("its finding is")), "blk-one", ref, report);
     // A later run of the same delegate reports on the same issue.
     await a.scout("blk-one", "A second look: still waiting.");
@@ -525,16 +516,16 @@ for (const leaveOpen of [false, true]) {
   test(`a delegate naming a blocked ticket item is not assigned the ticket and reports on it${leaveOpen ? ", also when told to leave it open" : ""}`, async () => {
     const ticket = await ticketRef("Blocked ticket for a delegate");
     const a = lead(); const parent = await a.plan([`${ticket}: wire the blk widget`, "Lead step"]);
-    expect((await a.core.todo.apply(a.ctx, "block", { task: `${ticket}: wire the blk widget`, reason: "Waiting on the vendor's reply about the blk widget." }, NO_JOB)).failed).toBeUndefined();
+    expect((await a.core.todo.apply(a.ctx, "block", { task: `${ticket}: wire the blk widget`, reason: "Waiting on the vendor's reply about the blk widget." })).failed).toBeUndefined();
     const before = (await show(ticket)).issue;
-    await a.delegates.apply(a.started("blk-two", `Work ${ticket}.${phrase}`), NO_JOB);
-    await a.delegates.apply({ type: "reported", id: "blk-two", text: "The vendor has not answered." }, NO_JOB);
-    await a.delegates.apply({ type: "exited", id: "blk-two", outcome: "completed" }, NO_JOB);
+    await a.delegates.apply(a.started("blk-two", `Work ${ticket}.${phrase}`));
+    await a.delegates.apply({ type: "reported", id: "blk-two", text: "The vendor has not answered." });
+    await a.delegates.apply({ type: "exited", id: "blk-two", outcome: "completed" });
     const view = await show(ticket);
     expect((await reportsOf(ticket)).map(c => c.teammate)).toEqual(["mate-blk-two"]);
     expect(await reportsOf(parent)).toEqual([]);
     expect(view.issue).toMatchObject({ status: "open", owner: before.owner, metadata: before.metadata });
-    const text = (await a.core.todo.apply(a.ctx, "start", { task: "Lead step" }, NO_JOB)).text as string;
+    const text = (await a.core.todo.apply(a.ctx, "start", { task: "Lead step" })).text as string;
     expect(text).toContain(`blk-two finished ${ticket}`);
     await a.scout("blk-two", "A second look: still waiting.");
     expect((await reportsOf(ticket)).at(-1)!.body).toContain("A second look: still waiting.");
@@ -546,9 +537,9 @@ for (const leaveOpen of [false, true]) {
 test("a blocked-item delegate whose first run left no report reports its revived run on the item", async () => {
   const a = lead(); const parent = await a.plan(["Build the blk gadget", "Lead step"]);
   const ref = await childRef(parent, "Build the blk gadget");
-  expect((await a.core.todo.apply(a.ctx, "block", { task: "Build the blk gadget", reason: "Waiting on the vendor's reply about the blk gadget." }, NO_JOB)).failed).toBeUndefined();
-  await a.delegates.apply(a.started("blk-quiet", "Build the blk gadget"), NO_JOB);
-  await a.delegates.apply({ type: "exited", id: "blk-quiet", outcome: "completed" }, NO_JOB);
+  expect((await a.core.todo.apply(a.ctx, "block", { task: "Build the blk gadget", reason: "Waiting on the vendor's reply about the blk gadget." })).failed).toBeUndefined();
+  await a.delegates.apply(a.started("blk-quiet", "Build the blk gadget"));
+  await a.delegates.apply({ type: "exited", id: "blk-quiet", outcome: "completed" });
   await a.scout("blk-quiet", "Revived, and still waiting.");
   expect(texts(await reportsOf(ref))).toEqual(["Revived, and still waiting."]);
   expect(await reportsOf(parent)).toEqual([]);
@@ -556,7 +547,7 @@ test("a blocked-item delegate whose first run left no report reports its revived
 
 test("an item whose ticket is the plan parent is never offered as the item an untracked delegate resembles", async () => {
   const a = lead(); const parent = await a.plan(["Lead step"]);
-  const added = await a.core.todo.apply(a.ctx, "append", { items: [`${parent}: Verify the release`] }, NO_JOB);
+  const added = await a.core.todo.apply(a.ctx, "append", { items: [`${parent}: Verify the release`] });
   expect(added.failed).toBeFalsy();
   await runs(a, "pv", "Do verify the release");
   const lines = await untrackedLines(a, "Lead step");

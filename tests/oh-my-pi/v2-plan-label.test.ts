@@ -1,13 +1,12 @@
 import { expect, test } from "bun:test";
-import { eventually } from "../support/kata-fixture";
 import { v2Fixture } from "./v2-fixture";
+import { callOf } from "../support/kata-calls";
 
-// Plan tasks carry the `kata-plan` label, so `kata ready --unowned --no-label kata-plan` leaves them out of the queue.
-const { run, kata, show, labelsOf, issue, host } = v2Fixture();
+// Plan tasks carry the `kata-plan` label. The core test of the label rule is tests/core/todo-plan.test.ts; these are the omp pass-through and the labelling of tasks an earlier version made.
+const { run, show, labelsOf, host } = v2Fixture();
 const PLAN = "kata-plan";
 const children = async (parent: string) => (await show(parent)).children as { short_id: string; title: string }[];
 const taskRef = async (parent: string, title: string) => `v2test#${(await children(parent)).find(c => c.title === title)!.short_id}`;
-const ready = async (...extra: string[]) => (await kata(["ready", "--unowned", ...extra, "--json"])).issues.map((i: any) => i.title) as string[];
 
 test("every plan task carries the plan label and the parent does not", async () => {
   const app = host(); await app.event("session_start");
@@ -15,30 +14,6 @@ test("every plan task carries the plan label and the parent does not", async () 
   for (const title of ["Labelled one", "Labelled two", "Labelled three"]) expect(await labelsOf(await taskRef(parent, title))).toContain(PLAN);
   expect(await labelsOf(parent)).not.toContain(PLAN);
   expect(await labelsOf(parent)).toContain("omp-session");
-});
-
-test("plan task bodies are empty unless the caller gives one", async () => {
-  const app = host(); await app.event("session_start");
-  const parent = await app.init(["Body-linked task"]);
-  const shown = await show(parent);
-  expect(shown.children.find((child: any) => child.title === "Body-linked task").body ?? "").toBe("");
-});
-
-test("the ready queue without the plan label lists no plan task and still lists a plain issue", async () => {
-  await issue("Queue backlog issue");
-  const app = host(); await app.event("session_start");
-  await app.init(["Queue first task", "Queue plan task"]);
-  const queue = await ready("--no-label", PLAN);
-  expect(queue.some(title => title.startsWith("Queue backlog issue"))).toBe(true);
-  expect(queue).not.toContain("Queue plan task");
-  expect(await ready()).toContain("Queue plan task");
-});
-
-test("a task naming a ticket gets no plan label", async () => {
-  const ticket = await issue("Named ticket");
-  const app = host(); await app.event("session_start");
-  await app.init([`v2test#${ticket}: do the named work`, "Plain beside ticket"]);
-  expect(await labelsOf(`v2test#${ticket}`)).not.toContain(PLAN);
 });
 
 // Runs the plugin's first create that `matches` as an earlier version did, without the plan label.
@@ -62,7 +37,7 @@ async function replay(app: ReturnType<typeof host>, title: string, sibling: stri
   const again = await app.call({ op: "append", items: [title] });
   expect(again.isError, again.content?.[0]?.text).toBeUndefined();
 }
-const planAdds = (app: ReturnType<typeof host>, ref: string) => app.calls.filter(args => args[0] === "label" && args[1] === "add" && args[2] === ref && args.includes(PLAN)).length;
+const planAdds = (app: ReturnType<typeof host>, ref: string) => app.calls.filter(args => { const call = callOf(args); return call.verb === "label" && call.action === "add" && call.ref === ref && call.key === PLAN; }).length;
 
 test("an earlier version's task is adopted and gets the label once", async () => {
   const earlier = withoutLabel(args => args.includes("Legacy labelled"));
@@ -100,7 +75,7 @@ test("a failed label add leaves the adopted task in the plan and the next adopti
   const earlier = withoutLabel(args => args.includes("Unlabelled outage"));
   let failing = true;
   const before = async (args: string[], opts: { cwd: string }) => {
-    if (failing && args[0] === "label" && args[1] === "add" && args.includes(PLAN)) return { code: 1, stdout: "", stderr: "boom" };
+    if (failing && callOf(args).verb === "label" && callOf(args).action === "add" && args.includes(PLAN)) return { code: 1, stdout: "", stderr: "boom" };
     return earlier.before(args, opts);
   };
   const app = host({ before }); await app.event("session_start");
@@ -120,6 +95,5 @@ test("a task flagged for review keeps the plan label beside the review label", a
   const list = app.list();
   list[0]!.tasks[0]!.status = "completed";
   await app.edit(list);
-  await eventually(async () => (await labelsOf(ref)).includes("needs-review"), true);
   expect(await labelsOf(ref)).toEqual(expect.arrayContaining([PLAN, "needs-review"]));
 });

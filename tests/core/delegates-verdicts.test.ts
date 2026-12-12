@@ -1,9 +1,8 @@
 import { expect, test } from "bun:test";
 import { createKataCore } from "../../core/kata-core";
-import { NO_JOB } from "../../core/kata-cli";
 import { nodePlatform } from "../../core/node-host";
 import { LIMITS } from "../../core/limits";
-import { EVIDENCE, MESSAGE, memoryDelegateStore, planParent, poll, unique } from "../support/kata-fixture";
+import { EVIDENCE, MESSAGE, memoryDelegateStore, planParent, unique } from "../support/kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 import { testSettings } from "../support/core-settings";
 
@@ -11,7 +10,7 @@ import { testSettings } from "../support/core-settings";
 const { kata, run, binary, cwd, fault, lead, issue, childRef, qref, show } = delegatesFixture();
 
 const text = (result: any): string => result.text;
-const step = (a: ReturnType<typeof lead>, task: string) => a.core.todo.apply(a.ctx, "start", { task }, NO_JOB);
+const step = (a: ReturnType<typeof lead>, task: string) => a.core.todo.apply(a.ctx, "start", { task });
 // The handle that names a comment from another issue: the issue it is on and the suffix Kata gave it.
 const handleOf = (ref: string, comment: { handle: string }) => `${ref.split("#")[1]}:${comment.handle.replace(/^c:/, "")}`;
 // The comment as Kata's `show` carries it: `kata comment` answers without the handle Kata gave it.
@@ -28,7 +27,7 @@ async function answer(kind: "refute" | "confirm" | "supersede" | "reply", target
 async function started(name: string, title: string) {
 	const a = lead(); const parent = await a.plan([title, "Lead step"]);
 	const ref = await childRef(parent, title);
-	await a.delegates.apply(a.started(name, title), NO_JOB);
+	await a.delegates.apply(a.started(name, title));
 	const finding = await withHandle(ref, (await kata(["comment", ref, "-m", `finding of ${name}`, "--teammate", `mate-${name}`, "--json"])).comment);
 	return { a, ref, finding, handle: handleOf(ref, finding) };
 }
@@ -119,18 +118,16 @@ test("a verdict read while the plan is session-local stays queued and shows in t
 	const a = lead();
 	// Kata is down when the plan starts, so it is local.
 	fault.unreachable = () => true;
-	expect(text(await a.core.todo.apply(a.ctx, "init", { items: ["Offline step"] }, NO_JOB))).toContain("Session-local plan");
+	expect(text(await a.core.todo.apply(a.ctx, "init", { items: ["Offline step"] }))).toContain("Session-local plan");
 	fault.unreachable = undefined;
-	await a.delegates.apply(a.started("builder-local", `Work ${ref}: write the thing`), NO_JOB);
+	await a.delegates.apply(a.started("builder-local", `Work ${ref}: write the thing`));
 	const finding = await withHandle(ref, (await kata(["comment", ref, "-m", "finding of builder-local", "--teammate", "mate-builder-local", "--json"])).comment);
 	await answer("refute", handleOf(ref, finding), "mate-verifier");
 	// Kata is back and the read runs before the next todo call replays the plan.
 	fault.skew = LIMITS.inboxPollMs * 2;
 	a.core.tools.inbox(a.ctx);
-	// Each result takes the queue once, so the polled results are kept until the read has landed.
-	let seen = "";
-	await poll(async () => seen += text(await step(a, "Offline step")), all => all.includes("refuted builder-local's comment"), 8000);
-	expect(seen).toContain("refuted builder-local's comment");
+	await a.core.tools.idle(8000);
+	expect(text(await step(a, "Offline step"))).toContain("refuted builder-local's comment");
 });
 
 test("a lead resumed later takes the verdicts from the cursor it saved, and a fork reads none", async () => {
@@ -186,9 +183,9 @@ async function liveRefute(deliver: (text: string) => void | Promise<unknown>, ad
 		lines.push(JSON.stringify({ event_id: 10_000_000, type: "issue.commented", project_name: "p", issue_short_id: "vrfy", actor: "lead-actor", payload: { reply_to_uid: o.resume.finding.uid, reply_kind: "refute", comment_uid: o.resume.reply.uid } })); wake?.();
 		return { core, ctx, id, lines, spawned, reply: o.resume.reply, finding: o.resume.finding, entries, store };
 	}
-	const init = await core.todo.apply(ctx, "init", { items: ["Build the live widget", "Lead step"] }, NO_JOB);
+	const init = await core.todo.apply(ctx, "init", { items: ["Build the live widget", "Lead step"] });
 	const ref = qref({ short_id: (await childRef(planParent(init), "Build the live widget")).split("#")[1]! });
-	await core.delegates.apply({ type: "started", id: "live-builder", sessionId: "live-builder", leadSessionId: id, leadTeammate: "live-lead", teammate: "mate-live-builder", text: "Build the live widget" }, NO_JOB);
+	await core.delegates.apply({ type: "started", id: "live-builder", sessionId: "live-builder", leadSessionId: id, leadTeammate: "live-lead", teammate: "mate-live-builder", text: "Build the live widget" });
 	const finding = await withHandle(ref, (await kata(["comment", ref, "-m", "live finding", "--teammate", "mate-live-builder", "--json"])).comment);
 	const { reply } = await answer("refute", handleOf(ref, finding), "mate-verifier");
 	o.beforeLine?.();
@@ -196,10 +193,12 @@ async function liveRefute(deliver: (text: string) => void | Promise<unknown>, ad
 	return { core, ctx, id, lines, spawned, reply, finding, entries, store };
 }
 
-// The verdict read before a result is bounded, so on a loaded machine the verdict can ride a later result: start the step, then view until it shows.
+// The verdict read before a result is bounded, so on a loaded machine the verdict can ride a later result: start the step, wait for the read, then view.
 async function resultsUntil(core: any, ctx: any, wanted: string): Promise<string> {
-	let seen = text(await core.todo.apply(ctx, "start", { task: "Lead step" }, NO_JOB));
-	return seen.includes(wanted) ? seen : poll(async () => (seen += text(await core.todo.apply(ctx, "view", {}, NO_JOB))), s => s.includes(wanted), 4000);
+	const started = text(await core.todo.apply(ctx, "start", { task: "Lead step" }));
+	if (started.includes(wanted)) return started;
+	await core.tools.idle(4000);
+	return started + text(await core.todo.apply(ctx, "view", {}));
 }
 
 test("while a live follower runs, a reply seen on its stream is delivered to the host at once and not queued for the todo result", async () => {
@@ -207,7 +206,7 @@ test("while a live follower runs, a reply seen on its stream is delivered to the
 	const { core, ctx } = await liveRefute(delivered.take);
 	await delivered.reached(1);
 	expect(delivered.texts[0]).toContain("refuted live-builder's comment");
-	const result = text(await core.todo.apply(ctx, "start", { task: "Lead step" }, NO_JOB));
+	const result = text(await core.todo.apply(ctx, "start", { task: "Lead step" }));
 	expect(result).not.toContain("refuted");
 	await core.session.shutdown(ctx);
 });
@@ -226,7 +225,7 @@ test("a verdict delivered live is saved as told: a resumed lead that reads it ag
 	const delivered = deliveries();
 	const first = await liveRefute(delivered.take);
 	await delivered.reached(1);
-	await text(await first.core.todo.apply(first.ctx, "start", { task: "Lead step" }, NO_JOB));
+	await text(await first.core.todo.apply(first.ctx, "start", { task: "Lead step" }));
 	await first.core.session.shutdown(first.ctx);
 	// The resumed lead's saved cursor lies before the reply, as when an unreadable reply held it back.
 	const entries = withSnapshot(first.entries, data => { data.verdicts = 0; });
@@ -235,7 +234,7 @@ test("a verdict delivered live is saved as told: a resumed lead that reads it ag
 	const resumed = await liveRefute(again.take, "lead-actor/live-lead", { beforeLine: () => { fault.failing = args => { if (args[0] === "events") reread.resolve(); return false; }; }, resume: { entries, store: first.store, id: first.id, finding: first.finding, reply: first.reply } });
 	// The reply line made the resumed lead read the events again; a todo call queues behind that read, so only then does an empty delivery mean the told mark held.
 	await reread.promise;
-	await resumed.core.todo.apply(resumed.ctx, "view", {}, NO_JOB);
+	await resumed.core.todo.apply(resumed.ctx, "view", {});
 	expect(again.texts).toEqual([]);
 	fault.failing = undefined;
 	await resumed.core.session.shutdown(resumed.ctx);
@@ -273,9 +272,9 @@ test("a verdict on a delegate's ticket in another project reaches the lead, thou
 	await kata(["projects", "create", other, "--json"]);
 	const ticket = (await kata(["create", "Other project ticket", "--project", other, "--json"])).issue.short_id, ref = `${other}#${ticket}`;
 	const a = lead(); await a.plan(["Own step", "Lead step"]);
-	const [reserved] = await a.delegates.check([`Work ${ref}: write the thing`], "cross-call", undefined, NO_JOB);
+	const [reserved] = await a.delegates.check([`Work ${ref}: write the thing`], "cross-call", undefined);
 	expect(reserved?.ref).toBe(ref);
-	await a.delegates.apply(a.started("cross-builder", `Work ${ref}`, { call: "cross-call" }), NO_JOB);
+	await a.delegates.apply(a.started("cross-builder", `Work ${ref}`, { call: "cross-call" }));
 	const finding = await withHandle(ref, (await kata(["comment", ref, "-m", "finding of cross-builder", "--teammate", "mate-cross-builder", "--json"])).comment);
 	const verifier = `${other}#${(await kata(["create", "Verify across projects", "--project", other, "--json"])).issue.short_id}`;
 	await kata(["comment", verifier, "--refute", handleOf(ref, finding), "-m", "x".repeat(60), "--teammate", "mate-verifier", "--json"]);
@@ -287,16 +286,14 @@ test("a lead bound by KATA_REF to a parent in another project gets verdicts on i
 	await kata(["projects", "create", other, "--json"]);
 	const parent = `${other}#${(await kata(["create", "Other project epic", "--project", other, "--json"])).issue.short_id}`;
 	process.env.KATA_REF = parent;
-	try {
-		const a = lead(); await a.plan(["Parented step", "Lead step"]);
-		const child = (await show(parent)).children.find((c: any) => c.title === "Parented step");
-		const ref = `${other}#${child.short_id}`;
-		await a.delegates.apply(a.started("ref-builder", "Parented step"), NO_JOB);
-		const finding = await withHandle(ref, (await kata(["comment", ref, "-m", "finding of ref-builder", "--teammate", "mate-ref-builder", "--json"])).comment);
-		const verifier = `${other}#${(await kata(["create", "Verify under the parent", "--project", other, "--json"])).issue.short_id}`;
-		await kata(["comment", verifier, "--refute", handleOf(ref, finding), "-m", "x".repeat(60), "--teammate", "mate-verifier", "--json"]);
-		expect(text(await step(a, "Lead step"))).toContain("refuted ref-builder's comment");
-	} finally { delete process.env.KATA_REF; }
+	const a = lead(); await a.plan(["Parented step", "Lead step"]);
+	const child = (await show(parent)).children.find((c: any) => c.title === "Parented step");
+	const ref = `${other}#${child.short_id}`;
+	await a.delegates.apply(a.started("ref-builder", "Parented step"));
+	const finding = await withHandle(ref, (await kata(["comment", ref, "-m", "finding of ref-builder", "--teammate", "mate-ref-builder", "--json"])).comment);
+	const verifier = `${other}#${(await kata(["create", "Verify under the parent", "--project", other, "--json"])).issue.short_id}`;
+	await kata(["comment", verifier, "--refute", handleOf(ref, finding), "-m", "x".repeat(60), "--teammate", "mate-verifier", "--json"]);
+	expect(text(await step(a, "Lead step"))).toContain("refuted ref-builder's comment");
 });
 
 test("a lead rebound to the same session keeps its verdict cursor, so a verdict that comes later still arrives", async () => {

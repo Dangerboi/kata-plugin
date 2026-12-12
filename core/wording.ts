@@ -630,6 +630,11 @@ export const earlierChangesLine = "Earlier changes of this call may have been ap
 
 // A whole list (OpenCode's `todowrite`, dsh's `todo_write`) refused against the Kata plan.
 export const listRefusal = (problems: readonly string[], tail: string) => ["Refused: this list disagrees with the Kata plan. Nothing was changed.", ...problems.map(p => `- ${p}`), tail].join("\n");
+// What a list's start says when the item stays pending: its ticket is held by the host's agent (`agent`: its name for one), or was and awaits the lead's review.
+export const listStays = (agent: string) => ({
+	held: (task: string, held: { ref: string; delegate: string }) => `"${task}" stays pending: its ticket ${held.ref} is held by your ${agent} ${held.delegate}. Once the ${agent} lets go, send the item pending, then in_progress, to start it.`,
+	unstarted: (task: string) => `"${task}" stays pending: its ticket was held by your ${agent}, and the hand-back is for you to review. Send the item pending, then in_progress, to start it.`,
+});
 export const listPlanTail = (plan: string) => `The current Kata plan is below. Send it again with your changes applied on top:\n${plan}`;
 export const LIST_BLANK_ITEM = "an item has blank content";
 export const listRepeatedItem = (content: string) => `"${content}" appears more than once`;

@@ -3,7 +3,7 @@
 import { registerSmokeProvider } from "./smoke-provider";
 
 // The model the provider registers (`<provider>/<model>`) and the pi flags every run of it takes; the smoke and its driver build their command lines from these.
-export const ATTENTION_PROVIDER = "probe", ATTENTION_MODEL = "dummy";
+const ATTENTION_PROVIDER = "probe", ATTENTION_MODEL = "dummy";
 export const ATTENTION_MODEL_ID = `${ATTENTION_PROVIDER}/${ATTENTION_MODEL}`;
 // The environment variables the smoke hands its driver and the host processes (`ATTENTION_ENV.providerFile` holds the path of the provider wrapper, not `ATTENTION_PROVIDER`'s id).
 export const ATTENTION_ENV = {

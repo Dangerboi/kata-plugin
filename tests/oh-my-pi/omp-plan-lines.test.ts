@@ -4,7 +4,7 @@ import { LIMITS } from "../../plugins/oh-my-pi/core/limits";
 import { shortened } from "../support/kata-fixture";
 
 // The Kata lines an omp todo result carries for the refs it created and for a ticket item Kata cannot track, and the refs the stop reminder gets.
-const { host, issue, kata } = v2Fixture();
+const { host, issue, kata, childRef } = v2Fixture();
 const quick = (body: () => Promise<void>) => shortened(LIMITS, "todoApplyMs", 1500, body);
 const textOf = (result: { content: { text: string }[] }) => result.content.map(c => c.text).join("\n");
 const reminderBlock = (id: string, ...todos: [string, string][]) => ({ type: "event", id, event: { type: "todo_reminder", todos: todos.map(([content, status]) => ({ content, status })), attempt: 1, maxAttempts: 3 } });
@@ -42,7 +42,6 @@ test("a first list whose ticket items are all refused still starts the plan with
   const ghost = "v2test#zzzzzz";
   const first = textOf(await app.call({ op: "init", items: [`${ghost}: second`, "Plain first", "Plain second"] }));
   expect(first).toContain(`Kata: item "${ghost}: second" is not tracked`);
-  await app.settled();
   const titles = (await kata(["list", "--project", "v2test", "--status", "all", "--limit", "200", "--json"])).issues.map((i: any) => i.title);
   expect(titles).toEqual(expect.arrayContaining(["Plain first", "Plain second"]));
   await app.event("session_shutdown");
@@ -55,7 +54,6 @@ test("a first list of only ticket items starts the plan with the ones Kata can t
   expect(first).toContain(`Kata: item "${ghost}: a" is not tracked`);
   expect(first).toContain(`${real}: b`);
   expect(first.match(/is not tracked/g)).toHaveLength(1);
-  await app.settled();
   // The plan started with the ticket Kata can track: the next prompt's plan section holds it and not the other.
   const sent = (await app.event("before_agent_start", { systemPrompt: ["base"] }))?.message?.content ?? "";
   expect(sent).toContain(real);
@@ -111,8 +109,7 @@ test("the stop reminder is followed by a steered hidden message with the ref of 
   const app = host({ sendMessage: (...args: unknown[]) => sent.push(args) }); await app.event("session_start"); await app.contractReady;
   const ticket = `v2test#${await issue("Reminder ticket")}`;
   const parent = await app.init(["Patch parser", "Ship it", "Closed outside", `${ticket}: ticket step`]);
-  const refOf = async (title: string) => `${parent.split("#")[0]}#${(await kata(["show", parent, "--json"])).children.find((c: any) => c.title === title).short_id}`;
-  const [patch, outside] = [await refOf("Patch parser"), await refOf("Closed outside")];
+  const [patch, outside] = [await childRef(parent, "Patch parser"), await childRef(parent, "Closed outside")];
   // Closed from the shell, with the plan's memory unaware: the reminder reads Kata first, so it does not list the task.
   await kata(["close", outside, "--done", "--message", "Closed in the shell before the reminder fired, with its evidence.", "--test", "setup", "--json"]);
   const todos: [string, string][] = [["Patch parser", "in_progress"], ["Ship it", "completed"], ["Closed outside", "pending"], [`${ticket}: ticket step`, "pending"]];

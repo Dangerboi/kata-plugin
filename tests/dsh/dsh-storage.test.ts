@@ -7,7 +7,7 @@ import { openLeadStore } from "../../plugins/dsh/src/host";
 
 // A storage facility over a map, parsing every record the way dsh does when it opens a domain. The `per-record` JSON backend hands
 // `parse` only the records it can read as documents of an accepted version: a file that is not valid JSON, or carries another version
-// stamp, reads as absent and never appears here (the test after this one runs the real backend).
+// stamp, reads as absent and never appears here.
 const facility = (records: Map<string, unknown>) => ({
 	async open(spec: any) {
 		for (const raw of records.values()) spec.tables.leads.valueSchema.parse(raw);

@@ -99,7 +99,6 @@ interface Shared {
 
 export interface OpenCodeInstance {
 	readonly ctx: any;
-	readonly shared: Shared;
 	/** Every text posted with `ctx.session.synthetic`, in order, across commands. */
 	readonly posted: string[];
 	readonly sessions: Map<string, FakeSession>;
@@ -127,6 +126,8 @@ export interface OpenCodeInstance {
 	rpc(id: string, method: string, input: unknown, options?: { location?: { directory: string }; signal?: AbortSignal }): Promise<unknown>;
 	/** Pushes one event to every matching `ctx.event.subscribe` stream and lets consumers run. `created`: when OpenCode made the event; default now. */
 	emit(type: string, data?: Record<string, unknown>, created?: number): Promise<void>;
+	/** Settles once the events emitted so far are handled and the work they started in each lead's core has finished. */
+	idle(): Promise<void>;
 	/** Runs the plugin's cleanup, ends event streams and drops its hooks and tools. Idempotent. */
 	shutdown(): Promise<void>;
 	/** A server restart: shuts this instance down, then runs `setup` again on the same storage and sessions. */
@@ -187,11 +188,7 @@ const normalizeContent = (value: unknown, output?: unknown): { type: string; tex
 // plugin/src/promise/adapter.ts `toolError`
 const toolError = (error: any) => ({ message: error instanceof Error ? error.message : String(error), error });
 
-const tick = () => {
-	const { promise, resolve } = Promise.withResolvers<void>();
-	setImmediate(resolve);
-	return promise;
-};
+const IDLE_MS = 10_000;
 
 const unsupported = (name: string) => {
 	throw new Error(`fake OpenCode host does not provide ctx.${name}`);
@@ -209,7 +206,7 @@ async function start(options: OpenCodeHostOptions, shared: Shared): Promise<Open
 	const allPosted: string[] = [];
 	const rpcs = new Map<string, RpcHandlers>();
 	const gets: string[] = [];
-	let stopped = false, cleanup: ((() => Promise<void> | void) & { eventsHandled?(): Promise<void> }) | undefined;
+	let stopped = false, cleanup: ((() => Promise<void> | void) & { eventsHandled?(): Promise<void>; idle?(ms: number): Promise<void> }) | undefined;
 
 	// Tool.Service state. Deviation: a transform runs once, when the plugin registers it; OpenCode replays transforms on
 	// reload and config changes, which no test can observe through a registry keyed by name.
@@ -420,7 +417,6 @@ async function start(options: OpenCodeHostOptions, shared: Shared): Promise<Open
 
 	const self: OpenCodeInstance = {
 		ctx: guarded,
-		shared,
 		posted: allPosted,
 		async rpc(id, method, input, rpcOptions = {}) {
 			const handler = rpcs.get(id)?.[method];
@@ -495,8 +491,9 @@ async function start(options: OpenCodeHostOptions, shared: Shared): Promise<Open
 			const outcome = await Promise.race([handled, timer.promise]);
 			clearTimeout(handle);
 			if (outcome === stuck) throw new Error(`fake OpenCode host: the plugin did not finish handling ${type} within 10 s`);
-			await tick();
+			await cleanup?.idle?.(IDLE_MS);
 		},
+		async idle() { await cleanup?.idle?.(IDLE_MS); },
 		async shutdown() {
 			if (stopped) return;
 			stopped = true;

@@ -82,6 +82,8 @@ interface SeamRegistry {
 	// Queues an event behind the earlier events of its session and returns at once. An event that names no session is dropped.
 	dispatchEvent(event: HostEvent): void;
 	eventsHandled(): Promise<void>;
+	// Settles once the events dispatched so far are handled, then waits at most `ms` for each lead's core to finish the work it queued.
+	idle(ms: number): Promise<void>;
 	// Starts, in the background, the work an earlier instance left: binds every lead of this location with saved closes or delegates
 	// waiting, and ends the saved sessions OpenCode no longer holds. Never waits for Kata; errors go to the debug file.
 	resumeSaved(): void;
@@ -229,6 +231,10 @@ export function createSeam(ctx: HostContext, settings: HostSettings): SeamRegist
 		},
 		async eventsHandled() {
 			while (queues.size) await Promise.all(queues.values());
+		},
+		async idle(ms) {
+			await registry.eventsHandled();
+			await Promise.all([...leads.values()].map(lead => lead.core.tools.idle(ms)));
 		},
 		resumeSaved() {
 			resuming = (async () => {

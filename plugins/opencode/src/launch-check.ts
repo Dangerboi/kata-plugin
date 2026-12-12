@@ -1,11 +1,11 @@
 import { readAgentHook } from "../core/agent-hook";
-import { createKata, isKataCode, isUnusable, NO_JOB, outageKindOf } from "../core/kata-cli";
+import { createKata, isKataCode, NO_JOB } from "../core/kata-cli";
 import { LIMITS } from "../core/limits";
 import { nodePlatform } from "../core/node-host";
 import { messageOf } from "../core/platform";
 import { executableSettingOf, type HostSettings } from "../core/settings";
 import { createKataExec } from "./spawn";
-import { startupProblemText, type StartupProblem } from "../core/session-status";
+import { startupProblemOfError, startupProblemText, type StartupProblem } from "../core/session-status";
 import { installFailed, type CheckAnswer, type InstallAnswer } from "./tui-rpc";
 
 // An install writes the user's OpenCode configuration and may meet a cold Kata: `agentHookMs` is a read's limit, too short for it.
@@ -28,19 +28,13 @@ export function launchChecker(settings: HostSettings, debug: (error: unknown) =>
 	const withoutPointer = (problem: StartupProblem) => startupProblemText(problem, setting);
 
 	return {
-		// The first problem, in the order of the startup notice: Kata cannot run, its version is refused, its daemon is unreachable, then its hook is missing.
+		// The first problem, in the order of the startup notice: Kata cannot run or its daemon is unreachable, its version is refused, then its hook is missing.
 		async check(directory: string): Promise<CheckAnswer> {
 			// A cold daemon takes longer than a hook read: this probe has the budget the startup notice gives it.
 			try { await kata.run(NO_JOB, ["list", "--limit", "1"], directory, { timeout: LIMITS.probeMs }); }
 			catch (error) {
-				if (isUnusable(error)) {
-					const kind = outageKindOf(error);
-					return { problem: kind === "notRun" ? "run" : "daemon", text: withoutPointer({ kind, detail: messageOf(error) }) };
-				}
-				if (isKataCode(error, "unsupported_version")) {
-					const { version, meets } = kata.release() ?? {};
-					return { problem: "version", text: withoutPointer({ kind: meets === false ? "below" : "unproven", version }) };
-				}
+				const found = startupProblemOfError(error, kata.release());
+				if (found) return { problem: found.kind === "notRun" ? "run" : found.kind === "unreachable" ? "daemon" : "version", text: withoutPointer(found) };
 				// A folder with no Kata project is not a launch problem, and neither is any other failure of this probe.
 				if (!isKataCode(error, "project_not_initialized")) debug(error);
 			}

@@ -15,7 +15,7 @@ const flag = (text: string) => /^\s*(true|false)\b/.exec(text)?.[1];
 // the table form, the dotted form (`tools.update_plan.enabled`, or `update_plan.enabled` inside `[tools]`) and the inline form
 // (`update_plan = { enabled = true }`) are read. Another place that names update_plan (a profile) leaves a "no" as "unknown", since the profile may turn it on.
 export type Setting = "true" | "false" | "unknown" | "unset";
-export function scanSetting(text: string): Setting {
+function scanSetting(text: string): Setting {
   let table = "", found: boolean | undefined, elsewhere = false;
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
@@ -106,7 +106,7 @@ async function repositoryRoot(cwd: string): Promise<string | undefined> {
 
 // What the user's config says of each project, by the path as written: `[projects."<path>"]` with `trust_level` (also the dotted and inline spellings). A later entry for
 // the same path replaces an earlier one. Only the exact path counts.
-export function projectTrust(text: string): Map<string, string> {
+function projectTrust(text: string): Map<string, string> {
   const level = new Map<string, string>();
   const quoted = '(?:"([^"]+)"|\'([^\']+)\')';
   let table: string | undefined, inProjects = false;

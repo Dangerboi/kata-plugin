@@ -304,8 +304,8 @@ export interface Delegates {
 	agent(id: string): AgentView | undefined;
 	// The agent running in a host context (the lead has none).
 	agentOf(ctx: any): AgentView | undefined;
-	// The agent's teammate: its record's, else the one `start` gives it (salted by `lead`, default this session, and by `name` when the spawn is named), so a call routed before its record exists goes under the same teammate. A caller that does not know the name of an agent that will start under one gets the unnamed teammate.
-	teammateOf(id: string, lead?: string, name?: string): string;
+	// The agent's teammate: its record's, else the one `start` gives it (salted by `lead`, default this session), so a call routed before its record exists goes under the same teammate. An agent that will start under a name gets that name's teammate only once its record exists.
+	teammateOf(id: string, lead?: string): string;
 	// Every reservation is free again: the lead's turn is over.
 	releaseAll(): void;
 	// The calls whose reservations stand, for a host that saves them (each of its processes starts with none): what `restorePending` takes back.
@@ -356,8 +356,7 @@ export interface AgentView {
 
 export const spawnText = ({ prompt, description, name }: { prompt?: string; description?: string; name?: string }) => [prompt, description, name].filter(Boolean).join("\n");
 
-// Kata takes a comment of up to 1 MiB per request (its HTTP default), and JSON spends at most 6 bytes on one UTF-16 unit, so 160,000 characters always fit; a longer report is cut rather than refused and lost.
-const REPORT_LIMIT = 160_000;
+const REPORT_LIMIT = LIMITS.reportChars;
 // A report up to this length goes on the command line, which Windows caps at 32,767 characters: a kata the host leaves behind when it
 // exits still posts it whole. A longer one goes on stdin, where a host that exits before Kata has read it all leaves it cut short.
 const ARGV_REPORT_MAX = 8_000;
@@ -1478,7 +1477,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		used,
 		agent: id => { const r = env.store.get(id); return r && viewOf(r); },
 		agentOf: ctx => { const r = env.store.of(ctx); return r && viewOf(r); },
-		teammateOf: (id, lead = env.sessionId(), name) => env.store.get(id)?.teammate ?? teammateFor(id, lead, name),
+		teammateOf: (id, lead = env.sessionId()) => env.store.get(id)?.teammate ?? teammateFor(id, lead),
 		releaseAll() { reservations.clear(); checks.clear(); pendingCalls.clear(); unreplayed.clear(); },
 		async exit(id, { outcome, report, turn, synthetic, waiting, reason }, within = NO_JOB) {
 			if (report?.trim()) await apply({ type: "reported", id, text: report, ...(turn ? { turn } : {}), ...(synthetic ? { synthetic } : {}) }, within);

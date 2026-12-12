@@ -1,4 +1,5 @@
 import type { PlanView } from "../core/core-api";
+import { LIMITS } from "../core/limits";
 import type { EngineInterface, KataPlan, KataTodoCard } from "claude-code";
 
 // The plugin's name in `$.state` is also written in .claude-plugin/plugin.json (`name`) and types/index.d.ts (the `PluginState`
@@ -12,8 +13,6 @@ const cardIds = { plugin: "kata-cc", key: "cardIds" } as const;
 type Agree<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 const planViewsAgree: Agree<KataPlan, PlanView> = true;
 void planViewsAgree;
-
-const KEPT_CARDS = 40;
 
 export function planOf($: EngineInterface) {
 	return $.state.get(plan);
@@ -59,6 +58,6 @@ async function write($: EngineInterface, id: string, text: string, { notice, ...
 	const card: KataTodoCard = { text, ...(notice ? { notice } : {}), ...(plan.phases?.some(p => p.tasks.length) ? { view: plan as PlanView } : {}) };
 	await $.state.set({ ...cards, id }, card);
 	const ids = [...((await $.state.get(cardIds)).value ?? []).filter(known => known !== id), id];
-	for (const old of ids.splice(0, Math.max(0, ids.length - KEPT_CARDS))) await $.state.set({ ...cards, id: old }, null);
+	for (const old of ids.splice(0, Math.max(0, ids.length - LIMITS.cardsKept))) await $.state.set({ ...cards, id: old }, null);
 	await $.state.set(cardIds, ids);
 }

@@ -50,6 +50,8 @@ export interface SessionInbox {
 	derivedFor(forSid?: string): string | undefined;
 	// Resolves once a derive in flight has ended (at most the `whoami` wait).
 	ready(): Promise<void>;
+	// Settles once every contract fetch, inbox read and derive started so far has ended, whatever a caller's wait gave up on.
+	idle(): Promise<void>;
 	// The session `id` starts: the previous one's address and reads go, the live follower starts at its address, and `bind` (queued here, as the session's bind) runs with
 	// `starting` naming `id` until it ends. `prefetch` runs once the previous session's state is gone, before the follower exists. Returns what `bind` returns.
 	begin<T>(ctx: HostContext, id: string | undefined, run: { prefetch(): void; bind(): Promise<T> }): Promise<T>;
@@ -469,6 +471,7 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 			if (inbox !== undefined) marks.delivered = inbox;
 			return marks.delivered;
 		},
+		idle: async () => { await Promise.all([derivePending, ...[...leadReads.values(), ...delegateReads.values()].flatMap(entry => [entry.pending, entry.inboxPending])]); },
 		ready: () => derivePending ? bounded(derivePending, LIMITS.whoamiMs + LIMITS.boundMs).then(() => undefined) : Promise.resolve(),
 		begin(ctx, id, { prefetch, bind }) {
 			// The previous session's address must not be read while the new one binds (the prefetch, a delegate's core, a hand-back).

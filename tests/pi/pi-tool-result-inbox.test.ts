@@ -13,10 +13,10 @@ test("pi child receives its own inbox on a tool result", async () => {
   const child = await pi.host(); await child.event("session_start", { reason: "startup" });
   const prompt: any = { prompt: "Pi result child", systemPromptOptions: { sections: {} } };
   await child.event("before_agent_start", prompt);
-  const record = child.entries.filter((e: any) => e.customType === "io.kata.pi.delegate").at(-1)?.data;
-  expect(record?.teammate).toBeTruthy();
+  const teammate = process.env.KATA_TEAMMATE;
+  expect(prompt.systemPromptOptions.sections.kata_binding).toContain(`Your Kata inbox is pi-builder/${teammate};`);
   const ref = await pi.issue("Pi result request");
-  await pi.kata(["notify", ref, "--to", `pi-builder/${record.teammate}`, "--message", "pi-mid-run-96", "--json"]);
+  await pi.kata(["notify", ref, "--to", `pi-builder/${teammate}`, "--message", "pi-mid-run-96", "--json"]);
   let delivered: any;
   await eventually(async () => {
     delivered = await child.event("tool_result", { toolName: "read", content: [{ type: "text", text: "original" }], isError: false });
@@ -24,7 +24,7 @@ test("pi child receives its own inbox on a tool result", async () => {
   }, true);
   expect(delivered.content[0].text).toBe("original");
   expect(delivered.content[1].text).toContain("<kata_inbox>");
-  await pi.kata(["notify", ref, "--to", `pi-builder/${record.teammate}`, "--clear", "--json"]);
+  await pi.kata(["notify", ref, "--to", `pi-builder/${teammate}`, "--clear", "--json"]);
   let cleared: any;
   await eventually(async () => {
     cleared = await child.event("tool_result", { toolName: "read", content: [{ type: "text", text: "original" }], isError: false });
@@ -79,18 +79,19 @@ test("a child that fell back to main mode reads none of the lead's inbox: not pe
   app.ctx.ui.notify = (text: string) => notices.push(String(text));
   await app.commands.get("kata").handler("inbox", app.ctx);
   expect(notices.join("\n")).not.toContain("for-the-lead-5520");
-  for (let i = 0; i < 6; i++) {
-    expect(await app.event("tool_result", { toolName: "read", content: [{ type: "text", text: "original" }], isError: false })).toBeUndefined();
-    }
+  const reads = (host: any) => host.calls.filter((a: string[]) => a[0] === "inbox").length;
+  const readsBefore = reads(app);
+  for (let i = 0; i < 6; i++) await app.event("tool_result", { toolName: "read", content: [{ type: "text", text: "original" }], isError: false });
+  expect(reads(app)).toBe(readsBefore);
 
   // /new, /resume or /fork rebuild the extension in this process.
   const next = await pi.host();
   await next.event("session_start", { reason: "new" });
   const after: any = {};
   await next.event("before_agent_start", { prompt: "work", systemPromptOptions: { sections: after } });
-  for (let i = 0; i < 4; i++) {
-    expect(await next.event("tool_result", { toolName: "read", content: [{ type: "text", text: "original" }], isError: false })).toBeUndefined();
-    }
+  const nextBefore = reads(next);
+  for (let i = 0; i < 4; i++) await next.event("tool_result", { toolName: "read", content: [{ type: "text", text: "original" }], isError: false });
+  expect(reads(next)).toBe(nextBefore);
   expect(JSON.stringify(after)).not.toContain("for-the-lead-5520");
   expect(next.messages).toEqual([]);
   expect(inboxChildren(pi.cwd)).toHaveLength(0);

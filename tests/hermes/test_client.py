@@ -34,10 +34,6 @@ class ClientTest(unittest.TestCase):
         sent = {request["type"]: request["wait"] for request in requests(self.log)}
         self.assertEqual(sent, {"hello": client.HELLO_TIMEOUT, "a": 7, "b": None, "c": 5})
 
-    def test_echo_replies_by_id(self):
-        s = self.sidecar("echo")
-        self.assertEqual(s.call("x", {"reply": {"context": "hi"}}, EXTRA, 5), {"context": "hi"})
-
     def test_requests_sent_while_it_starts_reach_it_after_its_hello(self):
         s = self.sidecar("echo")
         answers = {}

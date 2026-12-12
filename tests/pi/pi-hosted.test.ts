@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import { LIMITS } from "../../core/limits";
 import { holdKata } from "../support/kata-fixture";
 import { piFixture } from "./pi-fixture";
+import { OMP_KEYS } from "../support/host-keys";
 
 // The pi todo tool against a real Kata: hosted reads and refreshes, view results, explicit parents and project errors, the stop reminder during a pending refresh, blank evidence and the TTL an explicit parent loses.
 const { outside, kata, show, issue, expiry, unique, host, evidence, message } = piFixture();
@@ -201,7 +202,7 @@ test("the plan widget follows a delegate closing its item, without a todo call b
   const app = await host();
   const parent = await app.init(["Left to a delegate", "Lead work"]);
   const held = (await show(parent)).children.find((c: any) => c.title === "Left to a delegate");
-  await kata(["meta", "set", held.short_id, "omp.subagent_id", `omp-${held.short_id}`, "--json"]);
+  await kata(["meta", "set", held.short_id, OMP_KEYS.subagent, `omp-${held.short_id}`, "--json"]);
   await kata(["meta", "set", held.short_id, "teammate", `omp-worker-${held.short_id}`, "--json"]);
   await app.call({ op: "view" });
   expect(app.widgets.at(-1)[1]?.join(" ")).toContain("0/2 done");
@@ -217,7 +218,7 @@ test("a failed per-prompt plan read leaves the widget on the last good plan", as
     ? { code: 1, stdout: "", stderr: "hosted service unavailable" } : undefined });
   const parent = await app.init(["Left to a delegate", "Lead work"]);
   const held = (await show(parent)).children.find((c: any) => c.title === "Left to a delegate");
-  await kata(["meta", "set", held.short_id, "omp.subagent_id", `omp-${held.short_id}`, "--json"]);
+  await kata(["meta", "set", held.short_id, OMP_KEYS.subagent, `omp-${held.short_id}`, "--json"]);
   await kata(["meta", "set", held.short_id, "teammate", `omp-worker-${held.short_id}`, "--json"]);
   await app.call({ op: "view" });
   const good = app.widgets.at(-1)[1]?.join(" ");
@@ -231,7 +232,7 @@ test("a widget redraw that throws does not fail the per-prompt plan read", async
   const app = await host();
   const parent = await app.init(["Left to a delegate", "Lead work"]);
   const held = (await show(parent)).children.find((c: any) => c.title === "Left to a delegate");
-  await kata(["meta", "set", held.short_id, "omp.subagent_id", `omp-${held.short_id}`, "--json"]);
+  await kata(["meta", "set", held.short_id, OMP_KEYS.subagent, `omp-${held.short_id}`, "--json"]);
   await kata(["meta", "set", held.short_id, "teammate", `omp-worker-${held.short_id}`, "--json"]);
   await app.call({ op: "view" });
   await kata(["close", held.short_id, "--done", "--message", message, "--test", "external verifier", "--teammate", `omp-worker-${held.short_id}`, "--json"]);

@@ -1,8 +1,9 @@
 import type { ToolEditor } from "./host-api";
 import { diffTodoList, LIST_STATUSES, listOf, planTail, type ListItem, type ListOp } from "../core/list-diff";
 import { applyList, planOf } from "../core/list-apply";
-import { RULES } from "../core/wording";
+import { listStays, RULES } from "../core/wording";
 import { PROOF_MIN } from "../core/model";
+import { schemaProblem, type Shape } from "../core/todo-tool";
 import type { Planner } from "../core/plan-lead";
 import type { Seam } from "./seam";
 import { WORDING } from "./host-wording";
@@ -10,9 +11,7 @@ import { WORDING } from "./host-wording";
 // What an item with an open PR does, in the words of the tool's description and of its `evidence` parameter.
 const OPEN_PR_HOLD = RULES.openPrBlock("keep the item in_progress and set `blocker`");
 
-type Schema = { type?: string; enum?: readonly string[]; properties?: Record<string, Schema>; required?: readonly string[]; items?: Schema; description?: string };
-
-export const SCHEMA: Schema = {
+export const SCHEMA: Shape = {
 	type: "object",
 	properties: {
 		todos: {
@@ -47,24 +46,9 @@ Create the list before work with 3+ steps or several requests, one item per requ
 - ${RULES.delegate({ list: "list", where: "the \`subagent\` prompt", title: "content", agent: "delegate" })}
 ${RULES.refusal} It carries the current list.`;
 
-function check(schema: Schema, value: unknown, where: string): void {
-	if (schema.enum) {
-		if (!schema.enum.includes(value as string)) throw new Error(`${where} must be one of ${schema.enum.join(", ")}.`);
-	} else if (schema.type === "array") {
-		if (!Array.isArray(value)) throw new Error(`${where} must be an array.`);
-		value.forEach((item, index) => check(schema.items!, item, `${where}[${index}]`));
-	} else if (schema.type === "object") {
-		if (!value || typeof value !== "object") throw new Error(`${where} must be an object.`);
-		for (const [key, field] of Object.entries(schema.properties ?? {})) {
-			const present = (value as Record<string, unknown>)[key];
-			if (present !== undefined || schema.required?.includes(key)) check(field, present, where ? `${where}.${key}` : key);
-		}
-	} else if (typeof value !== schema.type) throw new Error(`${where} must be a ${schema.type}.`);
-}
-
 function parseInput(input: unknown): { todos: ListItem[]; ref?: string; workspace?: string; takeover: boolean } {
-	if (!input || typeof input !== "object") throw new Error("todowrite needs todos: [{content, status}], the whole list.");
-	check(SCHEMA, input, "");
+	const problem = schemaProblem(input, SCHEMA, "", "todowrite input");
+	if (problem) throw new Error(`${problem} Send todos: [{content, status}], the whole list.`);
 	const { todos, ref, workspace, takeover } = input as { todos: ListItem[]; ref?: string; workspace?: string; takeover?: boolean };
 	return { todos, ref: ref?.trim() || undefined, workspace: workspace?.trim() || undefined, takeover: takeover === true };
 }
@@ -95,10 +79,7 @@ async function write(seam: Seam, planner: Planner, input: unknown) {
 		const written = await applyList({
 			planner, job, items: todos, result, ops: diff.ops, accepted, init: hasPlan ? undefined : { ref, workspace },
 			coreOp: (op, init) => coreOp(op, init, takeover),
-			stay: {
-				held: (task, held) => `"${task}" stays pending: its ticket ${held.ref} is held by your delegate ${held.delegate}. Once the delegate lets go, send the item pending, then in_progress, to start it.`,
-				unstarted: task => `"${task}" stays pending: its ticket was held by your delegate, and the hand-back is for you to review. Send the item pending, then in_progress, to start it.`,
-			},
+			stay: listStays("delegate"),
 			tail: planTail,
 			accept: contents => seam.storage.accept(planner.id, contents),
 		});

@@ -5,11 +5,23 @@ import { dirname } from "node:path";
 import ompKata from "../../plugins/oh-my-pi/src/kata";
 import { EVIDENCE, EXEC_TIMEOUT, fakeHost, MESSAGE, registry, resetPerTest, type FakeHostOptions } from "../support/kata-fixture";
 import { clonePhases, executeTodo, type TodoPhase, type TodoResult } from "./omp-native-todo";
+import { callOf } from "../support/kata-calls";
 import { STATUS_POINTER } from "../../core/session-status";
 
-/** omp's `todo.backend` setting. One settings object serves the whole process, so every host shares it and its listeners. */
+/** A `meta set` of `key` on `ref`: the value written, as the plugin sends it (JSON text); `undefined` for any other call. */
+export const metaWrite = (args: string[], key: string, ref?: string): string | undefined => {
+  const call = callOf(args);
+  return call.verb === "meta" && call.action === "set" && call.key === key && (ref === undefined || call.ref?.endsWith(ref)) ? call.value : undefined;
+};
+
+/** A `meta` call on the metadata key `key`. */
+export const touches = (args: string[], key: string) => { const call = callOf(args); return call.verb === "meta" && call.key === key; };
+
+/** omp's `todo.backend` setting of one host: each host has its own settings object, as each omp session has. */
 type SettingsListener = (next: string, prev: string) => unknown;
-const settings = { backend: "kata", listeners: new Set<SettingsListener>() };
+type BackendSettings = { backend: string };
+// The adapter follows the setting through one listener per module copy (omp's registry is one per process): it feeds every host's watchers, whichever host's setting changed.
+const feeds = new Set<SettingsListener>();
 const noSettings = () => ({});
 let pluginSettings: (cwd: string) => unknown | Promise<unknown> = noSettings;
 // A test's stored settings are gone before the next one starts: `realKata` runs this.
@@ -19,21 +31,21 @@ mock.module("@oh-my-pi/pi-coding-agent/extensibility/plugins", () => ({
   getPluginSettings: (_name: string, cwd: string) => pluginSettings(cwd),
 }));
 
-async function setBackend(value: string): Promise<void> {
+async function setBackend(settings: BackendSettings, value: string): Promise<void> {
   const previous = settings.backend;
   if (previous === value) return;
   settings.backend = value;
-  for (const listener of [...settings.listeners]) await listener(value, previous);
+  for (const listener of [...feeds]) await listener(value, previous);
 }
 
 // The adapter reads the setting through a lazy `import()` of omp's config registry, a module that exists only inside omp. This
-// mock answers `lookup("todo.backend")` against the shared settings object.
+// mock answers `lookup("todo.backend")` against the settings object of the host that asks.
 mock.module("@oh-my-pi/pi-coding-agent/config/registry", () => ({
   lookup: (id: string) => id !== "todo.backend" ? undefined : {
-    get: () => settings.backend,
+    get: (settings: BackendSettings) => settings.backend,
     listen: (_settings: unknown, listener: SettingsListener) => {
-      settings.listeners.add(listener);
-      return () => { settings.listeners.delete(listener); };
+      feeds.add(listener);
+      return () => { feeds.delete(listener); };
     },
   },
 }));
@@ -56,8 +68,6 @@ export interface OmpHostOptions extends Omit<FakeHostOptions, "exec"> {
   afterEvent?: () => void;
   /** omp's queue never makes a tool result wait for `replace`; lists collapse newest-wins while one runs. By default the harness's `call`, `batch`, `edit` and `backend` return once the queue is drained, so a test reads Kata right after; with `queuedReplace` they return at once and `settled()` awaits the queue, except that `init` still waits for the queue (it returns the plan parent, which the backend's `replace` makes) unless it is held. `holdReplace()` pauses the queue either way. */
   queuedReplace?: boolean;
-  /** omp's limit on an `apply` answer: `min(10 s, extension handler timeout)`. Default 10 s. */
-  applyTimeoutMs?: number;
   /** The version `pi.pi.VERSION` reports. Default: the first omp that asks `apply`. */
   ompVersion?: string;
   /** The tools `pi.getAllTools()` lists (name, parameters). Default: the host has no `getAllTools`. */
@@ -102,7 +112,7 @@ function loadAdapter(options: OmpHostOptions, makeManager?: (entries: any[]) => 
   ctx.sessionManager = makeManager ? makeManager(host.entries) : new FakeSessionManager(options.sid, host.entries, options.header, options.sessionFile);
   ctx.agent = options.agent || { kind: "main", id: `main-${options.sid}` };
   ctx.getAsyncJobSnapshot = () => options.snapshot?.() || { running: [], recent: [] };
-  void setBackend("kata");
+  const settings: BackendSettings = { backend: "kata" };
   const detached: Promise<any>[] = [];
   const presenters: ((block: any) => unknown)[] = [];
   const runtime = {
@@ -116,7 +126,7 @@ function loadAdapter(options: OmpHostOptions, makeManager?: (entries: any[]) => 
   ompKata({ ...host.api, registerCommand: (name: string, value: any) => commands.set(name, value), registerTranscriptPresenter: (presenter: (block: any) => unknown) => { presenters.push(presenter); return () => { presenters.splice(presenters.indexOf(presenter), 1); }; }, ...options.tools && { getAllTools: () => options.tools }, ...extra, exec, pi: { settings, VERSION: options.ompVersion ?? "19.3.0" }, events: { on: bus.on }, ...options.sendUserMessage && { sendUserMessage: options.sendUserMessage }, ...options.sendMessage && { sendMessage: options.sendMessage } }, runtime);
   const event = host.event;
   host.event = async (...args: Parameters<typeof event>) => { const result = await event(...args); await Promise.all(detached.splice(0)); return result; };
-  return { host, bus, commands, presenters };
+  return { host, bus, commands, presenters, settings };
 }
 
 /**
@@ -158,7 +168,7 @@ export const V2_PROJECT = "v2test";
  * `contractReady` settles once the adapter's contract read has answered.
  */
 export function ompHost(options: OmpHostOptions) {
-  const { host, bus, commands, presenters } = loadAdapter(options);
+  const { host, bus, commands, presenters, settings } = loadAdapter(options);
   const { ctx } = host;
   const manager = ctx.sessionManager as FakeSessionManager;
 
@@ -219,7 +229,6 @@ export function ompHost(options: OmpHostOptions) {
   /** What the harness does with the queue after a step: wait for it to drain, unless the test runs omp's queue as it is or holds it. */
   const flush = async (running: Promise<void> | undefined) => { if (!options.queuedReplace && !gate) await running; };
 
-  const TIMED_OUT = Symbol("apply limit");
   const lineOf = (text: string) => text.replace(/\s+/g, " ").trim() || "no reason given";
   /**
    * Fakes omp's `ExtensionRunner.applyTodoBackend` / `#askTodoBackend` (packages/coding-agent/src/extensibility/extensions/runner.ts);
@@ -227,17 +236,13 @@ export function ompHost(options: OmpHostOptions) {
    * selected backend has `apply`. `{ block: true, reason }` refuses the call, a throw fails it as stale, and an accepted call that commits is sent
    * through `replace` like any other commit.
    */
-  async function askBackend(context: any, op: string | undefined, previous: TodoPhase[], next: TodoPhase[]): Promise<{ asked: boolean; refusal?: string; failure?: string; timedOut?: number }> {
-    const limit = options.applyTimeoutMs ?? 10_000;
+  async function askBackend(context: any, op: string | undefined, previous: TodoPhase[], next: TodoPhase[]): Promise<{ asked: boolean; refusal?: string; failure?: string }> {
     const backend = host.todoBackend;
     if ((context.agent?.kind ?? "main") !== "main" || !started || settings.backend !== backend?.id || typeof backend.apply !== "function" || !op || op === "view") return { asked: false };
     try {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(TIMED_OUT), limit); });
-      // omp commits only an answer inside the limit; an answer after it counts for nothing.
-      const answer = await Promise.race([Promise.resolve(backend.apply({ op, previous: clonePhases(previous), next: clonePhases(next) }, context)), late]).finally(() => clearTimeout(timer));
+      const answer = await backend.apply({ op, previous: clonePhases(previous), next: clonePhases(next) }, context);
       return answer?.block ? { asked: true, refusal: lineOf(typeof answer.reason === "string" ? answer.reason : "") } : { asked: true };
-    } catch (error) { if (error === TIMED_OUT) return { asked: true, timedOut: limit }; return { asked: true, failure: lineOf(String((error as Error)?.message ?? error)) }; }
+    } catch (error) { return { asked: true, failure: lineOf(String((error as Error)?.message ?? error)) }; }
   }
   // The tool's execution and what follows it: the backend's ask, the commit, then `replace` after the list is saved and `tool_result`. A refused or uncommitted call fails with the list unchanged, then omp resends its current list.
   async function execute(params: any, context: any, callId: string, verdict?: { block?: boolean; reason?: string }): Promise<TodoResult> {
@@ -249,7 +254,7 @@ export function ompHost(options: OmpHostOptions) {
     let result = outcome.result;
     if (outcome.committed) {
       const at = manager.getSessionId();
-      const { asked, refusal, failure, timedOut } = await askBackend(context, result.details.op, previous, outcome.committed);
+      const { asked, refusal, failure } = await askBackend(context, result.details.op, previous, outcome.committed);
       // The call can be aborted while `apply` still runs: the test's hook says so by returning true.
       const aborted = (await app.beforeCommit?.()) === true;
       // A failed call shows the session's list as it stands: `previous`, unless the list changed while the backend decided (omp's todo.ts returns the current list).
@@ -265,9 +270,6 @@ export function ompHost(options: OmpHostOptions) {
         sent = undefined; void sync(context);
       } else if (failure !== undefined) {
         result = fail(`Todo backend "${id}" failed: ${failure}; nothing was saved.`);
-        sent = undefined; void sync(context);
-      } else if (timedOut !== undefined) {
-        result = fail(`Todo backend "${id}" did not answer within ${timedOut} ms; nothing was saved.`);
         sent = undefined; void sync(context);
       } else if (asked && aborted) {
         result = fail(`The call was aborted while todo backend "${id}" decided; nothing was saved.`);
@@ -322,8 +324,6 @@ export function ompHost(options: OmpHostOptions) {
 
   const app = { discardResults: false, beforeCommit: undefined as (() => unknown) | undefined, ctx, get sid() { return manager.getSessionId(); }, entries: host.entries, calls: host.calls, notices: host.notices, widgets: host.widgets,
     commands,
-    /** The transcript presenters the adapter registered, in order. */
-    presenters,
     /** omp's answer for a transcript block: the first presenter that returns something other than `undefined`. */
     present: (block: unknown) => { for (const presenter of presenters) { const answer = presenter(block); if (answer !== undefined) return answer; } return undefined; },
     contractReady: host.answered("agent-contract-hook"),
@@ -364,14 +364,15 @@ export function ompHost(options: OmpHostOptions) {
     },
     /**
      * The main session changes to another one (omp `/new`, `/resume` with `resume`, or a fork with `fork`); omp's `session_before_switch` comes first: a new id, and for a fork a header naming the
-     * source and the list carried over. With `listFirst` omp sends the new session's list to the backend before `session_switch`.
+     * source and the list carried over. With `listFirst` omp sends the new session's list to the backend before `session_switch`; `afterLeave` runs when `session_before_switch` has returned (the wait for the leaving session's audit is over).
      */
-    async switchSession(next: string, { listFirst = false, fork = false, resume = false }: { listFirst?: boolean; fork?: boolean; resume?: boolean } = {}) {
+    async switchSession(next: string, { listFirst = false, fork = false, resume = false, afterLeave }: { listFirst?: boolean; fork?: boolean; resume?: boolean; afterLeave?: () => void } = {}) {
       const previous = manager.getSessionId();
       // The session file moves with the session, as omp's does: `<dir>/<id>.jsonl` beside the current one.
       const current = manager.getSessionFile();
       const file = current ? `${dirname(current)}/${next}.jsonl` : undefined;
       await app.event("session_before_switch", { type: "session_before_switch", reason: fork ? "fork" : resume ? "resume" : "new", ...resume && { targetSessionFile: file ?? `${next}.jsonl` } });
+      afterLeave?.();
       manager.switchTo(next, fork ? { parentSession: previous } : {}, file);
       if (!fork) lists.delete(mainId);
       if (listFirst) await flush(sync(ctx));
@@ -411,7 +412,7 @@ export function ompHost(options: OmpHostOptions) {
     async done(content: string) { await close(content); return call({ op: "done", task: content }); },
     /** Switches `todo.backend` (`"kata"` is this adapter's; `"native"` the default omp has), fires the setting's listeners, and, as omp's settings UI does for a non-native backend, hands it the current list. */
     async backend(value: string) {
-      await setBackend(value);
+      await setBackend(settings, value);
       await flush(sync(ctx));
     },
     list: () => clonePhases(lists.get(mainId) ?? []),

@@ -14,7 +14,7 @@ export function createLeadNotices() {
 	let told = new Set<string>();
 	const trim = () => { while (told.size > LIMITS.toldNoticeKeys) told.delete(told.values().next().value as string); };
 	return {
-		// Every line gets the `Kata: ` prefix, so a host that keeps only the `Kata:` lines of a result keeps all of it.
+		// Every line gets the `Kata: ` prefix, so the model reads each as the plugin's and not as output of its own tool.
 		push({ key, line }: LeadNotice): boolean {
 			if (told.has(key) || queue.some(n => n.key === key)) return false;
 			queue.push({ key, line: line.split("\n").map(l => l.startsWith(PREFIX) ? l : PREFIX + l).join("\n") });

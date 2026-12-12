@@ -90,9 +90,9 @@ function claudeHost(options: {
 	options?: Record<string, unknown>;
 	/** Runs before a Kata call (`holdKata(…).before`): the call waits for it, and an answer it returns stands in for Kata's. */
 	before?: (argv: string[], init: any) => Promise<unknown> | undefined;
-	/** The engine's own permission decision at `tool.check` (a query has no `tool_use_id`): rules, mode and PreToolUse hooks; default: ask. */
 	/** The reason the host drops a prompt a plugin submits (the person pressed Stop): none, and the prompt goes through. */
 	dropSubmit?: () => string | undefined;
+	/** The engine's own permission decision at `tool.check` (a query has no `tool_use_id`): rules, mode and PreToolUse hooks; default: ask. */
 	rules?: (e: { tool: string; input: any; tool_use_id?: string }) => { decision: "allow" | "ask" | "deny"; reason?: string; hook?: string };
 	/** The bytes of stdout `$.process.run` keeps, as the engine's 4 MiB: a test lowers it to reach the cut with less data. */
 	stdoutLimit?: number;
@@ -126,8 +126,6 @@ function claudeHost(options: {
 	// What `$.session.messages` answers: a test sets the newest rows; `$.ui` records its toasts and invalidations.
 	const thread: any[] = [];
 	const toasts: string[] = [];
-	// The startup notice (it ends with the status pointer) is kept apart, so a test counting its own toasts is not told of Kata's setup.
-	const notices: string[] = [];
 	const invalidated: string[] = [];
 	const rules = options.rules ?? (() => ({ decision: "ask" as const }));
 	const $: any = {
@@ -157,7 +155,7 @@ function claudeHost(options: {
 			}
 		},
 		ui: {
-			toast: (text: string) => void (text.endsWith(STATUS_POINTER) ? notices : toasts).push(text),
+			toast: (text: string) => { if (!text.endsWith(STATUS_POINTER)) toasts.push(text); },
 			invalidate: (event: string) => void invalidated.push(event)
 		},
 		prompt: {
@@ -384,10 +382,10 @@ function claudeHost(options: {
 		kept: () => new Map([...held].filter(([key]) => keptKeys.has(key)).map(([key, value]) => [key, structuredClone(value)])),
 		calls,
 		background,
-		hooks,
+		/** Waits for the core's queued work (the todo writes and settles a call leaves behind) to finish, as `tools.idle`; do not call it while a Kata call is held. */
+		idle: (ms = 10_000) => runtime()!.core.tools.idle(ms),
 		thread,
 		toasts,
-		notices,
 		invalidated,
 		spawned,
 		submitted,

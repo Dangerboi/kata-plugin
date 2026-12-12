@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { NO_JOB } from "../../core/kata-cli";
 import { delegatesFixture } from "./delegates-fixture";
 
 // How a delegate's report reaches its issue: a short one goes on the command line, a long one whole on stdin, so that a host that exits right after the report cannot cut it short.
@@ -10,10 +9,10 @@ async function reported(title: string, report: string) {
   const parent = await a.plan([title, "Lead step"]);
   const posts: { args: string[]; input?: string }[] = [];
   fault.holding = async (args, opts) => { if (args[0] === "comment") posts.push({ args, input: opts.input }); };
-  await a.delegates.apply(a.started("rp", `Work "${title}"`), NO_JOB);
-  await a.delegates.apply({ type: "ranTool", id: "rp" }, NO_JOB);
-  await a.delegates.apply({ type: "reported", id: "rp", text: report }, NO_JOB);
-  await a.delegates.apply({ type: "exited", id: "rp", outcome: "completed" }, NO_JOB);
+  await a.delegates.apply(a.started("rp", `Work "${title}"`));
+  await a.delegates.apply({ type: "ranTool", id: "rp" });
+  await a.delegates.apply({ type: "reported", id: "rp", text: report });
+  await a.delegates.apply({ type: "exited", id: "rp", outcome: "completed" });
   const ref = await childRef(parent, title);
   const bodyOf = (post: { args: string[]; input?: string }) => post.input ?? post.args[post.args.indexOf("--body") + 1] ?? "";
   return { ref, posts: posts.filter(post => bodyOf(post).startsWith("Report from subagent")), bodies: (await reportsOf(ref)).map(r => r.body) };
@@ -42,4 +41,12 @@ test("a long report is posted whole through stdin, not the command line", async 
     expect(post.args).not.toContain("--body");
     expect(post.input).toContain(report);
   }
+});
+
+test("a report of characters that JSON escapes to six bytes each is cut to the limit and still accepted by Kata", async () => {
+  // Kata's Go encoder writes "<" as \u003c: the request body of the cut report is as large as a report can make it.
+  const { bodies } = await reported("Worst report item", "<".repeat(170_000));
+  expect(bodies).toHaveLength(1);
+  expect(bodies[0]).toContain("<".repeat(160_000));
+  expect(bodies[0].endsWith("(cut at 160000 characters)")).toBe(true);
 });

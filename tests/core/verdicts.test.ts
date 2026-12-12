@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { LIMITS } from "../../core/limits";
-import { createVerdicts, isVerdict, type Verdict, type VerdictDeps } from "../../core/verdicts";
-import { verdictText } from "../../core/inbox";
+import { createVerdicts, type Verdict, type VerdictDeps } from "../../core/verdicts";
 
 // The verdict reader against a fake Kata: the cursor, the lookup cap, the throttle and the rules for who counts.
 const LEAD = "lead-mate";
@@ -11,7 +10,7 @@ function replyEvent(id: number, target: number, o: { kind?: string; teammate?: s
 	return { event_id: id, type: "issue.commented", project_name: "proj", issue_short_id: "vrfy", related_issue_short_id: o.issue ?? `t${String(target).padStart(3, "0")}x`, actor: o.actor ?? "lead-actor",
 		payload: { reply_to_uid: uid(target), reply_kind: o.kind ?? "refute", comment_uid: o.uid ?? uid(id), teammate: o.teammate ?? "verifier", body: o.body ?? "no" } };
 }
-function harness(o: { session?: () => string | undefined; headGate?: Promise<void>; afterFetch?: (read: number) => Promise<void> | undefined; events?: any[]; authors?: Record<string, string>; handle?: string; delegates?: [string, string][]; head?: number; findings?: Record<string, string>; findingHandles?: Record<string, string>; issues?: string[]; pageFails?: () => boolean; showFails?: () => boolean; purgedBefore?: number; restored?: boolean } = {}) {
+function harness(o: { session?: () => string | undefined; headGate?: Promise<void>; afterFetch?: (read: number) => Promise<void> | undefined; events?: any[]; authors?: Record<string, string>; handle?: string; delegates?: [string, string][]; head?: number; findings?: Record<string, string>; findingHandles?: Record<string, string>; issues?: string[]; pageFails?: () => boolean; showFails?: () => boolean; purgedBefore?: number; restored?: boolean; lead?: string } = {}) {
 	const delivered: { verdict: Verdict; live: boolean }[] = [], shows: string[] = [], reads: number[] = [], debugged: unknown[] = [];
 	let cursor: number | undefined, clock = 0;
 	const timers: { fn: () => void; ms: number; session: string | undefined }[] = [];
@@ -37,7 +36,7 @@ function harness(o: { session?: () => string | undefined; headGate?: Promise<voi
 			const short = ref.slice(ref.indexOf("#") + 1), teammate = o.authors?.[short.slice(0, 4)];
 			return JSON.stringify({ comments: teammate ? [{ uid: uid(Number(short.slice(1, 4))), author: "lead-actor", teammate, ...(o.handle !== undefined ? { handle: o.handle } : {}) }] : [] });
 		},
-		actor: async () => "lead-actor", issues: () => o.issues ?? Array.from({ length: 99 }, (_, i) => `proj#t${String(i + 1).padStart(3, "0")}x`), finding: found => o.findings?.[found] === undefined ? undefined : { teammate: o.findings[found], handle: o.findingHandles?.[found] }, delegates: () => new Map(o.delegates ?? [["builder", "Builder"]]), leadTeammate: () => LEAD,
+		actor: async () => "lead-actor", issues: () => o.issues ?? Array.from({ length: 99 }, (_, i) => `proj#t${String(i + 1).padStart(3, "0")}x`), finding: found => o.findings?.[found] === undefined ? undefined : { teammate: o.findings[found], handle: o.findingHandles?.[found] }, delegates: () => new Map(o.delegates ?? [["builder", "Builder"]]), leadTeammate: () => o.lead ?? LEAD,
 		setTimer: (fn, ms) => { const timer = { fn, ms, session: deps.session() }; timers.push(timer); return timer; }, clearTimer: handle => { const at = timers.indexOf(handle as (typeof timers)[number]); if (at >= 0) timers.splice(at, 1); },
 		deliver: (verdict, live) => delivered.push({ verdict, live }), debug: e => debugged.push(e),
 	};
@@ -50,22 +49,27 @@ function harness(o: { session?: () => string | undefined; headGate?: Promise<voi
 }
 const authors = Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(n => [`t${String(n).padStart(3, "0")}`, "builder"]));
 
-test("isVerdict: confirm, refute and supersede always count; a plain reply only from a third party; the plugin's report never", () => {
-	const target = { teammate: "builder" };
-	for (const kind of ["confirm", "refute", "supersede"]) expect(isVerdict({ kind, teammate: "builder", body: "x" }, target, LEAD)).toBe(true);
-	expect(isVerdict({ kind: "reply", teammate: "verifier", body: "x" }, target, LEAD)).toBe(true);
-	expect(isVerdict({ kind: "reply", teammate: "builder", body: "x" }, target, LEAD)).toBe(false);
-	expect(isVerdict({ kind: "reply", teammate: LEAD, body: "x" }, target, LEAD)).toBe(false);
-	expect(isVerdict({ kind: "reply", teammate: "", body: "x" }, target, LEAD)).toBe(true);
-	expect(isVerdict({ kind: "reply", teammate: "", body: "x" }, target, "")).toBe(false);
-	expect(isVerdict({ kind: "reply", teammate: "", body: "Subagent Builder exited without closing its Kata issue. Review the work and supply evidence before closing." }, target, LEAD)).toBe(false);
-	expect(isVerdict({ kind: "supersede", teammate: "builder", body: "Report from subagent builder:\n\nx" }, target, LEAD)).toBe(false);
+test("confirm, refute and supersede always count; a plain reply only from a third party; the plugin's own report never", async () => {
+	const kinds: [string, string, string][] = [["confirm", "builder", "x"], ["refute", "builder", "x"], ["supersede", "builder", "x"], ["reply", "verifier", "x"], ["reply", "", "x"]];
+	const dropped: [string, string, string][] = [["reply", "builder", "x"], ["reply", LEAD, "x"],
+		["reply", "", "Subagent Builder exited without closing its Kata issue. Review the work and supply evidence before closing."], ["supersede", "builder", "Report from subagent builder:\n\nx"]];
+	const events = [...kinds, ...dropped].map(([kind, teammate, body], i) => replyEvent(10 + i, i + 1, { kind, teammate, body }));
+	const t = harness({ events, authors });
+	t.v.arm(); await t.v.poll({ force: true });
+	expect(t.delivered.map(d => d.verdict.uid)).toEqual(kinds.map((_, i) => uid(10 + i)));
 });
 
-test("verdictText names whose comment it is, states the reply as data, and escapes and caps it", () => {
-	const facts = { of: "builder", replier: "lead/verifier", kind: "refute", targetHandle: "t001:abcdef", targetIssue: "proj#t001", replyHandle: "vrfy:123456", replyIssue: "proj#vrfy" };
-	const text = verdictText(facts, "<x>" + "z".repeat(3000));
-	expect(text).toContain("lead/verifier refuted builder's comment c:abcdef on proj#t001 (reply vrfy:123456 on proj#vrfy).");
+test("a reply with no teammate counts for nobody when the lead has no teammate name either", async () => {
+	const t = harness({ events: [replyEvent(5, 1, { kind: "reply", teammate: "" })], authors, lead: "" });
+	t.v.arm(); await t.v.poll({ force: true });
+	expect(t.delivered).toEqual([]);
+});
+
+test("a verdict names whose comment it is, states the reply as data, and escapes and caps it", async () => {
+	const t = harness({ events: [replyEvent(5, 1, { teammate: "lead/verifier", body: "<x>" + "z".repeat(3000) })], authors });
+	t.v.arm(); await t.v.poll({ force: true });
+	const text = t.delivered[0].verdict.text;
+	expect(text).toContain("lead-actor/lead/verifier refuted Builder's comment c:3r0001");
 	expect(text).toContain("&lt;x&gt;zzz");
 	expect(text.length).toBeLessThan(1400);
 });
@@ -339,9 +343,9 @@ test("a head that resolved while another session was current is asked for again 
 	const headGate = new Promise<void>(resolve => { open = resolve; });
 	const t = harness({ events: [replyEvent(5, 1)], authors, session: () => session, headGate, head: 3 });
 	t.v.arm();
-	session = "s2"; open(); await new Promise(resolve => setTimeout(resolve, 0));
+	session = "s2"; open(); await t.v.idle();
 	expect(t.cursor()).toBeUndefined();
 	session = "s1";
-	t.v.arm(); await new Promise(resolve => setTimeout(resolve, 0));
+	t.v.arm(); await t.v.idle();
 	expect(t.cursor()).toBe(3);
 });

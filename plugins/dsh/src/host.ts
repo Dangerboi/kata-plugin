@@ -56,7 +56,7 @@ const isSaved = (value: unknown): value is SavedLead => {
 // `parse` never throws: a record dsh reads whose shape this version cannot parse must not stop the plugin; it comes back as stored, stays in storage for a later version, and `openLeadStore` skips it.
 // A record that is not valid JSON, or whose version stamp is outside the accepted versions, never reaches `parse`: dsh's JSON backend reads it as absent, so a later version must list the versions it still reads
 // in `compatibleVersions`, or the older records are overwritten; migrating in `parse` stays non-throwing. A session whose record could not be read saves in `<id>-fresh`, which a later version keeps reading as its own state.
-export const DOMAIN = {
+const DOMAIN = {
 	name: "kata_dsh",
 	version: 1,
 	// One file per session. The default layout rewrites one file for the whole table, so two dsh processes that share a home

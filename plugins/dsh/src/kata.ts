@@ -198,6 +198,8 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		const lead = leadFor(agent.id, agent.session.header.cwd ?? process.cwd());
 		if (source === "resume") await lead.revive();
 		await lead.ready();
+		// The delegate records the saved session carries are back by the time dsh's event returns, so its first step or a continued child finds them.
+		await loaded(lead);
 		// The contract is a system-prompt section, which dsh assembles before the first step: it is read here, where dsh waits for
 		// it, with the core's budget for a prompt's contract read. A slower read reaches a later step (see stepMessage).
 		if (settings.on("contract")) {
@@ -450,7 +452,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		if (continued) child.woken = takeBack(lead, info.id);
 		children.set(info.id, child);
 	});
-	// The lead's start returns before its records are loaded when the bind is slow; a job queued behind the bind runs after it.
+	// The lead's bind can return before its records are loaded when it is slow; a job queued behind the bind runs after it.
 	const loaded = (lead: Lead) => lead.core.tools.idle(LIMITS.sessionReadyMs);
 	const takeBack = (lead: Lead, childId: string) => lead.core.delegates.woken(childId).catch(report.step("delegate wake"));
 

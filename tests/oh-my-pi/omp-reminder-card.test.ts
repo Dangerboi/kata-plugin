@@ -1,16 +1,12 @@
 import { expect, test } from "bun:test";
 import { v2Fixture } from "./v2-fixture";
 
-const { host, issue, kata, down } = v2Fixture();
+const { host, issue, down, childRef } = v2Fixture();
 
 const reminderAs = (id: string, ...todos: [string, string][]) => ({ type: "event", id, event: { type: "todo_reminder", todos: todos.map(([content, status]) => ({ content, status })), attempt: 1, maxAttempts: 3 } });
 // Each call is a block omp has not drawn before: a card keeps the answer it was first drawn with.
 let blocks = 0;
 const reminder = (...todos: [string, string][]) => reminderAs(`reminder-${++blocks}`, ...todos);
-const childRef = async (parent: string, title: string) => {
-  const child = (await kata(["show", parent, "--json"])).children.find((c: any) => c.title === title);
-  return `${parent.split("#")[0]}#${child.short_id}`;
-};
 
 test("the reminder card names the plan parent and each open item's Kata ref", async () => {
   const app = host(); await app.event("session_start");

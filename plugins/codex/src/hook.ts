@@ -3,7 +3,6 @@ import { LEAD_RECIPIENT, PLAN_CLEARED, type Ledger } from "../core/session-ledge
 import { LockTimeout } from "../core/file-session";
 import { updatePlanEnabled } from "./codex-config";
 import type { NativePhase } from "../core/native-mirror";
-import { NO_JOB } from "../core/kata-cli";
 import { createReadStream } from "node:fs";
 import { mcpVerb } from "../core/mcp";
 import { createInterface } from "node:readline";
@@ -119,7 +118,7 @@ async function run() {
       // A plan Kata could not give is not an empty one: a name that matches no item of it may still be one, so the spawn makes no item and runs untracked.
       let text = "";
       try {
-        const plan = (await core.todo.apply(ctx, "view", {}, NO_JOB, true))?.view;
+        const plan = (await core.todo.apply(ctx, "view", {}, { quiet: true }))?.view;
         const known = !!plan && "phases" in plan && !plan.local && (await core.session.beforePrompt(ctx, { contract: false, inbox: false })).sections.plan !== undefined;
         const matches = (plan && "phases" in plan ? plan.phases : []).flatMap((phase: any) => phase.tasks || []).some((item: any) => typeof item.ref === "string" && item.ref.replace(/[^a-z0-9]/g, "_") === taskName);
         // A name that names no item becomes a `Kata task:` line, which the core turns into an item of that title when the child starts.

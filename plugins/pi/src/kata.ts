@@ -16,7 +16,6 @@ import { registerKataCommand } from "../core/kata-command";
 import { guardCall } from "./guard-call";
 import { DESCRIPTION, TODO_WORDING } from "../core/wording";
 import { createPiChild, type ChildParent } from "../core/pi-child";
-import { NO_JOB } from "../core/kata-cli";
 import { debugTo, transcriptEnv, type Platform } from "../core/platform";
 import { hostSettings, INTERNAL_ENV, type HostId } from "../core/settings";
 import { PLUGIN_VERSION } from "../core/version";
@@ -120,7 +119,8 @@ function startingText(event: BeforeAgentStartEvent): string {
 	return textOf("message" in event ? event.message?.content : undefined);
 }
 
-export default async function piKata(pi: ExtensionAPI, runtime: { execKata: typeof execKata } = { execKata }) {
+// `track`: background work the plugin starts (the startup notice), handed to a host that waits for it to end.
+export default async function piKata(pi: ExtensionAPI, runtime: { execKata: typeof execKata; track?: (work: Promise<unknown>) => void } = { execKata }) {
 	// OMP loads this manifest too. Do not register a second todo tool there, or even ask its loader to resolve pi's TypeBox dependency.
 	if (runsInOmp(pi)) return;
 	const bound = boundParent();
@@ -270,7 +270,7 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 		parameters: Type.Unsafe<any>(TODO_SCHEMA),
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			if (childParent() && current) await core.delegates.retryAssignment(current.id, { wake: false });
-			const result = await core.todo.apply(ctx, params.op, params, NO_JOB);
+			const result = await core.todo.apply(ctx, params.op, params);
 			if (role.kind !== "child") {
 				const plan = result.view;
 				if (plan?.workspace) lead = { parent: plan.parent, workspace: plan.workspace, label: plan.label };
@@ -434,7 +434,7 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 		liveCwd = role.kind === "main" && (ctx.mode === "tui" || ctx.mode === "rpc") && !nativeSupplies(ctx.cwd) ? ctx.cwd : undefined;
 		liveCtx = ctx;
 		const started = childParent();
-		const next = await startMain(core, ctx, {
+		const next = await startMain({ offerTickets: core.offerTickets, session: { startupNotice: context => { const work = core.session.startupNotice(context); runtime.track?.(work); return work; } } }, ctx, {
 			// A child replaces the session its lead exported.
 			transcript: () => exportTranscript(instanceEnv, NAMESPACE, ctx.sessionManager.getSessionId()),
 			async start() {

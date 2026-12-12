@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { NO_JOB } from "../../core/kata-cli";
 import { delegatesFixture } from "./delegates-fixture";
 
 // A shell claim the plugin does not read as binding: a delegate adopts the issue instead of opening a parent, and the lead is told it did not bind.
@@ -69,7 +68,7 @@ test("a piped claim is told once, with the ref, why and how to bind, and the tod
   expect(line).toContain("todo init");
   expect(line).toContain("kata claim");
   expect(a.core.tools.unboundClaim(a.ctx)).toBeUndefined();
-  await a.core.todo.apply(a.ctx, "init", { items: ["Some step"] }, NO_JOB);
+  await a.core.todo.apply(a.ctx, "init", { items: ["Some step"] });
   const view = await a.view();
   expect(view.text).not.toContain(`${ref} is not the plan parent`);
 });

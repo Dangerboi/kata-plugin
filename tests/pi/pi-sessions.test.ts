@@ -64,7 +64,7 @@ test("a close driven through pi's real exec records the pi session when close tr
 });
 
 // The held call outlasts the shutdown bound, which is shortened: the old instance gives up waiting, as it does at the shipped bound.
-test("a slow shutdown of the old instance does not delete the next session's transcript identity", shortened(LIMITS, "shutdownMs", 4000, async () => {
+test("a slow shutdown of the old instance does not delete the next session's transcript identity", shortened(LIMITS, "shutdownMs", 800, async () => {
   let slow = false, resumed = 0;
   const held = holdKata(() => slow, () => { resumed++; });
   const lead = await host({ before: held.before });

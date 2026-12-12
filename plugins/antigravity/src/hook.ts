@@ -36,7 +36,7 @@ const deny = (reason: string): HookResult => ({ decision: "deny", reason });
 
 // task.md checklist lines: `[ ]` pending, `[/]` in progress, `[x]` done. A heading names the phase of the lines below it.
 const MARKS: Record<string, NativeStatus> = { " ": "pending", "/": "in_progress", x: "completed", X: "completed" };
-export function parseTask(text: string): NativePhase[] {
+function parseTask(text: string): NativePhase[] {
 	const phases: NativePhase[] = [];
 	let name = "Tasks";
 	for (const line of text.split(/\r?\n/)) {
@@ -53,7 +53,7 @@ export function parseTask(text: string): NativePhase[] {
 
 // The file text a write_file or edit_file call leaves: `Content` (the whole file), `Target`/`Replacement`, or `Edits: [{Target, Replacement}]`.
 // Undefined when the call is none of these or a target is missing (agy refuses that edit itself).
-export function applyEdit(current: string, args: Record<string, any>): string | undefined {
+function applyEdit(current: string, args: Record<string, any>): string | undefined {
 	if (typeof args.Content === "string") return args.Content;
 	const edits = Array.isArray(args.Edits) ? args.Edits : [args];
 	let text = current;
@@ -80,7 +80,7 @@ export function exitCode(result: unknown): number | null {
 
 // `invoke_subagent`'s PostToolUse `result`: `Created the following subagent:\n{"conversationId": "…", …}\nThe subagent will …`.
 // The child's conversation id, or undefined when the text does not parse: that child runs untracked.
-export function childConversation(result: unknown): string | undefined {
+function childConversation(result: unknown): string | undefined {
 	if (typeof result !== "string") return undefined;
 	const marker = result.indexOf("Created the following subagent:");
 	const start = marker < 0 ? -1 : result.indexOf("{", marker);
@@ -136,26 +136,28 @@ function decided(state: State, event: HookEvent, child?: string): State {
 	return state;
 }
 
-// Who answers the event: the work or the budget's timer; the first to set it wins.
-type Claim = { who?: "work" | "late" };
+// Who answers the event: the work or the budget's timer; the first to set it wins. `now` is the event's clock; `spawnPending` is told each time a child's wait finds the lead's spawn still unbound.
+type Claim = { who?: "work" | "late"; now: () => number; spawnPending?: () => void };
+export type HandleOptions = { budgetMs?: number; now?: () => number; spawnPending?: () => void };
 
 type Run = { core: KataCore; root: KataCore; ctx: HostContext; state: State; files: FileCore; rootId: string; child?: string };
 
 // Waits, outside the lock, for the lead's PostToolUse to bind this child: through its root's state, or every root's pending spawns when its events name no root.
-async function awaitSpawn(event: HookEvent, id: string): Promise<void> {
-	for (const deadline = Date.now() + SPAWN_TTL; Date.now() < deadline; await new Promise(resolve => setTimeout(resolve, 25))) {
+async function awaitSpawn(event: HookEvent, id: string, { now, spawnPending }: Claim): Promise<void> {
+	for (const deadline = now() + SPAWN_TTL; now() < deadline; await new Promise(resolve => setTimeout(resolve, 25))) {
 		const rootId = rootOf(event), rootless = rootId === id && !event.rootConversationId;
 		if (rootId === id && !rootless) return;
 		const roots = rootless ? (await store().sessions()).filter(root => root !== id) : [rootId];
 		const states = await Promise.all(roots.map(root => (rootless ? store().load<State>(root, { aside: false }).then(({ value }) => value && stateOf(value)) : store().locked(root, LOCK_WAIT_MS, () => load(root))).catch(() => undefined)));
-		if (!states.some(state => state && !state.delegates.some(record => record.id === id) && (state.pending ?? []).some(({ at }) => Date.now() - at < SPAWN_TTL))) return;
+		if (!states.some(state => state && !state.delegates.some(record => record.id === id) && (state.pending ?? []).some(({ at }) => now() - at < SPAWN_TTL))) return;
+		spawnPending?.();
 	}
 }
 
 // The lead's core or a child's delegate core; its entries and delegate records are saved when the event is done.
 async function withCore<T>(event: HookEvent, deadline: number, claim: Claim, fn: (run: Run) => Promise<T>): Promise<T> {
 	const id = String(event.conversationId || rootOf(event));
-	await awaitSpawn(event, id);
+	await awaitSpawn(event, id, claim);
 	const rootId = rootOf(event), child = id !== rootId ? id : undefined;
 	return store().locked(rootId, LOCK_WAIT_MS, async lock => {
 		const state = decided(await load(rootId), event, child);
@@ -171,7 +173,7 @@ async function withCore<T>(event: HookEvent, deadline: number, claim: Claim, fn:
 		const core = child ? root.delegate(child) : root;
 		await core.session.start(ctx, { wait: LIMITS.fileStartWaitAntigravityMs }).catch(file.debug);
 		// The startup check runs at the lead's first event and the first after an idle gap (agy sends no SessionStart for a resume); an unreadable hook status is retried later.
-		const now = Date.now();
+		const now = claim.now();
 		if (state.seen !== undefined && now - state.seen > RESUME_GAP_MS) state.hookRead = state.hookTried = undefined;
 		state.seen = now;
 		if (!child && state.hookRead === undefined && (state.hookTried === undefined || now - state.hookTried > HOOK_RETRY_MS)) {
@@ -186,7 +188,7 @@ async function withCore<T>(event: HookEvent, deadline: number, claim: Claim, fn:
 			if (!lost) {
 				claim.who = "work";
 				// The process ends with the event, so the work the core queued for it finishes first, within the budget.
-				await Promise.all([...new Set([root, core])].map(each => each.tools.idle(Math.max(0, deadline - 1_000 - Date.now())))).catch(() => undefined);
+				await Promise.all([...new Set([root, core])].map(each => each.tools.idle(Math.max(0, deadline - 1_000 - claim.now())))).catch(() => undefined);
 				await file.log.flush();
 				await lock.save(() => file.capture());
 			}
@@ -309,9 +311,9 @@ const dispatch = (event: HookEvent, deadline: number, claim: Claim): Promise<Hoo
 	}
 };
 
-export async function handle(event: HookEvent, budgetMs = HOOK_BUDGET_MS): Promise<HookResult> {
-	const claim: Claim = {};
-	const work = dispatch(event, Date.now() + budgetMs, claim);
+export async function handle(event: HookEvent, { budgetMs = HOOK_BUDGET_MS, now = Date.now, spawnPending }: HandleOptions = {}): Promise<HookResult> {
+	const claim: Claim = { now, spawnPending };
+	const work = dispatch(event, now() + budgetMs, claim);
 	work.catch(() => undefined);
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const late = new Promise<HookResult>(resolve => { timer = setTimeout(() => { if (!claim.who) { claim.who = "late"; resolve(event.hookEventName === "PreToolUse" ? ASK : {}); } }, budgetMs); });

@@ -4,6 +4,7 @@ import { untrackedMarker } from "./delegate-text";
 import type { RunPlugin, RunPorts } from "./delegates";
 import type { RunEngine } from "./core-api";
 import { openChildren } from "./held-close";
+import { LIMITS } from "./limits";
 import { isKataCode, NO_JOB, type Job } from "./kata-cli";
 import { delegateKeys, doneCloseArgs, EVIDENCE, evidenceValue, evidenceArgs, META, TITLE_MAX, type KataIssue, type KataShow } from "./model";
 import { mcpVerb } from "./mcp";
@@ -68,7 +69,6 @@ export const ownCloses = (shell: Pick<KataShell, "commands">, call: OwnClose, wo
 	return close ? [close] : [];
 };
 
-const ITEMS_PER_RUN = 250;
 const PHASE_PREFIX = "Workflow: ";
 
 const trackedLine = (parent?: string) => `Kata: this Workflow's agents are tracked${parent ? ` under ${parent}` : ""}${parent ? "" : " (an automatic parent is made at the first agent)"}. An agent whose prompt names an open plan item works it; any other gets an item from its label under "Workflow: <name>", closed with its report when it ends. Put "Kata: untracked" on a line of its own in a prompt to leave that agent out, or a "Kata task: <title>" line to name its item yourself.`;
@@ -143,8 +143,8 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 
 	const itemsOfRun = (leadId: string, run: string) => ports().store.records(leadId).filter(o => o.leadSessionId === leadId && o.run === run && (o.madeItem || o.pluginIssue?.ref)).length;
 	function capped(r: DelegateRecord): boolean {
-		if (!r.run || itemsOfRun(r.leadSessionId, r.run) < ITEMS_PER_RUN) return false;
-		ports().notices.tell(keys.cap(r.run), capLine(r.run, ITEMS_PER_RUN), r.leadSessionId);
+		if (!r.run || itemsOfRun(r.leadSessionId, r.run) < LIMITS.workflowItemsPerRun) return false;
+		ports().notices.tell(keys.cap(r.run), capLine(r.run, LIMITS.workflowItemsPerRun), r.leadSessionId);
 		return true;
 	}
 

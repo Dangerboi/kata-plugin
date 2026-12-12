@@ -4,14 +4,15 @@ import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { EVIDENCE as evidence, MESSAGE as message, realKata, unique } from "../support/kata-fixture";
 import { daemonUnavailable, missingExecutable } from "../support/kata-errors";
+import { OMP_KEYS } from "../support/host-keys";
 import { ompHost } from "./omp-host";
 
-const { scratch, run, text, kata, show } = realKata({ prefix: "takeover", author: "v2-builder", adopt: true });
+const { scratch, run, text, kata, show, labelsOf } = realKata({ prefix: "takeover", author: "v2-builder", adopt: true });
 const projects = async () => (await kata(["projects", "list", "--json"])).projects.map((p: any) => p.name).sort();
 const issues = async (project: string) => (await kata(["list", "--project", project, "--status", "all", "--limit", "100", "--json"])).issues;
 // The session's automatic parent in `project`, read from Kata (the folders here are not workspaces `kata list` could resolve itself).
 const parentOf = async (project: string, app: { sid?: string }) =>
-  (await kata(["list", "--project", project, "--status", "all", "--meta", `omp.session_id=${app.sid}`, "--label", "omp-session", "--limit", "5", "--json"])).issues[0]?.qualified_id as string;
+  (await kata(["list", "--project", project, "--status", "all", "--meta", `${OMP_KEYS.session}=${app.sid}`, "--label", "omp-session", "--limit", "5", "--json"])).issues[0]?.qualified_id as string;
 async function finish(app: { call(params: object): Promise<{ isError?: boolean }> }, parent: string, task: string) {
   const project = parent.split("#")[0];
   const child = (await show(parent)).children.find((c: any) => c.title === task);
@@ -44,7 +45,7 @@ test("an unregistered git repo registers its inferred project and plans there wi
   expect(parent).toMatch(/^takeoverrepo#/);
   const shown = await show(parent);
   expect(shown.children.map((c: any) => c.title).sort()).toEqual(["Plan the change", "Verify the change"]);
-  expect(shown.issue.metadata["omp.auto_parent"]).toBe(true);
+  expect(shown.issue.metadata[OMP_KEYS.auto]).toBe(true);
   expect(status(dir)).toBe(before);
   expect(existsSync(path.join(dir, ".kata.toml"))).toBe(false);
   for (const task of ["Plan the change", "Verify the change"]) expect((await finish(app, parent, task)).isError).toBeUndefined();
@@ -89,7 +90,6 @@ test("with a repo label configured, plan tasks carry both the repo label and the
   await app.event("session_start");
   await app.call({ op: "init", items: ["Both labels step"] });
   const parent = await parentOf("takeover-home", app);
-  const labelsOf = async (ref: string) => ((await show(ref)).labels ?? []).map((l: any) => l.label as string);
   const child = (await show(parent)).children.find((c: any) => c.title === "Both labels step");
   expect(await labelsOf(`takeover-home#${child.short_id}`)).toEqual(expect.arrayContaining(["kata-plan", "both.labels_y"]));
   expect(await labelsOf(parent)).toContain("both.labels_y");
@@ -118,7 +118,7 @@ test("a session that never plans leaves no issue and no project; its first list 
   await app.call({ op: "append", items: ["Two"] });
   await app.call({ op: "init", items: ["One", "Two", "Three"] });
   const all = await issues("lazyrepo");
-  expect(all.filter((i: any) => i.metadata?.["omp.auto_parent"] === true)).toHaveLength(1);
+  expect(all.filter((i: any) => i.metadata?.[OMP_KEYS.auto] === true)).toHaveLength(1);
   expect(all).toHaveLength(4);
 });
 

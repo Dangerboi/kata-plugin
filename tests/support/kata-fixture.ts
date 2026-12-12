@@ -413,9 +413,6 @@ export async function finishes(work: Promise<unknown>, ms = 5000): Promise<boole
   try { return await Promise.race([work.then(() => true), new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), ms); })]); }
   finally { clearTimeout(timer); }
 }
-// For the one thing a real event stream cannot show structurally: that nothing arrives after a wait. Where an ordering
-// (a later event arrives after an earlier one) or a structural fact (no stream child started) exists, use it instead.
-export const settle = (ms = 700) => new Promise(resolve => setTimeout(resolve, ms));
 
 /** A close message and evidence that Kata accepts, for the tests whose subject is not the proof itself. */
 export const MESSAGE = "Implemented this isolated fixture and verified its behavior with the regression suite.";
@@ -470,16 +467,16 @@ export function assignmentOf(system: string) {
 	return { ...assignment, close: close ? `${prefix} ${close}` : undefined };
 }
 
-/**
- * A `kata` wrapper for `docbank attachments link`, which the isolated store cannot run (no Docbank): it answers the link with an
- * attachment id derived from the selector and records the reference on the issue as Kata would (`attachment.<id>` metadata, one
- * revision), so a close citing `attachment:<id>` is checked by the real Kata. `fail` answers a selector with Kata's error envelope.
- * `before` goes in a host's `before` option; `links` holds the argv of every link call.
- */
 export const attachmentDescriptor = { name: "report.pdf", media_type: "application/pdf", size: 1234, docbank_version: "01234567-89ab-cdef-0123-456789abcdef" };
 export const attachmentIdOf = (selector: string) => createHash("sha256").update(selector).digest("hex").slice(0, 32);
 // The result shape of pi's and omp's exec (`code`) and of Claude Code's (`exitCode`).
 const answer = (code: number, stdout: string, stderr: string) => ({ code, exitCode: code, stdout, stderr, killed: false, isStdoutTruncated: false, isStderrTruncated: false });
+/**
+ * A `before` hook for `docbank attachments link`, which the isolated store cannot run (no Docbank): it answers the link with an
+ * attachment id derived from the selector and records the reference on the issue as Kata would (`attachment.<id>` metadata, one
+ * revision), so a close citing `attachment:<id>` is checked by the real Kata. `fail` answers a selector with Kata's error envelope.
+ * `before` goes in a host's `before` option; `links` holds the argv of every link call.
+ */
 export function docbankLink(store: { kata(args: string[]): Promise<any> }, options: { fail?: (selector: string) => { code: string; message: string; exit?: number } | undefined; moves?: boolean } = {}) {
   const links: string[][] = [];
   return {

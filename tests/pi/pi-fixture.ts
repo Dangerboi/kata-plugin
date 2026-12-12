@@ -67,11 +67,14 @@ export function piFixture(options: { adopt?: boolean } = {}) {
       (await import(url)).default(api);
     };
     if (options.nativeOrder === "native-first") await native();
-    await piKata(api, { execKata: app.execKata });
+    const background: Promise<unknown>[] = [];
+    await piKata(api, { execKata: app.execKata, track: work => { background.push(work.catch(() => undefined)); } });
     if (options.nativeOrder === "plugin-first") await native();
     return { ctx, sid, tool: app.tool, entries: app.entries, calls: app.calls, notices: app.notices, widgets: app.widgets, handlers: app.handlers,
       messages, commands, models, thinking, activeCalls, activeTools: () => active, event: app.event, call: (params: any) => app.call(params),
       answered: app.answered,
+      /** Settles once the background work the plugin started (the startup notice) has ended. */
+      idle: async () => { while (background.length) await Promise.all(background.splice(0)); },
       contextReady: Promise.all([app.answered("agent-contract-hook"), app.answered("inbox")]),
       command: (args: string) => commands.get("todo").handler(args, ctx),
       init: (items = ["Implement pi fixture", "Verify pi fixture"]) => app.init(items),

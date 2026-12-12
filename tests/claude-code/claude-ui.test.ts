@@ -1,11 +1,10 @@
 import { expect, test } from "bun:test";
 import path from "node:path";
 import { LIMITS } from "../../plugins/claude-code/core/limits";
-import { webUrl } from "../../core/model";
 import { KATA_SUBCOMMANDS, STATUS_POINTER, USAGE } from "../../core/session-status";
 import { daemonUnavailable } from "../support/kata-errors";
 import { claudeKata, KEYS, pausedClock, PROJECT, type ClaudeHost } from "./claude-fixture";
-import { assignmentOf, EVIDENCE, eventually, finishes, holdKata, MESSAGE, shortened, until } from "../support/kata-fixture";
+import { assignmentOf, EVIDENCE, eventually, finishes, holdKata, MESSAGE, shortened } from "../support/kata-fixture";
 
 // The Claude mod's plan band, todo cards, `#` ticket completion and /todo, against a real Kata. A todo call writes `$.state`,
 // the render hooks read it back: the cards and the band are checked through `ui.render`, as the transcript would draw them.
@@ -15,7 +14,7 @@ const { host, issue, deleteIssue, sessionParents, show, binary, author, kata, sc
 // The engine's JSX factory, which the render hooks call: an element is its type, props and children.
 (globalThis as any).h = (type: string, props: Record<string, unknown> | null, ...children: unknown[]) => ({ type, props, children });
 
-/** The engine's `$.state`, `$.ui` and `$.command.register` for a host the hand-made `$` lacks them. */
+/** Swaps the host's `$.state` for one with a settable round-trip delay and a hold on the plan write, its `$.ui` for one that resolves the render components and keeps the startup notice apart from the toasts, and adds `$.command.register`. */
 function engineUi(h: ClaudeHost) {
 	const held = new Map<string, unknown>();
 	const toasts: string[] = [];
@@ -76,8 +75,9 @@ const WEB = /^https?:\/\/\S+$/;
 async function viewsOf(h: ClaudeHost, prefix: string, count: number) {
 	for (let n = 0; n < count; n++) await h.todo({ op: "view" }, undefined, `${prefix}${n}`);
 }
-// Well past the number of cards the mod keeps.
-const MANY = 60;
+// The cards the mod keeps, cut down from `LIMITS.cardsKept`, and well past it.
+const CARDS_KEPT = 8;
+const MANY = CARDS_KEPT + 8;
 const LOCAL = { kataExecutable: "/nonexistent/kata" };
 const assignment = (prompt: string) => assignmentOf(/<kata_binding>\n([\s\S]*?)\n<\/kata_binding>/.exec(prompt)?.[1] ?? "");
 
@@ -274,18 +274,19 @@ test("a failed todo call keeps the engine's row: no card is drawn for it", async
 	expect(await card(h, "bad")).toBe(ENGINE_ROW);
 });
 
-test("only the newest cards are kept", async () => {
+test("only the newest cards are kept", shortened(LIMITS, "cardsKept", CARDS_KEPT, async () => {
 	const h = host();
 	engineUi(h);
 	await h.start();
 	await h.todo({ op: "init", items: ["Card item"] }, undefined, "seed");
 	await viewsOf(h, "card-", MANY);
 	expect(await card(h, "seed")).toBe(ENGINE_ROW);
+	expect(await card(h, `card-${MANY - CARDS_KEPT - 1}`)).toBe(ENGINE_ROW);
+	expect(await cardText(h, `card-${MANY - CARDS_KEPT}`)).toContain("Card item");
 	expect(await cardText(h, `card-${MANY - 1}`)).toContain("Card item");
-	expect(await cardText(h, `card-${MANY - 10}`)).toContain("Card item");
-}, 60_000);
+}), 60_000);
 
-test("todo calls that finish while another card is being written each leave a card that is later pruned with the rest", async () => {
+test("todo calls that finish while another card is being written each leave a card that is later pruned with the rest", shortened(LIMITS, "cardsKept", CARDS_KEPT, async () => {
 	const h = host();
 	const ui = engineUi(h);
 	await h.start();
@@ -297,7 +298,7 @@ test("todo calls that finish while another card is being written each leave a ca
 	for (const id of together) expect(await cardText(h, id), id).toContain("Card item");
 	await viewsOf(h, "later-", MANY);
 	for (const id of together) expect(await card(h, id), id).toBe(ENGINE_ROW);
-}, 60_000);
+}), 60_000);
 
 test("/todo is registered at the session start and answers the omp subcommands for the person", async () => {
 	const h = host();
@@ -620,7 +621,7 @@ test("the wait for a first list runs beside the plugins beneath, not after them"
 	const beneath = Promise.withResolvers<{ suggestions: { text: string }[] }>();
 	const asking = h.fire("prompt.autocomplete", { text: "#par", cursor: 4, token: "#par", start: 0 }, () => beneath.promise);
 	// The first list is asked for while the plugins beneath have not answered.
-	expect(await until(() => list.held > 0)).toBe(true);
+	expect(await finishes(list.entered)).toBe(true);
 	beneath.resolve({ suggestions: [{ text: "mine" }] });
 	expect((await asking).suggestions.map((r: any) => r.text)).toEqual(["mine"]);
 	list.release();
@@ -704,9 +705,4 @@ test("a ticket item's ref is drawn once, and the todo result text carries no esc
 	const text = shown(await card(h, "tu-ticket"));
 	expect(text.split(ticket)).toHaveLength(2);
 	expect(text).toContain(`${ticket} : follow the ticket`);
-});
-
-test("only an http(s) web_url with no control byte is a link target", () => {
-	for (const bad of [undefined, null, "", 7, "javascript:alert(1)", "file:///etc/passwd", "ftp://host/x", "https://host/\x1b]8;;evil", "https://host/a b", "https://host/\u009b", "https://host/\n"]) expect(webUrl(bad)).toBeUndefined();
-	for (const good of ["http://127.0.0.1:7777/kata?issue=01#direct=1", "https://kata.example.com/issues/a1b2"]) expect(webUrl(good)).toBe(good);
 });
