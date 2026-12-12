@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { daemonWhoami, eventually, fakeAgentsview, later, shortened } from "../support/kata-fixture";
+import { daemonWhoami, eventually, fakeAgentsview, later } from "../support/kata-fixture";
 import { daemonUnavailable, siblingThrottle } from "../support/kata-errors";
 import { LIMITS } from "../../plugins/pi/core/limits";
 import { launchesPi } from "../../plugins/pi/src/kata";
@@ -710,7 +710,7 @@ test("a pi child's exit note replies to its report as the same author, so its ne
   expect((await commentsOf()).filter(c => c.body.includes("Second pass."))).toHaveLength(1);
 });
 
-test("a pi child's follow-up report, refused as a reply and then posted plain, lands inside the shutdown bound while each Kata call is slow", shortened(LIMITS, "delegateShutdownMs", 1000, async () => {
+test("a pi child's follow-up report, refused as a reply and then posted plain, lands inside the shutdown bound while each Kata call is slow", async () => {
   const parent = await host(); await parent.event("session_start", { reason: "startup" });
   await parent.init(["Implement bound fixture", "Write bound fixture tests"]);
   const marker = process.env.KATA_PI_PARENT!;
@@ -724,7 +724,7 @@ test("a pi child's follow-up report, refused as a reply and then posted plain, l
   const resumed = await host({ sid: child.sid, entries: JSON.parse(JSON.stringify(child.entries)), before: async (args: string[]) => {
     if (args[0] !== "comment") return undefined;
     comments.push(args);
-    await Bun.sleep(130);
+    await Bun.sleep(400);
     return undefined;
   } });
   await resumed.event("session_start", { reason: "resume" });
@@ -738,7 +738,7 @@ test("a pi child's follow-up report, refused as a reply and then posted plain, l
   const report = comments.filter(args => args.some(a => a.includes("Second pass.")));
   expect(report.map(args => args.includes("--reply"))).toEqual([true, false]);
   expect(((await show(record.ref)).comments as any[]).filter(c => c.body.includes("Second pass."))).toHaveLength(1);
-}));
+});
 
 test("a child whose named ticket Kata could not read at its start is assigned the ticket on its next prompt", async () => {
   const parent = await host(); await parent.event("session_start", { reason: "startup" });
