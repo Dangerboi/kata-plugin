@@ -13,6 +13,7 @@ import { OMP_KEYS } from "../support/host-keys";
 import { touches } from "./omp-host";
 import { ompCore } from "../support/core-host";
 import { parentEntry } from "../../core/saved-state";
+import { REWRITTEN_NOTE } from "../../plugins/oh-my-pi/core/wording";
 
 const exec = promisify(execFile);
 const { binary, scratch, cwd, outside, env, run, kata, show, events, issue, unique, host, down, hostTimers, throttledClose, ran, closeSessions, closesOf, sessionParents, message } = v2Fixture();
@@ -261,11 +262,16 @@ test("a delegate's close carries the transcript identity from its session file h
   await child.event("before_agent_start", { systemPrompt: ["child base"] });
   await parent.call({ op: "view" });
   const tracked = (await show(ref)).children.find((c: any) => c.metadata?.[OMP_KEYS.subagent] === "Header.Delegate");
-  const close = () => child.event("tool_call", { toolName: "bash", input: { command: `kata close v2test#${tracked.short_id} --done --message '${message}' --test 'header fixture'` } });
-  expect((await close()).input.command).not.toContain("KATA_TRANSCRIPT");
+  const input = { command: `kata close v2test#${tracked.short_id} --done --message '${message}' --test 'header fixture'` };
+  const close = (toolCallId: string) => child.event("tool_call", { toolName: "bash", toolCallId, input });
+  // omp keeps the rewritten call in the delegate's history: the result of the first one, failed or not, says the additions are not its own.
+  const result = async (toolCallId: string) => (await child.event("tool_result", { toolName: "bash", toolCallId, input, isError: true, content: [{ type: "text", text: "kata: refused" }] }))?.content?.map((part: any) => part.text);
+  expect((await close("headerless")).input.command).not.toContain("KATA_TRANSCRIPT");
+  expect(await result("headerless")).toEqual(["kata: refused", REWRITTEN_NOTE]);
   writeFileSync(sessionFile, '{"type":"session","version":3,"id":"delegate-header-id"}\n{"type":"message"}\n');
-  const closing = (await close()).input.command as string;
+  const closing = (await close("with-header")).input.command as string;
   for (const part of ["KATA_TRANSCRIPT_AGENT='omp'", "KATA_TRANSCRIPT_SESSION_ID='delegate-header-id'", "KATA_AUTHOR='v2-builder'"]) expect(closing).toContain(part);
+  expect(await result("with-header")).toBeUndefined();
   await child.event("session_shutdown");
 });
 

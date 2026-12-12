@@ -17,6 +17,7 @@ import { nodePlatform } from "../core/node-host";
 import { messageOf, waitAtMost } from "../core/platform";
 import { LIMITS } from "../core/limits";
 import { hostSettings } from "../core/settings";
+import { PLUGIN_SETS } from "../core/wording";
 import { answerKataCommand, KATA_DESCRIPTION, KATA_SUBCOMMANDS, kataCommand, MAIN_ONLY } from "../core/session-status";
 import { blocksText, createKataExec, kataMessage, NAMESPACE, openLeadStore, shellOutcome, type KataMessage } from "./host";
 import { createLead, type Lead } from "./lead";
@@ -324,7 +325,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		let wanted: string;
 		try { wanted = await lead.core.shell.route(lead.contextOf(id), command, { delegate: id, lead: lead.id, cwd: lead.directory, onlyWhenMoved: true }); }
 		catch (error) { return error instanceof Error ? error.message : String(error); }
-		return wanted === command ? undefined : `Run Kata as your teammate, with this exact command instead:\n${wanted}`;
+		return wanted === command ? undefined : `${PLUGIN_SETS} Run Kata as your teammate, with this exact command instead:\n${wanted}`;
 	}
 
 	ctx.on("tools/pre-execute", async (exec: Execution, next: () => Promise<PreToolDecision>) => {

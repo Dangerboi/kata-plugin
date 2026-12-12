@@ -2,7 +2,7 @@ import type { AgentInfo, AgentSpawnResult, EngineInterface, Hook, Next, ToolCall
 import { spawnText } from "../core/delegates";
 import { describe, type DelegateOutcome, type StoredDelegate } from "../core/delegate-record";
 import { LIMITS } from "../core/limits";
-import { PROMPT_SECTIONS, tagged } from "../core/wording";
+import { PLUGIN_SETS, PROMPT_SECTIONS, tagged } from "../core/wording";
 import { contextOf, TODO_TOOL_NAME, waitFor, type Deferred, type Entered, type Runtime } from "./context";
 import type { Session } from "./host";
 import { enter, runtime } from "./lead";
@@ -415,7 +415,7 @@ async function delegateCall($: EngineInterface, e: Parameters<Hook<"tool.call">>
 		return { deny: error instanceof Error ? error.message : String(error) };
 	}
 	if (routed === e.command) return next(e);
-	const why = "Kata subagents run every kata command under their own teammate, and a close records the session.";
+	const why = `Kata subagents run every kata command under their own teammate, and a close records the session. ${PLUGIN_SETS}`;
 	return runRewritten(rt, e, next, routed, why, record !== undefined && session.autoMode.has(record.id));
 };
 
