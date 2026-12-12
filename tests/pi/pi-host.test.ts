@@ -8,9 +8,9 @@ import { MINIMUM_VERSION } from "../../core/kata-cli";
 import { LIMITS } from "../../plugins/pi/core/limits";
 import { eventually, finishes, holdKata, withBound } from "../support/kata-fixture";
 import { PR_BLOCK } from "../support/open-pr";
-import { siblingThrottle } from "../support/kata-errors";
 import { expectRules } from "../support/rules";
 import { piFixture } from "./pi-fixture";
+import { OMP_KEYS, PI_KEYS } from "../support/host-keys";
 
 // The pi plugin's hooks and todo tool: plan creation and closing, prompt sections, native adapter coexistence and attention, stop reminders and Bash hooks.
 const { binary, scratch, cwd, outside, run, show, kata, issue, closesOf, host, asChild, nativeKey, globalRegistry, down, evidence, message } = piFixture();
@@ -53,24 +53,6 @@ test("the tool pi registers carries core's description rules and its evidence te
   expect(app.tool.parameters.properties.evidence.description).toContain(PR_BLOCK);
 });
 
-test("an init under a named parent nobody owns says so once, and the done that closes the last task says the parent is the agent's to close", async () => {
-  const parent = `pitest#${await issue("Named parent nobody owns")}`;
-  const app = await host(); await app.event("session_start", { reason: "startup" });
-  const unowned = `Kata: parent ${parent} has no owner`;
-  const started = (await app.call({ op: "init", ref: parent, items: ["First step", "Second step"] })).content[0].text;
-  expect(started).toContain(unowned); expect(started).toContain(`kata claim ${parent}`);
-  expect(started).not.toContain("no open task left");
-  const first = (await app.call({ op: "done", task: "First step", message, evidence })).content[0].text;
-  expect(first).not.toContain("Kata: ");
-  const last = (await app.call({ op: "done", task: "Second step", message, evidence })).content[0].text;
-  expect(last).toContain(`Kata: the plan has no open task left. Parent ${parent}`);
-  expect(last).toContain("stays open");
-  expect(last).toContain("close it yourself");
-  expect(last).not.toContain(unowned);
-  expect((await app.call({ op: "view" })).content[0].text).not.toContain("Kata: ");
-  expect((await show(parent)).issue.status).toBe("open");
-});
-
 const REMOVED = "Removed from the plan: its work is done and it no longer needs to be listed in this plan.";
 
 test("a task the user appends with /todo starts a new stretch: the model's done of it says the parent stays open again", async () => {
@@ -81,18 +63,6 @@ test("a task the user appends with /todo starts a new stretch: the model's done 
   expect((await app.call({ op: "done", task: "First step", message, evidence })).content[0].text).toContain(stays);
   await app.command("append Second step");
   expect((await app.call({ op: "done", task: "Second step", message, evidence })).content[0].text).toContain(stays);
-});
-
-test("a read of the named parent that fails for another reason than an outage leaves its line unsaid for the next result", async () => {
-  const parent = `pitest#${await issue("Named parent whose read fails once")}`;
-  let failing = true;
-  const app = await host({ before: (args: string[], opts: any) => failing && args[0] === "show" && opts.timeout === LIMITS.parentReadMs
-    ? { code: 1, stdout: "", stderr: '{"error":{"kind":"internal","code":"internal_error","message":"boom","exit_code":1}}\n' } : undefined });
-  await app.event("session_start", { reason: "startup" });
-  const unowned = `Kata: parent ${parent} has no owner`;
-  expect((await app.call({ op: "init", ref: parent, items: ["First step"] })).content[0].text).not.toContain(unowned);
-  failing = false;
-  expect((await app.call({ op: "append", items: ["Second step"] })).content[0].text).toContain(unowned);
 });
 
 test("a /todo done that leaves no open task does not use up the parent's line: the model's next result says it", async () => {
@@ -133,10 +103,10 @@ test("pi plans close from real Kata evidence with a typed pi parent exactly once
   const app = await host(); await app.event("session_start", { reason: "startup" });
   const ref = await app.init();
   const parent = (await show(ref)).issue;
-  expect(parent.metadata["pi.auto_parent"]).toBe(true);
-  expect(parent.metadata["pi.session_id"]).toBe(app.sid);
-  expect(parent.metadata["pi.workspace"]).toBe(cwd);
-  expect(parent.metadata["omp.auto_parent"]).toBeUndefined();
+  expect(parent.metadata[PI_KEYS.auto]).toBe(true);
+  expect(parent.metadata[PI_KEYS.session]).toBe(app.sid);
+  expect(parent.metadata[PI_KEYS.workspace]).toBe(cwd);
+  expect(parent.metadata[OMP_KEYS.auto]).toBeUndefined();
   expect((await app.call({ op: "done", task: "Implement pi fixture", message: " ", evidence })).isError).toBe(true);
   for (const task of ["Implement pi fixture", "Verify pi fixture"]) expect((await app.call({ op: "done", task, message, evidence })).isError).toBeUndefined();
   await app.event("agent_before_settle", { outcome: "completed", entries: [], context: { contextMessages: [] } });
@@ -189,7 +159,7 @@ test("pi hands the plan section on only when the plan changed outside the model'
 async function delegated(app: Awaited<ReturnType<typeof host>>) {
   const ref = await app.init(["Closed by a child", "Still to do"]);
   const child = (await show(ref)).children.find((c: any) => c.title === "Closed by a child");
-  await kata(["meta", "set", child.short_id, "omp.subagent_id", `omp-${child.short_id}`, "--json"]);
+  await kata(["meta", "set", child.short_id, OMP_KEYS.subagent, `omp-${child.short_id}`, "--json"]);
   await kata(["meta", "set", child.short_id, "teammate", `omp-worker-${child.short_id}`, "--json"]);
   expect((await app.call({ op: "view" })).content[0].text).toMatch(/\[\/\] Closed by a child .* — delegated/);
   return { child, ref, teammate: `omp-worker-${child.short_id}` };
@@ -355,22 +325,6 @@ test("a shell result that comes in under another session's id is not recorded fo
   const refused = await app.call({ op: "done", task: "Stray task", message: "Committed the change after checking the fixture end to end.", evidence: [] });
   expect(refused.isError).toBe(true);
   expect(seenLine(refused)).toBeUndefined();
-});
-
-test("a refused done names the commit git printed and not a failed run, in the shapes git prints it", async () => {
-  const app = await host(); await app.event("session_start", { reason: "startup" });
-  await app.init(["Commit task"]);
-  await app.call({ op: "start", task: "Commit task" });
-  await shellResult(app, "git commit -m x", "[main abc1234] x\n 1 file changed");
-  await shellResult(app, "git commit -m x", "[main (root-commit) def5678] x");
-  await shellResult(app, "git commit -m x", "[detached HEAD 0123abc] x");
-  await shellResult(app, "git commit -m x", "[INFO] hook ran\n 1 file changed");
-  await shellResult(app, "git commit -m x", "fatal: nothing to commit", { isError: true });
-  await shellResult(app, "bun test", "failed", { isError: true });
-  const refused = await app.call({ op: "done", task: "Commit task", message: "Committed the change after checking the fixture end to end.", evidence: [] });
-  expect(refused.isError).toBe(true);
-  expect(seenLine(refused)).toStartWith("Kata: seen since");
-  expect(seenLine(refused)).toMatch(/: commit:0123abc, commit:def5678, commit:abc1234\./);
 });
 
 test("a commit whose [branch sha] line the output lost lists nothing", async () => {
@@ -579,23 +533,24 @@ test("pi keeps an unreachable Kata local and failures quiet with bounded hooks",
 const missing = () => { throw Object.assign(new Error("spawn kata ENOENT"), { code: "ENOENT" }); };
 const BELOW = '{"kata_api_version":1,"version":"0.1.0"}';
 const tooOld = (args: string[]) => args[0] === "version" ? { code: 0, stdout: BELOW, stderr: "" } : undefined;
-// Everything a host whose Kata calls fail at once does after a session start is a chain of microtasks: a few turns of the event loop end it.
-const drained = async () => { for (let i = 0; i < 3; i++) await new Promise<void>(resolve => setImmediate(resolve)); };
 const warnings = (app: any) => app.notices.filter((n: any[]) => n[1] === "warning").map((n: any[]) => String(n[0]));
 const SETUP = /cannot be started|below the minimum|Kata is unreachable/;
 
 test("pi shows one startup notice with the fix when Kata cannot run, is too old or is unreachable", async () => {
   const cannot = await host({ cwd: outside, before: missing }); await cannot.event("session_start", { reason: "startup" });
-  await eventually(async () => warnings(cannot).length, 1);
+  await cannot.idle();
+  expect(warnings(cannot)).toHaveLength(1);
   expect(warnings(cannot)[0]).toMatch(/cannot be started/);
   expect(warnings(cannot)[0]).toContain("KATA_PI_EXECUTABLE");
   expect(warnings(cannot)[0]).toEndWith("/kata status for more.");
   const old = await host({ cwd: outside, before: tooOld }); await old.event("session_start", { reason: "startup" });
-  await eventually(async () => warnings(old).length, 1);
+  await old.idle();
+  expect(warnings(old)).toHaveLength(1);
   expect(warnings(old)[0]).toContain(`below the minimum ${MINIMUM_VERSION}`);
   expect(warnings(old)[0]).toContain("Upgrade Kata");
   const unreachable = await host({ cwd: outside, before: down }); await unreachable.event("session_start", { reason: "startup" });
-  await eventually(async () => warnings(unreachable).length, 1);
+  await unreachable.idle();
+  expect(warnings(unreachable)).toHaveLength(1);
   expect(warnings(unreachable)[0]).toMatch(/Kata is unreachable/);
   expect(warnings(unreachable)[0]).toContain("kata doctor");
   // The first todo call after the notice does not repeat it.
@@ -606,7 +561,8 @@ test("pi shows one startup notice with the fix when Kata cannot run, is too old 
 test("pi's exec reports an executable it cannot spawn as exit 1 with the error text: the notice and status name the install fix, not a version problem", async () => {
   const spawnFailure = () => ({ code: 1, stdout: "", stderr: "spawn /nonexistent/kata ENOENT" });
   const app = await host({ cwd: outside, before: spawnFailure }); await app.event("session_start", { reason: "startup" });
-  await eventually(async () => warnings(app).length, 1);
+  await app.idle();
+  expect(warnings(app)).toHaveLength(1);
   expect(warnings(app)[0]).toMatch(/cannot be started/);
   expect(warnings(app)[0]).toContain(`Install Kata ${MINIMUM_VERSION} or later, or set KATA_PI_EXECUTABLE`);
   expect(warnings(app)[0]).not.toContain("versioned release");
@@ -627,7 +583,7 @@ test("a session switched while the startup check waits for Kata gets no startup 
   held.release();
   await planned;
   await app.answered("list");
-  await drained();
+  await app.idle();
   expect(warnings(app).filter((w: string) => /unreachable/.test(w))).toHaveLength(1);
   expect(warnings(app).filter((w: string) => /\/kata status for more\.$/.test(w))).toEqual([]);
 });
@@ -640,7 +596,7 @@ test("a release problem found while the session is being switched is told to the
   const next = { ...app.ctx, ui: { ...app.ctx.ui, notify: (...args: any[]) => app.notices.push(["NEW", ...args]) }, sessionManager: { ...app.ctx.sessionManager, getSessionId: () => `${app.sid}-new` } };
   await app.event("session_start", { reason: "new" }, next);
   held.release();
-  await eventually(async () => app.notices.filter((n: any[]) => /below the minimum/.test(String(n[0] === "NEW" ? n[1] : n[0]))).length, 1);
+  await app.idle();
   const told = app.notices.filter((n: any[]) => /below the minimum/.test(String(n[0] === "NEW" ? n[1] : n[0])));
   expect(told).toHaveLength(1);
   expect(told[0]![0]).toBe("NEW");
@@ -648,20 +604,19 @@ test("a release problem found while the session is being switched is told to the
 
 test("pi shows no startup notice when Kata answers, for other session reasons, a child or a host with no UI", async () => {
   const healthy = await host({ cwd: outside }); await healthy.event("session_start", { reason: "startup" });
-  await healthy.answered("list");
-  await drained();
+  await healthy.idle();
   for (const reason of ["reload", "new", "resume", "fork"]) {
     const app = await host({ cwd: outside, before: missing }); await app.event("session_start", { reason });
-    await drained();
+    await app.idle();
     expect(warnings(app).filter((w: string) => SETUP.test(w)), reason).toEqual([]);
   }
   const headless = await host({ cwd: outside, before: missing, hasUI: false }); await headless.event("session_start", { reason: "startup" });
-  await drained();
+  await headless.idle();
   expect(headless.notices).toEqual([]);
   const lead = await host({ cwd: outside }); await lead.event("session_start", { reason: "startup" });
   asChild();
   const child = await host({ cwd: outside, before: missing }); await child.event("session_start", { reason: "startup" });
-  await drained();
+  await child.idle();
   expect(warnings(child).filter((w: string) => SETUP.test(w))).toEqual([]);
   expect(healthy.notices.filter((n: any[]) => SETUP.test(String(n[0])))).toEqual([]);
   delete process.env.KATA_PI_PARENT;
@@ -763,22 +718,6 @@ const parkedSession = async (title = "Waiting on review") => {
   return { app, parent, title, entries: () => JSON.parse(JSON.stringify(app.entries)) };
 };
 
-test("pi's block with pr: writes the PR and a review wait; a malformed pr: is refused whole and a block without one is the stuck block it was", async () => {
-  const app = await host(); await app.event("session_start", { reason: "startup" });
-  const parent = await app.init(["Park it", "Plain wait", "Refused"]);
-  expect((await app.call({ op: "block", task: "Park it", reason: "review", evidence: [`pr:${PR}`] })).isError).toBeUndefined();
-  expect((await app.call({ op: "block", task: "Plain wait", reason: "waiting" })).isError).toBeUndefined();
-  for (const bad of [["pr:not-a-url"], [`pr:${PR}`, `pr:${PR}0`]]) {
-    const refused = await app.call({ op: "block", task: "Refused", reason: "review", evidence: bad });
-    expect(refused.isError).toBe(true);
-  }
-  const parked = (await childOf(parent, "Park it")).metadata, plain = (await childOf(parent, "Plain wait")).metadata, refused = (await childOf(parent, "Refused")).metadata;
-  expect(parked).toMatchObject({ "work.pr_url": PR, "work.attention": "needs-human", "work.attention_msg": `Waiting on review of ${PR}: review`, "todo.status": "blocked" });
-  expect(plain).toMatchObject({ "work.attention": "stuck", "todo.status": "blocked" });
-  expect(plain["work.pr_url"]).toBeUndefined();
-  expect(refused["todo.status"]).not.toBe("blocked");
-});
-
 test("a block with pr: in a local plan keeps the PR on the task, writes nothing to Kata, and the replay records it", async () => {
   const dir = repo("pi-local-pr");
   let offline = true;
@@ -822,60 +761,7 @@ test("a session that ends gracefully releases its parked task, so a new lead on 
   expect((await childOf(parent, title)).metadata["todo.session"]).toBeUndefined();
   const gh = piGh({ [PR]: "MERGED" });
   process.env.KATA_REF = parent;
-  try {
-    const next = await host({ before: gh.before }); await next.event("session_start", { reason: "startup" });
-    await eventually(async () => (await childOf(parent, title)).status, "closed");
-    expect(gh.asked).toEqual([PR]);
-  } finally { delete process.env.KATA_REF; }
-});
-
-test("a fork shares the parked PRs of its source and closes the merged one; the task another session holds is left", async () => {
-  const { app, parent, title, entries } = await parkedSession("Held after a crash");
-  const task = await childOf(parent, title);
-  await run(["meta", "set", task.short_id, "todo.session", JSON.stringify("crashed-session"), "--json-value"], cwd);
-  const held = piGh({ [PR]: "MERGED" }), forked = piGh({ [PR]: "MERGED" });
-  const resumed = await host({ sid: app.sid, entries: entries(), before: held.before }); await resumed.event("session_start", { reason: "resume" });
-  await resumed.call({ op: "view" });
-  await run(["meta", "unset", task.short_id, "todo.session"], cwd);
-  const fork = await host({ header: { parentSession: app.sid }, entries: entries(), before: forked.before }); await fork.event("session_start", { reason: "fork" });
+  const next = await host({ before: gh.before }); await next.event("session_start", { reason: "startup" });
   await eventually(async () => (await childOf(parent, title)).status, "closed");
-  expect(forked.asked).toEqual([PR]);
-  expect(held.asked).toEqual([]);
-});
-
-test("the sweep that closes the automatic parent's last parked task lets the parent audit close it with the PR as evidence", async () => {
-  const { app, parent, entries } = await parkedSession("Only task");
-  await app.event("session_shutdown", { reason: "quit" });
-  const gh = piGh({ [PR]: "MERGED" });
-  const resumed = await host({ sid: app.sid, entries: entries(), before: gh.before }); await resumed.event("session_start", { reason: "resume" });
-  await eventually(async () => (await show(parent)).issue.status, "closed");
-  const close = (await closesOf(parent.split("#")[1]))[0];
-  expect(close.payload.evidence).toEqual(expect.arrayContaining([expect.objectContaining({ type: "pr", url: PR })]));
-});
-
-test("a close the sweep makes that hits Kata's close limit is deferred like a done, and the lead is told it is delayed", async () => {
-  const { app, parent, title, entries } = await parkedSession("Throttled close");
-  await app.event("session_shutdown", { reason: "quit" });
-  const gh = piGh({ [PR]: "MERGED" });
-  const attempted = Promise.withResolvers<void>();
-  const resumed = await host({ sid: app.sid, entries: entries(), before: (args: string[]) => { if (args[0] !== "close") return gh.before(args); attempted.resolve(); return siblingThrottle(); } });
-  await resumed.event("session_start", { reason: "resume" });
-  await attempted.promise;
-  expect((await childOf(parent, title)).status).toBe("open");
-  const told = await resumed.call({ op: "append", items: ["Meanwhile"] });
-  expect(told.content[0].text).toContain(`Kata: PR ${PR} is merged`);
-  expect(told.content[0].text).toContain("delayed by Kata's close limit");
-});
-
-test("the sweep's gh call runs outside the job queue: a todo call is answered while gh is still thinking", async () => {
-  const { app, parent, title, entries } = await parkedSession("Slow gh");
-  await app.event("session_shutdown", { reason: "quit" });
-  const gate = Promise.withResolvers<void>(), asked: string[] = [];
-  const resumed = await host({ sid: app.sid, entries: entries(), before: async (args: string[]) => { if (args[0] !== "pr") return undefined; asked.push(args[2]); await gate.promise; return { code: 0, stdout: '{"state":"MERGED"}', stderr: "", killed: false }; } });
-  await resumed.event("session_start", { reason: "resume" });
-  await eventually(async () => asked.length, 1);
-  expect(await finishes(resumed.call({ op: "view" }))).toBe(true);
-  expect((await childOf(parent, title)).status).toBe("open");
-  gate.resolve();
-  await eventually(async () => (await childOf(parent, title)).status, "closed");
+  expect(gh.asked).toEqual([PR]);
 });

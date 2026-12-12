@@ -6,9 +6,12 @@ import type { Job } from "../../core/kata-cli";
 import type { TodoResult } from "../../core/core-api";
 import { NO_JOB } from "../../core/kata-cli";
 import { nodePlatform } from "../../core/node-host";
+import { delegateKeys } from "../../core/model";
+import { snapshotEntry } from "../../core/saved-state";
 import { EVIDENCE, finishes, isolatedKata, later, memoryDelegateStore, MESSAGE as message, planOf, planParent, realKata, retryNote } from "../support/kata-fixture";
 import { daemonUnavailable, notInitialized, notInitializedBound, notInitializedNoData, notInitializedProject, siblingThrottle } from "../support/kata-errors";
 import { testSettings } from "../support/core-settings";
+const OMP = delegateKeys("omp");
 const { binary, scratch: root, cwd, env, run, text, kata, show, issue, closesOf, deleteIssue, sessionParents } = realKata({ prefix: "reliability", author: "actor-a", project: "reliability-test" });
 const outside = path.join(root, "outside"), localProject = path.join(root, "local-project");
 mkdirSync(outside); mkdirSync(localProject);
@@ -21,7 +24,7 @@ function app(options: any = {}) {
   const core = createKataCore({ platform: nodePlatform, contextTimers: ctx => ctx.setTimeout ? { setTimer: ctx.setTimeout, clearTimer: ctx.clearTimer } : undefined, appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
     exec: async (_file, args, opts) => { calls.push(args); contexts.push(opts.ctx); return await options.before?.(args) ?? run(args, opts.cwd); }, delegateStore: memoryDelegateStore(), isMain: options.isMain,
   }, { settings: testSettings(binary, { KATA_REF: options.ref }) });
-  return { core, calls, contexts, entries, ctx, call: (p: any, job: Job = NO_JOB) => core.todo.apply(ctx, p.op, p, job) };
+  return { core, calls, contexts, entries, ctx, call: (p: any, job: Job = NO_JOB) => core.todo.apply(ctx, p.op, p, { within: job }) };
 }
 // Kata unusable: the only case that selects a local plan.
 const down = daemonUnavailable;
@@ -52,7 +55,7 @@ test("local-prefixed projects still require Kata completion evidence", async () 
 });
 test("ambiguous recovered local identities are rejected without replacing tasks", async () => {
   const a = app({ cwd: outside, before: down }); await init(a, ["Repeated"]);
-  const saved = a.entries.filter(e => e.customType === "io.kata.omp.state").at(-1).data;
+  const saved = a.entries.filter(e => e.customType === snapshotEntry("omp")).at(-1).data;
   saved.plan.tasks.push({ ...saved.plan.tasks[0] });
   const b = app({ cwd: outside, before: down, entries: a.entries, sid: a.ctx.sessionManager.getSessionId() });
   const result = await b.call({ op: "append", items: ["Repeated"] });
@@ -83,7 +86,7 @@ test("a delegate marker added during claim preserves the active task", async () 
   const a = app({ before: async (args: string[]) => {
     if (args[0] === "claim" && args.includes(ref)) {
       const claimed = await run(args);
-      await kata(["meta", "set", ref, "omp.subagent_id", "new-worker", "--json"]);
+      await kata(["meta", "set", ref, OMP.subagent, "new-worker", "--json"]);
       return claimed;
     }
   } });
@@ -92,7 +95,7 @@ test("a delegate marker added during claim preserves the active task", async () 
   expect((await a.call({ op: "start", task: "Second" })).failed).toBeDefined();
   expect(await issueOf(active)).toEqual(before);
   const delegated = await issueOf(ref);
-  expect(delegated.metadata["omp.subagent_id"]).toBe("new-worker");
+  expect(delegated.metadata[OMP.subagent]).toBe("new-worker");
   expect(delegated.metadata["todo.status"]).toBe("pending");
 });
 test("init rejects blank input before retiring existing tasks", async () => {
@@ -257,9 +260,9 @@ test("authenticated daemon actor can create and complete a plan despite local ac
     const status = JSON.parse((await authRun(["status", ref, "--json"])).stdout); expect(status.actor).toBe("token-actor");
     const core = createKataCore({ platform: nodePlatform, appendEntry() {}, exec: (_file, args) => authRun(args), delegateStore: memoryDelegateStore() }, { settings: testSettings(binary, { KATA_REF: ref }) });
     const ctx = { cwd: authCwd, sessionManager: { getSessionId: () => "auth-fixture", getBranch: () => [] } };
-    const initialized = await core.todo.apply(ctx, "init", { items: ["Authenticated task"] }, NO_JOB);
+    const initialized = await core.todo.apply(ctx, "init", { items: ["Authenticated task"] });
     expect(initialized.failed, initialized.text).toBeUndefined();
-    expect((await core.todo.apply(ctx, "done", { ...done, task: "Authenticated task" }, NO_JOB)).failed).toBeUndefined();
+    expect((await core.todo.apply(ctx, "done", { ...done, task: "Authenticated task" })).failed).toBeUndefined();
     const parent = planParent(initialized);
     const taskId = JSON.parse((await authRun(["show", parent, "--json"])).stdout).children[0].short_id;
     const child = JSON.parse((await authRun(["show", `${parent.split("#")[0]}#${taskId}`, "--json"])).stdout).issue;
@@ -326,7 +329,7 @@ for (const corrupt of ["uid", "time", "evidence"]) test(`parent remains open whe
 });
 for (const op of ["done", "drop", "rm"]) test(`${op} preserves another delegate's marker even with the same teammate`, async () => {
   const a = app(); const ref = await child(await init(a), "First");
-  await kata(["meta", "set", ref, "omp.subagent_id", "other-session-worker", "--json"]);
+  await kata(["meta", "set", ref, OMP.subagent, "other-session-worker", "--json"]);
   const before = await issueOf(ref);
   expect((await a.call({ ...done, op, task: "First" })).failed).toBeDefined();
   expect(await issueOf(ref)).toEqual(before);
@@ -752,7 +755,7 @@ test("a turn's inbox section shows a request sent while an earlier inbox read wa
       await released.promise;
       return out;
     } });
-    await a.core.delegates.start({ id: "inflight-delegate", sessionId: a.ctx.sessionManager.getSessionId(), leadSessionId: "inflight-lead", text: "Survey the tree", untracked: true }, NO_JOB);
+    await a.core.delegates.start({ id: "inflight-delegate", sessionId: a.ctx.sessionManager.getSessionId(), leadSessionId: "inflight-lead", text: "Survey the tree", untracked: true });
     const ref = await issue("In-flight inbox read");
     const first = a.core.session.beforePrompt(a.ctx);
     await answered.promise;

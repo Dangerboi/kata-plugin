@@ -10,6 +10,10 @@ const child = ompHost({ cwd, sessionFile, agent: { kind: "sub", id, parentId }, 
 // omp's agent loop keeps a real worker alive; the adapter's own channel is unref'd, so hold one open while the tool call waits.
 const alive = new BroadcastChannel("omp-worker-delegate:alive");
 await child.event("session_start");
+// The delegate's session is up: its first tool call is next. Tests that hold the lead's assignment write lift the hold on this.
+const started = new BroadcastChannel("omp-worker-delegate:started");
+started.postMessage(id);
+started.close();
 if (doneItem) {
 	// A todo item naming a ticket the delegate was not assigned, marked done on this thread.
 	await child.call({ op: "init", items: [doneItem] });

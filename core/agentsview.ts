@@ -12,10 +12,12 @@ const SESSION_LABEL_CAP = 64;
 export interface Labels {
 	// `ref` is a qualified `<project>#<short_id>`; a bare ref is never labelled.
 	request(archiveId: string | undefined, ref: string | undefined): void;
+	// Settles once every command asked for so far has ended and its answer is handled.
+	idle(): Promise<void>;
 }
 
 export function createLabels(deps: { run: Exec; enabled(): boolean; debug(error: unknown): void; cwd(): string }): Labels {
-	const asked = new Set<string>(), held = new Map<string, number>();
+	const asked = new Set<string>(), held = new Map<string, number>(), running = new Set<Promise<void>>();
 	let missing = false;
 	return {
 		request(archiveId, ref) {
@@ -25,7 +27,7 @@ export function createLabels(deps: { run: Exec; enabled(): boolean; debug(error:
 			const key = `${archiveId}\0${label}`;
 			if (asked.has(key) || (held.get(archiveId) ?? 0) >= SESSION_LABEL_CAP) return;
 			asked.add(key);
-			void (async () => deps.run("agentsview", ["session", "label", archiveId, label], { cwd: deps.cwd(), timeout: LIMITS.agentsviewLabelMs }))().then(
+			const done: Promise<void> = (async () => deps.run("agentsview", ["session", "label", archiveId, label], { cwd: deps.cwd(), timeout: LIMITS.agentsviewLabelMs }))().then(
 				result => {
 					if (result.code === 0 && !result.killed) { held.set(archiveId, (held.get(archiveId) ?? 0) + 1); return; }
 					asked.delete(key);
@@ -36,7 +38,9 @@ export function createLabels(deps: { run: Exec; enabled(): boolean; debug(error:
 					if ((error as { code?: unknown })?.code === "ENOENT") missing = true;
 					deps.debug(`agentsview session label ${archiveId} ${label}: ${String((error as Error)?.message ?? error)}`);
 				},
-			);
+			).finally(() => { running.delete(done); });
+			running.add(done);
 		},
+		async idle() { while (running.size) await Promise.all([...running]); },
 	};
 }

@@ -55,7 +55,7 @@ function replyOf(value: unknown): Reply | undefined {
 }
 
 /** The pure rule: whether a reply to the comment of `target` is a verdict for the lead (whose own teammate is `lead`). */
-export function isVerdict(reply: Pick<Reply, "kind" | "teammate" | "body">, target: { teammate: string }, lead: string): boolean {
+function isVerdict(reply: Pick<Reply, "kind" | "teammate" | "body">, target: { teammate: string }, lead: string): boolean {
 	if (isReport(reply.body) || isExitNote(reply.body)) return false;
 	if (reply.kind !== "reply") return true;
 	// A plain reply is a verdict only from a third party: not the author answering itself, not the lead's own words or the plugin's notes.
@@ -219,6 +219,10 @@ export function createVerdicts(deps: VerdictDeps) {
 		if (!force && last && last.session === session && deps.now() - last.at < deps.intervalMs()) return Promise.resolve();
 		return start(live, session, retry);
 	}
-	return { arm, poll, stop };
+	// Settles once the head read, the read running and the one queued behind it have all ended.
+	async function idle(): Promise<void> {
+		for (let pending = [head?.ready, running?.done, queued?.done].filter(Boolean); pending.length; pending = [running?.done, queued?.done].filter(Boolean)) await Promise.all(pending);
+	}
+	return { arm, poll, stop, idle };
 }
 export type Verdicts = ReturnType<typeof createVerdicts>;

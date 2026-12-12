@@ -237,7 +237,7 @@ test("a session switch kills the old stream child and leaves exactly one", async
 test("a delegate starts no follower and keeps the per-turn section of its own address", async () => {
 	const lead = await open("v2-builder/live-delegate-lead");
 	const sessionFile = `${scratch}/live-delegate.jsonl`;
-	lead.emit("task:subagent:lifecycle", { id: "Worker", agent: "scout", status: "started", sessionFile, description: "Survey the tree" });
+	await lead.emit("task:subagent:lifecycle", { id: "Worker", agent: "scout", status: "started", sessionFile, description: "Survey the tree" });
 	await lead.section();
 	const worker = host({ sessionFile, agent: { kind: "sub", id: "Worker", parentId: lead.ctx.agent.id } }); apps.push(worker);
 	await worker.event("session_start");

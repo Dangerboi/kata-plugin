@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test";
 import { piFixture } from "./pi-fixture";
+import { callOf } from "../support/kata-calls";
 
 // The pi todo tool's block, unblock and start ops and the /todo start command: they refuse a task another actor or teammate owns, and they leave attention
 // alone at every point a handoff can race them.
 
 const ACTOR = "pi-builder";
-const { kata, show, host: piHost, issue: makeIssue, unique, message } = piFixture();
+const { kata, host: piHost, issue: makeIssue, unique, message, issueOf } = piFixture();
 const issue = (meta: string[] = [], parent?: string) => makeIssue(`Pi ownership regression ${unique()}`, { meta, parent });
-const issueOf = async (ref: string) => (await show(ref)).issue;
 async function set(ref: string, key: string, value: string) { await kata(["meta", "set", ref, key, value, "--json"]); }
 async function claim(ref: string, actor = ACTOR) { await kata(["claim", ref, "--as", actor, "--json"]); }
 
@@ -49,7 +49,7 @@ for (const op of ["block", "unblock"]) {
       expect(result.content[0].text).toMatch(/own|teammate/i);
       expect((await issueOf(ref)).metadata["work.attention"]).toBe("needs-human");
       expect((await issueOf(ref)).metadata["work.attention_msg"]).toBe("foreign worker note");
-      expect(app.calls.filter(args => args[0] === "meta" && args[3]?.startsWith("work."))).toEqual([]);
+      expect(app.calls.filter(args => callOf(args).verb === "meta" && callOf(args).key?.startsWith("work."))).toEqual([]);
     });
   }
 }
@@ -87,7 +87,7 @@ for (const op of ["block", "unblock"]) {
     await claim(ref);
     let raced = false;
     const app = await host(parent, async args => {
-      if (!raced && args[0] === "meta" && args[2] === ref) {
+      if (!raced && callOf(args).verb === "meta" && callOf(args).ref === ref) {
         raced = true;
         await set(ref, "work.attention", "stuck");
         await set(ref, "work.attention_msg", "new task blocker before conditional write");
@@ -108,7 +108,7 @@ test("an attention message race cannot be cleared during unblock", async () => {
   await claim(ref);
   let raced = false;
   const app = await host(parent, async args => {
-    if (!raced && args[0] === "meta" && args[1] === "unset" && args[3] === "work.attention_msg") {
+    if (!raced && callOf(args).verb === "meta" && callOf(args).action === "unset" && callOf(args).key === "work.attention_msg") {
       raced = true;
       await set(ref, "work.attention_msg", "new blocker from another writer");
     }

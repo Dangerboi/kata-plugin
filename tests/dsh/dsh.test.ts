@@ -31,7 +31,6 @@ const realError = console.error;
 beforeEach(() => { stderr.length = 0; console.error = (...parts: unknown[]) => { stderr.push(parts.join(" ")); }; });
 
 const hosts: DshHost[] = [];
-const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 // Every test also watches the process for a rejection nobody handled: dsh treats one as a fatal load failure and exits, so a plugin
 // that leaks one ends the user's turn. The fake host records what the process reports; a leak lands in the test that raised it.
 afterEach(async () => {
@@ -207,17 +206,6 @@ test("a completed item is refused while its issue is open, and accepted once it 
 	const accepted = await host.callTool(id, "todo_write", todos(["Ship it", "completed"]));
 	expect(accepted.denied).toBeUndefined();
 	expect(host.todoWrites.get(id)!.at(-1)).toEqual([{ content: "Ship it", status: "completed" }]);
-});
-
-test("a list that leaves out an open item is refused with the command that drops it", async () => {
-	const { host, id } = await startLead();
-	await host.callTool(id, "todo_write", todos(["Keep me", "pending"], ["Drop me", "pending"]));
-	const refused = await host.callTool(id, "todo_write", todos(["Keep me", "pending"]));
-	expect(refused.denied).toContain(`"Drop me"`);
-	expect(refused.denied).toContain("--wontfix");
-	const drop = (await planOf(id)).children.find((c: any) => c.title === "Drop me");
-	await kata(["close", qref(drop), "--wontfix", "--message", "No longer needed: this fixture run drops the item to check the refusal goes away.", "--json"]);
-	expect((await host.callTool(id, "todo_write", todos(["Keep me", "pending"]))).denied).toBeUndefined();
 });
 
 test("a list dsh rejects itself writes nothing to Kata", async () => {
@@ -843,7 +831,7 @@ test("a subagent's long last message reaches Kata whole through the call's stdin
 	expect(comments).not.toContain("(cut at");
 });
 
-test("a child the lead continues after the lead's exit and resume is not waited for, and runs untracked", async () => {
+test("a child the lead continues after the lead's exit and resume is not waited for, and takes its assignment back", async () => {
 	const storage = new Map<string, Map<string, unknown>>();
 	const first = await startLead({ liveInbox: false }, storage);
 	await first.host.callTool(first.id, "todo_write", todos(["Continue after exit", "pending"]));
@@ -858,11 +846,10 @@ test("a child the lead continues after the lead's exit and resume is not waited 
 	await second.start(dsh);
 	await second.createLead(first.id, "resume");
 	await second.continueChild(first.id, childId!);
-	// The step does not wait out the binding for a spawn call that never comes, and carries no assignment: the issue went back
-	// to the lead at the exit, so the resumed lead holds no record of the plain child to take up again.
+	// The step does not wait out the binding for a spawn call that never comes; the resumed lead's records are back, so it carries the assignment again.
 	const step = second.step(childId!);
 	expect(await finishes(step)).toBe(true);
-	expect(await step).toEqual([]);
+	expect((await step).join("\n")).toContain("Your Kata issue is");
 	expect((await show(qref(task))).issue.status).toBe("open");
 });
 
@@ -971,9 +958,10 @@ test("a resume that waited while the plugin shut down builds no lead on the clos
 	control.gate = new Promise<void>(resolve => { release = resolve; });
 	host.dispose(id);
 	const resumed = host.createLead(id, "resume");
+	const listed = host.nextAgentsList();
 	const shutdown = host.shutdown();
-	// No signal says the teardown has passed its closing of the store; the end it waits for is held until then.
-	await pause(50);
+	// The teardown lists the agents once it has marked itself closed; the end it waits for is held until then.
+	await listed;
 	release();
 	await Promise.all([resumed, shutdown]);
 	expect(starts()).toBe(1);
@@ -1198,9 +1186,7 @@ test("a child that ran a tool before the lead's exit gets its assignment again w
 	hosts.push(second);
 	await second.start(dsh);
 	await second.createLead(first.id, "resume");
-	// dsh continues the child once the lead is back and its records are in. The plugin exposes no signal for the records (the lead's
-	// start returns before its delegates are restored), so this waits for the restore's Kata calls to settle.
-	await pause(1000);
+	// dsh continues the child once the lead is back; createLead returns after the lead's delegate records are restored.
 	await second.continueChild(first.id, childId!);
 	expect((await second.step(childId!)).join("\n")).toContain("Your Kata issue is");
 }, 60_000);

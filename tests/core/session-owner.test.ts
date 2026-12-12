@@ -1,0 +1,350 @@
+import { expect, test } from "bun:test";
+import type { TodoResult } from "../../core/core-api";
+import { sessionParentKeys } from "../../core/model";
+import { TAKEOVER_NEEDS_TASK } from "../../core/wording";
+import { parentEntry } from "../../core/saved-state";
+import { siblingThrottle } from "../support/kata-errors";
+import { EVIDENCE, later, MESSAGE } from "../support/kata-fixture";
+import { delegatesFixture } from "./delegates-fixture";
+
+// Who holds a plan task when several lead sessions of one actor share a plan parent: a started task is its session's, another session's call on it is refused, and only a takeover moves it.
+// A graceful end, a switch and a fork's end release or hand on the tasks; a crash releases nothing.
+const { lead, show, kata, run, cwd, fault, childRef, closesOf, resume, PROJECT } = delegatesFixture();
+const SESSION = "todo.session";
+const PARENT_SESSION = sessionParentKeys("omp").session;
+
+type Lead = ReturnType<typeof lead>;
+const call = (a: Lead, op: string, params: Record<string, unknown> = {}) => a.core.todo.apply(a.ctx, op, params);
+const ok = async (a: Lead, op: string, params: Record<string, unknown> = {}) => {
+  const result = await call(a, op, params);
+  expect(result.failed, result.text).toBeFalsy();
+  return result;
+};
+const meta = async (ref: string) => (await show(ref)).issue.metadata ?? {};
+const closeOutside = (ref: string) => kata(["close", ref, "--done", "--message", MESSAGE, ...EVIDENCE.flatMap(e => ["--evidence", e]), "--json"]);
+const heldBy = (result: TodoResult, session: string) => {
+  expect(result.failed).toBeTruthy();
+  expect(result.text).toContain(`another session (${session})`);
+  expect(result.text).toContain("takeover");
+};
+const takeoverComments = async (ref: string) => ((await show(ref)).comments ?? []).map((c: { body: string }) => c.body).filter((body: string) => body.startsWith("Taken over by session"));
+
+// A lead that started `title`, and a second lead of the same actor on the same plan parent.
+async function twoLeads(title: string, ...others: string[]) {
+  const a = lead();
+  const parent = await a.plan([title, ...others]);
+  await ok(a, "start", { task: title });
+  const b = lead();
+  await ok(b, "init", { ref: parent, items: [title, ...others] });
+  return { a, b, parent, ref: await childRef(parent, title) };
+}
+// The context of another session of the same process, as a host's switch or fork gives it.
+const sessionCtx = (a: Lead, id: string, header: { parentSession?: string } = {}, branch: unknown[] = a.entries) =>
+  ({ ...a.ctx, sessionManager: { getSessionId: () => id, getBranch: () => branch, getHeader: () => header } });
+
+test("start, done, drop, rm and block of a task another lead started are refused, and change nothing; the holder goes on", async () => {
+  const { a, b, ref } = await twoLeads("Held task");
+  for (const [op, params] of [["start", {}], ["done", { message: MESSAGE, evidence: EVIDENCE }], ["drop", { message: "not needed" }], ["rm", {}], ["block", { reason: "waiting" }]] as const) heldBy(await call(b, op, { task: "Held task", ...params }), a.id);
+  const after = await show(ref);
+  expect(after.issue.status).toBe("open");
+  expect(after.issue.metadata["todo.status"]).toBe("in_progress");
+  expect(after.issue.metadata[SESSION]).toBe(a.id);
+  await ok(a, "done", { task: "Held task", message: MESSAGE, evidence: EVIDENCE });
+  expect((await show(ref)).issue.status).toBe("closed");
+});
+
+test("a takeover moves the task to the new session and comments both sessions; the old holder is refused from then on, and the taker closes it", async () => {
+  const { a, b, ref } = await twoLeads("Taken task");
+  await ok(b, "start", { task: "Taken task", takeover: true });
+  const taken = await show(ref);
+  expect(taken.issue.metadata[SESSION]).toBe(b.id);
+  expect(taken.issue.metadata["todo.status"]).toBe("in_progress");
+  expect(await takeoverComments(ref)).toEqual([`Taken over by session ${b.id} from session ${a.id}, which started it.`]);
+  heldBy(await call(a, "done", { task: "Taken task", message: MESSAGE, evidence: EVIDENCE }), b.id);
+  await ok(b, "done", { task: "Taken task", message: MESSAGE, evidence: EVIDENCE });
+  expect((await show(ref)).issue.status).toBe("closed");
+});
+
+test("every takeover leaves its own comment, also back and forth between two sessions", async () => {
+  const { a, b, ref } = await twoLeads("Passed task");
+  for (const [who, session] of [[b, b.id], [a, a.id], [b, b.id]] as const) {
+    await ok(who, "start", { task: "Passed task", takeover: true });
+    expect((await meta(ref))[SESSION]).toBe(session);
+  }
+  expect(await takeoverComments(ref)).toHaveLength(3);
+});
+
+test("a takeover of a blocked task takes it as it is", async () => {
+  const { a, b, ref } = await twoLeads("Blocked task");
+  await ok(a, "block", { task: "Blocked task", reason: "waiting on review" });
+  await ok(b, "start", { task: "Blocked task", takeover: true });
+  const taken = await show(ref);
+  expect(taken.issue.metadata[SESSION]).toBe(b.id);
+  expect(taken.issue.metadata["todo.status"]).toBe("blocked");
+  expect(await takeoverComments(ref)).toHaveLength(1);
+});
+
+test("a takeover with no task, or a phase with no task, takes nothing", async () => {
+  const { a, b, ref } = await twoLeads("Unnamed takeover");
+  for (const params of [{ takeover: true }, { phase: "Tasks", takeover: true }]) {
+    const refused = await call(b, "start", params);
+    expect(refused.failed).toBeTruthy();
+    expect(refused.text).toContain(TAKEOVER_NEEDS_TASK);
+  }
+  expect((await meta(ref))[SESSION]).toBe(a.id);
+  expect(await takeoverComments(ref)).toEqual([]);
+});
+
+test("init that leaves out a task another lead started is refused naming the holder and the takeover, and changes nothing; init never takes tasks over", async () => {
+  const { a, b, parent, ref } = await twoLeads("Kept task");
+  const refused = await call(b, "init", { replace: true, items: ["A different plan"] });
+  expect(refused.failed).toBeTruthy();
+  expect(refused.text).toContain("leaves out tasks another session started");
+  expect(refused.text).toContain(`Kept task (session ${a.id})`);
+  expect(refused.text).toContain("takeover: true");
+  expect((await show(parent)).children.map((c: { title: string }) => c.title)).not.toContain("A different plan");
+  expect((await show(ref)).issue.status).toBe("open");
+  const takeover = await call(a, "init", { ref: parent, takeover: true, items: ["A takeover plan"] });
+  expect(takeover.failed).toBeTruthy();
+  expect(takeover.text).toContain("init does not take tasks over");
+  expect((await show(parent)).children.map((c: { title: string }) => c.title)).not.toContain("A takeover plan");
+});
+
+test("a bare done never picks this lead's task while another lead's task is in progress, and the view says who started the other", async () => {
+  const { a, b, parent, ref } = await twoLeads("First task", "Second task");
+  expect((await ok(b, "view")).text).toContain(`(${ref}) — started by session ${a.id}`);
+  const second = await childRef(parent, "Second task");
+  await ok(b, "start", { task: "Second task" });
+  const refused = await call(b, "done", { message: MESSAGE, evidence: EVIDENCE });
+  expect(refused.failed).toBeTruthy();
+  expect(refused.text).toContain("Several tasks are in progress");
+  expect((await show(second)).issue.status).toBe("open");
+});
+
+test("a phase drop that includes a task another lead started changes none of the phase's tasks", async () => {
+  const a = lead();
+  const parent = await a.plan(["Free first", "Held second"]);
+  await ok(a, "start", { task: "Held second" });
+  const b = lead();
+  await ok(b, "init", { ref: parent, items: ["Free first", "Held second"] });
+  await ok(b, "start", { task: "Free first", takeover: true });
+  heldBy(await call(b, "drop", { phase: "Tasks", message: "Dropping the phase for now." }), a.id);
+  for (const title of ["Free first", "Held second"]) expect((await show(await childRef(parent, title))).issue.status).toBe("open");
+});
+
+test("tasks of one title in two phases are dropped with close messages of their own", async () => {
+  const a = lead();
+  const result = await ok(a, "init", { list: [{ phase: "Build", items: ["Same title"] }, { phase: "Verify", items: ["Same title"] }] });
+  const parent = result.text.match(/[\w-]+#\w+/)![0];
+  const children = (await show(parent)).children as { qualified_id: string }[];
+  expect(children).toHaveLength(2);
+  for (const child of children) await ok(a, "drop", { task: child.qualified_id, message: "covered elsewhere" });
+  const messages = (await Promise.all(children.map(c => closesOf(c.qualified_id)))).flat().map(event => event.payload.message);
+  expect(messages).toHaveLength(2);
+  // Kata's close throttle refuses a close whose message repeats a sibling's, so each drop must carry its own.
+  expect(new Set(messages).size).toBe(2);
+});
+
+test("a fork works on what its source started, and its source does not get the fork's", async () => {
+  const a = lead();
+  const parent = await a.plan(["First", "Second"]);
+  await ok(a, "start", { task: "First" });
+  const fork = await resume(a, { fork: true });
+  await ok(fork, "done", { task: "First", message: MESSAGE, evidence: EVIDENCE });
+  await ok(fork, "start", { task: "Second" });
+  expect((await meta(await childRef(parent, "Second")))[SESSION]).toBe(fork.id);
+  heldBy(await call(a, "done", { task: "Second", message: MESSAGE, evidence: EVIDENCE }), fork.id);
+});
+
+test("a resumed fork keeps its lineage from the snapshot, with no fork header", async () => {
+  const a = lead();
+  const parent = await a.plan(["Lineage task"]);
+  await ok(a, "start", { task: "Lineage task" });
+  const fork = await resume(a, { fork: true });
+  const again = lead({ entries: fork.entries, id: fork.id });
+  await again.core.session.start(again.ctx);
+  await ok(again, "done", { task: "Lineage task", message: MESSAGE, evidence: EVIDENCE });
+  expect((await show(await childRef(parent, "Lineage task"))).issue.status).toBe("closed");
+});
+
+test("pending tasks and tasks without the marker keep the actor and teammate rule: they are no other session's", async () => {
+  const a = lead();
+  const parent = await a.plan(["Unmarked", "Pending marked"]);
+  const [unmarked, pending] = [await childRef(parent, "Unmarked"), await childRef(parent, "Pending marked")];
+  await run(["meta", "unset", unmarked, SESSION], cwd);
+  await kata(["meta", "set", pending, SESSION, "someone-else", "--json"]);
+  const b = lead();
+  await ok(b, "init", { ref: parent, items: ["Unmarked", "Pending marked"] });
+  await ok(b, "done", { task: "Unmarked", message: MESSAGE, evidence: EVIDENCE });
+  await ok(b, "start", { task: "Pending marked" });
+  expect((await meta(pending))[SESSION]).toBe(b.id);
+});
+
+test("items a lead creates, and the task it starts, carry its session", async () => {
+  const a = lead();
+  const parent = await a.plan(["First item"]);
+  await ok(a, "append", { items: ["A marked item"] });
+  const marked = await childRef(parent, "A marked item");
+  expect((await meta(marked))[SESSION]).toBe(a.id);
+  await ok(a, "start", { task: "A marked item" });
+  expect((await meta(marked))[SESSION]).toBe(a.id);
+});
+
+test("a lead's graceful end releases its started tasks, so the next session continues them without a takeover; a task whose close Kata deferred stays held", async () => {
+  const a = lead();
+  const parent = await a.plan(["Released task", "Deferred task"]);
+  await ok(a, "start", { task: "Released task" });
+  await a.core.session.shutdown(a.ctx);
+  const ref = await childRef(parent, "Released task");
+  const released = await meta(ref);
+  expect(released[SESSION]).toBeUndefined();
+  expect(released["todo.status"]).toBe("in_progress");
+  const b = lead();
+  await ok(b, "init", { ref: parent, items: ["Released task", "Deferred task"] });
+  await ok(b, "done", { task: "Released task", message: MESSAGE, evidence: EVIDENCE });
+  expect((await show(ref)).issue.status).toBe("closed");
+  let throttled = true;
+  fault.refuse = args => args[0] === "close" && throttled ? siblingThrottle() : undefined;
+  await ok(b, "start", { task: "Deferred task" });
+  await ok(b, "done", { task: "Deferred task", message: MESSAGE, evidence: EVIDENCE });
+  const deferred = await childRef(parent, "Deferred task"), open = await show(deferred);
+  expect(open.issue.status).toBe("open");
+  await b.core.session.shutdown(b.ctx);
+  const kept = (await show(deferred)).issue;
+  expect(kept.status).toBe("open");
+  expect(kept.metadata[SESSION]).toBe(b.id);
+  expect(kept.revision).toBe(open.issue.revision);
+  throttled = false;
+  const resumed = await resume(b);
+  await later(async () => { await call(resumed, "view"); await resumed.core.tools.idle(5000); });
+  expect((await show(deferred)).issue.status).toBe("closed");
+});
+
+test("starting a task its session released holds it for the session that continues it, against a third", async () => {
+  const a = lead();
+  const parent = await a.plan(["Continued task"]);
+  await ok(a, "start", { task: "Continued task" });
+  await a.core.session.shutdown(a.ctx);
+  const [b, c] = [lead(), lead()];
+  for (const who of [b, c]) await ok(who, "init", { ref: parent, items: ["Continued task"] });
+  await ok(b, "start", { task: "Continued task" });
+  const ref = await childRef(parent, "Continued task");
+  expect((await meta(ref))[SESSION]).toBe(b.id);
+  heldBy(await call(c, "done", { task: "Continued task", message: MESSAGE, evidence: EVIDENCE }), b.id);
+  expect((await show(ref)).issue.status).toBe("open");
+});
+
+test("a switch to another session releases the tasks the previous one started", async () => {
+  const a = lead();
+  const parent = await a.plan(["Switched task"]);
+  await ok(a, "start", { task: "Switched task" });
+  const ref = await childRef(parent, "Switched task");
+  expect((await meta(ref))[SESSION]).toBe(a.id);
+  await a.core.session.start(sessionCtx(a, "other-session"));
+  expect((await meta(ref))[SESSION]).toBeUndefined();
+});
+
+test("a switch to a fork of the session hands it the tasks the source held, and the fork's end releases them", async () => {
+  const a = lead();
+  const parent = await a.plan(["Forked task"]);
+  await ok(a, "start", { task: "Forked task" });
+  const ref = await childRef(parent, "Forked task");
+  const fork = sessionCtx(a, `${a.id}-fork`, { parentSession: a.id });
+  await a.core.session.start(fork);
+  expect((await meta(ref))[SESSION]).toBe(`${a.id}-fork`);
+  await a.core.session.shutdown(fork);
+  expect((await meta(ref))[SESSION]).toBeUndefined();
+});
+
+test("a switch to a fork whose history predates the plan, or to a session whose plan parent no longer resolves, releases the previous session's tasks", async () => {
+  for (const [header, branch] of [[{ parentSession: "source" }, []], [{}, [{ type: "custom", customType: parentEntry("omp"), data: { parent: `${PROJECT}#zzzz` } }]]] as const) {
+    const a = lead();
+    const parent = await a.plan(["Early fork task"]);
+    await ok(a, "start", { task: "Early fork task" });
+    const ref = await childRef(parent, "Early fork task");
+    expect((await meta(ref))[SESSION]).toBe(a.id);
+    await a.core.session.start(sessionCtx(a, "early", { ...header, ...("parentSession" in header ? { parentSession: a.id } : {}) }, [...branch]));
+    expect((await meta(ref))[SESSION]).toBeUndefined();
+  }
+});
+
+test("a fork's own end leaves its source's started tasks held", async () => {
+  const a = lead();
+  const parent = await a.plan(["Source task"]);
+  await ok(a, "start", { task: "Source task" });
+  const fork = await resume(a, { fork: true });
+  await fork.core.session.shutdown(fork.ctx);
+  expect((await meta(await childRef(parent, "Source task")))[SESSION]).toBe(a.id);
+});
+
+test("restarting a task closed outside the plan takes it, whoever's marker it still carries", async () => {
+  const a = lead();
+  const parent = await a.plan(["Closed outside"]);
+  await ok(a, "start", { task: "Closed outside" });
+  const ref = await childRef(parent, "Closed outside");
+  await closeOutside(ref);
+  const b = lead();
+  await ok(b, "init", { ref: parent, items: ["Closed outside"] });
+  await ok(b, "start", { task: "Closed outside" });
+  const after = await show(ref);
+  expect(after.issue.status).toBe("open");
+  expect(after.issue.metadata[SESSION]).toBe(b.id);
+});
+
+test("a ticket item may name another plan's task that session holds; tickets keep the actor and teammate rule", async () => {
+  const a = lead();
+  const parent = await a.plan(["Held elsewhere"]);
+  await ok(a, "start", { task: "Held elsewhere" });
+  const held = await childRef(parent, "Held elsewhere");
+  const b = lead();
+  await b.plan(["Own step"]);
+  const item = `${held}: review the change`;
+  await ok(b, "append", { items: [item] });
+  expect((await ok(b, "view")).text).toContain(item);
+  expect((await meta(held))[SESSION]).toBe(a.id);
+});
+
+test("a takeover of a crashed session's task takes its automatic parent, which closes with its last task, and the takeover is on the issue", async () => {
+  const crashed = lead();
+  const parent = await crashed.plan(["Left by the crash"]);
+  const next = lead();
+  await ok(next, "init", { items: ["Left by the crash"], ref: parent });
+  expect((await meta(parent))[PARENT_SESSION]).toBe(crashed.id);
+  await ok(next, "start", { task: "Left by the crash", takeover: true });
+  const shown = await show(parent);
+  expect(shown.issue.metadata[PARENT_SESSION]).toBe(next.id);
+  expect(JSON.stringify(shown.comments)).toContain(`Taken over by session ${next.id} from session ${crashed.id}`);
+  expect(JSON.stringify(shown.comments)).toContain("as its automatic parent");
+  const done = await ok(next, "done", { task: "Left by the crash", message: MESSAGE, evidence: EVIDENCE });
+  expect(done.text).not.toContain("is not the plugin's");
+  await next.core.tools.idle(5000);
+  expect((await show(parent)).issue.status).toBe("closed");
+});
+
+test("a plain init that names another session's automatic parent does not take it: it stays that session's and the plan leaves it open", async () => {
+  const live = lead();
+  const parent = await live.plan(["Still running here"]);
+  await run(["meta", "unset", await childRef(parent, "Still running here"), SESSION], cwd);
+  const next = lead();
+  await ok(next, "init", { items: ["Still running here"], ref: parent });
+  expect((await meta(parent))[PARENT_SESSION]).toBe(live.id);
+  await ok(next, "drop", { task: "Still running here", message: "Not needed any more" });
+  expect((await show(parent)).issue.status).toBe("open");
+});
+
+test("a takeover whose parent step fails leaves the tasks with their holder, and the retry takes the task and the parent", async () => {
+  const crashed = lead();
+  const parent = await crashed.plan(["Left by the crash"]);
+  const next = lead();
+  await ok(next, "init", { items: ["Left by the crash"], ref: parent });
+  let failing = true;
+  fault.refuse = args => failing && args[0] === "comment" && args.join(" ").includes("automatic parent")
+    ? { code: 1, stdout: "", stderr: '{"error":{"kind":"internal","code":"internal_error","message":"boom","exit_code":1}}\n' } : undefined;
+  expect((await call(next, "start", { task: "Left by the crash", takeover: true })).failed).toBeTruthy();
+  const ref = await childRef(parent, "Left by the crash");
+  expect((await meta(ref))[SESSION]).toBe(crashed.id);
+  failing = false;
+  await ok(next, "start", { task: "Left by the crash", takeover: true });
+  expect((await meta(ref))[SESSION]).toBe(next.id);
+  expect((await meta(parent))[PARENT_SESSION]).toBe(next.id);
+});

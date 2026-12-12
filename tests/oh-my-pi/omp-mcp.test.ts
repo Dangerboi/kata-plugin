@@ -82,14 +82,11 @@ test("an MCP claim with no TTL named still becomes the plan's parent", async () 
 test("an MCP claim by a lead with KATA_TEAMMATE set is not adopted as the plan's parent", async () => {
   const parent = await issue("MCP teammate parent");
   const result = await mcp.call("claim", { ref: parent, ttl_seconds: 120 });
-  const was = process.env.KATA_TEAMMATE;
   process.env.KATA_TEAMMATE = "someone";
-  try {
-    const app = await begin();
-    await app.event("tool_result", { toolName: "mcp__kata_claim", input: { ref: parent }, isError: false, content: [], structuredContent: result.structuredContent });
-    await app.call({ op: "init", items: ["Not a child of the teammate's claim"] });
-    expect(((await show(parent)).children ?? []).map((child: any) => child.title)).not.toContain("Not a child of the teammate's claim");
-  } finally { if (was === undefined) delete process.env.KATA_TEAMMATE; else process.env.KATA_TEAMMATE = was; }
+  const app = await begin();
+  await app.event("tool_result", { toolName: "mcp__kata_claim", input: { ref: parent }, isError: false, content: [], structuredContent: result.structuredContent });
+  await app.call({ op: "init", items: ["Not a child of the teammate's claim"] });
+  expect(((await show(parent)).children ?? []).map((child: any) => child.title)).not.toContain("Not a child of the teammate's claim");
 });
 
 test("an MCP claim of another project's issue is adopted by the ref its result qualifies", async () => {

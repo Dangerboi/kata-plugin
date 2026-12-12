@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { piFixture } from "./pi-fixture";
 
-// Blockers in a session-local plan, and the close comment.
+// A session-local plan and its blockers across a resume, and the comment a done leaves on the closed task.
 const { outside, show, host, down, evidence, message, commentsOf } = piFixture();
 
 test("local plan and blockers survive extension recreation through session entries", async () => {

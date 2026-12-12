@@ -12,7 +12,7 @@ const sq = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
  * cleared by `reset()`; the errors they answer with are Kata's own envelopes (`kata-errors.ts`).
  *
  * - `kataDown`: every call fails as when the daemon is unavailable. `throttleCloses`: `kata close` fails with the sibling throttle.
- * - `holdCalls(verb)`: the calls of `verb` (all, by default) wait until `releaseCalls()`, which lets them through.
+ * - `holdCalls(verb)`: the calls of `verb` (all, by default) wait until `releaseCalls()`, which lets them through; `landedCalls()` lists the held ones that have since finished.
  * - `refuse(glob, error)`: calls whose argv text (joined by spaces) matches the shell glob answer `error`; `refuse(undefined)` ends it.
  * - `answer(glob, stdout)`: calls whose argv text matches `glob` print `stdout` and succeed without reaching Kata; `answer(glob, undefined)` ends it.
  * - `slow(ms, only)`: each call (those of the verbs in `only`, when given) first waits `ms`, ending the moment the process that started it is gone, so a slow call never outlives its test.
@@ -23,7 +23,7 @@ export function kataWrapper(dir: string, options: { target: string; name?: strin
   const name = options.name ?? "kata-wrapper", file = path.join(dir, `${name}.sh`), state = path.join(dir, `${name}.d`);
   mkdirSync(path.join(state, "answer"), { recursive: true });
   const at = (leaf: string) => path.join(state, leaf);
-  const [calls, hold, gate, down, throttle, refused, slowed] = ["calls", "hold", "gate", "down", "throttle", "refuse", "slow"].map(at) as [string, string, string, string, string, string, string];
+  const [calls, hold, gate, down, throttle, refused, slowed, landed] = ["calls", "hold", "gate", "down", "throttle", "refuse", "slow", "landed"].map(at) as [string, string, string, string, string, string, string, string];
   if (!existsSync(gate) && Bun.spawnSync(["mkfifo", gate]).exitCode !== 0) throw new Error("mkfifo failed");
   const link = options.docbank ? `
 if [ "$1 $2 $3" = "docbank attachments link" ]; then
@@ -36,7 +36,9 @@ fi` : "";
   // A held call blocks reading `gate`, a fifo `releaseCalls` writes to. The 1 s timeout only covers a release that lands between the hold check and the read.
   writeFileSync(file, `#!/bin/bash
 echo "$@" >> ${sq(calls)}
-while [ -e ${sq(hold)} ] && { [ "$(cat ${sq(hold)})" = "*" ] || [ "$(cat ${sq(hold)})" = "$1" ]; }; do read -r -t 1 _ <> ${sq(gate)} || true; done
+held=
+while [ -e ${sq(hold)} ] && { [ "$(cat ${sq(hold)})" = "*" ] || [ "$(cat ${sq(hold)})" = "$1" ]; }; do held=1; read -r -t 1 _ <> ${sq(gate)} || true; done
+[ -z "$held" ] || trap 'echo "$*" >> ${sq(landed)}' EXIT
 if [ -e ${sq(slowed)} ]; then
 	{ read -r ms; read -r only; } < ${sq(slowed)}
 	if [ -z "$only" ] || [[ " $only " == *" $1 "* ]]; then
@@ -60,11 +62,13 @@ for answered in ${sq(path.join(state, "answer"))}/*; do
 	{ read -r glob; } < "$answered"
 	if [[ "$*" == $glob ]]; then tail -n +2 "$answered"; exit 0; fi
 done${link}
+if [ -n "$held" ]; then ${sq(options.target)} "$@"; exit $?; fi
 exec ${sq(options.target)} "$@"
 `);
   chmodSync(file, 0o755);
 
   const kataCalls = () => (existsSync(calls) ? readFileSync(calls, "utf8").split("\n").filter(Boolean) : []);
+  const landedCalls = () => (existsSync(landed) ? readFileSync(landed, "utf8").split("\n").filter(Boolean) : []);
   const toggle = (flag: string, on: boolean) => (on ? writeFileSync(flag, "") : rmSync(flag, { force: true }));
   const releaseCalls = () => {
     if (!existsSync(hold)) return;
@@ -74,7 +78,8 @@ exec ${sq(options.target)} "$@"
   const wrapper = {
     path: file,
     kataCalls,
-    forgetCalls: () => rmSync(calls, { force: true }),
+    landedCalls,
+    forgetCalls: () => { rmSync(calls, { force: true }); rmSync(landed, { force: true }); },
     throttleCloses: (on = true) => toggle(throttle, on),
     kataDown: (on = true) => toggle(down, on),
     holdCalls: (verb = "*") => writeFileSync(hold, verb),

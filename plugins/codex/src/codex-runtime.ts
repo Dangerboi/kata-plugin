@@ -31,7 +31,9 @@ export const settings = hostSettings("codex", { variable: name => process.env[na
 
 // How long a hook may run: Codex's own timeout is 10 s (3 s for SessionEnd), so a hook plans for less and saves its state before that.
 const STARTED = Date.now() - performance.now();
-export const hookBudgetMs = (name: string) => name === "SessionEnd" ? LIMITS.fileHookCodexEndMs : LIMITS.fileHookCodexMs;
+// `KATA_CODEX_HOOK_BUDGET_MS` shortens it (never lengthens it), for a run that needs to see a hook reach its deadline without waiting out Codex's real one.
+const budgetCap = (): number => { const cap = Number(process.env.KATA_CODEX_HOOK_BUDGET_MS); return Number.isFinite(cap) && cap > 0 ? cap : Infinity; };
+const hookBudgetMs = (name: string) => Math.min(budgetCap(), name === "SessionEnd" ? LIMITS.fileHookCodexEndMs : LIMITS.fileHookCodexMs);
 export const hookLeft = (name: string, reserve = 0): number => Math.max(0, STARTED + hookBudgetMs(name) - reserve - Date.now());
 // Aborts a little before the hook's budget ends, for the core's waits that take a signal.
 export const hookSignal = (name: string): AbortSignal => AbortSignal.timeout(hookLeft(name, 1_200));

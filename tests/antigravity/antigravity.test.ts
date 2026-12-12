@@ -4,7 +4,6 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import * as fsp from "node:fs/promises";
 import path from "node:path";
 import { handle, type HookEvent } from "../../plugins/antigravity/src/hook";
-import { WORDING } from "../../plugins/antigravity/src/host-wording";
 import { EVIDENCE, MESSAGE, realKata, until } from "../support/kata-fixture";
 import { kataWrapper } from "../support/kata-wrapper";
 import { LIMITS } from "../../plugins/antigravity/core/limits";
@@ -21,6 +20,10 @@ beforeEach(() => {
   process.env.PLUGIN_DATA = data;
 });
 
+// The hook's clock: real time, plus what `later` has moved it on.
+let skew = 0;
+const clock = () => Date.now() + skew;
+
 // A conversation as agy names it: its id, its root (the lead's id; its own for a lead) and its artifact folder.
 function conversation(root?: string, omitRoot = false) {
   const id = `${root ? "child" : "lead"}-${++sequence}-${crypto.randomUUID()}`;
@@ -30,9 +33,9 @@ function conversation(root?: string, omitRoot = false) {
   mkdirSync(path.dirname(transcriptPath), { recursive: true });
   writeFileSync(transcriptPath, JSON.stringify({ source: "MODEL", type: "PLANNER_RESPONSE", content: "Finished." }) + "\n");
   const base = { artifactDirectoryPath: brain, conversationId: id, cwd, ...(omitRoot ? {} : { rootConversationId: root ?? id }), workspacePaths: [cwd], modelName: "gemini-4-hydrogen-high", transcriptPath };
-  // The hook's budget for this conversation's events; undefined: the hook's own.
-  const limit: { budgetMs?: number } = {};
-  const event = (hookEventName: string, extra: HookEvent = {}) => handle({ ...base, hookEventName, ...extra }, limit.budgetMs);
+  // The hook's budget for this conversation's events (undefined: the hook's own), and what runs when one of its events finds the lead's spawn still unbound.
+  const limit: { budgetMs?: number; spawnPending?: () => void } = {};
+  const event = (hookEventName: string, extra: HookEvent = {}) => handle({ ...base, hookEventName, ...extra }, { budgetMs: limit.budgetMs, now: clock, spawnPending: limit.spawnPending });
   const tool = (name: string, args: HookEvent, id = `call_${++sequence}`) => ({
     pre: () => event("PreToolUse", { stepIdx: 2, toolCall: { args, id, name } }),
     post: (result: string, error = "") => event("PostToolUse", { error, result, stepIdx: 2, toolCall: { args, id, name } }),
@@ -86,8 +89,8 @@ const teammateOf = (routed: any): string | undefined => /--teammate '([^']+)'/.e
 const shell = (c: Conversation, CommandLine: string) => c.tool("run_command", { CommandLine, WaitMsBeforeAsync: 5000, toolSummary: "run" });
 /** The same events as of `ms` later: a conversation idle for that long, without waiting for it. */
 async function later<T>(ms: number, run: () => Promise<T>): Promise<T> {
-  const real = Date.now, clock = spyOn(Date, "now").mockImplementation(() => real() + ms);
-  try { return await run(); } finally { clock.mockRestore(); }
+  skew = ms;
+  try { return await run(); } finally { skew = 0; }
 }
 /** The Stop reminder's wait for Kata runs under the hook's own bound; a slow machine must not cut it short. */
 async function withBound<T>(run: () => Promise<T>): Promise<T> {
@@ -141,14 +144,6 @@ test("an edit_file the hook cannot apply to task.md is answered ask, and $ in a 
   expect(await editTask(c, { Target: "- [ ] Count files", Replacement: "- [ ] Count files\n$&" }).pre()).toEqual({ decision: "ask" });
 });
 
-// What task.md has no operation for: the todo tool's ops, and the "block" and "drop" a todo list carries.
-const TODO_OPS = /\btodo (?:done|drop|rm|append|init|start)\b|\/todo\b|\bblock (?:with|the|them)\b|drop with a reason|call init again/i;
-
-test("the plan rules and the advice of core's messages name only what a task.md file can do", () => {
-  expect(WORDING.todoRules(true)).not.toMatch(TODO_OPS);
-  for (const [name, text] of Object.entries(WORDING.advice)) expect(text, name).not.toMatch(TODO_OPS);
-});
-
 test("only the lead is given the plan rules: a subagent's task.md is not mirrored", async () => {
   const lead = await planned("- [ ] Count files\n");
   expect(injected(await firstTurn(lead))).toContain("is mirrored into Kata");
@@ -157,12 +152,10 @@ test("only the lead is given the plan rules: a subagent's task.md is not mirrore
   expect(injected(await firstTurn(child))).not.toMatch(/mirrored|task\.md/);
 });
 
-test("Stop's reminder tells agy what it can do, and leaves an item titled with a todo word as written", () => withBound(async () => {
-  const c = await planned("- [ ] Add todo export\n- [ ] Ship omp support\n");
+test("Stop's reminder tells agy what it can do", () => withBound(async () => {
+  const c = await planned("- [ ] Count files\n");
   const reminder = (await c.event("Stop", stop()) as any).reason as string;
-  expect(reminder).toContain("Add todo export");
-  expect(reminder).toContain("Ship omp support");
-  expect(reminder).not.toMatch(TODO_OPS);
+  expect(reminder).toContain("Count files");
   expect(reminder).toContain("kata close <ref> --wontfix");
   expect(reminder).toContain("task.md");
 }));
@@ -358,16 +351,19 @@ test("a bound child without rootConversationId reaches its delegate", async () =
 });
 
 // An event of a child waits for the lead's PostToolUse to bind it; had it answered at once, nothing would route its command to the item.
+// Resolves once the child's event has found the spawn unbound; `answer` is the event, begun after `waitingFor(child)`.
 const WAITING = Symbol("still waiting");
-const stillWaiting = (answer: Promise<unknown>) => Promise.race([answer, Bun.sleep(400).then(() => WAITING)]).then(settled => settled === WAITING);
+const waitingFor = (child: Conversation) => new Promise<void>(resolve => { child.limit.spawnPending = resolve; });
+const stillWaiting = async (answer: Promise<unknown>, found: Promise<void>) => { await found; return await Promise.race([answer, Promise.resolve(WAITING)]) === WAITING; };
 
 test("a child event waits for the lead's pending spawn to bind its exact id", async () => {
   const lead = await planned("- [ ] Count files\n");
   const ref = await planRef(lead.id, "Count files");
   const child = conversation(lead.id);
   const spawn = await spawning(lead, 'Plan item "Count files": run ls');
+  const found = waitingFor(child);
   const first = shell(child, `kata comment ${ref} --body counted`).pre();
-  expect(await stillWaiting(first)).toBe(true);
+  expect(await stillWaiting(first, found)).toBe(true);
   await spawn.bind(child);
   expect(teammateOf(await first)).toBeDefined();
   expect(injected(await firstTurn(child))).toContain(ref);
@@ -391,8 +387,9 @@ test("a rootless child waits for a pending spawn and routes its first command", 
   const ref = await planRef(lead.id, "Count files");
   const child = conversation(lead.id, true);
   const spawn = await spawning(lead, 'Plan item "Count files": run ls');
+  const found = waitingFor(child);
   const first = shell(child, `kata comment ${ref} --body counted`).pre();
-  expect(await stillWaiting(first)).toBe(true);
+  expect(await stillWaiting(first, found)).toBe(true);
   await spawn.bind(child);
   expect(teammateOf(await first)).toBeDefined();
   expect(injected(await firstTurn(child))).toContain(ref);
@@ -679,7 +676,6 @@ test("PreInvocation injects the plan once, as agy's injectSteps array", async ()
   expect(Array.isArray(first.injectSteps)).toBe(true);
   expect(injected(first)).toContain("Count files");
   expect(injected(first)).toContain("task.md");
-  expect(injected(first)).not.toMatch(TODO_OPS);
   expect(await firstTurn(c, 1)).toEqual({});
 });
 

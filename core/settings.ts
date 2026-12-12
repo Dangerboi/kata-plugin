@@ -38,8 +38,8 @@ export interface Setting {
 	kataReads?: true;
 	hosts: Partial<Record<HostId, HostSetting>>;
 }
-// Read by the adapters but not settings: set by a plugin for its own children.
-export const INTERNAL_ENV = ["KATA_PI_PARENT"] as const;
+// Read by the adapters but not settings: set by a plugin for its own children, or by its tests.
+export const INTERNAL_ENV = ["KATA_PI_PARENT", "KATA_CODEX_HOOK_BUDGET_MS"] as const;
 
 const everyHost = (extra: Partial<Record<HostId, HostSetting>> = {}): Partial<Record<HostId, HostSetting>> =>
 	Object.fromEntries(HOSTS.map(host => [host, extra[host] ?? {}]));

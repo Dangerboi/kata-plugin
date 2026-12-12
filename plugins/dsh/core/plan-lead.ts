@@ -35,10 +35,8 @@ export interface Planner {
 }
 
 // What a lead knows of one of its child sessions. `tracked`: the lead has a record of it as a delegate. `assignment` (ref, workspace,
-// teammate, binding): it holds its Kata issue; an untracked delegate has a record and no assignment. `teammate`: the record's, and for a
-// child the lead does not track the one a record would give it.
+// teammate, binding): it holds its Kata issue; an untracked delegate has a record and no assignment.
 export interface PlanChild {
-	readonly teammate: string;
 	readonly tracked: boolean;
 	readonly assignment?: DelegateAssignment;
 }
@@ -124,7 +122,7 @@ export function createPlanLead<P extends object = {}>(init: PlanLeadInit<P>): Pl
 			id: sessionID,
 			unstarted: unstarted.get(sessionID)!,
 			batch: fn => of.todo.batch(ctx, fn),
-			todo: (op, params, job, quiet) => of.todo.apply(ctx, op, params, job, quiet),
+			todo: (op, params, job, quiet) => of.todo.apply(ctx, op, params, { within: job, quiet }),
 			seen: content => of.todo.seen(content),
 			refusal: (previous, next, job) => of.todo.listRefusal(ctx, previous, next, { within: job }),
 			...init.planner?.(sessionID) as P,
@@ -141,11 +139,11 @@ export function createPlanLead<P extends object = {}>(init: PlanLeadInit<P>): Pl
 		bound,
 		contextOf,
 		ready: () => waitAtMost(bound, LIMITS.planReadyMs, debug, init.platform).then(() => undefined),
-		child: sessionID => ({ teammate: core.delegates.teammateOf(sessionID, id), tracked: core.delegates.agent(sessionID) !== undefined, assignment: core.delegates.assignment(contextOf(sessionID)) }),
+		child: sessionID => ({ tracked: core.delegates.agent(sessionID) !== undefined, assignment: core.delegates.assignment(contextOf(sessionID)) }),
 		delegatePlan: sessionID => plannerOf(core.delegate(sessionID), sessionID),
 		reserve: (call, text) => core.todo.batch(ctx, job => core.delegates.reserve([text], call, undefined, job)),
 		release: call => core.delegates.release(call),
-		began: (sessionID, spawn) => core.delegates.start({ id: sessionID, sessionId: sessionID, leadSessionId: id, ...spawn, untracked: spawn.untracked ?? false }, NO_JOB),
+		began: (sessionID, spawn) => core.delegates.start({ id: sessionID, sessionId: sessionID, leadSessionId: id, ...spawn, untracked: spawn.untracked ?? false }),
 		async settle() {
 			core.delegates.releaseAll();
 			await bound;

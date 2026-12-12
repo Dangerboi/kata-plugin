@@ -1,6 +1,6 @@
 import { hookFix, hookText, type AgentHook } from "./agent-hook";
 import type { InboxCounts } from "./inbox";
-import { FIX_INSTALL, FIX_UPGRADE, MINIMUM_VERSION } from "./kata-cli";
+import { FIX_INSTALL, FIX_UPGRADE, isKataCode, isUnusable, MINIMUM_VERSION, outageKindOf } from "./kata-cli";
 import { messageOf } from "./platform";
 
 // Nothing here runs Kata.
@@ -105,12 +105,16 @@ export type StartupProblem =
 	| { kind: Outage; detail: string }
 	| { kind: "below" | "unproven"; version?: string }
 	| { kind: "hook"; hook: AgentHook; harness: string };
-// The one reading of a view's Kata facts as a startup problem: a Kata that cannot run first, then a version below the minimum or not a release, then any other outage.
+/** A view's Kata facts as a startup problem, in the one order of startup problems: an outage first, then a version below the minimum or not a release. */
 export function startupProblemOf(outage: { kind?: Outage; detail: string }, kata: SessionView["versions"]["kata"]): StartupProblem | undefined {
-	if (outage.kind === "notRun") return { kind: "notRun", detail: outage.detail };
+	if (outage.kind) return { kind: outage.kind, detail: outage.detail };
 	if (kata?.meets === false) return { kind: "below", version: kata.version };
-	if (kata && kata.meets === undefined && kata.version !== undefined) return { kind: "unproven", version: kata.version };
-	return outage.kind ? { kind: outage.kind, detail: outage.detail } : undefined;
+	return kata && kata.meets === undefined && kata.version !== undefined ? { kind: "unproven", version: kata.version } : undefined;
+}
+/** A failed Kata call as a startup problem, with the release Kata last reported; undefined for an error that says nothing of Kata's availability. */
+export function startupProblemOfError(error: unknown, kata: SessionView["versions"]["kata"]): StartupProblem | undefined {
+	if (isUnusable(error)) return { kind: outageKindOf(error), detail: messageOf(error) };
+	return isKataCode(error, "unsupported_version") ? { kind: kata?.meets === false ? "below" : "unproven", version: kata?.version } : undefined;
 }
 export const STATUS_POINTER = "/kata status for more.";
 const hookNotice = ({ hook, harness }: Extract<StartupProblem, { kind: "hook" }>) => {

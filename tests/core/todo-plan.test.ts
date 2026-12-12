@@ -1,16 +1,15 @@
 import { expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
-import { NO_JOB } from "../../core/kata-cli";
 import { delegatesFixture } from "./delegates-fixture";
 import { EVIDENCE, MESSAGE, planParent } from "../support/kata-fixture";
 
 // What the core decides about a plan as the lead's `todo` tool writes it into Kata: labels, priority, phase links, look-alike lines, close wording, bodies and cited tickets.
 // The hosts only pass these through; each keeps one test that its adapter does.
-const { lead, show, kata, home, issue, ticketRef, labels, closesOf, PROJECT } = delegatesFixture();
+const { lead, show, kata, home, issue, ticketRef, labels, closesOf, fault, PROJECT } = delegatesFixture();
 
 type Lead = ReturnType<typeof lead>;
-const call = (a: Lead, op: string, params: Record<string, unknown> = {}) => a.core.todo.apply(a.ctx, op, params, NO_JOB);
+const call = (a: Lead, op: string, params: Record<string, unknown> = {}) => a.core.todo.apply(a.ctx, op, params);
 const ok = async (a: Lead, op: string, params: Record<string, unknown> = {}) => {
   const result = await call(a, op, params);
   expect(result.failed, result.text).toBeFalsy();
@@ -86,7 +85,6 @@ test("a new task that repeats an open backlog issue is created and the result na
   const backlog = await ticketRef("Tune the core cache");
   await kata(["create", "Reindex the core archive", "--force-new", "--meta", "todo.phase=Old", "--json"]);
   await kata(["create", "Compact the core shelf", "--force-new", "--meta", "pi.auto_parent=true", "--json"]);
-  const alike = (result: { text: string }) => result.text.split("\n").filter(line => line.includes("looks like open issue"));
   const a = lead();
   const init = await ok(a, "init", { items: ["Tune the core cache", "write core retry test", "verify core retry test", "Reindex the core archive", "Compact the core shelf"] });
   const next = await ok(a, "append", { items: ["Another core step"] });
@@ -94,6 +92,98 @@ test("a new task that repeats an open backlog issue is created and the result na
   expect(found).toHaveLength(1);
   expect(found[0]).toContain(`${backlog} ("Tune the core cache")`);
   expect(alike(await ok(a, "append", { items: ["A third core step"] }))).toEqual([]);
+});
+
+const alike = (result: { text: string }) => result.text.split("\n").filter(line => line.includes("looks like open issue"));
+const seed = async (title: string) => `${PROJECT}#${(await kata(["create", title, "--force-new", "--json"])).issue.short_id}`;
+const recordCalls = () => { const calls: string[][] = []; fault.holding = async args => { calls.push(args); }; return calls; };
+
+test("a look-alike line names the new task, the open issue and the ticket-item way out; two outside look-alikes share one line", async () => {
+  const backlog = await seed("Fix login race"), first = await seed("Rotate signing keys nightly"), second = await seed("Rotate signing keys nightly");
+  const a = lead();
+  const [line] = alike(await ok(a, "init", { items: ["Fix login race"] }));
+  expect(line).toStartWith(`Kata: new task ${PROJECT}#`);
+  expect(line).toContain(`looks like open issue ${backlog} ("Fix login race")`);
+  expect(line).toContain("name that issue as a ticket item");
+  const both = alike(await ok(a, "append", { items: ["Rotate signing keys nightly"] }));
+  expect(both).toHaveLength(1);
+  expect(both[0]).toContain(first);
+  expect(both[0]).toContain(second);
+});
+
+test("a title that matches the plan parent, a ticket the plan names as an item, or a closed issue raises no line", async () => {
+  const ticket = await seed("Harden webhook retries"), closed = await seed("Retire the legacy exporter");
+  await kata(["close", closed.split("#")[1], "--wontfix", "--message", "Not needed any more because the team replaced the legacy exporter with a new one", "--json"]);
+  const a = lead();
+  const made = await ok(a, "init", { message: "Migrate billing exports", items: [`${ticket}: wire it up`, "Harden webhook retries", "Retire the legacy exporter"] });
+  expect(alike(made)).toEqual([]);
+  expect(alike(await ok(a, "append", { items: ["Migrate billing exports"] }))).toEqual([]);
+});
+
+test("another session's plan task raises no line, and a replay of a plan in another session returns the existing task with no line", async () => {
+  const other = lead();
+  await ok(other, "init", { items: ["Reindex the audit table"] });
+  expect(alike(await ok(lead(), "init", { items: ["Reindex the audit table"] }))).toEqual([]);
+  await seed("Archive stale sessions");
+  const ref = await ticketRef("Archive plan parent");
+  const first = lead();
+  expect(alike(await ok(first, "init", { ref, items: ["Archive stale sessions"] }))).toHaveLength(1);
+  await ok(first, "rm", { task: "Archive stale sessions" });
+  const second = await ok(lead(), "init", { ref, items: ["Archive stale sessions"] });
+  expect(second.text).toContain("Archive stale sessions");
+  expect(alike(second)).toEqual([]);
+});
+
+test("a plan task with no look-alike costs one create call without --force-new, and the plan parent's own create keeps it", async () => {
+  const calls = recordCalls();
+  await ok(lead(), "init", { items: ["Zebra quartz unique one"] });
+  const creates = calls.filter(args => args[0] === "create");
+  const tasks = creates.filter(args => args.includes("--parent")), parents = creates.filter(args => !args.includes("--parent"));
+  expect(tasks).toHaveLength(1);
+  expect(tasks[0]).not.toContain("--force-new");
+  expect(parents.length).toBeGreaterThan(0);
+  for (const parent of parents) expect(parent).toContain("--force-new");
+});
+
+test("a look-alike whose read fails raises no line and the task is still created; a retry that fails is the create's error with no line", async () => {
+  const backlog = await seed("Compact the event log");
+  fault.failing = args => args[0] === "show" && args.includes(backlog);
+  const a = lead();
+  const result = await ok(a, "init", { items: ["Compact the event log"] });
+  expect(alike(result)).toEqual([]);
+  fault.failing = undefined;
+  expect((await childOf(planParent(result), "Compact the event log"))).toBeTruthy();
+  await seed("Split the monolith build");
+  fault.failing = args => args[0] === "create" && args.includes("--force-new") && args.includes("--parent");
+  const failed = await call(lead(), "init", { items: ["Split the monolith build"] });
+  expect(failed.failed).toBeTruthy();
+  expect(failed.text).not.toContain("looks like open issue");
+});
+
+test("a look-alike title with markup and a long text is escaped, collapsed and capped in the line", async () => {
+  const long = `Tidy <b>the</b>   cache ${"layer ".repeat(40)}`;
+  await seed(long);
+  const [line] = alike(await ok(lead(), "init", { items: [long] }));
+  expect(line).toContain("&lt;b&gt;the&lt;/b&gt; cache layer");
+  expect(line).not.toContain("<b>");
+  expect(line).not.toContain("  ");
+  expect(line.length).toBeLessThan(600);
+});
+
+test("a line queued before a call failed is shown once by a view, and neither the next result nor a replay of the failed call shows it again", async () => {
+  const backlog = await seed("Rebuild the search index");
+  fault.failing = args => args[0] === "create" && args.includes("Second item of the failed call");
+  const a = lead();
+  const failed = await call(a, "init", { items: ["Rebuild the search index", "Second item of the failed call"] });
+  expect(failed.failed).toBeTruthy();
+  expect(alike(failed)).toEqual([]);
+  const viewed = alike(await call(a, "view"));
+  expect(viewed).toHaveLength(1);
+  expect(viewed[0]).toContain(backlog);
+  expect(alike(await call(a, "view"))).toEqual([]);
+  fault.failing = undefined;
+  expect(alike(await ok(a, "init", { items: ["Rebuild the search index", "Second item of the failed call"] }))).toEqual([]);
+  expect(alike(await ok(a, "append", { items: ["A later step"] }))).toEqual([]);
 });
 
 test("a short message keeps the agent's words and gains the evidence and the task title; a long one goes as written; several evidence entries are listed in order, whitespace collapsed", async () => {

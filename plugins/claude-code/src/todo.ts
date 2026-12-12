@@ -2,7 +2,6 @@ import type { EngineInterface, Hook, Next } from "claude-code";
 import { TODO_SCHEMA } from "../core/todo-tool";
 import { DESCRIPTION, tagged } from "../core/wording";
 import { LEAD_RECIPIENT } from "../core/session-ledger";
-import { NO_JOB } from "../core/kata-cli";
 import { delegateOffered, delegateTodo } from "./delegates";
 import { mcpVerb } from "../core/mcp";
 import { contextOf, todoFailed, TODO_TOOL_NAME } from "./context";
@@ -52,7 +51,7 @@ export async function onTodoCall($: EngineInterface, e: Record<string, unknown> 
 	try {
 		const { rt, ctx } = await enter($);
 		const held = await sentOf($);
-		const out = await rt.core.todo.apply(ctx, op, params, NO_JOB);
+		const out = await rt.core.todo.apply(ctx, op, params);
 		const { text } = out, isError = out.failed !== undefined;
 		await rt.core.tools.result(ctx, { isError });
 		// The result is the whole plan, the text the next prompt's plan section would carry: the model holds it now, unless the

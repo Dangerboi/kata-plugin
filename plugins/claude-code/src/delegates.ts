@@ -1,5 +1,4 @@
 import type { AgentInfo, AgentSpawnResult, EngineInterface, Hook, Next, ToolCallResult } from "claude-code";
-import { NO_JOB } from "../core/kata-cli";
 import { spawnText } from "../core/delegates";
 import { describe, type DelegateOutcome, type StoredDelegate } from "../core/delegate-record";
 import { LIMITS } from "../core/limits";
@@ -435,7 +434,7 @@ export async function delegateTodo($: EngineInterface, agentId: string, op: stri
 	if (!record) return { text: "This subagent has no Kata assignment: it is not one the lead tracks, so report your work in your reply.", isError: true };
 	try {
 		await used($, rt, record.id);
-		const out = await rt.core.delegate(record.id).todo.apply(contextOf($, rt, session, record.id), op, params, NO_JOB);
+		const out = await rt.core.delegate(record.id).todo.apply(contextOf($, rt, session, record.id), op, params);
 		return { text: out.text, isError: out.failed !== undefined };
 	} catch (error) {
 		return { text: error instanceof Error ? error.message : String(error), isError: true };

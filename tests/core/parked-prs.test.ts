@@ -3,7 +3,8 @@ import { NO_JOB } from "../../core/kata-cli";
 import { LIMITS } from "../../core/limits";
 import type { Task } from "../../core/model";
 import { sweepParked, type ParkedSweepDeps } from "../../core/parked-prs";
-import { eventually, finishes } from "../support/kata-fixture";
+import { delegateKeys } from "../../core/model";
+import { finishes } from "../support/kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 
 // A task parked on its PR (`block` with `pr:<url>` evidence) closes done, citing the PR, when `gh` says it merged: at a session's start, never at /tree.
@@ -36,10 +37,11 @@ function sweep(tasks: Task[], states: Record<string, string | Error | { code: nu
 }
 
 test("a merged PR closes its parked task once; an open, closed, unreadable or missing-gh answer leaves the task parked and the sweep quiet", async () => {
-  const s = sweep([task("a", PR(1)), task("b", PR(2)), task("c", PR(3)), task("d", PR(4)), task("e", PR(5))], { [PR(1)]: "MERGED", [PR(2)]: "OPEN", [PR(3)]: "CLOSED", [PR(4)]: new Error("spawn gh ENOENT"), [PR(5)]: { code: 1 } });
+  const other = "https://git.example.com/o/r/pull/6";
+  const s = sweep([task("a", PR(1)), task("b", PR(2)), task("c", PR(3)), task("d", PR(4)), task("e", PR(5)), task("f", other)], { [PR(1)]: "MERGED", [PR(2)]: "OPEN", [PR(3)]: "CLOSED", [PR(4)]: new Error("spawn gh ENOENT"), [PR(5)]: { code: 1 }, [other]: "MERGED" });
   await s.run();
-  expect(s.closed).toEqual([`a@${PR(1)}`]);
-  expect(s.asked).toEqual([PR(1), PR(2), PR(3), PR(4), PR(5)]);
+  expect(s.closed).toEqual([`a@${PR(1)}`, `f@${other}`]);
+  expect(s.asked).toEqual([PR(1), PR(2), PR(3), PR(4), PR(5), other]);
   expect(s.reloads()).toBe(1);
 });
 
@@ -81,7 +83,8 @@ test("the sweep stops asking once its time is spent", async () => {
   expect(s.asked).toEqual([]);
 });
 
-const { lead, resume, show, run, cwd, closesOf, fault, childRef } = delegatesFixture();
+const { lead, resume, show, run, cwd, closesOf, fault, childRef, heldByAnotherDelegate, LEAD, ticketRef, agentsview } = delegatesFixture();
+const IDLE_MS = 5000;
 // A `gh` that answers per URL (open by default); `asked` lists the URLs it was asked about.
 const gh = (states: Record<string, string> = {}) => {
   const asked: string[] = [];
@@ -95,16 +98,17 @@ const gh = (states: Record<string, string> = {}) => {
 const parked = async (title = "Waiting on review") => {
   const a = lead();
   const parent = await a.plan([title]);
-  const blocked = await a.core.todo.apply(a.ctx, "block", { task: title, reason: "review", evidence: [`pr:${PR(9)}`] }, NO_JOB);
+  const blocked = await a.core.todo.apply(a.ctx, "block", { task: title, reason: "review", evidence: [`pr:${PR(9)}`] });
   expect(blocked.failed, blocked.text).toBeFalsy();
   return { a, parent, ref: await childRef(parent, title) };
 };
+const DELEGATE = delegateKeys("omp");
 const prEvidence = expect.arrayContaining([expect.objectContaining({ type: "pr", url: PR(9) })]);
 
 test("block with pr: writes the PR and a review wait on the task, a malformed pr: is refused whole, and a block without one is the stuck block it was", async () => {
   const a = lead();
   const parent = await a.plan(["Park it", "Plain wait", "Refused"]);
-  const block = (task: string, params: Record<string, unknown>) => a.core.todo.apply(a.ctx, "block", { task, reason: "review", ...params }, NO_JOB);
+  const block = (task: string, params: Record<string, unknown>) => a.core.todo.apply(a.ctx, "block", { task, reason: "review", ...params });
   expect((await block("Park it", { evidence: [`pr:${PR(9)}`] })).failed).toBeFalsy();
   expect((await block("Plain wait", { reason: "waiting" })).failed).toBeFalsy();
   for (const bad of [["pr:not-a-url"], [`pr:${PR(9)}`, `pr:${PR(90)}`]]) expect((await block("Refused", { evidence: bad })).failed).toBeTruthy();
@@ -115,30 +119,78 @@ test("block with pr: writes the PR and a review wait on the task, a malformed pr
   expect((await meta("Refused"))["todo.status"]).not.toBe("blocked");
 });
 
+test("an unblocked PR task keeps its PR, and a later plain block is the stuck block it was", async () => {
+  const a = lead();
+  const parent = await a.plan(["Park it"]);
+  const meta = async () => (await show(await childRef(parent, "Park it"))).issue.metadata;
+  await a.core.todo.apply(a.ctx, "block", { task: "Park it", reason: "review", evidence: [`pr:${PR(9)}`] });
+  await a.core.todo.apply(a.ctx, "unblock", { task: "Park it" });
+  expect(await meta()).toMatchObject({ "work.attention": "ok", "work.pr_url": PR(9) });
+  await a.core.todo.apply(a.ctx, "block", { task: "Park it", reason: "waiting on a person" });
+  expect(await meta()).toMatchObject({ "work.attention": "stuck", "work.attention_msg": "waiting on a person" });
+  const { asked } = gh({ [PR(9)]: "MERGED" });
+  const b = await resume(a);
+  await b.core.tools.idle(IDLE_MS);
+  expect(asked).toEqual([]);
+  expect((await show(await childRef(parent, "Park it"))).issue.status).toBe("open");
+});
+
+test("a model's own done on a parked task goes the normal path, keeps work.pr_url and ends the wait", async () => {
+  const a = lead();
+  const parent = await a.plan(["Merged by me"]);
+  await a.core.todo.apply(a.ctx, "block", { task: "Merged by me", reason: "review", evidence: [`pr:${PR(9)}`] });
+  const done = await a.core.todo.apply(a.ctx, "done", { task: "Merged by me", message: "Merged the change by hand and ran its fixture.", evidence: [`pr:${PR(9)}`] });
+  expect(done.failed, done.text).toBeFalsy();
+  const ref = await childRef(parent, "Merged by me");
+  expect((await show(ref)).issue.status).toBe("closed");
+  expect((await show(ref)).issue.metadata).toMatchObject({ "work.pr_url": PR(9), "work.attention": "ok" });
+});
+
+test("the sweep closes a ticket item's ticket without labelling the lead with it; a ticket item that is not the last one only marks done and the notice says the ticket is open", async () => {
+  const a = lead();
+  const whole = await ticketRef("Sweep whole ticket"), shared = await ticketRef("Sweep shared ticket");
+  const items = [`${whole}: ship the whole`, `${shared}: ship part one`, `${shared}: ship part two`];
+  expect((await a.core.todo.apply(a.ctx, "init", { items })).failed).toBeFalsy();
+  for (const item of items.slice(0, 2)) expect((await a.core.todo.apply(a.ctx, "block", { task: item, reason: "review", evidence: [`pr:${PR(9)}`] })).failed).toBeFalsy();
+  gh({ [PR(9)]: "MERGED" });
+  const b = await resume(a);
+  await b.core.tools.idle(IDLE_MS);
+  expect((await show(whole)).issue.status).toBe("closed");
+  expect((await show(shared)).issue.status).toBe("open");
+  const lines = ((await b.core.todo.apply(b.ctx, "append", { items: ["Something after"] })).text as string).split("\n").filter(l => l.startsWith("Kata: PR "));
+  expect(lines.some(l => l.includes(`${whole} ("${whole}: ship the whole")`) && l.includes("closed"))).toBe(true);
+  expect(lines.some(l => l.includes(`${shared} ("${shared}: ship part one")`) && l.includes("still open"))).toBe(true);
+  await b.core.tools.idle(IDLE_MS);
+  expect(agentsview.labels.filter(l => l.includes(whole) || l.includes(shared))).toEqual([]);
+});
+
 test("a resumed session closes the parked task once gh says the PR merged, citing it, and tells the lead; /tree asks gh nothing", async () => {
   const { a, ref } = await parked();
   const { asked, states } = gh();
   const b = await resume(a);
-  await eventually(async () => asked.length, 1);
+  await b.core.tools.idle(IDLE_MS);
+  expect(asked).toHaveLength(1);
   expect((await show(ref)).issue.status).toBe("open");
   states[PR(9)] = "MERGED";
   await b.core.session.tree(b.ctx);
   expect(asked).toHaveLength(1);
   expect((await show(ref)).issue.status).toBe("open");
   const again = await resume(a);
-  await eventually(async () => (await show(ref)).issue.status, "closed");
+  await again.core.tools.idle(IDLE_MS);
+  expect((await show(ref)).issue.status).toBe("closed");
   const close = (await closesOf(ref))[0];
   expect(close.payload.evidence).toEqual(prEvidence);
   expect(close.payload.message.length).toBeGreaterThanOrEqual(40);
   expect((await show(ref)).issue.metadata["todo.status"]).toBe("completed");
-  expect((await again.core.todo.apply(again.ctx, "append", { items: ["Next"] }, NO_JOB)).text).toContain(`PR ${PR(9)} is merged`);
+  expect((await again.core.todo.apply(again.ctx, "append", { items: ["Next"] })).text).toContain(`PR ${PR(9)} is merged`);
 });
 
 test("the sweep that closes the automatic parent's last parked task lets the audit close the parent with the PR as evidence", async () => {
   const { a, parent } = await parked("Only task");
   gh({ [PR(9)]: "MERGED" });
-  await resume(a);
-  await eventually(async () => (await show(parent)).issue.status, "closed");
+  const b = await resume(a);
+  await b.core.tools.idle(IDLE_MS);
+  expect((await show(parent)).issue.status).toBe("closed");
   expect((await closesOf(parent.split("#")[1]))[0].payload.evidence).toEqual(prEvidence);
 });
 
@@ -153,9 +205,26 @@ test("a task another session holds is not asked about; once released, a fork of 
   await resume(a);
   expect(asked).toEqual([]);
   fault.unreachable = undefined;
-  await resume(a, { fork: true });
-  await eventually(async () => (await show(ref)).issue.status, "closed");
+  const forked = await resume(a, { fork: true });
+  await forked.core.tools.idle(IDLE_MS);
+  expect((await show(ref)).issue.status).toBe("closed");
   expect(asked).toEqual([PR(9)]);
+});
+
+test("a parked task a delegate holds is not asked about; once the delegate lets go, the next start closes it", async () => {
+  const { a, ref } = await parked("Held by a delegate");
+  await heldByAnotherDelegate(ref, "held");
+  const { asked } = gh({ [PR(9)]: "MERGED" });
+  const held = await resume(a);
+  await held.core.tools.idle(IDLE_MS);
+  expect(asked).toEqual([]);
+  expect((await show(ref)).issue.status).toBe("open");
+  for (const key of [DELEGATE.subagent, DELEGATE.status]) await run(["meta", "unset", ref, key], cwd);
+  await run(["meta", "set", ref, "teammate", LEAD], cwd);
+  const freed = await resume(a);
+  await freed.core.tools.idle(IDLE_MS);
+  expect(asked).toEqual([PR(9)]);
+  expect((await show(ref)).issue.status).toBe("closed");
 });
 
 test("a close the sweep makes that hits Kata's close limit is deferred like a done, and the lead is told it is delayed", async () => {
@@ -172,17 +241,18 @@ test("a close the sweep makes that hits Kata's close limit is deferred like a do
 
 test("the sweep's gh call runs outside the job queue: a view is answered while gh is still thinking", async () => {
   const { a, ref } = await parked("Slow gh");
-  const gate = Promise.withResolvers<void>(), asked: string[] = [];
+  const gate = Promise.withResolvers<void>(), asking = Promise.withResolvers<void>();
   fault.refuse = async args => {
     if (args[0] !== "pr") return undefined;
-    asked.push(args[2]);
+    asking.resolve();
     await gate.promise;
     return { code: 0, stdout: '{"state":"MERGED"}', stderr: "" };
   };
   const b = await resume(a);
-  await eventually(async () => asked.length, 1);
+  await asking.promise;
   expect(await finishes(b.view())).toBe(true);
   expect((await show(ref)).issue.status).toBe("open");
   gate.resolve();
-  await eventually(async () => (await show(ref)).issue.status, "closed");
+  await b.core.tools.idle(IDLE_MS);
+  expect((await show(ref)).issue.status).toBe("closed");
 });

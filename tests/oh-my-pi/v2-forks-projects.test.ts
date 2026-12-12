@@ -4,6 +4,8 @@ import path from "node:path";
 import { eventually } from "../support/kata-fixture";
 import { MINIMUM_VERSION } from "../../core/kata-cli";
 import { v2Fixture } from "./v2-fixture";
+import { OMP_KEYS } from "../support/host-keys";
+import { parentEntry } from "../../core/saved-state";
 
 // The omp adapter against a real Kata, driven by omp's native todo: /tan sub sessions, forks, issues moved between projects and default priority.
 const { scratch, home, run, kata, show, issue, unique, host, down, evidence, message, throttledClose, sessionParents } = v2Fixture();
@@ -23,7 +25,7 @@ test("a delegate spawned under a Tan- name keeps its record and the Kata path", 
   const lead = host(); await lead.event("session_start");
   await lead.init(["Plan one"]);
   const sessionFile = `${scratch}/Tan-named.jsonl`;
-  lead.emit("task:subagent:lifecycle", { id: "Tan-named", agent: "scout", status: "started", sessionFile, description: "Plan one" });
+  await lead.emit("task:subagent:lifecycle", { id: "Tan-named", agent: "scout", status: "started", sessionFile, description: "Plan one" });
   const worker = host({ sessionFile, agent: { kind: "sub", id: "Tan-named", parentId: lead.ctx.agent.id } });
   await worker.event("session_start");
   const result = await worker.call({ op: "init", items: ["Delegated step"] });
@@ -60,8 +62,8 @@ test("a fork that names its current automatic parent with /todo ref makes it exp
   const source = host(); await source.event("session_start"); const parent = await source.init(["Shared alpha"]);
   const next = await forkWithList(source, "id");
   await next.event("input", { text: `/todo ref ${parent}`, source: "interactive" });
-  expect(next.entries.filter(e => e.customType === "io.kata.omp.parent").at(-1).data.auto).toBe(false);
-  expect((await show(parent)).issue.metadata["omp.session_id"]).toBe(source.sid);
+  expect(next.entries.filter(e => e.customType === parentEntry("omp")).at(-1).data.auto).toBe(false);
+  expect((await show(parent)).issue.metadata[OMP_KEYS.session]).toBe(source.sid);
 });
 
 test("a fork does not replay the source's pending close retries", async () => {
@@ -141,12 +143,12 @@ test("a plan whose parent moved to another project creates new items there and r
   expect((await app.call({ op: "done", task: "Before the move" })).isError).toBeUndefined();
   const stale = moved.children.find((c: any) => c.title === "Before the move");
   expect((await show(`${target}#${stale.short_id}`)).issue.status).toBe("closed");
-  expect(app.entries.filter(e => e.customType === "io.kata.omp.parent").at(-1)!.data.parent).toBe(`${target}#${short}`);
+  expect(app.entries.filter(e => e.customType === parentEntry("omp")).at(-1)!.data.parent).toBe(`${target}#${short}`);
   const resumed = host({ sid: app.sid, entries: structuredClone(app.entries) }); await resumed.event("session_start");
   expect((await resumed.call({ op: "append", items: ["After the resume"] })).isError).toBeUndefined();
   expect((await show(`${target}#${short}`)).children.map((c: any) => c.title).sort()).toEqual(["After the move", "After the resume", "Before the move"]);
   // sessionParents lists the workspace's own project; the moved parent now lives in the target, so ask every project.
-  const recorded: { short_id: string }[] = (await kata(["list", "--all", "--status", "all", "--meta", `omp.session_id=${app.sid}`, "--json"])).issues;
+  const recorded: { short_id: string }[] = (await kata(["list", "--all", "--status", "all", "--meta", `${OMP_KEYS.session}=${app.sid}`, "--json"])).issues;
   expect(recorded.map(i => i.short_id)).toEqual([short]);
 });
 
@@ -232,7 +234,7 @@ test("unmoved refs are pinned from the cached project list without another proje
 test("re-binding the bound parent appends no further parent state entry", async () => {
   const parent = `v2test#${await issue()}`; process.env.KATA_REF = parent;
   const app = host(); await app.event("session_start"); await app.init(["First"]);
-  const parentEntries = () => app.entries.filter(e => e.customType === "io.kata.omp.parent").length;
+  const parentEntries = () => app.entries.filter(e => e.customType === parentEntry("omp")).length;
   const before = parentEntries();
   await app.call({ op: "append", items: ["Second"] });
   await app.event("input", { text: `/todo ref ${parent}`, source: "interactive" });
@@ -331,7 +333,7 @@ test("a plan task created under one default priority replays after the default c
 
 test("an automatic parent an earlier version created without a priority is adopted", () => withDefaultPriority(async () => {
   const sid = `v2-legacy-parent-${unique()}`;
-  const earlier = earlierVersion(args => args.includes(`omp.session_id=${sid}`));
+  const earlier = earlierVersion(args => args.includes(`${OMP_KEYS.session}=${sid}`));
   const app = host({ sid, before: earlier.before }); await app.event("session_start");
   const result = await app.call({ op: "init", items: ["Adopt me"] });
   expect(result.isError, result.content?.[0]?.text).toBeUndefined();
@@ -369,7 +371,7 @@ for (const [name, refusal] of [
     const title = `Deleted adoption ${unique()}`;
     const app = host({ before: (args: string[]) => args[0] === "create" && args.includes(title) ? refusal : undefined }); await app.event("session_start");
     await app.call({ op: "init", items: [title] });
-    await eventually(async () => app.mirrorFailures().some(args => /deleted/.test(String(args[0]))), true);
+    expect(app.mirrorFailures().some(args => /deleted/.test(String(args[0])))).toBe(true);
     expect((await kata(["list", "--all", "--status", "all", "--json"])).issues.filter((i: any) => i.title === title)).toEqual([]);
   });
 }
@@ -382,7 +384,6 @@ test("two sessions creating the same plan task at once end with one issue, and t
   const [a, b] = await Promise.all([first.call({ op: "init", items: [title] }), second.call({ op: "init", items: [title] })]);
   expect(a.isError, a.content?.[0]?.text).toBeUndefined();
   expect(b.isError, b.content?.[0]?.text).toBeUndefined();
-  await first.settled(); await second.settled();
   const made = (await kata(["list", "--all", "--status", "all", "--json"])).issues.filter((i: any) => i.title === title);
   expect(made).toHaveLength(1);
   expect((await show(`v2test#${made[0].short_id}`)).issue.priority).toBe(2);

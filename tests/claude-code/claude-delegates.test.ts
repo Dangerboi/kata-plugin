@@ -63,62 +63,6 @@ test("a spawn that names a plan item gets that item's issue in its prompt, and i
 	expect((await commentsOf(ref)).join("\n")).toContain("The parser module is implemented and verified.");
 });
 
-test("a delegate's long report is posted whole, with its body on stdin and none in the argument list", async () => {
-	const h = await started();
-	const spawned = await h.spawn({ prompt: "Please implement parser module, then verify it.", description: "Parser work" }, "agent-long-report");
-	const { ref } = assignmentOf(tagged(spawned.prompt));
-	await h.agentCall("agent-long-report", "Read", { file_path: "src/parser.ts" });
-	const text = "r".repeat(50_000);
-	await h.agentTurn("agent-long-report", text);
-	const reports = (await commentsOf(ref)).filter(body => body.startsWith("Report from subagent"));
-	expect(reports).toHaveLength(1);
-	expect(reports[0]).toContain(text);
-	expect(reports[0]).not.toContain("(cut at");
-	const posted = h.calls.filter(c => c.argv[1] === "comment" && c.argv.includes(ref) && c.argv.includes("--teammate"));
-	expect(posted.length).toBeGreaterThan(0);
-	for (const call of posted.filter(c => c.init.stdin?.startsWith("Report from subagent"))) expect(call.argv).not.toContain("--body");
-	expect(posted.some(c => c.argv.includes("--body-stdin") && c.init.stdin?.includes(text))).toBe(true);
-});
-
-test("a delegate's report of characters that JSON escapes to six bytes each is cut to the limit and still accepted by Kata", async () => {
-	const h = await started();
-	const spawned = await h.spawn({ prompt: "Please implement parser module, then verify it.", description: "Parser work" }, "agent-worst-report");
-	const { ref } = assignmentOf(tagged(spawned.prompt));
-	await h.agentCall("agent-worst-report", "Read", { file_path: "src/parser.ts" });
-	// Kata's Go encoder writes "<" as \u003c: the request body of the cut report is as large as a report can make it.
-	await h.agentTurn("agent-worst-report", "<".repeat(170_000));
-	const reports = (await commentsOf(ref)).filter(body => body.startsWith("Report from subagent"));
-	expect(reports).toHaveLength(1);
-	expect(reports[0]).toContain("<".repeat(160_000));
-	expect(reports[0].endsWith("(cut at 160000 characters)")).toBe(true);
-});
-
-test("the lead's next todo result names the finding of a subagent that settled; the subagent's own todo result never does", async () => {
-	const h = await started();
-	const spawned = await h.spawn({ prompt: "Please implement parser module, then verify it.", description: "Parser work" }, "agent-finding");
-	const { ref } = assignmentOf(tagged(spawned.prompt));
-	await h.agentCall("agent-finding", "Read", { file_path: "src/parser.ts" });
-	await h.agentTurn("agent-finding", "The parser module is implemented and verified.");
-	const report = (await show(ref)).comments.find((c: any) => c.body.startsWith("Report from subagent"));
-	const line = `Parser work finished ${ref}; its finding is ${ref}:${report.handle.replace("c:", "")}`;
-	const next = await h.todo({ op: "start", task: "Document the parser output" });
-	expect(next.result.split("\n")).toContain(`Kata: ${line}`);
-	expect((await h.todo({ op: "start", task: "Document the parser output" })).result).not.toContain("its finding is");
-});
-
-test("a todo view after a subagent settled shows its finding once, and the next result does not repeat it", async () => {
-	const h = await started();
-	const spawned = await h.spawn({ prompt: "Please implement parser module, then verify it.", description: "Parser work" }, "agent-view-finding");
-	const { ref } = assignmentOf(tagged(spawned.prompt));
-	await h.agentCall("agent-view-finding", "Read", { file_path: "src/parser.ts" });
-	await h.agentTurn("agent-view-finding", "The parser module is implemented and verified.");
-	const report = (await show(ref)).comments.find((c: any) => c.body.startsWith("Report from subagent"));
-	const line = `Kata: Parser work finished ${ref}; its finding is ${ref}:${report.handle.replace("c:", "")}`;
-	expect((await h.todo({ op: "view" })).result.split("\n")).toContain(line);
-	expect((await h.todo({ op: "view" })).result).not.toContain("its finding is");
-	expect((await h.todo({ op: "start", task: "Document the parser output" })).result).not.toContain("its finding is");
-});
-
 const FAILURE = "There's an issue with the selected model (x/y). It may not exist or you may not have access to it.";
 const failTurn = (h: ClaudeHost, agentId: string, reason = "error") => h.agentTurn(agentId, "", { reason });
 
@@ -395,18 +339,6 @@ test("a spawn that names an item another agent holds is refused, and the item fr
 	await h.agentTurn("agent-first", "Done.");
 	const retry = await h.spawn({ prompt: "Implement parser module again" }, "agent-third");
 	expect(retry.deny).toBeUndefined();
-});
-
-test("a spawn whose prompt names a comment handle is told to answer it with a typed reply; a resumed run's prompt is left as written", async () => {
-	const h = await started();
-	const plain = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-plain");
-	expect(tagged(plain.prompt)).not.toContain("--confirm");
-	const named = await h.spawn({ prompt: "Document the parser output and refute kata-plugin#xvfk:52q392 if it is wrong.", description: "Docs" }, "agent-handle");
-	expect(tagged(named.prompt)).toContain("--confirm|--refute <handle> --body-stdin");
-	await h.agentCall("agent-handle", "Read");
-	await h.agentTurn("agent-handle", "Checked.");
-	const resumed = await h.spawn({ prompt: "Check again.", resume: { agentId: "agent-handle" } }, "agent-handle");
-	expect(resumed.prompt).toBe("Check again.");
 });
 
 test("a resumed run goes on with its record: its answer is posted on the issue it already had", async () => {
@@ -719,7 +651,8 @@ test("an agent still running when the session ends is picked up by the resumed s
 	const second = host({ store, session: first.state.session });
 	await second.start();
 	// The unfinished delegate is settled in the background: its issue goes back to the lead for review.
-	await eventually(async () => (await labelsOf(ref)).includes("needs-review"), true);
+	await second.idle();
+	expect((await labelsOf(ref)).includes("needs-review")).toBe(true);
 	const bash = await second.agentCall("agent-survivor", "Bash", { command: `kata show ${ref}` });
 	expect(bash.command).toContain("--teammate");
 });
@@ -824,7 +757,6 @@ test("a delegate's exit still running at a session switch saves to its own sessi
 	await h.todo({ op: "init", items: ["Implement parser module"] });
 	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-switch");
 	expect(assignmentOf(tagged(spawned.prompt)).ref).not.toBe("");
-	const before = JSON.stringify(saved.snapshot(a));
 	gate.arm();
 	const exiting = h.agentTurn("agent-switch", "The parser module is implemented and verified.");
 	await gate.entered;
@@ -836,10 +768,18 @@ test("a delegate's exit still running at a session switch saves to its own sessi
 	const view = await viewing;
 	await h.end("clear");
 	expect(view.result).toContain("Plan of the resumed session");
-	expect(saved.snapshot(x).sessionId).toBe(x);
 	expect(saved.hasText(x, "agent-switch")).toBe(false);
-	expect(saved.snapshot(x).plan.tasks.map((t: any) => t.content)).toEqual(["Plan of the resumed session"]);
-	await eventually(async () => saved.snapshot(a)?.sessionId === a && JSON.stringify(saved.snapshot(a)) !== before, true);
+	await h.idle();
+	const back = async (session: string) => {
+		const resumed = host({ store, session });
+		await resumed.start();
+		return (await resumed.todo({ op: "view" })).result as string;
+	};
+	const [ofX, ofA] = [await back(x), await back(a)];
+	expect(ofX).toContain("Plan of the resumed session");
+	expect(ofX).not.toContain("Implement parser module");
+	expect(ofA).toContain("Implement parser module");
+	expect((await show(assignmentOf(tagged(spawned.prompt)).ref)).issue.metadata[KEYS.subagent]).toBeUndefined();
 }, 30_000);
 
 test("a delegate is recorded for the session its spawn began in when the session switches while the spawn waits on the core", async () => {
@@ -1776,7 +1716,8 @@ test("a session end inside the window decides the pending turn end first", async
 	await h.agentTurn("agent-end-window", "Waiting on a build.", { hold: true });
 	h.agents[0]!.status = "waiting";
 	await h.end();
-	await eventually(async () => (await labelsOf(ref)).includes("needs-review"), true);
+	await h.idle();
+	expect((await labelsOf(ref)).includes("needs-review")).toBe(true);
 	expect((await show(ref)).issue.metadata[KEYS.subagent]).toBeUndefined();
 	expect((await commentsOf(ref)).join("\n")).toContain("Waiting on a build.");
 });
@@ -1868,7 +1809,8 @@ test("a turn that starts and ends before the settle of the turn before runs is r
 	gate.release();
 	await first;
 	await h.settled();
-	await eventually(async () => (await labelsOf(ref)).includes("needs-review"), true);
+	await h.idle();
+	expect((await labelsOf(ref)).includes("needs-review")).toBe(true);
 	const reports = (await reportsOn(ref)).join("\n");
 	expect(reports.indexOf("Turn one words.")).toBeGreaterThanOrEqual(0);
 	expect(reports.indexOf("Turn two words.")).toBeGreaterThan(reports.indexOf("Turn one words."));

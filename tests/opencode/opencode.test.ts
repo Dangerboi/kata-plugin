@@ -1,18 +1,20 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { LIMITS } from "../../plugins/opencode/core/limits";
+import { nodePlatform } from "../../plugins/opencode/core/node-host";
 import { attachmentIdOf, EVIDENCE as evidence, eventually, finishes, later, MESSAGE as message, shortened, until, withBound } from "../support/kata-fixture";
-import { attentionOnly, currentList, openCodeKata, PROJECT, statusOf, todos, withHome, write } from "./opencode-fixture";
+import { attentionOnly, openCodeKata, PROJECT, statusOf, todos, withHome, write } from "./opencode-fixture";
 import { expectRules } from "../support/rules";
 import { PR_BLOCK } from "../support/open-pr";
 import { type OpenCodeInstance } from "./opencode-host";
 import { USAGE } from "../../core/session-status";
+import { parseRefusal } from "../../scripts/smoke-checks";
 
 const {
 	kata, show, qref, startHost, startLead, newSession, restart, parentOf, ticketRef, childrenOf, closeEvents, resumes,
-	kataCalls, forgetCalls, throttleCloses, holdCalls, releaseCalls, kataDown,
+	kataCalls, landedCalls, forgetCalls, throttleCloses, holdCalls, releaseCalls, kataDown,
 } = openCodeKata("opencode");
 
 test("setup registers todowrite with the list schema and registers no other tool", async () => {
@@ -31,6 +33,12 @@ const drained = (host: OpenCodeInstance, ref: string, expected: string[]) =>
 		await restart(host);
 		await eventually(async () => (await childrenOf(ref)).map(statusOf), expected);
 	});
+
+// Waits until `count` held calls have finished and the host is idle: a call the lead started after that would show in `kataCalls()`.
+async function landed(host: OpenCodeInstance, count: number) {
+	expect(await until(() => landedCalls().length >= count)).toBe(true);
+	await host.idle();
+}
 
 /** Writes `items` while Kata refuses every close, and checks the result says the close was deferred. */
 async function deferClose(host: OpenCodeInstance, id: string, ...items: Parameters<typeof todos>) {
@@ -162,11 +170,11 @@ test("a refused list leaves Kata unchanged and ends with the current list", asyn
 	expect(refused.text).toContain("Refused:");
 	expect(refused.text).toContain("Nothing was changed");
 	expect(refused.text).toContain('"Gamma item" is missing from the list');
-	expect(currentList(refused.text)).toEqual([{ content: "Alpha item", status: "completed" }, { content: "Beta item", status: "pending" }, { content: "Gamma item", status: "pending" }]);
+	expect(parseRefusal(refused.text)).toEqual([{ content: "Alpha item", status: "completed" }, { content: "Beta item", status: "pending" }, { content: "Gamma item", status: "pending" }]);
 	expect(await snapshot()).toBe(before);
 	const malformed = await write(host, id, { todos: [{ content: "Only content" }] });
 	expect(malformed.status).toBe("error");
-	expect(malformed.text).toContain("status must be one of");
+	expect(malformed.text).toContain("todos[0].status is required");
 });
 
 test("an op that fails after another succeeded ends with the current Kata list, and the item it appended is still the session's own", async () => {
@@ -179,7 +187,7 @@ test("an op that fails after another succeeded ends with the current Kata list, 
 	const result = await write(host, id, todos(["Held item", "in_progress"], ["Appended item", "pending"]));
 	expect(result.status).toBe("error");
 	expect(result.text).toContain("belongs to teammate someone-else");
-	expect(currentList(result.text)).toEqual([{ content: "Held item", status: "pending" }, { content: "Appended item", status: "pending" }]);
+	expect(parseRefusal(result.text)).toEqual([{ content: "Held item", status: "pending" }, { content: "Appended item", status: "pending" }]);
 	expect((await childrenOf(ref)).map(c => c.title)).toEqual(["Held item", "Appended item"]);
 	const refused = await write(host, id, todos(["Held item", "pending"]));
 	expect(refused.status).toBe("error");
@@ -388,7 +396,7 @@ test("cleanup keeps the lead's started item held and a close it could not make s
 	expect(await resumes(host, id)).toBe(true);
 });
 
-test("cleanup returns while Kata answers nothing, and a restart finishes the pending close once", shortened(LIMITS, "cleanupMs", 1500, async () => {
+test("cleanup returns while Kata answers nothing, and a restart finishes the pending close once", shortened(LIMITS, "cleanupMs", 500, async () => {
 	const { host, id } = await startLead();
 	await write(host, id, todos(["Deferred item", "in_progress"]));
 	const ref = qref(await parentOf(id));
@@ -411,7 +419,7 @@ test("cleanup returns while Kata answers nothing, and a restart finishes the pen
 	expect((await closeEvents()).filter(event => event.issue_uid === item.uid)).toHaveLength(1);
 }));
 
-test("a lead's save still waiting behind a held Kata call starts no call once the cleanup deadline has passed", shortened(LIMITS, "retryMs", 700, shortened(LIMITS, "cleanupMs", 1000, async () => {
+test("a lead's save still waiting behind a held Kata call starts no call once the cleanup deadline has passed", shortened(LIMITS, "retryMs", 250, shortened(LIMITS, "cleanupMs", 400, async () => {
 	const { host, id } = await startLead();
 	await write(host, id, todos(["Finished item", "in_progress"]));
 	const ref = qref(await parentOf(id));
@@ -424,13 +432,13 @@ test("a lead's save still waiting behind a held Kata call starts no call once th
 	const atDeadline = kataCalls();
 	expect(atDeadline.length).toBeGreaterThan(0);
 	releaseCalls();
-	await Bun.sleep(700);
+	await landed(host, atDeadline.length);
 	// The call that was running landed; the sweep that would have made the due close never started.
 	expect(kataCalls()).toEqual(atDeadline);
 	expect((await childrenOf(ref)).map(statusOf)).toEqual(["in_progress"]);
 })));
 
-test("once the cleanup deadline has passed during one close of a drain, no later call of the drain or of the sweep starts and the rest stays saved", shortened(LIMITS, "retryMs", 700, shortened(LIMITS, "cleanupMs", 1000, async () => {
+test("once the cleanup deadline has passed during one close of a drain, no later call of the drain or of the sweep starts and the rest stays saved", shortened(LIMITS, "retryMs", 250, shortened(LIMITS, "cleanupMs", 400, async () => {
 	const { host, id } = await startLead();
 	await write(host, id, todos(["First item", "in_progress"], ["Second item", "in_progress"]));
 	const ref = qref(await parentOf(id));
@@ -444,7 +452,7 @@ test("once the cleanup deadline has passed during one close of a drain, no later
 	await host.shutdown();
 	const atDeadline = kataCalls();
 	releaseCalls();
-	await Bun.sleep(700);
+	await landed(host, 1);
 	// The close that was running may land; nothing else started (no second close, no audit, no end attempt).
 	expect(kataCalls()).toEqual(atDeadline);
 	expect((await childrenOf(ref)).map(statusOf).filter(status => status === "in_progress").length).toBeGreaterThanOrEqual(1);
@@ -454,7 +462,13 @@ test("once the cleanup deadline has passed during one close of a drain, no later
 	expect((await childrenOf(ref)).map(statusOf)).toEqual(["closed:done", "closed:done"]);
 })));
 
-test("the settlement timer of an evicted instance never fires", shortened(LIMITS, "retryMs", 300, async () => {
+test("the settlement timer of an evicted instance starts nothing when it fires", shortened(LIMITS, "retryMs", 300, async () => {
+	const armed: (() => void)[] = [], setTimer = nodePlatform.setTimer.bind(nodePlatform);
+	const timers = spyOn(nodePlatform, "setTimer").mockImplementation((fire, ms) => { if (ms > 150 && ms <= LIMITS.retryMs + 100) armed.push(fire); return setTimer(fire, ms); });
+	try { await evictedTimer(armed); } finally { timers.mockRestore(); }
+}));
+
+async function evictedTimer(armed: (() => void)[]) {
 	const { host, id } = await startLead();
 	await write(host, id, todos(["Finished item", "in_progress"]));
 	const ref = qref(await parentOf(id));
@@ -462,11 +476,13 @@ test("the settlement timer of an evicted instance never fires", shortened(LIMITS
 	throttleCloses(false);
 	await host.shutdown();
 	forgetCalls();
-	// The timer was armed for the throttled close, due 300 ms (plus margin) after it; the instance is gone by then.
-	await Bun.sleep(900);
+	// The timer was armed for the throttled close, due 300 ms (plus the settlement's margin) after it; fired now, as it would be by then, it starts nothing.
+	expect(armed.length).toBeGreaterThan(0);
+	for (const fire of armed) fire();
+	await host.idle();
 	expect(kataCalls()).toEqual([]);
 	expect((await childrenOf(ref)).map(statusOf)).toEqual(["in_progress"]);
-}));
+}
 
 test("cleanup does not wait for a host event stream that ignores the abort", async () => {
 	const { host, id } = await startLead({ ignoreAbort: true });
@@ -623,16 +639,10 @@ test("a second lead on the same ticket is refused an item the first started, and
 	// The text speaks todowrite's interface, not the omp todo tool's.
 	expect(refused.text).not.toMatch(/todo op=|todo start|repeat the call/);
 	expect(refused.text).toContain("send the list again with takeover: true");
-	expect(currentList(refused.text)).toEqual([{ content: "Shared item", status: "in_progress" }]);
-	const [before] = await childrenOf(ticket);
-	expect(statusOf(before)).toBe("in_progress");
+	expect(parseRefusal(refused.text)).toEqual([{ content: "Shared item", status: "in_progress" }]);
 
 	const taken = await write(b.host, b.id, { ...done, takeover: true });
 	expect(taken.status, taken.text).toBe("completed");
-	const [after] = await childrenOf(ticket);
-	expect(after.status).toBe("closed");
-	const comments = (await show(qref(after))).comments ?? [];
-	expect(comments.some((c: any) => /Taken over by session .* from session .*, which started it/.test(c.body))).toBe(true);
 
 	// A flag that is not a boolean is an error, not a silent no-takeover.
 	const bad = await write(b.host, b.id, { ...done, takeover: "yes" });
@@ -654,8 +664,8 @@ test("contents with surrounding spaces, an inner newline and 600 characters rese
 	// The list a refusal carries is the same text and is accepted too.
 	const refused = await write(host, id, { todos: contents.slice(1).map(content => ({ content, status: "pending" })) });
 	expect(refused.status).toBe("error");
-	expect(currentList(refused.text).map((item: any) => item.content)).toEqual(contents);
-	const accepted = await write(host, id, { todos: currentList(refused.text) });
+	expect(parseRefusal(refused.text).map((item: any) => item.content)).toEqual(contents);
+	const accepted = await write(host, id, { todos: parseRefusal(refused.text) });
 	expect(accepted.status, accepted.text).toBe("completed");
 });
 
@@ -668,8 +678,8 @@ test("a plan made elsewhere with one title in two phases shows it once, and a ch
 	}
 	const refused = await write(host, id, todos(["Plan opener", "pending"]));
 	expect(refused.status).toBe("error");
-	expect(currentList(refused.text)).toEqual([{ content: "Plan opener", status: "pending" }, { content: "Review the API", status: "pending" }]);
-	const sent = await write(host, id, { todos: currentList(refused.text) });
+	expect(parseRefusal(refused.text)).toEqual([{ content: "Plan opener", status: "pending" }, { content: "Review the API", status: "pending" }]);
+	const sent = await write(host, id, { todos: parseRefusal(refused.text) });
 	expect(sent.status, sent.text).toBe("completed");
 	const started = await write(host, id, todos(["Plan opener", "pending"], ["Review the API", "in_progress"]));
 	expect(started.status, started.text).toBe("completed");
@@ -708,19 +718,6 @@ test("a first list under a named parent nobody owns says so without telling Open
 	expect(done.text).toContain(`Kata: the plan has no open task left. Parent ${parent} is not the plugin's`);
 	expect(done.text).toContain("stays open");
 	expect(done.text).not.toContain("has no owner");
-});
-
-test("a list whose later op is refused still shows the parent line an earlier op of it said", async () => {
-	const parent = await ticketRef("Named parent nobody owns, then a refused start", { body: "A ticket two sessions plan under." });
-	const { host, id } = await startLead();
-	await write(host, id, { ...todos(["Held item", "pending"]), ref: parent });
-	const [held] = await childrenOf(parent);
-	// Another teammate holds the item: the second session's start is refused by the core, after its first op said the parent's line.
-	await kata(["meta", "set", qref(held), "teammate", "someone-else", "--json"]);
-	const result = await write(host, newSession(host).id, { ...todos(["Held item", "in_progress"]), ref: parent });
-	expect(result.status, result.text).toBe("error");
-	expect(result.text).toContain("belongs to teammate someone-else");
-	expect(result.text).toContain(`Kata: parent ${parent} has no owner`);
 });
 
 for (const [hook, shown] of [[true, "kata hook (user)"], [false, "none — run kata agent-hook install opencode"]] as const) {

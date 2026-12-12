@@ -3,6 +3,7 @@ import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { createKataCore } from '../../core/kata-core';
 import { nodePlatform } from '../../core/node-host';
+import { parentEntry } from '../../core/saved-state';
 import { memoryDelegateStore } from '../support/kata-fixture';
 import { assertIsolated } from '../support/isolation';
 import { testSettings } from '../support/core-settings';
@@ -33,7 +34,7 @@ test('symlinked plan workspace supplies project to a canonical invocation', asyn
   if (args.includes('projects')) return { code: 0, stdout: JSON.stringify({ projects: [{ id: 1, name: 'demo' }] }), stderr: '' };
   return { code: 0, stdout: JSON.stringify({ issue: { short_id: 'q7x2', project_id: 1, status: 'open', metadata: {} }, children: [] }), stderr: '' };
  } }, { settings: testSettings() });
- const ctx = { cwd: link, sessionManager: { getSessionId: () => 'symlink', getBranch: () => [{ type: 'custom', customType: 'io.kata.omp.parent', data: { parent: 'demo#q7x2', workspace: link, sessionId: 'symlink', auto: false } }] } };
+ const ctx = { cwd: link, sessionManager: { getSessionId: () => 'symlink', getBranch: () => [{ type: 'custom', customType: parentEntry('omp'), data: { parent: 'demo#q7x2', workspace: link, sessionId: 'symlink', auto: false } }] } };
  const started = await core.session.start(ctx, { wait: 10000 });
  expect(started?.parent).toBe('demo#q7x2');
  await core.tools.result({ ...ctx, cwd: actual }, { shell: { command: 'kata next --agent' }, content: 'OK next z7x2' });

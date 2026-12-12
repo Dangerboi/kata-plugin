@@ -1,7 +1,6 @@
 import { beforeEach, expect } from "bun:test";
 import { createKataCore } from "../../core/kata-core";
-import { encodeFinished, finishedEntry, savedDelegates as savedOf, snapshotEntry } from "../../core/saved-state";
-import { NO_JOB } from "../../core/kata-cli";
+import { decodeSnapshot, encodeFinished, encodeSnapshot, finishedEntry, savedDelegates as savedOf, savedSnapshot, snapshotEntry } from "../../core/saved-state";
 import { delegateKeys, sessionParentKeys } from "../../core/model";
 import { nodePlatform } from "../../core/node-host";
 import { type DelegateEvent } from "../../core/delegates";
@@ -25,7 +24,7 @@ export function delegatesFixture() {
   const { binary, env, cwd, home, run, kata, show, reopenings, issue, sweptClaim, deleteIssue, commentsOf, sessionParents, closesOf, taskOf, qref, childRef, ticketRef } = realKata({ prefix: "delegates", author: "lead-actor", project: PROJECT, process: { KATA_TEAMMATE: LEAD, KATA_AGENTSVIEW_LABELS: "on" } });
   const agentsview = fakeAgentsview();
   // Faults a test sets for its own duration: `failing`, `throttled` and `unreachable` pick the Kata calls to refuse, `holding` pauses one, `rewrite` changes the answer of a call that went through, and `skew` moves the core's clock ahead (Kata keeps the real one).
-  const fault: { failing?: (args: string[]) => boolean, throttled?: (args: string[]) => boolean, unreachable?: (args: string[]) => boolean, holding?: (args: string[], opts: any) => Promise<unknown>, refuse?: (args: string[]) => { code: number, stdout: string, stderr: string } | undefined | Promise<{ code: number, stdout: string, stderr: string } | undefined>, rewrite?: (args: string[], out: any) => any, skew?: number } = {};
+  const fault: { failing?: (args: string[]) => boolean, throttled?: (args: string[]) => boolean, unreachable?: (args: string[]) => boolean, holding?: (args: string[], opts: any) => Promise<unknown>, refuse?: (args: string[], opts: any) => { code: number, stdout: string, stderr: string } | undefined | Promise<{ code: number, stdout: string, stderr: string } | undefined>, rewrite?: (args: string[], out: any) => any, skew?: number } = {};
 
   // A lead session and its delegates: each is an agent with its own core, as in omp, sharing the one delegate store.
   // `from` resumes a past session (same id and entries, no records in memory) or, with `fork`, forks it (new id, parentSession in the header).
@@ -39,7 +38,7 @@ export function delegatesFixture() {
       platform: nodePlatform,
       contextTimers: ctx => ctx.setTimeout ? { setTimer: ctx.setTimeout, clearTimer: ctx.clearTimer } : undefined,
       appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
-      exec: async (file, args, opts) => { if (agentsview.claims(file)) return agentsview.run(args, opts); await fault.holding?.(args, opts); if (fault.throttled?.(args)) return siblingThrottle(); const refused = await fault.refuse?.(args); if (refused) return refused; if (fault.unreachable?.(args)) return daemonUnavailable(); return fault.failing?.(args) ? { code: 1, stdout: "", stderr: "delegation service permission denied" } : fault.rewrite ? (fault.rewrite(args, await run(args, opts.cwd, undefined, undefined, opts.input)) ) : run(args, opts.cwd, undefined, undefined, opts.input); },
+      exec: async (file, args, opts) => { if (agentsview.claims(file)) return agentsview.run(args, opts); await fault.holding?.(args, opts); if (fault.throttled?.(args)) return siblingThrottle(); const refused = await fault.refuse?.(args, opts); if (refused) return refused; if (fault.unreachable?.(args)) return daemonUnavailable(); return fault.failing?.(args) ? { code: 1, stdout: "", stderr: "delegation service permission denied" } : fault.rewrite ? (fault.rewrite(args, await run(args, opts.cwd, undefined, undefined, opts.input)) ) : run(args, opts.cwd, undefined, undefined, opts.input); },
       isMain: ctx => ctx.agent?.kind === "main",
       delegateStore: store,
     }, {
@@ -49,17 +48,17 @@ export function delegatesFixture() {
     // omp's ctx timer: the settlement's retries are armed here and none fires; a cleared one is gone.
     hostTimers(ctx);
     const plan = async (items: string[]) => {
-      const result = await core.todo.apply(ctx, "init", { items }, NO_JOB);
+      const result = await core.todo.apply(ctx, "init", { items });
       if (result.failed) throw new Error(result.text);
       return planParent(result);
     };
-    const view = () => core.todo.apply(ctx, "view", {}, NO_JOB);
+    const view = () => core.todo.apply(ctx, "view", {});
     const delegate = (name: string) => {
       const own = agent(), delegateCtx = { cwd, agent: { kind: "sub", id: name }, sessionManager: { getSessionId: () => name } };
       return {
         assignment: async () => (await own.session.beforePrompt(delegateCtx, { contract: false, inbox: false })).sections.assignment,
-        unassigned: async () => (await own.todo.apply(delegateCtx, "view", {}, NO_JOB)).text as string,
-        todo: (op: string, params: Record<string, unknown>) => own.todo.apply(delegateCtx, op as any, params, NO_JOB),
+        unassigned: async () => (await own.todo.apply(delegateCtx, "view", {})).text as string,
+        todo: (op: string, params: Record<string, unknown>) => own.todo.apply(delegateCtx, op as any, params),
       };
     };
     const started = (name: string, text: string, extra: Partial<Extract<DelegateEvent, { type: "started" }>> = {}): DelegateEvent => ({
@@ -67,13 +66,13 @@ export function delegatesFixture() {
     });
     // Whether the lead may still work an issue: a delegated task refuses the lead's start.
     const delegated = async (title: string) => {
-      const result = await core.todo.apply(ctx, "start", { task: title }, NO_JOB);
+      const result = await core.todo.apply(ctx, "start", { task: title });
       return !!result.failed && /delegate/.test(result.text);
     };
     const scout = async (name: string, report: string) => {
-      await core.delegates.apply(started(name, "List the top-level directories of the repository"), NO_JOB);
-      await core.delegates.apply({ type: "reported", id: name, text: report }, NO_JOB);
-      await core.delegates.apply({ type: "exited", id: name, outcome: "completed" }, NO_JOB);
+      await core.delegates.apply(started(name, "List the top-level directories of the repository"));
+      await core.delegates.apply({ type: "reported", id: name, text: report });
+      await core.delegates.apply({ type: "exited", id: name, outcome: "completed" });
     };
     return { core, workflow, ctx, id, entries, store, plan, view, delegate, started, delegated, scout, delegates: core.delegates };
   }
@@ -100,7 +99,7 @@ export function delegatesFixture() {
     for (const key of ["teammate", "work.attention", "todo.status"]) expect(view.issue.metadata[key]).toEqual(before.issue.metadata[key]);
   };
 
-  const latestSnapshot = (entries: any[]) => entries.filter(e => e.customType === snapshotEntry("omp")).at(-1)?.data;
+  const latestSnapshot = (entries: any[]) => savedSnapshot(entries, "omp");
   // The records the lead saved, as its resume reads them: the latest snapshot's unfinished ones and the finished ones in their own entries.
   const savedDelegates = (entries: any[]): any[] => {
     const snapshot = latestSnapshot(entries), session = snapshot?.sessionId ?? entries.find(e => (e.customType ?? "").startsWith(finishedEntry("omp", "")))?.data.sessionId;
@@ -109,12 +108,17 @@ export function delegatesFixture() {
   const requestsFor = async (ref: string) => (await kata(["inbox", "--for", `lead-actor/${LEAD}`, "--json"])).requests.filter((r: any) => r.ref.endsWith(ref.split("#").pop()!)).length;
   // The saved entries with `change` applied to the first saved delegate, as a process that died at that point would have left them:
   // a snapshot holding it when it is unfinished, its finished entry when it finished.
+  // The snapshot with its delegates replaced, written by the core's own encoder from what its decoder reads back.
+  const rebuilt = (snapshot: any, delegates: any[]) => {
+    const read = decodeSnapshot(snapshot);
+    return encodeSnapshot({ sessionId: snapshot.sessionId, ownSessions: read.lineage, plan: snapshot.plan, named: read.named, deletedParent: read.deletedParent, planned: read.planned, settlement: snapshot, delegates, lead: read.lead ?? {}, verdicts: read.verdicts, native: snapshot.native });
+  };
   const withSnapshot = (entries: any[], change: (record: any) => void) => {
-    const snapshot = latestSnapshot(entries), record = structuredClone(savedDelegates(entries)[0]);
+    const snapshot = latestSnapshot(entries)!, record = structuredClone(savedDelegates(entries)[0]);
     change(record);
     const saved = FINAL.has(record.state)
       ? { type: "custom", customType: finishedEntry("omp", record.id), data: encodeFinished(snapshot.sessionId, record.id, record) }
-      : { type: "custom", customType: snapshotEntry("omp"), data: { ...structuredClone(snapshot), delegates: [record, ...(snapshot.delegates ?? []).filter((d: any) => d.id !== record.id)] } };
+      : { type: "custom", customType: snapshotEntry("omp"), data: rebuilt(snapshot, [record, ...(snapshot.delegates ?? []).filter((d: any) => d.id !== record.id)]) };
     return [...structuredClone(entries), saved];
   };
   const reportsOf = async (ref: string): Promise<{ body: string; teammate?: string; handle?: string }[]> => ((await show(ref)).comments ?? []).filter((c: { body: string }) => c.body.startsWith("Report from subagent"));

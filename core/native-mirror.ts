@@ -38,7 +38,7 @@ export type NativeStep =
 	// `start`: omp's list has it in progress, so it is started once appended.
 	| { step: "append"; phase: string; content: string; start?: boolean };
 
-export const nativeOpen = (status: NativeStatus | undefined) => status === "pending" || status === "in_progress";
+const nativeOpen = (status: NativeStatus | undefined) => status === "pending" || status === "in_progress";
 
 // Whether `task`, an item naming a ticket, is that ticket's last open item once `listed` is omp's list: another item of it counts as closed once the list has it
 // completed, abandoned or just removed; one omp never listed, or this session does not lead, is still open. A ticket that is also the plan parent (`isParent`) is kept open by every open plain task too.
@@ -140,7 +140,7 @@ class AfterLanded extends Error {
 export const afterLanded = (step: "status" | "start" | "label") => (error: unknown): never => { throw new AfterLanded(step, error); };
 
 // What the mirror takes from the engine: the session's state and the plan operations a mirror pass and a refusal are made of.
-export interface NativeMirrorEngine {
+interface NativeMirrorEngine {
 	state: SessionState;
 	memory(): Memory;
 	currentId(): string | undefined;

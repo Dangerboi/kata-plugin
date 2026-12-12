@@ -7,9 +7,6 @@ import { isReport } from "./delegate-text";
 import { LIMITS } from "./limits";
 import { projectOf, qualifiedRef } from "./refs";
 
-// The timer fires this long after the earliest close is due, so the throttle window has passed.
-const TIMER_MARGIN_MS = 100;
-
 // Settlement: the closes the plugin still owes a session. Throttled task closes,
 // ticket closes waiting on plan items, held closes waiting on children (see held-close.ts) and the automatic
 // parent's close are retried by one drain, woken by one timer, and saved in one snapshot.
@@ -164,7 +161,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 		if (halted) return;
 		const now = clock(), waits = [...retries.values()].map(pending => pending.at > now ? pending.at - now : LIMITS.retryMs);
 		for (const [ref, { until }] of throttled) if (until > now && owed(ref)) waits.push(until - now);
-		const at = now + (waits.length ? Math.min(...waits) : LIMITS.retryMs) + TIMER_MARGIN_MS;
+		const at = now + (waits.length ? Math.min(...waits) : LIMITS.retryMs) + LIMITS.timerMarginMs;
 		if (cancelTimer && armedFor <= at) return;
 		cancelTimer?.();
 		armedFor = at;

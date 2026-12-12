@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { MESSAGE, realKata, unique } from "../support/kata-fixture";
 import { ompHost } from "./omp-host";
+import { callOf } from "../support/kata-calls";
+import { parentEntry } from "../../core/saved-state";
 
 // Who may move a Kata task when omp's native todo list changes: a start the mirror cannot make because another actor, teammate or
 // session holds the task leaves its attention and status alone, at every point a handoff can race it; a restart reopens only an owned
@@ -8,9 +10,8 @@ import { ompHost } from "./omp-host";
 
 const TEAMMATE = { KATA_TEAMMATE: "worker-a" };
 const store = realKata({ prefix: "ownership", author: "actor-a", project: "omptest", adopt: true, env: TEAMMATE, process: TEAMMATE });
-const { cwd, run, kata, show } = store;
+const { cwd, run, kata, show, issueOf } = store;
 const issue = (meta: string[] = [], parent?: string) => store.issue(`Ownership regression ${unique()}`, { meta, parent });
-const issueOf = async (ref: string) => (await show(ref)).issue;
 async function set(ref: string, key: string, value: string) { await kata(["meta", "set", ref, key, value, "--json"]); }
 async function claim(ref: string, actor = "actor-a") { await kata(["claim", ref, "--as", actor, "--json"]); }
 
@@ -19,7 +20,7 @@ function host(parent: string | undefined, before?: Before) {
   const calls: string[][] = [];
   const app = ompHost({
     run: args => run(args), cwd, sid: `ownership-${parent ?? unique()}`, agent: { kind: "main", id: "ownership-main" },
-    entries: parent ? [{ type: "custom", customType: "io.kata.omp.parent", data: { parent } }] : [], callId: "test",
+    entries: parent ? [{ type: "custom", customType: parentEntry("omp"), data: { parent } }] : [], callId: "test",
     async before(args) {
       // Legacy race hooks target short refs; execution still uses the pinned refs.
       const comparable = args.map(a => a.startsWith("omptest#") ? a.slice(8) : a);
@@ -41,7 +42,7 @@ function host(parent: string | undefined, before?: Before) {
   };
 }
 const refused = (app: { mirrorFailures: () => unknown[] }) => app.mirrorFailures().length > 0;
-const workWrites = (app: { calls: string[][] }) => app.calls.filter(args => args[0] === "meta" && args[3]?.startsWith("work."));
+const workWrites = (app: { calls: string[][] }) => app.calls.filter(args => callOf(args).verb === "meta" && callOf(args).key?.startsWith("work."));
 
 for (const foreign of ["actor", "teammate"]) {
   test(`a native start leaves ${foreign}-owned attention unchanged`, async () => {
@@ -62,7 +63,7 @@ for (const foreign of ["actor", "teammate"]) {
 test("a failed claim on an unowned task is reported before attention writes", async () => {
   const parent = await issue();
   const ref = await issue(["todo.phase=Tasks", "todo.status=pending"], parent);
-  const app = host(parent, async args => args[0] === "claim" ? { code: 1, stderr: "claim transport failed", stdout: "" } : undefined);
+  const app = host(parent, async args => callOf(args).verb === "claim" ? { code: 1, stderr: "claim transport failed", stdout: "" } : undefined);
   await app.begin();
   await app.native(ref);
   expect(refused(app)).toBe(true);
@@ -72,8 +73,8 @@ test("a failed claim on an unowned task is reported before attention writes", as
 test("a failed parent claim is reported before creating or starting children", async () => {
   let parentRef: string | undefined;
   const app = host(undefined, async args => {
-    if (!parentRef && args[0] === "claim") {
-      parentRef = args[1];
+    if (!parentRef && callOf(args).verb === "claim") {
+      parentRef = callOf(args).ref;
       return { code: 1, stderr: "parent claim transport failed", stdout: "" };
     }
   });
@@ -145,7 +146,7 @@ for (const race of ["teammate", "metadata"]) {
     await kata(["close", ref, "--wontfix", "--message", "Retired this isolated restart fixture to test a concurrent handoff at the reopen boundary.", "--json"]);
     let raced = false;
     const app = host(parent, async args => {
-      if (!raced && args[0] === "reopen" && args[1] === ref) {
+      if (!raced && callOf(args).verb === "reopen" && callOf(args).ref === ref) {
         raced = true;
         await set(ref, race === "teammate" ? "teammate" : "work.attention_msg", race === "teammate" ? "worker-b" : "new blocker during restart");
       }
@@ -167,7 +168,7 @@ for (const foreign of ["actor", "teammate", "closed"]) {
     process.env.KATA_REF = parent;
     const app = host(parent);
     await app.begin();
-    expect(app.calls.filter(args => args[0] === "agent-hook" || (args[0] === "meta" && args[3]?.startsWith("work.")))).toEqual([]);
+    expect(app.calls.filter(args => callOf(args).verb === "agent-hook" || (callOf(args).verb === "meta" && callOf(args).key?.startsWith("work.")))).toEqual([]);
     expect((await issueOf(parent)).metadata["work.attention"]).toBe("needs-human");
     expect(app.notices).toEqual([]);
   });
@@ -179,7 +180,7 @@ for (const race of ["owner", "teammate", "close", "owner-ABA"]) {
     await claim(ref);
     let raced = false;
     const app = host(parent, async args => {
-      if (!raced && args[0] === "meta" && args[3] === "work.attention") {
+      if (!raced && callOf(args).verb === "meta" && callOf(args).key === "work.attention") {
         raced = true;
         if (race === "teammate") await set(ref, "teammate", "worker-b");
         else if (race === "close") await kata(["close", ref, "--wontfix", "--message", "Retired this isolated fixture during the ownership race to verify closed metadata stays untouched.", "--json"]);
@@ -244,7 +245,7 @@ test("a native start preserves a changed decision before the conditional attenti
   await claim(ref);
   let raced = false;
   const app = host(parent, async args => {
-    if (!raced && args[0] === "meta" && args[2] === ref) {
+    if (!raced && callOf(args).verb === "meta" && callOf(args).ref === ref) {
       raced = true;
       await set(ref, "work.attention", "stuck");
       await set(ref, "work.attention_msg", "new task blocker before conditional write");

@@ -1,7 +1,7 @@
 import { diffTodoList, planTail as planTailOf, type ListItem, type ListOp } from "../core/list-diff";
 import { applyList, planOf } from "../core/list-apply";
 import { representative, groupsOf, type PlanItem } from "../core/plan-copies";
-import { closeCommand, wontfixCommand } from "../core/wording";
+import { closeCommand, listItemMissing, listRefusal, listStays, wontfixCommand } from "../core/wording";
 import { itemTicket } from "../core/model";
 import type { NativePhase, NativeStatus } from "../core/native-mirror";
 import { OPEN } from "../core/status";
@@ -79,7 +79,7 @@ function dshProblems(plan: readonly PlanItem[], accepted: ReadonlySet<string>, i
 		told.add(task.content);
 		problems.push(accepted.has(task.content)
 			? `"${task.content}" is missing from the list: keep it, or drop it in your shell first: ${wontfixCommand(task.ref ?? "<ref>")}`
-			: `"${task.content}" was added to the Kata plan outside this session and is requested work: send it back unchanged`);
+			: listItemMissing(task.content, false));
 	}
 	return problems;
 }
@@ -118,9 +118,9 @@ async function check(planner: Planner, job: Parameters<Parameters<Planner["batch
 	const { previous, next } = phasesOf(plan, items);
 	const refused = await planner.refusal(previous, next, job);
 	const problems = [...dshProblems(plan, accepted, items, !!result.view?.local, !!refused), ...refused ? [refused] : []];
-	if (problems.length) return { refusal: ["Refused: this list disagrees with the Kata plan. Nothing was changed.", ...problems.map(p => `- ${p}`), planTail(plan)].join("\n"), stage: "check" };
+	if (problems.length) return { refusal: listRefusal(problems, planTail(plan)), stage: "check" };
 	const diff = diffTodoList(plan, accepted, asListItems(plan, items), WORDING);
-	if ("refusal" in diff) return { refusal: ["Refused: this list disagrees with the Kata plan. Nothing was changed.", ...diff.problems.map(p => `- ${p}`), planTail(plan)].join("\n"), stage: "check" };
+	if ("refusal" in diff) return { refusal: listRefusal(diff.problems, planTail(plan)), stage: "check" };
 	return { result, accepted, hasPlan, ops: diff.ops };
 }
 
@@ -139,10 +139,7 @@ export function gate(planner: Planner, items: Item[]): Promise<GateResult> {
 		const written = await applyList({
 			planner, job, items, result: checked.result, ops: checked.ops, accepted: checked.accepted, init: checked.hasPlan ? undefined : true as const,
 			coreOp: (op, init) => coreOp(op, !!init),
-			stay: {
-				held: (task, held) => `"${task}" stays pending in Kata: its ticket ${held.ref} is held by your subagent ${held.delegate}. Send it pending until the subagent lets go.`,
-				unstarted: task => `"${task}" stays pending in Kata: its ticket was held by your subagent, and the hand-back is for you to review. Send it pending, then in_progress, to start it.`,
-			},
+			stay: listStays("subagent"),
 			tail: planTail,
 			accept: contents => planner.accept(contents),
 		});

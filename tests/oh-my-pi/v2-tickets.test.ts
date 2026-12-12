@@ -5,6 +5,8 @@ import { LIMITS } from "../../plugins/oh-my-pi/core/limits";
 import { v2Fixture } from "./v2-fixture";
 import { execKata } from "../../core/node-host";
 import { revisionConflict } from "../support/kata-errors";
+import { OMP_KEYS } from "../support/host-keys";
+import { metaWrite, touches } from "./omp-host";
 
 // Behaviour that only the other hosts' todo tool still has (done with evidence, block, replace, held ticket closes) is in tests/pi/pi-tickets.test.ts.
 const { binary, env, scratch, cwd, kata, show, labelsOf, childRef, issue, host, down, message, total, commentsOf, sessionParents, closesOf, reopenings, ran } = v2Fixture();
@@ -49,8 +51,8 @@ test("an item without a ref in a plan of tickets creates exactly that issue and 
   const parents = await sessionParents(app.sid);
   expect(parents).toHaveLength(1);
   expect(titles(await show(parents[0].qualified_id))).toEqual(["update CHANGELOG"]);
-  expect(parents[0].metadata["omp.auto_parent"]).toBe(true);
-  expect((await show(a)).issue.metadata["omp.session_id"]).toBeUndefined();
+  expect(parents[0].metadata[OMP_KEYS.auto]).toBe(true);
+  expect((await show(a)).issue.metadata[OMP_KEYS.session]).toBeUndefined();
   expect(app.list().find(phase => phase.name === "Inbox")!.tasks.map(task => task.content)).toContain("update CHANGELOG");
 });
 
@@ -64,7 +66,7 @@ test("a plan mixing a plain item and a ticket item creates a child for the plain
   const parents = await sessionParents(app.sid);
   expect(parents).toHaveLength(1);
   expect(titles(await show(parents[0].qualified_id))).toEqual(["update the docs"]);
-  expect((await show(a)).issue.metadata["omp.session_id"]).toBeUndefined();
+  expect((await show(a)).issue.metadata[OMP_KEYS.session]).toBeUndefined();
 });
 
 test("with /todo ref, items without a ref become children of it and named items stay on their tickets", async () => {
@@ -348,8 +350,7 @@ test("a task delegated to an item that names a ticket works that ticket and crea
   await app.call({ op: "init", items: [item] });
   const before = await total();
   await app.event("tool_call", { toolName: "task", toolCallId: "named-item", input: { name: "Parser", task: `Work v2test#${a} and report back.` } });
-  app.emit("task:subagent:lifecycle", { id: "named-item", status: "started", sessionFile: `${scratch}/named-item.jsonl`, parentToolCallId: "named-item", index: 0 });
-  await eventually(async () => (await show(a)).issue.metadata?.["omp.subagent_id"], "named-item");
+  await app.emit("task:subagent:lifecycle", { id: "named-item", status: "started", sessionFile: `${scratch}/named-item.jsonl`, parentToolCallId: "named-item", index: 0 });
   expect(await total()).toBe(before);
   expect(await sessionParents(app.sid)).toHaveLength(1); // the delegated ticket itself
   const refused = await app.call({ op: "done", task: item });
@@ -364,8 +365,7 @@ test("when a delegate closes the ticket an item names, no reminder is due and do
   const item = `v2test#${a}: write the gadget parser`;
   await app.call({ op: "init", items: [item] });
   await app.event("tool_call", { toolName: "task", toolCallId: "follow", input: { name: "Parser", task: `Finish v2test#${a} and close it.` } });
-  app.emit("task:subagent:lifecycle", { id: "follow", status: "started", sessionFile: `${scratch}/follow.jsonl`, parentToolCallId: "follow", index: 0 });
-  await eventually(async () => (await show(a)).issue.metadata?.["omp.subagent_id"], "follow");
+  await app.emit("task:subagent:lifecycle", { id: "follow", status: "started", sessionFile: `${scratch}/follow.jsonl`, parentToolCallId: "follow", index: 0 });
   await closeRef(`v2test#${a}`, "delegate-closed-it");
   expect(await app.event("session_stop", { messages: [] })).toBeUndefined();
   expect((await app.call({ op: "done", task: item })).isError).toBeUndefined();
@@ -379,7 +379,7 @@ test("a ticket named by two open items is not delegated: its delegate would clos
   await app.call({ op: "init", items: [`v2test#${a}: write the gadget parser`, `v2test#${a}: document the gadget parser`] });
   const input = { name: "Parser", task: `Finish v2test#${a} and close it.` };
   expect(await app.event("tool_call", { toolName: "task", toolCallId: "shared", input })).toMatchObject({ block: true, reason: expect.stringContaining("other open plan items name it") });
-  expect((await show(a)).issue.metadata?.["omp.subagent_id"]).toBeUndefined();
+  expect((await show(a)).issue.metadata?.[OMP_KEYS.subagent]).toBeUndefined();
 });
 
 test("an item whose ticket was closed wontfix elsewhere is done without a refusal or a comment", async () => {
@@ -573,7 +573,7 @@ test("a ticket item the agent dropped, whose ticket a person closes later, is cl
 });
 
 const stays = (text: string) => text.split("\n").filter(line => line.includes("stays open; close it"));
-const statusWrites = (app: { calls: string[][] }, ref: string, value: string) => app.calls.filter(c => c[0] === "meta" && c[1] === "set" && c[2].endsWith(ref) && c[3] === "todo.status" && c[4].includes(value));
+const statusWrites = (app: { calls: string[][] }, ref: string, value: string) => app.calls.filter(c => metaWrite(c, "todo.status", ref)?.includes(value));
 
 test("done on a ticket's last item leaves the attention an agent or a person set on the ticket as it was", async () => {
   const app = await begin();
@@ -622,7 +622,7 @@ test("a ticket the agent closed before done is no error: the item is simply comp
 
 test("a write conflict on the ticket's todo.status is read again once and the mark lands", async () => {
   let conflicts = 0;
-  const app = host({ before: (args: string[]) => args[0] === "meta" && args[3] === "todo.status" && args[4]?.includes("completed") && conflicts++ === 0 ? revisionConflict() : undefined });
+  const app = host({ before: (args: string[]) => metaWrite(args, "todo.status")?.includes("completed") && conflicts++ === 0 ? revisionConflict() : undefined });
   await app.event("session_start");
   const a = await issue("Ticket A");
   const item = `v2test#${a}: write the script`;
@@ -714,8 +714,7 @@ test("a delegate's done on the last item of the ticket it was assigned is refuse
   await app.call({ op: "init", items: [item] });
   await app.event("tool_call", { toolName: "task", toolCallId: "own-ticket", input: { name: "Parser", task: `Work v2test#${a} and report back.` } });
   const sessionFile = `${scratch}/own-ticket.jsonl`;
-  app.emit("task:subagent:lifecycle", { id: "own-ticket", status: "started", sessionFile, parentToolCallId: "own-ticket", index: 0 });
-  await eventually(async () => (await show(a)).issue.metadata?.["omp.subagent_id"], "own-ticket");
+  await app.emit("task:subagent:lifecycle", { id: "own-ticket", status: "started", sessionFile, parentToolCallId: "own-ticket", index: 0 });
   const worker = host({ sessionFile, agent: { kind: "sub", id: "own-ticket", parentId: app.ctx.agent.id } });
   await worker.event("session_start");
   const init = await worker.call({ op: "init", items: [`v2test#${a}: parse the widgets`] });
@@ -726,7 +725,7 @@ test("a delegate's done on the last item of the ticket it was assigned is refuse
   expect(await todoStatusOf(a)).not.toBe("completed");
 });
 
-const allStatusWrites = (calls: string[][]) => calls.filter(c => c[0] === "meta" && c[1] === "set" && c[3] === "todo.status").map(c => JSON.parse(c[4]));
+const allStatusWrites = (calls: string[][]) => calls.flatMap(c => { const value = metaWrite(c, "todo.status"); return value === undefined ? [] : [JSON.parse(value)]; });
 const claimedParent = async () => {
   const app = await begin();
   const ticket = await issue("Claimed ticket"); await kata(["claim", ticket, "--json"]);
@@ -800,7 +799,7 @@ test("done on a ticket's earlier item is not checked against the ticket's holder
   expect(early.isError, resultText(early)).toBeUndefined();
   const refused = await app.call({ op: "done", task: second });
   expect(refused.isError).toBe(true);
-  expect(resultText(refused)).toContain("Leave the item open or drop it");
+  expect(resultText(refused)).toContain("Leave the item open");
 });
 
 test("a delegate's close-first rule covers the ticket it was assigned, not another ticket of its plan", async () => {
@@ -809,8 +808,7 @@ test("a delegate's close-first rule covers the ticket it was assigned, not anoth
   await app.call({ op: "init", items: [`v2test#${a}: write the widget parser`] });
   await app.event("tool_call", { toolName: "task", toolCallId: "scoped", input: { name: "Parser", task: `Work v2test#${a} and report back.` } });
   const sessionFile = `${scratch}/scoped.jsonl`;
-  app.emit("task:subagent:lifecycle", { id: "scoped", status: "started", sessionFile, parentToolCallId: "scoped", index: 0 });
-  await eventually(async () => (await show(a)).issue.metadata?.["omp.subagent_id"], "scoped");
+  await app.emit("task:subagent:lifecycle", { id: "scoped", status: "started", sessionFile, parentToolCallId: "scoped", index: 0 });
   const worker = host({ sessionFile, agent: { kind: "sub", id: "scoped", parentId: app.ctx.agent.id } });
   await worker.event("session_start");
   const other = `v2test#${b}: parse the extras`;
@@ -825,20 +823,19 @@ test("a delegate's done on a ticket it was not assigned tells the delegate to le
   await app.call({ op: "init", items: [`v2test#${a}: write the widget parser`] });
   await app.event("tool_call", { toolName: "task", toolCallId: "foreign-done", input: { name: "Parser", task: `Work v2test#${a} and report back.` } });
   const sessionFile = `${scratch}/foreign-done.jsonl`;
-  void app.emit("task:subagent:lifecycle", { id: "Parser", status: "started", sessionFile, parentToolCallId: "foreign-done", index: 0 });
-  await eventually(async () => (await show(a)).issue.metadata?.["omp.subagent_id"], "Parser");
+  await app.emit("task:subagent:lifecycle", { id: "Parser", status: "started", sessionFile, parentToolCallId: "foreign-done", index: 0 });
   const worker = host({ sessionFile, agent: { kind: "sub", id: "Parser", parentId: app.ctx.agent.id } });
   await worker.event("session_start");
   const other = `v2test#${b}: parse the extras`;
   expect((await worker.call({ op: "init", items: [other] })).isError).toBeUndefined();
   const done = await worker.call({ op: "done", task: other });
   expect(done.isError, resultText(done)).toBeUndefined();
-  expect(resultText(done)).toContain(`Kata: ticket v2test#${b} ("${other}") stays open`);
+  expect(resultText(done)).toContain(`v2test#${b} ("${other}") stays open`);
   expect(resultText(done)).toMatch(/closing it to the lead/i);
   const again = await worker.call({ op: "view" });
   expect(resultText(again)).not.toContain(`ticket v2test#${b} ("${other}") stays open`);
   const lead = await app.call({ op: "start", task: `v2test#${a}: write the widget parser` });
-  expect(resultText(lead)).toContain(`Kata: subagent Parser marked ticket v2test#${b} ("${other}") done; it stays open`);
+  expect(resultText(lead)).toContain(`subagent Parser marked ticket v2test#${b} ("${other}") done`);
   expect(resultText(lead)).toContain(`kata close v2test#${b} --done --message`);
   expect(resultText(lead)).toContain("--test '<command>'");
   expect((await show(b)).issue.status).toBe("open");
@@ -853,8 +850,7 @@ test("the lead's line about a delegate's done waits for a slow closed-ticket rea
   await app.call({ op: "init", items: [`v2test#${a}: write the widget parser`] });
   await app.event("tool_call", { toolName: "task", toolCallId: "slow-done", input: { name: "Parser", task: `Work v2test#${a} and report back.` } });
   const sessionFile = `${scratch}/slow-done.jsonl`;
-  void app.emit("task:subagent:lifecycle", { id: "Parser", status: "started", sessionFile, parentToolCallId: "slow-done", index: 0 });
-  await eventually(async () => (await show(a)).issue.metadata?.["omp.subagent_id"], "Parser");
+  await app.emit("task:subagent:lifecycle", { id: "Parser", status: "started", sessionFile, parentToolCallId: "slow-done", index: 0 });
   const worker = host({ sessionFile, agent: { kind: "sub", id: "Parser", parentId: app.ctx.agent.id } });
   await worker.event("session_start");
   const other = `v2test#${b}: parse the extras`;
@@ -877,9 +873,7 @@ test("a delegate on a worker thread that marks a foreign ticket done has the lea
   await app.call({ op: "init", items: [`v2test#${a}: write the widget parser`] });
   await app.event("tool_call", { toolName: "task", toolCallId: "worker-done", input: { name: "Parser", task: `Work v2test#${a} and report back.` } });
   const sessionFile = `${scratch}/worker-done.jsonl`, other = `v2test#${b}: parse the extras`;
-  void app.emit("task:subagent:lifecycle", { id: "Parser", status: "started", sessionFile, parentToolCallId: "worker-done", index: 0 });
-  await eventually(async () => (await show(a)).issue.metadata?.["omp.subagent_id"], "Parser");
-  await eventually(async () => (await show(a)).issue.metadata?.["work.attention"], "ok");
+  await app.emit("task:subagent:lifecycle", { id: "Parser", status: "started", sessionFile, parentToolCallId: "worker-done", index: 0 });
   const worker = new Worker(new URL("./omp-worker-delegate.ts", import.meta.url), { workerData: { binary, env, cwd, sessionFile, id: "Parser", parentId: app.ctx.agent.id, doneItem: other } } as any);
   const { promise: finished, resolve } = Promise.withResolvers<any>();
   worker.once("message", resolve);
@@ -903,7 +897,7 @@ test("a plan-parent ticket whose item was done is marked completed when its last
 
 test("the mark of a plan-parent ticket that conflicts with another write is read again once and lands", async () => {
   let conflicts = 0, armed = false, claimed = "";
-  const app = host({ before: (args: string[]) => armed && args[0] === "meta" && claimed !== "" && args[2].endsWith(claimed) && args[3] === "todo.status" && args[4]?.includes("completed") && conflicts++ === 0 ? revisionConflict() : undefined });
+  const app = host({ before: (args: string[]) => armed && claimed !== "" && metaWrite(args, "todo.status", claimed)?.includes("completed") && conflicts++ === 0 ? revisionConflict() : undefined });
   await app.event("session_start");
   const ticket = await issue("Claimed ticket"); await kata(["claim", ticket, "--json"]);
   claimed = ticket;
@@ -924,8 +918,7 @@ test("a delegate whose plan parent is its assigned ticket still closes it first:
   await app.call({ op: "init", items: [`v2test#${a}: write the widget parser`] });
   await app.event("tool_call", { toolName: "task", toolCallId: "parent-ticket", input: { name: "Parser", task: `Work v2test#${a} and report back.` } });
   const sessionFile = `${scratch}/parent-ticket.jsonl`;
-  app.emit("task:subagent:lifecycle", { id: "parent-ticket", status: "started", sessionFile, parentToolCallId: "parent-ticket", index: 0 });
-  await eventually(async () => (await show(a)).issue.metadata?.["omp.subagent_id"], "parent-ticket");
+  await app.emit("task:subagent:lifecycle", { id: "parent-ticket", status: "started", sessionFile, parentToolCallId: "parent-ticket", index: 0 });
   const worker = host({ sessionFile, agent: { kind: "sub", id: "parent-ticket", parentId: app.ctx.agent.id } });
   await worker.event("session_start");
   const own = `v2test#${a}: parse the widgets`;
@@ -962,7 +955,7 @@ test("a finished plan parent is not marked completed again after a restart over 
 
 test("a failed mark that is no conflict is not tried again", async () => {
   let writes = 0, armed = false, held = "";
-  const app = host({ before: (args: string[]) => armed && args[0] === "meta" && args[2].endsWith(held) && args[3] === "todo.status" && args[4]?.includes("completed") && ++writes ? { code: 1, stdout: "", stderr: "permission denied" } : undefined });
+  const app = host({ before: (args: string[]) => armed && metaWrite(args, "todo.status", held)?.includes("completed") && ++writes ? { code: 1, stdout: "", stderr: "permission denied" } : undefined });
   await app.event("session_start");
   const ticket = await issue("Claimed ticket"); await kata(["claim", ticket, "--json"]);
   held = ticket;
@@ -983,8 +976,7 @@ test("a delegate's pass never marks the ticket it was assigned completed", async
   await app.call({ op: "init", items: [`v2test#${a}: write the widget parser`] });
   await app.event("tool_call", { toolName: "task", toolCallId: "assigned-mark", input: { name: "Parser", task: `Work v2test#${a} and report back.` } });
   const sessionFile = `${scratch}/assigned-mark.jsonl`;
-  app.emit("task:subagent:lifecycle", { id: "assigned-mark", status: "started", sessionFile, parentToolCallId: "assigned-mark", index: 0 });
-  await eventually(async () => (await show(a)).issue.metadata?.["omp.subagent_id"], "assigned-mark");
+  await app.emit("task:subagent:lifecycle", { id: "assigned-mark", status: "started", sessionFile, parentToolCallId: "assigned-mark", index: 0 });
   const worker = host({ sessionFile, agent: { kind: "sub", id: "assigned-mark", parentId: app.ctx.agent.id } });
   await worker.event("session_start");
   const own = `v2test#${a}: parse the widgets`;
@@ -1040,7 +1032,7 @@ test("a dropped item of the plan-parent ticket does not keep the ticket from bei
 test("a conflict on the ticket's todo.status that another writer changed meanwhile is not written over", async () => {
   let armed = false, writes = 0, claimed = "";
   const app = host({ before: async (args: string[]) => {
-    if (!armed || args[0] !== "meta" || !args[2]?.endsWith(claimed) || args[3] !== "todo.status" || !args[4]?.includes("completed")) return undefined;
+    if (!armed || !metaWrite(args, "todo.status", claimed)?.includes("completed")) return undefined;
     if (writes++ === 0) await kata(["meta", "set", claimed, "todo.status", "in_progress", "--json"]);
     return revisionConflict();
   } });
@@ -1060,10 +1052,7 @@ test("a conflict on the ticket's todo.status that another writer changed meanwhi
 
 const delegateTicket = async (app: Awaited<ReturnType<typeof begin>>, a: string, id: string) => {
   await app.event("tool_call", { toolName: "task", toolCallId: id, input: { name: "Worker", task: `Work v2test#${a}: make the change.` } });
-  app.emit("task:subagent:lifecycle", { id, status: "started", sessionFile: `${scratch}/${id}.jsonl`, parentToolCallId: id, index: 0 });
-  await eventually(async () => (await show(a)).issue.metadata?.["omp.subagent_id"], id);
-  // The assignment's last write: a close before it would fail the assignment.
-  await eventually(async () => (await show(a)).issue.metadata?.["work.attention"], "ok");
+  await app.emit("task:subagent:lifecycle", { id, status: "started", sessionFile: `${scratch}/${id}.jsonl`, parentToolCallId: id, index: 0 });
 };
 
 test("an item naming a ticket this session's delegate already holds joins the plan as a delegated item", async () => {
@@ -1074,7 +1063,6 @@ test("an item naming a ticket this session's delegate already holds joins the pl
   const before = await show(a);
   const item = `v2test#${a}: make the change`;
   const result = await app.call({ op: "init", list: [{ phase: "P", items: [item, "Plain step"] }] });
-  await app.settled();
   expect(result.isError, resultText(result)).toBeUndefined();
   expect(notified(app, /delegate/i)).toBe(false);
   expect(app.list()[0].tasks.map(task => task.content)).toEqual([item, "Plain step"]);
@@ -1094,10 +1082,9 @@ test("an item naming a ticket this session's delegate already holds joins the pl
 test("an item naming a ticket another session's delegate holds is still refused", async () => {
   const app = await begin();
   const a = await issue("Ticket A");
-  await kata(["meta", "set", a, "omp.subagent_id", "other-agent", "--json"]);
-  await kata(["meta", "set", a, "omp.session_id", "other-session", "--json"]);
+  await kata(["meta", "set", a, OMP_KEYS.subagent, "other-agent", "--json"]);
+  await kata(["meta", "set", a, OMP_KEYS.session, "other-session", "--json"]);
   await app.call({ op: "init", list: [{ phase: "P", items: [`v2test#${a}: make the change`] }] });
-  await app.settled();
   expect(notified(app, /belongs to a delegate/i)).toBe(true);
   expect((await show(a)).issue.metadata?.["todo.status"]).toBeUndefined();
 });
@@ -1108,17 +1095,14 @@ test("an item omp lists in progress while its ticket's delegate holds it stays a
   await delegateTicket(app, a, "held-then-back");
   const item = `v2test#${a}: make the change`;
   expect((await app.call({ op: "init", list: [{ phase: "P", items: [item, "Plain step"] }] })).isError).toBeUndefined();
-  await app.settled();
-  expect((await show(a)).issue.metadata?.["omp.subagent_id"]).toBe("held-then-back");
+  expect((await show(a)).issue.metadata?.[OMP_KEYS.subagent]).toBe("held-then-back");
   const sessionFile = `${scratch}/held-then-back.jsonl`;
   await ran(app, "held-then-back", sessionFile);
-  app.emit("task:subagent:lifecycle", { id: "held-then-back", status: "completed", sessionFile });
-  await eventually(async () => (await show(a)).issue.metadata?.["omp.subagent_id"], undefined);
+  await app.emit("task:subagent:lifecycle", { id: "held-then-back", status: "completed", sessionFile });
   expect((await show(a)).issue.status).toBe("open");
   expect((await show(a)).issue.metadata?.["work.attention"]).toBe("needs-human");
   expect(await todoStatusOf(a)).toBe("pending");
   await app.edit([{ ...app.list()[0], tasks: [...app.list()[0].tasks, { content: "Another step", status: "pending" as const }] }]);
-  await app.settled();
   expect(await todoStatusOf(a)).toBe("pending");
   expect((await show(a)).issue.metadata?.["work.attention"]).toBe("needs-human");
   expect((await app.call({ op: "done", task: item })).isError).toBeUndefined();
@@ -1132,11 +1116,9 @@ test("an item naming a ticket this session's delegate closed joins the plan as c
   const sessionFile = `${scratch}/closed-first.jsonl`;
   await ran(app, "closed-first", sessionFile);
   await closeRef(`v2test#${a}`, "delegate-closed-it");
-  app.emit("task:subagent:lifecycle", { id: "closed-first", status: "completed", sessionFile });
-  await eventually(async () => (await show(a)).issue.metadata?.["omp.subagent_id"], undefined);
+  await app.emit("task:subagent:lifecycle", { id: "closed-first", status: "completed", sessionFile });
   const item = `v2test#${a}: make the change`;
   const result = await app.call({ op: "init", list: [{ phase: "P", items: [item] }] });
-  await app.settled();
   expect(result.isError, resultText(result)).toBeUndefined();
   expect(notified(app, /already closed/i)).toBe(false);
   const named = [...app.entries].reverse().find((entry: any) => entry.data?.named)?.data.named;
@@ -1150,14 +1132,10 @@ test("an item naming a ticket this session's delegate closed joins the plan as c
   const sessionFile = `${scratch}/closed-twice.jsonl`;
   await ran(app, "closed-twice", sessionFile);
   await closeRef(`v2test#${a}`, "delegate-closed-it");
-  app.emit("task:subagent:lifecycle", { id: "closed-twice", status: "completed", sessionFile });
-  await eventually(async () => (await show(a)).issue.metadata?.["omp.subagent_id"], undefined);
-  app.emit("task:subagent:lifecycle", { id: "closed-twice", status: "started", sessionFile, parentToolCallId: "closed-twice", index: 0 });
-  await app.call({ op: "view" });
-  app.emit("task:subagent:lifecycle", { id: "closed-twice", status: "completed", sessionFile });
-  await app.call({ op: "view" });
+  await app.emit("task:subagent:lifecycle", { id: "closed-twice", status: "completed", sessionFile });
+  await app.emit("task:subagent:lifecycle", { id: "closed-twice", status: "started", sessionFile, parentToolCallId: "closed-twice", index: 0 });
+  await app.emit("task:subagent:lifecycle", { id: "closed-twice", status: "completed", sessionFile });
   const result = await app.call({ op: "init", list: [{ phase: "P", items: [`v2test#${a}: make the change`] }] });
-  await app.settled();
   expect(result.isError, resultText(result)).toBeUndefined();
   expect(notified(app, /already closed/i)).toBe(false);
   const named = [...app.entries].reverse().find((entry: any) => entry.data?.named)?.data.named;
@@ -1172,30 +1150,25 @@ test("an item added later that names a ticket this session's delegate closed joi
   const sessionFile = `${scratch}/closed-later.jsonl`;
   await ran(app, "closed-later", sessionFile);
   await closeRef(`v2test#${a}`, "delegate-closed-it");
-  app.emit("task:subagent:lifecycle", { id: "closed-later", status: "completed", sessionFile });
-  await eventually(async () => (await show(a)).issue.metadata?.["omp.subagent_id"], undefined);
+  await app.emit("task:subagent:lifecycle", { id: "closed-later", status: "completed", sessionFile });
   await app.call({ op: "init", list: [{ phase: "P", items: ["Plain step"] }] });
   const item = `v2test#${a}: make the change`;
   await app.edit([{ name: "P", tasks: [{ content: "Plain step", status: "pending" }, { content: item, status: "in_progress" }] }]);
-  await app.settled();
   expect(notified(app, /already closed/i)).toBe(false);
   const named = [...app.entries].reverse().find((entry: any) => entry.data?.named)?.data.named;
   expect(named.map((task: any) => task.status)).toEqual(["completed"]);
 });
 
 test("an item naming a ticket someone else closed after this session's delegate failed its assignment is refused as closed", async () => {
-  const app = host({ before: (args: string[]) => args[0] === "meta" && args[3] === "omp.subagent_id" ? { code: 1, stdout: "", stderr: "delegation service permission denied" } : undefined });
+  const app = host({ before: (args: string[]) => touches(args, OMP_KEYS.subagent) ? { code: 1, stdout: "", stderr: "delegation service permission denied" } : undefined });
   await app.event("session_start");
   const a = await issue("Ticket A");
   const sessionFile = `${scratch}/failed-closed.jsonl`;
   await app.event("tool_call", { toolName: "task", toolCallId: "failed-closed", input: { name: "Worker", task: `Work v2test#${a}: make the change.` } });
-  app.emit("task:subagent:lifecycle", { id: "failed-closed", status: "started", sessionFile, parentToolCallId: "failed-closed", index: 0 });
-  await app.call({ op: "view" });
-  app.emit("task:subagent:lifecycle", { id: "failed-closed", status: "completed", sessionFile });
-  await app.call({ op: "view" });
+  await app.emit("task:subagent:lifecycle", { id: "failed-closed", status: "started", sessionFile, parentToolCallId: "failed-closed", index: 0 });
+  await app.emit("task:subagent:lifecycle", { id: "failed-closed", status: "completed", sessionFile });
   await closeRef(`v2test#${a}`, "closed by a person");
   await app.call({ op: "init", list: [{ phase: "P", items: [`v2test#${a}: make the change`] }] });
-  await app.settled();
   expect(notified(app, /already closed/i)).toBe(true);
 });
 
@@ -1205,25 +1178,21 @@ test("an item naming a ticket someone else closed after this session's delegate 
   await delegateTicket(app, a, "back-then-closed");
   const sessionFile = `${scratch}/back-then-closed.jsonl`;
   await ran(app, "back-then-closed", sessionFile);
-  app.emit("task:subagent:lifecycle", { id: "back-then-closed", status: "completed", sessionFile });
-  await eventually(async () => (await show(a)).issue.metadata?.["omp.subagent_id"], undefined);
+  await app.emit("task:subagent:lifecycle", { id: "back-then-closed", status: "completed", sessionFile });
   await closeRef(`v2test#${a}`, "closed by a person");
   await app.call({ op: "init", list: [{ phase: "P", items: [`v2test#${a}: make the change`] }] });
-  await app.settled();
   expect(notified(app, /already closed/i)).toBe(true);
 });
 
 test("an item naming a ticket another session's delegate took after this session's delegate failed its assignment is refused", async () => {
-  const app = host({ before: (args: string[]) => args[0] === "meta" && args[3] === "omp.subagent_id" ? { code: 1, stdout: "", stderr: "delegation service permission denied" } : undefined });
+  const app = host({ before: (args: string[]) => touches(args, OMP_KEYS.subagent) ? { code: 1, stdout: "", stderr: "delegation service permission denied" } : undefined });
   await app.event("session_start");
   const a = await issue("Ticket A");
   await app.event("tool_call", { toolName: "task", toolCallId: "failed-first", input: { name: "Worker", task: `Work v2test#${a}: make the change.` } });
-  app.emit("task:subagent:lifecycle", { id: "failed-first", status: "started", sessionFile: `${scratch}/failed-first.jsonl`, parentToolCallId: "failed-first", index: 0 });
-  await app.call({ op: "view" });
-  await kata(["meta", "set", a, "omp.subagent_id", "other-agent", "--json"]);
-  await kata(["meta", "set", a, "omp.session_id", "other-session", "--json"]);
+  await app.emit("task:subagent:lifecycle", { id: "failed-first", status: "started", sessionFile: `${scratch}/failed-first.jsonl`, parentToolCallId: "failed-first", index: 0 });
+  await kata(["meta", "set", a, OMP_KEYS.subagent, "other-agent", "--json"]);
+  await kata(["meta", "set", a, OMP_KEYS.session, "other-session", "--json"]);
   await app.call({ op: "init", list: [{ phase: "P", items: [`v2test#${a}: make the change`] }] });
-  await app.settled();
   expect(notified(app, /belongs to a delegate/i)).toBe(true);
   expect((await show(a)).issue.metadata?.["todo.status"]).toBeUndefined();
 });

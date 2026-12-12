@@ -15,7 +15,10 @@ async function homeWith(install: Install) {
 	if (install !== "none") await kata(["agent-hook", "install", "claude", ...install === "contract" ? ["--contract-only"] : [], "--executable", binary, "--json"], undefined, home);
 	return home.HOME;
 }
-const attentionCalls = (h: ClaudeHost, mode?: string) => h.calls.filter(c => c.argv[2] === "attention-native" && (!mode || c.argv[4] === mode)).map(c => c.argv);
+// `kata agent-hook attention-native <harness> <start|end> …` and `kata agent-hook status …`: the argv positions live here.
+const attentionOf = (argv: readonly string[]) => argv[1] === "agent-hook" && argv[2] === "attention-native" ? { harness: argv[3], mode: argv[4] } : undefined;
+const isStatusRead = (argv: readonly string[]) => argv[1] === "agent-hook" && argv[2] === "status";
+const attentionCalls = (h: ClaudeHost, mode?: string) => h.calls.filter(c => { const call = attentionOf(c.argv); return call && (!mode || call.mode === mode); }).map(c => c.argv);
 const statusOf = async (h: ClaudeHost) => (await h.fire("command.run", { command: "kata", args: "", origin: { kind: "composer" } })).text as string;
 const rowOf = async (h: ClaudeHost) => (await statusOf(h)).split("\n").find(line => line.startsWith("attention  "))?.slice(11);
 const claimed = async (h: ClaudeHost, title: string) => {
@@ -43,9 +46,9 @@ for (const install of ["none", "contract"] as const) {
 		await h.start();
 		await eventually(async () => attentionCalls(h, "start").length, 1);
 		expect(attentionCalls(h, "start")[0]).toContain(ref);
-		expect(attentionCalls(h, "start")[0]!.slice(2, 4)).toEqual(["attention-native", "claude"]);
+		expect(attentionOf(attentionCalls(h, "start")[0]!)?.harness).toBe("claude");
 		expect(attentionCalls(h, "start")[0]).not.toContain("--host-pid");
-		expect(h.calls.find(c => c.argv[2] === "attention-native")?.init.env?.KATA_SESSION_ID).toBeTruthy();
+		expect(h.calls.find(c => attentionOf(c.argv))?.init.env?.KATA_SESSION_ID).toBeTruthy();
 		await eventually(async () => (await stateOf(ref)).state, "ok");
 		expect((await stateOf(ref)).session).toBeTruthy();
 		expect(await rowOf(h)).toBe("plugin");
@@ -128,7 +131,7 @@ test("a failed status read leaves attention off and /kata status says it is unkn
 	const ref = await explicitRef("Unknown status lead");
 	const h = host({
 		env: { HOME: await homeWith("none"), KATA_REF: ref }, options: options(true),
-		before: async argv => argv[1] === "agent-hook" && argv[2] === "status" ? { exitCode: 1, stdout: "", stderr: "boom", isStdoutTruncated: false, isStderrTruncated: false } : undefined
+		before: async argv => isStatusRead(argv) ? { exitCode: 1, stdout: "", stderr: "boom", isStdoutTruncated: false, isStderrTruncated: false } : undefined
 	});
 	await h.start();
 	const status = await rowOf(h);
@@ -142,7 +145,7 @@ test("a session switch whose status read fails ends the session it leaves under 
 	let failing = false;
 	const h = host({
 		env: { HOME: await homeWith("none"), KATA_REF: ref }, options: options(true),
-		before: async argv => failing && argv[1] === "agent-hook" && argv[2] === "status" ? { exitCode: 1, stdout: "", stderr: "boom", isStdoutTruncated: false, isStderrTruncated: false } : undefined
+		before: async argv => failing && isStatusRead(argv) ? { exitCode: 1, stdout: "", stderr: "boom", isStdoutTruncated: false, isStderrTruncated: false } : undefined
 	});
 	await h.start();
 	await eventually(async () => (await stateOf(ref)).state, "ok");
@@ -152,7 +155,7 @@ test("a session switch whose status read fails ends the session it leaves under 
 	await eventually(async () => (await stateOf(ref)).state, "needs-human");
 	expect(await rowOf(h)).toMatch(/^unknown — .*; the plugin writes none$/);
 	await h.end();
-	expect(attentionCalls(h).every(argv => argv[3] === "claude")).toBe(true);
+	expect(attentionCalls(h).every(argv => attentionOf(argv)?.harness === "claude")).toBe(true);
 	expect(attentionCalls(h, "start")).toHaveLength(1);
 	expect(attentionCalls(h, "end")).toHaveLength(1);
 });
@@ -166,7 +169,7 @@ test("a shutdown ends attention before the plan's audit", async () => {
 	const before = h.calls.length;
 	await h.end();
 	const after = h.calls.slice(before).map(c => c.argv);
-	const ended = after.findIndex(argv => argv[2] === "attention-native" && argv[4] === "end");
+	const ended = after.findIndex(argv => attentionOf(argv)?.mode === "end");
 	expect(ended).toBeGreaterThanOrEqual(0);
 	expect(after.slice(0, ended).some(argv => ["close", "comment"].includes(argv[1]!))).toBe(false);
 });

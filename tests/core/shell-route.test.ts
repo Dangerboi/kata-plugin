@@ -1,10 +1,9 @@
 import { expect, test } from "bun:test";
 import { createKataCore } from "../../core/kata-core";
-import { NO_JOB } from "../../core/kata-cli";
 import { teammateFor } from "../../core/delegates";
 import { nodePlatform } from "../../core/node-host";
 import type { HostId } from "../../core/settings";
-import { memoryDelegateStore, realKata, unique, until } from "../support/kata-fixture";
+import { memoryDelegateStore, realKata, unique } from "../support/kata-fixture";
 import { testSettings } from "../support/core-settings";
 import { assertIsolated } from "../support/isolation";
 assertIsolated();
@@ -31,8 +30,8 @@ function setup(host: HostId = "omp", transcript?: (ctx: unknown) => string | und
 	// A plan of one task, and a delegate that took it.
 	async function delegated(name: string) {
 		await core.session.start(ctx);
-		await core.todo.apply(ctx, "init", { items: ["Build the widget"] }, NO_JOB);
-		await core.delegates.apply({ type: "started", id: name, sessionId: name, leadSessionId: id, leadTeammate: "lead-mate", teammate: `mate-${name}`, text: "Build the widget" }, NO_JOB);
+		await core.todo.apply(ctx, "init", { items: ["Build the widget"] });
+		await core.delegates.apply({ type: "started", id: name, sessionId: name, leadSessionId: id, leadTeammate: "lead-mate", teammate: `mate-${name}`, text: "Build the widget" });
 		return child(name);
 	}
 	return { core, ctx, id, seen, child, delegated };
@@ -62,8 +61,9 @@ test("a host Kata has no transcript reader for adds no transcript pair to a comm
 test("the lead's own `kata inbox` reads the address its session derived, unless the command names one", async () => {
 	const { core, ctx } = setup();
 	await core.session.start(ctx);
-	expect(await until(() => !!core.session.derivedAddress())).toBe(true);
-	const address = core.session.derivedAddress();
+	await core.session.inboxReady();
+	const address = core.session.address();
+	expect(address).toBeDefined();
 	expect(await core.shell.route(ctx, "kata inbox")).toContain(`KATA_INBOX_USER='${address}'`);
 	expect(await core.shell.route(ctx, "KATA_INBOX_USER=me kata inbox")).toBe("KATA_INBOX_USER=me kata inbox");
 	expect(await setup("opencode").core.shell.route(ctx, "kata inbox")).toBe("kata inbox");
@@ -118,8 +118,8 @@ test("a close the plugin runs records the session that made it, on every host th
 	const dropped = async (host: HostId, transcript?: (ctx: unknown) => string | undefined) => {
 		const { core, ctx, id, seen } = setup(host, transcript);
 		await core.session.start(ctx);
-		await core.todo.apply(ctx, "init", { items: ["Drop me"] }, NO_JOB);
-		const result = await core.todo.apply(ctx, "drop", { task: "Drop me", message: "This planned task is no longer needed." }, NO_JOB);
+		await core.todo.apply(ctx, "init", { items: ["Drop me"] });
+		const result = await core.todo.apply(ctx, "drop", { task: "Drop me", message: "This planned task is no longer needed." });
 		expect(result.failed, result.text).toBeUndefined();
 		return { id, closes: seen.filter(call => call.args[0] === "close").map(call => call.env) };
 	};

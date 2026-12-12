@@ -3,7 +3,7 @@ import { teammateFor, TEAMMATE } from "./delegates";
 import { Refusal, type Reservation } from "./spawn-match";
 import { type Refused } from "./delegate-record";
 import { sessionIdOf, type HostContext } from "./host-types";
-import { isUnusable, NO_JOB } from "./kata-cli";
+import { isUnusable } from "./kata-cli";
 import { archiveId } from "./settings";
 import type { ChildLead, KataCore } from "./core-api";
 import { slug, type Binding } from "./model";
@@ -56,14 +56,14 @@ export function createPiChild(deps: PiChildDeps) {
 		const salt = `${parent.teammate || deps.namespace}:${parent.sessionId}:${id}`;
 		// A check Kata could not run decides nothing: the child starts undecided and its next use decides it.
 		let reserved: Reservation | undefined, untracked = false, refused: Refused | undefined;
-		try { reserved = (await core.delegates.check([prompt], id, { parent: binding.parent, workspace: binding.workspace, label: binding.label, leadTeammate: parent.teammate, leadSession: parent.sessionId }, NO_JOB))[0]; }
+		try { reserved = (await core.delegates.check([prompt], id, { parent: binding.parent, workspace: binding.workspace, label: binding.label, leadTeammate: parent.teammate, leadSession: parent.sessionId }))[0]; }
 		catch (error) { deps.debug(error); if (error instanceof Refusal) refused = { targets: error.targets }; else if (!isUnusable(error)) untracked = true; }
 		const name = childName(deps.sessionName(), reserved, id);
 		const teammate = kept ?? teammateFor(name, salt);
 		const inbox = await core.child.inbox(teammate, binding.workspace, binding.parent);
 		const started = { type: "started" as const, id, sessionId: id, archiveId: archiveId(deps.namespace, id), leadSessionId: parent.sessionId, leadTeammate: parent.teammate, leadInbox: parent.inbox, teammate, text: prompt,
 			name, description: prompt.split("\n").find(l => l.trim())?.trim(), parent: binding.parent, workspace: binding.workspace, parentLabel: binding.label, call: id, untracked, refused };
-		return { teammate, inbox, parent: made && { ref: made.ref, label }, begin: async () => { await core.delegates.apply(started, NO_JOB); await core.child.bind(ctx); } };
+		return { teammate, inbox, parent: made && { ref: made.ref, label }, begin: async () => { await core.delegates.apply(started); await core.child.bind(ctx); } };
 	}
 
 	return { join };

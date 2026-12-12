@@ -8,7 +8,7 @@ import { piFixture } from "./pi-fixture";
 
 // The pi todo tool against a real Kata, for ticket items and replacement: done with evidence, block, replace and a ticket close held until its open children close.
 // The omp tests (v2-tickets, v2-claims) cover the same plan-to-ticket rules, but omp's agent closes a ticket itself; only pi's tool closes it from `done`.
-const { scratch, run, kata, show, issue, unique, host, down, evidence, message, commentsOf, closesOf } = piFixture();
+const { scratch, run, kata, show, issue, unique, host, down, evidence, message, commentsOf, closesOf, labelsOf } = piFixture();
 const start = async (options: { sid?: string; entries?: unknown[]; before?: (args: string[], opts: any) => unknown } = {}) => {
   const app = await host(options);
   await app.event("session_start", { reason: options.sid ? "resume" : "startup" });
@@ -203,7 +203,6 @@ test("plan tasks carry the plan label, a ticket item's ticket does not, and the 
   const app = await start();
   const t = await issue("Ticket beside plan label");
   await app.call({ op: "init", items: ["Pi labelled task", "Pi second task", `pitest#${t}: ticket step`] });
-  const labelsOf = async (ref: string) => ((await show(ref)).labels ?? []).map((l: any) => l.label);
   const all = (await kata(["list", "--status", "all", "--limit", "0", "--json"])).issues;
   for (const title of ["Pi labelled task", "Pi second task"]) expect(await labelsOf(`pitest#${all.find((i: any) => i.title === title).short_id}`)).toContain("kata-plan");
   expect(await labelsOf(`pitest#${t}`)).not.toContain("kata-plan");

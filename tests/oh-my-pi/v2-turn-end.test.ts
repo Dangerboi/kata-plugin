@@ -5,6 +5,10 @@ import path from "node:path";
 import { eventually, finishes, holdKata } from "../support/kata-fixture";
 import { v2Fixture } from "./v2-fixture";
 import { LIMITS } from "../../core/limits";
+import { OMP_KEYS } from "../support/host-keys";
+import { touches } from "./omp-host";
+import { callOf } from "../support/kata-calls";
+import { parentEntry } from "../../core/saved-state";
 
 const { scratch, cwd, run, kata, show, issue, unique, host, message, ran, closesOf, sessionParents } = v2Fixture();
 // Past the short bound a turn end waits on Kata when nothing has exited: only a turn end that waits for a hand back is still pending then.
@@ -14,8 +18,7 @@ test("async snapshot settles a delegate when terminal lifecycle delivery is miss
   let recent: any[] = [];
   const app = host({ snapshot: () => ({ running: [], recent }) });
   await app.event("session_start"); const parent = await app.init(["Wait for snapshot"]);
-  app.emit("task:subagent:lifecycle", { id: "snapshot-child", agent: "task", status: "started", sessionFile: `${scratch}/snapshot-child.jsonl`, description: "Wait for snapshot" });
-  await app.call({ op: "view" });
+  await app.emit("task:subagent:lifecycle", { id: "snapshot-child", agent: "task", status: "started", sessionFile: `${scratch}/snapshot-child.jsonl`, description: "Wait for snapshot" });
   await ran(app, "snapshot-child", `${scratch}/snapshot-child.jsonl`);
   recent = [{ id: "snapshot-child", type: "task", status: "completed" }];
   await app.event("session_stop"); await app.call({ op: "view" });
@@ -26,8 +29,7 @@ test("async snapshot settles a delegate when terminal lifecycle delivery is miss
 for (const yielded of [false, true]) test(`a delegate's report is ${yielded ? "what it yielded" : "its last assistant text"}, read from its session events`, async () => {
   const app = host(); await app.event("session_start"); const parent = await app.init(["Report the gizmo"]);
   const id = `report-${yielded}`, sessionFile = `${scratch}/${id}.jsonl`;
-  app.emit("task:subagent:lifecycle", { id, agent: "task", status: "started", sessionFile, description: "Report the gizmo" });
-  await app.call({ op: "view" });
+  await app.emit("task:subagent:lifecycle", { id, agent: "task", status: "started", sessionFile, description: "Report the gizmo" });
   await ran(app, id, sessionFile);
   const emitMessage = async (type: string, role: string, text: string) => app.emit("task:subagent:event", { id, event: { type, message: { role, content: [{ type: "text", text }, { type: "toolCall", name: "read" }] } } });
   await emitMessage("message_end", "assistant", "Looking at the gizmo first.");
@@ -35,15 +37,13 @@ for (const yielded of [false, true]) test(`a delegate's report is ${yielded ? "w
   await emitMessage("message_update", "assistant", "partial streaming text");
   await emitMessage("message_end", "user", "a user turn");
   // Strict-mode providers send an untyped final yield as `type: null`, and some fill `error` with "" beside the data.
-  if (yielded) app.emit("task:subagent:event", { id, event: { type: "tool_execution_start", toolName: "yield", args: { type: null, data: { spring: "replaced" }, error: "" } } });
+  if (yielded) await app.emit("task:subagent:event", { id, event: { type: "tool_execution_start", toolName: "yield", args: { type: null, data: { spring: "replaced" }, error: "" } } });
   // An incremental section is part of a result, never the report.
-  app.emit("task:subagent:event", { id, event: { type: "tool_execution_start", toolName: "yield", args: { type: ["confidence"], data: 0.8 } } });
-  app.emit("task:subagent:lifecycle", { id, status: "completed", sessionFile });
+  await app.emit("task:subagent:event", { id, event: { type: "tool_execution_start", toolName: "yield", args: { type: ["confidence"], data: 0.8 } } });
+  await app.emit("task:subagent:lifecycle", { id, status: "completed", sessionFile });
   const report = yielded ? JSON.stringify({ spring: "replaced" }, null, 2) : "The gizmo needs a new spring; I left it open.";
-  await eventually(async () => {
-    const comments = (await show(`v2test#${(await show(parent)).children[0].short_id}`)).comments.map((c: any) => c.body);
-    return comments.filter((b: string) => b.startsWith("Report from subagent"));
-  }, [`Report from subagent ${id} (it left no comment of its own):\n\n${report}`]);
+  const comments = (await show(`v2test#${(await show(parent)).children[0].short_id}`)).comments.map((c: any) => c.body);
+  expect(comments.filter((b: string) => b.startsWith("Report from subagent"))).toEqual([`Report from subagent ${id} (it left no comment of its own):\n\n${report}`]);
 });
 
 test("a missed delegate exit found at a prompt does not wait for the settlement", async () => {
@@ -52,8 +52,7 @@ test("a missed delegate exit found at a prompt does not wait for the settlement"
   const app = host({ snapshot: () => ({ running: [], recent }), before: held.before });
   try {
     await app.event("session_start"); const parent = await app.init(["Wait for slow settlement"]);
-    app.emit("task:subagent:lifecycle", { id: "slow-exit", agent: "task", status: "started", sessionFile: `${scratch}/slow-exit.jsonl`, description: "Wait for slow settlement" });
-    await app.call({ op: "view" });
+    await app.emit("task:subagent:lifecycle", { id: "slow-exit", agent: "task", status: "started", sessionFile: `${scratch}/slow-exit.jsonl`, description: "Wait for slow settlement" });
     await ran(app, "slow-exit", `${scratch}/slow-exit.jsonl`);
     recent = [{ id: "slow-exit", type: "task", status: "cancelled" }]; slow = true;
     const prompting = app.event("before_agent_start", { systemPrompt: ["base"] });
@@ -74,8 +73,7 @@ test("a lead turn with no exited delegate ends within the short bound even when 
   const held = holdKata(() => slow);
   const app = host({ before: held.before });
   await app.event("session_start"); await app.init(["Slow Kata, nothing exited"]);
-  app.emit("task:subagent:lifecycle", { id: "still-running", agent: "task", status: "started", sessionFile: `${scratch}/still-running.jsonl`, description: "Slow Kata, nothing exited" });
-  await app.call({ op: "view" });
+  await app.emit("task:subagent:lifecycle", { id: "still-running", agent: "task", status: "started", sessionFile: `${scratch}/still-running.jsonl`, description: "Slow Kata, nothing exited" });
   slow = true;
   try {
     expect(await finishes(app.event("session_stop", { messages: [] }))).toBe(true);
@@ -93,8 +91,7 @@ test("a lead turn with an exited delegate waits for its slow hand back before th
   });
   const app = host({ snapshot: () => ({ running: [], recent }), before: held.before });
   await app.event("session_start"); const parent = await app.init(["Slow hand back at turn end"]);
-  app.emit("task:subagent:lifecycle", { id: "slow-hand-back", agent: "task", status: "started", sessionFile: `${scratch}/slow-hand-back.jsonl`, description: "Slow hand back at turn end" });
-  await app.call({ op: "view" });
+  await app.emit("task:subagent:lifecycle", { id: "slow-hand-back", agent: "task", status: "started", sessionFile: `${scratch}/slow-hand-back.jsonl`, description: "Slow hand back at turn end" });
   await ran(app, "slow-hand-back", `${scratch}/slow-hand-back.jsonl`);
   recent = [{ id: "slow-hand-back", type: "task", status: "cancelled" }]; slow = true;
   const stop = app.event("session_stop", { messages: [] });
@@ -116,8 +113,7 @@ test("a lead turn does not wait out the deadline for a hand back that keeps fail
     return undefined;
   } });
   await app.event("session_start"); await app.init(["Failing hand back at turn end"]);
-  app.emit("task:subagent:lifecycle", { id: "failing-hand-back", agent: "task", status: "started", sessionFile: `${scratch}/failing-hand-back.jsonl`, description: "Failing hand back at turn end" });
-  await app.call({ op: "view" });
+  await app.emit("task:subagent:lifecycle", { id: "failing-hand-back", agent: "task", status: "started", sessionFile: `${scratch}/failing-hand-back.jsonl`, description: "Failing hand back at turn end" });
   await ran(app, "failing-hand-back", `${scratch}/failing-hand-back.jsonl`);
   recent = [{ id: "failing-hand-back", type: "task", status: "cancelled" }]; failing = true;
   expect(await finishes(app.event("session_stop", { messages: [] }), LIMITS.turnSettleMs / 3)).toBe(true);
@@ -137,8 +133,7 @@ test("a lead turn also waits for a delegate that exits while the first one's han
   } });
   await app.event("session_start"); const parent = await app.init(["Early exit at turn end", "Late exit at turn end"]);
   for (const [id, description] of [["early-exit", "Early exit at turn end"], ["late-exit", "Late exit at turn end"]]) {
-    app.emit("task:subagent:lifecycle", { id, agent: "task", status: "started", sessionFile: `${scratch}/${id}.jsonl`, description });
-    await app.call({ op: "view" });
+    await app.emit("task:subagent:lifecycle", { id, agent: "task", status: "started", sessionFile: `${scratch}/${id}.jsonl`, description });
     await ran(app, id, `${scratch}/${id}.jsonl`);
   }
   recent = [{ id: "early-exit", type: "task", status: "cancelled" }]; slow = true;
@@ -161,8 +156,7 @@ test("an aborted turn-end wait returns at once and the hand back keeps running",
   const held = holdKata(args => slow && args[0] === "label");
   const app = host({ snapshot: () => ({ running: [], recent }), before: held.before });
   await app.event("session_start"); const parent = await app.init(["Aborted hand back", "Lead keeps working"]);
-  app.emit("task:subagent:lifecycle", { id: "aborted-wait", agent: "task", status: "started", sessionFile: `${scratch}/aborted-wait.jsonl`, description: "Aborted hand back" });
-  await app.call({ op: "view" });
+  await app.emit("task:subagent:lifecycle", { id: "aborted-wait", agent: "task", status: "started", sessionFile: `${scratch}/aborted-wait.jsonl`, description: "Aborted hand back" });
   await ran(app, "aborted-wait", `${scratch}/aborted-wait.jsonl`);
   recent = [{ id: "aborted-wait", type: "task", status: "cancelled" }]; slow = true;
   const controller = new AbortController();
@@ -182,7 +176,7 @@ test("an aborted turn-end wait returns at once and the hand back keeps running",
 
 test("relative lifecycle session paths join the child's absolute session path", async () => {
   const app = host(); await app.event("session_start"); await app.init(["Relative child path"]);
-  app.emit("task:subagent:lifecycle", { id: "relative-child", agent: "task", status: "started", sessionFile: "../relative-session.jsonl", description: "Relative child path" });
+  await app.emit("task:subagent:lifecycle", { id: "relative-child", agent: "task", status: "started", sessionFile: "../relative-session.jsonl", description: "Relative child path" });
   const child = host({ agent: { kind: "sub", id: "relative-child", parentId: app.ctx.agent.id }, sessionFile: path.join(scratch, "relative-session.jsonl") });
   await child.event("session_start");
   const result = await child.event("before_agent_start", { systemPrompt: ["base"] });
@@ -193,25 +187,26 @@ test("relative lifecycle session paths join the child's absolute session path", 
 
 test("a delegate's first prompt waits for a slow binding instead of dropping it", async () => {
   // The delegate's binding write is held while its first prompt starts.
-  const held = holdKata(args => args[0] === "meta" && args[3] === "omp.subagent_id");
+  const held = holdKata(args => touches(args, OMP_KEYS.subagent));
   const app = host({ before: held.before });
   await app.event("session_start"); await app.init(["Slow delegate binding"]);
-  app.emit("task:subagent:lifecycle", { id: "slow-child", agent: "task", status: "started", sessionFile: `${scratch}/slow-child.jsonl`, description: "Slow delegate binding" });
+  const emitted = app.emit("task:subagent:lifecycle", { id: "slow-child", agent: "task", status: "started", sessionFile: `${scratch}/slow-child.jsonl`, description: "Slow delegate binding" });
   const child = host({ agent: { kind: "sub", id: "slow-child", parentId: app.ctx.agent.id }, sessionFile: `${scratch}/slow-child.jsonl` });
   await held.entered;
   await child.event("session_start");
   const prompt = child.event("before_agent_start", { systemPrompt: ["base"] });
   held.release();
   const result = await prompt;
+  await emitted;
   expect(result.systemPrompt.join("\n")).toContain("<kata_binding>");
   expect(result.systemPrompt.join("\n")).toContain("Your Kata issue is");
 });
 
 test("/todo ref naming the auto parent revokes and persists automatic close authority", async () => {
   const app = host(); await app.event("session_start"); const parent = await app.init(["Explicitly retained task"]);
-  expect(app.entries.filter(e => e.customType === "io.kata.omp.parent").at(-1).data.auto).toBe(true);
+  expect(app.entries.filter(e => e.customType === parentEntry("omp")).at(-1).data.auto).toBe(true);
   await app.event("input", { text: `/todo ref ${parent}`, source: "interactive" });
-  expect(app.entries.filter(e => e.customType === "io.kata.omp.parent").at(-1).data.auto).toBe(false);
+  expect(app.entries.filter(e => e.customType === parentEntry("omp")).at(-1).data.auto).toBe(false);
   expect((await app.done("Explicitly retained task")).isError).toBeUndefined();
   await app.event("session_stop", { messages: [] });
   await app.call({ op: "view" }); // the audit runs in the serial queue; the view returns once it has
@@ -229,7 +224,7 @@ test("a child's own-reason evidence is left out of the parent's done close, and 
   await app.done("Typed union task");
   await app.event("session_stop", { messages: [] });
   await eventually(async () => (await show(parent)).issue.status, "closed");
-  const close = app.calls.find(a => a[0] === "close" && a[1] === parent)!;
+  const close = app.calls.find(a => callOf(a).verb === "close" && callOf(a).ref === parent)!;
   expect(close).toContain("--done");
   expect(close.some((a: string) => a.startsWith("no-change-audit:"))).toBe(false);
   expect(close).toContain("reviewed-paths:README.md");
@@ -261,9 +256,10 @@ test("auto-parent close carries a child's attachment to the parent with its desc
 test("auto parent changed by someone else while its children's attachments are linked is not closed", async () => {
   let touched = false;
   const app = host({ before: async (args: string[]) => {
-    if (args[0] !== "meta" || !String(args[3]).startsWith("attachment.") || touched) return undefined;
+    const call = callOf(args);
+    if (call.verb !== "meta" || !call.key?.startsWith("attachment.") || touched) return undefined;
     touched = true;
-    await kata(["meta", "set", args[2], "someone.else", "edited", "--json"]);
+    await kata(["meta", "set", call.ref!, "someone.else", "edited", "--json"]);
     return undefined;
   } });
   await app.event("session_start"); const parent = await app.init(["Raced attachment parent"]);
@@ -272,12 +268,12 @@ test("auto parent changed by someone else while its children's attachments are l
   await eventually(async () => touched, true);
   await eventually(async () => (await show(parent)).issue.metadata["someone.else"], "edited");
   await app.call({ op: "view" });
-  expect(app.calls.some(a => a[0] === "close" && a[1] === parent)).toBe(false);
+  expect(app.calls.some(a => callOf(a).verb === "close" && callOf(a).ref === parent)).toBe(false);
   expect((await show(parent)).issue.status).toBe("open");
 });
 
 test("an auto parent whose close fails after its own attachment write moved its revision is still flagged for review", async () => {
-  const app = host({ before: (args: string[]) => args[0] === "close" && args[1].endsWith(parentRef) ? { code: 1, stdout: "", stderr: "close refused for a reason of its own" } : undefined });
+  const app = host({ before: (args: string[]) => callOf(args).verb === "close" && callOf(args).ref?.endsWith(parentRef) ? { code: 1, stdout: "", stderr: "close refused for a reason of its own" } : undefined });
   let parentRef = "";
   await app.event("session_start"); const parent = await app.init(["Attachment then refused close"]);
   parentRef = parent.split("#")[1];
@@ -354,8 +350,8 @@ test("an auto parent of audits names a child's evidence of an unknown type in it
 test("advisor tool calls cannot steal the main session's spawn coordinator", async () => {
   const app = host(); await app.event("session_start"); const parent = await app.init(["Advisor-safe delegation"]);
   await app.event("tool_call", { toolName: "bash", input: { command: "echo advisor" } }, { ...app.ctx, agent: { kind: "sub", id: "advisor" } });
-  app.emit("task:subagent:lifecycle", { id: "after-advisor", agent: "task", status: "started", sessionFile: `${scratch}/after-advisor.jsonl`, description: "Advisor-safe delegation" });
-  await eventually(async () => (await show(parent)).children.some((c: any) => c.metadata?.["omp.subagent_id"] === "after-advisor"), true);
+  await app.emit("task:subagent:lifecycle", { id: "after-advisor", agent: "task", status: "started", sessionFile: `${scratch}/after-advisor.jsonl`, description: "Advisor-safe delegation" });
+  expect((await show(parent)).children.some((c: any) => c.metadata?.[OMP_KEYS.subagent] === "after-advisor")).toBe(true);
 });
 
 test("auto-parent evidence resolves cross-project children in their own projects", async () => {
@@ -374,7 +370,7 @@ test("missing agent identity never grants main-session attention authority", asy
   process.env.KATA_REF = ref;
   const app = host({ agent: {} });
   await app.event("session_start"); await app.event("session_shutdown");
-  expect(app.calls.some(a => a[0] === "meta" && a[3]?.startsWith("work."))).toBe(false);
+  expect(app.calls.some(a => callOf(a).verb === "meta" && callOf(a).key?.startsWith("work."))).toBe(false);
   expect(app.widgets).toEqual([]);
 });
 
@@ -388,15 +384,15 @@ for (const entry of ["lazy", "phased"]) test(`${entry} failed claim resumes the 
   const parents = list.filter((i: any) => !i.metadata?.["todo.phase"]);
   expect(parents).toHaveLength(1);
   const parent = parents[0];
-  expect(parent.metadata["omp.auto_parent"]).toBeUndefined();
-  expect(parent.metadata["omp.session_id"]).toBe(app.sid);
-  expect(parent.metadata["omp.workspace"]).toBe(cwd);
+  expect(parent.metadata[OMP_KEYS.auto]).toBeUndefined();
+  expect(parent.metadata[OMP_KEYS.session]).toBe(app.sid);
+  expect(parent.metadata[OMP_KEYS.workspace]).toBe(cwd);
   rejectClaim = false;
   const resumed = host({ sid: app.sid }); await resumed.event("session_start");
   const result = await resumed.call(initParams());
   expect(result.isError, result.content[0].text).toBeUndefined();
   const ref = `v2test#${parent.short_id}`;
-  await eventually(async () => (await show(ref)).issue.metadata["omp.auto_parent"], true);
+  await eventually(async () => (await show(ref)).issue.metadata[OMP_KEYS.auto], true);
   const setup = await show(ref);
   expect(setup.issue.title).toBe(parent.title);
   expect((await resumed.done("Recovered task")).isError).toBeUndefined();
@@ -418,11 +414,10 @@ for (const match of ["active", "named"]) test(`delegation naming ${match === "ac
   const expected = (await show(ref)).children.find((c: any) => c.title === (match === "active" ? "Implement widget" : "Write widget tests"));
   await app.event("tool_call", { toolName: "task", toolCallId: `call-${match}`, input: { agent: "task", task: match === "named" ? 'Complete plan task "Write widget tests" and commit it.' : 'Complete "Implement widget" and commit it.' } });
   const sessionFile = `${scratch}/reuse-${match}.jsonl`;
-  app.emit("task:subagent:lifecycle", { id: `reuse-${match}`, status: "started", sessionFile, parentToolCallId: `call-${match}`, index: 0 });
-  await eventually(async () => (await show(ref)).children.some((c: any) => c.metadata?.["omp.subagent_id"] === `reuse-${match}`), true);
+  await app.emit("task:subagent:lifecycle", { id: `reuse-${match}`, status: "started", sessionFile, parentToolCallId: `call-${match}`, index: 0 });
   const children = (await show(ref)).children;
   expect(children).toHaveLength(2);
-  const delegated = children.find((c: any) => c.metadata?.["omp.subagent_id"] === `reuse-${match}`);
+  const delegated = children.find((c: any) => c.metadata?.[OMP_KEYS.subagent] === `reuse-${match}`);
   expect(delegated.short_id).toBe(expected.short_id);
   const child = host({ agent: { kind: "sub", id: `reuse-${match}`, parentId: app.ctx.agent.id }, sessionFile });
   await child.event("session_start");
@@ -440,12 +435,12 @@ for (const match of ["active", "named"]) test(`delegation naming ${match === "ac
   // The main cannot finish the delegated task on behalf of a running worker: the backend refuses the native done.
   expect((await app.call({ op: "done", task: expected.title })).isError).toBe(true);
   await kata(["close", expected.short_id, "--teammate", delegated.metadata.teammate, "--done", "--message", message, "--test", `delegate-${match}`, "--json"]);
-  app.emit("task:subagent:lifecycle", { id: `reuse-${match}`, status: "completed", sessionFile });
+  await app.emit("task:subagent:lifecycle", { id: `reuse-${match}`, status: "completed", sessionFile });
   // Once the delegate has closed it and its hand-back settled, the native done goes through and leaves the issue closed.
   await eventually(async () => (await app.call({ op: "done", task: expected.title })).isError === undefined, true);
   expect((await app.done(match === "active" ? "Write widget tests" : "Implement widget")).isError).toBeUndefined();
   await app.event("session_stop", { messages: [] });
   // The turn's settle waits a bounded time and finishes in the background: the parent's close may land after the handler returns.
   await eventually(async () => (await show(ref)).issue.status, "closed");
-  expect(app.calls.some(a => a[0] === "close" && a[1] === `v2test#${expected.short_id}`)).toBe(false);
+  expect(app.calls.some(a => callOf(a).verb === "close" && callOf(a).ref === `v2test#${expected.short_id}`)).toBe(false);
 });

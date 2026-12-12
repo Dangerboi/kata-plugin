@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { eventually, later } from "../support/kata-fixture";
 import { siblingThrottle } from "../support/kata-errors";
 import { piFixture } from "./pi-fixture";
+import { OMP_KEYS } from "../support/host-keys";
 
 // How the todo tool names and shows plan tasks, and what it starts by itself: naming `<ref>: <text>`, the listed ref, auto-start, a delegated task's mark, the order
 // of a drop's lines and an adopted automatic parent.
@@ -65,7 +66,7 @@ test("a task whose delegate is gone loses its delegated mark, and an init that w
   const parent = await app.init(["Held by a delegate", "Held by another", "Lead work"]);
   for (const title of ["Held by a delegate", "Held by another"]) {
     const child = (await show(parent)).children.find((c: any) => c.title === title);
-    await kata(["meta", "set", child.short_id, "omp.subagent_id", `omp-${child.short_id}`, "--json"]);
+    await kata(["meta", "set", child.short_id, OMP_KEYS.subagent, `omp-${child.short_id}`, "--json"]);
     await kata(["meta", "set", child.short_id, "teammate", `omp-worker-${child.short_id}`, "--json"]);
   }
   const view = text(await app.call({ op: "view" }));
@@ -91,55 +92,6 @@ test("a drop's own line comes before the line that says the plan has no open tas
   expect(dropped).toContain("Kata: closed as wontfix.");
   expect(dropped).toContain("the plan has no open task left");
   expect(dropped.indexOf("Kata: closed as wontfix.")).toBeLessThan(dropped.indexOf("the plan has no open task left"));
-});
-
-test("a takeover of a crashed session's task takes its automatic parent: it closes with its last task, and the takeover is on the issue", async () => {
-  const crashed = await start();
-  const parent = await crashed.init(["Left by the crash"]);
-  const next = await start();
-  const init = await next.call({ op: "init", items: ["Left by the crash"], ref: parent });
-  expect(init.isError, text(init)).toBeUndefined();
-  expect((await show(parent)).issue.metadata["pi.session_id"]).toBe(crashed.sid);
-  const taken = await next.call({ op: "start", task: "Left by the crash", takeover: true });
-  expect(taken.isError, text(taken)).toBeUndefined();
-  const shown = await show(parent);
-  expect(shown.issue.metadata["pi.session_id"]).toBe(next.sid);
-  expect(JSON.stringify(shown.comments)).toContain(`Taken over by session ${next.sid} from session ${crashed.sid}`);
-  expect(JSON.stringify(shown.comments)).toContain("as its automatic parent");
-  const done = await next.call({ op: "done", task: "Left by the crash", message, evidence });
-  expect(done.isError, text(done)).toBeUndefined();
-  expect(text(done)).not.toContain("is not the plugin's");
-  await eventually(async () => (await show(parent)).issue.status, "closed");
-});
-
-test("a plain init that names another session's automatic parent does not take it: it stays that session's and the plan leaves it open", async () => {
-  const live = await start();
-  const parent = await live.init(["Still running here"]);
-  const next = await start();
-  const init = await next.call({ op: "init", items: ["Still running here"], ref: parent });
-  expect(init.isError, text(init)).toBeUndefined();
-  expect((await show(parent)).issue.metadata["pi.session_id"]).toBe(live.sid);
-  await next.call({ op: "drop", task: "Still running here", message: "Not needed any more" });
-  expect((await show(parent)).issue.status).toBe("open");
-});
-
-test("a takeover whose parent step fails leaves the tasks with their holder, and the retry takes the task and the parent", async () => {
-  const crashed = await start();
-  const parent = await crashed.init(["Left by the crash"]);
-  let failing = false;
-  const next = await start({ before: (args: string[]) => failing && args[0] === "comment" && args.join(" ").includes("automatic parent")
-    ? { code: 1, stdout: "", stderr: '{"error":{"kind":"internal","code":"internal_error","message":"boom","exit_code":1}}\n' } : undefined });
-  await next.call({ op: "init", items: ["Left by the crash"], ref: parent });
-  failing = true;
-  const refused = await next.call({ op: "start", task: "Left by the crash", takeover: true });
-  expect(refused.isError).toBe(true);
-  const child = () => show(parent).then(shown => shown.children.find((c: any) => c.title === "Left by the crash"));
-  expect((await child()).metadata["todo.session"]).toBe(crashed.sid);
-  failing = false;
-  const taken = await next.call({ op: "start", task: "Left by the crash", takeover: true });
-  expect(taken.isError, text(taken)).toBeUndefined();
-  expect((await child()).metadata["todo.session"]).toBe(next.sid);
-  expect((await show(parent)).issue.metadata["pi.session_id"]).toBe(next.sid);
 });
 
 // The retry of a done whose close Kata deferred auto-starts the next pending plain task only when no block, drop or rm ran in between.

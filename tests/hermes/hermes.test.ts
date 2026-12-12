@@ -139,13 +139,15 @@ test("an unchanged plan goes to the lead once over ten turns", async () => {
 test("an inbox request reaches the lead once: as the line added to a tool's result mid-turn, not again at the next prompt", async () => {
 	const address = `hermes-builder/lead-${unique()}`;
 	process.env.KATA_INBOX_USER = address;
-	process.env.KATA_INBOX_POLL_SECONDS = "1";
-	const l = lead(sidecar());
+	process.env.KATA_INBOX_POLL_SECONDS = "0";
+	const s = sidecar(), l = lead(s);
 	await l.prompt();
 	const ref = `${PROJECT}#${await issue("Hermes inbox")}`;
 	await kata(["notify", ref, "--to", address, "--message", "hermes-ping-5521", "--json"]);
-	// The line comes back alone: the shim adds it after the tool's own result, which a read_file never sends.
-	const added = (await poll(() => l.read(), result => !!result?.includes("hermes-ping-5521"), 10_000)) ?? "";
+	// The first result starts the read; once it has finished, the next result carries the line, alone: the shim adds it after the tool's own result, which a read_file never sends.
+	await l.read();
+	await s.drain();
+	const added = (await l.read()) ?? "";
 	expect(added.startsWith("<kata_inbox>")).toBe(true);
 	expect(await l.tool()).toBeNull();
 	expect(await l.prompt()).not.toContain("hermes-ping-5521");
@@ -178,11 +180,12 @@ test("a prompt answered after the shim stopped waiting marks nothing as told: th
 
 test("a lead's shell `kata claim` that succeeds makes the issue the plan's parent", async () => {
 	const ref = `${PROJECT}#${await issue("Hermes claimed")}`;
-	const l = lead(sidecar());
+	const s = sidecar(), l = lead(s);
 	await l.prompt();
 	await kata(["claim", ref, "--json"]);
 	await l.tool({ args: { command: `kata claim ${ref}` }, result: JSON.stringify({ output: "claimed", exit_code: 0, error: null }) });
-	expect(await poll(() => l.prompt(), text => text.includes(`Kata parent ${ref}`), 8_000)).toContain(`Kata parent ${ref}`);
+	await s.drain();
+	expect(await l.prompt()).toContain(`Kata parent ${ref}`);
 });
 
 test("a cron run's turn end and a finite run's exit each end their session", async () => {
@@ -248,14 +251,19 @@ test("a child still running after its lead's session ended is left alone, and th
 test("a tool result the shim cannot extend takes no inbox line; the next one that it can extend carries it", async () => {
 	const address = `hermes-builder/lead-${unique()}`;
 	process.env.KATA_INBOX_USER = address;
-	process.env.KATA_INBOX_POLL_SECONDS = "1";
+	process.env.KATA_INBOX_POLL_SECONDS = "0";
 	const s = sidecar(), l = lead(s);
 	await l.prompt();
 	await kata(["notify", `${PROJECT}#${await issue("Hermes appends")}`, "--to", address, "--message", "hermes-ping-7713", "--json"]);
 	const blocked = () => s.send("transform_tool_result", { session_id: l.id, task_id: l.id, tool_name: "read_file", appends: false });
-	// Long enough for an inbox read to land, had these calls started one.
-	for (let i = 0; i < 15; i++) { expect(await blocked()).toBeNull(); await new Promise(resolve => setTimeout(resolve, 200)); }
-	expect(await poll(() => l.read(), result => !!result?.includes("hermes-ping-7713"), 10_000)).toContain("hermes-ping-7713");
+	// A poll is due on every result: a call that started a read would have it finished by the drain.
+	expect(await blocked()).toBeNull();
+	await s.drain();
+	expect(await blocked()).toBeNull();
+	await s.drain();
+	await l.read();
+	await s.drain();
+	expect(await l.read()).toContain("hermes-ping-7713");
 });
 
 test("the sidecar process ends a one-shot run's session when Hermes closes its stdin", async () => {

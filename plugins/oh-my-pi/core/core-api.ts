@@ -82,7 +82,6 @@ export interface SessionApi {
 	branch(ctx: HostContext): Promise<Lead>;
 	// The address this session reads, explicit or derived; undefined when it has none.
 	address(): string | undefined;
-	derivedAddress(): string | undefined;
 	// Resolves once a derive in flight has ended: a child about to be started names the lead's address then.
 	inboxReady(): Promise<void>;
 	stopInbox(): void;
@@ -119,7 +118,7 @@ export interface ToolsApi {
 	// A tool is about to run. `startsChild`: it may start an agent that inherits this session's plan parent, so the parent is established first.
 	call(ctx: HostContext, call?: { startsChild?: boolean }): Promise<Lead>;
 	result(ctx: HostContext, event: ToolResult): Promise<Lead>;
-	// Waits (at most `ms`) until every Kata job queued so far has finished: the adoption of a claim or the tidy of a close that `result` left running past its short bound.
+	// Waits (at most `ms`) until every Kata job queued so far has finished (the adoption of a claim or the tidy of a close that `result` left running past its short bound) and the background work started so far has ended: label commands, verdict, contract and inbox reads, the parked-PR sweep.
 	// For a host whose hook is a process of its own, which saves what the core wrote and ends.
 	idle(ms: number): Promise<void>;
 	learn(ctx: HostContext, event: ToolResult): Promise<void>;
@@ -133,7 +132,7 @@ export interface ToolsApi {
 
 export interface TodoApi {
 	// `quiet`: for a call whose result no one reads (a host binding a session at its start): it leaves the lead's owed lines for a result that is shown.
-	apply(ctx: HostContext, op: string, params: Record<string, unknown>, within: Job, quiet?: boolean): Promise<TodoResult>;
+	apply(ctx: HostContext, op: string, params: Record<string, unknown>, options?: { within?: Job; quiet?: boolean }): Promise<TodoResult>;
 	// Queues a one-time line for the lead's next todo result, as the core does for its own features: nothing for a delegate or another session.
 	tell(ctx: HostContext, key: string, line: string): void;
 	section(): string;

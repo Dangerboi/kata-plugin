@@ -5,8 +5,7 @@ import path from "node:path";
 import { spawnSync } from "bun";
 import { createKataCore } from "../../core/kata-core";
 import { nodePlatform } from "../../core/node-host";
-import { memoryDelegateStore, until } from "../support/kata-fixture";
-import { NO_JOB } from "../../core/kata-cli";
+import { memoryDelegateStore } from "../support/kata-fixture";
 import { LIMITS } from "../../core/limits";
 import type { ExecResult } from "../../core/platform";
 import { testSettings } from "../support/core-settings";
@@ -57,7 +56,7 @@ test("a late failure warns when it settles, and recovery does not warn again", a
   await a.expireReadBound();
   expect((await prompt).sections.contract).toBeUndefined();
   gate.resolve();
-  await until(() => a.warnings.length > 0);
+  await a.core.tools.idle(5000);
   expect(a.warnings).toHaveLength(1);
   expect(a.warnings[0]).toContain("Kata contract was unavailable");
   expect(a.warnings[0]).toContain("boom");
@@ -97,7 +96,7 @@ test("an old waiting prompt cannot warn after another session starts a prompt", 
 
 test("a delegate or advisor gets neither the contract nor a failure stub, and fetches none", async () => {
   const a = fixture(() => fail()), ctx = a.context("delegate", "sub");
-  await a.core.delegates.start({ id: "contract-delegate", sessionId: "delegate", leadSessionId: "lead", text: "Survey the tree", untracked: true }, NO_JOB);
+  await a.core.delegates.start({ id: "contract-delegate", sessionId: "delegate", leadSessionId: "lead", text: "Survey the tree", untracked: true });
   const { sections } = await a.core.session.beforePrompt(ctx);
   expect(sections.contract).toBeUndefined();
   expect(sections.contractStub).toBeUndefined();

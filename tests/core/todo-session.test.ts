@@ -1,15 +1,14 @@
 import { expect, test } from "bun:test";
-import { NO_JOB } from "../../core/kata-cli";
 import { LIMITS } from "../../core/limits";
-import { revisionConflict } from "../support/kata-errors";
-import { attachmentIdOf, docbankLink, EVIDENCE, MESSAGE } from "../support/kata-fixture";
+import { daemonUnavailable, revisionConflict, siblingThrottle } from "../support/kata-errors";
+import { attachmentIdOf, docbankLink, EVIDENCE, later, MESSAGE } from "../support/kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 
 // The lead's `todo` tool at the core: Docbank evidence, the reads an op costs and the revision guard against another writer, the shell record a refused done names, and the stop reminder.
 const { lead, show, kata, fault, childRef, closesOf } = delegatesFixture();
 
 type Lead = ReturnType<typeof lead>;
-const call = (a: Lead, op: string, params: Record<string, unknown> = {}) => a.core.todo.apply(a.ctx, op, params, NO_JOB);
+const call = (a: Lead, op: string, params: Record<string, unknown> = {}) => a.core.todo.apply(a.ctx, op, params);
 const ok = async (a: Lead, op: string, params: Record<string, unknown> = {}) => {
   const result = await call(a, op, params);
   expect(result.failed, result.text).toBeFalsy();
@@ -43,6 +42,196 @@ test("a close that fails after the link errors naming the attachment, and the re
   await ok(a, "done", { task: "Ticket close fails once", message: MESSAGE, evidence: ["docbank:/reports/r.pdf"] });
   expect(link.links).toHaveLength(1);
   expect((await show(await childRef(parent, "Ticket close fails once"))).issue.status).toBe("closed");
+});
+
+// A recorded `docbank attachments link` call: the issue's short id, the selector as given, and whether it reuses an attachment already made.
+const linked = (link: ReturnType<typeof docbankLink>) => link.links.map(argv => {
+  const [issue, selector, ...flags] = argv.slice(argv.indexOf("link") + 1);
+  return { issue: issue.split("#").pop()!, selector, reuse: flags.includes("--reuse-existing") };
+});
+const closeCalls = (calls: string[][], ref: string) => calls.filter(args => args[0] === "close" && args[1].endsWith(ref.split("#").pop()!));
+const cited = async (ref: string) => (await closesOf(ref.split("#").pop()!))[0].payload.evidence as any[];
+const recordCalls = () => { const calls: string[][] = []; fault.holding = async args => { calls.push(args); }; return calls; };
+
+test("a node id selector is linked as given, and a selector repeated in one done is linked and cited once", async () => {
+  const link = docbankLink({ kata });
+  fault.refuse = args => link.before(args);
+  const calls = recordCalls();
+  const a = lead();
+  const parent = await a.plan(["Node id file"]);
+  await ok(a, "done", { task: "Node id file", message: MESSAGE, evidence: ["docbank:1234", "docbank: 1234"] });
+  const ref = await childRef(parent, "Node id file");
+  expect(linked(link).map(l => l.selector)).toEqual(["1234"]);
+  expect(closeCalls(calls, ref)[0].filter(arg => arg === `attachment:${attachmentIdOf("1234")}`)).toHaveLength(1);
+});
+
+test("docbank evidence beside another kind sends both on the close", async () => {
+  const link = docbankLink({ kata });
+  fault.refuse = args => link.before(args);
+  const a = lead();
+  const parent = await a.plan(["Mixed evidence"]);
+  await ok(a, "done", { task: "Mixed evidence", message: MESSAGE, evidence: ["test:bun test x", "docbank:/a.pdf"] });
+  const types = (await cited(await childRef(parent, "Mixed evidence"))).map(e => e.type);
+  expect(types).toContain("test");
+  expect(types).toContain("attachment");
+});
+
+test("a done without docbank evidence makes no link", async () => {
+  const link = docbankLink({ kata });
+  fault.refuse = args => link.before(args);
+  const calls = recordCalls();
+  const a = lead();
+  const parent = await a.plan(["Plain evidence"]);
+  await ok(a, "done", { task: "Plain evidence", message: MESSAGE, evidence: EVIDENCE });
+  expect(link.links).toEqual([]);
+  expect(closeCalls(calls, await childRef(parent, "Plain evidence"))[0].some(arg => arg.startsWith("attachment:"))).toBe(false);
+});
+
+test("a second link that fails leaves the task open, carries Kata's code and names the first attachment; nothing is removed", async () => {
+  const link = docbankLink({ kata }, { fail: s => s === "/missing.pdf" ? { code: "docbank_not_found", message: "no such Docbank file", exit: 4 } : undefined });
+  fault.refuse = args => link.before(args);
+  const calls = recordCalls();
+  const a = lead();
+  const parent = await a.plan(["Two files"]);
+  const ref = await childRef(parent, "Two files");
+  const done = await call(a, "done", { task: "Two files", message: MESSAGE, evidence: ["docbank:/a.pdf", "docbank:/missing.pdf"] });
+  expect(done.failed).toBeTruthy();
+  expect(done.text).toContain("docbank_not_found");
+  expect(done.text).toContain("no such Docbank file");
+  expect(done.text).toContain(`attachment:${attachmentIdOf("/a.pdf")}`);
+  expect(closeCalls(calls, ref)).toEqual([]);
+  expect(calls.some(args => args.includes("rm"))).toBe(false);
+  expect((await show(ref)).issue.status).toBe("open");
+  // The retry, with the failing file left out, reuses the first id and closes.
+  await ok(a, "done", { task: "Two files", message: MESSAGE, evidence: ["docbank:/a.pdf"] });
+  expect(linked(link).map(l => l.selector)).toEqual(["/a.pdf", "/missing.pdf"]);
+});
+
+test("a Docbank that is not configured refuses the done with Kata's code, and nothing else is attempted", async () => {
+  const link = docbankLink({ kata }, { fail: () => ({ code: "docbank_not_configured", message: "Docbank is not configured" }) });
+  fault.refuse = args => link.before(args);
+  const calls = recordCalls();
+  const a = lead();
+  const parent = await a.plan(["No docbank"]);
+  const ref = await childRef(parent, "No docbank");
+  const done = await call(a, "done", { task: "No docbank", message: MESSAGE, evidence: ["docbank:/a.pdf"] });
+  expect(done.failed).toBeTruthy();
+  expect(done.text).toContain("docbank_not_configured");
+  expect(link.links).toHaveLength(1);
+  expect(closeCalls(calls, ref)).toEqual([]);
+  expect((await show(ref)).issue.status).toBe("open");
+});
+
+test("a close Kata's throttle defers holds the attachment, so the replay links nothing", async () => {
+  const link = docbankLink({ kata });
+  let throttled = true;
+  fault.refuse = args => args[0] === "close" && throttled ? siblingThrottle() : link.before(args);
+  const a = lead();
+  const parent = await a.plan(["Throttled report"]);
+  const ref = await childRef(parent, "Throttled report");
+  await ok(a, "done", { task: "Throttled report", message: MESSAGE, evidence: ["docbank:/r.pdf"] });
+  expect((await show(ref)).issue.status).toBe("open");
+  throttled = false;
+  await later(async () => { await call(a, "view"); await a.core.tools.idle(5000); });
+  expect((await show(ref)).issue.status).toBe("closed");
+  expect(link.links).toHaveLength(1);
+  expect((await cited(ref)).some(e => e.attachment_id === attachmentIdOf("/r.pdf"))).toBe(true);
+});
+
+test("a selector that is neither an absolute path nor a node id is refused with Kata's text and nothing is linked; an empty one is refused before any call", async () => {
+  const validation = "Docbank file must be a positive node ID or an absolute path";
+  const link = docbankLink({ kata }, { fail: s => /^(\/|\d+$)/.test(s) ? undefined : { code: "validation", message: validation, exit: 3 } });
+  fault.refuse = args => link.before(args);
+  const calls = recordCalls();
+  const a = lead();
+  const parent = await a.plan(["Bad selectors"]);
+  const ref = await childRef(parent, "Bad selectors");
+  const relative = await call(a, "done", { task: "Bad selectors", message: MESSAGE, evidence: ["docbank:report.pdf"] });
+  expect(relative.failed).toBeTruthy();
+  expect(relative.text).toContain(validation);
+  const empty = await call(a, "done", { task: "Bad selectors", message: MESSAGE, evidence: ["docbank:"] });
+  expect(empty.failed).toBeTruthy();
+  expect(empty.text).toContain("docbank:");
+  expect(link.links).toHaveLength(1);
+  expect(closeCalls(calls, ref)).toEqual([]);
+  expect((await show(ref)).issue.status).toBe("open");
+});
+
+test("a link that moves the issue's revision once closes with the revision read after it; a second writer in between refuses and names the attachment", async () => {
+  const link = docbankLink({ kata });
+  let raced = false;
+  fault.refuse = async args => {
+    const answer = await link.before(args);
+    if (raced && answer) await kata(["meta", "set", args[args.indexOf("link") + 1]!, "someone.else", "edited", "--json"]);
+    return answer;
+  };
+  const a = lead();
+  const parent = await a.plan(["Moving revision", "Raced revision"]);
+  const [first, second] = [await childRef(parent, "Moving revision"), await childRef(parent, "Raced revision")];
+  await ok(a, "done", { task: "Moving revision", message: MESSAGE, evidence: ["docbank:/a.pdf"] });
+  expect((await show(first)).issue.status).toBe("closed");
+  raced = true;
+  const refused = await call(a, "done", { task: "Raced revision", message: MESSAGE, evidence: ["docbank:/b.pdf"] });
+  expect(refused.failed).toBeTruthy();
+  expect(refused.text).toContain(`attachment:${attachmentIdOf("/b.pdf")}`);
+  expect((await show(second)).issue.status).toBe("open");
+});
+
+test("Kata unreachable during the link fails the done with nothing saved; once it answers, the same done links and closes", async () => {
+  const link = docbankLink({ kata });
+  let offline = false;
+  fault.refuse = args => offline && args[0] === "docbank" ? daemonUnavailable() : link.before(args);
+  const calls = recordCalls();
+  const a = lead();
+  const parent = await a.plan(["Link during an outage"]);
+  const ref = await childRef(parent, "Link during an outage");
+  offline = true;
+  const failed = await call(a, "done", { task: "Link during an outage", message: MESSAGE, evidence: ["docbank:/r.pdf"] });
+  expect(failed.failed).toBeTruthy();
+  expect(closeCalls(calls, ref)).toEqual([]);
+  expect((await show(ref)).issue.status).toBe("open");
+  offline = false;
+  await ok(a, "done", { task: "Link during an outage", message: MESSAGE, evidence: ["docbank:/r.pdf"] });
+  expect((await show(ref)).issue.status).toBe("closed");
+  expect((await cited(ref)).some(e => e.attachment_id === attachmentIdOf("/r.pdf"))).toBe(true);
+});
+
+test("a no-change audit beside docbank evidence links the file and sends the audit close with the attachment; Kata refuses that mix, the task stays open and the reply names the attachment", async () => {
+  const link = docbankLink({ kata });
+  fault.refuse = args => link.before(args);
+  const calls = recordCalls();
+  const a = lead();
+  const parent = await a.plan(["Audit with a file"]);
+  const ref = await childRef(parent, "Audit with a file");
+  const done = await call(a, "done", { task: "Audit with a file", message: MESSAGE, evidence: ["no-change-audit:the config already had the value", "docbank:/audit.pdf"] });
+  expect(done.failed).toBeTruthy();
+  expect(linked(link).map(l => l.selector)).toEqual(["/audit.pdf"]);
+  const [close] = closeCalls(calls, ref);
+  expect(close).toContain("--audit-no-change");
+  expect(close).toContain(`attachment:${attachmentIdOf("/audit.pdf")}`);
+  expect(done.text).toContain("not allowed for reason=audit-no-change");
+  expect(done.text).toContain(`attachment:${attachmentIdOf("/audit.pdf")}`);
+  expect((await show(ref)).issue.status).toBe("open");
+});
+
+test("the same docbank file cited for two tasks is linked once to each task's issue; a failing second link leaves the first task closed", async () => {
+  let links = 0;
+  const link = docbankLink({ kata });
+  fault.refuse = args => {
+    const answer = link.before(args);
+    if (args[0] !== "docbank") return answer;
+    return ++links === 2 ? { code: 1, stdout: "", stderr: JSON.stringify({ error: { kind: "internal", code: "docbank_unavailable", message: "Docbank did not answer", exit_code: 1 } }) + "\n" } : answer;
+  };
+  const a = lead();
+  const parent = await a.plan(["First report", "Second report"]);
+  const [first, second] = [await childRef(parent, "First report"), await childRef(parent, "Second report")];
+  await ok(a, "done", { task: "First report", message: MESSAGE, evidence: ["docbank:/shared.pdf"] });
+  const refused = await call(a, "done", { task: "Second report", message: MESSAGE, evidence: ["docbank:/shared.pdf"] });
+  expect(refused.failed).toBeTruthy();
+  expect(refused.text).toContain("docbank_unavailable");
+  expect(linked(link).map(l => l.issue)).toEqual([first.split("#").pop()!, second.split("#").pop()!]);
+  expect((await show(first)).issue.status).toBe("closed");
+  expect((await show(second)).issue.status).toBe("open");
 });
 
 /** The Kata calls the lead's core makes, by verb and target, since `watch` began. */

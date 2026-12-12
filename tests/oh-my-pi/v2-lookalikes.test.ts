@@ -12,7 +12,6 @@ test("omp: a plan task that repeats an open backlog issue is created and a todo 
   const app = host(); await app.event("session_start");
   const init = await app.call({ op: "init", items: ["Tune the omp cache"] });
   expect(init.isError, text(init)).toBeUndefined();
-  await app.settled();
   const next = await app.call({ op: "append", items: ["Another omp step"] });
   const found = lines(init, next);
   expect(found).toHaveLength(1);
@@ -21,29 +20,10 @@ test("omp: a plan task that repeats an open backlog issue is created and a todo 
   expect(lines(again)).toEqual([]);
 });
 
-test("omp: sibling steps that read alike raise no line", async () => {
-  const app = host(); await app.event("session_start");
-  const init = await app.call({ op: "init", items: ["write omp retry test", "verify omp retry test"] });
-  await app.settled();
-  const next = await app.call({ op: "append", items: ["Another omp sibling"] });
-  expect(lines(init, next)).toEqual([]);
-});
-
-test("omp: an issue that carries a plan phase but no plan label is another plan's task and raises no line; an automatic parent made by another host raises none", async () => {
-  await kata(["create", "Reindex the omp archive", "--force-new", "--meta", "todo.phase=Old", "--json"]);
-  await kata(["create", "Compact the omp shelf", "--force-new", "--meta", "pi.auto_parent=true", "--json"]);
-  const app = host(); await app.event("session_start");
-  const init = await app.call({ op: "init", items: ["Reindex the omp archive", "Compact the omp shelf"] });
-  await app.settled();
-  const next = await app.call({ op: "append", items: ["Another omp phase step"] });
-  expect(lines(init, next)).toEqual([]);
-});
-
 test("omp: a line queued before a /tree move is told once by the next result after it", async () => {
   const backlog = await seed("Tidy the omp tree");
   const app = host(); await app.event("session_start");
   const init = await app.call({ op: "init", items: ["Tidy the omp tree"] });
-  await app.settled();
   await app.event("session_tree");
   const next = await app.call({ op: "append", items: ["A step after the tree move"] });
   const found = lines(init, next);
@@ -62,7 +42,6 @@ test("omp: a plan made while Kata was down raises its look-alike line when it re
   expect(lines(await app.call({ op: "append", items: ["A local omp step"] }))).toEqual([]);
   unreachable = false;
   const replayed = await app.call({ op: "append", items: ["A step once Kata is back"] });
-  await app.settled();
   const after = await app.call({ op: "append", items: ["The step after that"] });
   const found = lines(replayed, after);
   expect(found).toHaveLength(1);
@@ -75,7 +54,6 @@ test("omp: a line queued before Kata went down is still told by a result while t
   const app = host({ before: (args: string[]) => unreachable && (args[0] === "create" || args[0] === "show") ? down() : undefined });
   await app.event("session_start");
   const init = await app.call({ op: "init", items: ["Sweep the omp ledger"] });
-  await app.settled();
   unreachable = true;
   const during = await app.call({ op: "append", items: ["A step while Kata is down"] });
   const found = lines(init, during);

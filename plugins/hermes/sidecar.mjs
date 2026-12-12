@@ -85,10 +85,14 @@ var LIMITS = {
   parkedPrSweepMs: 60000,
   parkedPrViewMs: 1e4,
   parkedPrMax: 10,
+  reportChars: 160000,
+  workflowItemsPerRun: 250,
+  timerMarginMs: 100,
   seenItemsMax: 100,
   seenShown: 3,
   seenTextMax: 160,
   appliedListsKept: 16,
+  cardsKept: 40,
   retimeMs: 5000,
   retimeMinS: 60,
   retimeMaxS: 24 * 60 * 60
@@ -1146,7 +1150,7 @@ function createMcpRoute(delegates) {
       }
       if (caller.delegate === null)
         return { refused: CHILD_UNBOUND };
-      const teammate = caller.delegate !== undefined ? delegates.agent(caller.delegate)?.teammate || delegates.assignment(ctx)?.teammate || delegates.teammateOf(caller.delegate, caller.lead, caller.name) : input.teammate === undefined ? caller.teammate : undefined;
+      const teammate = caller.delegate !== undefined ? delegates.agent(caller.delegate)?.teammate || delegates.assignment(ctx)?.teammate || delegates.teammateOf(caller.delegate, caller.lead) : input.teammate === undefined ? caller.teammate : undefined;
       return teammate && input.teammate !== teammate ? { input: { ...input, teammate } } : undefined;
     }
   };
@@ -3246,13 +3250,16 @@ function versionsText({ plugin, kata, host, hostBelow }) {
 }
 var refusedFault = (kata) => !kata ? undefined : kata.meets === false ? "below" : kata.meets === undefined ? "unproven" : undefined;
 function startupProblemOf(outage, kata) {
-  if (outage.kind === "notRun")
-    return { kind: "notRun", detail: outage.detail };
+  if (outage.kind)
+    return { kind: outage.kind, detail: outage.detail };
   if (kata?.meets === false)
     return { kind: "below", version: kata.version };
-  if (kata && kata.meets === undefined && kata.version !== undefined)
-    return { kind: "unproven", version: kata.version };
-  return outage.kind ? { kind: outage.kind, detail: outage.detail } : undefined;
+  return kata && kata.meets === undefined && kata.version !== undefined ? { kind: "unproven", version: kata.version } : undefined;
+}
+function startupProblemOfError(error, kata) {
+  if (isUnusable(error))
+    return { kind: outageKindOf(error), detail: messageOf(error) };
+  return isKataCode(error, "unsupported_version") ? { kind: kata?.meets === false ? "below" : "unproven", version: kata?.version } : undefined;
 }
 var STATUS_POINTER = "/kata status for more.";
 var hookNotice = ({ hook, harness }) => {
@@ -3393,16 +3400,12 @@ function createSessionView(e) {
     if (state.scope === "workspace" || state.scope === "unbound" || state.scope === "bound")
       return;
     const asked = await askKata(NO_JOB, cwd);
-    if (asked.kind === "down")
-      return { kind: outageKindOf(asked.error), detail: messageOf(asked.error) };
-    if (asked.kind !== "other")
+    if (asked.kind !== "down" && asked.kind !== "other")
       return;
-    if (isKataCode(asked.error, "unsupported_version")) {
-      const { version, meets } = kata.release() ?? {};
-      return { kind: meets === false ? "below" : "unproven", version };
-    }
-    debug(asked.error);
-    return;
+    const problem = startupProblemOfError(asked.error, kata.release());
+    if (!problem && asked.kind === "other")
+      debug(asked.error);
+    return problem;
   }
   async function sessionView(ctx, opts = {}) {
     await pingKata(ctx.cwd);
@@ -4344,7 +4347,11 @@ function createVerdicts(deps) {
       return Promise.resolve();
     return start(live, session, retry);
   }
-  return { arm, poll, stop };
+  async function idle() {
+    for (let pending = [head?.ready, running?.done, queued?.done].filter(Boolean);pending.length; pending = [running?.done, queued?.done].filter(Boolean))
+      await Promise.all(pending);
+  }
+  return { arm, poll, stop, idle };
 }
 
 // core/lead-verdicts.ts
@@ -4911,6 +4918,9 @@ function createSessionInbox(e) {
         marks.delivered = inbox;
       return marks.delivered;
     },
+    idle: async () => {
+      await Promise.all([derivePending, ...[...leadReads.values(), ...delegateReads.values()].flatMap((entry) => [entry.pending, entry.inboxPending])]);
+    },
     ready: () => derivePending ? bounded(derivePending, LIMITS.whoamiMs + LIMITS.boundMs).then(() => {
       return;
     }) : Promise.resolve(),
@@ -5158,7 +5168,7 @@ var recordStore = (records, of, put = (record) => {
   put,
   of
 });
-var REPORT_LIMIT = 160000;
+var REPORT_LIMIT = LIMITS.reportChars;
 var ARGV_REPORT_MAX = 8000;
 var FAILURE_MAX = 300;
 var oneLine = (text) => {
@@ -6472,7 +6482,7 @@ ${newer}` : cut(r.held);
       const r = env.store.of(ctx);
       return r && viewOf(r);
     },
-    teammateOf: (id, lead = env.sessionId(), name) => env.store.get(id)?.teammate ?? teammateFor(id, lead, name),
+    teammateOf: (id, lead = env.sessionId()) => env.store.get(id)?.teammate ?? teammateFor(id, lead),
     releaseAll() {
       reservations.clear();
       checks.clear();
@@ -6717,7 +6727,6 @@ function createHeldCloses(deps) {
 }
 
 // core/settlement.ts
-var TIMER_MARGIN_MS = 100;
 var MAX_FAILURES = 3;
 var OWN_REASON_EVIDENCE = new Set(["duplicate-of", "superseded-by", "no-change-audit"]);
 var KNOWN_EVIDENCE = new Set(["attachment", ...EVIDENCE.map((spec) => spec.kind)]);
@@ -6807,7 +6816,7 @@ function createSettlement(deps) {
     for (const [ref, { until }] of throttled)
       if (until > now && owed(ref))
         waits.push(until - now);
-    const at = now + (waits.length ? Math.min(...waits) : LIMITS.retryMs) + TIMER_MARGIN_MS;
+    const at = now + (waits.length ? Math.min(...waits) : LIMITS.retryMs) + LIMITS.timerMarginMs;
     if (cancelTimer && armedFor <= at)
       return;
     cancelTimer?.();
@@ -8902,8 +8911,8 @@ var TODO_SCHEMA = {
   required: ["op"]
 };
 var typeName = (value) => value === null ? "null" : Array.isArray(value) ? "an array" : typeof value === "object" ? "an object" : `a ${typeof value}`;
-function schemaProblem(value, schema, path = "") {
-  const name = path || "todo input";
+function schemaProblem(value, schema, path = "", root = "todo input") {
+  const name = path || root;
   const isObject = isRecord(value);
   const typeOk = schema.type === "array" ? Array.isArray(value) : schema.type === "object" ? isObject : typeof value === schema.type;
   if (!typeOk)
@@ -9573,7 +9582,7 @@ function createShellRoute(deps) {
       return shell.withTranscript(command, transcript, extra, deps.derivedAddress());
     const id = options.delegate, delegates = deps.delegates();
     const own = ctx && delegates.agentOf(ctx), view = own?.id === id ? own : delegates.agent(id), binding = view?.binding;
-    const teammate = view?.teammate ?? delegates.teammateOf(id, options.lead, options.name);
+    const teammate = view?.teammate ?? delegates.teammateOf(id, options.lead);
     const base = ctx?.cwd ?? platform.cwd();
     const cwd = options.cwd ?? (view?.dir ? platform.path.resolve(base, expandHome(platform, view.dir)) : base);
     const where = binding ? await delegateWhere(platform, shell, command, cwd, binding.workspace) : undefined;
@@ -9788,7 +9797,7 @@ var LABEL_KEY = "kata";
 var LABEL_MAX_BYTES = 200;
 var SESSION_LABEL_CAP = 64;
 function createLabels(deps) {
-  const asked = new Set, held = new Map;
+  const asked = new Set, held = new Map, running = new Set;
   let missing = false;
   return {
     request(archiveId, ref) {
@@ -9801,7 +9810,7 @@ function createLabels(deps) {
       if (asked.has(key) || (held.get(archiveId) ?? 0) >= SESSION_LABEL_CAP)
         return;
       asked.add(key);
-      (async () => deps.run("agentsview", ["session", "label", archiveId, label], { cwd: deps.cwd(), timeout: LIMITS.agentsviewLabelMs }))().then((result) => {
+      const done = (async () => deps.run("agentsview", ["session", "label", archiveId, label], { cwd: deps.cwd(), timeout: LIMITS.agentsviewLabelMs }))().then((result) => {
         if (result.code === 0 && !result.killed) {
           held.set(archiveId, (held.get(archiveId) ?? 0) + 1);
           return;
@@ -9813,7 +9822,14 @@ function createLabels(deps) {
         if (error?.code === "ENOENT")
           missing = true;
         deps.debug(`agentsview session label ${archiveId} ${label}: ${String(error?.message ?? error)}`);
+      }).finally(() => {
+        running.delete(done);
       });
+      running.add(done);
+    },
+    async idle() {
+      while (running.size)
+        await Promise.all([...running]);
     }
   };
 }
@@ -10736,9 +10752,14 @@ ${task.content}` : task.ref || task.content;
     state.bound = true;
     state.planRead = true;
     refresh(ctx);
-    if (isNew && main(ctx) && options.parkedSweep && id)
-      sweepParked(parkedDeps, id).catch(debug);
+    if (isNew && main(ctx) && options.parkedSweep && id) {
+      const sweep = sweepParked(parkedDeps, id).catch(debug).finally(() => {
+        sweeping.delete(sweep);
+      });
+      sweeping.add(sweep);
+    }
   }
+  const sweeping = new Set;
   const parkedDeps = {
     run: (...args) => (host.background ?? host.exec)(...args),
     now,
@@ -12685,7 +12706,6 @@ ${planText}` : planText;
         return lead;
       },
       address: () => box.sessionAddress(),
-      derivedAddress: () => box.derivedFor(),
       inboxReady: () => box.ready(),
       stopInbox: () => box.stop(),
       tree: (ctx) => {
@@ -12782,9 +12802,9 @@ ${planText}` : planText;
         return lead();
       },
       async idle(ms) {
-        await bounded(serial(async () => {
+        await bounded(Promise.all([serial(async () => {
           return;
-        }), ms);
+        }), labels.idle(), verdicts.idle(), box.idle(), Promise.all(sweeping)]), ms);
       },
       learn,
       unboundClaim(ctx) {
@@ -12806,7 +12826,7 @@ ${planText}` : planText;
       refs: (ctx) => ({ refs: [...knownRefs(ctx)], projects: [...touched.learnedProjects] })
     },
     todo: {
-      apply: (ctx, op, params, within, quiet = false) => execute({ ...params, op }, ctx, within, quiet),
+      apply: (ctx, op, params, { within = NO_JOB, quiet = false } = {}) => execute({ ...params, op }, ctx, within, quiet),
       tell: (ctx, key, line) => tellLead(key, line, ctx),
       section: todoSection,
       seen: (content) => {

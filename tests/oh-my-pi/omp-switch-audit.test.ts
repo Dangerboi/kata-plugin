@@ -144,11 +144,11 @@ test("a close of the leaving session that runs after omp stopped waiting for it 
   const left = app.sid;
   const parent = await leaveReport(app, "switch-scout-slow");
   slow.arm();
-  const switching = app.switchSession("omp-switch-audit-slow");
+  const waited = Promise.withResolvers<void>();
+  const switching = app.switchSession("omp-switch-audit-slow", { afterLeave: waited.resolve });
   try {
     await slow.entered;
-    // No event marks the end of the shutdown wait: the held read must outlast it, so a real delay on its timer.
-    await Bun.sleep(LIMITS.shutdownMs + 400);
+    await waited.promise;
   } finally { slow.release(); }
   await switching;
   await settled(app);
@@ -182,9 +182,9 @@ test("a switch behind the session's queued work gives the audit up after the sta
   const parent = await leaveReport(app, "switch-scout-giveup");
   hold.arm();
   // A second subagent's report is being posted: its Kata calls hold the session's queue.
-  await app.emit("task:subagent:lifecycle", { id: "switch-scout-giveup-2", agent: "scout", status: "started", description: "Survey the tests" });
-  await app.emit("task:subagent:event", { id: "switch-scout-giveup-2", event: { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "The tests are flat." }] } } });
-  await app.emit("task:subagent:lifecycle", { id: "switch-scout-giveup-2", agent: "scout", status: "completed", description: "Survey the tests" });
+  void app.emit("task:subagent:lifecycle", { id: "switch-scout-giveup-2", agent: "scout", status: "started", description: "Survey the tests" });
+  void app.emit("task:subagent:event", { id: "switch-scout-giveup-2", event: { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "The tests are flat." }] } } });
+  void app.emit("task:subagent:lifecycle", { id: "switch-scout-giveup-2", agent: "scout", status: "completed", description: "Survey the tests" });
   await hold.entered;
   try {
     expect(await finishes(app.switchSession("omp-switch-audit-giveup"))).toBe(true);

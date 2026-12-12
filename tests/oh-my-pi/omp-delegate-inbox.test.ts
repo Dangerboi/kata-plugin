@@ -7,11 +7,12 @@ const { scratch, kata, issue, host } = v2Fixture();
 
 async function team(ids: string[], options: Parameters<typeof host>[0] = {}) {
   const lead = host(options); await lead.event("session_start"); await lead.init(["Implement widget"]);
-  const workers = ids.map(id => {
+  const workers: { id: string; sessionFile: string }[] = [];
+  for (const id of ids) {
     const sessionFile = `${scratch}/${id}.jsonl`;
-    lead.emit("task:subagent:lifecycle", { id, agent: "scout", status: "started", sessionFile, description: `Survey ${id}` });
-    return { id, sessionFile };
-  });
+    await lead.emit("task:subagent:lifecycle", { id, agent: "scout", status: "started", sessionFile, description: `Survey ${id}` });
+    workers.push({ id, sessionFile });
+  }
   await lead.call({ op: "view" });
   return { lead, workers: workers.map(w => host({ sessionFile: w.sessionFile, agent: { kind: "sub", id: w.id, parentId: lead.ctx.agent.id } })) };
 }
@@ -87,7 +88,7 @@ test("an assigned delegate's note names its inbox and it reads that address", as
   await lead.init(["Implement widget", "Write widget tests"]);
   await lead.event("tool_call", { toolName: "task", toolCallId: "assigned-box", input: { name: "Widget", task: 'Complete "Write widget tests"' } });
   const sessionFile = `${scratch}/assigned-box.jsonl`;
-  lead.emit("task:subagent:lifecycle", { id: "assigned-box", status: "started", sessionFile, parentToolCallId: "assigned-box", index: 0 });
+  await lead.emit("task:subagent:lifecycle", { id: "assigned-box", status: "started", sessionFile, parentToolCallId: "assigned-box", index: 0 });
   const worker = host({ sessionFile, agent: { kind: "sub", id: "assigned-box", parentId: lead.ctx.agent.id } });
   const first = await prompt(worker);
   const teammate = /your teammate is ([^.\s]+)\./.exec(first)?.[1];
@@ -138,7 +139,7 @@ test("a revived delegate polls and receives its own inbox without a prompt hook"
   await lead.init(["Implement widget"]);
   await lead.event("tool_call", { toolName: "task", toolCallId: "revived-result", input: { name: "Widget", task: 'Complete "Implement widget"' } });
   const sessionFile = `${scratch}/revived-result.jsonl`;
-  lead.emit("task:subagent:lifecycle", { id: "revived-result", status: "started", sessionFile, parentToolCallId: "revived-result", index: 0 });
+  await lead.emit("task:subagent:lifecycle", { id: "revived-result", status: "started", sessionFile, parentToolCallId: "revived-result", index: 0 });
   const worker = host({ sessionFile, agent: { kind: "sub", id: "revived-result", parentId: lead.ctx.agent.id } });
   const first = await prompt(worker);
   expect(first).toContain("Your Kata issue is");

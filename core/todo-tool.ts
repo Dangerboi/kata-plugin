@@ -47,12 +47,12 @@ export const TODO_SCHEMA = {
 	required: ["op"],
 };
 
-type Shape = { type: string; enum?: readonly unknown[]; minItems?: number; items?: Shape; required?: readonly string[]; properties?: Record<string, Shape> };
+export type Shape = { type: string; description?: string; enum?: readonly unknown[]; minItems?: number; items?: Shape; required?: readonly string[]; properties?: Record<string, Shape> };
 const typeName = (value: unknown) => value === null ? "null" : Array.isArray(value) ? "an array" : typeof value === "object" ? "an object" : `a ${typeof value}`;
 
-/** The first place `value` breaks `schema` (the subset of JSON Schema `TODO_SCHEMA` uses), worded for the model; undefined when it fits. */
-function schemaProblem(value: unknown, schema: Shape, path = ""): string | undefined {
-	const name = path || "todo input";
+/** The first place `value` breaks `schema` (the subset of JSON Schema a tool of this plugin uses: type, enum, items, properties, required), worded for the model; undefined when it fits. `root`: what the whole input is called. */
+export function schemaProblem(value: unknown, schema: Shape, path = "", root = "todo input"): string | undefined {
+	const name = path || root;
 	const isObject = isRecord(value);
 	const typeOk = schema.type === "array" ? Array.isArray(value) : schema.type === "object" ? isObject : typeof value === schema.type;
 	if (!typeOk) return `${name} must be ${/^[aeiou]/.test(schema.type) ? "an" : "a"} ${schema.type}, not ${typeName(value)}.`;

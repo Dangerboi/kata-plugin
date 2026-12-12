@@ -14,8 +14,6 @@ interface ShellRouteOptions {
 	delegate?: string;
 	// The lead session that salts the teammate of an agent no record names; default this core's session.
 	lead?: string;
-	// The name the agent will start under, which also decides that teammate.
-	name?: string;
 	// The session a close records, when the host knows a newer one than the context names (Hermes rotates its session id on compaction).
 	session?: string;
 	// Pin the actor only on a command that may move it (`USER=`, `env -u`): for a host that keeps no variable between calls and refuses a call it changed.
@@ -77,7 +75,7 @@ export function createShellRoute(deps: ShellRouteDeps): ShellRoute {
 		const id = options.delegate, delegates = deps.delegates();
 		// The record a host resolves by the context (omp's, which holds none by id on a worker thread) or else by the agent's id.
 		const own = ctx && delegates.agentOf(ctx), view = own?.id === id ? own : delegates.agent(id), binding = view?.binding;
-		const teammate = view?.teammate ?? delegates.teammateOf(id, options.lead, options.name);
+		const teammate = view?.teammate ?? delegates.teammateOf(id, options.lead);
 		const base = ctx?.cwd ?? platform.cwd();
 		const cwd = options.cwd ?? (view?.dir ? platform.path.resolve(base, expandHome(platform, view.dir)) : base);
 		const where = binding ? await delegateWhere(platform, shell, command, cwd, binding.workspace) : undefined;

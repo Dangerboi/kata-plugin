@@ -1,15 +1,15 @@
 import { expect, test } from "bun:test";
-import { NO_JOB } from "../../core/kata-cli";
 import { createLeadNotices } from "../../core/lead-notices";
 import { LIMITS } from "../../core/limits";
-import { finishes, until } from "../support/kata-fixture";
+import { finishes } from "../support/kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
+const IDLE_MS = 5000;
 
 // The lead-notice channel: one-time `Kata:` lines queued for the lead's next todo result, through the core's todo call.
 const { lead, resume, fault } = delegatesFixture();
 
 const text = (result: any): string => result.text;
-const start = (a: ReturnType<typeof lead>, task: string) => a.core.todo.apply(a.ctx, "start", { task }, NO_JOB);
+const start = (a: ReturnType<typeof lead>, task: string) => a.core.todo.apply(a.ctx, "start", { task });
 const count = (haystack: string, needle: string) => haystack.split(needle).length - 1;
 
 test("a notice queued for the lead shows once, in the next result, and is not repeated", async () => {
@@ -49,7 +49,8 @@ test("a view that carries a notice saves the snapshot, so a reload does not tell
   a.core.todo.tell(a.ctx, "demo:view-reload", "Kata: told by a view.");
   const saved = a.entries.length;
   expect(text(await a.view())).toContain("told by a view.");
-  await until(() => a.entries.length > saved);
+  await a.core.tools.idle(IDLE_MS);
+  expect(a.entries.length).toBeGreaterThan(saved);
   const b = await resume(a);
   expect(text(await b.view())).not.toContain("told by a view.");
 });
@@ -162,8 +163,8 @@ test("a text of several lines is queued with the prefix on every line, so a host
 test("a result of several lines of notices lists the finding, the untracked line, then the other notices, in the todo call and in omp's native result", async () => {
   const a = lead(); await a.plan(["Build the sigma widget", "Lead step", "Lead step two"]);
   await a.scout("ord1", "The layout is flat.");
-  await a.delegates.apply(a.started("ord2", "Please build a sigma widget with extra layout"), NO_JOB);
-  await a.delegates.apply({ type: "exited", id: "ord2", outcome: "completed" }, NO_JOB);
+  await a.delegates.apply(a.started("ord2", "Please build a sigma widget with extra layout"));
+  await a.delegates.apply({ type: "exited", id: "ord2", outcome: "completed" });
   a.core.todo.tell(a.ctx, "demo:order", "Kata: the demo line.");
   const lines = text(await start(a, "Lead step")).split("\n").filter(l => l.startsWith("Kata:"));
   const kinds = lines.map(l => l.includes("ord1 finished") ? "finding" : l.includes("ran untracked") ? "untracked" : l.includes("demo line") ? "demo" : "other");
@@ -187,7 +188,8 @@ test("omp's native result saves the snapshot after it takes the queue, so a relo
   await a.core.todo.command(a.ctx, "");
   const saved = a.entries.length;
   expect((await a.core.todo.result(a.ctx, phases)).notice).toContain("shown once.");
-  await until(() => a.entries.length > saved);
+  await a.core.tools.idle(IDLE_MS);
+  expect(a.entries.length).toBeGreaterThan(saved);
   const b = await resume(a);
   expect((await b.core.todo.result(b.ctx, phases)).notice ?? "").not.toContain("shown once.");
 });

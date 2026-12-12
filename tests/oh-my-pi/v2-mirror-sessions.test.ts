@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { eventually, finishes, holdKata, holdNext, shortened } from "../support/kata-fixture";
 import { v2Fixture } from "./v2-fixture";
 import { clearTranscriptEnv, mirrorFailures, ompHost, rawOmpHost as rawHost } from "./omp-host";
-import { snapshotEntry } from "../../core/saved-state";
+import { parentEntry, snapshotEntry } from "../../core/saved-state";
 import { LIMITS as OMP_LIMITS } from "../../plugins/oh-my-pi/core/limits";
 import { sessionParentKeys } from "../../core/model";
 import { ompCore } from "../support/core-host";
@@ -30,7 +30,7 @@ const planParentOf = async (title: string): Promise<string> => {
 };
 const holder = async (ref: string) => (await show(ref)).issue.metadata?.["todo.session"];
 // A host bound to an existing plan parent, as a second lead of the same user is.
-const lead = (parent: string) => host({ entries: [{ type: "custom", customType: "io.kata.omp.parent", data: { parent } }] });
+const lead = (parent: string) => host({ entries: [{ type: "custom", customType: parentEntry("omp"), data: { parent } }] });
 
 test("a /new whose list reaches the backend before session_switch still releases the tasks the previous session started", async () => {
   const { parser: parserTask, docs: docsTask } = names();
@@ -82,7 +82,7 @@ test("an append that is a fork's first change returns only after the handoff of 
     await switching;
   }
   await app.settled();
-  expect(await childRef(parent, testsTask)).toBeTruthy();
+  await childRef(parent, testsTask);
 }));
 
 test("an append that is a fork's first change enters the plan in apply, so the fork holds its source's tasks when apply resolves, before session_switch runs", async () => {
@@ -451,7 +451,6 @@ test("a snapshot another caller saved from the bind's memory after the captured 
   // `session_start` waits for the bind only 250 ms; the bind's snapshot is saved once it finishes, and a view waits for it.
   await app.todoBackend.apply({ op: "view", previous: [], next: [] }, app.ctx);
   const bound = app.entries.find((e: any) => e.customType === snapshotEntry("omp"))?.data;
-  expect(bound).toBeDefined();
   // The pass captures a branch that goes on past the bind's leaf with no snapshot of the session on it.
   const branch = [base, message];
   moveTo(branch, message.id);

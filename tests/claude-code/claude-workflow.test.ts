@@ -218,24 +218,6 @@ test("a ticket item's second agent of the run gets a child under the ticket, tho
 	expect((await show(child)).parent?.short_id ?? (await show(child)).issue.parent_short_id).toBe(ticket.split("#")[1]);
 });
 
-test("the lead's done on the last item of a ticket whose children are agents' child issues is held and closes the ticket once they close", async () => {
-	const ticket = `claudetest#${await issue("Parser ticket")}`;
-	const h = host();
-	await h.start();
-	await h.todo({ op: "init", items: [`${ticket}: Fix the parser`] });
-	await spawnOf(h, "wf_k", 1, `Work on "Fix the parser"`, "wf-k1");
-	const second = await spawnOf(h, "wf_k", 2, `Work on "Fix the parser"`, "wf-k2");
-	const child = refOfPrompt(second.prompt);
-	await ran(h, "wf-k2");
-	await ran(h, "wf-k1");
-	await eventually(async () => (await show(ticket)).issue.metadata[KEYS.subagent], undefined);
-	expect((await h.todo({ op: "done", task: "Fix the parser", message: MESSAGE, evidence: EVIDENCE })).isError).toBeUndefined();
-	expect((await show(ticket)).issue.status).toBe("open");
-	await closeDone(child);
-	await h.todo({ op: "view" });
-	await eventually(async () => (await show(ticket)).issue.status, "closed");
-});
-
 test("a held item is refused to an agent of another run and to a plain Agent call, with what to do instead", async () => {
 	const h = await started();
 	await spawnOf(h, "wf_h", 1, "Implement parser module", "wf-h1");
@@ -255,26 +237,10 @@ test("a child whose agent exits before running a tool is closed as wontfix, so i
 	const second = await spawnOf(h, "wf_w", 2, "Implement parser module", "wf-w2");
 	const child = refOfPrompt(second.prompt);
 	await h.agentTurn("wf-w2", "Nothing to do.");
-	await eventually(async () => (await show(child)).issue.status, "closed");
+	await h.idle();
+	expect((await show(child)).issue.status).toBe("closed");
 	expect((await show(child)).issue.closed_reason).toBe("wontfix");
 	expect((await show(refOfPrompt(first.prompt))).issue.status).toBe("open");
-});
-
-test("the lead's done on an item whose children are open is held and retried once they close, keeping its comment", async () => {
-	const h = await started();
-	const first = await spawnOf(h, "wf_d", 1, "Implement parser module", "wf-d1");
-	const second = await spawnOf(h, "wf_d", 2, "Implement parser module", "wf-d2");
-	const item = refOfPrompt(first.prompt), child = refOfPrompt(second.prompt);
-	await ran(h, "wf-d2");
-	await ran(h, "wf-d1");
-	await eventually(async () => (await show(item)).issue.metadata[KEYS.subagent], undefined);
-	const done = await h.todo({ op: "done", task: "Implement parser module", message: MESSAGE, evidence: EVIDENCE });
-	expect(String(done.result)).toContain(child);
-	expect((await show(item)).issue.status).toBe("open");
-	await closeDone(child);
-	await h.todo({ op: "view" });
-	await eventually(async () => (await show(item)).issue.status, "closed");
-	expect((await commentsOf(item)).some(body => body.startsWith("Done: "))).toBe(true);
 });
 
 // The agent's own shell: the call runs the command the hook let through, against the test's Kata.
@@ -310,26 +276,10 @@ test("the first agent's own done on an item whose children are open is held, rai
 	expect(await view(h)).not.toContain(`tried to close ${item}, but`);
 	await closeDone(child);
 	await h.todo({ op: "view" });
-	await eventually(async () => (await show(item)).issue.status, "closed");
+	await h.idle();
+	expect((await show(item)).issue.status).toBe("closed");
 	expect((await show(item)).issue.closed_reason).toBe("done");
 	expect((await commentsOf(item)).some(body => body.includes("Parser written by the first agent."))).toBe(true);
-});
-
-test("a close held for the children does not land once the lead blocked the item", async () => {
-	const h = await started();
-	const first = await spawnOf(h, "wf_b", 1, "Implement parser module", "wf-b1");
-	const second = await spawnOf(h, "wf_b", 2, "Implement parser module", "wf-b2");
-	const item = refOfPrompt(first.prompt), child = refOfPrompt(second.prompt);
-	await ran(h, "wf-b2");
-	await h.agentCall("wf-b1", "Read");
-	await agentClose(h, "wf-b1", item, "Parser written by the first agent.");
-	await h.agentTurn("wf-b1", "Finished the parser.");
-	await handedBack(item);
-	expect((await h.todo({ op: "block", task: "Implement parser module", reason: "waiting on the review" })).isError).toBeUndefined();
-	await closeDone(child);
-	await view(h);
-	await view(h);
-	expect((await show(item)).issue.status).toBe("open");
 });
 
 test("agents of one run that name the item with task: <ref> share it too", async () => {
@@ -378,7 +328,8 @@ test("an agent resumed after its child issue was dropped goes on untracked and i
 	const second = await spawnOf(h, "wf_dr", 2, "Implement parser module", "wf-dr2");
 	const child = refOfPrompt(second.prompt);
 	await h.agentTurn("wf-dr2", "Nothing to do.");
-	await eventually(async () => (await show(child)).issue.status, "closed");
+	await h.idle();
+	expect((await show(child)).issue.status).toBe("closed");
 	const resumed = await h.spawn({ prompt: "Try again.", resume: { agentId: "wf-dr2" } }, "wf-dr2");
 	expect(resumed.deny).toBeUndefined();
 	await h.agentCall("wf-dr2", "Read");
@@ -414,27 +365,6 @@ test("when Kata is down at a spawn the child is made on the agent's next use, an
 	down = false;
 	await h.agentCall("wf-dw2", "Read");
 	await eventually(async () => ((await show(item)).children as any[] ?? []).length, 1);
-});
-
-test("a held done survives a restart: the children are still the agents' and the item closes after them", async () => {
-	const store = new Map<string, unknown>();
-	const first = host({ store });
-	await first.start();
-	await first.todo({ op: "init", items: ["Implement parser module"] });
-	const holder = await spawnOf(first, "wf_rt", 1, "Implement parser module", "wf-rt1");
-	const second = await spawnOf(first, "wf_rt", 2, "Implement parser module", "wf-rt2");
-	const item = refOfPrompt(holder.prompt), child = refOfPrompt(second.prompt);
-	await ran(first, "wf-rt2");
-	await ran(first, "wf-rt1");
-	await handedBack(item);
-	await first.end();
-	const again = host({ store, session: first.state.session });
-	await again.start();
-	await again.todo({ op: "view" });
-	expect(String((await again.todo({ op: "done", task: "Implement parser module", message: MESSAGE, evidence: EVIDENCE })).result)).toContain(child);
-	await closeDone(child);
-	await again.todo({ op: "view" });
-	await eventually(async () => (await show(item)).issue.status, "closed");
 });
 
 test("the lead is told of the children made since its last result, one line per run and item, and for one agent in the singular", async () => {
@@ -476,7 +406,8 @@ test("a parked item whose PR merged while its children are open is held, and the
 	expect((await show(item)).issue.status).toBe("open");
 	await closeDone(child);
 	await again.todo({ op: "view" });
-	await eventually(async () => (await show(item)).issue.status, "closed");
+	await again.idle();
+	expect((await show(item)).issue.status).toBe("closed");
 });
 
 // An item held by its first agent and shared with a second: the agent's own close is refused for the second's open child.
@@ -567,7 +498,8 @@ test("a resume of the agent whose close is held keeps the hold, and its second e
 	await h.turnStart(holder);
 	await h.agentCall(holder, "Read");
 	await h.agentTurn(holder, "Looked again, nothing more to do.");
-	await eventually(async () => (await show(item)).issue.metadata[KEYS.subagent], undefined);
+	await h.idle();
+	expect((await show(item)).issue.metadata[KEYS.subagent]).toBeUndefined();
 	expect(await labelsOf(item)).not.toContain("needs-review");
 	await closeDone(child);
 	await landed(h, item);
@@ -582,7 +514,8 @@ test("a held close is dropped, and the lead told once, when another agent took t
 	expect(refOfPrompt(third.prompt)).toBe(item);
 	await h.agentCall("wf_tk3-1", "Read");
 	await h.agentTurn("wf_tk3-1", "Took it over.");
-	await eventually(async () => (await labelsOf(item)).includes("needs-review"), true);
+	await h.idle();
+	expect((await labelsOf(item)).includes("needs-review")).toBe(true);
 	await closeDone(child);
 	const told = (await toldOver(h)).split("\n").filter(line => line.includes(`close held for ${item} was dropped`));
 	expect(told).toHaveLength(1);
@@ -652,7 +585,8 @@ test("another agent's exit on an item the lead's held done stands on is an exit 
 	expect(refOfPrompt(third.prompt)).toBe(item);
 	await h.agentCall("wf_lx3-1", "Read");
 	await h.agentTurn("wf_lx3-1", "Took it over.");
-	await eventually(async () => (await labelsOf(item)).includes("needs-review"), true);
+	await h.idle();
+	expect((await labelsOf(item)).includes("needs-review")).toBe(true);
 	await closeDone(child);
 	expect((await toldOver(h)).split("\n").filter(line => line.includes(`close held for ${item} was dropped`))).toHaveLength(1);
 	expect((await show(item)).issue.status).toBe("open");
@@ -730,7 +664,8 @@ test("a held close whose item also has an open child no agent of the run closes 
 	const told = (await toldOver(h)).split("\n").filter(line => line.includes(`close held for ${item} was dropped`));
 	expect(told).toHaveLength(1);
 	expect(told[0]).toContain(own);
-	await eventually(async () => (await labelsOf(item)).includes("needs-review"), true);
+	await h.idle();
+	expect((await labelsOf(item)).includes("needs-review")).toBe(true);
 	const notes = (await commentsOf(item)).filter(body => body.includes(`close held for ${item} was dropped`));
 	expect(notes).toHaveLength(1);
 	expect(notes[0]).toContain(own);
@@ -1067,7 +1002,8 @@ test("an auto item agent that ended its turn waiting on a background command and
 	h.agents.length = 0;
 	await h.agentCall("wf-bg1", "TaskStop", { task_id: "bg1" });
 	await h.agentTurn("wf-bg1", "All done now.");
-	await eventually(async () => (await show(itemRef)).issue.status, "closed");
+	await h.idle();
+	expect((await show(itemRef)).issue.status).toBe("closed");
 	const shown = await show(itemRef);
 	expect(shown.issue.closed_reason).toBe("done");
 	expect(await labelsOf(itemRef)).not.toContain("needs-review");

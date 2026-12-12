@@ -27,7 +27,7 @@ const taskOf = async (ref: string) => ({ ref, content: "A task", phase: "Phase",
 const request: CloseRequest = { key: "k", message, evidence: ["test:x"] };
 
 // The timer is armed a short margin after a close is due, so the retry finds it due.
-const expectArmedFor = (delay: number | undefined, due: number) => { expect(delay).toBeGreaterThan(due); expect(delay).toBeLessThanOrEqual(due + 1000); };
+const expectArmedFor = (delay: number | undefined, due: number) => { expect(delay).toBeGreaterThan(due); expect(delay).toBe(due + LIMITS.timerMarginMs); };
 
 // Real Kata, a fake clock and a fake timer. `fail` makes a Kata call throw before it runs.
 function build(options: { fail?: (args: string[]) => Error | undefined; running?: () => boolean } = {}) {
@@ -44,6 +44,12 @@ function build(options: { fail?: (args: string[]) => Error | undefined; running?
     return runThrough(args);
   };
   const held = heldCloses();
+  // The task close the core performs (closeTask in kata-core): through the settlement's throttle, pended anew when Kata throttles it again. The real path is tested once, in delegates-assignment.
+  const closeOrPend = async (pending: TaskClose) => {
+    performed.push(pending.task.ref);
+    try { await settlement.close(NO_JOB, ["close", pending.task.ref, "--done", "--message", message, "--evidence", EVIDENCE[0]], pending.cwd); }
+    catch (error) { settlement.pendTaskClose(pending.task, pending.to, pending.change, pending.cwd, pending.parent); throw error; }
+  };
   const settlement = settlementOver({
     held, runKata,
     clock: () => now,
@@ -56,7 +62,7 @@ function build(options: { fail?: (args: string[]) => Error | undefined; running?
     performHeld: async (_job, ref) => { performed.push(ref); await closeDone(ref); },
     flag: async (_job, ref, _cwd, error) => { flagged.push({ ref, error }); },
   });
-  return { settlement, held, timers, delays, calls, flagged, performed, handlers, itemsOpen,
+  return { settlement, held, timers, delays, calls, flagged, performed, handlers, itemsOpen, closeOrPend,
     advance: (ms: number) => { now += ms; }, dueCount: () => due,
     fire: () => { for (const fire of [...timers]) { timers.delete(fire); fire(); } } };
 }
@@ -80,12 +86,12 @@ test("a throttled task close waits out the retry window, then runs once and leav
 
 test("the timer wakes the core, and a close that is throttled again is pending anew, never failed", async () => {
   const child = await create("Rethrottled task");
-  const s = build();
-  s.handlers.task = async pending => { s.performed.push(pending.task.ref); s.settlement.pendTaskClose(pending.task, pending.to, pending.change, pending.cwd); throw new Error("deferred again"); };
+  const s = build({ fail: args => args[0] === "close" ? throttled() : undefined });
+  s.handlers.task = s.closeOrPend;
   s.settlement.pendTaskClose(await taskOf(child), "completed", change, cwd);
   s.fire();
   expect(s.dueCount()).toBe(1);
-  for (let i = 0; i < MAX_FAILURES + 1; i++) { s.advance(LIMITS.retryMs + 1); await s.settlement.drain(NO_JOB); }
+  for (let i = 0; i < MAX_FAILURES + 1; i++) { s.advance(LIMITS.retryMaxMs + 1); await s.settlement.drain(NO_JOB); }
   expect(s.performed).toHaveLength(MAX_FAILURES + 1);
   expect(s.timers.size).toBe(1);
   expect(s.flagged).toEqual([]);
@@ -97,11 +103,7 @@ test("a throttled close is retried with --dry, backs off by doubling, and the re
   let elapsed = 0;
   const s = build({ fail: args => args[0] === "close" && elapsed < 400_000 ? throttled() : undefined });
   const advance = (ms: number) => { elapsed += ms; s.advance(ms); };
-  s.handlers.task = async pending => {
-    s.performed.push(pending.task.ref);
-    try { await s.settlement.close(NO_JOB, ["close", pending.task.ref, "--done", "--message", message, "--evidence", EVIDENCE[0]], pending.cwd); }
-    catch (error) { s.settlement.pendTaskClose(pending.task, pending.to, pending.change, pending.cwd); throw error; }
-  };
+  s.handlers.task = s.closeOrPend;
   const task = await taskOf(child);
   const pendingWait = () => s.settlement.snapshot().retries[0][1].at - (1_000_000 + elapsed);
   // The first refusal comes from the close the model asked for; each drain after it is a retry.
@@ -139,12 +141,8 @@ test("the wait stops doubling at the cap", async () => {
 test("after one sibling is refused in a drain, the parent's other children wait for the next drain", async () => {
   const parent = await create("Plan");
   const first = await create("First", { parent }), second = await create("Second", { parent });
-  const s = build();
-  s.handlers.task = async pending => {
-    s.performed.push(pending.task.ref);
-    s.settlement.pendTaskClose(pending.task, pending.to, pending.change, pending.cwd, parent);
-    throw new Error("deferred again");
-  };
+  const s = build({ fail: args => args[0] === "close" ? throttled() : undefined });
+  s.handlers.task = s.closeOrPend;
   s.settlement.pendTaskClose(await taskOf(first), "completed", change, cwd, parent);
   s.settlement.pendTaskClose(await taskOf(second), "completed", change, cwd, parent);
   s.advance(LIMITS.retryMs + 1);

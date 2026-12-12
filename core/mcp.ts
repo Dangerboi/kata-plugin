@@ -17,11 +17,11 @@ function kataTool(tool: string): { prefix: string; verb: McpVerb } | undefined {
 	return match && verb ? { prefix: tool.slice(0, tool.length - match[1].length - "kata_".length), verb } : undefined;
 }
 export const mcpVerb = (tool: string): McpVerb | undefined => kataTool(tool)?.verb;
-export const mcpPrefix = (tool: string): string | undefined => kataTool(tool)?.prefix;
+const mcpPrefix = (tool: string): string | undefined => kataTool(tool)?.prefix;
 
 // A `kata_notify` is judged by what `kata_create` and `kata_comment` showed, never teaches.
-export type McpServers = { kata: Set<string>; foreign: Set<string> };
-export const mcpServers = (): McpServers => ({ kata: new Set(), foreign: new Set() });
+type McpServers = { kata: Set<string>; foreign: Set<string> };
+const mcpServers = (): McpServers => ({ kata: new Set(), foreign: new Set() });
 
 const failed = (source: McpSource): boolean => !!source.isError || (isRecord(source.result) && source.result.isError === true);
 const delivered = (source: McpSource): boolean => source.structuredContent !== undefined || source.result !== undefined || source.details !== undefined || !!textOfContent(source.content).trim();
@@ -35,7 +35,7 @@ function refusesTeammate(source: McpSource): boolean {
 
 // Only `kata_create` and `kata_comment` teach: Kata always answers them with an issue and a project or comment, while other verbs may answer with nothing
 // (an empty `kata_next` is `{}`). A failed call teaches only when its error says `teammate` is an unexpected property: Kata declares it, so another server said so.
-export function mcpLearn(servers: McpServers, tool: string, source: McpSource): void {
+function mcpLearn(servers: McpServers, tool: string, source: McpSource): void {
 	const found = kataTool(tool);
 	if (!found || (found.verb !== "create" && found.verb !== "comment") || servers.kata.has(found.prefix)) return;
 	if (failed(source)) { if (refusesTeammate(source)) servers.foreign.add(found.prefix); return; }
@@ -64,9 +64,9 @@ function mcpCarriesTeammate(tool: string, input: unknown, evidence: McpEvidence 
 }
 
 // Where a Kata MCP call comes from, as a host knows it. `delegate`: the agent's id (null: a delegate whose binding the host has not got yet, which no call may be
-// attributed for); `lead`: the lead session it works for; `name`: the name it will start under; `teammate`: the lead's own configured teammate; `schema`: the tool's input schema as the host lists it
+// attributed for); `lead`: the lead session it works for; `teammate`: the lead's own configured teammate; `schema`: the tool's input schema as the host lists it
 // (undefined when it lists none), asked only for a call that would carry a teammate.
-type McpCaller = { delegate?: string | null; lead?: string; name?: string; teammate?: string; schema?(): unknown };
+type McpCaller = { delegate?: string | null; lead?: string; teammate?: string; schema?(): unknown };
 type McpRouted = { input: Record<string, unknown> } | { refused: string };
 export const CHILD_UNBOUND = "Kata child binding is unavailable; retry after parent startup.";
 
@@ -86,7 +86,7 @@ export function createMcpRoute(delegates: Pick<Delegates, "agent" | "assignment"
 			}
 			if (caller.delegate === null) return { refused: CHILD_UNBOUND };
 			const teammate = caller.delegate !== undefined
-				? delegates.agent(caller.delegate)?.teammate || delegates.assignment(ctx)?.teammate || delegates.teammateOf(caller.delegate, caller.lead, caller.name)
+				? delegates.agent(caller.delegate)?.teammate || delegates.assignment(ctx)?.teammate || delegates.teammateOf(caller.delegate, caller.lead)
 				: input.teammate === undefined ? caller.teammate : undefined;
 			return teammate && input.teammate !== teammate ? { input: { ...input, teammate } } : undefined;
 		},
@@ -124,7 +124,7 @@ function mcpShape(verb: McpVerb, value: unknown): McpOutcome | undefined {
 }
 
 // The JSON a text holds: the whole text, else each fenced ```json block (omp's bash form prints its result as one).
-export function jsonBlocks(text: string): unknown[] {
+function jsonBlocks(text: string): unknown[] {
 	const parse = (part: string) => { try { return [JSON.parse(part)]; } catch { return []; } };
 	const whole = parse(text.trim());
 	if (whole.length) return whole;

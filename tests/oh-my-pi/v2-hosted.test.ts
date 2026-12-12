@@ -2,16 +2,15 @@ import { expect, test } from "bun:test";
 import { eventually } from "../support/kata-fixture";
 import { v2Fixture } from "./v2-fixture";
 import { LIMITS } from "../../core/limits";
+import { OMP_KEYS } from "../support/host-keys";
+import { touches } from "./omp-host";
+import { parentEntry } from "../../core/saved-state";
 
 // The omp adapter against a real Kata: hosted parents and delegate mirroring through omp's native todo, the contract hook and the inbox section.
 const { scratch, cwd, outside, run, kata, show, issue, host, message } = v2Fixture();
 const promptText = (result: any) => [...(result?.systemPrompt ?? []), result?.message?.content ?? ""].join("\n");
 
-// The delegate's assignment child is written in the background after the lifecycle event.
-const assignedChild = async (parent: string, id: string) => {
-  await eventually(async () => (await show(parent)).children.some((c: any) => c.metadata?.["omp.subagent_id"] === id), true);
-  return (await show(parent)).children.find((c: any) => c.metadata?.["omp.subagent_id"] === id);
-};
+const assignedChild = async (parent: string, id: string) => (await show(parent)).children.find((c: any) => c.metadata?.[OMP_KEYS.subagent] === id);
 
 // Hosted reads routinely take longer than the old one-second process deadline.
 test("hosted show lasting over one second still mirrors a native init into the hosted parent", async () => {
@@ -29,7 +28,7 @@ test("hosted show lasting over one second still mirrors a native init into the h
 for (const source of ["/todo ref", "environment", "stored"]) test(`qualified ${source} binding stays authoritative outside the project workspace`, async () => {
   const parent = `v2test#${await issue()}`;
   if (source === "environment") process.env.KATA_REF = parent;
-  const app = host({ cwd: outside, ...(source === "stored" ? { entries: [{ type: "custom", customType: "io.kata.omp.parent", data: { parent, workspace: cwd } }] } : {}) });
+  const app = host({ cwd: outside, ...(source === "stored" ? { entries: [{ type: "custom", customType: parentEntry("omp"), data: { parent, workspace: cwd } }] } : {}) });
   await app.event("session_start");
   if (source === "/todo ref") await app.event("input", { text: `/todo ref ${parent}`, source: "interactive" });
   expect((await app.call({ op: "init", items: ["Hosted worker task"] })).isError).toBeUndefined();
@@ -42,7 +41,7 @@ test("tracked worker todo uses its assigned issue and teammate from an unbound w
   await lead.event("session_start");
   const parent = await lead.init(["Implement worker task"]);
   const sessionFile = `${scratch}/worker-todo.jsonl`;
-  lead.emit("task:subagent:lifecycle", { id: "worker-todo", status: "started", sessionFile, description: "Implement worker task" });
+  await lead.emit("task:subagent:lifecycle", { id: "worker-todo", status: "started", sessionFile, description: "Implement worker task" });
   const assigned = await assignedChild(parent, "worker-todo");
   // The lead's inherited reference must never become the delegate's plan.
   process.env.KATA_REF = parent;
@@ -82,7 +81,7 @@ test("an assigned delegate's prompt carries its binding and no contract, and it 
   await lead.event("session_start");
   const leadParent = await lead.init(["Lead contract task"]);
   const sessionFile = `${scratch}/worker-contract.jsonl`;
-  lead.emit("task:subagent:lifecycle", { id: "worker-contract", status: "started", sessionFile, description: "Lead contract task" });
+  await lead.emit("task:subagent:lifecycle", { id: "worker-contract", status: "started", sessionFile, description: "Lead contract task" });
   await assignedChild(leadParent, "worker-contract");
   const worker = host({ sessionFile, agent: { kind: "sub", id: "worker-contract" } });
   expect((await worker.call({ op: "init", items: ["Worker contract task"] })).isError).toBeUndefined();
@@ -94,14 +93,18 @@ test("an assigned delegate's prompt carries its binding and no contract, and it 
 });
 
 test("a failed assignment leaves no worker tasks in Kata and recovers once the preparation error clears", async () => {
-  let unavailable = false;
-  const lead = host({ before: (args: string[]) => unavailable && args[0] === "meta" && args[3] === "omp.subagent_id"
-    ? { code: 1, stdout: "", stderr: "delegation service permission denied" } : undefined });
+  let unavailable = false, refused = 0;
+  const lead = host({ before: (args: string[]) => {
+    if (!unavailable || !touches(args, OMP_KEYS.subagent)) return undefined;
+    refused++;
+    return { code: 1, stdout: "", stderr: "delegation service permission denied" };
+  } });
   await lead.event("session_start");
   const parent = await lead.init(["Lead error task"]);
   unavailable = true;
   const sessionFile = `${scratch}/worker-error.jsonl`;
-  lead.emit("task:subagent:lifecycle", { id: "worker-error", status: "started", sessionFile, description: "Lead error task" });
+  await lead.emit("task:subagent:lifecycle", { id: "worker-error", status: "started", sessionFile, description: "Lead error task" });
+  expect(refused).toBeGreaterThan(0);
   const worker = host({ sessionFile, agent: { kind: "sub", id: "worker-error" } });
   // The native call succeeds in omp; only Kata's mirror of it fails.
   expect((await worker.call({ op: "init", items: ["Worker error task"] })).isError).toBeUndefined();
@@ -109,7 +112,7 @@ test("a failed assignment leaves no worker tasks in Kata and recovers once the p
   unavailable = false;
   expect((await worker.call({ op: "append", items: ["Worker error follow-up"] })).isError).toBeUndefined();
   const assigned = await assignedChild(parent, "worker-error");
-  await eventually(async () => ((await show(`v2test#${assigned.short_id}`)).children ?? []).some((c: any) => c.title === "Worker error task"), true);
+  expect(((await show(`v2test#${assigned.short_id}`)).children ?? []).map((c: any) => c.title)).toContain("Worker error task");
 });
 
 test("a revive before_agent_start makes no Kata calls while a prompt still injects the contract", async () => {
@@ -126,7 +129,7 @@ test("the inbox trusts Kata's effective actor once the plan has a parent, not th
   process.env.KATA_INBOX_USER = "v2-builder/effective";
   const parent = await issue();
   // Kata reports another effective actor than KATA_AUTHOR, as a daemon that authenticates its clients does.
-  const app = host({ entries: [{ type: "custom", customType: "io.kata.omp.parent", data: { parent } }],
+  const app = host({ entries: [{ type: "custom", customType: parentEntry("omp"), data: { parent } }],
     before: (a: string[]) => a[0] === "status" ? { code: 0, stdout: JSON.stringify({ actor: "daemon-actor" }), stderr: "" } : undefined });
   await app.event("session_start"); await app.contractReady;
   await app.call({ op: "init", items: ["Inbox actor task"] });
@@ -203,7 +206,7 @@ test("a delegate's own plan under its assigned issue is labelled and phase-linke
   const lead = host(); await lead.event("session_start");
   const parent = await lead.init(["Delegated own plan task"]);
   const sessionFile = `${scratch}/delegate-own-plan.jsonl`, id = "delegate-own-plan";
-  lead.emit("task:subagent:lifecycle", { id, status: "started", sessionFile, description: "Delegated own plan task" });
+  await lead.emit("task:subagent:lifecycle", { id, status: "started", sessionFile, description: "Delegated own plan task" });
   const assigned = await assignedChild(parent, id);
   const ref = `v2test#${assigned.short_id}`;
   const worker = host({ sessionFile, agent: { kind: "sub", id, parentId: lead.ctx.agent.id } });

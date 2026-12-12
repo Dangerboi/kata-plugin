@@ -44,6 +44,7 @@ These are not settings of the plugin: variables it reads from the environment, o
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `KATA_CONTRACT_SOURCE` | none | Has no effect here: the plugin never shows a contract (Kata's hook supplies it), so it reads no contract source. |
+| `KATA_CODEX_HOOK_BUDGET_MS` | none | Milliseconds a hook plans to run, when that is less than its default (8 s; 2.5 s for SessionEnd). Never raises the budget, and Codex's own timeouts are unchanged; it exists so a test can reach a hook's deadline quickly. Below about 4000 the hook's fixed reserves leave it no time to work. |
 | `PLUGIN_DATA` | set by Codex | Where session state is written. When unset, `$XDG_STATE_HOME/kata-codex`, else `~/.local/state/kata-codex`. |
 | `XDG_STATE_HOME` | `~/.local/state` | Base of the fallback state folder above. |
 | `CODEX_HOME` | `~/.codex` | Where `status.ts` and the update_plan notice look for `config.toml` and the plugin's data folder. |

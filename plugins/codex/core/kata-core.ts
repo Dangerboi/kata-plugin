@@ -831,9 +831,14 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		state.bound = true; state.planRead = true;
 		refresh(ctx);
 		// Only a bind that starts a session looks at parked PRs (a resume, a fork or a new session); /tree and a branch switch do not.
-		if (isNew && main(ctx) && options.parkedSweep && id) void sweepParked(parkedDeps, id).catch(debug);
+		if (isNew && main(ctx) && options.parkedSweep && id) {
+			const sweep: Promise<void> = sweepParked(parkedDeps, id).catch(debug).finally(() => { sweeping.delete(sweep); });
+			sweeping.add(sweep);
+		}
 	}
 
+	// The session starts' sweeps still running, for `tools.idle`.
+	const sweeping = new Set<Promise<void>>();
 	const parkedDeps: ParkedSweepDeps = {
 		run: (...args) => (host.background ?? host.exec)(...args), now, debug, serial,
 		plan: () => ({ id: currentId, local: !!state.plan.local, down: state.scope === "down", workspace: state.plan.workspace, tasks: state.plan.tasks }),
@@ -2483,7 +2488,6 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			// A branch switch reloads the host's settings first, so the live inbox follows the address they now give; a tree move stays in one session and only rebinds.
 			async branch(ctx) { const lead = await rebind(ctx); if (main(ctx)) box.rejoin(ctx); return lead; },
 			address: () => box.sessionAddress(),
-			derivedAddress: () => box.derivedFor(),
 			inboxReady: () => box.ready(),
 			stopInbox: () => box.stop(),
 			// A move within the session may leave the messages a live request was delivered in behind.
@@ -2573,7 +2577,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				await learn(ctx, event);
 				return lead();
 			},
-			async idle(ms) { await bounded(serial(async () => undefined), ms); },
+			async idle(ms) { await bounded(Promise.all([serial(async () => undefined), labels.idle(), verdicts.idle(), box.idle(), Promise.all(sweeping)]), ms); },
 			learn,
 			unboundClaim(ctx) {
 				if (!main(ctx) || sid(ctx) !== currentId || state.plan.local) return undefined;
@@ -2591,7 +2595,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			refs: ctx => ({ refs: [...knownRefs(ctx)], projects: [...touched.learnedProjects] }),
 		},
 		todo: {
-			apply: (ctx, op, params, within, quiet = false) => execute({ ...params, op }, ctx, within, quiet),
+			apply: (ctx, op, params, { within = NO_JOB, quiet = false } = {}) => execute({ ...params, op }, ctx, within, quiet),
 			tell: (ctx, key, line) => tellLead(key, line, ctx),
 			section: todoSection,
 			seen: content => {

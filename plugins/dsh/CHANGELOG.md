@@ -17,6 +17,7 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 #### Plans
 
 - A list that starts an item another session holds is refused with the task's holder, before anything is written to Kata, as on the other hosts.
+- The refusal of a list that disagrees with the plan, and the note that an item stays pending while a subagent holds it or before it starts, use the other hosts' sentences.
 
 #### Delegates
 
@@ -24,7 +25,7 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 
 #### Status
 
-- The line dsh shows at start when Kata cannot be run, is too old or does not answer is the wording the other hosts use, naming the `executable` option and `KATA_DSH_EXECUTABLE` and the fix.
+- The line dsh shows at start when Kata cannot be run, is too old or does not answer is the wording the other hosts use, naming the `executable` option and `KATA_DSH_EXECUTABLE` and the fix. When Kata does not answer and its release is also too old, the line names the outage first, as the other hosts do.
 
 ### Fixed
 
@@ -32,12 +33,12 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 
 - The notice shown when Kata is unreachable and the plan stays local names `todo_write`, this host's own tool, where it said `todo`.
 - Each turn of yours starts the stop-reminder count again. It was never reset, so after three reminders a session was never reminded again; a reminder still waits for the lead to make progress since the last one.
-- `todo_write` keeps an item pending after its ticket's delegate lets go, until the list sends it pending and then in_progress again, as OpenCode's `todowrite` does, so a resent in_progress no longer clears the hand-back before the lead reviews it. A failure part-way through a list also reports the `Kata:` lines of the changes that did run.
+- `todo_write` keeps an item pending after its ticket's delegate lets go, until the list sends it pending and then in_progress again, as OpenCode's `todowrite` does, so a resent in_progress no longer clears the hand-back before the lead reviews it. A list that fails part-way also reports the `Kata:` lines of the changes that ran.
 
 #### Delegates
 
 - An issue a subagent of any host holds counts as held, so a plan task or ticket another host's subagent works is no longer offered to a delegate or closed over its head.
-
+- A subagent the lead continues after a resume gets its Kata assignment again; before, its first step could run before the lead's delegate records were back, and it went on untracked.
 - A session's attention end on an issue with more than 1 MiB of comments (long delegate reports) now runs: the ownership check before it could not read the issue.
 
 #### Inbox and attention

@@ -9,6 +9,10 @@ import { missingExecutable, siblingThrottle } from "../support/kata-errors";
 import { v2Fixture } from "./v2-fixture";
 import { nodePlatform } from "../../plugins/oh-my-pi/core/node-host";
 import { execKata } from "../../core/node-host";
+import { OMP_KEYS } from "../support/host-keys";
+import { touches } from "./omp-host";
+import { ompCore } from "../support/core-host";
+import { parentEntry } from "../../core/saved-state";
 
 const exec = promisify(execFile);
 const { binary, scratch, cwd, outside, env, run, kata, show, events, issue, unique, host, down, hostTimers, throttledClose, ran, closeSessions, closesOf, sessionParents, message } = v2Fixture();
@@ -153,7 +157,7 @@ test("an unreachable Kata keeps the native list working, makes no Kata mutations
 
 test("KATA_REF beats stored session binding and is qualified", async () => {
   const old = await issue(), next = await issue(); process.env.KATA_REF = next;
-  const app = host({ entries: [{ type: "custom", customType: "io.kata.omp.parent", data: { parent: old } }] });
+  const app = host({ entries: [{ type: "custom", customType: parentEntry("omp"), data: { parent: old } }] });
   await app.event("session_start");
   expect((await app.call({ op: "init", items: ["Explicit work"] })).isError).toBeUndefined();
   const view = await show(`v2test#${next}`);
@@ -164,8 +168,8 @@ test("KATA_REF beats stored session binding and is qualified", async () => {
 test("auto parents carry typed identity and close exactly once from child evidence", async () => {
   const app = host(); await app.event("session_start"); const ref = await app.init();
   expect(ref).toMatch(/^v2test#/);
-  expect((await show(ref)).issue.metadata["omp.auto_parent"]).toBe(true);
-  expect((await show(ref)).issue.metadata["omp.session_id"]).toBe(app.sid);
+  expect((await show(ref)).issue.metadata[OMP_KEYS.auto]).toBe(true);
+  expect((await show(ref)).issue.metadata[OMP_KEYS.session]).toBe(app.sid);
   for (const task of ["Implement fixture", "Verify fixture"]) expect((await app.done(task)).isError).toBeUndefined();
   await app.event("session_stop");
   await eventually(async () => (await show(ref)).issue.status, "closed");
@@ -218,12 +222,12 @@ test("external closes reconcile an auto parent, including non-todo children", as
 test("a delegate bound to an existing plan item gets a teammate and no contract, and closes it itself", async () => {
   const parent = host(); await parent.event("session_start"); const ref = await parent.init(["Await delegated work", "Keep leading while delegated"]);
   const sessionFile = `${scratch}/delegate-one.jsonl`;
-  parent.emit("task:subagent:lifecycle", { id: "Build.Widget", agent: "task", status: "started", sessionFile, description: "Await delegated work" });
+  await parent.emit("task:subagent:lifecycle", { id: "Build.Widget", agent: "task", status: "started", sessionFile, description: "Await delegated work" });
   const child = host({ agent: { kind: "sub", id: "Build.Widget", parentId: parent.ctx.agent.id }, sessionFile });
   await child.event("session_start");
   const prompt = await child.event("before_agent_start", { systemPrompt: ["child base"] });
   await parent.call({ op: "view" });
-  const tracked = (await show(ref)).children.find((c: any) => c.metadata?.["omp.subagent_id"] === "Build.Widget");
+  const tracked = (await show(ref)).children.find((c: any) => c.metadata?.[OMP_KEYS.subagent] === "Build.Widget");
   expect(tracked).toBeDefined();
   const teammate = tracked.metadata.teammate;
   expect(teammate).toMatch(/^[a-z0-9][a-z0-9._-]{0,63}$/);
@@ -240,9 +244,9 @@ test("a delegate bound to an existing plan item gets a teammate and no contract,
   await parent.event("session_stop");
   await parent.call({ op: "view" });
   expect((await show(ref)).issue.status).toBe("open"); // Native agent still running.
-  parent.emit("task:subagent:lifecycle", { id: "Build.Widget", status: "completed", sessionFile });
+  await parent.emit("task:subagent:lifecycle", { id: "Build.Widget", status: "completed", sessionFile });
   await parent.call({ op: "view" }); await parent.event("session_stop");
-  await eventually(async () => (await show(ref)).issue.status, "closed");
+  expect((await show(ref)).issue.status).toEqual("closed");
   expect(child.widgets).toEqual([]);
   expect(child.calls.some(a => a[0] === "meta" && a[3]?.startsWith("work."))).toBe(false);
 });
@@ -251,12 +255,12 @@ test("a delegate's close carries the transcript identity from its session file h
   const parent = host(); await parent.event("session_start"); const ref = await parent.init(["Header delegated work", "Keep leading"]);
   const sessionFile = `${scratch}/delegate-header.jsonl`;
   writeFileSync(sessionFile, "");
-  parent.emit("task:subagent:lifecycle", { id: "Header.Delegate", agent: "task", status: "started", sessionFile, description: "Header delegated work" });
+  await parent.emit("task:subagent:lifecycle", { id: "Header.Delegate", agent: "task", status: "started", sessionFile, description: "Header delegated work" });
   const child = host({ agent: { kind: "sub", id: "Header.Delegate", parentId: parent.ctx.agent.id }, sessionFile });
   await child.event("session_start");
   await child.event("before_agent_start", { systemPrompt: ["child base"] });
   await parent.call({ op: "view" });
-  const tracked = (await show(ref)).children.find((c: any) => c.metadata?.["omp.subagent_id"] === "Header.Delegate");
+  const tracked = (await show(ref)).children.find((c: any) => c.metadata?.[OMP_KEYS.subagent] === "Header.Delegate");
   const close = () => child.event("tool_call", { toolName: "bash", input: { command: `kata close v2test#${tracked.short_id} --done --message '${message}' --test 'header fixture'` } });
   expect((await close()).input.command).not.toContain("KATA_TRANSCRIPT");
   writeFileSync(sessionFile, '{"type":"session","version":3,"id":"delegate-header-id"}\n{"type":"message"}\n');
@@ -272,12 +276,12 @@ test("a delegate's shell close made before its session file has a header records
   const ref = await parent.init(["Headerless delegated work", "Keep leading"]);
   const sessionFile = `${scratch}/delegate-headerless.jsonl`;
   writeFileSync(sessionFile, "");
-  parent.emit("task:subagent:lifecycle", { id: "Headerless.Delegate", agent: "task", status: "started", sessionFile, description: "Headerless delegated work" });
+  await parent.emit("task:subagent:lifecycle", { id: "Headerless.Delegate", agent: "task", status: "started", sessionFile, description: "Headerless delegated work" });
   const child = host({ agent: { kind: "sub", id: "Headerless.Delegate", parentId: parent.ctx.agent.id }, sessionFile, transcript: true });
   await child.event("session_start");
   await child.event("before_agent_start", { systemPrompt: ["child base"] });
   await parent.call({ op: "view" });
-  const tracked = (await show(ref)).children.find((c: any) => c.metadata?.["omp.subagent_id"] === "Headerless.Delegate");
+  const tracked = (await show(ref)).children.find((c: any) => c.metadata?.[OMP_KEYS.subagent] === "Headerless.Delegate");
   const rewritten = await child.event("tool_call", { toolName: "bash", input: { command: `kata close v2test#${tracked.short_id} --done --message '${message}' --test 'headerless fixture'` } });
   // Run the rewritten command where the lead's pair is exported, as it is in the lead's process.
   const leadEnv = { ...env, KATA_TRANSCRIPT_AGENT: "omp", KATA_TRANSCRIPT_SESSION_ID: "headerless-lead", KATA_CLOSE_TRANSCRIPT_ENABLED: "true" };
@@ -290,10 +294,9 @@ test("a delegate's shell close made before its session file has a header records
 test("finished unclosed delegates remain open needs-review, with no parent proof fallback", async () => {
   const app = host(); await app.event("session_start"); const parent = await app.init(["Await unverified delegate", "Lead keeps working"]);
   const sessionFile = `${scratch}/delegate-unclosed.jsonl`;
-  app.emit("task:subagent:lifecycle", { id: "unclosed", agent: "task", status: "started", sessionFile, description: "Await unverified delegate" });
-  await app.call({ op: "view" });
+  await app.emit("task:subagent:lifecycle", { id: "unclosed", agent: "task", status: "started", sessionFile, description: "Await unverified delegate" });
   await ran(app, "unclosed", sessionFile);
-  app.emit("task:subagent:lifecycle", { id: "unclosed", status: "completed", sessionFile });
+  await app.emit("task:subagent:lifecycle", { id: "unclosed", status: "completed", sessionFile });
   await app.done("Lead keeps working"); await app.event("session_stop");
   const child = (await show(parent)).children.find((c: any) => c.title === "Await unverified delegate");
   expect(child.status).toBe("open");
@@ -303,24 +306,30 @@ test("finished unclosed delegates remain open needs-review, with no parent proof
 });
 
 test("a delegate on a worker thread that runs a tool before its assignment reaches it is handed back, not rolled back", async () => {
-  // The lead's assignment write is held, so the worker's copy has no record yet when its delegate runs a tool. The worker's tool call waits a
-  // bounded time for the assignment before it runs, and its report reaches the lead only once the assignment has landed: no event marks the
-  // end of that wait, so the hold outlasts it. (A real delay: the worker's wait has no completion signal.) The race is between two threads and real Kata processes, which fake timers cannot order.
+  // The lead's assignment write is held, so the worker's copy has no record yet when its delegate runs a tool. The worker's tool call waits for the
+  // record, and its report reaches the lead only once the assignment has landed: the hold is lifted once the worker's delegate has started. The race is between two threads and real Kata processes, which fake timers cannot order.
   const sessionFile = `${scratch}/delegate-worker.jsonl`, id = "Worker.Delegate";
-  const channel = new BroadcastChannel("kata-plugin:omp-delegates:1");
+  const channel = new BroadcastChannel("kata-plugin:omp-delegates:1"), up = new BroadcastChannel("omp-worker-delegate:started");
   const { promise: reported, resolve: heard } = Promise.withResolvers<void>();
   channel.onmessage = event => { if (event.data?.kind === "ranTool" && event.data.id === id) heard(); };
-  const app = host({ before: async (args: string[]) => { if (args[0] === "meta" && args[3] === "omp.subagent_id") await Bun.sleep(1500); } });
+  const held = holdKata(args => touches(args, OMP_KEYS.subagent));
+  const app = host({ before: held.before });
   await app.event("session_start"); const parent = await app.init(["Worker delegated work", "Lead keeps working"]);
-  app.emit("task:subagent:lifecycle", { id, agent: "task", status: "started", sessionFile, description: "Worker delegated work" });
+  // Not awaited: the lead's handler settles only once the held assignment write has landed.
+  const emitted = app.emit("task:subagent:lifecycle", { id, agent: "task", status: "started", sessionFile, description: "Worker delegated work" });
+  const { promise: started, resolve: workerUp } = Promise.withResolvers<void>();
+  up.onmessage = event => { if (event.data === id) workerUp(); };
   const worker = new Worker(new URL("./omp-worker-delegate.ts", import.meta.url), { workerData: { binary, env, cwd, sessionFile, id, parentId: app.ctx.agent.id } } as any);
   const { promise: ran, resolve: toolRan } = Promise.withResolvers<unknown>();
   worker.addEventListener("message", toolRan, { once: true });
   try {
+    await started;
+    held.release();
     await reported;
     await ran;
-  } finally { worker.terminate(); channel.close(); }
-  app.emit("task:subagent:lifecycle", { id, status: "completed", sessionFile });
+    await emitted;
+  } finally { held.release(); worker.terminate(); channel.close(); up.close(); }
+  await app.emit("task:subagent:lifecycle", { id, status: "completed", sessionFile });
   await app.done("Lead keeps working"); await app.event("session_stop");
   const child = (await show(parent)).children.find((c: any) => c.title === "Worker delegated work");
   expect(child.status).toBe("open");
@@ -373,8 +382,7 @@ test("omp refuses a write or commit that names a ref of the plan, for the lead a
   expect(await app.event("tool_call", { toolName: "write", input: { path: `${link}/new/dir/x.ts`, content: `// ${ref}` } })).toMatchObject({ block: true });
   expect(await app.event("tool_call", { toolName: "write", input: { path: "~/kata-guard-notes.md", content: `// ${ref}` } })).toBeUndefined();
   process.env.KATA_REF_GUARD = "off";
-  try { expect(await write(app, `// tracked as ${ref}`)).toBeUndefined(); }
-  finally { delete process.env.KATA_REF_GUARD; }
+  expect(await write(app, `// tracked as ${ref}`)).toBeUndefined();
 });
 
 test("omp keeps the refs a shell claim named across /tree and qualifies a bare claimed id", async () => {
@@ -575,7 +583,7 @@ test("proven claims adopt in order and invalid refs never reach show", async () 
   const command = `kata claim ${refs[0]} && kata claim ${refs[1]}`;
   await exec("/bin/bash", ["-c", command.replaceAll("kata", `\"${binary}\"`)], { cwd, env });
   await app.event("tool_result", { toolName: "bash", input: { command }, isError: false });
-  await eventually(async () => app.entries.some(e => e.customType === "io.kata.omp.parent" && e.data?.parent === refs[0]), true);
+  await eventually(async () => app.entries.some(e => e.customType === parentEntry("omp") && e.data?.parent === refs[0]), true);
   await app.call({ op: "append", items: ["Under the first claim"] });
   expect((await show(first)).children.some((c: any) => c.title === "Under the first claim")).toBe(true);
   expect((await show(`v2test#${second}`)).children ?? []).toEqual([]);
@@ -588,7 +596,7 @@ test("worker guard receives projects learned by its lead from list output", asyn
   const app = host(); await app.event("session_start"); await app.init(["Worker project propagation", "Lead work"]);
   await app.event("tool_result", { toolName: "bash", input: { command: "kata list --all" }, content: [{ type: "text", text: "otherproject#d7x2" }] });
   const sessionFile = `${scratch}/r6-worker-${crypto.randomUUID()}.jsonl`, id = `r6-worker-${crypto.randomUUID()}`;
-  app.emit("task:subagent:lifecycle", { id, agent: "task", status: "started", sessionFile, description: "Worker project propagation" });
+  await app.emit("task:subagent:lifecycle", { id, agent: "task", status: "started", sessionFile, description: "Worker project propagation" });
   const worker = new Worker(new URL("./omp-worker-delegate.ts", import.meta.url), { workerData: { binary, env, cwd, sessionFile, id, parentId: app.ctx.agent.id, guardCommand: 'git commit -m "otherproject#z7x2"' } } as any);
   try {
     const answer = await new Promise<any>((resolve, reject) => { worker.addEventListener("message", event => resolve(event.data), { once: true }); worker.addEventListener("error", reject, { once: true }); });
@@ -618,11 +626,14 @@ test("omp spends no gh call on a task parked by hand: its list has no block, so 
   const child = (await show(parent)).children[0];
   const set = (key: string, value: string) => kata(["meta", "set", child.short_id, key, JSON.stringify(value), "--json-value", "--json"]);
   await set("todo.status", "blocked"); await set("work.attention", "needs-human"); await set("work.pr_url", "https://github.com/o/r/pull/9");
-  const asked: string[] = [];
-  const resumed = host({ sid: app.sid, entries: app.entries, before: (a: string[]) => a[0] === "pr" ? (asked.push(a[2]), { code: 0, stdout: '{"state":"MERGED"}', stderr: "", killed: false }) : undefined });
-  await resumed.event("session_start");
-  await resumed.call({ op: "view" });
-  await Bun.sleep(300);
+  const asked: string[] = [], entries = [...app.entries];
+  const core = ompCore({ entries, executable: binary, exec: async (file, args, opts) => {
+    if (file !== "gh") return run(args, opts.cwd, opts.timeout, undefined, opts.input);
+    asked.push(args[2]!);
+    return { code: 0, stdout: '{"state":"MERGED"}', stderr: "", killed: false };
+  } });
+  await core.session.start({ cwd, sessionManager: { getSessionId: () => app.sid, getBranch: () => entries } });
+  await core.tools.idle(2000);
   expect(asked).toEqual([]);
   expect((await show(parent)).children[0].status).toBe("open");
 });

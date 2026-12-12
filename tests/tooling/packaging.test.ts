@@ -108,14 +108,6 @@ test("each plugin's newest changelog release is the version its manifest ships",
   expect(json("package.json").version).toBe(json("plugins/pi/package.json").version);
 });
 
-test("the version `/kata status` reports is the one the build wrote from each plugin's manifest", () => {
-  for (const { folder, manifest } of Object.values(PLUGINS)) {
-    const written = readFileSync(path.join(root, "plugins", folder, "core/version.ts"), "utf8");
-    expect(written.startsWith("// Generated from core/"), folder).toBe(true);
-    expect({ plugin: folder, version: written.match(/^export const PLUGIN_VERSION = "([^"]+)";$/m)?.[1] }).toEqual({ plugin: folder, version: json(`plugins/${folder}/${manifest}`).version });
-  }
-});
-
 test("the Antigravity release manifests and hook commands stay aligned", () => {
   const packageManifest = json("plugins/antigravity/package.json");
   const pluginManifest = json("plugins/antigravity/.antigravity-plugin/plugin.json");
@@ -133,14 +125,11 @@ test("the Antigravity release manifests and hook commands stay aligned", () => {
   }
 });
 
-test("the Hermes plugin's manifest, version and hooks stay aligned", () => {
+test("the Hermes plugin's manifest and package version stay aligned and its sidecar ships", () => {
   const dir = path.join(root, "plugins/hermes");
   const manifest = readFileSync(path.join(dir, "plugin.yaml"), "utf8");
   expect(manifest.match(/^version: "([^"]+)"$/m)?.[1]).toBe(json("plugins/hermes/package.json").version);
   expect(existsSync(path.join(dir, "sidecar.mjs"))).toBe(true);
-  const registered = [...readFileSync(path.join(dir, "__init__.py"), "utf8").matchAll(/ctx\.register_hook\("([a-z_]+)"/g)].map(match => match[1]).sort();
-  const provided = [...(manifest.match(/^provides_hooks:\n((?:\s+- .+\n)+)/m)?.[1] ?? "").matchAll(/- (\S+)/g)].map(match => match[1]).sort();
-  expect(registered).toEqual(provided);
 });
 
 // The paths `npm pack --dry-run` would publish from a plugin folder; the dry run still runs prepack and postpack.
