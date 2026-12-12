@@ -6,6 +6,7 @@ import { backgroundOf } from "../../plugins/claude-code/src/host";
 import { quote } from "../../core/shell-lex";
 import { kataMcp } from "../support/mcp-fixture";
 import { slotAddress } from "../../core/inbox";
+import { PLUGIN_SETS } from "../../plugins/claude-code/core/wording";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -494,6 +495,8 @@ test("under auto mode the assignment's own command runs as written, and one that
 	});
 	const exact = refused.deny.split("exactly like this: ")[1];
 	expect(exact).toContain("KATA_AUTHOR='claude-builder'");
+	// The delegate types the pinned actor itself, against its assignment's "no --as or KATA_AUTHOR": the refusal says it is the plugin's.
+	expect(refused.deny).toContain(PLUGIN_SETS);
 	const ran = await sh(exact);
 	expect(ran.code, ran.stderr).toBe(0);
 	expect((await lastCommentOf(ref)).author).toBe("claude-builder");

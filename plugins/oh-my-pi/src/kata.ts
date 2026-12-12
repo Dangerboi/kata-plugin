@@ -4,7 +4,7 @@ import { createAsides } from "../core/asides";
 import { createKataCore } from "../core/kata-core";
 import { entrySession, isCoreEntry } from "../core/saved-state";
 import { NATIVE_TODO_COMMANDS } from "../core/todo-tool";
-import { itemRow, NATIVE_WORDING, TODO_WORDING } from "../core/wording";
+import { itemRow, NATIVE_WORDING, REWRITTEN_NOTE, TODO_WORDING } from "../core/wording";
 import { guardCall } from "./guard-call";
 import { execKata, nodePlatform, spawnDetached, spawnEvents } from "../core/node-host";
 import { exportTranscript, hostExec, listedSchema, startMain, toolResultOf } from "../core/pi-host";
@@ -369,12 +369,17 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	}
 
 	// Every delegate bash call goes through the delegate rewrite: omp keeps one shell per session, so an identity variable set without
-	// a Kata call in the command still reaches the Kata calls after it.
+	// a Kata call in the command still reaches the Kata calls after it. omp writes the rewrite into the delegate's own call, so the
+	// result of its first rewritten call (failed ones too) carries a note saying whose the additions are.
+	const rewrittenCalls = new Map<string, string>(), noted = new Set<string>();
 	async function delegateBash(event: any, ctx: any, agent: AgentView | undefined) {
 		if (kindOf(ctx) !== "sub" || typeof event.input?.command !== "string") return;
+		const id = agent?.id ?? ctx.agent.id;
 		try {
-			const command = await core.shell.route(ctx, event.input.command, { delegate: agent?.id ?? ctx.agent.id, lead: leadSession() });
-			return command === event.input.command ? undefined : { input: { ...event.input, command } };
+			const command = await core.shell.route(ctx, event.input.command, { delegate: id, lead: leadSession() });
+			if (command === event.input.command) return;
+			if (!noted.has(id)) rewrittenCalls.set(event.toolCallId, id);
+			return { input: { ...event.input, command } };
 		}
 		catch (error) { return { block: true, reason: String(error) }; }
 	}
@@ -447,8 +452,11 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			// A view takes no mirror pass or plan: it carries the owed one-time lines (a finding, an untracked delegate, a queued line) and uses them up.
 			kataText = await core.todo.view(viewed) || undefined;
 		}
+		const rewrittenBy = rewrittenCalls.get(event.toolCallId);
+		rewrittenCalls.delete(event.toolCallId);
+		const note = rewrittenBy !== undefined && !noted.has(rewrittenBy) ? (noted.add(rewrittenBy), [{ type: "text", text: REWRITTEN_NOTE }]) : [];
 		// Right after the list (the Kata lines, then the plan), before anything else the result carries.
-		const content = kataText || planText ? [...event.content, ...kataText ? [{ type: "text", text: kataText }] : [], ...planText ? [{ type: "text", text: planText }] : []] : event.content;
+		const content = kataText || planText || note.length ? [...event.content, ...kataText ? [{ type: "text", text: kataText }] : [], ...planText ? [{ type: "text", text: planText }] : [], ...note] : event.content;
 		// The main session gets its requests from the host (live aside, or tern-kata's own delivery), so only a delegate checks here.
 		if (main(ctx) || event.toolName === "task" || event.parentToolCallId) return content !== event.content ? { content } : undefined;
 		const notice = core.tools.inbox(ctx);

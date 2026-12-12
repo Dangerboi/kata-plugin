@@ -35,6 +35,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 #### Delegates
 
 - An issue a subagent of any host holds counts as held, so a plan task or ticket another host's subagent works is no longer offered to a delegate or closed over its head.
+- A subagent's first rewritten Kata command gets a note that the plugin sets `KATA_AUTHOR`, the transcript variables, `--teammate`, `--workspace` and `--project` as needed, so a subagent seeing them in its call no longer reports setting `KATA_AUTHOR` or making up a session id.
 
 - A ticket a subagent running on a worker thread marks done without being assigned it reaches the lead once, whether the two sides spell its ref short or qualified, and never as the subagent's own item.
 

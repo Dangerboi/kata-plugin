@@ -280,6 +280,12 @@ export function lookalikeLine(task: { ref: string; content: string }, alike: { r
 // The line of a native host's todo result whose mirror pass had not answered by the wait's end, for a list that adds a task.
 export const REFS_PENDING = "Kata: refs not assigned yet; they come with the next prompt.";
 
+// What the shell route adds to a delegate's Kata command. An agent that sees them in a call of its own (omp keeps the rewritten call in the
+// history; dsh and Claude Code's auto mode have it type the command itself) otherwise reads them as its own breach of "no --as or KATA_AUTHOR".
+const PLUGIN_ADDS = "The plugin sets KATA_AUTHOR, the KATA_*TRANSCRIPT* variables, --teammate, --workspace and --project on your Kata commands as needed";
+export const REWRITTEN_NOTE = `Kata: this command was rewritten before it ran. ${PLUGIN_ADDS}; you did not set those.`;
+export const PLUGIN_SETS = `${PLUGIN_ADDS}.`;
+
 // The lead's line when it, or one of its delegates, writes in a folder whose `.kata.toml` names another project than the plan's: once per project and plan.
 export const workFolderLine = (project: string, folder: string, planProject: string, w: ToolWording) =>
 	`Kata: this work is in ${project} (${folder}); the plan is in ${planProject}. To plan there, ${w.planIn(folder)}.`;

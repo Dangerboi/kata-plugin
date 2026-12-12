@@ -14,6 +14,7 @@ import { settingsOver } from "../support/core-settings";
 import { nodePlatform } from "../../plugins/dsh/core/node-host";
 import { LIMITS } from "../../plugins/dsh/core/limits";
 import { listOfCall } from "../../plugins/dsh/src/todo";
+import { PLUGIN_SETS } from "../../plugins/dsh/core/wording";
 
 const PROJECT = "dshtest";
 const AUTHOR = "dsh-builder";
@@ -373,6 +374,8 @@ test("a subagent's Kata command without its teammate is refused with the exact c
 	const command = `kata comment ${qref(task)} --body ${quote("progress")}`;
 	const refused = await host.callTool(childId!, "bash", { command, description: "comment" });
 	expect(refused.denied).toContain("Run Kata as your teammate, with this exact command instead:");
+	// The delegate types these itself, against its assignment's "no --as or KATA_AUTHOR": the refusal says they are the plugin's.
+	expect(refused.denied).toContain(PLUGIN_SETS);
 	const wanted = refused.denied!.split("\n").at(-1)!;
 	expect(wanted).toContain("--teammate");
 	expect((await host.callTool(childId!, "bash", { command: wanted, description: "comment" })).denied).toBeUndefined();

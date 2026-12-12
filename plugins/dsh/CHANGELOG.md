@@ -40,6 +40,7 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 #### Delegates
 
 - An issue a subagent of any host holds counts as held, so a plan task or ticket another host's subagent works is no longer offered to a delegate or closed over its head.
+- The refusal that gives a subagent the exact Kata command to run says that the plugin sets `KATA_AUTHOR`, the transcript variables, `--teammate`, `--workspace` and `--project` as needed, so a subagent no longer reports typing them as breaking its assignment's "no --as or KATA_AUTHOR".
 - A subagent the lead continues after a resume gets its Kata assignment again; before, its first step could run before the lead's delegate records were back, and it went on untracked.
 - A session's attention end on an issue with more than 1 MiB of comments (long delegate reports) now runs: the ownership check before it could not read the issue.
 
