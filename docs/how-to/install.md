@@ -19,7 +19,7 @@ Install Kata 0.24.0 or later, or 0.25.0 or later for Antigravity and for Hermes 
 | Claude Code | 2.1.334 | 2.1.337 | 0.24.0 | 0.26.0 | The mod API is early access: a later Claude Code release can need a plugin update. An older Claude Code may lack `session.load`, which the plugin hooks: 2.1.332 refuses to load it. |
 | Codex | 0.174.0 | 0.174.0 | 0.24.0 | 0.26.0 | Needs `[tools.update_plan] enabled = true` and trusted hooks ([Codex reference](../reference/codex.md)). |
 | dsh | 0.2.3-alpha.3 (the declared `engines.dsh` range `>=0.2.3-alpha.3 <0.3.0-0`; dsh checks it, see [dsh](#dsh)) | 0.2.3-alpha.4 | 0.24.0 | 0.26.0 | The DeepSeek Harness. Its plugin API is alpha, so the range stops below 0.3.0: a new minor can break the plugin API, and the range widens only after the plugin is retested on it. |
-| Antigravity | 1.5.23 | 1.5.25 | 0.25.0 | 0.26.0 | Kata 0.25.0 is the first whose hook starts session attention and supplies the contract on SessionStart. The tests feed hook payloads captured from agy 1.5.23; agy 1.5.25 was run live. |
+| Antigravity | 1.5.23 | 1.5.29 | 0.25.0 | 0.26.0 | Kata 0.25.0 is the first whose hook starts session attention and supplies the contract on SessionStart. The tests feed hook payloads captured from agy 1.5.23; agy 1.5.29 was run live. |
 | Hermes Agent | 1.0.2 | 1.0.2 | 0.24.0 | 0.26.0 | Session attention needs Kata 0.25.0, the first whose `hermes` harness writes it. Install in each profile; the sidecar needs Node 22 or later ([Hermes](#hermes)). |
 
 To check another host release, see the smoke tests in [development](../development.md).
@@ -253,7 +253,7 @@ The model's own `kata` commands need the daemon, and dsh's default `workspace-wr
 
 ## Antigravity
 
-Built for the hook payloads of Antigravity 1.5.23 and run live on 1.5.25 with Kata 0.26.0 (see [Compatibility](#compatibility)). It needs Kata 0.25.0 or later. Install the plugin from a checkout and install Kata's contract and attention hook:
+Built for the hook payloads of Antigravity 1.5.23 and run live on 1.5.29 with Kata 0.26.0 (see [Compatibility](#compatibility)). It needs Kata 0.25.0 or later. Install the plugin from a checkout and install Kata's contract and attention hook:
 
 ```sh
 agy plugin install /path/to/kata-plugin/plugins/antigravity

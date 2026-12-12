@@ -22,7 +22,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Contract
 
-- The record of which prompt sections the model already holds changed shape, so the first prompt after an update sends the contract, inbox and plan sections once more. A Workflow run restored from a session an older version saved may tell the model once more that its agents share an item through child issues.
+- The record of which prompt sections the model already holds is kept in a new shape, so the first prompt after an update sends the contract, inbox and plan sections once more. A Workflow run restored from a session an older version saved may tell the model once more that its agents share an item through child issues.
 
 #### Plans
 
@@ -48,7 +48,6 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 - An issue a subagent of any host holds counts as held, so a plan task or ticket another host's subagent works is no longer offered to an agent or closed over its head.
 - Under auto mode, the refusal that gives a subagent a Kata command to run again says that the plugin sets `KATA_AUTHOR`, the transcript variables, `--teammate`, `--workspace` and `--project` as needed, so a subagent no longer reports typing them as breaking its assignment's "no --as or KATA_AUTHOR".
 - An agent whose plan item the plugin made from its label is no longer offered the `todo` tool only to be refused when it calls it: the tool is hidden from it, as the other hosts do.
-
 - A plan parent holding long delegate reports no longer breaks every read of the plan: a Kata read whose output passes the 4 MiB Claude Code keeps of a command runs again in a way that keeps all of it.
 - A shell command that sets `KATA_DB`, `KATA_AUTH_TOKEN` or `KATA_DAEMON` for its own Kata call is no longer rewritten to the plan's project, as one that sets `KATA_HOME`, `KATA_SERVER` or `KATA_DSN` already was.
 

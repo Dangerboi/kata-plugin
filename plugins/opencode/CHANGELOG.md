@@ -16,6 +16,10 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 ### Changed
 
+#### Install and update
+
+- The plugin's entry is `src/kata.ts` and the TUI part `src/tui.ts`, no longer `kata.ts` and `tui.ts`. An npm install, or a local directory in `plugins`, needs no change: the package's `exports` points at the new paths.
+
 #### Plans
 
 - A `todowrite` list with a malformed item is refused with the schema's own words (`todos[0].status is required`), where it named the allowed statuses (`status must be one of ...`).
@@ -31,10 +35,6 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 ### Fixed
 
-#### Ref guard
-
-- A `write` or `edit` call is checked against the file OpenCode names in `filePath`. The guard read `path`, which OpenCode does not send, so every write was checked as if it went anywhere.
-
 #### Plans
 
 - The notice shown when Kata is unreachable and the plan stays local names `todowrite`, this host's own tool, where it said `todo`.
@@ -44,6 +44,11 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 - An issue a subagent of any host holds counts as held, so a plan task or ticket another host's subagent works is no longer offered to a delegate or closed over its head.
 - A subagent's shell and file-write calls that reach the lead's core (the write guard, the shell route) no longer count as the lead's own.
 - A shell command that sets `KATA_DB`, `KATA_AUTH_TOKEN` or `KATA_DAEMON` for its own Kata call is no longer rewritten to the plan's project, as one that sets `KATA_HOME`, `KATA_SERVER` or `KATA_DSN` already was.
+- A Kata call may print up to 256 MiB, where it was 64 MiB, so a plan parent whose delegate reports outgrow that is still read.
+
+#### Repository content
+
+- A `write` or `edit` call is checked against the file OpenCode names in `filePath`. The guard read `path`, which OpenCode does not send, so every write was checked as if it went anywhere.
 
 ## [2.8.0] - 2026-12-11
 

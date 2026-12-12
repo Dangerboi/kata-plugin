@@ -6,10 +6,6 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 
 ### Changed
 
-#### Settings
-
-- The `todoTool` and `subagentTool` options are gone: the plugin's wording and its parsing of the list name dsh's `todo_write` and `subagent`, so another name never worked. A profile that sets either now gets the unknown-key warning at start.
-
 #### Contract
 
 - The plan rules and the refusals spell the close-as-wontfix command one way (`kata close <ref> --wontfix --message '…'`), and the rules say there is no blocked status, as the other hosts' do.
@@ -22,12 +18,17 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 #### Delegates
 
 - A subagent's shell command that assigns `KATA_AUTHOR`, `KATA_TEAMMATE` or `KATA_INBOX_USER` is refused even when it runs no Kata command, as in the other hosts.
-- A session saved in the shapes older versions used is no longer converted, so a verdict or a subagent report such a version recorded may be told or posted once more after the update.
 - The `work.attention_msg` a subagent's hand-back leaves on its issue is cut at 400 characters, as the plugin's other attention messages are.
 
 #### Status
 
 - The line dsh shows at start when Kata cannot be run, is too old or does not answer is the wording the other hosts use, naming the `executable` option and `KATA_DSH_EXECUTABLE` and the fix. When Kata does not answer and its release is also too old, the line names the outage first, as the other hosts do.
+
+### Removed
+
+#### Settings
+
+- The `todoTool` and `subagentTool` options are gone: the plugin's wording and its parsing of the list name dsh's `todo_write` and `subagent`, so another name never worked. A profile that sets either now gets the unknown-key warning at start.
 
 ### Fixed
 
@@ -43,12 +44,12 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 - The refusal that gives a subagent the exact Kata command to run says that the plugin sets `KATA_AUTHOR`, the transcript variables, `--teammate`, `--workspace` and `--project` as needed, so a subagent no longer reports typing them as breaking its assignment's "no --as or KATA_AUTHOR".
 - A subagent the lead continues after a resume gets its Kata assignment again; before, its first step could run before the lead's delegate records were back, and it went on untracked.
 - A session's attention end on an issue with more than 1 MiB of comments (long delegate reports) now runs: the ownership check before it could not read the issue.
+- A shell command that sets `KATA_DB`, `KATA_AUTH_TOKEN` or `KATA_DAEMON` for its own Kata call is no longer rewritten to the plan's project, as one that sets `KATA_HOME`, `KATA_SERVER` or `KATA_DSN` already was.
 
 #### Inbox and attention
 
 - After a compaction, an unchanged inbox section is given to the model again on the next tool result that carries it, as the live inbox's delivered requests already were.
 - After a compaction, the requests the live inbox delivered before it are carried again in the inbox section, as on the other hosts; they stayed marked as told.
-- A shell command that sets `KATA_DB`, `KATA_AUTH_TOKEN` or `KATA_DAEMON` for its own Kata call is no longer rewritten to the plan's project, as one that sets `KATA_HOME`, `KATA_SERVER` or `KATA_DSN` already was.
 
 ## [0.2.0] - 2026-12-11
 

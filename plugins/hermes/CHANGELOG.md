@@ -10,17 +10,17 @@
 
 ### Changed
 
-- The plugin data folder no longer keeps every session: an ended session's file and routes are deleted once nothing has written them for 7 days, any session's after 30. A subagent's start appends its route to `routes.jsonl` instead of rewriting `routes.json`.
-
 #### Settings
 
 - A bare `kata` in the `terminal` commands is no longer rewritten to the configured executable, as in the other hosts: the setting names the Kata the plugin itself runs.
-- The shim asks the sidecar which tools it checks before they run, so the two lists always agree; the first tool call starts the sidecar when no prompt has started it yet.
+
+#### Contract
+
+- The first prompt after an update sends the contract, rules and plan once more: the record of what the model holds is kept in a new shape.
 
 #### Plans
 
 - A plan that becomes empty sends the lead one line saying so, once; before, the lead kept the last plan it was shown.
-
 - `completed` on the last open item that names a ticket is accepted while the ticket is open, as on oh-my-pi: the ticket stays open until the agent closes it once its work is reviewed and merged. It was refused until the ticket was closed.
 
 #### Delegates
@@ -31,10 +31,10 @@
 
 - A warning the core raises for the user is told to the lead once, and at most ten are kept, so one raised again at every event is no longer repeated; before, every one was queued.
 
-#### Development
+#### Saved state
 
+- The plugin data folder no longer keeps every session: an ended session's file and routes are deleted once nothing has written them for 7 days, any session's after 30. A subagent's start appends its route to `routes.jsonl` instead of rewriting `routes.json`.
 - A session file that cannot be parsed is moved aside (`<id>.json.corrupt-<time>`, removed after 30 days) and the session starts again; before, the sidecar logged it and overwrote the file.
-- The first prompt after an update sends the contract, rules and plan once more: the record of what the model holds changed shape.
 
 ### Fixed
 
@@ -48,14 +48,14 @@
 #### Delegates
 
 - An issue a subagent of any host holds counts as held, so a plan task or ticket another host's subagent works is no longer offered to a delegate or closed over its head.
-
 - A session's attention end on an issue with more than 1 MiB of comments (long delegate reports) now runs: the ownership check before it could not read the issue.
+- A Kata call may print up to 256 MiB, where it was 64 MiB, so a plan parent whose delegate reports outgrow that is still read.
+- A shell command that sets `KATA_DB`, `KATA_AUTH_TOKEN` or `KATA_DAEMON` for its own Kata call is no longer rewritten to the plan's project, as one that sets `KATA_HOME`, `KATA_SERVER` or `KATA_DSN` already was.
 - A subagent's `kata_create`, `kata_comment` or `kata_notify` on another server that only has Kata's tool names no longer gets a `teammate` added: a server is Kata's by the shape of the results it gave, as in the other hosts.
 
 #### Inbox and attention
 
 - The lead's own `kata inbox` in a `terminal` command reads the inbox address its session derived, as in the other hosts.
-- A shell command that sets `KATA_DB`, `KATA_AUTH_TOKEN` or `KATA_DAEMON` for its own Kata call is no longer rewritten to the plan's project, as one that sets `KATA_HOME`, `KATA_SERVER` or `KATA_DSN` already was.
 
 #### Status
 
@@ -79,3 +79,6 @@
 - `cron`, `gateway` or `kanban` set to false (or `KATA_HERMES_CRON`, `KATA_HERMES_GATEWAY`, `KATA_HERMES_KANBAN` set to `0`) leaves that kind of session and its subagents untracked; a kanban worker without `KATA_REF` keeps its own `todo_list` and subagents out of Kata.
 - `/kata`, `/kata inbox` and `/kata refresh` in the lead session; `/kata status` names where each setting, `tracking` and `node` included, came from.
 - When Node is missing or the sidecar keeps exiting, the lead's next prompt says why once, and `/kata` says it too.
+
+[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/hermes-v0.1.0...HEAD
+[0.1.0]: https://github.com/Dangerboi/kata-plugin/releases/tag/hermes-v0.1.0

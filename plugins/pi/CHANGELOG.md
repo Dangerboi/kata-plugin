@@ -6,15 +6,19 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 ### Added
 
-#### Todo
+#### Plans
 
 - `/todo ref <issue>` and `/todo workspace <folder>` set the plan's parent or project, as they do in omp; the completions list them.
 
 #### Status
 
-- `/kata refresh` reloads the session's plan from Kata, as it does in dsh and Hermes; the usage line and the completions list it.
+- `/kata refresh` reloads the session's plan from Kata, as it does in dsh and Hermes; the usage line and the completions list it, and a plan that could not be reloaded shows as a warning.
 
 ### Changed
+
+#### Install and update
+
+- **Breaking:** the extension's entry is `src/kata.ts`, so a run that names `…/plugins/pi/kata.ts`, as the 3.8.0 reference did, names `plugins/pi/src/kata.ts` instead. Naming the folder (`pi -ne -e …/plugins/pi`), an npm install and a git install need no change.
 
 #### Settings
 
@@ -37,11 +41,8 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 - An issue a subagent of any host holds counts as held, so a plan task or ticket another host's subagent works is no longer offered to a delegate or closed over its head.
 - A command that runs pi behind `timeout` (`timeout 60 pi -p ...`) now counts as a child launch, so the child binds to the lead's plan as one started with `env` or `nohup` already did.
+- In a pi-subagents child running in its lead's process, and in a background runner, a Kata call may print up to 256 MiB, where it was 64 MiB, so a plan parent whose delegate reports outgrow that is still read there.
 - A shell command that sets `KATA_DB`, `KATA_AUTH_TOKEN` or `KATA_DAEMON` for its own Kata call is no longer rewritten to the plan's project, as one that sets `KATA_HOME`, `KATA_SERVER` or `KATA_DSN` already was.
-
-#### Status
-
-- `/kata refresh` shows a warning, not an info notice, when the plan could not be reloaded.
 
 #### Inbox and attention
 

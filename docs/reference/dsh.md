@@ -59,6 +59,7 @@ A call is refused, with nothing changed, when the list disagrees with Kata. The 
 
 - An item sent `completed` whose task is still open: the refusal names the `kata close` command to run first.
 - A new item sent `completed`: send it `pending` first.
+- An item started that another session holds: the refusal names the task and its holder, before anything is written to Kata; take the task over first.
 - An open task missing from the list: the refusal says `The new list leaves out tasks that are still open in Kata` (or, for a task the session's list never held, `... but were never in your list`) and lists them with their refs. Keep them in the list, or close their issues as wontfix in the shell first (the refusal names the command), then send the whole list again.
 - A started item sent back as `pending`, and the other refusals of the shared list check (see [OpenCode](opencode.md#the-todowrite-tool)).
 

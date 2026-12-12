@@ -13,12 +13,11 @@
 #### Contract
 
 - `rules/AGENTS.md` and the `kata-run` skill are built from the plugin's own wording, so they say what the hook injects, and the close-as-wontfix command is spelled one way: `kata close <ref> --wontfix --message '…'`.
-- The record of what the model was given changed shape, so each conversation's first model invocation after an update injects the inbox, rules and plan once more.
+- The record of what the model was given is kept in a new shape, so each conversation's first model invocation after an update injects the inbox, rules and plan once more.
 
 #### Plans
 
 - A plan that becomes empty sends the lead one line saying so, once; before, the lead kept the last plan it was shown.
-
 - Ticking `[x]` the last open item that names a ticket is accepted while the ticket is open, as on oh-my-pi: the ticket stays open until you close it once its work is reviewed and merged. It was refused until the ticket was closed.
 
 #### Delegates
@@ -29,7 +28,7 @@
 
 - A warning the core raises for the user is told to the lead once, and at most ten are kept, so one raised again at every event is no longer repeated; before, every one was queued.
 
-#### Development
+#### Saved state
 
 - Files of conversations untouched for 30 days (and the root file of each child they started) are removed at a lead's SessionStart; the plugin never removed them before. The cross-process lock is the one Codex uses, which closes a race in which one event could remove another's lock.
 
@@ -43,19 +42,21 @@
 
 - The notice shown when Kata is unreachable and the plan stays local names `task.md`, this host's own tool, where it said `todo`.
 - The stop-reminder count starts again at the first model invocation after a turn that ended with no reminder owed. It was never reset, so after three reminders a conversation was never reminded again; agy sends no event for your prompt, so a turn's end is where the count restarts.
-
 - A stop reminder waits for the lead to make progress since the last one: a tool call agy runs this plugin's hooks for (file writes and edits, shell commands, subagent calls and messages; not file reads) or a prompt of yours. The lead no longer gets all three in a row for turns of text alone.
 
 #### Delegates
 
 - An issue a subagent of any host holds counts as held, so a plan task or ticket another host's subagent works is no longer offered to a delegate or closed over its head.
-
-- A conversation whose saved state cannot be parsed is moved aside (`<id>.json.corrupt-<time>`) and starts again, with a line on stderr. Every event of it was answered `ask` for good before.
+- A Kata call may print up to 256 MiB, where it was 64 MiB, so a plan parent whose delegate reports outgrow that is still read.
 - A shell command that sets `KATA_DB`, `KATA_AUTH_TOKEN` or `KATA_DAEMON` for its own Kata call is no longer rewritten to the plan's project, as one that sets `KATA_HOME`, `KATA_SERVER` or `KATA_DSN` already was.
 
 #### Status
 
 - The lead is told once, at its first event of a conversation (and again after it sat idle), when Kata cannot be run, is below the minimum version, or is unreachable. The missing-contract-hook line takes the wording the other hosts use, and a resumed conversation does not repeat a notice it already gave.
+
+#### Saved state
+
+- A conversation whose saved state cannot be parsed is moved aside (`<id>.json.corrupt-<time>`) and starts again, with a line on stderr. Every event of it was answered `ask` for good before.
 
 ## [0.3.0] - 2026-12-11
 
