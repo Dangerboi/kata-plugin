@@ -3,10 +3,11 @@ import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { createKataCore } from '../../core/kata-core';
 import { nodePlatform } from '../../core/node-host';
-import { eventually, memoryDelegateStore, until } from '../support/kata-fixture';
+import { memoryDelegateStore } from '../support/kata-fixture';
 import { assertIsolated } from '../support/isolation';
 import { testSettings } from '../support/core-settings';
 assertIsolated();
+const IDLE_MS = 5000;
 function setup(isMain: (ctx: any) => boolean = () => true, home?: string) {
  const cwd = mkdtempSync(path.join(process.env.KATA_TEST_ROOT!, 'learn-'));
  writeFileSync(path.join(cwd, '.kata.toml'), 'version = 1\n[project]\nname = "demo"\n');
@@ -70,7 +71,8 @@ test('a claim after cd resolves the ticket where the command ran', async () => {
  const h = setup(), repo = path.join(h.cwd, 'repo');
  mkdirSync(repo);
  await h.core.tools.result(h.ctx, { shell: { command: 'cd repo && kata claim q7x2' }, isError: false } as any);
- expect(await until(() => h.kataCalls.some(call => call.cwd === repo))).toBe(true);
+ await h.core.tools.idle(IDLE_MS);
+ expect(h.kataCalls.some(call => call.cwd === repo)).toBe(true);
  expect(h.kataCalls.some(call => call.cwd === h.cwd && call.args.includes('q7x2'))).toBe(false);
 });
 
@@ -78,7 +80,8 @@ test('a call whose folder a cd made unknown teaches no project and adopts no bar
  const h = setup();
  await h.core.tools.result(h.ctx, { shell: { command: 'cd - && kata claim demo#c7x2' }, isError: false } as any);
  await h.core.tools.result(h.ctx, { shell: { command: 'cd - && kata claim q7x2' }, isError: false } as any);
- await eventually(async () => (await h.core.session.view(h.ctx)).refs, ['demo#c7x2']);
+ await h.core.tools.idle(IDLE_MS);
+ expect((await h.core.session.view(h.ctx)).refs).toEqual(['demo#c7x2']);
  const sub = path.join(h.cwd, 'sub'); mkdirSync(sub); writeFileSync(path.join(sub, '.kata.toml'), 'version = 1\n[project]\nname = "inner"\n');
  await h.call('cd sub && cd - && kata comment q7x2 -m done');
  expect(await h.commit('inner#r7x2')).toBeUndefined();
@@ -213,24 +216,13 @@ test('a .git directory is measured from the deepest workspace root holding the f
  expect(await core.tools.refGuard(h.ctx, { changes: [{ file: path.join(deep, 'src/x.md'), text: 'see q7x2' }] })).toContain('q7x2');
 });
 
-test('a commit message is checked past a redirection and a dollar-dollar word', async () => {
+test('a commit message is checked past a redirection, a dollar-dollar word, a backslash-c word and a dollar-quoted message', async () => {
  const h = setup(); await h.call('kata comment q7x2');
- expect(await h.call(String.raw`echo $$'\' && git commit -m 'fix q7x2'`)).toContain('q7x2');
- expect(await h.call("git commit >log -m 'fix q7x2'")).toContain('q7x2');
- expect(await h.call("git commit >`echo l` -m 'fix q7x2'")).toContain('q7x2');
-});
-
-test('a commit message is checked after a lone backslash-c word and a dollar-quoted message', async () => {
- const h = setup(); await h.call('kata comment q7x2');
- expect(await h.call(String.raw`echo $'\c' && git commit -m 'fix q7x2'`)).toContain('q7x2');
- expect(await h.call(String.raw`echo $'\c\\' && git commit -m 'fix q7x2'`)).toContain('q7x2');
- expect(await h.call('git commit -m $"fix q7x2"')).toContain('q7x2');
-});
-
-test('a commit message is checked after a backslash-c with a backslash or a non-ASCII character', async () => {
- const h = setup(); await h.call('kata comment q7x2');
- expect(await h.call(String.raw`git commit -m $'\c\0fix q7x2'`)).toContain('q7x2');
- expect(await h.call("git commit -m $'\\cà fix q7x2'")).toContain('q7x2');
+ for (const command of [
+  String.raw`echo $$'\' && git commit -m 'fix q7x2'`, "git commit >log -m 'fix q7x2'", "git commit >`echo l` -m 'fix q7x2'",
+  String.raw`echo $'\c' && git commit -m 'fix q7x2'`, String.raw`echo $'\c\\' && git commit -m 'fix q7x2'`, 'git commit -m $"fix q7x2"',
+  String.raw`git commit -m $'\c\0fix q7x2'`, "git commit -m $'\\cà fix q7x2'",
+ ]) expect(await h.call(command), command).toContain('q7x2');
 });
 
 const mcpIssue = (ref: string, project = 'demo') => ({ qualified_ref: `${project}#${ref}`, ref, status: 'open' });

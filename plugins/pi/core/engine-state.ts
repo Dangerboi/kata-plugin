@@ -61,7 +61,7 @@ export type Memory = {
 	notices: Set<string>;
 	// The ref of the closed automatic parent the session started on and did not bind: the next work that creates a child issue starts a new one.
 	endedParent?: string;
-	// What todo results still owe the model about Kata (see `todoNotice`).
+	// What todo results still owe the model about Kata (see `todoNoticeLine`).
 	todoNotices: TodoNotice[];
 	// Refs whose unfinished close a result already told of: not told again, and not waited on, until the mirror closes them.
 	toldWaiting: Set<string>;

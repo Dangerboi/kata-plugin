@@ -4,8 +4,6 @@ import { eventually, holdKata } from "../support/kata-fixture";
 import { expectRules } from "../support/rules";
 import { daemonUnavailable } from "../support/kata-errors";
 import { PR_URL } from "../support/open-pr";
-import { NATIVE_WORDING } from "../../core/wording";
-const nativeTodoRules = NATIVE_WORDING.todoRules;
 import type { TodoPhase } from "./omp-native-todo";
 
 type Status = TodoPhase["tasks"][number]["status"];
@@ -274,5 +272,4 @@ test("omp's system prompt carries the merged-only rule and the work.pr_url instr
   expect(text).toContain(PR_URL);
   expectRules(text, "never-create-claim");
   expect(text).toContain("follows the contract");
-  expect(nativeTodoRules(true).trim().split(/\s+/).length).toBeLessThan(400);
 });

@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { eventually, holdNext } from "../support/kata-fixture";
+import { eventually, finishes, holdNext, shortened } from "../support/kata-fixture";
 import { writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { execKata } from "../../core/node-host";
@@ -138,25 +138,23 @@ test("a switch with a task close held back by Kata's limit releases the other ta
   lift();
 });
 
-test("a close of the leaving session that runs after omp stopped waiting for it still carries that session", async () => {
+test("a close of the leaving session that runs after omp stopped waiting for it still carries that session", shortened(LIMITS, "shutdownMs", 200, async () => {
   const slow = holdNext(args => args[0] === "show");
   const app = await start(slow.before);
   const left = app.sid;
   const parent = await leaveReport(app, "switch-scout-slow");
-  const limits = LIMITS as { shutdownMs: number }, waited = limits.shutdownMs;
-  limits.shutdownMs = 200;
   slow.arm();
+  const switching = app.switchSession("omp-switch-audit-slow");
   try {
-    const switching = app.switchSession("omp-switch-audit-slow");
     await slow.entered;
-    await Bun.sleep(600);
-    slow.release();
-    await switching;
-  } finally { limits.shutdownMs = waited; }
+    // No event marks the end of the shutdown wait: the held read must outlast it, so a real delay on its timer.
+    await Bun.sleep(LIMITS.shutdownMs + 400);
+  } finally { slow.release(); }
+  await switching;
   await settled(app);
   expect((await show(parent)).issue).toMatchObject({ status: "closed", closed_reason: "wontfix" });
   expect(closed.get(app)).toEqual([left]);
-});
+}));
 
 test("a resume of the session itself audits nothing", async () => {
   const app = await start();
@@ -178,13 +176,10 @@ test("a resume into the session's own earlier fork audits nothing", async () => 
   expect(closed.get(app)).toEqual([]);
 });
 
-test("a switch behind the session's queued work gives the audit up after the start wait and leaves the parent open", async () => {
+test("a switch behind the session's queued work gives the audit up after the start wait and leaves the parent open", shortened(LIMITS, "switchAuditStartMs", 300, async () => {
   const hold = holdNext();
   const app = await start(hold.before);
   const parent = await leaveReport(app, "switch-scout-giveup");
-  const limits = LIMITS as { switchAuditStartMs: number };
-  const waited = limits.switchAuditStartMs;
-  limits.switchAuditStartMs = 300;
   hold.arm();
   // A second subagent's report is being posted: its Kata calls hold the session's queue.
   await app.emit("task:subagent:lifecycle", { id: "switch-scout-giveup-2", agent: "scout", status: "started", description: "Survey the tests" });
@@ -192,14 +187,12 @@ test("a switch behind the session's queued work gives the audit up after the sta
   await app.emit("task:subagent:lifecycle", { id: "switch-scout-giveup-2", agent: "scout", status: "completed", description: "Survey the tests" });
   await hold.entered;
   try {
-    const began = performance.now();
-    await app.switchSession("omp-switch-audit-giveup");
-    expect(performance.now() - began).toBeLessThan(300 + 5000);
-  } finally { limits.switchAuditStartMs = waited; hold.release(); }
+    expect(await finishes(app.switchSession("omp-switch-audit-giveup"))).toBe(true);
+  } finally { hold.release(); }
   await settled(app);
   expect(await status(parent)).toBe("open");
   expect(closed.get(app)).toEqual([]);
-});
+}));
 
 test("a resume into a fork whose header names the session by id audits nothing", async () => {
   const app = await start();

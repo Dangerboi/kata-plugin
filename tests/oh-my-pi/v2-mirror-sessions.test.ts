@@ -1,16 +1,14 @@
 import { expect, test } from "bun:test";
-import { eventually, holdKata, holdNext, memoryDelegateStore, shortened } from "../support/kata-fixture";
+import { eventually, finishes, holdKata, holdNext, shortened } from "../support/kata-fixture";
 import { v2Fixture } from "./v2-fixture";
-import { clearTranscriptEnv, kataViews, mirrorFailures, ompHost, rawOmpHost as rawHost } from "./omp-host";
-import { createKataCore } from "../../core/kata-core";
+import { clearTranscriptEnv, mirrorFailures, ompHost, rawOmpHost as rawHost } from "./omp-host";
 import { snapshotEntry } from "../../core/saved-state";
-import { nodePlatform } from "../../core/node-host";
 import { LIMITS as OMP_LIMITS } from "../../plugins/oh-my-pi/core/limits";
-import { testSettings } from "../support/core-settings";
-import { NATIVE_WORDING } from "../../core/wording";
+import { sessionParentKeys } from "../../core/model";
+import { ompCore } from "../support/core-host";
 
 const quick = (body: () => Promise<void>) => shortened(OMP_LIMITS, "todoApplyMs", 4000, body);
-const { binary: kataBinary, scratch, cwd, run, show, issue, host, down, commentsOf, kata, unique } = v2Fixture();
+const { binary: kataBinary, scratch, cwd, run, show, children, childRef, labelsOf, issue, host, down, commentsOf, kata, unique } = v2Fixture();
 
 // Matches the first call of the third issue a test creates: a plan task whose title reads like an older one is created twice (Kata's look-alike check, then the retry), under one key.
 const thirdCreate = () => {
@@ -25,7 +23,6 @@ const thirdCreate = () => {
 // Every test names its own tasks: a title shared with another test would let the harness's title lookup find that test's plan.
 const names = () => { const id = unique(); return { parser: `Write parser ${id}`, docs: `Write docs ${id}`, tests: `Write tests ${id}` }; };
 
-const { children, childRef, labelsOf } = kataViews(show);
 const planParentOf = async (title: string): Promise<string> => {
   const found = (await kata(["list", "--all", "--status", "all", "--json"])).issues.find((i: any) => i.title === title && i.parent);
   if (!found) throw new Error(`No plan task "${title}"`);
@@ -73,15 +70,15 @@ test("an append that is a fork's first change returns only after the handoff of 
   const switching = app.switchSession(`${source}-fork`, { fork: true });
   await hold.entered;
   const release = app.holdReplace();
-  let released = false;
-  // A real delay on purpose: a call that does not wait in apply for the handoff returns before the hold is released.
-  const timer = setTimeout(() => { released = true; hold.release(); }, 300);
   try {
-    expect((await app.call({ op: "append", items: [testsTask] })).isError).toBeUndefined();
-    expect(released).toBe(true);
+    const appended = app.call({ op: "append", items: [testsTask] });
+    // A call that does not wait in apply for the handoff returns while the hold stands.
+    expect(await finishes(appended, 300)).toBe(false);
+    hold.release();
+    expect((await appended).isError).toBeUndefined();
     expect(await holder(parser)).toBe(`${source}-fork`);
   } finally {
-    clearTimeout(timer); hold.release(); release();
+    hold.release(); release();
     await switching;
   }
   await app.settled();
@@ -242,13 +239,11 @@ test("a session's newest list still lands when another session's list is mirrore
   const hold = holdNext(args => args[0] === "claim");
   const entries: any[] = [];
   const ctxOf = (id: string) => ({ cwd, sessionManager: { getSessionId: () => id, getBranch: () => entries } });
-  const core = createKataCore({ platform: nodePlatform, appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
-    exec: async (_file, args, opts) => await hold.before(args, opts) ?? run(args, opts.cwd, opts.timeout, undefined, opts.input), delegateStore: memoryDelegateStore() },
-    { settings: testSettings(kataBinary), mirror: true, autoStart: false, wording: NATIVE_WORDING });
+  const core = ompCore({ entries, executable: kataBinary, exec: async (_file, args, opts) => await hold.before(args, opts) ?? run(args, opts.cwd, opts.timeout, undefined, opts.input) });
   const list = (inProgress?: string) => [{ name: "Tasks", tasks: [parserTask, docsTask].map(content => ({ content, status: content === inProgress ? "in_progress" as const : "pending" as const })) }];
   const a = ctxOf(sessionA), b = ctxOf(sessionB);
   await core.todo.mirror(a, list());
-  const parent = (await kata(["list", "--status", "all", "--meta", `omp.session_id=${sessionA}`, "--json"])).issues[0].qualified_id;
+  const parent = (await kata(["list", "--status", "all", "--meta", `${sessionParentKeys("omp").session}=${sessionA}`, "--json"])).issues[0].qualified_id;
   hold.arm();
   const slow = core.todo.mirror(a, list(parserTask));
   await hold.entered;
@@ -613,9 +608,7 @@ test("omp's list notice carries a queued lead notice once, and never another ses
   const sessionA = `v2-notice-a-${unique()}`, sessionB = `v2-notice-b-${unique()}`;
   const entries: any[] = [];
   const ctxOf = (id: string) => ({ cwd, sessionManager: { getSessionId: () => id, getBranch: () => entries } });
-  const core = createKataCore({ platform: nodePlatform, appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
-    exec: async (_file, args, opts) => run(args, opts.cwd, opts.timeout, undefined, opts.input), delegateStore: memoryDelegateStore() },
-    { settings: testSettings(kataBinary), mirror: true, autoStart: false, wording: NATIVE_WORDING });
+  const core = ompCore({ entries, executable: kataBinary, exec: async (_file, args, opts) => run(args, opts.cwd, opts.timeout, undefined, opts.input) });
   const phases = [{ name: "Tasks", tasks: [parserTask, docsTask].map(content => ({ content, status: "pending" as const })) }];
   const a = ctxOf(sessionA), b = ctxOf(sessionB);
   await core.todo.mirror(a, phases);

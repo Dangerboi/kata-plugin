@@ -393,9 +393,9 @@ export const MARK: Record<Status, string> = { pending: "[ ]", in_progress: "[/]"
 // The plan view lists an item as '<content> (<ticket or ref>)'; a name copied from it names that item.
 // A ticket item's text already starts with its ticket's ref, so the suffix would print it twice.
 export const withRef = (task: Task) => `${task.content} (${task.ticket ?? task.ref})`;
-export const startsWithRef = (task: Task) => task.content.startsWith(task.ticket ?? task.ref);
+const startsWithRef = (task: Task) => task.content.startsWith(task.ticket ?? task.ref);
 export const listedName = (task: Task) => startsWithRef(task) ? task.content : withRef(task);
-export const whyDropped = (change: Change) => change.message || change.reason || "no longer needed";
+const whyDropped = (change: Change) => change.message || change.reason || "no longer needed";
 // The comment a ticket gets when its item leaves the plan: a drop never closes a ticket.
 export const leftPlan = (verb: "Dropped" | "Removed", task: Task, change: Change) => `${verb} from the todo plan: "${task.content}". Reason: ${whyDropped(change)}. The ticket stays open.`;
 export const delegatedMessage = (kind: "task" | "ticket", ref: string, wording: ToolWording) => `Kata ${kind} ${ref} is delegated. Its subagent must manage and close it. ${wording.refresh}`;

@@ -12,14 +12,14 @@ import { digest, isSessionAddress } from "./model";
 import { messageOf, type CoreEnvName, type Platform } from "./platform";
 import { projectOf } from "./refs";
 import { quoteIfNeeded } from "./shell-lex";
-import { LEAD_RECIPIENT } from "./session-ledger";
+import { LEAD_RECIPIENT, type Ledger } from "./session-ledger";
 import type { SessionView } from "./session-status";
 import { inboxPollMs } from "./settings";
 import { contractSourceMissingNotice, contractStubLine, contractUnreadNotice, derivedInboxLine, INBOX_EMPTY, personalInboxNotice, tagged } from "./wording";
 
 // What one session's prompt reads from Kata, kept between turns. A core serves the lead and every delegate running in its
 // process, so each has its own: the lead's by session id ("" when the host gives none), a delegate's by delegate id.
-type PromptReads = { cwd: string; contract?: string; contractError?: string; contractWarned?: boolean; contractSource?: string; missingSourceWarned?: boolean; inbox?: string; address?: string; pending?: Promise<void>; inboxPending?: Promise<void>; inboxNext?: Promise<void>; personInbox?: boolean; delivered?: string; polledAt?: number };
+type PromptReads = { cwd: string; recipient: string; contract?: string; contractError?: string; contractWarned?: boolean; contractSource?: string; missingSourceWarned?: boolean; inbox?: string; address?: string; pending?: Promise<void>; inboxPending?: Promise<void>; inboxNext?: Promise<void>; personInbox?: boolean };
 // Where the inbox address comes from: KATA_INBOX_USER unset, a person's own inbox (a bare actor: requests written for them, read by
 // kata inbox and tern-kata's Attention Page, never instructions for this session), or a session inbox (`<actor>/<teammate>`).
 type InboxMode = { kind: "unset" } | { kind: "personal"; user: string } | { kind: "session"; user: string; derived?: true };
@@ -33,7 +33,7 @@ export interface Turn {
 	address(): string | undefined;
 }
 // What a prompt carries of the inbox and the contract (see `PromptSections`).
-export type InboxSections = { contract?: string; contractStub?: true; inbox?: string; inboxTold?: true };
+type InboxSections = { contract?: string; contractStub?: true; inbox?: string; inboxTold?: true };
 
 // The inbox as the engine uses it: what a prompt and a tool result read of it, the address of the session, and the live follower's life around a session's start.
 export interface SessionInbox {
@@ -60,9 +60,8 @@ export interface SessionInbox {
 	rejoin(ctx: HostContext): void;
 	// The follower reads the scope the plan's project gives: a plan bound after the stream started restarts it.
 	rescope(): Promise<void>;
-	// The model no longer holds what it was told of the inbox: the follower's delivered requests are told again, and with a `recipient` (the lead's, or a delegate's id) so is
-	// the section its polled reads delivered.
-	forgetTold(recipient?: string): void;
+	// The model no longer holds what it was told of the inbox: the follower's delivered requests are told again. What its polled reads delivered is the ledger's (`ledger.forget`).
+	forgetTold(): void;
 	// A delegate's reads and inbox slots go when its own session ends.
 	forgetDelegate(id: string): void;
 	// The live follower stops, and every delivery it still waits for is dropped.
@@ -105,10 +104,17 @@ interface SessionInboxEngine {
 	home(dir: string): string;
 	executable: string;
 	signals: InboxSignals;
+	// What each recipient was last given of the inbox and when it was last polled; the core's clock dates the polls.
+	ledger: Ledger;
+	now(): number;
 	askKata(job: Job, cwd: string): Promise<Asked>;
 	// Reads Kata's replies to the lead's delegates once: a live read when the follower saw one of them.
 	pollVerdicts(options: { live: boolean; force: boolean }): unknown;
 }
+
+// The argv of the event stream a live follower reads: the executable, then the stream and the inbox's scope (`workspace`: the stream is limited to `cwd`'s workspace), resuming after `cursor`.
+export const followerArgv = (executable: string, cwd: string, scope: { args: string[]; workspace: boolean }, cursor?: number): string[] =>
+	[executable, "events", "--tail", "--json", ...scope.workspace ? ["--workspace", cwd] : [], ...scope.args, ...(cursor ? ["--last-event-id", String(cursor)] : [])];
 
 export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 	// A leading `~/` is expanded here: omp's stored setting reaches no shell. A relative value stays relative, for Kata to resolve against the folder.
@@ -135,14 +141,14 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 
 	// The address the plugin derived for the current main session when KATA_INBOX_USER is unset (see `deriveInbox`).
 	let derived: { sid: string; address: string } | undefined;
-	// The session id Kata answered a derive's `whoami` for (and whether one is in flight): `warm` asks until Kata answers, once at a time; `session.start` and `branch` may ask again.
 	// The id of the session `session.start` is binding, set synchronously, until its bind has run: `currentId()` still names the old one while the bind waits in the queue.
 	let starting: string | undefined;
+	// `deriveTried`: the session id Kata answered a derive's `whoami` for; `deriveBusy`: the one a derive is in flight for (`warm` asks until Kata answers, once at a time; `session.start` and `branch` may ask again).
+	// `derivePending`: that derive's run; `deriveBackoff`: a retry pause after an unanswered one.
 	let deriveTried: string | undefined, deriveBusy: string | undefined, derivePending: Promise<void> | undefined, deriveBackoff = false;
 	// Why the last answered derive made no address (the source Kata named the actor from), for /kata status.
 	let deriveWhy: { sid: string; source: string } | undefined;
-	// `forSid`: the session whose address is wanted (default: the one bound); a session being started names itself, since the bind comes later.
-	// The derived address, when it applies to `forSid` (default: the bound session): it needs its host switch still on (a setting turned off takes it away at the next reload) and no `KATA_INBOX_USER`.
+	// The derived address, when it applies to `forSid` (the session whose address is wanted, default the bound one; a session being started names itself, since the bind comes later): it needs its host switch still on (a setting turned off takes it away at the next reload) and no `KATA_INBOX_USER`.
 	const derivedFor = (forSid = currentId()): string | undefined => derived && derived.sid === forSid && e.sessionInbox() && !setting("KATA_INBOX_USER") ? derived.address : undefined;
 	const inboxMode = (forSid = currentId()): InboxMode => {
 		const user = setting("KATA_INBOX_USER");
@@ -191,7 +197,7 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 		let entry = reads.get(key);
 		// A delegate's entry follows its folder: the assignment may name another than the one its first call used.
 		if (!entry || (agent && entry.cwd !== folder)) {
-			reads.set(key, entry = { cwd: folder });
+			reads.set(key, entry = { cwd: folder, recipient: agent ? agent.id : LEAD_RECIPIENT });
 		}
 		return { cwd, entry, agent };
 	}
@@ -277,7 +283,7 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 		const inbox = main(ctx) && liveInbox !== undefined ? liveInbox : entry.inbox;
 		if (showsInbox && wantsInbox) out.inbox = inboxEligible ? inbox : "";
 		if (main(ctx) && follower && liveRequests && liveRequests.told > 0) out.inboxTold = true;
-		if (out.inbox) entry.delivered = out.inbox;
+		if (out.inbox) e.ledger.inbox(entry.recipient).delivered = out.inbox;
 		return out;
 	}
 
@@ -328,7 +334,7 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 	// no trusted request removes the section. `ref` picks the actor's project; `addressFor` names the inbox from that actor.
 	function readInbox(entry: PromptReads, job: Job, cwd: string, ref: string | undefined, addressFor: (actor: string) => string): Promise<void> {
 		const read = (): Promise<void> => {
-			entry.polledAt = performance.now();
+			e.ledger.polled(entry.recipient);
 			const running: Promise<void> = (async () => {
 				const { mine, address, requests } = await readInboxRequests(job, cwd, who => entry.address = addressFor(who), ref);
 				await Promise.all(replyLookups(requests, mine, LIMITS.replyLookups, replyStore.get).map(r => replyStore.load(r.ref, r.re, showFor(job, cwd))));
@@ -397,7 +403,7 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 				const known = await knownScope(job, cwd), { args, workspace } = known ?? { args: [], workspace: true };
 				// A scope guessed while Kata is down is not what the stream follows: the next change of a known one restarts it.
 				at.scope = known ? scopeKey(known) : undefined;
-				return live.spawn([e.executable, "events", "--tail", "--json", ...workspace ? ["--workspace", cwd] : [], ...args, ...(cursor ? ["--last-event-id", String(cursor)] : [])], cwd);
+				return live.spawn(followerArgv(e.executable, cwd, { args, workspace }, cursor), cwd);
 			},
 			deliver: (text, done) => deliverLive(live, text, done),
 			line: text => {
@@ -444,26 +450,25 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 		const { entry, agent } = readsOf(ctx);
 		const inbox = entry.inbox ?? "";
 		let notice: string | undefined;
-		if (inbox !== (entry.delivered ?? "")) {
-			entry.delivered = inbox;
+		const marks = e.ledger.inbox(entry.recipient);
+		if (inbox !== (marks.delivered ?? "")) {
+			marks.delivered = inbox;
 			notice = tagged("inbox", inbox || INBOX_EMPTY);
 		}
-		const now = performance.now(), polled = entry.polledAt;
+		const now = e.now(), polled = marks.polledAt;
 		const due = polled === undefined || (agent && signals.following ? signals.due.has(agent.id) || now - polled >= LIMITS.followedInboxPollMs : now - polled >= inboxIntervalMs());
 		if (!entry.inboxPending && due) { if (agent) signals.due.delete(agent.id); void warm(ctx, { contract: false }); }
 		return notice;
 	}
-
-	// A delegate's own session inbox is read apart from the lead's: its recipient is its agent id.
-	const readsFor = (recipient: string) => recipient === LEAD_RECIPIENT ? leadReads.get(leadKey(currentId())) : delegateReads.get(recipient);
 
 	return {
 		warm, sections, toolNotice, inboxIntervalMs, sessionAddress, derivedFor,
 		delivered(ctx, inbox) {
 			if (!main(ctx) && !e.delegateAgent(ctx)) return undefined;
 			const { entry } = readsOf(ctx);
-			if (inbox !== undefined) entry.delivered = inbox;
-			return entry.delivered;
+			const marks = e.ledger.inbox(entry.recipient);
+			if (inbox !== undefined) marks.delivered = inbox;
+			return marks.delivered;
 		},
 		ready: () => derivePending ? bounded(derivePending, LIMITS.whoamiMs + LIMITS.boundMs).then(() => undefined) : Promise.resolve(),
 		begin(ctx, id, { prefetch, bind }) {
@@ -483,11 +488,7 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 		get starting() { return starting; },
 		rejoin(ctx) { reconcileFollower(ctx); deriveThenReconcile(ctx); },
 		rescope: rescopeFollower,
-		forgetTold(recipient) {
-			follower?.forgetTold();
-			const reads = recipient === undefined ? undefined : readsFor(recipient);
-			if (reads) reads.delivered = undefined;
-		},
+		forgetTold() { follower?.forgetTold(); },
 		forgetDelegate(id) { delegateReads.delete(id); signals.keys.delete(id); signals.due.delete(id); },
 		stop: stopFollower,
 		deliver(text, report) {

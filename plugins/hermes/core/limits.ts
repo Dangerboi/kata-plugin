@@ -4,9 +4,22 @@
 const OMP_HANDLER_BUDGET_MS = 30_000;
 const DELEGATE_PROMPT_MS = 3000;
 const REF_GUARD_MS = 2000;
+// The hosts that run a process per event (file sessions): how long a hook plans to run, short of the host's own timeout so it saves its state first.
+const FILE_HOOK_MS = { antigravity: 20_000, codex: 8_000, codexEnd: 2_500 };
+// What a hook still does after its budget ends (settling, the last save) before its process is gone.
+const FILE_HOOK_SETTLE_MS = 10_000;
 
 export const LIMITS = {
 	boundMs: 250,
+	fileHookAntigravityMs: FILE_HOOK_MS.antigravity,
+	fileHookCodexMs: FILE_HOOK_MS.codex,
+	fileHookCodexEndMs: FILE_HOOK_MS.codexEnd,
+	// A lock older than the longest hook plus its settling belongs to a process that is gone (a reused process id, or one this user may not signal).
+	fileLockMaxAgeMs: Math.max(...Object.values(FILE_HOOK_MS)) + FILE_HOOK_SETTLE_MS,
+	// How long a hook waits for its session's first binding to its plan before it carries on without the plan.
+	fileStartWaitAntigravityMs: 2_000,
+	fileStartWaitCodexMs: 1_500,
+	fileStartWaitHermesMs: 2_000,
 	// omp stops waiting for the shutdown handler after 2 s whatever this says (docs/explanation/limits.md, Shutdown budget); pi
 	// waits for it with no limit of its own.
 	shutdownMs: 10_000,

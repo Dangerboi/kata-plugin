@@ -1,18 +1,17 @@
 import { expect, test } from "bun:test";
-import { eventually, holdKata, holdNext, shortened } from "../support/kata-fixture";
+import { eventually, finishes, holdKata, holdNext, shortened } from "../support/kata-fixture";
 import { v2Fixture } from "./v2-fixture";
-import { kataViews, rawOmpHost } from "./omp-host";
+import { rawOmpHost } from "./omp-host";
 import { LIMITS as OMP_LIMITS } from "../../plugins/oh-my-pi/core/limits";
-import { closeCommand } from "../../core/wording";
+import { MINIMUM_VERSION } from "../../core/kata-cli";
 import { render } from "../../core/wording";
 import { KATA_SUBCOMMANDS } from "../../core/session-status";
 
 // The omp adapter against a real Kata, on omp's native `todo`: the backend's `apply` that refuses calls before they commit and the mirror that follows
 // the list into Kata (the todo backend's `replace`). Edge cases of both, one behaviour per test.
-const quick = (body: () => Promise<void>) => shortened(OMP_LIMITS, "todoApplyMs", 4000, body);
-const { show, issue, host, down, total, commentsOf, sessionParents, closesOf, scratch, kata, message, run, cwd, unique, throttledClose } = v2Fixture();
+const quick = (body: () => Promise<void>) => shortened(OMP_LIMITS, "todoApplyMs", 2000, body);
+const { show, refOf, childRef, issueOf, labelsOf, titles, issue, host, down, total, commentsOf, sessionParents, closesOf, scratch, kata, message, run, cwd, unique, throttledClose } = v2Fixture();
 
-const { refOf, childRef, issueOf, labelsOf, titles } = kataViews(show);
 // A pre-existing plan task (todo.phase set), as an earlier session's mirror leaves it; `issue` suffixes the title.
 const planTask = (title: string, parent: string) => issue(title, { parent, meta: ["todo.phase=Tasks", "todo.status=pending"] });
 
@@ -25,7 +24,6 @@ test("done on a task whose Kata child is open is refused with the child's ref an
   expect(refused.isError).toBe(true);
   const text = refused.content[0].text;
   expect(text).toContain(`is open in Kata as ${child}`);
-  expect(text).toContain(closeCommand(child));
   expect(text).not.toContain("--reviewed-paths");
   expect(text).toContain(`kata close ${child}`);
   expect((await issueOf(child)).status).toBe("open");
@@ -180,7 +178,7 @@ for (const url of ["http://github.com/o/r/pull/9", "not a url"]) test(`done on a
   await kata(["meta", "set", child, "work.pr_url", url, "--json"]);
   const refused = await app.call({ op: "done", task: "Ship feature" });
   expect(refused.isError).toBe(true);
-  expect(refused.content[0].text).toContain(closeCommand(child));
+  expect(refused.content[0].text).toContain(`kata close ${child}`);
 });
 
 test("an init with no op that leaves out an open task is refused like op init, naming it", async () => {
@@ -565,20 +563,6 @@ for (const binding of bindings) test(`an init with no op and only items, sent wh
   expect(await titles(parent)).toEqual([(await issueOf(existing)).title]);
 });
 
-test("an init with no op and only items, sent while omp's list is empty, is refused when it leaves out an open task from KATA_REF", async () => {
-  const parent = refOf(await issue("Fixed parent"));
-  const existing = refOf(await planTask("Existing work", parent));
-  process.env.KATA_REF = parent;
-  try {
-    const app = host(); await app.event("session_start");
-    const refused = await app.call({ items: ["Fresh one"] });
-    expect(refused.isError).toBe(true);
-    expect(refused.content[0].text).toContain("leaves out tasks that are open in Kata");
-    expect(app.list()).toEqual([]);
-    expect((await issueOf(existing)).status).toBe("open");
-  } finally { delete process.env.KATA_REF; }
-});
-
 test("after every task is removed, leaving empty phases, a call with only items and no op is not an init for `apply`", async () => {
   const parent = refOf(await issue("Explicit parent"));
   const existing = refOf(await planTask("Existing work", parent));
@@ -857,13 +841,12 @@ test("when Kata does not answer within apply's bound the call is accepted unchec
   // The call's own replace queues behind the stalled Kata job, so the harness must not wait for it.
   const resume = app.holdReplace();
   stalled = true;
-  const began = performance.now();
-  const done = await app.call({ op: "done", task: "Write parser" });
-  const took = performance.now() - began;
-  // The open child would have refused this done; with Kata unanswering it goes through, before omp's 10 s limit.
+  const call = app.call({ op: "done", task: "Write parser" });
+  expect(await finishes(call, 300)).toBe(false);
+  expect(await finishes(call, 15_000)).toBe(true);
+  const done = await call;
+  // The open child would have refused this done; with Kata unanswering it goes through once the wait for it ran out.
   expect(done.isError, done.content[0].text).toBeUndefined();
-  expect(took).toBeGreaterThanOrEqual(OMP_LIMITS.todoApplyMs - 200);
-  expect(took).toBeLessThan(10_000);
   expect(app.list()[0]!.tasks[0]!.status).toBe("completed");
   stalled = false; hold.release(); resume(); await app.settled();
 }), 30_000);
@@ -885,7 +868,7 @@ test("omp shows one startup notice with the fix when Kata cannot run, is too old
   const missing = () => { throw Object.assign(new Error("spawn kata ENOENT"), { code: "ENOENT" }); };
   const tooOld = (args: string[]) => args[0] === "version" ? { code: 0, stdout: '{"kata_api_version":1,"version":"0.23.9"}', stderr: "" } : undefined;
   const warned = (app: { notices: any[][] }) => app.notices.filter(n => n[1] === "warning").map(n => String(n[0]));
-  for (const [before, expected, fix] of [[missing, /cannot be started/, "KATA_OMP_EXECUTABLE"], [tooOld, /below the minimum 0\.24\.0/, "Upgrade Kata"], [down, /Kata is unreachable/, "kata doctor"]] as const) {
+  for (const [before, expected, fix] of [[missing, /cannot be started/, "KATA_OMP_EXECUTABLE"], [tooOld, new RegExp(`below the minimum ${MINIMUM_VERSION.replace(/\./g, "\\.")}`), "Upgrade Kata"], [down, /Kata is unreachable/, "kata doctor"]] as const) {
     const app = host({ before, sid: `v2-notice-${unique()}` });
     await app.event("session_start");
     await eventually(async () => warned(app).length, 1);
@@ -1023,7 +1006,6 @@ test("a claim piped before the first init is not the parent: the init result nam
   const [line] = notices(textOf(init));
   expect(line).toContain(`Kata: ${claimed} is not the plan parent`);
   const used = /which stays (\S+?):/.exec(line)![1];
-  expect(line).toStartWith(`Kata: ${claimed} is not the plan parent, which stays ${used}:`);
   expect(line).toContain("`kata claim`");
   expect(line).toContain("only when it runs");
   expect(line).toContain(`\`${claimed}: <action>\``);

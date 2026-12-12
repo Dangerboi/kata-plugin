@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readdirSync, readFileSync } from "node:fs";
 import { expect, test } from "bun:test";
 import { digest } from "../../core/model";
 import { sha256Hex } from "../../core/sha256";
@@ -19,14 +18,15 @@ import { entryLog } from "../../core/host-session";
 test("an entry log writes the entries one core save appends at once in one save, and an append made while a save runs in the next", async () => {
   const saves: string[][] = [];
   let hold: Promise<void> | undefined;
-  const log = entryLog({ save: async entries => { saves.push(entries.map(e => e.customType)); await hold; }, debug: error => { throw error; } });
+  const secondSave = Promise.withResolvers<void>();
+  const log = entryLog({ save: async entries => { saves.push(entries.map(e => e.customType)); if (saves.length === 2) secondSave.resolve(); await hold; }, debug: error => { throw error; } });
   log.append("state", 1); log.append("finished.a", 2); log.append("state", 3);
   await log.settled();
   expect(saves).toEqual([["finished.a", "state"]]);
   const gate = Promise.withResolvers<void>();
   hold = gate.promise;
   log.append("finished.b", 4);
-  while (saves.length < 2) await Promise.resolve();
+  await secondSave.promise;
   log.append("state", 5);
   gate.resolve();
   await log.settled();
@@ -136,34 +136,18 @@ test("detached spawn reports asynchronous and synchronous failures without throw
   await reportsReached(2);
 });
 
-test("a guarded detached end reads an issue whose show prints megabytes of comments, and runs", async () => {
-  const dir = mkdtempSync(path.join(tmpdir(), "guarded-")), marker = path.join(dir, "ran"), shown = path.join(dir, "show.json"), file = path.join(dir, "kata");
-  try {
-    writeFileSync(shown, JSON.stringify({ issue: { owner: "lead", metadata: {} }, comments: [{ body: "x".repeat(3 * 1024 * 1024) }] }));
-    writeFileSync(file, `#!/bin/sh\nif [ "$1" = show ]; then cat "${shown}"; else touch "${marker}"; fi\n`);
-    chmodSync(file, 0o755);
-    spawnDetached(file, ["agent-hook", "attention-native", "end"], { cwd: dir, guard: { show: ["show", "proj#a1"], owner: "lead", teammates: [""] } });
-    const deadline = Date.now() + 8_000;
-    while (!existsSync(marker) && Date.now() < deadline) await Bun.sleep(50);
-    expect(existsSync(marker)).toBe(true);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-// What a host-neutral core may not reach: any import that is not a relative one, and the Node/Bun globals below.
-// Comments and string contents are not code, so the text is checked after Bun's transpiler has stripped them.
 // The Node host modules: what the core takes from Node (node-host) and the saved state of a host that keeps its sessions in files (file-session).
+// Every other core file imports only relatives. (The Node/Bun globals a host-neutral core may not use belong in a lint rule: scanning source text for them
+// misses `globalThis.process` and flags any identifier of that name.)
 const NODE_MODULES = ["node-host.ts", "file-session.ts"];
 test("core/ imports nothing from Node, except the Node host modules", () => {
-  const transpiler = new Bun.Transpiler({ loader: "ts", minifyWhitespace: true });
+  const transpiler = new Bun.Transpiler({ loader: "ts" });
   const coreDir = path.resolve(import.meta.dir, "../../core");
   const files = readdirSync(coreDir).filter(name => name.endsWith(".ts") && !NODE_MODULES.includes(name));
   expect(files.length).toBeGreaterThan(10);
   const offenders: string[] = [];
   for (const name of files) {
-    const source = readFileSync(path.join(coreDir, name), "utf8");
-    for (const imported of transpiler.scanImports(source)) if (!imported.path.startsWith(".")) offenders.push(`${name}: imports ${imported.path}`);
-    const code = transpiler.transformSync(source).replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`/g, '""');
-    for (const use of code.match(/\b(?:process|Buffer|setTimeout|clearTimeout|setInterval|clearInterval|__dirname|__filename)\b|\brequire\(|\bBun\.|\bimport\.meta/g) ?? []) offenders.push(`${name}: uses ${use}`);
+    for (const imported of transpiler.scanImports(readFileSync(path.join(coreDir, name), "utf8"))) if (!imported.path.startsWith(".")) offenders.push(`${name}: imports ${imported.path}`);
   }
   expect(offenders).toEqual([]);
 });

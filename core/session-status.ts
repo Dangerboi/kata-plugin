@@ -24,6 +24,8 @@ export type SessionView = {
 	settings: { executable: string; executableSetting: string; refGuard: boolean; liveInbox: boolean; debug: boolean; contractSource?: string; sources?: Partial<Record<string, string>>; warnings?: readonly string[] };
 	// What Kata's own hook reports, read only when the plugin leaves the contract (or the inbox) to it; `hookHarness` names the harness asked.
 	hook?: AgentHook; hookHarness?: string;
+	// Why Kata cannot serve the session, when it cannot (see `startupProblemOf`).
+	problem?: StartupProblem;
 	// Who writes session attention, when the host asked: this plugin, or what Kata's own hook read says.
 	attention?: "plugin" | AgentHook;
 	// Kata's hook writes attention for the host's ref (`KATA_REF`) and the plugin for every other ref.
@@ -103,6 +105,13 @@ export type StartupProblem =
 	| { kind: Outage; detail: string }
 	| { kind: "below" | "unproven"; version?: string }
 	| { kind: "hook"; hook: AgentHook; harness: string };
+// The one reading of a view's Kata facts as a startup problem: a Kata that cannot run first, then a version below the minimum or not a release, then any other outage.
+export function startupProblemOf(outage: { kind?: Outage; detail: string }, kata: SessionView["versions"]["kata"]): StartupProblem | undefined {
+	if (outage.kind === "notRun") return { kind: "notRun", detail: outage.detail };
+	if (kata?.meets === false) return { kind: "below", version: kata.version };
+	if (kata && kata.meets === undefined && kata.version !== undefined) return { kind: "unproven", version: kata.version };
+	return outage.kind ? { kind: outage.kind, detail: outage.detail } : undefined;
+}
 export const STATUS_POINTER = "/kata status for more.";
 const hookNotice = ({ hook, harness }: Extract<StartupProblem, { kind: "hook" }>) => {
 	const fix = hookFix(hook, harness) ?? `run kata agent-hook install ${harness}`;

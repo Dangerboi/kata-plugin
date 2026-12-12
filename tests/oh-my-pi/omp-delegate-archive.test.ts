@@ -90,7 +90,7 @@ test("an omp lead's session carries its plan parent and a delegate's session its
   await app.emit("task:subagent:lifecycle", { id, agent: "task", status: "started", sessionFile: file, description: "Implement the label widget" });
   await app.call({ op: "view" });
   const task = (await show(parent)).children.find((c: any) => c.title === "Implement the label widget");
-  await new Promise(resolve => setTimeout(resolve, 150));
+  await app.bound();
   expect(av.labels).toHaveLength(1);
   const child = ompHost({ cwd, sid: `sub-${unique()}`, sessionFile: file, agent: { kind: "sub", id, parentId: app.ctx.agent.id }, run: kataRun, agentsview: av });
   apps.push(child);

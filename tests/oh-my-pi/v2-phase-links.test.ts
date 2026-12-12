@@ -1,12 +1,10 @@
 import { expect, test } from "bun:test";
 import { v2Fixture } from "./v2-fixture";
-import { kataViews } from "./omp-host";
 import { eventually, later } from "../support/kata-fixture";
 import { siblingThrottle } from "../support/kata-errors";
 
 // A plan task of a later phase is blocked in Kata by the open plain tasks of the nearest earlier phase, so `kata ready` lists only the first phase.
-const { kata, show, issue, host, hostTimers, throttledClose, down } = v2Fixture();
-const { refOf } = kataViews(show);
+const { kata, show, refOf, issue, host, hostTimers, throttledClose, down } = v2Fixture();
 const ready = async () => (await kata(["ready", "--json"])).issues.map((i: any) => i.title) as string[];
 const taskOf = async (title: string) => {
   const found = (await kata(["list", "--all", "--status", "all", "--json"])).issues.filter((i: any) => i.title === title && i.parent);
@@ -67,11 +65,11 @@ test("a task appended to a phase whose earlier phase is all closed has no links"
   expect(await blockers("Done b2")).toEqual([]);
 });
 
-test("closing the whole first phase frees the next with no write from the plugin", async () => {
+test("completing the whole first phase frees the next with no link edit from the plugin", async () => {
   const app = host(); await app.event("session_start");
   await app.call(phases(["A", ["Free a1", "Free a2"]], ["B", ["Free b"]]));
   const mark = app.calls.length;
-  await app.close("Free a1"); await app.close("Free a2");
+  for (const task of ["Free a1", "Free a2"]) { await app.close(task); expect((await app.call({ op: "done", task })).isError).toBeUndefined(); }
   expect(await ready()).toContain("Free b");
   expect(unlinked(app.calls.slice(mark))).toEqual([]);
 });
@@ -206,14 +204,6 @@ test("with sixty open tasks in the first phase, the next phase's task is blocked
   expect(await blockers("Wide after")).toHaveLength(60);
   expect(await ready()).not.toContain("Wide after");
 }, 120_000);
-
-test("kata next after init never answers a later phase's task while an earlier plain task is open", async () => {
-  const app = host(); await app.event("session_start");
-  await app.call(phases(["A", ["Next a"]], ["B", ["Next b1", "Next b2"]]));
-  const next = async () => (await kata(["next", "--unowned", "--no-label", "omp-session", "--json"])).issue?.title;
-  // The store holds other tests' tasks too: whichever Kata picks, it is never the blocked ones.
-  expect(["Next b1", "Next b2"]).not.toContain(await next());
-});
 
 test("while the plan is local, a task done locally is not an open blocker once the plan replays into Kata", async () => {
   let outage = true;

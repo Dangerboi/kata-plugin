@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { Database } from "bun:sqlite";
-import { copyFileSync, existsSync, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { KATA_STORE_ENV } from "../../core/platform";
@@ -15,6 +15,19 @@ export function assertIsolated(env: NodeJS.ProcessEnv = process.env) {
   const resolvedHome = existsSync(home) ? realpathSync(home) : path.join(realpathSync(path.dirname(home)), path.basename(home));
   const tmp = realpathSync(os.tmpdir());
   if (!resolvedRoot.startsWith(tmp + path.sep) || !resolvedHome.startsWith(resolvedRoot + path.sep) || !existsSync(path.join(resolvedRoot, ROOT_MARKER)) || resolvedHome === path.join(os.homedir(), ".kata")) throw new Error("KATA_HOME is not inside the marked throwaway test root.");
+}
+
+/** What every test process starts with besides the scrubbed variables, set by the runner and again before each test of `realKata`: no test reaches an `agentsview`, real or recorded, unless it turns labels on with its own stand-in. */
+export const TEST_DEFAULTS: Readonly<Record<string, string>> = { KATA_AGENTSVIEW_LABELS: "off" };
+
+/**
+ * A user home of its own: `dir` made, and the variables Kata and the hosts find user-scope files through (HOME, the XDG
+ * directories, pi's agent directory), all pointing under it. Merge the result into an environment, or into `process.env`
+ * for a process-level read. The runner and every fixture that needs a home of its own build it here.
+ */
+export function throwawayHome(dir: string): { HOME: string; XDG_CONFIG_HOME: string; XDG_DATA_HOME: string; XDG_STATE_HOME: string; XDG_CACHE_HOME: string; PI_CODING_AGENT_DIR: string } {
+  mkdirSync(dir, { recursive: true });
+  return { HOME: dir, XDG_CONFIG_HOME: path.join(dir, "config"), XDG_DATA_HOME: path.join(dir, "data"), XDG_STATE_HOME: path.join(dir, "state"), XDG_CACHE_HOME: path.join(dir, "cache"), PI_CODING_AGENT_DIR: path.join(dir, "pi") };
 }
 
 // The actors and projects the test files name literally (isolation.test.ts scans them for it, so a new one cannot be

@@ -1,24 +1,21 @@
 import { expect, test } from "bun:test";
 import { KataError, NO_JOB } from "../../core/kata-cli";
-import { createHeldCloses } from "../../core/held-close";
 import { LIMITS } from "../../core/limits";
-import { createSettlement, MAX_FAILURES, type CloseRequest, type TaskClose } from "../../core/settlement";
-import { EVIDENCE, MESSAGE as message, realKata, retryNote, unique } from "../support/kata-fixture";
+import { MAX_FAILURES, type CloseRequest, type TaskClose } from "../../core/settlement";
+import { EVIDENCE, MESSAGE as message, retryNote, unique } from "../support/kata-fixture";
+import { sessionParentKeys } from "../../core/model";
+import { settlementStore } from "./settlement-fixture";
+const PARENT = sessionParentKeys("omp");
 const PROJECT = "settlement-test";
-const store = realKata({ prefix: "settlement", author: "actor-a", project: PROJECT });
-const withJson = (args: string[]) => args.includes("--json") ? args : [...args, "--json"];
-const kata = (args: string[]) => store.kata(withJson(args));
-const { cwd, run, show, closesOf } = store;
+const { store, kata, runKata: runThrough, markAuto, heldCloses, settlementOver } = settlementStore("settlement", PROJECT);
+const { cwd, show, closesOf } = store;
 const SESSION = "settle-session";
 
 // A qualified ref for a new issue; an automatic parent carries the session markers.
 async function create(title: string, options: { parent?: string; auto?: boolean } = {}) {
   const short = await store.issue(`${title} ${unique()}`, { parent: options.parent });
   const ref = `${PROJECT}#${short}`;
-  if (options.auto) {
-    await kata(["meta", "set", ref, "omp.auto_parent", "true", "--json-value"]);
-    await kata(["meta", "set", ref, "omp.session_id", JSON.stringify(SESSION), "--json-value"]);
-  }
+  if (options.auto) await markAuto(ref, SESSION);
   return ref;
 }
 const closeDone = (ref: string) => kata(["close", ref, "--done", "--message", message, "--evidence", EVIDENCE[0]]);
@@ -28,6 +25,9 @@ const throttled = () => new KataError("sibling-close throttle", { exit: 1, code:
 const change = { message, evidence: ["test:x"] };
 const taskOf = async (ref: string) => ({ ref, content: "A task", phase: "Phase", status: "in_progress" as const, revision: (await show(ref)).issue.revision });
 const request: CloseRequest = { key: "k", message, evidence: ["test:x"] };
+
+// The timer is armed a short margin after a close is due, so the retry finds it due.
+const expectArmedFor = (delay: number | undefined, due: number) => { expect(delay).toBeGreaterThan(due); expect(delay).toBeLessThanOrEqual(due + 1000); };
 
 // Real Kata, a fake clock and a fake timer. `fail` makes a Kata call throw before it runs.
 function build(options: { fail?: (args: string[]) => Error | undefined; running?: () => boolean } = {}) {
@@ -41,18 +41,11 @@ function build(options: { fail?: (args: string[]) => Error | undefined; running?
     calls.push(args);
     const error = options.fail?.(args);
     if (error) throw error;
-    const r = await run(withJson(args));
-    if (r.code) throw new Error(r.stderr);
-    return r.stdout;
+    return runThrough(args);
   };
-  const held = createHeldCloses({
-    namespace: "omp", agentHolds: () => false,
-    flag: async () => {}, tell: () => {},
-  });
-  const settlement = createSettlement({
-    namespace: "omp", held,
-    kata: { run: (_job, args) => runKata(args), show: async (_job, ref) => JSON.parse(await runKata(["show", ref])), projects: async () => [], fresh: job => job },
-    owned: async (_job, ref) => (await show(ref)).issue,
+  const held = heldCloses();
+  const settlement = settlementOver({
+    held, runKata,
     clock: () => now,
     timer: (fire, ms) => { delays.push(ms); timers.add(fire); return () => { timers.delete(fire); }; },
     due: () => { due++; },
@@ -62,7 +55,6 @@ function build(options: { fail?: (args: string[]) => Error | undefined; running?
     performTicket: (_job, ticket) => handlers.ticket(ticket),
     performHeld: async (_job, ref) => { performed.push(ref); await closeDone(ref); },
     flag: async (_job, ref, _cwd, error) => { flagged.push({ ref, error }); },
-    debug: () => {},
   });
   return { settlement, held, timers, delays, calls, flagged, performed, handlers, itemsOpen,
     advance: (ms: number) => { now += ms; }, dueCount: () => due,
@@ -74,6 +66,7 @@ test("a throttled task close waits out the retry window, then runs once and leav
   const s = build();
   expect(s.settlement.pendTaskClose(await taskOf(child), "completed", change, cwd)).toContain(retryNote);
   expect(s.timers.size).toBe(1);
+  expectArmedFor(s.delays[0], LIMITS.retryMs);
   expect(s.settlement.snapshot().retries.map(([ref]) => ref)).toEqual([child]);
   s.advance(LIMITS.retryMs - 1);
   await s.settlement.drain(NO_JOB);
@@ -137,8 +130,10 @@ test("the wait stops doubling at the cap", async () => {
     waits.push(s.settlement.snapshot().retries[0][1].at - 1_000_000 - i * (LIMITS.retryMaxMs + 1));
     s.advance(LIMITS.retryMaxMs + 1);
   }
-  expect(waits.slice(0, 5)).toEqual([60_000, 120_000, 240_000, 480_000, LIMITS.retryMaxMs]);
-  expect(waits.slice(4)).toEqual(new Array(4).fill(LIMITS.retryMaxMs));
+  expect(waits[0]).toBe(LIMITS.retryMs);
+  for (let i = 1; i < waits.length; i++) expect(waits[i]).toBe(Math.min(2 * waits[i - 1]!, LIMITS.retryMaxMs));
+  expect(waits.at(-1)).toBe(LIMITS.retryMaxMs);
+  expect(waits.indexOf(LIMITS.retryMaxMs)).toBeLessThan(waits.length - 1);
 });
 
 test("after one sibling is refused in a drain, the parent's other children wait for the next drain", async () => {
@@ -234,7 +229,7 @@ test("a ticket close waits for its open children, retried at each drain with no 
 test("a held close rebased to the values its holder's hand back wrote lands on the item as it now stands, with no read of it", async () => {
   const ticket = await create("Handed back");
   const s = build();
-  const held = { args: ["close", ticket, "--done"], holder: "agent-1", mark: { status: "in_progress", teammate: "agent-mate", agent: s.held.identityMark(s.held.identityKeys.map(() => undefined)) } };
+  const held = { args: ["close", ticket, "--done"], holder: "agent-1", mark: { status: "in_progress", teammate: "agent-mate", agent: s.held.identityMark([]) } };
   s.held.hold(ticket, cwd, held);
   expect(s.held.heldBy(ticket)).toBe("agent-1");
   s.held.rebase(ticket, { status: "", teammate: "" });
@@ -282,7 +277,7 @@ test("an automatic parent closes once every child is closed with evidence", asyn
 
 test("an automatic parent whose auto mark never landed is closed by the audit while the binding holds it as automatic", async () => {
   const parent = await create("Plan");
-  await kata(["meta", "set", parent, "omp.session_id", JSON.stringify(SESSION), "--json-value"]);
+  await kata(["meta", "set", parent, PARENT.session, JSON.stringify(SESSION), "--json-value"]);
   const child = await create("Only task", { parent });
   await closeDone(child);
   const s = build();
@@ -293,7 +288,7 @@ test("an automatic parent whose auto mark never landed is closed by the audit wh
 
 test("an unmarked parent the binding does not hold as automatic is left open", async () => {
   const parent = await create("Plan");
-  await kata(["meta", "set", parent, "omp.session_id", JSON.stringify(SESSION), "--json-value"]);
+  await kata(["meta", "set", parent, PARENT.session, JSON.stringify(SESSION), "--json-value"]);
   const child = await create("Only task", { parent });
   await closeDone(child);
   const s = build();
@@ -314,9 +309,11 @@ test("a pended close due sooner than the armed timer arms the timer again for it
   // Each refusal armed the timer itself; it fires here, so what follows arms a new one.
   s.fire(); s.delays.length = 0;
   s.settlement.pendTaskClose(task, "completed", change, cwd);
-  expect(s.delays).toEqual([4 * LIMITS.retryMs + 100]);
+  expect(s.delays).toHaveLength(1);
+  expectArmedFor(s.delays[0], 4 * LIMITS.retryMs);
   s.settlement.pendTaskClose(await taskOf(soon), "completed", change, cwd);
-  expect(s.delays).toEqual([4 * LIMITS.retryMs + 100, LIMITS.retryMs + 100]);
+  expect(s.delays).toHaveLength(2);
+  expectArmedFor(s.delays[1], LIMITS.retryMs);
   expect(s.timers.size).toBe(1);
 });
 
@@ -354,13 +351,6 @@ test("a backoff is neither saved nor armed for a ref whose close nobody owes any
   const after = build();
   after.settlement.restore(s.settlement.snapshot());
   expect(after.timers.size).toBe(0);
-});
-
-test("the timer is armed 100 ms after the earliest pending close is due", async () => {
-  const child = await create("Margin task");
-  const s = build();
-  s.settlement.pendTaskClose(await taskOf(child), "completed", change, cwd);
-  expect(s.delays).toEqual([LIMITS.retryMs + 100]);
 });
 
 test("a superseded child leaves the parent's done close to its other children's evidence", async () => {

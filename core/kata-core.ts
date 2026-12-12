@@ -263,7 +263,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	const { knownRefs, workspaceProject, callFolder, shellInvocation, failedResult, mcpCalls, learn, refGuard } = learning;
 	const box = createSessionInbox({ state, currentId: () => currentId, currentCtx: () => currentCtx, platform, kata, debug, setting, main, serial, bounded, uiOf, probe, actor, whoami, wentDown, tellLead,
 		assignment: ctx => delegates.assignment(ctx), delegateAgent: ctx => delegates.agentOf(ctx), sessionInbox: () => options.sessionInbox?.(), get liveInbox() { return host.liveInbox; }, home, executable: options.executable,
-		signals, askKata, pollVerdicts: poll => verdicts.poll(poll) });
+		signals, ledger, now, askKata, pollVerdicts: poll => verdicts.poll(poll) });
 	const verdicts = createLeadVerdicts({ now, intervalMs: () => box.inboxIntervalMs(), kata, debug, currentId: () => currentId, memory: () => mem, workingDir: () => workingDir(), actor, delegates: late, leadTeammate: ownTeammate,
 		tell: (key, line, on) => tellLead(key, line, undefined, { keep: true, on }), setTimer: (fire, ms) => platform.setTimer(fire, ms), clearTimer: handle => platform.clearTimer(handle),
 		deliverLive: (text, report) => box.deliver(text, report) });
@@ -2488,7 +2488,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			// A move within the session may leave the messages a live request was delivered in behind.
 			tree: ctx => { box.forgetTold(); return rebind(ctx); },
 			// `recipient`'s ledger (default: the session's own) sends its sections again, and so does the inbox section its polled reads delivered.
-			forgetTold(recipient = LEAD_RECIPIENT) { box.forgetTold(recipient); ledger.forget(recipient); },
+			forgetTold(recipient = LEAD_RECIPIENT) { box.forgetTold(); ledger.forget(recipient); },
 			// Shared with the delegates' cores.
 			ledger,
 			input() { ledger.input(); },
@@ -2496,7 +2496,10 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			async inboxDue(ctx, recipient = LEAD_RECIPIENT) {
 				const marks = ledger.inbox(recipient);
 				if (marks.polledAt !== undefined && now() - marks.polledAt < box.inboxIntervalMs()) return { text: "", mark: () => undefined };
+				// The read marks what the prompt would carry; only `mark`, once the host delivered it, may.
+				const { delivered, polledAt } = marks;
 				const { sections } = await this.beforePrompt(ctx, { contract: false });
+				marks.delivered = delivered; marks.polledAt = polledAt;
 				const inbox = sections.inbox;
 				if (inbox === undefined || inbox === (marks.delivered ?? "")) return { text: "", mark: () => ledger.polled(recipient) };
 				return { text: inbox || INBOX_EMPTY, mark: () => ledger.polled(recipient, inbox) };

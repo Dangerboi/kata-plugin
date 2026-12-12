@@ -21,8 +21,7 @@ export async function loadPluginSettings(cwd: string, debug: (error: unknown) =>
 		return value && typeof value === "object" && !Array.isArray(value) ? value as StoredSettings : {};
 	} catch (error) { debug(error); return {}; }
 }
-/** omp's settings: the options omp stored for this plugin, copied once (a function is asked at each read, so a reload replaces them), and the live environment. */
-export function resolveSettings(stored: StoredSettings | (() => StoredSettings), env: Record<string, string | undefined> = process.env) {
-	const options = typeof stored === "function" ? stored : (copy => () => copy)({ ...stored });
-	return hostSettings(NAMESPACE, { get options() { return options(); }, variable: name => env[name] });
+/** omp's settings: the options omp stored for this plugin (asked at each read, so a reload replaces them), and the live environment. */
+export function resolveSettings(stored: () => StoredSettings, env: Record<string, string | undefined> = process.env) {
+	return hostSettings(NAMESPACE, { get options() { return stored(); }, variable: name => env[name] });
 }

@@ -2,7 +2,6 @@
 // omp loads a separate copy on worker threads, so the records stay on the main thread; a worker's copy asks it over the channel (omp's event bus does not cross threads) and keeps the answer in its own map.
 
 import { BroadcastChannel, isMainThread, threadId } from "node:worker_threads";
-import { NO_JOB } from "../core/kata-cli";
 import { describe, type StoredDelegate } from "../core/delegate-record";
 import { LIMITS } from "../core/limits";
 import type { Known } from "../core/ref-learning";
@@ -101,8 +100,8 @@ async function answerWorker(message: Wire) {
 		for (const ticket of message.doneTickets) lead?.noteLeftTicket(message.id, ticket.ref, ticket.content);
 		return;
 	}
-	if (message.kind === "ranTool") await lead?.used(message.id, NO_JOB);
-	else await lead?.retryAssignment(message.id, NO_JOB, { wake: false });
+	if (message.kind === "ranTool") await lead?.used(message.id);
+	else await lead?.retryAssignment(message.id, { wake: false });
 	if (message.kind === "nextUse") channel.postMessage({ kind: "record", req: message.req, record: recordsBySession.get(message.key) } satisfies Wire);
 }
 
@@ -127,7 +126,7 @@ export function joinBus(debug: (error: unknown) => void) {
 export function nextUse(key: string, id: string): Promise<void> | undefined {
 	if (isMainThread) {
 		const record = recordsBySession.get(key);
-		return record?.id === id ? leads.get(describe(record).leadSessionId)?.retryAssignment(id, NO_JOB, { wake: false }) : undefined;
+		return record?.id === id ? leads.get(describe(record).leadSessionId)?.retryAssignment(id, { wake: false }) : undefined;
 	}
 	const req = `${threadId}:${++requestCount}`;
 	const answered = new Promise<void>(resolve => {
@@ -150,7 +149,7 @@ export const awaitAnswer = async (key: string): Promise<void> => { await latestQ
 
 export function ranTool(record: StoredDelegate) {
 	const { leadSessionId, sessionId } = describe(record);
-	if (isMainThread) void leads.get(leadSessionId)?.used(record.id, NO_JOB);
+	if (isMainThread) void leads.get(leadSessionId)?.used(record.id);
 	else channel.postMessage({ kind: "ranTool", key: sessionId, id: record.id } satisfies Wire);
 }
 

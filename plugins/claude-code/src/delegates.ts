@@ -3,13 +3,11 @@ import { NO_JOB } from "../core/kata-cli";
 import { spawnText } from "../core/delegates";
 import { describe, type DelegateOutcome, type StoredDelegate } from "../core/delegate-record";
 import { LIMITS } from "../core/limits";
-import { archiveId } from "../core/settings";
 import { PROMPT_SECTIONS, tagged } from "../core/wording";
 import { contextOf, TODO_TOOL_NAME, waitFor, type Deferred, type Entered, type Runtime } from "./context";
 import type { Session } from "./host";
 import { enter, runtime } from "./lead";
 import { runChanged, runRewritten } from "./shell";
-import { NAMESPACE } from "./settings";
 
 // A record is made before the agent exists, because its assignment goes in the prompt; its `sessionId` becomes the engine's agent id once the spawn returns it.
 
@@ -66,7 +64,7 @@ async function assignmentNote($: EngineInterface, rt: Runtime, session: Session,
 	}).join("\n\n") || undefined;
 }
 
-const reported = (rt: Runtime, id: string, report: string) => rt.core.delegates.apply({ type: "reported", id, text: report, turn: true }, NO_JOB);
+const reported = (rt: Runtime, id: string, report: string) => rt.core.delegates.apply({ type: "reported", id, text: report, turn: true });
 
 async function abandon($: EngineInterface, rt: Runtime, id: string, ms = EVENT_MS) {
 	rt.core.delegates.release(id);
@@ -75,7 +73,7 @@ async function abandon($: EngineInterface, rt: Runtime, id: string, ms = EVENT_M
 
 // The delegate ran a tool: the core records its first, and a use after the run ended (or while its assignment failed) retries the assignment, which only this host does.
 function used($: EngineInterface, rt: Runtime, id: string) {
-	return waitFor($, rt, rt.core.delegates.retryAssignment(id, NO_JOB), EVENT_MS);
+	return waitFor($, rt, rt.core.delegates.retryAssignment(id), EVENT_MS);
 }
 
 // What an Agent call carries to its result, by call id: the spawn event lacks the call's `isolation`, and the untracked-spawn line is made after the engine accepted the spawn.
@@ -93,7 +91,7 @@ export const onAgentCall: Hook<"tool.call"> = async ($, e, next) => {
 		if (!told || !done || done.deny !== undefined || done.isError) return done;
 		const rt = runtime();
 		const out = { ...done, context: [...(done.context ?? []), told.line] };
-		if (rt) await waitFor($, rt, rt.core.delegates.toldAtSpawn(told.id, NO_JOB), ENGINE_MS);
+		if (rt) await waitFor($, rt, rt.core.delegates.toldAtSpawn(told.id), ENGINE_MS);
 		return out;
 	} finally {
 		isolations.delete(e.tool_use_id);
@@ -147,7 +145,7 @@ async function resumed($: EngineInterface, { rt, ctx }: Entered, e: Spawn, agent
 	await waitFor(
 		$,
 		rt,
-		rt.core.delegates.start({ id: known.id, sessionId: agentId, leadSessionId: ctx.held.id, text: e.prompt, untracked: true, name: view.name, archiveId: e.isTeammate ? undefined : archiveId(NAMESPACE, agentId) }, NO_JOB),
+		rt.core.delegates.start({ id: known.id, sessionId: agentId, leadSessionId: ctx.held.id, text: e.prompt, untracked: true, name: view.name, ...e.isTeammate ? { archiveId: undefined } : {} }),
 		await within(spend, ENGINE_MS)
 	);
 	let result: AgentSpawnResult;
@@ -174,7 +172,7 @@ async function spawned($: EngineInterface, { rt, ctx }: Entered, e: Spawn, next:
 	const text = spawnText({ prompt: e.prompt, description: e.description, name: e.name });
 	if (!untracked) {
 		await waitFor($, rt, rt.core.tools.call(ctx, { startsChild: true }), await within(spend, ENGINE_MS));
-		const refusal = await waitFor($, rt, rt.core.delegates.reserve([text], id, NO_JOB, e.workflow ? (e.workflow.runId || e.tool_use_id) : undefined), await within(spend, ENGINE_MS));
+		const refusal = await waitFor($, rt, rt.core.delegates.reserve([text], id, e.workflow ? (e.workflow.runId || e.tool_use_id) : undefined), await within(spend, ENGINE_MS));
 		if (refusal && e.workflow) {
 			return { deny: rt.workflow.refuse(ctx, { run: e.workflow.runId || e.tool_use_id || "", name: e.name || e.description || `agent ${e.workflow.agentIndex}`, reason: refusal }) };
 		}
@@ -197,7 +195,8 @@ async function spawned($: EngineInterface, { rt, ctx }: Entered, e: Spawn, next:
 		dir: e.cwd,
 		untracked
 	};
-	await waitFor($, rt, rt.core.delegates.start(host, NO_JOB), await within(spend, ENGINE_MS));
+	// `id` is the call's, not the agent's session: the archive id comes with the second start, which has the agent's own session id.
+	await waitFor($, rt, rt.core.delegates.start({ ...host, archiveId: undefined }), await within(spend, ENGINE_MS));
 	if (e.permissionMode === "auto") rt.bound?.autoMode.add(id);
 	let note: string | undefined;
 	try {
@@ -219,20 +218,19 @@ async function spawned($: EngineInterface, { rt, ctx }: Entered, e: Spawn, next:
 	}
 	// From here the engine's own id finds the record. A second `started` for a record that goes on moves its session and brings the id
 	// AgentsView lists a subagent under (a teammate's archive id form is not confirmed, so it gets none).
-	const archive = e.isTeammate ? undefined : archiveId(NAMESPACE, agentId);
 	// A worktree agent works in a folder of its own, which only the engine's list says.
 	const rows = await agentRows($, rt, await within(spend, RETURN_MS));
 	const row = rows?.find(agent => agent.id === agentId);
 	// The engine lists an agent's cwd as the session's own when it was given none: only a folder other than the lead's is the delegate's own.
 	const { resolve } = rt.platform.path, listed = row?.cwd ?? e.cwd;
 	const dir = listed && resolve(rt.platform.cwd(), listed) === resolve(rt.platform.cwd()) ? undefined : listed;
-	await waitFor($, rt, rt.core.delegates.start({ ...host, sessionId: agentId, archiveId: archive, dir }, NO_JOB), await within(spend, RETURN_MS));
+	await waitFor($, rt, rt.core.delegates.start({ ...host, sessionId: agentId, ...e.isTeammate ? { archiveId: undefined } : {}, dir }), await within(spend, RETURN_MS));
 	// A remote agent has no loop here, so nothing ends it or settles its task: the call said so (`isolation`), or the engine's list, which
 	// answered, has no row for the agent just spawned (an agent type that sets `isolation: remote` itself; the list never shows a Workflow's agents, so those are left to the call's `isolation`).
 	if (remote || (rows && !row && result.agentId && !e.isTeammate && !e.workflow)) await abandon($, rt, id, await spend(RETURN_MS));
 	else if (!untracked && e.tool_use_id && waiting.has(e.tool_use_id)) {
 		// The lead can fix a forgotten name only now, so a spawn that named nothing is told in the Agent call's result, not after the delegate exits.
-		const line = await waitFor($, rt, rt.core.delegates.untrackedAtSpawn(id, NO_JOB), await within(spend, RETURN_MS));
+		const line = await waitFor($, rt, rt.core.delegates.untrackedAtSpawn(id), await within(spend, RETURN_MS));
 		if (line) untrackedLines.set(e.tool_use_id, { id, line });
 	}
 	return result;
@@ -311,7 +309,7 @@ export async function delegateWoken($: EngineInterface, agentId: string) {
 		// The run it waited for goes on: a new background command starts the wait again.
 		runtime()?.backgrounded.delete(agentId);
 		const found = await find($, agentId);
-		if (found?.record) await waitFor($, found.rt, found.rt.core.delegates.woken(found.record.id, NO_JOB), EVENT_MS);
+		if (found?.record) await waitFor($, found.rt, found.rt.core.delegates.woken(found.record.id), EVENT_MS);
 	} catch (error) {
 		runtime()?.debug(error);
 	}
@@ -341,9 +339,9 @@ async function heldClose($: EngineInterface, rt: Runtime, e: Parameters<Hook<"to
 		const binding = id === undefined ? undefined : found?.rt.core.delegates.agent(id)?.binding;
 		if (!found || id === undefined || !binding) return undefined;
 		const call = e.tool === "Bash" ? typeof e.command === "string" ? { shell: { command: e.command } } : undefined : { mcp: { tool: e.tool, input: e } };
-		const line = call && found.rt.workflow.holdOwnClose(id, call, NO_JOB);
+		const line = call && found.rt.workflow.holdOwnClose(id, call);
 		// The denied close is the agent's use of a tool: its exit is no idle one that rolls the item back.
-		if (line) { void found.rt.core.delegates.used(id, NO_JOB); return line; }
+		if (line) { void found.rt.core.delegates.used(id); return line; }
 	} catch (error) {
 		rt.debug(error);
 	}

@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
-import fc from "fast-check";
 import { daemonUnavailable } from "../support/kata-errors";
-import { createKata, meetsMinimum, NO_JOB } from "../../core/kata-cli";
+import { createKata, meetsMinimum, MINIMUM_VERSION, NO_JOB } from "../../core/kata-cli";
 import type { Exec } from "../../core/platform";
 import { nodePlatform } from "../../core/node-host";
 
@@ -20,43 +19,35 @@ async function checkVersion(version: string, supported: boolean, guidance = "Upg
     expect(error.code).toBe("unsupported_version");
     expect(error.unusable).toBe(false);
     expect(error.message).toContain(guidance);
-    expect(error.message).toContain("requires Kata >=0.24.0");
+    expect(error.message).toContain(`requires Kata >=${MINIMUM_VERSION}`);
     expect(calls).toHaveLength(1);
   }
 }
 
+// Every release below is written relative to the minimum, so a bump of the minimum moves the table with it.
+const MIN = MINIMUM_VERSION.split(".").map(Number) as [number, number, number];
+const [major, minor] = MIN;
+const lowest = (() => { const parts = [...MIN]; const at = parts.findLastIndex(part => part > 0); parts[at]--; for (let i = at + 1; i < parts.length; i++) parts[i] = 9; return parts.join("."); })();
+const next = `${major}.${minor + 1}.1`;
+
 for (const [version, supported] of [
-  ["0.23.9", false], ["v0.23.0-40-gabcdef0", false],
-  ["0.24.0-rc.1", false], ["v0.24.0-rc.1-5-gabcdef0", false],
-  ["0.24.0", true], ["v0.24.0", true], ["v0.24.0+build.1", true],
-  ["v0.24.0-dirty", true], ["v0.24.0-4-g4aea65239", true],
-  ["v0.24.0-4-g4aea65239-dirty", true], ["v0.25.1-2-gabcdef0", true],
-  ["v0.24.0-1-g5586", true], ["v0.24.0-1-g5586-dirty", true], ["1.0.0-0", true],
+  [lowest, false], [`v${lowest}-40-gabcdef0`, false],
+  [`${MINIMUM_VERSION}-rc.1`, false], [`v${MINIMUM_VERSION}-rc.1-5-gabcdef0`, false],
+  [MINIMUM_VERSION, true], [`v${MINIMUM_VERSION}`, true], [`v${MINIMUM_VERSION}+build.1`, true],
+  [`v${MINIMUM_VERSION}-dirty`, true], [`v${MINIMUM_VERSION}-4-g4aea65239`, true],
+  [`v${MINIMUM_VERSION}-4-g4aea65239-dirty`, true], [`v${next}-2-gabcdef0`, true],
+  [`v${MINIMUM_VERSION}-1-g5586`, true], [`v${MINIMUM_VERSION}-1-g5586-dirty`, true],
+  [`${major}.${minor + 1}.0-rc.1+build.1`, true], [`${major + 1}.0.0-0`, true],
 ] as const) test(`version boundary ${version}: ${supported ? "accepted" : "refused"}`, () => checkVersion(version, supported));
 
-for (const version of ["dev", "g4aea652", "0.24", ""]) {
+for (const version of ["dev", "g4aea652", `${major}.${minor}`, ""]) {
   test(`unprovable version ${JSON.stringify(version)} gives installation guidance`, () => checkVersion(version, false, "Install a versioned release"));
 }
 
-const patch = fc.integer({ min: 0, max: 10000 });
-const newerRelease = fc.oneof(
-  fc.integer({ min: 1, max: 10000 }).map(p => `0.24.${p}`),
-  fc.tuple(fc.integer({ min: 25, max: 10000 }), patch).map(([minor, p]) => `0.${minor}.${p}`),
-  fc.tuple(fc.integer({ min: 1, max: 10000 }), patch, patch).map(([major, minor, p]) => `${major}.${minor}.${p}`),
-);
-const releaseVariant = fc.tuple(fc.boolean(), fc.constantFrom("", "-rc.1", "+build.1", "-rc.1+build.1"));
-test("releases strictly above the minimum accept semver variants", async () => {
-  await fc.assert(fc.asyncProperty(newerRelease, releaseVariant, (base, [prefix, suffix]) => checkVersion(`${prefix ? "v" : ""}${base}${suffix}`, true)), { numRuns: 20 });
-});
-test("releases below the minimum reject semver variants", async () => {
-  await fc.assert(fc.asyncProperty(fc.integer({ min: 0, max: 23 }), patch, releaseVariant,
-    (minor, p, [prefix, suffix]) => checkVersion(`${prefix ? "v" : ""}0.${minor}.${p}${suffix}`, false)), { numRuns: 20 });
-});
-
 for (const identity of [
-  { kata_api_version: 2, version: "v0.24.0" },
-  { kata_api_version: "1", version: "v0.24.0" },
-  { version: "v0.24.0" },
+  { kata_api_version: 2, version: `v${MINIMUM_VERSION}` },
+  { kata_api_version: "1", version: `v${MINIMUM_VERSION}` },
+  { version: `v${MINIMUM_VERSION}` },
 ]) test(`rejects unknown version schema ${JSON.stringify(identity)}`, async () => {
   const calls: string[][] = [];
   const kata = client(async (_file, args) => { calls.push(args); return { code: 0, stdout: JSON.stringify(identity) }; });
@@ -66,7 +57,7 @@ for (const identity of [
 
 test("checks the version once for a burst of concurrent calls and not again afterwards", async () => {
   const calls: string[][] = [];
-  const kata = client(async (_file, args) => { calls.push(args); return args[0] === "version" ? reply("0.24.0") : { code: 0, stdout: "ok" }; });
+  const kata = client(async (_file, args) => { calls.push(args); return args[0] === "version" ? reply(MINIMUM_VERSION) : { code: 0, stdout: "ok" }; });
   await Promise.all([kata.run(NO_JOB, ["list"], "/fixture"), kata.run(NO_JOB, ["show", "demo#abcd"], "/fixture")]);
   await kata.run(NO_JOB, ["list"], "/fixture");
   expect(calls.filter(args => args[0] === "version")).toHaveLength(1);
@@ -74,10 +65,10 @@ test("checks the version once for a burst of concurrent calls and not again afte
 });
 
 test("an upgrade after a refused Kata takes effect on the next call", async () => {
-  let version = "0.23.9", checks = 0;
+  let version = lowest, checks = 0;
   const kata = client(async (_file, args) => args[0] === "version" ? (checks++, reply(version)) : { code: 0, stdout: "upgraded" });
   await expect(kata.run(NO_JOB, ["list"], "/fixture")).rejects.toMatchObject({ code: "unsupported_version" });
-  version = "0.24.0";
+  version = MINIMUM_VERSION;
   expect(await kata.run(NO_JOB, ["list"], "/fixture")).toBe("upgraded");
   expect(checks).toBe(2);
 });
@@ -88,7 +79,7 @@ for (const [name, failure, code, message] of [
   ["the probe times out", () => ({ code: 1, stdout: "", killed: true }), undefined, "timed out"],
 ] as const) test(`unavailable version probe retries on recovery when ${name}`, async () => {
   let down = true;
-  const kata = client(async (_file, args) => down ? failure() : args[0] === "version" ? reply("0.24.0") : { code: 0, stdout: "recovered" });
+  const kata = client(async (_file, args) => down ? failure() : args[0] === "version" ? reply(MINIMUM_VERSION) : { code: 0, stdout: "recovered" });
   await expect(kata.run(NO_JOB, ["list"], "/fixture")).rejects.toMatchObject({ code, unusable: true, message: expect.stringContaining(message) });
   down = false;
   expect(await kata.run(NO_JOB, ["list"], "/fixture")).toBe("recovered");

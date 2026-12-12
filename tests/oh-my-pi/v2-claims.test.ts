@@ -1,6 +1,6 @@
-import { expect, test } from "bun:test";
-import { eventually, holdKata } from "../support/kata-fixture";
-import { LIMITS } from "../../core/limits";
+import { expect, setSystemTime, test } from "bun:test";
+import { eventually, finishes, holdKata, shortened } from "../support/kata-fixture";
+import { LIMITS } from "../../plugins/oh-my-pi/core/limits";
 import { v2Fixture } from "./v2-fixture";
 
 // The omp adapter against a real Kata: what it does with an issue it holds whose claim has an expiry, or has already expired.
@@ -13,11 +13,10 @@ const claimHook = (app: App, command: string) => app.event("tool_result", { tool
 const LATER = 50_000;
 async function leftToLapse(title: string, act: (app: App, ref: string, later: () => void) => Promise<void>, atLookup = false) {
   const calls: string[][] = [];
-  const now = Date.now;
-  const later = () => { Date.now = () => now() + LATER; };
+  const later = () => setSystemTime(new Date(Date.now() + LATER));
   const app = await begin({ before: (args: string[]) => { calls.push(args); if (atLookup && args[0] === "status") later(); return undefined; } });
   const ref = await issue(title);
-  try { await act(app, ref, later); } finally { Date.now = now; }
+  try { await act(app, ref, later); } finally { setSystemTime(); }
   expect(calls.filter(args => args[0] === "assign")).toEqual([]);
   expect(await expiry(ref)).not.toBeNull();
   return calls;
@@ -115,12 +114,10 @@ test("a parent named with /todo ref that nobody owns is adopted when the agent c
   await sweptClaim(parent);
   await kata(["claim", parent, "--ttl", "1m", "--json"]);
   await app.event("tool_result", { toolName: "bash", input: { command: `kata claim ${parent} --ttl 1m` }, isError: false, details: { exitCode: 0 } });
-  // Kata 0.23 writes no such mark, and its attention start leaves a hand-written message in place.
-  const marked = (await kata(["version", "--json"])).version.startsWith("v0.23.");
   // The hook waits only so long for Kata; the claim's recovery finishes in the background.
   await eventually(async () => {
     const after = (await show(parent)).issue;
-    return [after.owner, after.assignment_expires_on ?? null, after.metadata["work.attention"], marked ? undefined : after.metadata["work.attention_msg"]];
+    return [after.owner, after.assignment_expires_on ?? null, after.metadata["work.attention"], after.metadata["work.attention_msg"]];
   }, ["v2-builder", null, "ok", undefined]);
 });
 
@@ -180,8 +177,9 @@ test("a list under a named parent nobody owns says so once, and the done that le
   await adopt(app, parent);
   const textOf = (result: any): string => result.content.map((c: any) => c.text ?? "").join("\n");
   const started = textOf(await app.call({ op: "init", items: ["Write parser", "Write docs"] }));
-  const unowned = `Kata: parent ${parent} has no owner, and the plugin claims only the issues it makes: run \`kata claim ${parent}\` to own it.`;
+  const unowned = `Kata: parent ${parent} has no owner`;
   expect(started).toContain(unowned);
+  expect(started).toContain(`kata claim ${parent}`);
   await app.close("Write parser");
   const first = textOf(await app.call({ op: "done", task: "Write parser" }));
   expect(first).not.toContain(unowned);
@@ -196,7 +194,7 @@ test("a list under a named parent nobody owns says so once, and the done that le
   expect((await show(parent)).issue.status).toBe("open");
 });
 
-test("an omp todo call whose parent line was already said waits at most the bound for a slow mirror, and adds no plan", async () => {
+test("an omp todo call whose parent line was already said waits at most the bound for a slow mirror, and adds no plan", shortened(LIMITS, "todoApplyMs", 1500, async () => {
   const parent = `v2test#${await issue("Named parent said once")}`;
   process.env.KATA_REF = parent;
   let stalled = false;
@@ -207,14 +205,13 @@ test("an omp todo call whose parent line was already said waits at most the boun
   await app.init(["First step", "Second step"]);
   await app.settled();
   stalled = true;
-  const began = performance.now();
-  const started = await app.call({ op: "start", task: "First step" });
-  const took = performance.now() - began;
+  const call = app.call({ op: "start", task: "First step" });
+  expect(await finishes(call, 15_000)).toBe(true);
+  const started = await call;
   expect(started.isError, started.content[0].text).toBeUndefined();
-  expect(took).toBeLessThan(LIMITS.todoApplyMs + 4000);
   expect(started.content.map((c: { text: string }) => c.text).join("\n")).not.toContain("Current plan");
   stalled = false; hold.release(); await app.settled();
-}, 30_000);
+}), 30_000);
 
 test("a KATA_REF parent the actor claimed with a TTL loses it when the session binds to it", async () => {
   const parent = `v2test#${await issue("Bound parent")}`;

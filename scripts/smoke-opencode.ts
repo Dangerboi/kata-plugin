@@ -9,12 +9,12 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import path from "node:path";
-import { MODEL, type Request, type SmokeBlock } from "./smoke-provider";
+import { MODEL, PROVIDER, type Request, type SmokeBlock } from "./smoke-provider";
 import { META } from "../core/model";
 import { parseAssignment } from "../core/delegate-text";
 import { closeCount, closeEvent, closeEvidence, closeTranscript, commentsOn, eventsOf, labelled, parseRefusal, waitFor, type Check, type Issue } from "./smoke-checks";
 import { attempt, cleanEnv, defer, FOREIGN_AGENT_ENV, kataProject, lastLines, pickScenarios, report, reportChecks, runSmoke, runToEnd, sandbox, scratchRoot, startChild } from "./smoke-lib";
-import { PROVIDER, startProvider, type Turn } from "./smoke-chat-provider";
+import { startProvider, type Turn } from "./smoke-chat-provider";
 import { SUBAGENT_PREFIX } from "../plugins/opencode/src/subagents";
 
 type Store = {

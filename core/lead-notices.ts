@@ -11,6 +11,7 @@ const isNotice = (value: unknown): value is LeadNotice => !!value && typeof valu
 export function createLeadNotices() {
 	let queue: LeadNotice[] = [];
 	let told = new Set<string>();
+	const trim = () => { while (told.size > LIMITS.toldNoticeKeys) told.delete(told.values().next().value as string); };
 	return {
 		// Every line gets the `Kata: ` prefix, so a host that keeps only the `Kata:` lines of a result keeps all of it.
 		push({ key, line }: LeadNotice): boolean {
@@ -22,22 +23,21 @@ export function createLeadNotices() {
 			const taken = queue;
 			queue = [];
 			for (const { key } of taken) { told.delete(key); told.add(key); }
-			while (told.size > LIMITS.toldNoticeKeys) told.delete(told.values().next().value as string);
+			trim();
 			return taken.map(n => n.line);
 		},
 		has(key: string): boolean { return told.has(key); },
-		queued(key: string): boolean { return queue.some(n => n.key === key); },
 		once(key: string): boolean {
 			if (told.has(key) || queue.some(n => n.key === key)) return false;
 			told.add(key);
-			while (told.size > LIMITS.toldNoticeKeys) told.delete(told.values().next().value as string);
+			trim();
 			return true;
 		},
 		untell(key: string): void { told.delete(key); },
 		told(key: string): void {
 			queue = queue.filter(n => n.key !== key);
 			told.delete(key); told.add(key);
-			while (told.size > LIMITS.toldNoticeKeys) told.delete(told.values().next().value as string);
+			trim();
 		},
 		saved(): SavedLeadNotices {
 			return { ...(queue.length ? { notices: structuredClone(queue) } : {}), ...(told.size ? { told: [...told] } : {}) };

@@ -28,7 +28,6 @@
     "hermes:install": "bun scripts/hermes-lib.ts",
     "test:files": "bun tests/run.ts",
     "test:changed": "bun tests/run.ts changed",
-    "test:revisions": "bun tests/run.ts revisions",
     "build:bundles": "bun scripts/bundle.ts",
     "check:bundles": "bun scripts/check-bundles.ts",
     "build:plugins": "bun scripts/vendor-core.ts && bun scripts/antigravity-files.ts && bun scripts/omp-settings.ts && bun run build:bundles",

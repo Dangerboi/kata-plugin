@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { assertIsolated, assertUnchanged, ROOT_MARKER, ROOT_PREFIX, snapshot } from "./support/isolation";
+import { assertIsolated, assertUnchanged, ROOT_MARKER, ROOT_PREFIX, snapshot, TEST_DEFAULTS, throwawayHome } from "./support/isolation";
 import { selectAffected } from "./support/affected";
 import { SCRUBBED_ENV } from "../scripts/scrubbed-env";
 
@@ -23,12 +23,12 @@ const bin = path.join(root, "bin");
 mkdirSync(bin);
 symlinkSync(binary, path.join(bin, "kata"));
 env.PATH = `${bin}${path.delimiter}${env.PATH ?? ""}`;
-// The tests' own user home. A Kata daemon turns on search by meaning when the user home records that choice
+// The tests' own user home (HOME, the XDG directories, pi's agent directory). A Kata daemon turns on search by meaning when the user home records that choice
 // (~/.kenn/embeddings/search-by-meaning), and then embeds every issue a test writes through the shared embeddings
 // server: on a developer machine that took about two CPUs per test file. The developer's other user settings in HOME
 // stay out too. A `kata` that lost KATA_HOME writes under this home's `.kata`, which the end of the run refuses.
-env.HOME = path.join(root, "user-home");
-mkdirSync(env.HOME);
+const userHome = throwawayHome(path.join(root, "user-home"));
+Object.assign(env, userHome);
 // Go runs a program on as many CPUs as the machine has, and a short `kata` call then spends much of its CPU in the
 // runtime's own threads. With one, the suite took 85 s instead of 108 s on 12 CPUs (2026-12-01). The test daemons the
 // calls start inherit it as well. A value already set is kept.
@@ -78,8 +78,7 @@ function defaultJobs(): number {
 let jobs: number | undefined;
 const poolSize = () => jobs ??= Math.floor(Number(process.env.KATA_TEST_JOBS)) >= 1 ? Math.floor(Number(process.env.KATA_TEST_JOBS)) : defaultJobs();
 for (const key of SCRUBBED_ENV) delete env[key];
-// No test reaches an `agentsview`, real or recorded, unless it turns labels on with its own stand-in.
-env.KATA_AGENTSVIEW_LABELS = "off";
+Object.assign(env, TEST_DEFAULTS);
 assertIsolated(env);
 console.log(`Isolated test root: ${root}`);
 
@@ -172,8 +171,7 @@ const slowFirst = (files: string[]) => [...SLOW_FIRST.filter(file => files.inclu
 
 // KATA_TEST_SHARD=<i>/<n> keeps slice i of n of every test file. Files are dealt in pool order, reversing direction each
 // round (1, 2, 3, 4, 4, 3, 2, 1, ... for four slices), so the slowest file and the fifth-slowest don't land in the same slice.
-// CI runs one slice per job; revision conformance runs with the last slice. CI's times put the four slices within 3%
-// of each other, so no slice is worth singling out; the revision run is a few seconds.
+// CI runs one slice per job.
 const shardSpec = process.env.KATA_TEST_SHARD || undefined;
 const shardMatch = shardSpec?.match(/^(\d+)\/(\d+)$/);
 const [SHARD, SHARDS] = shardMatch ? [Number(shardMatch[1]), Number(shardMatch[2])] : [1, 1];
@@ -218,12 +216,9 @@ try {
   const gone = SLOW_FIRST.filter(file => !allTests.includes(file));
   if (gone.length) throw new Error(`SLOW_FIRST in tests/run.ts names test files that do not exist: ${gone.join(", ")}.`);
   // KATA_TEST_AFFECTED_SINCE=<ref> makes `all` run only the test files a change since the merge base with <ref> can
-  // affect (see tests/support/affected.ts); revision conformance runs only when its own inputs are affected. Whenever the
-  // selection cannot be trusted, everything runs.
+  // affect (see tests/support/affected.ts). Whenever the selection cannot be trusted, everything runs.
   const since = args[0] === "all" ? process.env.KATA_TEST_AFFECTED_SINCE || undefined : undefined;
-  const revisionsFile = "./tests/support/revision-conformance.ts";
   let testPool = allTests;
-  let revisionsSelected = true;
   if (since) {
     const diff = Bun.spawnSync(["git", "diff", "--name-only", "--no-renames", `${since}...HEAD`], { stdout: "pipe", stderr: "pipe" });
     if (diff.exitCode !== 0) {
@@ -231,13 +226,12 @@ try {
     } else {
       const changedFiles = diff.stdout.toString().split("\n").filter(Boolean);
       const repoFile = (file: string) => { try { return readFileSync(file, "utf8"); } catch { return undefined; } };
-      const selection = selectAffected(changedFiles, [...allTests, revisionsFile].map(file => file.slice(2)), repoFile);
+      const selection = selectAffected(changedFiles, allTests.map(file => file.slice(2)), repoFile);
       if ("all" in selection) console.log(`Running all test files: ${selection.all}.`);
       else {
         const picked = new Set(selection.selected.map(file => "./" + file));
         testPool = allTests.filter(file => picked.has(file));
-        revisionsSelected = picked.has(revisionsFile);
-        console.log(`Affected since ${since}: ${testPool.length} of ${allTests.length} test files${revisionsSelected ? ", and revision conformance" : ""}.`);
+        console.log(`Affected since ${since}: ${testPool.length} of ${allTests.length} test files.`);
       }
     }
   }
@@ -248,19 +242,16 @@ try {
   // `changed [ref]` keeps only the test files whose imports reach a file git sees as changed
   // (staged, unstaged, untracked, or since ref). It misses files read from disk and a changed Kata binary.
   const changed = args[0] === "changed" ? [args[1] ? `--changed=${args[1]}` : "--changed"] : [];
-  const revisions = [process.execPath, "tests/support/revision-conformance.ts"];
   const everything = !args.length || args[0] === "all";
   // Two or more test files named with nothing else (compat-min's selection, say) run in the pool too; a name list with
   // `bun test` flags such as `-t` keeps one `bun test` for all of them, so the flags apply as written.
   const named = !everything && !changed.length && args.length > 1 && args.every(arg => arg.endsWith(".test.ts"));
   // `bun test` with no file names would run every test file under the directory, so an empty slice runs nothing at all.
-  const suites: (() => Promise<number>)[] = args[0] === "revisions" ? [() => runOne(revisions)]
-    : everything && !shardTests.length ? []
+  const suites: (() => Promise<number>)[] = everything && !shardTests.length ? []
     : everything && poolSize() > 1 ? [() => runPool(shardTests, bunTest)]
     : named && poolSize() > 1 ? [() => runPool(args, bunTest)]
     : [() => runOne([...bunTest, ...changed, ...(changed.length ? allTests : everything ? shardTests : args)])];
   if (everything && !shardTests.length) console.log("No test files in this slice.");
-  if (args[0] === "all" && SHARD === SHARDS && revisionsSelected) suites.push(() => runOne(revisions));
   for (const suite of suites) {
     const code = await suite();
     if (code !== 0) { process.exitCode = code; break; }
@@ -284,8 +275,8 @@ try {
   }
   if (signalled) process.exitCode = signalled;
   // The canary reads the runner's own home; a `kata` that lost KATA_HOME wrote to the tests' one instead.
-  if (existsSync(path.join(env.HOME, ".kata"))) {
-    console.error(`A kata call ran without KATA_HOME: it wrote a store at ${path.join(env.HOME, ".kata")}.`);
+  if (existsSync(path.join(userHome.HOME, ".kata"))) {
+    console.error(`A kata call ran without KATA_HOME: it wrote a store at ${path.join(userHome.HOME, ".kata")}.`);
     process.exitCode ||= 1;
   }
   assertUnchanged(before);

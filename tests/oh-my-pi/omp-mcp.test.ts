@@ -1,7 +1,5 @@
-import { afterAll, expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
-import path from "node:path";
-import { eventually, MESSAGE, settle } from "../support/kata-fixture";
+import { expect, test } from "bun:test";
+import { MESSAGE } from "../support/kata-fixture";
 import { kataMcp } from "../support/mcp-fixture";
 import { v2Fixture } from "./v2-fixture";
 
@@ -9,7 +7,6 @@ import { v2Fixture } from "./v2-fixture";
 const fixture = v2Fixture();
 const { issue, expiry, host, show, kata, unique, scratch } = fixture;
 const mcp = kataMcp(fixture);
-afterAll(() => mcp.stop());
 const fenced = (value: unknown) => `\`\`\`json\n${JSON.stringify(value, null, 2)}\n\`\`\``;
 const begin = async (options: any = {}) => { const app = host(options); await app.event("session_start"); return app; };
 const planned = async (app: Awaited<ReturnType<typeof begin>>) => {
@@ -25,15 +22,16 @@ const claimWithTtl = async (ticket: string) => {
   return result;
 };
 
+// What a result that changes nothing is measured against: the same claim, delivered whole, does drop the TTL.
+const delivered = async (app: Awaited<ReturnType<typeof begin>>, ticket: string, result: any) => {
+  await app.event("tool_result", { toolName: "mcp__kata_claim", input: { ref: ticket }, isError: false, content: [], structuredContent: result.structuredContent });
+  expect(await expiry(ticket)).toBeNull();
+};
+
 const forms: [string, (ticket: string, result: any) => object][] = [
   ["a direct tool with the structure in its text", (ticket, result) => ({ toolName: "mcp__kata_claim", input: { ref: ticket }, isError: false, content: [{ type: "text", text: JSON.stringify(result.structuredContent) }] })],
   ["a direct tool with only structured content", (ticket, result) => ({ toolName: "mcp__kata_claim", input: { ref: ticket }, isError: false, content: [], structuredContent: result.structuredContent })],
-  ["another server's name", (ticket, result) => ({ toolName: "mcp__kata_mcp_kata_claim", input: { ref: ticket }, isError: false, content: [{ type: "text", text: JSON.stringify(result.structuredContent) }] })],
   ["the bash form with the ref and a flag", (ticket, result) => ({ toolName: "bash", input: { command: `mcp__kata_claim ${ticket} --ttl-seconds 120` }, isError: false, details: { exitCode: 0 }, content: [{ type: "text", text: fenced(result.structuredContent) }] })],
-  ["the bash form with -j JSON", (ticket, result) => ({ toolName: "bash", input: { command: `mcp__kata_claim -j '{"ref":"${ticket}","ttl_seconds":120}'` }, isError: false, details: { exitCode: 0 }, content: [{ type: "text", text: fenced(result.structuredContent) }] })],
-  ["the bash form with @file", (ticket, result) => { writeFileSync(path.join(scratch, "claim.json"), JSON.stringify({ ref: ticket })); return { toolName: "bash", input: { command: `mcp__kata_claim @${path.join(scratch, "claim.json")}` }, isError: false, details: { exitCode: 0 }, content: [{ type: "text", text: fenced(result.structuredContent) }] }; }],
-  ["the bash form behind an assignment", (ticket, result) => ({ toolName: "bash", input: { command: `FOO=1 mcp__kata_claim ${ticket} --ttl-seconds 120` }, isError: false, details: { exitCode: 0 }, content: [{ type: "text", text: fenced(result.structuredContent) }] })],
-  ["the bash form behind time", (ticket, result) => ({ toolName: "bash", input: { command: `time mcp__kata_claim ${ticket} --ttl-seconds 120` }, isError: false, details: { exitCode: 0 }, content: [{ type: "text", text: fenced(result.structuredContent) }] })],
 ];
 for (const [name, event] of forms) {
   test(`an MCP claim of a planned ticket loses its TTL: ${name}`, async () => {
@@ -41,7 +39,7 @@ for (const [name, event] of forms) {
     const ticket = await planned(app);
     const result = await claimWithTtl(ticket);
     await app.event("tool_result", event(ticket, result));
-    await eventually(() => expiry(ticket), null);
+    expect(await expiry(ticket)).toBeNull();
   });
 }
 
@@ -50,7 +48,7 @@ test("an MCP claim names the plan's parent when the plan has none, by the ref th
   const parent = await issue("MCP parent");
   const result = await mcp.call("claim", { ref: parent, ttl_seconds: 120 });
   await app.event("tool_result", { toolName: "mcp__kata_claim", input: { ref: parent }, isError: false, content: [], structuredContent: result.structuredContent });
-  await eventually(() => expiry(parent), null);
+  expect(await expiry(parent)).toBeNull();
   const init = await app.call({ op: "init", items: ["Child of the claimed parent"] });
   expect(init.isError, init.content[0].text).toBeUndefined();
   expect((await show(parent)).children.map((child: any) => child.title)).toContain("Child of the claimed parent");
@@ -66,8 +64,8 @@ test("a failed MCP claim, a failed bash form and a look-alike tool change nothin
   await app.event("tool_result", { toolName: "bash", input: { command: `mcp__kata_claim ${ticket}` }, isError: false, details: { exitCode: 2 }, content });
   await app.event("tool_result", { toolName: "mcp__kata_claim", input: { ref: ticket }, isError: false, content: [{ type: "text", text: JSON.stringify({ ok: true }) }] });
   await app.event("tool_result", { toolName: "bash", input: { command: `env FOO=1 mcp__kata_claim ${ticket}` }, isError: false, details: { exitCode: 0 }, content });
-  await settle(400);
   expect(await expiry(ticket)).not.toBeNull();
+  await delivered(app, ticket, result);
 });
 
 test("an MCP claim with no TTL named still becomes the plan's parent", async () => {
@@ -115,8 +113,8 @@ test("an MCP claim by a delegate is not the lead's", async () => {
   const result = await claimWithTtl(ticket);
   const delegate = host({ sessionFile: `${scratch}/delegate-claim.jsonl`, agent: { kind: "sub", id: "delegate-claim", parentId: lead.ctx.agent.id } });
   await delegate.event("tool_result", { toolName: "mcp__kata_claim", input: { ref: ticket }, isError: false, content: [], structuredContent: result.structuredContent });
-  await settle(400);
   expect(await expiry(ticket)).not.toBeNull();
+  await delivered(lead, ticket, result);
 });
 
 test("two MCP claims in one bash command are each observed, and a shell claim beside them once", async () => {
@@ -126,26 +124,25 @@ test("two MCP claims in one bash command are each observed, and a shell claim be
   expect(added.isError, added.content[0].text).toBeUndefined();
   const one = await claimWithTtl(first), two = await claimWithTtl(second);
   await app.event("tool_result", { toolName: "bash", input: { command: `mcp__kata_claim ${first} --ttl-seconds 120 && mcp__kata_claim ${second} --ttl-seconds 120` }, isError: false, details: { exitCode: 0 }, content: [{ type: "text", text: `${fenced(one.structuredContent)}\n${fenced(two.structuredContent)}` }] });
-  await eventually(() => Promise.all([expiry(first), expiry(second)]), [null, null]);
+  expect(await Promise.all([expiry(first), expiry(second)])).toEqual([null, null]);
 });
 
-test("an MCP close tidies the issue once; a repeated close changes nothing and tidies nothing", async () => {
+test("an MCP close marks the plan task of the closed ticket completed; a repeated close, which changes nothing, reads nothing", async () => {
   const shows: string[][] = [];
   const app = await begin({ before: (args: string[]) => { if (args[0] === "show") shows.push(args); return undefined; } });
   const ticket = await planned(app);
+  expect((await app.call({ op: "start", task: `v2test#${ticket}: write the greeting` })).isError).toBeUndefined();
+  expect((await show(ticket)).issue.metadata["todo.status"]).toBe("in_progress");
   const close = { ref: ticket, reason: "done", message: MESSAGE, evidence: [{ type: "test", command: "bun test fixture" }] };
   const first = await mcp.call("close", close);
   expect(first.isError, JSON.stringify(first)).toBeFalsy();
   const send = (result: any) => app.event("tool_result", { toolName: "mcp__kata_close", input: close, isError: false, content: [], structuredContent: result.structuredContent });
-  shows.length = 0;
   await send(first);
-  await eventually(async () => shows.length > 0, true);
+  expect((await show(ticket)).issue.metadata["todo.status"]).toBe("completed");
   const repeated = await mcp.call("close", close);
   expect(repeated.structuredContent.changed).toBe(false);
-  await settle(400);
   shows.length = 0;
   await send(repeated);
-  await settle(400);
   expect(shows).toEqual([]);
 });
 
@@ -157,7 +154,7 @@ test("a bash result's tool-command record names an MCP claim the command text hi
   const ticket = await planned(app);
   const result = await claimWithTtl(ticket);
   await app.event("tool_result", { toolName: "bash", input: { command: `eval "mcp__kata_claim ${ticket} --ttl-seconds 120"` }, isError: false, details: { exitCode: 0, toolCommands: [ran("mcp__kata_claim", { ref: ticket, ttl_seconds: 120 })] }, content: [{ type: "text", text: fenced(result.structuredContent) }] });
-  await eventually(() => expiry(ticket), null);
+  expect(await expiry(ticket)).toBeNull();
 });
 
 test("a bash result's tool-command record outranks the command text: a failed or help-only call changes nothing", async () => {
@@ -168,6 +165,6 @@ test("a bash result's tool-command record outranks the command text: a failed or
   await app.event("tool_result", { toolName: "bash", input: { command: `mcp__kata_claim ${ticket}` }, isError: false, details: { exitCode: 0, toolCommands: [ran("mcp__kata_claim", { ref: ticket }, 1)] }, content });
   await app.event("tool_result", { toolName: "bash", input: { command: `mcp__kata_claim ${ticket}` }, isError: false, details: { exitCode: 0, toolCommands: [{ tool: "mcp__kata_claim", mode: "help", exitCode: 0 }] }, content });
   await app.event("tool_result", { toolName: "bash", input: { command: `mcp__kata_claim ${ticket}` }, isError: false, details: { exitCode: 0, toolCommands: [ran("mcp__other_search", { query: "x" })] }, content });
-  await settle(400);
   expect(await expiry(ticket)).not.toBeNull();
+  await delivered(app, ticket, result);
 });

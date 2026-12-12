@@ -1,17 +1,18 @@
 import { afterAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as fsp from "node:fs/promises";
 import path from "node:path";
-import { applyEdit, childConversation, exitCode, handle, parseTask, type HookEvent } from "../../plugins/antigravity/src/hook";
+import { handle, type HookEvent } from "../../plugins/antigravity/src/hook";
 import { WORDING } from "../../plugins/antigravity/src/host-wording";
-import { EVIDENCE, MESSAGE, realKata } from "../support/kata-fixture";
+import { EVIDENCE, MESSAGE, realKata, until } from "../support/kata-fixture";
+import { kataWrapper } from "../support/kata-wrapper";
 import { LIMITS } from "../../plugins/antigravity/core/limits";
 
 // The Antigravity hook against a real Kata, fed the payloads agy 1.5.23 sent in the maintainer's capture
 // (https://gist.github.com/Dangerboi/d3cd52cb662e45110595970792c35147): field names, tool names and `result` texts as captured.
 const PROJECT = "agytest";
-const { kata, show, cwd, scratch, sessionParents } = realKata({ prefix: "antigravity", author: "antigravity-builder", project: PROJECT, adopt: true });
+const { kata, show, cwd, scratch, sessionParents, binary, qref, children, childRef, titles, commentsOf, ticketRef } = realKata({ prefix: "antigravity", author: "antigravity-builder", project: PROJECT, adopt: true });
 const plugin = path.join(import.meta.dir, "../../plugins/antigravity");
 
 let data = "", sequence = 0;
@@ -40,39 +41,74 @@ function conversation(root?: string, omitRoot = false) {
 }
 
 const stop = (fullyIdle = true) => ({ continuationActive: false, error: "", executionNum: 0, fullyIdle, terminationReason: "NO_TOOL_CALL" });
-const writeTask = (c: ReturnType<typeof conversation>, Content: string) => c.tool("write_file", { ArtifactMetadata: { RequestFeedback: false, Summary: "Task checklist", UserFacing: true }, Content, Overwrite: true, Path: c.task });
-const editTask = (c: ReturnType<typeof conversation>, args: HookEvent) => c.tool("edit_file", { ArtifactMetadata: { RequestFeedback: false, Summary: "Task checklist", UserFacing: true }, Path: c.task, ...args });
-const savedOf = (root: string) => JSON.parse(readFileSync(path.join(data, `${root}.json`), "utf8"));
-async function childrenOf(lead: string): Promise<any[]> {
-  const [parent] = await sessionParents("antigravity", lead);
-  return parent ? (await show(parent.short_id)).children : [];
-}
-const refOf = (issue: any) => `${PROJECT}#${issue.short_id}`;
+type Conversation = ReturnType<typeof conversation>;
+const writeTask = (c: Conversation, Content: string) => c.tool("write_file", { ArtifactMetadata: { RequestFeedback: false, Summary: "Task checklist", UserFacing: true }, Content, Overwrite: true, Path: c.task });
+const editTask = (c: Conversation, args: HookEvent) => c.tool("edit_file", { ArtifactMetadata: { RequestFeedback: false, Summary: "Task checklist", UserFacing: true }, Path: c.task, ...args });
 const close = (ref: string) => kata(["close", ref, "--done", "--message", MESSAGE, "--test", EVIDENCE[0].slice("test:".length), "--json"]);
 
+/** The Kata parent the conversation's plan was mirrored under. */
+async function parentOf(lead: string): Promise<string | undefined> {
+  const [parent] = await sessionParents("antigravity", lead);
+  return parent ? qref(parent) : undefined;
+}
+async function childrenOf(lead: string): Promise<any[]> {
+  const parent = await parentOf(lead);
+  return parent ? children(parent) : [];
+}
+const planRef = async (lead: string, title: string): Promise<string> => childRef((await parentOf(lead))!, title);
+
 // agy writes the file between its PreToolUse and PostToolUse; the tests do the same.
-async function written(c: ReturnType<typeof conversation>, call: ReturnType<typeof writeTask>, content: string, result: string) {
+async function written(c: Conversation, call: ReturnType<typeof writeTask>, content: string, result: string) {
   expect(await call.pre()).toEqual({ decision: "ask" });
   writeFileSync(c.task, content);
   expect(await call.post(result)).toEqual({});
 }
+/** A lead that started and wrote `content` as its task.md. */
+async function planned(content: string, rootless = false): Promise<Conversation> {
+  const c = conversation(undefined, rootless);
+  await c.event("SessionStart");
+  await written(c, writeTask(c, content), content, "Created file.");
+  return c;
+}
 
-test("task.md lines become phases and native statuses", () => {
-  expect(parseTask("# Tasks\n\n- [ ] Count files\n- [/] Write summary\n## Docs\n- [x] Ship\nplain text")).toEqual([
-    { name: "Tasks", tasks: [{ content: "Count files", status: "pending" }, { content: "Write summary", status: "in_progress" }] },
-    { name: "Docs", tasks: [{ content: "Ship", status: "completed" }] },
-  ]);
-  expect(parseTask("- [ ] One\n- [ ] Two\n")).toEqual([{ name: "Tasks", tasks: [{ content: "One", status: "pending" }, { content: "Two", status: "pending" }] }]);
+/** The text agy answers an `invoke_subagent` call with, as captured. */
+const created = (id: string) => `Created the following subagent:\n{\n  "conversationId":  "${id}",\n  "logAbsoluteUri":  "file:///tmp/ag/home/.gemini/antigravity-cli/brain/${id}/.system_generated/logs/transcript.jsonl",\n  "workspaceUris":  [\n    "file:///tmp/ag/ws"\n  ]\n}\nThe subagent will send you a message when it has completed its task or requires guidance. There is no need to poll for its response.`;
+const COUNT_FILES = 'Plan item "Count files": run ls and report how many entries there are.';
+/** The lead's `invoke_subagent` call, its PreToolUse answered; `bind(child)` reports the child agy created. */
+async function spawning(lead: Conversation, Prompt: string, Role = "File Counter") {
+  const call = lead.tool("invoke_subagent", { Prompt, Role, TypeName: "self" });
+  expect(await call.pre()).toEqual({ decision: "ask" });
+  return { call, bind: (child: Conversation) => call.post(created(child.id)) };
+}
+const injected = (answer: any): string => answer.injectSteps?.[0]?.systemMessage?.systemMessage ?? "";
+const firstTurn = (c: Conversation, invocationNum = 0) => c.event("PreInvocation", { initialNumSteps: 1, invocationNum });
+const teammateOf = (routed: any): string | undefined => /--teammate '([^']+)'/.exec(routed?.overwrite?.CommandLine ?? "")?.[1];
+const shell = (c: Conversation, CommandLine: string) => c.tool("run_command", { CommandLine, WaitMsBeforeAsync: 5000, toolSummary: "run" });
+/** The same events as of `ms` later: a conversation idle for that long, without waiting for it. */
+async function later<T>(ms: number, run: () => Promise<T>): Promise<T> {
+  const real = Date.now, clock = spyOn(Date, "now").mockImplementation(() => real() + ms);
+  try { return await run(); } finally { clock.mockRestore(); }
+}
+/** The Stop reminder's wait for Kata runs under the hook's own bound; a slow machine must not cut it short. */
+async function withBound<T>(run: () => Promise<T>): Promise<T> {
+  const limits = LIMITS as { boundMs: number }, previous = limits.boundMs;
+  limits.boundMs = 10_000;
+  try { return await run(); } finally { limits.boundMs = previous; }
+}
+
+test("task.md lines become phases and native statuses", async () => {
+  const c = await planned("# Tasks\n\n- [ ] Count files\n- [/] Write summary\n## Docs\n- [ ] Ship\nplain text\n");
+  const items = await childrenOf(c.id);
+  expect(items.map(item => item.title).sort()).toEqual(["Count files", "Ship", "Write summary"]);
+  // `[/]` is the one in progress: claimed by the session; plain text is no item.
+  expect(items.filter(item => item.owner).map(item => item.title)).toEqual(["Write summary"]);
 });
 
 test("checklist phases can be reordered", async () => {
   const content = "# Backend\n- [ ] Run tests\n# Frontend\n- [ ] Ship\n";
-  const reordered = "# Frontend\n- [ ] Ship\n# Backend\n- [ ] Run tests\n";
-  const c = conversation();
-  await c.event("SessionStart");
-  await written(c, writeTask(c, content), content, "Created file.");
+  const c = await planned(content);
   expect((await childrenOf(c.id)).map(item => item.title).sort()).toEqual(["Run tests", "Ship"]);
-  expect(await writeTask(c, reordered).pre()).toEqual({ decision: "ask" });
+  expect(await writeTask(c, "# Frontend\n- [ ] Ship\n# Backend\n- [ ] Run tests\n").pre()).toEqual({ decision: "ask" });
 });
 
 test("task.md rejects duplicate titles within or across headings", async () => {
@@ -88,16 +124,6 @@ test("task.md rejects duplicate titles within or across headings", async () => {
   for (const result of results) expect(result.reason).toContain("Run tests");
 });
 
-test("new completed items must be tracked before they are ticked", async () => {
-  const c = conversation();
-  await c.event("SessionStart");
-  const denied = await writeTask(c, "- [x] Ship\n").pre() as any;
-  expect(denied.decision).toBe("deny");
-  expect(denied.reason).toContain("add it as pending first");
-  expect(denied.reason).toContain("kata close");
-  expect(await sessionParents("antigravity", c.id)).toEqual([]);
-});
-
 test("a newer state record is not overwritten", async () => {
   const c = conversation();
   const record = '{ "version": 999, "future": [1, 2] }\n';
@@ -107,28 +133,12 @@ test("a newer state record is not overwritten", async () => {
   expect(readFileSync(file, "utf8")).toBe(record);
 });
 
-test("the write_file and edit_file arguments agy sends give the file they leave", () => {
-  expect(applyEdit("old", { Content: "- [ ] One\n", Overwrite: true })).toBe("- [ ] One\n");
-  expect(applyEdit("# Tasks\n\n- [ ] Count files\n- [ ] Write summary\n", { Target: "- [ ] Count files", Replacement: "- [x] Count files" })).toBe("# Tasks\n\n- [x] Count files\n- [ ] Write summary\n");
-  expect(applyEdit("- [ ] One\n- [ ] Two\n- [ ] Three\n", { Edits: [{ Replacement: "- [x] One", Target: "- [ ] One" }, { Replacement: "- [x] Three", Target: "- [ ] Three" }] })).toBe("- [x] One\n- [ ] Two\n- [x] Three\n");
-  expect(applyEdit("a", { Target: "a", Replacement: "$&$&" })).toBe("$&$&");
-  expect(applyEdit("a", { Target: "missing", Replacement: "b" })).toBeUndefined();
-  expect(applyEdit("a", { Path: "/tmp/x" })).toBeUndefined();
-});
-
-test("run_command's result text gives the exit code; no such line gives none", () => {
-  expect(exitCode("Command exited with code 2.\n\nCommand output:\nls: cannot access '/nonexistent-dir': No such file or directory\r\n")).toBe(2);
-  expect(exitCode("Command exited with code 0.\n\nNo output from the command.")).toBe(0);
-  expect(exitCode("Created file.")).toBeNull();
-  expect(exitCode(undefined)).toBeNull();
-});
-
-test("invoke_subagent's result text gives the child's conversation id; anything else gives none", () => {
-  const captured = "Created the following subagent:\n{\n  \"conversationId\":  \"4c90af28-e415-4937-b9d2-e369bd9eea43\",\n  \"logAbsoluteUri\":  \"file:///tmp/ag/home/.gemini/antigravity-cli/brain/4c90af28-e415-4937-b9d2-e369bd9eea43/.system_generated/logs/transcript.jsonl\",\n  \"workspaceUris\":  [\n    \"file:///tmp/ag/ws\"\n  ]\n}\nThe subagent will send you a message when it has completed its task or requires guidance. There is no need to poll for its response.";
-  expect(childConversation(captured)).toBe("4c90af28-e415-4937-b9d2-e369bd9eea43");
-  expect(childConversation("Created the following subagent:\nnot json")).toBeUndefined();
-  expect(childConversation("Created the following subagent:\n{\"logAbsoluteUri\": \"file:///x\"}")).toBeUndefined();
-  expect(childConversation({ conversationId: "object" })).toBeUndefined();
+test("an edit_file the hook cannot apply to task.md is answered ask, and $ in a replacement stays literal", async () => {
+  const c = await planned("- [ ] Count files\n");
+  expect(await editTask(c, { Target: "- [ ] Not in the file", Replacement: "- [ ] Other" }).pre()).toEqual({ decision: "ask" });
+  expect(await editTask(c, { Path: path.join(cwd, "notes.txt"), Target: "a", Replacement: "b" }).pre()).toEqual({ decision: "ask" });
+  // `$&` expanded as a replacement pattern would repeat the matched item: a duplicate title, which is refused.
+  expect(await editTask(c, { Target: "- [ ] Count files", Replacement: "- [ ] Count files\n$&" }).pre()).toEqual({ decision: "ask" });
 });
 
 // What task.md has no operation for: the todo tool's ops, and the "block" and "drop" a todo list carries.
@@ -140,33 +150,22 @@ test("the plan rules and the advice of core's messages name only what a task.md 
 });
 
 test("only the lead is given the plan rules: a subagent's task.md is not mirrored", async () => {
-  const lead = conversation();
-  await lead.event("SessionStart");
-  const content = "- [ ] Count files\n";
-  await written(lead, writeTask(lead, content), content, "Created file.");
-  expect(injected(await lead.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 }))).toContain("is mirrored into Kata");
+  const lead = await planned("- [ ] Count files\n");
+  expect(injected(await firstTurn(lead))).toContain("is mirrored into Kata");
   const child = conversation(lead.id);
   await child.event("SessionStart");
-  expect(injected(await child.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 }))).not.toMatch(/mirrored|task\.md/);
+  expect(injected(await firstTurn(child))).not.toMatch(/mirrored|task\.md/);
 });
 
-test("Stop's reminder tells agy what it can do, and leaves an item titled with a todo word as written", async () => {
-  const limits = LIMITS as { boundMs: number }, previousBound = limits.boundMs;
-  limits.boundMs = 10_000;
-  try {
-    const c = conversation();
-    await c.event("SessionStart");
-    const content = "- [ ] Add todo export\n- [ ] Ship omp support\n";
-    await written(c, writeTask(c, content), content, "Created file.");
-    const reminder = (await c.event("Stop", stop()) as any).reason as string;
-    expect(reminder).toContain("Add todo export");
-    expect(reminder).toContain("Ship omp support");
-    expect(reminder).not.toMatch(TODO_OPS);
-    expect(reminder).toContain("keep the items in task.md");
-    expect(reminder).toContain("kata close <ref> --wontfix");
-    expect(reminder).toContain("keep the remaining items in task.md unticked");
-  } finally { limits.boundMs = previousBound; }
-});
+test("Stop's reminder tells agy what it can do, and leaves an item titled with a todo word as written", () => withBound(async () => {
+  const c = await planned("- [ ] Add todo export\n- [ ] Ship omp support\n");
+  const reminder = (await c.event("Stop", stop()) as any).reason as string;
+  expect(reminder).toContain("Add todo export");
+  expect(reminder).toContain("Ship omp support");
+  expect(reminder).not.toMatch(TODO_OPS);
+  expect(reminder).toContain("kata close <ref> --wontfix");
+  expect(reminder).toContain("task.md");
+}));
 
 test("the packaged hook runs under plain Node, and a failing hook lets the tool run", () => {
   const run = (input: string) => spawnSync("node", ["./hook.mjs"], { cwd: plugin, input, encoding: "utf8", env: { ...process.env, PLUGIN_DATA: data } });
@@ -183,23 +182,10 @@ test("the packaged hook runs under plain Node, and a failing hook lets the tool 
   expect(JSON.parse(run("{\"hookEventName\": \"PreToolUse\", ").stdout)).toEqual({ decision: "ask" });
 });
 
-test("a state lock left by a dead hook, or with a torn owner once it is old, is taken over", async () => {
-  for (const owner of ["999999999:gone", ""]) {
-    const c = conversation();
-    const lock = path.join(data, `${c.id}.json.lock`);
-    mkdirSync(lock);
-    writeFileSync(path.join(lock, "owner"), owner);
-    const old = new Date(Date.now() - 40_000);
-    utimesSync(lock, old, old);
-    expect(await c.tool("run_command", { CommandLine: "echo hi", WaitMsBeforeAsync: 5000, toolSummary: "echo" }).pre()).toEqual({ decision: "ask" });
-    expect(existsSync(lock)).toBe(false);
-  }
-});
-
 test("a tool the plugin has no objection to is answered ask, never a bare {}", async () => {
   const c = conversation();
   await c.event("SessionStart");
-  expect(await c.tool("run_command", { CommandLine: "echo hi", WaitMsBeforeAsync: 5000, toolSummary: "Run echo hi command" }).pre()).toEqual({ decision: "ask" });
+  expect(await shell(c, "echo hi").pre()).toEqual({ decision: "ask" });
   expect(await c.tool("write_file", { ArtifactMetadata: { RequestFeedback: false, Summary: "notes", UserFacing: false }, Content: "hello", Overwrite: true, Path: path.join(cwd, "notes.txt") }).pre()).toEqual({ decision: "ask" });
 });
 
@@ -213,46 +199,39 @@ test("a task.md write creates its issues only once PostToolUse reports it, and [
   expect(await sessionParents("antigravity", c.id)).toEqual([]);
   writeFileSync(c.task, content);
   expect(await write.post("Created file.")).toEqual({});
-  const children = await childrenOf(c.id);
-  expect(children.map(child => [child.title, child.status]).sort()).toEqual([["Count files", "open"], ["Write summary", "open"]]);
-  const count = children.find(child => child.title === "Count files");
+  const statuses = async () => (await childrenOf(c.id)).map(child => [child.title, child.status]).sort();
+  expect(await statuses()).toEqual([["Count files", "open"], ["Write summary", "open"]]);
+  const ref = await planRef(c.id, "Count files");
 
   const mark = { Replacement: "- [x] Count files", Target: "- [ ] Count files" };
   const refused = await editTask(c, mark).pre() as { decision: string; reason: string };
   expect(refused.decision).toBe("deny");
-  expect(refused.reason).toContain(refOf(count));
-  expect(refused.reason).toContain("Then mark the task.md item [x] again.");
+  expect(refused.reason).toContain(ref);
+  expect(refused.reason).toContain("[x] again");
 
-  await close(refOf(count));
-  const done = editTask(c, mark);
-  await written(c, done, content.replace("- [ ] Count files", "- [x] Count files"), "Made 1 replacement in task.md starting at line 3 (+1/-1 lines).");
-  expect((await childrenOf(c.id)).map(child => [child.title, child.status]).sort()).toEqual([["Count files", "closed"], ["Write summary", "open"]]);
+  await close(ref);
+  await written(c, editTask(c, mark), content.replace("- [ ] Count files", "- [x] Count files"), "Made 1 replacement in task.md starting at line 3 (+1/-1 lines).");
+  expect(await statuses()).toEqual([["Count files", "closed"], ["Write summary", "open"]]);
 });
 
 test("a task.md the shell shortened or deleted is gated against the list last mirrored", async () => {
-  const c = conversation();
-  await c.event("SessionStart");
-  const content = "- [ ] Keep me\n- [ ] Drop me\n";
-  await written(c, writeTask(c, content), content, "Created file.");
-  const dropped = (await childrenOf(c.id)).find(child => child.title === "Drop me");
+  const c = await planned("- [ ] Keep me\n- [ ] Drop me\n");
+  const dropped = await planRef(c.id, "Drop me");
   // run_command (`sed -i`, `rm`) changes the file with no task.md hook; the next write is still gated.
-  for (const shell of ["unchanged", "shortened", "deleted"] as const) {
-    if (shell === "deleted") rmSync(c.task);
-    else if (shell === "shortened") writeFileSync(c.task, "- [ ] Keep me\n");
-    const proposed = shell === "unchanged" ? "- [ ] Keep me\n" : "- [ ] Keep me\n- [ ] Another\n";
+  for (const change of ["unchanged", "shortened", "deleted"] as const) {
+    if (change === "deleted") rmSync(c.task);
+    else if (change === "shortened") writeFileSync(c.task, "- [ ] Keep me\n");
+    const proposed = change === "unchanged" ? "- [ ] Keep me\n" : "- [ ] Keep me\n- [ ] Another\n";
     const refused = await writeTask(c, proposed).pre() as { decision: string; reason: string };
     expect(refused.decision).toBe("deny");
     expect(refused.reason).toContain("Drop me");
-    if (shell === "unchanged") expect(refused.reason).toContain("kata close <ref> --wontfix");
-    expect((await show(dropped.short_id)).issue.status).toBe("open");
+    if (change === "unchanged") expect(refused.reason).toContain("kata close <ref> --wontfix");
+    expect((await show(dropped)).issue.status).toBe("open");
   }
 });
 
 test("several edits in one edit_file call are read as agy sends them", async () => {
-  const c = conversation();
-  await c.event("SessionStart");
-  const content = "- [ ] One\n- [ ] Two\n- [ ] Three\n";
-  await written(c, writeTask(c, content), content, "Created file.");
+  const c = await planned("- [ ] One\n- [ ] Two\n- [ ] Three\n");
   const edits = { Edits: [{ Replacement: "- [x] One", Target: "- [ ] One" }, { Replacement: "- [x] Three", Target: "- [ ] Three" }] };
   const refused = await editTask(c, edits).pre() as { decision: string; reason: string };
   expect(refused.decision).toBe("deny");
@@ -262,31 +241,24 @@ test("several edits in one edit_file call are read as agy sends them", async () 
 });
 
 test("the last item of an open reused ticket may be ticked: the ticket stays open", async () => {
-  const ticket = (await kata(["create", "Reused ticket", "--force-new", "--json"])).issue;
-  const ref = refOf(ticket), c = conversation();
-  await c.event("SessionStart");
-  const content = `- [ ] ${ref}: fix it\n`;
-  await written(c, writeTask(c, content), content, "Created file.");
-  const titles = (await kata(["list", "--status", "all", "--json"])).issues.map((issue: any) => issue.title);
-  expect(titles.filter((title: string) => /fix it|Reused ticket/.test(title))).toEqual(["Reused ticket"]);
-  const edit = { Target: "- [ ]", Replacement: "- [x]" };
-  expect(await editTask(c, edit).pre()).toEqual({ decision: "ask" });
+  const ref = await ticketRef("Reused ticket");
+  await planned(`- [ ] ${ref}: fix it\n`).then(async c => {
+    const titles = (await kata(["list", "--status", "all", "--json"])).issues.map((issue: any) => issue.title);
+    expect(titles.filter((title: string) => /fix it|Reused ticket/.test(title))).toEqual(["Reused ticket"]);
+    expect(await editTask(c, { Target: "- [ ]", Replacement: "- [x]" }).pre()).toEqual({ decision: "ask" });
+  });
 });
 
 test("an unresolved ticket notice survives until the next invocation", async () => {
-  const c = conversation();
-  await c.event("SessionStart");
-  const content = `- [ ] ${PROJECT}#abcd: missing ticket\n`;
-  await written(c, writeTask(c, content), content, "Created file.");
-  const first = await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 }) as any;
-  expect(first.injectSteps[0].systemMessage.systemMessage).toContain("missing ticket");
-  expect(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 1 })).toEqual({});
+  const c = await planned(`- [ ] ${PROJECT}#abcd: missing ticket\n`);
+  expect(injected(await firstTurn(c))).toContain("missing ticket");
+  expect(await firstTurn(c, 1)).toEqual({});
 });
 
 test("a shell call gets the transcript pair on a close", async () => {
   const c = conversation();
   await c.event("SessionStart");
-  const routed = await c.tool("run_command", { CommandLine: "kata close agytest#abcd --done", WaitMsBeforeAsync: 5000, toolSummary: "close" }).pre() as any;
+  const routed = await shell(c, "kata close agytest#abcd --done").pre() as any;
   expect(routed.decision).toBe("ask");
   expect(routed.overwrite.CommandLine).toContain("KATA_TRANSCRIPT_AGENT");
   expect(routed.overwrite.CommandLine).toContain(c.id);
@@ -295,16 +267,15 @@ test("a shell call gets the transcript pair on a close", async () => {
 test("a kata claim counts only when its result says it exited 0", async () => {
   // agy leaves `error` empty when a command fails: only the exit line tells a refused claim from one that landed.
   const claimThenPlan = async (code: number) => {
-    const issue = (await kata(["create", `Claimed with exit ${code}`, "--force-new", "--json"])).issue, ticket = refOf(issue);
+    const ticket = await ticketRef(`Claimed with exit ${code}`);
     // Both tickets are this actor's in Kata: only the exit line says which claim the session made.
     await kata(["claim", ticket, "--json"]);
     const c = conversation();
     await c.event("SessionStart");
-    await c.tool("run_command", { CommandLine: `kata claim ${ticket}`, WaitMsBeforeAsync: 5000, toolSummary: "claim" })
-      .post(`Command exited with code ${code}.\n\nCommand output:\n${code ? "kata: claim refused" : `OK claim ${ticket}`}\n`);
+    await shell(c, `kata claim ${ticket}`).post(`Command exited with code ${code}.\n\nCommand output:\n${code ? "kata: claim refused" : `OK claim ${ticket}`}\n`);
     const content = `- [ ] Work after exit ${code}\n`;
     await written(c, writeTask(c, content), content, "Created file.");
-    return ((await show(issue.short_id)).children ?? []).map((child: any) => child.title);
+    return titles(ticket);
   };
   // A refused claim (exit 4) adopts nothing: the plan gets a parent of its own.
   expect(await claimThenPlan(4)).toEqual([]);
@@ -313,12 +284,9 @@ test("a kata claim counts only when its result says it exited 0", async () => {
 });
 
 test("a commit message or repository file that names a plan ref is refused with a reason", async () => {
-  const c = conversation();
-  await c.event("SessionStart");
-  const content = "- [ ] Guard refs\n";
-  await written(c, writeTask(c, content), content, "Created file.");
-  const ref = refOf((await childrenOf(c.id))[0]);
-  const commit = await c.tool("run_command", { CommandLine: `git commit -m "fix ${ref}"`, WaitMsBeforeAsync: 5000, toolSummary: "commit" }).pre() as any;
+  const c = await planned("- [ ] Guard refs\n");
+  const ref = await planRef(c.id, "Guard refs");
+  const commit = await shell(c, `git commit -m "fix ${ref}"`).pre() as any;
   expect(commit.decision).toBe("deny");
   expect(commit.reason).toContain(ref);
   const file = await c.tool("write_file", { Content: `see ${ref}`, Overwrite: true, Path: path.join(cwd, "notes.txt") }).pre() as any;
@@ -327,45 +295,30 @@ test("a commit message or repository file that names a plan ref is refused with 
 });
 
 test("a subagent is bound by its spawn result and hands back a closed assignment", async () => {
-  const lead = conversation();
-  await lead.event("SessionStart");
-  const content = "# Tasks\n\n- [ ] Count files\n- [ ] Write summary\n";
-  await written(lead, writeTask(lead, content), content, "Created file.");
-  const ref = refOf((await childrenOf(lead.id)).find(child => child.title === "Count files"));
-
+  const lead = await planned("# Tasks\n\n- [ ] Count files\n- [ ] Write summary\n");
+  const ref = await planRef(lead.id, "Count files");
   const child = conversation(lead.id);
   // Core binds a spawn whose text quotes the item's title or names its ref, as on every host.
-  const spawn = lead.tool("invoke_subagent", { Prompt: "Plan item \"Count files\": run ls and report how many entries there are.", Role: "File Counter", TypeName: "self" });
-  expect(await spawn.pre()).toEqual({ decision: "ask" });
-  await spawn.post(`Created the following subagent:\n{\n  "conversationId":  "${child.id}",\n  "logAbsoluteUri":  "file:///tmp/ag/home/.gemini/antigravity-cli/brain/${child.id}/.system_generated/logs/transcript.jsonl",\n  "workspaceUris":  [\n    "file:///tmp/ag/ws"\n  ]\n}\nThe subagent will send you a message when it has completed its task or requires guidance. There is no need to poll for its response.`);
-  const record = savedOf(lead.id).delegates.find((r: any) => r.id === child.id);
-  expect(record).toMatchObject({ sessionId: child.id, leadSessionId: lead.id, planRef: ref });
+  await (await spawning(lead, COUNT_FILES)).bind(child);
 
   await child.event("SessionStart");
-  const injected = await child.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 }) as any;
-  expect(injected.injectSteps[0].systemMessage.systemMessage).toContain(ref);
-  const routed = await child.tool("run_command", { CommandLine: `kata comment ${ref} --body counted`, WaitMsBeforeAsync: 5000, toolSummary: "comment" }).pre() as any;
-  expect(routed.overwrite.CommandLine).toContain(`--teammate '${record.teammate}'`);
+  expect(injected(await firstTurn(child))).toContain(ref);
+  expect(teammateOf(await shell(child, `kata comment ${ref} --body counted`).pre())).toBeDefined();
   // A closed assignment still needs its final report handed back.
   await close(ref);
   await child.tool("send_message", { Message: "3 entries", Recipient: lead.id }).post(`Message sent to "${lead.id}".`);
   await lead.event("Stop", stop(false));
   await child.event("Stop", stop());
   await lead.event("Stop", stop());
-  expect(savedOf(lead.id).delegates.find((r: any) => r.id === child.id)).toMatchObject({ state: "settled", report: "3 entries", exited: "ended" });
-  expect((await show(ref)).comments.map((comment: any) => comment.body).join("\n")).toContain("3 entries");
+  expect((await commentsOf(ref)).join("\n")).toContain("3 entries");
 });
 
+// The core decides the `--body-stdin` switch; this is the one check that a report too long for an argument reaches Kata through the hook's exec.
 test("a subagent's long final message is posted whole as its report", async () => {
-  const lead = conversation();
-  await lead.event("SessionStart");
-  const content = "# Tasks\n\n- [ ] Count files\n- [ ] Write summary\n";
-  await written(lead, writeTask(lead, content), content, "Created file.");
-  const ref = refOf((await childrenOf(lead.id)).find(child => child.title === "Count files"));
+  const lead = await planned("- [ ] Count files\n");
+  const ref = await planRef(lead.id, "Count files");
   const child = conversation(lead.id);
-  const spawn = lead.tool("invoke_subagent", { Prompt: "Plan item \"Count files\": run ls and report how many entries there are.", Role: "File Counter", TypeName: "self" });
-  await spawn.pre();
-  await spawn.post(`Created the following subagent:\n{\n  "conversationId":  "${child.id}",\n  "logAbsoluteUri":  "file:///tmp/ag/home/.gemini/antigravity-cli/brain/${child.id}/.system_generated/logs/transcript.jsonl",\n  "workspaceUris":  [\n    "file:///tmp/ag/ws"\n  ]\n}\nThe subagent will send you a message when it has completed its task or requires guidance. There is no need to poll for its response.`);
+  await (await spawning(lead, COUNT_FILES)).bind(child);
   await child.event("SessionStart");
   await close(ref);
   const text = "r".repeat(50_000);
@@ -373,579 +326,392 @@ test("a subagent's long final message is posted whole as its report", async () =
   await lead.event("Stop", stop(false));
   await child.event("Stop", stop());
   await lead.event("Stop", stop());
-  expect((await show(ref)).comments.some((comment: any) => comment.body.includes(text))).toBe(true);
+  expect((await commentsOf(ref)).some(body => body.includes(text))).toBe(true);
 });
 
 test("an untracked child uses its delegate record teammate", async () => {
-  const lead = conversation();
-  await lead.event("SessionStart");
-  const content = "- [ ] Count files\n";
-  await written(lead, writeTask(lead, content), content, "Created file.");
-  const child = conversation(lead.id);
-  const spawn = lead.tool("invoke_subagent", { Prompt: "Research the topic", Role: "researcher", TypeName: "self" });
-  expect(await spawn.pre()).toEqual({ decision: "ask" });
-  await spawn.post(`Created the following subagent:\n{ "conversationId": "${child.id}" }`);
-  const record = savedOf(lead.id).delegates.find((r: any) => r.id === child.id);
-  expect(record).toMatchObject({ state: "untracked" });
-  const routed = await child.tool("run_command", { CommandLine: "kata show X" }).pre() as any;
-  expect(routed.overwrite.CommandLine).toContain(`--teammate '${record.teammate}'`);
+  const lead = await planned("- [ ] Count files\n");
+  const first = conversation(lead.id), second = conversation(lead.id);
+  await (await spawning(lead, "Research the topic", "researcher")).bind(first);
+  await (await spawning(lead, "Survey the code", "surveyor")).bind(second);
+  const teammates = [await shell(first, "kata show X").pre(), await shell(first, "kata show Y").pre(), await shell(second, "kata show X").pre()].map(teammateOf);
+  expect(teammates[0]).toBeDefined();
+  expect(teammates[1]).toBe(teammates[0]);
+  expect(teammates[2]).not.toBe(teammates[0]);
+  // An untracked child is shown no assignment.
+  expect(injected(await firstTurn(first))).not.toContain("Count files");
 });
 
 test("a bound child without rootConversationId reaches its delegate", async () => {
-  const lead = conversation();
-  await lead.event("SessionStart");
-  const content = "- [ ] Count files\n";
-  await written(lead, writeTask(lead, content), content, "Created file.");
-  const ref = refOf((await childrenOf(lead.id))[0]);
+  const lead = await planned("- [ ] Count files\n");
+  const ref = await planRef(lead.id, "Count files");
   const child = conversation(lead.id, true);
-  const spawn = lead.tool("invoke_subagent", { Prompt: 'Plan item "Count files": run ls', Role: "File Counter", TypeName: "self" });
-  expect(await spawn.pre()).toEqual({ decision: "ask" });
-  await spawn.post(`Created the following subagent:\n{ "conversationId": "${child.id}" }`);
-  const record = savedOf(lead.id).delegates.find((r: any) => r.id === child.id);
+  await (await spawning(lead, 'Plan item "Count files": run ls')).bind(child);
   await child.event("SessionStart");
-  const injected = await child.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 }) as any;
-  expect(injected.injectSteps[0].systemMessage.systemMessage).toContain(ref);
-  const routed = await child.tool("run_command", { CommandLine: `kata comment ${ref} --body counted` }).pre() as any;
-  expect(routed.overwrite.CommandLine).toContain(`--teammate '${record.teammate}'`);
+  expect(injected(await firstTurn(child))).toContain(ref);
+  expect(teammateOf(await shell(child, `kata comment ${ref} --body counted`).pre())).toBeDefined();
+  await close(ref);
   await child.tool("send_message", { Message: "3 entries", Recipient: lead.id }).post("Message sent.");
   await child.event("Stop", stop());
-  expect(savedOf(lead.id).delegates.find((r: any) => r.id === child.id)).toMatchObject({ report: "3 entries", exited: "ended" });
+  await lead.event("Stop", stop());
+  expect((await commentsOf(ref)).join("\n")).toContain("3 entries");
 });
 
+// An event of a child waits for the lead's PostToolUse to bind it; had it answered at once, nothing would route its command to the item.
+const WAITING = Symbol("still waiting");
+const stillWaiting = (answer: Promise<unknown>) => Promise.race([answer, Bun.sleep(400).then(() => WAITING)]).then(settled => settled === WAITING);
+
 test("a child event waits for the lead's pending spawn to bind its exact id", async () => {
-  const lead = conversation();
-  await lead.event("SessionStart");
-  const content = "- [ ] Count files\n";
-  await written(lead, writeTask(lead, content), content, "Created file.");
-  const ref = refOf((await childrenOf(lead.id))[0]);
+  const lead = await planned("- [ ] Count files\n");
+  const ref = await planRef(lead.id, "Count files");
   const child = conversation(lead.id);
-  const spawn = lead.tool("invoke_subagent", { Prompt: 'Plan item "Count files": run ls', Role: "File Counter", TypeName: "self" });
-  expect(await spawn.pre()).toEqual({ decision: "ask" });
-  const pendingId = savedOf(lead.id).pending?.[0]?.call;
-  expect(pendingId).toBeDefined();
-  let observed!: () => void, returned = false, reads = 0;
-  const checked = new Promise<void>(resolve => { observed = resolve; });
-  const realNow = Date.now;
-  const clock = spyOn(Date, "now").mockImplementation(() => {
-    if (++reads === 3) observed();
-    return realNow();
-  });
-  const first = child.tool("run_command", { CommandLine: `kata comment ${ref} --body counted`, WaitMsBeforeAsync: 5000, toolSummary: "comment" }).pre().finally(() => { returned = true; });
-  try {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      await Promise.race([checked, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Child did not check the pending spawn')), 2000); })]);
-    } finally { if (timer) clearTimeout(timer); }
-    expect(savedOf(lead.id).pending.map((call: any) => call.call)).toContain(pendingId);
-    expect(returned).toBe(false);
-  } finally {
-    clock.mockRestore();
-    await spawn.post(`Created the following subagent:\n{\n  "conversationId": "${child.id}"\n}\nThe subagent will send you a message when it has completed its task or requires guidance.`);
-    await first;
-  }
-  const result = await first as any;
-  const record = savedOf(lead.id).delegates.find((r: any) => r.id === child.id);
-  expect(record.planRef).toBe(ref);
-  expect(result.overwrite.CommandLine).toContain(`--teammate '${record.teammate}'`);
+  const spawn = await spawning(lead, 'Plan item "Count files": run ls');
+  const first = shell(child, `kata comment ${ref} --body counted`).pre();
+  expect(await stillWaiting(first)).toBe(true);
+  await spawn.bind(child);
+  expect(teammateOf(await first)).toBeDefined();
+  expect(injected(await firstTurn(child))).toContain(ref);
 });
 
 test("a rootless lead binds its pending spawn without waiting on itself", async () => {
-  const lead = conversation(undefined, true);
-  await lead.event("SessionStart");
-  const content = "- [ ] Count files\n";
-  await written(lead, writeTask(lead, content), content, "Created file.");
+  const lead = await planned("- [ ] Count files\n", true);
+  const ref = await planRef(lead.id, "Count files");
   const child = conversation(lead.id, true);
-  const spawn = lead.tool("invoke_subagent", { Prompt: 'Plan item "Count files": run ls', Role: "File Counter", TypeName: "self" });
-  expect(await spawn.pre()).toEqual({ decision: "ask" });
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const answer = await Promise.race([
-      spawn.post(`Created the following subagent:\n{ "conversationId": "${child.id}" }`),
-      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("Rootless lead did not bind its child in time")), 2000); }),
-    ]);
-    expect(answer).toEqual({});
-    expect(savedOf(lead.id).delegates.some((record: any) => record.id === child.id)).toBe(true);
-  } finally { if (timer) clearTimeout(timer); }
+  const spawn = await spawning(lead, 'Plan item "Count files": run ls');
+  expect(await spawn.bind(child)).toEqual({});
+  expect(injected(await firstTurn(child))).toContain(ref);
 });
 
 test("a rootless child waits for a pending spawn and routes its first command", async () => {
+  // With no spawn pending, an unrelated rootless conversation is answered at once.
   const unrelated = conversation(undefined, true);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const answer = await Promise.race([
-      unrelated.tool("run_command", { CommandLine: "echo hi", WaitMsBeforeAsync: 5000, toolSummary: "echo" }).pre(),
-      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("Unrelated rootless event did not answer")), 2000); }),
-    ]);
-    expect(answer).toEqual({ decision: "ask" });
-  } finally { if (timer) clearTimeout(timer); }
+  expect(await shell(unrelated, "echo hi").pre()).toEqual({ decision: "ask" });
 
-  const lead = conversation();
-  await lead.event("SessionStart");
-  const content = "- [ ] Count files\n";
-  await written(lead, writeTask(lead, content), content, "Created file.");
-  const ref = refOf((await childrenOf(lead.id))[0]);
+  const lead = await planned("- [ ] Count files\n");
+  const ref = await planRef(lead.id, "Count files");
   const child = conversation(lead.id, true);
-  const spawn = lead.tool("invoke_subagent", { Prompt: 'Plan item "Count files": run ls', Role: "File Counter", TypeName: "self" });
-  expect(await spawn.pre()).toEqual({ decision: "ask" });
-
-  let observed!: () => void, reads = 0;
-  const checked = new Promise<void>(resolve => { observed = resolve; });
-  const realNow = Date.now;
-  const clock = spyOn(Date, "now").mockImplementation(() => {
-    if (++reads === 3) observed();
-    return realNow();
-  });
-  const first = child.tool("run_command", { CommandLine: `kata comment ${ref} --body counted`, WaitMsBeforeAsync: 5000, toolSummary: "comment" }).pre();
-  try {
-    // Either the child checks for a pending spawn or the buggy hook returns early.
-    await Promise.race([checked, first]);
-  } finally {
-    clock.mockRestore();
-    await spawn.post(`Created the following subagent:\n{ "conversationId": "${child.id}" }`);
-  }
-  const result = await first as any;
-  const record = savedOf(lead.id).delegates.find((r: any) => r.id === child.id);
-  expect(record.planRef).toBe(ref);
-  expect(result.overwrite?.CommandLine).toContain(`--teammate '${record.teammate}'`);
+  const spawn = await spawning(lead, 'Plan item "Count files": run ls');
+  const first = shell(child, `kata comment ${ref} --body counted`).pre();
+  expect(await stillWaiting(first)).toBe(true);
+  await spawn.bind(child);
+  expect(teammateOf(await first)).toBeDefined();
+  expect(injected(await firstTurn(child))).toContain(ref);
 });
 
 // Its next turn (PreInvocation) and its next tool call (PreToolUse) each resume it on their own.
 test("a subagent resumes its item on its next turn or tool call and its final report hands it back", async () => {
   for (const wake of ["turn", "tool"] as const) {
-    const lead = conversation();
-    await lead.event("SessionStart");
-    const content = "- [ ] Count files\n";
-    await written(lead, writeTask(lead, content), content, "Created file.");
-    const ref = refOf((await childrenOf(lead.id))[0]);
+    const lead = await planned("- [ ] Count files\n");
+    const ref = await planRef(lead.id, "Count files");
     const child = conversation(lead.id);
-    const spawn = lead.tool("invoke_subagent", { Prompt: "Plan item \"Count files\": run ls and report how many entries there are.", Role: "File Counter", TypeName: "self" });
-    expect(await spawn.pre()).toEqual({ decision: "ask" });
-    await spawn.post(`Created the following subagent:\n{\n  "conversationId":  "${child.id}"\n}\nThe subagent will send you a message when it has completed its task or requires guidance. There is no need to poll for its response.`);
+    await (await spawning(lead, COUNT_FILES)).bind(child);
     await child.event("SessionStart");
-    await child.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 });
+    await firstTurn(child);
     // The child asks for guidance and goes idle; the lead's turn ends before it answers.
     await child.tool("send_message", { Message: "Which folder should I count?", Recipient: lead.id }).post(`Message sent to "${lead.id}".`);
     await child.event("Stop", stop());
     await lead.event("Stop", stop(false));
     // The lead's answer wakes the child: its next turn and tool call resume the item.
-    if (wake === "turn") await child.event("PreInvocation", { initialNumSteps: 4, invocationNum: 1 });
-    else expect(await child.tool("run_command", { CommandLine: "ls", WaitMsBeforeAsync: 5000, toolSummary: "ls" }).pre()).toEqual({ decision: "ask" });
-    // Core resumes the record on its item, as for a woken teammate on any host: the question is no longer its report.
-    expect(savedOf(lead.id).delegates.find((r: any) => r.id === child.id)).toMatchObject({ state: "started", ref, followUp: true });
+    if (wake === "turn") await firstTurn(child, 1);
+    else expect(await shell(child, "ls").pre()).toEqual({ decision: "ask" });
     await child.tool("send_message", { Message: "3 entries", Recipient: lead.id }).post(`Message sent to "${lead.id}".`);
     await child.event("Stop", stop());
     await lead.event("Stop", stop());
-    expect(savedOf(lead.id).delegates.find((r: any) => r.id === child.id)).toMatchObject({ state: "settled", report: "3 entries" });
-    const comments = (await show(ref)).comments.map((comment: any) => comment.body).join("\n");
+    const comments = (await commentsOf(ref)).join("\n");
     expect(comments).toContain("3 entries");
     expect(comments).not.toContain("Which folder");
   }
 });
 
 test("two subagents started in parallel each bind to their own item", async () => {
-  const lead = conversation();
-  await lead.event("SessionStart");
-  const content = "- [ ] Alpha\n- [ ] Beta\n";
-  await written(lead, writeTask(lead, content), content, "Created file.");
-  const refs = Object.fromEntries((await childrenOf(lead.id)).map(child => [child.title, refOf(child)]));
+  const lead = await planned("- [ ] Alpha\n- [ ] Beta\n");
+  const alphaRef = await planRef(lead.id, "Alpha"), betaRef = await planRef(lead.id, "Beta");
   const alpha = conversation(lead.id), beta = conversation(lead.id);
-  const created = (id: string) => `Created the following subagent:\n{\n  "conversationId":  "${id}",\n  "workspaceUris":  [\n    "file:///tmp/ag/ws"\n  ]\n}\nThe subagent will send you a message when it has completed its task or requires guidance. There is no need to poll for its response.`;
-  const first = lead.tool("invoke_subagent", { Prompt: "Run: echo alpha for \"Alpha\"\nReturn the exact output of the command.", Role: "Alpha Runner", TypeName: "self" });
-  expect(await first.pre()).toEqual({ decision: "ask" });
-  const second = lead.tool("invoke_subagent", { Prompt: "Run: echo beta for \"Beta\"\nReturn the exact output of the command.", Role: "Beta Runner", TypeName: "self" });
-  expect(await second.pre()).toEqual({ decision: "ask" });
-  await first.post(created(alpha.id));
-  await second.post(created(beta.id));
-  const records = savedOf(lead.id).delegates;
-  expect(records.find((r: any) => r.id === alpha.id)?.planRef).toBe(refs.Alpha);
-  expect(records.find((r: any) => r.id === beta.id)?.planRef).toBe(refs.Beta);
+  const first = await spawning(lead, "Run: echo alpha for \"Alpha\"\nReturn the exact output of the command.", "Alpha Runner");
+  const second = await spawning(lead, "Run: echo beta for \"Beta\"\nReturn the exact output of the command.", "Beta Runner");
+  await first.bind(alpha);
+  await second.bind(beta);
+  const [forAlpha, forBeta] = [injected(await firstTurn(alpha)), injected(await firstTurn(beta))];
+  expect(forAlpha).toContain(alphaRef);
+  expect(forAlpha).not.toContain(betaRef);
+  expect(forBeta).toContain(betaRef);
+  expect(forBeta).not.toContain(alphaRef);
 });
 
-test("a pending spawn refuses a second subagent for the same item", async () => {
-  const lead = conversation();
-  await lead.event("SessionStart");
-  const content = "- [ ] Alpha\n";
-  await written(lead, writeTask(lead, content), content, "Created file.");
-  const ref = refOf((await childrenOf(lead.id))[0]);
+test("a pending spawn refuses a second subagent for the same item, however long it has been pending", async () => {
+  const lead = await planned("- [ ] Alpha\n");
+  const ref = await planRef(lead.id, "Alpha");
   const alpha = conversation(lead.id);
-  const first = lead.tool("invoke_subagent", { Prompt: 'Run "Alpha"', Role: "First", TypeName: "self" });
-  const second = lead.tool("invoke_subagent", { Prompt: 'Run "Alpha"', Role: "Second", TypeName: "self" });
-  expect(await first.pre()).toEqual({ decision: "ask" });
-  const refused = await second.pre() as { decision: string; reason: string };
-  expect(refused.decision).toBe("deny");
-  expect(refused.reason).toContain(`Plan task ${ref} is already delegated.`);
-  await first.post(`Created the following subagent:\n{ "conversationId": "${alpha.id}" }`);
-  const records = savedOf(lead.id).delegates.filter((r: any) => r.planRef === ref);
-  expect(records).toHaveLength(1);
-  expect(records[0].id).toBe(alpha.id);
+  const first = await spawning(lead, 'Run "Alpha"', "First");
+  const refusedAs = async (role: string) => {
+    const refused = await lead.tool("invoke_subagent", { Prompt: 'Run "Alpha"', Role: role, TypeName: "self" }).pre() as { decision: string; reason: string };
+    expect(refused.decision).toBe("deny");
+    expect(refused.reason).toContain(ref);
+    expect(refused.reason).toContain("already delegated");
+  };
+  await refusedAs("Second");
+  await later(4_000, () => refusedAs("Third"));
+  await first.bind(alpha);
+  expect(injected(await firstTurn(alpha))).toContain(ref);
 });
 
 test("a spawn agy never ran stops reserving its item at the lead's next turn or stop", async () => {
-  const lead = conversation();
-  await lead.event("SessionStart");
-  const content = "- [ ] Alpha\n";
-  await written(lead, writeTask(lead, content), content, "Created file.");
-  const first = lead.tool("invoke_subagent", { Prompt: 'Run "Alpha"', Role: "First", TypeName: "self" });
-  expect(await first.pre()).toEqual({ decision: "ask" });
-  await lead.event("PreInvocation", { initialNumSteps: 1, invocationNum: 1 });
-  expect(savedOf(lead.id).pending).toBeUndefined();
-  const retry = lead.tool("invoke_subagent", { Prompt: 'Run "Alpha"', Role: "Second", TypeName: "self" });
-  expect(await retry.pre()).toEqual({ decision: "ask" });
+  const lead = await planned("- [ ] Alpha\n");
+  await spawning(lead, 'Run "Alpha"', "First");
+  await firstTurn(lead, 1);
+  await spawning(lead, 'Run "Alpha"', "Second");
   await lead.event("Stop", stop());
-  expect(savedOf(lead.id).pending).toBeUndefined();
-});
-
-test("an older pending spawn still refuses a second subagent for the same item", async () => {
-  const lead = conversation();
-  await lead.event("SessionStart");
-  const content = "- [ ] Alpha\n";
-  await written(lead, writeTask(lead, content), content, "Created file.");
-  const ref = refOf((await childrenOf(lead.id))[0]);
-  const first = lead.tool("invoke_subagent", { Prompt: 'Run "Alpha"', Role: "First", TypeName: "self" });
-  expect(await first.pre()).toEqual({ decision: "ask" });
-  const state = savedOf(lead.id);
-  for (const call of state.pending as { at: number }[]) call.at = Date.now() - 4_000;
-  writeFileSync(path.join(data, `${lead.id}.json`), JSON.stringify(state));
-  const second = lead.tool("invoke_subagent", { Prompt: 'Run "Alpha"', Role: "Second", TypeName: "self" });
-  const refused = await second.pre() as { decision: string; reason: string };
-  expect(refused.decision).toBe("deny");
-  expect(refused.reason).toContain(`Plan task ${ref} is already delegated.`);
+  await spawning(lead, 'Run "Alpha"', "Third");
 });
 
 test("a subagent that names no plan item runs untracked, and one whose result does not parse is left alone", async () => {
-  const lead = conversation();
-  await lead.event("SessionStart");
-  const content = "- [ ] Count files\n";
-  await written(lead, writeTask(lead, content), content, "Created file.");
+  const lead = await planned("- [ ] Count files\n");
   const child = conversation(lead.id);
-  const spawn = lead.tool("invoke_subagent", { Prompt: "Run: echo alpha", Role: "Alpha Runner", TypeName: "self" });
-  expect(await spawn.pre()).toEqual({ decision: "ask" });
-  await spawn.post(`Created the following subagent:\n{ "conversationId": "${child.id}" }`);
-  expect(savedOf(lead.id).delegates.find((r: any) => r.id === child.id)).toMatchObject({ state: "untracked" });
+  await (await spawning(lead, "Run: echo alpha", "Alpha Runner")).bind(child);
+  expect(injected(await firstTurn(child))).not.toContain("Count files");
   // The capture's own prompt names the item without quotes: core does not bind it either.
-  const loose = conversation(lead.id), unquoted = lead.tool("invoke_subagent", { Prompt: "Plan item Count files: run ls and report how many entries there are.", Role: "File Counter", TypeName: "self" });
-  expect(await unquoted.pre()).toEqual({ decision: "ask" });
-  await unquoted.post(`Created the following subagent:\n{\n  "conversationId":  "${loose.id}"\n}\nThe subagent will send you a message when it has completed its task or requires guidance.`);
-  expect(savedOf(lead.id).delegates.find((r: any) => r.id === loose.id)).toMatchObject({ state: "untracked" });
+  const loose = conversation(lead.id);
+  await (await spawning(lead, "Plan item Count files: run ls and report how many entries there are.")).bind(loose);
+  expect(injected(await firstTurn(loose))).not.toContain("Count files");
 
-  const other = lead.tool("invoke_subagent", { Prompt: "Plan item Count files", Role: "Counter", TypeName: "self" });
-  expect(await other.pre()).toEqual({ decision: "ask" });
-  await other.post("Created the following subagent: something agy never sent");
-  expect(savedOf(lead.id).delegates.map((r: any) => r.id).sort()).toEqual([child.id, loose.id].sort());
+  // A result with no conversation id, or none of agy's, gives no child: the item's quoted title is not bound either.
+  const unparsed = [`Created the following subagent:\n{ "logAbsoluteUri": "file:///x" }`, "Created the following subagent:\nnot json", "Created the following subagent: something agy never sent"];
+  for (const result of unparsed) {
+    const call = lead.tool("invoke_subagent", { Prompt: "Plan item Count files", Role: "Counter", TypeName: "self" });
+    expect(await call.pre()).toEqual({ decision: "ask" });
+    expect(await call.post(result)).toEqual({});
+  }
+  const stray = conversation(lead.id);
+  expect(injected(await firstTurn(stray))).not.toContain("Count files");
 });
 
-// A `kata` that runs `body` for the Kata subcommand `first` (and the ones after it) and is the real one otherwise.
-function wrapKata(name: string, first: string, body: string): string {
-  const file = path.join(scratch, name);
-  writeFileSync(file, `#!/bin/sh\nif [ "$1" = ${first} ]; then\n${body}\nfi\nexec kata "$@"\n`);
-  chmodSync(file, 0o755);
-  return file;
+// Every wrapper a test made: a call one holds is released after the file, so nothing outlives it.
+const wrappers: ReturnType<typeof kataWrapper>[] = [];
+afterAll(() => { for (const wrapper of wrappers) wrapper.reset(); });
+const wrapKata = (name: string) => { const wrapper = kataWrapper(scratch, { target: binary, name }); wrappers.push(wrapper); return wrapper; };
+/** A `kata` that answers every `agent-hook` call with `stdout` and is the real one otherwise. */
+function hookKata(name: string, stdout: string) {
+  const wrapper = wrapKata(name);
+  wrapper.answer("agent-hook*", stdout);
+  return wrapper;
 }
+const hookReads = (wrapper: ReturnType<typeof kataWrapper>) => wrapper.kataCalls().filter(call => call.startsWith("agent-hook")).length;
 async function withKata<T>(file: string, run: () => Promise<T>): Promise<T> {
   process.env.KATA_EXECUTABLE = file;
   try { return await run(); } finally { delete process.env.KATA_EXECUTABLE; }
 }
 
-const hookStatus = (contract: boolean) => `printf '{"harnesses":[{"harness":"antigravity","configured":{"contract":${contract}}}]}'\nexit 0`;
-const MISSING = "Kata's contract hook is not set up for antigravity, so the model gets no Kata contract. Run kata agent-hook install antigravity.";
-const injected = (answer: any): string => answer.injectSteps?.[0]?.systemMessage?.systemMessage ?? "";
-const edited = (id: string, change: (state: any) => void) => {
-  const file = path.join(data, `${id}.json`), state = JSON.parse(readFileSync(file, "utf8"));
-  change(state);
-  writeFileSync(file, JSON.stringify(state));
-};
+const hookStatus = (contract: boolean) => JSON.stringify({ harnesses: [{ harness: "antigravity", configured: { contract } }] });
+const MISSING = "contract hook is not set up for antigravity";
+const INSTALL = "kata agent-hook install antigravity";
+const expectMissing = (text: string) => { expect(text).toContain(MISSING); expect(text).toContain(INSTALL); };
 
 test("the lead is told once, at its first event, that Kata's contract hook is missing, after the rest of the step", async () => {
   const missing = conversation();
-  await withKata(wrapKata("hook-missing.sh", "agent-hook", hookStatus(false)), async () => {
+  await withKata(hookKata("hook-missing", hookStatus(false)).path, async () => {
     // A resumed conversation has no SessionStart: the first event of any kind checks.
-    await missing.tool("run_command", { CommandLine: "echo hi" }).pre();
+    await shell(missing, "echo hi").pre();
     const content = "- [ ] Count files\n";
     await written(missing, writeTask(missing, content), content, "Created file.");
-    const first = injected(await missing.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 }));
+    const first = injected(await firstTurn(missing));
     expect(first).toContain("Count files");
-    expect(first).toContain(MISSING);
-    expect(injected(await missing.event("PreInvocation", { initialNumSteps: 1, invocationNum: 1 }))).not.toContain("contract hook");
+    expectMissing(first);
+    expect(injected(await firstTurn(missing, 1))).not.toContain(MISSING);
   });
   const installed = conversation();
-  await withKata(wrapKata("hook-installed.sh", "agent-hook", hookStatus(true)), async () => {
+  await withKata(hookKata("hook-installed", hookStatus(true)).path, async () => {
     await installed.event("SessionStart");
     const content = "- [ ] Count files\n";
     await written(installed, writeTask(installed, content), content, "Created file.");
-    expect(injected(await installed.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 }))).not.toContain("contract hook");
+    expect(injected(await firstTurn(installed))).not.toContain(MISSING);
   });
 });
 
 test("Kata's hook installed without the contract counts as missing, and the notice names the install that adds it", async () => {
   const c = conversation();
-  const attentionOnly = `printf '{"harnesses":[{"harness":"antigravity","configured":{"contract":false,"attention_start":true,"attention_end":false}}]}'\nexit 0`;
-  await withKata(wrapKata("hook-attention-only.sh", "agent-hook", attentionOnly), async () => {
+  const attentionOnly = JSON.stringify({ harnesses: [{ harness: "antigravity", configured: { contract: false, attention_start: true, attention_end: false } }] });
+  await withKata(hookKata("hook-attention-only", attentionOnly).path, async () => {
     await c.event("SessionStart");
-    expect(injected(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 })))
-      .toContain("Kata's contract hook is not set up for antigravity");
+    expectMissing(injected(await firstTurn(c)));
   });
 });
 
 test("a status Kata could not give is no missing hook and is read again later", async () => {
   const c = conversation();
-  await withKata(wrapKata("hook-broken.sh", "agent-hook", "echo not json\nexit 0"), async () => {
+  const broken = hookKata("hook-broken", "not json\n");
+  await withKata(broken.path, async () => {
     await c.event("SessionStart");
     const content = "- [ ] Count files\n";
     await written(c, writeTask(c, content), content, "Created file.");
-    expect(injected(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 }))).not.toContain("contract hook");
-    expect(savedOf(c.id).hookRead).toBeUndefined();
+    expect(injected(await firstTurn(c))).not.toContain(MISSING);
     // Not read again at once, so a broken status costs one read a minute, not one per event.
-    const tried = savedOf(c.id).hookTried;
-    await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 1 });
-    expect(savedOf(c.id).hookTried).toBe(tried);
+    const reads = hookReads(broken);
+    expect(reads).toBeGreaterThan(0);
+    await firstTurn(c, 1);
+    expect(hookReads(broken)).toBe(reads);
   });
-  edited(c.id, state => { state.hookTried -= 120_000; });
-  await withKata(wrapKata("hook-missing-later.sh", "agent-hook", hookStatus(false)), async () => {
-    await c.tool("run_command", { CommandLine: "echo hi" }).pre();
-    expect(injected(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 2 }))).toContain(MISSING);
-  });
+  await withKata(hookKata("hook-missing-later", hookStatus(false)).path, () => later(120_000, async () => {
+    await shell(c, "echo hi").pre();
+    expectMissing(injected(await firstTurn(c, 2)));
+  }));
 });
 
 test("a notice already given is not repeated after an idle gap", async () => {
   const c = conversation();
-  await withKata(wrapKata("hook-repeat-missing.sh", "agent-hook", hookStatus(false)), async () => {
+  await withKata(hookKata("hook-repeat-missing", hookStatus(false)).path, async () => {
     await c.event("SessionStart");
-    expect(injected(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 }))).toContain(MISSING);
-    edited(c.id, state => { state.seen -= 11 * 60_000; });
-    await c.tool("run_command", { CommandLine: "echo hi" }).pre();
-    expect(injected(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 1 }))).not.toContain(MISSING);
+    expect(injected(await firstTurn(c))).toContain(MISSING);
+    await later(11 * 60_000, async () => {
+      await shell(c, "echo hi").pre();
+      expect(injected(await firstTurn(c, 1))).not.toContain(MISSING);
+    });
   });
 });
 
 test("a Kata that cannot be started is told to the lead at its first event, once", async () => {
   const c = conversation();
-  const missing = process.env.KATA_EXECUTABLE;
-  process.env.KATA_EXECUTABLE = path.join(scratch, "no-such-kata");
-  try {
+  await withKata(path.join(scratch, "no-such-kata"), async () => {
     await c.event("SessionStart");
-    expect(injected(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 }))).toContain("Kata cannot be started");
-    expect(injected(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 1 }))).not.toContain("Kata cannot be started");
-  } finally { if (missing === undefined) delete process.env.KATA_EXECUTABLE; else process.env.KATA_EXECUTABLE = missing; }
+    expect(injected(await firstTurn(c))).toContain("Kata cannot be started");
+    expect(injected(await firstTurn(c, 1))).not.toContain("Kata cannot be started");
+  });
 });
 
 test("a conversation resumed after a long idle reads Kata's hook again", async () => {
   const c = conversation();
-  await withKata(wrapKata("hook-resume-ok.sh", "agent-hook", hookStatus(true)), async () => {
-    await c.event("SessionStart");
-    expect(savedOf(c.id).hookRead).toBeDefined();
-  });
-  await withKata(wrapKata("hook-resume-gone.sh", "agent-hook", hookStatus(false)), async () => {
+  await withKata(hookKata("hook-resume-ok", hookStatus(true)).path, () => c.event("SessionStart"));
+  await withKata(hookKata("hook-resume-gone", hookStatus(false)).path, async () => {
     // Soon after: the earlier read stands.
-    expect(injected(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 }))).not.toContain("contract hook");
-    edited(c.id, state => { state.seen -= 11 * 60_000; });
-    await c.tool("run_command", { CommandLine: "echo hi" }).pre();
-    expect(injected(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 1 }))).toContain(MISSING);
+    expect(injected(await firstTurn(c))).not.toContain(MISSING);
+    await later(11 * 60_000, async () => {
+      await shell(c, "echo hi").pre();
+      expect(injected(await firstTurn(c, 1))).toContain(MISSING);
+    });
   });
 });
 
 test("the plan rules are injected once; a changed plan injects only the plan", async () => {
-  const c = conversation();
-  await c.event("SessionStart");
-  const one = "- [ ] Count files\n";
-  await written(c, writeTask(c, one), one, "Created file.");
-  const first = injected(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 }));
-  expect(first).toContain("is mirrored into Kata");
+  const c = await planned("- [ ] Count files\n");
+  expect(injected(await firstTurn(c))).toContain("is mirrored into Kata");
   const two = "- [ ] Count files\n- [ ] Write summary\n";
   await written(c, writeTask(c, two), two, "Created file.");
-  const second = injected(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 1 }));
+  const second = injected(await firstTurn(c, 1));
   expect(second).toContain("Write summary");
   expect(second).not.toContain("is mirrored into Kata");
 });
 
-// A fake `kata` subcommand that hangs polls for a release file instead of sleeping for a set time, so it ends as soon as the test
-// releases it (and any call the core starts later finds the file and fails at once): nothing outlives the test file.
-const released: string[] = [];
-const hangUntil = (release: string) => { released.push(release); return `n=0\nwhile [ ! -e ${release} ] && [ $n -lt 200 ]; do n=$((n+1)); sleep 0.2; done\nexit 1`; };
-const endHung = (release: string) => { writeFileSync(release, ""); };
-afterAll(() => { for (const release of released) endHung(release); });
+// A fake `kata` subcommand that hangs holds its calls until the test releases it (`releaseCalls`, which lets the held and any later call through to the real Kata), so it ends
+// as soon as the test is done with it: nothing outlives the test file.
+const hung = (name: string, verb: string) => { const wrapper = wrapKata(name); wrapper.holdCalls(verb); return wrapper; };
+const lockOf = (c: Conversation) => path.join(data, `${c.id}.json.lock`);
 
-// Releases every fake `show` the test hung (a core job may start one after the first) and waits for the state lock to be free.
-async function endHungWork(hold: string, lock: string): Promise<boolean> {
-  for (let tries = 0; existsSync(lock) && tries < 100; tries++) { endHung(hold); await new Promise(resolve => setTimeout(resolve, 100)); }
-  const released = !existsSync(lock);
-  // Work the core queued past the lock may start one more; it finds the release and fails at once.
-  for (let tries = 0; tries < 30; tries++) { endHung(hold); await new Promise(resolve => setTimeout(resolve, 100)); }
-  return released;
-}
-// The lock of an event that is running now: it appears, then goes (the event ended and saved, or was dropped).
-async function lockCycle(lock: string): Promise<boolean> {
-  let appeared = false;
-  for (let tries = 0; tries < 500 && !(appeared && !existsSync(lock)); tries++) { appeared ||= existsSync(lock); await new Promise(resolve => setTimeout(resolve, 10)); }
-  return appeared && !existsSync(lock);
-}
+// Releases every fake call the test hung (the core may start more past the first) and waits for the state lock to be free.
+const endHungWork = (wrapper: ReturnType<typeof kataWrapper>, lock: string): Promise<boolean> => until(() => { wrapper.releaseCalls(); return !existsSync(lock); }, 10_000);
 
-test("a Kata that never answers a ticket tick still gets an answer inside agy's hook limit, and the lock is free once its work ends", async () => {
-  const ticket = (await kata(["create", "Hung ticket", "--force-new", "--json"])).issue;
-  const ref = refOf(ticket), c = conversation();
-  await c.event("SessionStart");
-  const content = `- [ ] ${ref}: fix it\n`;
-  await written(c, writeTask(c, content), content, "Created file.");
-  // The fake hangs until the test releases it.
-  const hold = path.join(scratch, "hung-show.release");
-  const started = Date.now();
+// The event's work holds its state lock until it has answered or been cut off: a lock still held when the answer comes means the budget's timer answered, a free one that the work did.
+test("a Kata that never answers a ticket tick still gets an answer from the hook's own wait, and the lock is free once its work ends", async () => {
+  const ref = await ticketRef("Hung ticket");
+  const c = await planned(`- [ ] ${ref}: fix it\n`);
+  const hold = hung("hung-show", "show");
   try {
-    const answer = await withKata(wrapKata("hung-show.sh", "show", hangUntil(hold)), () => editTask(c, { Target: "- [ ]", Replacement: "- [x]" }).pre());
-    expect(answer).toEqual({ decision: "ask" });
-    expect(Date.now() - started).toBeLessThan(25_000);
-  } finally { endHung(hold); }
-  expect(await endHungWork(hold, path.join(data, `${c.id}.json.lock`))).toBe(true);
+    expect(await withKata(hold.path, () => editTask(c, { Target: "- [ ]", Replacement: "- [x]" }).pre())).toEqual({ decision: "ask" });
+    expect(existsSync(lockOf(c))).toBe(false);
+  } finally { hold.releaseCalls(); }
+  expect(await endHungWork(hold, lockOf(c))).toBe(true);
 }, 40_000);
 
 test("the budget's own timer answers a PreToolUse ask, never {}, when nothing else has", async () => {
-  const ticket = (await kata(["create", "Budget ticket", "--force-new", "--json"])).issue;
-  const ref = refOf(ticket), c = conversation();
-  await c.event("SessionStart");
-  const content = `- [ ] ${ref}: fix it\n`;
-  await written(c, writeTask(c, content), content, "Created file.");
-  const hold = path.join(scratch, "budget-show.release");
+  const ref = await ticketRef("Budget ticket");
+  const c = await planned(`- [ ] ${ref}: fix it\n`);
+  const hold = hung("budget-show", "show");
   // The core's own wait for Kata is above the budget, so only the budget can end it.
   c.limit.budgetMs = 2_500;
   try {
-    const started = Date.now();
-    const answer = await withKata(wrapKata("budget-show.sh", "show", hangUntil(hold)), () => editTask(c, { Target: "- [ ]", Replacement: "- [x]" }).pre());
-    expect(answer).toEqual({ decision: "ask" });
-    expect(Date.now() - started).toBeLessThan(6_000);
-  } finally { endHung(hold); }
-  await endHungWork(hold, path.join(data, `${c.id}.json.lock`));
+    expect(await withKata(hold.path, () => editTask(c, { Target: "- [ ]", Replacement: "- [x]" }).pre())).toEqual({ decision: "ask" });
+    expect(existsSync(lockOf(c))).toBe(true);
+  } finally { hold.releaseCalls(); }
+  expect(await endHungWork(hold, lockOf(c))).toBe(true);
 }, 40_000);
 
 test("an event the budget answered for saves nothing; one that answered for itself saves", async () => {
-  const c = conversation();
-  await c.event("SessionStart");
-  const content = "- [ ] Count files\n";
-  await written(c, writeTask(c, content), content, "Created file.");
-  const before = savedOf(c.id);
+  const c = await planned("- [ ] Count files\n");
   c.limit.budgetMs = 1;
-  try {
-    // agy got `{}` at once; the work that built the step goes on, and its lock is taken and released.
-    const lock = path.join(data, `${c.id}.json.lock`);
-    const answered = c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 });
-    expect(await answered).toEqual({});
-    expect(await lockCycle(lock)).toBe(true);
-  } finally { c.limit.budgetMs = undefined; }
-  const after = savedOf(c.id);
-  expect(after.ledger?.told ?? {}).toEqual({});
-  expect(after.seen).toBe(before.seen);
-  expect(after.entries).toEqual(before.entries);
-  expect(after.ledger).toEqual(before.ledger);
-  // Answered by the work: the step is given and recorded.
-  expect(injected(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 1 }))).toContain("Count files");
-  expect(Object.keys(savedOf(c.id).ledger?.told ?? {}).length).toBeGreaterThan(0);
+  // agy got `{}` at once; the work that built the step goes on to its end, and its step is not recorded as given.
+  expect(await firstTurn(c)).toEqual({});
+  c.limit.budgetMs = undefined;
+  // The next event waits for that work's lock, then gives the step itself.
+  expect(injected(await firstTurn(c, 1))).toContain("Count files");
+  expect(await firstTurn(c, 2)).toEqual({});
 });
 
 test("a lock that cannot be removed after the work answered does not turn its answer into a failure", async () => {
-  const c = conversation();
-  await c.event("SessionStart");
-  const content = "- [ ] Count files\n";
-  await written(c, writeTask(c, content), content, "Created file.");
+  const c = await planned("- [ ] Count files\n");
   const remove = spyOn(fsp, "rm").mockRejectedValue(Object.assign(new Error("busy"), { code: "EBUSY" }));
   const errors = spyOn(process.stderr, "write").mockImplementation(() => true);
   let answer: any;
-  try { answer = await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 }); }
-  finally { remove.mockRestore(); errors.mockRestore(); rmSync(path.join(data, `${c.id}.json.lock`), { recursive: true, force: true }); }
+  try { answer = await firstTurn(c); }
+  finally { remove.mockRestore(); errors.mockRestore(); rmSync(lockOf(c), { recursive: true, force: true }); }
   expect(injected(answer)).toContain("Count files");
-  expect(Object.keys(savedOf(c.id).ledger?.told ?? {}).length).toBeGreaterThan(0);
+  expect(await firstTurn(c, 1)).toEqual({});
 });
 
-test("a queued core job that hangs past the budget is cut off before the answer, and the next event is not held by it", async () => {
+test("a queued core job that hangs past the budget does not hold the next event", async () => {
   const c = conversation();
   await c.event("SessionStart");
-  const hold = path.join(scratch, "queued-create.release");
+  const hold = hung("queued-create", "create");
   c.limit.budgetMs = 3_000;
   const content = "- [ ] Count files\n";
-  const started = Date.now();
   try {
-    // The mirror's `kata create` hangs: the event's own function waits for it or the drain does, and either is cut off before the budget.
-    await withKata(wrapKata("queued-create.sh", "create", hangUntil(hold)), async () => {
+    // The mirror's `kata create` hangs: agy still gets its answer.
+    await withKata(hold.path, async () => {
       writeFileSync(c.task, content);
-      await writeTask(c, content).post("Created file.");
+      expect(await writeTask(c, content).post("Created file.")).toEqual({});
     });
-    expect(Date.now() - started).toBeLessThan(4_000);
-  } finally { c.limit.budgetMs = undefined; endHung(hold); }
-  await endHungWork(hold, path.join(data, `${c.id}.json.lock`));
+  } finally { c.limit.budgetMs = undefined; hold.releaseCalls(); }
+  await endHungWork(hold, lockOf(c));
   // The hung job was ended: the next event is not held by it and gives its step.
-  expect(injected(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 }))).toContain("is mirrored into Kata");
+  expect(injected(await firstTurn(c))).toContain("is mirrored into Kata");
 }, 40_000);
 
 test("PreInvocation injects the plan once, as agy's injectSteps array", async () => {
-  const c = conversation();
-  await c.event("SessionStart");
-  const content = "- [ ] Count files\n";
-  await written(c, writeTask(c, content), content, "Created file.");
-  const first = await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 }) as any;
+  const c = await planned("- [ ] Count files\n");
+  const first = await firstTurn(c) as any;
   expect(Array.isArray(first.injectSteps)).toBe(true);
-  expect(first.injectSteps[0].systemMessage.systemMessage).toContain("Count files");
-  expect(first.injectSteps[0].systemMessage.systemMessage).toContain("task.md");
-  expect(first.injectSteps[0].systemMessage.systemMessage).not.toMatch(/\btodo (?:done|drop|rm|append|init|start)\b|\/todo\b/);
-  expect(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 1 })).toEqual({});
+  expect(injected(first)).toContain("Count files");
+  expect(injected(first)).toContain("task.md");
+  expect(injected(first)).not.toMatch(TODO_OPS);
+  expect(await firstTurn(c, 1)).toEqual({});
 });
 
-test("Stop reminds the lead of open tasks a few times, and not while subagents still run", async () => {
-  const limits = LIMITS as { boundMs: number }, previousBound = limits.boundMs;
-  limits.boundMs = 10_000;
-  try {
-    const c = conversation();
-    await c.event("SessionStart");
-    const content = "- [ ] Count files\n";
-    await written(c, writeTask(c, content), content, "Created file.");
-    expect(await c.event("Stop", stop(false))).toEqual({});
-    const first = await c.event("Stop", stop()) as any;
-    expect(first.decision).toBe("continue");
-    expect(first.reason).toContain("Count files");
-    // A reminder waits for work done since the last one: a turn of text alone gets none.
-    expect(await c.event("Stop", stop())).toEqual({});
-    const answers = [first];
-    for (let i = 0; i < 4; i++) {
-      await c.tool("run_command", { CommandLine: "echo progress" }).post("Command exited with code 0.");
-      answers.push(await c.event("Stop", stop()));
-    }
-    const reminders = answers.filter((answer: any) => answer.decision === "continue");
-    expect(reminders).toHaveLength(LIMITS.maxReminders);
-    expect(answers.slice(LIMITS.maxReminders)).toEqual([{}, {}]);
-    expect((reminders[1] as any).reason).toContain("reminder 2/3");
-    expect((reminders[2] as any).reason).toContain("reminder 3/3");
-  } finally { limits.boundMs = previousBound; }
-});
+test("Stop reminds the lead of open tasks a few times, and not while subagents still run", () => withBound(async () => {
+  const c = await planned("- [ ] Count files\n");
+  expect(await c.event("Stop", stop(false))).toEqual({});
+  const first = await c.event("Stop", stop()) as any;
+  expect(first.decision).toBe("continue");
+  expect(first.reason).toContain("Count files");
+  // A reminder waits for work done since the last one: a turn of text alone gets none.
+  expect(await c.event("Stop", stop())).toEqual({});
+  const answers = [first];
+  for (let i = 0; i < 4; i++) {
+    await c.tool("run_command", { CommandLine: "echo progress" }).post("Command exited with code 0.");
+    answers.push(await c.event("Stop", stop()));
+  }
+  const reminders = answers.filter((answer: any) => answer.decision === "continue");
+  expect(reminders).toHaveLength(3);
+  expect(answers.slice(3)).toEqual([{}, {}]);
+  expect((reminders[1] as any).reason).toContain("reminder 2/3");
+  expect((reminders[2] as any).reason).toContain("reminder 3/3");
+}));
 
-test("Stop limits reminders across lead tool calls", async () => {
-  const limits = LIMITS as { boundMs: number }, previousBound = limits.boundMs;
-  limits.boundMs = 10_000;
-  try {
-    const c = conversation();
-    await c.event("SessionStart");
-    const content = "- [ ] Count files\n";
-    await written(c, writeTask(c, content), content, "Created file.");
-    const answers = [];
-    for (let i = 0; i < 5; i++) {
-      if (i > 0) await c.tool("run_command", { CommandLine: "echo progress" }).post("Command exited with code 0.");
-      answers.push(await c.event("Stop", stop()));
-    }
-    expect(answers.filter((answer: any) => answer.decision === "continue")).toHaveLength(LIMITS.maxReminders);
-    expect(answers.slice(LIMITS.maxReminders)).toEqual([{}, {}]);
-  } finally { limits.boundMs = previousBound; }
-});
-
-test("Stop respects the last assistant question and settles when the transcript is missing", async () => {
-  const limits = LIMITS as { boundMs: number }, previousBound = limits.boundMs;
-  limits.boundMs = 10_000;
-  try {
-    const c = conversation();
-    await c.event("SessionStart");
-    const content = "- [ ] Count files\n";
-    await written(c, writeTask(c, content), content, "Created file.");
-    expect((await c.event("Stop", stop()) as any).decision).toBe("continue");
-    writeFileSync(c.transcriptPath, [
-      { source: "MODEL", type: "PLANNER_RESPONSE", content: "Earlier answer." },
-      { source: "MODEL", type: "PLANNER_RESPONSE", content: "Which folder?" },
-      { source: "SYSTEM", type: "GENERIC", content: "Not the assistant." },
-    ].map(row => JSON.stringify(row)).join("\n"));
-    expect(await c.event("Stop", stop())).toEqual({});
-    rmSync(c.transcriptPath);
-    expect(await c.event("Stop", stop())).toEqual({});
-  } finally { limits.boundMs = previousBound; }
-});
+test("Stop respects the last assistant question and settles when the transcript is missing", () => withBound(async () => {
+  const c = await planned("- [ ] Count files\n");
+  expect((await c.event("Stop", stop()) as any).decision).toBe("continue");
+  writeFileSync(c.transcriptPath, [
+    { source: "MODEL", type: "PLANNER_RESPONSE", content: "Earlier answer." },
+    { source: "MODEL", type: "PLANNER_RESPONSE", content: "Which folder?" },
+    { source: "SYSTEM", type: "GENERIC", content: "Not the assistant." },
+  ].map(row => JSON.stringify(row)).join("\n"));
+  expect(await c.event("Stop", stop())).toEqual({});
+  rmSync(c.transcriptPath);
+  expect(await c.event("Stop", stop())).toEqual({});
+}));

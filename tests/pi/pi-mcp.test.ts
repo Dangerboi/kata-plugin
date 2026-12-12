@@ -1,5 +1,5 @@
-import { afterAll, expect, test } from "bun:test";
-import { eventually, MESSAGE, settle } from "../support/kata-fixture";
+import { expect, test } from "bun:test";
+import { eventually, MESSAGE } from "../support/kata-fixture";
 import { kataMcp } from "../support/mcp-fixture";
 import { piFixture } from "./pi-fixture";
 
@@ -7,7 +7,6 @@ import { piFixture } from "./pi-fixture";
 const fixture = piFixture();
 const { issue, expiry, host, show } = fixture;
 const mcp = kataMcp(fixture);
-afterAll(() => mcp.stop());
 const started = async (options: any = {}) => { const app = await host(options); await app.event("session_start", { reason: "startup" }); return app; };
 const planned = async (app: Awaited<ReturnType<typeof started>>) => {
   const ticket = await issue("MCP ticket");
@@ -23,7 +22,7 @@ test("an MCP claim whose result has only structured content loses its TTL on a p
     const result = await mcp.call("claim", { ref: ticket, ttl_seconds: 120 });
     expect(await expiry(ticket)).not.toBeNull();
     await app.event("tool_result", { toolName: "mcp__kata__kata_claim", input: { ref: ticket }, isError: false, content: [], structuredContent: result.structuredContent, ...(nested ? { parentToolCallId: "codemode-1" } : {}) });
-    await eventually(() => expiry(ticket), null);
+    expect(await expiry(ticket)).toBeNull();
   }
 });
 
@@ -44,19 +43,20 @@ test("a failed MCP claim, and one of a look-alike tool, change nothing", async (
   const result = await mcp.call("claim", { ref: ticket, ttl_seconds: 120 });
   await app.event("tool_result", { toolName: "mcp__kata__kata_claim", input: { ref: ticket }, isError: true, content: [{ type: "text", text: "404 issue_not_found: issue not found" }], structuredContent: result.structuredContent });
   await app.event("tool_result", { toolName: "mcp__other__kata_claim", input: { ref: ticket }, isError: false, content: [], structuredContent: { ok: true } });
-  await settle(400);
   expect(await expiry(ticket)).not.toBeNull();
+  // The same result of Kata's own tool is what the two above lacked.
+  await app.event("tool_result", { toolName: "mcp__kata__kata_claim", input: { ref: ticket }, isError: false, content: [], structuredContent: result.structuredContent });
+  expect(await expiry(ticket)).toBeNull();
 });
 
-test("a nested MCP close is a close: the closed issue is tidied", async () => {
-  const shows: string[][] = [];
-  const app = await started({ before: (args: string[]) => { if (args[0] === "show") shows.push(args); return undefined; } });
+test("a nested MCP close is a close: the plan task of the closed ticket is marked completed", async () => {
+  const app = await started();
   const ticket = await planned(app);
+  expect((await app.call({ op: "start", task: "write the greeting" })).isError).toBeUndefined();
+  expect((await show(ticket)).issue.metadata["todo.status"]).toBe("in_progress");
   const close = { ref: ticket, reason: "done", message: MESSAGE, evidence: [{ type: "test", command: "bun test fixture" }] };
   const result = await mcp.call("close", close);
   expect(result.isError, JSON.stringify(result)).toBeFalsy();
-  shows.length = 0;
   await app.event("tool_result", { toolName: "mcp__kata__kata_close", input: close, isError: false, content: [], structuredContent: result.structuredContent, parentToolCallId: "codemode-2" });
-  await eventually(async () => shows.length > 0, true);
-  expect((await show(ticket)).issue.status).toBe("closed");
+  expect((await show(ticket)).issue.metadata["todo.status"]).toBe("completed");
 });

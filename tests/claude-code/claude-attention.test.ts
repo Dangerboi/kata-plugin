@@ -1,18 +1,19 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { rmSync } from "node:fs";
 import path from "node:path";
 import { claudeKata, PROJECT, type ClaudeHost } from "./claude-fixture";
 import { eventually } from "../support/kata-fixture";
 
 // Who writes session attention on Claude Code: the plugin with the `contract` option on and no Kata attention hook, Kata's hook
 // when it has one, nobody otherwise. Read from `kata agent-hook status claude --json` in a HOME of its own.
-const { host, issue, binary, kata, text, show, sh, cwd, scratch } = claudeKata("claude-attention");
+const { host, issue, binary, kata, text, show, sh, cwd, userHome } = claudeKata("claude-attention");
 
 type Install = "none" | "contract" | "all";
+let homes = 0;
 async function homeWith(install: Install) {
-	const home = mkdtempSync(path.join(scratch, "attention-home-"));
-	if (install !== "none") await kata(["agent-hook", "install", "claude", ...install === "contract" ? ["--contract-only"] : [], "--executable", binary, "--json"], undefined, { HOME: home });
-	return home;
+	const home = userHome(`attention-home-${++homes}`);
+	if (install !== "none") await kata(["agent-hook", "install", "claude", ...install === "contract" ? ["--contract-only"] : [], "--executable", binary, "--json"], undefined, home);
+	return home.HOME;
 }
 const attentionCalls = (h: ClaudeHost, mode?: string) => h.calls.filter(c => c.argv[2] === "attention-native" && (!mode || c.argv[4] === mode)).map(c => c.argv);
 const statusOf = async (h: ClaudeHost) => (await h.fire("command.run", { command: "kata", args: "", origin: { kind: "composer" } })).text as string;
@@ -81,8 +82,8 @@ const attentionOnly = new TextDecoder().decode(Bun.spawnSync([binary, "agent-hoo
 
 test.skipIf(!attentionOnly)("contract on with Kata's attention hook (--contract=false): the plugin writes attention for a ticket the lead claims, and none for KATA_REF", async () => {
 	const ref = await explicitRef("Split attention lead");
-	const home = mkdtempSync(path.join(scratch, "attention-home-"));
-	await kata(["agent-hook", "install", "claude", "--contract=false", "--executable", binary, "--json"], undefined, { HOME: home });
+	const home = userHome("attention-home-split").HOME;
+	await kata(["agent-hook", "install", "claude", "--contract=false", "--executable", binary, "--json"], undefined, userHome("attention-home-split"));
 	const pinned = host({ env: { HOME: home, KATA_REF: ref }, options: options(true) });
 	await pinned.start();
 	await pinned.end();

@@ -1,0 +1,202 @@
+import { expect, test } from "bun:test";
+import { NO_JOB } from "../../core/kata-cli";
+import { LIMITS } from "../../core/limits";
+import { revisionConflict } from "../support/kata-errors";
+import { attachmentIdOf, docbankLink, EVIDENCE, MESSAGE } from "../support/kata-fixture";
+import { delegatesFixture } from "./delegates-fixture";
+
+// The lead's `todo` tool at the core: Docbank evidence, the reads an op costs and the revision guard against another writer, the shell record a refused done names, and the stop reminder.
+const { lead, show, kata, fault, childRef, closesOf } = delegatesFixture();
+
+type Lead = ReturnType<typeof lead>;
+const call = (a: Lead, op: string, params: Record<string, unknown> = {}) => a.core.todo.apply(a.ctx, op, params, NO_JOB);
+const ok = async (a: Lead, op: string, params: Record<string, unknown> = {}) => {
+  const result = await call(a, op, params);
+  expect(result.failed, result.text).toBeFalsy();
+  return result;
+};
+
+test("a done citing docbank:<path> links the file to the task's issue and closes with the attachment; docbank evidence on a drop is ignored", async () => {
+  const link = docbankLink({ kata });
+  fault.refuse = args => link.before(args);
+  const a = lead();
+  const parent = await a.plan(["Deliver the report", "Dropped item"]);
+  await ok(a, "done", { task: "Deliver the report", message: MESSAGE, evidence: ["docbank:/reports/r.pdf"] });
+  await ok(a, "drop", { task: "Dropped item", message: "Not needed any more because the work moved elsewhere.", evidence: ["docbank:/reports/r.pdf"] });
+  const ref = await childRef(parent, "Deliver the report");
+  expect(link.links).toHaveLength(1);
+  expect(link.links[0][3]).toEndWith(ref.split("#")[1]);
+  expect(link.links[0]).toContain("--reuse-existing");
+  expect((await closesOf(ref))[0].payload.evidence).toEqual(expect.arrayContaining([expect.objectContaining({ type: "attachment", attachment_id: attachmentIdOf("/reports/r.pdf") })]));
+});
+
+test("a close that fails after the link errors naming the attachment, and the retry reuses it", async () => {
+  const link = docbankLink({ kata });
+  let failing = true;
+  fault.refuse = args => args[0] === "close" && failing ? revisionConflict() : link.before(args);
+  const a = lead();
+  const parent = await a.plan(["Ticket close fails once"]);
+  const first = await call(a, "done", { task: "Ticket close fails once", message: MESSAGE, evidence: ["docbank:/reports/r.pdf"] });
+  expect(first.failed).toBeTruthy();
+  expect(first.text).toContain(`attachment:${attachmentIdOf("/reports/r.pdf")}`);
+  failing = false;
+  await ok(a, "done", { task: "Ticket close fails once", message: MESSAGE, evidence: ["docbank:/reports/r.pdf"] });
+  expect(link.links).toHaveLength(1);
+  expect((await show(await childRef(parent, "Ticket close fails once"))).issue.status).toBe("closed");
+});
+
+/** The Kata calls the lead's core makes, by verb and target, since `watch` began. */
+function watched() {
+  const calls: string[][] = [];
+  fault.holding = async args => { calls.push(args); };
+  const shows = (...refs: string[]) => calls.filter(args => args[0] === "show" && refs.some(r => args.some(a => a === r || a.endsWith(`#${r}`)))).length;
+  return { calls, shows };
+}
+
+test("block, unblock, done and rm of an open plan task read no task beyond the claim's own re-read; an op reads the plan parent once, and again only when it closed a task", async () => {
+  const a = lead();
+  const parent = await a.plan(["Read once alpha", "Read once beta", "Read once gamma", "Read once delta"]);
+  const refs = new Map<string, string>();
+  for (const title of ["Read once alpha", "Read once beta", "Read once gamma", "Read once delta"]) refs.set(title, (await childRef(parent, title)).split("#")[1]);
+  const w = watched();
+  const reads = async (op: string, params: Record<string, unknown>, title: string) => {
+    const before = w.calls.length;
+    await ok(a, op, params);
+    const since = w.calls.slice(before);
+    const shows = (ref: string) => since.filter(args => args[0] === "show" && args.some(x => x === ref || x.endsWith(`#${ref}`))).length;
+    return { parent: shows(parent.split("#")[1]), task: shows(refs.get(title)!) };
+  };
+  expect(await reads("start", { task: "Read once alpha" }, "Read once alpha")).toMatchObject({ parent: 1 });
+  expect(await reads("block", { task: "Read once alpha", reason: "Waiting on a review of the first part." }, "Read once alpha")).toEqual({ parent: 1, task: 0 });
+  expect(await reads("unblock", { task: "Read once alpha" }, "Read once alpha")).toEqual({ parent: 1, task: 0 });
+  // The claim of an unowned task is read back once (it has no revision guard); the ownership check before it reads nothing.
+  expect((await reads("start", { task: "Read once beta" }, "Read once beta")).task).toBe(1);
+  expect(await reads("done", { task: "Read once beta", message: MESSAGE, evidence: EVIDENCE }, "Read once beta")).toEqual({ parent: 2, task: 0 });
+  expect(await reads("drop", { task: "Read once delta" }, "Read once delta")).toEqual({ parent: 2, task: 0 });
+  expect(await reads("rm", { task: "Read once gamma" }, "Read once gamma")).toEqual({ parent: 2, task: 0 });
+  const gamma = (await show(await childRef(parent, "Read once gamma"))).issue;
+  expect(gamma.status).toBe("closed");
+  expect(gamma.metadata["todo.removed"]).toBe(true);
+});
+
+test("init that replaces a plan checks the tasks it touches from the parent's own read, and append adds its new tasks with one read of the parent", async () => {
+  const a = lead();
+  const parent = await a.plan(["Reread alpha", "Reread beta"]);
+  const refs = [await childRef(parent, "Reread alpha"), await childRef(parent, "Reread beta")].map(r => r.split("#")[1]);
+  const w = watched();
+  await ok(a, "init", { items: ["Reread alpha", "Reread gamma"], replace: true });
+  expect(w.shows(...refs)).toBe(0);
+  const before = w.shows(parent.split("#")[1]);
+  await ok(a, "append", { items: ["Reread delta"] });
+  expect(w.shows(parent.split("#")[1]) - before).toBe(1);
+});
+
+/** Another writer changes `ref` just before the core's next write after it has loaded the plan: the row the core holds for it is stale from then on. */
+function staleAfterLoad(ref: () => string, then?: (args: string[]) => ReturnType<NonNullable<typeof fault.refuse>>) {
+  let armed = false, seen = 0;
+  fault.refuse = args => then?.(args);
+  fault.holding = async args => {
+    if (armed && ++seen === 2) { armed = false; await kata(["meta", "set", ref(), "zz.note", "changed by another writer", "--json"]); }
+    void args;
+  };
+  return { arm: () => { armed = true; seen = 0; } };
+}
+
+test("a start that sends another task back stops on a task another writer changed since the plan was read, and the other task stays in progress", async () => {
+  const a = lead();
+  const parent = await a.plan(["Stale alpha", "Stale beta"]);
+  const beta = await childRef(parent, "Stale beta"), alpha = await childRef(parent, "Stale alpha");
+  const stale = staleAfterLoad(() => beta);
+  await ok(a, "start", { task: "Stale alpha" });
+  stale.arm();
+  const out = await call(a, "start", { task: "Stale beta" });
+  expect(out.failed).toBeTruthy();
+  expect(out.text).toContain("changed since the task was selected");
+  expect((await show(alpha)).issue.metadata["todo.status"]).toBe("in_progress");
+  expect((await show(beta)).issue.metadata["todo.status"]).toBe("pending");
+});
+
+test("a done that links Docbank files stops on a task another writer changed since the plan was read, before it links anything", async () => {
+  const link = docbankLink({ kata });
+  const a = lead();
+  const parent = await a.plan(["Stale report"]);
+  const ref = await childRef(parent, "Stale report");
+  const stale = staleAfterLoad(() => ref, args => link.before(args));
+  await ok(a, "start", { task: "Stale report" });
+  stale.arm();
+  const out = await call(a, "done", { task: "Stale report", message: MESSAGE, evidence: ["docbank:/reports/stale.pdf"] });
+  expect(out.failed).toBeTruthy();
+  expect(out.text).toContain("changed since the task was selected");
+  expect(link.links).toHaveLength(0);
+});
+
+// What the lead's shell ran since a task started, as the core records it from a tool result.
+const SEEN = "Kata: seen since this task started: ";
+const ran = (a: Lead, command: string, output = "", options: { isError?: boolean; background?: boolean } = {}) =>
+  a.core.tools.result(a.ctx, { shell: { command, cwd: a.ctx.cwd, background: options.background }, isError: options.isError ?? false, content: [{ type: "text", text: output }] });
+const bareDone = (a: Lead, task: string) => call(a, "done", { task, message: MESSAGE, evidence: [] });
+const seenLine = (text: string) => text.split("\n").find(line => line.startsWith("Kata: seen"));
+
+test("a refused done names the passing test and commit the lead's shell ran since the task started; evidence given closes with no suggestion", async () => {
+  const a = lead();
+  await a.plan(["Task A", "Task B"]);
+  await ok(a, "start", { task: "Task A" });
+  expect(seenLine((await bareDone(a, "Task A")).text)).toBeUndefined();
+  await ran(a, "bun test");
+  await ran(a, "git add . && git commit -m x", "[main abc1234] x\n 1 file changed");
+  const refused = await bareDone(a, "Task A");
+  expect(refused.failed).toBeTruthy();
+  expect(refused.text).toContain("evidence");
+  expect(seenLine(refused.text)).toStartWith(SEEN);
+  expect(seenLine(refused.text)).toContain("test:bun test (exit 0)");
+  expect(seenLine(refused.text)).toContain("commit:abc1234");
+  const closed = await ok(a, "done", { task: "Task A", message: MESSAGE, evidence: EVIDENCE });
+  expect(closed.text).not.toContain(SEEN);
+});
+
+test("a test that failed, a backgrounded one and a failed commit are not listed; calls before the task's latest start are not either", async () => {
+  const a = lead();
+  await a.plan(["Task A", "Task B"]);
+  await ran(a, "npm test");
+  await ok(a, "start", { task: "Task B" });
+  expect(seenLine((await bareDone(a, "Task B")).text)).toBeUndefined();
+  await ran(a, "bun test", "", { isError: true });
+  await ran(a, "npm test", "", { background: true });
+  await ran(a, "git commit -m x", "nothing to commit, working tree clean", { isError: true });
+  expect(seenLine((await bareDone(a, "Task B")).text)).toBeUndefined();
+  await ran(a, "git commit -m x", "[main aaa1111] x");
+  await ok(a, "start", { task: "Task B" });
+  expect(seenLine((await bareDone(a, "Task B")).text)).toContain("commit:aaa1111");
+});
+
+test("the list names at most the shown number of tests and of commits, newest first, a repeated command once", async () => {
+  const a = lead();
+  await a.plan(["Task A"]);
+  await ok(a, "start", { task: "Task A" });
+  const tests = ["bun test", "npm test", "pnpm test", "yarn test", "yarn test", "go test"];
+  for (const command of tests) await ran(a, command);
+  const shas = ["1111111", "2222222", "3333333", "4444444"];
+  for (const sha of shas) await ran(a, "git commit -m x", `[main ${sha}] x`);
+  const line = seenLine((await bareDone(a, "Task A")).text)!;
+  const named = (kind: string) => [...line.matchAll(new RegExp(`${kind}:([^,.]+?)(?: \\(exit 0\\))?(?=[,.]|$)`, "g"))].map(m => m[1]);
+  expect(named("test")).toEqual(["go test", "yarn test", "pnpm test"].slice(0, LIMITS.seenShown));
+  expect(named("commit")).toEqual(["4444444", "3333333", "2222222"].slice(0, LIMITS.seenShown));
+});
+
+test("a stop reminds of open tasks at most the limit, only after progress and not after a question; a person's prompt starts the count again", async () => {
+  const a = lead();
+  await a.plan(["Reminded task"]);
+  const stop = (last?: string) => a.core.session.stop(a.ctx, last ? [{ role: "assistant", content: [{ type: "text", text: last }] }] : []);
+  const progress = () => ran(a, "true");
+  expect(await stop()).toContain("Reminded task");
+  expect(await stop()).toBeUndefined();
+  await progress();
+  expect(await stop("Which file did you mean?")).toBeUndefined();
+  for (let reminded = 1; reminded < LIMITS.maxReminders; reminded++) {
+    expect(await stop()).toContain("Reminded task");
+    await progress();
+  }
+  expect(await stop()).toBeUndefined();
+  a.core.session.input();
+  expect(await stop()).toContain("Reminded task");
+});

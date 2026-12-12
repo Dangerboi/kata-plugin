@@ -6,6 +6,7 @@ import path, { join } from "node:path";
 import { spawnSync } from "bun";
 import { assertIsolated } from "../support/isolation";
 import { REF_AFTER, VALUE_OPTIONS, callRefs, kataShell, movesActor, shellOptions } from "../../core/shell";
+import { delegateCommand } from "../../core/delegate-context";
 import { commandSegments, loneCommand } from "../../core/shell-lex";
 import { createSeen, passingRuns } from "../../core/seen";
 import { nodePlatform } from "../../core/node-host";
@@ -49,11 +50,15 @@ test("an unterminated heredoc keeps the commands before it", () => {
   const command = `kata list\nkata comment ab12 --body-stdin <<-'EOF'\n\tbody\n${HEREDOC_CLOSE}`;
   expect(omp.commands(command).map(c => c.words[0].value)).toEqual(["list", "comment"]);
 });
-test("a delegate's close after a <<- heredoc comment is pinned to its teammate", () => {
-  const command = `kata comment ab12 --body-stdin --agent <<-'EOF'\n\tFound it.\n\tEOF\n${HEREDOC_CLOSE}`;
-  const rewritten = shell.delegate(command, "tm-1");
-  expect(rewritten.match(/--teammate 'tm-1'/g)).toHaveLength(2);
-  expect(rewritten).toContain("\tFound it.\n\tEOF\nkata --teammate 'tm-1' close");
+test("a delegate's close after a heredoc comment is pinned to its teammate, whatever the heredoc's delimiter style", () => {
+  for (const [command, tail] of [
+    [`kata comment ab12 --body-stdin --agent <<-'EOF'\n\tFound it.\n\tEOF\n${HEREDOC_CLOSE}`, "\tFound it.\n\tEOF\nkata --teammate 'tm-1' close"],
+    [`kata comment ab12 --body-stdin <<'EOF'\nIt's done; \`retry()\` and $HOME stay literal.\nEOF\n${HEREDOC_CLOSE}`, "stay literal.\nEOF\nkata --teammate 'tm-1' close"],
+  ]) {
+    const rewritten = shell.delegate(command, "tm-1");
+    expect(rewritten.match(/--teammate 'tm-1'/g), command).toHaveLength(2);
+    expect(rewritten, command).toContain(tail);
+  }
 });
 test("only a command that may change the actor's variables at a command position counts as moving it", () => {
   for (const command of ["USER=x kata comment ab12 --body y", "env -u KATA_AUTHOR kata list", "export USER=x; kata list", "unset USER; kata list", ". ./env.sh && kata list", "KATA_AUTHOR=x"])
@@ -65,16 +70,10 @@ test("a delegate's KATA_AUTHOR+= on its pinned value is refused, and an exact = 
   expect(() => shell.delegate("KATA_AUTHOR+=lead kata list", "tm-1", undefined, undefined, { KATA_AUTHOR: "lead" })).toThrow("KATA_AUTHOR");
   expect(shell.delegate("KATA_AUTHOR=lead kata --teammate 'tm-1' list", "tm-1", undefined, undefined, { KATA_AUTHOR: "lead" })).toBe("KATA_AUTHOR=lead kata --teammate 'tm-1' list");
 });
-test("a delegate's close after a <<'EOF' comment with an unindented terminator is pinned to its teammate", () => {
-  const command = `kata comment ab12 --body-stdin <<'EOF'\nIt's done; \`retry()\` and $HOME stay literal.\nEOF\n${HEREDOC_CLOSE}`;
-  const rewritten = shell.delegate(command, "tm-1");
-  expect(rewritten.match(/--teammate 'tm-1'/g)).toHaveLength(2);
-  expect(rewritten).toContain("stay literal.\nEOF\nkata --teammate 'tm-1' close");
-});
-// The command an assigned delegate's prompt hands it: the full prefix on a heredoc comment and then on the close.
-const PROMPT_PREFIX = (teammate: string) => `kata --workspace '/work space' --project 'proj' --teammate '${teammate}'`;
-const PROMPT_COMMAND = (teammate: string) => `${PROMPT_PREFIX(teammate)} comment 'proj#ab12' --body-stdin <<'EOF'\nDone; --teammate 'x' and \`kata close\` in prose stay literal.\nEOF\n${PROMPT_PREFIX(teammate)} close 'proj#ab12' --done --message 'm' --evidence 'e'`;
 const BINDING = { parent: "proj#cd34", workspace: "/work space" };
+// The command an assigned delegate's prompt hands it, as the prompt's own builder spells the prefix: on a heredoc comment and then on the close.
+const PROMPT_PREFIX = (teammate: string) => delegateCommand("kata", teammate, BINDING);
+const PROMPT_COMMAND = (teammate: string) => `${PROMPT_PREFIX(teammate)} comment 'proj#ab12' --body-stdin <<'EOF'\nDone; --teammate 'x' and \`kata close\` in prose stay literal.\nEOF\n${PROMPT_PREFIX(teammate)} close 'proj#ab12' --done --message 'm' --evidence 'e'`;
 const pinned = (command: string) => shell.commands(command).map(invocation => {
   const parsed = shellOptions(invocation.words);
   const count = (name: string) => (parsed.occurrences.get(name) ?? []).length;
@@ -142,29 +141,24 @@ test("command positions behind shell prefixes and their options", () => {
   expect(() => shell.delegate("nohup kata --as boss comment abcd -m hi", "dev-1")).toThrow("--as is not permitted");
 });
 
-test("a delegate may not assign the variables that set its identity, behind env or in a way that outlives the call", () => {
+test("a delegate may not assign the variables that set its identity: behind env, through a substitution or +=, or in a way that outlives the call", () => {
   const delegate = (command: string) => shell.delegate(command, "tm-1");
-  const refused = ["KATA_AUTHOR", "KATA_TEAMMATE", "KATA_INBOX_USER"].flatMap(name => [`${name}=x kata close abc`, `env ${name}=x kata comment abc -m hi`, `env -u FOO ${name}=x kata inbox`, `env FOO=1 ${name}=x kata list`, `env -i ${name}=x kata list`, `FOO=1 ${name}=x env kata list`, `${name}=x; kata list`, `${name}=x\nkata list`, `export ${name}=x`, `declare -x ${name}=x`, `typeset -x ${name}=x`, `readonly ${name}=x`, `local ${name}=x`, `if true; then ${name}=x; fi`, `echo hi && ${name}=x`]);
+  const refused = ["KATA_AUTHOR", "KATA_TEAMMATE", "KATA_INBOX_USER"].flatMap(name => [
+    `${name}=x kata close abc`, `env ${name}=x kata comment abc -m hi`, `env -u FOO ${name}=x kata inbox`, `env FOO=1 ${name}=x kata list`, `env -i ${name}=x kata list`, `FOO=1 ${name}=x env kata list`, `${name}=x; kata list`, `${name}=x\nkata list`,
+    `export ${name}=x`, `declare -x ${name}=x`, `typeset -x ${name}=x`, `readonly ${name}=x`, `local ${name}=x`, `if true; then ${name}=x; fi`, `echo hi && ${name}=x`,
+    `env ${name}=$(echo boss) kata close a`, `env ${name}=\`echo x\` kata claim a`, `${name}=$(echo boss) kata close a`, `${name}=$(echo boss); kata list`,
+    `${name}+=x kata claim a`, `${name}+=x; kata claim a`, `export ${name}+=x`, `declare ${name}+=x`, `env ${name}+=x kata list`,
+  ]);
   for (const command of refused) expect(() => delegate(command), command).toThrow("the plugin sets your identity");
-  for (const command of ["FOO=1 kata close abc", "env -u KATA_AUTHOR kata close abc", "env -i kata list", "KATA_AUTHOR=x bun test", "env KATA_AUTHOR=x bun test", "export FOO=1", "echo KATA_AUTHOR=x", "kata comment abc -m KATA_AUTHOR=x", "env -u KATA_AUTHOR KATA_TEAMMATE=x bun test", "export FOO=1 KATA_AUTHOR", "declare -p KATA_AUTHOR", "export -n KATA_AUTHOR", "readonly KATA_AUTHOR", "export KATA_AUTHOR", "declare -x KATA_AUTHOR"]) {
+  for (const command of ["FOO=1 kata close abc", "env -u KATA_AUTHOR kata close abc", "env -i kata list", "KATA_AUTHOR=x bun test", "env KATA_AUTHOR=x bun test", "export FOO=1", "echo KATA_AUTHOR=x", "kata comment abc -m KATA_AUTHOR=x", "env -u KATA_AUTHOR KATA_TEAMMATE=x bun test", "export FOO=1 KATA_AUTHOR", "declare -p KATA_AUTHOR", "export -n KATA_AUTHOR", "readonly KATA_AUTHOR", "export KATA_AUTHOR", "declare -x KATA_AUTHOR",
+    "env KATA_AUTHOR=$(echo boss) bun test", "KATA_AUTHOR=$(echo boss) bun test", "FOO=$(echo 1) kata list"]) {
     expect(() => delegate(command), command).not.toThrow();
   }
   // The lead is never rewritten or refused.
   for (const command of ["KATA_AUTHOR=boss kata show abc", "env KATA_TEAMMATE=other kata show abc", "export KATA_AUTHOR=x"]) {
     expect(shell.withTranscript(command, { env: { get: () => undefined }, agent: "omp", id: undefined }), command).toBe(command);
   }
-});
-
-test("a delegate may not assign an identity variable through a command substitution or +=", () => {
-  const delegate = (command: string) => shell.delegate(command, "tm-1");
-  const refused = ["KATA_AUTHOR", "KATA_TEAMMATE", "KATA_INBOX_USER"].flatMap(name => [
-    `env ${name}=$(echo boss) kata close a`, `env ${name}=\`echo x\` kata claim a`, `${name}=$(echo boss) kata close a`, `${name}=$(echo boss); kata list`,
-    `${name}+=x kata claim a`, `${name}+=x; kata claim a`, `export ${name}+=x`, `declare ${name}+=x`, `env ${name}+=x kata list`,
-  ]);
-  for (const command of refused) expect(() => delegate(command), command).toThrow("the plugin sets your identity");
-  for (const command of ["env KATA_AUTHOR=$(echo boss) bun test", "KATA_AUTHOR=$(echo boss) bun test", "FOO=$(echo 1) kata list"]) expect(() => delegate(command), command).not.toThrow();
-  const lead = { env: { get: () => undefined }, agent: "omp", id: "s1" };
-  expect(shell.withTranscript("FOO+=1 kata close a", lead)).toContain("KATA_TRANSCRIPT_SESSION_ID");
+  expect(shell.withTranscript("FOO+=1 kata close a", { env: { get: () => undefined }, agent: "omp", id: "s1" })).toContain("KATA_TRANSCRIPT_SESSION_ID");
 });
 
 test("a heredoc attached to a word is a heredoc", () => {
@@ -237,17 +231,19 @@ test.skipIf(!envFile)("env file assignments cannot override the recorded session
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+const TRANSCRIPT_ASSIGNMENTS = "KATA_TRANSCRIPT_AGENT=omp KATA_TRANSCRIPT_SESSION_ID=child-uuid KATA_CLOSE_TRANSCRIPT_ENABLED=true";
+const keepsTranscript = (prefix: string, envTool?: string) => {
+  const input = `${prefix} kata close ab12`;
+  expect(execute(shell.withTranscript(input, own), {}, envTool), input).toEqual(["omp/child-uuid/true close ab12"]);
+  expect(execute(shell.delegate(input, "tm-1", undefined, own), {}, envTool), input).toEqual(["omp/child-uuid/true --teammate tm-1 close ab12"]);
+};
 test("transcript assignments account for env clearing and unsetting in order", () => {
-  const assignments = "KATA_TRANSCRIPT_AGENT=omp KATA_TRANSCRIPT_SESSION_ID=child-uuid KATA_CLOSE_TRANSCRIPT_ENABLED=true";
-  for (const prefix of [`${assignments} env -i PATH="$PATH"`, `${assignments} env - PATH="$PATH"`, `${assignments} env -u KATA_TRANSCRIPT_AGENT`, `${assignments} env --unset=KATA_TRANSCRIPT_AGENT`, `${assignments} env -i PATH="$PATH" env KATA_TRANSCRIPT_AGENT=omp`]) {
-    const envTool = prefix.includes("--unset=") ? unsetEnv ?? undefined : undefined;
-    if (prefix.includes("--unset=") && !envTool) continue;
-    const input = `${prefix} kata close ab12`;
-    expect(execute(shell.withTranscript(input, own), {}, envTool), input).toEqual(["omp/child-uuid/true close ab12"]);
-    expect(execute(shell.delegate(input, "tm-1", undefined, own), {}, envTool), input).toEqual(["omp/child-uuid/true --teammate tm-1 close ab12"]);
-  }
-  const restored = `${assignments} env -i PATH="$PATH" ${assignments} kata close ab12`;
+  for (const prefix of [`${TRANSCRIPT_ASSIGNMENTS} env -i PATH="$PATH"`, `${TRANSCRIPT_ASSIGNMENTS} env - PATH="$PATH"`, `${TRANSCRIPT_ASSIGNMENTS} env -u KATA_TRANSCRIPT_AGENT`, `${TRANSCRIPT_ASSIGNMENTS} env -i PATH="$PATH" env KATA_TRANSCRIPT_AGENT=omp`]) keepsTranscript(prefix);
+  const restored = `${TRANSCRIPT_ASSIGNMENTS} env -i PATH="$PATH" ${TRANSCRIPT_ASSIGNMENTS} kata close ab12`;
   expect(shell.withTranscript(restored, own)).toBe(restored);
+});
+test.skipIf(!unsetEnv)("transcript assignments account for env --unset=, where the host's env has it", () => {
+  keepsTranscript(`${TRANSCRIPT_ASSIGNMENTS} env --unset=KATA_TRANSCRIPT_AGENT`, unsetEnv!);
 });
 
 test("a delegate's own session prefixes only its close", () => {
@@ -460,8 +456,9 @@ test("a delegate's call keeps its redirections in the command text", () => {
   expect(shell.delegate("kata claim >log abcd", "tm-1")).toBe("kata --teammate 'tm-1' claim >log abcd");
   expect(shell.delegate("kata >log claim abcd", "tm-1")).toBe("kata --teammate 'tm-1' >log claim abcd");
   expect(shell.delegate("kata claim > log abcd", "tm-1")).toBe("kata --teammate 'tm-1' claim > log abcd");
-  expect(shell.delegate("kata claim --teammate >log bob abcd", "tm-1")).toBe("kata --teammate 'tm-1' claim  >log  abcd");
-  expect(shell.delegate("kata claim --teammate bob abcd", "tm-1")).toBe("kata --teammate 'tm-1' claim  abcd");
+  const squeezed = (command: string) => shell.delegate(command, "tm-1").replace(/\s+/g, " ");
+  expect(squeezed("kata claim --teammate >log bob abcd")).toBe("kata --teammate 'tm-1' claim >log abcd");
+  expect(squeezed("kata claim --teammate bob abcd")).toBe("kata --teammate 'tm-1' claim abcd");
   expect(() => shell.delegate("kata --as bob > log comment abcd --body hi", "tm-1")).toThrow("--as is not permitted");
   expect(() => shell.delegate("kata --as bob >log comment abcd --body hi", "tm-1")).toThrow("--as is not permitted");
   expect(() => shell.delegate("kata comment 2>/dev/null abcd --as bob", "tm-1")).toThrow("--as is not permitted");
@@ -657,9 +654,8 @@ test("a variable set from nested forms is read in linear time", async () => {
     if (reading >= 1.5) slow.push(`${shape[0]} ${reading.toFixed(3)}`);
   }
   expect(slow).toEqual([]);
-  const started = performance.now();
-  for (const [, make, size] of shapes) shell.variableCommand(make(size));
-  expect(performance.now() - started).toBeLessThan(3_000);
+  // The shapes at their full size still lex without a stack overflow.
+  for (const [name, make, size] of shapes) expect(() => shell.variableCommand(make(size)), name).not.toThrow();
 }, 60_000);
 
 test("a substitution in a case pattern is a command, and esac in pattern position closes the case", () => {

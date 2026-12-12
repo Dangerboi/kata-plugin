@@ -1,11 +1,13 @@
 import { afterEach, expect, test } from "bun:test";
-import { until } from "../support/kata-fixture";
+import { shortened, until } from "../support/kata-fixture";
+import { LIMITS } from "../../plugins/oh-my-pi/core/limits";
 import { v2Fixture } from "./v2-fixture";
 import { clearTranscriptEnv, ompHost } from "./omp-host";
 
 // The session inbox in a folder with no `.kata.toml`: Kata has no project to resolve there, so the plugin names one (the plan's) or reads every project.
 const { outside, cwd, kata, issue, run, scratch } = v2Fixture();
 const promptText = (result: any) => [...(result?.systemPrompt ?? []), result?.message?.content ?? ""].join("\n");
+const row = (text: string, label: string) => text.split("\n").find(line => line.startsWith(label))!.slice(11);
 const inboxCalls = (app: { calls: string[][] }) => app.calls.filter(a => a[0] === "inbox");
 
 const apps: { event(name: string): Promise<unknown> }[] = [];
@@ -39,7 +41,7 @@ test("before a plan exists the live inbox reads and follows every project, and /
 	expect(String(app.sent[0][0])).toContain(`kata notify v2test#${ref} --to ${address} --clear`);
 	const status = await app.status();
 	expect(status).not.toContain("read failed");
-	expect(status).toContain("requests   1 trusted");
+	expect(row(status, "requests")).toContain("1 trusted");
 	await kata(["notify", ref, "--to", address, "--clear", "--json"]);
 });
 
@@ -61,7 +63,7 @@ test("/kata status names Kata's error code when the inbox read fails", async () 
 	const refused = { code: 4, stdout: "", stderr: JSON.stringify({ error: { kind: "not_found", code: "project_not_initialized", message: "no project here", exit_code: 4 } }) };
 	const app = await open("v2-builder/plain-refused", { live: false, before: args => args[0] === "inbox" ? refused : undefined });
 	const status = await app.status();
-	expect(status).toContain("requests   read failed: project_not_initialized");
+	expect(row(status, "requests")).toContain("project_not_initialized");
 });
 
 test("the live inbox follows the plan's project once a plan exists, and a request in it is delivered", async () => {
@@ -105,7 +107,7 @@ test("with no plan, a request from the daemon's token actor is delivered and /ka
 	expect((await run(["notify", ref, "--to", address, "--message", "token-ping-7731", "--json"], cwd, 5000, { KATA_AUTHOR: "token-actor" })).code).toBe(0);
 	const turn = await app.event("before_agent_start", { systemPrompt: ["base"] });
 	expect(promptText(turn)).toContain("token-ping-7731");
-	expect(await app.status()).toMatch(/^actor {6}token-actor$/m);
+	expect(row(await app.status(), "actor")).toBe("token-actor");
 	await kata(["notify", ref, "--to", address, "--clear", "--json"]);
 });
 
@@ -133,13 +135,13 @@ test("with no plan, a failing, malformed or blank whoami falls back to the local
 		expect(asked()).toBeGreaterThan(before);
 	}
 	reply = whoamiAs(tokenWhoami)(["whoami"]);
-	expect(await app.status()).toMatch(/^actor {6}token-actor$/m);
+	expect(row(await app.status(), "actor")).toBe("token-actor");
 	const confirmed = asked();
 	await app.status();
 	expect(asked()).toBe(confirmed);
 });
 
-test("with no plan, a whoami that hangs past its limit falls back to the local actor, and is asked again rather than remembered", async () => {
+test("with no plan, a whoami that hangs past its limit falls back to the local actor, and is asked again rather than remembered", shortened(LIMITS, "whoamiMs", 150, async () => {
 	// A host kills a call at its timeout and reports it killed; a call given no timeout would never end.
 	let hang = true;
 	const address = "v2-builder/plain-hang", app = await open(address, { live: false, before: (args, opts) => args[0] !== "whoami" ? undefined : hang
@@ -152,5 +154,5 @@ test("with no plan, a whoami that hangs past its limit falls back to the local a
 	expect(await app.status()).toContain("(not confirmed by Kata yet)");
 	expect(asked()).toBeGreaterThan(first);
 	hang = false;
-	expect(await app.status()).toMatch(/^actor {6}token-actor$/m);
-});
+	expect(row(await app.status(), "actor")).toBe("token-actor");
+}));

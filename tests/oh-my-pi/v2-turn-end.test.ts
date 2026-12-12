@@ -56,8 +56,9 @@ test("a missed delegate exit found at a prompt does not wait for the settlement"
     await app.call({ op: "view" });
     await ran(app, "slow-exit", `${scratch}/slow-exit.jsonl`);
     recent = [{ id: "slow-exit", type: "task", status: "cancelled" }]; slow = true;
-    await app.event("before_agent_start", { systemPrompt: ["base"] });
+    const prompting = app.event("before_agent_start", { systemPrompt: ["base"] });
     await held.entered;
+    expect(await finishes(prompting)).toBe(true);
     held.release();
     await eventually(async () => {
       const task = (await show(parent)).children.find((c: any) => c.title === "Wait for slow settlement");
@@ -119,7 +120,7 @@ test("a lead turn does not wait out the deadline for a hand back that keeps fail
   await app.call({ op: "view" });
   await ran(app, "failing-hand-back", `${scratch}/failing-hand-back.jsonl`);
   recent = [{ id: "failing-hand-back", type: "task", status: "cancelled" }]; failing = true;
-  await app.event("session_stop", { messages: [] });
+  expect(await finishes(app.event("session_stop", { messages: [] }), LIMITS.turnSettleMs / 3)).toBe(true);
   expect(attempts).toBeGreaterThan(0);
   failing = false; await app.call({ op: "view" }); // drain the cleanup now that Kata answers
 });

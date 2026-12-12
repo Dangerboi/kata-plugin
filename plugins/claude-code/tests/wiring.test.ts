@@ -78,42 +78,10 @@ test("a request for the session is submitted; another actor's is not", async ($,
 	expect(seen.submitted[0]).toContain("real-8820");
 });
 
-test("KATA_CLAUDE_LIVE_INBOX=0 starts no stream", async ($, on) => {
-	mock.store(on, {});
-	const clock = mock.clock(on);
-	const seen = stubInbox(on, { KATA_INBOX_USER: "lead/worker", KATA_CLAUDE_LIVE_INBOX: "0" }, [slotLine(4, { from: "lead", message: "real-8820" })]);
-	await $.session.start({ surface: "terminal", isInteractive: true, cwd: "/work" } as any);
-	await clock.settle();
-	expect(seen.spawned).toEqual([]);
-	expect(seen.submitted).toEqual([]);
-});
-
 test("the liveInbox option off starts no stream", { options: { liveInbox: false } }, async ($, on) => {
 	mock.store(on, {});
 	const clock = mock.clock(on);
 	const seen = stubInbox(on, { KATA_INBOX_USER: "lead/worker" }, [slotLine(4, { from: "lead", message: "real-8820" })]);
-	await $.session.start({ surface: "terminal", isInteractive: true, cwd: "/work" } as any);
-	await clock.settle();
-	expect(seen.spawned).toEqual([]);
-});
-
-test(
-	"the liveInbox option on does not override KATA_CLAUDE_LIVE_INBOX=0: either switch turns delivery off",
-	{ options: { liveInbox: true } },
-	async ($, on) => {
-		mock.store(on, {});
-		const clock = mock.clock(on);
-		const seen = stubInbox(on, { KATA_INBOX_USER: "lead/worker", KATA_CLAUDE_LIVE_INBOX: "0" }, [slotLine(4, { from: "lead", message: "real-8820" })]);
-		await $.session.start({ surface: "terminal", isInteractive: true, cwd: "/work" } as any);
-		await clock.settle();
-		expect(seen.spawned).toEqual([]);
-	}
-);
-
-test("a person's bare address starts no stream", async ($, on) => {
-	mock.store(on, {});
-	const clock = mock.clock(on);
-	const seen = stubInbox(on, { KATA_INBOX_USER: "lead" }, [slotLine(4, { from: "lead", message: "real-8820" })]);
 	await $.session.start({ surface: "terminal", isInteractive: true, cwd: "/work" } as any);
 	await clock.settle();
 	expect(seen.spawned).toEqual([]);

@@ -4,7 +4,7 @@ import { ompHost, setPluginSettings } from "./omp-host";
 
 const store = realKata({ prefix: "omp-settings-branch", author: "v2-builder", project: "omp-v2-live", adopt: true });
 const apps: ReturnType<typeof ompHost>[] = [];
-afterEach(async () => { for (const app of apps.splice(0)) await app.event("session_shutdown"); setPluginSettings(() => ({})); });
+afterEach(async () => { for (const app of apps.splice(0)) await app.event("session_shutdown"); });
 
 for (const [initial, next] of [[false, true], [true, false]] as const) test(`branch applies liveInbox ${initial} -> ${next}`, async () => {
   let liveInbox = initial;

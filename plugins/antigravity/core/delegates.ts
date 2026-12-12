@@ -7,6 +7,7 @@ import { OPEN } from "./status";
 import { markerClosedLine, markerWaitingLine, markerLocalLine, markerNoPlanLine, markerRemovedLine, markerTakenLine, todoNoticeLine, unresolvedRefLine, type TodoNotice, type ToolWording } from "./wording";
 import { escapeRegExp, citesIssue, hasRef, sameRef, shortIdOf } from "./refs";
 import { isKataCode, isUnusable, KataError, NO_JOB, type Job, type Kata } from "./kata-cli";
+import { archiveId } from "./settings";
 import { delegateContext, untrackedDelegateContext } from "./delegate-context";
 import { Refusal, namedTargets, resemblanceOpen, resemblingItem, resolveSpawn, taskPosition, isIssue, isParent, itemTitle, marks, namesTitle, THE_TASK, type Held, type Reservation, type Resolved } from "./spawn-match";
 import { namesPlanParent } from "./plan-parent";
@@ -233,33 +234,33 @@ export type PendingSpawn = { call: string; texts: string[]; run?: string; at: nu
 export interface Delegates {
 	// The one write entry. Runs in the core's serial queue and never throws to the host. `within`: the job of the code that
 	// reports the event, when it runs in one (a batch it queues into).
-	apply(event: DelegateEvent, within: Job): Promise<void>;
+	apply(event: DelegateEvent, within?: Job): Promise<void>;
 	// A delegate began (see DelegateEvent `started`): the event with the lead's teammate and the delegate's own, which a host
-	// would otherwise spell for itself. The delegate's teammate is salted by the lead's session (see teammateFor).
-	start(host: DelegateStart, within: Job): Promise<void>;
+	// would otherwise spell for itself, and the id AgentsView lists its session under (`archiveId` is the host's to give when that differs, or undefined for none). The delegate's teammate is salted by the lead's session (see teammateFor).
+	start(host: DelegateStart, within?: Job): Promise<void>;
 	// Says what each spawn of a call works (see resolve), or throws the Refusal of the first that cannot be delegated; a ticket
 	// must also be the lead's to delegate. Any other rejection (Kata unusable) is not a refusal: the spawn runs and its delegate
 	// is decided at its start. `call`: the host's id of the call. What its spawns were matched to stays reserved under it,
 	// against every other spawn, until each spawn's `started` takes its own or the host releases the call.
-	check(texts: string[], call: string | undefined, scope: Scope | undefined, within: Job): Promise<Reservation[]>;
+	check(texts: string[], call: string | undefined, scope: Scope | undefined, within?: Job): Promise<Reservation[]>;
 	// The call is over: what its spawns reserved and no delegate took is free again, and a check of it still running reserves nothing.
 	release(call: string): void;
 	// A delegate that began and named no plan item or ticket (see DelegateRecord `unnamed`) is told to the lead at once: the line, or undefined when it is or may be
 	// tracked. The host puts it in the spawn's result and then says it reached the lead (`toldAtSpawn`).
-	untrackedAtSpawn(id: string, within: Job): Promise<string | undefined>;
+	untrackedAtSpawn(id: string, within?: Job): Promise<string | undefined>;
 	// The line `untrackedAtSpawn` made reached the lead: the exit tells nothing more.
-	toldAtSpawn(id: string, within: Job): Promise<void>;
+	toldAtSpawn(id: string, within?: Job): Promise<void>;
 	// Reads what the texts of a call's spawns work (see check) against the lead's plan: the text of the refusal that makes the
 	// call refuse its spawns, or undefined. A check that fails otherwise (Kata unusable) is logged and the spawns run unreserved.
 	// `run`: the group of the spawn, which may share an item another agent of that group holds.
-	reserve(texts: string[], call: string | undefined, within: Job, run?: string): Promise<string | undefined>;
+	reserve(texts: string[], call: string | undefined, run?: string, within?: Job): Promise<string | undefined>;
 	// The delegate ran a tool: its first blocks the rollback at exit. Later uses change nothing.
-	used(id: string, within: Job): Promise<void>;
+	used(id: string, within?: Job): Promise<void>;
 	// The delegate's next prompt or todo call retries an assignment that failed, and resolves once that settled. By default it is also a use (see `used`) and
 	// goes on with the record after the run ended; `wake: false` is the retry alone, for a host that wakes and marks uses by its own events.
-	retryAssignment(id: string, within: Job, options?: { wake?: boolean }): Promise<void>;
+	retryAssignment(id: string, options?: { wake?: boolean }, within?: Job): Promise<void>;
 	// A turn of the delegate began: one that settled (or handed its issue back) meanwhile is taken up again as a resume does, and an exit not yet settled is taken back.
-	woken(id: string, within: Job): Promise<void>;
+	woken(id: string, within?: Job): Promise<void>;
 	assignment(ctx: any): DelegateAssignment | undefined;
 	offersTodo(ctx: any): boolean;
 	unassigned(ctx: any): string;
@@ -303,8 +304,8 @@ export interface Delegates {
 	agent(id: string): AgentView | undefined;
 	// The agent running in a host context (the lead has none).
 	agentOf(ctx: any): AgentView | undefined;
-	// The agent's teammate: its record's, else the one an agent gets that never starts (salted by `lead`, default this session). `start` also salts with the spawn's name, so an agent that starts under a name has no such teammate before its record exists.
-	teammateOf(id: string, lead?: string): string;
+	// The agent's teammate: its record's, else the one `start` gives it (salted by `lead`, default this session, and by `name` when the spawn is named), so a call routed before its record exists goes under the same teammate. A caller that does not know the name of an agent that will start under one gets the unnamed teammate.
+	teammateOf(id: string, lead?: string, name?: string): string;
 	// Every reservation is free again: the lead's turn is over.
 	releaseAll(): void;
 	// The calls whose reservations stand, for a host that saves them (each of its processes starts with none): what `restorePending` takes back.
@@ -312,7 +313,7 @@ export interface Delegates {
 	// The calls a past process left, no older than `keepMs`. They hold nothing until `replay` puts them back in force.
 	restorePending(saved: readonly PendingSpawn[], keepMs: number): void;
 	// Reserves again, against the plan as it is now, what the restored calls reserved; a call refused now is dropped. For the process that is about to reserve or start a spawn.
-	replay(within: Job): Promise<void>;
+	replay(within?: Job): Promise<void>;
 	// The text of spawn `index` of a call that is pending (in force or restored), for the delegate that begins as it.
 	spawnText(call: string, index?: number): string | undefined;
 	// The agent ended its run: its report (when it has text) and then its exit, in the order that saves the report.
@@ -347,11 +348,9 @@ export interface AgentView {
 	readonly binding?: Binding;
 	readonly dir?: string;
 	readonly leadInbox?: string;
-	readonly untracked: boolean;
 	readonly offersTodo: boolean;
 	readonly ended: boolean;
 	readonly isTeammate: boolean;
-	readonly citesHandle: boolean;
 	readonly left: readonly { ref: string; content: string }[];
 }
 
@@ -508,7 +507,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	}
 	const tellUnresolved = (refs: Iterable<string>, lead: string | undefined) => { for (const ref of refs) env.notices.tell(`unresolved-ref:${ref}`, unresolvedRefLine(ref), lead); };
 
-	async function check(texts: string[], call: string | undefined, scope: Scope = {}, within: Job): Promise<Reservation[]> {
+	async function check(texts: string[], call: string | undefined, scope: Scope = {}, within = NO_JOB): Promise<Reservation[]> {
 		const token = Symbol(call);
 		if (call !== undefined) checks.set(call, token);
 		try {
@@ -585,7 +584,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 
 	// The line that tells a spawn that named nothing at once, or undefined when the delegate is (or may be) tracked. It marks nothing told: the host calls
 	// `toldAtSpawn` once the line reached the lead, and until then the exit still tells it.
-	async function untrackedAtSpawn(id: string, within: Job): Promise<string | undefined> {
+	async function untrackedAtSpawn(id: string, within = NO_JOB): Promise<string | undefined> {
 		try {
 			return await env.serial(async job => {
 				const r = env.store.get(id);
@@ -607,7 +606,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		} catch (error) { env.debug(error); }
 	}
 
-	function toldAtSpawn(id: string, within: Job): Promise<void> {
+	function toldAtSpawn(id: string, within = NO_JOB): Promise<void> {
 		return env.serial(async job => {
 			const r = env.store.get(id);
 			if (r?.unnamed) { env.notices.markTold(noticeKeys.untracked(r)); env.persist(job); }
@@ -1249,7 +1248,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	}
 
 	// The item as the agent's assignment left it, which a held close of it stands on.
-	const assignedMark = (r: DelegateRecord): HeldMark => ({ status: "in_progress", teammate: r.teammate, agent: env.held.identityMark(identityOf(r).map(([, value]) => value)) });
+	const assignedMark = (r: DelegateRecord): HeldMark => ({ status: "in_progress", teammate: r.teammate, agent: env.held.identityMark(identityOf(r)) });
 
 	// The "exited without closing" note, a reply to the delegate's report. Kata tells the author of a reply's target, here the delegate
 	// that just exited, and the note is no news to it: the slot that tells it of this note is cleared.
@@ -1392,7 +1391,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		}
 	}
 
-	function apply(event: DelegateEvent | NextUse, job: Job): Promise<void> {
+	function apply(event: DelegateEvent | NextUse, job = NO_JOB): Promise<void> {
 		const woken = waking.get(event.id);
 		if (woken) return woken.then(() => apply(event, job));
 		if (event.type === "started") return open(job, event);
@@ -1422,7 +1421,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		return open(within, startedOf(r, ""));
 	}
 
-	function used(id: string, within: Job): Promise<void> {
+	function used(id: string, within = NO_JOB): Promise<void> {
 		const r = env.store.get(id);
 		if (r && !r.ranTool) void apply({ type: "ranTool", id }, within);
 		return Promise.resolve();
@@ -1439,14 +1438,14 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	const offers = (r: DelegateRecord | undefined) => !isUntracked(r) && !(r && env.workflow?.noTodo(r));
 	const viewOf = (r: DelegateRecord): AgentView => ({
 		id: r.id, name: nameOf(r), teammate: r.teammate, ref: refOf(r), binding: r.binding, dir: r.dir, leadInbox: r.leadInbox,
-		untracked: isUntracked(r), offersTodo: offers(r), ended: describe(r).ended, isTeammate: !!r.isTeammate, citesHandle: !!r.citesHandle, left: describe(r).left,
+		offersTodo: offers(r), ended: describe(r).ended, isTeammate: !!r.isTeammate, left: describe(r).left,
 	});
 	const startedOf = (r: DelegateRecord, text: string): Started => ({ type: "started", id: r.id, sessionId: r.sessionId, leadSessionId: r.leadSessionId, leadTeammate: r.leadTeammate, leadInbox: r.leadInbox, teammate: r.teammate, text,
 		name: r.name, parent: r.parent, workspace: r.workspace, parentLabel: r.parentLabel, refused: r.refused });
 
 	return {
 		apply,
-		start: (host, within) => apply({ type: "started", leadTeammate: env.teammate(), leadInbox: env.inbox.address(), teammate: teammateFor(host.id, host.leadSessionId, host.name), ...host }, within),
+		start: (host, within = NO_JOB) => apply({ type: "started", leadTeammate: env.teammate(), leadInbox: env.inbox.address(), teammate: teammateFor(host.id, host.leadSessionId, host.name), archiveId: archiveId(env.namespace, host.sessionId), ...host }, within),
 		check,
 		release: call => { reservations.delete(call); checks.delete(call); pendingCalls.delete(call); unreplayed.delete(call); },
 		pending: () => structuredClone([...pendingCalls.values()]),
@@ -1457,7 +1456,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				unreplayed.add(call.call);
 			}
 		},
-		async replay(within) {
+		async replay(within = NO_JOB) {
 			for (const call of [...unreplayed]) {
 				unreplayed.delete(call);
 				const saved = pendingCalls.get(call);
@@ -1469,7 +1468,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		spawnText: (call, index = 0) => pendingCalls.get(call)?.texts[index],
 		untrackedAtSpawn,
 		toldAtSpawn,
-		async reserve(texts, call, within, run) {
+		async reserve(texts, call, run, within = NO_JOB) {
 			try { await check(texts, call, run === undefined ? undefined : { run }, within); }
 			catch (error) {
 				if (error instanceof Refusal) return error.message;
@@ -1479,7 +1478,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		used,
 		agent: id => { const r = env.store.get(id); return r && viewOf(r); },
 		agentOf: ctx => { const r = env.store.of(ctx); return r && viewOf(r); },
-		teammateOf: (id, lead = env.sessionId()) => env.store.get(id)?.teammate ?? teammateFor(id, lead),
+		teammateOf: (id, lead = env.sessionId(), name) => env.store.get(id)?.teammate ?? teammateFor(id, lead, name),
 		releaseAll() { reservations.clear(); checks.clear(); pendingCalls.clear(); unreplayed.clear(); },
 		async exit(id, { outcome, report, turn, synthetic, waiting, reason }, within = NO_JOB) {
 			if (report?.trim()) await apply({ type: "reported", id, text: report, ...(turn ? { turn } : {}), ...(synthetic ? { synthetic } : {}) }, within);
@@ -1530,7 +1529,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			const parent = env.workflow?.noTodo(r) || isUntracked(r) ? namedParent(r) : undefined;
 			return isUntracked(r) || parent ? untrackedDelegateContext(nameOf(r), { inbox, parent: parent?.ref }) : undefined;
 		},
-		async retryAssignment(id, within, { wake = true } = {}) {
+		async retryAssignment(id, { wake = true } = {}, within = NO_JOB) {
 			if (wake) {
 				await wakeSettled(id, within);
 				void used(id, within);
@@ -1538,7 +1537,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			const r = env.store.get(id);
 			if (r && (!wake || r.exited || r.state === "started" || r.state === "failed")) await apply({ type: "nextUse", id }, within);
 		},
-		async woken(id, within) {
+		async woken(id, within = NO_JOB) {
 			await wakeSettled(id, within);
 			if (!env.store.get(id)?.exited) return;
 			// In the queue, behind the settle of the exit it takes back.

@@ -4,12 +4,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { realpathSync } from "node:fs";
 import { hostSettings } from "../core/settings";
+import { LIMITS } from "../core/limits";
 import type { KataCore } from "../core/core-api";
 import { dataRoot, fileCore, fileStore, type FileCore, type FileState } from "../core/file-session";
 import { PLAN_CLEARED } from "../core/session-ledger";
 import type { HostContext } from "../core/host-types";
 import type { GuardCall } from "../core/ref-guard";
-import { NO_JOB } from "../core/kata-cli";
 import type { NativePhase, NativeStatus } from "../core/native-mirror";
 import { WORDING } from "./host-wording";
 
@@ -21,8 +21,8 @@ const NAMESPACE = settings.host;
 
 // agy abandons a hook that runs past about 30 s and runs the tool as if no hook had answered, so past this budget the answer is `ask` (`{}` for other events).
 // A lock wait stays under it, so an event queued behind a slow one gets its own turn.
-const HOOK_BUDGET_MS = 20_000;
-const LOCK_WAIT_MS = 16_000;
+const HOOK_BUDGET_MS = LIMITS.fileHookAntigravityMs;
+const LOCK_WAIT_MS = HOOK_BUDGET_MS - 4_000;
 // A conversation with no event for this long was left and resumed (agy sends no SessionStart for a resume): Kata's hook is read again.
 const RESUME_GAP_MS = 10 * 60_000;
 const HOOK_RETRY_MS = 60_000;
@@ -169,7 +169,7 @@ async function withCore<T>(event: HookEvent, deadline: number, claim: Claim, fn:
 		const { root } = file;
 		const ctx = file.contextOf({ cwd: cwdOf(event), id, ...(child ? { delegate: child } : {}) });
 		const core = child ? root.delegate(child) : root;
-		await core.session.start(ctx, { wait: 2_000 }).catch(file.debug);
+		await core.session.start(ctx, { wait: LIMITS.fileStartWaitAntigravityMs }).catch(file.debug);
 		// The startup check runs at the lead's first event and the first after an idle gap (agy sends no SessionStart for a resume); an unreadable hook status is retried later.
 		const now = Date.now();
 		if (state.seen !== undefined && now - state.seen > RESUME_GAP_MS) state.hookRead = state.hookTried = undefined;
@@ -197,14 +197,14 @@ async function withCore<T>(event: HookEvent, deadline: number, claim: Claim, fn:
 async function preToolUse({ core, root, ctx, state, child }: Run, event: HookEvent): Promise<HookResult> {
 	const name = event.toolCall?.name, args = event.toolCall?.args ?? {};
 	// A child that runs again after its Stop (answered after a question, say) takes back that exit, or resumes a record already handed back.
-	if (child) await root.delegates.retryAssignment(child, NO_JOB);
+	if (child) await root.delegates.retryAssignment(child);
 	if (name === "invoke_subagent") {
 		// A child's own subagents run untracked; a lead's spawn is refused only for what core refuses (a task another session holds).
 		if (child || typeof args.Prompt !== "string") return ASK;
 		await root.tools.call(ctx, { startsChild: true });
 		// Each event is a new process: put the other pending spawns' reservations back in force so a spawn of the same item is refused.
-		await root.delegates.replay(NO_JOB);
-		const refused = await root.delegates.reserve([args.Prompt], event.toolCall?.id, NO_JOB);
+		await root.delegates.replay();
+		const refused = await root.delegates.reserve([args.Prompt], event.toolCall?.id);
 		return refused ? deny(refused) : ASK;
 	}
 	const file = taskFile(event);
@@ -236,14 +236,14 @@ async function postToolUse({ core, root, ctx, state, files, rootId, child }: Run
 		const id = childConversation(event.result);
 		// What PreToolUse reserved ended with its process: the start matches the prompt again.
 		if (id) {
-			await root.delegates.start({ id, sessionId: id, leadSessionId: rootId, text: String(args.Prompt ?? ""), name: args.Role }, NO_JOB);
+			await root.delegates.start({ id, sessionId: id, leadSessionId: rootId, text: String(args.Prompt ?? ""), name: args.Role });
 			await store().write(childRootName(id), rootId);
 		}
 		return;
 	}
 	// A child's message to its lead is its hand-back.
 	if (name === "send_message" && child && args.Recipient === rootId && typeof args.Message === "string") {
-		await root.delegates.apply({ type: "reported", id: child, text: args.Message }, NO_JOB);
+		await root.delegates.apply({ type: "reported", id: child, text: args.Message });
 		return;
 	}
 	const file = taskFile(event);
@@ -261,7 +261,7 @@ async function postToolUse({ core, root, ctx, state, files, rootId, child }: Run
 
 async function preInvocation({ core, root, ctx, files, state, child }: Run, event: HookEvent): Promise<HookResult> {
 	// A child's turn after its Stop (woken by the lead's answer) resumes its record before its assignment is shown again.
-	if (child) await root.delegates.woken(child, NO_JOB);
+	if (child) await root.delegates.woken(child);
 	// agy sends no event for the person's prompt: the first invocation after a turn ended with no reminder owed is theirs, so the reminder count starts again.
 	if (!child && state.turnEnded) { state.turnEnded = undefined; root.session.input(); }
 	const { sections } = await core.session.beforePrompt(ctx, { contract: false, inbox: true });
@@ -280,7 +280,7 @@ async function preInvocation({ core, root, ctx, files, state, child }: Run, even
 async function onStop({ core, root, ctx, state, child }: Run, event: HookEvent): Promise<HookResult> {
 	if (child) {
 		// A child idle with its own subagents still running (`fullyIdle: false`) has not ended.
-		if (event.fullyIdle !== false) await root.delegates.apply({ type: "exited", id: child, outcome: "ended" }, NO_JOB);
+		if (event.fullyIdle !== false) await root.delegates.apply({ type: "exited", id: child, outcome: "ended" });
 		return {};
 	}
 	// A turn that still has running subagents (`fullyIdle: false`), was cancelled or continues on its own gets no reminder.

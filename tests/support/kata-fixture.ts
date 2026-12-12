@@ -3,13 +3,16 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import { execFile } from "node:child_process";
-import { assertIsolated } from "./isolation";
+import { assertIsolated, TEST_DEFAULTS, throwawayHome } from "./isolation";
 import { SCRUBBED_ENV } from "../../scripts/scrubbed-env";
 import { recordStore, type DelegateStore } from "../../core/delegates";
 import { type DelegateRecord } from "../../core/delegate-record";
-import { CLAIM_EXPIRED } from "../../core/model";
+import { CLAIM_EXPIRED, sessionParentKeys } from "../../core/model";
 import { parseAssignment } from "../../core/delegate-text";
 import { LIMITS } from "../../core/limits";
+import { stopMcpServers } from "./mcp-fixture";
+import { followerArgv } from "../../core/session-inbox";
+import { HOSTS, SETTINGS, varsOf } from "../../core/settings";
 import type { PlanView, TodoResult } from "../../core/core-api";
 
 export function memoryDelegateStore(): DelegateStore & { drop(id: string): void } {
@@ -45,10 +48,10 @@ export async function notifyHas(store: { run: ReturnType<typeof isolatedKata>; c
 /**
  * A real Kata with a store of its own: a scratch directory under the test root holding a workspace and the Kata home,
  * and Kata's environment for `author` with every scrubbed variable removed, then `extra` set. `kata` returns a call's
- * JSON, `text` its output, `show` an issue's whole view; all three throw when Kata fails. Registers no hooks: test
- * files call `realKata`.
+ * JSON, `text` its output, `show` an issue's whole view; all three throw when Kata fails. `project` is the one the
+ * ref helpers (`qref`, `refOf`, `childRef`, `ticketRef`) name. Registers no hooks: test files call `realKata`.
  */
-export function kataStore(prefix: string, author: string, extra: Record<string, string> = {}) {
+export function kataStore(prefix: string, author: string, extra: Record<string, string> = {}, project?: string) {
   assertIsolated();
   const binary = process.env.KATA_TEST_EXECUTABLE;
   if (!binary || !path.isAbsolute(binary)) throw new Error("Set KATA_TEST_EXECUTABLE to the absolute Kata binary.");
@@ -94,17 +97,58 @@ export function kataStore(prefix: string, author: string, extra: Record<string, 
   const expiry = async (ref: string) => (await show(ref)).issue.assignment_expires_on ?? null;
   const deleteIssue = (ref: string) => kata(["delete", ref, "--force", "--confirm", `DELETE ${ref}`, "--json"]);
   const commentsOf = async (ref: string): Promise<string[]> => ((await show(ref)).comments ?? []).map((comment: any) => comment.body);
-  /** The issues an adapter recorded for a session (`<namespace>.session_id`); `label`: only its automatic parents, which carry `<namespace>-session`. */
+  /** The issues an adapter recorded for a session (`sessionParentKeys(namespace).session`); `label`: only its automatic parents, which carry the namespace's session label. */
   async function sessionParents(namespace: string, sid: string, label = false): Promise<any[]> {
-    return (await kata(["list", "--status", "all", "--meta", `${namespace}.session_id=${sid}`, ...(label ? ["--label", `${namespace}-session`] : []), "--json"])).issues;
+    const keys = sessionParentKeys(namespace);
+    return (await kata(["list", "--status", "all", "--meta", `${keys.session}=${sid}`, ...(label ? ["--label", keys.label] : []), "--json"])).issues;
   }
   async function closesOf(ref: string): Promise<any[]> {
     const shortId = ref.split("#").pop();
     return (await events()).filter(event => event.type === "issue.closed" && event.issue_short_id === shortId);
   }
   const reopenings = async (ref: string) => (await events()).filter(event => event.type === "issue.reopened" && event.issue_short_id === ref.split("#").pop()).length;
-  return { binary, scratch, cwd, home, env, run, text, kata, show, events, reopenings, issue, sweptClaim, expiry, deleteIssue, commentsOf, sessionParents, closesOf };
+  const projectName = () => { if (!project) throw new Error("This store was made without a project: pass `project` to name refs by short id."); return project; };
+  /** The qualified ref of an issue as Kata lists it (`qualified_id`), or of one given by its short id in the store's project. */
+  const qref = (issue: { short_id: string; qualified_id?: string }): string => issue.qualified_id ?? `${projectName()}#${issue.short_id}`;
+  const refOf = (short: string) => `${projectName()}#${short}`;
+  const issueOf = async (ref: string) => (await show(ref)).issue;
+  const labelsOf = async (ref: string): Promise<string[]> => labelNames(await show(ref));
+  /** The issue's children as `show` lists them. */
+  const children = async (ref: string): Promise<any[]> => (await show(ref)).children ?? [];
+  const taskOf = async (parent: string, title: string): Promise<any | undefined> => (await children(parent)).find(child => child.title === title);
+  /** The qualified ref of `parent`'s child titled `title`; throws when it has none. */
+  const childRef = async (parent: string, title: string): Promise<string> => {
+    const child = await taskOf(parent, title);
+    if (!child) throw new Error(`${parent} has no child "${title}"`);
+    return qref(child);
+  };
+  const titles = async (parent: string): Promise<string[]> => (await children(parent)).map(child => child.title).sort();
+  /** A new issue in the store's project (`options.project` overrides); returns its qualified ref. */
+  const ticketRef = async (title: string, options: Parameters<typeof issue>[1] = {}): Promise<string> => `${options.project ?? projectName()}#${await issue(title, options)}`;
+  /** Runs a shell command as a delegate's shell would, against this store: the `kata` on PATH is the adopted binary. `without` names variables the command's environment must not hold. */
+  async function sh(command: string, without: string[] = []) {
+    const commandEnv: NodeJS.ProcessEnv = { ...env, PATH: process.env.PATH };
+    for (const key of without) delete commandEnv[key];
+    const proc = Bun.spawn(["bash", "-c", command], { cwd, env: commandEnv, stdout: "pipe", stderr: "pipe" });
+    const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    return { code: await proc.exited, stdout, stderr };
+  }
+  /** The variables of a user home of its own under the store's scratch directory (see `throwawayHome`), for a Kata call or a host that reads user-scope files. */
+  const userHome = (name: string) => throwawayHome(path.join(scratch, name));
+  return { binary, scratch, cwd, home, env, run, text, kata, show, events, reopenings, issue, sweptClaim, expiry, deleteIssue, commentsOf, sessionParents, closesOf,
+    project, qref, refOf, issueOf, labelsOf, children, taskOf, childRef, titles, ticketRef, sh, userHome };
 }
+
+/** The names of the labels in an issue's view. */
+export const labelNames = (view: { labels?: { label: string }[] }): string[] => (view.labels ?? []).map(label => label.label);
+
+// Run before each test of every `realKata` file and after its last: the module-level state a fake host keeps (omp's plugin settings, say) goes back to its start there, so no file resets it by hand.
+const resetters = new Set<() => void>();
+/** Registers `reset` to run before each test and after the last one of every file that uses `realKata`. */
+export const resetPerTest = (reset: () => void) => { resetters.add(reset); };
+const resetAll = () => { for (const reset of resetters) reset(); };
+// The session inbox's variable of every host that has one, from the settings registry.
+const SESSION_INBOX_VARS = SETTINGS.filter(setting => setting.name === "sessionInbox").flatMap(setting => HOSTS.flatMap(host => setting.hosts[host] ? varsOf(setting, host) : []));
 
 interface RealKataOptions {
   /** Names the scratch directory. */
@@ -122,30 +166,31 @@ interface RealKataOptions {
 
 /**
  * `kataStore` for a test file; call it once at the top. Every test starts with the same `process.env`: the scrubbed
- * variables gone, then `KATA_AUTHOR`, `KATA_AGENTSVIEW_LABELS=off` (no test reaches an `agentsview`, real or recorded, unless it turns labels on with its own stand-in) and `options.process` set, so a variable one test sets never reaches the next.
+ * variables gone, then the runner's `TEST_DEFAULTS` (labels off: no test reaches an `agentsview`, real or recorded, unless it turns them on with its own stand-in), `KATA_AUTHOR` and `options.process` set, every registered `resetPerTest` state back at its start, so a variable one test sets never reaches the next.
  * After the last test the daemon is stopped and `process.env` is what it was before the file.
  */
 export function realKata(options: RealKataOptions) {
-  const store = kataStore(options.prefix, options.author, options.env);
+  const store = kataStore(options.prefix, options.author, options.env, options.project);
   // The previous test's environment is undone when the next one starts, not in an afterEach: a file's own afterEach
   // (a session shutdown, say) runs after this fixture's and still needs the adopted store.
   let restore = () => {};
   beforeAll(async () => { if (options.project) await store.text(["init", "--project", options.project]); });
   beforeEach(() => {
     restore();
+    resetAll();
     const saved = SCRUBBED_ENV.map(key => [key, process.env[key]] as const);
     const unadopt = options.adopt ? adoptIsolatedKata(store.binary, store.home) : undefined;
     for (const key of SCRUBBED_ENV) delete process.env[key];
     // A session's derived inbox address changes what most tests see; only the tests of that feature turn it on.
-    for (const key of ["KATA_CLAUDE_SESSION_INBOX", "KATA_OMP_SESSION_INBOX", "KATA_PI_SESSION_INBOX"]) process.env[key] = "0";
-    Object.assign(process.env, { KATA_AUTHOR: options.author, KATA_AGENTSVIEW_LABELS: "off", ...options.process });
+    for (const key of SESSION_INBOX_VARS) process.env[key] = "0";
+    Object.assign(process.env, TEST_DEFAULTS, { KATA_AUTHOR: options.author, ...options.process });
     restore = () => {
       unadopt?.();
       for (const [key, value] of saved) value === undefined ? delete process.env[key] : process.env[key] = value;
       restore = () => {};
     };
   });
-  afterAll(async () => { await store.run(["daemon", "stop"]); restore(); });
+  afterAll(async () => { stopMcpServers(); await store.run(["daemon", "stop"]); restore(); resetAll(); });
   return store;
 }
 
@@ -194,7 +239,7 @@ export interface FakeHostOptions {
 /**
  * What the fake omp and pi hosts share. `api` is the part of the extension API both adapters use (tool, session entries,
  * event handlers, a recording exec) and `ctx` the part of the context (session manager, UI); each host adds its own
- * members to both before it loads its adapter. `answered(verb)` settles once Kata answered an exec of that verb.
+ * members to both before it loads its adapter. `answered(verb)` settles once an exec of that verb ended, whichever way it was answered.
  */
 export function fakeHost(options: FakeHostOptions) {
   let tool: any, todoBackend: any;
@@ -218,10 +263,10 @@ export function fakeHost(options: FakeHostOptions) {
   async function execKata(file: string, args: string[], opts: any) {
     if (options.agentsview?.claims(file)) return options.agentsview.run(args, opts);
     calls.push(args);
-    if (options.exec) return options.exec(file, args, opts);
-    const result = await options.before?.(args, opts) ?? await options.run(args, opts);
-    answer(args[0]).resolve();
-    return result;
+    try {
+      if (options.exec) return await options.exec(file, args, opts);
+      return await options.before?.(args, opts) ?? await options.run(args, opts);
+    } finally { answer(args[0]).resolve(); }
   }
   const call = (params: any, context: any = ctx, callId = "fixture") => tool.execute(callId, params, undefined, undefined, context);
   return { api, execKata, ctx, sid: options.sid, entries, calls, notices, widgets, handlers: handlers.callbacks,
@@ -279,6 +324,19 @@ export function fakeAgentsview() {
   return fake;
 }
 
+/**
+ * omp's context timer on `ctx` (`setTimeout`, `clearTimer`): the host owns the retry timers the core arms. Returns the timers armed and not
+ * cleared; a test fires one by calling its `run`.
+ */
+export function hostTimers(ctx: object): Set<{ run: () => void }> {
+  const timers = new Set<{ run: () => void }>();
+  Object.assign(ctx, {
+    setTimeout: (callback: () => void) => { const timer = { run: callback }; timers.add(timer); return timer; },
+    clearTimer: (timer: { run: () => void }) => { timers.delete(timer); },
+  });
+  return timers;
+}
+
 /** What a deferred close tells the model about its retry, as the core words it. */
 export const retryNote = "the plugin retries until the throttle window clears";
 
@@ -310,27 +368,28 @@ export function shortened<L extends object>(limits: L, key: keyof L & string, ms
 	};
 }
 
-// Reads until `done` accepts the value or `ms` pass; returns the last value read. The deadline uses `performance.now()`
-// because tests that pin the clock with `setSystemTime` freeze `Date.now()`.
-export async function poll<T>(read: () => T | Promise<T>, done: (value: T) => boolean, ms: number): Promise<T> {
-  const end = performance.now() + ms;
+// Reads until `done` accepts the value or `ms` pass; returns the last value read. The deadline uses `clock`, `performance.now()`
+// by default: tests that pin the clock with `setSystemTime` freeze `Date.now()`, and a test that pins `performance.now` itself passes `Date.now`.
+export async function poll<T>(read: () => T | Promise<T>, done: (value: T) => boolean, ms: number, clock: () => number = () => performance.now()): Promise<T> {
+  const end = clock() + ms;
   let value = await read();
-  while (!done(value) && performance.now() < end) {
+  while (!done(value) && clock() < end) {
     await new Promise(resolve => setTimeout(resolve, 25));
     value = await read();
   }
   return value;
 }
 /** Polls `condition` until it holds or `ms` pass; returns its final value. */
-export const until = (condition: () => boolean, ms = 8000): Promise<boolean> => poll(condition, Boolean, ms);
-export const inboxChildren = (cwd: string): string[] => Bun.spawnSync(["pgrep", "-f", `events --tail --json --workspace ${cwd}`]).stdout.toString().split("\n").filter(Boolean);
+export const until = (condition: () => boolean, ms = 8000, clock?: () => number): Promise<boolean> => poll(condition, Boolean, ms, clock);
+/** The pids of the live-inbox event streams a host started for `cwd`: matched on the argv the core builds (`followerArgv`), so a change of that argv cannot make this return `[]` for a follower that runs. */
+export const inboxChildren = (cwd: string): string[] => Bun.spawnSync(["pgrep", "-f", followerArgv("", cwd, { args: [], workspace: true }).slice(1).join(" ")]).stdout.toString().split("\n").filter(Boolean);
 /**
  * Reads `read()` until it equals `expected` or `ms` pass, then asserts on the last value, so a wrong
  * value still fails and shows what was seen. For state a plugin settles in the background after the
  * event handler returned (the core bounds how long a handler waits for it).
  */
-export async function eventually<T>(read: () => Promise<T>, expected: Awaited<T>, ms = 8000): Promise<void> {
-  expect(await poll(read, value => Bun.deepEquals(value, expected), ms)).toEqual(expected);
+export async function eventually<T>(read: () => Promise<T>, expected: Awaited<T>, ms = 8000, clock?: () => number): Promise<void> {
+  expect(await poll(read, value => Bun.deepEquals(value, expected), ms, clock)).toEqual(expected);
 }
 /** The plan a todo result reports. A call from another identity reports a notice and no plan. */
 export function planOf(result: TodoResult): PlanView {

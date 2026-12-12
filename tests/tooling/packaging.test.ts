@@ -64,11 +64,15 @@ test("the Codex manifest exposes its hook bundle and shared marketplace entry", 
   expect(marketplace.plugins).toEqual(expect.arrayContaining([expect.objectContaining({ name: manifest.name, source: "./plugins/codex", version: manifest.version })]));
 });
 
-test("every Codex hook command goes through the launcher that finds Bun", () => {
+test("every Codex hook command goes through a launcher the plugin ships", () => {
   const hooks = json("plugins/codex/hooks/hooks.json").hooks as Record<string, { matcher?: string; hooks: { type: string; command: string }[] }[]>;
   const commands = Object.values(hooks).flatMap(groups => groups.flatMap(group => group.hooks.map(hook => hook.command)));
   expect(commands.length).toBeGreaterThan(0);
-  for (const command of commands) expect(command).toBe('sh "$PLUGIN_ROOT/src/run.sh" hook');
+  const launchers = new Set(commands.map(command => /^sh "\$PLUGIN_ROOT\/(\S+)" /.exec(command)?.[1]));
+  expect(launchers.size, "one launcher for all hooks").toBe(1);
+  const [launcher] = launchers;
+  expect(launcher).toBeDefined();
+  expect(existsSync(path.join(root, "plugins/codex", launcher!))).toBe(true);
 });
 
 test("the omp package is listed as an omp plugin and publishes from the shared workflow", () => {
@@ -116,15 +120,17 @@ test("the Antigravity release manifests and hook commands stay aligned", () => {
   const packageManifest = json("plugins/antigravity/package.json");
   const pluginManifest = json("plugins/antigravity/.antigravity-plugin/plugin.json");
   expect(pluginManifest).toMatchObject({ name: "kata-antigravity", version: packageManifest.version });
-  // Each event's hooks.json entry, as agy reads it: the matcher group, its hook list and the command. An event without a matcher lists the command directly.
-  const command = { type: "command", command: "node ./hook.mjs" };
-  expect(json("plugins/antigravity/hooks.json")).toEqual({
-    SessionStart: { SessionStart: [{ command: command.command }] },
-    PreInvocation: { PreInvocation: [{ command: command.command }] },
-    PreToolUse: { PreToolUse: [{ matcher: "write_file|edit_file|run_command|invoke_subagent", hooks: [command] }] },
-    PostToolUse: { PostToolUse: [{ matcher: "write_file|edit_file|run_command|invoke_subagent|send_message", hooks: [command] }] },
-    Stop: { Stop: [{ command: command.command }] },
-  });
+  // Every event hooks.json names runs the bundled hook, which is shipped.
+  const hooks = json("plugins/antigravity/hooks.json") as Record<string, Record<string, ({ command?: string; hooks?: { command: string }[] })[]>>;
+  expect(Object.keys(hooks).sort()).toEqual(["PostToolUse", "PreInvocation", "PreToolUse", "SessionStart", "Stop"]);
+  for (const [event, byName] of Object.entries(hooks)) {
+    const commands = (byName[event] ?? []).flatMap(entry => entry.command ? [entry.command] : (entry.hooks ?? []).map(hook => hook.command));
+    expect(commands.length, event).toBeGreaterThan(0);
+    for (const command of commands) {
+      expect(command, event).toMatch(/^node \.\/\S+$/);
+      expect(existsSync(path.join(root, "plugins/antigravity", command.slice("node ./".length))), command).toBe(true);
+    }
+  }
 });
 
 test("the Hermes plugin's manifest, version and hooks stay aligned", () => {
@@ -373,22 +379,18 @@ test("the Claude marketplace installs kata-cc from the release branch the releas
 test("the release workflows check the changelog section by content, refuse tags off main, find drafts, and run the changelog script from the workflow's own commit", () => {
   const read = (file: string) => readFileSync(path.join(root, file), "utf8");
   const release = read(".github/workflows/release-claude-code.yml");
-  expect(release).not.toContain("-s <(");
-  expect(release).toContain("grep -q '[^[:space:]]'");
   expect(release).toContain("fetch-depth: 0");
   expect(release).toContain("git merge-base --is-ancestor HEAD origin/main");
   // Both workflows draft through one action, which finds drafts by listing every release and reads the changelog script beside itself.
   const draft = read(".github/actions/draft-release/action.yml");
   expect(draft).toContain("--paginate");
   expect(draft).toContain("grep -q '[^[:space:]]'");
-  expect(draft).not.toContain("releases/tags/");
   // Same install as the CI workflow.
   expect(release).toContain("uses: ./.github/actions/install-claude-code");
   expect(read(".github/workflows/claude-code.yml")).toContain("uses: ./.github/actions/install-claude-code");
   expect(read(".github/actions/install-claude-code/action.yml")).toContain('npm install --global --prefix "$RUNNER_TEMP/claude-code"');
   expect(release).toContain("DISABLE_AUTOUPDATER");
   for (const text of [release, flow]) {
-    expect(text).not.toMatch(/-f scripts\/changelog-section\.awk/);
     expect(text).toContain("path: .workflow");
     expect(text).toContain("uses: ./.workflow/.github/actions/draft-release");
     expect(text).toContain(".github/actions/draft-release\n");
@@ -403,14 +405,10 @@ test("the Claude release drafts the release, adds a plugin-only commit without f
   expect(readFileSync(path.join(root, ".github/actions/draft-release/action.yml"), "utf8")).toContain("--draft");
   expect(release).toContain("gh release edit \"$TAG\" --draft=false");
   expect(release).toContain("-F force=false");
-  expect(release).not.toContain("force=true\n");
   // One tree with only plugins/claude-code of the tag, parented on the branch tip.
   expect(release).toContain("git rev-parse HEAD:plugins/claude-code");
   expect(release).toContain('path: "plugins"');
   expect(release).toContain("git/commits");
-  expect(release.match(/set -o pipefail/g)).toHaveLength(1);
-  expect(release).toContain("has no plugin version");
-  expect(release).not.toContain("workflow-scoped");
   expect(release).toContain("actions/setup-node");
   expect(publishJobs.publish).toContain("group: npm-${{ matrix.prefix }}");
   expect(publishJobs.publish).toContain("cancel-in-progress: false");

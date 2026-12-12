@@ -3,7 +3,7 @@
 // may be gone from the model's context).
 
 /** What the asides read from the host: the branch of the session and whether the host reports itself idle (undefined: it does not say). */
-export type AsideHost = { branch(): readonly unknown[] | undefined; idle(): boolean | undefined };
+type AsideHost = { branch(): readonly unknown[] | undefined; idle(): boolean | undefined };
 
 export type Asides = {
 	/** Sends `text` and calls `done` once with whether it was committed to the branch. */

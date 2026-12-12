@@ -227,7 +227,7 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 		const main = role.kind !== "child";
 		const reserve = async (texts: string[]) => {
 			if (!main || !texts.length) return undefined;
-			const reason = await core.delegates.reserve(texts, event.toolCallId, NO_JOB);
+			const reason = await core.delegates.reserve(texts, event.toolCallId);
 			return reason ? { block: true as const, reason } : undefined;
 		};
 		if (event.toolName === "subagent_launch") {
@@ -269,7 +269,7 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: Type.Unsafe<any>(TODO_SCHEMA),
 		async execute(_id, params, _signal, _onUpdate, ctx) {
-			if (childParent() && current) await core.delegates.retryAssignment(current.id, NO_JOB, { wake: false });
+			if (childParent() && current) await core.delegates.retryAssignment(current.id, { wake: false });
 			const result = await core.todo.apply(ctx, params.op, params, NO_JOB);
 			if (role.kind !== "child") {
 				const plan = result.view;
@@ -308,7 +308,7 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 	});
 
 	pi.on("tool_call", async (event, ctx) => {
-		if (childParent() && current) void core.delegates.used(current.id, NO_JOB);
+		if (childParent() && current) void core.delegates.used(current.id);
 		const guarded = guardCall(event.toolName, event.input);
 		const refused = guarded && await core.tools.refGuard(ctx, guarded);
 		if (refused) return { block: true, reason: refused };
@@ -495,7 +495,7 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 		const report = lastText(assistant.map(e => e.message.content));
 		// A reload continues the same session: the child reports what it has said and has not exited.
 		const settle = async () => {
-			if (event?.reason === "reload") { if (report) await core.delegates.apply({ type: "reported", id: record!.id, text: report }, NO_JOB); }
+			if (event?.reason === "reload") { if (report) await core.delegates.apply({ type: "reported", id: record!.id, text: report }); }
 			else await core.delegates.exit(record!.id, { outcome: "ended", report });
 		};
 		await core.session.shutdown(ctx, record ? { kind: "end", delegate: { settle } } : closing);

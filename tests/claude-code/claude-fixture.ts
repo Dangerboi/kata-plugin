@@ -1,13 +1,15 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { mkdirSync, realpathSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { realpathSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach } from "bun:test";
 import { eventually, realKata, unique } from "../support/kata-fixture";
-import { assertIsolated } from "../support/isolation";
+import { assertIsolated, throwawayHome } from "../support/isolation";
 import { register } from "../../plugins/claude-code/src/register";
 import { runtime } from "../../plugins/claude-code/src/lead";
 import { decideNow } from "../../plugins/claude-code/src/delegates";
 import { STATUS_POINTER } from "../../core/session-status";
+import { delegateKeys, sessionParentKeys } from "../../core/model";
+import { savedSnapshot } from "../../core/saved-state";
 
 const PLUGIN = JSON.parse(readFileSync(path.join(import.meta.dir, "../../plugins/claude-code/.claude-plugin/plugin.json"), "utf8")).name as string;
 
@@ -115,6 +117,8 @@ function claudeHost(options: {
 		submitted: any[] = [],
 		appended: any[] = [];
 	const env = { ...options.env };
+	// Kata and the hosts find user-scope files through more than HOME: a host given a HOME runs its children under a whole throwaway home.
+	const userHome = env.HOME ? throwawayHome(env.HOME) : {};
 	// What `$.agent.list()` answers: a test sets the rows (`id`, `status`, `cwd`).
 	const agents: { id: string; status: string; cwd: string }[] = [];
 	// While set, `$.agent.list()` answers its rows (as they were when asked) only once this settles.
@@ -252,7 +256,7 @@ function claudeHost(options: {
 				spawned.push(request);
 				const child = spawn(request.argv[0], request.argv.slice(1), {
 					cwd: request.cwd ?? state.cwd,
-					env: { ...process.env, ...(env.HOME ? { HOME: env.HOME } : {}), ...request.env },
+					env: { ...process.env, ...userHome, ...request.env },
 					stdio: ["ignore", "pipe", "ignore"]
 				});
 				streams.push(child);
@@ -309,7 +313,7 @@ function claudeHost(options: {
 					const child = execFile(
 						argv[0]!,
 						argv.slice(1),
-						{ cwd: init.cwd, env: { ...process.env, ...(env.HOME ? { HOME: env.HOME } : {}), ...init.env }, timeout: init.timeoutMs, killSignal: "SIGKILL", maxBuffer: 64 * 1024 * 1024 },
+						{ cwd: init.cwd, env: { ...process.env, ...userHome, ...init.env }, timeout: init.timeoutMs, killSignal: "SIGKILL", maxBuffer: 64 * 1024 * 1024 },
 						(error: any, whole, stderr) => {
 							const limit = options.stdoutLimit ?? 4 * 1024 * 1024, bytes = Buffer.from(whole);
 							// Like the engine, a character the cut splits is dropped.
@@ -464,7 +468,7 @@ function claudeHost(options: {
 
 export type ClaudeHost = ReturnType<typeof claudeHost>;
 
-/** A real Kata for Claude adapter tests; hosts a test starts have their timers cleared after it. `sh` runs a Bash call's command in the store's workspace, as the engine's Bash would. */
+/** A real Kata for Claude adapter tests; hosts a test starts have their timers cleared after it. `store.sh` runs a Bash call's command in the store's workspace, as the engine's Bash would. */
 export function claudeKata(prefix: string) {
 	const store = realKata({ prefix, author: AUTHOR, project: PROJECT, adopt: true });
 	const hosts: ClaudeHost[] = [];
@@ -472,19 +476,13 @@ export function claudeKata(prefix: string) {
 		for (const h of hosts.splice(0)) h.cancelTimers();
 	});
 	// Kata reads its agent-hook configuration from HOME: a throwaway one keeps the machine's own hooks out of the tests, and `kata agent-hook install` can set one up in it.
-	const home = path.join(store.scratch, "user-home");
-	mkdirSync(home, { recursive: true });
+	const home = store.userHome("user-home").HOME;
 	const host = (extra: Partial<Parameters<typeof claudeHost>[0]> = {}) => {
 		const h = claudeHost({ cwd: store.cwd, binary: store.binary, ...extra, env: { HOME: home, ...extra.env } });
 		hosts.push(h);
 		return h;
 	};
-	async function sh(command: string) {
-		const proc = Bun.spawn(["bash", "-c", command], { cwd: store.cwd, env: { ...store.env, PATH: process.env.PATH }, stdout: "pipe", stderr: "pipe" });
-		const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
-		return { code: await proc.exited, stdout, stderr };
-	}
-	return { ...store, author: AUTHOR, home, host, sh };
+	return { ...store, author: AUTHOR, home, host };
 }
 
 /** What `kata mcp serve` answers a create and a comment with (trimmed to the fields that name the issue, its project and the comment). */
@@ -492,3 +490,25 @@ const KATA_ANSWERS = {
 	create: { content: [], structuredContent: { changed: true, event: { type: "issue.created" }, issue: { qualified_ref: "claudetest#3c9a", ref: "3c9a", status: "open", title: "t" }, project: { id: 2, name: "claudetest" } } },
 	comment: { content: [], structuredContent: { changed: true, comment: { author: "claude-builder", body: "b" }, event: { type: "issue.commented" }, issue: { qualified_ref: "claudetest#m5df", ref: "m5df", status: "open", title: "t" } } }
 };
+
+/** The sessions a host saved in its store: the one place that knows how Claude's store keys and records are laid out. */
+export function savedSessions(store: Map<string, unknown>) {
+	const record = (id: string) => store.get(`session/${id}`) as { entries?: any[]; endedAt?: number } | undefined;
+	return {
+		ids: () => [...store.keys()].filter(key => key.startsWith("session/")).map(key => key.slice("session/".length)),
+		has: (id: string) => store.has(`session/${id}`),
+		isEnded: (id: string) => (record(id)?.endedAt ?? 0) > 0,
+		/** What a resumed host would be handed: the saved snapshot's fields (`plan`, `ownSessions`, `delegates`, …). */
+		snapshot: (id: string) => savedSnapshot(record(id)?.entries ?? [], "claude") as any,
+		hasText: (id: string, text: string) => JSON.stringify(record(id)?.entries ?? []).includes(text),
+		forget: (id: string) => store.delete(`session/${id}`),
+		/** The store key of a session: for a test that makes the store fail on it. */
+		key: (id: string) => `session/${id}`,
+		/** Saves a record the host did not write: for the store budget, which only a record of a size no plan reaches can test. */
+		plant: (id: string, record: { entries: unknown[]; updatedAt: number; endedAt?: number }) => void store.set(`session/${id}`, record)
+	};
+}
+
+/** The metadata keys of the Claude namespace, from the core that names them. */
+export const KEYS = delegateKeys("claude");
+export const SESSION_KEYS = sessionParentKeys("claude");

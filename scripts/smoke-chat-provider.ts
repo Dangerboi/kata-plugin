@@ -11,7 +11,6 @@ export type Turn = SmokeTurn<SmokeContext>;
 type ChatMessage = { role: string; tool_call_id?: string; content?: string | { text?: string }[]; tool_calls?: { id?: string; function?: { name?: string; arguments?: string } }[] };
 type ChatRequest = { model: string; messages?: ChatMessage[]; tools?: { function?: { name?: string } }[] };
 
-export const PROVIDER = "smoke";
 const TITLE = "Kata smoke session";
 
 const textOf = (message: ChatMessage): string => {

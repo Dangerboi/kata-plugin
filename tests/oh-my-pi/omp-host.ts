@@ -3,14 +3,17 @@ import { TRANSCRIPT_ENV } from "../../core/platform";
 import { mock } from "bun:test";
 import { dirname } from "node:path";
 import ompKata from "../../plugins/oh-my-pi/src/kata";
-import { EVIDENCE, EXEC_TIMEOUT, fakeHost, MESSAGE, registry, type FakeHostOptions } from "../support/kata-fixture";
+import { EVIDENCE, EXEC_TIMEOUT, fakeHost, MESSAGE, registry, resetPerTest, type FakeHostOptions } from "../support/kata-fixture";
 import { clonePhases, executeTodo, type TodoPhase, type TodoResult } from "./omp-native-todo";
 import { STATUS_POINTER } from "../../core/session-status";
 
 /** omp's `todo.backend` setting. One settings object serves the whole process, so every host shares it and its listeners. */
 type SettingsListener = (next: string, prev: string) => unknown;
 const settings = { backend: "kata", listeners: new Set<SettingsListener>() };
-let pluginSettings: (cwd: string) => unknown | Promise<unknown> = () => ({});
+const noSettings = () => ({});
+let pluginSettings: (cwd: string) => unknown | Promise<unknown> = noSettings;
+// A test's stored settings are gone before the next one starts: `realKata` runs this.
+resetPerTest(() => { pluginSettings = noSettings; });
 export function setPluginSettings(next: typeof pluginSettings) { pluginSettings = next; }
 mock.module("@oh-my-pi/pi-coding-agent/extensibility/plugins", () => ({
   getPluginSettings: (_name: string, cwd: string) => pluginSettings(cwd),
@@ -35,7 +38,7 @@ mock.module("@oh-my-pi/pi-coding-agent/config/registry", () => ({
   },
 }));
 
-interface OmpHostOptions extends Omit<FakeHostOptions, "exec"> {
+export interface OmpHostOptions extends Omit<FakeHostOptions, "exec"> {
   agent?: any;
   /** Use the real runtime for a test of native execution failures. */
   execKata?: typeof import("../../core/node-host").execKata;
@@ -59,8 +62,6 @@ interface OmpHostOptions extends Omit<FakeHostOptions, "exec"> {
   ompVersion?: string;
   /** The tools `pi.getAllTools()` lists (name, parameters). Default: the host has no `getAllTools`. */
   tools?: { name: string; parameters?: unknown }[];
-  /** The host has no `registerTranscriptPresenter`, as omp before 19.4.0. */
-  noTranscriptPresenters?: boolean;
 }
 
 /**
@@ -112,7 +113,7 @@ function loadAdapter(options: OmpHostOptions, makeManager?: (entries: any[]) => 
   };
   // omp's pi.exec ignores the env option; the separate runtime port is the path that can carry it.
   const exec = (file: string, args: string[], { env: _env, ...opts }: any) => host.api.exec(file, args, opts);
-  ompKata({ ...host.api, registerCommand: (name: string, value: any) => commands.set(name, value), ...!options.noTranscriptPresenters && { registerTranscriptPresenter: (presenter: (block: any) => unknown) => { presenters.push(presenter); return () => { presenters.splice(presenters.indexOf(presenter), 1); }; } }, ...options.tools && { getAllTools: () => options.tools }, ...extra, exec, pi: { settings, VERSION: options.ompVersion ?? "19.3.0" }, events: { on: bus.on }, ...options.sendUserMessage && { sendUserMessage: options.sendUserMessage }, ...options.sendMessage && { sendMessage: options.sendMessage } }, runtime);
+  ompKata({ ...host.api, registerCommand: (name: string, value: any) => commands.set(name, value), registerTranscriptPresenter: (presenter: (block: any) => unknown) => { presenters.push(presenter); return () => { presenters.splice(presenters.indexOf(presenter), 1); }; }, ...options.tools && { getAllTools: () => options.tools }, ...extra, exec, pi: { settings, VERSION: options.ompVersion ?? "19.3.0" }, events: { on: bus.on }, ...options.sendUserMessage && { sendUserMessage: options.sendUserMessage }, ...options.sendMessage && { sendMessage: options.sendMessage } }, runtime);
   const event = host.event;
   host.event = async (...args: Parameters<typeof event>) => { const result = await event(...args); await Promise.all(detached.splice(0)); return result; };
   return { host, bus, commands, presenters };
@@ -150,23 +151,6 @@ export function rawOmpHost(sid: string, options: Omit<OmpHostOptions, "sid">) {
 
 /** The project the v2 fixture creates its issues in. */
 export const V2_PROJECT = "v2test";
-
-/** The Kata views the omp tests share, over the fixture's `show`. */
-export function kataViews(show: (ref: string) => Promise<any>) {
-  const refOf = (short: string) => `${V2_PROJECT}#${short}`;
-  const children = async (parent: string): Promise<any[]> => (await show(parent)).children ?? [];
-  const childRef = async (parent: string, title: string): Promise<string> => {
-    const child = (await children(parent)).find((c: any) => c.title === title);
-    if (!child) throw new Error(`${parent} has no child "${title}"`);
-    return refOf(child.short_id);
-  };
-  return {
-    refOf, children, childRef,
-    issueOf: async (ref: string) => (await show(ref)).issue,
-    labelsOf: async (ref: string): Promise<string[]> => ((await show(ref)).labels ?? []).map((l: any) => l.label),
-    titles: async (parent: string) => (await children(parent)).map((c: any) => c.title).sort(),
-  };
-}
 
 /**
  * The fake omp host: the shared fake host plus omp's agent, session file, async jobs and event bus, with the omp adapter loaded,

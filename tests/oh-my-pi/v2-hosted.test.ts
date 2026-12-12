@@ -199,7 +199,7 @@ test("a bare actor in KATA_INBOX_USER is a person's inbox: the session reads non
 });
 
 test("a delegate's own plan under its assigned issue is labelled and phase-linked like the lead's, raises no look-alike line, and its shell create is left as written", async () => {
-  const backlog = (await kata(["create", "Tune the delegate cache", "--force-new", "--json"])).issue.short_id as string;
+  await kata(["create", "Tune the delegate cache", "--force-new", "--json"]);
   const lead = host(); await lead.event("session_start");
   const parent = await lead.init(["Delegated own plan task"]);
   const sessionFile = `${scratch}/delegate-own-plan.jsonl`, id = "delegate-own-plan";
@@ -222,7 +222,6 @@ test("a delegate's own plan under its assigned issue is labelled and phase-linke
   const shell = (await worker.event("tool_call", { toolName: "bash", input: { command: `kata create 'Tune the delegate cache' --parent ${ref}` } })).input.command as string;
   expect(shell).not.toContain("--force-new");
   expect(shell).not.toContain("--idempotency-key");
-  expect(backlog).toBeTruthy();
 });
 
 test("with no plan the inbox trusts the daemon's actor from kata whoami over KATA_AUTHOR", async () => {

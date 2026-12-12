@@ -4,7 +4,7 @@ import type { Exec } from "./platform";
 
 // AgentsView session labels: `agentsview session label <archive id> kata=<project>#<short_id>` links a session to the issues it works.
 // It runs from the process's own folder, never a plan's: a folder that is gone must not read as `agentsview` missing.
-export const LABEL_KEY = "kata";
+const LABEL_KEY = "kata";
 // AgentsView refuses a label over this many bytes, so one is never run.
 const LABEL_MAX_BYTES = 200;
 // AgentsView holds at most this many labels per session and refuses the next, so none is asked for past it.

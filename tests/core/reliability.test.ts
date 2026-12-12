@@ -6,7 +6,7 @@ import type { Job } from "../../core/kata-cli";
 import type { TodoResult } from "../../core/core-api";
 import { NO_JOB } from "../../core/kata-cli";
 import { nodePlatform } from "../../core/node-host";
-import { EVIDENCE, finishes, isolatedKata, later, memoryDelegateStore, MESSAGE as message, planOf, planParent, realKata, retryNote, until } from "../support/kata-fixture";
+import { EVIDENCE, finishes, isolatedKata, later, memoryDelegateStore, MESSAGE as message, planOf, planParent, realKata, retryNote } from "../support/kata-fixture";
 import { daemonUnavailable, notInitialized, notInitializedBound, notInitializedNoData, notInitializedProject, siblingThrottle } from "../support/kata-errors";
 import { testSettings } from "../support/core-settings";
 const { binary, scratch: root, cwd, env, run, text, kata, show, issue, closesOf, deleteIssue, sessionParents } = realKata({ prefix: "reliability", author: "actor-a", project: "reliability-test" });
@@ -25,6 +25,14 @@ function app(options: any = {}) {
 }
 // Kata unusable: the only case that selects a local plan.
 const down = daemonUnavailable;
+// Kata throttles every close (or those `only` selects) until `release()`.
+function throttled(only: (args: string[]) => boolean = () => true) {
+  let on = true;
+  return { before: (args: string[]) => args[0] === "close" && on && only(args) ? siblingThrottle() : undefined, release: () => { on = false; } };
+}
+const promisedDone = (args: string[]) => args.includes("--done");
+// The retry deadline passes and a session resumed from `a`'s entries drains what was deferred.
+const resumeAfterRetry = (a: ReturnType<typeof app>) => later(async () => { await app({ entries: a.entries, sid: a.ctx.sessionManager.getSessionId() }).call({ op: "view" }); });
 const done = { op: "done", message, evidence: EVIDENCE };
 async function init(a: ReturnType<typeof app>, items = ["First", "Second"], options: { replace?: true } = {}) {
   const r = await a.call({ op: "init", items, ...options }); if (r.failed) throw new Error(r.text); return planOf(r).parent!;
@@ -62,7 +70,7 @@ for (const op of ["done", "drop", "rm"]) test(`${op} preserves foreign ownership
 test("a final status write cannot overwrite a concurrent teammate handoff", async () => {
   let ref = "", armed = false;
   const a = app({ before: async (args: string[]) => {
-    if (armed && args[0] === "meta" && args[1] === "set" && args[2] === ref && args[3] === "todo.status") {
+    if (armed && args[0] === "meta" && args.includes("set") && args.includes(ref) && args.includes("todo.status")) {
       armed = false; await kata(["meta", "set", ref, "teammate", "other", "--json"]);
     }
   } });
@@ -73,7 +81,7 @@ test("a final status write cannot overwrite a concurrent teammate handoff", asyn
 test("a delegate marker added during claim preserves the active task", async () => {
   let ref = "";
   const a = app({ before: async (args: string[]) => {
-    if (args[0] === "claim" && args[1] === ref) {
+    if (args[0] === "claim" && args.includes(ref)) {
       const claimed = await run(args);
       await kata(["meta", "set", ref, "omp.subagent_id", "new-worker", "--json"]);
       return claimed;
@@ -160,27 +168,25 @@ test("automatic parent refuses foreign owner after children close", async () => 
   await a.call({ ...done, task: "Only" }); expect(await issueOf(p)).toEqual(before);
 });
 test("a deferred removal is invalidated when init keeps the task", async () => {
-  let throttle = true;
-  const a = app({ before: (args: string[]) => args[0] === "close" && throttle ? siblingThrottle() : undefined });
+  const closes = throttled();
+  const a = app({ before: closes.before });
   const p = await init(a); const ref = await child(p, "First");
   await a.call({ op: "rm", task: "First" });
   await init(a);
-  throttle = false;
-  // Resume after the retry deadline without sleeping.
-  await later(async () => { await app({ entries: a.entries, sid: a.ctx.sessionManager.getSessionId() }).call({ op: "view" }); });
+  closes.release();
+  await resumeAfterRetry(a);
   expect((await issueOf(ref)).status).toBe("open"); expect((await issueOf(ref)).metadata["todo.removed"]).not.toBe(true);
   expect((await issueOf(p)).status).toBe("open");
 });
 
 for (const op of ["init", "append"]) test(`kept ${op} preserves a promised completion through restored retry`, async () => {
-  let throttle = true;
-  const a = app({ before: (args: string[]) => args[0] === "close" && args.includes("--done") && throttle
-    ? siblingThrottle() : undefined });
+  const closes = throttled(promisedDone);
+  const a = app({ before: closes.before });
   const ref = await child(await init(a), "First");
   expect((await a.call({ ...done, task: "First" })).failed).toBeUndefined();
   expect((await a.call({ op, items: op === "init" ? ["First", "Second"] : ["First"] })).failed).toBeUndefined();
-  throttle = false;
-  await later(async () => { await app({ entries: a.entries, sid: a.ctx.sessionManager.getSessionId() }).call({ op: "view" }); });
+  closes.release();
+  await resumeAfterRetry(a);
   const state = await issueOf(ref);
   expect(state.status).toBe("closed");
   expect(state.closed_reason).toBe("done");
@@ -327,8 +333,8 @@ for (const op of ["done", "drop", "rm"]) test(`${op} preserves another delegate'
 });
 
 test("throttled First completion survives starting Second and retry drain", async () => {
-  let throttle = true;
-  const a = app({ before: (args: string[]) => args[0] === "close" && throttle ? siblingThrottle() : undefined });
+  const closes = throttled();
+  const a = app({ before: closes.before });
   const p = await init(a);
   const first = await child(p, "First");
   const completion = await a.call({ ...done, task: "First" });
@@ -336,8 +342,8 @@ test("throttled First completion survives starting Second and retry drain", asyn
   expect(completion.text).toContain(retryNote);
   const started = await a.call({ op: "start", task: "Second" });
   expect(started.failed).toBeUndefined();
-  throttle = false;
-  await later(async () => { await app({ entries: a.entries, sid: a.ctx.sessionManager.getSessionId() }).call({ op: "view" }); });
+  closes.release();
+  await resumeAfterRetry(a);
   const actual = await issueOf(first);
   expect(actual.status).toBe("closed");
   expect(actual.metadata["todo.status"]).toBe("completed");
@@ -345,17 +351,16 @@ test("throttled First completion survives starting Second and retry drain", asyn
 });
 
 for (const invalid of ["missing proof", "short message"]) test(`rejected done with ${invalid} preserves its promised close`, async () => {
-  let throttle = true;
-  const a = app({ before: (args: string[]) => args[0] === "close" && throttle
-    ? siblingThrottle() : undefined });
+  const closes = throttled();
+  const a = app({ before: closes.before });
   const ref = await child(await init(a), "First");
   const promised = await a.call({ ...done, task: "First" });
   expect(promised.failed).toBeUndefined();
   expect(promised.text).toContain(retryNote);
   const refused = await a.call({ ...done, task: "First", ...(invalid === "missing proof" ? { evidence: [] } : { message: " " }) });
   expect(refused.failed).toBeDefined();
-  throttle = false;
-  await later(async () => { await app({ entries: a.entries, sid: a.ctx.sessionManager.getSessionId() }).call({ op: "view" }); });
+  closes.release();
+  await resumeAfterRetry(a);
   const actual = await issueOf(ref);
   expect(actual.status).toBe("closed");
   expect(actual.metadata["todo.status"]).toBe("completed");
@@ -420,14 +425,13 @@ test("a phase drop that closed one task as wontfix and was then refused on the n
   expect(result.text).toContain("superseded-by:<ref> or duplicate-of:<ref>");
 });
 for (const outcome of ["interrupted", "unrelated", "reassigned"]) test(`deferred removal handles an ${outcome} close without hiding newer work`, async () => {
-  let throttle = true;
-  const a = app({ before: (args: string[]) => args[0] === "close" && throttle
-    ? siblingThrottle() : undefined });
+  const closes = throttled();
+  const a = app({ before: closes.before });
   const ref = await child(await init(a), "First");
   const removed = await a.call({ op: "rm", task: "First" });
   expect(removed.failed).toBeUndefined();
   expect(removed.text).toContain(retryNote);
-  throttle = false;
+  closes.release();
   let interrupted = false, newer: any;
   if (outcome === "unrelated") {
     await kata(["close", ref, "--wontfix", "--message", "Another instruction retired this task independently after reviewing the outstanding work.", "--json"]);
@@ -506,16 +510,15 @@ test("refused replacement leaves every previous task unchanged", async () => {
   expect(await issueOf(second)).toEqual(foreign);
 });
 test("refused replacement retains a previously promised completion", async () => {
-  let throttle = true;
-  const a = app({ before: (args: string[]) => args[0] === "close" && args.includes("--done") && throttle
-    ? siblingThrottle() : undefined });
+  const closes = throttled(promisedDone);
+  const a = app({ before: closes.before });
   const p = await init(a); const first = await child(p, "First"), second = await child(p, "Second");
   expect((await a.call({ ...done, task: "First" })).failed).toBeUndefined();
   await kata(["claim", second, "--as", "actor-b", "--force", "--json"]);
   const foreign = await issueOf(second);
   expect((await a.call({ op: "init", items: ["First"] })).failed).toBeDefined();
-  throttle = false;
-  await later(async () => { await app({ entries: a.entries, sid: a.ctx.sessionManager.getSessionId() }).call({ op: "view" }); });
+  closes.release();
+  await resumeAfterRetry(a);
   expect((await issueOf(first)).status).toBe("closed");
   expect(await issueOf(second)).toEqual(foreign);
 });
@@ -657,24 +660,25 @@ test("a deleted explicit parent stays an error and no automatic parent replaces 
   expect(await parentsOf(a)).toEqual([]);
 });
 test("a deleted automatic parent's pending task closes never run, also when the retry timer fires first", async () => {
-  let throttle = true;
-  const a = app({ before: (args: string[]) => args[0] === "close" && throttle ? siblingThrottle() : undefined });
+  const closes = throttled();
+  const a = app({ before: closes.before });
   const fires: (() => void)[] = [];
   Object.assign(a.ctx, { setTimeout: (fire: () => void) => fires.push(fire), clearTimer: () => {} });
   const parent = await init(a); const first = await child(parent, "First");
   expect((await a.call({ ...done, task: "First" })).text).toContain(retryNote);
   await deleteIssue(parent);
-  throttle = false;
+  closes.release();
   // The timer's drain runs in the serial queue; the view after it waits for it.
   await later(async () => { fires.at(-1)!(); await a.call({ op: "view" }); });
   expect((await issueOf(first)).status).toBe("open");
 });
 
 test("a todo call's Kata calls serve its own context while another event moves the latest one", async () => {
-  const mover: { ctx?: any; moved?: boolean } = {};
+  const mover: { ctx?: any; moved?: boolean; movedAt?: number } = {};
   const a = app({ before: (args: string[]) => {
     if (args[0] !== "meta" || mover.moved) return undefined;
     mover.moved = true;
+    mover.movedAt = a.contexts.length;
     void a.core.tools.call(mover.ctx);
     return undefined;
   } });
@@ -684,7 +688,7 @@ test("a todo call's Kata calls serve its own context while another event moves t
   a.contexts.length = 0;
   expect((await a.call({ op: "start", task: "Second" })).failed).toBeUndefined();
   expect(mover.moved).toBe(true);
-  expect(a.contexts.length).toBeGreaterThan(2);
+  expect(a.contexts.length).toBeGreaterThan(mover.movedAt!);
   expect(a.contexts.every(ctx => ctx === a.ctx)).toBe(true);
 });
 
@@ -736,31 +740,34 @@ test("a turn's inbox section shows a request sent while an earlier inbox read wa
   // The lead's setting only opts delegates in; a delegate reads its own address.
   const previousUser = process.env.KATA_INBOX_USER;
   process.env.KATA_INBOX_USER = "actor-a/inflight-lead";
-  let holding = true, answered = false;
-  const { promise: released, resolve: release } = Promise.withResolvers<void>();
-  const a = app({ isMain: () => false, before: async (args: string[]) => {
-    if (args[0] !== "inbox" || !holding) return undefined;
-    // The first read answers from before the notify, but only once the second turn has started.
-    holding = false;
-    const out = await run(args, cwd);
-    answered = true;
-    await released;
-    return out;
-  } });
-  await a.core.delegates.start({ id: "inflight-delegate", sessionId: a.ctx.sessionManager.getSessionId(), leadSessionId: "inflight-lead", text: "Survey the tree", untracked: true }, NO_JOB);
-  const ref = await issue("In-flight inbox read");
-  const first = a.core.session.beforePrompt(a.ctx);
-  expect(await until(() => answered)).toBe(true);
-  // The delegate's own address, as its first read asked for it.
-  const address = a.calls.find(c => c[0] === "inbox")![2];
-  expect(address).toMatch(/^actor-a\/.+/);
-  await kata(["notify", ref, "--to", address, "--message", note, "--json"]);
-  const second = a.core.session.beforePrompt(a.ctx);
-  release();
-  expect((await first).sections.inbox ?? "").not.toContain(note);
-  expect((await second).sections.inbox).toContain(note);
-  await kata(["notify", ref, "--to", address, "--clear", "--json"]);
-  if (previousUser === undefined) delete process.env.KATA_INBOX_USER; else process.env.KATA_INBOX_USER = previousUser;
+  try {
+    let holding = true;
+    const answered = Promise.withResolvers<void>(), released = Promise.withResolvers<void>();
+    const a = app({ isMain: () => false, before: async (args: string[]) => {
+      if (args[0] !== "inbox" || !holding) return undefined;
+      // The first read answers from before the notify, but only once the second turn has started.
+      holding = false;
+      const out = await run(args, cwd);
+      answered.resolve();
+      await released.promise;
+      return out;
+    } });
+    await a.core.delegates.start({ id: "inflight-delegate", sessionId: a.ctx.sessionManager.getSessionId(), leadSessionId: "inflight-lead", text: "Survey the tree", untracked: true }, NO_JOB);
+    const ref = await issue("In-flight inbox read");
+    const first = a.core.session.beforePrompt(a.ctx);
+    await answered.promise;
+    // The delegate's own address, as its first read asked for it.
+    const address = a.calls.find(c => c[0] === "inbox")![2];
+    expect(address).toMatch(/^actor-a\/.+/);
+    await kata(["notify", ref, "--to", address, "--message", note, "--json"]);
+    const second = a.core.session.beforePrompt(a.ctx);
+    released.resolve();
+    expect((await first).sections.inbox ?? "").not.toContain(note);
+    expect((await second).sections.inbox).toContain(note);
+    await kata(["notify", ref, "--to", address, "--clear", "--json"]);
+  } finally {
+    if (previousUser === undefined) delete process.env.KATA_INBOX_USER; else process.env.KATA_INBOX_USER = previousUser;
+  }
 });
 test("/todo ref makes an issue the plan parent on a host that does not mirror its list", async () => {
   const other = app(); const p = await init(other, ["Existing"]);

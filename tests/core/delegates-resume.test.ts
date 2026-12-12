@@ -1,45 +1,59 @@
 import { expect, test } from "bun:test";
 import { NO_JOB } from "../../core/kata-cli";
+import type { DelegateEvent } from "../../core/delegates";
 import { finishedEntry, snapshotEntry } from "../../core/saved-state";
 import { EVIDENCE, holdKata, MESSAGE, planParent } from "../support/kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
+import { delegateKeys, sessionParentKeys } from "../../core/model";
+const DELEGATE = delegateKeys("omp"), SESSION = sessionParentKeys("omp");
 
 // A lead resumed after a delegate's settle was cut short: saved records, restore points, forks and /tree.
-const { kata, show, reopenings, sessionParents, deleteIssue, labels, fault, lead, LEAD, refOf, ticketRef, resume, heldByAnotherDelegate, expectRolledBack, savedDelegates, latestSnapshot, requestsFor, withSnapshot, reportsOf } = delegatesFixture();
+const { kata, show, reopenings, sessionParents, deleteIssue, labels, fault, lead, LEAD, childRef, ticketRef, resume, heldByAnotherDelegate, expectRolledBack, savedDelegates, latestSnapshot, requestsFor, withSnapshot, reportsOf } = delegatesFixture();
+
+// The entries a lead that died while Kata was still answering its delegate's start at `call` would have left: copied at the moment that call is held, the start then let go on.
+async function diedAt(a: ReturnType<typeof lead>, event: DelegateEvent, call: (args: string[]) => boolean) {
+  const held = holdKata(call);
+  fault.holding = held.before;
+  const starting = a.delegates.apply(event, NO_JOB);
+  await held.entered;
+  const entries = structuredClone(a.entries);
+  held.release();
+  await starting;
+  fault.holding = undefined;
+  return entries;
+}
 
 test("a lead resumed with a delegate's hand back unfinished finishes it: needs-review, needs-human, a request to the lead", async () => {
   const a = lead(); const parent = await a.plan(["Build the xi widget", "Lead step"]);
-  const ref = await refOf(parent, "Build the xi widget");
+  const ref = await childRef(parent, "Build the xi widget");
   await a.delegates.apply(a.started("xi", "Build the xi widget"), NO_JOB);
   await a.delegates.apply({ type: "ranTool", id: "xi" }, NO_JOB);
   fault.failing = args => args[0] === "label";
   await a.delegates.apply({ type: "exited", id: "xi", outcome: "completed" }, NO_JOB);
   fault.failing = undefined;
-  expect(savedDelegates(a.entries)).toMatchObject([{ id: "xi", ranTool: true, exited: "completed", state: "assigned" }]);
   expect(labels(await show(ref))).not.toContain("needs-review");
   const b = await resume(a);
   // Resuming settles in the background on the lead's queue, so a todo view returns only after the settle is done.
   await b.view();
   const view = await show(ref);
   expect(labels(view)).toContain("needs-review");
-  expect(view.issue.metadata).toMatchObject({ teammate: LEAD, "work.attention": "needs-human", "omp.status": "completed" });
-  expect(view.issue.metadata["omp.subagent_id"]).toBeUndefined();
+  expect(view.issue.metadata).toMatchObject({ teammate: LEAD, "work.attention": "needs-human", [DELEGATE.status]: "completed" });
+  expect(view.issue.metadata[DELEGATE.subagent]).toBeUndefined();
   expect(await requestsFor(ref)).toBeGreaterThan(0);
-  // Handed back, the record stays saved as ended, for a follow-up that resumes the issue; nothing of it is owed.
-  expect(savedDelegates(b.entries)).toMatchObject([{ id: "xi", state: "handed-back" }]);
+  // Handed back, the delegate stays known as ended, for a follow-up that resumes the issue; nothing of it is owed.
+  expect(b.delegates.agent("xi")?.ended).toBe(true);
   expect(b.core.session.owes()).toBe(false);
 });
 
 test("a lead resumed before a delegate's report was posted posts it from the saved record", async () => {
   const a = lead(); const parent = await a.plan(["Build the rho gadget", "Lead step"]);
-  const ref = await refOf(parent, "Build the rho gadget");
+  const ref = await childRef(parent, "Build the rho gadget");
   await a.delegates.apply(a.started("rho-gadget", "Build the rho gadget"), NO_JOB);
   await a.delegates.apply({ type: "ranTool", id: "rho-gadget" }, NO_JOB);
   await a.delegates.apply({ type: "reported", id: "rho-gadget", text: "Built the rho gadget; its tests still fail." }, NO_JOB);
   fault.failing = args => args[0] === "comment";
   await a.delegates.apply({ type: "exited", id: "rho-gadget", outcome: "completed" }, NO_JOB);
   fault.failing = undefined;
-  expect(savedDelegates(a.entries)).toMatchObject([{ id: "rho-gadget", report: "Built the rho gadget; its tests still fail." }]);
   const b = await resume(a);
   await b.view();
   expect((await reportsOf(ref)).map(c => c.body)).toEqual(["Report from subagent rho-gadget (it left no comment of its own):\n\nBuilt the rho gadget; its tests still fail."]);
@@ -47,16 +61,14 @@ test("a lead resumed before a delegate's report was posted posts it from the sav
 
 test("a lead resumed with a delegate that ran no tool rolls its assignment back", async () => {
   const a = lead(); const parent = await a.plan(["Build the omicron widget", "Lead step"]);
-  const ref = await refOf(parent, "Build the omicron widget");
+  const ref = await childRef(parent, "Build the omicron widget");
   const before = await show(ref);
   await a.delegates.apply(a.started("omicron", "Build the omicron widget"), NO_JOB);
   let refused = 0;
-  fault.failing = args => { const hit = args[0] === "meta" && args[1] === "unset" && args[3] === "omp.status"; if (hit) refused++; return hit; };
+  fault.failing = args => { const hit = args[0] === "meta" && args[1] === "unset" && args[3] === DELEGATE.status; if (hit) refused++; return hit; };
   await a.delegates.apply({ type: "exited", id: "omicron", outcome: "ended" }, NO_JOB);
   fault.failing = undefined;
   expect(refused).toBeGreaterThan(0);
-  expect(savedDelegates(a.entries)).toMatchObject([{ id: "omicron", exited: "ended" }]);
-  expect(savedDelegates(a.entries)[0].ranTool).toBeFalsy();
   const b = await resume(a);
   await b.view();
   const view = await show(ref);
@@ -65,22 +77,20 @@ test("a lead resumed with a delegate that ran no tool rolls its assignment back"
 
 test("a saved delegate with no exit is settled as aborted when the lead is resumed", async () => {
   const a = lead(); const parent = await a.plan(["Build the pi widget", "Lead step"]);
-  const ref = await refOf(parent, "Build the pi widget");
+  const ref = await childRef(parent, "Build the pi widget");
   await a.delegates.apply(a.started("pi-w", "Build the pi widget"), NO_JOB);
   await a.delegates.apply({ type: "ranTool", id: "pi-w" }, NO_JOB);
-  expect(savedDelegates(a.entries)).toMatchObject([{ id: "pi-w", ranTool: true }]);
-  expect(savedDelegates(a.entries)[0].exited).toBeUndefined();
   const b = await resume(a);
   await b.view();
   const view = await show(ref);
   expect(labels(view)).toContain("needs-review");
-  expect(view.issue.metadata["omp.status"]).toBe("aborted");
+  expect(view.issue.metadata[DELEGATE.status]).toBe("aborted");
   expect(JSON.stringify(view)).toContain("aborted without closing its Kata issue");
 });
 
 test("a fork does not settle the source's delegates", async () => {
   const a = lead(); const parent = await a.plan(["Build the rho widget", "Lead step"]);
-  const ref = await refOf(parent, "Build the rho widget");
+  const ref = await childRef(parent, "Build the rho widget");
   await a.delegates.apply(a.started("rho", "Build the rho widget"), NO_JOB);
   await a.delegates.apply({ type: "ranTool", id: "rho" }, NO_JOB);
   const f = await resume(a, { fork: true });
@@ -88,17 +98,17 @@ test("a fork does not settle the source's delegates", async () => {
   await f.view();
   const view = await show(ref);
   expect(labels(view)).not.toContain("needs-review");
-  expect(view.issue.metadata).toMatchObject({ teammate: "mate-rho", "omp.subagent_id": "rho", "omp.status": "running" });
-  expect(savedDelegates(f.entries.slice(a.entries.length))).toEqual([]);
+  expect(view.issue.metadata).toMatchObject({ teammate: "mate-rho", [DELEGATE.subagent]: "rho", [DELEGATE.status]: "running" });
 });
 
 test("each finished delegate is saved once per change of its own, not again with every later change of the lead", async () => {
   const a = lead(); await a.plan(["Lead step"]);
   await a.scout("g1-scout", "First.");
-  const mentions = (id: string) => a.entries.filter(e => JSON.stringify(e.data).includes(`"${id}"`)).length;
-  const first = mentions("g1-scout");
+  const saves = (id: string) => a.entries.filter(e => e.customType === finishedEntry("omp", id)).length;
+  const first = saves("g1-scout");
+  expect(first).toBeGreaterThan(0);
   for (const n of [2, 3, 4]) await a.scout(`g${n}-scout`, "More.");
-  expect(mentions("g1-scout")).toBe(first);
+  expect(saves("g1-scout")).toBe(first);
   const b = await resume(a);
   expect(b.store.records().map(r => r.id).sort()).toEqual(["g1-scout", "g2-scout", "g3-scout", "g4-scout"]);
 });
@@ -110,10 +120,10 @@ test("a session saved by an earlier version, with finished delegates in its snap
   const records = savedDelegates(a.entries), snapshot = latestSnapshot(a.entries);
   const legacy = [...structuredClone(a.entries.filter(e => !e.customType.startsWith(finishedEntry("omp", "")))), { type: "custom", customType: snapshotEntry("omp"), data: { ...structuredClone(snapshot), delegates: records } }];
   const b = await resume(a, { entries: legacy });
-  expect(b.store.get("lg-scout")).toMatchObject({ reportedOn: {} });
+  expect(b.delegates.agent("lg-scout")?.id).toBe("lg-scout");
   expect((await b.core.todo.apply(b.ctx, "start", { task: "Lead step" }, NO_JOB)).failed).toBeFalsy();
   const c = await resume(b);
-  expect(c.store.get("lg-scout")).toMatchObject({ reportedOn: {} });
+  expect(c.delegates.agent("lg-scout")?.id).toBe("lg-scout");
 });
 
 test("a delegate that finished and runs again is restored from the snapshot that holds its new run, not from its older finished entry", async () => {
@@ -121,7 +131,6 @@ test("a delegate that finished and runs again is restored from the snapshot that
   await a.scout("again-scout", "First.");
   // The process dies while the second run is still going.
   await a.delegates.apply(a.started("again-scout", "List the top-level directories of the repository"), NO_JOB);
-  expect(savedDelegates(a.entries)).toMatchObject([{ id: "again-scout", state: "untracked", followUp: true }]);
   const b = await resume(a);
   await b.view();
   expect(b.store.get("again-scout")).toMatchObject({ followUp: true, exited: "aborted" });
@@ -135,20 +144,20 @@ test("a /tree to before a delegate finished saves its finished record again on t
   await a.core.session.tree(a.ctx);
   expect((await a.core.todo.apply(a.ctx, "start", { task: "Lead step" }, NO_JOB)).failed).toBeFalsy();
   const b = await resume(a);
-  expect(b.store.get("tr-scout")).toMatchObject({ reportedOn: {} });
+  expect(b.delegates.agent("tr-scout")?.id).toBe("tr-scout");
 });
 
 test("a fork takes back none of its source's finished delegates from the entries it copied", async () => {
   const a = lead(); await a.plan(["Lead step"]);
   await a.scout("fk-scout", "Done.");
-  expect(savedDelegates(a.entries).map(d => d.id)).toEqual(["fk-scout"]);
+  expect((await resume(a)).delegates.agent("fk-scout")?.id).toBe("fk-scout");
   const f = await resume(a, { fork: true });
-  expect(f.store.get("fk-scout")).toBeUndefined();
+  expect(f.delegates.agent("fk-scout")).toBeUndefined();
 });
 
 test("a /tree back to an older snapshot does not settle an already settled delegate again", async () => {
   const a = lead(); const parent = await a.plan(["Build the tau widget", "Lead step"]);
-  const ref = await refOf(parent, "Build the tau widget");
+  const ref = await childRef(parent, "Build the tau widget");
   await a.delegates.apply(a.started("tau", "Build the tau widget"), NO_JOB);
   const older = a.entries.length;
   const b = await resume(a);
@@ -158,24 +167,21 @@ test("a /tree back to an older snapshot does not settle an already settled deleg
   await kata(["assign", ref, "later-actor", "--json"]);
   await heldByAnotherDelegate(ref, "later");
   b.entries.splice(older);
-  expect(savedDelegates(b.entries)).toMatchObject([{ id: "tau", state: "assigned" }]);
   b.store.drop("tau");
   await b.core.session.tree(b.ctx);
   await b.view();
   const view = await show(ref);
   expect(labels(view)).not.toContain("needs-review");
   expect(view.issue.owner).toBe("later-actor");
-  expect(view.issue.metadata).toMatchObject({ teammate: "mate-later", "omp.subagent_id": "later", "omp.status": "running" });
+  expect(view.issue.metadata).toMatchObject({ teammate: "mate-later", [DELEGATE.subagent]: "later", [DELEGATE.status]: "running" });
 });
 
 test("a lead resumed with a delegate whose assignment was cut off after its first writes rolls the issue back", async () => {
   const a = lead(); const parent = await a.plan(["Build the upsilon widget", "Lead step"]);
-  const ref = await refOf(parent, "Build the upsilon widget");
+  const ref = await childRef(parent, "Build the upsilon widget");
   const before = await show(ref);
-  await a.delegates.apply(a.started("upsilon", "Build the upsilon widget"), NO_JOB);
-  // The saved record never reached `assigned`: it has its restore point and binding but no ref.
-  const cut = withSnapshot(a.entries, record => { record.state = "started"; delete record.ref; });
-  expect(savedDelegates(cut)).toMatchObject([{ id: "upsilon", state: "started" }]);
+  // The lead dies after the assignment's restore point was saved, before its first write landed.
+  const cut = await diedAt(a, a.started("upsilon", "Build the upsilon widget"), args => args[0] === "meta" && args[1] === "set" && args[3] === "teammate");
   const b = await resume(a, { entries: cut });
   await b.view();
   const view = await show(ref);
@@ -184,70 +190,66 @@ test("a lead resumed with a delegate whose assignment was cut off after its firs
 
 test("a new process resuming from an older snapshot leaves an issue a later holder took untouched", async () => {
   const a = lead(); const parent = await a.plan(["Build the phi widget", "Lead step"]);
-  const ref = await refOf(parent, "Build the phi widget");
+  const ref = await childRef(parent, "Build the phi widget");
   await a.delegates.apply(a.started("phi", "Build the phi widget"), NO_JOB);
   const older = a.entries.length;
   await a.delegates.apply({ type: "exited", id: "phi", outcome: "ended" }, NO_JOB);
   await kata(["assign", ref, "later-actor", "--json"]);
-  await heldByAnotherDelegate(ref, "later", [["omp.session_id", "later-session"]]);
+  await heldByAnotherDelegate(ref, "later", [[SESSION.session, "later-session"]]);
   const notified = await requestsFor(ref);
   // The older snapshot still lists phi as assigned: a settle that finished elsewhere never updated it.
   const c = lead({ entries: a.entries.slice(0, older), id: a.id });
-  expect(savedDelegates(c.entries)).toMatchObject([{ id: "phi", state: "assigned" }]);
   await c.core.session.start(c.ctx);
   await c.view();
   const view = await show(ref);
   expect(labels(view)).not.toContain("needs-review");
   expect(await requestsFor(ref)).toBe(notified);
   expect(view.issue.owner).toBe("later-actor");
-  expect(view.issue.metadata).toMatchObject({ teammate: "mate-later", "omp.subagent_id": "later", "omp.status": "running", "omp.session_id": "later-session" });
+  expect(view.issue.metadata).toMatchObject({ teammate: "mate-later", [DELEGATE.subagent]: "later", [DELEGATE.status]: "running", [SESSION.session]: "later-session" });
 });
 
 test("a delegate's archive id leaves the lead's session id alone: the issue still names the lead's session, and the resumed lead's parent is found by it", async () => {
   const a = lead(); const parent = await a.plan(["Build the zayin widget", "Lead step"]);
-  const ref = await refOf(parent, "Build the zayin widget");
+  const ref = await childRef(parent, "Build the zayin widget");
   await a.delegates.apply(a.started("zayin", "Build the zayin widget", { archiveId: "omp:zayin-header" }), NO_JOB);
   await a.delegates.apply({ type: "ranTool", id: "zayin" }, NO_JOB);
   const meta = (await show(ref)).issue.metadata;
-  expect(meta["omp.delegate_session_id"]).toBe("omp:zayin-header");
-  expect(meta["omp.session_id"]).toBe(a.id);
+  expect(meta[DELEGATE.archive]).toBe("omp:zayin-header");
+  expect(meta[SESSION.session]).toBe(a.id);
   const b = await resume(a);
   expect((await b.view()).text).toContain("Build the zayin widget");
-  expect((await show(ref)).issue.metadata["omp.session_id"]).toBe(a.id);
+  expect((await show(ref)).issue.metadata[SESSION.session]).toBe(a.id);
   expect((await sessionParents("omp", a.id, true)).map((p: any) => p.qualified_id)).toContain(parent);
   expect((await sessionParents("omp", "omp:zayin-header")).length).toBe(0);
 });
 
 test("a saved delegate record without an archive id settles on resume and writes no archive key; the earlier value stays", async () => {
   const a = lead(); const parent = await a.plan(["Build the eta widget", "Lead step"]);
-  const ref = await refOf(parent, "Build the eta widget");
+  const ref = await childRef(parent, "Build the eta widget");
   await a.delegates.apply(a.started("eta", "Build the eta widget", { archiveId: "omp:eta-header" }), NO_JOB);
   await a.delegates.apply({ type: "ranTool", id: "eta" }, NO_JOB);
   const older = withSnapshot(a.entries, record => { delete record.archiveId; });
-  expect(savedDelegates(older)[0].archiveId).toBeUndefined();
   const writes: string[][] = [];
-  fault.holding = async args => { if (args[0] === "meta" && args.includes("omp.delegate_session_id")) writes.push(args); };
+  fault.holding = async args => { if (args[0] === "meta" && args.includes(DELEGATE.archive)) writes.push(args); };
   const b = await resume(a, { entries: older });
   fault.holding = undefined;
   await b.view();
   expect(writes).toEqual([]);
   const view = await show(ref);
   expect(labels(view)).toContain("needs-review");
-  expect(view.issue.metadata["omp.subagent_id"]).toBeUndefined();
-  expect(view.issue.metadata["omp.delegate_session_id"]).toBe("omp:eta-header");
+  expect(view.issue.metadata[DELEGATE.subagent]).toBeUndefined();
+  expect(view.issue.metadata[DELEGATE.archive]).toBe("omp:eta-header");
 });
 
 test("a started delegate saved before its restore point existed leaves the issue alone on resume", async () => {
   const a = lead(); const parent = await a.plan(["Build the psi widget", "Lead step"]);
-  const ref = await refOf(parent, "Build the psi widget");
-  await a.delegates.apply(a.started("psi", "Build the psi widget"), NO_JOB);
-  // A sibling's save during the first show: the record has its binding but nothing was written or captured yet.
-  const cut = withSnapshot(a.entries, record => { record.state = "started"; delete record.ref; delete record.restore; });
-  expect(savedDelegates(cut)).toMatchObject([{ id: "psi", state: "started", binding: {} }]);
+  const ref = await childRef(parent, "Build the psi widget");
+  // A sibling's save during the first read: the record has its binding but nothing was written or captured yet.
+  const cut = await diedAt(a, a.started("psi", "Build the psi widget"), () => true);
   // The live assignment ends rolled back, so Kata shows the issue as that unwritten record left it.
   await a.delegates.apply({ type: "exited", id: "psi", outcome: "ended" }, NO_JOB);
   const before = await show(ref);
-  expect(before.issue.metadata["omp.subagent_id"]).toBeUndefined();
+  expect(before.issue.metadata[DELEGATE.subagent]).toBeUndefined();
   const notified = await requestsFor(ref);
   const b = await resume(a, { entries: cut });
   await b.view();
@@ -260,13 +262,11 @@ test("a started delegate saved before its restore point existed leaves the issue
 
 test("a started delegate saved with its restore point leaves an issue another actor claimed since untouched on resume", async () => {
   const a = lead(); const parent = await a.plan(["Build the sigma widget", "Lead step"]);
-  const ref = await refOf(parent, "Build the sigma widget");
+  const ref = await childRef(parent, "Build the sigma widget");
   // The lead claimed its plan tasks; release this one so the delegate's capture finds it unowned (restore.claimed).
   await kata(["unassign", ref, "--json"]);
-  await a.delegates.apply(a.started("sigma", "Build the sigma widget"), NO_JOB);
-  // The saved record is cut off before its ref: it has its restore point (issue unowned at capture) and its binding.
-  const cut = withSnapshot(a.entries, record => { record.state = "started"; delete record.ref; });
-  expect(savedDelegates(cut)).toMatchObject([{ id: "sigma", state: "started", restore: { claimed: true } }]);
+  // The lead dies after the restore point (issue unowned at capture) was saved, before the first write landed.
+  const cut = await diedAt(a, a.started("sigma", "Build the sigma widget"), args => args[0] === "meta" && args[1] === "set" && args[3] === "teammate");
   // The live assignment ends rolled back, then someone else claims the issue under another teammate.
   await a.delegates.apply({ type: "exited", id: "sigma", outcome: "ended" }, NO_JOB);
   await kata(["assign", ref, "later-actor", "--json"]);
@@ -278,17 +278,6 @@ test("a started delegate saved with its restore point leaves an issue another ac
   expect(view.issue.owner).toBe("later-actor");
   expect(view.issue.metadata).toEqual(before.issue.metadata);
   expect(labels(view)).not.toContain("needs-review");
-});
-
-test("an assignment saves its restore point before its first write", async () => {
-  const a = lead(); await a.plan(["Build the omega widget", "Lead step"]);
-  const held = holdKata(args => args[0] === "meta" && args[1] === "set" && args[3] === "teammate");
-  fault.holding = held.before;
-  const start = a.delegates.apply(a.started("omega", "Build the omega widget"), NO_JOB);
-  await held.entered;
-  expect(savedDelegates(a.entries)).toMatchObject([{ id: "omega", state: "started", restore: { meta: {} } }]);
-  held.release();
-  await start;
 });
 
 // A session whose automatic parent holds only an untracked delegate's report and closed when the session ended (a report-only parent closes at session end only): the closed one stays closed, new work goes under a new one.
@@ -494,11 +483,10 @@ test("a fork that made its own parent keeps it after a /tree to the fork point",
   const at = b.entries.length;
   const forkCtx = { ...b.ctx, sessionManager: { getSessionId: () => forkId, getBranch: () => b.entries, getHeader: () => ({ parentSession: a.id }) } };
   await b.core.session.start(forkCtx);
-  const own = planParent(await b.core.todo.apply(forkCtx, "init", { items: ["Fork's own work"] }, NO_JOB));
+  expect((await b.core.todo.apply(forkCtx, "init", { items: ["Fork's own work"] }, NO_JOB)).failed).toBeUndefined();
   const back = { ...forkCtx, sessionManager: { ...forkCtx.sessionManager, getBranch: () => b.entries.slice(0, at) } };
   await b.core.session.start(back);
   expect((await b.core.todo.apply(back, "view", {}, NO_JOB)).text).toContain("Fork's own work");
-  expect(own).toBeTruthy();
 });
 
 test("a /tree after resuming from before a closed second parent starts a new parent: a parent an earlier process made is not reopened", async () => {
@@ -527,17 +515,14 @@ async function settledWithReport(a: ReturnType<typeof lead>, name: string, title
 
 test("a lead resumed after its finding line was told does not tell it again; one that never saw it tells it on its next todo call", async () => {
   const a = lead(); const parent = await a.plan(["Build the fd1 widget", "Lead step", "Lead step two"]);
-  const ref = await refOf(parent, "Build the fd1 widget");
+  const ref = await childRef(parent, "Build the fd1 widget");
   await settledWithReport(a, "fd1", "Build the fd1 widget");
   await a.core.todo.command(a.ctx, "");
   // Reloaded before the line was told: the saved record owes it.
   const before = await resume(a);
-  expect(savedDelegates(before.entries)[0].finding).toMatchObject({ ref, outcome: "completed" });
-  expect((latestSnapshot(before.entries).lead?.told ?? []).some((k: string) => k.startsWith("finding:fd1:"))).toBe(false);
   expect(await todoLines(before, "Lead step")).toEqual([expect.stringContaining(`fd1 finished ${ref}; its finding is ${ref}:`)]);
   await before.view();
   const after = await resume(before);
-  expect((latestSnapshot(after.entries).lead?.told ?? []).some((k: string) => k.startsWith("finding:fd1:"))).toBe(true);
   expect(await todoLines(after, "Lead step two")).toEqual([]);
 });
 
@@ -552,13 +537,13 @@ test("a fork of the lead gets no finding line, and the source keeps owing its ow
 
 test("a resumed delegate is told again which tickets are context only", async () => {
   const a = lead(); const parent = await a.plan(["Build the phi widget", "Lead step"]);
-  const item = await refOf(parent, "Build the phi widget");
+  const item = await childRef(parent, "Build the phi widget");
   const outside = await ticketRef("Background");
   const text = `Work "Build the phi widget"; see ${outside}`;
   await a.delegates.apply(a.started("phi", text), NO_JOB);
   await a.delegates.apply({ type: "ranTool", id: "phi" }, NO_JOB);
   expect(savedDelegates(a.entries)).toMatchObject([{ id: "phi", planRef: item, contextRefs: [outside] }]);
-  const b = await resume(a);
+  const b = await resume(a, { live: ["phi"] });
   expect(await b.delegate("phi").assignment()).toContain(`Context only: ${outside}.`);
 });
 
@@ -578,15 +563,15 @@ test("a task's web URL reaches the core's lookup but is never saved or put in th
   expect(a.core.todo.urlOf(planned[0].ref)).toMatch(/^http:\/\/127\.0\.0\.1:7777\/issues\/\w+$/);
   expect(a.core.todo.urlOf(ticket)).toBe(`http://127.0.0.1:7777/issues/${ticket.split("#")[1]}`);
   expect(a.core.todo.urlOf("nobody#none")).toBeUndefined();
-  // A later change saves the snapshot again.
+  // A later change saves the session again.
   expect((await a.core.todo.apply(a.ctx, "start", { task: "Plain task" }, NO_JOB)).failed).toBeFalsy();
-  expect(JSON.stringify(latestSnapshot(a.entries))).not.toContain("7777");
+  expect(JSON.stringify(a.entries)).not.toContain("7777");
   // A close the throttle defers is retried from a saved copy of its task: it holds no address either.
   fault.throttled = args => args[0] === "close";
   await a.core.todo.apply(a.ctx, "done", { task: "Plain task", message: MESSAGE, evidence: EVIDENCE }, NO_JOB);
   fault.throttled = undefined;
   expect(a.core.session.owes()).toBe(true);
-  expect(JSON.stringify(latestSnapshot(a.entries))).not.toContain("7777");
+  expect(JSON.stringify(a.entries)).not.toContain("7777");
   // A resumed session carries none of the old address: it reads the daemon's current one.
   fault.rewrite = undefined;
   const b = await resume(a);

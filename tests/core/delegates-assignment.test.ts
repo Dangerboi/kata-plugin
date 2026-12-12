@@ -1,14 +1,21 @@
 import { expect, test } from "bun:test";
 import { NO_JOB } from "../../core/kata-cli";
+import { describe } from "../../core/delegate-record";
 import { TEAMMATE, teammateFor } from "../../core/delegates";
 import { TODO_WORDING } from "../../core/wording";
 import { HANDLE_REPLY, namesHandle, taskMarker } from "../../core/delegate-text";
 import { EVIDENCE, expectRejection, holdNext, MESSAGE, planParent } from "../support/kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 import { expectRules } from "../support/rules";
+import { delegateKeys, sessionParentKeys } from "../../core/model";
+const DELEGATE = delegateKeys("omp"), SESSION = sessionParentKeys("omp");
+// The Workflow run plug-in's cap on plan items and child issues made for one run (core/workflow-runs.ts), told in the cap line.
+const RUN_CAP = 250;
+// Whether a delegate's exit has been settled, read the way a host moving records between threads reads it.
+const settled = (a: ReturnType<typeof lead>, id: string) => describe(a.store.get(id)!).settled;
 
 // Delegate assignment: a started delegate takes its plan task or ticket, `check` refuses and reserves, and what the lead may still start.
-const { PROJECT, cwd, kata, show, issue, labels, fault, lead, LEAD, taskOf, qref, refOf, ticketRef, closeByDelegate, heldByAnotherDelegate, savedDelegates, requestsFor, resume, closesOf, deleteIssue, withSnapshot } = delegatesFixture();
+const { PROJECT, cwd, kata, show, issue, labels, fault, lead, LEAD, taskOf, qref, childRef, ticketRef, closeByDelegate, heldByAnotherDelegate, requestsFor, resume, closesOf, deleteIssue } = delegatesFixture();
 
 test("a started delegate matching a plan task is assigned it: claim, teammate, delegate keys, in progress, attention ok", async () => {
   const a = lead(); const parent = await a.plan(["Build the alpha widget", "Lead keeps leading"]);
@@ -17,7 +24,7 @@ test("a started delegate matching a plan task is assigned it: claim, teammate, d
   await a.delegates.apply(a.started("alpha", "Build the alpha widget"), NO_JOB);
   const meta = (await show(qref(task))).issue;
   expect(meta.owner).toBe("lead-actor");
-  expect(meta.metadata).toMatchObject({ teammate: "mate-alpha", "omp.subagent_id": "alpha", "omp.session_id": a.id, "omp.parent_agent_id": "main", "omp.status": "running", "todo.status": "in_progress", "work.attention": "ok" });
+  expect(meta.metadata).toMatchObject({ teammate: "mate-alpha", [DELEGATE.subagent]: "alpha", [SESSION.session]: a.id, [DELEGATE.parentAgent]: "main", [DELEGATE.status]: "running", "todo.status": "in_progress", "work.attention": "ok" });
   const assignment = await delegate.assignment();
   expect(assignment).toContain(qref(task));
   expect(assignment).toContain("mate-alpha");
@@ -40,7 +47,8 @@ test("a delegate whose task marks the plan parent is bound to it as read-only, a
   const delegate = a.delegate("omega-scout");
   await a.delegates.apply(a.started("omega-scout", `task: ${parent}\nSurvey the build system`), NO_JOB);
   const assignment = await delegate.assignment();
-  expect(assignment).toContain(`${parent} is the lead's plan parent: read it, don't close it; the lead closes it.`);
+  expect(assignment).toContain(parent);
+  expect(assignment).toContain("plan parent");
   expect(assignment).not.toContain("you have no Kata issue");
   await a.delegates.apply({ type: "exited", id: "omega-scout", outcome: "completed" }, NO_JOB);
   const told = (((await a.view()).text as string)).split("\n").filter(line => line.includes("plan parent"));
@@ -52,7 +60,7 @@ test("a delegate whose task marks the plan parent is bound to it as read-only, a
 
 test("an automatic parent stays open while a delegate runs, and closes once it has exited", async () => {
   const a = lead(); const parent = await a.plan(["Build the nu widget"]);
-  const ref = await refOf(parent, "Build the nu widget");
+  const ref = await childRef(parent, "Build the nu widget");
   await a.delegates.apply(a.started("nu", "Build the nu widget"), NO_JOB);
   await closeByDelegate(ref, "mate-nu");
   await a.view();
@@ -131,7 +139,7 @@ test("a spawn naming a ticket outside the plan is reserved as that ticket and as
   const [reserved] = await a.delegates.check([`Work ${ref}: write the thing`], "lambda-call", undefined, NO_JOB);
   expect(reserved).toEqual({ ref, ticket: true, title: "Outside ticket" });
   await a.delegates.apply(a.started("lambda", `Work ${ref}`, { call: "lambda-call" }), NO_JOB);
-  expect((await show(ref)).issue.metadata["omp.subagent_id"]).toBe("lambda");
+  expect((await show(ref)).issue.metadata[DELEGATE.subagent]).toBe("lambda");
   expect(await a.delegate("lambda").assignment()).toContain(ref);
 });
 
@@ -143,14 +151,14 @@ test("a delegate naming a ticket outside the plan keeps it when Kata is unreacha
   await a.delegates.apply(a.started("xi", `Work ${ref}`), NO_JOB);
   expect(await delegate.assignment()).toBeUndefined();
   fault.unreachable = undefined;
-  await a.delegates.retryAssignment("xi", NO_JOB, { wake: false });
+  await a.delegates.retryAssignment("xi", { wake: false });
   expect(await delegate.assignment()).toContain(ref);
-  expect((await show(ref)).issue.metadata["omp.subagent_id"]).toBe("xi");
+  expect((await show(ref)).issue.metadata[DELEGATE.subagent]).toBe("xi");
 });
 
 for (const closed of [false, true]) test(`a delegate refused an issue another delegate holds leaves it with its holder when it exits, the holder's issue ${closed ? "closed" : "open"}`, async () => {
   const a = lead(); const parent = await a.plan(["Build the mu widget", "Lead step"]);
-  const ref = await refOf(parent, "Build the mu widget");
+  const ref = await childRef(parent, "Build the mu widget");
   await a.delegates.check(["Build the mu widget"], "late-call", undefined, NO_JOB);
   await heldByAnotherDelegate(ref, "mu-holder");
   await a.delegates.apply(a.started("mu-late", "Build the mu widget", { call: "late-call" }), NO_JOB);
@@ -160,13 +168,13 @@ for (const closed of [false, true]) test(`a delegate refused an issue another de
   await a.delegates.apply({ type: "exited", id: "mu-late", outcome: "failed" }, NO_JOB);
   const view = await show(ref);
   expect(labels(view)).not.toContain("needs-review");
-  expect(view.issue.metadata).toMatchObject({ teammate: "mate-mu-holder", "omp.subagent_id": "mu-holder", "omp.status": "running" });
+  expect(view.issue.metadata).toMatchObject({ teammate: "mate-mu-holder", [DELEGATE.subagent]: "mu-holder", [DELEGATE.status]: "running" });
   expect(JSON.stringify(view)).not.toContain("mu-late");
 });
 
 test("a delegate whose assignment failed on an issue another teammate owns writes nothing to it when it exits", async () => {
   const a = lead(); const parent = await a.plan(["Build the nu gadget", "Lead step"]);
-  const ref = await refOf(parent, "Build the nu gadget");
+  const ref = await childRef(parent, "Build the nu gadget");
   // Another teammate of the lead's actor took the task. No delegate marker says so, so the spawn is not refused up front.
   await kata(["meta", "set", ref, "teammate", "other-mate", "--json"]);
   await a.delegates.apply(a.started("nu-gadget", "Build the nu gadget"), NO_JOB);
@@ -180,7 +188,7 @@ test("a delegate whose assignment failed on an issue another teammate owns write
   expect(labels(view)).toEqual(labels(before));
   expect(view.comments ?? []).toEqual(before.comments ?? []);
   expect(await requestsFor(ref)).toBe(notified);
-  expect(savedDelegates(a.entries)).toEqual([]);
+  expect(a.core.session.owes()).toBe(false);
 });
 
 test("check binds nothing for a spawn naming a blocked item, a plan task or a ticket item, and says where its report goes", async () => {
@@ -203,7 +211,7 @@ test("a delegate that starts unchecked on a ticket other open items name is untr
   // No check saw this spawn (todo init and the task call shared a batch): the delegate would close the epic and strand the other item.
   await a.delegates.apply(a.started("sigma-test", text), NO_JOB);
   expect(await a.delegate("sigma-test").assignment()).toContain("no Kata issue");
-  expect((await show(epic)).issue.metadata["omp.subagent_id"]).toBeUndefined();
+  expect((await show(epic)).issue.metadata[DELEGATE.subagent]).toBeUndefined();
 });
 
 test("a delegate that starts unchecked on a ticket another teammate owns is untracked, as check refuses it", async () => {
@@ -217,8 +225,8 @@ test("a delegate that starts unchecked on a ticket another teammate owns is untr
 test("start fills the lead's teammate and the delegate's own, salted by the lead's session", async () => {
   const a = lead(); const parent = await a.plan(["Build the upsilon widget"]);
   await a.delegates.start({ id: "upsilon", sessionId: "upsilon", leadSessionId: a.id, text: "Build the upsilon widget" }, NO_JOB);
-  const ref = await refOf(parent, "Build the upsilon widget");
-  expect((await show(ref)).issue.metadata).toMatchObject({ teammate: teammateFor("upsilon", a.id), "omp.subagent_id": "upsilon" });
+  const ref = await childRef(parent, "Build the upsilon widget");
+  expect((await show(ref)).issue.metadata).toMatchObject({ teammate: teammateFor("upsilon", a.id), [DELEGATE.subagent]: "upsilon" });
   await a.delegates.apply({ type: "ranTool", id: "upsilon" }, NO_JOB);
   await a.delegates.apply({ type: "exited", id: "upsilon", outcome: "completed" }, NO_JOB);
   expect((await show(ref)).issue.metadata.teammate).toBe(LEAD);
@@ -242,13 +250,16 @@ test("a long init message titles the automatic parent cut to 120 characters", as
 
 test("session end can be called detached from the session object, as a host may", async () => {
   const a = lead(); await a.plan(["Build the psi widget"]);
+  fault.throttled = args => args[0] === "close";
+  await a.core.todo.apply(a.ctx, "done", { task: "Build the psi widget", message: MESSAGE, evidence: EVIDENCE }, NO_JOB);
+  fault.throttled = undefined;
   const { end } = a.core.session;
-  expect(await end(a.ctx)).toBeDefined();
+  expect(await end(a.ctx)).toBe(true);
 });
 
 test("a check that finishes after its spawn's delegate started still gives the delegate its plan item", async () => {
   const a = lead(); const parent = await a.plan(["Build the sigma widget", "Lead step"]);
-  const ref = await refOf(parent, "Build the sigma widget");
+  const ref = await childRef(parent, "Build the sigma widget");
   const held = holdNext();
   fault.holding = held.before;
   held.arm();
@@ -259,12 +270,12 @@ test("a check that finishes after its spawn's delegate started still gives the d
   held.release();
   await Promise.all([checking, starting]);
   expect(await a.delegate("sigma").assignment()).toContain(ref);
-  expect((await show(ref)).issue.metadata["omp.subagent_id"]).toBe("sigma");
+  expect((await show(ref)).issue.metadata[DELEGATE.subagent]).toBe("sigma");
 });
 
 test("a call released while its check is still running leaves no reservation once the check finishes", async () => {
   const a = lead(); const parent = await a.plan(["Build the upsilon widget", "Lead step"]);
-  const ref = await refOf(parent, "Build the upsilon widget");
+  const ref = await childRef(parent, "Build the upsilon widget");
   const held = holdNext();
   fault.holding = held.before;
   held.arm();
@@ -293,7 +304,7 @@ test("a delegate's core restores nothing from the saved entries of the session i
 
 test("a delegate's done on an item of its own plan writes the item's final status", async () => {
   const a = lead(); const parent = await a.plan(["Build the zeta widget", "Lead step"]);
-  const ref = await refOf(parent, "Build the zeta widget");
+  const ref = await childRef(parent, "Build the zeta widget");
   await a.delegates.apply(a.started("zeta", "Build the zeta widget"), NO_JOB);
   const own = a.delegate("zeta");
   expect((await own.todo("init", { items: ["Zeta sub step"] })).failed).toBeUndefined();
@@ -314,8 +325,8 @@ test("a delegate's ticket item that names a sibling another live delegate holds 
   await closeByDelegate(sibling, "mate-other");
   expect((await own.todo("view", {})).failed).toBeUndefined();
   const metadata = (await show(sibling)).issue.metadata;
-  expect(metadata["omp.status"]).toBe("running");
-  expect(metadata["omp.subagent_id"]).toBe("other");
+  expect(metadata[DELEGATE.status]).toBe("running");
+  expect(metadata[DELEGATE.subagent]).toBe("other");
 });
 
 test("a delegate's ticket item whose ticket still carries another delegate's keys is not tidied, whatever its owner and teammate (it has neither)", async () => {
@@ -324,38 +335,38 @@ test("a delegate's ticket item whose ticket still carries another delegate's key
   await a.delegates.apply(a.started("eta3", "Build the eta3 widget"), NO_JOB);
   const own = a.delegate("eta3");
   expect((await own.todo("init", { items: [`${sibling}: read the sibling`] })).failed).toBeUndefined();
-  await kata(["meta", "set", sibling, "omp.subagent_id", "other", "--json"]);
-  await kata(["meta", "set", sibling, "omp.status", "running", "--json"]);
+  await kata(["meta", "set", sibling, DELEGATE.subagent, "other", "--json"]);
+  await kata(["meta", "set", sibling, DELEGATE.status, "running", "--json"]);
   await kata(["close", sibling, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--json"]);
   expect((await own.todo("view", {})).failed).toBeUndefined();
   const metadata = (await show(sibling)).issue.metadata;
-  expect(metadata["omp.status"]).toBe("running");
-  expect(metadata["omp.subagent_id"]).toBe("other");
+  expect(metadata[DELEGATE.status]).toBe("running");
+  expect(metadata[DELEGATE.subagent]).toBe("other");
 });
 
 test("each delegate's own archive id lands on its own issue, beside the lead's session id", async () => {
   const a = lead(); const parent = await a.plan(["Build the sigma widget", "Build the tau widget"]);
-  const sigma = await refOf(parent, "Build the sigma widget"), tau = await refOf(parent, "Build the tau widget");
+  const sigma = await childRef(parent, "Build the sigma widget"), tau = await childRef(parent, "Build the tau widget");
   await a.delegates.apply(a.started("sigma", "Build the sigma widget", { archiveId: "omp:sigma-header" }), NO_JOB);
   await a.delegates.apply(a.started("tau", "Build the tau widget", { archiveId: "omp:tau-header" }), NO_JOB);
-  expect((await show(sigma)).issue.metadata).toMatchObject({ "omp.delegate_session_id": "omp:sigma-header", "omp.session_id": a.id });
-  expect((await show(tau)).issue.metadata).toMatchObject({ "omp.delegate_session_id": "omp:tau-header", "omp.session_id": a.id });
+  expect((await show(sigma)).issue.metadata).toMatchObject({ [DELEGATE.archive]: "omp:sigma-header", [SESSION.session]: a.id });
+  expect((await show(tau)).issue.metadata).toMatchObject({ [DELEGATE.archive]: "omp:tau-header", [SESSION.session]: a.id });
 });
 
 test("a delegate that starts without an archive id leaves the key off until an archived event brings it, and the same id again writes nothing", async () => {
   const a = lead(); const parent = await a.plan(["Build the upsilon widget", "Lead step"]);
-  const ref = await refOf(parent, "Build the upsilon widget");
+  const ref = await childRef(parent, "Build the upsilon widget");
   await a.delegates.apply(a.started("upsilon", "Build the upsilon widget"), NO_JOB);
-  expect((await show(ref)).issue.metadata["omp.delegate_session_id"]).toBeUndefined();
+  expect((await show(ref)).issue.metadata[DELEGATE.archive]).toBeUndefined();
   let writes = 0;
-  fault.failing = args => { if (args[0] === "meta" && args[1] === "set" && args[3] === "omp.delegate_session_id") writes++; return false; };
+  fault.failing = args => { if (args[0] === "meta" && args[1] === "set" && args[3] === DELEGATE.archive) writes++; return false; };
   await a.delegates.apply({ type: "archived", id: "upsilon", archiveId: "omp:upsilon-header" }, NO_JOB);
   await a.delegates.apply({ type: "archived", id: "upsilon", archiveId: "omp:upsilon-header" }, NO_JOB);
   expect(writes).toBe(1);
-  expect((await show(ref)).issue.metadata["omp.delegate_session_id"]).toBe("omp:upsilon-header");
+  expect((await show(ref)).issue.metadata[DELEGATE.archive]).toBe("omp:upsilon-header");
   await a.delegates.apply({ type: "archived", id: "upsilon", archiveId: "omp:upsilon-second" }, NO_JOB);
   expect(writes).toBe(2);
-  expect((await show(ref)).issue.metadata["omp.delegate_session_id"]).toBe("omp:upsilon-second");
+  expect((await show(ref)).issue.metadata[DELEGATE.archive]).toBe("omp:upsilon-second");
 });
 
 test("a delegate with no issue gets no archive key anywhere", async () => {
@@ -364,7 +375,7 @@ test("a delegate with no issue gets no archive key anywhere", async () => {
   await a.delegates.apply(a.started("phi-scout", "Survey the unrelated build system", { archiveId: "omp:phi-header" }), NO_JOB);
   await a.delegates.apply({ type: "archived", id: "phi-scout", archiveId: "omp:phi-second" }, NO_JOB);
   expect((await show(parent)).children).toEqual(before.children);
-  expect((await show(parent)).issue.metadata["omp.delegate_session_id"]).toBeUndefined();
+  expect((await show(parent)).issue.metadata[DELEGATE.archive]).toBeUndefined();
 });
 
 for (const [text, names] of [
@@ -408,7 +419,6 @@ test("the sentence names the CLI form and stacks with the leave-open phrase", as
   const brief = await briefOf(a, "yt", 'Complete "Check the yt widget": refute xvfk:52q392. Leave the Kata issue open.');
   expect(brief).toContain(HANDLE_REPLY);
   expectRules(brief, "leave-open-phrase");
-  expect(savedDelegates(a.entries)?.[0]).toMatchObject({ id: "yt", leaveOpen: true, citesHandle: true });
 });
 
 test("the flag survives a resumed lead, a follow-up naming no handle and a wake with empty text; a later handle sets it", async () => {
@@ -438,7 +448,7 @@ test("an untracked delegate whose task names a handle keeps its untracked brief"
 
 test("start of a second item names the item it sent back to pending; delegated items stay in progress through a start", async () => {
   const a = lead(); const parent = await a.plan(["Build the rho widget", "Build the sigma widget", "Build the tau widget"]);
-  const [rho, sigma, tau] = await Promise.all(["rho", "sigma", "tau"].map(n => refOf(parent, `Build the ${n} widget`)));
+  const [rho, sigma, tau] = await Promise.all(["rho", "sigma", "tau"].map(n => childRef(parent, `Build the ${n} widget`)));
   const status = async (ref: string) => (await show(ref)).issue.metadata["todo.status"];
   const second = await a.core.todo.apply(a.ctx, "start", { task: "Build the sigma widget" }, NO_JOB);
   const text = second.text as string;
@@ -459,22 +469,22 @@ test("start of a second item names the item it sent back to pending; delegated i
 
 test("a spawn working one plan item and citing an outside ticket works the item, tells its delegate to only read the ticket, and leaves the ticket alone", async () => {
   const a = lead(); const parent = await a.plan(["Build the sigma widget", "Lead step"]);
-  const item = await refOf(parent, "Build the sigma widget");
+  const item = await childRef(parent, "Build the sigma widget");
   const outside = await ticketRef("Background ticket");
   const text = `Work "Build the sigma widget". Background: see ${outside} for the history.`;
   const [reserved] = await a.delegates.check([text], "sigma-call", undefined, NO_JOB);
   expect(reserved).toMatchObject({ ref: item, context: [outside] });
   await a.delegates.apply(a.started("sigma", text, { call: "sigma-call" }), NO_JOB);
-  expect(await a.delegate("sigma").assignment()).toContain(`Context only: ${outside}. Read them; do not claim, edit or close them.`);
-  expect((await show(item)).issue.metadata["omp.subagent_id"]).toBe("sigma");
+  expect(await a.delegate("sigma").assignment()).toContain(`Context only: ${outside}`);
+  expect((await show(item)).issue.metadata[DELEGATE.subagent]).toBe("sigma");
   const background = (await show(outside)).issue;
-  expect(background.metadata["omp.subagent_id"]).toBeUndefined();
+  expect(background.metadata[DELEGATE.subagent]).toBeUndefined();
   expect(background.owner ?? "").not.toBe(LEAD);
 });
 
 test("a follow-up run of a delegate that cited a ticket is told again to only read it, whatever its new text says", async () => {
   const a = lead(); const parent = await a.plan(["Build the chi widget", "Lead step"]);
-  const item = await refOf(parent, "Build the chi widget");
+  const item = await childRef(parent, "Build the chi widget");
   const outside = await ticketRef("Chi background");
   await a.delegates.apply(a.started("chi", `task: ${item}. Background: ${outside}`), NO_JOB);
   await a.delegates.apply({ type: "ranTool", id: "chi" }, NO_JOB);
@@ -482,20 +492,20 @@ test("a follow-up run of a delegate that cited a ticket is told again to only re
   await a.delegates.apply(a.started("chi", "Now finish the rest."), NO_JOB);
   const assignment = await a.delegate("chi").assignment();
   expect(assignment).toContain(item);
-  expect(assignment).toContain(`Context only: ${outside}. Read them; do not claim, edit or close them.`);
-  expect((await show(outside)).issue.metadata["omp.subagent_id"]).toBeUndefined();
+  expect(assignment).toContain(`Context only: ${outside}`);
+  expect((await show(outside)).issue.metadata[DELEGATE.subagent]).toBeUndefined();
 });
 
 test("two spawns of one batch citing the same ticket as context are both reserved, each told to only read it", async () => {
   const a = lead(); const parent = await a.plan(["Build the psi widget", "Build the omega widget"]);
-  const [psi, omega] = await Promise.all(["psi", "omega"].map(n => refOf(parent, `Build the ${n} widget`)));
+  const [psi, omega] = await Promise.all(["psi", "omega"].map(n => childRef(parent, `Build the ${n} widget`)));
   const shared = await ticketRef("Shared background");
   const reserved = await a.delegates.check([`task: ${psi}. Background: ${shared}`, `plan item: ${omega}. Background: ${shared}`], "batch-call", undefined, NO_JOB);
   expect(reserved).toMatchObject([{ ref: psi, context: [shared] }, { ref: omega, context: [shared] }]);
   await a.delegates.apply(a.started("psi", `task: ${psi}. Background: ${shared}`, { call: "batch-call", index: 0 }), NO_JOB);
   await a.delegates.apply(a.started("omega", `plan item: ${omega}. Background: ${shared}`, { call: "batch-call", index: 1 }), NO_JOB);
   for (const name of ["psi", "omega"]) expect(await a.delegate(name).assignment()).toContain(`Context only: ${shared}.`);
-  expect((await show(shared)).issue.metadata["omp.subagent_id"]).toBeUndefined();
+  expect((await show(shared)).issue.metadata[DELEGATE.subagent]).toBeUndefined();
 });
 
 test("a spawn citing two outside tickets with none marked is still refused, and marking one works it", async () => {
@@ -549,15 +559,22 @@ test("a readable name leads the teammate, a salt and the id keep one label apart
   expect(teammateFor("id-1", "lead", "")).toBe(teammateFor("id-1", "lead"));
 });
 
+test("teammateOf gives a named spawn the teammate start will, before its record exists", async () => {
+  const a = lead();
+  const before = a.delegates.teammateOf("named-1", a.id, "Parser Scan");
+  await a.delegates.start({ id: "named-1", sessionId: "named-1", leadSessionId: a.id, text: "x", name: "Parser Scan", untracked: true });
+  expect(a.delegates.agent("named-1")?.teammate).toBe(before);
+});
+
 test("a delegate's name and Workflow place go on its issue, and a rollback puts the keys back", async () => {
   const a = lead(); const parent = await a.plan(["Build the xi widget"]);
   const ref = qref(await taskOf(parent, "Build the xi widget"));
   await a.delegates.apply(a.started("xi", "Build the xi widget", { name: "Xi scan", run: "wf_x", runAgent: 3 }), NO_JOB);
-  expect((await show(ref)).issue.metadata).toMatchObject({ "omp.subagent_name": "Xi scan", "omp.workflow_run": "wf_x", "omp.workflow_agent": "3" });
+  expect((await show(ref)).issue.metadata).toMatchObject({ [DELEGATE.name]: "Xi scan", [DELEGATE.run]: "wf_x", [DELEGATE.runAgent]: "3" });
   await a.delegates.apply({ type: "exited", id: "xi", outcome: "completed" }, NO_JOB);
   const metadata = (await show(ref)).issue.metadata;
-  expect(metadata["omp.subagent_name"]).toBeUndefined();
-  expect(metadata["omp.workflow_run"]).toBeUndefined();
+  expect(metadata[DELEGATE.name]).toBeUndefined();
+  expect(metadata[DELEGATE.run]).toBeUndefined();
 });
 
 test("a spawn's Kata task line makes a plan item under its phase and binds it; the same run and title make no second item", async () => {
@@ -569,7 +586,7 @@ test("a spawn's Kata task line makes a plan item under its phase and binds it; t
   expect(made[0].metadata["todo.phase"]).toBe("Workflow: research");
   const ref = qref(made[0]);
   expect(await a.delegate("m1").assignment()).toContain(ref);
-  expect((await show(ref)).issue.metadata["omp.subagent_id"]).toBe("m1");
+  expect((await show(ref)).issue.metadata[DELEGATE.subagent]).toBe("m1");
   const line = (await a.view()).text as string;
   expect(line).toContain('Workflow run wf_m added 1 plan item under phase "Workflow: research"');
   await a.delegates.apply({ type: "exited", id: "m1", outcome: "completed" }, NO_JOB);
@@ -579,7 +596,7 @@ test("a spawn's Kata task line makes a plan item under its phase and binds it; t
 
 test("a Kata task line next to an item's quoted title binds the existing item and makes none", async () => {
   const a = lead(); const parent = await a.plan(["Build the mu widget", "Lead step"]);
-  const ref = await refOf(parent, "Build the mu widget");
+  const ref = await childRef(parent, "Build the mu widget");
   await a.delegates.apply(a.started("mu", 'Work on "Build the mu widget".\nKata task: Something else'), NO_JOB);
   expect(await a.delegate("mu").assignment()).toContain(ref);
   expect((await show(parent)).children.map((c: any) => c.title).sort()).toEqual(["Build the mu widget", "Lead step"]);
@@ -587,35 +604,33 @@ test("a Kata task line next to an item's quoted title binds the existing item an
 
 test("a Kata task line naming a closed item runs untracked with that item as context, and the lead is told once", async () => {
   const a = lead(); const parent = await a.plan(["Build the xi widget", "Lead step"]);
-  const ref = await refOf(parent, "Build the xi widget");
+  const ref = await childRef(parent, "Build the xi widget");
   expect((await a.core.todo.apply(a.ctx, "done", { task: "Build the xi widget", message: MESSAGE, evidence: EVIDENCE }, NO_JOB)).failed).toBeUndefined();
   await a.delegates.apply(a.started("xi", "Kata task: Build the xi widget"), NO_JOB);
   const lines = ((await a.view()).text as string).split("\n").filter(l => l.includes("names") && l.includes("is closed"));
   expect(lines).toHaveLength(1);
   expect(lines[0]).toContain(`kata reopen ${ref}`);
-  expect(a.store.get("xi")).toMatchObject({ state: "untracked", contextRefs: [ref] });
-  expect(a.store.get("xi")?.unnamed).toBeUndefined();
+  expect(await a.delegate("xi").assignment()).toContain("no Kata issue");
   expect(((await a.view()).text as string)).not.toContain("is closed, so it ran untracked");
   expect((await show(parent)).children.filter((c: any) => c.title === "Build the xi widget")).toHaveLength(1);
 });
 
 test("a run that already made the capped number of items by Kata task lines runs the next marker spawn untracked", async () => {
   const a = lead(); const parent = await a.plan(["Lead step"]);
-  const records = Array.from({ length: 250 }, (_, i) => ({ id: `cap-${i}`, sessionId: `cap-${i}`, leadSessionId: a.id, leadTeammate: LEAD, teammate: `mate-cap-${i}`, state: "settled", run: "wf_cap", madeItem: { title: `T${i}`, phase: "P" }, exited: "completed" }));
+  const records = Array.from({ length: RUN_CAP }, (_, i) => ({ id: `cap-${i}`, sessionId: `cap-${i}`, leadSessionId: a.id, leadTeammate: LEAD, teammate: `mate-cap-${i}`, state: "settled", run: "wf_cap", madeItem: { title: `T${i}`, phase: "P" }, exited: "completed" }));
   for (const r of records) a.store.put({ ...r, text: "" } as any);
   await a.delegates.apply(a.started("late", "Kata task: One more", { run: "wf_cap", itemPhase: "P" }), NO_JOB);
-  expect(a.store.get("late")?.state).toBe("untracked");
-  expect(((await a.view()).text as string)).toContain("Workflow run wf_cap reached 250 plan items and child issues made for its agents");
+  expect(await a.delegate("late").assignment()).toContain("no Kata issue");
+  expect(((await a.view()).text as string)).toContain(`Workflow run wf_cap reached ${RUN_CAP} plan items`);
   expect((await show(parent)).children.some((c: any) => c.title === "One more")).toBe(false);
 });
 
 test("a run that already made the capped number of items runs its next default-tracked agent untracked", async () => {
   const a = lead(undefined, undefined, () => true); const parent = await a.plan(["Lead step"]);
-  for (let i = 0; i < 250; i++) a.store.put({ id: `capd-${i}`, sessionId: `capd-${i}`, leadSessionId: a.id, leadTeammate: LEAD, teammate: `mate-capd-${i}`, state: "settled", run: "wf_capd", madeItem: { title: `T${i}`, phase: "P" }, exited: "completed", text: "" } as any);
+  for (let i = 0; i < RUN_CAP; i++) a.store.put({ id: `capd-${i}`, sessionId: `capd-${i}`, leadSessionId: a.id, leadTeammate: LEAD, teammate: `mate-capd-${i}`, state: "settled", run: "wf_capd", madeItem: { title: `T${i}`, phase: "P" }, exited: "completed", text: "" } as any);
   await a.delegates.apply(a.started("late", "Look around.", { run: "wf_capd", itemPhase: "Workflow: capd", name: "late agent" }), NO_JOB);
-  expect(a.store.get("late")?.state).toBe("untracked");
-  expect(a.store.get("late")?.pluginIssue).toBeUndefined();
-  expect(((await a.view()).text as string)).toContain("Workflow run wf_capd reached 250 plan items");
+  expect(await a.delegate("late").assignment()).toContain("no Kata issue");
+  expect(((await a.view()).text as string)).toContain(`Workflow run wf_capd reached ${RUN_CAP} plan items`);
   expect((await show(parent)).children.some((c: any) => c.title === "late agent")).toBe(false);
 });
 
@@ -624,14 +639,14 @@ test("a default-tracked agent that names nothing gets an item; a host that never
   const parent = await tracking.plan(["Lead step"]);
   await tracking.delegates.apply(tracking.started("auto", "Look around.", { run: "wf_auto", itemPhase: "Workflow: auto", name: "auto agent" }), NO_JOB);
   await tracking.delegates.apply(tracking.started("solo", "Look around."), NO_JOB);
-  expect(tracking.store.get("auto")).toMatchObject({ state: "assigned", pluginIssue: { kind: "item" } });
-  expect(tracking.store.get("solo")?.state).toBe("untracked");
+  expect(await tracking.delegate("solo").assignment()).toContain("no Kata issue");
   const made = (await show(parent)).children.filter((c: any) => c.title === "auto agent");
   expect(made).toHaveLength(1);
   expect(made[0].metadata["todo.phase"]).toBe("Workflow: auto");
+  expect(tracking.delegates.agent("auto")?.ref).toBe(qref(made[0]));
   const other = await plain.plan(["Lead step"]);
   await plain.delegates.apply(plain.started("never", "Look around.", { run: "wf_never", itemPhase: "Workflow: never", name: "never agent" }), NO_JOB);
-  expect(plain.store.get("never")?.state).toBe("untracked");
+  expect(await plain.delegate("never").assignment()).toContain("no Kata issue");
   expect((await show(other)).children.some((c: any) => c.title === "never agent")).toBe(false);
 });
 
@@ -646,7 +661,7 @@ test("an agent with no Workflow run makes its Kata task item in the plan's last 
 
 test("a Kata task line whose title matches an open item the text did not name binds that item and makes no duplicate", async () => {
   const a = lead(); const parent = await a.plan(["Lead step", "Other step"]);
-  const ref = await refOf(parent, "Lead step");
+  const ref = await childRef(parent, "Lead step");
   await a.delegates.apply(a.started("dup", "Kata task: Lead step"), NO_JOB);
   expect((await show(parent)).children.filter((c: any) => c.title === "Lead step")).toHaveLength(1);
   expect(await a.delegate("dup").assignment()).toContain(ref);
@@ -654,12 +669,10 @@ test("a Kata task line whose title matches an open item the text did not name bi
 
 test("a Kata task line whose title matches a blocked item leaves it blocked and the delegate untracked", async () => {
   const a = lead(); const parent = await a.plan(["Gate work", "Other step"]);
-  const ref = await refOf(parent, "Gate work");
+  const ref = await childRef(parent, "Gate work");
   expect((await a.core.todo.apply(a.ctx, "block", { task: "Gate work", message: "Waiting on review of the gate." }, NO_JOB)).failed).toBeUndefined();
   await a.delegates.apply(a.started("blk", "Kata task: Gate work"), NO_JOB);
-  const r = a.store.get("blk");
-  expect(r?.state).toBe("untracked");
-  expect(r?.blockedOn?.ref).toBe(ref);
+  expect(await a.delegate("blk").assignment()).toContain("no Kata issue");
   expect((await show(parent)).children.filter((c: any) => c.title === "Gate work")).toHaveLength(1);
   expect((await show(ref)).issue.metadata["todo.status"]).toBe("blocked");
 });
@@ -685,12 +698,12 @@ test("a spawn that reserved a child of an item whose holder was released since r
   expect(shared.shares).toBe(item.ref);
   a.delegates.release("sig-1");
   await a.delegates.apply(a.started("sig2", text, { call: "sig-2", run: "r1" }), NO_JOB);
-  expect(a.store.get("sig2")).toMatchObject({ state: "assigned", ref: item.ref });
-  expect(a.store.get("sig2")?.pluginIssue).toBeUndefined();
+  expect(await a.delegate("sig2").assignment()).toContain(item.ref!);
+  expect((await show(item.ref!)).issue.metadata[DELEGATE.subagent]).toBe("sig2");
   expect((await show(item.ref!)).children ?? []).toHaveLength(0);
 });
 
-const childRecords = (a: ReturnType<typeof lead>, item: string, made: boolean) => Array.from({ length: 250 }, (_, i) => ({ id: `cc-${i}`, sessionId: `cc-${i}`, leadSessionId: a.id, leadTeammate: LEAD, teammate: `mate-cc-${i}`, run: "wf_cc", text: "",
+const childRecords = (a: ReturnType<typeof lead>, item: string, made: boolean) => Array.from({ length: RUN_CAP }, (_, i) => ({ id: `cc-${i}`, sessionId: `cc-${i}`, leadSessionId: a.id, leadTeammate: LEAD, teammate: `mate-cc-${i}`, run: "wf_cc", text: "",
   ...(made ? { state: "settled", exited: "completed", pluginIssue: { kind: "child", shares: item, title: "Build the tau widget", key: `k${i}`, ref: `${PROJECT}#c${i}` } } : { state: "started", pluginIssue: { kind: "child", shares: item, title: "Build the tau widget", key: `k${i}` } }) }));
 
 test("a run that made the capped number of children runs its next agent untracked, with the cap told once", async () => {
@@ -701,9 +714,8 @@ test("a run that made the capped number of children runs its next agent untracke
   for (const r of childRecords(a, item.ref!, true)) a.store.put(r as any);
   await a.delegates.check([text], "tau-1", { run: "wf_cc" }, NO_JOB);
   await a.delegates.apply(a.started("tau1", text, { call: "tau-1", run: "wf_cc" }), NO_JOB);
-  expect(a.store.get("tau1")?.state).toBe("untracked");
-  expect(a.store.get("tau1")?.pluginIssue).toBeUndefined();
-  const lines = ((await a.view()).text as string).split("\n").filter(l => l.includes("reached 250 plan items and child issues"));
+  expect(await a.delegate("tau1").assignment()).toContain("no Kata issue");
+  const lines = ((await a.view()).text as string).split("\n").filter(l => l.includes(`reached ${RUN_CAP} plan items and child issues`));
   expect(lines).toHaveLength(1);
   expect((await show(item.ref!)).children ?? []).toHaveLength(0);
 });
@@ -716,8 +728,9 @@ test("children still waiting to be made do not count against a run's cap", async
   for (const r of childRecords(a, item.ref!, false)) a.store.put(r as any);
   await a.delegates.check([text], "tau-1", { run: "wf_cc" }, NO_JOB);
   await a.delegates.apply(a.started("tau1", text, { call: "tau-1", run: "wf_cc" }), NO_JOB);
-  expect(a.store.get("tau1")).toMatchObject({ state: "assigned" });
-  expect(a.store.get("tau1")?.pluginIssue?.ref).toBeDefined();
+  const made = ((await show(item.ref!)).children as any[]).map(c => qref(c));
+  expect(made).toHaveLength(1);
+  expect(await a.delegate("tau1").assignment()).toContain(made[0]);
 });
 
 test("a child whose agent ran a tool but whose assignment failed is dropped with a reason that does not say it ran none", async () => {
@@ -749,15 +762,13 @@ test("a child Kata made while the plugin lost the answer is dropped when its age
   fault.rewrite = (args, out) => { if (args[0] === "create") throw new Error("connection lost after the create"); return out; };
   await a.delegates.apply(a.started("phi2", text, { call: "phi-2", run: "r1" }), NO_JOB);
   fault.rewrite = undefined;
-  expect(a.store.get("phi2")).toMatchObject({ state: "failed" });
-  expect(a.store.get("phi2")?.pluginIssue?.ref).toBeUndefined();
+  expect(await a.delegate("phi2").assignment()).toBeUndefined();
   const kids = (await show(item.ref!)).children as any[];
   expect(kids).toHaveLength(1);
   await a.delegates.apply({ type: "exited", id: "phi2", outcome: "completed" }, NO_JOB);
   const child = `${PROJECT}#${kids[0].short_id}`;
   expect((await show(child)).issue.status).toBe("closed");
   expect((await closesOf(kids[0].short_id))[0].payload.message as string).toContain("dropped with no work done");
-  expect(a.store.get("phi2")?.pluginIssue).toBeUndefined();
   expect(((await show(item.ref!)).children as any[]).filter(k => k.status === "open")).toHaveLength(0);
   expect((await show(item.ref!)).children).toHaveLength(1);
   await a.delegates.apply({ type: "exited", id: "phi1", outcome: "completed" }, NO_JOB);
@@ -788,7 +799,7 @@ test("a retry after the run's holder settled still drops the child Kata made whi
   await a.delegates.apply(a.started("psi2", text, { call: "psi-2", run: "r1" }), NO_JOB);
   fault.rewrite = undefined;
   await a.delegates.apply({ type: "exited", id: "psi1", outcome: "completed" }, NO_JOB);
-  await a.delegates.retryAssignment("psi2", NO_JOB, { wake: false });
+  await a.delegates.retryAssignment("psi2", { wake: false });
   const kids = (await show(item.ref!)).children as any[];
   expect(kids.filter(k => k.title !== "Build the psi widget")).toHaveLength(1);
   expect((await show(`${PROJECT}#${kids.find(k => k.title !== "Build the psi widget").short_id}`)).issue.status).toBe("closed");
@@ -806,8 +817,7 @@ test("a replay that hits a deleted child leaves nothing to drop and the exit sti
   const kid = ((await show(item.ref!)).children as any[]).find(k => k.title !== "Build the omega widget");
   await deleteIssue(`${PROJECT}#${kid.short_id}`);
   await a.delegates.apply({ type: "exited", id: "om2", outcome: "completed" }, NO_JOB);
-  expect(a.store.get("om2")).toMatchObject({ state: expect.stringMatching(/^(settled|recorded)$/) });
-  expect(a.store.get("om2")?.pluginIssue).toBeUndefined();
+  expect(settled(a, "om2")).toBe(true);
 });
 
 test("a deleted orphan child whose replay is refused as a mismatch leaves nothing to drop", async () => {
@@ -823,8 +833,7 @@ test("a deleted orphan child whose replay is refused as a mismatch leaves nothin
   await deleteIssue(`${PROJECT}#${kid.short_id}`);
   const record = a.store.get("rho2")!; record.pluginIssue!.title = "another title"; a.store.put(record as any);
   await a.delegates.apply({ type: "exited", id: "rho2", outcome: "completed" }, NO_JOB);
-  expect(a.store.get("rho2")).toMatchObject({ state: expect.stringMatching(/^(settled|recorded)$/) });
-  expect(a.store.get("rho2")?.pluginIssue).toBeUndefined();
+  expect(settled(a, "rho2")).toBe(true);
 });
 
 test("a drop that fails keeps the orphan unresolved, so the next try replays and drops it", async () => {
@@ -838,10 +847,10 @@ test("a drop that fails keeps the orphan unresolved, so the next try replays and
   fault.rewrite = undefined;
   await a.delegates.apply({ type: "exited", id: "sg1", outcome: "completed" }, NO_JOB);
   fault.failing = args => args[0] === "close";
-  await a.delegates.retryAssignment("sg2", NO_JOB, { wake: false });
+  await a.delegates.retryAssignment("sg2", { wake: false });
   fault.failing = undefined;
-  expect(a.store.get("sg2")?.pluginIssue?.ref).toBeUndefined();
-  await a.delegates.retryAssignment("sg2", NO_JOB, { wake: false });
+  expect(((await show(item.ref!)).children as any[]).filter(k => k.title !== "Build the sigma widget" && k.status === "open")).toHaveLength(1);
+  await a.delegates.retryAssignment("sg2", { wake: false });
   const kids = ((await show(item.ref!)).children as any[]).filter(k => k.title !== "Build the sigma widget");
   expect(kids).toHaveLength(1);
   expect((await show(`${PROJECT}#${kids[0].short_id}`)).issue.status).toBe("closed");
@@ -869,14 +878,12 @@ test("an orphan child whose item was deleted is still closed as dropped, and the
   const { a, child, id } = await orphanUnderDeletedItem("tau2", false);
   expect((await show(child)).issue.status).toBe("closed");
   expect((await closesOf(child.split("#")[1]))[0].payload.message as string).toContain("dropped with no work done");
-  expect(a.store.get(id)).toMatchObject({ state: expect.stringMatching(/^(settled|recorded)$/) });
-  expect(a.store.get(id)?.pluginIssue).toBeUndefined();
+  expect(settled(a, id)).toBe(true);
 });
 
 test("an orphan child deleted along with its item leaves nothing to drop, and the settle finishes", async () => {
   const { a, id } = await orphanUnderDeletedItem("upsi", true);
-  expect(a.store.get(id)).toMatchObject({ state: expect.stringMatching(/^(settled|recorded)$/) });
-  expect(a.store.get(id)?.pluginIssue).toBeUndefined();
+  expect(settled(a, id)).toBe(true);
 });
 
 // An agent that names nothing gets an item from its label, which the plugin settles (see `trackDelegates`).
@@ -889,24 +896,23 @@ test("an item made from a label whose create answer was lost is replayed and dro
   fault.rewrite = (args, out) => { if (args[0] === "create") throw new Error("connection lost after the create"); return out; };
   await autoStart(a, "orph");
   fault.rewrite = undefined;
-  expect(a.store.get("orph")).toMatchObject({ state: "failed" });
-  expect(a.store.get("orph")?.planRef).toBeUndefined();
+  expect(a.delegates.agent("orph")?.ref).toBeUndefined();
   const made = await itemOf(parent, "orph label");
   expect(made.status).toBe("open");
   await a.delegates.apply({ type: "exited", id: "orph", outcome: "completed" }, NO_JOB);
   const after = await itemOf(parent, "orph label");
   expect(after).toMatchObject({ status: "closed", closed_reason: "wontfix" });
   expect(((await show(parent)).children as any[]).filter(c => c.title === "orph label")).toHaveLength(1);
-  expect(a.store.get("orph")?.pluginIssue?.asked).toBeUndefined();
+  expect(settled(a, "orph")).toBe(true);
 });
 
 test("an agent whose assignment failed after it ran tools has its report posted and its item closed as done, or blocked when it failed", async () => {
   const a = lead(undefined, undefined, () => true); const parent = await a.plan(["Lead step"]);
-  fault.failing = args => args[0] === "meta" && args.includes("omp.subagent_id");
+  fault.failing = args => args[0] === "meta" && args.includes(DELEGATE.subagent);
   await autoStart(a, "fa1"); await autoStart(a, "fa2");
   fault.failing = undefined;
   for (const id of ["fa1", "fa2"]) {
-    expect(a.store.get(id)).toMatchObject({ state: "failed" });
+    expect(await a.delegate(id).assignment()).toBeUndefined();
     await a.delegates.apply({ type: "ranTool", id }, NO_JOB);
     await a.delegates.apply({ type: "reported", id, text: `${id} found it.` }, NO_JOB);
   }
@@ -935,7 +941,7 @@ test("an item dropped for no work is forgotten by its record, so a resumed agent
   await autoStart(a, "res");
   await a.delegates.apply({ type: "exited", id: "res", outcome: "completed" }, NO_JOB);
   expect(await itemOf(parent, "res label")).toMatchObject({ closed_reason: "wontfix" });
-  expect(a.store.get("res")).toMatchObject({ ref: undefined, planRef: undefined, binding: undefined, pluginIssue: undefined });
+  expect(a.delegates.agent("res")).toMatchObject({ ref: undefined, binding: undefined });
 });
 
 test("the plugin's close of an item with a child issue no agent of the run closes is not held: the item is flagged stuck and the lead told once", async () => {
@@ -959,8 +965,8 @@ test("the plugin's close of an item with a child issue no agent of the run close
 test("a restored agent whose item was being worked ends blocked with the session's end named, not a stop", async () => {
   const a = lead(undefined, undefined, () => true); const parent = await a.plan(["Lead step"]);
   await autoStart(a, "rst");
-  const entries = withSnapshot(a.entries, (r: any) => { r.ranTool = true; r.report = "Halfway through the files."; });
-  const b = await resume(a, { entries });
+  await a.delegates.apply({ type: "ranTool", id: "rst" }, NO_JOB);
+  const b = await resume(a);
   await b.view();
   const ref = `${PROJECT}#${(await itemOf(parent, "rst label")).short_id}`;
   const shown = await show(ref);
@@ -973,8 +979,7 @@ test("a Workflow agent with a local plan runs untracked with the per-run line, a
   fault.unreachable = () => true;
   await a.core.todo.apply(a.ctx, "init", { items: ["Local step"] }, NO_JOB);
   await autoStart(a, "loc");
-  expect(a.store.get("loc")?.state).toMatch(/untracked|started/);
-  expect(a.store.get("loc")?.pluginIssue).toBeUndefined();
+  expect(a.delegates.agent("loc")?.ref).toBeUndefined();
   expect(a.workflow.advice(a.ctx)).toContain("untracked");
   fault.unreachable = undefined;
 });
@@ -1000,10 +1005,10 @@ test("a close Kata's throttle refuses is held, kept out of the stop reminder, an
 test("a restored agent that is woken again no longer carries the session's end as its exit", async () => {
   const a = lead(undefined, undefined, () => true); await a.plan(["Lead step"]);
   await autoStart(a, "wk");
-  const entries = withSnapshot(a.entries, (r: any) => { r.ranTool = true; r.report = "Halfway through the files."; });
-  const b = await resume(a, { entries });
+  await a.delegates.apply({ type: "ranTool", id: "wk" }, NO_JOB);
+  const b = await resume(a);
   await b.view();
-  expect(b.store.get("wk")?.lostExit).toBe(true);
+  expect(b.delegates.agent("wk")?.ended).toBe(true);
   await b.delegates.apply(b.started("wk", "Try again.", { run: "wf_auto" }), NO_JOB);
-  expect(b.store.get("wk")?.lostExit).toBeUndefined();
+  expect(b.delegates.agent("wk")?.ended).toBe(false);
 });

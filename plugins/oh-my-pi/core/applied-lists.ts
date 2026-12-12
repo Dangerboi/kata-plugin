@@ -10,7 +10,6 @@ export type Waiting = {
 	done: Promise<boolean | undefined>;
 	/** Whether a timer ran: false when the list was covered already or the time given was none. */
 	ran: boolean;
-	cancel(): void;
 };
 
 type Entry = { latest?: { digest: string; ok: boolean; seq: number }; outcomes: Map<string, boolean>; skipped: Set<string>; waiters: Set<() => void> };
@@ -47,7 +46,7 @@ export function createAppliedLists(timers: Timers) {
 		outcome: (session: string, digest: string, since: number): boolean | undefined => outcomeIn(sessions.get(session), digest, since),
 		wait(session: string, digest: string, since: number, ms: number, fresh = false): Waiting {
 			const first = outcomeIn(sessions.get(session), digest, since, fresh);
-			if (first !== undefined || ms <= 0) return { done: Promise.resolve(first), ran: false, cancel() {} };
+			if (first !== undefined || ms <= 0) return { done: Promise.resolve(first), ran: false };
 			const entry = entryOf(session);
 			let finish!: (outcome: boolean | undefined) => void;
 			const done = new Promise<boolean | undefined>(resolve => { finish = resolve; });
@@ -55,7 +54,7 @@ export function createAppliedLists(timers: Timers) {
 			const timer = timers.setTimer(() => end(undefined), ms);
 			function end(outcome: boolean | undefined) { timers.clearTimer(timer); entry.waiters.delete(wake); finish(outcome); }
 			entry.waiters.add(wake);
-			return { done, ran: true, cancel: () => end(undefined) };
+			return { done, ran: true };
 		},
 		take(session: string, digest: string): void { sessions.get(session)?.outcomes.delete(digest); },
 		forget(session: string): void { sessions.delete(session); },

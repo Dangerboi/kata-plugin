@@ -8,16 +8,18 @@ const test1 = (value: string) => ({ kind: "test" as const, value });
 test("the record keeps the newest runs only, and a refusal names at most the shown number of tests and commits, each command once", () => {
   const seen = createSeen();
   seen.start("task");
-  for (let i = 0; i < LIMITS.seenItemsMax + 20; i++) seen.record([test1(`bun test ${i}`)]);
+  const total = LIMITS.seenItemsMax + 20, newest = total - 1;
+  for (let i = 0; i < total; i++) seen.record([test1(`bun test ${i}`)]);
   const line = seen.line("task")!;
   const named = [...line.matchAll(/test:bun test (\d+) \(exit 0\)/g)].map(m => Number(m[1]));
-  expect(named).toEqual([119, 118, 117].slice(0, LIMITS.seenShown));
-  seen.record([test1("bun test 119")]);
-  expect(seen.line("task")!.match(/test:bun test 119 /g)).toHaveLength(1);
+  expect(named).toEqual(Array.from({ length: LIMITS.seenShown }, (_, k) => newest - k));
+  seen.record([test1(`bun test ${newest}`)]);
+  expect(seen.line("task")!.match(new RegExp(`test:bun test ${newest} `, "g"))).toHaveLength(1);
   // The oldest runs were dropped: a task whose window opened before them still lists only what is kept.
   const late = createSeen();
-  for (let i = 0; i < LIMITS.seenItemsMax + 5; i++) late.record([{ kind: "commit", value: `c${i}` }]);
-  expect(late.line("never started")).toContain("commit:c104");
+  const commits = LIMITS.seenItemsMax + 5;
+  for (let i = 0; i < commits; i++) late.record([{ kind: "commit", value: `c${i}` }]);
+  expect(late.line("never started")).toContain(`commit:c${commits - 1}`);
 });
 
 test("a test command longer than the limit is skipped, never cut", () => {

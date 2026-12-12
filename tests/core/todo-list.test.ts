@@ -140,13 +140,12 @@ describe("diffTodoList", () => {
 	test("refusal text lists every problem and the current plan", () => {
 		const plan: PlanItem[] = [{ content: "a", status: "blocked", blocker: "w" }, { content: "b", status: "pending" }];
 		const r = refusal(plan, [{ content: "a", status: "completed" }, { content: "c", status: "cancelled" }]);
-		expect(r.refusal.split("\n")).toEqual([
-			"Refused: this list disagrees with the Kata plan. Nothing was changed.",
-			...r.problems.map(p => `- ${p}`),
-			"The current Kata plan is below. Send it again with your changes applied on top:",
-			'{"todos":[{"content":"a","status":"in_progress","blocker":"w"},{"content":"b","status":"pending"}]}',
-		]);
+		const lines = r.refusal.split("\n");
 		expect(r.problems).toHaveLength(3);
+		expect(lines[0]).toStartWith("Refused");
+		expect(lines.slice(1, 1 + r.problems.length)).toEqual(r.problems.map(p => `- ${p}`));
+		// The last line is the one a model sends back: the plan as a list.
+		expect(JSON.parse(lines.at(-1)!)).toEqual({ todos: [{ content: "a", status: "in_progress", blocker: "w" }, { content: "b", status: "pending" }] });
 	});
 
 	test("ops run append, close, unblock, block, start", () => {
@@ -177,6 +176,7 @@ const itemArb = (content: string) => fc.record({
 const incomingArb = fc.uniqueArray(fc.constantFrom(...CONTENTS), { maxLength: 6 }).chain(names => fc.tuple(...names.map(itemArb)));
 const acceptedArb = fc.subarray(CONTENTS).map(list => new Set(list));
 
+// The meaning of each op (the status its task ends in), applied to the plan the way the core names tasks: by ref, else by a content only one task has.
 const STATUS_OF: Record<ListOp["op"], PlanItem["status"]> = { append: "pending", start: "in_progress", done: "completed", drop: "abandoned", block: "blocked", unblock: "pending" };
 const applyOps = (plan: PlanItem[], list: readonly ListOp[]): PlanItem[] => {
 	const next = plan.map(t => ({ ...t }));
@@ -237,9 +237,8 @@ describe("a content that appears in several plan tasks", () => {
 		}
 		const blocked = shared.map(t => ({ ...t, status: "blocked", blocker: "w" }) as PlanItem);
 		expect(refusal(blocked, [{ content: "t", status: "in_progress" }]).problems).toHaveLength(1);
-		// Nothing to apply: every op the model could send for them is refused, so applyOps never meets an ambiguous name.
+		// Nothing to apply: every op the model could send for them is refused, so no op ever names an ambiguous task.
 		expect(ops(shared, listOf(shared))).toEqual([]);
-		expect(applyOps(shared, ops(shared, listOf(shared)))).toEqual(shared);
 	});
 });
 

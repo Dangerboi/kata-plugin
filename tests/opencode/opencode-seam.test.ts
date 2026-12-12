@@ -25,14 +25,15 @@ function fakeCtx() {
 test("events still queued when the cleanup gives up are dropped, and the handler already running finishes", async () => {
 	const registry = createSeam(host(fakeCtx()), {} as any);
 	const gate = Promise.withResolvers<void>();
+	const entered = Promise.withResolvers<void>();
 	const handled: string[] = [];
 	registry.seam.events([EVENT], async event => {
 		const label = event.data.label as string;
-		if (label === "running") await gate.promise;
+		if (label === "running") { entered.resolve(); await gate.promise; }
 		handled.push(label);
 	});
 	for (const label of ["running", "late"]) registry.dispatchEvent(eventOf({ sessionID: "oc-1", label }));
-	await Bun.sleep(50);
+	await entered.promise;
 	registry.abandon();
 	gate.resolve();
 	await registry.eventsHandled();

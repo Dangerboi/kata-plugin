@@ -7,7 +7,7 @@ import { isKataCode, KataError, NO_JOB, outageKindOf, type Job, type Kata } from
 import { LIMITS } from "./limits";
 import { debugFileOf, messageOf, type Platform } from "./platform";
 import { projectOf } from "./refs";
-import { supplies, type InboxView, type SessionView, type StartupProblem, type ViewOptions } from "./session-status";
+import { startupProblemOf, supplies, type InboxView, type SessionView, type StartupProblem, type ViewOptions } from "./session-status";
 import type { SessionInbox } from "./session-inbox";
 
 interface SessionViewEngine {
@@ -99,8 +99,9 @@ export function createSessionView(e: SessionViewEngine) {
 			if (opts.context === false || opts.nativeInbox) hook = settle(read.contract, opts.adapterLoaded);
 		} else if (opts.harness && (opts.context === false || opts.nativeInbox)) hook = await suppliedBy(ctx, opts.harness, opts.adapterLoaded);
 		const release = kata.release();
-		return { hook, attention: opts.attention ? attention.enabled && !attention.hookOwnsRef ? "plugin" : attentionHook : undefined, attentionSplit: opts.attention && attention.enabled && attention.hookOwnsRef, hookHarness: opts.harness, versions: { plugin: e.pluginVersion, kata: release, host: opts.host, ...opts.hostBelow ? { hostBelow: opts.hostBelow } : {} },
-			workspace: path.resolve(ctx.cwd), scope: state.scope, outage: state.outage, outageKind: state.scope === "down" ? state.outageKind : undefined, project: parent ? projectOf(parent) : e.candidate(ctx.cwd).project ?? await e.workspaceProject(ctx.cwd),
+		const outageKind = state.scope === "down" ? state.outageKind : undefined;
+		return { hook, problem: startupProblemOf({ kind: outageKind, detail: state.outage }, release), attention: opts.attention ? attention.enabled && !attention.hookOwnsRef ? "plugin" : attentionHook : undefined, attentionSplit: opts.attention && attention.enabled && attention.hookOwnsRef, hookHarness: opts.harness, versions: { plugin: e.pluginVersion, kata: release, host: opts.host, ...opts.hostBelow ? { hostBelow: opts.hostBelow } : {} },
+			workspace: path.resolve(ctx.cwd), scope: state.scope, outage: state.outage, outageKind, project: parent ? projectOf(parent) : e.candidate(ctx.cwd).project ?? await e.workspaceProject(ctx.cwd),
 			actor: identity.who, actorError: identity.error, actorLocal: identity.who !== undefined && e.actorConfirmed(currentId()) !== identity.who, teammate: e.teammate(), inbox, refs: candidateRefs(), counts: read?.counts,
 			contract: opts.context === false ? "off" : contract ? new TextEncoder().encode(contract).length : "not-fetched",
 			contractError: opts.context === false || contract ? undefined : contractError, contractSource: opts.context === false ? undefined : contractSource,

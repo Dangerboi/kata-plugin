@@ -1,13 +1,12 @@
-import { afterAll, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { claudeKata, PROJECT } from "./claude-fixture";
-import { eventually, MESSAGE, settle } from "../support/kata-fixture";
+import { eventually, MESSAGE } from "../support/kata-fixture";
 import { kataMcp } from "../support/mcp-fixture";
 
 // Kata's MCP tools seen by the Claude Code mod, with a real `kata mcp serve` supplying the results.
 const fixture = claudeKata("claude-mcp");
 const { host, show, issue, expiry } = fixture;
 const mcp = kataMcp(fixture);
-afterAll(() => mcp.stop());
 const call = (h: any, tool: string, input: object, result: unknown, extra: object = {}) => h.fire("tool.call", { tool, tool_use_id: crypto.randomUUID(), ...input, ...extra }, () => result);
 const childTitles = async (ref: string) => ((await show(ref)).children ?? []).map((child: any) => child.title);
 
@@ -47,13 +46,16 @@ test("an MCP claim of a planned ticket loses its TTL, nested in Code Mode or und
 test("a failed MCP claim, a delegate's and a look-alike's change nothing", async () => {
   const h = host();
   await h.start();
-  const ticket = await issue("MCP untouched");
-  await h.todo({ op: "init", items: [`${PROJECT}#${ticket}: write the greeting`, "Other step"] });
+  const [ticket, probe] = [await issue("MCP untouched"), await issue("MCP untouched probe")];
+  await h.todo({ op: "init", items: [`${PROJECT}#${ticket}: write the greeting`, `${PROJECT}#${probe}: check the greeting`] });
   const claimed = await mcp.call("claim", { ref: ticket, ttl_seconds: 120 });
+  const probeClaim = await mcp.call("claim", { ref: probe, ttl_seconds: 120 });
   await call(h, "mcp__kata__kata_claim", { ref: ticket }, { isError: true, result: "404 issue_not_found: issue not found" });
   await call(h, "mcp__kata__kata_claim", { ref: ticket }, { result: claimed.structuredContent }, { agentId: "agent-sub" });
   await call(h, "mcp__other__kata_claim", { ref: ticket }, { result: { ok: true } });
-  await settle(400);
+  // The hooks take the claims in order: the planned probe's claim, made last, losing its TTL shows the earlier ones were handled.
+  await call(h, "mcp__kata__kata_claim", { ref: probe }, { result: probeClaim.structuredContent });
+  await eventually(() => expiry(probe), null);
   expect(await expiry(ticket)).not.toBeNull();
 });
 
@@ -74,7 +76,8 @@ test("an MCP close of the lead tidies the issue once; a repeated close changes n
   const h = host({ before: (argv: string[]) => { if (argv.includes("show")) shows.push(argv); return undefined; } });
   await h.start();
   const ticket = await issue("MCP close ticket");
-  const init = await h.todo({ op: "init", items: [`${PROJECT}#${ticket}: write the greeting`, "Other step"] });
+  const probe = await issue("MCP close probe");
+  const init = await h.todo({ op: "init", items: [`${PROJECT}#${ticket}: write the greeting`, `${PROJECT}#${probe}: check the greeting`] });
   expect(init.isError, String(init.result)).toBeFalsy();
   const close = { ref: ticket, reason: "done", message: MESSAGE, evidence: [{ type: "test", command: "bun test fixture" }] };
   const first = await mcp.call("close", close);
@@ -84,11 +87,15 @@ test("an MCP close of the lead tidies the issue once; a repeated close changes n
   await eventually(async () => shows.length > 0, true);
   const repeated = await mcp.call("close", close);
   expect(repeated.structuredContent.changed).toBe(false);
-  await settle(400);
   shows.length = 0;
   await call(h, "mcp__kata__kata_close", close, { result: repeated.structuredContent });
-  await settle(400);
-  expect(shows).toEqual([]);
+  // The hooks take the closes in order: the probe's close, made last, being tidied shows the repeated one was handled, and tidied nothing.
+  const probeClose = { ...close, ref: probe };
+  const probed = await mcp.call("close", probeClose);
+  expect(probed.isError, JSON.stringify(probed)).toBeFalsy();
+  await call(h, "mcp__kata__kata_close", probeClose, { result: probed.structuredContent });
+  await eventually(async () => shows.length > 0, true);
+  expect(shows.every(argv => argv.some(arg => arg.endsWith(probe)))).toBe(true);
 });
 
 test("an MCP create of the lead teaches its issue: a commit message naming the new bare id is refused after it, not before, and a stranger's id never", async () => {

@@ -1,17 +1,16 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
 import path from "node:path";
-import { LIMITS } from "../../core/limits";
+import { LIMITS } from "../../plugins/claude-code/core/limits";
 import { webUrl } from "../../core/model";
 import { KATA_SUBCOMMANDS, STATUS_POINTER, USAGE } from "../../core/session-status";
 import { daemonUnavailable } from "../support/kata-errors";
-import { claudeKata, pausedClock, PROJECT, type ClaudeHost } from "./claude-fixture";
-import { assignmentOf, EVIDENCE, eventually, finishes, holdKata, MESSAGE, until } from "../support/kata-fixture";
+import { claudeKata, KEYS, pausedClock, PROJECT, type ClaudeHost } from "./claude-fixture";
+import { assignmentOf, EVIDENCE, eventually, finishes, holdKata, MESSAGE, shortened, until } from "../support/kata-fixture";
 
 // The Claude mod's plan band, todo cards, `#` ticket completion and /todo, against a real Kata. A todo call writes `$.state`,
 // the render hooks read it back: the cards and the band are checked through `ui.render`, as the transcript would draw them.
 // How each surface lays them out is drawn in plugins/claude-code/tests/ui.test.tsx.
-const { host, issue, deleteIssue, sessionParents, show, binary, author, kata, scratch } = claudeKata("claude-ui");
+const { host, issue, deleteIssue, sessionParents, show, binary, author, kata, scratch, userHome } = claudeKata("claude-ui");
 
 // The engine's JSX factory, which the render hooks call: an element is its type, props and children.
 (globalThis as any).h = (type: string, props: Record<string, unknown> | null, ...children: unknown[]) => ({ type, props, children });
@@ -189,7 +188,7 @@ test("a shared ticket held close updates the band after the child exits", async 
 	const held = await h.agentCall("held-band-1", "Bash", { command: `kata close ${ticket} --done --message "${MESSAGE}" --evidence "${EVIDENCE[0]}"` });
 	expect(held.deny).toContain(`Your close of ${ticket} is held`);
 	await h.agentTurn("held-band-1", "Done.");
-	await eventually(async () => (await show(ticket)).issue.metadata["claude.subagent_id"], undefined);
+	await eventually(async () => (await show(ticket)).issue.metadata[KEYS.subagent], undefined);
 	await kata(["close", child.ref, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--teammate", child.teammate, "--json"]);
 	await h.agentTurn("held-band-2", "Done.");
 	await eventually(async () => (await show(ticket)).issue.status, "closed");
@@ -354,10 +353,11 @@ test("/kata status warns about a switch it cannot read and says what it treated 
 });
 
 // A HOME of its own, with Kata's contract hook installed in it for the Claude user scope when asked.
+let homes = 0;
 async function homeWith(hook: boolean) {
-	const home = mkdtempSync(path.join(scratch, "hook-home-"));
-	if (hook) await kata(["agent-hook", "install", "claude", "--contract-only", "--json"], undefined, { HOME: home });
-	return home;
+	const home = userHome(`hook-home-${++homes}`);
+	if (hook) await kata(["agent-hook", "install", "claude", "--contract-only", "--json"], undefined, home);
+	return home.HOME;
 }
 const contextOf = async (h: ClaudeHost) => ((await h.prompt("go")).context ?? []).join("\n");
 const statusOf = async (h: ClaudeHost) => (await h.fire("command.run", { command: "kata", args: "", origin: { kind: "composer" } })).text as string;
@@ -390,8 +390,8 @@ test("with the contract option on and no Kata hook, the mod keeps sending the co
 const attentionOnly = new TextDecoder().decode(Bun.spawnSync([binary, "agent-hook", "install", "--help"]).stdout).includes("attention only");
 
 test.skipIf(!attentionOnly)("with Kata's hook installed for attention only, the contract option still sends the contract, and with it off /kata status names the fix", async () => {
-	const home = mkdtempSync(path.join(scratch, "hook-home-"));
-	await kata(["agent-hook", "install", "claude", "--contract=false", "--json"], undefined, { HOME: home });
+	const attention = userHome("hook-home-attention"), home = attention.HOME;
+	await kata(["agent-hook", "install", "claude", "--contract=false", "--json"], undefined, attention);
 	const on = host({ env: { HOME: home }, options: { kataExecutable: binary, contract: true } });
 	engineUi(on);
 	await on.start();
@@ -577,9 +577,8 @@ test("a held Kata does not hold the session start past its bound", async () => {
 	const slow = holdKata(argv => argv.includes("list"));
 	const h = host({ env: { HOME: await homeWith(true) }, options: { kataExecutable: binary }, before: slow.before });
 	const ui = engineUi(h);
-	const started = Date.now();
-	await h.start();
-	expect(Date.now() - started).toBeLessThan(LIMITS.sessionReadyMs + 2000);
+	// The start returns while the list is still held: its wait ends at the bound.
+	await shortened(LIMITS, "sessionReadyMs", 300, async () => { await h.start(); })();
 	slow.release();
 	expect(ui.notices).toEqual([]);
 });
@@ -661,7 +660,8 @@ test("a saved card holds no address: an old card with a dead one links the live 
 	const { held } = engineUi(h);
 	await h.start();
 	await h.todo({ op: "init", items: ["Write the parser"] }, undefined, "tu-old");
-	const key = "cards#tu-old";
+	const key = [...held.keys()].find(k => k.endsWith("#tu-old"))!;
+	expect(key).toBeDefined();
 	expect(JSON.stringify(held.get(key))).not.toContain("http");
 	// A card saved before this change, with the address of a daemon that is gone, and one more task the live plan does not have.
 	const old: any = structuredClone(held.get(key));

@@ -135,7 +135,9 @@ test("an empty KATA_CLOSE_TRANSCRIPT_ENABLED reaches a delegate's Bash close rew
   await child.event("before_agent_start", { systemPrompt: ["child base"] });
   await app.call({ op: "view" });
   const rewritten = await child.event("tool_call", { toolName: "bash", input: { command: "kata close v2test#ab12 --done" } });
-  expect(rewritten.input.command).toStartWith("env KATA_TRANSCRIPT_AGENT='omp' KATA_TRANSCRIPT_SESSION_ID='delegate-empty-id' KATA_CLOSE_TRANSCRIPT_ENABLED='' KATA_AUTHOR='v2-builder' kata ");
+  const command = rewritten.input.command as string;
+  for (const part of ["KATA_TRANSCRIPT_AGENT='omp'", "KATA_TRANSCRIPT_SESSION_ID='delegate-empty-id'", "KATA_CLOSE_TRANSCRIPT_ENABLED=''", "KATA_AUTHOR='v2-builder'"]) expect(command).toContain(part);
+  expect(command).toStartWith("env ");
   await child.event("session_shutdown");
 });
 
@@ -258,7 +260,8 @@ test("a delegate's close carries the transcript identity from its session file h
   const close = () => child.event("tool_call", { toolName: "bash", input: { command: `kata close v2test#${tracked.short_id} --done --message '${message}' --test 'header fixture'` } });
   expect((await close()).input.command).not.toContain("KATA_TRANSCRIPT");
   writeFileSync(sessionFile, '{"type":"session","version":3,"id":"delegate-header-id"}\n{"type":"message"}\n');
-  expect((await close()).input.command).toStartWith("env KATA_TRANSCRIPT_AGENT='omp' KATA_TRANSCRIPT_SESSION_ID='delegate-header-id' KATA_AUTHOR='v2-builder' kata ");
+  const closing = (await close()).input.command as string;
+  for (const part of ["KATA_TRANSCRIPT_AGENT='omp'", "KATA_TRANSCRIPT_SESSION_ID='delegate-header-id'", "KATA_AUTHOR='v2-builder'"]) expect(closing).toContain(part);
   await child.event("session_shutdown");
 });
 
@@ -302,7 +305,7 @@ test("finished unclosed delegates remain open needs-review, with no parent proof
 test("a delegate on a worker thread that runs a tool before its assignment reaches it is handed back, not rolled back", async () => {
   // The lead's assignment write is held, so the worker's copy has no record yet when its delegate runs a tool. The worker's tool call waits a
   // bounded time for the assignment before it runs, and its report reaches the lead only once the assignment has landed: no event marks the
-  // end of that wait, so the hold outlasts it. The race is between two threads and real Kata processes, which fake timers cannot order.
+  // end of that wait, so the hold outlasts it. (A real delay: the worker's wait has no completion signal.) The race is between two threads and real Kata processes, which fake timers cannot order.
   const sessionFile = `${scratch}/delegate-worker.jsonl`, id = "Worker.Delegate";
   const channel = new BroadcastChannel("kata-plugin:omp-delegates:1");
   const { promise: reported, resolve: heard } = Promise.withResolvers<void>();
@@ -555,7 +558,7 @@ test("only shell claims proved by the command status adopt owned issues", async 
     ["true; kata meta set REF work.attention ok", true], ["kata meta set REF work.attention ok; true", false],
   ] as const) {
     const ref = await issue(); await kata(["claim", ref, "--json"]);
-    const app = host({ sid: unique() }); await app.event("session_start");
+    const app = host({ sid: String(unique()) }); await app.event("session_start");
     const command = template.replace("REF", ref);
     await exec("bash", ["-c", command.replace("kata", `\"${binary}\"`)], { cwd, env });
     await app.event("tool_result", { toolName: "bash", input: { command }, isError: false });
@@ -567,7 +570,7 @@ test("only shell claims proved by the command status adopt owned issues", async 
 test("proven claims adopt in order and invalid refs never reach show", async () => {
   const first = await issue(), second = await issue("Plan child", { parent: first, meta: ["todo.phase=implementation", "todo.status=pending"] });
   await kata(["claim", first, "--json"]); await kata(["claim", second, "--json"]);
-  const app = host({ sid: unique() }); await app.event("session_start");
+  const app = host({ sid: String(unique()) }); await app.event("session_start");
   const refs = [`v2test#${first}`, `v2test#${second}`];
   const command = `kata claim ${refs[0]} && kata claim ${refs[1]}`;
   await exec("/bin/bash", ["-c", command.replaceAll("kata", `\"${binary}\"`)], { cwd, env });

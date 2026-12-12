@@ -1,10 +1,8 @@
 import { nodePlatform, spawnDetached, spawnEvents } from "../core/node-host";
-import { createKataCore } from "../core/kata-core";
+import type { SavedEntry } from "../core/host-types";
 import { PLUGIN_VERSION } from "../core/version";
-import { sessionIdOf, type SavedEntry } from "../core/host-types";
 import { entryLog } from "../core/host-session";
 import { createPlanLead, type KataExec, type PlanLead, type Planner as BasePlanner } from "../core/plan-lead";
-import { recordStore } from "../core/delegates";
 import { describe, type StoredDelegate } from "../core/delegate-record";
 import type { HostSettings } from "../core/settings";
 import type { LeadStore, SavedLead } from "./host";
@@ -61,33 +59,24 @@ export function createLead(deps: LeadDeps): Lead {
 		debug: report.step("store"),
 	});
 
-	const records = new Map<string, StoredDelegate>();
-	const delegates = recordStore(() => records, ctx => records.get(sessionIdOf(ctx) ?? ""), record => { records.set(record.id, record); pruneAccepted(saved, record); });
-	const core = createKataCore({
-		platform: nodePlatform,
-		liveInbox: deps.start && deps.settings.on("liveInbox") ? { spawn: spawnEvents, deliver: (text, done) => { deps.deliver(text); done(true); } } : undefined,
-		// Attention ends at the session's end must survive dsh exiting, which does not wait for `agent/disposed`.
-		detached: (file, args, options) => spawnDetached(file, args, options, error => report.step("attention start")(new Error(`Kata attention skipped: ${String(error)}`))),
-		exec: (file, args, { ctx: _ctx, ...options }) => deps.exec(file, args, options),
-		appendEntry: (type, data) => log.append(type, data),
-		delegateStore: delegates,
-	}, {
-		settings: deps.settings,
-		pluginVersion: PLUGIN_VERSION,
-		autoStart: false,
-		closeParent: "shutdown",
-		wording: WORDING,
-	});
 	const plan = createPlanLead<Accepting>({
-		core, id, directory, namespace: deps.settings.host, platform: nodePlatform, entries: () => log.entries, settled: () => log.settled(), debug,
-		start: deps.start ? ctx => core.session.start(ctx, { live: deps.live() }).then(() => undefined, report.step("session start")) : undefined,
+		id, directory, settings: deps.settings, pluginVersion: PLUGIN_VERSION, wording: WORDING, exec: deps.exec, platform: nodePlatform,
+		host: {
+			liveInbox: deps.start && deps.settings.on("liveInbox") ? { spawn: spawnEvents, deliver: (text, done) => { deps.deliver(text); done(true); } } : undefined,
+			// Attention ends at the session's end must survive dsh exiting, which does not wait for `agent/disposed`.
+			detached: (file, args, options) => spawnDetached(file, args, options, error => report.step("attention start")(new Error(`Kata attention skipped: ${String(error)}`))),
+			appendEntry: (type, data) => log.append(type, data),
+		},
+		recorded: record => pruneAccepted(saved, record),
+		entries: () => log.entries, settled: () => log.settled(), debug,
+		start: deps.start ? (ctx, _planner, core) => core.session.start(ctx, { live: deps.live() }).then(() => undefined, report.step("session start")) : undefined,
 		planner: sessionID => ({
 			accepted: () => [...saved.accepted[sessionID] ?? []],
 			// A save that fails costs a resume, never the todo call that already changed Kata.
 			async accept(contents) { saved.accepted[sessionID] = contents; if (!gone) await persist().catch(report.step("store")); },
 		}),
 	});
-	const { ctx, bound } = plan;
+	const { core, ctx, bound } = plan;
 
 	return {
 		...plan,

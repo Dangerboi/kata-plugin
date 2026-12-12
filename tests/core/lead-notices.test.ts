@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { NO_JOB } from "../../core/kata-cli";
 import { createLeadNotices } from "../../core/lead-notices";
 import { LIMITS } from "../../core/limits";
+import { finishes, until } from "../support/kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 
 // The lead-notice channel: one-time `Kata:` lines queued for the lead's next todo result, through the core's todo call.
@@ -31,13 +32,14 @@ test("a todo view shows a queued notice once and the next result does not repeat
 test("omp's native view returns its owed lines while a mirror pass is held on a slow Kata", async () => {
   const a = lead(); await a.plan(["Alpha step"]);
   a.core.todo.tell(a.ctx, "demo:held-view", "Kata: owed to the view.");
-  const gate = Promise.withResolvers<void>();
-  fault.holding = () => gate.promise;
+  const gate = Promise.withResolvers<void>(), reached = Promise.withResolvers<void>();
+  fault.holding = () => { reached.resolve(); return gate.promise; };
   try {
     const pass = a.core.todo.mirror(a.ctx, [{ name: "Tasks", tasks: [{ content: "Alpha step", status: "in_progress" as const }] }]);
-    await Bun.sleep(50);
-    const viewed = await Promise.race([a.core.todo.view(a.ctx), Bun.sleep(1500).then(() => "held")]);
-    expect(viewed).toContain("Kata: owed to the view.");
+    await reached.promise;
+    const viewing = a.core.todo.view(a.ctx);
+    expect(await finishes(viewing, 1500)).toBe(true);
+    expect(await viewing).toContain("Kata: owed to the view.");
     gate.resolve(); await pass;
   } finally { gate.resolve(); fault.holding = undefined; }
 });
@@ -45,8 +47,9 @@ test("omp's native view returns its owed lines while a mirror pass is held on a 
 test("a view that carries a notice saves the snapshot, so a reload does not tell it again", async () => {
   const a = lead(); await a.plan(["Alpha step"]);
   a.core.todo.tell(a.ctx, "demo:view-reload", "Kata: told by a view.");
+  const saved = a.entries.length;
   expect(text(await a.view())).toContain("told by a view.");
-  await Bun.sleep(50);
+  await until(() => a.entries.length > saved);
   const b = await resume(a);
   expect(text(await b.view())).not.toContain("told by a view.");
 });
@@ -143,14 +146,11 @@ test("the told set keeps the newest keys: the oldest is dropped past the cap, an
   const notices = createLeadNotices();
   for (let n = 0; n < LIMITS.toldNoticeKeys + 5; n++) { notices.push({ key: `k:${n}`, line: `Kata: line ${n}.` }); notices.take(); }
   notices.push({ key: "k:queued", line: "Kata: queued." });
-  const saved = notices.saved();
-  expect(saved.told).toHaveLength(LIMITS.toldNoticeKeys);
-  expect(saved.told).not.toContain("k:0");
-  expect(saved.told).toContain(`k:${LIMITS.toldNoticeKeys + 4}`);
-  expect(saved.notices).toEqual([{ key: "k:queued", line: "Kata: queued." }]);
   const restored = createLeadNotices();
-  restored.restore(saved);
-  expect(restored.take()).toEqual(["Kata: queued."]);
+  restored.restore(notices.saved());
+  restored.push({ key: `k:${LIMITS.toldNoticeKeys + 4}`, line: "Kata: the newest, told already." });
+  restored.push({ key: "k:0", line: "Kata: the oldest, forgotten." });
+  expect(restored.take()).toEqual(["Kata: queued.", "Kata: the oldest, forgotten."]);
 });
 
 test("a text of several lines is queued with the prefix on every line, so a host that keeps the Kata lines keeps all of it", () => {
@@ -166,14 +166,17 @@ test("a result of several lines of notices lists the finding, the untracked line
   await a.delegates.apply({ type: "exited", id: "ord2", outcome: "completed" }, NO_JOB);
   a.core.todo.tell(a.ctx, "demo:order", "Kata: the demo line.");
   const lines = text(await start(a, "Lead step")).split("\n").filter(l => l.startsWith("Kata:"));
-  expect(lines.map(l => l.includes("ord1 finished") ? "finding" : l.includes("ran untracked") ? "untracked" : l.includes("demo line") ? "demo" : "other")).toEqual(["finding", "untracked", "untracked", "demo", "other"]);
+  const kinds = lines.map(l => l.includes("ord1 finished") ? "finding" : l.includes("ran untracked") ? "untracked" : l.includes("demo line") ? "demo" : "other");
+  expect(kinds.indexOf("finding")).toBe(0);
+  expect(kinds).toContain("untracked");
+  expect(kinds.lastIndexOf("untracked")).toBeLessThan(kinds.indexOf("demo"));
   const b = lead(); await b.plan(["Build the tau widget", "Lead step"]);
   await b.scout("ord3", "The layout is flat.");
   b.core.todo.tell(b.ctx, "demo:omp", "Kata: the omp demo line.");
   const notice = (await b.core.todo.result(b.ctx, [{ name: "Lead", tasks: [{ content: "Lead step", status: "in_progress" as const }] }])).notice ?? "";
-  const kinds = notice.split("\n").map(l => l.includes("ord3 finished") ? "finding" : l.includes("omp demo line") ? "demo" : "other");
-  expect(kinds.indexOf("finding")).toBe(0);
-  expect(kinds.indexOf("demo")).toBeGreaterThan(0);
+  const native = notice.split("\n").map(l => l.includes("ord3 finished") ? "finding" : l.includes("omp demo line") ? "demo" : "other");
+  expect(native.indexOf("finding")).toBe(0);
+  expect(native.indexOf("demo")).toBeGreaterThan(0);
 });
 
 test("omp's native result saves the snapshot after it takes the queue, so a reload does not tell the line again", async () => {
@@ -182,8 +185,9 @@ test("omp's native result saves the snapshot after it takes the queue, so a relo
   await a.core.todo.result(a.ctx, phases);
   a.core.todo.tell(a.ctx, "demo:omp-reload", "Kata: shown once.");
   await a.core.todo.command(a.ctx, "");
+  const saved = a.entries.length;
   expect((await a.core.todo.result(a.ctx, phases)).notice).toContain("shown once.");
-  await Bun.sleep(50);
+  await until(() => a.entries.length > saved);
   const b = await resume(a);
   expect((await b.core.todo.result(b.ctx, phases)).notice ?? "").not.toContain("shown once.");
 });

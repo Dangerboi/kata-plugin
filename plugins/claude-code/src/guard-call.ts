@@ -4,7 +4,7 @@ const text = (value: unknown): string | undefined => typeof value === "string" ?
 
 // The tools `guardCall` maps; the hook's matcher is built from this list, so a tool added to the switch below is guarded only once it is here.
 export const GUARDED = ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit"] as const;
-export type GuardedTool = (typeof GUARDED)[number];
+type GuardedTool = (typeof GUARDED)[number];
 
 export function guardCall(tool: string, input: Record<string, unknown>): GuardCall | undefined {
 	const file = text(input.file_path) ?? text(input.notebook_path);

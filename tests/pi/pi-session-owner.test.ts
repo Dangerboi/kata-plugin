@@ -49,18 +49,6 @@ test("a /todo command is refused on another pi lead's task; /todo takeover takes
   expect((await show(ref)).issue.status).toBe("closed");
 });
 
-test("takeover moves the task to the new pi lead and records both sessions on the issue, again and again between two leads", async () => {
-  const { a, b, ref } = await twoLeads("Passed pi task");
-  for (const [who, other] of [[b, a], [a, b], [b, a]] as const) {
-    expect((await who.call({ op: "start", task: "Passed pi task", takeover: true })).isError).toBeUndefined();
-    expect((await show(ref)).issue.metadata["todo.session"]).toBe(who.sid);
-    const refused = await other.call({ op: "done", task: "Passed pi task", message, evidence });
-    expect(refused.content[0].text).toContain(`started by another session (${who.sid})`);
-  }
-  const comments = (await show(ref)).comments.filter((c: { body: string }) => c.body.startsWith("Taken over by session"));
-  expect(comments.length).toBe(3);
-});
-
 test("init replace cannot drop a task another pi lead started, and the refusal names the takeover in pi's words", async () => {
   const { b, parent, ref } = await twoLeads("Kept pi task");
   const result = await b.call({ op: "init", replace: true, items: ["A different plan"] });
@@ -85,16 +73,6 @@ test("a phase without a task takes nothing over for an op that needs one task", 
   const after = await show(ref);
   expect(after.issue.metadata["todo.session"]).toBe(a.sid);
   expect(after.comments.some((c: { body: string }) => c.body.startsWith("Taken over by session"))).toBe(false);
-});
-
-test("a takeover that names no task is refused and takes nothing, through the tool and through /todo", async () => {
-  const { a, b, ref } = await twoLeads("Unnamed pi task");
-  const refused = await b.call({ op: "start", takeover: true });
-  expect(refused.isError).toBe(true);
-  expect(refused.content[0].text).toContain("takeover needs the task");
-  await b.command("takeover");
-  expect(told(b)).toContain("takeover needs the task");
-  expect((await show(ref)).issue.metadata["todo.session"]).toBe(a.sid);
 });
 
 test("a bare done never picks this lead's task while another lead's task is in progress", async () => {

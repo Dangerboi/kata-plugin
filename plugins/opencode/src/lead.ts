@@ -1,12 +1,9 @@
 import { waitAtMost } from "../core/platform";
 import { nodePlatform } from "../core/node-host";
-import { createKataCore } from "../core/kata-core";
-import { PLUGIN_VERSION } from "../core/version";
 import { sessionIdOf, type SavedEntry } from "../core/host-types";
+import { PLUGIN_VERSION } from "../core/version";
 import { entryLog } from "../core/host-session";
 import { createPlanLead, type KataExec, type PlanLead } from "../core/plan-lead";
-import { recordStore } from "../core/delegates";
-import type { StoredDelegate } from "../core/delegate-record";
 import type { SessionStorage } from "./saved";
 import type { HostSettings } from "../core/settings";
 import { WORDING } from "./host-wording";
@@ -77,25 +74,12 @@ export function createLead(deps: LeadDeps): Lead {
 		})();
 	}
 
-	const records = new Map<string, StoredDelegate>();
-	const delegates = recordStore(() => records, ctx => records.get(sessionIdOf(ctx) ?? ""));
-
-	const core = createKataCore({
-		platform: nodePlatform,
-		exec: (file, args, { ctx: _ctx, ...options }) => deps.exec(file, args, options),
-		transcript: ctx => sessionIdOf(ctx) ?? id,
-		appendEntry,
-		delegateStore: delegates,
-	}, {
-		settings: deps.settings,
-		pluginVersion: PLUGIN_VERSION,
-		autoStart: false,
-		closeParent: "shutdown",
-		abandoned: deps.abandoned,
-		wording: WORDING,
+	const plan = createPlanLead({
+		id, directory, settings: deps.settings, pluginVersion: PLUGIN_VERSION, wording: WORDING, exec: deps.exec, platform: nodePlatform, abandoned: deps.abandoned,
+		host: { transcript: ctx => sessionIdOf(ctx) ?? id, appendEntry },
+		entries: () => log.entries, settled: () => log.settled(), debug,
 	});
-	const plan = createPlanLead({ core, id, directory, namespace: deps.settings.host, platform: nodePlatform, entries: () => log.entries, settled: () => log.settled(), debug });
-	const { ctx, bound } = plan;
+	const { core, records, ctx, bound } = plan;
 
 	// One end at a time. A change saved after its look at the core returned may be one it did not see, so it ends once more.
 	// What the core saves while it ends is taken as seen: the end's own state, and the jobs queued ahead of it.

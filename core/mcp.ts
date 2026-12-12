@@ -48,7 +48,7 @@ export function mcpLearn(servers: McpServers, tool: string, source: McpSource): 
 type McpEvidence = { schema?: unknown; servers?: McpServers };
 
 // The call has no result yet, so the name's ending and the input's fit stand in for the result shape. Kata's claim and close take no teammate.
-export function mcpCarriesTeammate(tool: string, input: unknown, evidence: McpEvidence = {}): boolean {
+function mcpCarriesTeammate(tool: string, input: unknown, evidence: McpEvidence = {}): boolean {
 	const verb = mcpVerb(tool);
 	// Kata's notify schema requires only `ref`.
 	const fits = verb === "create" ? ["title", "idempotency_key"] : verb === "comment" ? ["ref", "body", "idempotency_key"] : verb === "notify" ? ["ref", "message"] : undefined;
@@ -64,10 +64,10 @@ export function mcpCarriesTeammate(tool: string, input: unknown, evidence: McpEv
 }
 
 // Where a Kata MCP call comes from, as a host knows it. `delegate`: the agent's id (null: a delegate whose binding the host has not got yet, which no call may be
-// attributed for); `lead`: the lead session it works for; `teammate`: the lead's own configured teammate; `schema`: the tool's input schema as the host lists it
+// attributed for); `lead`: the lead session it works for; `name`: the name it will start under; `teammate`: the lead's own configured teammate; `schema`: the tool's input schema as the host lists it
 // (undefined when it lists none), asked only for a call that would carry a teammate.
-export type McpCaller = { delegate?: string | null; lead?: string; teammate?: string; schema?(): unknown };
-export type McpRouted = { input: Record<string, unknown> } | { refused: string };
+type McpCaller = { delegate?: string | null; lead?: string; name?: string; teammate?: string; schema?(): unknown };
+type McpRouted = { input: Record<string, unknown> } | { refused: string };
 export const CHILD_UNBOUND = "Kata child binding is unavailable; retry after parent startup.";
 
 // The one rule for a Kata MCP create, comment or message-carrying notify: a delegate's call goes under the delegate's teammate (its agent view's, else its assignment's, else
@@ -86,7 +86,7 @@ export function createMcpRoute(delegates: Pick<Delegates, "agent" | "assignment"
 			}
 			if (caller.delegate === null) return { refused: CHILD_UNBOUND };
 			const teammate = caller.delegate !== undefined
-				? delegates.agent(caller.delegate)?.teammate || delegates.assignment(ctx)?.teammate || delegates.teammateOf(caller.delegate, caller.lead)
+				? delegates.agent(caller.delegate)?.teammate || delegates.assignment(ctx)?.teammate || delegates.teammateOf(caller.delegate, caller.lead, caller.name)
 				: input.teammate === undefined ? caller.teammate : undefined;
 			return teammate && input.teammate !== teammate ? { input: { ...input, teammate } } : undefined;
 		},
