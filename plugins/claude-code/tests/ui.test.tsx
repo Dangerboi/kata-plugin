@@ -1,6 +1,6 @@
 import type { On } from "claude-code";
 import { expect, mock, test } from "claude-code/testing";
-import { PLUGIN } from "../src/plan";
+const PLUGIN = "kata-cc";
 
 // The band and the todo card draw from `$.state`, which the lead's plan fills (src/plan.ts); these tests fill it directly.
 // Kata and the lead's runtime are covered by tests/claude-code/claude-ui.test.ts.

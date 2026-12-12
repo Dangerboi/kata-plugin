@@ -3,12 +3,14 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { hookText, readAgentHooks, type AgentHook } from "../core/agent-hook";
 import { MINIMUM_VERSION, meetsMinimum } from "../core/kata-cli";
-import { PLUGIN_VERSION } from "./version";
+import { fixFor } from "../core/session-status";
+import { executableSettingOf } from "../core/settings";
+import { PLUGIN_VERSION } from "../core/version";
 import { codexHome, updatePlanEnabled } from "./codex-config";
-import { dataRoot, lastHook, sessionFileCount } from "./codex-runtime";
+import { dataRoot, lastHook, sessionStore, settings } from "./codex-runtime";
 
 const read = async (args: string[]) => {
-  const result = spawnSync(process.env.KATA_CODEX_EXECUTABLE || "kata", args, { cwd: process.cwd(), encoding: "utf8", timeout: 5_000, env: process.env });
+  const result = spawnSync(settings.executable, args, { cwd: process.cwd(), encoding: "utf8", timeout: 5_000, env: process.env });
   if (result.status !== 0) throw new Error(result.stderr || `kata exited with status ${result.status}`);
   return result.stdout || "";
 };
@@ -28,12 +30,10 @@ async function installedData(): Promise<string | undefined> {
 }
 
 // The plugin's data folder when run by hand: `--data <dir>`, else `PLUGIN_DATA`, else the folder Codex made for it, else the hook's own default.
-export async function resolveDataRoot(args: string[]): Promise<string> {
+async function resolveDataRoot(args: string[]): Promise<string> {
   const flag = args.indexOf("--data");
   const chosen = flag >= 0 && args[flag + 1] ? path.resolve(args[flag + 1]!) : undefined;
-  if (chosen) process.env.PLUGIN_DATA = chosen;
-  else if (!process.env.PLUGIN_DATA) { const installed = await installedData(); if (installed) process.env.PLUGIN_DATA = installed; }
-  return dataRoot();
+  return chosen ?? (process.env.PLUGIN_DATA ? dataRoot() : await installedData() ?? dataRoot());
 }
 
 // The newest saved session of this folder: its undelivered warnings, and whether its plan is local and waits to replay into Kata.
@@ -45,7 +45,7 @@ async function sessionRows(root: string): Promise<string[]> {
       const state = JSON.parse(await readFile(file, "utf8"));
       const plan = (state.entries ?? []).find((entry: any) => entry?.customType === "io.kata.codex.state")?.data?.plan;
       if (!plan || path.resolve(String(plan.workspace ?? "")) !== path.resolve(process.cwd())) continue;
-      const waiting = (state.warnings ?? []).filter((item: any) => !item.delivered).map((item: any) => String(item.message));
+      const waiting = (state.owed ?? []).filter((item: any) => !item.delivered).map((item: any) => String(item.message));
       return [row("warnings", waiting.length ? `${waiting.length} undelivered: ${waiting.join(" | ")}` : "none"), ...(plan.local ? [row("local plan", "waiting to replay into Kata")] : [])];
     }
   } catch { /* no session saved for this folder */ }
@@ -57,15 +57,16 @@ async function kataRow(): Promise<string> {
     const version = JSON.parse(await read(["version", "--json"]))?.version;
     if (typeof version !== "string") return row("kata", "unknown — kata version names no release");
     const meets = meetsMinimum(version);
-    return row("kata", meets === false ? `${version} — Kata ${MINIMUM_VERSION} or later is required: upgrade Kata` : meets === undefined ? `${version} — not a release: install a versioned Kata` : version);
+    const setting = executableSettingOf(settings.host);
+    return row("kata", meets === false ? `${version} — below the minimum ${MINIMUM_VERSION}. ${fixFor("below", setting)}` : meets === undefined ? `${version} — not a release. ${fixFor("unproven", setting)}` : version);
   } catch (error) { return row("kata", `unknown — ${(error instanceof Error ? error.message : String(error)).trim().split("\n")[0]}`); }
 }
 
-const hookRow = (name: string, hook: AgentHook | undefined) => row(name, hook ? hookText(hook, "codex") : "unknown");
+const hookRow = (name: string, hook: AgentHook | undefined) => row(name, hook ? hookText(hook, settings.host) : "unknown");
 
 export async function status(args: string[] = []): Promise<string> {
   const root = await resolveDataRoot(args);
-  const hooks = await readAgentHooks(read, "codex");
+  const hooks = await readAgentHooks(read, settings.host);
   const plan = await updatePlanEnabled(process.env, process.cwd());
   const bun = process.versions.bun;
   const last = await lastHook(root);
@@ -76,7 +77,7 @@ export async function status(args: string[] = []): Promise<string> {
     hookRow("contract hook", hooks.contract),
     hookRow("attention hook", hooks.attention),
     row("update_plan", plan.enabled === "yes" ? `yes (${plan.file})` : plan.enabled === "no" ? `no — set [tools.update_plan] enabled = true in ${plan.file} and restart Codex` : `unknown — ${plan.file} can't be read, or a profile or -c may set it`),
-    row("state", `${root} (${await sessionFileCount(root)} session files)`),
+    row("state", `${root} (${(await sessionStore(root).sessions()).length} session files)`),
     ...await sessionRows(root),
     row("last hook", last ? `${last.event} ${age(Date.now() - last.at)} ago` : "hooks never ran — trust them in /hooks and check that bun is on PATH"),
   ].join("\n");

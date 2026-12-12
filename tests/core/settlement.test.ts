@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { KataError, NO_JOB } from "../../core/kata-cli";
-import { missionKey } from "../../core/model";
+import { createHeldCloses } from "../../core/held-close";
 import { LIMITS } from "../../core/limits";
 import { createSettlement, MAX_FAILURES, type CloseRequest, type TaskClose } from "../../core/settlement";
 import { EVIDENCE, MESSAGE as message, realKata, retryNote, unique } from "../support/kata-fixture";
@@ -11,9 +11,9 @@ const kata = (args: string[]) => store.kata(withJson(args));
 const { cwd, run, show, closesOf } = store;
 const SESSION = "settle-session";
 
-// A qualified ref for a new issue; an automatic parent carries the session markers, an issue an earlier version made to record a subagent's run carries the mission marker.
-async function create(title: string, options: { parent?: string; auto?: boolean; mission?: boolean } = {}) {
-  const short = await store.issue(`${title} ${unique()}`, { parent: options.parent, meta: options.mission ? [`${missionKey("omp")}=true`] : [] });
+// A qualified ref for a new issue; an automatic parent carries the session markers.
+async function create(title: string, options: { parent?: string; auto?: boolean } = {}) {
+  const short = await store.issue(`${title} ${unique()}`, { parent: options.parent });
   const ref = `${PROJECT}#${short}`;
   if (options.auto) {
     await kata(["meta", "set", ref, "omp.auto_parent", "true", "--json-value"]);
@@ -22,8 +22,6 @@ async function create(title: string, options: { parent?: string; auto?: boolean;
   return ref;
 }
 const closeDone = (ref: string) => kata(["close", ref, "--done", "--message", message, "--evidence", EVIDENCE[0]]);
-// How an earlier version closed the issue that recorded a subagent run.
-const closeMission = (ref: string) => kata(["close", ref, "--done", "--message", `${ref} records the run of a subagent that had no Kata issue of its own; its report is in the comments.`, "--evidence", "external:subagent-run"]);
 const closeWontfix = (ref: string) => kata(["close", ref, "--wontfix", "--message", `${message} The task was intentionally retired without asserting completion.`]);
 const labels = async (ref: string) => (await show(ref)).labels.map((l: any) => l.label);
 const throttled = () => new KataError("sibling-close throttle", { exit: 1, code: "sibling_throttle" });
@@ -47,21 +45,26 @@ function build(options: { fail?: (args: string[]) => Error | undefined; running?
     if (r.code) throw new Error(r.stderr);
     return r.stdout;
   };
+  const held = createHeldCloses({
+    namespace: "omp", identityKeys: ["omp.a", "omp.b"], isChild: () => false, agentHolds: () => false,
+    flag: async () => {}, tell: () => {}, stuckNote: ref => `stuck ${ref}`, stuckLine: ref => `stuck ${ref}`,
+  });
   const settlement = createSettlement({
-    namespace: "omp",
+    namespace: "omp", held,
     kata: { run: (_job, args) => runKata(args), show: async (_job, ref) => JSON.parse(await runKata(["show", ref])), projects: async () => [], fresh: job => job },
     owned: async (_job, ref) => (await show(ref)).issue,
     clock: () => now,
     timer: (fire, ms) => { delays.push(ms); timers.add(fire); return () => { timers.delete(fire); }; },
     due: () => { due++; },
     delegatesRunning: () => options.running?.() ?? false,
-    itemsOpen: ticket => itemsOpen.has(ticket), heldDropped: () => {}, isRunChild: () => true, heldStuck: async () => {}, heldByAgent: () => false,
+    itemsOpen: ticket => itemsOpen.has(ticket), heldDropped: () => {},
     performTask: (_job, pending) => handlers.task(pending),
     performTicket: (_job, ticket) => handlers.ticket(ticket),
+    performHeld: async (_job, ref) => { performed.push(ref); await closeDone(ref); },
     flag: async (_job, ref, _cwd, error) => { flagged.push({ ref, error }); },
     debug: () => {},
   });
-  return { settlement, timers, delays, calls, flagged, performed, handlers, itemsOpen,
+  return { settlement, held, timers, delays, calls, flagged, performed, handlers, itemsOpen,
     advance: (ms: number) => { now += ms; }, dueCount: () => due,
     fire: () => { for (const fire of [...timers]) { timers.delete(fire); fire(); } } };
 }
@@ -217,7 +220,7 @@ test("a ticket close waits for its open children, retried at each drain with no 
   const ticket = await create("Umbrella");
   const child = await create("Blocking child", { parent: ticket });
   const s = build();
-  s.settlement.holdClose(ticket, request, cwd);
+  s.settlement.pendTicketClose(ticket, request, cwd);
   await s.settlement.drain(NO_JOB);
   expect(s.performed).toEqual([]);
   expect(s.timers.size).toBe(0);
@@ -231,31 +234,23 @@ test("a ticket close waits for its open children, retried at each drain with no 
 test("a held close rebased to the values its holder's hand back wrote lands on the item as it now stands, with no read of it", async () => {
   const ticket = await create("Handed back");
   const s = build();
-  const held = { key: "k", args: ["close", ticket, "--done"], holder: "agent-1", mark: { status: "in_progress", teammate: "agent-mate", agent: "\0\0\0" } };
-  s.settlement.holdClose(ticket, held, cwd);
-  expect(s.settlement.heldBy(ticket)).toBe("agent-1");
-  s.settlement.rebaseHeldClose(ticket, { status: "", teammate: "" });
+  const held = { args: ["close", ticket, "--done"], holder: "agent-1", mark: { status: "in_progress", teammate: "agent-mate", agent: s.held.identityMark([undefined, undefined]) } };
+  s.held.hold(ticket, cwd, held);
+  expect(s.held.heldBy(ticket)).toBe("agent-1");
+  s.held.rebase(ticket, { status: "", teammate: "" });
   await s.settlement.drain(NO_JOB);
   expect(s.performed).toEqual([ticket]);
   const other = await create("Handed back, not rebased");
-  s.settlement.holdClose(other, { ...held, args: ["close", other, "--done"] }, cwd);
+  s.held.hold(other, cwd, { ...held, args: ["close", other, "--done"] });
   await s.settlement.drain(NO_JOB);
   expect(s.performed).toEqual([ticket]);
-  expect(s.settlement.heldBy(other)).toBeUndefined();
-});
-
-test("a held close saved with a three-part agent mark (before workflow_name) still matches an item with no workflow name", async () => {
-  const ticket = await create("Saved by the previous release");
-  const s = build();
-  s.settlement.holdClose(ticket, { key: "k", args: ["close", ticket, "--done"], holder: "agent-1", mark: { status: "", teammate: "", agent: "\0\0" } }, cwd);
-  await s.settlement.drain(NO_JOB);
-  expect(s.performed).toEqual([ticket]);
+  expect(s.held.heldBy(other)).toBeUndefined();
 });
 
 test("a held ticket close is abandoned when a session item for the ticket is open again", async () => {
   const ticket = await create("Reopened work");
   const s = build();
-  s.settlement.holdClose(ticket, request, cwd);
+  s.settlement.pendTicketClose(ticket, request, cwd);
   s.itemsOpen.add(ticket);
   await s.settlement.drain(NO_JOB);
   expect(s.performed).toEqual([]);
@@ -267,7 +262,7 @@ test("a held ticket close that keeps failing is dropped and flagged after three 
   const s = build();
   const refusal = Object.assign(new Error("kata close failed"), { code: "validation" });
   s.handlers.ticket = async () => { throw refusal; };
-  s.settlement.holdClose(ticket, request, cwd);
+  s.settlement.pendTicketClose(ticket, request, cwd);
   for (let i = 0; i < MAX_FAILURES; i++) await s.settlement.drain(NO_JOB);
   expect(s.flagged).toEqual([{ ref: ticket, error: refusal }]);
   expect(s.settlement.snapshot().pendingCloses).toBeUndefined();
@@ -316,6 +311,8 @@ test("a pended close due sooner than the armed timer arms the timer again for it
     s.advance(LIMITS.retryMaxMs + 1);
   }
   await s.settlement.close(NO_JOB, ["close", slow, "--done", "--message", message, "--evidence", EVIDENCE[0]], cwd).catch(() => {});
+  // Each refusal armed the timer itself; it fires here, so what follows arms a new one.
+  s.fire(); s.delays.length = 0;
   s.settlement.pendTaskClose(task, "completed", change, cwd);
   expect(s.delays).toEqual([4 * LIMITS.retryMs + 100]);
   s.settlement.pendTaskClose(await taskOf(soon), "completed", change, cwd);
@@ -366,27 +363,6 @@ test("the timer is armed 100 ms after the earliest pending close is due", async 
   expect(s.delays).toEqual([LIMITS.retryMs + 100]);
 });
 
-test("an automatic parent whose children are only legacy mission issues and tasks closed without proof stays open mid-session and closes as wontfix, with no evidence or done claim, at the session end", async () => {
-  const parent = await create("Plan", { auto: true });
-  await closeMission(await create("Subagent scout run", { parent, mission: true }));
-  await closeMission(await create("Subagent reviewer run", { parent, mission: true }));
-  await closeWontfix(await create("Retired task", { parent }));
-  const s = build();
-  s.settlement.addAutoParent({ parent, workspace: cwd, sessionId: SESSION, auto: true });
-  await s.settlement.drain(NO_JOB);
-  expect((await show(parent)).issue.status).toBe("open");
-  expect(s.settlement.owes()).toBe(false);
-  await s.settlement.drain(NO_JOB, { ending: true });
-  const closed = await show(parent);
-  expect(closed.issue.status).toBe("closed");
-  expect(closed.issue.closed_reason).toBe("wontfix");
-  const [close] = await closesOf(parent);
-  expect(close.payload.evidence ?? []).toEqual([]);
-  expect(close.payload.message).toContain("held no proven work");
-  expect(await labels(parent)).not.toContain("needs-review");
-  expect(s.settlement.owes()).toBe(false);
-});
-
 test("a superseded child leaves the parent's done close to its other children's evidence", async () => {
   const parent = await create("Plan", { auto: true });
   const other = await create("Replacement", { parent });
@@ -413,34 +389,6 @@ test("a parent of only audit-no-change children closes as an audit and keeps the
   expect((await show(parent)).issue.closed_reason).toBe("audit-no-change");
   const [close] = await closesOf(parent);
   expect(close.payload.evidence.map((e: any) => e.type).sort()).toEqual(["no-change-audit", "reviewed-paths"]);
-  expect(await labels(parent)).not.toContain("needs-review");
-});
-
-test("earlier subagent-run issues beside plan tasks leave the parent's done close to the plan tasks' evidence", async () => {
-  const parent = await create("Plan", { auto: true });
-  await closeMission(await create("Subagent scout run", { parent, mission: true }));
-  await closeDone(await create("Only task", { parent }));
-  const s = build();
-  s.settlement.addAutoParent({ parent, workspace: cwd, sessionId: SESSION, auto: true });
-  await s.settlement.drain(NO_JOB);
-  expect((await show(parent)).issue.closed_reason).toBe("done");
-  const [close] = await closesOf(parent);
-  expect(close.payload.evidence.map((e: any) => e.type)).toEqual(["test"]);
-  expect(await labels(parent)).not.toContain("needs-review");
-});
-
-test("an earlier subagent-run issue its settle never closed is closed as wontfix by the audit once nothing else is open, and the parent closes after it", async () => {
-  const parent = await create("Plan", { auto: true });
-  const mission = await create("Subagent scout run", { parent, mission: true });
-  const task = await create("Only task", { parent });
-  const s = build();
-  s.settlement.addAutoParent({ parent, workspace: cwd, sessionId: SESSION, auto: true });
-  await s.settlement.drain(NO_JOB);
-  expect((await show(mission)).issue.status).toBe("open");
-  await closeDone(task);
-  await s.settlement.drain(NO_JOB);
-  expect((await show(mission)).issue).toMatchObject({ status: "closed", closed_reason: "wontfix" });
-  expect((await show(parent)).issue).toMatchObject({ status: "closed", closed_reason: "done" });
   expect(await labels(parent)).not.toContain("needs-review");
 });
 
@@ -531,7 +479,7 @@ test("a snapshot restores the three kinds of close and re-arms the timer; restor
   const child = await create("Saved task"), ticket = await create("Saved umbrella"), parent = await create("Saved plan", { auto: true });
   const first = build();
   first.settlement.pendTaskClose(await taskOf(child), "completed", change, cwd);
-  first.settlement.holdClose(ticket, request, cwd);
+  first.settlement.pendTicketClose(ticket, request, cwd);
   first.settlement.addAutoParent({ parent, workspace: cwd, sessionId: SESSION, auto: true });
   const saved = JSON.parse(JSON.stringify(first.settlement.snapshot()));
 

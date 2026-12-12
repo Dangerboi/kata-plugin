@@ -1,0 +1,422 @@
+// Generated from core/workflow-runs.ts; edit there.
+import { FINAL, nameOf, noticeKeys, type DelegateOutcome, type DelegateRecord, isUntracked } from "./delegate-record";
+import { untrackedMarker } from "./delegate-text";
+import type { RunPlugin, RunPorts } from "./delegates";
+import { isKataCode, type Job } from "./kata-cli";
+import { delegateKeys, doneCloseArgs, META, TITLE_MAX, type KataIssue, type KataShow } from "./model";
+import { sameRef } from "./refs";
+import { OPEN } from "./status";
+
+// Claude Code's Workflow runs layered on the delegate lifecycle (delegates.ts): the agents of one run, the plan items and child issues the plugin makes for them,
+// the lines the lead is told about a run, and the tasks the lead leaves waiting on one. Only the Claude Code host builds it; every other host's core
+// never imports it. The lifecycle calls the hooks below at one point each and hands this module what it needs through `RunPorts`.
+
+const ITEMS_PER_RUN = 250;
+const PHASE_PREFIX = "Workflow: ";
+
+const trackedLine = (parent?: string) => `Kata: this Workflow's agents are tracked${parent ? ` under ${parent}` : ""}${parent ? "" : " (an automatic parent is made at the first agent)"}. An agent whose prompt names an open plan item works it; any other gets an item from its label under "Workflow: <name>", closed with its report when it ends. Put "Kata: untracked" on a line of its own in a prompt to leave that agent out, or a "Kata task: <title>" line to name its item yourself.`;
+const localLine = `Kata: this Workflow's agents run untracked: the plan is local (Kata was unreachable when it was made), so no item can be made for an agent. A "Kata task:" line makes none either until the plan reaches Kata.`;
+const offLine = `Kata: this Workflow's agents are not tracked by default (the workflowItems option is off). An agent is tracked when its prompt names one open plan item by its exact title in quotes or "task: <ref>", or has a "Kata task: <title>" line.`;
+const denial = (reason: string) => `Kata refused this Workflow agent, so it did not run: ${reason} Change this agent's prompt, then run it again.`;
+const capLine = (run: string, cap: number) => `Kata: Workflow run ${run} reached ${cap} plan items and child issues made for its agents; its later agents run untracked.`;
+const closeHeldLine = (name: string, ref: string, children: number) => `Kata: subagent ${name} tried to close ${ref}, but ${children === 1 ? "a child issue" : `${children} child issues`} of Workflow agents that shared it ${children === 1 ? "is" : "are"} still open, so the plugin holds its close instead of running it. The plugin runs ${name}'s close of ${ref}, with its message and evidence, once ${children === 1 ? "it closes" : "they close"}, unless you block or start the item first: Kata refuses a drop while its children are open.`;
+const closeHeldAgentLine = (ref: string, open: readonly string[]) => `Your close of ${ref} is held: ${open.length === 1 ? "1 child issue" : `${open.length} child issues`} of this run ${open.length === 1 ? "is" : "are"} still open as far as the plugin knows (${open.join(", ")}). The plugin will run your close as written once ${open.length === 1 ? "it closes" : "they close"}; do not close ${ref} again, and end with your report.`;
+const autoCloseHeldLine = (name: string, ref: string, children: number) => `Kata: ${name}'s item ${ref} has ${children === 1 ? "a child issue" : `${children} child issues`} still open, so the plugin holds its close and runs it once ${children === 1 ? "it closes" : "they close"}, unless you block or start the item first.`;
+const autoCloseStuckLine = (name: string, ref: string, open: readonly string[], flagged = true) => `Kata: ${name}'s item ${ref} stays open: ${open.join(", ")} ${open.length === 1 ? "is a child issue" : "are child issues"} no agent of its run closes, so the plugin did not close it.${flagged ? " It is flagged stuck." : ""} Close ${open.length === 1 ? "that child" : "those children"}, then close ${ref}.`;
+const waitEndedLine = (wait: { label: string; refs: readonly string[] }, status?: string) =>
+	`Kata: Workflow ${wait.label} ended${status ? ` (${status})` : ""}; ${wait.refs.join(", ")} waited on it: review its result, then mark each done with evidence, block or drop it.`;
+const agentNames = (names: readonly string[]) => names.length > 5 ? `${names.slice(0, 5).join(", ")} and ${names.length - 5} more` : names.join(", ");
+const parentNamedLine = (run: string, parent: { ref: string; auto: boolean }, tracked: boolean) =>
+	`Kata: ${parent.ref} is this session's plan parent and can't be delegated (an agent of Workflow run ${run} named it); ${parent.auto ? "it closes when its children close (or close it yourself)" : "it never closes by itself, so close it yourself"}. ${tracked ? "The run's agents are tracked on items of their own instead." : "Plan the work as an item and delegate that."}`;
+const untrackedRunLine = (run: string, names: readonly string[]) => {
+	const c = names.length;
+	return `Kata: ${c} agent${c === 1 ? "" : "s"} of Workflow run ${run} ran untracked (${agentNames(names)}): ${c === 1 ? "its prompt" : "their prompts"} said "Kata: untracked", workflowItems is off, or the plan could not take an item. A Workflow agent is tracked when its prompt names an open plan item or has a "Kata task: <title>" line; with workflowItems on, any other agent gets an item from its label.`;
+};
+const refusedLine = (run: string, reason: string, names: readonly string[]) => {
+	const c = names.length;
+	return `Kata: ${c} agent${c === 1 ? "" : "s"} of Workflow run ${run} ${c === 1 ? "was" : "were"} refused and did not run (${agentNames(names)}): ${reason}`;
+};
+const madeLine = (run: string, count: number, phase: string) => `Kata: Workflow run ${run} added ${count} plan item${count === 1 ? "" : "s"} under phase "${phase}" from "Kata task:" lines or agent labels.`;
+const childrenLine = (run: string, item: string, count: number) => `Kata: ${count} agent${count === 1 ? " of" : "s of"} Workflow run ${run} ${count === 1 ? "works" : "work"} ${item} through ${count === 1 ? "a child issue" : "child issues"} of ${count === 1 ? "its" : "their"} own, since another agent of the run holds it. ${item} closes only after its children.`;
+
+const keys = {
+	parentNamed: (run: string) => `parent-named:${run}`,
+	cap: (run: string) => `marker-cap:${run}`,
+	itemsMade: (r: Pick<DelegateRecord, "id">) => `run-items-made:${r.id}`,
+	child: (r: Pick<DelegateRecord, "id">) => `run-child:${r.id}`,
+	closeHeld: (ref: string, holder: string) => `close-held:${ref}:${holder}`,
+};
+
+type Wait = { call: string; task?: string; label: string; refs: string[] };
+type Refusal = { run: string; name: string; reason: string };
+
+export interface WorkflowRuns extends RunPlugin {
+	phase(name: string): string;
+	// What a Workflow call owes the lead: whether its agents are tracked. Undefined for a delegate or another session.
+	advice(ctx: unknown): string | undefined;
+	// A Workflow agent Kata refused: told to the lead with the run's other refusals. Returns the text the agent's spawn is denied with.
+	refuse(ctx: unknown, spawn: Refusal): string;
+	// The lead launched a Workflow: the tasks it has in progress and leads wait on it until it ends.
+	waitOn(ctx: unknown, run: { call: string; task?: string; label: string }): void;
+	// A Workflow ended, named by its call's or its task's id: the line telling the lead to review, or undefined when no task is left to review.
+	waitEnded(ctx: unknown, id: string, status?: string): string | undefined;
+	// No Workflow is running any more: every wait ends, and its line waits for the lead's next result.
+	waitsEnded(ctx: unknown): void;
+}
+
+export function createWorkflowRuns(options: { trackItems(): boolean }): WorkflowRuns {
+	let p: RunPorts | undefined;
+	const ports = (): RunPorts => p!;
+	// Waits and refused spawns are the lead session's: kept by its id, so a rebind to another session leaves them.
+	const waits = new Map<string, Wait[]>();
+	const refused = new Map<string, Refusal[]>();
+	const own = <T>(map: Map<string, T[]>, session: string | undefined): T[] => {
+		const id = session ?? "";
+		let list = map.get(id);
+		if (!list) map.set(id, list = []);
+		return list;
+	};
+	const isLead = (ctx: unknown) => ports().isLead(ctx);
+	const lead = () => ports().sessionId();
+	const records = () => ports().store.records().filter(r => r.leadSessionId === lead());
+
+	const itemsOfRun = (leadId: string, run: string) => ports().store.records(leadId).filter(o => o.leadSessionId === leadId && o.run === run && (o.madeItem || o.pluginIssue?.ref)).length;
+	function capped(r: DelegateRecord): boolean {
+		if (!r.run || itemsOfRun(r.leadSessionId, r.run) < ITEMS_PER_RUN) return false;
+		ports().notices.tell(keys.cap(r.run), capLine(r.run, ITEMS_PER_RUN), r.leadSessionId);
+		return true;
+	}
+
+	const childArgs = (r: DelegateRecord, issue: NonNullable<DelegateRecord["pluginIssue"]>, workspace: string) => ({
+		parent: issue.shares!, workspace, title: `${nameOf(r)}: ${issue.title}`.slice(0, TITLE_MAX), key: issue.key, run: r.run,
+		body: `Work of ${nameOf(r)}, an agent of the Workflow run ${r.run} that shares ${issue.shares} with the agent that holds it. ${issue.shares} closes only after its children.`,
+	});
+
+	// Closes the issue of an agent that did no work as wontfix. The issue is the agent's own (its teammate), or no one's after a failed assignment.
+	const dropMessage = (r: DelegateRecord, ref: string) => {
+		const issue = r.pluginIssue;
+		const why = r.ranTool ? "ran without this issue, its assignment having failed" : "ended before it ran a tool";
+		const what = issue?.kind === "child" ? `this issue, made under ${issue.shares} for its work,` : `its item ${ref}`;
+		return `${nameOf(r)}, an agent of the Workflow run ${r.run}, ${why}, so ${what} was dropped with no work done under it. Nothing was changed.`;
+	};
+	async function dropIssue(job: Job, r: DelegateRecord, ref: string, cwd: string, issue: KataIssue) {
+		if (issue.status !== "open") return;
+		await ports().kata.run(job, ["close", ref, "--wontfix", "--if-match", String(issue.revision), "--message", dropMessage(r, ref)], cwd);
+	}
+
+	// A create the plugin sent but never saw answered: Kata may hold the issue. Replaying the keyed create names it; it is then closed as dropped.
+	// An issue Kata no longer holds (its key answered as deleted, or the issue gone) leaves nothing to drop.
+	async function dropOrphan(job: Job, r: DelegateRecord, cwd: string) {
+		const issue = r.pluginIssue!;
+		let ref = issue.ref;
+		// The ref is kept only once the drop is done: a failed show or close replays the create again, and a record with a ref and no drop would skip this.
+		if (!ref) {
+			if (issue.kind === "item") ref = (await ports().plan.append(job, { title: issue.title, phase: issue.phase, key: issue.key, distinct: true })).ref;
+			else {
+				// A replay naming a parent Kata no longer has (`issue_not_found`) fails before Kata looks up the key, and a deleted item leaves its child open:
+				// the same keyed create without the parent is answered with the original issue (adopted), or finds none when the child is gone too.
+				// A key Kata never saw makes a parentless issue here, which is closed as dropped like any other.
+				const made = await ports().plan.appendChild(job, childArgs(r, issue, cwd)).catch(error => {
+					if (!isKataCode(error, "issue_not_found")) throw error;
+					return ports().plan.appendChild(job, { ...childArgs(r, issue, cwd), withoutParent: true });
+				});
+				if ("ref" in made) ref = made.ref;
+			}
+		}
+		if (ref) {
+			const shown = await ports().kata.show(job, ref, cwd).then(v => v.issue, e => { if (isKataCode(e, "issue_not_found")) return undefined; throw e; });
+			if (shown) await dropIssue(job, r, ref, cwd, shown);
+		}
+		r.pluginIssue = undefined;
+		ports().save(job, r);
+	}
+
+	// The item of an agent that did no work: closed as wontfix, so it does not become the lead's next task, and the record forgets it, so a resumed agent goes on untracked.
+	// A close held for open children lands through the drain.
+	async function dropItem(job: Job, r: DelegateRecord, ref: string, cwd: string, issue: KataIssue) {
+		if (issue.status === "open" && await closeOrHold(job, r, ref, cwd, ["close", ref, "--wontfix", "--if-match", String(issue.revision), "--message", dropMessage(r, ref)])) await ports().returnAfterClose(job, r, ref, cwd);
+		r.pluginIssue = r.ref = r.planRef = r.binding = undefined;
+		r.ticket = false;
+	}
+
+
+	// The plugin's close of an agent's item. Kata closes an item only after its children, and its sibling throttle may refuse a close: either way the close is held as an agent's own held close is,
+	// and lands through the drain (which probes a throttled ref with `--dry` and backs off), while the item is handed back so it does not stay marked as the agent's.
+	// True when the close ran now.
+	async function closeOrHold(job: Job, r: DelegateRecord, ref: string, cwd: string, args: string[]): Promise<boolean> {
+		const { kata, held } = ports();
+		const view = await kata.show(job, ref, cwd);
+		const open = (view.children ?? []).filter(c => c.status !== "closed");
+		const stranded = held.stranded(view, ref, r.run);
+		if (!open.length) {
+			try { await ports().guard.close(job, args, cwd); return true; }
+			catch (error) { if (!isKataCode(error, "parent_has_open_children") && !isKataCode(error, "sibling_throttle")) throw error; }
+		} else if (stranded.length) {
+			// A child no agent of the run closes would hold the close for good: the item is left open, flagged and handed back, and the lead is told once.
+			const names = stranded;
+			const issue = (await kata.show(job, ref, cwd)).issue;
+			const decision = await ports().claimForSettle(job, ref, cwd, issue, r.teammate);
+			if (decision) {
+				const flagged = await ports().guard.work(job, ref, META.attention, "stuck", cwd, decision);
+				await ports().guard.work(job, ref, META.attentionMsg, `${nameOf(r)}'s item has open child issues no agent of its run closes (${names.join(", ")}), so the plugin did not close it.`.slice(0, 400), cwd, flagged);
+			}
+			ports().notices.tell(held.stuckKey(ref, r.id), autoCloseStuckLine(nameOf(r), ref, names, !!decision), r.leadSessionId);
+			await ports().handBack(job, r, ref, cwd, true, false);
+			return false;
+		}
+		held.hold(ref, cwd, { args, holder: r.id, run: r.run, mark: ports().assignedMark(r) });
+		ports().persist(job);
+		if (open.length) ports().notices.tell(keys.closeHeld(ref, r.id), autoCloseHeldLine(nameOf(r), ref, open.length), r.leadSessionId);
+		await ports().handBack(job, r, ref, cwd, true, true);
+		return false;
+	}
+
+	// The exit of an agent whose item the plugin made from its label, which the agent knows nothing of: a finished agent's report is posted and the item closed as done
+	// (the plugin cannot verify the work, so the evidence says where it was done); one that failed or was stopped after working has its report posted and the item
+	// handed back blocked and flagged stuck, the reason in the flag's message. Every step can run again after a failure: Kata takes a repeated post and close once.
+	async function settleItem(job: Job, r: DelegateRecord, ref: string, cwd: string, shown: KataShow, exited: DelegateOutcome) {
+		const { kata } = ports();
+		const name = nameOf(r);
+		await ports().postReport(job, r, ref, cwd, shown, exited);
+		// The finding is this item's close, which the lead sees in the plan: no line per agent.
+		if (r.finding) ports().notices.markTold(noticeKeys.finding(r, r.finding));
+		const issue = (await kata.show(job, ref, cwd)).issue;
+		if (exited === "completed") {
+			const run = r.run ?? "", where = `Workflow agent ${name}, run ${run}`;
+			if (issue.status === "open") {
+				const closed = await closeOrHold(job, r, ref, cwd, doneCloseArgs(ref, issue.revision, `${name}, agent ${r.runAgent ?? "?"} of the Workflow run ${run}, finished; its report is on this issue. The plugin closed it for the agent.`, [`external:${where}`], { key: `${ports().namespace}-autoclose:${r.leadSessionId}:${r.id}` }));
+				if (closed) await ports().returnAfterClose(job, r, ref, cwd);
+			} else await ports().returnAfterClose(job, r, ref, cwd);
+			r.state = "settled"; ports().save(job, r);
+			return;
+		}
+		const reason = r.failure?.reason;
+		const decision = await ports().claimForSettle(job, ref, cwd, issue, r.teammate);
+		if (decision) {
+			const flagged = await ports().guard.work(job, ref, META.attention, "stuck", cwd, decision);
+			const said = exited === "failed" ? `${name} failed: ${reason ?? "no reason given"}` : r.lostExit || exited === "ended" ? `${name} ended with the session` : `${name} was stopped${reason ? `: ${reason}` : ""}`;
+			await ports().guard.work(job, ref, META.attentionMsg, said.slice(0, 400), cwd, flagged);
+		}
+		await ports().handBack(job, r, ref, cwd, true, false, "blocked");
+		// An assignment that never landed leaves no delegate marks for the hand back to write over: the status is written directly.
+		const now = (await kata.show(job, ref, cwd)).issue;
+		if (now.status === "open" && now.metadata?.[META.status] !== "blocked") await kata.run(job, ["meta", "set", ref, META.status, "blocked", "--if-match", String(now.revision)], cwd);
+		r.state = "handed-back"; ports().save(job, r);
+	}
+
+	const madeBy = (r: DelegateRecord): { phase: string } | undefined =>
+		r.madeItem ? { phase: r.madeItem.phase } : r.pluginIssue?.kind === "item" && r.pluginIssue.ref ? { phase: r.pluginIssue.phase ?? "" } : undefined;
+
+	const plugin: WorkflowRuns = {
+		attach(given) { p ??= given; },
+		phase: name => `${PHASE_PREFIX}${name}`,
+		owns: phase => phase.startsWith(PHASE_PREFIX),
+
+		claims(r) {
+			if (r.run === undefined) return undefined;
+			return !options.trackItems() || untrackedMarker(r.text) ? "skip" : "make";
+		},
+		identityKeys(namespace) {
+			const k = delegateKeys(namespace);
+			return [k.run, k.runAgent, k.workflowName];
+		},
+		identity(r) {
+			const [run, runAgent, workflowName] = plugin.identityKeys(ports().namespace);
+			return [[run!, r.run], [runAgent!, r.runAgent === undefined ? undefined : String(r.runAgent)], [workflowName!, r.workflowName]];
+		},
+		share(r, item, title) {
+			r.pluginIssue = { kind: "child", shares: item, title, key: `${ports().namespace}-child:${r.leadSessionId}:${r.id}:${item}` };
+		},
+		capped,
+
+		// The plan item of a Workflow agent that named none, made from its label under the run's phase: one per agent (a key of this spawn, never matched by title), or undefined when the agent runs untracked.
+		async autoItem(job, r, src, parentMarked) {
+			if (r.parent) return undefined;
+			// A local plan or none: the per-run line tells the lead the agent ran untracked.
+			if (src.local || !src.parent) { r.unnamed = {}; return undefined; }
+			if (capped(r)) return undefined;
+			const title = (r.name?.replace(/\s+/g, " ").trim() || `Workflow agent ${r.runAgent ?? r.id}`).slice(0, TITLE_MAX);
+			const key = `${r.run}:${r.id}`;
+			// Set before the create goes out: Kata may take it while the answer is lost, and the settle then replays it under the same key.
+			r.pluginIssue = { kind: "item", title, phase: r.itemPhase, key, asked: true };
+			ports().save(job, r);
+			const made = await ports().plan.append(job, { title, phase: r.itemPhase, key, distinct: true });
+			if (made.gone) { r.pluginIssue = undefined; return undefined; }
+			r.pluginIssue = { kind: "item", title, phase: r.itemPhase, key, ref: made.ref };
+			if (parentMarked) {
+				r.parentNamed = parentMarked;
+				ports().notices.tell(keys.parentNamed(r.run!), parentNamedLine(r.run!, parentMarked, true), r.leadSessionId);
+			}
+			return made.ref;
+		},
+
+		// The agent works a child issue of the item another agent of its run holds. Made only now, in the delegate's own start before the engine accepts the spawn, under a key of this spawn, so a retry makes no second one;
+		// an agent that is then denied or ends before a tool closes it as wontfix.
+		async bind(job, r, src) {
+			const issue = r.pluginIssue;
+			if (issue?.kind !== "child" || issue.ref) return undefined;
+			// The agent that held the item when this spawn was checked may have been denied, or handed the item back, since: with no holder of its run left the spawn resolves again, as one that reserved nothing.
+			if (r.run === undefined || ports().holders(r).get(issue.shares!) !== r.run) {
+				if (issue.asked) await dropOrphan(job, r, src.workspace);
+				r.pluginIssue = undefined; r.planRef = undefined; r.contextRefs = undefined;
+				return "again";
+			}
+			if (capped(r)) { r.pluginIssue = undefined; r.planRef = undefined; r.state = "untracked"; return "stop"; }
+			r.planRef = undefined;
+			// Set before the create goes out: Kata may take it while the answer is lost, and the settle then replays it under the same key.
+			issue.asked = true; ports().save(job, r);
+			const made = await ports().plan.appendChild(job, childArgs(r, issue, src.workspace));
+			if ("deleted" in made) throw made.deleted;
+			issue.ref = made.ref;
+			r.planRef = made.ref;
+			r.ticket = true;
+			r.contextRefs = [...new Set([issue.shares!, ...(r.contextRefs ?? [])])];
+			ports().save(job, r);
+			return undefined;
+		},
+
+		async replay(job, r) {
+			const issue = r.pluginIssue;
+			if (!issue || r.ref || r.planRef || r.state === "untracked" || !(issue.asked || (issue.kind === "child" && issue.ref))) return;
+			await dropOrphan(job, r, (await ports().source(job, r)).workspace);
+		},
+		closed(r) { if (r.pluginIssue?.kind === "child" && r.pluginIssue.ref) r.pluginIssue.closed = true; },
+
+		// An agent whose item the plugin made from its label is settled by the plugin, unless its prompt asked to leave the issue open; one that did nothing falls to the drop.
+		// Work is a tool it ran or a report it wrote itself: the host's wording of a stop is none.
+		async settle(job, r, ref, cwd, shown, exited) {
+			const issue = r.pluginIssue;
+			if (issue?.kind !== "item" || !issue.ref || r.leaveOpen || !(r.state === "assigned" || r.state === "failed" || r.state === "started")) return false;
+			if (!(r.ranTool || (!!r.report && !r.reportSynthetic))) return false;
+			await settleItem(job, r, ref, cwd, shown, exited);
+			return true;
+		},
+		// A child issue made for a spawn that never ran a tool holds nothing and would block its item's close: it is dropped, not rolled back; a resume of the agent then finds no child to bind
+		// and goes on untracked. The item made from the agent's label holds no work either.
+		async drop(job, r, ref, cwd, issue) {
+			const mine = r.pluginIssue;
+			if (!mine?.ref || r.followUp) return false;
+			if (mine.kind === "child") { await dropIssue(job, r, ref, cwd, issue); r.pluginIssue = r.ref = r.planRef = r.binding = undefined; r.ticket = false; }
+			else await dropItem(job, r, ref, cwd, issue);
+			return true;
+		},
+
+		noTodo(r) {
+			if (r.pluginIssue?.kind !== "item" || !r.pluginIssue.ref) return undefined;
+			return `Subagent ${nameOf(r)}'s work is tracked by the plugin on an item of its own, so it has no todo list; report in your reply.`;
+		},
+
+		// The delegate is about to run its own done close of its issue (`ref`, `args`: see `doneCloses`). When the records show open child issues of Workflow agents that shared the item, the close is held, not run:
+		// the plugin runs it as written once Kata reports the children closed. The line to tell the agent in place of running the close, or undefined when nothing is held. No Kata call decides it.
+		holdOwnClose(id, close, within) {
+			const { store } = ports();
+			// A child still being made (its record names the item, no issue yet) is open too, until its agent is done.
+			const openOf = (item: string) => store.records().flatMap(o => {
+				const child = o.pluginIssue;
+				if (child?.kind !== "child" || child.closed || !child.shares || !sameRef(child.shares, item)) return [];
+				return child.ref || (!o.exited && !FINAL.has(o.state) && o.state !== "untracked") ? [child.ref ?? `${nameOf(o)}'s, being made`] : [];
+			});
+			const r = store.get(id), ref = r && (r.ref ?? r.planRef);
+			if (!r || !ref || !r.binding || r.state !== "assigned" || r.pluginIssue?.kind === "child" || !sameRef(ref, close.ref)) return undefined;
+			const open = openOf(ref);
+			if (!open.length) return undefined;
+			const workspace = r.binding.workspace;
+			// The item as this agent's assignment wrote it: any change made to it since the assignment (before or after this deny) moves the item off it, and the close is dropped.
+			const mark = ports().assignedMark(r);
+			void ports().serial(async job => {
+				ports().held.hold(ref, workspace, { args: close.args, holder: r.id, run: r.run, mark });
+				ports().persist(job);
+				ports().notices.tell(keys.closeHeld(ref, r.id), closeHeldLine(nameOf(r), ref, open.length), r.leadSessionId);
+			}, within).catch(ports().debug);
+			return closeHeldAgentLine(ref, open);
+		},
+		isChild: ref => ports().store.records().some(r => r.pluginIssue?.kind === "child" && !!r.pluginIssue.ref && sameRef(r.pluginIssue.ref, ref)),
+
+		ownsChild(child, qualified) {
+			const mine = records();
+			const runs = new Set(mine.flatMap(r => r.run === undefined ? [] : [r.run]));
+			const made = mine.flatMap(r => [r.madeItem?.ref, r.pluginIssue?.ref, r.ref, r.planRef].filter((x): x is string => !!x));
+			if (!plugin.owns(String(child.metadata?.[META.phase] ?? ""))) return false;
+			return runs.has(String(child.metadata?.[delegateKeys(ports().namespace).run] ?? "")) || made.some(m => sameRef(m, qualified));
+		},
+
+		advice(ctx) {
+			if (!isLead(ctx)) return undefined;
+			if (!options.trackItems()) return offLine;
+			const plan = ports().plan.current();
+			return plan.local ? localLine : trackedLine(plan.parent);
+		},
+		refuse(ctx, spawn) {
+			if (isLead(ctx)) own(refused, lead()).push(spawn);
+			return denial(spawn.reason);
+		},
+
+		owed(ctx) {
+			if (!isLead(ctx)) return [];
+			const { notices: { once }, plan, namedParent } = ports();
+			const lines: string[] = [];
+			const made = new Map<string, { count: number; phase: string }>();
+			const children = new Map<string, { run: string; item: string; count: number }>();
+			const untracked = new Map<string, string[]>();
+			for (const r of records()) {
+				if (r.run === undefined) continue;
+				const item = madeBy(r);
+				if (item && once(keys.itemsMade(r))) {
+					const seen = made.get(r.run);
+					const phase = plan.current().tasks.find(t => t.ref === (r.ref ?? r.planRef))?.phase || item.phase;
+					if (seen) seen.count++; else made.set(r.run, { count: 1, phase });
+				}
+				if (r.pluginIssue?.kind === "child" && r.pluginIssue.ref && once(keys.child(r))) {
+					const key = `${r.run}\0${r.pluginIssue.shares}`, seen = children.get(key);
+					if (seen) seen.count++; else children.set(key, { run: r.run, item: r.pluginIssue.shares!, count: 1 });
+				}
+				if (r.exited && isUntracked(r) && r.unnamed && once(noticeKeys.untracked(r))) {
+					// A mark of the plan parent that the plan has since moved off is no news; a run is told once, whichever of its agents exits first.
+					if (r.unnamed.parent) {
+						const parent = namedParent(r);
+						if (parent && once(keys.parentNamed(r.run))) lines.push(parentNamedLine(r.run, parent, false));
+					} else untracked.set(r.run, [...untracked.get(r.run) ?? [], nameOf(r)]);
+				}
+			}
+			for (const [run, { count, phase }] of made) lines.push(madeLine(run, count, phase));
+			for (const c of children.values()) lines.push(childrenLine(c.run, c.item, c.count));
+			for (const [run, names] of untracked) lines.push(untrackedRunLine(run, names));
+			const groups = new Map<string, { run: string; reason: string; names: string[] }>();
+			for (const s of own(refused, lead()).splice(0)) {
+				const key = `${s.run}\0${s.reason}`;
+				const group = groups.get(key) ?? { run: s.run, reason: s.reason, names: [] };
+				group.names.push(s.name);
+				groups.set(key, group);
+			}
+			for (const g of groups.values()) lines.push(refusedLine(g.run, g.reason, g.names));
+			return lines;
+		},
+		waitOn(ctx, run) {
+			if (!isLead(ctx)) return;
+			const refs = ports().plan.current().tasks.filter(t => t.status === "in_progress" && ports().plan.leads(t)).map(t => t.ref);
+			if (refs.length) own(waits, lead()).push({ ...run, refs });
+		},
+		waitEnded(ctx, id, status) {
+			if (!isLead(ctx)) return undefined;
+			const list = own(waits, lead());
+			const at = list.findIndex(w => w.call === id || w.task === id);
+			if (at < 0) return undefined;
+			const [wait] = list.splice(at, 1);
+			const held = new Set(list.flatMap(w => w.refs));
+			const refs = wait!.refs.filter(ref => !held.has(ref) && ports().plan.current().tasks.some(t => t.ref === ref && OPEN.has(t.status) && ports().plan.leads(t)));
+			return refs.length ? waitEndedLine({ label: wait!.label, refs }, status) : undefined;
+		},
+		waitsEnded(ctx) {
+			if (!isLead(ctx)) return;
+			const named = new Set<string>();
+			for (const w of own(waits, lead()).splice(0)) {
+				const refs = w.refs.filter(ref => !named.has(ref) && ports().plan.current().tasks.some(t => t.ref === ref && OPEN.has(t.status) && ports().plan.leads(t)));
+				refs.forEach(ref => named.add(ref));
+				if (refs.length) ports().notices.tell(`wait-ended:${w.call}`, waitEndedLine({ label: w.label, refs }), lead());
+			}
+		},
+		waitLabel: ref => own(waits, lead()).find(w => w.refs.includes(ref))?.label,
+		waited: () => new Set(own(waits, lead()).flatMap(w => w.refs)),
+	};
+	return plugin;
+}

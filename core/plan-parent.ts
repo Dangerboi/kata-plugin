@@ -12,7 +12,7 @@ export type ParentSources = {
 	path: Pick<PathOps, "resolve">;
 	cwd: string;
 	assigned?: { ref?: string; workspace?: string }; // a delegate's assignment
-	explicit?: string; // the `explicitRef` option, else KATA_REF
+	explicit?: string; // KATA_REF
 	initRef?: string;
 	stored?: SavedParent; // the session's own snapshot, else the fork source's
 	// Asked only when nothing earlier decides: the parent Kata holds for the session, "down" when Kata cannot be reached to ask, none when it holds none.
@@ -51,8 +51,7 @@ export async function decidePlanParent(sources: ParentSources): Promise<PlanPare
 	return { provenance: "none", workspace: here };
 }
 
-// Whether `ref` names the plan parent: its current ref, a former ref from
-// before `kata move`, or its short id alone.
+// A former ref is one from before `kata move`.
 export function namesPlanParent(parent: string | undefined, former: ReadonlySet<string>, ref: string): boolean {
 	if (!parent) return false;
 	return ref.includes("#") ? ref === parent || former.has(ref) : shortIdOf(parent) === ref;

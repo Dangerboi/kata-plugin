@@ -9,7 +9,7 @@ generated: { by: claude-code/claude-opus-5-5, at: "2026-12-07T00:00:00Z" }
 
 `kata-antigravity` is a command-hook plugin for the Antigravity CLI (`agy`). Its hook, `hook.mjs`, is bundled from `src/hook.ts` and the shared core. Install it with `agy plugin install plugins/antigravity`. Kata's own hook (`kata agent-hook install antigravity`, Kata 0.25.0 or later) supplies the Kata contract and starts session attention; the plugin injects neither. On the lead's first event of a conversation the plugin reads whether that hook is installed; when it is not, the first step it injects ends with `Kata's contract hook for Antigravity is missing: <what to run>.`, once per conversation: a recheck shows it again only when its line differs from the last one shown (for example after Kata's hook state changed). Each section of an injected step (rules, plan, inbox, a subagent's assignment) is injected again only when it changed, so the plan rules go in once per conversation.
 
-agy runs the hook once per event, as its own process. Each run loads what the core saved for the root conversation (`rootConversationId`) from `PLUGIN_DATA`, or `${XDG_STATE_HOME:-~/.local/state}/kata-antigravity` when unavailable, runs the core for the event, and saves it again. A lead and its subagents share one saved state; their events take turns on a lock. The core owns the plan, its parent issue, delegate binding and settlement, the inbox and the ref guard, as on the other hosts; the hook reads agy's payloads and shapes its answers. The payload fields and tool names it reads are those agy 1.5.23 sends; agy 1.5.25 was run live.
+agy runs the hook once per event, as its own process. Each run loads what the core saved for the root conversation (`rootConversationId`) from `PLUGIN_DATA`, or `${XDG_STATE_HOME:-~/.local/state}/kata-antigravity` when unavailable, runs the core for the event, and saves it again. A lead and its subagents share one saved state; their events take turns on a lock. Files of conversations untouched for 30 days are removed at a lead's SessionStart, the current conversation's never. The core owns the plan, its parent issue, delegate binding and settlement, the inbox and the ref guard, as on the other hosts; the hook reads agy's payloads and shapes its answers. The payload fields and tool names it reads are those agy 1.5.23 sends; agy 1.5.25 was run live.
 
 ## Answers
 
@@ -19,7 +19,7 @@ agy denies a tool when a `PreToolUse` answer has no `decision`. The hook answers
 
 The lead's `<artifactDirectoryPath>/task.md` is its plan. Checklist lines become plan items: `[ ]` pending, `[/]` in progress, `[x]` done; a heading names the phase of the lines below it. An item that starts with `<project>#<short_id>:` works that existing ticket.
 
-- `PreToolUse` of `write_file` or `edit_file` on `task.md` works out the file the call leaves (`Content`, `Target`/`Replacement`, or `Edits: [{Target, Replacement}]`) and refuses `[x]` on an item whose issue is still open, or a list that leaves out an item still open in Kata. It creates nothing.
+- `PreToolUse` of `write_file` or `edit_file` on `task.md` works out the file the call leaves (`Content`, `Target`/`Replacement`, or `Edits: [{Target, Replacement}]`) and refuses `[x]` on an item whose issue is still open, `[x]` on an item the list did not hold before, a title listed twice, or a list that leaves out an item still open in Kata. An item that names a ticket may be ticked while the ticket is open; the ticket stays open. It creates nothing.
 - `PostToolUse` of that call, without an `error`, mirrors the file as it now is: new items become issues under the plan's parent, removed or changed ones follow. The mirror reads the file on disk, so a write that did not happen creates nothing.
 - A subagent's own `task.md` is not mirrored.
 
@@ -36,8 +36,8 @@ The lead's `<artifactDirectoryPath>/task.md` is its plan. Checklist lines become
 
 ## Prompts and stops
 
-- `PreInvocation` injects, as `injectSteps: [{systemMessage: {systemMessage: …}}]`, the plan rules, the plan with its refs, the inbox, and a child's assignment, when they changed since the conversation's last injection.
-- The lead's `Stop` hands back finished subagents. When the turn ended fully idle (`fullyIdle` not `false`, not cancelled, no continuation) and open items remain, it answers `{"decision": "continue", "reason": …}`, at most three times per conversation. These reminders do not wait for the lead to make progress, so a lead that keeps ending turns with text alone gets all three in a row.
+- `PreInvocation` injects, as `injectSteps: [{systemMessage: {systemMessage: …}}]`, the plan rules, the plan with its refs, the inbox, and a child's assignment, when they changed since the conversation's last injection. A plan that becomes empty sends one line saying so.
+- The lead's `Stop` hands back finished subagents. When the turn ended fully idle (`fullyIdle` not `false`, not cancelled, no continuation) and open items remain, it answers `{"decision": "continue", "reason": …}`, at most three times in a row. A reminder waits for the lead to make progress (a tool call) before the next one, and the count starts again at the first model invocation after a turn that ended with no reminder owed, since agy sends no event for the person's prompt.
 
 ## Attention and resume
 
@@ -45,6 +45,26 @@ The lead's `<artifactDirectoryPath>/task.md` is its plan. Checklist lines become
 - SessionStart does not fire when a conversation is resumed with `--conversation`. The plugin does not depend on it: its state is keyed by the conversation, and Kata's hook is read again at the first lead event after the conversation sat idle for 10 minutes, which is how a resume looks to the plugin. A status Kata could not give is never reported as a missing hook; it is tried again at most once a minute.
 - Rerun `kata agent-hook install antigravity` after upgrading Kata.
 - `kata agent-hook install antigravity --contract=false` (Kata 0.26.0 or later) installs attention only. The plugin supplies no contract in its place, so the first plan step reports the hook missing: `attention only (user) — run kata agent-hook install antigravity`.
+
+## Settings
+
+The plugin has no settings file. Its variables must be in the environment agy starts its hooks with; each hook is a process of its own, so a change takes effect at the next event. The registry is the core's (`core/settings.ts`); a variable it cannot read counts as unset, with its default.
+
+| Setting | Scope | Default | Variable | Order | Effect |
+| --- | --- | --- | --- | --- | --- |
+|  | shared | none | `KATA_REF` | — | Plan parent that wins over the session's own. |
+|  | shared | none | `KATA_TEAMMATE` | — | Optional lead teammate. |
+|  | shared | none | `KATA_AUTHOR` | — | Existing actor. |
+|  | shared | none | `KATA_DEFAULT_PROJECT` | — | Existing Kata project that collects the plans of folders without a project. |
+|  | shared | none | `KATA_CONTRACT_SOURCE` | — | Has no effect here: the plugin never shows a contract (Kata's hook supplies it). |
+|  | shared | on | `KATA_REF_GUARD` | — | `off`, `0`, `false` or `no` stops the refusal of writes and Git messages that name a Kata ref; `block`, `1`, `true`, `on` and `yes` keep it. Case and surrounding spaces are ignored. |
+|  | shared | on | `KATA_AGENTSVIEW_LABELS` | — | `off` (also `0`, `false`, `no`) stops the labels the plugin puts on AgentsView sessions. |
+|  | shared | none | `KATA_INBOX_USER` | — | The session's inbox address, `<actor>/<name>`; derived when unset. A bare `<actor>` is a personal inbox: the session reads none and says so once. |
+|  | shared | `15` | `KATA_INBOX_POLL_SECONDS` | — | Seconds between inbox checks. |
+|  | shared | none | `KATA_CLOSE_TRANSCRIPT_ENABLED` | — | Never set by the plugin. A value in the environment that launches the host overrides Kata's `[close.transcript]` config (`false` stops closes recording the session); unset or empty, Kata's config decides. |
+|  | shared | none | `KATA_HTTP_TIMEOUT` | — | Kata's own per-request wait for a slow daemon (`30s`, `2m`). |
+|  | host | `kata` | `KATA_EXECUTABLE` | — | The Kata executable the hook runs. |
+|  | host | none | `KATA_ANTIGRAVITY_DEBUG` | — | A file the hook appends the errors it survives to, one line each; `off`, `0`, `false` or `no` is no file. Without it those errors are dropped. |
 
 ## Limits
 

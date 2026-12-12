@@ -8,9 +8,9 @@ import { isMainThread } from "node:worker_threads";
 // omp resolves its own packages for the extensions it loads; the repo does not install this one.
 // @ts-expect-error
 import { AssistantMessageEventStream } from "@oh-my-pi/pi-ai";
-import { SCENARIOS, type Prompt, type Request } from "./smoke-omp-scenarios";
+import { SCENARIOS, type Prompt } from "./smoke-omp-scenarios";
 import { linesIn, SMOKE_ENV } from "./smoke-records";
-import { MODEL, PROVIDER, pickTurn, registerSmokeProvider } from "./smoke-provider";
+import { MODEL, PROVIDER, pickTurn, registerSmokeProvider, requestOf, type Message } from "./smoke-provider";
 
 type Sink = "record" | "prompts" | "tools";
 const fileOf = (key: Sink) => process.env[SMOKE_ENV[key]];
@@ -30,11 +30,10 @@ export default function (pi: any) {
 		record("tools", { agent: ctx?.agent?.id ?? "", tool: event.toolName, op: event.toolName === "todo" ? event.input?.op : undefined, isError: !!event.isError, mainThread: isMainThread });
 	});
 	registerSmokeProvider(pi, AssistantMessageEventStream, (context: any) => {
-		const messages: { role: string; text: string }[] = (context.messages ?? []).map((m: { role: string }) => ({ role: m.role, text: textOf(m) }));
+		const messages: Message[] = (context.messages ?? []).map((m: any) => ({ role: m.role, text: textOf(m), ...(m.role === "toolResult" ? { tool: m.toolName ?? "", error: !!m.isError } : {}) }));
 		const system = [context.systemPrompt].flat().filter(Boolean).join("\n");
 		const { agent, blocks } = pickTurn(scenario.scripts, messages);
-		const request: Request = { agent, system, users: messages.filter(m => m.role === "user").map(m => m.text), roles: messages.map(m => m.role), messages, results: messages.filter(m => m.role === "toolResult").map(m => m.text) };
-		record("record", request);
+		record("record", requestOf(agent, system, messages));
 		return blocks({ texts: messages.map(m => m.text), system, prompts: () => linesIn<Prompt>(fileOf("prompts")) });
 	}, PROVIDER, MODEL);
 }

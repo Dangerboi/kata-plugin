@@ -4,6 +4,37 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 ## [Unreleased]
 
+### Added
+
+#### Settings
+
+- A plugin option the plugin does not read shows as a warning in `/kata status` (`X is not an option; did you mean Y?`), where it was ignored without a word.
+
+#### Status
+
+- `/kata refresh` reloads the session's plan from Kata, as it does in dsh and Hermes; the usage line lists it.
+
+### Changed
+
+#### Plans
+
+- The stop-time reminder and the notices that tell the model what to do next name `todowrite`'s own steps (send the list again, cancel an item with a reason), no longer the `todo` tool's ops.
+
+#### Delegates
+
+- A subagent's shell command that assigns `KATA_AUTHOR`, `KATA_TEAMMATE` or `KATA_INBOX_USER` is refused even when it runs no Kata command, as in the other hosts.
+
+### Fixed
+
+#### Ref guard
+
+- A `write` or `edit` call is checked against the file OpenCode names in `filePath`. The guard read `path`, which OpenCode does not send, so every write was checked as if it went anywhere.
+
+#### Delegates
+
+- An issue a subagent of any host holds counts as held, so a plan task or ticket another host's subagent works is no longer offered to a delegate or closed over its head.
+- A subagent's shell and file-write calls that reach the lead's core (the write guard, the shell route) no longer count as the lead's own.
+
 ## [2.8.0] - 2026-12-11
 
 ### Added

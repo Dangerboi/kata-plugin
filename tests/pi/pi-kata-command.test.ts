@@ -3,6 +3,7 @@ import { mkdtempSync } from "node:fs";
 import path from "node:path";
 import { piFixture } from "./pi-fixture";
 import { USAGE } from "../../core/session-status";
+import { KATA_SUBCOMMANDS } from "../../core/session-status";
 
 // pi's `/kata status` and `/kata inbox`: replies go to the person through notify, never to the model through sendMessage.
 const { host, kata, issue, nativeKey, globalRegistry } = piFixture();
@@ -104,7 +105,7 @@ test("pi completes /kata and /todo subcommands from static lists, with no Kata c
 	await app.event("session_start", { reason: "startup" });
 	const before = app.calls.length;
 	const names = (command: string, prefix: string) => app.commands.get(command).getArgumentCompletions(prefix)?.map((c: any) => c.value) ?? null;
-	expect(names("kata", "")).toEqual(["status", "inbox"]);
+	expect(names("kata", "")).toEqual([...KATA_SUBCOMMANDS]);
 	expect(names("kata", "st")).toEqual(["status"]);
 	expect(names("kata", "zz")).toBeNull();
 	expect(names("todo", "d")).toEqual(["done", "drop"]);

@@ -3,7 +3,7 @@
 What Hermes Agent passes its plugin hooks, recorded from a real run so the Kata plugin's tests (`tests/hermes/hermes.test.ts`, through `tests/hermes/hermes-fixtures.ts`) feed it schema-true payloads instead of hand-written ones.
 
 - Release: Hermes Agent **v1.0.2**, commit `750c82d8c6ea29fe0d431cd71d4baef86692eb64` (the annotated tag `1b2bfa83` points at it: `gh api repos/NousResearch/hermes-agent/git/ref/tags/v1.0.2`), installed from the tag's source with its `uv.lock` (`scripts/hermes-lib.ts`).
-- Recorded by `bun scripts/hermes-capture.ts [scenario...]`: each scenario runs Hermes once on a fresh `HERMES_HOME` with the recording plugin in `scripts/hermes-capture/` enabled, against the scripted provider of `scripts/smoke-opencode-provider.ts`, and writes `1.0.2/<scenario>.jsonl`, one `{"hook", "kwargs"}` line per hook call. `conversation_history`, `middleware_trace` and `tool_call_history` are dropped; home paths read `~`, `$HERMES_HOME` and `<scratch>`.
+- Recorded by `bun scripts/hermes-capture.ts [scenario...]`: each scenario runs Hermes once on a fresh `HERMES_HOME` with the recording plugin in `scripts/hermes-capture/` enabled, against the scripted provider of `scripts/smoke-chat-provider.ts`, and writes `1.0.2/<scenario>.jsonl`, one `{"hook", "kwargs"}` line per hook call. `conversation_history`, `middleware_trace` and `tool_call_history` are dropped; home paths read `~`, `$HERMES_HOME` and `<scratch>`.
 
 | Scenario | Run | What it records |
 |---|---|---|

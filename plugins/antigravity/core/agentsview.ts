@@ -4,7 +4,6 @@ import type { Exec } from "./platform";
 
 // AgentsView session labels: `agentsview session label <archive id> kata=<project>#<short_id>` links a session to the issues it works.
 // It runs from the process's own folder, never a plan's: a folder that is gone must not read as `agentsview` missing.
-// Best-effort and never awaited: a label never delays a tool result, a prompt or a settle, and its outcome is only debug-logged.
 export const LABEL_KEY = "kata";
 // AgentsView refuses a label over this many bytes, so one is never run.
 const LABEL_MAX_BYTES = 200;
@@ -12,10 +11,7 @@ const LABEL_MAX_BYTES = 200;
 const SESSION_LABEL_CAP = 64;
 
 export interface Labels {
-	// Asks that the AgentsView session `archiveId` be labelled with `ref` (a qualified `<project>#<short_id>`). A session and label that were run
-	// and succeeded, or are running, are not run again in this process; one killed at the time limit or that failed is run again when
-	// next asked for. Nothing is run for a bare ref, an off switch or after
-	// `agentsview` turned out to be missing.
+	// `ref` is a qualified `<project>#<short_id>`; a bare ref is never labelled.
 	request(archiveId: string | undefined, ref: string | undefined): void;
 }
 

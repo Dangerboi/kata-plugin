@@ -36,8 +36,6 @@ Options go in the plugin row's `config` in the profile's `cordis.patch.yml`. Eac
 | `debugFile` | host | none | `KATA_DSH_DEBUG` | option | Optional append-only diagnostic log: every error the plugin survives, and every `[kata]` line below. |
 | `liveInbox` | host | on | `KATA_DSH_LIVE_INBOX` | option | Live delivery to an idle lead; defaults to on. Set to `false` or `off` for per-step delivery only. |
 | `contract` | host | on | — | — | `false`, `off`, `0` or `no` leaves the Kata contract out of the system prompt, for a profile where another extension supplies it; the `todo_write` rules stay. On by default; a value that is neither on nor off warns and leaves it on. |
-| `todoTool` | host | `todo_write` | — | — | Name of the todo tool; defaults to `todo_write`. |
-| `subagentTool` | host | `subagent` | — | — | Name of the subagent tool; defaults to `subagent`. |
 
 The plugin names what it cannot do on stderr, the channel dsh shows for plugins, in lines that start `[kata] `, and never puts them in the model's context. The first lead of a process writes one line: the first problem found, with its fix (the executable is missing: set `executable` or `KATA_DSH_EXECUTABLE`; Kata is below the minimum, with both versions; the daemon is unreachable: run `kata doctor`; the contract was not fetched, with the first line of the error), or `ready: workspace <folder> (project <name>), kata <version>`. A step that fails (the todo check, a subagent bind, a settle, an end, the saved state) writes one line per kind of step per process, `[kata] <step>: <first line of the error>`; an unreachable Kata is reported only by the first line and by `/kata status`. An option the plugin does not know (`refguard` for `refGuard`, a case-insensitive near match is named), a text option that is not text and a switch that is neither on nor off each write one line at start and show in a `warnings` row of `/kata status`, which is absent when there are none.
 
@@ -61,7 +59,7 @@ A call is refused, with nothing changed, when the list disagrees with Kata. The 
 
 - An item sent `completed` whose task is still open: the refusal names the `kata close` command to run first.
 - A new item sent `completed`: send it `pending` first.
-- An open task missing from the list. If it was in the session's last accepted list, the model dropped it: keep it, or close it as wontfix in the shell first (the refusal names the command). If it was not, it was added outside the session and counts as requested work: send it back unchanged.
+- An open task missing from the list: the refusal says `The new list leaves out tasks that are still open in Kata` (or, for a task the session's list never held, `... but were never in your list`) and lists them with their refs. Keep them in the list, or close their issues as wontfix in the shell first (the refusal names the command), then send the whole list again.
 - A started item sent back as `pending`, and the other refusals of the shared list check (see [OpenCode](opencode.md#the-todowrite-tool)).
 
 When Kata cannot read the plan, the call is refused and changes nothing. If Kata fails part-way through one accepted call, the refusal says earlier changes may have been applied and ends with the current plan. A plan task held by a subagent's ticket stays `pending` in Kata, and the result says so.
@@ -99,7 +97,7 @@ The lead's `bash` results feed the evidence the core suggests on a refused close
 
 ## The `/kata` command
 
-`/kata refresh` reloads the plan from Kata. `/kata` (or `/kata status`) and `/kata inbox` work as in [Pi](pi.md), in the lead session only; a subagent gets a reply saying so. The status shows the session's attention as the plugin writes it, and a `warnings` row when the plugin row has a warning.
+`/kata` (or `/kata status`), `/kata inbox` and `/kata refresh` work as in [Pi](pi.md), in the lead session only; a subagent gets a reply saying so. The status shows the session's attention as the plugin writes it, and a `warnings` row when the plugin row has a warning.
 
 ## Attention
 

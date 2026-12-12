@@ -1,7 +1,8 @@
 import type { TuiContext } from "./host-api";
 import { answerKataCommand, KATA_DESCRIPTION } from "../core/session-status";
 import { LIMITS } from "../core/limits";
-import { KATA_RPC, RPC_RETRY_MS, type CheckAnswer, type InstallAnswer, type StatusAnswer } from "./tui-rpc";
+import { messageOf } from "../core/platform";
+import { installFailed, KATA_RPC, type CheckAnswer, type InstallAnswer, type StatusAnswer } from "./tui-rpc";
 
 // The TUI part of the plugin (`exports["./tui"]`; OpenCode loads it beside the server part). It runs no Kata: it asks the server
 // part through RPC, which has the plugin's options and the machine the sessions run on, and shows the answer in a dialog only the
@@ -10,24 +11,20 @@ import { KATA_RPC, RPC_RETRY_MS, type CheckAnswer, type InstallAnswer, type Stat
 const TITLE = "Kata status";
 const NEEDS_SESSION = "Open a session: /kata:status answers for the current session.";
 const NO_FOLDER = "Kata status: OpenCode did not say which folder this session is in, so it cannot ask the server about it.";
-// The launch check on the server runs, one after another, the version probe, the `list` probe and the two hook reads of the contract
-// (3 + 15 + 3 + 3 = 24 s at worst); the call adds slack for the server still loading its plugins, whose `rpc.unavailable` answers it retries.
-const CHECK_MS = LIMITS.versionProbeMs + LIMITS.probeMs + 2 * LIMITS.agentHookMs + 6000;
-// The same wait for a status the person asked for, and for an install (which has its own 15 s limit on the server).
-const STATUS_MS = 25_000;
-const INSTALL_MS = 25_000;
-
-export interface Timing {
-	retryMs: readonly number[];
-	checkMs: number;
-	statusMs?: number;
-	installMs?: number;
-}
-
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
-const messageOf = (error: unknown): string => (error as { message?: unknown } | undefined)?.message?.toString() ?? String(error);
+// Pauses before the first retries of a refused call, as multiples of `LIMITS.tuiRetryMs`; the last repeats.
+const RETRY_STEPS = [1, 3, 6] as const;
 
-export function tuiPlugin(timing: Timing = { retryMs: RPC_RETRY_MS, checkMs: CHECK_MS }) {
+export function tuiPlugin() {
+	// Every piece of work the plugin starts and nobody awaits (the command's run, the launch check, the diagnostics report), so `idle` can wait for it.
+	const pending = new Set<Promise<unknown>>();
+	const track = <T>(work: Promise<T>): Promise<T | void> => {
+		const settled = work.catch(() => {});
+		pending.add(settled);
+		void settled.then(() => pending.delete(settled));
+		return settled;
+	};
+
 	// The server answers `rpc.unavailable` while a location's plugins are still loading: only that is retried, until `signal` fires.
 	async function call<T>(attempt: () => Promise<T>, signal: AbortSignal): Promise<T> {
 		for (let n = 0; ; n++) {
@@ -35,7 +32,7 @@ export function tuiPlugin(timing: Timing = { retryMs: RPC_RETRY_MS, checkMs: CHE
 			catch (error) {
 				if ((error as { type?: unknown } | undefined)?.type !== "rpc.unavailable" || signal.aborted) throw error;
 			}
-			await sleep(timing.retryMs[Math.min(n, timing.retryMs.length - 1)] ?? 0);
+			await sleep(LIMITS.tuiRetryMs * RETRY_STEPS[Math.min(n, RETRY_STEPS.length - 1)]!);
 		}
 	}
 
@@ -49,7 +46,7 @@ export function tuiPlugin(timing: Timing = { retryMs: RPC_RETRY_MS, checkMs: CHE
 		const location = context.data.session.get(route.sessionID)?.location ?? context.location;
 		if (!location) return context.ui.dialog.alert({ title: TITLE, message: NO_FOLDER });
 		const { client } = rpcOf(context, location);
-		const signal = AbortSignal.timeout(timing.statusMs ?? STATUS_MS);
+		const signal = AbortSignal.timeout(LIMITS.tuiStatusMs);
 		// `answerKataCommand` turns any failure, including the RPC's `{ type, message }` rejection, into one text.
 		const { text } = await answerKataCommand(async () =>
 			((await call(() => client.status({ sessionID: route.sessionID }, { location, signal }), signal)) as StatusAnswer).text);
@@ -65,8 +62,8 @@ export function tuiPlugin(timing: Timing = { retryMs: RPC_RETRY_MS, checkMs: CHE
 		const [saved, save] = context.storage.store("launch", { initial: { declined: "" } });
 		const { client, location } = rpcOf(context, context.location);
 		// Best effort and never waited for: a diagnostics line must not hold up a dialog. One line, bounded (the server refuses a longer one).
-		const report = (message: string) => void client.report({ message: message.replace(/\s+/g, " ").slice(0, 2000) }, { location }).catch(() => {});
-		const signal = AbortSignal.timeout(timing.checkMs);
+		const report = (message: string) => void track(client.report({ message: message.replace(/\s+/g, " ").slice(0, 2000) }, { location }));
+		const signal = AbortSignal.timeout(LIMITS.tuiCheckMs);
 		let found: CheckAnswer;
 		try { found = await call(() => client.check({}, { location, signal }), signal) as CheckAnswer; }
 		catch (error) { return report(`launch check failed: ${messageOf(error)}`); }
@@ -80,13 +77,13 @@ export function tuiPlugin(timing: Timing = { retryMs: RPC_RETRY_MS, checkMs: CHE
 			label: { confirm: "Install", cancel: "Not now" },
 		});
 		if (yes !== true) return save(draft => { draft.declined = found.hook ?? "none"; });
-		const installing = AbortSignal.timeout(timing.installMs ?? INSTALL_MS);
+		const installing = AbortSignal.timeout(LIMITS.tuiInstallMs);
 		let message: string;
 		try {
 			const answer = await call(() => client.installHook({}, { location, signal: installing }), installing) as InstallAnswer;
 			message = answer.text;
 		} catch (error) {
-			message = `Could not install the hook: ${messageOf(error)}`;
+			message = installFailed(messageOf(error));
 			report(message);
 		}
 		await context.ui.dialog.alert({ title: "Kata", message });
@@ -94,12 +91,16 @@ export function tuiPlugin(timing: Timing = { retryMs: RPC_RETRY_MS, checkMs: CHE
 
 	return {
 		id: "kata",
+		// Resolves once everything the plugin started has finished; for tests, which would otherwise wait a while and assert that nothing happened.
+		async idle(): Promise<void> {
+			while (pending.size) await Promise.all(pending);
+		},
 		setup(context: TuiContext) {
 			context.keymap.layer(() => ({
 				mode: "global",
-				commands: [{ id: "kata.status", title: "Kata status", description: KATA_DESCRIPTION, group: "Kata", palette: true, slash: { name: "kata:status" }, run: () => void showStatus(context).catch(() => {}) }],
+				commands: [{ id: "kata.status", title: "Kata status", description: KATA_DESCRIPTION, group: "Kata", palette: true, slash: { name: "kata:status" }, run: () => void track(showStatus(context)) }],
 			}));
-			void launchCheck(context).catch(() => {});
+			void track(launchCheck(context));
 		},
 	};
 }

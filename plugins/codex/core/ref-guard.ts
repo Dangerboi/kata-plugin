@@ -1,5 +1,7 @@
 // Generated from core/ref-guard.ts; edit there.
-import { commandContext, commandSegments, foldDir, foldDirs, isShellTool, links, segmentFolders } from "./shell-lex";
+import { commandContext, commandSegments, foldDir, foldDirs, GIT_VALUE_OPTIONS, links, segmentFolders } from "./shell-lex";
+// Two spellings of one file compare equal once their `.`, empty and resolvable `..` parts are gone.
+import { join as sameFile } from "./posix-path";
 import { projectOf, qualifiedRefs, shortIdOf, wholeRef } from "./refs";
 
 // Kata refs resolve only in the local tracker, so a write or commit that puts one into the repository is refused. This module is the
@@ -9,11 +11,19 @@ import { projectOf, qualifiedRefs, shortIdOf, wholeRef } from "./refs";
 // repository content. `old` is the text it replaces; the call's refs are held by that and by what the files already say. `role`: "message" when the
 // files are the folder a git message is placed in, not files written. `messageFiles`: files Git reads the message from, each below the folder
 // the command runs in.
-type Added = { files?: string[]; text: string; old?: string; role?: "message"; messageFiles?: string[] };
+type Added = { files?: string[]; below?: true; text: string; old?: string; role?: "message"; messageFiles?: string[] };
 
-const asString = (value: unknown): string | undefined => typeof value === "string" ? value : undefined;
-const fields = (value: unknown): Record<string, unknown> => value && typeof value === "object" ? value as Record<string, unknown> : {};
-const records = (value: unknown): Record<string, unknown>[] => Array.isArray(value) ? value.map(fields) : [];
+// The one shape a host maps its shell, write, edit and patch calls to; the core knows no host's tool names or field spellings.
+// `shell`: a command, run in `cwd` when the call names a folder. `changes`: what a write, edit or patch call puts into files.
+export type GuardCall = { shell: { command: string; cwd?: string } } | { changes: readonly GuardChange[] };
+export type GuardChange =
+	// `text` goes into `file` (any place when absent; several places for a tool that edits a set), replacing `old`. `below`: each place is a folder or file the change reaches into, not one file.
+	| { file?: string | readonly string[]; text: string; old?: string; below?: true }
+	// The rows a unified diff adds (the ones that start with `+`) to `file`.
+	| { file?: string; diff: string }
+	// A patch in one of the formats `patchRows` reads; it names its own files.
+	| { patch: string };
+
 const INTERNAL_URL = /^[a-z][a-z0-9+.-]*:\/\//i;
 
 // A patch's rows, per target file. Every row but the headers that name a target is candidate text, with a leading `+`, `-` or space marker
@@ -64,8 +74,6 @@ function patchRows(patch: string): Added[] {
 
 const addedRows = (diff: string, file: string | undefined): Added => ({ files: file ? [file] : undefined, text: diff.split("\n").filter(line => line.startsWith("+")).map(line => line.slice(1)).join("\n") });
 
-// Git global options that take a value, which `git -C dir commit` puts before the subcommand.
-const GIT_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"]);
 // Value-taking short flags before `m` consume the rest of a cluster, rather than introducing a message.
 const GIT_MESSAGE_OPTIONS = new Map<string, { values: RegExp; trailer?: boolean }>([
   ["commit", { values: /[CctSu]/, trailer: true }], ["merge", { values: /[sXS]/ }],
@@ -75,15 +83,6 @@ const GIT_MESSAGE_OPTIONS = new Map<string, { values: RegExp; trailer?: boolean 
 // Where a message file or redirection target `value` lies below `place`: a Windows drive or UNC path is absolute, and a quoted `~` is no home.
 const DRIVE = /^(?:[A-Za-z]:[\\/]|\\\\)/;
 const foldFile = (place: string | null | undefined, word: { value: string; literal?: boolean }) => DRIVE.test(word.value) ? word.value : foldDir(place, word.literal && word.value.startsWith("~") ? `./${word.value}` : word.value);
-// A path without `.`, empty and resolvable `..` parts, so that two spellings of one file compare equal.
-function sameFile(file: string): string {
-	const out: string[] = [];
-	for (const part of file.split("/")) {
-		if (part === "" || part === ".") continue;
-		if (part === ".." && out.length && out.at(-1) !== "..") out.pop(); else out.push(part);
-	}
-	return (file.startsWith("/") ? "/" : "") + out.join("/");
-}
 // A stdin path: a hyphen, or what a Linux process reads as its own stdin.
 const STDIN = new Set(["-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0", "/proc/thread-self/fd/0"]);
 // Another descriptor of this or any process (`/dev/fd/3`, `/proc/self/fd/3`, `/proc/123/fd/3`): never read.
@@ -181,42 +180,19 @@ function gitMessages(command: string, cwd: string | undefined, folder: string | 
 export type Resolve = (base: string, dir: string) => string;
 const joinFolder: Resolve = (base, dir) => foldDir(base, dir) as string;
 
-function addedBy(tool: string, input: unknown, folder: string | undefined, resolve: Resolve): Added[] {
-	const call = fields(input), file = asString(call.path) ?? asString(call.file_path) ?? asString(call.notebook_path);
-	const files = file ? [file] : undefined;
-	const whole = (value: unknown): Added[] => typeof value === "string" ? [{ files, text: value }] : [];
-	// A replacement: its new text, and the text it replaces (any of the spellings the hosts use).
-	const replaced = (edit: Record<string, unknown>): Added[] => {
-		const added = asString(edit.newText) ?? asString(edit.new_string) ?? asString(edit.newString) ?? asString(edit.new_text) ?? asString(edit.new_str);
-		return added === undefined ? [] : [{ files, text: added, old: asString(edit.oldText) ?? asString(edit.old_string) ?? asString(edit.oldString) ?? asString(edit.old_text) ?? asString(edit.old_str) }];
-	};
-	if (isShellTool(tool)) return typeof call.command === "string" ? gitMessages(call.command, asString(call.cwd) || asString(call.workdir), folder, resolve) : [];
-	switch (tool.toLowerCase()) {
-		case "write": return whole(call.content);
-		case "edit": case "multiedit": case "str_replace_editor": {
-			const added = [...asString(call.input) ? patchRows(call.input as string) : [], ...whole(call.file_text), ...whole(call.insert_text), ...replaced(call)];
-			for (const edit of records(call.edits)) {
-				added.push(...replaced(edit));
-				const diff = asString(edit.diff);
-				// A created file's diff is its whole body; any other diff marks what it adds with `+`.
-				if (diff !== undefined) added.push(edit.op === "create" ? { files, text: diff } : addedRows(diff, file));
-			}
-			return added;
-		}
-		case "notebookedit": return whole(call.new_source);
-		case "apply_patch": case "patch": return [call.input, call.patchText, call.patch].flatMap(patch => typeof patch === "string" ? patchRows(patch) : []);
-		case "ast_edit": {
-			const paths = (Array.isArray(call.paths) ? call.paths : [call.paths ?? call.path]).filter((p): p is string => typeof p === "string");
-			return records(call.ops).flatMap(op => typeof op.out === "string" ? [{ files: paths.length ? paths : ["."], text: op.out }] : []);
-		}
-		default: return [];
-	}
+const filesOf = (file: string | readonly string[] | undefined): string[] | undefined => !file || !file.length ? undefined : typeof file === "string" ? [file] : [...file];
+
+function addedBy(call: GuardCall, folder: string | undefined, resolve: Resolve): Added[] {
+	if ("shell" in call) return gitMessages(call.shell.command, call.shell.cwd || undefined, folder, resolve);
+	return call.changes.flatMap((change): Added[] => "patch" in change ? patchRows(change.patch) : "diff" in change ? [addedRows(change.diff, change.file)] : [{ files: filesOf(change.file), text: change.text, old: change.old, ...change.below && { below: true as const } }]);
 }
 
-// The files a write tool's call changes, as the call names them (relative ones against the session's folder); none for a shell call or any other tool.
-export function writtenFiles(tool: string, input: unknown): string[] {
-	if (isShellTool(tool)) return [];
-	return [...new Set(addedBy(tool, input, undefined, joinFolder).flatMap(added => added.files ?? []).filter(file => !INTERNAL_URL.test(file)))];
+// The places a write call's changes name, as the call names them (relative ones against the session's folder); none for a shell call.
+export function writtenPlaces(call: GuardCall): { place: string; below: boolean }[] {
+	if ("shell" in call) return [];
+	const found = new Map<string, { place: string; below: boolean }>();
+	for (const added of addedBy(call, undefined, joinFolder)) for (const place of added.files ?? []) if (!INTERNAL_URL.test(place)) found.set(`${added.below ? 1 : 0}${place}`, { place, below: !!added.below });
+	return [...found.values()];
 }
 
 export interface RefGuardCall {
@@ -224,8 +200,7 @@ export interface RefGuardCall {
 	folder?: string;
 	// A folder the call names, set against another by the host's path rules (drive letters and UNC paths included); by default `/` rules.
 	resolve?: Resolve;
-	tool: string;
-	input: unknown;
+	call: GuardCall;
 	// The canonical path of a file or folder as the call wrote it, when it lies in the session's workspace; undefined outside it, and for a
 	// file inside a `.git` directory, which is not repository content. `role: "message"`: the path is where a git message is placed, so a `.git` one still counts.
 	locate(file: string, role?: "message"): Promise<string | undefined>;
@@ -251,7 +226,7 @@ function refsIn(body: string, projects: ReadonlySet<string>, shortIds: readonly 
 // The refs a call would add to repository content, in order of appearance; empty when it adds none. Files outside the workspace, files
 // inside a `.git` directory and internal URLs are not repository content.
 export async function offendingRefs(call: RefGuardCall): Promise<string[]> {
-	const adds = (await Promise.all(addedBy(call.tool, call.input, call.folder, call.resolve ?? joinFolder).map(async added => {
+	const adds = (await Promise.all(addedBy(call.call, call.folder, call.resolve ?? joinFolder).map(async added => {
 		// A message file that cannot be read adds nothing.
 		const fromFiles = await Promise.all((added.messageFiles ?? []).map(file => call.message(file).catch(() => "")));
 		return { ...added, text: [added.text, ...fromFiles].filter(Boolean).join("\n") };

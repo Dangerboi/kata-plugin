@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import fc from "fast-check";
 import { diffTodoList as diffList, listOf, type ListItem, type ListOp, type ListStatus } from "../../core/list-diff";
-import { diffNativeList, nativeTargets, type NativeItem, type NativeStatus, type NativeStep } from "../../core/native-mirror";
+import { diffNativeList, type NativeItem, type NativeStatus, type NativeStep } from "../../core/native-mirror";
 import type { PlanItem } from "../../core/plan-copies";
 import { proofMessage, proofProblem, type Task } from "../../core/model";
 
@@ -424,45 +424,6 @@ describe("diffNativeList", () => {
 		const plan = [task("t#1", "gone", "pending"), task("t#2", "done", "pending"), task("t#3", "next", "pending")];
 		const out = diffNativeList(plan, prevOf({ gone: "pending", done: "pending", next: "pending" }), [item("done", "completed"), item("next", "in_progress"), item("new", "pending")], led);
 		expect(steps(out)).toEqual(["rm:t#1", "flag:t#2", "append:new", "start:t#3"]);
-	});
-});
-
-describe("nativeTargets", () => {
-	const known = new Set(["Fix parser", "Write tests", "a, b", "x"]);
-
-	test("nothing names no target", () => {
-		expect(nativeTargets(known, undefined)).toEqual([]);
-		expect(nativeTargets(known, "")).toEqual([]);
-	});
-
-	test("a verbatim task name is one target even when it holds a delimiter", () => {
-		expect(nativeTargets(known, "a, b")).toEqual(["a, b"]);
-		expect(nativeTargets(known, "Fix parser")).toEqual(["Fix parser"]);
-	});
-
-	test("a delimiter splits when every part names a task", () => {
-		expect(nativeTargets(known, "Fix parser;Write tests")).toEqual(["Fix parser", "Write tests"]);
-		expect(nativeTargets(known, "Fix parser\nWrite tests")).toEqual(["Fix parser", "Write tests"]);
-		expect(nativeTargets(known, "Fix parser, Write tests")).toEqual(["Fix parser", "Write tests"]);
-	});
-
-	test("whitespace splits only when every part names a task", () => {
-		const words = new Set(["x", "y"]);
-		expect(nativeTargets(words, "x y")).toEqual(["x", "y"]);
-		expect(nativeTargets(words, "x z")).toEqual(["x z"]);
-	});
-
-	test("quotes around a part are stripped", () => {
-		expect(nativeTargets(known, `"Fix parser", 'Write tests'`)).toEqual(["Fix parser", "Write tests"]);
-		expect(nativeTargets(known, "`Fix parser`;Write tests")).toEqual(["Fix parser", "Write tests"]);
-	});
-
-	test("a string naming no task stays one target", () => {
-		expect(nativeTargets(known, "nothing here; or here")).toEqual(["nothing here; or here"]);
-	});
-
-	test("an array is split per entry", () => {
-		expect(nativeTargets(known, ["x", "Fix parser;Write tests"])).toEqual(["x", "Fix parser", "Write tests"]);
 	});
 });
 

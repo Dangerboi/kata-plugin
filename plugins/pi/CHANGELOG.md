@@ -4,6 +4,33 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 ## [Unreleased]
 
+### Added
+
+#### Todo
+
+- `/todo ref <issue>` and `/todo workspace <folder>` set the plan's parent or project, as they do in omp; the completions list them.
+
+#### Status
+
+- `/kata refresh` reloads the session's plan from Kata, as it does in dsh and Hermes; the usage line and the completions list it.
+
+### Changed
+
+#### Settings
+
+- A bare `kata` in the model's commands is no longer rewritten to the configured executable, as in the other hosts: the setting names the Kata the plugin itself runs.
+
+#### Plans
+
+- A stop reminder is given again after each prompt of yours, even when the model made no tool call since the last reminder; before, a prompt that left the model idle after a reminder got none.
+
+### Fixed
+
+#### Delegates
+
+- An issue a subagent of any host holds counts as held, so a plan task or ticket another host's subagent works is no longer offered to a delegate or closed over its head.
+- A command that runs pi behind `timeout` (`timeout 60 pi -p ...`) now counts as a child launch, so the child binds to the lead's plan as one started with `env` or `nohup` already did.
+
 ## [3.8.0] - 2026-12-11
 
 ### Added

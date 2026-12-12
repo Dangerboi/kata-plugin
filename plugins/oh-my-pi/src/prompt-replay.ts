@@ -1,6 +1,7 @@
 // What the model has been told of the inbox and the plan, and the system-prompt sections and hidden message that bring it up to date.
 
-import { PROMPT_TAGS, tagged, type KataCore, type PromptSections } from "../core/kata-core";
+import type { KataCore, PromptSections } from "../core/core-api";
+import { PROMPT_TAGS, tagged } from "../core/wording";
 
 export const PROMPT_MESSAGE = "kata-prompt";
 type Details = { inbox: string; plan: string };

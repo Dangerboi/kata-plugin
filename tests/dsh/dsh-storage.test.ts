@@ -112,7 +112,7 @@ test("two dsh processes that share a home keep each other's saved sessions", asy
 });
 
 test("live inbox resolves the option before the environment, defaulting on", () => {
-	expect(resolveSettings({}, {}).liveInbox).toBe(true);
-	expect(resolveSettings({}, { KATA_DSH_LIVE_INBOX: "off" }).liveInbox).toBe(false);
-	expect(resolveSettings({ liveInbox: true }, { KATA_DSH_LIVE_INBOX: "off" }).liveInbox).toBe(true);
+	expect(resolveSettings({}, {}).on("liveInbox")).toBe(true);
+	expect(resolveSettings({}, { KATA_DSH_LIVE_INBOX: "off" }).on("liveInbox")).toBe(false);
+	expect(resolveSettings({ liveInbox: true }, { KATA_DSH_LIVE_INBOX: "off" }).on("liveInbox")).toBe(true);
 });

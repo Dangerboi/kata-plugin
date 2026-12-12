@@ -41,7 +41,7 @@ jobs:
       - name: Isolate homes and configuration
         run: |
           isolated=$(mktemp -d /tmp/kata-compatibility.XXXXXX)
-          mkdir -p "$isolated"/{home,kata,config,data,cache,pi,omp}
+          mkdir -p "$isolated"/{home,kata,config,data,cache,pi}
           {
             echo "COMPATIBILITY_ROOT=$isolated"
             echo "HOME=$isolated/home"
@@ -50,7 +50,6 @@ jobs:
             echo "XDG_DATA_HOME=$isolated/data"
             echo "XDG_CACHE_HOME=$isolated/cache"
             echo "PI_CODING_AGENT_DIR=$isolated/pi"
-            echo "OMP_CONFIG_DIR=$isolated/omp"
             echo "KATA_TEST_EXECUTABLE=$isolated/bin/kata"
           } >> "$GITHUB_ENV"
 

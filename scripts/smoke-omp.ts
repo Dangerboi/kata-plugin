@@ -11,15 +11,16 @@
 // logins (prefer a subscription), so omp may update it as in any run. KATA_HOME is
 // a throwaway store either way; your live Kata store is never written.
 import { execFile } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync, type Dirent } from "node:fs";
+import { readdirSync, readFileSync, type Dirent } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { PROJECT, SCENARIOS, type Prompt, type Request, type ToolUse, type Scenario, type Session, type Store } from "./smoke-omp-scenarios";
-import { buffered, cleanEnv, defer, FOREIGN_AGENT_ENV, flag, kataProject, lastLines, onInterrupt, option, out, pickScenarios, report, reportChecks, runToEnd, scratchRoot, startChild, syntheticHome, teardown, verdict, waitFor, type Check } from "./smoke-lib";
-import { MODEL, PROVIDER } from "./smoke-provider";
+import { mkdirSync } from "node:fs";
+import { PROJECT, SCENARIOS, type Prompt, type ToolUse, type Scenario, type Session, type Store } from "./smoke-omp-scenarios";
+import { waitFor, type Check } from "./smoke-checks";
+import { attempt, buffered, cleanEnv, defer, FOREIGN_AGENT_ENV, flag, kataProject, lastLines, onInterrupt, option, ompArgs, out, pickScenarios, report, reportChecks, ROOT as root, runSmoke, runToEnd, sandbox, scratchRoot, startChild, writeOmpConfig } from "./smoke-lib";
+import { MODEL, PROVIDER, type Request } from "./smoke-provider";
 import { linesIn, SMOKE_ENV } from "./smoke-records";
 
-const root = path.resolve(import.meta.dirname, "..");
 const live = flag("--live");
 const liveModel = option("--model");
 if (live && !liveModel) { console.error("--live needs --model <provider/model> for a provider you are logged into (prefer a subscription)."); process.exit(2); }
@@ -31,10 +32,7 @@ for (const name of LONGEST_FIRST) if (!SCENARIOS.some(s => s.name === name)) thr
 const tmp = scratchRoot("omp-kata-smoke-");
 const base = cleanEnv(), isolatedBase = cleanEnv(FOREIGN_AGENT_ENV);
 
-// Runs omp as a long-lived RPC process and hands the scenario a Session. `restart` is the generic kill point: it waits until
-// the persisted session file (under the throwaway PI_CODING_AGENT_DIR) contains `saved`, SIGKILLs omp (no shutdown hook runs),
-// and starts a new process on that same session file with `--resume <file>`.
-async function drive(scenario: Scenario, args: string[], env: NodeJS.ProcessEnv, work: string, kata: Session["kata"], issues: Session["issues"]) {
+async function drive(scenario: Scenario, args: string[], env: NodeJS.ProcessEnv, work: string, store: Store, kata: Session["kata"]) {
 	let sequence = 0;
 	const output = { text: "" };
 	const waiting = new Map<string, { resolve(frame: any): void; reject(error: Error): void }>();
@@ -74,9 +72,7 @@ async function drive(scenario: Scenario, args: string[], env: NodeJS.ProcessEnv,
 		return done;
 	};
 	const session: Session = {
-		kata, issues,
-		requests: () => linesIn<Request>(env[SMOKE_ENV.record]),
-		tools: () => linesIn<ToolUse>(env[SMOKE_ENV.tools]),
+		...store, kata,
 		async fork() {
 			const frame = await send(`f${++sequence}`, { type: "fork" });
 			if (!frame.success || frame.data?.cancelled) throw new Error(`fork failed: ${JSON.stringify(frame)}`);
@@ -121,22 +117,20 @@ async function drive(scenario: Scenario, args: string[], env: NodeJS.ProcessEnv,
 async function run(scenario: Scenario) {
 	if (live && !scenario.livePrompt) { out(`\n# scenario ${scenario.name} skipped: scripted only`); return; }
 	out(`\n# scenario ${scenario.name}${live ? " (live)" : " (scripted)"}`);
-	const dir = path.join(tmp, scenario.name);
-	const work = path.join(dir, "repo"), agentDir = path.join(dir, "agent"), kataHome = path.join(dir, "kata"), ompConfig = path.join(dir, "omp-config.yml");
+	const box = sandbox(path.join(tmp, scenario.name), { env: scenario.isolated ? isolatedBase : base, isolatedHome: scenario.isolated, extra: { ...scenario.env, PI_NO_TITLE: "1" } });
+	const { dir, work, env } = box;
+	const agentDir = path.join(dir, "agent");
 	const records = path.join(dir, "requests.jsonl"), prompts = path.join(dir, "prompts.jsonl"), tools = path.join(dir, "tools.jsonl");
-	mkdirSync(work, { recursive: true }); mkdirSync(agentDir); mkdirSync(kataHome);
-	const env: NodeJS.ProcessEnv = { ...(scenario.isolated ? isolatedBase : base), ...scenario.env, ...(scenario.isolated ? syntheticHome(dir) : {}), KATA_HOME: kataHome, KATA_CLOSE_TRANSCRIPT_ENABLED: "true", PI_NO_TITLE: "1", [SMOKE_ENV.scenario]: scenario.name, [SMOKE_ENV.record]: records, [SMOKE_ENV.prompts]: prompts, [SMOKE_ENV.tools]: tools };
-	const project = kataProject(env, work, PROJECT);
+	mkdirSync(agentDir);
+	Object.assign(env, { [SMOKE_ENV.scenario]: scenario.name, [SMOKE_ENV.record]: records, [SMOKE_ENV.prompts]: prompts, [SMOKE_ENV.tools]: tools });
+	// omp keeps the real HOME (its config and logins) unless isolated, so a non-isolated run starts its daemon under a HOME of its own.
+	const project = kataProject(env, work, PROJECT, scenario.isolated ? undefined : path.join(dir, "kata-user-home"));
 	const store: Store = { requests: () => linesIn<Request>(records), prompts: () => linesIn<Prompt>(prompts), tools: () => linesIn<ToolUse>(tools), live, issues: project.issues };
 	try {
-		// omp keeps the real HOME (its config and logins), so the daemon starts first under a HOME without the search-by-meaning choice; isolated scenarios already have one.
-		if (!scenario.isolated) project.startDaemon(path.join(dir, "kata-user-home"));
 		project.init();
 		const vars = scenario.setup?.(project.create) ?? {};
 		env[SMOKE_ENV.vars] = JSON.stringify(vars);
-		// Scripted runs need no login, so omp gets a throwaway agent directory; live runs use yours (inherited PI_CODING_AGENT_DIR, else omp's default).
 		if (!live) env.PI_CODING_AGENT_DIR = agentDir;
-		// Async, so a slow `omp plugin` step does not freeze the timers of the scenarios running beside this one.
 		const omp = async (...args: string[]) => {
 			try {
 				return await new Promise<string>((resolve, reject) => {
@@ -154,37 +148,29 @@ async function run(scenario: Scenario) {
 				throw new Error(`omp ${args.join(" ")}: ${failed.stdout ?? ""} ${failed.stderr ?? ""} ${failed.message}`, { cause: error });
 			}
 		};
-		const installed = await scenario.install?.({ omp, root, work, dir, env });
+		const installed = await scenario.install?.({ omp, root, work, home: box.home, env });
 		const extension = installed?.extension ?? path.join(root, "plugins/oh-my-pi/src/kata.ts");
-		// The plugin mirrors and guards omp's native todo only while the `kata` backend is selected, so every run selects it; the scenario's own settings follow.
-		writeFileSync(ompConfig, `todo:\n  backend: kata\n${scenario.ompConfig ?? ""}`);
 		// The smoke extension also records each agent's system prompt, so it loads after the plugin in live runs too.
-		const args = ["--no-extensions", "--no-skills", "--no-rules", "--no-context-files", "--no-lsp", "--no-title", ...(scenario.persist ? [] : ["--no-session"]),
-			"-e", extension, "-e", path.join(root, "scripts/smoke-omp-provider.ts"), "--config", ompConfig];
-		args.push("--model", live ? liveModel! : `${PROVIDER}/${MODEL}`);
-		const { code, output, checks } = scenario.drive ? await drive(scenario, args, env, work, project.kata, project.issues)
+		const args = [...ompArgs([extension, path.join(root, "scripts/smoke-omp-provider.ts")], { config: writeOmpConfig(dir, scenario.ompConfig), session: scenario.persist }),
+			"--model", live ? liveModel! : `${PROVIDER}/${MODEL}`];
+		const { code, output, checks } = scenario.drive ? await drive(scenario, args, env, work, store, project.kata)
 			: { ...await runToEnd("omp", ["-p", "--wait-async", ...(flag("--verbose") ? ["--mode", "json"] : []), ...args, live ? scenario.livePrompt!(vars) : scenario.prompt!], { env, cwd: work, timeout: TIMEOUT_MS }), checks: [] };
 		report("omp exited cleanly", code === 0, `exit ${code}\n${lastLines(output)}`);
 		await reportChecks(() => installed?.checks ?? [], "plugin installation");
 		await reportChecks(() => checks, "drive the session");
 		await reportChecks(() => scenario.check?.(store, vars) ?? []);
-	} catch (error) {
-		report("scenario setup", false, String(error));
 	} finally {
 		project.stopDaemon();
 	}
 }
 
-// Scenarios share the checkout, and in a non-isolated run the real HOME that omp reads its config and logins from; each has its own directory,
-// KATA_HOME and daemon, omp process and records, so they run side by side. A scenario's output is held until every one before it has printed,
-// which keeps the log in scenario order. SMOKE_JOBS sets the pool size; --live runs one at a time, because they share the real agent directory and login.
+// --live runs one at a time because the runs share the real agent directory and login.
 const jobs = Math.max(1, Math.min(scenarios.length, Number(process.env.SMOKE_JOBS) || (live ? 1 : Math.min(os.availableParallelism(), 8))));
 const rank = (s: Scenario) => { const at = LONGEST_FIRST.indexOf(s.name); return at < 0 ? LONGEST_FIRST.length : at; };
 const queue = [...scenarios].sort((a, b) => rank(a) - rank(b) || scenarios.indexOf(a) - scenarios.indexOf(b));
 const finished = new Map<Scenario, string[]>();
 let printed = 0;
 const flush = () => { for (let lines = finished.get(scenarios[printed]); lines; lines = finished.get(scenarios[printed])) { for (const line of lines) console.log(line); printed++; } };
-// An interrupt prints what finished scenarios still hold, in scenario order, so a long run's results are not lost with it.
 onInterrupt(() => {
 	const held = scenarios.slice(printed).filter(s => finished.has(s));
 	if (!held.length) return;
@@ -194,14 +180,8 @@ onInterrupt(() => {
 const worker = async () => {
 	for (let scenario = queue.shift(); scenario; scenario = queue.shift()) {
 		const current = scenario;
-		// A scenario that throws is one failed check; the others run on.
-		finished.set(current, await buffered(async () => {
-			try { await run(current); }
-			catch (error) { report("scenario setup", false, String(error)); }
-		}));
+				finished.set(current, await buffered(() => attempt(() => run(current))));
 		flush();
 	}
 };
-try { await Promise.all(Array.from({ length: jobs }, worker)); }
-finally { teardown(); }
-process.exit(verdict());
+await runSmoke(async () => { await Promise.all(Array.from({ length: jobs }, worker)); });

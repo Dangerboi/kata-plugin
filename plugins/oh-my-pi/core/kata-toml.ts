@@ -21,13 +21,10 @@ export function projectOfToml(text: string): string | undefined {
 	return version && project.replace(GO_SPACE_EDGES, "") !== "" && /^[\p{L}\p{M}\p{N}\p{P}\p{S} ]*$/u.test(project) ? project : undefined;
 }
 
-// The text after the last `/` or `:` of an identity, or all of it when it has neither; not trimmed again.
 const lastSegment = (identity: string) => identity.slice(Math.max(identity.lastIndexOf("/"), identity.lastIndexOf(":")) + 1);
 
 const MULTILINE = Symbol("multi-line string");
 
-// The string a `[project]` key holds: undefined when the section has no such key, null when it has one that is not a TOML string,
-// MULTILINE when it opens a multi-line string.
 function tomlString(section: string, key: "name" | "identity"): string | null | undefined | typeof MULTILINE {
 	// Up to the line's end only: a raw U+2028 or U+2029 inside a string is a character of it, where `.` would stop.
 	const line = new RegExp(`^[ \\t]*${key}\\s*=([^\\r\\n]*)`, "m").exec(section);
@@ -47,7 +44,6 @@ export async function readKataToml(host: Pick<Platform, "path" | "readFile" | "r
 	return (await findKataToml(host, origin))?.text;
 }
 
-// The same, with the folder that holds it.
 export async function findKataToml(host: Pick<Platform, "path" | "readFile" | "realpath">, origin: string): Promise<{ folder: string; text: string } | undefined> {
 	const { path } = host;
 	let dir = origin;
@@ -60,11 +56,8 @@ export async function findKataToml(host: Pick<Platform, "path" | "readFile" | "r
 	}
 }
 
-// A path with a leading `~` pointing at the user's home folder, as the shell expands it; other paths unchanged.
 export const expandHome = (host: Pick<Platform, "path" | "home">, dir: string) => host.home && (dir === "~" || dir.startsWith("~/")) ? host.path.join(host.home, dir.slice(1)) : dir;
 
-// A delegate call's folder context: the projects named by the `.kata.toml` of each folder `command`'s Kata calls run in, and of the
-// binding's `workspace`, read ahead so `shell.delegate` can look one up synchronously.
 export async function delegateWhere(host: Pick<Platform, "path" | "readFile" | "realpath" | "home">, shell: { folders(command: string, cwd: string): string[][] }, command: string, cwd: string, workspace?: string): Promise<Where> {
 	const found = new Map<string, string | undefined>();
 	const dirOf = (parts: string[]) => host.path.resolve(...parts.map(part => expandHome(host, part)));
@@ -80,7 +73,7 @@ export async function delegateWhere(host: Pick<Platform, "path" | "readFile" | "
 }
 
 const TOML_ESCAPES: Record<string, string> = { b: "\b", t: "\t", n: "\n", f: "\f", r: "\r", e: "\x1b", '"': '"', "\\": "\\" };
-// The text of a TOML basic string: \xHH, \uXXXX, \UXXXXXXXX and the one-letter escapes; an escape TOML does not define leaves the text unreadable.
+// An escape TOML does not define leaves the text unreadable.
 function unescapeToml(text: string): string | undefined {
 	let bad = false;
 	const out = text.replace(/\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|(.))/gs, (_, x2, u4, u8, one) => {

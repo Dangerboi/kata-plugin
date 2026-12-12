@@ -175,7 +175,7 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 
 	// dsh's own tools as the capture shows their results.
 	function defaultBody(agentId: string, name: string): ToolBody {
-		if (name === (options.config?.todoTool ?? "todo_write")) return args => {
+		if (name === "todo_write") return args => {
 			const todos = args.todos.map((item: any) => ({ content: item.content.trim(), status: item.status }));
 			todoWrites.set(agentId, [...todoWrites.get(agentId) ?? [], todos]);
 			return { value: { todos }, text: `Updated todo list: ${todos.length} items.` };

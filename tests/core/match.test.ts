@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
-import { itemTicket, type Status, type Task } from "../../core/model";
+import { itemTicket, type Task } from "../../core/model";
+import { type Status } from "../../core/status";
 import { TODO_WORDING } from "../../core/wording";
 import { projectOfToml } from "../../core/kata-toml";
 import { citesIssue, qualifiedRefs } from "../../core/refs";
-import { namedTargets, namedTasks, Refusal, resolveSpawn, taskPosition, type Held } from "../../core/delegates";
+import { namedTargets, namedTasks, Refusal, resolveSpawn, taskPosition, type Held } from "../../core/spawn-match";
 
 const task = (ref: string, content: string, status: Status = "pending", extra: Partial<Task> = {}): Task => ({ ref, content, phase: "Tasks", status, ...extra });
 const NONE: ReadonlySet<string> = new Set();
@@ -386,10 +387,10 @@ test("a ref is in task position when marked, or when it prefixes the first line"
 test("a blocked item that the run's agent holds takes no child: the spawn is untracked and reports on it", () => {
   const held = (key: string): Held => new Map<string, string | undefined>([[key, "wf_1"]]);
   const plain = task("p#aaaa", "Triage the inbox", "blocked");
-  expect(resolveSpawn("Work p#aaaa", { tasks: [plain], parent: "p#par" }, held("p#aaaa"), P, "The task", TODO_WORDING, new Set(), "wf_1")).toEqual({ blocked: { ref: "p#aaaa" } });
-  expect(resolveSpawn("Work p#aaaa", { tasks: [{ ...plain, status: "pending" }], parent: "p#par" }, held("p#aaaa"), P, "The task", TODO_WORDING, new Set(), "wf_1")).toMatchObject({ childOf: "p#aaaa" });
+  expect(resolveSpawn("Work p#aaaa", { tasks: [plain], parent: "p#par" }, held("p#aaaa"), P, "The task", TODO_WORDING, new Set(), ref => ref === "p#aaaa")).toEqual({ blocked: { ref: "p#aaaa" } });
+  expect(resolveSpawn("Work p#aaaa", { tasks: [{ ...plain, status: "pending" }], parent: "p#par" }, held("p#aaaa"), P, "The task", TODO_WORDING, new Set(), ref => ref === "p#aaaa")).toMatchObject({ shares: "p#aaaa" });
   const item = task("item:fix", "p#bbbb: Fix the lexer", "blocked", { ticket: "p#bbbb" });
-  expect(resolveSpawn('Work "Fix the lexer"', { tasks: [item] }, held("p#bbbb"), P, "The task", TODO_WORDING, new Set(), "wf_1")).toEqual({ blocked: { ref: "p#bbbb" } });
+  expect(resolveSpawn('Work "Fix the lexer"', { tasks: [item] }, held("p#bbbb"), P, "The task", TODO_WORDING, new Set(), ref => ref === "p#bbbb")).toEqual({ blocked: { ref: "p#bbbb" } });
 });
 
 test("the refusal of a held item offers a Kata task line only where a delegate's line makes an item", () => {

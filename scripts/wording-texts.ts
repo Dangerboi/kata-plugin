@@ -1,57 +1,29 @@
 // The text the plugins send agents, built from each host's committed copy of the core (the files a release publishes) with fixed
 // fixtures. `measure-wording.ts` weighs it by a fixed session; `required-rules.ts` checks that the rules an agent needs are in it.
 
-import * as cc from "../plugins/claude-code/core/kata-core";
-import * as ccWording from "../plugins/claude-code/core/wording";
-import * as ccDelegate from "../plugins/claude-code/core/delegate-context";
-import * as pi from "../plugins/pi/core/kata-core";
-import * as piWording from "../plugins/pi/core/wording";
-import * as piDelegate from "../plugins/pi/core/delegate-context";
-import * as omp from "../plugins/oh-my-pi/core/kata-core";
-import * as ompWording from "../plugins/oh-my-pi/core/wording";
-import * as ompDelegate from "../plugins/oh-my-pi/core/delegate-context";
-import { planMessage } from "../plugins/oh-my-pi/src/prompt-replay";
-import * as oc from "../plugins/opencode/core/kata-core";
-import * as ocWording from "../plugins/opencode/core/wording";
-import * as ocDelegate from "../plugins/opencode/core/delegate-context";
-import { DESCRIPTION as OC_DESCRIPTION, SCHEMA as OC_SCHEMA } from "../plugins/opencode/src/todowrite";
-import { WORDING as OC_WORDING } from "../plugins/opencode/src/host-wording";
-import * as cx from "../plugins/codex/core/kata-core";
-import * as cxWording from "../plugins/codex/core/wording";
-import * as cxDelegate from "../plugins/codex/core/delegate-context";
-import { todoRules as CX_TODO_RULES, WORDING as CX_WORDING } from "../plugins/codex/src/codex-wording";
-import * as dshCore from "../plugins/dsh/core/kata-core";
-import * as dshWording from "../plugins/dsh/core/wording";
-import * as dshDelegate from "../plugins/dsh/core/delegate-context";
-import { WORDING as DSH_WORDING, todoRules as dshTodoRules } from "../plugins/dsh/src/dsh-wording";
-import * as agy from "../plugins/antigravity/core/kata-core";
-import * as agyCoreWording from "../plugins/antigravity/core/wording";
-import * as agyDelegate from "../plugins/antigravity/core/delegate-context";
-import { todoRules as AGY_TODO_RULES, WORDING as AGY_WORDING } from "../plugins/antigravity/src/agy-wording";
-import * as hermes from "../plugins/hermes/core/kata-core";
-import * as hermesCoreWording from "../plugins/hermes/core/wording";
-import * as hermesDelegate from "../plugins/hermes/core/delegate-context";
-import { todoRules as HERMES_TODO_RULES, WORDING as HERMES_WORDING } from "../plugins/hermes/src/hermes-wording";
-import type { Plan, Status, Task } from "../core/model";
+import type { HostId } from "../core/settings";
+import type { Plan, Task } from "../core/model";
+import type { Status } from "../core/status";
+import { HOST_IDS, PLUGINS } from "./plugins";
 
-export const HOSTS = ["claude-code", "pi", "omp", "opencode", "codex", "dsh", "antigravity", "hermes"] as const;
-export type Host = typeof HOSTS[number];
+export type Host = HostId;
+export const HOSTS = HOST_IDS;
 
-const copies = {
-	"claude-code": { core: cc, wording: ccWording, delegate: ccDelegate },
-	pi: { core: pi, wording: piWording, delegate: piDelegate },
-	omp: { core: omp, wording: ompWording, delegate: ompDelegate },
-	opencode: { core: oc, wording: ocWording, delegate: ocDelegate },
-	codex: { core: cx, wording: cxWording, delegate: cxDelegate },
-	dsh: { core: dshCore, wording: dshWording, delegate: dshDelegate },
-	antigravity: { core: agy, wording: agyCoreWording, delegate: agyDelegate },
-	hermes: { core: hermes, wording: hermesCoreWording, delegate: hermesDelegate },
-};
+const load = <T>(host: Host, file: string): Promise<T> => import(`../plugins/${PLUGINS[host].folder}/${file}`);
+type Copy = { tool: typeof import("../core/todo-tool"); wording: typeof import("../core/wording"); delegate: typeof import("../core/delegate-context") };
+const copies = Object.fromEntries(await Promise.all(HOSTS.map(async host => [host, {
+	tool: await load(host, "core/todo-tool"), wording: await load(host, "core/wording"), delegate: await load(host, "core/delegate-context"),
+}]))) as Record<Host, Copy>;
+const { planMessage } = await load<typeof import("../plugins/oh-my-pi/src/prompt-replay")>("omp", "src/prompt-replay");
+const { DESCRIPTION: OC_DESCRIPTION, SCHEMA: OC_SCHEMA } = await load<typeof import("../plugins/opencode/src/todowrite")>("opencode", "src/todowrite");
+const { WORDING: OC_WORDING } = await load<typeof import("../plugins/opencode/src/host-wording")>("opencode", "src/host-wording");
+const { WORDING: CX_WORDING } = await load<typeof import("../plugins/codex/src/host-wording")>("codex", "src/host-wording");
+const { WORDING: DSH_WORDING } = await load<typeof import("../plugins/dsh/src/host-wording")>("dsh", "src/host-wording");
+const { WORDING: AGY_WORDING } = await load<typeof import("../plugins/antigravity/src/host-wording")>("antigravity", "src/host-wording");
+const { WORDING: HERMES_WORDING } = await load<typeof import("../plugins/hermes/src/host-wording")>("hermes", "src/host-wording");
 
-// The tool wording each host's plan text is rendered with.
 const toolWording = (host: Host) => host === "omp" ? copies.omp.wording.NATIVE_WORDING : host === "opencode" ? OC_WORDING : host === "codex" ? CX_WORDING : host === "dsh" ? DSH_WORDING : host === "antigravity" ? AGY_WORDING : host === "hermes" ? HERMES_WORDING : copies[host].wording.TODO_WORDING;
 
-// The fixed plan: 5 items in two phases, one a ticket item and one left to a delegate.
 const PROJECT = "demo";
 const ref = (id: string) => `${PROJECT}#${id}`;
 export const PARENT = ref("k3x9");
@@ -65,7 +37,6 @@ const ITEMS: Omit<Task, "status">[] = [
 	{ ref: ref("p1q2"), phase: "Fix", content: "Update the changelog" },
 ];
 
-// The plan with each item's status; a blocked item gets `blocker`.
 export function plan(statuses: Status[], blocker?: string): Plan {
 	return {
 		parent: PARENT,
@@ -74,41 +45,37 @@ export function plan(statuses: Status[], blocker?: string): Plan {
 	};
 }
 
-const delegation = (host: Host) => (t: Task) => t.delegated && t.status !== "completed" && t.status !== "abandoned" ? copies[host].core.delegatedMark(DELEGATES[0]) : "";
+const delegation = (host: Host) => (t: Task) => t.delegated && t.status !== "completed" && t.status !== "abandoned" ? copies[host].wording.delegatedMark(DELEGATES[0]) : "";
 
-// A todo result: the plan as the call left it.
-// The core's advice for the host's own todo tool: the todo tool's words, with the host's over them.
 const adviceOf = (host: Host) => ({ ...copies[host].wording.TODO_ADVICE, ...toolWording(host).advice });
 
-export const todoResult = (host: Exclude<Host, "antigravity" | "hermes">, p: Plan) => copies[host].core.render(p, toolWording(host), delegation(host));
+export const todoResult = (host: Exclude<Host, "antigravity" | "hermes">, p: Plan) => copies[host].wording.render(p, toolWording(host), delegation(host));
 
 // The plan section a prompt carries after a compaction; omp sends its plan as a hidden message.
 export const planSection = (host: Host, p: Plan) =>
-	host === "omp" ? planMessage(copies.omp.core.nativePlanText(p, toolWording(host), delegation(host))) : host === "codex" || host === "antigravity" || host === "hermes" ? copies[host].core.nativePlanText(p, toolWording(host), delegation(host)) : copies[host].core.todoSectionText(p, toolWording(host), delegation(host));
+	host === "omp" ? planMessage(copies.omp.wording.nativePlanText(p, toolWording(host), delegation(host))) : host === "codex" || host === "antigravity" || host === "hermes" ? copies[host].wording.nativePlanText(p, toolWording(host), delegation(host)) : copies[host].wording.todoSectionText(p, toolWording(host), delegation(host));
 
 // The end-of-turn reminder: plain on Claude Code (its transcript escapes markup), tagged on pi.
-export const reminder = (host: "claude-code" | "pi" | "codex" | "dsh" | "antigravity" | "hermes", p: Plan, count: number) =>
-	copies[host].core.reminderText(p.parent, count, p.tasks.filter(t => (t.status === "pending" || t.status === "in_progress") && !t.delegated), host === "claude-code", adviceOf(host));
+export const reminder = (host: "claude" | "pi" | "codex" | "dsh" | "antigravity" | "hermes", p: Plan, count: number) =>
+	copies[host].wording.reminderText(p.parent, count, p.tasks.filter(t => (t.status === "pending" || t.status === "in_progress") && !t.delegated), host === "claude", adviceOf(host));
 
 // The todo tool's description and schema, as the host lists the tool. omp lists its own tool and carries the rules in its prompt instead.
 // dsh's `todo_write` is dsh's own: the plugin adds no tool, only the rules its system-prompt section carries (`dshRules`).
 export function toolText(host: Exclude<Host, "omp" | "codex" | "dsh" | "antigravity" | "hermes">): string {
 	if (host === "opencode") return `${OC_DESCRIPTION}\n${JSON.stringify(OC_SCHEMA)}`;
-	return `${copies[host].wording.DESCRIPTION}\n${JSON.stringify(copies[host].core.TODO_SCHEMA)}`;
+	return `${copies[host].wording.DESCRIPTION}\n${JSON.stringify(copies[host].tool.TODO_SCHEMA)}`;
 }
 
-export const ompRules = (lead: boolean) => copies.omp.wording.nativeTodoRules(lead);
-export const codexRules = (lead: boolean) => CX_TODO_RULES(lead);
-export const dshRules = (lead: boolean) => dshTodoRules(lead);
-export const antigravityRules = () => AGY_TODO_RULES();
-export const hermesRules = () => HERMES_TODO_RULES();
+export const ompRules = (lead: boolean) => toolWording("omp").todoRules(lead);
+export const codexRules = (lead: boolean) => CX_WORDING.todoRules(lead);
+export const dshRules = (lead: boolean) => DSH_WORDING.todoRules(lead);
+export const antigravityRules = () => AGY_WORDING.todoRules(true);
+export const hermesRules = () => HERMES_WORDING.todoRules(true);
 
-// A bound delegate's context, and an untracked delegate's.
 export const binding = (host: Host, name: string) =>
 	copies[host].delegate.delegateContext("kata", name, ITEMS[2].ref, `${name.toLowerCase()}-teammate`, { parent: PARENT, workspace: "/home/user/project" });
 export const untracked = (host: Host, name: string, parent?: string) => copies[host].delegate.untrackedDelegateContext(name, parent ? { parent } : {});
 
-// The `Kata:` lines a session meets: each delegate's finding, and every other kind once.
 export function notices(host: Host): string[] {
 	const w = copies[host].wording;
 	const line = (n: Parameters<typeof w.todoNoticeLine>[0]) => w.todoNoticeLine(n, adviceOf(host));
@@ -133,9 +100,8 @@ export function notices(host: Host): string[] {
 		line({ kind: "delegate-failed", name: DELEGATES[2], reason: "the model refused the task" }),
 		line({ kind: "untracked", name: DELEGATES[2], title: ITEMS[4].content, ref: ITEMS[4].ref, now: true }),
 		// The lead's line for a spawn that marks the plan parent: one wording for every host, so it is measured once.
-		...(host === "claude-code" ? [
+		...(host === "claude" ? [
 			line({ kind: "untracked", name: DELEGATES[2], parent: { ref: PARENT, auto: true } }),
-			line({ kind: "untracked", name: DELEGATES[2], run: "wf_1", parent: { ref: PARENT, auto: false, item: true } }),
 		] : []),
 		line({ kind: "claim", ref: ref("z9y8"), parent: PARENT, why: "kept" }),
 		w.lookalikeLine({ ref: ITEMS[4].ref, content: ITEMS[4].content }, [{ ref: ref("x7w6"), title: "Changelog for the retry fix" }]),
@@ -144,11 +110,10 @@ export function notices(host: Host): string[] {
 	];
 }
 
-// The texts that must carry the rules an agent needs, by name.
 export function ruleTexts(): Record<string, string> {
 	const p = plan(["completed", "in_progress", "in_progress", "pending", "pending"]);
 	return {
-		"todo (claude-code)": toolText("claude-code"),
+		"todo (claude)": toolText("claude"),
 		"todo (pi)": toolText("pi"),
 		"todowrite (opencode)": toolText("opencode"),
 		"omp lead rules": ompRules(true),
@@ -161,7 +126,7 @@ export function ruleTexts(): Record<string, string> {
 		...Object.fromEntries(HOSTS.map(host => [`binding (${host})`, binding(host, DELEGATES[0])])),
 		...Object.fromEntries(HOSTS.map(host => [`untracked (${host})`, untracked(host, DELEGATES[2])])),
 		...Object.fromEntries(HOSTS.map(host => [`untracked parent (${host})`, untracked(host, DELEGATES[2], PARENT)])),
-		"reminder (claude-code)": reminder("claude-code", p, 1),
+		"reminder (claude)": reminder("claude", p, 1),
 		"reminder (pi)": reminder("pi", p, 1),
 		"reminder (dsh)": reminder("dsh", p, 1),
 		"reminder (codex)": reminder("codex", p, 1),

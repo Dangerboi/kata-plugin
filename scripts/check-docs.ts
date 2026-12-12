@@ -3,7 +3,8 @@
 
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { defaultOf, settingsOf, varsOf, type HostId, type Setting } from "../core/platform";
+import { defaultOf, settingsOf, varsOf, type HostId, type Setting } from "../core/settings";
+import { HOST_IDS, PLUGINS } from "./plugins";
 
 const PAGE_KEYS = ["type", "title", "description", "generated"];
 const FOLDER_TYPES: Record<string, string> = {
@@ -27,7 +28,6 @@ function needsFrontmatter(path: string): boolean {
 	return basename(path) === "SKILL.md" || !skillDirs.some((dir) => path.startsWith(dir));
 }
 
-// Returns the raw frontmatter and the body after it, or undefined when the file does not open with one.
 function split(text: string): { raw: string; body: string } | undefined {
 	if (!text.startsWith("---\n")) return undefined;
 	const end = text.indexOf("\n---\n", 3);
@@ -99,9 +99,8 @@ for (const path of files.filter(needsFrontmatter)) {
 	for (const problem of problems) failures.push(`${path}: ${problem}`);
 }
 
-// The settings tables of the host reference pages are the registry (core/platform.ts `SETTINGS`) written out: one row per setting the
+// The settings tables of the host reference pages are the registry (core/settings.ts `SETTINGS`) written out: one row per setting the
 // host reads, with the same default, variables and order; only the Effect column is free text. A page that drifts fails here.
-const SETTINGS_PAGES: Record<string, string> = { claude: "claude-code", omp: "oh-my-pi", opencode: "opencode", pi: "pi", dsh: "dsh", codex: "codex", hermes: "hermes" };
 const SETTINGS_HEADER = "| Setting | Scope | Default | Variable | Order | Effect |";
 
 function settingCells(setting: Setting, host: HostId): string[] {
@@ -119,8 +118,8 @@ function settingCells(setting: Setting, host: HostId): string[] {
 	];
 }
 
-function checkSettingsPage(host: HostId, page: string, failures: string[]): void {
-	const path = `docs/reference/${page}.md`;
+function checkSettingsPage(host: HostId, failures: string[]): void {
+	const path = `docs/reference/${PLUGINS[host].folder}.md`;
 	const lines = readFileSync(path, "utf8").split("\n");
 	const start = lines.indexOf("## Settings");
 	if (start < 0) return void failures.push(`${path}: no "## Settings" section`);
@@ -144,10 +143,10 @@ function checkSettingsPage(host: HostId, page: string, failures: string[]): void
 	}
 	for (const row of rows) if (!wanted.some(({ cells }) => named(cells) === named(row))) failures.push(`${path}: Settings table has a row the registry does not: ${named(row)}`);
 }
-for (const [host, page] of Object.entries(SETTINGS_PAGES)) checkSettingsPage(host as HostId, page, failures);
+for (const host of HOST_IDS) checkSettingsPage(host, failures);
 if (failures.length) {
 	for (const failure of failures) console.error(failure);
 	console.error('docs/development.md ("Docs and skills") gives the rule.');
 	process.exit(1);
 }
-console.log(`${checked} Markdown pages carry their frontmatter; the ${Object.keys(SETTINGS_PAGES).length} Settings tables match the registry.`);
+console.log(`${checked} Markdown pages carry their frontmatter; the ${HOST_IDS.length} Settings tables match the registry.`);

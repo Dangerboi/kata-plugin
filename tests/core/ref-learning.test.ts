@@ -5,21 +5,22 @@ import { createKataCore } from '../../core/kata-core';
 import { nodePlatform } from '../../core/node-host';
 import { eventually, memoryDelegateStore, until } from '../support/kata-fixture';
 import { assertIsolated } from '../support/isolation';
+import { testSettings } from '../support/core-settings';
 assertIsolated();
 function setup(isMain: (ctx: any) => boolean = () => true, home?: string) {
  const cwd = mkdtempSync(path.join(process.env.KATA_TEST_ROOT!, 'learn-'));
  writeFileSync(path.join(cwd, '.kata.toml'), 'version = 1\n[project]\nname = "demo"\n');
  const kataCalls: { args: string[]; cwd: string }[] = [];
- const core = createKataCore({ platform: home ? { ...nodePlatform, home } : nodePlatform, isMain, appendEntry() {}, delegateStore: memoryDelegateStore(), exec: async (_file, args, opts) => { kataCalls.push({ args, cwd: opts.cwd }); return { code: 1, stdout: '', stderr: 'offline' }; } }, { namespace: 'test', executable: 'kata', executableVars: [] });
+ const core = createKataCore({ platform: home ? { ...nodePlatform, home } : nodePlatform, isMain, appendEntry() {}, delegateStore: memoryDelegateStore(), exec: async (_file, args, opts) => { kataCalls.push({ args, cwd: opts.cwd }); return { code: 1, stdout: '', stderr: 'offline' }; } }, { settings: testSettings() });
  const ctx = { cwd };
- const call = (command: string) => core.tools.refGuard(ctx, { tool: 'bash', input: { command } });
+ const call = (command: string) => core.tools.refGuard(ctx, { shell: { command } });
  const result = (command: string, content: string) => core.tools.result(ctx, { toolName: 'bash', input: { command }, content } as any);
  return { cwd, core, ctx, kataCalls, call, result, commit: (text: string) => call(`git commit -m "${text}"`) };
 }
 
 test('delegate calls do not teach the lead', async () => {
  const h = setup(ctx => ctx.agent?.kind !== 'sub');
- await h.core.tools.refGuard({ cwd: h.cwd, agent: { kind: 'sub' } }, { tool: 'bash', input: { command: 'kata comment e7x2' } });
+ await h.core.tools.refGuard({ cwd: h.cwd, agent: { kind: 'sub' } }, { shell: { command: 'kata comment e7x2' } });
  expect(await h.commit('e7x2')).toBeUndefined();
 });
 
@@ -30,8 +31,8 @@ test('symlinked plan workspace supplies project to a canonical invocation', asyn
   if (args.includes('version')) return { code: 0, stdout: JSON.stringify({ kata_api_version: 1, version: '1.0.0' }), stderr: '' };
   if (args.includes('projects')) return { code: 0, stdout: JSON.stringify({ projects: [{ id: 1, name: 'demo' }] }), stderr: '' };
   return { code: 0, stdout: JSON.stringify({ issue: { short_id: 'q7x2', project_id: 1, status: 'open', metadata: {} }, children: [] }), stderr: '' };
- } }, { namespace: 'test', executable: 'kata', executableVars: [] });
- const ctx = { cwd: link, sessionManager: { getSessionId: () => 'symlink', getBranch: () => [{ type: 'custom', customType: 'io.kata.test.parent', data: { parent: 'demo#q7x2', workspace: link, sessionId: 'symlink', auto: false } }] } };
+ } }, { settings: testSettings() });
+ const ctx = { cwd: link, sessionManager: { getSessionId: () => 'symlink', getBranch: () => [{ type: 'custom', customType: 'io.kata.omp.parent', data: { parent: 'demo#q7x2', workspace: link, sessionId: 'symlink', auto: false } }] } };
  const started = await core.session.start(ctx, { wait: 10000 });
  expect(started?.parent).toBe('demo#q7x2');
  await core.tools.result({ ...ctx, cwd: actual }, { toolName: 'bash', input: { command: 'kata next --agent' }, content: 'OK next z7x2' });
@@ -166,7 +167,7 @@ test('a name under another table is not the project', async () => {
 test('a nested git root stops the workspace file search', async () => {
  const h = setup();
  const nested = path.join(h.cwd, 'nested'); mkdirSync(nested); mkdirSync(path.join(nested, '.git'));
- const nestedGuard = (command: string) => h.core.tools.refGuard({ cwd: nested }, { tool: 'bash', input: { command } });
+ const nestedGuard = (command: string) => h.core.tools.refGuard({ cwd: nested }, { shell: { command } });
  await nestedGuard('kata comment b7x2');
  expect(await nestedGuard('git commit -m "demo#r7x2"')).toBeUndefined();
 });
@@ -186,11 +187,11 @@ test('a qualified claim from a folder the text does not show stays in the status
 test('a write inside a .git directory is not repository content', async () => {
  const h = setup(); mkdirSync(path.join(h.cwd, '.git')); mkdirSync(path.join(h.cwd, 'src')); mkdirSync(path.join(h.cwd, 'sub/.git'), { recursive: true });
  await h.call('kata comment q7x2');
- const write = (file: string) => h.core.tools.refGuard(h.ctx, { tool: 'write', input: { path: path.join(h.cwd, file), content: 'see q7x2' } });
+ const write = (file: string) => h.core.tools.refGuard(h.ctx, { changes: [{ file: path.join(h.cwd, file), text: 'see q7x2' }] });
  expect(await write('.git/x.md')).toBeUndefined();
  expect(await write('sub/.git/x.md')).toBeUndefined();
  expect(await write('src/x.md')).toContain('q7x2');
- expect(await h.core.tools.refGuard(h.ctx, { tool: 'edit', input: { path: path.join(h.cwd, '.git/x.md'), oldText: 'a', newText: 'see q7x2' } })).toBeUndefined();
+ expect(await h.core.tools.refGuard(h.ctx, { changes: [{ file: path.join(h.cwd, '.git/x.md'), old: 'a', text: 'see q7x2' }] })).toBeUndefined();
 });
 
 test('a git message is refused when its command runs inside a .git directory', async () => {
@@ -207,9 +208,9 @@ test('a git message written as an ANSI-C string is checked by its decoded text',
 
 test('a .git directory is measured from the deepest workspace root holding the file', async () => {
  const h = setup(), deep = path.join(h.cwd, '.git', 'work'); mkdirSync(path.join(deep, 'src'), { recursive: true });
- const core = createKataCore({ platform: { ...nodePlatform, cwd: () => deep }, isMain: () => true, appendEntry() {}, delegateStore: memoryDelegateStore(), exec: async () => ({ code: 1, stdout: '', stderr: 'offline' }) }, { namespace: 'test', executable: 'kata', executableVars: [] });
- await core.tools.refGuard(h.ctx, { tool: 'bash', input: { command: 'kata comment q7x2' } });
- expect(await core.tools.refGuard(h.ctx, { tool: 'write', input: { path: path.join(deep, 'src/x.md'), content: 'see q7x2' } })).toContain('q7x2');
+ const core = createKataCore({ platform: { ...nodePlatform, cwd: () => deep }, isMain: () => true, appendEntry() {}, delegateStore: memoryDelegateStore(), exec: async () => ({ code: 1, stdout: '', stderr: 'offline' }) }, { settings: testSettings() });
+ await core.tools.refGuard(h.ctx, { shell: { command: 'kata comment q7x2' } });
+ expect(await core.tools.refGuard(h.ctx, { changes: [{ file: path.join(deep, 'src/x.md'), text: 'see q7x2' }] })).toContain('q7x2');
 });
 
 test('a commit message is checked past a redirection and a dollar-dollar word', async () => {

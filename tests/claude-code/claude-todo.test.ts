@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { savedSnapshot } from "../../core/kata-core";
+import { savedSnapshot } from "../../core/saved-state";
 import { claudeKata, entering, PROJECT, type ClaudeHost } from "./claude-fixture";
 import { runtime } from "../../plugins/claude-code/src/lead";
 import { assignmentOf, attachmentIdOf, docbankLink, EVIDENCE, eventually, fakeAgentsview, holdKata, holdNext, MESSAGE, shortened, unique } from "../support/kata-fixture";
@@ -431,7 +431,7 @@ test("an unknown op is refused with the ops there are and changes nothing", asyn
 	const before = (await h.todo({ op: "view" })).result;
 	const bad = await h.todo({ op: "bogus" });
 	expect(bad.isError).toBe(true);
-	expect(bad.result).toMatch(/needs op.*init/);
+	expect(bad.result).toMatch(/op must be one of init, start, done/);
 	expect((await h.todo({ op: "view" })).result).toBe(before);
 });
 
@@ -1840,19 +1840,19 @@ test("a todo call that works again clears the unavailable mark, and a refusal of
 	await h.start();
 	h.thread.push(refusal("WebFetch"));
 	await h.turnComplete();
-	expect(runtime()!.todoGone).toBe(false);
+	expect(runtime()!.todoGone.refused).toBe(false);
 	expect(h.toasts).toEqual([]);
 	h.thread.push(refusal("todo"));
 	await h.turnComplete();
-	expect(runtime()!.todoGone).toBe(true);
+	expect(runtime()!.todoGone.refused).toBe(true);
 	expect((await h.todo({ op: "init", items: ["Back again"] })).isError).toBeUndefined();
-	expect(runtime()!.todoGone).toBe(false);
+	expect(runtime()!.todoGone.refused).toBe(false);
 	// The refusal still in the last rows is the old one: it does not mark again.
 	await h.turnComplete();
-	expect(runtime()!.todoGone).toBe(false);
+	expect(runtime()!.todoGone.refused).toBe(false);
 	h.thread.push(refusal("todo"));
 	await h.turnComplete();
-	expect(runtime()!.todoGone).toBe(true);
+	expect(runtime()!.todoGone.refused).toBe(true);
 });
 
 test("a refused todo call followed by one that worked in the same turn does not mark todo unavailable", async () => {
@@ -1862,7 +1862,7 @@ test("a refused todo call followed by one that worked in the same turn does not 
 	h.thread.push({ role: "assistant", text: "", uuid: "a-ok", toolUses: [{ tool_use_id: "toolu_2", tool: "todo", input: {}, text: "ok" }] });
 	h.thread.push({ role: "user", text: "", toolUses: [], uuid: "u-ok", toolResults: [{ tool_use_id: "toolu_2", text: "ok" }] });
 	await h.turnComplete();
-	expect(runtime()!.todoGone).toBe(false);
+	expect(runtime()!.todoGone.refused).toBe(false);
 	expect(h.toasts).toEqual([]);
 	expect(((await h.prompt()).context ?? []).join("\n")).not.toContain("kata CLI instead");
 });
@@ -1878,7 +1878,7 @@ test("a refused todo call followed by many other rows in the same turn is still 
 	h.thread.push(refusal("todo"));
 	h.thread.push(...bashRows(5));
 	await h.turnComplete();
-	expect(runtime()!.todoGone).toBe(true);
+	expect(runtime()!.todoGone.refused).toBe(true);
 	expect(h.toasts).toHaveLength(1);
 	h.thread.push(...bashRows(5));
 	await h.turnComplete();
@@ -1890,10 +1890,10 @@ test("a todo call the core answered with an error still clears the unavailable m
 	await h.start();
 	h.thread.push(refusal("todo"));
 	await h.turnComplete();
-	expect(runtime()!.todoGone).toBe(true);
+	expect(runtime()!.todoGone.refused).toBe(true);
 	const out = await h.todo({ op: "done", task: "No such task anywhere" });
 	expect(out.isError).toBe(true);
-	expect(runtime()!.todoGone).toBe(false);
+	expect(runtime()!.todoGone.refused).toBe(false);
 });
 
 test("a new session (/clear, /resume) starts with todo available and its model is not hinted", async () => {
@@ -1901,10 +1901,10 @@ test("a new session (/clear, /resume) starts with todo available and its model i
 	await h.start();
 	h.thread.push(refusal("todo"));
 	await h.turnComplete();
-	expect(runtime()!.todoGone).toBe(true);
+	expect(runtime()!.todoGone.refused).toBe(true);
 	h.state.session = crypto.randomUUID();
 	await h.todo({ op: "init", items: ["Fresh session plan"] });
-	expect(runtime()!.todoGone).toBe(false);
+	expect(runtime()!.todoGone.refused).toBe(false);
 	expect(((await h.prompt()).context ?? []).join("\n")).not.toContain("kata CLI instead");
 });
 
@@ -1915,9 +1915,9 @@ test("a refusal found in the first turn after a session swap stays marked when t
 	await h.prompt();
 	h.thread.push(refusal("todo"));
 	await h.turnComplete();
-	expect(runtime()!.todoGone).toBe(true);
+	expect(runtime()!.todoGone.refused).toBe(true);
 	const first = await h.prompt();
-	expect(runtime()!.todoGone).toBe(true);
+	expect(runtime()!.todoGone.refused).toBe(true);
 	expect((first.context ?? []).join("\n")).toContain("Finish the plan with the kata CLI");
 });
 
@@ -1931,7 +1931,7 @@ test("a refused todo call followed by a todo call that errored in the core in th
 	await h.start();
 	h.thread.push(refusal("todo"), ...erroredTodo("toolu_e1"));
 	await h.turnComplete();
-	expect(runtime()!.todoGone).toBe(false);
+	expect(runtime()!.todoGone.refused).toBe(false);
 	expect(h.toasts).toEqual([]);
 });
 
@@ -1940,7 +1940,7 @@ test("a todo call that threw in the hook clears the unavailable mark", async () 
 	await h.start();
 	h.thread.push(refusal("todo"));
 	await h.turnComplete();
-	expect(runtime()!.todoGone).toBe(true);
+	expect(runtime()!.todoGone.refused).toBe(true);
 	const rt = runtime()!;
 	const apply = rt.core.todo.apply;
 	rt.core.todo.apply = async () => {
@@ -1951,7 +1951,7 @@ test("a todo call that threw in the hook clears the unavailable mark", async () 
 	} finally {
 		rt.core.todo.apply = apply;
 	}
-	expect(rt.todoGone).toBe(false);
+	expect(rt.todoGone.refused).toBe(false);
 });
 
 test("a cursor row compaction removed does not bring back a refusal a todo call already cleared", async () => {
@@ -1959,9 +1959,9 @@ test("a cursor row compaction removed does not bring back a refusal a todo call 
 	await h.start();
 	h.thread.push(refusal("todo", "row-old"));
 	await h.turnComplete();
-	expect(runtime()!.todoGone).toBe(true);
+	expect(runtime()!.todoGone.refused).toBe(true);
 	await h.todo({ op: "init", items: ["Cleared after the refusal"] });
-	expect(runtime()!.todoGone).toBe(false);
+	expect(runtime()!.todoGone.refused).toBe(false);
 	// Compaction rewrote the transcript: the cursor row is gone, the refusal stays with the clearing call's result row after it.
 	h.thread.splice(0, h.thread.length,
 		refusal("todo", "row-old-2"),
@@ -1969,10 +1969,10 @@ test("a cursor row compaction removed does not bring back a refusal a todo call 
 		{ role: "user", text: "", toolUses: [], uuid: "u-clear", toolResults: [{ tool_use_id: "toolu_c", text: "ok" }] },
 		...bashRows(1));
 	await h.turnComplete();
-	expect(runtime()!.todoGone).toBe(false);
+	expect(runtime()!.todoGone.refused).toBe(false);
 	h.thread.push(refusal("todo"));
 	await h.turnComplete();
-	expect(runtime()!.todoGone).toBe(true);
+	expect(runtime()!.todoGone.refused).toBe(true);
 });
 
 test("a refusal written after a compaction removed the cursor row is found", async () => {
@@ -1982,7 +1982,7 @@ test("a refusal written after a compaction removed the cursor row is found", asy
 	await h.turnComplete();
 	h.thread.splice(0, h.thread.length, ...bashRows(3), refusal("todo"));
 	await h.turnComplete();
-	expect(runtime()!.todoGone).toBe(true);
+	expect(runtime()!.todoGone.refused).toBe(true);
 });
 
 test("a todo call that works while the turn end reads does not let the older refusal mark again", async () => {
@@ -2007,7 +2007,7 @@ test("a todo call that works while the turn end reads does not let the older ref
 	expect((await h.todo({ op: "init", items: ["During the scan"] })).isError).toBeUndefined();
 	release();
 	await ended;
-	expect(runtime()!.todoGone).toBe(false);
+	expect(runtime()!.todoGone.refused).toBe(false);
 	expect(h.toasts).toEqual([]);
 });
 
@@ -2019,7 +2019,7 @@ test("a compaction that drops the cursor row after a resume does not bring back 
 	await h.prompt();
 	h.thread.splice(0, h.thread.length, old);
 	await h.turnComplete();
-	expect(runtime()!.todoGone).toBe(false);
+	expect(runtime()!.todoGone.refused).toBe(false);
 	expect(h.toasts).toEqual([]);
 });
 
@@ -2029,11 +2029,11 @@ test("a refusal an earlier process wrote is not found after a resume attaches th
 	await h.start();
 	await h.prompt();
 	await h.turnComplete();
-	expect(runtime()!.todoGone).toBe(false);
+	expect(runtime()!.todoGone.refused).toBe(false);
 	expect(h.toasts).toEqual([]);
 	h.thread.push(refusal("todo"));
 	await h.turnComplete();
-	expect(runtime()!.todoGone).toBe(true);
+	expect(runtime()!.todoGone.refused).toBe(true);
 });
 
 test("a /clear while a turn end reads the rows does not mark the new session", async () => {
@@ -2047,7 +2047,7 @@ test("a /clear while a turn end reads the rows does not mark the new session", a
 		return rows;
 	};
 	await h.turnComplete();
-	expect(runtime()!.todoGone).toBe(false);
+	expect(runtime()!.todoGone.refused).toBe(false);
 	expect(h.toasts).toEqual([]);
 });
 
@@ -2056,7 +2056,7 @@ test("a subagent's turn end never marks todo unavailable", async () => {
 	await h.start();
 	h.thread.push(refusal("todo"));
 	await h.turnComplete("agent-1");
-	expect(runtime()!.todoGone).toBe(false);
+	expect(runtime()!.todoGone.refused).toBe(false);
 	expect(h.toasts).toEqual([]);
 });
 

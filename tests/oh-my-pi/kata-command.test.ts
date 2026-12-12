@@ -1,7 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
 import { eventually, realKata, unique } from "../support/kata-fixture";
 import { ompHost, setPluginSettings } from "./omp-host";
-import { executableSettingOf, TRANSCRIPT_ENV } from "../../core/platform";
+import { TRANSCRIPT_ENV } from "../../core/platform";
+import { executableSettingOf } from "../../core/settings";
 import { MINIMUM_VERSION } from "../../core/kata-cli";
 import type { SessionView, StartupProblem } from "../../core/session-status";
 import { inboxText, kataCommand, STATUS_POINTER, startupText, statusText, USAGE } from "../../core/session-status";
@@ -230,12 +231,14 @@ test("/kata inbox labels the trusted lines for the person and counts the rest", 
 
 test("an unknown /kata subcommand prints the usage and reads nothing", async () => {
 	const touched: string[] = [];
-	const source = { view: async () => { touched.push("view"); return view(); }, inbox: async () => { touched.push("inbox"); return {}; } };
-	for (const args of ["explode", "refresh", "toString", "status extra", "__proto__"]) expect(await kataCommand(source, {}, args)).toBe(USAGE);
-	expect(USAGE).toBe("Usage: /kata [status|inbox]");
+	const source = { view: async () => { touched.push("view"); return view(); }, inbox: async () => { touched.push("inbox"); return {}; }, refreshPlan: async () => { touched.push("refresh"); return true; } };
+	for (const args of ["explode", "toString", "status extra", "__proto__"]) expect(await kataCommand(source, {}, args)).toBe(USAGE);
+	expect(USAGE).toBe("Usage: /kata [status|inbox|refresh]");
 	expect(touched).toEqual([]);
 	expect(await kataCommand(source, {}, "  ")).toContain("workspace  /home/a/repo");
 	expect(touched).toEqual(["view"]);
+	expect(await kataCommand(source, {}, "refresh")).toBe("Kata plan refreshed.");
+	expect(await kataCommand({ ...source, refreshPlan: async () => false }, {}, "refresh")).toBe("Kata plan could not be refreshed.");
 });
 
 // ------------------------------------------------------------------ omp

@@ -79,6 +79,11 @@ describe("selectAffected", () => {
     expect(selectAffected(["plugins/hermes/client.py"], ["tests/hermes/py.test.ts", "tests/pi/other.test.ts"], file => tree[file])).toEqual({ selected: ["tests/hermes/py.test.ts"] });
   });
 
+  test("a Python test under tests/<host>/ selects the tests of that folder", () => {
+    const tree: Record<string, string> = { "tests/hermes/test_client.py": "", "tests/hermes/py.test.ts": 'import "bun:test";', "tests/pi/other.test.ts": 'import "bun:test";' };
+    expect(selectAffected(["tests/hermes/test_client.py"], ["tests/hermes/py.test.ts", "tests/pi/other.test.ts"], file => tree[file])).toEqual({ selected: ["tests/hermes/py.test.ts"] });
+  });
+
   test("a Codex fixture or schema selects the Codex test that reads it", () => {
     const real = (file: string) => existsSync(file) ? readFileSync(file, "utf8") : undefined;
     for (const file of ["tests/codex/fixtures/0.174.0/stop.json", "tests/codex/fixtures/0.174.0/child-rollout.jsonl", "tests/codex/fixtures/schema/stop.command.output.schema.json", "tests/codex/fixtures/0.174.0/post-tool-use-mcp-kata-create.json"]) {

@@ -1,11 +1,15 @@
 import { beforeEach, expect } from "bun:test";
-import { createKataCore, finishedEntry, isFinishedEntry, savedDelegates as savedOf, snapshotEntry } from "../../core/kata-core";
+import { createKataCore } from "../../core/kata-core";
+import { finishedEntry, savedDelegates as savedOf, snapshotEntry } from "../../core/saved-state";
 import { NO_JOB } from "../../core/kata-cli";
 import { nodePlatform } from "../../core/node-host";
-import { FINAL, type DelegateEvent } from "../../core/delegates";
+import { type DelegateEvent } from "../../core/delegates";
+import { FINAL } from "../../core/delegate-record";
 import { type ToolWording } from "../../core/wording";
+import { createWorkflowRuns } from "../../core/workflow-runs";
 import { EVIDENCE, fakeAgentsview, MESSAGE, memoryDelegateStore, planParent, realKata, unique } from "../support/kata-fixture";
 import { daemonUnavailable, siblingThrottle } from "../support/kata-errors";
+import { testSettings } from "../support/core-settings";
 
 /**
  * The delegate lifecycle through the core's delegate events, against real Kata in a throwaway store.
@@ -23,26 +27,29 @@ export function delegatesFixture() {
 
   // A lead session and its delegates: each is an agent with its own core, as in omp, sharing the one delegate store.
   // `from` resumes a past session (same id and entries, no records in memory) or, with `fork`, forks it (new id, parentSession in the header).
-  function lead(from?: { entries: any[]; id: string; fork?: boolean }, wording?: ToolWording, trackDelegates?: () => boolean) {
+  function lead(from?: { entries: any[]; id: string; fork?: boolean }, wording?: ToolWording, trackItems?: () => boolean) {
     const entries: any[] = from ? structuredClone(from.entries) : [], id = from?.fork ? `${from.id}-fork` : from?.id ?? `delegates-lead-${unique()}`;
     const header = from?.fork ? { parentSession: from.id } : {};
     const store = memoryDelegateStore();
-    const agent = () => createKataCore({
+    // Every core gets the Workflow run plug-in, as Claude Code's does; items are made for agents that name none only when `trackItems` says so.
+    const workflows: ReturnType<typeof createWorkflowRuns>[] = [];
+    const agent = () => { const made = createWorkflowRuns({ trackItems: trackItems ?? (() => false) }); workflows.push(made); return createKataCore({
       platform: nodePlatform,
       contextTimers: ctx => ctx.setTimeout ? { setTimer: ctx.setTimeout, clearTimer: ctx.clearTimer } : undefined,
       appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
       exec: async (file, args, opts) => { if (agentsview.claims(file)) return agentsview.run(args, opts); await fault.holding?.(args, opts); if (fault.throttled?.(args)) return siblingThrottle(); const refused = fault.refuse?.(args); if (refused) return refused; if (fault.unreachable?.(args)) return daemonUnavailable(); return fault.failing?.(args) ? { code: 1, stdout: "", stderr: "delegation service permission denied" } : fault.rewrite ? (fault.rewrite(args, await run(args, opts.cwd, undefined, undefined, opts.input)) ) : run(args, opts.cwd, undefined, undefined, opts.input); },
       isMain: ctx => ctx.agent?.kind === "main",
       delegateStore: store,
-    }, { namespace: "omp", executable: binary, executableVars: ["KATA_OMP_EXECUTABLE"], wording, delegateHost: { parentAgent: "omp.parent_agent_id", status: "omp.status" }, ...(trackDelegates ? { trackDelegates } : {}), clock: () => Date.now() + (fault.skew ?? 0) });
-    const core = agent();
+    }, { // No derived session inbox: these tests drive delegates, and a derived address adds its own reads to every session start.
+      settings: testSettings(binary, { KATA_OMP_SESSION_INBOX: "off" }), wording, delegateHost: { observes: true }, workflow: made, clock: () => Date.now() + (fault.skew ?? 0) }); };
+    const core = agent(), workflow = workflows[0]!;
     // omp's ctx timer: the settlement's retries are armed here and fired by the test.
     const timers: (() => void)[] = [];
     const ctx = { cwd, agent: { kind: "main", id: "lead" }, sessionManager: { getSessionId: () => id, getBranch: () => entries, getHeader: () => header },
       setTimeout: (fire: () => void) => timers.push(fire), clearTimer: () => {} };
     const plan = async (items: string[]) => {
       const result = await core.todo.apply(ctx, "init", { items }, NO_JOB);
-      if (result.isError) throw new Error(result.content[0].text);
+      if (result.failed) throw new Error(result.text);
       return planParent(result);
     };
     const view = () => core.todo.apply(ctx, "view", {}, NO_JOB);
@@ -50,7 +57,7 @@ export function delegatesFixture() {
       const own = agent(), delegateCtx = { cwd, agent: { kind: "sub", id: name }, sessionManager: { getSessionId: () => name } };
       return {
         assignment: async () => (await own.session.beforePrompt(delegateCtx, { contract: false, inbox: false })).sections.assignment,
-        unassigned: async () => (await own.todo.apply(delegateCtx, "view", {}, NO_JOB)).content[0].text as string,
+        unassigned: async () => (await own.todo.apply(delegateCtx, "view", {}, NO_JOB)).text as string,
         todo: (op: string, params: Record<string, unknown>) => own.todo.apply(delegateCtx, op as any, params, NO_JOB),
       };
     };
@@ -60,14 +67,14 @@ export function delegatesFixture() {
     // Whether the lead may still work an issue: a delegated task refuses the lead's start.
     const delegated = async (title: string) => {
       const result = await core.todo.apply(ctx, "start", { task: title }, NO_JOB);
-      return !!result.isError && /delegate/.test(result.content[0].text);
+      return !!result.failed && /delegate/.test(result.text);
     };
     const scout = async (name: string, report: string) => {
-      await core.delegates.apply(started(name, "List the top-level directories of the repository", { agent: "scout" }), NO_JOB);
+      await core.delegates.apply(started(name, "List the top-level directories of the repository"), NO_JOB);
       await core.delegates.apply({ type: "reported", id: name, text: report }, NO_JOB);
       await core.delegates.apply({ type: "exited", id: name, outcome: "completed" }, NO_JOB);
     };
-    return { core, ctx, id, entries, store, plan, view, delegate, started, delegated, scout, timers, delegates: core.delegates };
+    return { core, workflow, ctx, id, entries, store, plan, view, delegate, started, delegated, scout, timers, delegates: core.delegates };
   }
 
   beforeEach(() => { agentsview.runs.length = 0; agentsview.behavior = "ok"; fault.failing = fault.throttled = fault.unreachable = fault.holding = fault.refuse = fault.rewrite = fault.skew = undefined; });
@@ -98,7 +105,7 @@ export function delegatesFixture() {
   const latestSnapshot = (entries: any[]) => entries.filter(e => e.customType === snapshotEntry("omp")).at(-1)?.data;
   // The records the lead saved, as its resume reads them: the latest snapshot's unfinished ones and the finished ones in their own entries.
   const savedDelegates = (entries: any[]): any[] => {
-    const snapshot = latestSnapshot(entries), session = snapshot?.sessionId ?? entries.find(e => isFinishedEntry("omp", e.customType ?? ""))?.data.sessionId;
+    const snapshot = latestSnapshot(entries), session = snapshot?.sessionId ?? entries.find(e => (e.customType ?? "").startsWith(finishedEntry("omp", "")))?.data.sessionId;
     return session ? savedOf(entries, "omp", session, snapshot) : [];
   };
   const requestsFor = async (ref: string) => (await kata(["inbox", "--for", `lead-actor/${LEAD}`, "--json"])).requests.filter((r: any) => r.ref.endsWith(ref.split("#").pop()!)).length;

@@ -5,7 +5,7 @@ import path from "node:path";
 export type UpdatePlan = "yes" | "no" | "unknown";
 
 export const codexHome = (env: NodeJS.ProcessEnv = process.env) => env.CODEX_HOME || path.join(env.HOME || os.homedir(), ".codex");
-export const configPath = (env: NodeJS.ProcessEnv = process.env) => path.join(codexHome(env), "config.toml");
+const configPath = (env: NodeJS.ProcessEnv = process.env) => path.join(codexHome(env), "config.toml");
 
 // A TOML header's table name with its quotes and spaces dropped: `tools . "update_plan"` is `tools.update_plan`.
 const tableOf = (header: string) => header.replace(/["'\s]/g, "");
@@ -14,7 +14,7 @@ const flag = (text: string) => /^\s*(true|false)\b/.exec(text)?.[1];
 // Whether `[tools.update_plan] enabled = true` is set in Codex's config.toml text. Only a line scan, so it never edits or fully parses TOML:
 // the table form, the dotted form (`tools.update_plan.enabled`, or `update_plan.enabled` inside `[tools]`) and the inline form
 // (`update_plan = { enabled = true }`) are read. Another place that names update_plan (a profile) leaves a "no" as "unknown", since the profile may turn it on.
-type Setting = "true" | "false" | "unknown" | "unset";
+export type Setting = "true" | "false" | "unknown" | "unset";
 export function scanSetting(text: string): Setting {
   let table = "", found: boolean | undefined, elsewhere = false;
   for (const raw of text.split(/\r?\n/)) {
@@ -40,11 +40,6 @@ export function scanSetting(text: string): Setting {
   if (found === true) return "true";
   if (elsewhere) return "unknown";
   return found === false ? "false" : "unset";
-}
-
-export function scanUpdatePlan(text: string): UpdatePlan {
-  const setting = scanSetting(text);
-  return setting === "true" ? "yes" : setting === "unknown" ? "unknown" : "no";
 }
 
 const exists = (file: string) => stat(file).then(() => true, () => false);

@@ -1,18 +1,21 @@
 import type { EngineInterface } from "claude-code";
 import { mcpServers } from "../core/mcp";
-import { debugTo, executableSettingOf } from "../core/platform";
+import { debugTo } from "../core/platform";
 import { LIMITS } from "../core/limits";
 import { recordStore } from "../core/delegates";
 import type { SavedEntry } from "../core/host-types";
 import type { AttentionDecision } from "../core/attention";
-import { canonicalPath, createKataCore } from "../core/kata-core";
-import { contextOf, recentRows, resetTodoGone, waitFor, type Entered, type Runtime } from "./context";
+import { canonicalPath } from "../core/canonical-path";
+import { createKataCore } from "../core/kata-core";
+import { createWorkflowRuns } from "../core/workflow-runs";
+import { contextOf, waitFor, type Entered, type Runtime } from "./context";
 import { backgroundOf, execOf, platformOf, type RunContext, type Session } from "./host";
 import { originOf, rememberOrigin } from "./origin";
-import { cardQueue } from "./plan";
+import { cardQueue, planWidget } from "./plan";
+import { createTodoGone } from "./todo-gone";
 import { liveInboxOf } from "./live-inbox";
 import { loadSession, pruneSessions, sessionWriter } from "./saved";
-import { EXECUTABLE_VARS, NAMESPACE, readEnv, resolveSettings } from "./settings";
+import { NAMESPACE, readEnv, resolveSettings } from "./settings";
 
 // One core serves the process's one lead session. A hot reload starts a fresh module (and a fresh `session.start`), so
 // nothing here has to survive one; what must survive a restart is saved per session id (saved.ts).
@@ -21,8 +24,11 @@ let options: Record<string, unknown> | undefined;
 let current: Runtime | undefined;
 let chain: Promise<unknown> = Promise.resolve();
 
+// A module is registered once per process, so registering starts from no runtime, as a reload does.
 export const configure = (given: Record<string, unknown> | undefined) => {
 	options = given;
+	current = undefined;
+	chain = Promise.resolve();
 };
 export const runtime = () => current;
 
@@ -31,31 +37,33 @@ async function create($: EngineInterface): Promise<Runtime> {
 	const settings = resolveSettings(options, env);
 	const state = { cwd: "" };
 	const platform = platformOf($, env, state);
-	const exec = execOf($, env, () => rt.latest);
+	const exec = execOf($, () => rt.latest);
+	const planWrites = cardQueue();
+	const debug = debugTo(settings.debugFile, platform.appendFile);
+	const workflow = createWorkflowRuns({ trackItems: () => settings.on("workflowItems") });
 	// The core only calls back into `rt` once an event runs, after this literal is built.
 	const rt: Runtime = {
 		settings,
+		workflow,
 		platform,
-		debug: debugTo(settings.debugFile, platform.appendFile),
+		debug,
 		state,
 		spawning: new Set(),
 		deciding: new Map(),
 		backgrounded: new Map(),
 		failures: new Map(),
 		busy: false,
-		todoGone: false,
-		todoGoneUntold: false,
-		todoGoneIds: new Set(),
-		todoClears: 0,
+		todoGone: createTodoGone($, debug, planWrites),
+		carriesContract: settings.on("contract"),
 		rewrites: new Map(),
 		cards: cardQueue(),
-		planWrites: cardQueue(),
+		planWrites,
 		core: createKataCore(
 			{
 				platform,
 				contextTimers: ctx => ctx?.timers,
 				exec,
-				background: backgroundOf($, env, () => rt.latest),
+				background: backgroundOf($),
 				appendEntry: (type, data) => rt.bound?.writer.append(type, data),
 				// Runs inside the core's bind, before the new session's snapshot is restored. The leaving session's debts are read
 				// first: its delegates' records are looked up through `rt.bound`.
@@ -65,25 +73,17 @@ async function create($: EngineInterface): Promise<Runtime> {
 					rt.bound = ctx.held;
 					if (before) void before.writer.end(owed).catch(rt.debug);
 				},
-				isMain: ctx => ctx?.agent === undefined,
 				// Before the core's first switch the records are those of the session the events belong to.
 				delegateStore: recordStore(
 					() => (rt.bound ?? rt.latest!.held).records,
 					ctx => (ctx?.agent?.id ? (rt.bound ?? rt.latest!.held).records.get(ctx.agent.id) : undefined)
 				),
-				liveInbox: settings.liveInbox ? liveInboxOf($, () => rt.busy) : undefined
+				liveInbox: settings.on("liveInbox") ? liveInboxOf($, () => rt.busy) : undefined
 			},
 			{
-				env: settings.env,
-				namespace: NAMESPACE,
-				executable: settings.executable,
-				executableVars: EXECUTABLE_VARS,
-				executableSetting: executableSettingOf("claude"),
-				debugFile: settings.debugFile,
-				settingsReport: () => ({ sources: settings.sources, warnings: settings.warnings }),
-				widget: (_line, view) => view,
-				sessionInbox: () => (settings.sessionInbox ? "cc" : undefined),
-				trackDelegates: () => settings.workflowItems
+				settings,
+				widget: planWidget,
+				workflow
 			}
 		)
 	};
@@ -97,9 +97,9 @@ async function create($: EngineInterface): Promise<Runtime> {
 // restored parents); an unknown read leaves attention off.
 async function standDown($: EngineInterface, rt: Runtime, ctx: RunContext): Promise<AttentionDecision> {
 	const { settings } = rt;
-	if (!settings.contractOption) return {};
+	if (!settings.on("contract")) return {};
 	const read = await waitFor($, rt, rt.core.session.agentHooks(ctx, NAMESPACE), LIMITS.agentHookMs);
-	settings.context = read?.contract.kind !== "hook";
+	rt.carriesContract = read?.contract.kind !== "hook";
 	const attention = read?.attention ?? { kind: "unknown" as const, reason: "kata agent-hook status did not answer in time" };
 	if (attention.kind === "none") return { harness: NAMESPACE, read: attention };
 	if (attention.kind === "hook") return { harness: NAMESPACE, hookOwnsRef: true, read: attention };
@@ -112,7 +112,7 @@ async function standDown($: EngineInterface, rt: Runtime, ctx: RunContext): Prom
 async function bindWith($: EngineInterface, rt: Runtime, ctx: RunContext, startup: boolean) {
 	const stood = standDown($, rt, ctx);
 	let open = startup;
-	const noticed = startup ? waitFor($, rt, rt.core.session.startupNotice(ctx, { hook: rt.settings.contractOption ? undefined : NAMESPACE, live: () => open }), LIMITS.sessionReadyMs) : undefined;
+	const noticed = startup ? waitFor($, rt, rt.core.session.startupNotice(ctx, { hook: rt.settings.on("contract") ? undefined : NAMESPACE, live: () => open }), LIMITS.sessionReadyMs) : undefined;
 	try {
 		await rt.core.session.start(ctx, { wait: LIMITS.sessionReadyMs, attention: stood });
 	} finally {
@@ -143,11 +143,8 @@ async function attach($: EngineInterface, startup: boolean): Promise<Entered> {
 		const ctx = (rt.latest = contextOf($, rt, before));
 		return { rt, ctx };
 	}
-	resetTodoGone($, rt);
-	// Only rows written after the session attached to this process count for the refusal scan: a resumed transcript's older rows are another process's.
-	const seeded = await recentRows($).catch(error => (rt.debug(error), [] as string[]));
-	rt.todoGoneRow = seeded.at(-1);
-	rt.todoGoneIds = new Set(seeded);
+	rt.todoGone.reset();
+	await rt.todoGone.seed();
 	const own = await loadSession($, id);
 	// A fork's own record is empty: it starts from what its source saved (the core's bind reads the source's snapshot
 	// through the header). In a running process the source is the session the process held. A new process (`--fork-session`)
@@ -165,6 +162,7 @@ async function attach($: EngineInterface, startup: boolean): Promise<Entered> {
 		header: source && { parentSession: source.id },
 		writer: sessionWriter($, id, () => $.clock.now(), rt.debug, own, source?.entries),
 		records: new Map(),
+		workflowNames: new Map(),
 		autoMode: new Set(),
 		kataServers: mcpServers()
 	};
@@ -176,8 +174,3 @@ async function attach($: EngineInterface, startup: boolean): Promise<Entered> {
 	return { rt, ctx };
 }
 
-// For tests: forget the module's runtime, as a reload does.
-export function reset() {
-	current = undefined;
-	chain = Promise.resolve();
-}

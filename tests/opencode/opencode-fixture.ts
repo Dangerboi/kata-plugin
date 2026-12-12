@@ -4,7 +4,7 @@ import path from "node:path";
 import { daemonUnavailable, siblingThrottle } from "../support/kata-errors";
 import { assignmentOf, attachmentDescriptor, EVIDENCE, MESSAGE, realKata, unique } from "../support/kata-fixture";
 import { quote } from "../../core/shell-lex";
-import { parseRefusal } from "../../scripts/smoke-records";
+import { parseRefusal } from "../../scripts/smoke-checks";
 import { openCodeHost, type FakeSession, type OpenCodePlugin, type OpenCodeInstance } from "./opencode-host";
 import opencode from "../../plugins/opencode/src/kata";
 

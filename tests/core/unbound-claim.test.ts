@@ -68,7 +68,7 @@ test("a piped claim is told once, with the ref, why and how to bind, and the tod
   expect(a.core.tools.unboundClaim(a.ctx)).toBeUndefined();
   await a.core.todo.apply(a.ctx, "init", { items: ["Some step"] }, NO_JOB);
   const view = await a.view();
-  expect(view.content[0].text).not.toContain(`${ref} is not the plan parent`);
+  expect(view.text).not.toContain(`${ref} is not the plan parent`);
 });
 
 test("a bare claim that binds, and a failed one, tell the lead nothing", async () => {

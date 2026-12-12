@@ -2,6 +2,50 @@
 
 ## [Unreleased]
 
+### Added
+
+#### Settings
+
+- `KATA_ANTIGRAVITY_DEBUG` names a file the hook appends the errors it survives to, one line each; `off`, `0`, `false` or `no` is no file. Without it those errors are dropped, as before.
+
+### Changed
+
+#### Contract
+
+- `rules/AGENTS.md` and the `kata-run` skill are built from the plugin's own wording, so they say what the hook injects, and the close-as-wontfix command is spelled one way: `kata close <ref> --wontfix --message '…'`.
+
+#### Plans
+
+- A plan that becomes empty sends the lead one line saying so, once; before, the lead kept the last plan it was shown.
+
+- Ticking `[x]` the last open item that names a ticket is accepted while the ticket is open, as on oh-my-pi: the ticket stays open until you close it once its work is reviewed and merged. It was refused until the ticket was closed.
+
+#### Display
+
+- A warning the core raises for the user is told to the lead once, and at most ten are kept, so one raised again at every event is no longer repeated; before, every one was queued.
+
+#### Development
+
+- Files of conversations untouched for 30 days (and the root file of each child they started) are removed at a lead's SessionStart; the plugin never removed them before. The cross-process lock is the one Codex uses, which closes a race in which one event could remove another's lock.
+
+### Fixed
+
+#### Settings
+
+- `KATA_EXECUTABLE` is read like every other host's executable setting: surrounding spaces are cut and a blank value means `kata`.
+
+#### Plans
+
+- The stop-reminder count starts again at the first model invocation after a turn that ended with no reminder owed. It was never reset, so after three reminders a conversation was never reminded again; agy sends no event for your prompt, so a turn's end is where the count restarts.
+
+- A stop reminder waits for the lead to make progress (a tool call) since the last one, as on every other host; the lead no longer gets all three in a row for turns of text alone.
+
+#### Delegates
+
+- An issue a subagent of any host holds counts as held, so a plan task or ticket another host's subagent works is no longer offered to a delegate or closed over its head.
+
+- A conversation whose saved state cannot be parsed is moved aside (`<id>.json.corrupt-<time>`) and starts again, with a line on stderr. Every event of it was answered `ask` for good before.
+
 ## [0.3.0] - 2026-12-11
 
 ### Changed

@@ -4,6 +4,48 @@
 
 ## [Unreleased]
 
+### Added
+
+#### Settings
+
+- `KATA_CODEX_DEBUG` names a file the hooks append the errors they survive to, one line each; `off`, `0`, `false` or `no` is no file. Without it those errors are dropped, as before.
+
+### Changed
+
+#### Contract
+
+- Each session's first hook after an update sends the `update_plan` rules and the plan once more: the record of what the model holds changed shape.
+
+- The plan rules and the refusals spell the close-as-wontfix command one way: `kata close <ref> --wontfix --message '…'`.
+
+#### Plans
+
+- A step that is new in `update_plan` and arrives as `completed` is refused: send it `pending` first, then close its issue before completing it. It had no issue to close, so it was never tracked.
+
+#### Delegates
+
+- A spawn that names an item another spawn still waiting for its child reserved is refused until that child starts or a minute has passed; before, the later spawn replaced the waiting one. A spawn Codex rejected is replaced by the next spawn of the same `task_name`.
+
+- The refusal of a spawn that names an item another subagent already holds no longer offers a `Kata task:` line, which a Codex spawn cannot carry (its message is encrypted); it says to wait or name another open item.
+
+#### Status
+
+- `status.ts` words a Kata that is too old or not a release as `/kata status` does in the other hosts, and runs the Kata that `KATA_CODEX_EXECUTABLE` names the way the hooks do.
+
+### Fixed
+
+#### Settings
+
+- `KATA_CODEX_EXECUTABLE` is read like every other host's executable setting: surrounding spaces are cut and a blank value means `kata`.
+
+#### Plans
+
+- A close the plugin itself runs (a dropped item's `wontfix`, a hand-back close) records the Codex session, as a close the model makes does.
+
+#### Delegates
+
+- A subagent's parent-agent metadata is written under `codex.parent_agent_id`, the key the other hosts and the plugin's own reads use, not `codex.parent_agent`.
+
 ## [0.3.0] - 2026-12-11
 
 ### Changed

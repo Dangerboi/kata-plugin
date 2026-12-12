@@ -1,10 +1,10 @@
-import { isRecord } from "../core/model";
+import { isRecord } from "../core/status";
 import type { NativePhase, NativeRename, NativeStatus } from "../core/native-mirror";
 
 // Hermes's `todo_list` (tools/todo_tool.py) against the Kata plan: pure, no Kata and no I/O. An item is keyed by its id, Kata's mirror by
 // title; an item's title is its content, made unique with its id when an earlier item already holds that content.
 
-export type HermesStatus = "pending" | "in_progress" | "completed" | "cancelled";
+type HermesStatus = "pending" | "in_progress" | "completed" | "cancelled";
 export type HermesItem = { id: string; content: string; status: HermesStatus; parent?: string };
 // The list as Hermes last returned it, its revision, and the title each item's id has in Kata. `retired`: each title a rename left
 // behind, with the id that left it. No item takes it again, that id included: Kata keys a task's issue by its first title, so an item
@@ -164,26 +164,4 @@ export function phasesOf(items: readonly HermesItem[], titles: Readonly<Record<s
 export function renamesOf(previous: Readonly<Record<string, string>>, next: Readonly<Record<string, string>>): (NativeRename & { id: string })[] {
 	const now = new Set(Object.values(next)), before = new Set(Object.values(previous));
 	return Object.entries(next).flatMap(([id, to]) => id !== "?" && Object.hasOwn(previous, id) && previous[id] !== to && !now.has(previous[id]) && !before.has(to) ? [{ id, from: previous[id], to }] : []);
-}
-
-// The ops a write is, in the core's terms, for its refusal checks: `init` when a task of the earlier list is not a task of the new one
-// (a replace left it out, or a merge made it a heading), then each of start, done and drop that moves some task to its status.
-export function opsOf(previous: readonly NativePhase[], next: readonly NativePhase[]): string[] {
-	const status = (phases: readonly NativePhase[]) => new Map(phases.flatMap(phase => phase.tasks.map(task => [task.content, task.status] as const)));
-	const before = status(previous), after = status(next);
-	const moved = (to: NativeStatus) => [...after].some(([content, now]) => now === to && before.get(content) !== to);
-	return [
-		...[...before.keys()].some(content => !after.has(content)) ? ["init"] : [],
-		...moved("in_progress") ? ["start"] : [],
-		...moved("completed") ? ["done"] : [],
-		...moved("abandoned") ? ["drop"] : [],
-	];
-}
-
-// The tasks an op aims at, as the core's `targetsOf` finds them.
-export function targetsOf(previous: readonly NativePhase[], next: readonly NativePhase[], op: string): string[] {
-	const status = (phases: readonly NativePhase[]) => new Map(phases.flatMap(phase => phase.tasks.map(task => [task.content, task.status] as const)));
-	const before = status(previous), after = status(next);
-	const to = ({ start: "in_progress", done: "completed", drop: "abandoned" } as Record<string, NativeStatus>)[op];
-	return [...after].filter(([content, now]) => now === to && before.get(content) !== to).map(([content]) => content);
 }

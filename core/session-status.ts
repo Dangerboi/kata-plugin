@@ -3,12 +3,12 @@ import type { InboxCounts } from "./inbox";
 import { FIX_INSTALL, FIX_UPGRADE, MINIMUM_VERSION } from "./kata-cli";
 import { messageOf } from "./platform";
 
-// What `/kata status` and `/kata inbox` show the person: plain text from the core's plain data. Nothing here runs Kata.
+// Nothing here runs Kata.
 
 /** Kata could not be started, or ran and did not answer (a down daemon, a timeout). */
 export type Outage = "notRun" | "unreachable";
 export type KataFault = Outage | "below" | "unproven";
-/** The one fix per failure, in the words of the refusals. `setting`: the host's name for its executable setting. */
+/** `setting`: the host's name for its executable setting. */
 export function fixFor(fault: KataFault, setting: string): string {
 	return fault === "notRun" ? `Install Kata ${MINIMUM_VERSION} or later, or set ${setting} to its path.`
 		: fault === "unreachable" ? "Run kata doctor to see why."
@@ -16,12 +16,12 @@ export function fixFor(fault: KataFault, setting: string): string {
 }
 
 export type SessionView = {
-	workspace: string; scope: string; outage: string; /** Why Kata is down, when it is. */ outageKind?: Outage; project?: string;
+	workspace: string; scope: string; outage: string; outageKind?: Outage; project?: string;
 	actor?: string; actorError?: string; actorLocal?: boolean; teammate: string;
-	inbox: { address?: string; /** The plugin derived the address for this session. */ derived?: true; none?: "unset" | "personal"; /** The switch is on but Kata names the actor from this source, not its daemon: no address was derived. */ unconfirmed?: string; delivery?: "live" | "per prompt" | "failed" | "kata"; /** Kata's error code of the failed read. */ code?: string };
+	inbox: { address?: string; derived?: true; none?: "unset" | "personal"; /** The switch is on but Kata names the actor from this source, not its daemon: no address was derived. */ unconfirmed?: string; delivery?: "live" | "per prompt" | "failed" | "kata"; code?: string };
 	refs: string[]; contract: "off" | "not-fetched" | number; contractError?: string; contractSource?: string; counts?: InboxCounts;
 	// `sources`: where each non-default value came from (a registry name to `option` or `env:NAME`); `warnings`: what was wrong with the sources.
-	settings: { executable: string; /** The host's name for its executable setting, for the fix. */ executableSetting?: string; refGuard: boolean; liveInbox: boolean; debug: boolean; contractSource?: string; sources?: Partial<Record<string, string>>; warnings?: readonly string[] };
+	settings: { executable: string; executableSetting?: string; refGuard: boolean; liveInbox: boolean; debug: boolean; contractSource?: string; sources?: Partial<Record<string, string>>; warnings?: readonly string[] };
 	// What Kata's own hook reports, read only when the plugin leaves the contract (or the inbox) to it; `hookHarness` names the harness asked.
 	hook?: AgentHook; hookHarness?: string;
 	// Who writes session attention, when the host asked: this plugin, or what Kata's own hook read says.
@@ -29,28 +29,30 @@ export type SessionView = {
 	// Kata's hook writes attention for the host's ref (`KATA_REF`) and the plugin for every other ref.
 	attentionSplit?: boolean;
 	// `kata`: what the compatibility check learned (absent: Kata never answered it); `host`: the host's own name and version, where it exposes one.
-	versions: { plugin?: string; kata?: { version?: string; meets?: boolean }; host?: string; /** The minimum the host is below. */ hostBelow?: string };
+	versions: { plugin?: string; kata?: { version?: string; meets?: boolean }; host?: string; hostBelow?: string };
 };
 // What a host tells `/kata status` of itself. `attention`: show who writes session attention (a host whose attention follows Kata's status); `harness`: the harness Kata's agent hook is read for when the plugin leaves the contract
 // (or the inbox) to it; `adapterLoaded`: the host knows Kata's adapter is loaded for the folder, whatever the offline status says.
 export type ViewOptions = { attention?: boolean; context?: boolean; nativeInbox?: boolean; harness?: string; adapterLoaded?: boolean; plugin?: string; host?: string; hostBelow?: string };
 // `native`: the host leaves the inbox to Kata; `unsupplied`: Kata's hook was read and does not supply it, or the read failed (`unknown`); `text` is what it said.
-export type InboxView = { address?: string; none?: "unset" | "personal"; text?: string; counts?: InboxCounts; failed?: string; /** Kata's error code of the failed read, when it gave one. */ code?: string; native?: true; unsupplied?: { kind: "none" | "unknown"; text: string } };
+export type InboxView = { address?: string; none?: "unset" | "personal"; text?: string; counts?: InboxCounts; failed?: string; code?: string; native?: true; unsupplied?: { kind: "none" | "unknown"; text: string } };
 
-/** Whether the hook read says Kata supplies what the plugin leaves to it; unread (undefined) counts as supplied. */
 export const supplies = (hook: AgentHook | undefined): boolean => !hook || hook.kind === "hook" || hook.kind === "loaded";
 
-export const KATA_SUBCOMMANDS = ["status", "inbox"] as const;
+export const KATA_SUBCOMMANDS = ["status", "inbox", "refresh"] as const;
 type KataSubcommand = (typeof KATA_SUBCOMMANDS)[number];
 export const KATA_SUBCOMMAND_HELP: Record<KataSubcommand, string> = {
 	status: "Show this session's actor, inbox, refs, contract and settings",
 	inbox: "Show this session's inbox",
+	refresh: "Reload this session's plan from Kata",
 };
+export const PLAN_REFRESHED = "Kata plan refreshed.";
+export const PLAN_NOT_REFRESHED = "Kata plan could not be refreshed.";
 export const USAGE = `Usage: /kata [${KATA_SUBCOMMANDS.join("|")}]`;
 export const KATA_DESCRIPTION = "Show this session's Kata actor, inbox, refs and contract";
 export const MAIN_ONLY = "/kata answers in the main session only.";
 
-/** The subcommand `args` names; empty args are `status`; anything else is undefined (the usage, with no Kata call). */
+/** Empty args are `status`; anything else is undefined (the usage, with no Kata call). */
 export function parseKataCommand(args: string): KataSubcommand | undefined {
 	const word = (args ?? "").trim();
 	if (!word) return "status";
@@ -58,7 +60,7 @@ export function parseKataCommand(args: string): KataSubcommand | undefined {
 }
 
 export type Completion = { value: string; label: string; description: string };
-/** The editor's completions for a command's first argument: the entries of `help` that start with the word typed so far. Static: no Kata call. A space inside the argument (a second word) has none. */
+/** Static: no Kata call. */
 export function completions(help: Readonly<Record<string, string>>, prefix: string): Completion[] | null {
 	const word = (prefix ?? "").trimStart();
 	if (/\s/.test(word)) return null;
@@ -69,13 +71,13 @@ export function completions(help: Readonly<Record<string, string>>, prefix: stri
 const firstLine = (text: string) => text.split("\n")[0]!.trim();
 const noInbox = (none: "unset" | "personal" | undefined) =>
 	none === "personal" ? "KATA_INBOX_USER names a personal inbox; set it to <user>/<name>" : "KATA_INBOX_USER is unset";
-/** The inbox line's note for a derived address whose name is not the session's teammate: Kata sends replies to its own comments to `<actor>/<teammate>`. */
+/** Kata sends replies to its own comments to `<actor>/<teammate>`. */
 function derivedHint(address: string, teammate: string): string {
 	const slash = address.indexOf("/"), actor = slash >= 0 ? address.slice(0, slash) : address;
 	if (slash >= 0 && teammate.trim() === address.slice(slash + 1).trim()) return "";
 	return ` · replies to this session's own comments go to ${teammate.trim() ? `${actor}/${teammate.trim()}` : actor}, not here`;
 }
-/** The inbox line's note when the address is `<actor>/<name>` and the teammate setting is not `<name>`: Kata sends replies to a comment's `actor/teammate`. */
+/** Kata sends replies to a comment's `actor/teammate`. */
 function teammateHint(address: string | undefined, teammate: string): string {
 	const name = address?.includes("/") ? address.slice(address.indexOf("/") + 1).trim() : "";
 	if (!name || teammate.trim() === name) return "";
@@ -94,7 +96,6 @@ function versionsText({ plugin, kata, host, hostBelow }: SessionView["versions"]
 	return [...plugin ? [`plugin ${plugin}`] : [], `kata ${release}`, ...host ? [hostBelow ? `${host} (below ${hostBelow})` : host] : []].join(" · ");
 }
 
-/** The fix for a failed Kata release check; undefined when Kata is not known to be refused. */
 const refusedFault = (kata: SessionView["versions"]["kata"]): KataFault | undefined => !kata ? undefined : kata.meets === false ? "below" : kata.meets === undefined ? "unproven" : undefined;
 
 /** The notice a host shows once at session start when Kata cannot serve the session. */
@@ -107,21 +108,21 @@ const hookNotice = ({ hook, harness }: Extract<StartupProblem, { kind: "hook" }>
 	const fix = hookFix(hook, harness) ?? `run kata agent-hook install ${harness}`;
 	return `Kata's contract hook is not set up for ${harness}, so the model gets no Kata contract. ${fix.charAt(0).toUpperCase()}${fix.slice(1)}.`;
 };
-export function startupText(problem: StartupProblem, setting: string): string {
-	const what = problem.kind === "notRun" || problem.kind === "unreachable"
+/** The notice without its pointer to the status command, for a host that points to its own. */
+export function startupProblemText(problem: StartupProblem, setting: string): string {
+	return problem.kind === "notRun" || problem.kind === "unreachable"
 		? `${problem.kind === "notRun" ? "Kata cannot be started" : "Kata is unreachable"} (${firstLine(problem.detail)}). ${fixFor(problem.kind, setting)}`
 		: problem.kind === "below" ? `Kata ${problem.version ? `${problem.version.replace(/^v/, "")} is` : "is"} below the minimum ${MINIMUM_VERSION}. ${fixFor("below", setting)}`
 		: problem.kind === "unproven" ? `Kata ${problem.version ?? "(no version)"} does not prove its release (minimum ${MINIMUM_VERSION}). ${fixFor("unproven", setting)}`
 		: hookNotice(problem as Extract<StartupProblem, { kind: "hook" }>);
-	return `${what} ${STATUS_POINTER}`;
 }
+export const startupText = (problem: StartupProblem, setting: string): string => `${startupProblemText(problem, setting)} ${STATUS_POINTER}`;
 
 export function statusText(view: SessionView): string {
 	const setting = view.settings.executableSetting ?? "the executable setting";
 	const fixes: string[] = [];
 	const down = view.scope === "down" && view.outageKind ? fixFor(view.outageKind, setting) : undefined;
 	if (down) fixes.push(down);
-	// The hook row's own fix, so the notice, the row and the footer agree.
 	const hookFixText = view.hook && view.hookHarness ? hookFix(view.hook, view.hookHarness) : undefined;
 	if (hookFixText) fixes.push(hookFixText.charAt(0).toUpperCase() + hookFixText.slice(1) + ".");
 	const refused = refusedFault(view.versions.kata);
@@ -185,20 +186,18 @@ export function inboxText(result: InboxView): string {
 type KataStatusSource = {
 	view(ctx: any, opts?: ViewOptions): Promise<SessionView>;
 	inbox(ctx: any, opts?: { nativeInbox?: boolean; harness?: string; adapterLoaded?: boolean }): Promise<InboxView>;
+	refreshPlan(ctx: any): Promise<boolean>;
 };
 
-/**
- * `/kata <args>` for the main session's `ctx`. The subcommand is checked before anything reads Kata. `context: false`: Kata
- * supplies the contract; `nativeInbox`: Kata supplies the inbox, unfiltered. Each host passes what it knows.
- */
+/** `context: false`: Kata supplies the contract; `nativeInbox`: Kata supplies the inbox, unfiltered. Each host passes what it knows. */
 export async function kataCommand(session: KataStatusSource, ctx: any, args: string, opts: ViewOptions = {}): Promise<string> {
 	const sub = parseKataCommand(args);
 	if (!sub) return USAGE;
+	if (sub === "refresh") return await session.refreshPlan(ctx) ? PLAN_REFRESHED : PLAN_NOT_REFRESHED;
 	if (sub === "inbox") return inboxText(await session.inbox(ctx, { nativeInbox: opts.nativeInbox, harness: opts.harness, adapterLoaded: opts.adapterLoaded }));
 	return statusText(await session.view(ctx, opts));
 }
 
-/** What a host shows for `/kata`: the answer, or the words for why there is none (with the error, for the host's debug log). */
 export async function answerKataCommand(answer: () => Promise<string>): Promise<{ text: string; error?: unknown }> {
 	try {
 		return { text: await answer() };

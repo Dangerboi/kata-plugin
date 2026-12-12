@@ -1,10 +1,10 @@
-import { assignmentText, HANDLE_REPLY, LEAVE_OPEN, PROOF_MIN, type Binding } from "./model";
+import { PROOF_MIN, type Binding } from "./model";
+import { assignmentText, HANDLE_REPLY, LEAVE_OPEN } from "./delegate-text";
 import { projectOf } from "./refs";
 import { quote } from "./shell-lex";
 
 // What a delegate is told when it starts: the Kata command it runs, how to report, close and reach its inbox.
 
-// The kata command a bound delegate runs, pinned to its workspace, project and teammate.
 export const delegateCommand = (executable: string, teammate: string, binding: Binding) =>
 	`${quote(executable)} --workspace ${quote(binding.workspace)} --project ${quote(projectOf(binding.parent))} --teammate ${quote(teammate)}`;
 
@@ -16,8 +16,6 @@ export function delegateContext(executable: string, name: string, ref: string, t
 const planParentLine = (ref: string) => `${ref} is the lead's plan parent: read it, don't close it; the lead closes it.`;
 const inboxLine = (address?: string) => address ? ` Your Kata inbox is ${address}; requests sent there reach you.` : "";
 
-// A delegate that matched no plan item and named no ticket has no issue. Its
-// context says so instead of sending it to one: the lead tracks the work.
 export function untrackedDelegateContext(name: string, options: { inbox?: string; parent?: string } = {}): string {
 	const issue = options.parent ? planParentLine(options.parent) : "you have no Kata issue.";
 	return `You are subagent ${name}. The lead tracks this work; ${issue} Do not create, claim, close, comment on or edit Kata issues, even one an inherited KATA_REF names. Reading Kata is fine. Report your results in your reply.${inboxLine(options.inbox)}`;

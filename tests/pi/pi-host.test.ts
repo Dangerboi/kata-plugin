@@ -556,12 +556,12 @@ for (const mode of ["question", "aborted", "error", "blocked"]) test(`pi stop re
   expect(result).toBeUndefined();
 });
 
-test("pi mutates Bash input in place to use the selected executable without changing identity or quoted data", async () => {
+test("pi leaves the lead's bash command as written, a bare kata included, whatever executable is configured", async () => {
   const app = await host();
-  const input = { command: "echo 'kata claim prose'; kata claim pitest#abcd --teammate author; cat <<'END'\nkata close quoted\nEND" };
+  const command = "echo 'kata claim prose'; kata claim pitest#abcd --teammate author; cat <<'END'\nkata close quoted\nEND";
+  const input = { command };
   const result = await app.event("tool_call", { toolName: "bash", input });
-  expect(result).toBeUndefined(); expect(input.command).toContain(`'${binary}' claim pitest#abcd --teammate author`);
-  expect(input.command).toContain("echo 'kata claim prose'"); expect(input.command).toContain("\nkata close quoted\n");
+  expect(result).toBeUndefined(); expect(input.command).toBe(command);
 });
 
 test("pi refuses a write or commit that names a ref of the plan until KATA_REF_GUARD is off", async () => {

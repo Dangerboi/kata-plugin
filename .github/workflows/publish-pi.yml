@@ -202,9 +202,12 @@ jobs:
           ref: ${{ inputs.tag || github.ref }}
           persist-credentials: false
 
+      # The draft-release action and its changelog script come from the commit this workflow runs at, so a re-run of an older tag works.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          sparse-checkout: scripts/changelog-section.awk
+          sparse-checkout: |
+            scripts/changelog-section.awk
+            .github/actions/draft-release
           sparse-checkout-cone-mode: false
           path: .workflow
           persist-credentials: false
@@ -214,27 +217,19 @@ jobs:
           node-version: "24"
           package-manager-cache: false
 
-      # .workflow holds the changelog script from the commit this workflow runs at, so a re-run of an older tag works.
-      - name: Draft the GitHub release from the changelog
+      # Releases are titled by the package name without its scope (kata-pi 3.8.0), as the earlier releases are.
+      - name: Name the release
+        id: name
         env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag || github.ref_name }}
           DIR: ${{ matrix.dir }}
         run: |
-          # `gh release view` does not find drafts, so list every release's tag.
-          existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
-          if grep -Fxq "$TAG" <<< "$existing"; then
-            echo "::notice::A release for $TAG exists; nothing to draft."
-            exit 0
-          fi
-          # Releases are titled by the package name without its scope (kata-pi 3.8.0), as the earlier releases are.
-          name=$(node -p "require('./plugins/$DIR/package.json').name.replace(/^@[^/]+\//, '')")
-          version=$(node -p "require('./plugins/$DIR/package.json').version")
-          awk -v v="$version" -f .workflow/scripts/changelog-section.awk "plugins/$DIR/CHANGELOG.md" > "$RUNNER_TEMP/notes.md"
-          if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then
-            echo "::error::plugins/$DIR/CHANGELOG.md has no section for $version."
-            exit 1
-          fi
-          flags=(--draft --verify-tag)
-          case "$version" in *-*) flags+=(--prerelease) ;; esac
-          gh release create "$TAG" "${flags[@]}" --repo "$GITHUB_REPOSITORY" --title "$name $version" --notes-file "$RUNNER_TEMP/notes.md"
+          node -e 'const p = require(`./plugins/${process.env.DIR}/package.json`); console.log(`version=${p.version}\ntitle=${p.name.replace(/^@[^/]+\//, "")} ${p.version}`)' >> "$GITHUB_OUTPUT"
+
+      - name: Draft the GitHub release from the changelog
+        uses: ./.workflow/.github/actions/draft-release
+        with:
+          tag: ${{ inputs.tag || github.ref_name }}
+          version: ${{ steps.name.outputs.version }}
+          changelog: plugins/${{ matrix.dir }}/CHANGELOG.md
+          title: ${{ steps.name.outputs.title }}
+          token: ${{ github.token }}

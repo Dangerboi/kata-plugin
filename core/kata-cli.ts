@@ -15,6 +15,7 @@ export class KataError extends Error {
 		data?: Record<string, unknown>; // the envelope's structured data, e.g. {alias} or {project} on project_not_initialized
 		killed?: boolean; // our timeout killed it
 		notRun?: boolean; // Kata never ran: missing executable
+		detail?: string; // what Kata (or its output) said of the failure, without the plugin's own words around it
 	}) { super(message); }
 	get code() { return this.info.code; }
 	get unusable() { return Boolean(this.info.notRun || this.info.killed || this.info.code === "daemon_unavailable" || this.info.exit === 7); }
@@ -25,6 +26,14 @@ export class KataAbandoned extends KataError {
 }
 export const isUnusable = (error: unknown) => error instanceof KataError && error.unusable;
 export const isKataCode = (error: unknown, code: string) => error instanceof KataError && error.code === code;
+// The KataError an error is or was caused by.
+export const kataErrorOf = (error: unknown): KataError | undefined => error instanceof KataError ? error : error instanceof Error && error.cause !== undefined ? kataErrorOf(error.cause) : undefined;
+// Whether Kata did not answer: an error, or one it was wrapped in, that is unusable.
+export const outageOf = (error: unknown): boolean => isUnusable(error) || (error instanceof Error && error.cause !== undefined && outageOf(error.cause));
+// An error as one line for a reason field: its whitespace squeezed, cut at `max` characters.
+export const reasonOf = (error: unknown, max = 200): string => messageOf(error).replace(/\s+/g, " ").trim().slice(0, max);
+// Kata never started (missing executable) is a setup problem; an abandoned call and everything else unusable is Kata not answering.
+export const outageKindOf = (error: unknown): "notRun" | "unreachable" => { const found = kataErrorOf(error); return found?.info.notRun && !(found instanceof KataAbandoned) ? "notRun" : "unreachable"; };
 
 const MINIMUM = [0, 24, 0];
 export const MINIMUM_VERSION = MINIMUM.join(".");
@@ -166,7 +175,7 @@ export function createKata(env: {
 			const notRun = !result.killed && !envelope && (!detail || /^spawn .*\b(ENOENT|EACCES|ENOTDIR)\b/.test(detail));
 			// A renamed project's old name no longer resolves: drop the cached list so the next lookup reloads it.
 			if (envelope?.code === "project_not_initialized") registered = undefined;
-			throw new KataError(`kata ${args[0]} ${result.killed ? `timed out after ${timeout}ms` : notRun ? "could not run" : "failed"}${detail ? `: ${detail}` : ""}`, { exit: result.code, code: envelope?.code, data: envelope?.data && typeof envelope.data === "object" ? envelope.data : undefined, killed: result.killed, notRun });
+			throw new KataError(`kata ${args[0]} ${result.killed ? `timed out after ${timeout}ms` : notRun ? "could not run" : "failed"}${detail ? `: ${detail}` : ""}`, { exit: result.code, code: envelope?.code, data: envelope?.data && typeof envelope.data === "object" ? envelope.data : undefined, killed: result.killed, notRun, detail: detail || undefined });
 		}
 		return result.stdout;
 	}
@@ -186,7 +195,7 @@ export function createKata(env: {
 			} catch { /* Malformed JSON cannot prove a compatible release. */ }
 			const meets = typeof version === "string" ? meetsMinimum(version) : undefined;
 			release = { version: typeof version === "string" ? version : undefined, meets };
-			const minimum = MINIMUM.join(".");
+			const minimum = MINIMUM_VERSION;
 			if (meets === undefined) {
 				throw new KataError(`kata-plugin requires Kata >=${minimum}, but this Kata reports version ${JSON.stringify(version ?? "unknown")}, which does not prove its release. ${FIX_INSTALL}`, { exit: 1, code: "unsupported_version" });
 			}

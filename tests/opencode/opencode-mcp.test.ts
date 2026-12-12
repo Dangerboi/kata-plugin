@@ -10,7 +10,7 @@ const mcp = kataMcp(fixture);
 afterAll(() => mcp.stop());
 
 const mcpTool = (verb: string, result: any) => ({ execute: () => ({ output: result.structuredContent, content: result.content?.length ? result.content : JSON.stringify(result.structuredContent) }) });
-const writes = async (host: any, id: string, ref: string) => (await host.callTool(id, "write", { path: `${cwd}/notes.ts`, content: `// ${ref}` }, { execute: () => "ok" })).status;
+const writes = async (host: any, id: string, ref: string) => (await host.callTool(id, "write", { filePath: `${cwd}/notes.ts`, content: `// ${ref}` }, { execute: () => "ok" })).status;
 
 test("an issue the lead looked at through MCP is a ref the guard refuses in the repository, whatever the server's name", async () => {
   for (const tool of ["kata_kata_show", "tracker_kata_show"]) {

@@ -1,7 +1,10 @@
 import { createRequire } from "node:module";
 import { expect, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { HOSTS } from "../../core/settings";
+import { PLUGINS } from "../../scripts/plugins";
 const root = path.resolve(import.meta.dir, "../..");
 const json = (name: string) => JSON.parse(readFileSync(path.join(root, name), "utf8"));
 // npm's trusted publisher names this one workflow file for every package. Its jobs, by name:
@@ -78,40 +81,33 @@ test("the omp package is listed as an omp plugin and publishes from the shared w
   expect(packages).toContainEqual({ prefix: "omp", dir: "oh-my-pi" });
 });
 
-test("omp settings schema matches the registry", async () => {
-  const { PLUGIN_NAME, REF_GUARD_VALUES } = await import("../../plugins/oh-my-pi/src/settings");
-  const { settingsOf } = await import("../../core/platform");
-  const manifest = json("plugins/oh-my-pi/package.json");
-  expect(PLUGIN_NAME).toBe(manifest.name);
-  const settings = manifest.omp.settings;
-  const stored = settingsOf("omp").filter(setting => setting.hosts.omp?.option);
-  expect(Object.keys(settings).sort()).toEqual(stored.map(setting => setting.hosts.omp!.option!).sort());
-  for (const setting of stored) {
-    const entry = settings[setting.hosts.omp!.option!];
-    expect(entry.env).toBe(setting.hosts.omp!.vars?.[0] ?? setting.env);
-    if (setting.accepts?.includes("block")) {
-      expect(entry).toMatchObject({ type: "enum", values: [...REF_GUARD_VALUES], default: "block" });
-    } else expect(entry).toMatchObject({ type: setting.kind === "switch" ? "boolean" : "string", default: setting.default });
+test("the plugin table lists exactly the core's hosts, each with a folder, a manifest and a docs page", () => {
+  expect(Object.keys(PLUGINS).sort()).toEqual([...HOSTS].sort());
+  for (const { folder, manifest } of Object.values(PLUGINS)) {
+    expect(existsSync(path.join(root, "plugins", folder, manifest)), `${folder}/${manifest}`).toBe(true);
+    expect(existsSync(path.join(root, "docs/reference", `${folder}.md`)), `docs/reference/${folder}.md`).toBe(true);
   }
+  // The publish workflow lists its packages itself (a tag dispatched by hand runs the workflow from main against an older tree), so the table is what it is checked against.
+  const byPrefix = (list: { prefix?: string }[]) => [...list].sort((a, b) => a.prefix!.localeCompare(b.prefix!));
+  expect(byPrefix(packages)).toEqual(byPrefix(Object.values(PLUGINS).filter(plugin => plugin.npm).map(plugin => ({ prefix: plugin.npm, dir: plugin.folder }))));
 });
 
 test("each plugin's newest changelog release is the version its manifest ships", () => {
-  const manifests = { pi: "package.json", "oh-my-pi": "package.json", opencode: "package.json", "claude-code": ".claude-plugin/plugin.json", codex: ".codex-plugin/plugin.json", dsh: "package.json", antigravity: "package.json", hermes: "package.json" };
-  for (const [plugin, manifest] of Object.entries(manifests)) {
+  for (const { folder, manifest } of Object.values(PLUGINS)) {
     // pi's package changelog parser: a "## " heading that starts with a version, else the section is skipped.
-    const versions = readFileSync(path.join(root, "plugins", plugin, "CHANGELOG.md"), "utf8").split("\n")
+    const versions = readFileSync(path.join(root, "plugins", folder, "CHANGELOG.md"), "utf8").split("\n")
       .filter(line => line.startsWith("## ")).map(line => line.match(/##\s+\[?(\d+\.\d+\.\d+)\]?/)?.[1]).filter(Boolean);
-    if (versions.length) expect({ plugin, version: versions[0] }).toEqual({ plugin, version: json(`plugins/${plugin}/${manifest}`).version });
+    if (versions.length) expect({ plugin: folder, version: versions[0] }).toEqual({ plugin: folder, version: json(`plugins/${folder}/${manifest}`).version });
   }
   // `pi install git:…` installs the root manifest, so it carries pi's version.
   expect(json("package.json").version).toBe(json("plugins/pi/package.json").version);
 });
 
-test("the version `/kata status` reports is the version each plugin's manifest ships", () => {
-  const sources = { pi: ["src/kata.ts", "package.json"], "oh-my-pi": ["src/kata.ts", "package.json"], opencode: ["src/kata.ts", "package.json"], "claude-code": ["src/settings.ts", ".claude-plugin/plugin.json"], codex: ["src/version.ts", ".codex-plugin/plugin.json"], dsh: ["src/kata.ts", "package.json"], antigravity: ["src/hook.ts", "package.json"], hermes: ["src/version.ts", "package.json"] };
-  for (const [plugin, [source, manifest]] of Object.entries(sources)) {
-    const reported = readFileSync(path.join(root, "plugins", plugin, source), "utf8").match(/^(?:export )?const PLUGIN_VERSION = "([^"]+)";$/m)?.[1];
-    expect({ plugin, reported }).toEqual({ plugin, reported: json(`plugins/${plugin}/${manifest}`).version });
+test("the version `/kata status` reports is the one the build wrote from each plugin's manifest", () => {
+  for (const { folder, manifest } of Object.values(PLUGINS)) {
+    const written = readFileSync(path.join(root, "plugins", folder, "core/version.ts"), "utf8");
+    expect(written.startsWith("// Generated from core/"), folder).toBe(true);
+    expect({ plugin: folder, version: written.match(/^export const PLUGIN_VERSION = "([^"]+)";$/m)?.[1] }).toEqual({ plugin: folder, version: json(`plugins/${folder}/${manifest}`).version });
   }
 });
 
@@ -316,12 +312,14 @@ test("a tag publishes only from main, and its release notes are its changelog se
   expect(cut("9.9.9", log)).toBe("");
   for (const { dir } of packages) expect(cut(json(`plugins/${dir}/package.json`).version, readFileSync(path.join(root, "plugins", dir, "CHANGELOG.md"), "utf8")).trim()).not.toBe("");
   // The draft's title is the package name without its scope, like every earlier release (kata-omp 5.7.0).
-  const title = publishJobs.release.match(/^\s+(name=\$\(node -p .*)$/m)![1];
+  const naming = publishJobs.release.match(/^\s+(node -e .* >> "\$GITHUB_OUTPUT")$/m)![1];
   for (const { dir } of packages) {
-    const run = Bun.spawnSync(["bash", "-c", `${title}; printf %s "$name"`], { cwd: root, env: { ...process.env, DIR: dir } });
-    expect(run.stdout.toString()).toBe(json(`plugins/${dir}/package.json`).name.replace("@dangerboi/", ""));
+    const output = path.join(mkdtempSync(path.join(os.tmpdir(), "release-name-")), "output");
+    Bun.spawnSync(["bash", "-c", naming], { cwd: root, env: { ...process.env, DIR: dir, GITHUB_OUTPUT: output } });
+    const { name, version } = json(`plugins/${dir}/package.json`);
+    expect(readFileSync(output, "utf8")).toBe(`version=${version}\ntitle=${name.replace("@dangerboi/", "")} ${version}\n`);
   }
-  expect(publishJobs.release).toContain('--title "$name $version"');
+  expect(publishJobs.release).toContain("title: ${{ steps.name.outputs.title }}");
 });
 
 test("the omp marketplace lists the plugin folders, and the install id the docs and the smoke use is built from it", () => {
@@ -378,23 +376,30 @@ test("the release workflows check the changelog section by content, refuse tags 
   expect(release).toContain("grep -q '[^[:space:]]'");
   expect(release).toContain("fetch-depth: 0");
   expect(release).toContain("git merge-base --is-ancestor HEAD origin/main");
-  expect(release).toContain("--paginate");
-  expect(release).not.toContain("releases/tags/");
+  // Both workflows draft through one action, which finds drafts by listing every release and reads the changelog script beside itself.
+  const draft = read(".github/actions/draft-release/action.yml");
+  expect(draft).toContain("--paginate");
+  expect(draft).toContain("grep -q '[^[:space:]]'");
+  expect(draft).not.toContain("releases/tags/");
   // Same install as the CI workflow.
-  expect(release).toContain('npm install --global --prefix "$RUNNER_TEMP/claude-code"');
+  expect(release).toContain("uses: ./.github/actions/install-claude-code");
+  expect(read(".github/workflows/claude-code.yml")).toContain("uses: ./.github/actions/install-claude-code");
+  expect(read(".github/actions/install-claude-code/action.yml")).toContain('npm install --global --prefix "$RUNNER_TEMP/claude-code"');
   expect(release).toContain("DISABLE_AUTOUPDATER");
   for (const text of [release, flow]) {
     expect(text).not.toMatch(/-f scripts\/changelog-section\.awk/);
     expect(text).toContain("path: .workflow");
+    expect(text).toContain("uses: ./.workflow/.github/actions/draft-release");
+    expect(text).toContain(".github/actions/draft-release\n");
   }
 });
 
 test("the Claude release drafts the release, adds a plugin-only commit without force, then publishes; npm publishes serialise per package", () => {
   const release = readFileSync(path.join(root, ".github/workflows/release-claude-code.yml"), "utf8");
   const at = (text: string) => { const i = release.indexOf(text); expect(i, text).toBeGreaterThan(0); return i; };
-  expect(at("gh release create")).toBeLessThan(at('git/refs/heads/$BRANCH" -f sha'));
+  expect(at("uses: ./.workflow/.github/actions/draft-release")).toBeLessThan(at('git/refs/heads/$BRANCH" -f sha'));
   expect(at('git/refs/heads/$BRANCH" -f sha')).toBeLessThan(at("gh release edit"));
-  expect(release).toContain("--draft");
+  expect(readFileSync(path.join(root, ".github/actions/draft-release/action.yml"), "utf8")).toContain("--draft");
   expect(release).toContain("gh release edit \"$TAG\" --draft=false");
   expect(release).toContain("-F force=false");
   expect(release).not.toContain("force=true\n");
@@ -402,10 +407,9 @@ test("the Claude release drafts the release, adds a plugin-only commit without f
   expect(release).toContain("git rev-parse HEAD:plugins/claude-code");
   expect(release).toContain('path: "plugins"');
   expect(release).toContain("git/commits");
-  expect(release.match(/set -o pipefail/g)).toHaveLength(2);
+  expect(release.match(/set -o pipefail/g)).toHaveLength(1);
   expect(release).toContain("has no plugin version");
   expect(release).not.toContain("workflow-scoped");
-  expect(release).toContain("Isolate homes");
   expect(release).toContain("actions/setup-node");
   expect(publishJobs.publish).toContain("group: npm-${{ matrix.prefix }}");
   expect(publishJobs.publish).toContain("cancel-in-progress: false");

@@ -1,18 +1,19 @@
 import type { EngineInterface } from "claude-code";
 import { isRead } from "../core/kata-cli";
-import { closeEnv, type ExecResult, type Platform, type Timers } from "../core/platform";
-import type { DelegateRecord } from "../core/delegates";
-import { sessionIdOf, type HostContext } from "../core/host-types";
+import { type ExecResult, type Platform, type Timers } from "../core/platform";
+import type { StoredDelegate } from "../core/delegate-record";
+import type { HostContext } from "../core/host-types";
 import type { McpServers } from "../core/mcp";
 import { posixPath } from "../core/posix-path";
 import type { sessionWriter } from "./saved";
-import { NAMESPACE } from "./settings";
 
 export interface Session {
 	id: string;
 	header?: { parentSession: string };
 	writer: ReturnType<typeof sessionWriter>;
-	records: Map<string, DelegateRecord>;
+	records: Map<string, StoredDelegate>;
+	// The `meta.name` of each Workflow script the lead launched in this session, by the call's id: the label a wait and a plan phase show.
+	workflowNames: Map<string, string>;
 	// Delegates whose spawn arrived under auto mode, which refuses a hook's rewrite of a tool call (see `runRewritten`).
 	autoMode: Set<string>;
 	// What the session's `kata_create` and `kata_comment` results (`kata_notify` carries the teammate but teaches nothing) show of their MCP servers (see `mcpLearn`); in memory, for this session.
@@ -85,18 +86,18 @@ export function platformOf($: EngineInterface, env: Map<string, string>, state: 
 	};
 }
 
-// Kata through `$.process.run`: no shell, the call's own environment (the attention hooks' launcher id) and the transcript pair of a close. Like pi.exec a
+// Kata through `$.process.run`: no shell, the call's own environment (the attention hooks' launcher id, a close's transcript pair). Like pi.exec a
 // non-zero exit is a result. A rejection is a timeout (the run kills the child) when it came after the limit, else the
 // executable could not start (ENOENT, which the core reads as "Kata is missing"). A call with a context runs through that
 // event's own `run`, which ends with the event.
-export function execOf($: EngineInterface, env: Map<string, string>, latest: () => RunContext | undefined) {
+export function execOf($: EngineInterface, latest: () => RunContext | undefined) {
 	// `$.process.run` keeps 4 MiB of stdout; an issue holding long delegate reports prints more in `kata show --json`. Such a read
 	// runs on `$.process.spawn`, which keeps all of it, within what is left of its time; the reads it was cut for go there from the
 	// start after that. A write prints far less, so a cut one is reported, not repeated.
-	const spawned = backgroundOf($, env, latest), large = new Set<string>();
+	const spawned = backgroundOf($), large = new Set<string>();
 	return async (file: string, args: string[], options: { cwd: string; timeout: number; ctx?: RunContext; env?: Record<string, string>; input?: string }): Promise<ExecResult> => {
 		const ctx = options.ctx ?? latest();
-		const child = { ...options.env, ...closeEnv({ get: name => env.get(name) }, args, NAMESPACE, sessionIdOf(ctx)) };
+		const child = { ...options.env };
 		const begun = await $.clock.now();
 		const read = isRead(args) && options.input === undefined, key = [file, ...args].join("\0");
 		const whole = async () => spawned(file, args, { cwd: options.cwd, timeout: Math.max(1, options.timeout - ((await $.clock.now()) - begun)), ctx, env: options.env });
@@ -123,9 +124,9 @@ export function execOf($: EngineInterface, env: Map<string, string>, latest: () 
 // `$.process.spawn` is the one run documented to outlive a hook's return: the loop is the child's life, ended by `return()`
 // on the stream or the module unloading. So the child runs on a spawn loop, its pieces collected here, a timeout by `return()`
 // (the kill). Semantics as `execOf`: a non-zero exit is a result; a timeout is `killed`; a child that cannot start is ENOENT.
-export function backgroundOf($: EngineInterface, env: Map<string, string>, latest: () => RunContext | undefined) {
+export function backgroundOf($: EngineInterface) {
 	return async (file: string, args: string[], options: { cwd: string; timeout: number; ctx?: RunContext; env?: Record<string, string> }): Promise<ExecResult> => {
-		const child = { ...options.env, ...closeEnv({ get: name => env.get(name) }, args, NAMESPACE, sessionIdOf(options.ctx ?? latest())) };
+		const child = { ...options.env };
 		const stream = $.process.spawn({ argv: [file, ...args], cwd: options.cwd, ...(Object.keys(child).length ? { env: child } : {}) });
 		let timedOut = false;
 		const timer = $.clock.after(options.timeout, () => {

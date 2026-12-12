@@ -11,8 +11,9 @@ on:
       - scripts/*hermes*
       - scripts/hermes-capture/**
       - scripts/smoke-lib.ts
+      - scripts/smoke-checks.ts
       - scripts/smoke-provider.ts
-      - scripts/smoke-opencode-provider.ts
+      - scripts/smoke-chat-provider.ts
       - scripts/scrubbed-env.ts
       - package.json
       - bun.lock
@@ -48,6 +49,7 @@ jobs:
         uses: ./.github/actions/setup-kata
         with:
           bin: ${{ runner.temp }}/kata-bin
+          # The tested Kata of docs/how-to/install.md, not the minimum: two of the three runs install Kata's own `hermes` hooks, whose session attention starts with Kata 0.25.0.
           kata-version: "0.26.0"
       - name: Install dependencies
         run: bun install --frozen-lockfile --ignore-scripts
@@ -57,7 +59,7 @@ jobs:
         # Hermes's install scan rates the plugin "caution" (it parses shell commands and starts a Node process), which asks for
         # confirmation at a terminal; --force gives it here.
         run: |
-          hermes=$(bun scripts/hermes-lib.ts)
+          hermes=$(bun run --silent hermes:install)
           home=$(mktemp -d "$RUNNER_TEMP/hermes.XXXXXX")
           HERMES_HOME="$home" "$hermes" plugins install "file://$GITHUB_WORKSPACE#plugins/hermes" --enable --force
           HERMES_HOME="$home" "$hermes" plugins list | grep -E "│ kata +│ enabled "

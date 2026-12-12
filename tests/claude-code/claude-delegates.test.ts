@@ -1,5 +1,6 @@
 import { afterAll, expect, spyOn, test } from "bun:test";
-import { savedSnapshot } from "../../core/kata-core";
+import { savedSnapshot } from "../../core/saved-state";
+import { describe as describeDelegate, type DelegateRecord } from "../../core/delegate-record";
 import { claudeKata, entering, pausedClock, PROJECT, type ClaudeHost } from "./claude-fixture";
 import { assignmentOf, EVIDENCE, eventually, fakeAgentsview, holdKata, holdNext, MESSAGE, notifyHas } from "../support/kata-fixture";
 import { expectRules } from "../support/rules";
@@ -1345,7 +1346,7 @@ function pieces(chunks: { stream: "stdout" | "stderr"; text: string }[], result:
 test("the background exec runs on a spawn, which a hook's end does not cancel: output joined, a non-zero exit a result, the env pair and cwd passed", async () => {
 	const seen: any[] = [];
 	const { engine, runs } = endingEngine(request => { seen.push(request); return pieces([{ stream: "stdout", text: "{\"state\":" }, { stream: "stderr", text: "warn" }, { stream: "stdout", text: "\"MERGED\"}" }], { code: 3, signal: null }); });
-	const out = await backgroundOf(engine, new Map(), () => undefined)("gh", ["pr", "view", "u"], { cwd: "/work", timeout: 5000 });
+	const out = await backgroundOf(engine)("gh", ["pr", "view", "u"], { cwd: "/work", timeout: 5000 });
 	expect(out).toEqual({ code: 3, stdout: "{\"state\":\"MERGED\"}", stderr: "warn", killed: false });
 	expect(runs).toEqual([]);
 	expect(seen).toEqual([{ argv: ["gh", "pr", "view", "u"], cwd: "/work" }]);
@@ -1354,10 +1355,10 @@ test("the background exec runs on a spawn, which a hook's end does not cancel: o
 test("the background exec kills a child past its timeout and reports it killed; a child that cannot start is ENOENT", async () => {
 	const never = new Promise<void>(() => undefined);
 	const { engine } = endingEngine(() => pieces([], { code: 0, signal: null }, never));
-	const out = await backgroundOf(engine, new Map(), () => undefined)("gh", [], { cwd: "/", timeout: 30 });
+	const out = await backgroundOf(engine)("gh", [], { cwd: "/", timeout: 30 });
 	expect(out).toMatchObject({ code: 1, killed: true });
 	const broken = endingEngine(() => ({ next: async () => { throw new Error("spawn gh ENOENT"); }, return: async () => ({ done: true }) })).engine;
-	await expect(backgroundOf(broken, new Map(), () => undefined)("gh", [], { cwd: "/", timeout: 5000 })).rejects.toMatchObject({ code: "ENOENT" });
+	await expect(backgroundOf(broken)("gh", [], { cwd: "/", timeout: 5000 })).rejects.toMatchObject({ code: "ENOENT" });
 });
 
 test("a subagent's Kata MCP create and comment carry its teammate, overwriting another; only teammate is added, and claim, close and the lead's calls are untouched", async () => {
@@ -1604,7 +1605,7 @@ test("an Agent call with isolation remote gets no plan task: its agent is untrac
 	expect(issue.metadata["claude.subagent_id"]).toBeUndefined();
 	expect(issue.metadata.teammate).toBeUndefined();
 	expect((await h.todo({ op: "view" })).result).not.toMatch(/Implement parser module \(.*\) — delegated/);
-	expect([...runtime()!.bound!.records.values()].every(record => record.exited)).toBe(true);
+	expect([...runtime()!.bound!.records.values()].every(record => describeDelegate(record).ended)).toBe(true);
 	const local = await h.spawn({ prompt: "Implement parser module", description: "Local parser" }, "agent-local");
 	expect(tagged(local.prompt)).toContain("You are subagent Local parser.");
 });
@@ -1865,7 +1866,7 @@ test("a follow-up turn of a teammate whose earlier report is unknown posts its r
 	const own = await sh(`${base} comment ${quote(ref)} --body ${quote("An early note.")}`);
 	expect(own.code, own.stderr).toBe(0);
 	await h.agentTurn("agent-unknown-finding", "Idle after the note.");
-	for (const record of runtime()!.bound!.records.values()) record.finding = undefined;
+	for (const record of runtime()!.bound!.records.values()) (record as DelegateRecord).finding = undefined;
 	await h.turnStart("agent-unknown-finding");
 	await h.agentTurn("agent-unknown-finding", "A later turn with no note of its own.");
 	expect((await reportsOn(ref)).join("\n")).toContain("A later turn with no note of its own.");
@@ -1890,7 +1891,7 @@ test("an exit that arrives while an idle settle is posting is queued behind it a
 	await h.agentTurn("agent-queue", "Second turn: build passed.", { hold: true });
 	h.agents[0]!.status = "completed";
 	const ending = h.settled();
-	await eventually(async () => [...runtime()!.bound!.records.values()][0]?.queuedExit?.outcome, "completed");
+	await eventually(async () => ([...runtime()!.bound!.records.values()][0] as DelegateRecord | undefined)?.queuedExit?.outcome, "completed");
 	gate.release();
 	await Promise.all([idling, ending, woke]);
 	expect((await show(ref)).issue.metadata.teammate).not.toBe(teammate);
@@ -1908,7 +1909,7 @@ test("a non-Workflow agent the engine's list does not show (an agent type that i
 	await eventually(async () => (await issueOf(h, "Implement parser module")).metadata["claude.subagent_id"], undefined);
 	expect((await h.todo({ op: "view" })).result).not.toMatch(/Implement parser module \(.*\) — delegated/);
 	expect(h.agents.some(row => row.id === "agent-wf-remote")).toBe(false);
-	expect([...runtime()!.bound!.records.values()].every(record => record.exited)).toBe(true);
+	expect([...runtime()!.bound!.records.values()].every(record => describeDelegate(record).ended)).toBe(true);
 });
 
 test("a stale hand-back mark is not shown once the lead started the task or a new delegate holds it, and it names who handed back", async () => {

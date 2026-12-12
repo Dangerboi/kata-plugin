@@ -19,7 +19,7 @@ Requires dsh 0.2.3-alpha.3 or later within 0.2, and Kata 0.24.0 or later (Kata s
 - A subagent the lead starts gets its own Kata issue and teammate when its prompt names a plan item or a ticket. If it ends with the issue open, the issue goes back to the lead for review.
 - A subagent's `kata` commands must run as its teammate: one that does not is refused with the exact command to run. `--as` and assigning `KATA_AUTHOR`, `KATA_TEAMMATE` or `KATA_INBOX_USER` are refused.
 - A write, edit or Git message that would add a Kata ref the session works is refused. `refGuard: false` turns this off.
-- Settings go in the plugin row's `config` in the profile's `cordis.patch.yml` (`executable`, `ref`, `defaultProject`, `author`, `teammate`, `refGuard`, `contract`, `liveInbox`, `debugFile`, `todoTool`, `subagentTool`); a key the plugin does not know is reported at start and in `/kata status`; `liveInbox` defaults to on, and `todoTool` and `subagentTool` default to `todo_write` and `subagent`, respectively:
+- Settings go in the plugin row's `config` in the profile's `cordis.patch.yml` (`executable`, `ref`, `defaultProject`, `author`, `teammate`, `refGuard`, `contract`, `liveInbox`, `debugFile`); a key the plugin does not know is reported at start and in `/kata status`; `liveInbox` defaults to on:
 
 ```yaml
 - id: kata

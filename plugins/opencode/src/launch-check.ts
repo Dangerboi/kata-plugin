@@ -2,20 +2,21 @@ import { readAgentHook } from "../core/agent-hook";
 import { createKata, isKataCode, isUnusable, KataError, NO_JOB } from "../core/kata-cli";
 import { LIMITS } from "../core/limits";
 import { nodePlatform } from "../core/node-host";
-import { executableSettingOf, messageOf } from "../core/platform";
-import { createKataExec } from "./spawn";
-import { STATUS_POINTER, startupText, type StartupProblem } from "../core/session-status";
+import { messageOf } from "../core/platform";
+import { executableSettingOf } from "../core/settings";
+import { createProbeExec } from "./spawn";
+import { startupProblemText, type StartupProblem } from "../core/session-status";
 import { NAMESPACE, type Settings } from "./settings";
-import type { LaunchProblem } from "./tui-rpc";
+import { installFailed, type CheckAnswer, type InstallAnswer } from "./tui-rpc";
 
-// An install writes the user's OpenCode configuration and may meet a cold Kata: `agentHookMs` (3 s) is a read's limit, too short for it.
+// An install writes the user's OpenCode configuration and may meet a cold Kata: `agentHookMs` is a read's limit, too short for it.
 const INSTALL_MS = LIMITS.probeMs;
 
 // What the TUI asks at launch, answered where the plugin's settings and Kata live: the server. Never shown in a session's transcript.
 export function launchChecker(settings: Settings, debug: (error: unknown) => void) {
-	const exec = createKataExec(settings);
+	const exec = createProbeExec(settings);
 	const kata = createKata({
-		exec: (file, args, { cwd, timeout, input }) => exec("", file, args, { cwd, timeout, input }),
+		exec,
 		path: nodePlatform.path,
 		executable: settings.executable,
 		teammate: () => undefined,
@@ -25,11 +26,11 @@ export function launchChecker(settings: Settings, debug: (error: unknown) => voi
 	});
 	const read = (directory: string) => (args: string[]) => kata.run(NO_JOB, args, directory, { timeout: LIMITS.agentHookMs });
 	const setting = executableSettingOf("opencode");
-	const withoutPointer = (problem: StartupProblem) => startupText(problem, setting).slice(0, -STATUS_POINTER.length).trimEnd();
+	const withoutPointer = (problem: StartupProblem) => startupProblemText(problem, setting);
 
 	return {
 		// The first problem, in the order of the startup notice: Kata cannot run, its version is refused, its daemon is unreachable, then its hook is missing.
-		async check(directory: string): Promise<{ problem?: LaunchProblem; text?: string; hook?: "none" | "attention" | "unknown" }> {
+		async check(directory: string): Promise<CheckAnswer> {
 			// A cold daemon takes longer than a hook read: this probe has the budget the startup notice gives it.
 			try { await kata.run(NO_JOB, ["list", "--limit", "1"], directory, { timeout: LIMITS.probeMs }); }
 			catch (error) {
@@ -49,14 +50,14 @@ export function launchChecker(settings: Settings, debug: (error: unknown) => voi
 			if (hook.kind === "unknown") return { hook: "unknown" };
 			return hook.kind === "none" || hook.kind === "attention" ? { problem: "hook", hook: hook.kind, text: withoutPointer({ kind: "hook", hook, harness: NAMESPACE }) } : {};
 		},
-		async installHook(directory: string): Promise<{ ok: boolean; text: string }> {
+		async installHook(directory: string): Promise<InstallAnswer> {
 			try {
 				// `--api v2` skips Kata's own probe of `opencode --version`, which the server's PATH may not reach.
 				await kata.run(NO_JOB, ["agent-hook", "install", NAMESPACE, "--api", "v2"], directory, { workspace: false, timeout: INSTALL_MS });
-				return { ok: true, text: "Kata's hook for OpenCode is installed. Restart OpenCode to load it." };
+				return { text: "Kata's hook for OpenCode is installed. Restart OpenCode to load it." };
 			} catch (error) {
 				debug(error);
-				return { ok: false, text: `Could not install the hook: ${messageOf(error)}` };
+				return { text: installFailed(messageOf(error)) };
 			}
 		},
 	};

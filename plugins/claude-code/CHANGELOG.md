@@ -4,7 +4,35 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ## [Unreleased]
 
+### Added
+
+#### Settings
+
+- A plugin option that the plugin does not read shows as a warning in `/kata status` (`X is not an option; did you mean Y?`), where it was ignored without a word.
+
+#### Status
+
+- `/kata refresh` reloads the session's plan from Kata, as it does in dsh and Hermes; the usage line lists it.
+
+### Changed
+
+#### Contract
+
+- The record of which prompt sections the model already holds changed shape, so the first prompt after an update sends the contract, inbox and plan sections once more.
+
+#### Plans
+
+- A stop reminder is given again after each prompt of yours, even when the model made no tool call since the last reminder; before, a prompt that left the model idle after a reminder got none.
+
 ### Fixed
+
+#### Workflow
+
+- The names the plugin keeps of the Workflow scripts a session launched are dropped when the session ends or another one takes over, where they stayed for the life of the process.
+
+#### Delegates
+
+- An agent whose plan item the plugin made from its label is no longer offered the `todo` tool only to be refused when it calls it: the tool is hidden from it, as the other hosts do.
 
 - A plan parent holding long delegate reports no longer breaks every read of the plan: a Kata read whose output passes the 4 MiB Claude Code keeps of a command runs again in a way that keeps all of it.
 

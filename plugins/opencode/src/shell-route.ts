@@ -1,7 +1,4 @@
 import { mcpCarriesTeammate, mcpDelegateInput, mcpLearn, mcpServers, mcpVerb } from "../core/mcp";
-import { nodePlatform } from "../core/node-host";
-import { delegateWhere } from "../core/kata-toml";
-import { NAMESPACE } from "./settings";
 import { CallRefused, type Seam } from "./seam";
 
 type ToolArgs = { command?: unknown; cwd?: string; workdir?: string; teammate?: unknown };
@@ -11,7 +8,7 @@ type ToolArgs = { command?: unknown; cwd?: string; workdir?: string; teammate?: 
 // configured author (and a lead its teammate), because the server's environment may not hold them; a lead's `close` also
 // carries the lead's transcript pair (the server's environment cannot hold one per session). The command is otherwise left as
 // written, so bare `kata` stays `kata`; the configured executable only lets the plugin recognise Kata invocations here and
-// runs its own Kata calls. Registered after the write guard (kata.ts), which sees the command as the agent wrote it.
+// runs its own Kata calls.
 export function install(seam: Seam): void {
 	// What the `kata_create` and `kata_comment` results of every session this plugin serves show of their MCP servers; in memory until the plugin reloads.
 	const servers = mcpServers();
@@ -62,19 +59,12 @@ export function install(seam: Seam): void {
 		const role = await seam.roleOf(event.sessionID);
 		// A session that cannot be read runs the command as written: a failed lookup never refuses a call.
 		if (role.kind === "other") return;
-		const { shell } = role.lead.core;
-		let command = args.command;
-		if (!shell.commands(command).length) return;
-		if (role.kind === "lead") command = shell.withTranscript(command, { env: nodePlatform.env, agent: NAMESPACE, id: event.sessionID }, seam.settings.kataEnv);
-		else {
-			const binding = role.assignment?.binding;
-			try {
-				const where = binding ? await delegateWhere(nodePlatform, shell, command, args.cwd || args.workdir || seam.ctx.location.directory, binding.workspace) : undefined;
-				const pinned = await role.lead.core.delegates.pinnedEnv(command, binding?.workspace ?? seam.ctx.location.directory, binding?.parent);
-				command = shell.delegate(command, role.teammate, binding, { env: nodePlatform.env, agent: NAMESPACE, id: event.sessionID }, pinned, where);
-			}
-			catch (error) { throw new CallRefused(error instanceof Error ? error.message : String(error)); }
+		const { shell } = role.lead.core, context = role.lead.contextOf(event.sessionID);
+		let command: string;
+		try {
+			command = await shell.route(context, args.command, { cwd: args.cwd || args.workdir || seam.ctx.location.directory, ...(role.kind === "lead" ? { env: seam.settings.kataEnv } : { delegate: event.sessionID }) });
 		}
+		catch (error) { throw new CallRefused(error instanceof Error ? error.message : String(error)); }
 		if (command !== args.command) event.input = { ...args, command };
 	});
 }

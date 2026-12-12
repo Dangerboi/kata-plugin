@@ -11,25 +11,25 @@ import type { PostToolDecision, PreToolDecision, ToolExecution, ToolExecutionRes
 import type {} from "@deepseek-ai/dsh-storage-domain";
 import type {} from "@deepseek-ai/dsh-subprocess";
 import { NO_JOB } from "../core/kata-cli";
-import { FINAL, spawnText, type DelegateOutcome } from "../core/delegates";
-import { delegateWhere } from "../core/kata-toml";
+import { spawnText } from "../core/delegates";
+import { FINAL, type DelegateOutcome } from "../core/delegate-record";
+import { guardCall } from "./guard-call";
 import { nodePlatform } from "../core/node-host";
 import { messageOf, waitAtMost } from "../core/platform";
 import { LIMITS } from "../core/limits";
-import { answerKataCommand, KATA_DESCRIPTION, kataCommand, MAIN_ONLY, USAGE } from "../core/session-status";
+import { PLUGIN_VERSION } from "../core/version";
+import { answerKataCommand, KATA_DESCRIPTION, KATA_SUBCOMMANDS, kataCommand, MAIN_ONLY, PLAN_NOT_REFRESHED } from "../core/session-status";
 import { blocksText, createKataExec, kataMessage, openLeadStore, shellOutcome, type KataMessage } from "./host";
 import { createLead, type Lead } from "./lead";
 import { createReporter, startLine } from "./report";
 import { NAMESPACE, resolveSettings } from "./settings";
-import { owes, savedSnapshot } from "../core/kata-core";
+import { owes, savedSnapshot } from "../core/saved-state";
 import { checkList, firstLine, gate, listOfCall, storedButNotApplied } from "./todo";
-import { todoRules } from "./dsh-wording";
+import { WORDING } from "./host-wording";
 
 export const name = "kata";
 // `agents` lists the sessions already live when the plugin loads again (a config edit, a reload), which it takes up.
 export const inject = ["subprocess", "storageDomain", "systemPrompt", "commands", "agents"];
-// The version `/kata status` reports; the package manifest's, which tests/tooling/packaging.test.ts keeps equal.
-export const PLUGIN_VERSION = "0.2.0";
 
 // The contract goes in after dsh's own plan and team policy sections.
 const CONTRACT_ORDER = 650;
@@ -43,9 +43,9 @@ type PreStepPayload = Parameters<Events["agent/pre-step"]>[0];
 type CreatedPayload = Parameters<Events["agent/created"]>[0];
 
 // A subagent of a lead: `bound` settles once the `subagent` call that spawned it bound it (or could not); `sent` is the last
-// message it sent the lead, its hand-back, kept only while no tool call of the child came after it; `told` the assignment text
-// its steps already carry; `woken` takes back the exit of a child that runs again.
-type Child = { local: boolean; lead: Lead; bound: Promise<void>; bind(): void; sent?: string; told?: string; woken?: Promise<void>; adopted?: true };
+// message it sent the lead, its hand-back, kept only while no tool call of the child came after it; `stepped` whether a step of it has run (the next
+// one retries an assignment that failed); `woken` takes back the exit of a child that runs again.
+type Child = { local: boolean; lead: Lead; bound: Promise<void>; bind(): void; sent?: string; stepped?: true; woken?: Promise<void>; adopted?: true };
 // A lead's `subagent` call, read against the plan before it ran.
 type Spawn = { text: string; name?: string; description?: string; leadId: string };
 
@@ -56,15 +56,16 @@ const SWEEP_DELAY_MS = 2000;
 // `FiberState.UNLOADING` of cordis, a const enum the plugin cannot import at run time.
 const UNLOADING = 5;
 const deferred = () => { let bind!: () => void; const bound = new Promise<void>(resolve => { bind = resolve; }); return { bound, bind }; };
+// dsh's own tool names, which the wording names too.
+const TOOLS = { todo: "todo_write", subagent: "subagent", shell: "bash", message: "send_message" } as const;
 const str = (value: unknown) => typeof value === "string" && value ? value : undefined;
 
 export async function apply(ctx: Context, config: Record<string, unknown> | undefined) {
 	const settings = resolveSettings(config ?? {});
-	const TOOLS = { todo: settings.todoTool, subagent: settings.subagentTool, shell: "bash", message: "send_message" };
 	const agents = new Map<string, Agent>();
 	const report = createReporter(settings);
 	const { debug } = report;
-	for (const warning of settings.warnings) report.log(warning);
+	for (const warning of settings.report().warnings) report.log(warning);
 	// Aborted once the teardown is done: a Kata call nothing waited for dies with the plugin instead of outliving the host.
 	const teardown = new AbortController();
 	const exec = createKataExec(ctx.subprocess, settings, teardown.signal);
@@ -115,7 +116,8 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 	const contracts = new Map<string, string>();
 	const spawns = new Map<string, Spawn>();
 	const catalog = new Map<string, { childId: string; name: string; bound?: true }[]>();
-	const planTold = new Set<string>();
+	// The turn each lead's latest step belongs to: a new one began with a message of the person's.
+	const turns = new Map<string, number>();
 
 	function leadFor(id: string, directory: string, start = true): Lead {
 		let lead = leads.get(id);
@@ -184,7 +186,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		if (announced) return;
 		announced = true;
 		void track((async () => {
-			report.log(startLine(await lead.core.session.view(lead.contextOf(lead.id), { context: settings.contract, nativeInbox: true }), settings));
+			report.log(startLine(await lead.core.session.view(lead.contextOf(lead.id), { context: settings.on("contract"), nativeInbox: true }), settings));
 		})().catch(report.step("start line")));
 	};
 
@@ -203,7 +205,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		await lead.ready();
 		// The contract is a system-prompt section, which dsh assembles before the first step: it is read here, where dsh waits for
 		// it, with the core's budget for a prompt's contract read. A slower read reaches a later step (see stepMessage).
-		if (settings.contract) {
+		if (settings.on("contract")) {
 			const { sections } = await lead.core.session.beforePrompt(lead.contextOf(lead.id), { contract: true, inbox: false, plan: false });
 			if (sections.contract) contracts.set(lead.id, sections.contract);
 		}
@@ -217,7 +219,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		agents.delete(lead.id);
 		contracts.delete(lead.id);
 		catalog.delete(lead.id);
-		planTold.delete(lead.id);
+		turns.delete(lead.id);
 		endLead(lead);
 	});
 
@@ -225,7 +227,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		const role = roleOf(agent.id);
 		if (role.kind === "lead") {
 			await role.lead.settle();
-			const text = await role.lead.core.session.stop(role.lead.contextOf(agent.id), [], signal);
+			const text = await role.lead.core.session.stop(role.lead.contextOf(agent.id), [], { signal });
 			if (text) agent.steer(kataMessage(text, "Kata reminder"));
 		}
 	}, () => undefined));
@@ -238,44 +240,48 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		text: ({ session }: AssembleContext) => {
 			const role = roleOf(session?.id);
 			if (role.kind === "other") return "";
-			const rules = role.kind === "lead" ? todoRules(true) : role.lead.child(session!.id).assignment ? todoRules(false) : "";
+			const rules = role.kind === "lead" ? WORDING.todoRules(true) : role.lead.child(session!.id).assignment ? WORDING.todoRules(false) : "";
 			return [contracts.get(role.lead.id) ?? "", rules].filter(Boolean).join("\n\n");
 		},
 	});
 
 	// What a step of the lead carries: the inbox at each step, and the plan the first time. A subagent's first step
 	// waits for its binding and carries its assignment; a later turn retries an assignment that failed.
-	async function stepMessage(agent: Agent): Promise<KataMessage | undefined> {
+	async function stepMessage(agent: Agent, turn: number): Promise<KataMessage | undefined> {
 		const role = roleOf(agent.id);
 		if (role.kind === "lead") {
 			const { lead } = role;
-			const plan = !planTold.has(lead.id);
-			const { sections } = await lead.core.session.beforePrompt(lead.contextOf(lead.id), { contract: settings.contract, inbox: true, plan });
+			const { ledger } = lead.core.session;
+			if (turns.get(lead.id) !== turn) { turns.set(lead.id, turn); lead.core.session.input(); }
+			const plan = !ledger.holds(lead.id, "plan");
+			const { sections } = await lead.core.session.beforePrompt(lead.contextOf(lead.id), { contract: settings.on("contract"), inbox: true, plan });
 			// The contract goes into the system prompt dsh assembles for the next step, not into this message.
 			if (sections.contract) contracts.set(lead.id, sections.contract);
 			// A plan the core left out (its read failed or ran out) was not sent: the next step asks again. A lead with no plan has none to send.
-			if (plan && sections.todo) planTold.add(lead.id);
 			// The core hands back the plan it holds whether or not it was asked to read it: it is sent only when the lead has not been told.
-			const text = [sections.inbox, plan ? sections.todo : undefined].filter(Boolean).join("\n\n");
+			const sent = ledger.unsent(lead.id, [{ name: "plan", text: plan ? sections.todo || undefined : undefined }]);
+			sent.mark();
+			const text = [sections.inbox, sent.text].filter(Boolean).join("\n\n");
 			return text ? kataMessage(text, "Kata inbox and plan") : undefined;
 		}
 		if (role.kind !== "child") return;
 		const { lead, child } = role;
 		await waitAtMost(child.bound, LIMITS.delegateBindMs, debug, nodePlatform);
-		if (!lead.child(agent.id).record) return;
-		const again = child.told === undefined ? undefined : lead.core.delegates.apply({ type: "nextUse", id: agent.id }, NO_JOB);
+		if (!lead.child(agent.id).tracked) return;
+		const again = child.stepped ? lead.core.delegates.retryAssignment(agent.id, NO_JOB, { wake: false }) : undefined;
 		const after = child.woken && again ? Promise.all([child.woken, again]) : child.woken ?? again;
 		const { sections } = await lead.core.delegate(agent.id).session.beforePrompt(lead.contextOf(agent.id), { contract: false, inbox: false, plan: false, after });
-		const text = sections.assignment ?? "";
-		if (!text || text === child.told) { child.told ??= ""; return; }
-		child.told = text;
-		return kataMessage(text, "Kata assignment");
+		const sent = lead.core.session.ledger.unsent(agent.id, [{ name: "assignment", text: sections.assignment }]);
+		child.stepped = true;
+		if (!sent.text) return;
+		sent.mark();
+		return kataMessage(sent.text, "Kata assignment");
 	}
 
 	ctx.on("agent/pre-step", async (payload: PreStepPayload, next: () => Promise<PreStepDecision>) => {
 		const decision = await next();
 		if (decision.kind !== "enter") return decision;
-		const message = await stepMessage(payload.agent).catch(error => { report.step("step")(error); return undefined; });
+		const message = await stepMessage(payload.agent, payload.turn).catch(error => { report.step("step")(error); return undefined; });
 		return message ? { ...decision, messages: [...decision.messages, message] } : decision;
 	});
 
@@ -288,7 +294,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		if (role.kind === "other") return;
 		const id = exec.agent!.id, { lead } = role;
 		// A subagent's tool call: it did something, so its assignment is no longer rolled back at its exit.
-		if (role.kind === "child" && lead.child(id).record) await lead.core.delegates.used(id, NO_JOB);
+		if (role.kind === "child" && lead.child(id).tracked) await lead.core.delegates.used(id, NO_JOB);
 
 		if (exec.name === TOOLS.todo) {
 			// A list dsh will reject itself changes nothing in Kata, and neither does a list only checked here: the changes wait for the
@@ -318,16 +324,9 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 	// teammate and binding: one that lacks them is refused with the exact command to run, which passes unchanged.
 	async function shellRefusal(lead: Lead, id: string, command: unknown): Promise<string | undefined> {
 		if (typeof command !== "string") return;
-		const { shell } = lead.core;
-		if (!shell.commands(command).length) return;
-		const { teammate, assignment } = lead.child(id);
-		const binding = assignment?.binding;
 		let wanted: string;
-		try {
-			const where = binding ? await delegateWhere(nodePlatform, shell, command, lead.directory, binding.workspace) : undefined;
-			const pinned = await lead.core.delegates.pinnedEnv(command, binding?.workspace ?? lead.directory, binding?.parent, { onlyWhenMoved: true });
-			wanted = shell.delegate(command, teammate, binding, undefined, pinned, where);
-		} catch (error) { return error instanceof Error ? error.message : String(error); }
+		try { wanted = await lead.core.shell.route(lead.contextOf(id), command, { delegate: id, lead: lead.id, cwd: lead.directory, onlyWhenMoved: true }); }
+		catch (error) { return error instanceof Error ? error.message : String(error); }
 		return wanted === command ? undefined : `Run Kata as your teammate, with this exact command instead:\n${wanted}`;
 	}
 
@@ -336,7 +335,8 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		if (decision.kind === "deny" || decision.kind === "cancel") return decision;
 		const role = roleOf(exec.agent?.id);
 		if (role.kind !== "other") {
-			const reason = await role.lead.core.tools.refGuard(role.lead.contextOf(exec.agent!.id), { tool: exec.name, input: exec.arguments }).catch(error => { debug(error); return undefined; });
+			const call = guardCall(exec.name, exec.arguments);
+			const reason = call && await role.lead.core.tools.refGuard(role.lead.contextOf(exec.agent!.id), call).catch(error => { debug(error); return undefined; });
 			if (reason) return { kind: "deny", reason };
 		}
 		// A failed lookup never refuses a call; a refusal of a todo call that could not reach Kata does (see checkList).
@@ -359,7 +359,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 			catch (error) { return `dsh stored this list, but Kata may not have applied it (${firstLine(messageOf(error))}). The next todo_write reconciles it.`; }
 			if ("refusal" in written) return storedButNotApplied(written);
 			// The call's result carries the plan the lead holds: the next step does not send it again.
-			if (role.kind === "lead") planTold.add(lead.id);
+			if (role.kind === "lead") lead.core.session.ledger.mark(lead.id, "plan", lead.core.todo.section());
 			return written.text || undefined;
 		}
 		if (exec.name === TOOLS.subagent && role.kind === "lead") {
@@ -426,8 +426,8 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 			// A compaction that failed changed no history.
 			if ((event.data as { error?: unknown } | undefined)?.error) return;
 			const role = roleOf(session.id);
-			if (role.kind === "lead") planTold.delete(role.lead.id);
-			else if (role.kind === "child") role.child.told = undefined;
+			if (role.kind === "lead") role.lead.core.session.forgetTold(role.lead.id);
+			else if (role.kind === "child") role.lead.core.session.ledger.forget(session.id);
 			return;
 		}
 		if ((event.type as string) !== "subagent/catalog" || !leads.has(session.id)) return;
@@ -447,7 +447,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		const child: Child = { local: info.local, lead, bound, bind };
 		// A child the lead already tracks (the lead's message continued it, in this process or after a restart) has no spawn call to
 		// wait for: it is bound at once, and the exit its last run recorded is taken back.
-		const continued = lead.child(info.id).record;
+		const continued = lead.child(info.id).tracked;
 		// A child started with no `subagent` call of the lead in flight (a Workflow's agent, a continued child the lead does not track) has
 		// no spawn call to wait for either.
 		const spawned = [...spawns.values()].some(spawn => spawn.leadId === lead.id);
@@ -456,7 +456,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		children.set(info.id, child);
 	});
 	// The lead's start returns before its records are loaded when the bind is slow; a job queued behind the bind runs after it.
-	const loaded = (lead: Lead) => waitAtMost(lead.core.todo.batch(lead.contextOf(lead.id), async () => undefined), LIMITS.sessionReadyMs, debug, nodePlatform);
+	const loaded = (lead: Lead) => lead.core.tools.idle(LIMITS.sessionReadyMs);
 	const takeBack = (lead: Lead, childId: string) => lead.core.delegates.woken(childId, NO_JOB).catch(report.step("delegate wake"));
 
 	ctx.on("subagent/end", guarded("subagent end", async (info: SubagentRunEndInfo) => {
@@ -470,31 +470,27 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		// The take-back of an earlier exit, still running, finishes before this run's exit is recorded.
 		await child.woken;
 		const { lead } = child;
-		if (!lead.child(info.id).record) return;
+		if (!lead.child(info.id).tracked) return;
 		// The child's own hand-back to the lead is its report; else its last assistant text.
 		const report = child.sent ?? blocksText(info.lastAssistantMessage);
 		const outcome = OUTCOME[info.stopReason ?? ""] ?? "failed";
-		if (report.trim()) await lead.core.delegates.apply({ type: "reported", id: info.id, text: report }, NO_JOB);
-		await lead.core.delegates.apply({ type: "exited", id: info.id, outcome, ...(outcome === "failed" ? { reason: info.stopReason ?? "the run ended" } : {}) }, NO_JOB);
+		await lead.core.delegates.exit(info.id, { outcome, report, ...(outcome === "failed" ? { reason: info.stopReason ?? "the run ended" } : {}) });
 	}, () => undefined));
 
-	// `/kata` (`/kata status`, `/kata inbox`) in the main session.
+	// `/kata` in the main session.
 	try { ctx.commands.register({
 		name: "kata",
 		description: KATA_DESCRIPTION,
-		input: { hint: "status | inbox | refresh" },
+		input: { hint: KATA_SUBCOMMANDS.join(" | ") },
 		async handler({ agent, rawInput }: CommandInvocation) {
 			const { text, error } = await answerKataCommand(async () => {
 				const role = roleOf(agent.id);
 				if (role.kind !== "lead") return MAIN_ONLY;
 				await role.lead.ready();
-				if (rawInput.trim() === "refresh") return await role.lead.core.session.refreshPlan(role.lead.contextOf(role.lead.id)) ? "Kata plan refreshed." : "Kata plan could not be refreshed.";
-				const answer = await kataCommand(role.lead.core.session, role.lead.contextOf(role.lead.id), rawInput.trim(), { attention: true, context: settings.contract, plugin: PLUGIN_VERSION, host: "dsh" });
-				if (answer === USAGE) return "Usage: /kata [status|inbox|refresh]";
-				return answer;
+				return kataCommand(role.lead.core.session, role.lead.contextOf(role.lead.id), rawInput.trim(), { attention: true, context: settings.on("contract"), plugin: PLUGIN_VERSION, host: "dsh" });
 			});
 			if (error !== undefined) { debug(error); return { kind: "error", text }; }
-			if (text === "Kata plan could not be refreshed.") return { kind: "error", text };
+			if (text === PLAN_NOT_REFRESHED) return { kind: "error", text };
 			return { kind: "success", text };
 		},
 	}); } catch (error) { debug(error); }

@@ -1,0 +1,129 @@
+// The format of what the core saves for a session: its snapshot, the entry per finished delegate and the plan-parent binding. A host that keeps a
+// session's entries itself reads and filters them only through this module.
+import { FINAL, type SavedDelegate } from "./delegate-record";
+import type { SavedEntry } from "./host-types";
+import type { SavedLeadNotices } from "./lead-notices";
+import type { Plan, Task } from "./model";
+import { isRecord, OPEN } from "./status";
+import type { SavedNative } from "./native-mirror";
+import type { SavedParent } from "./plan-parent";
+import type { SettlementSnapshot } from "./settlement";
+
+// The name of an entry a host saves for the core under `namespace`: `io.kata.<namespace>.<kind>`.
+export const entryName = (namespace: string, kind: string) => `io.kata.${namespace}.${kind}`;
+// The session entry the core saves its state in: appended after each change, and the session's latest is read at the next bind.
+export const snapshotEntry = (namespace: string) => entryName(namespace, "state");
+export type Snapshot = SettlementSnapshot & { version: number; sessionId: string; ownSessions?: string[]; plan: Plan; delegates?: SavedDelegate[]; named?: Task[]; deletedParent?: string; planned?: true; lead?: SavedLeadNotices; verdicts?: number; native?: SavedNative };
+const SNAPSHOT_VERSION = 1;
+export type SnapshotParts = { sessionId: string; ownSessions: readonly string[]; plan: Plan; named: readonly Task[]; deletedParent?: string; planned?: boolean; settlement: SettlementSnapshot; delegates: readonly SavedDelegate[]; lead: SavedLeadNotices; verdicts?: number; native?: Snapshot["native"] };
+// A web URL names the daemon's per-run address, so a saved task keeps none: the next read supplies it.
+const withoutUrl = ({ url: _url, ...task }: Task): Task => task;
+export function encodeSnapshot({ sessionId, ownSessions, plan, named, deletedParent, planned, settlement, delegates, lead, verdicts, native }: SnapshotParts): Snapshot {
+	return { version: SNAPSHOT_VERSION, sessionId, ...(ownSessions.length ? { ownSessions: [...ownSessions] } : {}),
+		plan: structuredClone({ ...plan, tasks: plan.tasks.filter(t => !t.ticket).map(withoutUrl) }), ...settlement,
+		...(delegates.length ? { delegates: structuredClone(delegates) as SavedDelegate[] } : {}),
+		...(named.length ? { named: structuredClone(named.map(withoutUrl)) as Task[] } : {}), ...(deletedParent ? { deletedParent } : {}), ...(planned ? { planned: true as const } : {}),
+		...(lead.notices || lead.told ? { lead } : {}), ...(verdicts !== undefined ? { verdicts } : {}), ...(native ? { native } : {}) };
+}
+export function decodeSnapshot(snapshot: Snapshot | undefined) {
+	return {
+		lineage: Array.isArray(snapshot?.ownSessions) ? snapshot.ownSessions.filter((o: unknown): o is string => typeof o === "string" && !!o) : [],
+		named: structuredClone(snapshot?.named ?? []),
+		deletedParent: typeof snapshot?.deletedParent === "string" ? snapshot.deletedParent : undefined,
+		planned: snapshot?.planned === true,
+		lead: snapshot?.lead,
+		verdicts: typeof snapshot?.verdicts === "number" ? snapshot.verdicts : undefined,
+		localPlan: snapshot?.plan?.local ? structuredClone(snapshot.plan) : undefined,
+		parent: snapshot?.plan?.parent ? { ...snapshot.plan, parent: snapshot.plan.parent } : undefined,
+	};
+}
+// Whether a saved session left work a later instance must finish: a pending close (a task's or a ticket's) or an unfinished
+// delegate. The automatic parent's close is not counted: a session owes it only once it ends (see session.end).
+export function owes(snapshot: Partial<Snapshot> | undefined): boolean {
+	return !!(snapshot?.retries?.length || snapshot?.pendingCloses?.length || snapshot?.delegates?.some(d => !FINAL.has(d.state)));
+}
+export const withEntry = (entries: readonly SavedEntry[], customType: string, data: unknown): SavedEntry[] =>
+	[...entries.filter(entry => entry.customType !== customType), { type: "custom", customType, data: structuredClone(data) }];
+
+// The entry a lead saves a finished delegate's record in (one handed back, settled or recorded), one type per delegate: written when
+// that record changes, so the snapshot does not repeat every finished record at each change. The id in the type keeps one entry per
+// delegate in a host's log that keeps the latest entry of each type. `record` is absent once the record is no longer saved.
+export const finishedEntry = (namespace: string, id: string) => `${entryName(namespace, "finished")}.${id}`;
+const isFinishedEntry = (namespace: string, type: string) => type.startsWith(`${entryName(namespace, "finished")}.`);
+type FinishedData = { version: number; sessionId: string; id: string; record?: SavedDelegate };
+const FINISHED_VERSION = 1;
+export const encodeFinished = (sessionId: string, id: string, record?: SavedDelegate): FinishedData => ({ version: FINISHED_VERSION, sessionId, id, ...(record ? { record: structuredClone(record) } : {}) });
+// The latest finished entry `session` saved for each delegate among `entries`, and where it is.
+function finishedEntries(entries: readonly unknown[], namespace: string, session: string): Map<string, { at: number; record?: SavedDelegate }> {
+	const found = new Map<string, { at: number; record?: SavedDelegate }>();
+	entries.forEach((entry, at) => {
+		const { type, customType, data } = (entry ?? {}) as { type?: string; customType?: string; data?: FinishedData };
+		if (type !== "custom" || typeof customType !== "string" || !isFinishedEntry(namespace, customType)) return;
+		if (data?.version === FINISHED_VERSION && data.sessionId === session && typeof data.id === "string") found.set(data.id, { at, record: isRecord(data.record) ? data.record : undefined });
+	});
+	return found;
+}
+// The delegates a lead saved: `snapshot`'s (its latest snapshot among `entries`), each replaced by the delegate's finished entry when that
+// is newer, and the finished records the snapshot does not hold.
+export function savedDelegates(entries: readonly unknown[], namespace: string, session: string, snapshot: Snapshot | undefined): SavedDelegate[] {
+	const finished = finishedEntries(entries, namespace, session), at = snapshot ? entries.findIndex(entry => (entry as { data?: unknown } | undefined)?.data === snapshot) : -1;
+	const kept = (Array.isArray(snapshot?.delegates) ? snapshot.delegates : []).filter(r => !((finished.get(r.id)?.at ?? -1) > at));
+	const held = new Set(kept.map(r => r.id));
+	return [...kept, ...[...finished].flatMap(([id, e]) => e.record && !held.has(id) ? [e.record] : [])];
+}
+// What the lead's finished entries among `entries` hold, by delegate: the encoding the next save compares a record with.
+export const finishedWritten = (entries: readonly unknown[], namespace: string, session: string | undefined): Map<string, string> =>
+	new Map(session ? [...finishedEntries(entries, namespace, session)].flatMap(([id, e]) => e.record ? [[id, JSON.stringify(e.record)] as const] : []) : []);
+// The latest snapshot of `namespace` among `entries` that the core can read: version 1, written by `session` when one is named,
+// and accepted by `accept`. Hosts that keep one session's entries name no session.
+export function savedSnapshot(entries: readonly unknown[] | undefined, namespace: string, session?: string, accept: (data: Snapshot) => boolean = () => true): Snapshot | undefined {
+	for (let at = (entries?.length ?? 0) - 1; at >= 0; at--) {
+		const entry = entries![at] as { type?: string; customType?: string; data?: Snapshot } | undefined;
+		const data = entry?.data;
+		if (entry?.type === "custom" && entry.customType === snapshotEntry(namespace) && data?.version === SNAPSHOT_VERSION && (session === undefined || data.sessionId === session) && accept(data)) return data;
+	}
+}
+
+// The entries the core writes for one session: its snapshot and a finished delegate's. The parent binding is not one: it names its owner,
+// which a fork's is its source, not the session that wrote it.
+export const isCoreEntry = (namespace: string, type: string): boolean => type === snapshotEntry(namespace) || isFinishedEntry(namespace, type);
+// The session a core entry was written for; undefined when its data names none.
+export const entrySession = (data: unknown): string | undefined => isRecord(data) && typeof data.sessionId === "string" ? data.sessionId : undefined;
+// Whether the core can read an entry a host saved: any other entry is the host's own, and a core entry is readable at the version this core writes.
+export function readable(namespace: string, entry: SavedEntry): boolean {
+	if (isFinishedEntry(namespace, entry.customType)) return (entry.data as { version?: unknown } | undefined)?.version === FINISHED_VERSION;
+	return entry.customType !== snapshotEntry(namespace) || savedSnapshot([entry], namespace) !== undefined;
+}
+
+// The entry that names the plan parent: written when it is set or rehomed, and as `parent: null` once a person deleted it, so
+// that a resumed or forked session does not look for it again.
+export type ParentEntry = { parent: string | null; workspace?: string; sessionId?: string; auto?: boolean; label?: string };
+export const parentEntry = (namespace: string) => entryName(namespace, "parent");
+export function savedParent(branch: readonly any[], namespace: string, owner: string | undefined, from: SavedParent | undefined): SavedParent | undefined {
+	let stored = from;
+	for (const entry of branch) {
+		if (entry?.type !== "custom" || entry.customType !== parentEntry(namespace)) continue;
+		const data: ParentEntry | undefined = entry.data;
+		if (data?.sessionId && data.sessionId !== owner) continue;
+		if (typeof data?.parent === "string") stored = data as SavedParent;
+		else if (data?.parent === null) stored = undefined;
+	}
+	return stored;
+}
+// The one rule for whether a host keeps what an ended session saved: it has work a resume would take up. That is what the core
+// owes (`owing`: its live answer, which also counts an automatic parent's close the snapshot does not), what the snapshot says
+// is owed, or a plan that still has open tasks, whatever holds it (an automatic parent, an explicit one, named tickets or a
+// session-local plan).
+export const holdsWork = (snapshot: Partial<Snapshot> | undefined, owing = false): boolean =>
+	owing || owes(snapshot) || [...(snapshot?.plan?.tasks ?? []), ...(snapshot?.named ?? [])].some(task => OPEN.has(task.status));
+
+// The snapshot of the session whose entries `branch` holds, else of the session it was forked from (`source`: told by the host, and only for a lead).
+// `accept`: which snapshots count (see `onBranch`).
+export function branchSnapshot(branch: readonly unknown[], namespace: string, id: string | undefined, fork: { lead: boolean; source(): string | undefined }, accept: (data: Snapshot) => boolean = () => true): { snapshot?: Snapshot; source?: string } {
+	const own = id ? savedSnapshot(branch, namespace, id, accept) : undefined;
+	if (own || !id || !fork.lead) return { snapshot: own };
+	const source = fork.source();
+	return { snapshot: source ? savedSnapshot(branch, namespace, source, accept) : undefined, source };
+}
+// A native host's snapshot belongs to the branch its mirror memory was made on: it counts only while that branch's last entry is still on `branch`.
+export const onBranch = (branch: readonly any[]) => (data: Snapshot) => data.native?.leaf === undefined || branch.some(entry => entry?.id === data.native!.leaf);

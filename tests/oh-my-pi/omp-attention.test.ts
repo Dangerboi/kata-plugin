@@ -6,7 +6,9 @@ import { ompHost } from "./omp-host";
 import { nodePlatform, spawnDetached } from "../../core/node-host";
 import { createKataCore } from "../../core/kata-core";
 import { LIMITS } from "../../core/limits";
-import { recordStore, teammateFor, type DelegateRecord } from "../../core/delegates";
+import { recordStore, teammateFor } from "../../core/delegates";
+import { describe as describeDelegate, type DelegateRecord, type StoredDelegate } from "../../core/delegate-record";
+import { testSettings } from "../support/core-settings";
 const store = realKata({ prefix: "omp-attention", author: "v2-builder", project: "omptest", adopt: true });
 const { binary, scratch, cwd, env, run, text, kata } = store;
 mkdirSync(path.join(cwd, "sub"));
@@ -195,7 +197,7 @@ test("real detached shutdown leaves a claimed ticket assigned to someone else as
     detached: spawnDetached,
     appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
     delegateStore: memoryDelegateStore(),
-  }, { namespace: "omp", executable: wrapper, executableVars: [], attentionHarness: "pi" });
+  }, { settings: testSettings(wrapper) });
   try {
     await core.session.start(ctx);
     await text(["claim", ref]);
@@ -216,11 +218,11 @@ test("real detached shutdown leaves a claimed ticket assigned to someone else as
 // before the ended session's attention is ended. `handoff` changes the claimed ticket: its own delegate takes it, another teammate of the same actor
 // takes it, it is left unowned, or nothing changes.
 function leadCore(options: { detached?: typeof spawnDetached; executable?: string; platformPid?: number; failShow?: () => string | undefined } = {}) {
-  const entries: any[] = [], records = new Map<string, DelegateRecord>(), leadId = `lead-${unique()}`;
+  const entries: any[] = [], records = new Map<string, StoredDelegate>(), leadId = `lead-${unique()}`;
   let live = leadId;
   const delegates = recordStore(
-    lead => new Map([...records].filter(([, r]) => r.leadSessionId === (lead ?? live))),
-    ctx => [...records.values()].find(r => r.sessionId === ctx.sessionManager.getSessionId()),
+    lead => new Map([...records].filter(([, r]) => describeDelegate(r).leadSessionId === (lead ?? live))),
+    ctx => [...records.values()].find(r => describeDelegate(r).sessionId === ctx.sessionManager.getSessionId()),
     r => { records.set(r.id, r); },
   );
   const ctxOf = (id: string) => ({ cwd, sessionManager: { getSessionId: () => id, getBranch: () => entries } });
@@ -230,7 +232,7 @@ function leadCore(options: { detached?: typeof spawnDetached; executable?: strin
     ...options.detached && { detached: options.detached },
     appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
     delegateStore: delegates,
-  }, { namespace: "omp", executable: options.executable ?? binary, executableVars: [], attentionHarness: "pi" });
+  }, { settings: testSettings(options.executable ?? binary) });
   const start = (id: string, begin: { wait?: number } = {}) => { live = id; return core.session.start(ctxOf(id), begin); };
   const claim = async (ref: string) => {
     await text(["claim", ref]);
@@ -241,7 +243,7 @@ function leadCore(options: { detached?: typeof spawnDetached; executable?: strin
     if (who === "none") return;
     if (who === "unowned") { await text(["unassign", ref]); return; }
     const teammate = who === "delegate" ? "delegate-mate" : "b";
-    if (who === "delegate") records.set("own-delegate", { id: "own-delegate", sessionId: "own-delegate", leadSessionId: leadId, leadTeammate: "", teammate, text: "Work the ticket", state: "settled" } satisfies DelegateRecord);
+    if (who === "delegate") records.set("own-delegate", { id: "own-delegate", sessionId: "own-delegate", leadSessionId: leadId, leadTeammate: "", teammate, text: "Work the ticket", state: "settled" } as DelegateRecord);
     await text(["meta", "set", ref, "teammate", teammate]);
     expect((await meta(ref)).metadata.teammate).toBe(teammate);
   };
@@ -623,7 +625,7 @@ for (const change of ["none", "actor", "teammate"] as const) test(`real detached
       detached: spawnDetached,
       appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
       delegateStore: memoryDelegateStore(),
-    }, { namespace: "omp", executable: change === "none" ? binary : wrapper, executableVars: [], attentionHarness: "pi" });
+    }, { settings: testSettings(change === "none" ? binary : wrapper) });
     try {
       await core.session.start(ctx);
       const held = await attention(ref);
@@ -670,7 +672,7 @@ test("a host with a detached spawn gets its detached ends at once, whatever slow
     detached: (_file, args) => { spawned.push(args); },
     appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
     delegateStore: memoryDelegateStore(),
-  }, { namespace: "omp", executable: binary, executableVars: [], attentionHarness: "pi" });
+  }, { settings: testSettings(binary) });
   await core.session.start(ctx);
   slow = true;
   const turnEnd = core.session.settle(ctx);
@@ -690,7 +692,7 @@ test("a host without a detached spawn still ends attention at shutdown", async (
     exec: (_file, args, opts) => run(args, opts.cwd, opts.timeout, opts.env, opts.input),
     appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
     delegateStore: memoryDelegateStore(),
-  }, { namespace: "omp", executable: binary, executableVars: [], attentionHarness: "pi" });
+  }, { settings: testSettings(binary) });
   await core.session.start(ctx);
   expect((await attention(ref)).state).toBe("ok");
   await core.session.shutdown(ctx);

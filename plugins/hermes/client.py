@@ -1,6 +1,7 @@
 """The Kata sidecar's process and its NDJSON pipe: one request per line on its stdin, one reply per line on its stdout."""
 import itertools
 import json
+import re
 import subprocess
 import threading
 from pathlib import Path
@@ -19,6 +20,19 @@ class _Call:
         self.error = None
 
 
+class Facts:
+    """What the sidecar's hello reply says of itself: the pattern of Kata's MCP tool names, the tools it checks before they run and the
+    tools whose arguments and results it reads whole."""
+
+    def __init__(self, reply):
+        self.mcp = re.compile(reply["mcp"], re.I)
+        self.checked = frozenset(reply["checked"])
+        self.full = frozenset(reply["full"])
+
+    def kata_tool(self, tool):
+        return self.mcp.search(tool) is not None
+
+
 class Sidecar:
     """A sidecar started on first use. A call that runs out of time answers None and leaves the process running; a process that
     exits (or does not answer its start) answers every waiting call None at once and is started again by the next call; after
@@ -28,12 +42,17 @@ class Sidecar:
         self.argv, self.env, self.log_path, self.hello = argv, env, log_path, hello
         self.proc = None
         self.problem = None
+        self.facts = None
         self._starts = 0
         self._ids = itertools.count(1)
         # The waiting calls of the running process; each start gets a new map, so an old process's exit answers only its own.
         self._pending = {}
         self._write = threading.Lock()
         self._state = threading.Lock()
+
+    def start(self):
+        """Starts the process if it is not running, and says whether it is; ``facts`` are read once it is."""
+        return self._ensure()[0] is not None
 
     def call(self, type_, data, extra, timeout):
         """Sends a request; waits at most ``timeout`` seconds for its reply. ``timeout=None``: sends it and returns None at once.
@@ -53,7 +72,7 @@ class Sidecar:
         call = _Call()
         if timeout is not None:
             pending[request_id] = call
-        line = json.dumps({"id": request_id, "type": type_, "data": data, **extra}, default=str)
+        line = json.dumps({"id": request_id, "type": type_, "data": data, "wait": timeout, **extra}, default=str)
         try:
             with self._write:
                 proc.stdin.write(line + "\n")
@@ -93,6 +112,12 @@ class Sidecar:
                 # A sidecar that answered its start with an error will answer the same way again.
                 if sent and hello.error:
                     self.problem = f"the Kata sidecar refused its start: {hello.error}"
+                return None, None
+            try:
+                self.facts = Facts(hello.value)
+            except (KeyError, TypeError, re.error):
+                proc.kill()
+                self.problem = "the Kata sidecar's start reply is not one this plugin reads"
                 return None, None
             self.proc, self._pending = proc, pending
             return proc, pending

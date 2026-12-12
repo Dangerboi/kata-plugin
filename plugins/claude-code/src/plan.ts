@@ -1,10 +1,8 @@
-import type { PlanView } from "../core/kata-core";
+import type { PlanView } from "../core/core-api";
 import type { EngineInterface, KataPlan, KataTodoCard } from "claude-code";
 
-// The plugin's name in `$.state`. Also written, and not importable from here, in .claude-plugin/plugin.json (`name`) and
-// types/index.d.ts (the `PluginState` key). Claude Code's module check reads each `$.state` reference's `plugin` as a
-// string literal, so the three references below restate it instead of using `PLUGIN`.
-export const PLUGIN = "kata-cc";
+// The plugin's name in `$.state` is also written in .claude-plugin/plugin.json (`name`) and types/index.d.ts (the `PluginState`
+// key). Claude Code's module check reads each `$.state` reference's `plugin` as a string literal, so every reference restates it.
 
 const plan = { plugin: "kata-cc", key: "plan" } as const;
 const cards = { plugin: "kata-cc", key: "cards" } as const;
@@ -25,12 +23,18 @@ export function cardOf($: EngineInterface, id: string) {
 	return $.state.get({ ...cards, id });
 }
 
+// The core hands `setWidget` what the host's `widget` option returns for a plan, `undefined` for no plan, and the lines of its own
+// error text when the plan could not be read: the plan is tagged so that only the core's error shape is read as an error.
+const SHOWN = Symbol("plan");
+type Shown = { [SHOWN]: PlanView };
+export const planWidget = (view: PlanView): Shown => ({ [SHOWN]: view });
+
 // The context's `ui` for the core: `setWidget` takes each plan change, `notify` its warnings. Nothing here may fail the call
 // that caused it; what fails goes to `debug`.
 export function planUi($: EngineInterface, debug: (error: unknown) => void, queue: { tail: Promise<unknown> }) {
 	return {
 		setWidget(_key: string, content: unknown) {
-			const shown = content === undefined ? null : Array.isArray(content) ? { phases: [], error: String(content[0] ?? "") } : (content as PlanView);
+			const shown = content === undefined ? null : typeof content === "object" && content !== null && SHOWN in content ? (content as Shown)[SHOWN] : { phases: [], error: String(Array.isArray(content) ? content[0] ?? "" : content) };
 			queue.tail = queue.tail.then(() => $.state.set(plan, shown)).then(() => undefined, debug);
 		},
 		notify(message: string) {

@@ -1,12 +1,13 @@
-import { isUnusable, MINIMUM_VERSION } from "../core/kata-cli";
+import { isUnusable } from "../core/kata-cli";
 import { debugTo, messageOf } from "../core/platform";
 import { nodePlatform } from "../core/node-host";
-import type { SessionView } from "../core/session-status";
+import { startupProblemText, type SessionView, type StartupProblem } from "../core/session-status";
+import { executableSettingOf } from "../core/settings";
 import type { Settings } from "./settings";
+import { firstLine } from "./todo";
 
 // Where the plugin tells the person what it cannot do. dsh shows a plugin's stderr; the model's context never gets these lines.
 const PREFIX = "[kata] ";
-const firstLine = (text: string) => text.split("\n")[0]!.trim();
 
 export interface Reporter {
 	// Every error goes to `debugFile`, when one is set, unchanged.
@@ -38,18 +39,17 @@ export function createReporter(settings: Settings, write: (line: string) => void
 	};
 }
 
-// The one line a lead's first start writes: the first problem with its fix, or that Kata is ready. Kata's own text is
-// cut to its first line, and nothing of the session's plan or prompt goes in.
+// The one line a lead's first start writes: the first problem with its fix (the core's startup wording), or that Kata is ready. Kata's own text is cut to its first line, and nothing of the session's plan or prompt goes in.
 export function startLine(view: SessionView, settings: Settings): string {
 	const kata = view.versions.kata;
-	if (view.scope === "down" && /could not run/.test(view.outage) && kata?.version === undefined) {
-		return `cannot run Kata (${firstLine(view.outage)}): check the plugin's \`executable\` option or KATA_DSH_EXECUTABLE (now \`${settings.executable}\`), and that the session folder still exists`;
-	}
-	if (kata?.meets === false) return `Kata ${kata.version?.replace(/^v/, "")} is below the minimum ${MINIMUM_VERSION}: upgrade Kata`;
-	if (kata && kata.meets === undefined && kata.version !== undefined) return `Kata ${kata.version} does not prove its release (minimum ${MINIMUM_VERSION}): install a versioned Kata`;
-	if (view.scope === "down") return `Kata is unreachable${view.outage ? ` (${firstLine(view.outage)})` : ""}: run \`kata doctor\``;
-	if (settings.contract && view.contract === "not-fetched" && view.contractError) return `Kata's contract was not fetched (${firstLine(view.contractError)}): run \`kata doctor\``;
+	const setting = executableSettingOf(settings.host);
+	const problem: StartupProblem | undefined = view.scope === "down" && /could not run/.test(view.outage) && kata?.version === undefined ? { kind: "notRun", detail: view.outage }
+		: kata?.meets === false ? { kind: "below", version: kata.version }
+		: kata && kata.meets === undefined && kata.version !== undefined ? { kind: "unproven", version: kata.version }
+		: view.scope === "down" ? { kind: "unreachable", detail: view.outage }
+		: undefined;
+	if (problem) return startupProblemText(problem, setting);
+	if (settings.on("contract") && view.contract === "not-fetched" && view.contractError) return `Kata's contract was not fetched (${firstLine(view.contractError)}): run \`kata doctor\``;
 	const where = view.scope === "unbound" ? "not a Kata workspace" : `project ${view.project ?? "unknown"}`;
 	return `ready: workspace ${view.workspace} (${where}), kata ${kata?.version?.replace(/^v/, "") ?? "unknown"}`;
 }
-

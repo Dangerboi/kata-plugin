@@ -2,12 +2,8 @@
 
 // One character of a Kata id: lowercase Crockford base32 (no i, l, o, u).
 export const ID_CHAR = "[0-9a-hjkmnp-tv-z]";
-// Kata's qualified ref `<project>#<short_id>`. A short_id is 4 to 26 id
-// characters; a project name is one token of letters, digits, underscores, dots and
-// dashes (Kata allows more, but a token that can be told apart in prose
-// needs no spaces). The source is anchored by lookarounds only, so the one
-// source parses a strict prefix (`itemTicket`) and scans text for
-// whole-token refs (`qualifiedRefs`).
+// Kata's qualified ref `<project>#<short_id>`. A project name is one token of letters, digits, underscores, dots and
+// dashes (Kata allows more, but a token that can be told apart in prose needs no spaces).
 // The lookarounds and the project token read Unicode letters and digits (a project name such as `café` is valid), so every
 // RegExp built from these sources needs the `u` flag: without it `\p{L}` silently matches the text `p{L}`.
 // The letter class covers scripts written with spaces between words (Latin, Greek, Cyrillic, Armenian, Georgian, Hebrew, Arabic,
@@ -31,32 +27,29 @@ export const isQualifiedRef = (ref: string) => ref.includes("#");
 export const qualify = (ref: string, project?: string) => ref.includes("#") || !project ? ref : `${project}#${ref}`;
 export const qualifiedRef = (issue: { qualified_id?: string; short_id: string }, parent: string) => issue.qualified_id || qualify(issue.short_id, projectOf(parent));
 
-// Whether two refs name one issue: exactly when both are qualified, else by short id (a shell `kata close` names a bare short id).
+// A shell `kata close` names a bare short id.
 export const sameRef = (a: string, b: string) => a.includes("#") && b.includes("#") ? a === b : shortIdOf(a) === shortIdOf(b);
 
 export const hasRef = (ref: string, target: string) => ref === target || shortIdOf(ref) === target;
 
 export const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-// `id` as a whole token: not inside a longer word, path, ref or hashline tag.
 export const wholeRef = (id: string, flags = "") => new RegExp(`${NOT_BEFORE}${escapeRegExp(id)}${NOT_AFTER}`, flags.includes("u") ? flags : `${flags}u`);
 
-// The pattern source for the issue `ref` as a whole token: itself, or with its full 26-character id (the short id is its tail). The project text is matched literally, so a project name the ref grammar cannot read still counts. Match it with the `i` and `u` flags.
+// The short id is the tail of the full 26-character id. The project text is matched literally, so a project name the ref grammar cannot read still counts. Match with the `i` and `u` flags.
 export const issuePattern = (ref: string): string => {
 	const at = ref.lastIndexOf("#"), short = ref.slice(at + 1);
 	if (at < 0 || short.length > 26) return wholeRef(ref).source;
 	return `${NOT_BEFORE}${escapeRegExp(ref.slice(0, at))}#(?:${ID_CHAR}{${26 - short.length}})?${escapeRegExp(short)}${NOT_AFTER}`;
 };
-// Whether the text cites the issue `ref` as a whole token, by `issuePattern`. The match is case-insensitive, the project name included, so two projects that differ only in case are not told apart.
+// The match is case-insensitive, the project name included, so two projects that differ only in case are not told apart.
 export const citesIssue = (text: string, ref: string): boolean => new RegExp(issuePattern(ref), "iu").test(text);
 
-// Distinct qualified refs in order of appearance. Prose holds look-alikes
-// (`README.md#tasks`), so with `projects` only refs of those projects count.
+// Prose holds look-alikes (`README.md#tasks`), so with `projects` only refs of those projects count.
 export function qualifiedRefs(text: string, projects?: ReadonlySet<string>): string[] {
 	const refs = [...new Set([...text.matchAll(new RegExp(QUALIFIED_REF, "gu"))].map(match => match[0]))];
 	return projects ? refs.filter(ref => projects.has(projectOf(ref))) : refs;
 }
 
-/** The part of a comment handle after its last colon. */
 export const handleSuffix = (handle: string) => handle.slice(handle.lastIndexOf(":") + 1);
 /** What Kata's handle suffix is made of when `kata show` did not give the handle: the last 6 characters of the comment's uid. */
 export const uidSuffix = (uid: string) => uid.toLowerCase().slice(-6);

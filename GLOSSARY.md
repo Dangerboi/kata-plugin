@@ -2,7 +2,7 @@
 type: Reference
 title: kata-plugin glossary
 description: The terms kata-plugin uses for sessions and delegates, plans, closing, repository content and the inbox, each with the words to avoid.
-generated: { by: claude-code/claude-fable-5-2, at: "2026-12-04T07:40:38Z" }
+generated: { by: omp/claude-sonnet-5-5, at: "2026-12-12T00:00:00Z" }
 ---
 
 # kata-plugin
@@ -37,6 +37,10 @@ _Avoid_: spawn item
 **Lead notice**:
 A one-time `Kata:` line the plugin queues for the lead's next todo result, on every host, keyed so each is told once per session. A todo `view` carries and uses them up like any result (omp's native `view` too, without waiting for the mirror); the user's `/todo` does not, and a delegate never sees one. Lines a host builds itself from the plan stay that host's.
 _Avoid_: lead message, alert
+
+**Ledger**:
+What the core remembers of what a session's model already holds: the prompt sections each recipient was given (a section is sent again only when its text changes or the recipient's context was reset), the inbox request text it last saw, and the stop reminders given since the person's last prompt. A host saves it with its session, and every host tells the core when the person spoke (`session.input()`).
+_Avoid_: told state, sent record, told ledger
 
 **Hand back**:
 Returning an exited delegate's still-open issue to the lead, marked for review (the `needs-review` label, a `needs-human` flag and a `kata notify`), unless the lead's task text said "leave the Kata issue open" or "leave the Kata issues open" and the delegate exited normally: then only its comment stays.
@@ -84,7 +88,7 @@ The issue a plan's plan tasks are children of: Kata's parent, either an automati
 _Avoid_: binding
 
 **Automatic parent**:
-A plan parent the plugin created for one session; it closes itself once its children are closed with evidence, or, once the session ends, as wontfix when no child brought evidence and a legacy mission issue is among them (at least one), or with no child at all when it holds an untracked delegate's report comment. A closed automatic parent stays closed when its session starts again: the next plan task or untracked delegate's report starts a new one.
+A plan parent the plugin created for one session; it closes itself once its children are closed with evidence, or, once the session ends, as wontfix with no child at all when it holds an untracked delegate's report comment. A closed automatic parent stays closed when its session starts again: the next plan task or untracked delegate's report starts a new one.
 _Avoid_: auto parent, session parent, session issue
 
 **Explicit parent**:
@@ -103,18 +107,22 @@ _Avoid_: named ticket, named item
 A plan kept only in the session while Kata is unreachable, replayed into Kata when it returns.
 _Avoid_: offline plan, session-local plan
 
+**List refusal**:
+The text that refuses a change of a host's own todo list (omp's `todo`, Codex's `update_plan`, Antigravity's `task.md`, Hermes's `todo_list`, dsh's `todo_write`) that Kata's rules forbid, from the list before the change and the list after it; one entry in the core for a lead and for a delegate.
+_Avoid_: guard, todo gate, apply refusal
+
+**Mirror**:
+A host whose own todo list is the view of the plan (omp's `todo`, Codex's `update_plan`, Antigravity's `task.md`, Hermes's `todo_list`). The core follows that list, sends each change to Kata as the plan operations it stands for, and keeps what it last mirrored with the session branch; the host sets `mirror` and the switches that go with it (see `CoreOptions`).
+_Avoid_: native host, native list
+
 ## Closing
 
 **Pending close**:
 A close Kata refused for now (throttled, or waiting on open children) that the plugin retries.
 _Avoid_: deferred close, retry
 
-**Legacy mission issue**:
-An issue an earlier version made under the plan parent to record the run of a delegate that had no issue of its own, marked `<namespace>.mission`. The plugin no longer makes them; it reads the ones saved sessions still hold: they add no evidence to their parent's close, and an open one is closed as wontfix.
-_Avoid_: subagent-run issue, mission marker
-
 **Settlement**:
-The closes the plugin still owes for a session: its pending closes and its automatic parent's close, with any legacy mission issue a delegate's settle could not close.
+The closes the plugin still owes for a session: its pending closes, its held closes (waiting on children) and its automatic parent's close.
 _Avoid_: reconcile, close queue
 
 **Ended session**:

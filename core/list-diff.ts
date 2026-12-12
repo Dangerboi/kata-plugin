@@ -1,5 +1,6 @@
-// A whole todo list against the Kata plan, as OpenCode's `todowrite` sends it: pure, no Kata, no host, no I/O.
-import { proofProblem, OPEN, type Status } from "./model";
+// A whole todo list against the Kata plan, as OpenCode's `todowrite` and dsh's `todo_write` send it: pure, no Kata, no host, no I/O.
+import { proofProblem } from "./model";
+import { OPEN, type Status } from "./status";
 import type { ToolWording } from "./wording";
 import { groupsOf, representative, type PlanItem } from "./plan-copies";
 
@@ -13,14 +14,15 @@ export type ListOp =
 	| { op: "drop"; task: string; message: string; evidence?: string[] }
 	| { op: "block"; task: string; reason: string; evidence?: string[] }
 	| { op: "unblock"; task: string };
-type ListView = { content: string; status: ListStatus; blocker?: string };
+export type ListView = { content: string; status: ListStatus; blocker?: string };
 
 const LISTED: Record<Status, ListStatus> = { pending: "pending", in_progress: "in_progress", blocked: "in_progress", completed: "completed", abandoned: "cancelled" };
 
 export function listOf(plan: readonly PlanItem[]): ListView[] {
 	return [...groupsOf(plan).values()].map(representative).map(t => t.status === "blocked" ? { content: t.content, status: "in_progress", blocker: t.blocker || "blocked" } : { content: t.content, status: LISTED[t.status] });
 }
-export const planTail = (plan: readonly PlanItem[]) => `The current Kata plan is below. Send it again with your changes applied on top:\n${JSON.stringify({ todos: listOf(plan) })}`;
+// `shape`: how a host spells an item of its own list, when its tool takes fewer fields or statuses than the shared list.
+export const planTail = (plan: readonly PlanItem[], shape: (item: ListView) => unknown = item => item) => `The current Kata plan is below. Send it again with your changes applied on top:\n${JSON.stringify({ todos: listOf(plan).map(shape) })}`;
 
 // `cited`: the `Kata:` line naming what the shell ran that the item could cite; it goes under a refusal for missing evidence, never for a message alone.
 const proofMissing = (item: ListItem, cited?: (item: ListItem) => string | undefined): string | undefined => {

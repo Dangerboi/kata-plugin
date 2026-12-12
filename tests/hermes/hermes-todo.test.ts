@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { applyWrite, opsOf, phasesOf, renamesOf, resultList, titlesOf, type HermesItem } from "../../plugins/hermes/src/todo";
+import { applyWrite, phasesOf, renamesOf, resultList, titlesOf, type HermesItem } from "../../plugins/hermes/src/todo";
 import { fixture } from "./hermes-fixtures";
 
 // The todo_list calls Hermes 1.0.2 made in the capture, in order: each call's args and the list its result returned.
@@ -29,7 +29,7 @@ test("a heading is a phase, repeated content gets its id, cancelled is abandoned
 	expect(phasesOf(last, titlesOf(last))[1]).toEqual({ name: "Docs", tasks: [{ content: "Write the user guide", status: "abandoned" }] });
 });
 
-test("a title keeps to its id, a rename by id is one rename, and the ops a write makes", () => {
+test("a title keeps to its id and a rename by id is one rename", () => {
 	const merged = listAt(1), renamed = listAt(2);
 	const before = titlesOf(merged), after = titlesOf(renamed, merged, before);
 	expect(renamesOf(before, after)).toEqual([{ id: "2", from: "Write the guide", to: "Write the user guide" }]);
@@ -37,12 +37,12 @@ test("a title keeps to its id, a rename by id is one rename, and the ops a write
 	const swapped = [merged[3], merged[0], merged[1], merged[2]];
 	expect(titlesOf(swapped, merged, before)).toEqual(before);
 	const phases = (items: HermesItem[]) => phasesOf(items, titlesOf(items));
-	expect(opsOf(phases(listAt(0)), phases(listAt(1)))).toEqual(["start"]);
-	expect(opsOf(phases(listAt(2)), phases(listAt(3)))).toEqual(["init", "done", "drop"]);
-	expect(opsOf([], phases(listAt(0)))).toEqual([]);
-	// A merge that gives an item a subtask turns it into a heading: its task leaves the plan, which the init check sees.
+	// A merge that gives an item a subtask turns it into a heading: its task leaves the plan, which the core's list refusal reads as a task left out.
 	const nested = applyWrite(listAt(1), { todos: [{ id: "1a", content: "Alpha part", parent: "1" }], merge: true })!;
-	expect(opsOf(phases(listAt(1)), phases(nested))).toContain("init");
+	const titles = (items: HermesItem[]) => phases(items).flatMap(phase => phase.tasks.map(task => task.content));
+	const heading = listAt(1).find(item => item.id === "1")!.content;
+	expect(titles(listAt(1))).toContain(heading);
+	expect(titles(nested)).not.toContain(heading);
 });
 
 test("a title already taken by another item gets the id, and a renumbered list renames nothing", () => {

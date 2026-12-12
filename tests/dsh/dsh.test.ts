@@ -7,7 +7,8 @@ import { quote } from "../../core/shell-lex";
 import * as dsh from "../../plugins/dsh/src/kata";
 import { createKataExec, shellOutcome } from "../../plugins/dsh/src/host";
 import type { DomainSpec } from "@deepseek-ai/dsh-storage-domain";
-import { OPTIONS, resolveSettings } from "../../plugins/dsh/src/settings";
+import { settingsOf } from "../../core/settings";
+import { resolveSettings } from "../../plugins/dsh/src/settings";
 import { nodePlatform } from "../../plugins/dsh/core/node-host";
 import { gate, listOfCall, storedButNotApplied, type Refusal } from "../../plugins/dsh/src/todo";
 import type { Planner } from "../../plugins/dsh/src/lead";
@@ -72,8 +73,8 @@ test("refusal plans can be sent to dsh after a block or drop", async () => {
 		{ content: "Start", status: "pending", ref: "test#start" },
 	];
 	const planner = {
-		batch: async (fn: any) => fn({}), accepted: () => [], accept: async () => {},
-		todo: async (op: string) => ({ text: "start failed", isError: op === "start", kata: { parent: "test#parent", phases: [{ tasks }] } }),
+		batch: async (fn: any) => fn({}), refusal: async () => undefined, accepted: () => [], accept: async () => {},
+		todo: async (op: string) => ({ text: "start failed", notice: "start failed", ...op === "start" ? { failed: "error" as const } : {}, view: { parent: "test#parent", phases: [{ name: "Work", tasks }] } }),
 	} as unknown as Planner;
 	const blocked = { content: "Blocked", status: "in_progress" as const };
 	const dropped = { content: "Dropped", status: "completed" as const };
@@ -93,9 +94,9 @@ test("refusal plans can be sent to dsh after a block or drop", async () => {
 });
 
 test("only an outage is reported as Kata being unreachable when the plan cannot be read", async () => {
-	const failing = (kata: Record<string, unknown>) => ({
+	const failing = (failure: { notice: string; outage?: true }) => ({
 		batch: async (fn: any) => fn({}), accepted: () => [], accept: async () => {},
-		todo: async () => ({ text: "read failed", isError: true, kata }),
+		todo: async () => ({ text: "read failed", failed: "error" as const, ...failure }),
 	}) as unknown as Planner;
 	const items = [{ content: "Anything", status: "pending" as const }];
 	const refused = await gate(failing({ notice: "Kata agent identity changed" }), items);
@@ -129,11 +130,12 @@ test("a successful append remains session-owned when a later start fails", async
 	const planner = {
 		id: "lead",
 		batch: async (fn: any) => fn({}),
+		refusal: async () => undefined,
 		accepted: () => accepted,
 		accept: async (items: string[]) => { accepted = items; },
 		todo: async (op: string, params: any) => {
 			if (op === "append") tasks.push(...params.items.map((content: string) => ({ content, status: "pending", ref: "test#new" })));
-			return { text: op === "start" ? "start failed" : "ok", isError: op === "start", kata: { parent: "test#parent", phases: [{ tasks: [...tasks] }] } };
+			return { text: op === "start" ? "start failed" : "ok", notice: "", ...op === "start" ? { failed: "error" as const } : {}, view: { parent: "test#parent", phases: [{ name: "Work", tasks: [...tasks] }] } };
 		},
 	} as unknown as Planner;
 	await gate(planner, [{ content: "Existing", status: "in_progress" }, { content: "Added", status: "pending" }]);
@@ -226,7 +228,7 @@ test("a completed item is refused while its issue is open, and accepted once it 
 	await host.callTool(id, "todo_write", todos(["Ship it", "in_progress"]));
 	const [task] = (await planOf(id)).children;
 	const refused = await host.callTool(id, "todo_write", todos(["Ship it", "completed"]));
-	expect(refused.denied).toContain(`"Ship it" is open in Kata as ${qref(task)}. Close it first, in your shell: kata close ${qref(task)}`);
+	expect(refused.denied).toContain(`"Ship it" is open in Kata as ${qref(task)}. Close it first: kata close ${qref(task)}`);
 	expect(refused.executed).toBe(false);
 	await close(qref(task));
 	const accepted = await host.callTool(id, "todo_write", todos(["Ship it", "completed"]));
@@ -238,7 +240,7 @@ test("a list that leaves out an open item is refused with the command that drops
 	const { host, id } = await startLead();
 	await host.callTool(id, "todo_write", todos(["Keep me", "pending"], ["Drop me", "pending"]));
 	const refused = await host.callTool(id, "todo_write", todos(["Keep me", "pending"]));
-	expect(refused.denied).toContain(`"Drop me" is missing from the list: keep it, or drop it in your shell first: kata close`);
+	expect(refused.denied).toContain(`The new list leaves out tasks that are still open in Kata:\n- "Drop me"`);
 	expect(refused.denied).toContain("--wontfix");
 	const drop = (await planOf(id)).children.find((c: any) => c.title === "Drop me");
 	await kata(["close", qref(drop), "--wontfix", "--message", "No longer needed: this fixture run drops the item to check the refusal goes away.", "--json"]);
@@ -522,17 +524,6 @@ test("an ask decision still guards a write containing the current Kata ref", asy
 	expect(refused.denied).toBeTruthy();
 });
 
-test("configured tool names gate todos and bind subagents", async () => {
-	const { host, id } = await startLead({ todoTool: "tasks", subagentTool: "delegate" });
-	await host.callTool(id, "tasks", todos(["Custom tools", "pending"]));
-	const task = (await planOf(id)).children[0];
-	await host.callTool(id, "delegate", { prompt: 'Work "Custom tools".', description: "Custom tools", name: "custom" }, async () => {
-		await host.childStarts(id, "custom-child", "custom");
-		return { value: { name: "custom" }, text: "started" };
-	});
-	expect((await host.step("custom-child"))[0]).toContain(qref(task));
-});
-
 test("live inbox requests wake an idle lead through followup", async () => {
 	const address = `${AUTHOR}/dsh-live`;
 	process.env.KATA_INBOX_USER = address;
@@ -646,7 +637,7 @@ test("a missing Kata executable writes one line that names the executable settin
 	expect(await until(() => kataLines().length > 0)).toBe(true);
 	await pause(200);
 	expect(kataLines()).toHaveLength(1);
-	expect(kataLines()[0]).toContain("`executable` option or KATA_DSH_EXECUTABLE");
+	expect(kataLines()[0]).toContain("executable or KATA_DSH_EXECUTABLE");
 	expect(kataLines()[0]).toContain(missing);
 	// A second lead of the same process writes none, and neither does a tool call that cannot reach Kata.
 	await host.createLead(`second-${unique()}`);
@@ -692,18 +683,20 @@ test("a step that fails repeatedly writes one stderr line per step kind, and deb
 
 test("an unknown option and an unreadable switch warn, and the ref guard and contract keep their defaults", () => {
 	const typo = resolveSettings({ refguard: false, defaultproject: "vault" }, {});
-	expect(typo.warnings).toEqual(["refguard is not an option; did you mean refGuard?", "defaultproject is not an option; did you mean defaultProject?"]);
+	expect(typo.report().warnings).toEqual(["refguard is not an option; did you mean refGuard?", "defaultproject is not an option; did you mean defaultProject?"]);
 	expect(typo.env("KATA_REF_GUARD")).toBeUndefined();
 	expect(resolveSettings({ refGuard: "off" }, {}).env("KATA_REF_GUARD")).toBe("off");
-	expect(resolveSettings({ nonsense: 1 }, {}).warnings).toEqual(["nonsense is not an option"]);
-	expect(resolveSettings({ contract: "off" }, {})).toMatchObject({ contract: false, warnings: [] });
-	expect(resolveSettings({ contract: "no" }, {}).contract).toBe(false);
-	expect(resolveSettings({ contract: false }, {}).contract).toBe(false);
-	expect(resolveSettings({ contract: "maybe" }, {})).toMatchObject({ contract: true, warnings: ['contract option "maybe" is not on/off; treated as on'] });
-	expect(resolveSettings({ executable: 5, debugFile: ["x"] }, {}).warnings).toEqual(["executable must be text, not 5; it is ignored", 'debugFile must be text, not ["x"]; it is ignored']);
-	expect(resolveSettings({}, {}).warnings).toEqual([]);
+	expect(resolveSettings({ nonsense: 1 }, {}).report().warnings).toEqual(["nonsense is not an option"]);
+	expect(resolveSettings({ contract: "off" }, {}).on("contract")).toBe(false);
+	expect(resolveSettings({ contract: "off" }, {}).report().warnings).toEqual([]);
+	expect(resolveSettings({ contract: "no" }, {}).on("contract")).toBe(false);
+	expect(resolveSettings({ contract: false }, {}).on("contract")).toBe(false);
+	expect(resolveSettings({ contract: "maybe" }, {}).on("contract")).toBe(true);
+	expect(resolveSettings({ contract: "maybe" }, {}).report().warnings).toEqual(['contract option "maybe" is not on/off; treated as on']);
+	expect(resolveSettings({ executable: 5, debugFile: ["x"] }, {}).report().warnings).toEqual(["executable must be text, not 5; it is ignored", 'debugFile must be text, not ["x"]; it is ignored']);
+	expect(resolveSettings({}, {}).report().warnings).toEqual([]);
 	// Every option the reference documents is known.
-	expect(OPTIONS).toEqual(expect.arrayContaining(["executable", "ref", "defaultProject", "author", "teammate", "refGuard", "contract", "debugFile", "liveInbox", "todoTool", "subagentTool"]));
+	expect(settingsOf("dsh").flatMap(setting => setting.hosts.dsh?.option ?? [])).toEqual(expect.arrayContaining(["executable", "ref", "defaultProject", "author", "teammate", "refGuard", "contract", "debugFile", "liveInbox"]));
 });
 
 test("/kata status shows a warnings row only when the plugin row has a warning", async () => {
@@ -1315,7 +1308,7 @@ test("dsh's stop reminder names only what todo_write can do, and leaves an item 
 	// todo_write cannot block or drop an item, and has no ops: the advice is the Kata commands and keeping the item in the list.
 	expect(text).not.toMatch(/\b(block|drop)\b/i);
 	expect(text).not.toMatch(/todo (op=|done|drop|append|rm|init|start|view)/);
-	expect(text).toContain("kata close --wontfix");
+	expect(text).toContain("--wontfix --message");
 	expect(text).toContain("keep the remaining items in the list");
 });
 

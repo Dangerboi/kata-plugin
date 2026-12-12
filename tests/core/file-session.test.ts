@@ -1,0 +1,125 @@
+import { expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { createOwed, fileStore, LockTimeout } from "../../core/file-session";
+import { assertIsolated } from "../support/isolation";
+
+assertIsolated();
+
+const folder = () => mkdtempSync(path.join(process.env.KATA_TEST_ROOT!, "file-session-"));
+const holdLock = (store: ReturnType<typeof fileStore>, id: string, owner: string) => {
+  mkdirSync(store.lockOf(id), { recursive: true });
+  writeFileSync(path.join(store.lockOf(id), "owner"), owner);
+};
+
+test("a lock whose owner is gone, or that is older than any hook runs, is reaped; a young live one is not", async () => {
+  const dir = folder(), store = fileStore(dir);
+  try {
+    // The owner's process id is long gone.
+    holdLock(store, "s", `2147483646:${Date.now()}:dead`);
+    await (await store.acquire("s", 1_000)).release();
+    expect(existsSync(store.lockOf("s"))).toBe(false);
+    // A live process id that was reused: only the lock's age says it is stale.
+    holdLock(store, "s", `${process.pid}:${Date.now() - 60_000}:reused`);
+    await (await store.acquire("s", 1_000)).release();
+    // A young lock of a live process keeps its place, and waiting for it ends in a timeout that names the session.
+    holdLock(store, "s", `${process.pid}:${Date.now()}:live`);
+    await expect(store.acquire("s", 200)).rejects.toBeInstanceOf(LockTimeout);
+    expect(readFileSync(path.join(store.lockOf("s"), "owner"), "utf8")).toContain(":live");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// Real timers on purpose: the lock is taken by processes racing on the file system, and the holder's pause is what lets another one overlap if the lock were not exclusive.
+test("a lock is never visible without its owner, and holders under contention never overlap", async () => {
+  const dir = folder(), store = fileStore(dir);
+  try {
+    const counter = path.join(dir, "counter");
+    writeFileSync(counter, "0");
+    let ownerless = 0, running = true;
+    const watch = (async () => { while (running) { const lock = store.lockOf("s"); if (existsSync(lock) && !existsSync(path.join(lock, "owner"))) ownerless++; await new Promise(resolve => setTimeout(resolve, 0)); } })();
+    await Promise.all(Array.from({ length: 12 }, () => store.locked("s", 20_000, async () => {
+      const seen = Number(readFileSync(counter, "utf8"));
+      await new Promise(resolve => setTimeout(resolve, 5));
+      writeFileSync(counter, String(seen + 1));
+    })));
+    running = false;
+    await watch;
+    expect(Number(readFileSync(counter, "utf8"))).toBe(12);
+    expect(ownerless).toBe(0);
+    expect(readdirSync(dir).filter(name => /lock|\.new$|reaped|released/.test(name))).toEqual([]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a write lands while its holder owns the lock and is dropped once another holder has it", async () => {
+  const dir = folder(), store = fileStore(dir);
+  try {
+    const lock = await store.acquire("s", 1_000);
+    await lock.save(() => ({ marker: "mine" }));
+    expect(JSON.parse(readFileSync(store.fileOf("s"), "utf8")).marker).toBe("mine");
+    // Another holder took the lock (this one's was reaped): this holder's later write must not land.
+    writeFileSync(path.join(store.lockOf("s"), "owner"), `${process.pid}:${Date.now()}:another`);
+    await lock.save(() => ({ marker: "stale" }));
+    expect(JSON.parse(readFileSync(store.fileOf("s"), "utf8")).marker).toBe("mine");
+    expect(readdirSync(dir).filter(name => name.endsWith(".tmp"))).toEqual([]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a file that is not a state object is moved aside and the session starts again; one that cannot be read is an error", async () => {
+  const dir = folder(), store = fileStore(dir);
+  try {
+    expect(await store.load("missing")).toEqual({});
+    writeFileSync(store.fileOf("s"), '{"entries": [');
+    // A read that must change nothing finds none and leaves the file.
+    expect(await store.load("s", { aside: false })).toEqual({});
+    expect(readFileSync(store.fileOf("s"), "utf8")).toBe('{"entries": [');
+    const loaded = await store.load("s");
+    expect(loaded.value).toBeUndefined();
+    expect(readFileSync(loaded.moved!, "utf8")).toBe('{"entries": [');
+    expect(existsSync(store.fileOf("s"))).toBe(false);
+    writeFileSync(store.fileOf("s"), "[1]");
+    expect((await store.load("s")).moved).toBeDefined();
+    // A directory where the file should be: unreadable, never a new session.
+    mkdirSync(store.fileOf("dir"));
+    await expect(store.load("dir")).rejects.toThrow();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a prune removes what has gone, never what is kept or held, and checks the age again before it removes", async () => {
+  const dir = folder(), store = fileStore(dir);
+  try {
+    const old = (Date.now() - 40 * 86_400_000) / 1000;
+    for (const name of ["old.json", "own.json", "held.json", "recent.json"]) writeFileSync(path.join(dir, name), "{}");
+    mkdirSync(path.join(dir, "old.json.lock"));
+    for (const name of ["old.json", "old.json.lock", "own.json", "held.json"]) utimesSync(path.join(dir, name), old, old);
+    const removed = await store.prune({ keep: name => name === "own.json", held: name => name === "held.json", expired: (_name, age) => age > 30 * 86_400_000 });
+    expect(removed.sort()).toEqual(["old.json", "old.json.lock"]);
+    expect(readdirSync(dir).sort()).toEqual(["held.json", "own.json", "recent.json"]);
+    // A file written between the decision and the removal keeps its life.
+    utimesSync(path.join(dir, "recent.json"), old, old);
+    expect(await store.prune({ minAgeMs: 86_400_000, expired: async name => { utimesSync(path.join(dir, name), Date.now() / 1000, Date.now() / 1000); return true; } })).toEqual([]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("an owed notice is kept once, at most ten, and told with the answer that carries it", () => {
+  const owed = createOwed(undefined, () => 1);
+  owed.owe("a"); owed.owe("a"); owed.owe("b", "warning");
+  const due = owed.due();
+  expect(due.messages).toEqual(["a", "b"]);
+  // Taken, not yet marked: a hook cut off before its answer leaves them due.
+  expect(owed.due().messages).toEqual(["a", "b"]);
+  due.mark();
+  expect(owed.due().messages).toEqual([]);
+  // A message already told is not owed again while it is on the list.
+  owed.owe("a");
+  expect(owed.due().messages).toEqual([]);
+  // A notice that is news each time it comes is told again once the earlier one went, and still waiting counts once.
+  owed.owe("r", undefined, true); owed.owe("r", undefined, true);
+  expect(owed.due().messages).toEqual(["r"]);
+  owed.due().mark();
+  owed.owe("r", undefined, true);
+  expect(owed.due().messages).toEqual(["r"]);
+  owed.due().mark();
+  for (let i = 0; i < 12; i++) owed.owe(`n${i}`);
+  expect(owed.saved()).toHaveLength(10);
+  expect(owed.due().messages).toEqual(Array.from({ length: 10 }, (_, i) => `n${i + 2}`));
+});

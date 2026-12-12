@@ -2,9 +2,11 @@
 import json
 import os
 import threading
+from pathlib import Path
 
-HOOKS = ["pre_llm_call", "pre_tool_call", "transform_tool_result", "post_tool_call", "subagent_start", "subagent_stop",
-         "on_session_start", "on_session_end", "on_session_finalize", "on_session_reset", "post_compaction"]
+import yaml
+
+HOOKS = yaml.safe_load((Path(__file__).parent / "plugin.yaml").read_text(encoding="utf-8"))["provides_hooks"]
 # Large, or the conversation itself: not part of what the Kata plugin reads.
 DROPPED = ("conversation_history", "middleware_trace", "tool_call_history")
 _lock = threading.Lock()

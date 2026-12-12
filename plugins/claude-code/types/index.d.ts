@@ -26,8 +26,8 @@ declare module "claude-code" {
 			cards: StateFamily<KataTodoCard | null>;
 			// The ids of the newest cards, oldest first.
 			cardIds: string[];
-			// What the model holds of each prompt section, by section name: a hash of the text its last prompt or `todo` result carried.
-			sent: Record<string, string>;
+			// What the model holds of each prompt section: the core ledger's record (`Ledger.exportTold`), by recipient and section name, a hash of the text its last prompt or `todo` result carried.
+			sent: Record<string, Record<string, string>>;
 			// The id of the session that last bound a plan. Written with `lasts: "transcript"`: a resume or a fork of the session starts
 			// with it, which is how `claude --resume <id> --fork-session` finds its source.
 			origin: string;

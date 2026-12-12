@@ -95,21 +95,13 @@ jobs:
       - name: Check the vendored copies match core
         run: bun run check:plugins
 
-      - name: Isolate homes
-        run: |
-          isolated=$(mktemp -d "$RUNNER_TEMP/claude.XXXXXX")
-          mkdir -p "$isolated"/{home,claude}
-          { echo "HOME=$isolated/home"; echo "CLAUDE_CONFIG_DIR=$isolated/claude"; } >> "$GITHUB_ENV"
-
       - name: Install the tested Claude Code
-        run: |
-          npm install --global --prefix "$RUNNER_TEMP/claude-code" "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
-          echo "$RUNNER_TEMP/claude-code/bin" >> "$GITHUB_PATH"
+        uses: ./.github/actions/install-claude-code
+        with:
+          version: ${{ env.CLAUDE_CODE_VERSION }}
 
       - name: Validate and test the plugin in Claude Code
         run: |
-          claude --version
-          [ "$(claude --version)" = "$CLAUDE_CODE_VERSION (Claude Code)" ]
           bun run validate:claude
           bun run test:claude
 
@@ -132,30 +124,25 @@ jobs:
           ref: ${{ needs.verify.outputs.sha }}
           persist-credentials: false
 
-      # The changelog script comes from the commit the workflow runs at, so a re-run of an older tag works.
+      # The draft-release action and its changelog script come from the commit the workflow runs at, so a re-run of an older tag works.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          sparse-checkout: scripts/changelog-section.awk
+          sparse-checkout: |
+            scripts/changelog-section.awk
+            .github/actions/draft-release
           sparse-checkout-cone-mode: false
           path: .workflow
           persist-credentials: false
 
       - name: Draft the GitHub release from the changelog section
         id: release
-        run: |
-          set -o pipefail
-          # A lookup by tag does not find drafts, so list every release and keep the draft flag of this tag's (gh filters, so no reader closes the pipe early).
-          state=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | select(.tag_name == env.TAG) | .draft')
-          state=${state%%$'\n'*}
-          case "$state" in
-            false) echo "::notice::$TAG already has a published release."; echo "publish=false" >> "$GITHUB_OUTPUT"; exit 0 ;;
-            true) echo "::notice::$TAG already has a draft release; it is published after the branch moves." ;;
-            *)
-              awk -v v="$VERSION" -f .workflow/scripts/changelog-section.awk plugins/claude-code/CHANGELOG.md > "$RUNNER_TEMP/notes.md"
-              flags=(--draft --verify-tag); [[ "$VERSION" == *-* ]] && flags+=(--prerelease)
-              gh release create "$TAG" "${flags[@]}" --title "kata-cc $VERSION" --notes-file "$RUNNER_TEMP/notes.md" ;;
-          esac
-          echo "publish=true" >> "$GITHUB_OUTPUT"
+        uses: ./.workflow/.github/actions/draft-release
+        with:
+          tag: ${{ env.TAG }}
+          version: ${{ env.VERSION }}
+          changelog: plugins/claude-code/CHANGELOG.md
+          title: kata-cc ${{ env.VERSION }}
+          token: ${{ github.token }}
 
       - name: Add the plugin folder of the tag to release/claude-code
         run: |
@@ -193,5 +180,5 @@ jobs:
           echo "::notice::$BRANCH now holds $VERSION as $commit."
 
       - name: Publish the release
-        if: steps.release.outputs.publish == 'true'
+        if: steps.release.outputs.state != 'published'
         run: gh release edit "$TAG" --draft=false

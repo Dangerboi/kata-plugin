@@ -1,7 +1,7 @@
 // What the lead's shell ran that a refused `done` could have cited: passing test commands and commits, kept in memory for the session.
 // Pure: no Kata, no host, no I/O. The core feeds it each successful shell result and asks it for the `Kata:` line a refusal for missing evidence carries.
 import { LIMITS } from "./limits";
-import { provenSegments } from "./shell";
+import { GIT_VALUE_OPTIONS, provenSegments } from "./shell-lex";
 
 export type SeenItem = { kind: "test" | "commit"; value: string; seq: number };
 // `amends`: a commit that replaced one recorded by an earlier command, so the newest recorded commit goes.
@@ -40,8 +40,6 @@ function runsNoTest(values: readonly string[]): boolean {
 		return value !== undefined && (value === "^$" || (bench && MATCH_NOTHING.has(value)));
 	});
 }
-const GIT_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"]);
-
 type GitCommit = { kind: "commit" | "amend" | "pick"; repo: string; plain: boolean };
 // A git commit, with the repository it runs in (its `-C` and `--git-dir` words) and whether it prints exactly one `[<branch> <sha>]` line:
 // "amend" for `--amend` (it replaces the commit before it), "pick" for a cherry-pick or revert (it makes commits and prints a line each). `-q`, `--dry-run`,

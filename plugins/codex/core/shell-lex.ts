@@ -496,3 +496,37 @@ export function loneCommand(command: string): boolean {
 	const segments = commandSegments(command);
 	return segments.filter(segment => segment.words.length).length === 1 && segments.every(segment => !segment.unsafe);
 }
+
+type CommandContext = NonNullable<ReturnType<typeof commandContext>>;
+
+// Each command of `command` as its words and where it starts (`commandContext`), the folder it runs in, and whether its success is
+// proven by the command's: it is last in its chain, or only `&&` follows it, and no `|`, `||` or `!` comes before it.
+// `true` after `;` or `||` hides the exit status, so `bun test; true` proves nothing about the test.
+export type ProvenSegment = { words: ShellWord[]; context: CommandContext; proven: boolean; dir: string | null | undefined };
+export function provenSegments(command: string, callFolder?: string): ProvenSegment[] {
+	const segments = commandSegments(command);
+	const places = segmentFolders(segments, callFolder);
+	const suffix: boolean[] = [];
+	let next: boolean | undefined;
+	for (let index = segments.length - 1; index >= 0; index--) {
+		const part = segments[index];
+		if (part.depth > 0) continue;
+		if (next === undefined && !part.words.length && !part.holdsRedirection && ["", ";", "\n"].includes(part.end)) continue;
+		next = part.end === "(" ? next ?? true : next === undefined ? ["", ";", "\n"].includes(part.end) : part.end === "&&" && next;
+		suffix[index] = next;
+	}
+	const found: ProvenSegment[] = [];
+	for (let index = 0; index < segments.length; index++) {
+		const { words, depth } = segments[index];
+		const context = commandContext(words);
+		if (!context) continue;
+		const { dir, before } = places[index];
+		const proven = !depth && !["||", "|", "|&"].includes(before)
+			&& !words.slice(0, context.index).some(w => w.value === "!") && suffix[index];
+		found.push({ words, context, proven: !!proven, dir });
+	}
+	return found;
+}
+
+// Git's global options that take a value, which `git -C dir commit` puts before the subcommand.
+export const GIT_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"]);

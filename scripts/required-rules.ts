@@ -3,12 +3,13 @@
 // change, a rule may not disappear. `bun run check:rules` (scripts/check-rules.ts) checks them; a test can use `missingRules` to check
 // that a text carries a rule without pinning its sentence.
 
-import { LEAVE_OPEN, PROOF_MIN } from "../core/model";
+import { PROOF_MIN } from "../core/model";
+import { LEAVE_OPEN } from "../core/delegate-text";
+import { HOST_IDS } from "./plugins";
 
-// The hosts whose texts carry the rules. `scripts/wording-texts.ts` builds them, and check:rules fails on a name it does not build.
-const HOSTS = ["claude-code", "pi", "omp", "opencode", "codex", "dsh", "antigravity", "hermes"];
+// `scripts/wording-texts.ts` builds the texts the rules name, and check:rules fails on a name it does not build.
 
-const TOOLS = ["todo (claude-code)", "todo (pi)", "todowrite (opencode)"];
+const TOOLS = ["todo (claude)", "todo (pi)", "todowrite (opencode)"];
 const OMP_LEAD = "omp lead rules", OMP_DELEGATE = "omp delegate rules";
 const OMP = [OMP_LEAD, OMP_DELEGATE];
 const CODEX = ["codex lead rules"];
@@ -26,9 +27,9 @@ const TODO = [...TOOLS, ...OMP, DSH_LEAD, AGY_LEAD, HERMES_LEAD];
 // Codex binds a spawn by its task_name alone, so its delegate sentence is not the `TODO` one; every other rule of TODO holds in its rules too.
 const TODO_CODEX = [...TODO, ...CODEX];
 const LISTS = [...TODO_CODEX, DSH_DELEGATE];
-const BINDINGS = HOSTS.map(host => `binding (${host})`);
-const UNTRACKED = HOSTS.flatMap(host => [`untracked (${host})`, `untracked parent (${host})`]);
-const REMINDERS = ["reminder (claude-code)", "reminder (pi)"];
+const BINDINGS = HOST_IDS.map(host => `binding (${host})`);
+const UNTRACKED = HOST_IDS.flatMap(host => [`untracked (${host})`, `untracked parent (${host})`]);
+const REMINDERS = ["reminder (claude)", "reminder (pi)"];
 
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 // Words within one sentence: no full stop between them.
@@ -72,7 +73,6 @@ export const REQUIRED_RULES: Rule[] = [
 	{ id: "reminder-stop", says: "a user's stop is obeyed: block the rest with that reason", in: REMINDERS, all: [/asked you to stop/i, /\bblock\b/i] },
 ];
 
-// The patterns of each named rule that `text` fails, as "<id>: <pattern>"; empty when it carries them all.
 export function missingRules(text: string, ids: string[]): string[] {
 	return ids.flatMap(id => {
 		const rule = REQUIRED_RULES.find(r => r.id === id);
