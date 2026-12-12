@@ -119,7 +119,7 @@ function hostCommand(c: Case, prompt: string, dir: string, work: string, env: No
 			return {
 				file: "omp", parse: piFamily,
 				args: ["-p", "--wait-async", "--mode", "json", "--no-extensions", "--no-skills", "--no-rules", "--no-context-files", "--no-lsp", "--no-title", "--no-session",
-					"-e", path.join(root, "plugins/oh-my-pi/kata.ts"), "--config", config, "--model", `anthropic/${MODEL}`, prompt],
+					"-e", path.join(root, "plugins/oh-my-pi/src/kata.ts"), "--config", config, "--model", `anthropic/${MODEL}`, prompt],
 			};
 		}
 		case "pi": {

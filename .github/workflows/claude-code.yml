@@ -3,7 +3,7 @@ name: Claude Code plugin
 # Runs the plugin through a real Claude Code: `claude plugin validate --strict` on the marketplace, `claude plugin validate` on
 # the plugin (strict reports the vendored core's TypeScript warnings there) and `claude plugin test`. The versions are the
 # minimum and the tested Claude Code of docs/how-to/install.md#compatibility, pinned on purpose: a new Claude Code release
-# cannot change what passes until someone bumps them here. tests/packaging.test.ts keeps them equal to the documented versions.
+# cannot change what passes until someone bumps them here. tests/tooling/packaging.test.ts keeps them equal to the documented versions.
 on:
   pull_request:
     paths: &paths

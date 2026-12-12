@@ -5,8 +5,9 @@
     "types": ["node", "bun"]
   },
   "include": [
-    "*.ts",
+    "**/*.ts",
     "../plugins/claude-code/types",
-    "../plugins/oh-my-pi/omp-host.d.ts"
-  ]
+    "../plugins/oh-my-pi/types/omp-host.d.ts"
+  ],
+  "exclude": []
 }

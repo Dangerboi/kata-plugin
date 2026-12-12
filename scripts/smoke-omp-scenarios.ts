@@ -663,13 +663,13 @@ const pluginName = (root: string): string => JSON.parse(readFileSync(path.join(r
 type Host = Parameters<NonNullable<Scenario["install"]>>[0];
 const linked = async ({ omp, root, dir }: Host) => {
 	await omp("plugin", "link", path.join(root, "plugins/oh-my-pi"));
-	return path.join(dir, ".omp", "plugins", "node_modules", pluginName(root), "kata.ts");
+	return path.join(dir, ".omp", "plugins", "node_modules", pluginName(root), "src", "kata.ts");
 };
 const marketplace = async ({ omp, root }: Host) => {
 	await omp("plugin", "marketplace", "add", root);
 	await omp("plugin", "install", MARKETPLACE_ID);
 	const list = JSON.parse(await omp("plugin", "list", "--json"));
-	return path.join(list.marketplace.find((item: any) => item.id === MARKETPLACE_ID).entries[0].installPath, "kata.ts");
+	return path.join(list.marketplace.find((item: any) => item.id === MARKETPLACE_ID).entries[0].installPath, "src", "kata.ts");
 };
 const guardOff = async ({ omp, root }: Host) => void await omp("plugin", "config", "set", pluginName(root), "refGuard", "off");
 const guardListed = async ({ omp, root }: Host): Promise<Check[]> => {

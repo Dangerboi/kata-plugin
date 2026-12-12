@@ -1,4 +1,4 @@
-// hook.ts
+// src/hook.ts
 import { mkdir, readdir, readFile as readFile2, rename, rm, stat as stat2, writeFile } from "node:fs/promises";
 import { readFileSync, realpathSync as realpathSync2 } from "node:fs";
 import { createHash } from "node:crypto";
@@ -12354,7 +12354,7 @@ var followers = globalThis[Symbol.for("kata.followers.v1")] ??= (() => {
   return all;
 })();
 
-// agy-wording.ts
+// src/agy-wording.ts
 var WONTFIX = "kata close <ref> --wontfix --message '<why>'";
 var KEEP_OR_WONTFIX = `Keep them in task.md, or close each with \`${WONTFIX}\` first, then write task.md again.`;
 var WORDING = {
@@ -12393,7 +12393,7 @@ var todoRules = () => [
 ].join(`
 `);
 
-// hook.ts
+// src/hook.ts
 var PLUGIN_VERSION = "0.3.0";
 var NAMESPACE = "antigravity";
 var HOOK_LIMITS = { budgetMs: 20000 };

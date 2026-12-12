@@ -1,12 +1,12 @@
-// sidecar/main.ts
+// src/main.ts
 import { createInterface } from "node:readline";
 
-// sidecar/sidecar.ts
+// src/sidecar.ts
 import { appendFileSync as appendFileSync2, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { readdir, readFile as readFile2, stat as stat2 } from "node:fs/promises";
 import path2 from "node:path";
 
-// sidecar/core/refs.ts
+// core/refs.ts
 var ID_CHAR = "[0-9a-hjkmnp-tv-z]";
 var LETTERS = "\\p{Script=Latin}\\p{Script=Greek}\\p{Script=Cyrillic}\\p{Script=Armenian}\\p{Script=Georgian}\\p{Script=Hebrew}\\p{Script=Arabic}\\p{Script=Hangul}\\p{N}_";
 var NOT_BEFORE = `(?<![${LETTERS}./#-]\\p{M}{0,8})`;
@@ -39,7 +39,7 @@ var handleSuffix = (handle) => handle.slice(handle.lastIndexOf(":") + 1);
 var uidSuffix = (uid) => uid.toLowerCase().slice(-6);
 var commentHandle = (issue, uid, handle) => `${issue}:${handle ? handleSuffix(handle) : uidSuffix(uid)}`;
 
-// sidecar/core/plan-parent.ts
+// core/plan-parent.ts
 var isExplicitParent = (choice) => choice.provenance === "assigned" || choice.provenance === "explicit" || choice.provenance === "init";
 function explicitParent({ path, cwd, assigned, explicit, initRef }) {
   const here = path.resolve(cwd);
@@ -70,7 +70,7 @@ function namesPlanParent(parent, former, ref) {
   return ref.includes("#") ? ref === parent || former.has(ref) : shortIdOf(parent) === ref;
 }
 
-// sidecar/core/limits.ts
+// core/limits.ts
 var OMP_HANDLER_BUDGET_MS = 30000;
 var DELEGATE_PROMPT_MS = 3000;
 var LIMITS = {
@@ -150,7 +150,7 @@ function goDurationMs(raw) {
 }
 var kataWait = (limit, httpTimeout) => Math.max(limit, Math.min(goDurationMs(httpTimeout) ?? 0, LIMITS.httpWaitCapMs));
 
-// sidecar/core/platform.ts
+// core/platform.ts
 var trimmed = (value) => typeof value === "string" && value.trim() ? value.trim() : undefined;
 var HOSTS = ["claude", "omp", "opencode", "pi", "dsh", "codex", "antigravity", "hermes"];
 var everyHost = (extra = {}) => Object.fromEntries(HOSTS.map((host) => [host, extra[host] ?? {}]));
@@ -375,7 +375,7 @@ function closeEnv(env, args, agent, sessionId) {
   return sessionId ? transcriptEnv(env, agent, sessionId) : { [ENABLED]: "false" };
 }
 
-// sidecar/core/kata-cli.ts
+// core/kata-cli.ts
 class KataError extends Error {
   info;
   constructor(message, info) {
@@ -567,7 +567,7 @@ function createKata(env) {
   };
 }
 
-// sidecar/core/sha256.ts
+// core/sha256.ts
 var K = new Uint32Array([
   1116352408,
   1899447441,
@@ -677,7 +677,7 @@ function sha256Hex(text) {
   return Array.from(h, (word) => word.toString(16).padStart(8, "0")).join("");
 }
 
-// sidecar/core/model.ts
+// core/model.ts
 var OPEN = new Set(["pending", "in_progress", "blocked"]);
 var WORKING = new Set(["in_progress", "blocked"]);
 var openTaskStatus = (value) => value === "in_progress" || value === "blocked" ? value : "pending";
@@ -919,7 +919,7 @@ function digest(...parts) {
 var isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 var asRecord = (value) => isRecord(value) ? value : undefined;
 
-// sidecar/core/shell-lex.ts
+// core/shell-lex.ts
 function quote(value) {
   return `'${value.replace(/'/g, "'\\''")}'`;
 }
@@ -1653,7 +1653,7 @@ function loneCommand(command) {
   return segments.filter((segment) => segment.words.length).length === 1 && segments.every((segment) => !segment.unsafe);
 }
 
-// sidecar/core/inbox.ts
+// core/inbox.ts
 var INBOX_MESSAGE_LIMIT = 1024;
 var encoder = new TextEncoder;
 var escapeMarkup = (text) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -2297,7 +2297,7 @@ function createInboxFollower(deps) {
   };
 }
 
-// sidecar/core/verdicts.ts
+// core/verdicts.ts
 var KINDS = new Set(["confirm", "refute", "supersede", "reply"]);
 var str = (value) => typeof value === "string" ? value : "";
 function replyOf(value) {
@@ -2541,7 +2541,7 @@ function createVerdicts(deps) {
   return { arm, poll, stop };
 }
 
-// sidecar/core/wording.ts
+// core/wording.ts
 var EVIDENCE_FORMS = EVIDENCE.filter((e) => e.hint).map((e) => `${e.kind}:${e.hint}${e.note ? ` (${e.note})` : ""}`).join(", ");
 var TEST_FLAG = "--test '<command>'";
 var CLOSE_EVIDENCE_FLAGS = (() => {
@@ -2772,7 +2772,7 @@ var nativeTodoRules = (lead) => [
 `);
 var unresolvedRefLine = (ref) => `Kata: ${ref} in a subagent's task text is no Kata issue (a GitHub ref, say), so it was read as text and bound nothing. To have a subagent work a Kata ticket, write "task: <ref>".`;
 
-// sidecar/core/delegates.ts
+// core/delegates.ts
 var itemTitle = (t) => itemTicket(t.content)?.action ?? t.content;
 var quotesTitle = (text, title) => new RegExp(`["'\`“‘]\\s*${escapeRegExp(title.trim())}\\s*["'\`”’]`, "i").test(text);
 var marks = (text, pattern) => new RegExp(`(?<![a-z0-9])(?:task|plan item)(?![a-z0-9])[*_\`]*\\s*[:=][*_\`\\s]*${pattern}`, "iu").test(text);
@@ -4490,7 +4490,7 @@ ${newer}` : cut(r.held);
   };
 }
 
-// sidecar/core/lead-notices.ts
+// core/lead-notices.ts
 var PREFIX = "Kata: ";
 var isNotice = (value) => !!value && typeof value === "object" && typeof value.key === "string" && typeof value.line === "string";
 function createLeadNotices() {
@@ -4543,7 +4543,7 @@ function createLeadNotices() {
   };
 }
 
-// sidecar/core/mcp.ts
+// core/mcp.ts
 var MCP_VERBS = ["claim", "close", "create", "show", "search", "list", "next", "comment", "notify"];
 var VERB_NAME = /(?:^|[^a-z0-9])kata_([a-z]+)$/i;
 var MCP_TOOL_PATTERN = VERB_NAME.source.replace("([a-z]+)", `(?:${MCP_VERBS.join("|")})`);
@@ -4656,7 +4656,7 @@ function mcpToolCommands(details) {
   });
 }
 
-// sidecar/core/shell.ts
+// core/shell.ts
 var VALUE_OPTIONS = new Set(["--body", "--body-file", "--message", "-m", "--comment", "--evidence", "--test", "--commit", "--pr", "--reviewed", "--reason", "--idempotency-key", "--parent", "--related", "--blocked-by", "--blocks", "--meta", "--owner", "--label", "--priority", "--if-match", "--if-value", "--if-from", "--workspace", "--project", "--teammate", "--as", "--for", "--format", "--daemon", "--title", "--ttl", "--since", "--kind", "--thread", "--until", "--reply", "--refute", "--supersede", "--re", "--to", "--repeat", "--timezone", "--confirm", "--expect-owner", "--docbank", "--duplicate-of", "--superseded-by", "--refs-from", "--poll-interval", "--timeout", "--connector", "--external", "--use", "--adopt", "--version", "--remove-parent", "--remove-related", "--remove-blocked-by", "--remove-blocks", "--issue", "-o", "--output"]);
 function shellOptions(words) {
   const options = new Map, occurrences = new Map, args = [];
@@ -5182,7 +5182,7 @@ function kataShell({ basename, executable, vars }) {
   };
 }
 
-// sidecar/core/seen.ts
+// core/seen.ts
 var TEST_COMMANDS = [
   ["bun", "test"],
   ["npm", "test"],
@@ -5367,7 +5367,7 @@ function createSeen() {
   };
 }
 
-// sidecar/core/settlement.ts
+// core/settlement.ts
 var TIMER_MARGIN_MS = 100;
 var MAX_FAILURES = 3;
 var LEAD = "lead";
@@ -5876,7 +5876,7 @@ function createSettlement(deps) {
   };
 }
 
-// sidecar/core/autocomplete.ts
+// core/autocomplete.ts
 var TICKET_TOKEN = /(?:^|[\s"'`(<=])#(?:([^\s#]+)#)?([^\s#]*)$/;
 var TICKET_LIMIT = 10;
 var rowOf = (t) => ({ value: t.qualified_id, label: t.qualified_id, description: t.title });
@@ -6004,7 +6004,7 @@ function createTicketCompletion(kata, scope, debug, timers) {
   };
 }
 
-// sidecar/core/ref-guard.ts
+// core/ref-guard.ts
 var asString = (value) => typeof value === "string" ? value : undefined;
 var fields = (value) => value && typeof value === "object" ? value : {};
 var records = (value) => Array.isArray(value) ? value.map(fields) : [];
@@ -6282,7 +6282,7 @@ async function offendingRefs(call) {
   return [...found];
 }
 
-// sidecar/core/delegate-context.ts
+// core/delegate-context.ts
 var delegateCommand = (executable, teammate, binding) => `${quote(executable)} --workspace ${quote(binding.workspace)} --project ${quote(projectOf(binding.parent))} --teammate ${quote(teammate)}`;
 function delegateContext(executable, name, ref, teammate, binding, options = {}) {
   const command = delegateCommand(executable, teammate, binding);
@@ -6299,7 +6299,7 @@ function untrackedDelegateContext(name, options = {}) {
   return `You are subagent ${name}. The lead tracks this work; ${issue} Do not create, claim, close, comment on or edit Kata issues, even one an inherited KATA_REF names. Reading Kata is fine. Report your results in your reply.${inboxLine(options.inbox)}`;
 }
 
-// sidecar/core/plan-copies.ts
+// core/plan-copies.ts
 function representative(copies) {
   const open = copies.filter((t) => OPEN.has(t.status));
   if (open.length)
@@ -6318,7 +6318,7 @@ function groupsOf(plan) {
   return groups;
 }
 
-// sidecar/core/native-mirror.ts
+// core/native-mirror.ts
 var nativeOpen = (status) => status === "pending" || status === "in_progress";
 function lastOfTicket(tasks, prev, listed, led, task, isParent = () => false) {
   const ticket = task.ticket;
@@ -6425,7 +6425,7 @@ function nativeTargets(known, task) {
   });
 }
 
-// sidecar/core/attention.ts
+// core/attention.ts
 var HOST_MARKER = "KATA_ATTENTION_HOST";
 function createAttention(deps) {
   const { kata, platform } = deps;
@@ -6626,7 +6626,7 @@ function createAttention(deps) {
   };
 }
 
-// sidecar/core/applied-lists.ts
+// core/applied-lists.ts
 var listDigest = (phases) => JSON.stringify(phases.map((p) => [p.name, (p.tasks ?? []).map((t) => [t.content, t.status])]));
 function createAppliedLists(timers) {
   const sessions = new Map;
@@ -6692,7 +6692,7 @@ function createAppliedLists(timers) {
   };
 }
 
-// sidecar/core/pi-child.ts
+// core/pi-child.ts
 var CHILD_NAME_LIMIT = 40;
 function childName(sessionName, reserved, id) {
   const short = (text) => text?.slice(0, CHILD_NAME_LIMIT).replace(/[-._\s]+$/, "") || undefined;
@@ -6794,7 +6794,7 @@ function createPiChild(deps) {
   return { join };
 }
 
-// sidecar/core/agentsview.ts
+// core/agentsview.ts
 var LABEL_KEY = "kata";
 var LABEL_MAX_BYTES = 200;
 var SESSION_LABEL_CAP = 64;
@@ -6829,7 +6829,7 @@ function createLabels(deps) {
   };
 }
 
-// sidecar/core/kata-toml.ts
+// core/kata-toml.ts
 function projectOfToml(text) {
   const version = /^[ \t]*version\s*=\s*1\s*(?:#.*)?$/m.test(text.split(/^[ \t]*\[/m, 1)[0]);
   const section = /^[ \t]*\[project\][ \t]*(?:#.*)?$(?:\r?\n)([\s\S]*?)(?=^[ \t]*\[|$(?![\s\S]))/m.exec(text)?.[1] ?? "";
@@ -6919,7 +6919,7 @@ function unescapeToml(text) {
   return bad ? undefined : out;
 }
 
-// sidecar/core/host-types.ts
+// core/host-types.ts
 var sessionIdOf = (ctx) => ctx?.sessionManager?.getSessionId?.();
 function forkSourceOf(parentSession) {
   if (typeof parentSession !== "string" || !parentSession)
@@ -6928,7 +6928,7 @@ function forkSourceOf(parentSession) {
   return name.endsWith(".jsonl") ? name.slice(name.indexOf("_") + 1, -".jsonl".length) || undefined : parentSession;
 }
 
-// sidecar/core/agent-hook.ts
+// core/agent-hook.ts
 var reasonOf = (text) => Array.from(text.replace(/\s+/g, " ").trim()).slice(0, 80).join("") || "unknown error";
 async function readAgentHooks(read, harness) {
   const status = await readStatus(read, harness);
@@ -6983,7 +6983,7 @@ function hookText(hook, harness) {
   return hook.kind === "hook" ? `kata hook (${hook.scope})` : hook.kind === "loaded" ? "kata adapter (loaded)" : hook.kind === "none" ? `none — ${fix}` : `unknown — ${hook.reason}`;
 }
 
-// sidecar/core/session-status.ts
+// core/session-status.ts
 function fixFor(fault, setting) {
   return fault === "notRun" ? `Install Kata ${MINIMUM_VERSION} or later, or set ${setting} to its path.` : fault === "unreachable" ? "Run kata doctor to see why." : fault === "below" ? FIX_UPGRADE : FIX_INSTALL;
 }
@@ -7102,7 +7102,7 @@ async function kataCommand(session, ctx, args, opts = {}) {
   return statusText(await session.view(ctx, opts));
 }
 
-// sidecar/core/kata-core.ts
+// core/kata-core.ts
 var PROMPT_TAGS = { contract: "kata_contract", inbox: "kata_inbox", assignment: "kata_binding", todo: "kata_todo" };
 var PROMPT_SECTIONS = Object.keys(PROMPT_TAGS);
 var tagged = (name, text) => `<${PROMPT_TAGS[name]}>
@@ -12443,10 +12443,10 @@ ${advice.appendFirst}`);
   };
 }
 
-// sidecar/sidecar.ts
+// src/sidecar.ts
 import { randomUUID } from "node:crypto";
 
-// sidecar/core/host-session.ts
+// core/host-session.ts
 function entryLog(init) {
   let writes = Promise.resolve(), queued, frozen = false;
   const log = {
@@ -12483,7 +12483,7 @@ function hostContext(init) {
   };
 }
 
-// sidecar/core/node-host.ts
+// core/node-host.ts
 import { execFile, spawn } from "node:child_process";
 import { appendFileSync, realpathSync } from "node:fs";
 import { constants } from "node:fs";
@@ -12587,7 +12587,7 @@ var followers = globalThis[Symbol.for("kata.followers.v1")] ??= (() => {
   return all;
 })();
 
-// sidecar/hermes-wording.ts
+// src/hermes-wording.ts
 var KEEP_OR_CANCEL = "Keep them in the todo_list, or mark each cancelled (it closes as wontfix), then write the todo_list again.";
 var WORDING = {
   ...NATIVE_WORDING,
@@ -12625,7 +12625,7 @@ var todoRules = () => [
 ].join(`
 `);
 
-// sidecar/settings.ts
+// src/settings.ts
 var EXECUTABLE_VARS = settingByName("executable").hosts.hermes.vars;
 var NAMESPACE = "hermes";
 function resolveSettings(options, environment = process.env) {
@@ -12643,10 +12643,10 @@ function resolveSettings(options, environment = process.env) {
   };
 }
 
-// sidecar/version.ts
+// src/version.ts
 var PLUGIN_VERSION = "0.1.0";
 
-// sidecar/todo.ts
+// src/todo.ts
 var STATUSES = new Set(["pending", "in_progress", "completed", "cancelled"]);
 var MAX_ITEMS = 256;
 var MAX_CONTENT = 4000;
@@ -12841,7 +12841,7 @@ function targetsOf(previous, next, op) {
   return [...after].filter(([content, now]) => now === to && before.get(content) !== to).map(([content]) => content);
 }
 
-// sidecar/sidecar.ts
+// src/sidecar.ts
 var NO_HOOKS = { contract: false, attention: false };
 var PROMPT_BUDGET = 9000;
 var DAY = 24 * 3600000;
@@ -13527,7 +13527,7 @@ ${JSON.stringify(changed)}`);
   };
 }
 
-// sidecar/main.ts
+// src/main.ts
 var sidecar;
 var reply = (message) => process.stdout.write(`${JSON.stringify(message)}
 `);

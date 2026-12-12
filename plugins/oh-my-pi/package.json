@@ -22,7 +22,7 @@
   },
   "omp": {
     "extensions": [
-      "./kata.ts"
+      "./src/kata.ts"
     ],
     "settings": {
       "defaultProject": {

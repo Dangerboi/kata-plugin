@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # The runner has 4 CPUs and the suite keeps them all busy, so each job runs a quarter of the test files. Every
-    # quarter runs against the minimum Kata. A pull request runs only the test files its changes can affect (tests/affected.ts).
+    # quarter runs against the minimum Kata. A pull request runs only the test files its changes can affect (tests/support/affected.ts).
     strategy:
       fail-fast: false
       matrix:

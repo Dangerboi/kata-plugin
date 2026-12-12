@@ -17,7 +17,7 @@ kata agent-hook install codex
 
 Set `[tools.update_plan] enabled = true` in Codex's `config.toml` and trust the plugin's hooks in `/hooks`. Plugin hooks run with no `[features]` entry in `config.toml` (Codex 0.174.0). Rerun `kata agent-hook install codex` after upgrading Kata (Kata 0.26.0 changed the SessionEnd timeout to 3 s).
 
-Every hook starts through `scripts/run.sh`, which tries each Bun in turn (the PATH Codex gives hooks, then `$BUN_INSTALL/bin`, `~/.bun/bin`, `/opt/homebrew/bin` and `/usr/local/bin`) and runs the first that is 1.4 or later, so an old Bun on the PATH does not hide a newer one in an install folder. When no Bun 1.4 or later is found, SessionStart says so in a `systemMessage`, and `Bash`, `apply_patch` and `update_plan` calls, and a subagent's Kata MCP writes (`kata_create`, `kata_comment`, `kata_notify`, `kata_close`, `kata_claim`), are denied until Bun is installed (the Kata guards cannot run without it); every other hook prints nothing. A GUI-launched Codex or a Bun under an unusual folder is the usual cause: put Bun on the PATH Codex starts with.
+Every hook starts through `src/run.sh`, which tries each Bun in turn (the PATH Codex gives hooks, then `$BUN_INSTALL/bin`, `~/.bun/bin`, `/opt/homebrew/bin` and `/usr/local/bin`) and runs the first that is 1.4 or later, so an old Bun on the PATH does not hide a newer one in an install folder. When no Bun 1.4 or later is found, SessionStart says so in a `systemMessage`, and `Bash`, `apply_patch` and `update_plan` calls, and a subagent's Kata MCP writes (`kata_create`, `kata_comment`, `kata_notify`, `kata_close`, `kata_claim`), are denied until Bun is installed (the Kata guards cannot run without it); every other hook prints nothing. A GUI-launched Codex or a Bun under an unusual folder is the usual cause: put Bun on the PATH Codex starts with.
 
 ## Settings
 
@@ -87,7 +87,7 @@ Kata's warnings for the user (Kata unreachable with the plan kept locally, a tod
 Run the status script through the launcher. The plugin Codex installs is a copy at `$CODEX_HOME/plugins/cache/<marketplace>/kata-codex/<version>`, and its data folder is `$CODEX_HOME/plugins/data/kata-codex-<marketplace>` (marketplace `kata-plugin` when installed as above):
 
 ```sh
-sh ~/.codex/plugins/cache/kata-plugin/kata-codex/0.1.0/scripts/run.sh status
+sh ~/.codex/plugins/cache/kata-plugin/kata-codex/0.1.0/src/run.sh status
 ```
 
 It prints one row per check, with the fix beside a failing one:

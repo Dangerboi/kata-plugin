@@ -2,7 +2,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, wri
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-// The Claude Code mod runtime has no Node, so it keeps its copies in their own folder; it never imports the Node host.
+// Every plugins/<name>/src is an importer: the core modules it reaches (through "../core/<module>") are copied to plugins/<name>/core, so each plugin folder
+// ships self-contained. The Claude Code mod runtime has no Node and keeps its own copies there too; it never imports the Node host.
 // publish-pi.yml runs this file with plain `node`, which only strips types: keep it erasable (no enums, no parameter properties).
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const check = process.argv.includes("--check");
@@ -10,16 +11,11 @@ const GENERATED = "// Generated from core/";
 const marker = (name: string) => `${GENERATED}${name}; edit there.\n`;
 const coreDir = path.join(root, "core");
 const core = new Set(readdirSync(coreDir).filter(name => name.endsWith(".ts")));
-const targets = [
-	{ dir: "plugins/oh-my-pi", importer: "plugins/oh-my-pi" },
-	{ dir: "plugins/pi", importer: "plugins/pi" },
-	{ dir: "plugins/opencode", importer: "plugins/opencode" },
-	{ dir: "plugins/dsh", importer: "plugins/dsh" },
-	{ dir: "plugins/claude-code/core", importer: "plugins/claude-code/hooks" },
-	{ dir: "plugins/codex/core", importer: "plugins/codex/scripts" },
-	{ dir: "plugins/antigravity/core", importer: "plugins/antigravity" },
-	{ dir: "plugins/hermes/sidecar/core", importer: "plugins/hermes/sidecar" },
-];
+const pluginsDir = path.join(root, "plugins");
+const targets = readdirSync(pluginsDir, { withFileTypes: true })
+	.filter(entry => entry.isDirectory() && existsSync(path.join(pluginsDir, entry.name, "src")))
+	.map(entry => ({ dir: `plugins/${entry.name}/core`, importer: `plugins/${entry.name}/src` }))
+	.sort((a, b) => (a.dir < b.dir ? -1 : 1));
 
 const SPECIFIER = /(?:from|import\s*\(?)\s*["'](\.[^"']*)["']/g;
 const sourcesIn = (dir: string): string[] =>
@@ -62,7 +58,7 @@ for (const target of targets) {
 		if (!check) writeFileSync(copy, wanted);
 		else if (!existsSync(copy) || readFileSync(copy, "utf8") !== wanted) throw new Error(`${target.dir}/${name} is stale; run bun run build:plugins.`);
 	}
-	for (const name of readdirSync(dir).filter(name => name.endsWith(".ts") && !modules.includes(name))) {
+	for (const name of (existsSync(dir) ? readdirSync(dir) : []).filter(name => name.endsWith(".ts") && !modules.includes(name))) {
 		if (!readFileSync(path.join(dir, name), "utf8").startsWith(GENERATED)) continue;
 		if (check) throw new Error(`${target.dir}/${name} is a generated copy no file reaches any more; run bun run build:plugins.`);
 		rmSync(path.join(dir, name));

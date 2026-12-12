@@ -15,7 +15,7 @@ import { cleanEnv, closeCount, closeEvent, closeEvidence, closeTranscript, comme
 import { parseRefusal } from "./smoke-records";
 import { PROVIDER, startProvider, type Request, type Turn } from "./smoke-opencode-provider";
 import { MODEL } from "./smoke-provider";
-import { SUBAGENT_PREFIX } from "../plugins/opencode/subagents";
+import { SUBAGENT_PREFIX } from "../plugins/opencode/src/subagents";
 
 type Store = {
 	requests(): Request[];
@@ -416,7 +416,7 @@ const freePort = () => new Promise<number>(resolve => {
 });
 
 /**
- * The TUI's `/kata:status` asks the server plugin over RPC (plugins/opencode/tui-rpc.ts). Route, Basic login (user `opencode`, the
+ * The TUI's `/kata:status` asks the server plugin over RPC (plugins/opencode/src/tui-rpc.ts). Route, Basic login (user `opencode`, the
  * server's password) and `{ input }` / `{ output }` bodies as OpenCode 2.4.5 serves them; a location is always named.
  */
 async function rpcOf(url: string, directory: string, password: string, method: string, input: object): Promise<{ output?: { text?: string }; type?: string; message?: string }> {

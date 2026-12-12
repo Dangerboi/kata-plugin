@@ -41,8 +41,8 @@ export default function(api){registerSmokeProvider(api,AssistantMessageEventStre
   for (const host of ["pi", "omp"]) {
     const refs = ["lead", "other"].map(role => `session-probe#${project.create(`${host} ${role}`)}`);
     for (const ref of refs) kata(["claim", ref]);
-    const args = host === "pi" ? ["--no-extensions", "--no-skills", "--no-prompt-templates", "--no-session", "-e", native, "-e", path.join(repo, "plugins/pi/kata.ts")]
-      : ["--no-extensions", "--no-skills", "--no-rules", "--no-context-files", "--no-lsp", "--no-title", "--no-session", "-e", path.join(repo, "plugins/oh-my-pi/kata.ts")];
+    const args = host === "pi" ? ["--no-extensions", "--no-skills", "--no-prompt-templates", "--no-session", "-e", native, "-e", path.join(repo, "plugins/pi/src/kata.ts")]
+      : ["--no-extensions", "--no-skills", "--no-rules", "--no-context-files", "--no-lsp", "--no-title", "--no-session", "-e", path.join(repo, "plugins/oh-my-pi/src/kata.ts")];
     args.push("-e", provider, "--model", "probe/dummy", "--mode", "json", "-p", "lead");
     console.log(run(host === "pi" ? pi : omp, args, { KATA_REF: refs[0], ATTENTION_OTHER_REF: refs[1], ATTENTION_HOST: host, PI_CODING_AGENT_DIR: path.join(scratch, host + "-agent") }));
     if (host === "omp") {

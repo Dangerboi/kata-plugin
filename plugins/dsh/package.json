@@ -38,7 +38,7 @@
     "dsh": ">=0.2.3-alpha.3 <0.3.0-0"
   },
   "scripts": {
-    "build": "bun build ./kata.ts --target=node --format=esm --outfile=lib/kata.js",
+    "build": "bun build ./src/kata.ts --target=node --format=esm --outfile=lib/kata.js",
     "prepack": "bun run build && cp ../../LICENSE .",
     "postpack": "rm -f LICENSE"
   },
