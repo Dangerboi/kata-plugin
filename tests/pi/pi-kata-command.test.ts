@@ -108,3 +108,31 @@ test("pi completes /kata and /todo subcommands from static lists, with no Kata c
 	expect(names("todo", "t")).toEqual(["takeover"]);
 	expect(app.calls.length).toBe(before);
 });
+
+const showsSince = (app: { calls: any[][] }, from: number) => app.calls.slice(from).filter(c => c[0] === "show").map(c => c[1]);
+
+test("pi /kata refresh in a bound session reads the plan parent from Kata and says it refreshed", async () => {
+	const app = await pi();
+	await app.event("session_start", { reason: "startup" });
+	const parent = await app.init(["Refresh me"]);
+	const mark = app.calls.length;
+	await app.kata("refresh");
+	expect(app.notices.at(-1)).toEqual(["Kata plan refreshed.", "info"]);
+	expect(showsSince(app, mark)).toEqual([parent]);
+});
+
+test("pi /kata refresh typed before the session has started says the plan could not be refreshed, as a warning, and reads nothing", async () => {
+	const app = await pi();
+	await app.kata("refresh");
+	expect(app.notices).toEqual([["Kata plan could not be refreshed.", "warning"]]);
+	expect(app.calls.map(c => c[0])).toEqual([]);
+});
+
+test("pi /kata refresh in a started session with no plan yet says it refreshed", async () => {
+	const app = await pi();
+	await app.event("session_start", { reason: "startup" });
+	const mark = app.calls.length;
+	await app.kata("refresh");
+	expect(app.notices.at(-1)).toEqual(["Kata plan refreshed.", "info"]);
+	expect(showsSince(app, mark)).toEqual([]);
+});

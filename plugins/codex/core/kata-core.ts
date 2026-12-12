@@ -296,13 +296,13 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	const nextStamp = () => (state.stamp = Math.max(now(), state.stamp + 1));
 	const withNamed = (base: Task[]) => state.named.length ? [...base.filter(t => !t.ticket), ...state.named].sort((a, b) => (a.at || 0) - (b.at || 0)) : base;
 	const delegates = createDelegates({
-		namespace, host: options.delegateHost ?? {}, wording, store: host.delegateStore, persist, kata, shell, serial, sessionId: () => currentId, cwd: workingDir, teammate: ownTeammate,
+		namespace, host: options.delegateHost ?? {}, wording, store: host.delegateStore, persist, retryLater: () => settlement.schedule(), kata, shell, serial, sessionId: () => currentId, cwd: workingDir, teammate: ownTeammate,
 		...(options.workflow ? { workflow: options.workflow } : {}), leadCore,
 		isLead: ctx => main(ctx as HostContext) && sid(ctx as HostContext) === currentId,
 		guard: { actor, owned, work, clearExpiryFlag, close: (job, args, cwd) => settlement.close(job, args, cwd) },
 		notices: {
 			tell: (key, line, lead, keep = false) => { if (!lead || lead === currentId) tellLead(key, line, undefined, { keep }); },
-			once: key => mem.lead.once(key), toldKey: key => mem.lead.has(key), markTold: key => mem.lead.told(key),
+			once: key => mem.lead.once(key),
 		},
 		inbox: {
 			address: () => box.sessionAddress(), derived: () => box.derivedFor(),
@@ -1977,13 +1977,15 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	async function namedParentNotices(job: Job, ctx: HostContext, on = mem): Promise<TodoNotice[]> {
 		const due = namedParentDue(ctx, planOpen(), on);
 		if (!due) return [];
-		const { parent, ownerDue, closeDue } = due;
+		const { parent, ownerDue, closeDue } = due, bound = currentId;
 		let issue: KataIssue | undefined;
 		try { ({ issue } = await kata.show(job, parent, state.plan.workspace, { timeout: LIMITS.parentReadMs })); }
 		catch (error) {
 			debug(error);
 			if (!isKataCode(error, "issue_not_found")) return [];
 		}
+		// The session was left while the read answered: its lines are no one's now.
+		if (bound !== currentId) return [];
 		// A parent that is not open, or that is gone, has nothing to say, and no later result needs to read it again.
 		const notices: TodoNotice[] = [];
 		if (issue?.status === "open") {
@@ -2204,7 +2206,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	}
 
 	async function observeToolResult(event: ToolResult, ctx: HostContext) {
-		ledger.progress();
+		// The ledger is the lead's: a delegate's tool calls are not its progress.
+		if (leadCore) ledger.progress();
 		const invocation = shellInvocation(ctx, event);
 		if (failedResult(event)) {
 			// A claim whose outcome is unknown (exit 1, 7 or 8: a timeout or a daemon error after Kata may have applied it) may still own the issue: it is kept for a delegate to adopt, and tells the lead
@@ -2224,12 +2227,16 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				if (workspace && (QUALIFIED_REF_ONLY.test(ref) || SHORT_ID_ONLY.test(ref))) {
 					// A qualified ref is labelled without waiting for Kata; a bare id needs the ref Kata resolves it to.
 					if (QUALIFIED_REF_ONLY.test(ref) && !isPlanTask(ref)) labelLead(ref, ctx);
+					const bound = currentId, memory = mem;
 					await bounded(serial(async job => {
+						// Queued for the session that ran the command: a session bound since has none of its plan, and its memory is not to be written.
+						if (bound !== currentId) return;
 						const closed = (await kata.show(job, ref, workspace)).issue;
 						const qualified = closed.qualified_id || ref;
 						const resolved = await kata.qualify(job, closed, workspace, ref);
+						if (bound !== currentId) return;
 						if (!isPlanTask(resolved)) labelLead(resolved, ctx);
-						mem.ticketClosed.set(qualified, closed.status !== "open");
+						memory.ticketClosed.set(qualified, closed.status !== "open");
 						await tidy(job, qualified, workspace, closed);
 					}).catch(debug));
 				}
@@ -2254,7 +2261,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			}
 			if (!workspace || !found.proven || !names) continue;
 			const target = ref;
+			const queuedFor = currentId;
 			await bounded(serial(async job => {
+				if (queuedFor !== currentId) return;
 				const planned = inPlan(target);
 				const configuredParent = !!configuredRef() && namesPlanParent(state.plan.parent, state.aliases, target);
 				// A claim of a planned ticket or of the configured parent may bring a TTL back, as a renewal does; the claim also recovers
@@ -2502,9 +2511,10 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				const marks = ledger.inbox(recipient);
 				if (marks.polledAt !== undefined && now() - marks.polledAt < box.inboxIntervalMs()) return { text: "", mark: () => undefined };
 				// The read marks what the prompt would carry; only `mark`, once the host delivered it, may.
-				const { delivered, polledAt } = marks;
+				const { delivered, polledAt } = marks, forgets = ledger.forgets(recipient);
 				const { sections } = await this.beforePrompt(ctx, { contract: false });
-				marks.delivered = delivered; marks.polledAt = polledAt;
+				// A reset that landed during the read leaves the delivered mark forgotten.
+				marks.delivered = forgets === ledger.forgets(recipient) ? delivered : undefined; marks.polledAt = polledAt;
 				const inbox = sections.inbox;
 				if (inbox === undefined || inbox === (marks.delivered ?? "")) return { text: "", mark: () => ledger.polled(recipient) };
 				return { text: inbox || INBOX_EMPTY, mark: () => ledger.polled(recipient, inbox) };

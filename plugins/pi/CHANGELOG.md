@@ -23,6 +23,13 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 #### Plans
 
 - A stop reminder is given again after each prompt of yours, even when the model made no tool call since the last reminder; before, a prompt that left the model idle after a reminder got none.
+- `/new` or a switch to another session starts the plugin's memory afresh: a one-time `Kata:` line the previous session was given is given again in the new one when it applies.
+- A `todo` call with a missing or unknown `op` is refused with the schema's own words (`op is required.`, `op must be one of ...`) and says nothing changed, where it said `todo needs op: one of ...`.
+
+#### Delegates
+
+- A session saved in the shapes older versions used is no longer converted, so a verdict or a subagent report such a version recorded may be told or posted once more after the update.
+- The `work.attention_msg` a child's hand-back leaves on its issue is cut at 400 characters, as the plugin's other attention messages are.
 
 ### Fixed
 

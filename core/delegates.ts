@@ -1,4 +1,4 @@
-import { describe, FINAL, idles, isUntracked, kept, nameOf, noticeKeys, refOf, resumable, type StoredDelegate, type DelegateOutcome, type DelegateRecord, type DelegateState, type Refused, type Restore, type SavedDelegate } from "./delegate-record";
+import { describe, FINAL, idles, isUntracked, kept, nameOf, refOf, resumable, type StoredDelegate, type DelegateOutcome, type DelegateRecord, type DelegateState, type Refused, type Restore, type SavedDelegate } from "./delegate-record";
 import type { HeldCloses, HeldMark } from "./held-close";
 import { closedTaskStatus, delegateKeys, digest, hasLabel, heldBySession, META, NEEDS_REVIEW, reviewLabelArgs, sessionParentKeys, swept, tasksOf, teammateOf, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
 import { isReport, REPORT_HEADING, taskMarker, namesHandle, asksLeaveOpen, refusesLeaveOpen, ATTENTION_VALUES, handBackAttention, handBackNotice, isHandBackAttention, isHandBackNotice, exitNoteBody } from "./delegate-text";
@@ -20,7 +20,8 @@ import type { KataShell } from "./shell";
 
 // What a host adds to the lifecycle's metadata. `observes`: the host sees its delegates run, so their run state (running at assignment, the
 // exit outcome at settle and return) and parent agent id are written under the host's own keys (see `delegateKeys`).
-export type DelegateHost = { observes?: boolean };
+// `alsoHeldBy`: other hosts' subagent-id keys this host holds an issue through too (pi's children are omp's), released with its own when a close returns the issue.
+export type DelegateHost = { observes?: boolean; alsoHeldBy?: readonly string[] };
 
 // A delegate's teammate. The salt (a session id) keeps reused agent names distinct across sessions.
 // A teammate is lowercase letters, digits and `._-`, starting with a letter or digit, at most TEAMMATE_LENGTH characters.
@@ -111,10 +112,8 @@ interface NoticePort {
 	// Queues a one-time line for the lead's next todo result. `lead`: the spawn's lead session, when known; a core that is not that session's (a pi
 	// child's own) tells nothing, since its lead never reads the line. `keep`: queued even while the plan is local.
 	tell(key: string, line: string, lead?: string, keep?: boolean): void;
-	// Takes a key: true the first time.
+	// Takes a key that belongs to no record (a run's): true the first time. A line about a record is told by the flag on it.
 	once(key: string): boolean;
-	toldKey(key: string): boolean;
-	markTold(key: string): void;
 }
 
 // The issue guard (see issue-guard.ts) and the settlement's close: every write a delegate makes to an issue goes through them.
@@ -144,6 +143,8 @@ interface DelegatesEnv {
 	store: DelegateStore;
 	// Saves the lead's snapshot: called after every change to a record, so a cleanup the process never finished survives it.
 	persist(job: Job): void;
+	// Arms the settlement timer: a settle Kata throttled runs again on the next drain, turn end or not.
+	retryLater(): void;
 	kata: Pick<Kata, "run" | "show" | "projectNames">;
 	// What reads a command: a Workflow agent's own close is recognised in one.
 	shell: Pick<KataShell, "commands">;
@@ -328,8 +329,15 @@ export interface Delegates {
 	finding(uid: string): { teammate: string; handle?: string } | undefined;
 	// Tickets this lead's agents marked done without being assigned them: they stay for the lead to close.
 	leftTickets(): { agent: { id: string; name: string }; ref: string; content: string }[];
-	// Agent `id` marked `ticket` done without being assigned it. `ctx`: the context it runs in, for a host that holds no record by id on the thread the agent runs on (omp's worker threads).
-	noteLeftTicket(id: string, ticket: string, content: string, ctx?: unknown): void;
+	// The tickets the delegate running in `ctx` left open that it was not yet told, marked told on its own record (the one `ctx` resolves, which a worker thread's store reaches by context only).
+	tellLeft(ctx: unknown): { ref: string; content: string }[];
+	// Whether a ticket's line was told to the lead, and the flag of it, kept on the delegate's record.
+	leadToldLeft(id: string, ref: string): boolean;
+	markLeadToldLeft(id: string, ref: string, told?: boolean): void;
+	// The record of the delegate running in `ctx`, to hand back to the core (`noteLeftTicket`); a host that holds records by something other than id keeps the one it means.
+	recordOf(ctx: unknown): StoredDelegate | undefined;
+	// Notes on `record` that its delegate marked `ticket` done without being assigned it; `told`: that delegate was already told.
+	noteLeftTicket(record: StoredDelegate, ticket: string, content: string, told?: boolean): void;
 	// The lines this lead is owed about its delegates, each told once (a finding, a failure before any tool ran, a run that named nothing, an item a `Kata task:` line made); `tasks`: the plan as it is now.
 	owed(tasks: readonly Task[]): TodoNotice[];
 	// What a delegate is told when its turn starts: its assignment or why it has none; undefined for the lead or an agent with no record.
@@ -411,10 +419,19 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	const unreplayed = new Set<string>();
 	// The check of each call whose result still counts: a release, or a newer check of the same call, ends it.
 	const checks = new Map<string, symbol>();
+	// The spawns of a call whose children started or were answered while it held no reservation (its check had not finished or Kata was out): the call's entry goes with the last of them.
+	const answered = new Map<string, Set<number>>();
 	function take(call: string, index: number): Reservation | undefined {
 		const spawns = reservations.get(call), reserved = spawns?.[index];
 		if (spawns) spawns[index] = undefined;
-		if (spawns?.every(spawn => !spawn)) { reservations.delete(call); pendingCalls.delete(call); }
+		if (spawns?.every(spawn => !spawn)) { reservations.delete(call); pendingCalls.delete(call); answered.delete(call); }
+		else if (!spawns) {
+			const pending = pendingCalls.get(call), done = answered.get(call) ?? new Set<number>();
+			if (pending) {
+				done.add(index);
+				if (done.size >= pending.texts.length) { pendingCalls.delete(call); answered.delete(call); } else answered.set(call, done);
+			}
+		}
 		return reserved;
 	}
 	// The spawn a record began as: a check that finishes after the delegate started leaves its reservation to be taken at decide.
@@ -505,9 +522,13 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	}
 	const tellUnresolved = (refs: Iterable<string>, lead: string | undefined) => { for (const ref of refs) env.notices.tell(`unresolved-ref:${ref}`, unresolvedRefLine(ref), lead); };
 
-	async function check(texts: string[], call: string | undefined, scope: Scope = {}, within = NO_JOB): Promise<Reservation[]> {
+	async function check(texts: string[], call: string | undefined, scope: Scope = {}, within = NO_JOB, at?: number): Promise<Reservation[]> {
 		const token = Symbol(call);
-		if (call !== undefined) checks.set(call, token);
+		if (call !== undefined) {
+			checks.set(call, token);
+			// The spawn's text is kept from the start: a check that fails on Kata does not refuse the spawn, and its delegate is decided at its start.
+			pendingCalls.set(call, { call, texts: [...texts], ...(scope.run === undefined ? {} : { run: scope.run }), at: at ?? env.clock() });
+		}
 		try {
 			return await env.serial(async job => {
 				const src = await source(job, scope);
@@ -528,10 +549,12 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				tellUnresolved(unresolved, scope.leadSession);
 				if (call !== undefined && checks.get(call) === token) {
 					reservations.set(call, [...reserved]);
-					pendingCalls.set(call, { call, texts: [...texts], ...(scope.run === undefined ? {} : { run: scope.run }), at: env.clock() });
 				}
 				return reserved;
 			}, within);
+		} catch (error) {
+			if (error instanceof Refusal && call !== undefined && checks.get(call) === token) pendingCalls.delete(call);
+			throw error;
 		} finally {
 			if (call !== undefined && checks.get(call) === token) checks.delete(call);
 		}
@@ -593,7 +616,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 					const src = await source(job, scopeOf(r));
 					r.unnamed = await unnamedBy(job, r, src, await env.kata.projectNames(job, src.workspace));
 				}
-				if (!r.unnamed || env.notices.toldKey(noticeKeys.untracked(r))) return undefined;
+				if (!r.unnamed || r.unnamed.told) return undefined;
 				const parent = r.unnamed.parent ? namedParent(r) : undefined;
 				if (r.unnamed.parent && !parent) return undefined;
 				save(job, r);
@@ -607,7 +630,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	function toldAtSpawn(id: string, within = NO_JOB): Promise<void> {
 		return env.serial(async job => {
 			const r = env.store.get(id);
-			if (r?.unnamed) { env.notices.markTold(noticeKeys.untracked(r)); env.persist(job); }
+			if (r?.unnamed) { r.unnamed.told = true; save(job, r); }
 		}, within).catch(env.debug);
 	}
 
@@ -996,7 +1019,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			else if (meta[statusKey] === "running") set(statusKey, "ended");
 		}
 		const notices = handBackNotices(meta);
-		const held = release ? heldKeys(meta) : [];
+		const held = release ? [keySubagent, ...(env.host.alsoHeldBy ?? [])].filter(key => meta[key]) : [];
 		let at = revision;
 		const guarded = async (args: string[]) => { at = revisionOf(await env.kata.run(job, [...args, "--if-match", String(at)], cwd), at + 1); };
 		for (const args of writes) await guarded(args);
@@ -1269,7 +1292,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		for (const r of unfinished()) {
 			if (!r.exited) continue;
 			try { while (r.exited && await settleOne(job, r)); }
-			catch (error) { env.debug(error); }
+			catch (error) { env.debug(error); if (isKataCode(error, "sibling_throttle")) env.retryLater(); }
 		}
 	}
 
@@ -1445,7 +1468,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		apply,
 		start: (host, within = NO_JOB) => apply({ type: "started", leadTeammate: env.teammate(), leadInbox: env.inbox.address(), teammate: teammateFor(host.id, host.leadSessionId, host.name), archiveId: archiveId(env.namespace, host.sessionId), ...host }, within),
 		check,
-		release: call => { reservations.delete(call); checks.delete(call); pendingCalls.delete(call); unreplayed.delete(call); },
+		release: call => { reservations.delete(call); checks.delete(call); pendingCalls.delete(call); unreplayed.delete(call); answered.delete(call); },
 		pending: () => structuredClone([...pendingCalls.values()]),
 		restorePending(saved, keepMs) {
 			for (const call of saved) {
@@ -1459,8 +1482,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				unreplayed.delete(call);
 				const saved = pendingCalls.get(call);
 				if (!saved) continue;
-				try { await check(saved.texts, call, saved.run === undefined ? undefined : { run: saved.run }, within); pendingCalls.get(call)!.at = saved.at; }
-				catch (error) { pendingCalls.delete(call); if (!(error instanceof Refusal)) env.debug(error); }
+				try { await check(saved.texts, call, saved.run === undefined ? undefined : { run: saved.run }, within, saved.at); }
+				catch (error) { if (error instanceof Refusal) pendingCalls.delete(call); else env.debug(error); }
 			}
 		},
 		spawnText: (call, index = 0) => pendingCalls.get(call)?.texts[index],
@@ -1477,7 +1500,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		agent: id => { const r = env.store.get(id); return r && viewOf(r); },
 		agentOf: ctx => { const r = env.store.of(ctx); return r && viewOf(r); },
 		teammateOf: (id, lead = env.sessionId()) => env.store.get(id)?.teammate ?? teammateFor(id, lead),
-		releaseAll() { reservations.clear(); checks.clear(); pendingCalls.clear(); unreplayed.clear(); },
+		releaseAll() { reservations.clear(); checks.clear(); pendingCalls.clear(); unreplayed.clear(); answered.clear(); },
 		async exit(id, { outcome, report, turn, synthetic, waiting, reason }, within = NO_JOB) {
 			if (report?.trim()) await apply({ type: "reported", id, text: report, ...(turn ? { turn } : {}), ...(synthetic ? { synthetic } : {}) }, within);
 			await apply({ type: "exited", id, outcome, ...(waiting ? { waiting } : {}), ...(reason ? { reason } : {}) }, within);
@@ -1496,27 +1519,49 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			const r = own(env.sessionId()).find(r => r.finding?.uid === uid);
 			return r && { teammate: r.teammate, handle: r.finding?.handle };
 		},
-		leftTickets: () => own(env.sessionId()).flatMap(r => (r.doneTickets ?? []).map(d => ({ agent: { id: r.id, name: nameOf(r) }, ...d }))),
-		noteLeftTicket(id, ticket, content, ctx) {
-			const r = ctx === undefined ? env.store.get(id) : env.store.of(ctx);
-			if (!r || (r.ref && sameRef(r.ref, ticket)) || r.doneTickets?.some(d => sameRef(d.ref, ticket))) return;
-			r.doneTickets = [...r.doneTickets ?? [], { ref: ticket, content }];
+		leftTickets: () => own(env.sessionId()).flatMap(r => (r.doneTickets ?? []).map(d => ({ agent: { id: r.id, name: nameOf(r) }, ref: d.ref, content: d.content }))),
+		tellLeft(ctx) {
+			const r = env.store.of(ctx), due = r?.doneTickets?.filter(d => !d.delegateTold) ?? [];
+			if (!r || !due.length) return [];
+			for (const d of due) d.delegateTold = true;
+			env.store.put(r);
+			return due.map(d => ({ ref: d.ref, content: d.content }));
+		},
+		leadToldLeft(id, ref) { return !!env.store.get(id)?.doneTickets?.find(t => sameRef(t.ref, ref))?.leadTold; },
+		markLeadToldLeft(id, ref, told = true) {
+			const r = env.store.get(id), d = r?.doneTickets?.find(t => sameRef(t.ref, ref));
+			if (!r || !d) return;
+			if (told) d.leadTold = true; else delete d.leadTold;
+			env.store.put(r);
+		},
+		recordOf: ctx => env.store.of(ctx),
+		noteLeftTicket(record, ticket, content, told) {
+			const r = record as DelegateRecord;
+			if (r.ref && sameRef(r.ref, ticket)) return;
+			const known = r.doneTickets?.find(d => sameRef(d.ref, ticket));
+			if (known) {
+				if (told && !known.delegateTold) { known.delegateTold = true; env.store.put(r); }
+				return;
+			}
+			r.doneTickets = [...r.doneTickets ?? [], { ref: ticket, content, ...(told ? { delegateTold: true as const } : {}) }];
 			env.store.put(r);
 		},
 		owed(tasks) {
 			const mine = own(env.sessionId()), out: TodoNotice[] = [];
-			for (const r of mine) if (r.finding && env.notices.once(noticeKeys.finding(r, r.finding))) out.push({ kind: "finding", name: nameOf(r), ref: r.finding.ref, handle: r.finding.handle, outcome: r.finding.outcome });
-			for (const r of mine) if (r.exited === "failed" && !r.ranTool && r.failure && env.notices.once(noticeKeys.failure(r, r.failure))) out.push({ kind: "delegate-failed", name: nameOf(r), reason: r.failure.reason });
+			// A notice is told by the flag of the object it is about, so a later finding or failure, or a record that took an id over, is told again.
+			const once = (r: DelegateRecord, about: { told?: true }) => { if (about.told) return false; about.told = true; env.store.put(r); return true; };
+			for (const r of mine) if (r.finding && once(r, r.finding)) out.push({ kind: "finding", name: nameOf(r), ref: r.finding.ref, handle: r.finding.handle, outcome: r.finding.outcome });
+			for (const r of mine) if (r.exited === "failed" && !r.ranTool && r.failure && once(r, r.failure)) out.push({ kind: "delegate-failed", name: nameOf(r), reason: r.failure.reason });
 			// The agents of a run are told by the host's run plug-in.
 			for (const r of mine) {
-				if (!r.exited || !isUntracked(r) || r.run !== undefined || !r.unnamed || !env.notices.once(noticeKeys.untracked(r))) continue;
+				if (!r.exited || !isUntracked(r) || r.run !== undefined || !r.unnamed || !once(r, r.unnamed)) continue;
 				const parent = r.unnamed.parent ? namedParent(r) : undefined;
 				// A mark of the plan parent that the plan has since moved off is no news.
 				if (r.unnamed.parent && !parent) continue;
 				const match = r.unnamed.match && resemblanceOpen(tasks, r.unnamed.match) ? r.unnamed.match : undefined;
 				out.push({ kind: "untracked", name: nameOf(r), ...(parent ? { parent } : match ? { title: match.title, ...(match.ref ? { ref: match.ref } : {}) } : {}) });
 			}
-			for (const r of mine) if (r.madeItem && r.run === undefined && env.notices.once(noticeKeys.itemMade(r))) out.push({ kind: "item-made", name: nameOf(r), title: r.madeItem.title, ref: r.ref ?? r.planRef ?? "" });
+			for (const r of mine) if (r.madeItem && r.run === undefined && once(r, r.madeItem)) out.push({ kind: "item-made", name: nameOf(r), title: r.madeItem.title, ref: r.ref ?? r.planRef ?? "" });
 			return out;
 		},
 		briefing(ctx, { executable, inbox }) {
@@ -1578,7 +1623,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		owes: () => unfinished().some(r => r.binding || r.reportedOn),
 		saved: () => env.store.records().flatMap(({ text: _text, ...r }): SavedDelegate[] => {
 			// An untracked line not told yet outlives a record with nothing to resume.
-			const owesLine = (!!r.unnamed && !env.notices.toldKey(noticeKeys.untracked(r))) || (!!r.failure && !r.ranTool && !env.notices.toldKey(noticeKeys.failure(r, r.failure)));
+			const owesLine = (!!r.unnamed && !r.unnamed.told) || (!!r.failure && !r.failure.told && !r.ranTool);
 			if (!FINAL.has(r.state)) return r.binding || r.reportedOn || owesLine ? [r] : [];
 			const { report: _report, restore: _restore, error: _error, ...ended } = r;
 			return resumable(r) || owesLine ? [ended] : [];

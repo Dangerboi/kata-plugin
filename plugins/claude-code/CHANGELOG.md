@@ -22,12 +22,20 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Contract
 
-- The record of which prompt sections the model already holds changed shape, so the first prompt after an update sends the contract, inbox and plan sections once more.
+- The record of which prompt sections the model already holds changed shape, so the first prompt after an update sends the contract, inbox and plan sections once more. A Workflow run restored from a session an older version saved may tell the model once more that its agents share an item through child issues.
 
 #### Plans
 
 - The stop reminder's plain text carries the same two instruction lines as the other hosts' reminders (continue or update the plan, and what to do when the user asked to stop), where it had a shorter copy of them.
 - A stop reminder is given again after each prompt of yours, even when the model made no tool call since the last reminder; before, a prompt that left the model idle after a reminder got none.
+- `/clear` or a switch to another session starts the plugin's memory afresh: a one-time `Kata:` line the previous session was given is given again in the new one when it applies. A `/branch` keeps the tickets its source completed.
+- A `todo` call with a missing or unknown `op` is refused with the schema's own words (`op is required.`, `op must be one of ...`) and says nothing changed, where it said `todo needs op: one of ...`.
+
+#### Delegates
+
+- What the plugin learns of an MCP server from its `kata_create` and `kata_comment` results (Kata's, or a look-alike that gets no `teammate`) is kept for the whole Claude Code process, where each session learned it again.
+- A session saved in the shapes older versions used is no longer converted, so a verdict or a subagent report such a version recorded may be told or posted once more after the update.
+- The `work.attention_msg` an agent's hand-back leaves on its issue is cut at 400 characters, as the plugin's other attention messages are.
 
 ### Fixed
 
@@ -37,6 +45,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Delegates
 
+- An issue a subagent of any host holds counts as held, so a plan task or ticket another host's subagent works is no longer offered to an agent or closed over its head.
 - An agent whose plan item the plugin made from its label is no longer offered the `todo` tool only to be refused when it calls it: the tool is hidden from it, as the other hosts do.
 
 - A plan parent holding long delegate reports no longer breaks every read of the plan: a Kata read whose output passes the 4 MiB Claude Code keeps of a command runs again in a way that keeps all of it.

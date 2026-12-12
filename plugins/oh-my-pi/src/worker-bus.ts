@@ -23,7 +23,7 @@ type Wire =
 	| { kind: "refsAsk"; req: string; key: string }
 	| { kind: "refsAnswer"; req: string; known?: Known }
 	| { kind: "ranTool"; key: string; id: string }
-	| { kind: "doneTickets"; key: string; id: string; doneTickets: readonly { ref: string; content: string }[] };
+	| { kind: "doneTickets"; key: string; id: string; doneTickets: readonly { ref: string; content: string; delegateTold?: true }[] };
 const channel = new BroadcastChannel("kata-plugin:omp-delegates:1");
 channel.unref();
 
@@ -97,7 +97,7 @@ async function answerWorker(message: Wire) {
 	if (record?.id !== message.id) return message.kind === "nextUse" ? channel.postMessage({ kind: "record", req: message.req } satisfies Wire) : undefined;
 	const lead = leads.get(describe(record).leadSessionId);
 	if (message.kind === "doneTickets") {
-		for (const ticket of message.doneTickets) lead?.noteLeftTicket(message.id, ticket.ref, ticket.content);
+		for (const ticket of message.doneTickets) lead?.noteLeftTicket(record, ticket.ref, ticket.content, ticket.delegateTold);
 		return;
 	}
 	if (message.kind === "ranTool") await lead?.used(message.id);

@@ -22,6 +22,8 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 #### Delegates
 
 - A subagent's shell command that assigns `KATA_AUTHOR`, `KATA_TEAMMATE` or `KATA_INBOX_USER` is refused even when it runs no Kata command, as in the other hosts.
+- A session saved in the shapes older versions used is no longer converted, so a verdict or a subagent report such a version recorded may be told or posted once more after the update.
+- The `work.attention_msg` a subagent's hand-back leaves on its issue is cut at 400 characters, as the plugin's other attention messages are.
 
 #### Status
 
@@ -32,7 +34,7 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 #### Plans
 
 - The notice shown when Kata is unreachable and the plan stays local names `todo_write`, this host's own tool, where it said `todo`.
-- Each turn of yours starts the stop-reminder count again. It was never reset, so after three reminders a session was never reminded again; a reminder still waits for the lead to make progress since the last one.
+- Each turn of yours starts the stop-reminder count again. It was never reset, so after three reminders a session was never reminded again; a reminder still waits for the lead to make progress or a prompt of yours since the last one.
 - `todo_write` keeps an item pending after its ticket's delegate lets go, until the list sends it pending and then in_progress again, as OpenCode's `todowrite` does, so a resent in_progress no longer clears the hand-back before the lead reviews it. A list that fails part-way also reports the `Kata:` lines of the changes that ran.
 
 #### Delegates

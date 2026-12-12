@@ -16,7 +16,6 @@ import { hasRef, projectOf, qualify, QUALIFIED_REF_ONLY, sameRef } from "./refs"
 import { branchSnapshot, finishedWritten, onBranch, snapshotEntry, type Snapshot } from "./saved-state";
 import { autoParentCloses } from "./settlement";
 import type { Delegates } from "./delegates";
-import { noticeKeys } from "./delegate-record";
 import { completedUnclosedFlag, droppedInListMessage, mirrorLabelFailedLine, mirrorOutageLine, mirrorRefusedLine, mirrorStartFailedLine, mirrorStatusFailedLine, mirrorStaysLine, parkedComment, removedFromListMessage, ticketItemDoneEarlierNote, ticketItemDoneNote, waitingOnMerge, closeFirstLine, closeTicketFirstLine, delegatedDoneLine, delegatedTicketLine, heldRefusalLine, listedTwiceLine, listLeavesOutLine, listLeavesOutUnlistedLine, newItemDoneLine, ticketNotWritableLine, REFS_PENDING, todoNoticeLine, type ClaimWhy, type ToolAdvice, type ToolWording, type TodoNotice } from "./wording";
 
 export type NativeStatus = "pending" | "in_progress" | "completed" | "abandoned";
@@ -162,7 +161,7 @@ interface NativeMirrorEngine {
 	uiOf(ctx: HostContext | undefined): HostContext["ui"] | undefined;
 	wentDown(error: unknown): void;
 	isLeadCall(job: Job): boolean;
-	delegates: Pick<Delegates, "tookRef" | "holds" | "assignment" | "agentOf" | "noteLeftTicket" | "leftTickets">;
+	delegates: Pick<Delegates, "tookRef" | "holds" | "assignment" | "agentOf" | "recordOf" | "noteLeftTicket" | "leftTickets" | "tellLeft" | "leadToldLeft" | "markLeadToldLeft">;
 	leads(task: Task): boolean;
 	delegatedTask(task: Task): boolean;
 	// The reads and writes of an issue that Kata's ownership rules guard.
@@ -303,7 +302,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		await note(job, task, "native-done", ticketItemDoneNote(task.content, listName, delegated), cwd);
 		if (!decision) return;
 		// A delegate's done on a ticket it was not assigned leaves that ticket for the lead to close: the record carries it to both todo results.
-		if (!isLeadCall(job)) { const ctx = job.ctx ?? currentCtx(), agent = delegates.agentOf(ctx); if (agent) delegates.noteLeftTicket(agent.id, ticket, task.content, ctx); }
+		if (!isLeadCall(job)) { const record = delegates.recordOf(job.ctx ?? currentCtx()); if (record) delegates.noteLeftTicket(record, ticket, task.content); }
 		await writeTicketStatus(job, ticket, cwd, "completed", decision).catch(afterLanded("status"));
 	}
 
@@ -452,19 +451,20 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 	const heldTries = new Map<string, number>();
 	async function handoffNotices(ctx: HostContext, left: () => number): Promise<TodoNotice[]> {
 		if (!main(ctx)) {
-			const own = delegates.agentOf(ctx);
-			return (own?.left ?? []).filter(d => memory().lead.once(noticeKeys.ticketLeave(own!, d.ref))).map((d): TodoNotice => ({ kind: "ticket-leave", ref: d.ref, content: d.content }));
+			return delegates.tellLeft(ctx).map((d): TodoNotice => ({ kind: "ticket-leave", ref: d.ref, content: d.content }));
 		}
 		if (sid(ctx) !== currentId() || state.plan.local) return [];
 		const out: TodoNotice[] = [];
 		for (const d of delegates.leftTickets()) {
-			const key = noticeKeys.ticketDone(d.agent, d.ref);
-			if (memory().lead.has(key)) continue;
+			const key = `${d.agent.id}:${d.ref}`;
+			if (delegates.leadToldLeft(d.agent.id, d.ref)) continue;
 			const held = heldTries.get(key) ?? 0, unchecked = held >= 2;
 			if (!unchecked && left() <= 0) { heldTries.set(key, held + 1); continue; }
-			memory().lead.once(key);
-			const closed = unchecked ? false : await bounded(serial(async job => (await kata.show(kata.fresh(job), d.ref, state.plan.workspace)).issue.status !== "open"), left()).catch(() => false);
-			if (closed === undefined) { memory().lead.untell(key); heldTries.set(key, held + 1); continue; }
+			delegates.markLeadToldLeft(d.agent.id, d.ref);
+			// A read queued for this session finds the plan of the one bound when it runs: it asks nothing then, and the ticket is not told.
+			const bound = currentId(), workspace = state.plan.workspace;
+			const closed = unchecked ? false : await bounded(serial(async job => bound !== currentId() || (await kata.show(kata.fresh(job), d.ref, workspace)).issue.status !== "open"), left()).catch(() => false);
+			if (closed === undefined) { delegates.markLeadToldLeft(d.agent.id, d.ref, false); heldTries.set(key, held + 1); continue; }
 			if (closed !== true) out.push({ kind: "ticket-done", ref: d.ref, content: d.content, by: d.agent.name });
 			saveSoon();
 		}
@@ -490,7 +490,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 	// A wait that ran out leaves the plan out, and the stall rule above applies to the results that follow; a result that did not wait never sets it.
 	async function todoResult(ctx: HostContext, phases: NativePhase[], { applies = false, plan: wantsPlan = false, read }: { applies?: boolean; plan?: boolean; read?: string } = {}): Promise<{ notice?: string; plan?: string }> {
 		const deadline = now() - applyStalledAt < LIMITS.todoApplyMs ? 0 : now() + LIMITS.todoApplyMs, left = () => Math.max(0, deadline - now());
-		const session = sid(ctx) ?? "", listKey = listDigest(phases), since = lists.mark();
+		const session = sid(ctx) ?? "", listKey = listDigest(phases), since = lists.mark(), boundAtStart = currentId();
 		// A Kata known to be down answers no plan: the result does not wait for it.
 		let arrived = wantsPlan && state.scope !== "down" ? lists.wait(session, listKey, since, left()) : undefined;
 		const open = nativeItems(phases).some(item => nativeOpen(item.status));
@@ -504,6 +504,8 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 			if (stale) lists.take(session, listKey);
 			applied = await bounded(mirror(ctx, phases).then(() => serial(async () => true)), left()) === true;
 			if (stale) arrived = lists.wait(session, listKey, retried, left(), true);
+			// A session bound while the pass ran has the plan and the queue now: none of its lines belong in this result.
+			if (boundAtStart !== undefined && boundAtStart !== currentId()) { if (arrived) lists.take(session, listKey); return {}; }
 		}
 		const notices = memory().todoNotices.splice(0);
 		if ((state.plan.parent || state.plan.tasks.length) && !state.plan.local) for (const [key, note] of memory().claimNotes) {
@@ -525,14 +527,14 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		}
 		// Only when the settlement audit will close the parent: one whose children are all wontfix is left open for review.
 		if (!open && !memory().autoParentTold && state.plan.auto && state.plan.parent && !state.plan.local) {
-			const parent = state.plan.parent, binding = { sessionId: state.plan.sessionId, auto: state.plan.auto };
-			const closes = await bounded(serial(async job => autoParentCloses(namespace, await kata.show(kata.fresh(job), parent, state.plan.workspace), binding)), left());
-			if (closes) { memory().autoParentTold = true; notices.push({ kind: "auto-parent", ref: parent, closed: closes === "closed" }); }
+			const parent = state.plan.parent, binding = { sessionId: state.plan.sessionId, auto: state.plan.auto }, workspace = state.plan.workspace, bound = currentId(), session = memory();
+			const closes = await bounded(serial(async job => bound !== currentId() ? undefined : autoParentCloses(namespace, await kata.show(kata.fresh(job), parent, workspace), binding)), left());
+			if (closes) { session.autoParentTold = true; notices.push({ kind: "auto-parent", ref: parent, closed: closes === "closed" }); }
 		}
 		// Only a result that owes a line waits for the read; one that outlasts the wait leaves its lines owed to the next result.
 		if (namedParentDue(ctx, open)) {
-			const session = memory();
-			await bounded(serial(async job => { session.todoNotices.push(...await namedParentNotices(job, ctx, session)); }), left());
+			const session = memory(), bound = currentId();
+			await bounded(serial(async job => { if (bound === currentId()) session.todoNotices.push(...await namedParentNotices(job, ctx, session)); }), left());
 			notices.push(...session.todoNotices.splice(0));
 		}
 		// Last, so that it ends the result.

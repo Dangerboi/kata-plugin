@@ -461,6 +461,24 @@ test("a child that closed its plan task leaves it closed and returned to the lea
   expect(view.issue.metadata["todo.status"]).toBe("completed");
 });
 
+test("a pi child's closed task is released from pi's key and from omp's, and a third host's running delegate keeps its key", async () => {
+  const parent = await host(); await parent.event("session_start", { reason: "startup" });
+  const ref = await parent.init(["Implement shared hold fixture", "Write shared hold tests"]);
+  const child = await childOf();
+  await child.event("before_agent_start", { prompt: "Write shared hold tests", systemPromptOptions: { sections: {} } });
+  await child.event("tool_call", { toolName: "bash", input: { command: "ls" } });
+  const task = (await show(ref)).children.find((c: any) => c.title === "Write shared hold tests"), taskRef = `pitest#${task.short_id}`;
+  await kata(["meta", "set", taskRef, OMP_KEYS.subagent, "omp-worker", "--json"]);
+  await kata(["meta", "set", taskRef, "claude-code.subagent_id", "cc-agent", "--json"]);
+  await kata(["close", taskRef, "--done", "--message", message, "--evidence", evidence[0], "--teammate", delegateRecord(child).teammate, "--json"]);
+  await child.event("session_shutdown");
+  leaveChild();
+  const metadata = (await show(taskRef)).issue.metadata;
+  expect(metadata[PI_KEYS.subagent]).toBeUndefined();
+  expect(metadata[OMP_KEYS.subagent]).toBeUndefined();
+  expect(metadata["claude-code.subagent_id"]).toBe("cc-agent");
+});
+
 test("children run on the parent's model and thinking level unless given their own", async () => {
   const zai = { provider: "zai", id: "glm-5.3" };
   const parent = await host({ model: zai, thinking: "high" }); await parent.event("session_start", { reason: "startup" });

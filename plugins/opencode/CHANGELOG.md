@@ -20,10 +20,14 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 - A `todowrite` list with a malformed item is refused with the schema's own words (`todos[0].status is required`), where it named the allowed statuses (`status must be one of ...`).
 - The stop-time reminder and the notices that tell the model what to do next name `todowrite`'s own steps (send the list again, cancel an item with a reason), no longer the `todo` tool's ops.
+- A stop reminder is given again after each prompt of yours, even when the model made no tool call since the last reminder; before, a prompt that left the model idle after a reminder got none.
 
 #### Delegates
 
 - A subagent's shell command that assigns `KATA_AUTHOR`, `KATA_TEAMMATE` or `KATA_INBOX_USER` is refused even when it runs no Kata command, as in the other hosts.
+- What the plugin learns of an MCP server from its `kata_create` and `kata_comment` results (Kata's, or a look-alike that gets no `teammate`) is kept per lead session and its subagents, where every session of the plugin shared it.
+- A session saved in the shapes older versions used is no longer converted, so a verdict or a subagent report such a version recorded may be told or posted once more after the update.
+- The `work.attention_msg` a subagent's hand-back leaves on its issue is cut at 400 characters, as the plugin's other attention messages are.
 
 ### Fixed
 

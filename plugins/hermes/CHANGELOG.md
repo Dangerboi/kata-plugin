@@ -15,6 +15,7 @@
 #### Settings
 
 - A bare `kata` in the `terminal` commands is no longer rewritten to the configured executable, as in the other hosts: the setting names the Kata the plugin itself runs.
+- The shim asks the sidecar which tools it checks before they run, so the two lists always agree; the first tool call starts the sidecar when no prompt has started it yet.
 
 #### Plans
 
@@ -22,20 +23,25 @@
 
 - `completed` on the last open item that names a ticket is accepted while the ticket is open, as on oh-my-pi: the ticket stays open until the agent closes it once its work is reviewed and merged. It was refused until the ticket was closed.
 
+#### Delegates
+
+- The `work.attention_msg` a `delegate_task` child's hand-back leaves on its issue is cut at 400 characters, as the plugin's other attention messages are.
+
 #### Display
 
 - A warning the core raises for the user is told to the lead once, and at most ten are kept, so one raised again at every event is no longer repeated; before, every one was queued.
 
 #### Development
 
-- A session file that cannot be parsed is moved aside (`<id>.json.corrupt-<time>`, removed after 30 days) and the session starts again; before, the sidecar logged it and overwrote the file. The first prompt after an update sends the contract, rules and plan once more: the record of what the model holds changed shape.
+- A session file that cannot be parsed is moved aside (`<id>.json.corrupt-<time>`, removed after 30 days) and the session starts again; before, the sidecar logged it and overwrote the file.
+- The first prompt after an update sends the contract, rules and plan once more: the record of what the model holds changed shape.
 
 ### Fixed
 
 #### Plans
 
 - The notice shown when Kata is unreachable and the plan stays local names `todo_list`, this host's own tool, where it said `todo`.
-- Each prompt starts the stop-reminder count again. It was never reset, so after three reminders a session was never reminded again; a reminder still waits for the session to do some work since the last one.
+- Each prompt starts the stop-reminder count again. It was never reset, so after three reminders a session was never reminded again; a reminder still waits for the session to do some work, or a prompt of yours, since the last one.
 - A prompt or a todo_list result is dropped as late by the wait the shim sends with the request, where the sidecar assumed 9 seconds against the shim's 10.
 - A close the plugin itself runs (a dropped item's `wontfix`, a hand-back close) records the Hermes session, as a close the model makes does.
 

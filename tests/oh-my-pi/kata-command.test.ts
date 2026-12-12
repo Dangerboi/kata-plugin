@@ -167,3 +167,31 @@ test("omp /kata status makes no whoami call while the daemon is down", async () 
 	await app.command("status");
 	expect(app.calls.some(a => a[0] === "whoami")).toBe(false);
 });
+
+const showsSince = (app: { calls: any[][] }, from: number) => app.calls.slice(from).filter(c => c[0] === "show").map(c => c[1]);
+
+test("omp /kata refresh in a bound session reads the plan parent from Kata and says it refreshed", async () => {
+	const app = omp();
+	await app.event("session_start");
+	const parent = await app.init(["Refresh me"]);
+	const mark = app.calls.length;
+	await app.command("refresh");
+	expect(app.notices.at(-1)).toEqual(["Kata plan refreshed.", "info"]);
+	expect(showsSince(app, mark)).toEqual([parent]);
+});
+
+test("omp /kata refresh typed before the session has started says the plan could not be refreshed, as a warning, and reads nothing", async () => {
+	const app = omp();
+	await app.command("refresh");
+	expect(app.notices).toEqual([["Kata plan could not be refreshed.", "warning"]]);
+	expect(app.calls.map((c: any) => c[0])).toEqual([]);
+});
+
+test("omp /kata refresh in a started session with no plan yet says it refreshed", async () => {
+	const app = omp();
+	await app.event("session_start");
+	const mark = app.calls.length;
+	await app.command("refresh");
+	expect(app.notices.at(-1)).toEqual(["Kata plan refreshed.", "info"]);
+	expect(showsSince(app, mark)).toEqual([]);
+});

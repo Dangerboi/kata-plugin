@@ -21,12 +21,14 @@
 #### Plans
 
 - A step that is new in `update_plan` and arrives as `completed` is refused: send it `pending` first, then close its issue before completing it. It had no issue to close, so it was never tracked.
+- A stop reminder is given again after each prompt of yours, even when the model made no tool call since the last reminder; before, a prompt that left the model idle after a reminder got none.
 
 #### Delegates
 
 - A spawn that names an item another spawn still waiting for its child reserved is refused until that child starts or a minute has passed; before, the later spawn replaced the waiting one. A spawn Codex rejected is replaced by the next spawn of the same `task_name`.
 
 - The refusal of a spawn that names an item another subagent already holds no longer offers a `Kata task:` line, which a Codex spawn cannot carry (its message is encrypted); it says to wait or name another open item.
+- The `work.attention_msg` a subagent's hand-back leaves on its issue is cut at 400 characters, as the plugin's other attention messages are.
 
 #### Status
 
@@ -45,6 +47,7 @@
 
 #### Delegates
 
+- An issue a subagent of any host holds counts as held, so a plan task or ticket another host's subagent works is no longer offered to a delegate or closed over its head.
 - A subagent's parent-agent metadata is written under `codex.parent_agent_id`, the key the other hosts and the plugin's own reads use, not `codex.parent_agent`.
 - A shell command that sets `KATA_DB`, `KATA_AUTH_TOKEN` or `KATA_DAEMON` for its own Kata call is no longer rewritten to the plan's project, as one that sets `KATA_HOME`, `KATA_SERVER` or `KATA_DSN` already was.
 

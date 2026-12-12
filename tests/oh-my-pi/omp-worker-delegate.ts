@@ -18,8 +18,9 @@ if (doneItem) {
 	// A todo item naming a ticket the delegate was not assigned, marked done on this thread.
 	await child.call({ op: "init", items: [doneItem] });
 	const done = await child.call({ op: "done", task: doneItem });
+	const again = await child.call({ op: "append", items: ["Plain step"] });
 	alive.close();
-	parentPort!.postMessage({ done: done.content.map((part: any) => part.text).join("\n") });
+	parentPort!.postMessage({ done: done.content.map((part: any) => part.text).join("\n"), again: again.content.map((part: any) => part.text).join("\n") });
 	await new Promise(() => {});
 }
 const result = guardCommand ? await child.event("tool_call", { toolName: "bash", input: { command: guardCommand } }) : await child.event("tool_call", { toolName: "read", input: { path: "README.md" } });

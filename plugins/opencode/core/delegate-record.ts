@@ -19,7 +19,7 @@ export type Refused = { targets?: string[] };
 // An issue a host's run plug-in made for an agent of its own. `child`: the agent shares the plan item `shares` with the agent that holds it and works `ref`, a child issue made under it
 // when the agent is decided. `item`: the agent named no item, so a plan item was made from its label. `key`: the idempotency key of the create; `asked`: the create went out and its answer
 // is not known yet, so the settle replays it under its key and drops what it finds.
-type PluginIssue = { kind: "child" | "item"; title: string; key: string; shares?: string; phase?: string; asked?: true; ref?: string; closed?: true };
+type PluginIssue = { kind: "child" | "item"; title: string; key: string; shares?: string; phase?: string; asked?: true; ref?: string; closed?: true; told?: true };
 
 // `expires` is the lead's claim deadline, which the assignment drops. Absent in a restore point saved by an earlier version.
 export type Restore = { claimed: boolean; meta: Record<string, unknown>; expires?: string };
@@ -36,7 +36,7 @@ export interface DelegateRecord {
 	// The plan phase a `Kata task:` line of this agent's prompt makes its item under, when the host says (a Workflow's, for Claude Code).
 	itemPhase?: string;
 	// The plan item its `Kata task:` line made, with the phase it went under.
-	madeItem?: { title: string; phase: string; ref?: string };
+	madeItem?: { title: string; phase: string; ref?: string; told?: true };
 	// The issue the host's run plug-in (core/workflow-runs.ts) made for this agent, read and written by that plug-in alone.
 	pluginIssue?: PluginIssue;
 	// The record was restored with no exit of its own: its `aborted` exit is the session's end, not the agent being stopped.
@@ -81,8 +81,8 @@ export interface DelegateRecord {
 	// An exit that arrived while the idle settle of an earlier one was still posting (kept only for a delegate that idles): it takes the exit's place once that settle is done.
 	queuedExit?: { outcome: DelegateOutcome; waiting?: boolean; reason?: string };
 	// Why the run that exited `failed` ended, when the host knew and the run left no answer of its own: a delegate that ran a tool has it posted as its report
-	// (`Failed: <reason>`); one that ran none leaves no comment, and the lead is told this once (see `noticeKeys`).
-	failure?: { reason: string };
+	// (`Failed: <reason>`); one that ran none leaves no comment, and the lead is told this once (`told`, set by the todo result that did).
+	failure?: { reason: string; told?: true };
 	// The folder it runs in when that is not the lead's (a spawn's own directory, a worktree): the one its kata commands are read in.
 	dir?: string;
 	// Where the lead's plan lives when the delegate cannot read it from the lead's session (a pi child).
@@ -104,12 +104,12 @@ export interface DelegateRecord {
 	report?: string;
 	// The report of an earlier turn whose post failed; it goes ahead of the next exit's report.
 	held?: string;
-	// The comment that holds its latest finding (see `findingHandle`), named to the lead once (see `noticeKeys`). `ref`: the issue it is on,
+	// The comment that holds its latest finding (see `findingHandle`), named to the lead once (`told`). `ref`: the issue it is on,
 	// `outcome`: how the run that left it ended. A later report replaces it, and so is told again.
 	// `key` and `after`: the idempotency key of the report that posted it and the handle that report replied to, so a retry of that post replies to the same one.
-	finding?: { uid: string; handle: string; ref: string; outcome: DelegateOutcome; key?: string; after?: string };
-	// Tickets it marked done in its todo list that it was not assigned, so they stay open for the lead to close; each side is told once (see `noticeKeys`).
-	doneTickets?: { ref: string; content: string }[];
+	finding?: { uid: string; handle: string; ref: string; outcome: DelegateOutcome; told?: true; key?: string; after?: string };
+	// Tickets it marked done in its todo list that it was not assigned, so they stay open for the lead to close; `delegateTold` and `leadTold`: each side is told once.
+	doneTickets?: { ref: string; content: string; delegateTold?: true; leadTold?: true }[];
 	// It ran again after an earlier run ended: its report is posted even when it commented before, and a closed issue is no error.
 	followUp?: boolean;
 	// The plan parent its report went on, from the first post on (an untracked delegate only); a later run's report goes on it too.
@@ -120,9 +120,9 @@ export interface DelegateRecord {
 	// or nowhere for a conflict.
 	refused?: Refused;
 	// Set when the spawn's text was read against a plan with items and named none of them or a ticket (not for a refusal, a blank text, or an event that made it untracked):
-	// `match` is the open item the text most resembles, found while the text was at hand; the lead is told once (see `noticeKeys.untracked`).
+	// `match` is the open item the text most resembles, found while the text was at hand; the lead is told once (`told`).
 	// `parent`: the text marked the session's plan parent as its task (see `parentNamed`); it is no match and the lead's line says so.
-	unnamed?: { match?: Resemblance; parent?: true };
+	unnamed?: { match?: Resemblance; told?: true; parent?: true };
 	// The spawn's text marked the plan parent as its task, which cannot be delegated: its brief names the parent as read-only. `ref` and `auto` are read when it was marked;
 	// `namedParent` reads the parent as it is now and drops the mark once the plan moved to another parent.
 	parentNamed?: { ref: string; auto: boolean };
@@ -145,20 +145,10 @@ export const refOf = (r: Pick<DelegateRecord, "ref" | "planRef">) => r.ref ?? r.
 
 export type Resemblance = { title: string; ref?: string };
 
-// What the lead and its delegates are told once: each notice is told when its key is first taken from the session's told keys (see lead-notices.ts), so no record keeps a flag of it.
-export const noticeKeys = {
-	finding: (r: Pick<DelegateRecord, "id">, finding: { uid: string }) => `finding:${r.id}:${finding.uid}`,
-	failure: (r: Pick<DelegateRecord, "id">, failure: { reason: string }) => `delegate-failed:${r.id}:${failure.reason}`,
-	ticketDone: (r: Pick<DelegateRecord, "id">, ref: string) => `ticket-done:${r.id}:${ref}`,
-	ticketLeave: (r: Pick<DelegateRecord, "id">, ref: string) => `ticket-leave:${r.id}:${ref}`,
-	untracked: (r: Pick<DelegateRecord, "id">) => `untracked:${r.id}`,
-	itemMade: (r: Pick<DelegateRecord, "id">) => `item-made:${r.id}`,
-};
-
 // What a host that moves records between threads or processes needs of one: where it belongs and how far it got.
 // `ended`: it exited and does not idle, so it runs again only when woken; `settled`: its exit is settled and nothing more is written to it;
 // `left`: the tickets its agent marked done without being assigned them (see `Delegates.noteLeftTicket`).
-export function describe(stored: StoredDelegate): { id: string; sessionId: string; leadSessionId: string; ended: boolean; settled: boolean; left: readonly { ref: string; content: string }[] } {
+export function describe(stored: StoredDelegate): { id: string; sessionId: string; leadSessionId: string; ended: boolean; settled: boolean; left: readonly { ref: string; content: string; delegateTold?: true }[] } {
 	const r = stored as DelegateRecord;
 	return { id: r.id, sessionId: r.sessionId, leadSessionId: r.leadSessionId, ended: !!r.exited && !idles(r), settled: !!r.exited && FINAL.has(r.state), left: r.doneTickets ?? [] };
 }

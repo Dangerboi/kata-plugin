@@ -88,10 +88,14 @@ class PluginTest(unittest.TestCase):
             self.assertEqual(ctx.commands["kata"]("status"), "Kata tracking is off (tracking setting).")
             os.environ.pop("KATA_HERMES_TRACKING", None)
 
-    def test_only_the_settings_plugin_yaml_lists_reach_the_sidecar(self):
-        ctx, _ = self.started("echo", {"executable": "kata-x", "node": "node", "bogus": 1})
-        ctx.hooks["pre_llm_call"](session_id="s1", task_id="s1", parent_session_id="")
-        self.assertEqual(self.sent("hello")[0]["data"]["options"], {"executable": "kata-x", "node": "node"})
+    def test_every_key_of_the_profile_settings_reaches_the_sidecar_so_a_mistyped_one_can_be_warned_of(self):
+        ctx, _ = self.started("echo", {"executable": "kata-x", "node": "node"})
+        profile = {"plugins": {"entries": {"kata": {"settings": {"executable": "kata-y", "debugfile": "/tmp/x", "empty": None}}}}}
+        modules = {"hermes_cli": types.ModuleType("hermes_cli"), "hermes_cli.config": types.ModuleType("hermes_cli.config")}
+        modules["hermes_cli.config"].load_config = lambda: profile
+        with mock.patch.dict(sys.modules, modules):
+            ctx.hooks["pre_llm_call"](session_id="s1", task_id="s1", parent_session_id="")
+        self.assertEqual(self.sent("hello")[0]["data"]["options"], {"executable": "kata-x", "node": "node", "debugfile": "/tmp/x"})
 
     def test_a_tool_the_sidecar_reads_goes_with_its_args_and_the_others_by_who_ran_them(self):
         ctx, _ = self.started("echo")

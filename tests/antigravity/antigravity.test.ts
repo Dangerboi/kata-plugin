@@ -699,6 +699,16 @@ test("Stop reminds the lead of open tasks a few times, and not while subagents s
   expect((reminders[2] as any).reason).toContain("reminder 3/3");
 }));
 
+test("a tool call the PostToolUse hook is sent for is progress after a reminder, whichever tool it is", () => withBound(async () => {
+  const hooks = JSON.parse(readFileSync(path.join(plugin, "hooks.json"), "utf8"));
+  const sent = new RegExp(`^(?:${hooks.PostToolUse.PostToolUse[0].matcher})$`);
+  const c = await planned("- [ ] Count files\n");
+  expect(((await c.event("Stop", stop())) as any).decision).toBe("continue");
+  expect(sent.test("send_message")).toBe(true);
+  await c.tool("send_message", { Message: "hello" }).post("sent");
+  expect(((await c.event("Stop", stop())) as any).decision).toBe("continue");
+}));
+
 test("Stop respects the last assistant question and settles when the transcript is missing", () => withBound(async () => {
   const c = await planned("- [ ] Count files\n");
   expect((await c.event("Stop", stop()) as any).decision).toBe("continue");
