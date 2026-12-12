@@ -1,11 +1,9 @@
 import { expect, test } from "bun:test";
 import { eventually } from "../support/kata-fixture";
 import { v2Fixture } from "./v2-fixture";
-import { kataViews } from "./omp-host";
 
 // Plan tasks carry the `kata-plan` label, so `kata ready --unowned --no-label kata-plan` leaves them out of the queue.
-const { run, kata, show, issue, host } = v2Fixture();
-const { labelsOf } = kataViews(show);
+const { run, kata, show, labelsOf, issue, host } = v2Fixture();
 const PLAN = "kata-plan";
 const children = async (parent: string) => (await show(parent)).children as { short_id: string; title: string }[];
 const taskRef = async (parent: string, title: string) => `v2test#${(await children(parent)).find(c => c.title === title)!.short_id}`;

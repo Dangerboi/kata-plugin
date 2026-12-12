@@ -1,8 +1,10 @@
 import { expect, spyOn, test } from "bun:test";
-import { eventually, holdKata, settle } from "../support/kata-fixture";
+import { eventually, holdKata, poll, until } from "../support/kata-fixture";
 import { v2Fixture } from "./v2-fixture";
 
 const { host, scratch } = v2Fixture();
+// A few turns of the event loop: what a detached read that a fake Kata answers at once needs to start.
+const drained = async () => { for (let i = 0; i < 5; i++) await new Promise<void>(resolve => setImmediate(resolve)); };
 
 // An omp delegate in the lead's process, the only session that checks its inbox on tool results.
 async function delegate(id: string, options: { before?: any } = {}) {
@@ -27,7 +29,6 @@ test("result polling coalesces a held read and skips task and nested results", a
     return answer;
   } });
   await app.event("before_agent_start", { systemPrompt: ["base"] });
-  await settle();
   const readsBefore = app.calls.filter((args: string[]) => args[0] === "inbox").length;
   armed = true;
   const event = { toolName: "read", content: [{ type: "text", text: "original" }], isError: false };
@@ -37,7 +38,6 @@ test("result polling coalesces a held read and skips task and nested results", a
     expect(await Promise.all([app.event("tool_result", event), app.event("tool_result", event)])).toEqual([undefined, undefined]);
   } finally { held.release(); }
   await returned.promise;
-  await settle();
   expect(app.calls.filter((args: string[]) => args[0] === "inbox")).toHaveLength(readsBefore + 1);
   expect(await app.event("tool_result", { ...event, toolName: "task" })).toBeUndefined();
   expect(await app.event("tool_result", { ...event, parentToolCallId: "script" })).toBeUndefined();
@@ -49,27 +49,17 @@ test("prompt delivery, invalid interval fallback, failure, and A to B to A chang
   process.env.KATA_INBOX_USER = "v2-builder/timed-result";
   process.env.KATA_INBOX_POLL_SECONDS = "invalid";
   let clock = 1000, text = "A-message", fail = false, reads = 0;
-  const clockSpy = spyOn(performance, "now").mockImplementation(() => clock);
+  const clockSpy = spyOn(Date, "now").mockImplementation(() => clock);
   const { worker: app } = await delegate("timed-result", { before: (args: string[]) => {
     if (args[0] !== "inbox") return undefined;
     reads++;
     return fail ? { code: 1, stdout: "", stderr: "offline" } : { code: 0, stdout: JSON.stringify({ kata_api_version: 1, requests: text ? [{ ref: "v2test#clock", from: "v2-builder", message: text }] : [] }), stderr: "" };
   } });
   const event = { toolName: "read", content: [{ type: "text", text: "original" }], isError: false };
-  // `until` and `eventually` time out on performance.now, which this test pins, so the waits here run on the wall clock.
-  const waitFor = async (condition: () => boolean) => {
-    const end = Date.now() + 5000;
-    while (!condition() && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 10));
-    expect(condition()).toBe(true);
-  };
-  const deliveredWith = async (needle: string) => {
-    const end = Date.now() + 5000;
-    for (;;) {
-      const delivered = JSON.stringify(await app.event("tool_result", event) ?? {});
-      if (delivered.includes(needle) || Date.now() > end) return expect(delivered).toContain(needle);
-      await new Promise(resolve => setTimeout(resolve, 10));
-    }
-  };
+  // The core's inbox clock is Date.now, which this test pins, so the waits here run on performance.now (the helpers' default).
+  const waitFor = async (condition: () => boolean) => expect(await until(condition, 5000)).toBe(true);
+  const deliveredWith = async (needle: string) =>
+    expect(await poll(async () => JSON.stringify(await app.event("tool_result", event) ?? {}), delivered => delivered.includes(needle), 5000)).toContain(needle);
   try {
     const prompt = await app.event("before_agent_start", { systemPrompt: ["base"] });
     expect(JSON.stringify(prompt)).toContain("A-message");
@@ -77,15 +67,15 @@ test("prompt delivery, invalid interval fallback, failure, and A to B to A chang
     expect(await app.event("tool_result", event)).toBeUndefined();
     clock += 14999;
     expect(await app.event("tool_result", event)).toBeUndefined();
-    await settle();
+    await drained();
     expect(reads).toBe(first);
     fail = true; clock += 1;
     expect(await app.event("tool_result", event)).toBeUndefined();
     await waitFor(() => reads === first + 1);
     fail = false; text = "B-message"; clock += 14999;
-    await settle();
+    await drained();
     expect(await app.event("tool_result", event)).toBeUndefined();
-    await settle();
+    await drained();
     expect(reads).toBe(first + 1);
     clock += 1; await app.event("tool_result", event);
     await waitFor(() => reads === first + 2);
@@ -111,7 +101,7 @@ test("a personal inbox, an unrecorded advisor and the main session do not poll o
   const { worker: personal } = await delegate("personal-result");
   const event = { toolName: "read", content: [{ type: "text", text: "original" }], isError: false };
   expect(await personal.event("tool_result", event)).toBeUndefined();
-  await settle();
+  await drained();
   expect(personal.calls.filter((a: string[]) => a[0] === "inbox")).toHaveLength(0);
 
   process.env.KATA_INBOX_USER = "v2-builder/advisor-result";
@@ -123,7 +113,7 @@ test("a personal inbox, an unrecorded advisor and the main session do not poll o
   message = "lead-changed";
   const reads = lead.calls.filter((a: string[]) => a[0] === "inbox").length;
   await lead.event("tool_result", event);
-  await settle();
+  await drained();
   const advisor = { ...lead.ctx, agent: { kind: "sub", id: "Advisor" } };
   expect(await lead.event("tool_result", event, advisor)).toBeUndefined();
   expect(await lead.event("tool_result", event)).toBeUndefined();
@@ -145,8 +135,9 @@ test("a reply notice row names the comment it answers, with one lookup per notic
     return answer(JSON.stringify({ kata_api_version: 1, requests }));
   } });
   await lead.event("session_start");
-  const facts = "v2-builder/verifier-1 refuted your comment c:qnb1mp on v2test#xvfk (reply cq8s:52q392 on v2test#cq8s).";
-  expect(JSON.stringify(await lead.event("before_agent_start", { systemPrompt: ["base"] }))).toContain(`${facts} Read it: kata show v2test#xvfk --thread c:qnb1mp`);
+  const first = JSON.stringify(await lead.event("before_agent_start", { systemPrompt: ["base"] }));
+  expect(first).toContain("refuted your comment c:qnb1mp on v2test#xvfk");
+  expect(first).toContain("kata show v2test#xvfk --thread c:qnb1mp");
   extra = true;
   expect(JSON.stringify(await lead.event("before_agent_start", { systemPrompt: ["base"] }))).toContain("second");
   expect(lead.calls.filter((a: string[]) => a[0] === "show" && a[1] === "v2test#cq8s")).toHaveLength(1);

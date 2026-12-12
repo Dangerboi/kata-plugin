@@ -1,12 +1,32 @@
 import { afterAll, beforeAll, beforeEach } from "bun:test";
 import { mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { EVIDENCE, fakeHost, MESSAGE, realKata, unique } from "../support/kata-fixture";
+import { EVIDENCE, fakeHost, type FakeHostOptions, MESSAGE, realKata, unique } from "../support/kata-fixture";
 import { daemonUnavailable } from "../support/kata-errors";
 import piKata from "../../plugins/pi/src/kata";
 
 const nativeKey = Symbol.for("kata.pi.native.v1");
 const globalRegistry = globalThis as any;
+
+/** What `host` takes: the fake host's own options (Kata answers, session entries, exec) and what the pi context and api offer. */
+export interface PiHostOptions extends Partial<Pick<FakeHostOptions, "sid" | "cwd" | "header" | "entries" | "before" | "exec" | "agentsview">> {
+  /** The environment of every Kata call the host makes. */
+  env?: NodeJS.ProcessEnv;
+  /** The api also carries omp's `zod`, as when pi runs inside omp. */
+  omp?: boolean;
+  /** `pi.getAllTools()`; omitted: the host has none. */
+  tools?: { name: string; parameters?: unknown }[];
+  /** A pi that has the active-tools API, starting with these. */
+  activeTools?: string[];
+  hasUI?: boolean;
+  mode?: string;
+  model?: any;
+  modelRegistry?: any;
+  sessionName?: string;
+  thinking?: any;
+  /** Which adapter registers first when Kata's native pi adapter is loaded too. */
+  nativeOrder?: "native-first" | "plugin-first";
+}
 
 /**
  * The pi adapter against a real Kata: a scratch workspace with Kata's native pi adapter installed, its own store and
@@ -19,7 +39,7 @@ export function piFixture(options: { adopt?: boolean } = {}) {
   const outside = path.join(scratch, "outside");
   mkdirSync(outside);
   const previousRegistry = globalRegistry[nativeKey];
-  async function host(options: any = {}) {
+  async function host(options: PiHostOptions = {}) {
     const sid = options.sid || `pi-${unique()}`;
     const app = fakeHost({ run: (args, opts) => run(args, opts.cwd, opts.timeout, options.env, opts.input), cwd: options.cwd || cwd, sid, header: options.header, entries: options.entries,
       before: options.before, exec: options.exec, agentsview: options.agentsview });
@@ -51,6 +71,7 @@ export function piFixture(options: { adopt?: boolean } = {}) {
     if (options.nativeOrder === "plugin-first") await native();
     return { ctx, sid, tool: app.tool, entries: app.entries, calls: app.calls, notices: app.notices, widgets: app.widgets, handlers: app.handlers,
       messages, commands, models, thinking, activeCalls, activeTools: () => active, event: app.event, call: (params: any) => app.call(params),
+      answered: app.answered,
       contextReady: Promise.all([app.answered("agent-contract-hook"), app.answered("inbox")]),
       command: (args: string) => commands.get("todo").handler(args, ctx),
       init: (items = ["Implement pi fixture", "Verify pi fixture"]) => app.init(items),

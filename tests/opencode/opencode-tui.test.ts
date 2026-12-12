@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { openCodeKata, withHome } from "./opencode-fixture";
+import { attentionOnly, openCodeKata, withHome } from "./opencode-fixture";
 import { openCodeTui, type FakeTui, type OpenCodeInstance, type OpenCodeTuiOptions } from "./opencode-host";
 import { LIMITS } from "../../plugins/opencode/core/limits";
 import { tuiPlugin } from "../../plugins/opencode/src/tui";
@@ -13,7 +13,7 @@ const { startHost, newSession, kataCalls, forgetCalls, holdCalls, releaseCalls, 
 const FAST = { tuiRetryMs: 1, tuiCheckMs: 5000, tuiStatusMs: 5000, tuiInstallMs: 5000 } as const;
 const production = { ...LIMITS };
 beforeEach(() => void Object.assign(LIMITS, FAST));
-const limit = (key: keyof typeof FAST, ms: number) => void ((LIMITS as Record<string, number>)[key] = ms);
+const limit = (key: keyof typeof LIMITS & string, ms: number) => void ((LIMITS as Record<string, number>)[key] = ms);
 afterEach(() => void Object.assign(LIMITS, production));
 const STATUS = "kata.status";
 const UNAVAILABLE = { type: "rpc.unavailable", message: "RPC is unavailable: kata" };
@@ -159,9 +159,6 @@ test("a missing hook is offered at launch: confirmed, it installs the hook in th
 	});
 });
 
-// `--contract=false` (attention hooks only) arrived in Kata 0.26.0; older Kata in the compatibility job skips this.
-const attentionOnly = new TextDecoder().decode(Bun.spawnSync([process.env.KATA_TEST_EXECUTABLE!, "agent-hook", "install", "--help"]).stdout).includes("attention only");
-
 test.skipIf(!attentionOnly)("a hook that writes attention only is offered the full install at launch", async () => {
 	const saved = process.env.KATA_INBOX_USER;
 	process.env.KATA_INBOX_USER = "oc-builder/attention-only";
@@ -201,21 +198,33 @@ test("a decline is forgotten once the hook is in place, so a later loss is offer
 		const host = await startHost();
 		const durable = {};
 		await tuiOn(host, { confirm: false, durable }).idle();
-		expect(Bun.spawnSync([process.env.KATA_TEST_EXECUTABLE!, "agent-hook", "install", "opencode", "--api", "v2", "--contract-only"], { env: { ...process.env } }).exitCode).toBe(0);
-		await tuiOn(host, { confirm: true, durable }).idle();
-		expect(durable).toMatchObject({ launch: { declined: "" } });
+		const hook = (verb: string) => Bun.spawnSync([process.env.KATA_TEST_EXECUTABLE!, "agent-hook", verb, "opencode", ...(verb === "install" ? ["--api", "v2", "--contract-only"] : [])], { env: { ...process.env } }).exitCode;
+		expect(hook("install")).toBe(0);
+		const installed = tuiOn(host, { confirm: true, durable });
+		await installed.idle();
+		expect(installed.confirms).toEqual([]);
+		expect(hook("uninstall")).toBe(0);
+		const lost = tuiOn(host, { confirm: true, durable });
+		await lost.idle();
+		expect(lost.confirms).toHaveLength(1);
 	});
 });
 
 test("a hook state that cannot be read keeps the decline instead of forgetting it", async () => {
 	await withHome(false, async () => {
-		const host = await startHost({ executable: stub(`case "$*" in *"agent-hook status"*) echo '{"error":{"code":"x","message":"cold"}}' >&2; exit 1;; esac\nexec '${wrapper}' "$@"`) });
-		const durable = { launch: { declined: "none" } };
-		const tui = tuiOn(host, { confirm: true, durable });
-		await tui.idle();
-		expect(durable.launch.declined).toBe("none");
-		expect(tui.confirms).toEqual([]);
-		expect(tui.alerts).toEqual([]);
+		const durable = {};
+		const declined = tuiOn(await startHost(), { confirm: false, durable });
+		await declined.idle();
+		expect(declined.confirms).toHaveLength(1);
+		const cold = await startHost({ executable: stub(`case "$*" in *"agent-hook status"*) echo '{"error":{"code":"x","message":"cold"}}' >&2; exit 1;; esac\nexec '${wrapper}' "$@"`) });
+		const unreadable = tuiOn(cold, { confirm: true, durable });
+		await unreadable.idle();
+		expect(unreadable.confirms).toEqual([]);
+		expect(unreadable.alerts).toEqual([]);
+		// Once the state reads again and the hook is still missing, the earlier decline still holds.
+		const again = tuiOn(await startHost(), { confirm: true, durable });
+		await again.idle();
+		expect(again.confirms).toEqual([]);
 	});
 });
 
@@ -282,14 +291,15 @@ test("a Kata below the minimum is named once at launch", async () => {
 
 test("a slow Kata is not mistaken for an unreachable one: the probe has the startup notice's budget", async () => {
 	await withHome(true, async () => {
-		// Answers after 4 s: longer than a hook read's 3 s, within the probe's 15 s.
-		const host = await startHost({ executable: stub(`if [ "$1" = list ]; then sleep 4; fi\nexec '${wrapper}' "$@"`) });
+		// Answers after 1 s: longer than a hook read's limit (shortened here), within the probe's budget.
+		const host = await startHost({ executable: stub(`if [ "$1" = list ]; then sleep 1; fi\nexec '${wrapper}' "$@"`) });
+		limit("agentHookMs", 300);
 		limit("tuiCheckMs", 20_000);
 		const tui = tuiOn(host);
 		await tui.idle();
 		expect(tui.alerts).toEqual([]);
 	});
-}, 30_000);
+});
 
 test("an unreachable Kata daemon is named once at launch", async () => {
 	await withHome(true, async () => {

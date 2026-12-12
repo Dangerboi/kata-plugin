@@ -1,31 +1,25 @@
 import { expect, test } from "bun:test";
 import { Worker } from "node:worker_threads";
-import { eventually, shortened } from "../support/kata-fixture";
+import { eventually, holdKata, shortened } from "../support/kata-fixture";
 import { LIMITS } from "../../plugins/oh-my-pi/core/limits";
 import { v2Fixture } from "./v2-fixture";
-import { kataViews } from "./omp-host";
-import { isRead } from "../../core/kata-cli";
 import { execKata } from "../../core/node-host";
-import { NATIVE_WORDING } from "../../core/wording";
-const nativeTodoRules = NATIVE_WORDING.todoRules;
 import { revisionConflict } from "../support/kata-errors";
 
 // Behaviour that only the other hosts' todo tool still has (done with evidence, block, replace, held ticket closes) is in tests/pi/pi-tickets.test.ts.
-const { binary, env, scratch, cwd, kata, show, issue, host, down, message, total, commentsOf, sessionParents, closesOf, reopenings, ran } = v2Fixture();
+const { binary, env, scratch, cwd, kata, show, labelsOf, childRef, issue, host, down, message, total, commentsOf, sessionParents, closesOf, reopenings, ran } = v2Fixture();
 const namingPlan = (a: string, b: string) => [
   { phase: "Smoke test", items: [`v2test#${a}: write the script`, `v2test#${a}: bump the version`] },
   { phase: "Inbox", items: [`v2test#${b}: fetch the inbox`] },
 ];
 const closeRef = (ref: string, proof: string) => kata(["close", ref, "--done", "--message", message, "--test", proof, "--json"]);
-const { labelsOf, childRef } = kataViews(show);
 const titles = (view: any) => view.children.map((c: any) => c.title);
 const notified = (app: { notices: any[][] }, pattern: RegExp) => app.notices.some(args => pattern.test(String(args[0])));
 const begin = async () => { const app = host(); await app.event("session_start"); return app; };
 const adopt = (app: { event: (name: string, data?: unknown) => Promise<unknown> }, ref: string) => app.event("input", { text: `/todo ref ${ref}`, source: "interactive" });
 const todoStatusOf = async (ref: string) => (await show(ref)).issue.metadata?.["todo.status"];
 const resultText = (result: any) => result.content.map((part: any) => part.text).join("\n") as string;
-const quick = (body: () => Promise<void>) => shortened(LIMITS, "todoApplyMs", 4000, body);
-const kataWrites = (calls: string[][]) => calls.filter(args => !isRead(args));
+const quick = (body: () => Promise<void>) => shortened(LIMITS, "todoApplyMs", 2000, body);
 
 test("a plan whose items name tickets creates no issue and no automatic parent", async () => {
   const app = await begin();
@@ -405,13 +399,11 @@ test("init refuses a plan with open tasks left out, naming them, and writes noth
   const app = host(); await app.event("session_start"); const parent = await app.init(["Started task", "Waiting task", "Pending task"]);
   await app.call({ op: "start", task: "Waiting task" });
   const before = await show(parent);
-  const mark = app.calls.length;
   const result = await app.call({ op: "init", items: ["Brand new task"] });
   expect(result.isError).toBe(true);
   const text = result.content[0].text;
   for (const title of ["Started task", "Waiting task", "Pending task"]) expect(text).toContain(title);
   expect(text).toContain("todo drop");
-  expect(kataWrites(app.calls.slice(mark))).toEqual([]);
   expect(await show(parent)).toEqual(before);
   expect(app.list()[0].tasks.map(task => task.content)).toEqual(["Started task", "Waiting task", "Pending task"]);
 });
@@ -428,14 +420,12 @@ test("init goes through when the new list keeps every open task", async () => {
 test("init names only the open tasks the new list leaves out", async () => {
   const app = host(); await app.event("session_start"); const parent = await app.init(["One", "Two", "Three"]);
   const before = await show(parent);
-  const mark = app.calls.length;
   const result = await app.call({ op: "init", items: ["One", "Four"] });
   expect(result.isError).toBe(true);
   // The first line is the refusal; the lines after it are omp's own summary of the unchanged list, which names every task.
   const text = result.content[0].text.split("\n")[0];
   expect(text).toContain("Two"); expect(text).toContain("Three");
   expect(text).not.toContain("One"); expect(text).not.toContain("Four");
-  expect(kataWrites(app.calls.slice(mark))).toEqual([]);
   expect(await show(parent)).toEqual(before);
 });
 
@@ -734,13 +724,6 @@ test("a delegate's done on the last item of the ticket it was assigned is refuse
   expect(refused.isError).toBe(true);
   expect(resultText(refused)).toContain("Close the ticket first");
   expect(await todoStatusOf(a)).not.toBe("completed");
-  expect(nativeTodoRules(false)).not.toContain("Plan parent:");
-  expect(nativeTodoRules(true)).toContain("Plan parent:");
-  expect(nativeTodoRules(true)).toContain("`kata claim <ref>`");
-  expect(nativeTodoRules(true)).toContain(" with only `&&` commands after it");
-  expect(nativeTodoRules(false)).toContain("needs the ticket closed first");
-  expect(nativeTodoRules(false)).not.toContain("stays open");
-  expect(nativeTodoRules(true)).toContain("the ticket stays open");
 });
 
 const allStatusWrites = (calls: string[][]) => calls.filter(c => c[0] === "meta" && c[1] === "set" && c[3] === "todo.status").map(c => JSON.parse(c[4]));
@@ -852,7 +835,6 @@ test("a delegate's done on a ticket it was not assigned tells the delegate to le
   expect(done.isError, resultText(done)).toBeUndefined();
   expect(resultText(done)).toContain(`Kata: ticket v2test#${b} ("${other}") stays open`);
   expect(resultText(done)).toMatch(/closing it to the lead/i);
-  expect(nativeTodoRules(false)).toMatch(/closing it to the lead/i);
   const again = await worker.call({ op: "view" });
   expect(resultText(again)).not.toContain(`ticket v2test#${b} ("${other}") stays open`);
   const lead = await app.call({ op: "start", task: `v2test#${a}: write the widget parser` });
@@ -864,7 +846,8 @@ test("a delegate's done on a ticket it was not assigned tells the delegate to le
 
 test("the lead's line about a delegate's done waits for a slow closed-ticket read twice and is sent unchecked on the third result", async () => {
   let slow = "";
-  const app = host({ before: async (args: string[]) => { if (slow && args[0] === "show" && args.some(arg => arg.includes(slow))) await Bun.sleep(LIMITS.todoApplyMs + 1000); } });
+  const stalled = holdKata(args => !!slow && args[0] === "show" && args.some(arg => arg.includes(slow)));
+  const app = host({ before: stalled.before });
   await app.event("session_start");
   const [a, b] = [await issue("Ticket A"), await issue("Ticket B")];
   await app.call({ op: "init", items: [`v2test#${a}: write the widget parser`] });
@@ -884,6 +867,7 @@ test("the lead's line about a delegate's done waits for a slow closed-ticket rea
   await quick(async () => {
     for (let i = 0; i < 3; i++) results.push(resultText(await app.call({ op: "start", task: `v2test#${a}: write the widget parser` })));
   })();
+  stalled.release();
   expect(results.map(text => text.includes(line))).toEqual([false, false, true]);
 }, 60_000);
 

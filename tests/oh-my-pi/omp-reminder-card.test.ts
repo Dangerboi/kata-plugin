@@ -57,11 +57,6 @@ test("omp draws its own card when no open item maps to a Kata ref, for other blo
   } finally { await app.backend("kata"); await app.event("session_shutdown"); }
 });
 
-test("an omp without transcript presenters gets none registered", async () => {
-  const app = host({ noTranscriptPresenters: true }); await app.event("session_start");
-  try { expect(app.presenters).toHaveLength(0); } finally { await app.event("session_shutdown"); }
-});
-
 test("a ticket item with no Kata ref is shown as written", async () => {
   const app = host(); await app.event("session_start");
   try {

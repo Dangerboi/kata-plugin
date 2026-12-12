@@ -1,10 +1,7 @@
 import { expect, test } from "bun:test";
-import { memoryDelegateStore, realKata, unique } from "../support/kata-fixture";
-import { createKataCore } from "../../core/kata-core";
-import { nodePlatform } from "../../core/node-host";
+import { realKata, unique } from "../support/kata-fixture";
 import type { NativePhase } from "../../core/native-mirror";
-import { NATIVE_WORDING } from "../../core/wording";
-import { testSettings } from "../support/core-settings";
+import { ompCore } from "../support/core-host";
 
 const PROJECT = "delegates-test";
 // The one refusal entry for a change of a host's own list, as every whole-list host asks it: through the core, against a real Kata.
@@ -12,9 +9,7 @@ const { binary, cwd, run, kata, text } = realKata({ prefix: "listref", author: "
 
 function session() {
   const id = `listref-${unique()}`, entries: any[] = [];
-  const core = createKataCore({ platform: nodePlatform, appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
-    exec: async (_file, args, opts) => run(args, opts.cwd, opts.timeout, undefined, opts.input), delegateStore: memoryDelegateStore() },
-    { settings: testSettings(binary), mirror: true, autoStart: false, wording: NATIVE_WORDING });
+  const core = ompCore({ entries, executable: binary, exec: async (_file, args, opts) => run(args, opts.cwd, opts.timeout, undefined, opts.input) });
   const sessionManager = { getSessionId: () => id, getBranch: () => entries };
   return { core, ctx: { cwd, sessionManager }, sub: { cwd, agent: { kind: "sub", id: "child" }, sessionManager } };
 }

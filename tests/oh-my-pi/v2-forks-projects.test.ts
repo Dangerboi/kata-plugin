@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { eventually } from "../support/kata-fixture";
+import { MINIMUM_VERSION } from "../../core/kata-cli";
 import { v2Fixture } from "./v2-fixture";
 
 // The omp adapter against a real Kata, driven by omp's native todo: /tan sub sessions, forks, issues moved between projects and default priority.
@@ -343,7 +344,7 @@ test("omp reports an old Kata as an upgrade notice, never a local plan", async (
   await app.event("session_start");
   const result = await app.call({ op: "init", items: ["Must upgrade first"] });
   expect(result.isError).toBeUndefined();
-  expect(JSON.stringify(app.notices)).toContain("requires Kata >=0.24.0");
+  expect(JSON.stringify(app.notices)).toContain(`requires Kata >=${MINIMUM_VERSION}`);
   expect(await sessionParents(app.sid)).toEqual([]);
   expect(app.list()[0].tasks.map(t => t.content)).toEqual(["Must upgrade first"]);
   await app.event("session_shutdown");

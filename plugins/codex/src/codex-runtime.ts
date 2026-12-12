@@ -1,5 +1,6 @@
 import path from "node:path";
 import type { KataCore } from "../core/core-api";
+import { LIMITS } from "../core/limits";
 import { dataRoot as dataRootOf, fileCore, fileStore, type FileState, type FileStore, type Lock } from "../core/file-session";
 import type { HostContext, SavedEntry } from "../core/host-types";
 import type { NativePhase } from "../core/native-mirror";
@@ -30,7 +31,7 @@ export const settings = hostSettings("codex", { variable: name => process.env[na
 
 // How long a hook may run: Codex's own timeout is 10 s (3 s for SessionEnd), so a hook plans for less and saves its state before that.
 const STARTED = Date.now() - performance.now();
-export const hookBudgetMs = (name: string) => name === "SessionEnd" ? 2_500 : 8_000;
+export const hookBudgetMs = (name: string) => name === "SessionEnd" ? LIMITS.fileHookCodexEndMs : LIMITS.fileHookCodexMs;
 export const hookLeft = (name: string, reserve = 0): number => Math.max(0, STARTED + hookBudgetMs(name) - reserve - Date.now());
 // Aborts a little before the hook's budget ends, for the core's waits that take a signal.
 export const hookSignal = (name: string): AbortSignal => AbortSignal.timeout(hookLeft(name, 1_200));
@@ -124,8 +125,8 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
     const persist = (entries?: SavedEntry[]) => lock.save(() => captured(entries));
     atDeadline.save = persist;
     // A child's start is decided against the lead's plan, so its SubagentStart enters the lead's session first.
-    if (agent && name === "SubagentStart") await root.session.start(file.contextOf({ cwd, id }), { wait: 1500 }).catch(file.debug);
-    await core.session.start(ctx, { wait: name === "SessionEnd" || fast ? 0 : 1500 }).catch(file.debug);
+    if (agent && name === "SubagentStart") await root.session.start(file.contextOf({ cwd, id }), { wait: LIMITS.fileStartWaitCodexMs }).catch(file.debug);
+    await core.session.start(ctx, { wait: name === "SessionEnd" || fast ? 0 : LIMITS.fileStartWaitCodexMs }).catch(file.debug);
     if (!fast && name !== "SessionEnd") await root.session.inboxReady();
     const result = await fn(core, ctx, state, persist, root);
     if (!agent && name !== "SessionEnd") {

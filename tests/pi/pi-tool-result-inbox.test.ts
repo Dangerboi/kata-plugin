@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { realpathSync } from "node:fs";
-import { eventually, inboxChildren, settle } from "../support/kata-fixture";
+import { eventually, inboxChildren } from "../support/kata-fixture";
 import { piFixture } from "./pi-fixture";
 const pi = piFixture();
 
@@ -52,7 +52,6 @@ test("a native pi main gets nothing on tool results: Kata's adapter owns its inb
       const reads = app.calls.filter((args: string[]) => args[0] === "inbox").length;
       await pi.kata(["notify", ref, "--to", address, "--message", "mid-run-native", "--json"]);
       expect(await app.event("tool_result", event)).toBeUndefined();
-      await settle();
       expect(await app.event("tool_result", event)).toBeUndefined();
       expect(app.calls.filter((args: string[]) => args[0] === "inbox")).toHaveLength(reads);
     }
@@ -75,7 +74,6 @@ test("a child that fell back to main mode reads none of the lead's inbox: not pe
   await pi.kata(["notify", ref, "--to", address, "--message", "for-the-lead-5520", "--json"]);
   const sections: any = {};
   await app.event("before_agent_start", { prompt: "work", systemPromptOptions: { sections } });
-  await settle();
   expect(JSON.stringify(sections)).not.toContain("for-the-lead-5520");
   const notices: string[] = [];
   app.ctx.ui.notify = (text: string) => notices.push(String(text));
@@ -83,8 +81,7 @@ test("a child that fell back to main mode reads none of the lead's inbox: not pe
   expect(notices.join("\n")).not.toContain("for-the-lead-5520");
   for (let i = 0; i < 6; i++) {
     expect(await app.event("tool_result", { toolName: "read", content: [{ type: "text", text: "original" }], isError: false })).toBeUndefined();
-    await settle();
-  }
+    }
 
   // /new, /resume or /fork rebuild the extension in this process.
   const next = await pi.host();
@@ -93,8 +90,7 @@ test("a child that fell back to main mode reads none of the lead's inbox: not pe
   await next.event("before_agent_start", { prompt: "work", systemPromptOptions: { sections: after } });
   for (let i = 0; i < 4; i++) {
     expect(await next.event("tool_result", { toolName: "read", content: [{ type: "text", text: "original" }], isError: false })).toBeUndefined();
-    await settle();
-  }
+    }
   expect(JSON.stringify(after)).not.toContain("for-the-lead-5520");
   expect(next.messages).toEqual([]);
   expect(inboxChildren(pi.cwd)).toHaveLength(0);

@@ -141,6 +141,9 @@ export function userMessage(text: string) {
 	return { type: "user", text };
 }
 
+/** The first message OpenCode's `subagent` tool gives its child session: this fixed line, then the call's prompt. Written out here so a change of the plugin's own constant cannot follow it unnoticed. */
+export const subagentMessage = (prompt: string) => userMessage(`You are a subagent spawned by another session.\n${prompt}`);
+
 /**
  * The `context` hook's `messages`: the request window OpenCode builds from the stored messages (core `session/history.ts`, then
  * `toLLMMessages`). History starts at the last completed compaction, which becomes a user checkpoint; an assistant's tool part
@@ -616,11 +619,3 @@ export function openCodeTui(host: OpenCodeInstance, options: OpenCodeTuiOptions 
 	};
 }
 
-/** Polls until `done` holds; fails after `ms`. */
-export async function waitFor(done: () => boolean, ms = 5000): Promise<void> {
-	const end = Date.now() + ms;
-	while (!done()) {
-		if (Date.now() > end) throw new Error("fake TUI: the condition did not hold in time");
-		await Bun.sleep(5);
-	}
-}

@@ -45,8 +45,8 @@ const GUARDS = new Set(["--if-match", "--idempotency-key"]);
 export interface HeldCloses {
 	// The metadata keys that name the agent that last took an item up, in the order its mark joins them: the agent's name, then the run plug-in's.
 	readonly identityKeys: readonly string[];
-	// The mark's agent part, from the values of `identityKeys` in their order.
-	identityMark(values: readonly (string | undefined)[]): string;
+	// The mark's agent part, from the values of the agent's identity keys; a key it gives no value for is unset. The order is `identityKeys`', whatever the order of `identity`.
+	identityMark(identity: Iterable<readonly [string, string | undefined]>): string;
 	markOf(issue: KataIssue): HeldMark;
 	// The open children of `ref` that no agent of `run` closes.
 	stranded(view: KataShow, ref: string, run: string | undefined): string[];
@@ -69,8 +69,11 @@ export function createHeldCloses(deps: HeldDeps): HeldCloses {
 	const holds = new Map<string, HeldClose>();
 	const runKeys = delegateKeys(namespace), runKey = runKeys.run;
 	const identityKeys = [runKeys.name, ...deps.workflow?.identityKeys(namespace) ?? []];
-	const identityMark = (values: readonly (string | undefined)[]) => values.map(value => value ?? "").join("\u0000");
-	const markOf = (issue: KataIssue): HeldMark => ({ status: String(issue.metadata?.[META.status] ?? ""), teammate: teammateOf(issue), agent: identityMark(identityKeys.map(key => { const value = issue.metadata?.[key]; return value === undefined ? undefined : String(value); })) });
+	const identityMark = (identity: Iterable<readonly [string, string | undefined]>) => {
+		const values = new Map(identity);
+		return identityKeys.map(key => values.get(key) ?? "").join("\u0000");
+	};
+	const markOf = (issue: KataIssue): HeldMark => ({ status: String(issue.metadata?.[META.status] ?? ""), teammate: teammateOf(issue), agent: identityMark(identityKeys.map(key => { const value = issue.metadata?.[key]; return [key, value === undefined ? undefined : String(value)] as const; })) });
 	function changed(issue: KataIssue, mark: HeldMark): string | undefined {
 		const now = markOf(issue);
 		if (now.agent !== mark.agent) return "another agent took the item up";

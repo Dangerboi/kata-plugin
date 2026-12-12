@@ -2,9 +2,9 @@ import { appendFileSync, existsSync, readdirSync, readFileSync, renameSync, unli
 import path from "node:path";
 import type { KataCore } from "../core/core-api";
 import { randomUUID } from "node:crypto";
+import { LIMITS } from "../core/limits";
 import { fileCore, fileStore, type FileCore, type FileState } from "../core/file-session";
 import type { HostContext } from "../core/host-types";
-import { NO_JOB } from "../core/kata-cli";
 import { findKataToml } from "../core/kata-toml";
 import type { GuardCall } from "../core/ref-guard";
 import { isRecord } from "../core/status";
@@ -215,7 +215,7 @@ export function createSidecar(init: Init) {
 		const key = child ?? root.id;
 		if (!root.started.has(key)) {
 			root.started.add(key);
-			await core.session.start(ctx, child ? { wait: 2_000 } : { wait: 2_000, attention: attentionOf(root, cwd) }).catch(debug);
+			await core.session.start(ctx, child ? { wait: LIMITS.fileStartWaitHermesMs } : { wait: LIMITS.fileStartWaitHermesMs, attention: attentionOf(root, cwd) }).catch(debug);
 		}
 		return { ctx, core };
 	}
@@ -252,7 +252,7 @@ export function createSidecar(init: Init) {
 		const { ctx, core } = await begin(root, extra.cwd, child);
 		const { ledger } = core.session;
 		if (child) {
-			await root.core.delegates.woken(child, NO_JOB);
+			await root.core.delegates.woken(child);
 			const { sections } = await core.session.beforePrompt(ctx, { contract: false, inbox: true });
 			return given(ledger.unsent(child, [{ name: "assignment", text: sections.assignment }, { name: "inbox", text: sections.inbox }], PROMPT_BUDGET), deadline);
 		}
@@ -340,7 +340,7 @@ export function createSidecar(init: Init) {
 	async function preTool(root: Root, data: Data, extra: Extra, child?: string): Promise<unknown> {
 		const { ctx, core } = await begin(root, extra.cwd, child);
 		// A child running again after its stop (answered after a question) takes its record back.
-		if (child) await root.core.delegates.retryAssignment(child, NO_JOB);
+		if (child) await root.core.delegates.retryAssignment(child);
 		const tool = str(data.tool_name), args = isRecord(data.args) ? data.args : {};
 		if (!isChecked(tool) && !mcpVerb(tool)) return null;
 		switch (tool) {
@@ -413,7 +413,7 @@ export function createSidecar(init: Init) {
 		core.delegates.releaseAll();
 		spawns.delete(root.id);
 		const call = str(data.tool_call_id) || randomUUID();
-		const refusal = await core.delegates.reserve(texts, call, NO_JOB);
+		const refusal = await core.delegates.reserve(texts, call);
 		if (refusal) return block(refusal);
 		spawns.set(root.id, { call, texts });
 		return null;
@@ -455,7 +455,7 @@ export function createSidecar(init: Init) {
 			// Read here, in the queue: the spawn's check came before this start and its call's result, which releases it, after.
 			const index = Number(/^sa-(\d+)-/.exec(id)?.[1] ?? 0);
 			const spawn = data.parent_subagent_id || unplanned(root) ? undefined : spawns.get(root.id);
-			await root.core.delegates.start({ id, sessionId: str(data.child_session_id), leadSessionId: root.id, text: spawn?.texts[index] ?? str(data.child_goal), index, ...spawn ? { call: spawn.call } : { untracked: true } }, NO_JOB);
+			await root.core.delegates.start({ id, sessionId: str(data.child_session_id), leadSessionId: root.id, text: spawn?.texts[index] ?? str(data.child_goal), index, ...spawn ? { call: spawn.call } : { untracked: true } });
 		});
 	}
 
@@ -469,7 +469,7 @@ export function createSidecar(init: Init) {
 			const status = str(data.child_status);
 			await root.core.delegates.exit(id, status === "completed" ? { outcome: "completed", report: summary }
 				: status === "interrupted" ? { outcome: "aborted", report: summary }
-				: { outcome: "failed", report: summary, reason: `the child ended with status ${status}` }, NO_JOB);
+				: { outcome: "failed", report: summary, reason: `the child ended with status ${status}` });
 		});
 	}
 

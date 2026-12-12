@@ -9,8 +9,17 @@ import { realpathSync as realpathSync2 } from "node:fs";
 var OMP_HANDLER_BUDGET_MS = 30000;
 var DELEGATE_PROMPT_MS = 3000;
 var REF_GUARD_MS = 2000;
+var FILE_HOOK_MS = { antigravity: 20000, codex: 8000, codexEnd: 2500 };
+var FILE_HOOK_SETTLE_MS = 1e4;
 var LIMITS = {
   boundMs: 250,
+  fileHookAntigravityMs: FILE_HOOK_MS.antigravity,
+  fileHookCodexMs: FILE_HOOK_MS.codex,
+  fileHookCodexEndMs: FILE_HOOK_MS.codexEnd,
+  fileLockMaxAgeMs: Math.max(...Object.values(FILE_HOOK_MS)) + FILE_HOOK_SETTLE_MS,
+  fileStartWaitAntigravityMs: 2000,
+  fileStartWaitCodexMs: 1500,
+  fileStartWaitHermesMs: 2000,
   shutdownMs: 1e4,
   cleanupMs: 15000,
   switchAuditStartMs: 2000,
@@ -334,6 +343,10 @@ var HOST_FACTS = {
   hermes: { inboxPrefix: "hermes" }
 };
 var factsOf = (harness) => HOST_FACTS[harness];
+var archiveId = (namespace, sessionId) => {
+  const archive = factsOf(namespace)?.archive;
+  return archive ? `${archive.delegate}${sessionId}` : undefined;
+};
 var leadArchiveId = (namespace, sessionId) => {
   const archive = factsOf(namespace)?.archive;
   return archive ? `${archive.lead}${sessionId}` : undefined;
@@ -1421,7 +1434,7 @@ function createMcpRoute(delegates) {
       }
       if (caller.delegate === null)
         return { refused: CHILD_UNBOUND };
-      const teammate = caller.delegate !== undefined ? delegates.agent(caller.delegate)?.teammate || delegates.assignment(ctx)?.teammate || delegates.teammateOf(caller.delegate, caller.lead) : input.teammate === undefined ? caller.teammate : undefined;
+      const teammate = caller.delegate !== undefined ? delegates.agent(caller.delegate)?.teammate || delegates.assignment(ctx)?.teammate || delegates.teammateOf(caller.delegate, caller.lead, caller.name) : input.teammate === undefined ? caller.teammate : undefined;
       return teammate && input.teammate !== teammate ? { input: { ...input, teammate } } : undefined;
     }
   };
@@ -3202,6 +3215,15 @@ var KATA_SUBCOMMANDS = ["status", "inbox", "refresh"];
 var USAGE = `Usage: /kata [${KATA_SUBCOMMANDS.join("|")}]`;
 var firstLine = (text) => text.split(`
 `)[0].trim();
+function startupProblemOf(outage, kata) {
+  if (outage.kind === "notRun")
+    return { kind: "notRun", detail: outage.detail };
+  if (kata?.meets === false)
+    return { kind: "below", version: kata.version };
+  if (kata && kata.meets === undefined && kata.version !== undefined)
+    return { kind: "unproven", version: kata.version };
+  return outage.kind ? { kind: outage.kind, detail: outage.detail } : undefined;
+}
 var STATUS_POINTER = "/kata status for more.";
 var hookNotice = ({ hook, harness }) => {
   const fix = hookFix(hook, harness) ?? `run kata agent-hook install ${harness}`;
@@ -3290,8 +3312,10 @@ function createSessionView(e) {
     } else if (opts.harness && (opts.context === false || opts.nativeInbox))
       hook = await suppliedBy(ctx, opts.harness, opts.adapterLoaded);
     const release = kata.release();
+    const outageKind = state.scope === "down" ? state.outageKind : undefined;
     return {
       hook,
+      problem: startupProblemOf({ kind: outageKind, detail: state.outage }, release),
       attention: opts.attention ? attention.enabled && !attention.hookOwnsRef ? "plugin" : attentionHook : undefined,
       attentionSplit: opts.attention && attention.enabled && attention.hookOwnsRef,
       hookHarness: opts.harness,
@@ -3299,7 +3323,7 @@ function createSessionView(e) {
       workspace: path.resolve(ctx.cwd),
       scope: state.scope,
       outage: state.outage,
-      outageKind: state.scope === "down" ? state.outageKind : undefined,
+      outageKind,
       project: parent ? projectOf(parent) : e.candidate(ctx.cwd).project ?? await e.workspaceProject(ctx.cwd),
       actor: identity.who,
       actorError: identity.error,
@@ -4369,6 +4393,7 @@ function createLedger(now) {
 }
 
 // core/session-inbox.ts
+var followerArgv = (executable, cwd, scope, cursor) => [executable, "events", "--tail", "--json", ...scope.workspace ? ["--workspace", cwd] : [], ...scope.args, ...cursor ? ["--last-event-id", String(cursor)] : []];
 function createSessionInbox(e) {
   const contractSourceSetting = () => {
     const value = e.setting("KATA_CONTRACT_SOURCE")?.trim();
@@ -4461,7 +4486,7 @@ function createSessionInbox(e) {
     const key = agent ? agent.id : leadKey(sessionIdOf(ctx));
     let entry = reads.get(key);
     if (!entry || agent && entry.cwd !== folder) {
-      reads.set(key, entry = { cwd: folder });
+      reads.set(key, entry = { cwd: folder, recipient: agent ? agent.id : LEAD_RECIPIENT });
     }
     return { cwd, entry, agent };
   }
@@ -4565,7 +4590,7 @@ function createSessionInbox(e) {
     if (main(ctx) && follower && liveRequests && liveRequests.told > 0)
       out.inboxTold = true;
     if (out.inbox)
-      entry.delivered = out.inbox;
+      e.ledger.inbox(entry.recipient).delivered = out.inbox;
     return out;
   }
   const unboundFolders = new Map;
@@ -4611,7 +4636,7 @@ function createSessionInbox(e) {
   }
   function readInbox(entry, job, cwd, ref, addressFor) {
     const read = () => {
-      entry.polledAt = performance.now();
+      e.ledger.polled(entry.recipient);
       const running = (async () => {
         const { mine, address, requests } = await readInboxRequests(job, cwd, (who) => entry.address = addressFor(who), ref);
         await Promise.all(replyLookups(requests, mine, LIMITS.replyLookups, replyStore.get).map((r) => replyStore.load(r.ref, r.re, showFor(job, cwd))));
@@ -4690,7 +4715,7 @@ function createSessionInbox(e) {
       spawn: async (cursor) => {
         const known = await knownScope(job, cwd), { args, workspace } = known ?? { args: [], workspace: true };
         at.scope = known ? scopeKey(known) : undefined;
-        return live.spawn([e.executable, "events", "--tail", "--json", ...workspace ? ["--workspace", cwd] : [], ...args, ...cursor ? ["--last-event-id", String(cursor)] : []], cwd);
+        return live.spawn(followerArgv(e.executable, cwd, { args, workspace }, cursor), cwd);
       },
       deliver: (text, done) => deliverLive(live, text, done),
       line: (text) => {
@@ -4742,11 +4767,12 @@ function createSessionInbox(e) {
     const { entry, agent } = readsOf(ctx);
     const inbox = entry.inbox ?? "";
     let notice;
-    if (inbox !== (entry.delivered ?? "")) {
-      entry.delivered = inbox;
+    const marks = e.ledger.inbox(entry.recipient);
+    if (inbox !== (marks.delivered ?? "")) {
+      marks.delivered = inbox;
       notice = tagged("inbox", inbox || INBOX_EMPTY);
     }
-    const now = performance.now(), polled = entry.polledAt;
+    const now = e.now(), polled = marks.polledAt;
     const due = polled === undefined || (agent && signals.following ? signals.due.has(agent.id) || now - polled >= LIMITS.followedInboxPollMs : now - polled >= inboxIntervalMs());
     if (!entry.inboxPending && due) {
       if (agent)
@@ -4755,7 +4781,6 @@ function createSessionInbox(e) {
     }
     return notice;
   }
-  const readsFor = (recipient) => recipient === LEAD_RECIPIENT ? leadReads.get(leadKey(currentId())) : delegateReads.get(recipient);
   return {
     warm,
     sections,
@@ -4767,9 +4792,10 @@ function createSessionInbox(e) {
       if (!main(ctx) && !e.delegateAgent(ctx))
         return;
       const { entry } = readsOf(ctx);
+      const marks = e.ledger.inbox(entry.recipient);
       if (inbox !== undefined)
-        entry.delivered = inbox;
-      return entry.delivered;
+        marks.delivered = inbox;
+      return marks.delivered;
     },
     ready: () => derivePending ? bounded(derivePending, LIMITS.whoamiMs + LIMITS.boundMs).then(() => {
       return;
@@ -4804,11 +4830,8 @@ function createSessionInbox(e) {
       deriveThenReconcile(ctx);
     },
     rescope: rescopeFollower,
-    forgetTold(recipient) {
+    forgetTold() {
       follower?.forgetTold();
-      const reads = recipient === undefined ? undefined : readsFor(recipient);
-      if (reads)
-        reads.delivered = undefined;
     },
     forgetDelegate(id) {
       delegateReads.delete(id);
@@ -5189,7 +5212,7 @@ function createDelegates(env) {
     for (const ref of refs)
       env.notices.tell(`unresolved-ref:${ref}`, unresolvedRefLine(ref), lead);
   };
-  async function check(texts, call, scope = {}, within) {
+  async function check(texts, call, scope = {}, within = NO_JOB) {
     const token = Symbol(call);
     if (call !== undefined)
       checks.set(call, token);
@@ -5270,7 +5293,7 @@ function createDelegates(env) {
     return parent && namesPlanParent(parent, env.plan.parentAliases(), named.ref) ? { ref: parent, auto: !!auto } : undefined;
   };
   const scopeOf = (r) => ({ parent: r.parent, workspace: r.workspace, label: r.parentLabel, leadTeammate: r.leadTeammate, teammate: r.teammate, leadSession: r.leadSessionId });
-  async function untrackedAtSpawn(id, within) {
+  async function untrackedAtSpawn(id, within = NO_JOB) {
     try {
       return await env.serial(async (job) => {
         const r = env.store.get(id);
@@ -5298,7 +5321,7 @@ function createDelegates(env) {
       env.debug(error);
     }
   }
-  function toldAtSpawn(id, within) {
+  function toldAtSpawn(id, within = NO_JOB) {
     return env.serial(async (job) => {
       const r = env.store.get(id);
       if (r?.unnamed) {
@@ -6000,7 +6023,7 @@ ${newer}` : cut(r.held);
     await env.guard.work(job, ref, META.attentionMsg, message.slice(0, LIMITS.attentionMessage), cwd, flagged);
     return true;
   }
-  const assignedMark = (r) => ({ status: "in_progress", teammate: r.teammate, agent: env.held.identityMark(identityOf(r).map(([, value]) => value)) });
+  const assignedMark = (r) => ({ status: "in_progress", teammate: r.teammate, agent: env.held.identityMark(identityOf(r)) });
   async function exitNote(job, r, ref, cwd) {
     let posted;
     try {
@@ -6202,7 +6225,7 @@ ${newer}` : cut(r.held);
         return r;
     }
   }
-  function apply(event, job) {
+  function apply(event, job = NO_JOB) {
     const woken = waking.get(event.id);
     if (woken)
       return woken.then(() => apply(event, job));
@@ -6237,7 +6260,7 @@ ${newer}` : cut(r.held);
       return Promise.resolve();
     return open(within, startedOf(r, ""));
   }
-  function used(id, within) {
+  function used(id, within = NO_JOB) {
     const r = env.store.get(id);
     if (r && !r.ranTool)
       apply({ type: "ranTool", id }, within);
@@ -6259,11 +6282,9 @@ ${newer}` : cut(r.held);
     binding: r.binding,
     dir: r.dir,
     leadInbox: r.leadInbox,
-    untracked: isUntracked(r),
     offersTodo: offers(r),
     ended: describe(r).ended,
     isTeammate: !!r.isTeammate,
-    citesHandle: !!r.citesHandle,
     left: describe(r).left
   });
   const startedOf = (r, text) => ({
@@ -6283,7 +6304,7 @@ ${newer}` : cut(r.held);
   });
   return {
     apply,
-    start: (host, within) => apply({ type: "started", leadTeammate: env.teammate(), leadInbox: env.inbox.address(), teammate: teammateFor(host.id, host.leadSessionId, host.name), ...host }, within),
+    start: (host, within = NO_JOB) => apply({ type: "started", leadTeammate: env.teammate(), leadInbox: env.inbox.address(), teammate: teammateFor(host.id, host.leadSessionId, host.name), archiveId: archiveId(env.namespace, host.sessionId), ...host }, within),
     check,
     release: (call) => {
       reservations.delete(call);
@@ -6300,7 +6321,7 @@ ${newer}` : cut(r.held);
         unreplayed.add(call.call);
       }
     },
-    async replay(within) {
+    async replay(within = NO_JOB) {
       for (const call of [...unreplayed]) {
         unreplayed.delete(call);
         const saved = pendingCalls.get(call);
@@ -6319,7 +6340,7 @@ ${newer}` : cut(r.held);
     spawnText: (call, index = 0) => pendingCalls.get(call)?.texts[index],
     untrackedAtSpawn,
     toldAtSpawn,
-    async reserve(texts, call, within, run) {
+    async reserve(texts, call, run, within = NO_JOB) {
       try {
         await check(texts, call, run === undefined ? undefined : { run }, within);
       } catch (error) {
@@ -6337,7 +6358,7 @@ ${newer}` : cut(r.held);
       const r = env.store.of(ctx);
       return r && viewOf(r);
     },
-    teammateOf: (id, lead = env.sessionId()) => env.store.get(id)?.teammate ?? teammateFor(id, lead),
+    teammateOf: (id, lead = env.sessionId(), name) => env.store.get(id)?.teammate ?? teammateFor(id, lead, name),
     releaseAll() {
       reservations.clear();
       checks.clear();
@@ -6403,7 +6424,7 @@ ${newer}` : cut(r.held);
       const parent = env.workflow?.noTodo(r) || isUntracked(r) ? namedParent(r) : undefined;
       return isUntracked(r) || parent ? untrackedDelegateContext(nameOf(r), { inbox, parent: parent?.ref }) : undefined;
     },
-    async retryAssignment(id, within, { wake = true } = {}) {
+    async retryAssignment(id, { wake = true } = {}, within = NO_JOB) {
       if (wake) {
         await wakeSettled(id, within);
         used(id, within);
@@ -6412,7 +6433,7 @@ ${newer}` : cut(r.held);
       if (r && (!wake || r.exited || r.state === "started" || r.state === "failed"))
         await apply({ type: "nextUse", id }, within);
     },
-    async woken(id, within) {
+    async woken(id, within = NO_JOB) {
       await wakeSettled(id, within);
       if (!env.store.get(id)?.exited)
         return;
@@ -6506,10 +6527,13 @@ function createHeldCloses(deps) {
   const holds = new Map;
   const runKeys = delegateKeys(namespace), runKey = runKeys.run;
   const identityKeys = [runKeys.name, ...deps.workflow?.identityKeys(namespace) ?? []];
-  const identityMark = (values) => values.map((value) => value ?? "").join("\x00");
+  const identityMark = (identity) => {
+    const values = new Map(identity);
+    return identityKeys.map((key) => values.get(key) ?? "").join("\x00");
+  };
   const markOf = (issue) => ({ status: String(issue.metadata?.[META.status] ?? ""), teammate: teammateOf(issue), agent: identityMark(identityKeys.map((key) => {
     const value = issue.metadata?.[key];
-    return value === undefined ? undefined : String(value);
+    return [key, value === undefined ? undefined : String(value)];
   })) });
   function changed(issue, mark) {
     const now = markOf(issue);
@@ -7044,6 +7068,10 @@ var isNotice = (value) => !!value && typeof value === "object" && typeof value.k
 function createLeadNotices() {
   let queue = [];
   let told = new Set;
+  const trim = () => {
+    while (told.size > LIMITS.toldNoticeKeys)
+      told.delete(told.values().next().value);
+  };
   return {
     push({ key, line }) {
       if (told.has(key) || queue.some((n) => n.key === key))
@@ -7060,22 +7088,17 @@ function createLeadNotices() {
         told.delete(key);
         told.add(key);
       }
-      while (told.size > LIMITS.toldNoticeKeys)
-        told.delete(told.values().next().value);
+      trim();
       return taken.map((n) => n.line);
     },
     has(key) {
       return told.has(key);
     },
-    queued(key) {
-      return queue.some((n) => n.key === key);
-    },
     once(key) {
       if (told.has(key) || queue.some((n) => n.key === key))
         return false;
       told.add(key);
-      while (told.size > LIMITS.toldNoticeKeys)
-        told.delete(told.values().next().value);
+      trim();
       return true;
     },
     untell(key) {
@@ -7085,8 +7108,7 @@ function createLeadNotices() {
       queue = queue.filter((n) => n.key !== key);
       told.delete(key);
       told.add(key);
-      while (told.size > LIMITS.toldNoticeKeys)
-        told.delete(told.values().next().value);
+      trim();
     },
     saved() {
       return { ...queue.length ? { notices: structuredClone(queue) } : {}, ...told.size ? { told: [...told] } : {} };
@@ -7135,7 +7157,7 @@ function createAppliedLists(timers) {
     wait(session, digest, since, ms, fresh = false) {
       const first = outcomeIn(sessions.get(session), digest, since, fresh);
       if (first !== undefined || ms <= 0)
-        return { done: Promise.resolve(first), ran: false, cancel() {} };
+        return { done: Promise.resolve(first), ran: false };
       const entry = entryOf(session);
       let finish;
       const done = new Promise((resolve) => {
@@ -7153,7 +7175,7 @@ function createAppliedLists(timers) {
         finish(outcome);
       }
       entry.waiters.add(wake);
-      return { done, ran: true, cancel: () => end(undefined) };
+      return { done, ran: true };
     },
     take(session, digest) {
       sessions.get(session)?.outcomes.delete(digest);
@@ -9437,7 +9459,7 @@ function createShellRoute(deps) {
       return shell.withTranscript(command, transcript, extra, deps.derivedAddress());
     const id = options.delegate, delegates = deps.delegates();
     const own = ctx && delegates.agentOf(ctx), view = own?.id === id ? own : delegates.agent(id), binding = view?.binding;
-    const teammate = view?.teammate ?? delegates.teammateOf(id, options.lead);
+    const teammate = view?.teammate ?? delegates.teammateOf(id, options.lead, options.name);
     const base = ctx?.cwd ?? platform.cwd();
     const cwd = options.cwd ?? (view?.dir ? platform.path.resolve(base, expandHome(platform, view.dir)) : base);
     const where = binding ? await delegateWhere(platform, shell, command, cwd, binding.workspace) : undefined;
@@ -9885,6 +9907,8 @@ function buildCore(host, given, newSession, signals, ledger, leadCore) {
     home,
     executable: options.executable,
     signals,
+    ledger,
+    now,
     askKata,
     pollVerdicts: (poll) => verdicts.poll(poll)
   });
@@ -12555,7 +12579,7 @@ ${planText}` : planText;
         return rebind(ctx);
       },
       forgetTold(recipient = LEAD_RECIPIENT) {
-        box.forgetTold(recipient);
+        box.forgetTold();
         ledger.forget(recipient);
       },
       ledger,
@@ -12568,7 +12592,10 @@ ${planText}` : planText;
           return { text: "", mark: () => {
             return;
           } };
+        const { delivered, polledAt } = marks;
         const { sections } = await this.beforePrompt(ctx, { contract: false });
+        marks.delivered = delivered;
+        marks.polledAt = polledAt;
         const inbox = sections.inbox;
         if (inbox === undefined || inbox === (marks.delivered ?? ""))
           return { text: "", mark: () => ledger.polled(recipient) };
@@ -12855,7 +12882,6 @@ var followers = globalThis[Symbol.for("kata.followers.v1")] ??= (() => {
 var dataRoot = (folder, env = process.env) => env.PLUGIN_DATA || path2.join(env.XDG_STATE_HOME || path2.join(env.HOME || ".", ".local", "state"), folder);
 var safeId = (id) => id.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 160) || "unknown";
 var SESSION_KEEP_DAYS = 30;
-var LOCK_MAX_AGE_MS = 30000;
 var CONTENDED = new Set(["ENOTEMPTY", "EEXIST", ...process.platform === "win32" ? ["EPERM", "EACCES"] : []]);
 var unique = () => `${process.pid}-${Math.random().toString(36).slice(2)}`;
 var sleep = (ms) => {
@@ -12882,8 +12908,8 @@ async function judge(lock) {
   const [pidText, startedText] = owner.split(":");
   const started = Number(startedText), age = Date.now() - (Number.isFinite(started) && started > 0 ? started : info.mtimeMs);
   if (!owner)
-    return age > LOCK_MAX_AGE_MS ? owner : undefined;
-  return !processAlive(Number(pidText)) || age > LOCK_MAX_AGE_MS ? owner : undefined;
+    return age > LIMITS.fileLockMaxAgeMs ? owner : undefined;
+  return !processAlive(Number(pidText)) || age > LIMITS.fileLockMaxAgeMs ? owner : undefined;
 }
 async function evict(lock, judged) {
   const away = `${lock}.reaped-${unique()}`;
@@ -13221,8 +13247,8 @@ var WORDING = {
 // src/hook.ts
 var settings = hostSettings("antigravity", { variable: (name) => process.env[name] });
 var NAMESPACE = settings.host;
-var HOOK_BUDGET_MS = 20000;
-var LOCK_WAIT_MS = 16000;
+var HOOK_BUDGET_MS = LIMITS.fileHookAntigravityMs;
+var LOCK_WAIT_MS = HOOK_BUDGET_MS - 4000;
 var RESUME_GAP_MS = 10 * 60000;
 var HOOK_RETRY_MS = 60000;
 var ASK = { decision: "ask" };
@@ -13352,7 +13378,7 @@ async function withCore(event, deadline, claim, fn) {
     const { root } = file;
     const ctx = file.contextOf({ cwd: cwdOf(event), id, ...child ? { delegate: child } : {} });
     const core = child ? root.delegate(child) : root;
-    await core.session.start(ctx, { wait: 2000 }).catch(file.debug);
+    await core.session.start(ctx, { wait: LIMITS.fileStartWaitAntigravityMs }).catch(file.debug);
     const now = Date.now();
     if (state.seen !== undefined && now - state.seen > RESUME_GAP_MS)
       state.hookRead = state.hookTried = undefined;
@@ -13381,13 +13407,13 @@ async function withCore(event, deadline, claim, fn) {
 async function preToolUse({ core, root, ctx, state, child }, event) {
   const name = event.toolCall?.name, args = event.toolCall?.args ?? {};
   if (child)
-    await root.delegates.retryAssignment(child, NO_JOB);
+    await root.delegates.retryAssignment(child);
   if (name === "invoke_subagent") {
     if (child || typeof args.Prompt !== "string")
       return ASK;
     await root.tools.call(ctx, { startsChild: true });
-    await root.delegates.replay(NO_JOB);
-    const refused = await root.delegates.reserve([args.Prompt], event.toolCall?.id, NO_JOB);
+    await root.delegates.replay();
+    const refused = await root.delegates.reserve([args.Prompt], event.toolCall?.id);
     return refused ? deny(refused) : ASK;
   }
   const file = taskFile(event);
@@ -13426,13 +13452,13 @@ async function postToolUse({ core, root, ctx, state, files, rootId, child }, eve
   if (name === "invoke_subagent" && !child) {
     const id = childConversation(event.result);
     if (id) {
-      await root.delegates.start({ id, sessionId: id, leadSessionId: rootId, text: String(args.Prompt ?? ""), name: args.Role }, NO_JOB);
+      await root.delegates.start({ id, sessionId: id, leadSessionId: rootId, text: String(args.Prompt ?? ""), name: args.Role });
       await store().write(childRootName(id), rootId);
     }
     return;
   }
   if (name === "send_message" && child && args.Recipient === rootId && typeof args.Message === "string") {
-    await root.delegates.apply({ type: "reported", id: child, text: args.Message }, NO_JOB);
+    await root.delegates.apply({ type: "reported", id: child, text: args.Message });
     return;
   }
   const file = taskFile(event);
@@ -13451,7 +13477,7 @@ async function postToolUse({ core, root, ctx, state, files, rootId, child }, eve
 }
 async function preInvocation({ core, root, ctx, files, state, child }, event) {
   if (child)
-    await root.delegates.woken(child, NO_JOB);
+    await root.delegates.woken(child);
   if (!child && state.turnEnded) {
     state.turnEnded = undefined;
     root.session.input();
@@ -13478,7 +13504,7 @@ async function preInvocation({ core, root, ctx, files, state, child }, event) {
 async function onStop({ core, root, ctx, state, child }, event) {
   if (child) {
     if (event.fullyIdle !== false)
-      await root.delegates.apply({ type: "exited", id: child, outcome: "ended" }, NO_JOB);
+      await root.delegates.apply({ type: "exited", id: child, outcome: "ended" });
     return {};
   }
   const ended = event.fullyIdle !== false && !event.continuationActive && String(event.terminationReason ?? "").toUpperCase() !== "USER_CANCELED";

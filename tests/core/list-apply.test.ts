@@ -43,7 +43,8 @@ test("a failed op returns what the earlier results said, the plan, and stores wh
     expect(done.message.split("\n")[0]).toBe("could not start");
     expect(done.message).toContain("Kata: opening note");
     expect(done.message).toContain("Kata: first note");
-    expect(done.message.endsWith("Earlier changes of this call may have been applied. TAIL")).toBe(true);
+    expect(done.message).toEndWith(" TAIL");
+    expect(done.message.split("\n").at(-1)).toContain("Earlier changes");
   }
   expect(stored).toEqual([["kept", "B"]]);
 });

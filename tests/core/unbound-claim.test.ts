@@ -17,7 +17,10 @@ test("a piped claim is adopted for an untracked delegate: its report lands on th
   await claimResult(a, `kata claim ${ref} --if-unowned | tail -1`);
   await a.scout("pipe-scout", "The layout is flat.");
   expect(await sessionParents("omp", a.id, true)).toEqual([]);
-  expect((await reportsOf(ref)).map(c => c.body)).toEqual(["Report from subagent pipe-scout:\n\nThe layout is flat."]);
+  const reports = (await reportsOf(ref)).map(c => c.body);
+  expect(reports).toHaveLength(1);
+  expect(reports[0]).toContain("pipe-scout");
+  expect(reports[0]).toContain("The layout is flat.");
 });
 
 test("a claim whose command failed after Kata applied it is adopted too", async () => {

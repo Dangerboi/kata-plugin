@@ -1,16 +1,13 @@
 import { expect, test } from "bun:test";
 import { NO_JOB } from "../../core/kata-cli";
-import { createHeldCloses } from "../../core/held-close";
-import { createSettlement } from "../../core/settlement";
-import { EVIDENCE, MESSAGE as message, realKata, unique } from "../support/kata-fixture";
+import { EVIDENCE, MESSAGE as message, unique } from "../support/kata-fixture";
+import { settlementStore } from "./settlement-fixture";
 
 // A purge in a project hides every event before it from `kata events`: the automatic parent's audit cites a child whose close
 // event is hidden by ref and the evidence types Kata's close audit lists.
 const PROJECT = "settlement-purge";
-const store = realKata({ prefix: "settlement-purge", author: "actor-a", project: PROJECT });
-const withJson = (args: string[]) => args.includes("--json") ? args : [...args, "--json"];
-const kata = (args: string[]) => store.kata(withJson(args));
-const { cwd, run, show } = store;
+const { store, kata, markAuto, settlementOver } = settlementStore("settlement-purge", PROJECT);
+const { cwd, show } = store;
 // The parent's close event: newer than the purge, so `kata events` still shows it.
 async function closeOf(ref: string) {
   const row = (await kata(["audit", "closes", "--project", PROJECT])).rows.filter((r: any) => `${PROJECT}#${r.issue}` === ref).sort((a: any, b: any) => b.event_id - a.event_id)[0];
@@ -20,10 +17,7 @@ const SESSION = "purge-session";
 
 async function create(title: string, parent?: string) {
   const ref = `${PROJECT}#${await store.issue(`${title} ${unique()}`, { parent, meta: [] })}`;
-  if (!parent) {
-    await kata(["meta", "set", ref, "omp.auto_parent", "true", "--json-value"]);
-    await kata(["meta", "set", ref, "omp.session_id", JSON.stringify(SESSION), "--json-value"]);
-  }
+  if (!parent) await markAuto(ref, SESSION);
   return ref;
 }
 
@@ -32,29 +26,7 @@ async function purgeOne() {
   await kata(["purge", ref, "--force", "--confirm", `PURGE ${ref}`]);
 }
 
-function settle() {
-  const runKata = async (args: string[]) => {
-    const r = await run(withJson(args));
-    if (r.code) throw new Error(r.stderr);
-    return r.stdout;
-  };
-  return createSettlement({
-    namespace: "omp",
-    held: createHeldCloses({ namespace: "omp", agentHolds: () => false, flag: async () => {}, tell: () => {} }),
-    kata: { run: (_job, args) => runKata(args), show: async (_job, ref) => JSON.parse(await runKata(["show", ref])), projects: async () => [], fresh: job => job },
-    owned: async (_job, ref) => (await show(ref)).issue,
-    clock: () => 0,
-    timer: () => () => {},
-    due: () => {},
-    delegatesRunning: () => false,
-    itemsOpen: () => false,
-    performTask: async () => {},
-    performTicket: async () => {},
-    performHeld: async () => {},
-    flag: async (_job, ref) => { await kata(["label", "add", ref, "needs-review"]); },
-    debug: () => {},
-  });
-}
+const settle = () => settlementOver({ flag: async (_job, ref) => { await kata(["label", "add", ref, "needs-review"]); } });
 
 test("a child whose close a purge hides is cited by ref with its evidence types, and the parent closes as done", async () => {
   const parent = await create("Plan");

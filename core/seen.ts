@@ -3,12 +3,12 @@
 import { LIMITS } from "./limits";
 import { GIT_VALUE_OPTIONS, provenSegments } from "./shell-lex";
 
-export type SeenItem = { kind: "test" | "commit"; value: string; seq: number };
+type SeenItem = { kind: "test" | "commit"; value: string; seq: number };
 // `amends`: a commit that replaced one recorded by an earlier command, so the newest recorded commit goes.
-export type SeenRun = Omit<SeenItem, "seq"> & { amends?: true };
+type SeenRun = Omit<SeenItem, "seq"> & { amends?: true };
 
 // The test commands that count, as the words they start with (after env assignments and `time`/`env`-style prefixes).
-export const TEST_COMMANDS: readonly (readonly string[])[] = [
+const TEST_COMMANDS: readonly (readonly string[])[] = [
 	["bun", "test"], ["npm", "test"], ["pnpm", "test"], ["yarn", "test"],
 	["bun", "run", "test"], ["npm", "run", "test"], ["pnpm", "run", "test"], ["yarn", "run", "test"],
 	["pytest"], ["python", "-m", "pytest"], ["python3", "-m", "pytest"],

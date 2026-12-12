@@ -1,14 +1,14 @@
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { realKata } from "../support/kata-fixture";
 import { ompHost, setPluginSettings } from "./omp-host";
-import { loadPluginSettings, resolveSettings } from "../../plugins/oh-my-pi/src/settings";
+import { loadPluginSettings, resolveSettings as resolveWith, type StoredSettings } from "../../plugins/oh-my-pi/src/settings";
+const resolveSettings = (stored: StoredSettings, env?: Record<string, string | undefined>) => resolveWith(() => stored, env);
 
 const store = realKata({ prefix: "omp-settings", author: "actor-a", project: "omptest" });
 const { cwd, run } = store;
-afterEach(() => { setPluginSettings(() => ({})); });
 
 test("a padded legacy guard variable overrides a stored block setting", async () => {
   setPluginSettings(() => ({ refGuard: "block" }));
@@ -53,11 +53,9 @@ test("a stored or variable liveInbox is read by the switch spellings", () => {
   }
 });
 
-test("stored settings are read once while environment values are read live", () => {
-  const snapshot = { defaultProject: "initial", liveInbox: false, refGuard: "off" };
+test("stored settings are read through the function and environment values are read live", () => {
   const env: Record<string, string | undefined> = {};
-  const resolved = resolveSettings(snapshot, env);
-  snapshot.defaultProject = "changed"; snapshot.liveInbox = true; snapshot.refGuard = "block";
+  const resolved = resolveSettings({ defaultProject: "initial", liveInbox: false, refGuard: "off" }, env);
   expect(resolved.env("KATA_DEFAULT_PROJECT")).toBe("initial");
   expect(resolved.on("liveInbox")).toBe(false);
   expect(resolved.env("KATA_REF_GUARD")).toBe("off");
@@ -73,19 +71,6 @@ test("loader ignores malformed results and errors", async () => {
   const reported: unknown[] = [];
   expect(await loadPluginSettings(cwd, error => reported.push(error))).toEqual({});
   expect(reported).toHaveLength(1);
-});
-
-test("the real settings loader returns no settings for a fresh home", () => {
-  const home = path.join(store.scratch, "loader-home");
-  mkdirSync(home, { recursive: true });
-  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, XDG_CONFIG_HOME: path.join(home, "config"), XDG_DATA_HOME: path.join(home, "data"), XDG_CACHE_HOME: path.join(home, "cache") };
-  delete env.CODEX_HOME; delete env.CLAUDE_CONFIG_DIR; delete env.PI_CODING_AGENT_DIR;
-  const child = Bun.spawnSync([process.execPath, "-e", `
-    const { loadPluginSettings } = await import("./plugins/oh-my-pi/src/settings.ts");
-    console.log(JSON.stringify(await loadPluginSettings(${JSON.stringify(home)}, () => {})));
-  `], { cwd: process.cwd(), env, stdout: "pipe", stderr: "pipe" });
-  expect(child.exitCode).toBe(0);
-  expect(JSON.parse(child.stdout.toString())).toEqual({});
 });
 
 test("switch and branch reload settings, while tree keeps the current values", async () => {

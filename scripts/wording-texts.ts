@@ -28,7 +28,7 @@ const toolWording = (host: Host) => wordings[host];
 
 const PROJECT = "demo";
 const ref = (id: string) => `${PROJECT}#${id}`;
-export const PARENT = ref("k3x9");
+const PARENT = ref("k3x9");
 export const DELEGATES = ["Fixer", "Tester", "Writer"] as const;
 const TICKET = ref("m9n0");
 const ITEMS: Omit<Task, "status">[] = [

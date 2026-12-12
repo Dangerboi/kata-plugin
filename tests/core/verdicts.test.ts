@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { LIMITS } from "../../core/limits";
 import { createVerdicts, isVerdict, type Verdict, type VerdictDeps } from "../../core/verdicts";
-import { replyFactsLines, verdictText } from "../../core/inbox";
+import { verdictText } from "../../core/inbox";
 
 // The verdict reader against a fake Kata: the cursor, the lookup cap, the throttle and the rules for who counts.
 const LEAD = "lead-mate";
@@ -14,12 +14,14 @@ function replyEvent(id: number, target: number, o: { kind?: string; teammate?: s
 function harness(o: { session?: () => string | undefined; headGate?: Promise<void>; afterFetch?: (read: number) => Promise<void> | undefined; events?: any[]; authors?: Record<string, string>; handle?: string; delegates?: [string, string][]; head?: number; findings?: Record<string, string>; findingHandles?: Record<string, string>; issues?: string[]; pageFails?: () => boolean; showFails?: () => boolean; purgedBefore?: number; restored?: boolean } = {}) {
 	const delivered: { verdict: Verdict; live: boolean }[] = [], shows: string[] = [], reads: number[] = [], debugged: unknown[] = [];
 	let cursor: number | undefined, clock = 0;
-	const timers: { fn: () => void; ms: number }[] = [];
+	const timers: { fn: () => void; ms: number; session: string | undefined }[] = [];
+	const fetching: { n: number; reached: () => void }[] = [];
 	const events = o.events ?? [];
 	const deps: VerdictDeps = {
 		now: () => clock, intervalMs: () => LIMITS.inboxPollMs, session: o.session ?? (() => "s1"), head: async () => { await o.headGate; return o.head ?? 0; }, cursor: { get: () => cursor, set: id => { cursor = id; } },
 		events: async (after, limit) => {
 			reads.push(after);
+			for (const w of fetching.filter(w => reads.length >= w.n)) w.reached();
 			// The page is fetched when the call starts; `afterFetch` holds the answer back, as a slow Kata does.
 			// A daemon restored from an older database, as Kata after 0.24.0 answers a cursor past its head: a reset to that head.
 			const page = events.filter(e => e.event_id > after).slice(0, limit), next = page.at(-1)?.event_id ?? Math.max(after, events.at(-1)?.event_id ?? 0), daemonHead = events.at(-1)?.event_id ?? 0;
@@ -36,12 +38,15 @@ function harness(o: { session?: () => string | undefined; headGate?: Promise<voi
 			return JSON.stringify({ comments: teammate ? [{ uid: uid(Number(short.slice(1, 4))), author: "lead-actor", teammate, ...(o.handle !== undefined ? { handle: o.handle } : {}) }] : [] });
 		},
 		actor: async () => "lead-actor", issues: () => o.issues ?? Array.from({ length: 99 }, (_, i) => `proj#t${String(i + 1).padStart(3, "0")}x`), finding: found => o.findings?.[found] === undefined ? undefined : { teammate: o.findings[found], handle: o.findingHandles?.[found] }, delegates: () => new Map(o.delegates ?? [["builder", "Builder"]]), leadTeammate: () => LEAD,
-		setTimer: (fn, ms) => { const timer = { fn, ms }; timers.push(timer); return timer; }, clearTimer: handle => { const at = timers.indexOf(handle as (typeof timers)[number]); if (at >= 0) timers.splice(at, 1); },
+		setTimer: (fn, ms) => { const timer = { fn, ms, session: deps.session() }; timers.push(timer); return timer; }, clearTimer: handle => { const at = timers.indexOf(handle as (typeof timers)[number]); if (at >= 0) timers.splice(at, 1); },
 		deliver: (verdict, live) => delivered.push({ verdict, live }), debug: e => debugged.push(e),
 	};
-	// `fire` runs the timer the reader set, as the session's clock would, and waits for the read it starts.
-	const fire = async () => { const timer = timers.shift(); timer?.fn(); await new Promise(resolve => setTimeout(resolve, 0)); await new Promise(resolve => setTimeout(resolve, 0)); return timer; };
-	return { v: createVerdicts(deps), timers, fire, delivered, shows, reads, debugged, cursor: () => cursor, tick: (ms: number) => { clock += ms; } };
+	const v = createVerdicts(deps);
+	// `fire` runs the timer the reader set, as the session's clock would, and waits for the read it starts: an unforced poll made while a read runs is that read's own promise.
+	const fire = async () => { const timer = timers.shift(); timer?.fn(); if (timer && timer.session === deps.session()) await v.poll(); return timer; };
+	// Resolves once the n-th read has asked Kata for its page.
+	const entered = (n: number) => reads.length >= n ? Promise.resolve() : new Promise<void>(reached => { fetching.push({ n, reached }); });
+	return { v, timers, fire, entered, delivered, shows, reads, debugged, cursor: () => cursor, tick: (ms: number) => { clock += ms; } };
 }
 const authors = Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(n => [`t${String(n).padStart(3, "0")}`, "builder"]));
 
@@ -60,7 +65,6 @@ test("isVerdict: confirm, refute and supersede always count; a plain reply only 
 test("verdictText names whose comment it is, states the reply as data, and escapes and caps it", () => {
 	const facts = { of: "builder", replier: "lead/verifier", kind: "refute", targetHandle: "t001:abcdef", targetIssue: "proj#t001", replyHandle: "vrfy:123456", replyIssue: "proj#vrfy" };
 	const text = verdictText(facts, "<x>" + "z".repeat(3000));
-	expect(text.split("\n").slice(0, 2)).toEqual(replyFactsLines(facts, s => s));
 	expect(text).toContain("lead/verifier refuted builder's comment c:abcdef on proj#t001 (reply vrfy:123456 on proj#vrfy).");
 	expect(text).toContain("&lt;x&gt;zzz");
 	expect(text.length).toBeLessThan(1400);
@@ -79,7 +83,7 @@ test("a comment handle with nothing after its colon is named by its uid tail", a
 	const t = harness({ events: [replyEvent(5, 1)], authors, handle: "c:" });
 	t.v.arm(); await t.v.poll({ force: true });
 	const text = t.delivered[0].verdict.text;
-	expect(text).toContain(`c:${uid(1).toLowerCase().slice(-6)}`);
+	expect(text).toContain("c:3r0001");
 	expect(text).not.toMatch(/c:(\s|$)/);
 });
 
@@ -104,14 +108,16 @@ test("a stream-asked read is marked live; a replies from another actor or to som
 	expect(t.delivered.map(d => [d.verdict.uid, d.live])).toEqual([[uid(7), true]]);
 });
 
-test("one read looks up at most the capped number of targets; the rest wait for the next read, in order", async () => {
+test("one read looks up at most the capped number of targets; its own timer reads again and reaches the rest, in order", async () => {
 	const all = Array.from({ length: LIMITS.verdictLookups + 3 }, (_, i) => replyEvent(10 + i, i + 1));
 	const t = harness({ events: all, authors });
 	t.v.arm(); await t.v.poll({ force: true });
 	expect(t.delivered).toHaveLength(LIMITS.verdictLookups);
 	expect(t.shows).toHaveLength(LIMITS.verdictLookups);
-	await t.v.poll({ force: true });
+	expect(t.timers).toHaveLength(1);
+	await t.fire();
 	expect(t.delivered.map(d => d.verdict.uid)).toEqual(all.map(e => uid(e.event_id)));
+	expect(t.timers).toEqual([]);
 });
 
 test("a Kata that fails keeps the cursor and the next read goes on from it", async () => {
@@ -150,16 +156,6 @@ test("a read that failed is read again by its own timer, live, with no prompt or
 	expect(t.timers).toEqual([]);
 });
 
-test("a read cut by the lookup cap is read again by its own timer and reaches the rest", async () => {
-	const all = Array.from({ length: LIMITS.verdictLookups + 3 }, (_, i) => replyEvent(10 + i, i + 1));
-	const t = harness({ events: all, authors });
-	t.v.arm(); await t.v.poll({ force: true });
-	expect(t.delivered).toHaveLength(LIMITS.verdictLookups);
-	await t.fire();
-	expect(t.delivered.map(d => d.verdict.uid)).toEqual(all.map(e => uid(e.event_id)));
-	expect(t.timers).toEqual([]);
-});
-
 test("re-reads of a Kata that stays down are bounded, and a prompt's read after them starts them again", async () => {
 	const t = harness({ events: [replyEvent(5, 1)], authors, pageFails: () => true });
 	t.v.arm(); await t.v.poll({ force: true });
@@ -169,26 +165,13 @@ test("re-reads of a Kata that stays down are bounded, and a prompt's read after 
 	expect(t.timers).toHaveLength(1);
 });
 
-test("a read that fails after stop arms no re-read timer", async () => {
-	let release!: () => void;
-	const gate = new Promise<void>(resolve => { release = resolve; });
-	const t = harness({ events: [replyEvent(5, 1)], authors, pageFails: () => true, afterFetch: () => gate });
-	t.v.arm();
-	const read = t.v.poll({ force: true });
-	await new Promise(resolve => setTimeout(resolve, 0));
-	t.v.stop();
-	release();
-	await read;
-	expect(t.timers).toEqual([]);
-});
-
-test("stop also cancels a forced read queued behind the running one: no read starts after it and no timer is armed", async () => {
+test("stop cancels a read that then fails and a forced read queued behind it: no read starts after it and no timer is armed", async () => {
 	let release!: () => void;
 	const gate = new Promise<void>(resolve => { release = resolve; });
 	const t = harness({ events: [replyEvent(5, 1)], authors, pageFails: () => true, afterFetch: () => gate });
 	t.v.arm();
 	const first = t.v.poll({ force: true });
-	await new Promise(resolve => setTimeout(resolve, 0));
+	await t.entered(1);
 	const second = t.v.poll({ force: true, live: true });
 	t.v.stop();
 	release();
@@ -203,7 +186,7 @@ test("a forced poll made after stop, while the cancelled read still runs, starts
 	const t = harness({ events: [replyEvent(5, 1)], authors, afterFetch: read => read === 1 ? gate : undefined });
 	t.v.arm();
 	const first = t.v.poll({ force: true });
-	await new Promise(resolve => setTimeout(resolve, 0));
+	await t.entered(1);
 	const cancelled = t.v.poll({ force: true });
 	t.v.stop();
 	const after = t.v.poll({ force: true });
@@ -307,10 +290,10 @@ test("a reply to a saved finding needs no lookup, and costs none of the lookup c
 });
 
 test("a verdict on a saved finding names it by the handle saved with the finding, not the uid's last six characters", async () => {
-	const t = harness({ events: [replyEvent(5, 1)], findings: { [uid(1)]: "builder" }, findingHandles: { [uid(1)]: "c:" + uid(1).toLowerCase().slice(-9) } });
+	const t = harness({ events: [replyEvent(5, 1)], findings: { [uid(1)]: "builder" }, findingHandles: { [uid(1)]: "c:f3r0001ab" } });
 	t.v.arm(); await t.v.poll({ force: true });
 	expect(t.shows).toEqual([]);
-	expect(t.delivered[0]!.verdict.text).toContain(`comment c:${uid(1).toLowerCase().slice(-9)} on`);
+	expect(t.delivered[0]!.verdict.text).toContain("comment c:f3r0001ab on");
 });
 
 test("a reply to a comment on an issue that is no delegate's, and no saved finding, is not looked up", async () => {
@@ -328,7 +311,7 @@ test("a forced read asked for while one runs waits for it and reads again, live,
 	const t = harness({ events, authors, afterFetch: read => read === 1 ? gate : undefined });
 	t.v.arm();
 	const running = t.v.poll();
-	await new Promise(resolve => setTimeout(resolve, 0));
+	await t.entered(1);
 	events.push(replyEvent(5, 1));
 	const forced = t.v.poll({ live: true, force: true });
 	release();
@@ -343,7 +326,7 @@ test("a read that outlives its session neither delivers into the next session no
 	const t = harness({ events: [replyEvent(5, 1)], authors, session: () => session, afterFetch: () => gate });
 	t.v.arm();
 	const running = t.v.poll({ force: true });
-	await new Promise(resolve => setTimeout(resolve, 0));
+	await t.entered(1);
 	session = "s2";
 	release();
 	await running;

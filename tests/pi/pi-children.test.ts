@@ -1,10 +1,10 @@
-import { expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { daemonWhoami, eventually, fakeAgentsview, later } from "../support/kata-fixture";
 import { daemonUnavailable, siblingThrottle } from "../support/kata-errors";
-import { LIMITS } from "../../core/limits";
+import { LIMITS } from "../../plugins/pi/core/limits";
 import { launchesPi } from "../../plugins/pi/src/kata";
 import { piFixture } from "./pi-fixture";
 
@@ -17,7 +17,10 @@ async function childOf(options: any = {}) {
   return child;
 }
 // A lead with no pi-subagents installed: the registration lookup finds nothing in a scratch pi folder.
-process.env.PI_CODING_AGENT_DIR = mkdtempSync(path.join(os.tmpdir(), "pi-agent-"));
+const scratchAgentDir = mkdtempSync(path.join(os.tmpdir(), "pi-agent-"));
+let agentDirBefore: string | undefined;
+beforeAll(() => { agentDirBefore = process.env.PI_CODING_AGENT_DIR; process.env.PI_CODING_AGENT_DIR = scratchAgentDir; });
+afterAll(() => { if (agentDirBefore === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = agentDirBefore; });
 const SUBAGENT_ENV = ["KATA_HOME", "KATA_TEAMMATE", "KATA_INBOX_USER", "KATA_PI_PARENT", "KATA_TRANSCRIPT_AGENT", "KATA_TRANSCRIPT_SESSION_ID", "KATA_REF", "PI_SUBAGENT_EXTENSION_BINDINGS", "PI_SUBAGENT_RUNNER_PID", "PI_CODING_AGENT_DIR"];
 async function keepingEnv(run: () => Promise<void>) {
   const saved = Object.fromEntries(SUBAGENT_ENV.map(key => [key, process.env[key]]));

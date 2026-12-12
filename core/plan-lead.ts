@@ -2,9 +2,13 @@ import { NO_JOB, type Job } from "./kata-cli";
 import { LIMITS } from "./limits";
 import { waitAtMost, type ExecResult, type Platform } from "./platform";
 import type { KataCore, TodoResult } from "./core-api";
+import { createKataCore } from "./kata-core";
+import { recordStore } from "./delegates";
+import type { StoredDelegate } from "./delegate-record";
+import type { HostSettings } from "./settings";
+import type { ToolWording } from "./wording";
 import { hostContext } from "./host-session";
-import type { HostContext, SavedEntry } from "./host-types";
-import { archiveId } from "./settings";
+import { sessionIdOf, type HostContext, type SavedEntry } from "./host-types";
 import type { DelegateAssignment } from "./delegates";
 import type { NativePhase } from "./native-mirror";
 
@@ -42,6 +46,8 @@ export interface PlanChild {
 // the delegate spawns it reserves. `P`: what the host adds to a planner.
 export interface PlanLead<P extends object = {}> extends Planner {
 	readonly core: KataCore;
+	// The delegate records of this lead's core, by session id.
+	readonly records: ReadonlyMap<string, StoredDelegate>;
 	readonly ctx: HostContext;
 	contextOf(sessionID: string): HostContext;
 	// Settles once the core bound the session to its plan parent, or after LIMITS.planReadyMs; never rejects.
@@ -62,13 +68,24 @@ export interface PlanLead<P extends object = {}> extends Planner {
 	settle(): Promise<void>;
 }
 
-// What a host gives the shared half of its lead: the core it built, and the log of entries the core's contexts read.
+type CoreHost = Parameters<typeof createKataCore>[0];
+
+// What a host gives its lead: how to run Kata and the host's own pieces of the core, which `createPlanLead` completes with the options every plan-list host shares
+// (no auto start, the parent closing at shutdown) and the log of entries the core's contexts read.
 interface PlanLeadInit<P> {
-	core: KataCore;
 	id: string;
 	directory: string;
-	// The host's own session namespace, for the archive id of a child.
-	namespace: string;
+	settings: HostSettings;
+	// The plugin's version (the generated `version.ts` of its core folder).
+	pluginVersion: string;
+	wording: ToolWording;
+	exec: KataExec;
+	// The host's own parts of the core: where entries are appended, the transcript of a context, detached processes and the live inbox.
+	host: Pick<CoreHost, "appendEntry" | "transcript" | "detached" | "liveInbox">;
+	// true once the host's cleanup deadline has passed.
+	abandoned?(): boolean;
+	// A delegate record was stored or updated.
+	recorded?(record: StoredDelegate): void;
 	platform: Platform;
 	// The saved entries of the lead's session, read at each call.
 	entries(): readonly SavedEntry[];
@@ -76,13 +93,27 @@ interface PlanLeadInit<P> {
 	settled(): Promise<unknown>;
 	debug(error: unknown): void;
 	// What starts the session: it binds the plan before the first prompt. Default: a quiet `view` of the plan.
-	start?(ctx: HostContext, planner: Planner): Promise<unknown>;
+	start?(ctx: HostContext, planner: Planner, core: KataCore): Promise<unknown>;
 	// What the host adds to the planner of session `sessionID`.
 	planner?(sessionID: string): P;
 }
 
 export function createPlanLead<P extends object = {}>(init: PlanLeadInit<P>): PlanLead<P> & P {
-	const { core, id, directory, entries, settled, debug } = init;
+	const { id, directory, entries, settled, debug } = init;
+	const records = new Map<string, StoredDelegate>();
+	const core = createKataCore({
+		...init.host,
+		platform: init.platform,
+		exec: (file, args, { ctx: _ctx, ...options }) => init.exec(file, args, options),
+		delegateStore: recordStore(() => records, ctx => records.get(sessionIdOf(ctx) ?? ""), record => { records.set(record.id, record); init.recorded?.(record); }),
+	}, {
+		settings: init.settings,
+		pluginVersion: init.pluginVersion,
+		autoStart: false,
+		closeParent: "shutdown",
+		abandoned: init.abandoned,
+		wording: init.wording,
+	});
 	const contextOf = (sessionID: string): HostContext => hostContext({ cwd: directory, id: sessionID, entries, delegate: sessionID === id ? undefined : sessionID });
 	const unstarted = new Map<string, Set<string>>();
 	const plannerOf = (of: KataCore, sessionID: string): Planner & P => {
@@ -100,19 +131,20 @@ export function createPlanLead<P extends object = {}>(init: PlanLeadInit<P>): Pl
 	};
 	const ctx = contextOf(id);
 	const planner = plannerOf(core, id);
-	const bound = (init.start?.(ctx, planner) ?? planner.todo("view", {}, NO_JOB, true)).then(() => undefined, debug);
+	const bound = (init.start?.(ctx, planner, core) ?? planner.todo("view", {}, NO_JOB, true)).then(() => undefined, debug);
 	return {
 		...planner,
 		core,
+		records,
 		ctx,
 		bound,
 		contextOf,
 		ready: () => waitAtMost(bound, LIMITS.planReadyMs, debug, init.platform).then(() => undefined),
 		child: sessionID => ({ teammate: core.delegates.teammateOf(sessionID, id), tracked: core.delegates.agent(sessionID) !== undefined, assignment: core.delegates.assignment(contextOf(sessionID)) }),
 		delegatePlan: sessionID => plannerOf(core.delegate(sessionID), sessionID),
-		reserve: (call, text) => core.todo.batch(ctx, job => core.delegates.reserve([text], call, job)),
+		reserve: (call, text) => core.todo.batch(ctx, job => core.delegates.reserve([text], call, undefined, job)),
 		release: call => core.delegates.release(call),
-		began: (sessionID, spawn) => core.delegates.start({ id: sessionID, sessionId: sessionID, archiveId: archiveId(init.namespace, sessionID), leadSessionId: id, ...spawn, untracked: spawn.untracked ?? false }, NO_JOB),
+		began: (sessionID, spawn) => core.delegates.start({ id: sessionID, sessionId: sessionID, leadSessionId: id, ...spawn, untracked: spawn.untracked ?? false }, NO_JOB),
 		async settle() {
 			core.delegates.releaseAll();
 			await bound;

@@ -128,8 +128,8 @@ async function run() {
       } catch { text = ""; }
       // Each hook is its own process: the spawns still waiting for their children are put back in force, so this one is refused an item one of them holds. The child binds under its exact path,
       // the one key of the call; a spawn Codex rejected leaves a call replaced by the next of its path and dropped after a minute.
-      await root.delegates.replay(NO_JOB);
-      const refusal = await root.delegates.reserve([text], agentPath, NO_JOB);
+      await root.delegates.replay();
+      const refusal = await root.delegates.reserve([text], agentPath);
       if (refusal) deny(refusal);
     });
     return;
@@ -143,7 +143,7 @@ async function run() {
       if (agentPath) root.delegates.release(agentPath);
       if (!root.delegates.agent(agentId)) {
         // The spawn's reservation ended with the process that made it: the start decides from the call's text.
-        await root.delegates.start({ id: agentId, sessionId: agentId, leadSessionId: rootId, text: text ?? "", itemPhase: SPAWN_PHASE, untracked: text === undefined }, NO_JOB);
+        await root.delegates.start({ id: agentId, sessionId: agentId, leadSessionId: rootId, text: text ?? "", itemPhase: SPAWN_PHASE, untracked: text === undefined });
       }
       // A subagent's thread starts here: it holds nothing yet.
       const prompt = await promptContext(core, ctx, root.session.ledger);
@@ -158,7 +158,7 @@ async function run() {
     if (!agentId) return;
     await withCore(event, async (_core, _ctx, _state, _save, root) => {
       const report = String(event.last_assistant_message || "").trim();
-      await root.delegates.exit(agentId, { outcome: "ended", report }, NO_JOB);
+      await root.delegates.exit(agentId, { outcome: "ended", report });
     });
     return;
   }
@@ -205,7 +205,7 @@ async function run() {
 
   if (name === "PreToolUse" && (tool === "Bash" || tool === "apply_patch")) {
     await withCore(event, async (core, ctx, _state, _save, root) => {
-      if (agentId) await root.delegates.used(agentId, NO_JOB);
+      if (agentId) await root.delegates.used(agentId);
       const command = typeof inputOf.command === "string" ? inputOf.command : undefined;
       // `apply_patch` carries its patch in `command`.
       const patches = tool === "apply_patch" ? [inputOf.command, inputOf.patchText, inputOf.patch, inputOf.input].filter((patch): patch is string => typeof patch === "string").map(patch => ({ patch })) : [];
@@ -224,7 +224,7 @@ async function run() {
   // Kata's MCP tools, under whatever server name Codex gives them: `mcp__<server>__kata_<verb>`.
   if (name === "PreToolUse" && mcpVerb(tool)) {
     await withCore(event, async (_core, ctx, _state, _save, root) => {
-      if (agentId) await root.delegates.used(agentId, NO_JOB);
+      if (agentId) await root.delegates.used(agentId);
       if (!agentId) return;
       // A delegate's create, comment and notify go under its own teammate; the lead's calls are left as they are.
       const routed = root.mcp.route(ctx, tool, inputOf, { delegate: agentId, lead: rootId });

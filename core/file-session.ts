@@ -10,6 +10,7 @@ import type { StoredDelegate } from "./delegate-record";
 import { entryLog, hostContext, type EntryLog } from "./host-session";
 import type { HostContext, SavedEntry } from "./host-types";
 import { execKata, nodePlatform, processAlive } from "./node-host";
+import { LIMITS } from "./limits";
 import { debugTo, type Platform } from "./platform";
 import type { HostSettings } from "./settings";
 import type { SavedLedger } from "./session-ledger";
@@ -17,13 +18,11 @@ import type { SavedLedger } from "./session-ledger";
 // Installed plugin hooks receive PLUGIN_DATA; otherwise the user's state folder holds `folder`.
 export const dataRoot = (folder: string, env: Record<string, string | undefined> = process.env): string =>
 	env.PLUGIN_DATA || path.join(env.XDG_STATE_HOME || path.join(env.HOME || ".", ".local", "state"), folder);
-export const safeId = (id: string): string => id.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 160) || "unknown";
+const safeId = (id: string): string => id.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 160) || "unknown";
 
 // How long a session's file is kept after its last event; the hosts that run a process per event prune what is older.
 export const SESSION_KEEP_DAYS = 30;
 
-// A hook plus its settling never runs longer than this, so a lock older than it belongs to a process that is gone (a reused process id, or one this user may not signal).
-export const LOCK_MAX_AGE_MS = 30_000;
 const CONTENDED = new Set(["ENOTEMPTY", "EEXIST", ...(process.platform === "win32" ? ["EPERM", "EACCES"] : [])]);
 const unique = () => `${process.pid}-${Math.random().toString(36).slice(2)}`;
 const sleep = (ms: number) => { const { promise, resolve } = Promise.withResolvers<void>(); setTimeout(resolve, Math.max(1, ms)); return promise; };
@@ -40,8 +39,8 @@ async function judge(lock: string): Promise<string | undefined> {
 	const [pidText, startedText] = owner.split(":");
 	const started = Number(startedText), age = Date.now() - (Number.isFinite(started) && started > 0 ? started : info.mtimeMs);
 	// A lock made by this code always holds its owner; one without vanished while it was read or was torn: only its age says.
-	if (!owner) return age > LOCK_MAX_AGE_MS ? owner : undefined;
-	return !processAlive(Number(pidText)) || age > LOCK_MAX_AGE_MS ? owner : undefined;
+	if (!owner) return age > LIMITS.fileLockMaxAgeMs ? owner : undefined;
+	return !processAlive(Number(pidText)) || age > LIMITS.fileLockMaxAgeMs ? owner : undefined;
 }
 
 // Removes a lock judged gone by renaming it away first, so a second reaper finds nothing to delete. A lock another holder took meanwhile is put back, and one whose place
@@ -238,7 +237,7 @@ export function fileStore(dir: string): FileStore {
 // a `repeat` notice (a reminder) is news each time, so only one still waiting counts as the same.
 const MAX_OWED = 10;
 export type Owed = { message: string; level?: string; at: number; delivered?: boolean };
-export interface OwedQueue {
+interface OwedQueue {
 	owe(message: string, level?: string, repeat?: boolean): void;
 	// The undelivered messages, and the mark that they went with the answer; `lines` marks each on its own, for an answer that may leave some out.
 	due(): { messages: string[]; mark: () => void; lines: { text: string; mark: () => void }[] };
@@ -264,7 +263,7 @@ export function createOwed(saved: readonly Owed[] | undefined, now: () => number
 export type FileState = { entries: SavedEntry[]; delegates: StoredDelegate[]; ledger?: SavedLedger; owed?: Owed[]; pending?: PendingSpawn[] };
 
 type CoreArgs = Parameters<typeof createKataCore>;
-export type FileCoreInit = {
+type FileCoreInit = {
 	state: FileState;
 	// Writes the log's entries (the core's snapshot among them) when the core appends one.
 	save(entries: SavedEntry[]): Promise<unknown>;

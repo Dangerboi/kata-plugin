@@ -1,10 +1,10 @@
 // Generated from core/pi-child.ts; edit there.
-import { archiveId } from "./settings";
 import { teammateFor, TEAMMATE } from "./delegates";
 import { Refusal, type Reservation } from "./spawn-match";
 import { type Refused } from "./delegate-record";
 import { sessionIdOf, type HostContext } from "./host-types";
 import { isUnusable, NO_JOB } from "./kata-cli";
+import { archiveId } from "./settings";
 import type { ChildLead, KataCore } from "./core-api";
 import { slug, type Binding } from "./model";
 

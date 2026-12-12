@@ -1,6 +1,5 @@
 import { spawnText } from "../core/delegates";
 import { type DelegateOutcome } from "../core/delegate-record";
-import { NO_JOB } from "../core/kata-cli";
 import { PROMPT_TAGS } from "../core/wording";
 import { lastText, textOf } from "../core/model";
 import type { Lead } from "./lead";
@@ -78,7 +77,7 @@ export function install(seam: Seam): void {
 		const role = await seam.roleOf(event.sessionID);
 		if (role.kind === "delegate") {
 			// A delegate's tool call: it did something, so its assignment is no longer rolled back at exit.
-			if (role.tracked) await role.lead.core.delegates.used(event.sessionID, NO_JOB);
+			if (role.tracked) await role.lead.core.delegates.used(event.sessionID);
 			return;
 		}
 		if (role.kind !== "lead" || event.tool !== "subagent") return;
@@ -129,7 +128,7 @@ export function install(seam: Seam): void {
 		if (call?.background) drop(lead, call);
 		if (!role.tracked && !begins) return;
 		// A later prompt retries an assignment that failed; the first one already waited for the binding.
-		const after = call ? undefined : lead.core.delegates.retryAssignment(event.sessionID, NO_JOB, { wake: false });
+		const after = call ? undefined : lead.core.delegates.retryAssignment(event.sessionID, { wake: false });
 		const { sections } = await lead.core.delegate(event.sessionID).session.beforePrompt(lead.contextOf(event.sessionID), { contract: false, inbox: false, after });
 		if (sections.assignment) event.system.push({ type: "text", text: sections.assignment });
 	});

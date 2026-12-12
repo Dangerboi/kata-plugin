@@ -1,29 +1,31 @@
 import { beforeEach, expect } from "bun:test";
 import { createKataCore } from "../../core/kata-core";
-import { finishedEntry, savedDelegates as savedOf, snapshotEntry } from "../../core/saved-state";
+import { encodeFinished, finishedEntry, savedDelegates as savedOf, snapshotEntry } from "../../core/saved-state";
 import { NO_JOB } from "../../core/kata-cli";
+import { delegateKeys, sessionParentKeys } from "../../core/model";
 import { nodePlatform } from "../../core/node-host";
 import { type DelegateEvent } from "../../core/delegates";
 import { FINAL } from "../../core/delegate-record";
 import { type ToolWording } from "../../core/wording";
 import { createWorkflowRuns } from "../../core/workflow-runs";
-import { EVIDENCE, fakeAgentsview, MESSAGE, memoryDelegateStore, planParent, realKata, unique } from "../support/kata-fixture";
+import { EVIDENCE, fakeAgentsview, hostTimers, labelNames, MESSAGE, memoryDelegateStore, planParent, realKata, unique } from "../support/kata-fixture";
 import { daemonUnavailable, siblingThrottle } from "../support/kata-errors";
 import { testSettings } from "../support/core-settings";
+
+const PROJECT = "delegates-test";
+// The keys of the host these delegates run as (omp): the metadata a delegate's issue carries and the one its session parent is found by.
+const DELEGATE = delegateKeys("omp"), SESSION_PARENT = sessionParentKeys("omp");
 
 /**
  * The delegate lifecycle through the core's delegate events, against real Kata in a throwaway store.
  * Call it once at the top of a test file; it registers that file's hooks, so every file gets its own store.
  */
-const PROJECT = "delegates-test";
-
 export function delegatesFixture() {
   const LEAD = "lead-mate";
-  const { binary, env, cwd, run, kata, show, reopenings, issue, sweptClaim, deleteIssue, commentsOf, sessionParents, closesOf } = realKata({ prefix: "delegates", author: "lead-actor", project: PROJECT, process: { KATA_TEAMMATE: LEAD, KATA_AGENTSVIEW_LABELS: "on" } });
+  const { binary, env, cwd, home, run, kata, show, reopenings, issue, sweptClaim, deleteIssue, commentsOf, sessionParents, closesOf, taskOf, qref, childRef, ticketRef } = realKata({ prefix: "delegates", author: "lead-actor", project: PROJECT, process: { KATA_TEAMMATE: LEAD, KATA_AGENTSVIEW_LABELS: "on" } });
   const agentsview = fakeAgentsview();
-  const labels = (view: any) => (view.labels ?? []).map((l: any) => l.label);
   // Faults a test sets for its own duration: `failing`, `throttled` and `unreachable` pick the Kata calls to refuse, `holding` pauses one, `rewrite` changes the answer of a call that went through, and `skew` moves the core's clock ahead (Kata keeps the real one).
-  const fault: { failing?: (args: string[]) => boolean, throttled?: (args: string[]) => boolean, unreachable?: (args: string[]) => boolean, holding?: (args: string[], opts: any) => Promise<unknown>, refuse?: (args: string[]) => { code: number, stdout: string, stderr: string } | undefined, rewrite?: (args: string[], out: any) => any, skew?: number } = {};
+  const fault: { failing?: (args: string[]) => boolean, throttled?: (args: string[]) => boolean, unreachable?: (args: string[]) => boolean, holding?: (args: string[], opts: any) => Promise<unknown>, refuse?: (args: string[]) => { code: number, stdout: string, stderr: string } | undefined | Promise<{ code: number, stdout: string, stderr: string } | undefined>, rewrite?: (args: string[], out: any) => any, skew?: number } = {};
 
   // A lead session and its delegates: each is an agent with its own core, as in omp, sharing the one delegate store.
   // `from` resumes a past session (same id and entries, no records in memory) or, with `fork`, forks it (new id, parentSession in the header).
@@ -37,16 +39,15 @@ export function delegatesFixture() {
       platform: nodePlatform,
       contextTimers: ctx => ctx.setTimeout ? { setTimer: ctx.setTimeout, clearTimer: ctx.clearTimer } : undefined,
       appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
-      exec: async (file, args, opts) => { if (agentsview.claims(file)) return agentsview.run(args, opts); await fault.holding?.(args, opts); if (fault.throttled?.(args)) return siblingThrottle(); const refused = fault.refuse?.(args); if (refused) return refused; if (fault.unreachable?.(args)) return daemonUnavailable(); return fault.failing?.(args) ? { code: 1, stdout: "", stderr: "delegation service permission denied" } : fault.rewrite ? (fault.rewrite(args, await run(args, opts.cwd, undefined, undefined, opts.input)) ) : run(args, opts.cwd, undefined, undefined, opts.input); },
+      exec: async (file, args, opts) => { if (agentsview.claims(file)) return agentsview.run(args, opts); await fault.holding?.(args, opts); if (fault.throttled?.(args)) return siblingThrottle(); const refused = await fault.refuse?.(args); if (refused) return refused; if (fault.unreachable?.(args)) return daemonUnavailable(); return fault.failing?.(args) ? { code: 1, stdout: "", stderr: "delegation service permission denied" } : fault.rewrite ? (fault.rewrite(args, await run(args, opts.cwd, undefined, undefined, opts.input)) ) : run(args, opts.cwd, undefined, undefined, opts.input); },
       isMain: ctx => ctx.agent?.kind === "main",
       delegateStore: store,
-    }, { // No derived session inbox: these tests drive delegates, and a derived address adds its own reads to every session start.
-      settings: testSettings(binary, { KATA_OMP_SESSION_INBOX: "off" }), wording, delegateHost: { observes: true }, workflow: made, clock: () => Date.now() + (fault.skew ?? 0) }); };
+    }, {
+      settings: testSettings(binary), wording, delegateHost: { observes: true }, workflow: made, clock: () => Date.now() + (fault.skew ?? 0) }); };
     const core = agent(), workflow = workflows[0]!;
-    // omp's ctx timer: the settlement's retries are armed here and fired by the test.
-    const timers: (() => void)[] = [];
-    const ctx = { cwd, agent: { kind: "main", id: "lead" }, sessionManager: { getSessionId: () => id, getBranch: () => entries, getHeader: () => header },
-      setTimeout: (fire: () => void) => timers.push(fire), clearTimer: () => {} };
+    const ctx = { cwd, agent: { kind: "main", id: "lead" }, sessionManager: { getSessionId: () => id, getBranch: () => entries, getHeader: () => header } };
+    // omp's ctx timer: the settlement's retries are armed here and none fires; a cleared one is gone.
+    hostTimers(ctx);
     const plan = async (items: string[]) => {
       const result = await core.todo.apply(ctx, "init", { items }, NO_JOB);
       if (result.failed) throw new Error(result.text);
@@ -74,31 +75,28 @@ export function delegatesFixture() {
       await core.delegates.apply({ type: "reported", id: name, text: report }, NO_JOB);
       await core.delegates.apply({ type: "exited", id: name, outcome: "completed" }, NO_JOB);
     };
-    return { core, workflow, ctx, id, entries, store, plan, view, delegate, started, delegated, scout, timers, delegates: core.delegates };
+    return { core, workflow, ctx, id, entries, store, plan, view, delegate, started, delegated, scout, delegates: core.delegates };
   }
 
   beforeEach(() => { agentsview.runs.length = 0; agentsview.behavior = "ok"; fault.failing = fault.throttled = fault.unreachable = fault.holding = fault.refuse = fault.rewrite = fault.skew = undefined; });
 
-  const taskOf = async (parent: string, title: string) => (await show(parent)).children.find((c: any) => c.title === title);
-  const qref = (issue: { short_id: string }) => `${PROJECT}#${issue.short_id}`;
-  const refOf = async (parent: string, title: string) => qref(await taskOf(parent, title));
-  const ticketRef = async (title: string) => `${PROJECT}#${await issue(title)}`;
   // The same session resumed on `options.entries` (default: what `a` saved), or forked from it: a lead holding no records in memory.
-  async function resume(a: ReturnType<typeof lead>, options: { entries?: any[]; fork?: boolean } = {}) {
+  // `live` names the delegates whose runs are still going: their records come back unexited instead of settling as lost.
+  async function resume(a: ReturnType<typeof lead>, options: { entries?: any[]; fork?: boolean; live?: string[] } = {}) {
     const b = lead({ entries: options.entries ?? a.entries, id: a.id, fork: options.fork });
-    await b.core.session.start(b.ctx);
+    await b.core.session.start(b.ctx, options.live ? { live: new Set(options.live) } : undefined);
     return b;
   }
   const closeByDelegate = (ref: string, teammate: string) => kata(["close", ref, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--teammate", teammate, "--json"]);
   // Another session's delegate holds the issue: its teammate and markers, as an assignment writes them.
   async function heldByAnotherDelegate(ref: string, name: string, extra: [string, string][] = []) {
-    for (const [key, value] of [["teammate", `mate-${name}`], ["omp.subagent_id", name], ["omp.status", "running"], ...extra]) await kata(["meta", "set", ref, key, value, "--json"]);
+    for (const [key, value] of [["teammate", `mate-${name}`], [DELEGATE.subagent, name], [DELEGATE.status, "running"], ...extra]) await kata(["meta", "set", ref, key, value, "--json"]);
   }
   // A rolled-back assignment leaves the issue as it was before it: no hand back, same owner, the delegate's keys gone.
   const expectRolledBack = (view: any, before: any) => {
-    expect(labels(view)).not.toContain("needs-review");
+    expect(labelNames(view)).not.toContain("needs-review");
     expect(view.issue.owner).toBe(before.issue.owner);
-    for (const key of ["omp.subagent_id", "omp.session_id", "omp.status", "omp.parent_agent_id", "omp.delegate_session_id"]) expect(view.issue.metadata[key]).toBeUndefined();
+    for (const key of [DELEGATE.subagent, SESSION_PARENT.session, DELEGATE.status, DELEGATE.parentAgent, DELEGATE.archive]) expect(view.issue.metadata[key]).toBeUndefined();
     for (const key of ["teammate", "work.attention", "todo.status"]) expect(view.issue.metadata[key]).toEqual(before.issue.metadata[key]);
   };
 
@@ -115,15 +113,15 @@ export function delegatesFixture() {
     const snapshot = latestSnapshot(entries), record = structuredClone(savedDelegates(entries)[0]);
     change(record);
     const saved = FINAL.has(record.state)
-      ? { type: "custom", customType: finishedEntry("omp", record.id), data: { version: 1, sessionId: snapshot.sessionId, id: record.id, record } }
+      ? { type: "custom", customType: finishedEntry("omp", record.id), data: encodeFinished(snapshot.sessionId, record.id, record) }
       : { type: "custom", customType: snapshotEntry("omp"), data: { ...structuredClone(snapshot), delegates: [record, ...(snapshot.delegates ?? []).filter((d: any) => d.id !== record.id)] } };
     return [...structuredClone(entries), saved];
   };
   const reportsOf = async (ref: string): Promise<{ body: string; teammate?: string; handle?: string }[]> => ((await show(ref)).comments ?? []).filter((c: { body: string }) => c.body.startsWith("Report from subagent"));
 
   return {
-    binary, env, cwd, run, kata, show, reopenings, issue, sweptClaim, deleteIssue, commentsOf, sessionParents, closesOf, labels, fault, agentsview, lead, LEAD,
-    taskOf, PROJECT, qref, refOf, ticketRef, resume, closeByDelegate, heldByAnotherDelegate, expectRolledBack,
+    binary, env, cwd, home, run, kata, show, reopenings, issue, sweptClaim, deleteIssue, commentsOf, sessionParents, closesOf, labels: labelNames, fault, agentsview, lead, LEAD,
+    taskOf, PROJECT, qref, childRef, ticketRef, resume, closeByDelegate, heldByAnotherDelegate, expectRolledBack,
     latestSnapshot, savedDelegates, requestsFor, withSnapshot, reportsOf,
   };
 }

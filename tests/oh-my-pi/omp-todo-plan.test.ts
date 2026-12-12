@@ -2,14 +2,16 @@ import { expect, test } from "bun:test";
 import { v2Fixture } from "./v2-fixture";
 import { daemonUnavailable } from "../support/kata-errors";
 import { LIMITS } from "../../plugins/oh-my-pi/core/limits";
-import { shortened, withBound } from "../support/kata-fixture";
+import { finishes, shortened, withBound } from "../support/kata-fixture";
 import type { TodoPhase } from "./omp-native-todo";
 
 // The lead's omp `todo` result carries the plan section once its own list is applied in Kata, and the next prompt then skips the plan.
 const { host } = v2Fixture();
 type Host = ReturnType<typeof host>;
 type Status = TodoPhase["tasks"][number]["status"];
-const quick = (body: () => Promise<void>) => shortened(LIMITS, "todoApplyMs", 4000, body);
+const quick = (body: () => Promise<void>, ms = 1500) => shortened(LIMITS, "todoApplyMs", ms, body);
+// Far below the shipped bound: a call that waited for a replace would still be waiting.
+const promptly = (call: Promise<unknown>) => finishes(call, 2000);
 
 const READS = 3;
 const PLAN = "Current plan (refs in parentheses)";
@@ -17,7 +19,7 @@ const prompt = (app: Host) => app.event("before_agent_start", { systemPrompt: ["
 const textOf = (result: { content: { text: string }[] }) => result.content.map(c => c.text).join("\n");
 // A list change the model's own result did not carry (the user's /todo): the plan the model last read is behind.
 const outside = (app: Host, items: [string, Status][]) => app.edit([{ name: "Tasks", tasks: items.map(([content, status]) => ({ content, status })) }]);
-// A real delay on purpose: the result must already be waiting on the held replace when it is released, and the wait runs on the platform's timers.
+// A real delay on purpose: the stall window runs on the platform's timers.
 const sleep = (ms: number) => Bun.sleep(ms);
 
 test("a todo result carries the plan once its list is applied, and the next prompt sends none", async () => {
@@ -62,12 +64,10 @@ test("a result whose replace arrives after the result began waits for it and sti
   const app = host(); await app.event("session_start"); await app.contractReady;
   await app.init(["Plan one", "Plan two"]);
   const release = app.holdReplace();
-  const began = performance.now();
   const call = app.call({ op: "start", task: "Plan two" });
-  await sleep(300);
+  expect(await finishes(call, 300)).toBe(false);
   release();
   const result = await call;
-  expect(performance.now() - began).toBeLessThan(LIMITS.todoApplyMs / 2);
   expect(textOf(result)).toContain(PLAN);
   await app.settled();
   expect((await prompt(app))?.message).toBeUndefined();
@@ -78,16 +78,14 @@ test("a replace held past the bound leaves the result without the plan and the n
   const app = host(); await app.event("session_start"); await app.contractReady;
   await app.init(["Plan one", "Plan two"]);
   const release = app.holdReplace();
-  const began = performance.now();
-  const held = await app.call({ op: "start", task: "Plan two" });
-  const took = performance.now() - began;
-  expect(took).toBeGreaterThanOrEqual(LIMITS.todoApplyMs - 500);
-  expect(took).toBeLessThan(LIMITS.todoApplyMs + 4000);
+  const heldCall = app.call({ op: "start", task: "Plan two" });
+  expect(await finishes(heldCall, 400)).toBe(false);
+  const held = await heldCall;
   expect(textOf(held)).not.toContain(PLAN);
   // The stall rule: the wait that ran out spares the next result its own.
-  const again = performance.now();
-  const next = await app.done("Plan two");
-  expect(performance.now() - again).toBeLessThan(LIMITS.todoApplyMs / 2);
+  const nextCall = app.done("Plan two");
+  expect(await finishes(nextCall, LIMITS.todoApplyMs / 2)).toBe(true);
+  const next = await nextCall;
   expect(textOf(next)).not.toContain(PLAN);
   release(); await app.settled();
   expect((await prompt(app)).message.content).toContain("Current plan");
@@ -137,10 +135,9 @@ test("a result does not wait for the plan while Kata is down, and carries none",
   await app.init(["Plan one", "Plan two"]);
   away = true;
   await app.call({ op: "start", task: "Plan one" });
-  const began = performance.now();
-  const result = await app.call({ op: "start", task: "Plan two" });
-  expect(performance.now() - began).toBeLessThan(LIMITS.todoApplyMs / 2);
-  expect(textOf(result)).not.toContain(PLAN);
+  const call = app.call({ op: "start", task: "Plan two" });
+  expect(await promptly(call)).toBe(true);
+  expect(textOf(await call)).not.toContain(PLAN);
   away = false;
   await app.event("session_shutdown");
 });
@@ -172,23 +169,23 @@ test("a stall ends on its own: results inside the window do not renew it", quick
   expect(textOf(after)).toContain(PLAN);
   expect(textOf(after)).toContain("Plan four");
   await app.event("session_shutdown");
-}), 40_000);
+}, 600), 40_000);
 
 test("a call that leaves the list unchanged (omp sends no replace) returns at once, with the plan only when the model has not read its text", async () => {
   const app = host(); await app.event("session_start"); await app.contractReady;
   await app.init(["Plan one", "Plan two"]);
   expect(textOf(await app.call({ op: "start", task: "Plan two" }))).toContain(PLAN);
-  const began = performance.now();
-  const same = await app.call({ op: "start", task: "Plan two" });
-  expect(performance.now() - began).toBeLessThan(LIMITS.todoApplyMs / 4);
+  const sameCall = app.call({ op: "start", task: "Plan two" });
+  expect(await promptly(sameCall)).toBe(true);
+  const same = await sameCall;
   // The model read this plan in the result before: no section, and the next prompt sends none either.
   expect(textOf(same)).not.toContain(PLAN);
   expect((await prompt(app))?.message).toBeUndefined();
   // The user's /todo changed the plan behind the model's back; the next call leaves that list as it is, and its result brings the plan up to date.
   await outside(app, [["Plan one", "pending"], ["Plan two", "in_progress"], ["Plan extra", "pending"]]);
-  const again = performance.now();
-  const brought = await app.call({ op: "start", task: "Plan two" });
-  expect(performance.now() - again).toBeLessThan(LIMITS.todoApplyMs / 4);
+  const broughtCall = app.call({ op: "start", task: "Plan two" });
+  expect(await promptly(broughtCall)).toBe(true);
+  const brought = await broughtCall;
   expect(textOf(brought)).toContain("Plan extra");
   expect((await prompt(app))?.message).toBeUndefined();
   await app.event("session_shutdown");
@@ -199,12 +196,10 @@ test("calls in one assistant message each carry the plan once their list is appl
   await app.init(["Plan one", "Plan two", "Plan three"]);
   await app.settled();
   const release = app.holdReplace();
-  const began = performance.now();
   const run = app.batch([{ op: "start", task: "Plan two" }, { op: "append", items: ["Plan four"] }, { op: "start", task: "Plan three" }]);
-  await sleep(300);
+  expect(await finishes(run, 300)).toBe(false);
   release();
   const results = await run;
-  expect(performance.now() - began).toBeLessThan(LIMITS.todoApplyMs / 2);
   for (const result of results) expect(textOf(result)).toContain(PLAN);
   expect(textOf(results[2]!)).toContain("Plan four");
   await app.settled();
@@ -266,9 +261,9 @@ test("a list applied by the apply catch-up covers an unchanged call at once, tho
   await app.settled();
   const release = app.holdReplace();
   await outside(app, [["Plan one", "pending"], ["Plan two", "in_progress"], ["Plan extra", "pending"]]);
-  const began = performance.now();
-  const result = await app.call({ op: "start", task: "Plan two" });
-  expect(performance.now() - began).toBeLessThan(LIMITS.todoApplyMs / 2);
+  const call = app.call({ op: "start", task: "Plan two" });
+  expect(await promptly(call)).toBe(true);
+  const result = await call;
   expect(textOf(result)).toContain("Plan extra");
   release(); await app.settled();
   await app.event("session_shutdown");
@@ -279,9 +274,9 @@ test("a drop's own mirror covers its list, so the result carries the plan though
   await app.init(["Plan one", "Plan two"]);
   await app.settled();
   const release = app.holdReplace();
-  const began = performance.now();
-  const dropped = textOf(await app.call({ op: "drop", task: "Plan two" }));
-  expect(performance.now() - began).toBeLessThan(LIMITS.todoApplyMs / 2);
+  const dropCall = app.call({ op: "drop", task: "Plan two" });
+  expect(await promptly(dropCall)).toBe(true);
+  const dropped = textOf(await dropCall);
   expect(dropped).toContain("Kata: closed");
   expect(dropped).toContain(PLAN);
   release(); await app.settled();

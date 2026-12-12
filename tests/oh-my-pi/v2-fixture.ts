@@ -1,8 +1,8 @@
 import { mkdirSync } from "node:fs";
 import path from "node:path";
-import { EVIDENCE, MESSAGE, realKata, unique } from "../support/kata-fixture";
+import { EVIDENCE, hostTimers as armTimers, MESSAGE, realKata, unique } from "../support/kata-fixture";
 import { daemonUnavailable, siblingThrottle } from "../support/kata-errors";
-import { clearTranscriptEnv, ompHost, V2_PROJECT } from "./omp-host";
+import { clearTranscriptEnv, ompHost, V2_PROJECT, type OmpHostOptions } from "./omp-host";
 
 /**
  * The omp adapter against a real Kata: a scratch workspace, its own store and daemon, and a fake omp host per call.
@@ -14,13 +14,14 @@ export function v2Fixture() {
   const outside = path.join(scratch, "outside");
   mkdirSync(outside);
   const issue = (title = "Explicit parent", options: Parameters<typeof store.issue>[1] = {}) => store.issue(`${title} ${unique()}`, options);
-  function host(options: any = {}) {
-    const sid = options.sid === null ? undefined : options.sid || `v2-${unique()}`;
+  /** `ompHost`'s options, all of them, typed: `run` and `cwd` default to this store (a `sid` of `null`: no session id). `transcript` keeps the exported transcript pair after an event, for tests that need it. */
+  type HostOptions = Partial<Omit<OmpHostOptions, "sid">> & { sid?: string | null; transcript?: boolean };
+  function host({ sid: given, transcript, afterEvent, ...options }: HostOptions = {}) {
+    const sid = given === null ? undefined : given || `v2-${unique()}`;
     const app = ompHost({
-      run: (args, opts) => run(args, opts.cwd, opts.timeout, opts.env, opts.input), cwd: options.cwd || cwd, sid, agent: options.agent, entries: options.entries,
-      execKata: options.execKata, sessionFile: options.sessionFile || `${scratch}/${sid}.jsonl`, header: options.header, snapshot: options.snapshot, before: options.before, ompVersion: options.ompVersion, noTranscriptPresenters: options.noTranscriptPresenters, sendMessage: options.sendMessage,
-      // Keep the exported transcript pair only for tests that need it after an event.
-      afterEvent: () => { if (!options.transcript) clearTranscriptEnv(); },
+      run: (args, opts) => run(args, opts.cwd, opts.timeout, opts.env, opts.input), cwd, sessionFile: `${scratch}/${sid}.jsonl`,
+      ...options, sid,
+      afterEvent: () => { if (!transcript) clearTranscriptEnv(); afterEvent?.(); },
     });
     // Not a spread copy: `sid` is a getter that follows `switchSession`.
     const init = app.init;
@@ -28,12 +29,7 @@ export function v2Fixture() {
   }
 
   // Like omp: the host owns retry timers, and sweeps whatever is pending on shutdown. Returns the timers `app` has armed.
-  function hostTimers(app: ReturnType<typeof host>) {
-    const timers = new Set<{ run: () => void }>();
-    app.ctx.setTimeout = (callback: () => void) => { const timer = { run: callback }; timers.add(timer); return timer; };
-    app.ctx.clearTimer = (timer: any) => { timers.delete(timer); };
-    return timers;
-  }
+  const hostTimers = (app: ReturnType<typeof host>) => armTimers(app.ctx);
   function throttledClose() {
     let throttled = true, reached!: () => void;
     const closing = new Promise<void>(resolve => reached = resolve);

@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { HERMES_VERSION } from "./hermes-version";
 import { cleanEnv, runToEnd } from "./smoke-lib";
+import { MODEL } from "./smoke-provider";
 
 const TARBALL = `https://codeload.github.com/NousResearch/hermes-agent/tar.gz/v${HERMES_VERSION}`;
 // Hermes wants Python >=3.11,<3.15; its uv.lock covers 3.14 only.
@@ -38,7 +39,7 @@ export function installHermes(dir = path.join(os.tmpdir(), `kata-hermes-${HERMES
 export function hermesHome(dir: string, { providerUrl, plugins, acceptHooks = false, extra = {} }: { providerUrl: string; plugins: string[]; acceptHooks?: boolean; extra?: Record<string, unknown> }): string {
 	mkdirSync(dir, { recursive: true });
 	const config = {
-		model: { provider: "custom", base_url: providerUrl, default: "kata-smoke", api_key: "smoke", api_mode: "chat_completions" },
+		model: { provider: "custom", base_url: providerUrl, default: MODEL, api_key: "smoke", api_mode: "chat_completions" },
 		plugins: { enabled: plugins },
 		hooks_auto_accept: acceptHooks,
 		...extra,

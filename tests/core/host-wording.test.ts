@@ -1,0 +1,38 @@
+import { expect, test } from "bun:test";
+import { webUrl } from "../../core/model";
+import { reminderText, TODO_ADVICE, TODO_WORDING, NATIVE_WORDING, type ToolWording } from "../../core/wording";
+import { WORDING as antigravity } from "../../plugins/antigravity/src/host-wording";
+import { WORDING as codex } from "../../plugins/codex/src/host-wording";
+import { WORDING as dsh } from "../../plugins/dsh/src/host-wording";
+import { WORDING as hermes } from "../../plugins/hermes/src/host-wording";
+import { WORDING as opencode } from "../../plugins/opencode/src/host-wording";
+
+// The core's refusals, notices and reminder name each host's own next step through its wording table; a host with a list of its own never says `todo drop`.
+const HOSTS: [string, ToolWording][] = [["antigravity", antigravity], ["codex", codex], ["dsh", dsh], ["hermes", hermes], ["opencode", opencode]];
+const TODO_OPS = /\btodo (?:done|drop|rm|append|init|start)\b|\/todo\b|\bblock (?:with|the|them)\b|drop with a reason|call init again/i;
+
+test("a host with a list of its own is never told to call the todo tool's ops, in any advice line or reminder", () => {
+  for (const [name, wording] of HOSTS) {
+    for (const [field, text] of Object.entries(wording.advice)) expect(text, `${name} ${field}`).not.toMatch(TODO_OPS);
+    expect(wording.todoRules(true), name).not.toMatch(TODO_OPS);
+    const open = [{ ref: "p#2", content: "Fix todo drop handling", phase: "Tasks", status: "pending" as const }];
+    for (const plain of [false, true]) {
+      const advice = reminderText("p#1", 1, open, plain, wording.advice).split("\n").filter(line => !line.startsWith("- "));
+      expect(advice.join("\n"), `${name} plain=${plain}`).not.toMatch(TODO_OPS);
+    }
+  }
+});
+
+test("an item titled with a todo word is listed as written in every host's reminder", () => {
+  for (const [name, wording] of [...HOSTS, ["pi", TODO_WORDING], ["omp", NATIVE_WORDING]] as [string, ToolWording][]) {
+    const list = reminderText("p#1", 1, [{ ref: "p#2", content: "Add todo export", phase: "Tasks", status: "pending" }, { ref: "p#3", content: "Ship omp support", phase: "Tasks", status: "pending" }], false, wording.advice);
+    expect(list, name).toContain("- Add todo export");
+    expect(list, name).toContain("- Ship omp support");
+  }
+  expect(TODO_ADVICE.dropFirst).toMatch(TODO_OPS);
+});
+
+test("only an http(s) web_url with no control byte is a link target", () => {
+  for (const bad of [undefined, null, "", 7, "javascript:alert(1)", "file:///etc/passwd", "ftp://host/x", "https://host/\x1b]8;;evil", "https://host/a b", "https://host/\u009b", "https://host/\n"]) expect(webUrl(bad)).toBeUndefined();
+  for (const good of ["http://127.0.0.1:7777/kata?issue=01#direct=1", "https://kata.example.com/issues/a1b2"]) expect(webUrl(good)).toBe(good);
+});

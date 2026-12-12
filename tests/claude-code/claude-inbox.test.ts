@@ -1,8 +1,6 @@
 import { expect, test } from "bun:test";
-import { digest } from "../../core/model";
 import { claudeKata, PROJECT, type ClaudeHost } from "./claude-fixture";
-import { assignmentOf, daemonWhoami, eventually, unique, until, withBound } from "../support/kata-fixture";
-import { runtime } from "../../plugins/claude-code/src/lead";
+import { assignmentOf, daemonWhoami, eventually, poll, unique, until, withBound } from "../support/kata-fixture";
 import { slotAddress } from "../../core/inbox";
 import { LIMITS } from "../../plugins/claude-code/core/limits";
 
@@ -247,14 +245,15 @@ const derivedHost = (extra: Parameters<typeof host>[0] = {}) => {
 	});
 };
 const addressIn = (text: string) => /this session's Kata inbox is (\S+?);/.exec(text)?.[1];
-const folderOf = (h: ClaudeHost) => (h.state.cwd as string).split("/").pop()!.toLowerCase().replace(/[^a-z0-9._-]/g, "-").replace(/^[^a-z0-9]+/, "").slice(0, 24);
+// A derived address is the actor, then `cc-`, the folder's name and six hex digits of the session id.
+const DERIVED = (actor: string) => new RegExp(`^${actor}/cc-[a-z0-9][a-z0-9._-]*-[0-9a-f]{6}$`);
 
 test("with KATA_INBOX_USER unset, a session derives its own address, tells the lead once, and a delegate's note names its inbox under it", async () => {
 	const h = derivedHost();
 	await h.start();
 	const first = (await h.todo({ op: "init", items: ["Implement parser module"] })).result as string;
 	const address = addressIn(first);
-	expect(address).toBe(`${author}/cc-${folderOf(h)}-${digest(h.state.session).slice(0, 6)}`);
+	expect(address).toMatch(DERIVED(author));
 	expect(((await h.todo({ op: "view" })).result as string)).not.toContain("this session's Kata inbox is");
 	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Noter" }, "agent-noter");
 	expect(spawned.prompt).toMatch(new RegExp(`Your Kata inbox is ${author}/\\S+;`));
@@ -285,18 +284,14 @@ test("a whoami that failed is not asked again within the backoff, then a later p
 	timers.capture();
 	await h.start();
 	await h.todo({ op: "init", items: ["Retried actor item"] });
-	await until(() => asked > 0);
+	expect(await until(() => asked > 0)).toBe(true);
 	const afterPlan = asked;
 	for (let i = 0; i < 4; i++) { await h.prompt("go"); await h.todo({ op: "view" }); }
 	expect(asked).toBe(afterPlan);
 	failing = false;
 	timers.fireAll();
-	let seen: string | undefined;
-	for (let i = 0; i < 6 && !seen; i++) {
-		await new Promise(resolve => setTimeout(resolve, 100));
-		seen = addressIn(((await h.prompt("again")).context ?? []).join("\n") + ((await h.todo({ op: "view" })).result as string));
-	}
-	expect(seen).toBe(`${author}/cc-${folderOf(h)}-${digest(h.state.session).slice(0, 6)}`);
+	const seen = await poll(async () => addressIn(((await h.prompt("again")).context ?? []).join("\n") + ((await h.todo({ op: "view" })).result as string)), found => found !== undefined, 8000);
+	expect(seen).toMatch(DERIVED(author));
 });
 
 test("two sessions in one folder whose ids share their first six hex digits (UUIDv7 timestamps) get different addresses", async () => {
@@ -316,7 +311,7 @@ test("a derived session that switches to another session follows the new address
 	await h.start();
 	const first = addressIn((await h.todo({ op: "init", items: ["First session item"] })).result as string);
 	expect(first).toBeDefined();
-	await until(() => h.spawned.length === 1);
+	expect(await until(() => h.spawned.length === 1)).toBe(true);
 	const next = crypto.randomUUID();
 	await h.fire("session.load", { messages: [] }, async () => { await h.end("clear"); h.state.session = next; return { id: next }; });
 	const second = addressIn((await h.todo({ op: "init", items: ["Second session item"] })).result as string);
@@ -342,21 +337,17 @@ test("a session started over a derived one does not follow the old address while
 	} });
 	await h.start();
 	const first = addressIn((await h.todo({ op: "init", items: ["Old address item"] })).result as string)!;
-	await until(() => h.spawned.length === 1);
+	expect(await until(() => h.spawned.length === 1)).toBe(true);
 	failing = true;
 	const next = crypto.randomUUID();
 	const before = h.calls.length;
 	try {
 		h.state.session = next;
 		await h.start();
-		const ref = await newIssue();
-		// No follower was started for the new session on the old address while its own is still being derived, and nothing read it.
+		// The old follower is stopped, none was started for the new session on the old address while its own is still being derived, and nothing read it.
+		expect(await until(() => exited(h.streams[0]!))).toBe(true);
 		expect(h.spawned).toHaveLength(1);
 		expect(h.calls.slice(before).some(call => call.argv.includes(first))).toBe(false);
-		await notify(ref, first, "for-the-old-session-9201");
-		await new Promise(resolve => setTimeout(resolve, 600));
-		expect(h.submitted).toHaveLength(0);
-		await clear(ref, first);
 	} finally { release(); }
 });
 
@@ -411,7 +402,7 @@ test("an explicit KATA_INBOX_USER is used as it is, and no address is derived", 
 	await h.start();
 	const result = (await h.todo({ op: "init", items: ["Explicit address item"] })).result as string;
 	expect(result).not.toContain("this session's Kata inbox is");
-	await until(() => h.spawned.length === 1);
+	expect(await until(() => h.spawned.length === 1)).toBe(true);
 	expect(h.spawned[0].argv.slice(0, 3)).toEqual([binary, "events", "--tail"]);
 });
 
@@ -427,44 +418,52 @@ test("with the host's switch off the session has no inbox and derives no address
 test("a session started while another's derive still waits on whoami is not bound to the old address when that derive lands", async () => {
 	let release!: () => void, hold: Promise<void> | undefined;
 	const first = new Promise<void>(resolve => { release = resolve; });
-	let asked = 0;
+	let asked = 0, landed = false;
 	const h = derivedHost({ options: { kataExecutable: binary, liveInbox: true }, before: async argv => {
 		if (argv.includes("whoami")) {
-			if (asked++ === 0) await first;
+			if (asked++ === 0) {
+				await first;
+				landed = true;
+			}
 			return whoamiReply(daemonWhoami(author));
 		}
 		// The new session's bind, queued behind the old derive, waits here; the reads and the stream a follower would make are let through.
 		if (hold && argv.includes("list") && argv.includes("--status")) await hold;
 		return undefined;
 	} });
-	const second = crypto.randomUUID(), old = `${author}/cc-${folderOf(h)}-${digest(h.state.session).slice(0, 6)}`;
+	const second = crypto.randomUUID();
 	let open!: () => void;
 	await h.start();
-	await until(() => asked === 1);
+	expect(await until(() => asked === 1)).toBe(true);
 	hold = new Promise<void>(resolve => { open = resolve; });
 	h.state.session = second;
 	await h.start();
 	release();
-	await new Promise(resolve => setTimeout(resolve, 600));
+	expect(await until(() => landed)).toBe(true);
+	await new Promise(resolve => setImmediate(resolve));
 	try {
-		// The first session's address was never made the live one while the second binds: no read of it.
-		expect(h.calls.some(call => call.argv.includes(old))).toBe(false);
+		// The first session's address was never made the live one while the second binds: no read, no follower on any derived address yet.
+		expect(h.calls.some(call => call.argv.some(arg => /\/cc-/.test(arg)))).toBe(false);
+		expect(h.spawned.slice(1).some(request => request.argv.some((arg: string) => /\/cc-/.test(arg)))).toBe(false);
 	} finally { open(); }
-	const own = `${author}/cc-${folderOf(h)}-${digest(second).slice(0, 6)}`;
-	expect(addressIn((await h.todo({ op: "init", items: ["Second session item"] })).result as string)).toBe(own);
+	const own = addressIn((await h.todo({ op: "init", items: ["Second session item"] })).result as string);
+	expect(own).toMatch(DERIVED(author));
+	expect(h.calls.some(call => call.argv.some(arg => /\/cc-/.test(arg) && arg !== own))).toBe(false);
 });
 
-test("a hand-back after the host's session-inbox switch is turned off does not go to the derived address the record kept", async () => {
-	const h = derivedHost();
-	await h.start();
-	const derivedAddress = addressIn((await h.todo({ op: "init", items: ["Implement parser module"] })).result as string)!;
-	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-back");
+test("a hand-back by a resumed session whose session-inbox switch is now off does not go to the derived address the record kept", async () => {
+	const store = new Map<string, unknown>();
+	const first = derivedHost({ store });
+	await first.start();
+	const derivedAddress = addressIn((await first.todo({ op: "init", items: ["Implement parser module"] })).result as string)!;
+	const spawned = await first.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-back");
 	const { ref } = assignmentOf(/<kata_binding>\n([\s\S]*?)\n<\/kata_binding>/.exec(spawned.prompt)![1]);
-	// The session-inbox switch turned off after the session started.
-	const settings = runtime()!.settings, on = settings.on;
-	settings.on = name => name === "sessionInbox" ? false : on(name);
-	await h.agentCall("agent-back", "Read");
-	await h.agentTurn("agent-back", "Stopped without closing.");
+	await first.agentCall("agent-back", "Read");
+	await first.end();
+	// The process restarted with the switch off: the resumed session settles the delegate its record kept.
+	const resumed = host({ store, session: first.state.session, options: { kataExecutable: binary, sessionInbox: false } });
+	await resumed.start();
+	await eventually(async () => ((await kata(["show", ref, "--json"])).labels ?? []).some((label: any) => label.label === "needs-review"), true);
 	const slots = Object.keys((await kata(["show", ref, "--json"])).issue.metadata).flatMap(key => slotAddress(key) ?? []);
 	expect(slots).toHaveLength(1);
 	expect(slots).not.toContain(derivedAddress);

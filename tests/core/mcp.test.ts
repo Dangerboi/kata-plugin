@@ -1,17 +1,24 @@
 import { expect, test } from "bun:test";
-import { createMcpRoute, jsonBlocks, mcpBlocks, mcpLearn, mcpOutcome, mcpPrefix, mcpServers, mcpVerb, type McpServers } from "../../core/mcp";
+import { createMcpRoute, mcpBlocks, mcpOutcome, mcpVerb } from "../../core/mcp";
 import { kataShell } from "../../core/shell";
 import { ownCloses } from "../../core/workflow-runs";
 
 const shell = kataShell({ basename: file => file.split("/").pop()!, executable: "kata", vars: [] });
 
-// What a host's `mcp.route` makes of a delegate's call: the input to use, or undefined when the call goes as it is. `schema`: what the host lists for the tool; `servers`: what results taught.
-const mcpDelegateInput = (tool: string, input: Record<string, unknown>, teammate: string, evidence: { schema?: unknown; servers?: McpServers } = {}) => {
-	const mcp = createMcpRoute({ agent: () => ({ teammate }), assignment: () => undefined, teammateOf: () => teammate } as any);
-	for (const prefix of evidence.servers?.kata ?? []) mcp.known.kata.add(prefix);
-	for (const prefix of evidence.servers?.foreign ?? []) mcp.known.foreign.add(prefix);
-	const routed = mcp.route({}, tool, input, { delegate: "agent", ...evidence.schema !== undefined ? { schema: () => evidence.schema } : {} });
+const route = (teammate: string) => createMcpRoute({ agent: () => ({ teammate }), assignment: () => undefined, teammateOf: () => teammate } as any);
+// What a host's `mcp.route` makes of a delegate's call: the input to use, or undefined when the call goes as it is. `schema`: what the host lists for the tool.
+const mcpDelegateInput = (tool: string, input: Record<string, unknown>, teammate: string, evidence: { schema?: unknown } = {}) => {
+	const routed = route(teammate).route({}, tool, input, { delegate: "agent", ...evidence.schema !== undefined ? { schema: () => evidence.schema } : {} });
 	return routed && "input" in routed ? routed.input : undefined;
+};
+// A route that results taught which servers answer in Kata's shape; `carries`: whether it gives a delegate's call to `tool` a teammate.
+const learner = () => {
+	const mcp = route("ana");
+	const carries = (tool: string, input: Record<string, unknown> = { title: "T", idempotency_key: "k" }) => {
+		const routed = mcp.route({}, tool, input, { delegate: "agent" });
+		return !!routed && "input" in routed;
+	};
+	return { learn: mcp.learn, carries };
 };
 const doneClose = (tool: string, input: unknown) => ownCloses(shell, { mcp: { tool, input } }, "/work")[0];
 const issue = { qualified_ref: "demo#8nch", ref: "8nch", status: "open" };
@@ -53,10 +60,10 @@ test("a repeated close reports no change", () => {
 	expect(mcpOutcome("close", { structuredContent: { changed: true, issue, project: { name: "demo" }, event: {} } })?.changed).toBe(true);
 });
 
-test("omp's bash output holds one fenced block per successful call", () => {
+test("omp's bash output holds one fenced block per successful call, and each is read", () => {
 	const block = (value: unknown) => `\`\`\`json\n${JSON.stringify(value)}\n\`\`\``;
-	expect(jsonBlocks(`${block(claimed)}\n${block({ a: 1 })}`)).toHaveLength(2);
-	expect(mcpBlocks("claim", `${block({ a: 1 })}\n${block(claimed)}`)).toHaveLength(1);
+	expect(mcpOutcome("claim", { content: `${block({ a: 1 })}\n${block(claimed)}` })?.issue).toBe("demo#8nch");
+	expect(mcpBlocks("claim", `${block({ a: 1 })}\n${block(claimed)}\n${block(claimed)}`)).toHaveLength(2);
 });
 
 test("omp's builtin is lexed from a command that starts with it: operand, --ref, -j JSON, @file", () => {
@@ -138,13 +145,13 @@ test("notify's schema needs only `ref` required and a `teammate` property", () =
 
 test("notify's result is no shape, so it teaches nothing and a foreign prefix still keeps it off", () => {
 	expect(mcpOutcome("notify", { structuredContent: { issue, project: { name: "demo" }, recipients: ["boss"] } })).toBeUndefined();
-	const servers = mcpServers();
-	mcpLearn(servers, "mcp__other__kata_notify", { structuredContent: { issue, project: { name: "demo" }, recipients: ["boss"] } });
-	mcpLearn(servers, "mcp__other__kata_notify", { result: { ok: true } });
-	expect([servers.kata.size, servers.foreign.size]).toEqual([0, 0]);
-	servers.foreign.add("mcp__other__");
-	expect(mcpDelegateInput("mcp__other__kata_notify", notified, "ana", { servers })).toBeUndefined();
-	expect(mcpDelegateInput("mcp__kata__kata_notify", notified, "ana", { servers })).toEqual({ ...notified, teammate: "ana" });
+	const server = learner();
+	server.learn("mcp__other__kata_notify", { structuredContent: { issue, project: { name: "demo" }, recipients: ["boss"] } });
+	server.learn("mcp__other__kata_notify", { result: { ok: true } });
+	expect(server.carries("mcp__other__kata_notify", notified)).toBe(true);
+	server.learn("mcp__other__kata_create", { result: { ok: true } });
+	expect(server.carries("mcp__other__kata_notify", notified)).toBe(false);
+	expect(server.carries("mcp__kata__kata_notify", notified)).toBe(true);
 });
 
 test("with the tool's schema in hand, only a tool that declares Kata's fields and a teammate gets one; a look-alike with the same input fields is left alone", () => {
@@ -159,48 +166,63 @@ test("with the tool's schema in hand, only a tool that declares Kata's fields an
 
 test("omp's bash form of a delegate's create or comment carries exactly one --teammate; claim, close, prefixed commands and other programs stay as written", () => {
 	expect(shell.mcpDelegate("mcp__kata_comment 8nch --body hi", "ana")).toBe("mcp__kata_comment --teammate 'ana' 8nch --body hi");
-	expect(shell.mcpDelegate("mcp__kata_create 'T' --idempotency-key k --teammate boss", "ana")).toBe("mcp__kata_create --teammate 'ana' 'T' --idempotency-key k ");
-	expect(shell.mcpDelegate("mcp__kata_create --teammate=boss 'T'", "ana")).toBe("mcp__kata_create --teammate 'ana'  'T'");
+	const squeezed = (command: string) => shell.mcpDelegate(command, "ana").trim().replace(/\s+/g, " ");
+	expect(squeezed("mcp__kata_create 'T' --idempotency-key k --teammate boss")).toBe("mcp__kata_create --teammate 'ana' 'T' --idempotency-key k");
+	expect(squeezed("mcp__kata_create --teammate=boss 'T'")).toBe("mcp__kata_create --teammate 'ana' 'T'");
 	const own = "mcp__kata_comment --teammate 'ana' 8nch --body hi";
 	expect(shell.mcpDelegate(own, "ana")).toBe(own);
 	expect(shell.mcpDelegate("mcp__kata_create -j '{\"title\":\"T\"}' && mcp__kata_comment 8nch --body b", "ana")).toBe("mcp__kata_create --teammate 'ana' -j '{\"title\":\"T\"}' && mcp__kata_comment --teammate 'ana' 8nch --body b");
 	expect(shell.mcpDelegate("KATA_TEAMMATE=x mcp__kata_create 'T'", "ana")).toBe("KATA_TEAMMATE=x mcp__kata_create --teammate 'ana' 'T'");
-	expect(shell.mcpDelegate("mcp__kata_notify 8nch --to boss --message m --teammate boss", "ana")).toBe("mcp__kata_notify --teammate 'ana' 8nch --to boss --message m ");
+	expect(squeezed("mcp__kata_notify 8nch --to boss --message m --teammate boss")).toBe("mcp__kata_notify --teammate 'ana' 8nch --to boss --message m");
 	expect(shell.mcpCommands("mcp__kata_notify 8nch --to boss --message m").map(call => [call.verb, call.words])).toEqual([["notify", ["8nch"]]]);
 	for (const command of ["mcp__kata_claim 8nch", "mcp__kata_close 8nch --reason x", "env KATA_TEAMMATE=x mcp__kata_create 'T'", "echo mcp__kata_create", "kata comment 8nch --body b", "other_kata_create T"]) expect(shell.mcpDelegate(command, "ana"), command).toBe(command);
 });
 
 test("a create or comment prefix that answers in another shape stops carrying the teammate; one that answers in Kata's shape never does; other verbs and failures teach nothing", () => {
-	const created = { title: "T", idempotency_key: "k" };
 	const made = { issue: { ref: "ab12", qualified_ref: "demo#ab12" }, project: { name: "demo" } };
-	expect(["mcp__kata__kata_create", "kata_kata_create", "mcp__kata_create", "kata_create", "mcp__KATA_create", "X_Kata_create"].map(mcpPrefix)).toEqual(["mcp__kata__", "kata_", "mcp__", "", "mcp__", "X_"]);
-	expect(mcpPrefix("mcp__kata__kata_load_issue_mutation")).toBeUndefined();
-	const servers = mcpServers(), carries = (tool: string) => !!mcpDelegateInput(tool, created, "ana", { servers });
-	// An empty `kata_next` (`{}`) or list, a failed call and an error result are no evidence.
-	mcpLearn(servers, "mcp__kata__kata_next", { structuredContent: {}, content: [] });
-	mcpLearn(servers, "mcp__kata__kata_list", { structuredContent: { issues: [] } });
-	mcpLearn(servers, "mcp__other__kata_create", { result: { ok: true }, isError: true });
-	mcpLearn(servers, "mcp__other__kata_create", { result: { content: [{ type: "text", text: "404 issue_not_found" }], isError: true } });
-	mcpLearn(servers, "mcp__other__kata_create", {});
-	expect([servers.kata.size, servers.foreign.size]).toEqual([0, 0]);
-	// A failure that says `teammate` is an unexpected property is another server's; one that does not, and a success shaped `{data, error: null}` with it, are not the same.
-	mcpLearn(servers, "mcp__strict__kata_create", { isError: true, content: [{ type: "text", text: 'validating "arguments": unexpected additional properties ["teammate"]' }] });
-	mcpLearn(servers, "mcp__strict__kata_comment", { result: { isError: true, content: [{ type: "text", text: "Unknown field: teammate" }] } });
-	mcpLearn(servers, "mcp__fails__kata_create", { isError: true, content: [{ type: "text", text: "unexpected additional properties [\"title\"]" }] });
-	mcpLearn(servers, "mcp__envelope__kata_create", { structuredContent: { data: { id: 1 }, error: null } });
-	expect([[...servers.kata], [...servers.foreign]]).toEqual([[], ["mcp__strict__", "mcp__envelope__"]]);
-	servers.foreign.clear();
-	expect(carries("mcp__kata__kata_create") && carries("mcp__other__kata_create")).toBe(true);
-	mcpLearn(servers, "mcp__other__kata_create", { result: { ok: true } });
-	mcpLearn(servers, "mcp__second__kata_comment", { result: { ok: true } });
-	expect(carries("mcp__other__kata_create")).toBe(false);
-	expect(carries("mcp__kata__kata_create")).toBe(true);
-	// A prefix is Kata's for good once it answers in Kata's shape, and is not parsed again.
-	mcpLearn(servers, "mcp__second__kata_create", { structuredContent: made });
-	expect([[...servers.kata], [...servers.foreign]]).toEqual([["mcp__second__"], ["mcp__other__"]]);
-	expect(carries("mcp__second__kata_create")).toBe(true);
-	mcpLearn(servers, "mcp__second__kata_create", { result: { ok: true } });
-	expect(carries("mcp__second__kata_create")).toBe(true);
+	// No evidence: an empty `kata_next` (`{}`) or list, a failed call, an error result, nothing. The prefix stays unjudged, and is not pinned as Kata's either.
+	for (const [tool, source] of [
+		["mcp__kata__kata_next", { structuredContent: {}, content: [] }],
+		["mcp__kata__kata_list", { structuredContent: { issues: [] } }],
+		["mcp__other__kata_create", { result: { ok: true }, isError: true }],
+		["mcp__other__kata_create", { result: { content: [{ type: "text", text: "404 issue_not_found" }], isError: true } }],
+		["mcp__other__kata_create", {}],
+	] as const) {
+		const server = learner(), create = tool.replace(/kata_[a-z]+$/, "kata_create");
+		server.learn(tool, source);
+		expect(server.carries(create), tool).toBe(true);
+		server.learn(create, { result: { ok: true } });
+		expect(server.carries(create), `${tool}: not pinned as Kata's`).toBe(false);
+	}
+	// A failure that says `teammate` is an unexpected property is another server's; one that does not, and a success shaped `{data, error: null}`, are not the same.
+	const server = learner();
+	server.learn("mcp__strict__kata_create", { isError: true, content: [{ type: "text", text: 'validating "arguments": unexpected additional properties ["teammate"]' }] });
+	server.learn("mcp__unknown__kata_comment", { result: { isError: true, content: [{ type: "text", text: "Unknown field: teammate" }] } });
+	server.learn("mcp__fails__kata_create", { isError: true, content: [{ type: "text", text: "unexpected additional properties [\"title\"]" }] });
+	server.learn("mcp__envelope__kata_create", { structuredContent: { data: { id: 1 }, error: null } });
+	expect(["mcp__strict__", "mcp__envelope__", "mcp__fails__"].map(prefix => server.carries(`${prefix}kata_create`))).toEqual([false, false, true]);
+	expect(server.carries("mcp__unknown__kata_comment", commented)).toBe(false);
+	// Tools no result has judged carry it; a prefix whose create or comment answered in another shape does not, and Kata's shape clears it for good.
+	const mixed = learner();
+	expect(mixed.carries("mcp__kata__kata_create") && mixed.carries("mcp__other__kata_create")).toBe(true);
+	mixed.learn("mcp__other__kata_create", { result: { ok: true } });
+	mixed.learn("mcp__second__kata_comment", { result: { ok: true } });
+	expect(mixed.carries("mcp__other__kata_create")).toBe(false);
+	expect(mixed.carries("mcp__kata__kata_create")).toBe(true);
+	mixed.learn("mcp__second__kata_create", { structuredContent: made });
+	expect(mixed.carries("mcp__second__kata_create")).toBe(true);
+	expect(mixed.carries("mcp__other__kata_create")).toBe(false);
+	mixed.learn("mcp__second__kata_create", { result: { ok: true } });
+	expect(mixed.carries("mcp__second__kata_create")).toBe(true);
+});
+
+test("a tool's prefix is what stands before its kata_<verb> ending, whatever the case of that ending", () => {
+	for (const [tool, sibling] of [["mcp__kata__kata_create", "mcp__kata__kata_comment"], ["kata_kata_create", "kata_kata_comment"], ["mcp__kata_create", "mcp__kata_comment"], ["kata_create", "kata_comment"], ["mcp__KATA_create", "mcp__kata_comment"], ["X_Kata_create", "X_kata_comment"]]) {
+		const server = learner();
+		server.learn(tool, { result: { ok: true } });
+		expect(server.carries(sibling, commented), `${tool} judges its server's other tools`).toBe(false);
+		expect(server.carries("zz__kata_create"), `${tool} leaves another prefix alone`).toBe(true);
+	}
 });
 
 test("a delegate's done close is held as written: every flag stays, and a dry run, a chained command and another reason are not a close to hold", () => {

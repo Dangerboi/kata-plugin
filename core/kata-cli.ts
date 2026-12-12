@@ -19,7 +19,7 @@ export class KataError extends Error {
 	get unusable() { return Boolean(this.info.notRun || this.info.killed || this.info.code === "daemon_unavailable" || this.info.exit === 7); }
 }
 // A call the host's deadline refused to start (`env.abandoned`): Kata never ran, so a caller treats it like an unreachable Kata and keeps what it holds saved.
-export class KataAbandoned extends KataError {
+class KataAbandoned extends KataError {
 	constructor() { super("kata call not started: the host's cleanup deadline has passed", { exit: -1, code: "abandoned", notRun: true }); }
 }
 export const isUnusable = (error: unknown) => error instanceof KataError && error.unusable;

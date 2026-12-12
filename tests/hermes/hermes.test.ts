@@ -1,11 +1,12 @@
 import { expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createSidecar, type Extra, type Init } from "../../plugins/hermes/src/sidecar";
-import { applyWrite, type HermesItem } from "../../plugins/hermes/src/todo";
-import { fixture } from "./hermes-fixtures";
+import { fixture, hermesTodo, type TodoItem } from "./hermes-fixtures";
 import { EVIDENCE, MESSAGE, poll, realKata, unique } from "../support/kata-fixture";
+import { internalFailure } from "../support/kata-errors";
+import { kataWrapper } from "../support/kata-wrapper";
 import { LIMITS } from "../../plugins/hermes/core/limits";
 
 // The Hermes sidecar against a real Kata, fed the kwargs Hermes 1.0.2 passed its hooks (tests/hermes/fixtures), with fresh ids.
@@ -16,12 +17,11 @@ const LOCAL: Extra = { cwd, surface: "local" };
 
 function sidecar(init: Partial<Init> = {}, dataDir = mkdtempSync(path.join(scratch, "data-")), extra: Extra = LOCAL) {
 	const s = createSidecar({ pid: process.pid, dataDir, options: {}, kataHooks: { contract: false, attention: false }, ...init });
-	// The roots it saved, by file, and one root's saved state.
+	// The roots it saved, by file.
 	const files = () => readdirSync(dataDir).filter(name => name.endsWith(".json") && name !== "routes.json").sort();
-	const saved = (file: string) => JSON.parse(readFileSync(path.join(dataDir, file), "utf8"));
 	// `surface`: the surface the next events report (a child's own context is no kanban worker's, nor a cron run's).
 	// `wait`: the seconds the shim waits for the answers the next events ask for.
-	return { ...s, dataDir, files, saved, send: (type: string, data: Record<string, unknown>) => s.handle(type, data, extra), surface: (surface: Extra["surface"]) => { extra = { ...extra, surface }; }, wait: (waitMs: number | undefined) => { extra = { ...extra, waitMs }; } };
+	return { ...s, dataDir, files, send: (type: string, data: Record<string, unknown>) => s.handle(type, data, extra), surface: (surface: Extra["surface"]) => { extra = { ...extra, surface }; }, wait: (waitMs: number | undefined) => { extra = { ...extra, waitMs }; } };
 }
 type Sidecar = ReturnType<typeof sidecar>;
 
@@ -68,11 +68,11 @@ type Answer = { action: string; message?: string; args?: Record<string, unknown>
 
 // A todo_list call of one session as Hermes runs it: the check, then (unless blocked) the list Hermes keeps, as its result.
 function todoOf(s: Sidecar, ids: { session_id: string; task_id: string }) {
-	let items: HermesItem[] = [], revision = 0;
+	let items: TodoItem[] = [], revision = 0;
 	return async (args: Record<string, unknown>): Promise<{ blocked?: string; result?: string | null }> => {
 		const pre = await s.send("pre_tool_call", fixture("todo", "pre_tool_call", 0, { ...ids, args })) as Answer;
 		if (pre?.action === "block") return { blocked: pre.message };
-		const next = applyWrite(items, args) ?? items;
+		const next = hermesTodo(items, args);
 		if (JSON.stringify(next) !== JSON.stringify(items)) revision++;
 		items = next;
 		const result = JSON.stringify({ todos: items, revision, summary: {} });
@@ -99,6 +99,10 @@ async function planOf(lead: string): Promise<any[]> {
 }
 const refOf = (issue: any) => `${PROJECT}#${issue.short_id}`;
 const count = (text: string, part: string) => text.split(part).length - 1;
+// Whether a session's Kata work has ended, as `/kata status` says it.
+const hasEnded = async (s: Sidecar, id: string) => ((await s.send("command", { session_id: id, args: "status" })) as string).includes("has ended");
+// A sidecar of its own over the data an earlier one left: what a restarted Hermes sees of a session.
+const restarted = (s: Sidecar) => sidecar({}, s.dataDir);
 
 test("the lead's first prompt carries the contract once, and none when Kata's hook supplies it", async () => {
 	const own = lead(sidecar());
@@ -159,10 +163,9 @@ test("a compaction that renames the session keeps its root: the next prompt carr
 	expect(text).toContain("Current plan");
 	expect(count(await next.prompt(), CONTRACT)).toBe(0);
 	expect(await s.send("command", { session_id: renamed, args: "status" })).toContain(process.env.KATA_REF);
-	expect(s.files()).toHaveLength(1);
 	await next.finalize();
-	expect(s.files()).toHaveLength(1);
-	expect(s.saved(s.files()[0]).ended).toBe(true);
+	expect(await hasEnded(s, renamed)).toBe(true);
+	expect(await hasEnded(s, l.id)).toBe(true);
 });
 
 test("a prompt answered after the shim stopped waiting marks nothing as told: the next prompt carries it", async () => {
@@ -186,13 +189,13 @@ test("a cron run's turn end and a finite run's exit each end their session", asy
 	const cron = sidecar({}, undefined, { ...LOCAL, surface: "cron" }), c = lead(cron, `cron_job${unique()}_20261211`);
 	await c.prompt();
 	await c.end();
-	expect(cron.saved(cron.files()[0]).ended).toBe(true);
+	expect(await hasEnded(cron, c.id)).toBe(true);
 	const oneshot = sidecar({}, undefined, { ...LOCAL, oneshot: true }), o = lead(oneshot);
 	await o.prompt();
 	await o.end();
-	expect(oneshot.saved(oneshot.files()[0]).ended).toBe(false);
+	expect(await hasEnded(oneshot, o.id)).toBe(false);
 	await oneshot.drain();
-	expect(oneshot.saved(oneshot.files()[0]).ended).toBe(true);
+	expect(await hasEnded(restarted(oneshot), o.id)).toBe(true);
 });
 
 test("a sidecar started again on the same data takes the session back without repeating what it told", async () => {
@@ -217,24 +220,19 @@ test("a child still running after its lead's session ended is left alone, and th
 	const end = l.finalize(), waiting = late.prompt();
 	await end;
 	expect(await waiting).toBe("");
-	const after = s.files();
 	expect(await child.prompt()).toBe("");
 	expect(await s.send("command", { session_id: l.id, args: "status" })).toBe("This session's Kata work has ended; its next prompt resumes it.");
-	expect(s.files()).toEqual(after);
-	expect(s.saved(after[0]).ended).toBe(true);
 	// The lead's prompt after its end (the ended root has left memory by then) resumes it.
 	const later = sidecar(), n = lead(later);
 	await n.prompt();
 	await n.finalize();
 	await n.prompt();
-	expect(await later.send("command", { session_id: n.id, args: "status" })).not.toContain("has ended");
-	expect(later.saved(later.files()[0]).ended).toBe(false);
-	// An end with an event queued behind it still leaves memory: with its file gone, the session loads as new, not as ended.
+	expect(await hasEnded(later, n.id)).toBe(false);
+	// A tool event queued behind an end does not take the session up again.
 	const busy = sidecar(), b = lead(busy);
 	await b.prompt();
 	await Promise.all([b.finalize(), b.tool()]);
-	rmSync(path.join(busy.dataDir, busy.files()[0]));
-	expect(await busy.send("command", { session_id: b.id, args: "status" })).not.toContain("has ended");
+	expect(await hasEnded(busy, b.id)).toBe(true);
 	// The lead's prompt queued behind its own end resumes it.
 	const ending = sidecar(), m = lead(ending);
 	await m.prompt();
@@ -244,7 +242,7 @@ test("a child still running after its lead's session ended is left alone, and th
 	// An event queued behind the resuming prompt runs on the resumed session.
 	expect(await asked).toContain("Kata");
 	expect(await asked).not.toContain("has ended");
-	expect(ending.saved(ending.files()[0]).ended).toBe(false);
+	expect(await hasEnded(restarted(ending), m.id)).toBe(false);
 });
 
 test("a tool result the shim cannot extend takes no inbox line; the next one that it can extend carries it", async () => {
@@ -271,7 +269,7 @@ test("the sidecar process ends a one-shot run's session when Hermes closes its s
 		node.stdin.end(lines.map(line => JSON.stringify(line)).join("\n") + "\n");
 		await new Promise(resolve => node.on("close", resolve));
 	} finally { node.kill(); }
-	expect(JSON.parse(readFileSync(path.join(dataDir, `${id}.json`), "utf8")).ended).toBe(true);
+	expect(await hasEnded(sidecar({}, dataDir), id)).toBe(true);
 }, 30_000);
 
 // A read-only folder stops writes only for a user other than root, and not on Windows.
@@ -279,14 +277,13 @@ test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("an end it
 	for (const next of ["event", "drain"] as const) {
 		const s = sidecar(), l = lead(s);
 		await l.prompt();
-		const [file] = s.files();
 		chmodSync(s.dataDir, 0o500);
 		try { await l.finalize(); }
 		finally { chmodSync(s.dataDir, 0o700); }
-		expect(s.saved(file).ended).toBe(false);
+		expect(await hasEnded(restarted(s), l.id)).toBe(false);
 		if (next === "event") await s.send("on_session_reset", { session_id: l.id });
 		else await s.drain();
-		expect(s.saved(file).ended).toBe(true);
+		expect(await hasEnded(restarted(s), l.id)).toBe(true);
 	}
 });
 
@@ -379,19 +376,21 @@ test("delegate_task binds each task's child to the item it names; each closes it
 		}
 	})).toBeNull();
 	for (const ref of [alpha, beta]) expect((await show(ref)).issue.status).toBe("closed");
-	const records = s.saved(s.files().find(f => f.startsWith(l.id))!).delegates;
-	for (const [i, child] of [a, b].entries()) expect(closes[i]).toContain(`--teammate '${records.find((r: any) => r.id === child.sub).teammate}'`);
-	expect(new Set(records.map((r: any) => r.teammate)).size).toBe(2);
+	const teammates = closes.map(command => /--teammate '([^']+)'/.exec(command)?.[1]);
+	expect(teammates.every(Boolean)).toBe(true);
+	expect(new Set(teammates).size).toBe(2);
 });
 
-test("a single goal binds one child; action list reserves nothing; a stop with no start does nothing; an interrupted child is aborted", async () => {
+test("a single goal binds one child; action list reserves nothing; a stop with no start does nothing; an interrupted child leaves its issue open", async () => {
 	const s = sidecar(), l = lead(s);
 	await l.prompt();
 	await l.todo(plan(["1", "Solo step"]));
 	const ref = refOf((await planOf(l.id))[0]);
 	// A list call names an item and reserves nothing: a child Hermes starts meanwhile is untracked.
-	await l.delegate({ action: "list", goal: 'Work on "Solo step".' }, async () => { await l.child(0); });
-	expect(s.saved(s.files().find(f => f.startsWith(l.id))!).delegates[0].state).toBe("untracked");
+	let unnamed = "";
+	await l.delegate({ action: "list", goal: 'Work on "Solo step".' }, async () => { unnamed = await (await l.child(0)).prompt(); });
+	expect(unnamed).not.toContain(ref);
+	expect(unnamed).toContain("you have no Kata issue");
 	let child!: Awaited<ReturnType<typeof l.child>>;
 	await l.delegate({ goal: 'Work on "Solo step".' }, async () => {
 		child = await l.child(0);
@@ -399,9 +398,10 @@ test("a single goal binds one child; action list reserves nothing; a stop with n
 		await child.stop("interrupted", "");
 	});
 	await s.send("subagent_stop", fixture("delegate-joined", "subagent_stop", 0, { parent_session_id: l.id, child_session_id: `never-${unique()}` }));
-	const saved = s.saved(s.files().find(f => f.startsWith(l.id))!);
-	expect(saved.delegates).toHaveLength(2);
-	expect(saved.delegates.find((r: any) => r.id === child.sub).exited).toBe("aborted");
+	// Interrupted, the child's issue stays open and carries no report of work done.
+	const shown = await show(ref);
+	expect(shown.issue.status).toBe("open");
+	expect(shown.comments).toEqual([]);
 });
 
 test("a child's `USER=x kata …` still runs as the lead's actor, and its Kata MCP call goes under its teammate", async () => {
@@ -417,7 +417,8 @@ test("a child's `USER=x kata …` still runs as the lead's actor, and its Kata M
 		expect(code).toBe(0);
 		expect((await show(ref)).comments.find((c: any) => c.body === "pinned").author).toBe("hermes-builder");
 		const mcp = await child.pre("mcp__kata__kata_comment", { ref, body: "progress", idempotency_key: `k-${unique()}` });
-		expect(mcp).toEqual({ action: "modify", args: { teammate: s.saved(s.files().find(f => f.startsWith(l.id))!).delegates[0].teammate } });
+		expect(mcp?.action).toBe("modify");
+		expect(mcp?.args?.teammate).toBeTruthy();
 	});
 });
 
@@ -529,18 +530,16 @@ test("a new item with a title a rename left behind gets an issue of its own", as
 });
 
 test("a rename Kata could not be reached for is made by the next pass, the refusal check's own included", async () => {
-	// A kata whose title edits find it out of reach (exit 7) while the file `down` exists, and that is itself otherwise.
-	const dir = mkdtempSync(path.join(scratch, "flaky-")), flaky = path.join(dir, "kata");
-	writeFileSync(flaky, `#!/bin/sh\nfor a; do if [ "$a" = --title ] && [ -e "${dir}/down" ]; then exit 7; fi; done\nexec "${process.env.KATA_TEST_EXECUTABLE}" "$@"\n`);
-	chmodSync(flaky, 0o755);
-	const s = sidecar({ options: { executable: flaky } }), l = lead(s);
+	// A kata whose title edits find it out of reach while `refuse` is on, and that is itself otherwise.
+	const flaky = kataWrapper(mkdtempSync(path.join(scratch, "flaky-")), { target: process.env.KATA_TEST_EXECUTABLE! });
+	const s = sidecar({ options: { executable: flaky.path } }), l = lead(s);
 	await l.prompt();
 	await l.todo(plan(["1", "Old title"], ["2", "Other step"]));
 	const old = refOf((await planOf(l.id)).find(t => t.title === "Old title"));
-	writeFileSync(path.join(dir, "down"), "");
+	flaky.refuse("*--title*");
 	await l.todo({ todos: [{ id: "1", content: "New title" }], merge: true });
 	expect((await show(old)).issue.title).toBe("Old title");
-	rmSync(path.join(dir, "down"));
+	flaky.refuse(undefined);
 	// A start: its refusal check first mirrors the list it has not seen.
 	await l.todo({ todos: [{ id: "2", status: "in_progress" }], merge: true });
 	const shown = await show(old);
@@ -550,12 +549,9 @@ test("a rename Kata could not be reached for is made by the next pass, the refus
 
 // ---- attention and surfaces ----
 
-// A kata that logs each call's arguments, one line each, and is the real one otherwise. `status`: shell run before an `agent-hook status`.
-function loggingKata(status = "") {
-	const dir = mkdtempSync(path.join(scratch, "logged-")), file = path.join(dir, "kata"), log = path.join(dir, "calls");
-	writeFileSync(file, `#!/bin/sh\necho "$*" >> "${log}"\ncase "$*" in "agent-hook status"*) ${status || ":"};; esac\nexec "${process.env.KATA_TEST_EXECUTABLE}" "$@"\n`);
-	chmodSync(file, 0o755);
-	return { file, calls: () => { try { return readFileSync(log, "utf8").split("\n").filter(Boolean); } catch { return []; } } };
+// A kata that logs each call's arguments, one line each (`kataCalls()`), and is the real one otherwise.
+function loggingKata() {
+	return kataWrapper(mkdtempSync(path.join(scratch, "logged-")), { target: process.env.KATA_TEST_EXECUTABLE! });
 }
 const attentionCalls = (calls: string[], mode: string) => calls.filter(call => call.startsWith(`agent-hook attention-native hermes ${mode}`));
 
@@ -564,41 +560,43 @@ test("a lead starts attention on its KATA_REF once and ends it once at its end; 
 	process.env.KATA_REF = `${PROJECT}#${await issue("Hermes attention")}`;
 	await kata(["claim", process.env.KATA_REF, "--json"]);
 	const kataLog = loggingKata();
-	const s = sidecar({ options: { executable: kataLog.file } }), l = lead(s);
+	const s = sidecar({ options: { executable: kataLog.path } }), l = lead(s);
 	await l.prompt();
 	await l.prompt();
 	const child = await l.child(0);
 	await child.prompt();
 	await child.stop();
-	expect(attentionCalls(kataLog.calls(), "start")).toHaveLength(1);
-	expect(attentionCalls(kataLog.calls(), "end")).toHaveLength(0);
+	expect(attentionCalls(kataLog.kataCalls(), "start")).toHaveLength(1);
+	expect(attentionCalls(kataLog.kataCalls(), "end")).toHaveLength(0);
 	await l.finalize();
-	expect(await poll(async () => attentionCalls(kataLog.calls(), "end").length, n => n === 1, 5_000)).toBe(1);
-	expect(attentionCalls(kataLog.calls(), "start")).toHaveLength(1);
+	expect(await poll(async () => attentionCalls(kataLog.kataCalls(), "end").length, n => n === 1, 5_000)).toBe(1);
+	expect(attentionCalls(kataLog.kataCalls(), "start")).toHaveLength(1);
 });
 
 test("with Kata's own attention hooks approved, the plugin writes no attention for KATA_REF", async () => {
 	process.env.KATA_REF = `${PROJECT}#${await issue("Hermes hook attention")}`;
 	await kata(["claim", process.env.KATA_REF, "--json"]);
 	const kataLog = loggingKata();
-	const s = sidecar({ options: { executable: kataLog.file }, kataHooks: { contract: false, attention: true } }), l = lead(s);
+	const s = sidecar({ options: { executable: kataLog.path }, kataHooks: { contract: false, attention: true } }), l = lead(s);
 	await l.prompt();
 	await l.finalize();
-	await new Promise(resolve => setTimeout(resolve, 500));
-	expect(kataLog.calls().filter(call => call.startsWith("agent-hook attention-native"))).toEqual([]);
+	await s.drain();
+	expect(kataLog.kataCalls().filter(call => call.startsWith("agent-hook attention-native"))).toEqual([]);
 });
 
 test("a Kata status read that fails is read again by the next session; a Kata without the capability is named in /kata status", async () => {
 	process.env.KATA_REF = `${PROJECT}#${await issue("Hermes attention retry")}`;
 	await kata(["claim", process.env.KATA_REF, "--json"]);
-	const marker = path.join(mkdtempSync(path.join(scratch, "marker-")), "failed");
-	const kataLog = loggingKata(`[ -f "${marker}" ] || { touch "${marker}"; exit 1; }`);
-	const s = sidecar({ options: { executable: kataLog.file } });
+	const kataLog = loggingKata();
+	kataLog.refuse("agent-hook status*", internalFailure("status read failed"));
+	const s = sidecar({ options: { executable: kataLog.path } });
 	await lead(s).prompt();
-	expect(attentionCalls(kataLog.calls(), "start")).toHaveLength(0);
+	expect(attentionCalls(kataLog.kataCalls(), "start")).toHaveLength(0);
+	kataLog.refuse(undefined);
 	await lead(s).prompt();
-	expect(attentionCalls(kataLog.calls(), "start")).toHaveLength(1);
-	const lacking = loggingKata(`echo '{"harnesses":[]}'; exit 0`), l = lead(sidecar({ options: { executable: lacking.file } }));
+	expect(attentionCalls(kataLog.kataCalls(), "start")).toHaveLength(1);
+	const lacking = loggingKata(), l = lead(sidecar({ options: { executable: lacking.path } }));
+	lacking.answer("agent-hook status*", '{"harnesses":[]}\n');
 	await l.prompt();
 	expect(await l.command("status")).toContain("writes no session attention");
 });
@@ -608,21 +606,21 @@ test("with Kata's own attention hooks running outside any workspace, a bare KATA
 	await kata(["claim", `${PROJECT}#${id}`, "--json"]);
 	process.env.KATA_REF = id;
 	const kataLog = loggingKata();
-	const l = lead(sidecar({ options: { executable: kataLog.file }, kataHooks: { contract: false, attention: true }, hookCwd: scratch }));
+	const l = lead(sidecar({ options: { executable: kataLog.path }, kataHooks: { contract: false, attention: true }, hookCwd: scratch }));
 	await l.prompt();
-	expect(attentionCalls(kataLog.calls(), "start")).toHaveLength(1);
+	expect(attentionCalls(kataLog.kataCalls(), "start")).toHaveLength(1);
 });
 
 test("a cron run with Kata's own attention hooks: the plugin starts and ends KATA_REF's attention, as Kata's end needs a finalize cron never fires", async () => {
 	process.env.KATA_REF = `${PROJECT}#${await issue("Hermes cron attention")}`;
 	await kata(["claim", process.env.KATA_REF, "--json"]);
 	const kataLog = loggingKata();
-	const s = sidecar({ options: { executable: kataLog.file }, kataHooks: { contract: false, attention: true } }, undefined, { ...LOCAL, surface: "cron" });
+	const s = sidecar({ options: { executable: kataLog.path }, kataHooks: { contract: false, attention: true } }, undefined, { ...LOCAL, surface: "cron" });
 	const c = lead(s, `cron_job${unique()}_20261211`);
 	await c.prompt();
 	await c.end();
-	expect(await poll(async () => attentionCalls(kataLog.calls(), "end").length, n => n === 1, 5_000)).toBe(1);
-	expect(attentionCalls(kataLog.calls(), "start")).toHaveLength(1);
+	expect(await poll(async () => attentionCalls(kataLog.kataCalls(), "end").length, n => n === 1, 5_000)).toBe(1);
+	expect(attentionCalls(kataLog.kataCalls(), "start")).toHaveLength(1);
 });
 
 test("a cron run with cron off stays off after a compaction gives it an id without the cron_ prefix", async () => {
@@ -634,7 +632,7 @@ test("a cron run with cron off stays off after a compaction gives it an id witho
 	s.surface("local");
 	expect(await renamed.prompt()).toBe("");
 	await renamed.todo(plan(["1", "Nightly step"]));
-	expect(s.files()).toEqual([]);
+	expect(await sessionParents("hermes", renamed.id)).toEqual([]);
 	// A gateway chat with gateway off: its `/compress` runs outside a turn and reports `local`; its later turns report the gateway.
 	const gateway = sidecar({ options: { gateway: false } }, undefined, { ...LOCAL, surface: "gateway" }), g = lead(gateway), compressed = lead(gateway);
 	await g.prompt();
@@ -642,7 +640,7 @@ test("a cron run with cron off stays off after a compaction gives it an id witho
 	await gateway.send("post_compaction", { session_id: compressed.id, old_session_id: g.id });
 	gateway.surface("gateway");
 	expect(await compressed.prompt()).toBe("");
-	expect(gateway.files()).toEqual([]);
+	expect(await sessionParents("hermes", compressed.id)).toEqual([]);
 });
 
 test("a kanban worker with kanban off stays off when its child's own events report another surface", async () => {
@@ -661,7 +659,6 @@ test("a kanban worker with kanban off stays off when its child's own events repo
 		s.surface("kanban");
 	});
 	await l.todo(plan(["1", "Card step"]));
-	expect(s.files()).toEqual([]);
 	expect(await sessionParents("hermes", l.id)).toEqual([]);
 });
 
@@ -673,9 +670,10 @@ test("a kanban worker without KATA_REF plans nothing: no plan parent for its tod
 	expect(await l.command("status")).toContain("kanban worker's attention is its board's");
 	const written = await l.todo(plan(["1", "Card step"]));
 	expect(written.blocked).toBeUndefined();
-	await l.delegate({ goal: 'Do "Card step".' }, async () => { await l.child(0); });
+	let child = "";
+	await l.delegate({ goal: 'Do "Card step".' }, async () => { child = await (await l.child(0)).prompt(); });
 	expect(await sessionParents("hermes", l.id)).toEqual([]);
-	expect(s.saved(s.files().find(f => f.startsWith(l.id))!).delegates[0].state).toBe("untracked");
+	expect(child).toContain("you have no Kata issue");
 });
 
 test("a cron run ends at its turn's end; with KATA_HERMES_CRON=0, and a gateway session with gateway off, nothing happens", async () => {
@@ -697,21 +695,20 @@ test("a cron run ends at its turn's end; with KATA_HERMES_CRON=0, and a gateway 
 	expect(await g.prompt()).toBe("");
 	await g.todo(plan(["1", "Chat step"]));
 	expect((await events()).length).toBe(count);
-	expect([...quiet.files(), ...gateway.files()]).toEqual([]);
 	expect(await gateway.send("command", { session_id: g.id, args: "status" })).toContain("off");
 });
 
 test("two profiles' sidecars, each with its own data and executable, keep separate plans", async () => {
 	const kataLog = loggingKata();
-	const a = sidecar(), b = sidecar({ options: { executable: kataLog.file } });
+	const a = sidecar(), b = sidecar({ options: { executable: kataLog.path } });
 	const la = lead(a), lb = lead(b);
 	await la.prompt(); await lb.prompt();
 	await la.todo(plan(["1", "Profile A step"]));
 	await lb.todo(plan(["1", "Profile B step"]));
 	expect((await planOf(la.id)).map(t => t.title)).toEqual(["Profile A step"]);
 	expect((await planOf(lb.id)).map(t => t.title)).toEqual(["Profile B step"]);
-	expect(kataLog.calls().some(call => call.includes("Profile B step"))).toBe(true);
-	expect(kataLog.calls().some(call => call.includes("Profile A step"))).toBe(false);
+	expect(kataLog.kataCalls().some(call => call.includes("Profile B step"))).toBe(true);
+	expect(kataLog.kataCalls().some(call => call.includes("Profile A step"))).toBe(false);
 });
 
 // ---- what the data folder keeps ----

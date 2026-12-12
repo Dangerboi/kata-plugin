@@ -1,7 +1,6 @@
-import { expect, test } from "bun:test";
-import { execFileSync, spawn } from "node:child_process";
-import { readFile } from "node:fs/promises";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { beforeEach, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+import { closeSync, constants, mkdtempSync, openSync, readSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path, { join, posix } from "node:path";
 import { LIMITS } from "../../core/limits";
@@ -11,9 +10,10 @@ import { assertIsolated } from "../support/isolation";
 import { growth, nonLinear } from "./scaling";
 assertIsolated();
 
-// Which known refs a tool call would put into files under /work; `files` holds what those files contain.
+// Which known refs a tool call would put into files under /work; `files` holds what those files contain, and starts empty in every test.
 const refs = new Set(["demo#ab3d", "demo#k9m2"]);
-const files: Record<string, string> = {};
+let files: Record<string, string> = {};
+beforeEach(() => { files = {}; });
 const locate = async (file: string) => { const at = posix.resolve("/work", file); return at === "/work" || at.startsWith("/work/") ? at : undefined; };
 const read = async (file: string) => { const name = posix.resolve("/work", file).replace(/^\/work\//, ""); if (name in files) return files[name]; throw new Error("no such file"); };
 
@@ -124,8 +124,10 @@ test("a session that knows no refs refuses nothing", async () => {
   expect(await ask({ tool: "write", input: { path: "src/a.ts", content: "demo#ab3d" }, known: async () => new Set(), locate, read, message: read })).toEqual([]);
 });
 
-test("a ref the file or the replaced text already holds is not added", async () => {
+test("a ref the file or the replaced text already holds is not added, whatever the kind of edit", async () => {
   files["src/held.md"] = "see demo#ab3d for details\n";
+  files["src/h2.md"] = "demo#k9m2 sits elsewhere\nline two\n";
+  files["src/gone.md"] = "old demo#k9m2\n";
   expect(await check("write", { path: "src/held.md", content: "see demo#ab3d for more details\n" })).toEqual([]);
   expect(await check("write", { path: "src/held.md", content: "see demo#ab3d and demo#k9m2\n" })).toEqual(["demo#k9m2"]);
   expect(await check("edit", { path: "src/held.md", old_string: "see demo#ab3d for", new_string: "read demo#ab3d for" })).toEqual([]);
@@ -134,6 +136,13 @@ test("a ref the file or the replaced text already holds is not added", async () 
   expect(await check("edit", { input: "[src/held.md#1a2b]\nPUT 1.=1:\n+see demo#ab3d for more\n" })).toEqual([]);
   expect(await check("apply_patch", { input: "*** Update File: src/held.md\n-see demo#ab3d for details\n+see demo#ab3d for more\n" })).toEqual([]);
   expect(await check("edit", { path: "src/held.md", old_string: "details", new_string: "demo#ab3d details" })).toEqual([]);
+  expect(await check("edit", { path: "src/h2.md", old_string: "line two", new_string: "line two demo#k9m2" })).toEqual([]);
+  expect(await check("edit", { path: "src/h2.md", edits: [{ oldText: "line two", newText: "demo#k9m2" }] })).toEqual([]);
+  expect(await check("edit", { path: "src/h2.md", oldText: "line two", newText: "demo#k9m2" })).toEqual([]);
+  expect(await check("edit", { input: "[src/h2.md#1a2b]\nPUT 2.=2:\n+demo#k9m2 two" })).toEqual([]);
+  expect(await check("apply_patch", { input: "*** Update File: src/h2.md\n+demo#k9m2\n" })).toEqual([]);
+  expect(await check("apply_patch", { input: "*** Update File: src/gone.md\n*** Move to: src/moved.md\n+demo#k9m2 kept\n" })).toEqual([]);
+  expect(await check("edit", { path: "src/h2.md", old_string: "line two", new_string: "demo#ab3d" })).toEqual(["demo#ab3d"]);
 });
 
 test("a created file's patch body is checked whole, an updated file's only by its + rows", async () => {
@@ -198,19 +207,6 @@ test("git non-message arguments pass", async () => {
     `git merge -sm" demo#ab3d" feature`, `git tag -um" demo#ab3d" v1`,
     `git merge --no-commit --no-ff -Sm" demo#ab3d" feature`,
   ]) expect(await check("bash", { command }), command).toEqual([]);
-});
-
-test("held refs are the replaced text's and the file's, for every kind of edit", async () => {
-  files["src/h2.md"] = "demo#k9m2 sits elsewhere\nline two\n";
-  const gone = "src/gone.md";
-  files[gone] = "old demo#k9m2\n";
-  expect(await check("edit", { path: "src/h2.md", old_string: "line two", new_string: "line two demo#k9m2" })).toEqual([]);
-  expect(await check("edit", { path: "src/h2.md", edits: [{ oldText: "line two", newText: "demo#k9m2" }] })).toEqual([]);
-  expect(await check("edit", { path: "src/h2.md", oldText: "line two", newText: "demo#k9m2" })).toEqual([]);
-  expect(await check("edit", { input: "[src/h2.md#1a2b]\nPUT 2.=2:\n+demo#k9m2 two" })).toEqual([]);
-  expect(await check("apply_patch", { input: "*** Update File: src/h2.md\n+demo#k9m2\n" })).toEqual([]);
-  expect(await check("apply_patch", { input: `*** Update File: ${gone}\n*** Move to: src/moved.md\n+demo#k9m2 kept\n` })).toEqual([]);
-  expect(await check("edit", { path: "src/h2.md", old_string: "line two", new_string: "demo#ab3d" })).toEqual(["demo#ab3d"]);
 });
 
 test("omp's sloppy edit mode is checked: the replacement text, not the find side", async () => {
@@ -309,33 +305,34 @@ test("a message file is read as the host reads a regular file: not a pipe, not p
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("looking at a named pipe never opens it, so a waiting writer keeps its data", async () => {
+test("looking at a named pipe never reads it, so what a writer put there is still there", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ref-guard-fifo-"));
   try {
-    execFileSync("mkfifo", [join(dir, "pipe")]);
-    const read = (name: string) => nodePlatform.readRegularFile(join(dir, name), LIMITS.messageFileBytes);
-    // The writer waits for a reader when /proc says it sleeps in the pipe open; without that signal the test cannot tell and is skipped.
-    const writer = spawn("sh", ["-c", 'printf pending > "$1"', "sh", join(dir, "pipe")], { stdio: "ignore" });
-    const waiting = () => { try { return readFileSync(`/proc/${writer.pid}/wchan`, "utf8") === "wait_for_partner"; } catch { return false; } };
-    for (let tries = 0; tries < 500 && !waiting(); tries++) await new Promise(resolve => setTimeout(resolve, 10));
-    if (!waiting()) { writer.kill(); return; }
-    expect(await read("pipe")).toBe("");
-    expect(writer.exitCode).toBeNull();
-    expect(waiting(), "the writer is still waiting for a reader").toBe(true);
-    expect(await Promise.race([readFile(join(dir, "pipe"), "utf8"), new Promise(resolve => setTimeout(() => resolve("lost"), 5000))])).toBe("pending");
+    const fifo = join(dir, "pipe");
+    execFileSync("mkfifo", [fifo]);
+    // A non-blocking reader makes a non-blocking writer's open succeed at once, so the test needs no helper process.
+    const reader = openSync(fifo, constants.O_RDONLY | constants.O_NONBLOCK);
+    const writer = openSync(fifo, constants.O_WRONLY | constants.O_NONBLOCK);
+    try {
+      writeSync(writer, "pending");
+      expect(await nodePlatform.readRegularFile(fifo, LIMITS.messageFileBytes)).toBe("");
+      const buffer = Buffer.alloc(16);
+      expect(buffer.toString("utf8", 0, readSync(reader, buffer))).toBe("pending");
+    } finally { closeSync(writer); closeSync(reader); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test("~ is home at the start of a word or an attached redirection target, and a folder name when quoted or attached to an option", async () => {
   const seen: string[] = [];
-  const message = async (file: string) => { seen.push(file); return ""; };
+  // Which file a read asked for: the home file (the host expands `~/`), a folder named `~` under the call's folder, or the name as written.
+  const message = async (file: string) => { seen.push(file.startsWith("~/") ? "home" : file.endsWith("/~/m") ? "folder" : file); return ""; };
   const run = (command: string) => ask({ tool: "bash", input: { command, cwd: "/work" }, known: async () => refs, locate, read, message });
   for (const command of [`git commit -F "~/m"`, `git commit -F ~/m`, `git commit -F 'C:\\tmp\\m'`, `git commit --file=~/m`, `git commit -F~/m`, `git commit -F ~/m --file ~/n`, `git commit -F \\~/m`]) await run(command);
-  expect(seen).toEqual(["/work/./~/m", "~/m", "C:\\tmp\\m", "/work/./~/m", "/work/./~/m", "~/n", "/work/./~/m"]);
+  expect(seen).toEqual(["folder", "home", "C:\\tmp\\m", "folder", "folder", "home", "folder"]);
   seen.length = 0;
   // A write to the home file silences the read of it, however the target is attached; a write to a folder named ~ does not.
   for (const command of [`printf x > ~/m; git commit -F ~/m`, `printf x >~/m; git commit -F ~/m`, `printf x 2>~/m; git commit -F ~/m`, `printf x >"~/m"; git commit -F ~/m`, `printf x > "~/m"; git commit -F ~/m`]) await run(command);
-  expect(seen).toEqual(["~/m", "~/m"]);
+  expect(seen).toEqual(["home", "home"]);
   // `<~/m` reads the home file.
   const home = (command: string) => ask({ tool: "bash", input: { command, cwd: "/work" }, known: async () => refs, locate, read, message: async file => file === "~/m" ? "Closes demo#ab3d" : "" });
   expect(await home(`git commit -F - <~/m`)).toEqual(["demo#ab3d"]);

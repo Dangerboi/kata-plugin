@@ -4,7 +4,8 @@ import path from "node:path";
 import { CORE_ENV, KATA_STORE_ENV, TRANSCRIPT_ENV } from "../../core/platform";
 import { HOSTS, INTERNAL_ENV, inboxPollMs, SETTINGS, defaultOf, hostSettings, readSetting, settingByName, settingsOf, settingsReport, varsOf, type HostId, type HostSettings } from "../../core/settings";
 import { resolveSettings as claude } from "../../plugins/claude-code/src/settings";
-import { resolveSettings as omp } from "../../plugins/oh-my-pi/src/settings";
+import { resolveSettings as ompResolve } from "../../plugins/oh-my-pi/src/settings";
+const omp = (options: Record<string, unknown>, vars: Record<string, string | undefined>) => ompResolve(() => options, vars);
 import { settingsOver } from "../support/core-settings";
 
 type Vars = Record<string, string | undefined>;
@@ -273,7 +274,4 @@ test("Claude Code's readEnv asks for every variable the registry gives Claude", 
 	const wanted = SETTINGS.flatMap(setting => setting.hosts.claude ? varsOf(setting, "claude") : []);
 	expect(wanted.length).toBeGreaterThan(8);
 	for (const name of wanted) expect(asked, name).toContain(name);
-});
-
-test("dsh reads its tool names through the registry, trimmed", () => {
 });

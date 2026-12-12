@@ -9,8 +9,8 @@ characters.
 | `0.174.0/` | 0.174.0 (`@openai/codex`, `codex exec --dangerously-bypass-hook-trust`) | 0.26.0 | 2026-12-09 |
 
 `schema/` holds Codex's generated hook schemas, from `openai/codex` tag `rust-v0.174.0`, path
-`codex-rs/hooks/schema/generated`. `tests/codex/codex.test.ts` validates every fixture against its input schema and every
-hook output against its output schema.
+`codex-rs/hooks/schema/generated`. `tests/codex/codex.test.ts` validates every hook output against its output schema and the PostCompact payload it builds
+against that event's input schema.
 
 When the compatibility row moves to a new Codex, record into a new version folder and refresh `schema/` from that tag.
 

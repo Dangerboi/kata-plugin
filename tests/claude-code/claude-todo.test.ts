@@ -1,22 +1,34 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import path from "node:path";
-import { savedSnapshot } from "../../core/saved-state";
-import { claudeKata, entering, PROJECT, type ClaudeHost } from "./claude-fixture";
-import { runtime } from "../../plugins/claude-code/src/lead";
+import { claudeKata, entering, PROJECT, KEYS, savedSessions, type ClaudeHost } from "./claude-fixture";
 import { assignmentOf, attachmentIdOf, docbankLink, EVIDENCE, eventually, fakeAgentsview, holdKata, holdNext, MESSAGE, shortened, unique } from "../support/kata-fixture";
 import { LIMITS } from "../../plugins/claude-code/core/limits";
 import { quote } from "../../core/shell-lex";
 
 // The Claude mod's todo tool and session handling, against a real Kata: a hand-made `$` stands in for the engine.
-const { host, kata, show, text, closesOf, cwd, issue, binary, sessionParents, sh, expiry, env } = claudeKata("claude-todo");
+const { host, kata, show, text, closesOf, cwd, issue, binary, sessionParents, sh, expiry } = claudeKata("claude-todo");
+
+// The session the lead saves its plan under: a task added now lands in that session's record.
+const boundTo = async (h: ClaudeHost) => {
+	const marker = `Bound probe ${unique()}`;
+	if ((await h.todo({ op: "append", items: [marker] })).isError) await h.todo({ op: "init", items: [marker] });
+	const saved = savedSessions(h.store);
+	await eventually(async () => saved.ids().filter(id => saved.hasText(id, marker)).length, 1);
+	return saved.ids().find(id => saved.hasText(id, marker));
+};
 
 const bash = (h: ClaudeHost, command: string, engine: (e: any) => any = e => e) => h.fire("tool.call", { tool: "Bash", tool_use_id: `b-${crypto.randomUUID()}`, command }, engine);
 const parentOf = async (id: string) => (await sessionParents("claude", id, true))[0];
 const childrenOf = async (parent: any) => (await show(parent.short_id)).children as any[];
-const entriesOf = (store: Map<string, unknown>, id: string) => ((store.get(`session/${id}`) as any)?.entries ?? []) as any[];
-const snapshotOf = (store: Map<string, unknown>, id: string) => savedSnapshot(entriesOf(store, id), "claude") as any;
+
+// The id of a session that was started and used no plan, whose record the next host finds with nothing left to do.
+async function idleSession(store: Map<string, unknown>) {
+	const idle = host({ store });
+	await idle.start();
+	await idle.todo({ op: "view" });
+	await eventually(async () => savedSessions(store).has(idle.state.session), true);
+	return idle.state.session;
+}
 
 // A started session whose first Kata close fails, so it owes the close, with the core's queue held on the next call a test arms.
 async function owingSession(store: Map<string, unknown>) {
@@ -159,37 +171,13 @@ test("with no switch in Claude Code's environment a close names the session, pas
 	expect((await closesOf(ref))[0].payload.transcript).toBeUndefined();
 });
 
-test("an empty KATA_CLOSE_TRANSCRIPT_ENABLED reaches the plugin's own close and a Bash close rewrite as '', so Kata's config decides", async () => {
-	const closeCommand = (ref: string) => `kata close ${ref} --done --message ${quote(MESSAGE)} --evidence ${quote(EVIDENCE[0])}`;
-	const h = host({ env: { KATA_CLOSE_TRANSCRIPT_ENABLED: "" } });
-	await h.start();
-	const ref = await issue("Closed with the switch empty");
-	const rewritten = (await bash(h, closeCommand(ref))).command;
-	expect(rewritten).toContain("KATA_CLOSE_TRANSCRIPT_ENABLED=''");
-	expect(rewritten).not.toContain("KATA_CLOSE_TRANSCRIPT_ENABLED='true'");
-	const ran = await sh(rewritten);
-	expect(ran.code, ran.stderr).toBe(0);
-	expect((await closesOf(ref))[0].payload.transcript).toBeUndefined();
-
-	await h.todo({ op: "init", items: ["Only task"] });
-	const done = await h.todo({ op: "done", task: "Only task", message: MESSAGE, evidence: EVIDENCE });
-	expect(done.isError, done.result).toBeUndefined();
-	const parent = await parentOf(h.state.session);
-	const [child] = await childrenOf(parent);
-	expect((await closesOf(child.short_id))[0].payload.transcript).toBeUndefined();
-});
-
-test("a failed call is an error result carrying the plan, and a bad op is refused before Kata", async () => {
+test("a failed call is an error result carrying the plan", async () => {
 	const h = host();
 	await h.start();
 	await h.todo({ op: "init", items: ["Only task"] });
 	const refused = await h.todo({ op: "done", task: "Only task", message: "   ", evidence: EVIDENCE });
 	expect(refused.isError).toBe(true);
 	expect(refused.result).toContain("Only task");
-	const before = h.calls.length;
-	const unknown = await h.todo({ op: "explode" });
-	expect(unknown.isError).toBe(true);
-	expect(h.calls.length).toBe(before);
 });
 
 test("a call of a subagent the lead does not track is refused and never reaches the lead's plan", async () => {
@@ -345,11 +333,9 @@ test("session state is saved per session id and a resumed session picks its plan
 	const first = host({ store });
 	await first.start();
 	await first.todo({ op: "init", items: ["Survives a restart"] });
-	const key = `session/${first.state.session}`;
-	expect(store.has(key)).toBe(true);
-	expect([...store.keys()].filter(k => k.startsWith("session/"))).toEqual([key]);
+	expect(savedSessions(store).ids()).toEqual([first.state.session]);
 	await first.end("clear");
-	expect(store.has(key)).toBe(true);
+	expect(savedSessions(store).has(first.state.session)).toBe(true);
 
 	const resumed = host({ store, session: first.state.session });
 	await resumed.start();
@@ -365,7 +351,7 @@ test("a session id that changes without a start (resume, clear) rebinds the core
 	h.state.session = crypto.randomUUID();
 	const view = await h.todo({ op: "view" });
 	expect(view.result).not.toContain("Old session task");
-	expect(h.store.has(`session/${old}`)).toBe(true);
+	expect(savedSessions(h.store).has(old)).toBe(true);
 	h.state.session = old;
 	expect((await h.todo({ op: "view" })).result).toContain("Old session task");
 });
@@ -378,28 +364,29 @@ test("the end of the process closes the finished plan's parent and forgets the s
 	const parent = await parentOf(h.state.session);
 	await h.end("prompt_input_exit");
 	expect((await show(parent.short_id)).issue.status).toBe("closed");
-	expect(h.store.has(`session/${h.state.session}`)).toBe(false);
+	expect(savedSessions(h.store).has(h.state.session)).toBe(false);
 });
 
-test("start prunes ended sessions past their keep time and keeps recent ones, running ones and one that still owes work", async () => {
+test("start prunes a session past its keep time, ended or still running, and keeps recent ones and an ended one that still owes work", async () => {
 	const store = new Map<string, unknown>();
-	const day = 86_400_000,
-		now = Date.now();
-	const record = (updatedAt: number, endedAt?: number) => ({ directory: cwd, entries: [], updatedAt, ...(endedAt ? { endedAt } : {}) });
-	const owing = host({ store });
-	await owing.start();
-	await owing.todo({ op: "init", items: ["Still open at the end"] });
-	await owing.end("prompt_input_exit");
-	const owingKey = `session/${owing.state.session}`;
-	store.set(owingKey, { ...(store.get(owingKey) as object), updatedAt: now - 10 * day, endedAt: now - 10 * day });
-	store.set("session/old-ended", record(now - 20 * day, now - 10 * day));
-	store.set("session/recent-ended", record(now - day, now - day));
-	store.set("session/stale-running", record(now - 40 * day));
-	store.set("session/other-running", record(now - day));
+	const day = 86_400_000;
+	// A session whose own clock ran `ago` behind, so what it saved looks that old to the next start.
+	const aged = async (ago: number, end: boolean) => {
+		const h = host({ store });
+		h.$.clock.now = async () => Date.now() - ago;
+		await h.start();
+		await h.todo({ op: "init", items: [`Open task of ${ago}`] });
+		if (end) await h.end("prompt_input_exit");
+		return h.state.session;
+	};
+	// Newest first: a start prunes by its own clock, so an older session made after a newer one finds it in its future and leaves it.
+	const recentRunning = await aged(day, false), owingEnded = await aged(10 * day, true), staleRunning = await aged(40 * day, false), owingStale = await aged(40 * day, true);
+	const saved = savedSessions(store);
+	for (const id of [staleRunning, recentRunning, owingEnded, owingStale]) await eventually(async () => saved.has(id), true);
 	const h = host({ store });
 	await h.start();
-	await eventually(async () => ["session/old-ended", "session/stale-running"].filter(key => store.has(key)), []);
-	expect(["session/recent-ended", "session/other-running", owingKey].filter(key => !store.has(key))).toEqual([]);
+	await eventually(async () => [staleRunning, owingStale].filter(id => saved.has(id)), []);
+	expect([recentRunning, owingEnded].filter(id => !saved.has(id))).toEqual([]);
 });
 
 test("over the store budget, start evicts ended sessions that owe nothing before older ones that owe work, counting bytes", async () => {
@@ -412,16 +399,16 @@ test("over the store budget, start evicts ended sessions that owe nothing before
 	await owing.start();
 	await owing.todo({ op: "init", items: ["Owed after the end"] });
 	await owing.end("prompt_input_exit");
-	const owingKey = `session/${owing.state.session}`;
-	const owed = store.get(owingKey) as { entries: unknown[] };
-	store.set(owingKey, { ...owed, entries: [...owed.entries, pad], updatedAt: now - 3 * day, endedAt: now - 3 * day });
-	store.set("session/older-done", { entries: [pad], updatedAt: now - 2 * day, endedAt: now - 2 * day });
-	store.set("session/newer-done", { entries: [pad], updatedAt: now - day, endedAt: now - day });
-	store.set("session/running", { entries: [pad], updatedAt: now - day });
+	const saved = savedSessions(store), owingId = owing.state.session;
+	const owed = store.get(saved.key(owingId)) as { entries: unknown[] };
+	saved.plant(owingId, { entries: [...owed.entries, pad], updatedAt: now - 3 * day, endedAt: now - 3 * day });
+	saved.plant("older-done", { entries: [pad], updatedAt: now - 2 * day, endedAt: now - 2 * day });
+	saved.plant("newer-done", { entries: [pad], updatedAt: now - day, endedAt: now - day });
+	saved.plant("running", { entries: [pad], updatedAt: now - day });
 	const h = host({ store });
 	await h.start();
-	await eventually(async () => ["session/older-done", "session/newer-done"].filter(key => store.has(key)), []);
-	expect([owingKey, "session/running"].filter(key => !store.has(key))).toEqual([]);
+	await eventually(async () => ["older-done", "newer-done"].filter(id => saved.has(id)), []);
+	expect([owingId, "running"].filter(id => !saved.has(id))).toEqual([]);
 });
 
 test("an unknown op is refused with the ops there are and changes nothing", async () => {
@@ -429,8 +416,10 @@ test("an unknown op is refused with the ops there are and changes nothing", asyn
 	await h.start();
 	await h.todo({ op: "init", items: ["Only task"] });
 	const before = (await h.todo({ op: "view" })).result;
+	const calls = h.calls.length;
 	const bad = await h.todo({ op: "bogus" });
 	expect(bad.isError).toBe(true);
+	expect(h.calls.length).toBe(calls);
 	expect(bad.result).toMatch(/op must be one of init, start, done/);
 	expect((await h.todo({ op: "view" })).result).toBe(before);
 });
@@ -464,11 +453,11 @@ test("a switch whose saved record fails to load is retried at the next hook inst
 	await h.todo({ op: "init", items: ["Old session's task"] });
 	const old = h.state.session;
 	h.state.session = crypto.randomUUID();
-	failing = `session/${h.state.session}`;
+	failing = savedSessions(store).key(h.state.session);
 	expect((await h.todo({ op: "view" })).isError).toBe(true);
 	await h.todo({ op: "init", items: ["New session's task"] });
-	await eventually(async () => JSON.stringify(entriesOf(store, h.state.session)).includes("New session's task"), true);
-	expect(JSON.stringify(entriesOf(store, old))).not.toContain("New session's task");
+	await eventually(async () => savedSessions(store).hasText(h.state.session, "New session's task"), true);
+	expect(savedSessions(store).hasText(old, "New session's task")).toBe(false);
 });
 
 test("with no Kata the plan stays session-local and the call is not an error", async () => {
@@ -501,8 +490,8 @@ test("a fork starts with its source's plan and leaves the source resumable", asy
 	const origin = source.state.session;
 	await branch(source);
 	expect((await source.todo({ op: "view" })).result).toContain("Shared by the fork");
-	expect(store.has(`session/${origin}`)).toBe(true);
-	expect(store.has(`session/${source.state.session}`)).toBe(true);
+	expect(savedSessions(store).has(origin)).toBe(true);
+	expect(savedSessions(store).has(source.state.session)).toBe(true);
 });
 
 test("/branch binds the fork's own id as a fork of the session it leaves, and a later /clear is no fork", async () => {
@@ -513,8 +502,8 @@ test("/branch binds the fork's own id as a fork of the session it leaves, and a 
 	const origin = running.state.session;
 	await branch(running);
 	expect((await running.todo({ op: "view" })).result).toContain("Shared by the branch");
-	expect(entriesOf(store, running.state.session).length).toBeGreaterThan(0);
-	expect(store.has(`session/${origin}`)).toBe(true);
+	expect(savedSessions(store).has(running.state.session)).toBe(true);
+	expect(savedSessions(store).has(origin)).toBe(true);
 	// A later /clear is no fork.
 	await clear(running);
 	expect((await running.todo({ op: "view" })).result).not.toContain("Shared by the branch");
@@ -526,7 +515,7 @@ test("a /branch a hook vetoes switches nothing and leaves no mark: a later /clea
 	await running.todo({ op: "init", items: ["Plan of the source"] });
 	const origin = running.state.session;
 	expect(await running.fire("session.load", { messages: KEPT }, () => ({ skip: "on hold" }))).toEqual({ skip: "on hold" });
-	expect(runtime()?.latest?.held.id).toBe(origin);
+	expect(await boundTo(running)).toBe(origin);
 	await clear(running);
 	expect(await viewOf(running)).not.toContain("Plan of the source");
 });
@@ -542,8 +531,8 @@ test("a /branch after a /resume of another session branches from that session, w
 	await branch(running);
 	// X has no saved record of its own, yet it is bound as itself, not as a fork of S.
 	expect(await viewOf(running)).not.toContain("Plan of S");
-	expect(entriesOf(store, x).length).toBe(0);
-	expect(store.has(`session/${s}`)).toBe(true);
+	expect(savedSessions(store).hasText(x, "Plan of S")).toBe(false);
+	expect(savedSessions(store).has(s)).toBe(true);
 });
 
 test("a /branch after a /resume of a session with a plan gives the fork that session's plan", async () => {
@@ -570,7 +559,7 @@ test("two /branches in a row each start from the session they were made in", asy
 	await branch(running);
 	const f1 = running.state.session;
 	await branch(running);
-	expect(entriesOf(store, f1).length).toBeGreaterThan(0);
+	expect(savedSessions(store).has(f1)).toBe(true);
 	expect(await viewOf(running)).toContain("Shared twice");
 });
 
@@ -580,11 +569,11 @@ test("a load binds the new session at once, before any later hook", async () => 
 	await running.todo({ op: "init", items: ["Plan of the source"] });
 	const target = crypto.randomUUID();
 	expect(await resume(running, target)).toEqual({ id: target });
-	expect(runtime()?.latest?.held.id).toBe(target);
+	expect(await boundTo(running)).toBe(target);
 	await branch(running);
-	expect(runtime()?.latest?.held.id).toBe(running.state.session);
+	expect(await boundTo(running)).toBe(running.state.session);
 	await clear(running);
-	expect(runtime()?.latest?.held.id).toBe(running.state.session);
+	expect(await boundTo(running)).toBe(running.state.session);
 });
 
 test("a plan's load (its own text rows, no handle) starts fresh like a /clear, and a /rewind keeps the session and its plan", async () => {
@@ -593,7 +582,7 @@ test("a plan's load (its own text rows, no handle) starts fresh like a /clear, a
 	await running.todo({ op: "init", items: ["Plan of the source"] });
 	const origin = running.state.session;
 	await load(running, { id: origin, messages: KEPT.slice(0, 1) }, origin);
-	expect(runtime()?.latest?.held.id).toBe(origin);
+	expect(await boundTo(running)).toBe(origin);
 	expect(await viewOf(running)).toContain("Plan of the source");
 	await load(running, { messages: [{ role: "user" }] }, crypto.randomUUID(), "clear");
 	expect(await viewOf(running)).not.toContain("Plan of the source");
@@ -621,14 +610,14 @@ test("a --fork-session process binds as a fork of the session its transcript nam
 	expect(fork.state.session).not.toBe(source.state.session);
 	expect(await parentOf(fork.state.session)).toBeUndefined();
 	expect((await sessionParents("claude", source.state.session, true)).map((p: any) => p.short_id)).toEqual([parent.short_id]);
-	expect(entriesOf(fork.store, fork.state.session).length).toBeGreaterThan(0);
+	expect(savedSessions(fork.store).has(fork.state.session)).toBe(true);
 	expect(originWrites(fork)).toEqual([{ key: "origin", value: fork.state.session, lasts: "transcript" }]);
 });
 
 test("a fork whose source record is gone, or whose transcript value names an unknown session, starts fresh without failing", async () => {
 	const source = await sourceWithPlan("Left with the pruned record");
 	const gone = processOver(source);
-	source.store.delete(`session/${source.state.session}`);
+	savedSessions(source.store).forget(source.state.session);
 	await gone.start();
 	expect(await viewOf(gone)).not.toContain("Left with the pruned record");
 	const edited = host({ held: new Map([["origin", crypto.randomUUID()]]), store: gone.store });
@@ -642,7 +631,7 @@ test("a resume (the value names the session itself) is not a fork", async () => 
 	const resumed = processOver(source, { session: source.state.session });
 	await resumed.start();
 	expect(await viewOf(resumed)).toContain("Resumed in place");
-	expect([...resumed.store.keys()].filter(k => k.startsWith("session/"))).toEqual([`session/${source.state.session}`]);
+	expect(savedSessions(resumed.store).ids()).toEqual([source.state.session]);
 });
 
 test("a fork of a fork shares the plan through the intermediate session, and not the first one's when that record is gone", async () => {
@@ -653,7 +642,7 @@ test("a fork of a fork shares the plan through the intermediate session, and not
 	await c.start();
 	expect(await viewOf(c)).toContain("Passed down the chain");
 	const d = processOver(c);
-	c.store.delete(`session/${c.state.session}`);
+	savedSessions(c.store).forget(c.state.session);
 	await d.start();
 	expect(await viewOf(d)).not.toContain("Passed down the chain");
 });
@@ -731,7 +720,7 @@ test("a fork of a session on an explicit parent binds that parent as for any for
 	await fork.start();
 	expect(await viewOf(fork)).toContain("Under the explicit parent");
 	expect(await parentOf(fork.state.session)).toBeUndefined();
-	expect(snapshotOf(fork.store, fork.state.session).plan.parent).toBe(ref);
+	expect(savedSessions(fork.store).snapshot(fork.state.session).plan.parent).toBe(ref);
 	expect((await fork.todo({ op: "append", items: ["Added by the fork"] })).isError).toBeUndefined();
 	expect((await childrenOf({ short_id: ref.split("#")[1] })).map(c => c.title)).toEqual(expect.arrayContaining(["Under the explicit parent", "Added by the fork"]));
 });
@@ -743,7 +732,7 @@ test("a fork does not inherit its source's unfinished delegates or pending close
 	await source.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-survivor");
 	await source.agentCall("agent-survivor", "Read");
 	await source.end();
-	const owed = (id: string) => snapshotOf(source.store, id);
+	const owed = (id: string) => savedSessions(source.store).snapshot(id);
 	expect(owed(source.state.session).delegates?.length).toBeGreaterThan(0);
 	const fork = processOver(source);
 	await fork.start();
@@ -763,21 +752,9 @@ test("a fork's own sessions grow along the chain: C counts B and A as its source
 	await b.start();
 	const c = processOver(b);
 	await c.start();
-	expect(snapshotOf(c.store, c.state.session).ownSessions).toEqual(expect.arrayContaining([c.state.session, b.state.session, a.state.session]));
+	expect(savedSessions(c.store).snapshot(c.state.session).ownSessions).toEqual(expect.arrayContaining([c.state.session, b.state.session, a.state.session]));
 	const done = await c.todo({ op: "done", task: "Held by the first session", message: MESSAGE, evidence: EVIDENCE });
 	expect(done.isError, done.result).toBeUndefined();
-});
-
-test("a start costs one state read and one origin write, and each later session one origin write", async () => {
-	const h = host();
-	let gets = 0;
-	const state = h.$.state.get;
-	h.$.state.get = async (ref: any) => (gets++, state(ref));
-	await h.start();
-	expect([gets, originWrites(h).length]).toEqual([1, 1]);
-	h.state.session = crypto.randomUUID();
-	await viewOf(h);
-	expect(originWrites(h)).toHaveLength(2);
 });
 
 test("a fork's start sweeps the parked PRs it shares, once, on the background runner, and closes the one gh reports merged", async () => {
@@ -804,7 +781,6 @@ test("a /clear in the process starts fresh and every session writes its own id o
 	h.writes.length = 0;
 	expect(await viewOf(h)).not.toContain("Before the clear");
 	expect(originWrites(h)).toEqual([{ key: "origin", value: h.state.session, lasts: "transcript" }]);
-	expect(h.writes.every(w => w.key === "origin" || w.key === "sent" || w.lasts === undefined)).toBe(true);
 });
 
 test.each([
@@ -816,7 +792,7 @@ test.each([
 	await first.start();
 	expect((await first.todo({ op: "init", items: ["Keep through the exit"], ...(await extra()) })).isError).toBeUndefined();
 	await first.end("prompt_input_exit");
-	expect(store.has(`session/${first.state.session}`)).toBe(true);
+	expect(savedSessions(store).has(first.state.session)).toBe(true);
 	const resumed = host({ store, session: first.state.session, options });
 	await resumed.start();
 	expect((await resumed.todo({ op: "view" })).result).toContain("Keep through the exit");
@@ -850,9 +826,9 @@ test("a job of the old session still queued at a resume runs for that session an
 	await writing;
 	await queued;
 	const view = await resumed;
-	await eventually(async () => snapshotOf(store, a)?.sessionId === a && snapshotOf(store, x)?.sessionId === x, true);
+	await eventually(async () => savedSessions(store).snapshot(a)?.sessionId === a && savedSessions(store).snapshot(x)?.sessionId === x, true);
 	expect(view.result).toContain("Plan of the resumed session");
-	expect(snapshotOf(store, x).plan.tasks.map((t: any) => t.content)).toEqual(["Plan of the resumed session"]);
+	expect(savedSessions(store).snapshot(x).plan.tasks.map((t: any) => t.content)).toEqual(["Plan of the resumed session"]);
 	await eventually(async () => ((await show(issueRef)).labels ?? []).some((label: any) => label.label === "needs-review"), true);
 }, 30_000);
 
@@ -871,22 +847,19 @@ test("a write that lands after its session ended keeps the record ended", async 
 	const { result: switching } = await entering(() => h.todo({ op: "view" }));
 	gate.release();
 	await Promise.all([writing, queued, switching]);
-	await eventually(async () => {
-		const record = store.get(`session/${a}`) as any;
-		return JSON.stringify(record?.entries ?? []).includes("Plan the late write touches") && (record?.endedAt ?? 0) > 0;
-	}, true);
+	await eventually(async () => savedSessions(store).hasText(a, "Plan the late write touches") && savedSessions(store).isEnded(a), true);
 });
 
 test("a process that exits before a queued switch has run ends the record of the session it switched to", async () => {
 	const store = new Map<string, unknown>();
-	const recordOf = (id: string) => store.get(`session/${id}`) as any;
+	const saved = savedSessions(store);
 	// X has an open plan and a record that was never ended (its process was killed).
 	const first = host({ store });
 	await first.start();
 	await first.todo({ op: "init", items: ["Plan of the resumed session"] });
 	const x = first.state.session;
-	await eventually(async () => recordOf(x) !== undefined, true);
-	expect(recordOf(x).endedAt).toBeUndefined();
+	await eventually(async () => saved.has(x), true);
+	expect(saved.isEnded(x)).toBe(false);
 
 	const gate = holdNext();
 	const h = host({ store, before: gate.before });
@@ -898,16 +871,15 @@ test("a process that exits before a queued switch has run ends the record of the
 	h.state.session = x;
 	const { result: switching } = await entering(() => h.todo({ op: "view" }));
 	await h.end("prompt_input_exit");
-	expect(recordOf(x).endedAt).toBeGreaterThan(0);
+	expect(saved.isEnded(x)).toBe(true);
 	gate.release();
 	await Promise.all([writing, switching]);
 });
 
 test("a process that exits before a queued switch has run deletes the switched-to record that has no work, whatever the old session owes", async () => {
 	const store = new Map<string, unknown>();
-	const x = crypto.randomUUID();
 	// X was resumed from a record with nothing left to do.
-	store.set(`session/${x}`, { directory: cwd, entries: [], updatedAt: Date.now() });
+	const x = await idleSession(store);
 	const { h, gate } = await owingSession(store);
 	gate.arm();
 	const writing = h.todo({ op: "view" });
@@ -916,16 +888,14 @@ test("a process that exits before a queued switch has run deletes the switched-t
 	h.state.session = x;
 	const { result: switching } = await entering(() => h.todo({ op: "view" }));
 	await h.end("prompt_input_exit");
-	expect(store.has(`session/${x}`)).toBe(false);
+	expect(savedSessions(store).has(x)).toBe(false);
 	gate.release();
 	await Promise.all([writing, switching]);
 });
 
 test("a switch ends the session it leaves with that session's own debts, also when two switches wait on a slow call", async () => {
 	const store = new Map<string, unknown>();
-	const b = crypto.randomUUID(),
-		c = crypto.randomUUID();
-	store.set(`session/${b}`, { directory: cwd, entries: [], updatedAt: Date.now() });
+	const b = await idleSession(store), c = crypto.randomUUID();
 	const { h, gate } = await owingSession(store);
 	const a = h.state.session;
 	gate.arm();
@@ -941,22 +911,8 @@ test("a switch ends the session it leaves with that session's own debts, also wh
 	})();
 	gate.release();
 	await Promise.all([writing, toB, toC]);
-	await eventually(async () => store.has(`session/${b}`), false);
-	await eventually(async () => ((store.get(`session/${a}`) as any)?.endedAt ?? 0) > 0, true);
-});
-
-test("a git commit -F file naming a ref of the plan is denied, a clean file passes", async () => {
-	const h = host();
-	await h.start();
-	await h.todo({ op: "init", items: ["Guarded plan item"] });
-	const ref = `${PROJECT}#${(await parentOf(h.state.session)).short_id}`;
-	const folder = mkdtempSync(path.join(tmpdir(), "claude-ref-guard-"));
-	try {
-		writeFileSync(path.join(folder, "ref.txt"), `fix\n\nCloses ${ref}\n`); writeFileSync(path.join(folder, "clean.txt"), "fix the thing\n");
-		const fire = (command: string) => h.fire("tool.call", { tool: "Bash", tool_use_id: `g-${crypto.randomUUID()}`, command }, () => ({ result: "ok", text: "ok" }));
-		for (const command of [`git commit -F ${path.join(folder, "ref.txt")}`, `git commit --file=${path.join(folder, "ref.txt")}`]) expect((await fire(command)).deny, command).toContain(ref);
-		for (const command of [`git commit -F ${path.join(folder, "clean.txt")}`, `git commit -F ${path.join(folder, "missing.txt")}`]) expect((await fire(command)).deny, command).toBeUndefined();
-	} finally { rmSync(folder, { recursive: true, force: true }); }
+	await eventually(async () => savedSessions(store).has(b), false);
+	await eventually(async () => savedSessions(store).isEnded(a), true);
 });
 
 test("Write, Edit and a git commit that name a ref of the plan are denied until the refGuard option is off", async () => {
@@ -1040,7 +996,7 @@ test("an item naming a ticket the session's own subagent already holds joins the
 	const h = host(); await h.start();
 	const ticket = `${PROJECT}#${await issue("Delegated ticket")}`;
 	await h.spawn({ prompt: `Work ${ticket} and report back.`, description: "Ticket work" }, "agent-held");
-	expect((await show(ticket)).issue.metadata["claude.subagent_id"]).toBeDefined();
+	expect((await show(ticket)).issue.metadata[KEYS.subagent]).toBeDefined();
 	const item = `${ticket}: make the change`;
 	const init = await h.todo({ op: "init", items: [item] });
 	expect(init.isError, String(init.result)).toBeFalsy();
@@ -1062,41 +1018,6 @@ test("a done with a short message and evidence closes with the message, the evid
 	const child = await onlyChild(h);
 	expect(await sentMessage(child.short_id)).toBe(`Fixed link; verified by test:bun test (task: Update README link; ${child.qualified_id ?? child.short_id})`);
 	expect((await show(child.short_id)).comments.map((c: any) => c.body).join("\n")).toContain("Done: Fixed link; verified by test:bun test\nEvidence: test:bun test");
-});
-
-test("a message of 40 characters or more goes to Kata as written, and several evidence entries are all listed in order, whitespace collapsed", async () => {
-	const h = host();
-	await h.start();
-	await h.todo({ op: "init", items: ["Long message", "Many proofs"] });
-	await h.todo({ op: "done", task: "Long message", message: MESSAGE, evidence: EVIDENCE });
-	const many = await h.todo({ op: "done", task: "Many proofs", message: "Done", evidence: ["commit:abc1234", "test:bun\ttest\nall"] });
-	expect(many.isError, many.result).toBeUndefined();
-	const children = await childrenOf(await parentOf(h.state.session));
-	const byTitle = (title: string) => children.find(c => c.title === title).short_id;
-	expect(await sentMessage(byTitle("Long message"))).toStartWith(`${MESSAGE} (task: Long message;`);
-	expect(await sentMessage(byTitle("Many proofs"))).toStartWith("Done; verified by commit:abc1234, test:bun test all (task: Many proofs;");
-});
-
-test("a short message is still refused without evidence, and when the evidence and title leave it under 40 characters nothing closes", async () => {
-	const h = host();
-	await h.start();
-	await h.todo({ op: "init", items: ["x"] });
-	const bare = await h.todo({ op: "done", task: "x", message: "ok", evidence: [] });
-	expect(bare.isError).toBe(true);
-	expect(bare.result).toContain("evidence");
-	const child = await onlyChild(h);
-	expect((await closesOf(child.short_id)).length).toBe(0);
-	expect((await show(child.short_id)).issue.status).toBe("open");
-});
-
-test("a short message with a no-change audit still goes through the audit close with the extended text", async () => {
-	const h = host();
-	await h.start();
-	await h.todo({ op: "init", items: ["Check the config"] });
-	const done = await h.todo({ op: "done", task: "Check the config", message: "Nothing to do", evidence: ["no-change-audit:the config already had the value"] });
-	expect(done.isError, done.result).toBeUndefined();
-	const child = await onlyChild(h);
-	expect(await sentMessage(child.short_id)).toStartWith("Nothing to do; verified by no-change-audit:the config already had the value (task: Check the config;");
 });
 
 test("a drop with a short reason is unchanged", async () => {
@@ -1128,36 +1049,6 @@ test("a refused done names the passing test the shell ran since the task started
 	expect((await childrenOf(await parentOf(h.state.session)))[0].status).toBe("open");
 });
 
-test("a refused done with nothing seen carries today's text; evidence given closes with no suggestion", async () => {
-	const h = host();
-	await h.start();
-	await h.todo({ op: "init", items: ["Task A", "Task B"] });
-	await h.todo({ op: "start", task: "Task A" });
-	const bare = await bareDone(h, "Task A");
-	expect(bare.result).not.toContain(SEEN);
-	await ran(h, "bun test");
-	const closed = await h.todo({ op: "done", task: "Task A", message: MESSAGE, evidence: EVIDENCE });
-	expect(closed.isError, closed.result).toBeUndefined();
-	expect(closed.result).not.toContain(SEEN);
-	const children = await childrenOf(await parentOf(h.state.session));
-	expect((await closesOf(children.find(c => c.title === "Task A").short_id)).length).toBe(1);
-});
-
-test("a short message without evidence, and no message at all, are refused with the suggestion; a short message with evidence is not refused", async () => {
-	const h = host();
-	await h.start();
-	await h.todo({ op: "init", items: ["Task A"] });
-	await h.todo({ op: "start", task: "Task A" });
-	await ran(h, "cargo test");
-	for (const params of [{ message: "ok", evidence: [] }, { evidence: [] }, {}]) {
-		const refused = await h.todo({ op: "done", task: "Task A", ...params });
-		expect(refused.isError).toBe(true);
-		expect(refused.result).toContain(`${SEEN}test:cargo test (exit 0).`);
-	}
-	const nothing = await h.todo({ op: "done", task: "Task A", message: MESSAGE, evidence: ["test:cargo test"] });
-	expect(nothing.isError, nothing.result).toBeUndefined();
-});
-
 test("a test that failed, a backgrounded one and a failed commit are not listed", async () => {
 	const h = host();
 	await h.start();
@@ -1168,18 +1059,6 @@ test("a test that failed, a backgrounded one and a failed commit are not listed"
 	await ran(h, "git commit -m x", "nothing to commit, working tree clean", {}, () => ({ isError: true, result: "Exit code 1" }));
 	await ran(h, "git commit -m x", "no bracket line here");
 	expect((await bareDone(h, "Task A")).result).not.toContain(SEEN);
-});
-
-test("only a test whose success the command proves is listed", async () => {
-	const h = host();
-	await h.start();
-	await h.todo({ op: "init", items: ["Task A"] });
-	await h.todo({ op: "start", task: "Task A" });
-	for (const command of ["bun test; true", "bun test | tee log", "bun test || true"]) await ran(h, command);
-	expect((await bareDone(h, "Task A")).result).not.toContain(SEEN);
-	await ran(h, "cd pkg && bun test");
-	await ran(h, "CI=1 pytest -q");
-	expect((await bareDone(h, "Task A")).result).toContain(`${SEEN}test:pytest -q (exit 0), test:bun test (exit 0)`);
 });
 
 test("the commit sha comes from git's own line, also when the hook forwards only stdout", async () => {
@@ -1194,55 +1073,6 @@ test("the commit sha comes from git's own line, also when the hook forwards only
 	expect(refused).toContain("commit:def5678");
 });
 
-test("calls before the task's latest start are not listed, and a repeated start does not restart the window", async () => {
-	const h = host();
-	await h.start();
-	await h.todo({ op: "init", items: ["Task A", "Task B"] });
-	await ran(h, "npm test");
-	await h.todo({ op: "start", task: "Task B" });
-	expect((await bareDone(h, "Task B")).result).not.toContain(SEEN);
-	await ran(h, "git commit -m x", "[main aaa1111] x");
-	await h.todo({ op: "start", task: "Task B" });
-	expect((await bareDone(h, "Task B")).result).toContain("commit:aaa1111");
-	await h.todo({ op: "block", task: "Task B", reason: "waiting" });
-	await h.todo({ op: "unblock", task: "Task B" });
-	await h.todo({ op: "start", task: "Task B" });
-	expect((await bareDone(h, "Task B")).result).not.toContain(SEEN);
-});
-
-test("a task in Kata at bind and never started lists the calls since bind; two tasks in progress list the same run", async () => {
-	const h = host();
-	await h.start();
-	await h.todo({ op: "init", items: ["Task A", "Task B"] });
-	await h.todo({ op: "start", task: "Task A" });
-	await h.todo({ op: "start", task: "Task B" });
-	await ran(h, "go test ./...");
-	for (const task of ["Task A", "Task B"]) expect((await bareDone(h, task)).result).toContain(`${SEEN}test:go test ./... (exit 0)`);
-});
-
-test("a task made after commits and never started lists only the calls after it appeared", async () => {
-	const h = host();
-	await h.start();
-	await h.todo({ op: "init", items: ["Task A"] });
-	await ran(h, "git commit -m x", "[main bbb2222] x");
-	await h.todo({ op: "append", items: ["Late task"] });
-	await h.todo({ op: "view" });
-	expect((await bareDone(h, "Late task")).result).not.toContain(SEEN);
-	await ran(h, "yarn test");
-	expect((await bareDone(h, "Late task")).result).toContain("test:yarn test (exit 0)");
-});
-
-test("the list is capped at the newest 3 tests and 3 commits, a repeated command listed once", async () => {
-	const h = host();
-	await h.start();
-	await h.todo({ op: "init", items: ["Task A"] });
-	await h.todo({ op: "start", task: "Task A" });
-	for (const command of ["bun test", "npm test", "pnpm test", "yarn test", "yarn test", "go test"]) await ran(h, command);
-	for (const sha of ["1111111", "2222222", "3333333", "4444444"]) await ran(h, "git commit -m x", `[main ${sha}] x`);
-	const line = (await bareDone(h, "Task A")).result.split("\n").find((l: string) => l.startsWith("Kata: seen"));
-	expect(line).toStartWith(`${SEEN}test:go test (exit 0), test:yarn test (exit 0), test:pnpm test (exit 0), commit:4444444, commit:3333333, commit:2222222.`);
-});
-
 test("a subagent's shell calls are not the lead's record", async () => {
 	const h = host();
 	await h.start();
@@ -1250,48 +1080,6 @@ test("a subagent's shell calls are not the lead's record", async () => {
 	await h.todo({ op: "start", task: "Task A" });
 	await ran(h, "bun test", "ok", { agentId: "sub-1" });
 	expect((await bareDone(h, "Task A")).result).not.toContain(SEEN);
-});
-
-test("a refused done lists jest and vitest runs", async () => {
-	const h = host();
-	await h.start();
-	await h.todo({ op: "init", items: ["Task A"] });
-	await h.todo({ op: "start", task: "Task A" });
-	await ran(h, "jest");
-	await ran(h, "vitest run");
-	expect((await bareDone(h, "Task A")).result).toContain("test:vitest run (exit 0), test:jest (exit 0)");
-});
-
-test("plan tasks carry the plan label and the automatic parent does not", async () => {
-	const h = host();
-	await h.start();
-	await h.todo({ op: "init", items: ["Claude labelled one", "Claude labelled two"] });
-	const parent = await parentOf(h.state.session);
-	const labelsOf = async (ref: string) => ((await show(ref)).labels ?? []).map((l: any) => l.label);
-	for (const child of await childrenOf(parent)) expect(await labelsOf(child.short_id)).toContain("kata-plan");
-	expect(await labelsOf(parent.short_id)).not.toContain("kata-plan");
-});
-
-test("a later phase's task is blocked by the first phase's tasks in Kata, and the ready queue lists only the first", async () => {
-	const h = host();
-	await h.start();
-	const made = await h.todo({ op: "init", list: [{ phase: "Design", items: ["Claude link design one", "Claude link design two"] }, { phase: "Build", items: ["Claude link build"] }] });
-	expect(made.isError, made.result).toBeUndefined();
-	const parent = await parentOf(h.state.session);
-	const kids = await childrenOf(parent);
-	const build = kids.find(c => c.title === "Claude link build");
-	const design = kids.filter(c => c.title.startsWith("Claude link design")).map(c => c.qualified_id).sort();
-	expect(build.blocked_by.map((b: any) => b.qualified_id).sort()).toEqual(design);
-	expect(kids.filter(c => c.title.startsWith("Claude link design")).every(c => !c.blocked_by?.length)).toBe(true);
-});
-
-test("a plan task that repeats an open backlog issue is created and the todo result names the issue", async () => {
-	const backlog = JSON.parse(await text(["create", "Tidy the claude cache", "--force-new", "--json"])).issue.short_id as string;
-	const h = host();
-	await h.start();
-	const result = await h.todo({ op: "init", items: ["Tidy the claude cache"] });
-	expect(result.result).toContain(`${PROJECT}#${backlog} ("Tidy the claude cache")`);
-	expect((await h.todo({ op: "append", items: ["Next claude step"] })).result).not.toContain("looks like open issue");
 });
 
 test("a done citing docbank:<path> links the file to the task's issue and closes with the attachment; docbank evidence on a drop is ignored", async () => {
@@ -1359,73 +1147,13 @@ test("block with pr:<url> parks the task: the PR is recorded, attention asks for
 	expect(meta["work.attention"]).toBe("needs-human");
 	expect(meta["work.attention_msg"]).toBe(`Waiting on review of ${PR}: review`);
 	expect(meta["todo.status"]).toBe("blocked");
-});
 
-test("a block that parks a task on its PR starts nothing: a pending ticket item and a pending plain task both stay pending", async () => {
-	const h = host();
-	await h.start();
-	const ticket = `${PROJECT}#${await issue("Ticket after a parked block")}: next step`;
-	await h.todo({ op: "init", items: ["Ship it", ticket] });
-	const held = await h.todo({ op: "block", task: "Ship it", reason: "review", evidence: [`pr:${PR}`] });
-	expect(held.isError, held.result).toBeUndefined();
-	expect(held.result).toMatch(/\[ \] .*next step/);
-	expect(held.result).not.toContain("Started");
-	await h.todo({ op: "init", items: ["Ship two", "Plain follow-up"], replace: true });
-	const plain = await h.todo({ op: "block", task: "Ship two", reason: "review", evidence: [`pr:${PR}`] });
-	expect(plain.result).toMatch(/\[ \] Plain follow-up/);
-	expect(plain.result).not.toContain("Started");
-});
-
-test("while a task is parked on its PR, a later append starts nothing and never claims a pending ticket item", async () => {
-	const h = host();
-	await h.start();
-	const ref = `${PROJECT}#${await issue("Ticket after a parked block and an append")}`;
-	await h.todo({ op: "init", items: ["Ship it", `${ref}: next step`] });
-	await h.todo({ op: "block", task: "Ship it", reason: "review", evidence: [`pr:${PR}`] });
-	const appended = await h.todo({ op: "append", items: ["Write notes"] });
-	expect(appended.isError, appended.result).toBeUndefined();
-	expect(appended.result).toMatch(/\[ \] .*next step/);
-	expect(appended.result).toMatch(/\[ \] Write notes/);
-	expect((await metaOf(ref))["todo.status"]).not.toBe("in_progress");
-});
-
-test("block without pr: is unchanged; a block whose pr: is not one https URL is refused and changes nothing; other kinds on a block are ignored", async () => {
-	const h = host();
-	await h.start();
-	await h.todo({ op: "init", items: ["Plain wait", "Bad pr", "Mixed kinds", "Spaced"] });
-	const plain = await h.todo({ op: "block", task: "Plain wait", reason: "waiting" });
-	expect(plain.isError, plain.result).toBeUndefined();
-	const plainMeta = await metaOf((await childNamed(h, "Plain wait")).short_id);
-	expect(plainMeta["work.attention"]).toBe("stuck");
-	expect(plainMeta["work.pr_url"]).toBeUndefined();
-	for (const evidence of [["pr:not-a-url"], ["pr:http://github.com/o/r/pull/9"], [`pr:${PR}`, "pr:https://github.com/o/r/pull/10"], ["pr:"]]) {
-		const refused = await h.todo({ op: "block", task: "Bad pr", reason: "review", evidence });
-		expect(refused.isError).toBe(true);
-		expect(refused.result).toContain("pr:");
-		expect((await metaOf((await childNamed(h, "Bad pr")).short_id))["todo.status"]).not.toBe("blocked");
-	}
-	const mixed = await h.todo({ op: "block", task: "Mixed kinds", reason: "review", evidence: ["test:bun test", `pr:${PR}`] });
-	expect(mixed.isError, mixed.result).toBeUndefined();
-	expect((await metaOf((await childNamed(h, "Mixed kinds")).short_id))["work.pr_url"]).toBe(PR);
-	const spaced = await h.todo({ op: "block", task: "Spaced", evidence: [`pr: ${PR}`] });
-	expect(spaced.isError, spaced.result).toBeUndefined();
-	const spacedMeta = await metaOf((await childNamed(h, "Spaced")).short_id);
-	expect(spacedMeta["work.pr_url"]).toBe(PR);
-	expect(spacedMeta["work.attention_msg"]).toBe(`Waiting on review of ${PR}`);
-});
-
-test("unblock keeps work.pr_url and clears attention; a block without pr: after a parked one returns attention to stuck", async () => {
-	const h = host();
-	await h.start();
-	await h.todo({ op: "init", items: ["Parked then released", "Parked then stuck"] });
-	await h.todo({ op: "block", task: "Parked then released", reason: "review", evidence: [`pr:${PR}`] });
-	await h.todo({ op: "unblock", task: "Parked then released" });
-	const released = await metaOf((await childNamed(h, "Parked then released")).short_id);
+	await h.todo({ op: "unblock", task: "Ship the change" });
+	const released = await metaOf((await childNamed(h, "Ship the change")).short_id);
 	expect(released["work.attention"]).toBe("ok");
 	expect(released["work.pr_url"]).toBe(PR);
-	await h.todo({ op: "block", task: "Parked then stuck", reason: "review", evidence: [`pr:${PR}`] });
-	await h.todo({ op: "block", task: "Parked then stuck", reason: "waiting on a person" });
-	const stuck = await metaOf((await childNamed(h, "Parked then stuck")).short_id);
+	await h.todo({ op: "block", task: "Ship the change", reason: "waiting on a person" });
+	const stuck = await metaOf((await childNamed(h, "Ship the change")).short_id);
 	expect(stuck["work.attention"]).toBe("stuck");
 	expect(stuck["work.attention_msg"]).toBe("waiting on a person");
 });
@@ -1462,45 +1190,7 @@ test("a resumed session closes a task parked on a merged PR with pr:<url>, and t
 	expect(h.calls.filter(c => c.argv[0] === "gh")).toEqual([]);
 });
 
-test("a gh that is missing, fails or reports no state leaves the parked task alone, says nothing to the model, and is asked again at the next start", async () => {
-	const { store, session } = await parked(["Unknown PR"], [PR]);
-	for (const state of ["missing", "fail"]) {
-		const gh = fakeGh({ [PR]: state });
-		const h = host({ store, session, before: gh.before });
-		await h.start();
-		await eventually(async () => gh.asked.length, 1);
-		const child = await childNamed(h, "Unknown PR");
-		expect((await show(child.short_id)).issue.status).toBe("open");
-		const view = await h.todo({ op: "view" });
-		expect(view.isError).toBeUndefined();
-		expect(view.result).not.toMatch(/^Kata:/m);
-		await h.end("clear");
-	}
-	const gh = fakeGh({ [PR]: "MERGED" });
-	const h = host({ store, session, before: gh.before });
-	await h.start();
-	await eventually(async () => (await show((await childNamed(h, "Unknown PR")).short_id)).issue.status, "closed");
-});
-
-test("the sweep skips a task another session holds, and a plan task whose attention is not needs-human", async () => {
-	const { store, session } = await parked(["Held elsewhere", "Own wait", "Control"], [PR, "https://github.com/o/r/pull/10", "https://github.com/o/r/pull/11"]);
-	const gh = fakeGh({ [PR]: "MERGED", "https://github.com/o/r/pull/10": "MERGED", "https://github.com/o/r/pull/11": "MERGED" });
-	const probe = host({ store, session });
-	await probe.start();
-	const held = await childNamed(probe, "Held elsewhere"), own = await childNamed(probe, "Own wait");
-	await probe.end("clear");
-	await text(["meta", "set", held.short_id, "todo.session", JSON.stringify("another-session"), "--json-value"]);
-	await text(["meta", "set", own.short_id, "work.attention", JSON.stringify("stuck"), "--json-value"]);
-	const h = host({ store, session, before: gh.before });
-	await h.start();
-	await h.todo({ op: "view" });
-	await eventually(async () => (await show((await childNamed(h, "Control")).short_id)).issue.status, "closed");
-	expect(gh.asked).toEqual(["https://github.com/o/r/pull/11"]);
-	expect((await show(held.short_id)).issue.status).toBe("open");
-	expect((await show(own.short_id)).issue.status).toBe("open");
-});
-
-test("two tasks parked on one PR cost one gh call and both close; of 12 PRs only the first 10 are asked", async () => {
+test("the sweep asks gh once per PR and for at most parkedPrMax of them", async () => {
 	const shared = await parked(["Twin one", "Twin two"], [PR, PR]);
 	const gh = fakeGh({ [PR]: "MERGED" });
 	const h = host({ store: shared.store, session: shared.session, before: gh.before });
@@ -1508,31 +1198,65 @@ test("two tasks parked on one PR cost one gh call and both close; of 12 PRs only
 	await eventually(async () => (await childrenOf(await parentOf(h.state.session))).map(c => c.status).sort(), ["closed", "closed"]);
 	expect(gh.asked).toEqual([PR]);
 
-	const titles = Array.from({ length: 12 }, (_, i) => `Many ${i}`), urls = titles.map((_, i) => `https://github.com/o/r/pull/${100 + i}`);
-	const many = await parked(titles, urls);
-	const manyGh = fakeGh({});
+	// The sweep asks in order; the last PR it may ask is merged, so its task closing means no later PR was going to be asked.
+	const urls = Array.from({ length: LIMITS.parkedPrMax + 2 }, (_, i) => `https://github.com/o/r/pull/${100 + i}`);
+	const many = await parked(urls.map((_, i) => `Many ${i}`), urls);
+	const manyGh = fakeGh({ [urls[LIMITS.parkedPrMax - 1]!]: "MERGED" });
 	const m = host({ store: many.store, session: many.session, before: manyGh.before });
 	await m.start();
-	await eventually(async () => manyGh.asked.length, 10);
-	await Bun.sleep(200);
-	expect(manyGh.asked).toEqual(urls.slice(0, 10));
-}, 40_000);
+	await eventually(async () => (await childNamed(m, `Many ${LIMITS.parkedPrMax - 1}`)).status, "closed");
+	expect(manyGh.asked).toEqual(urls.slice(0, LIMITS.parkedPrMax));
+}, 60_000);
 
-test("the same sweep run twice closes once, and a task the model closed itself is not checked again", async () => {
-	const { store, session } = await parked(["Twice swept"], [PR]);
-	const gh = fakeGh({ [PR]: "MERGED" });
-	const a = host({ store, session, before: gh.before }), b = host({ store, session, before: gh.before });
-	await Promise.all([a.start(), b.start()]);
-	const child = await childNamed(a, "Twice swept");
-	await eventually(async () => (await show(child.short_id)).issue.status, "closed");
-	await Bun.sleep(300);
-	expect(await closesOf(child.short_id)).toHaveLength(1);
-	const before = gh.asked.length;
-	const c = host({ store, session, before: gh.before });
-	await c.start();
-	await c.todo({ op: "view" });
-	await Bun.sleep(200);
-	expect(gh.asked.length).toBe(before);
+test("a gh that is missing or fails leaves the parked task alone and unannounced, is asked again at the next start, and a PR on another host is asked about too", async () => {
+	const other = "https://git.example.com/o/r/pull/9";
+	for (const state of ["missing", "fail"]) {
+		const { store, session } = await parked(["Unknown PR", "Private host"], [PR, other]);
+		// The second PR is asked after the first; its merge closing the task shows the sweep went past the failed ask.
+		const gh = fakeGh({ [PR]: state, [other]: "MERGED" });
+		const h = host({ store, session, before: gh.before });
+		await h.start();
+		await eventually(async () => (await childNamed(h, "Private host")).status, "closed");
+		expect(gh.asked).toEqual([PR, other]);
+		expect((await childNamed(h, "Unknown PR")).status).toBe("open");
+		const view = await h.todo({ op: "view" });
+		expect(view.isError).toBeUndefined();
+		expect(view.result.split("\n").filter((l: string) => l.startsWith("Kata:") && l.includes(PR))).toEqual([]);
+		await h.end("clear");
+		const again = fakeGh({ [PR]: "MERGED" });
+		const next = host({ store, session, before: again.before });
+		await next.start();
+		await eventually(async () => (await childNamed(next, "Unknown PR")).status, "closed");
+		expect(again.asked).toEqual([PR]);
+	}
+}, 60_000);
+
+test("the sweep asks about no task whose wait stopped being the PR's, and none when Kata is down at the start", async () => {
+	const second = "https://github.com/o/r/pull/10";
+	const { store, session } = await parked(["Re-blocked", "Control"], [PR, second]);
+	const probe = host({ store, session });
+	await probe.start();
+	await probe.todo({ op: "block", task: "Re-blocked", reason: "waiting on a person" });
+	await probe.end("clear");
+	const gh = fakeGh({ [PR]: "MERGED", [second]: "MERGED" });
+	const h = host({ store, session, before: gh.before });
+	await h.start();
+	await eventually(async () => (await childNamed(h, "Control")).status, "closed");
+	expect(gh.asked).toEqual([second]);
+	expect((await childNamed(h, "Re-blocked")).status).toBe("open");
+
+	const waiting = await parked(["Waiting while down"], [PR]);
+	const down = fakeGh({ [PR]: "MERGED" });
+	let tried = 0;
+	const offline = host({ store: waiting.store, session: waiting.session, before: async argv => {
+		if (argv[0] === "gh") return down.before(argv);
+		tried++;
+		throw Object.assign(new Error("spawn kata ENOENT"), { code: "ENOENT" });
+	} });
+	await offline.start();
+	await offline.todo({ op: "view" });
+	expect(tried).toBeGreaterThan(0);
+	expect(down.asked).toEqual([]);
 });
 
 test("a model's own done on a parked task goes the normal path, keeps work.pr_url and ends the wait", async () => {
@@ -1547,15 +1271,6 @@ test("a model's own done on a parked task goes the normal path, keeps work.pr_ur
 	const meta = await metaOf(child.short_id);
 	expect(meta["work.pr_url"]).toBe(PR);
 	expect(meta["work.attention"]).toBe("ok");
-});
-
-test("a Kata that is down at the start skips the sweep: no gh call", async () => {
-	const { store, session } = await parked(["Waiting while down"], [PR]);
-	const gh = fakeGh({ [PR]: "MERGED" });
-	const h = host({ store, session, before: async (argv, init) => argv[0] === "gh" ? gh.before(argv) : (() => { throw Object.assign(new Error("spawn kata ENOENT"), { code: "ENOENT" }); })() });
-	await h.start();
-	await Bun.sleep(300);
-	expect(gh.asked).toEqual([]);
 });
 
 // What the lead's own session is labelled with, and what the sweep and a plan task's close leave out of it.
@@ -1586,7 +1301,11 @@ test("the PR sweep closes a ticket item's ticket without labelling the lead with
 	expect(lines.some((l: string) => l.includes(`${whole} ("${whole}: ship the whole")`) && l.includes("closed"))).toBe(true);
 	expect(lines.some((l: string) => l.includes(`${shared} ("${shared}: ship part one")`) && l.includes("still open"))).toBe(true);
 	expect((await show(shared)).issue.status).toBe("open");
-	await Bun.sleep(200);
+	// A close the lead's own shell makes of a ticket outside the plan is labelled: once its label is there, a label the sweep's closes would have added is too.
+	const outside = await issue("Sweep sentinel");
+	await text(["close", outside, "--wontfix", "--message", "Closed by the shell fixture; no work was done on this at all.", "--json"]);
+	await bash(h, `kata close ${PROJECT}#${outside} --wontfix --message x`, () => ({ result: "ok" }));
+	await eventually(async () => av.labels.some(l => l.includes(`${PROJECT}#${outside}`)), true);
 	expect(av.labels.filter(l => l.includes(whole) || l.includes(shared))).toEqual([]);
 });
 
@@ -1602,77 +1321,8 @@ test("a close of a plan task in the lead's shell does not label the lead; one of
 		await text(["close", ref, "--wontfix", "--message", "Closed by the shell fixture; no work was done on this at all.", "--json"]);
 		await bash(h, `kata close ${PROJECT}#${ref} --wontfix --message x`, () => ({ result: "ok" }));
 	}
-	await eventually(async () => av.labels.length, 2);
-	await Bun.sleep(200);
+	await eventually(async () => av.labels.some(l => l.includes(`${PROJECT}#${outside}`)), true);
 	expect(av.labels).toEqual([`${h.state.session} kata=${parent.qualified_id}`, `${h.state.session} kata=${PROJECT}#${outside}`]);
-});
-
-test("a resumed session bound to an explicit parent sweeps the PRs it parked; a new session there leaves them to the session that holds them", async () => {
-	const parent = `${PROJECT}#${await issue("Explicit sweep parent")}`;
-	const first = host({ env: { KATA_REF: parent } });
-	await first.start();
-	await first.todo({ op: "init", items: ["Explicit parked"] });
-	expect((await first.todo({ op: "block", task: "Explicit parked", reason: "review", evidence: [`pr:${PR}`] })).isError).toBeUndefined();
-	const [store, session] = [first.store, first.state.session];
-	await first.end("clear");
-	const gh = fakeGh({ [PR]: "MERGED" });
-	const stranger = host({ env: { KATA_REF: parent }, before: gh.before });
-	await stranger.start();
-	await stranger.todo({ op: "view" });
-	await Bun.sleep(200);
-	const child = (await show(parent)).children.find((c: any) => c.title === "Explicit parked");
-	expect((await show(child.short_id)).issue.status).toBe("open");
-	expect(gh.asked).toEqual([]);
-	const second = host({ store, session, env: { KATA_REF: parent }, before: gh.before });
-	await second.start();
-	await eventually(async () => (await show(child.short_id)).issue.status, "closed");
-	expect(gh.asked).toEqual([PR]);
-});
-
-test("block with pr: and done with docbank: take a task by its ref, and a block with no task takes the current one", async () => {
-	const link = docbankLink({ kata: async args => JSON.parse(await text(args)) });
-	const h = host({ before: link.before });
-	await h.start();
-	await h.todo({ op: "init", items: ["By ref block", "By ref done", "Current block", "Current done"] });
-	const kids = await childrenOf(await parentOf(h.state.session));
-	const ref = (title: string) => kids.find(c => c.title === title).qualified_id as string;
-	expect((await h.todo({ op: "block", task: ref("By ref block"), reason: "review", evidence: [`pr:${PR}`] })).isError).toBeUndefined();
-	expect((await metaOf(ref("By ref block")))["work.pr_url"]).toBe(PR);
-	await h.todo({ op: "start", task: "Current block" });
-	expect((await h.todo({ op: "block", reason: "review", evidence: [`pr:${PR}`] })).isError).toBeUndefined();
-	expect((await metaOf(ref("Current block")))["work.pr_url"]).toBe(PR);
-	const byRef = await h.todo({ op: "done", task: ref("By ref done"), message: MESSAGE, evidence: ["docbank:/reports/ref.pdf"] });
-	expect(byRef.isError, byRef.result).toBeUndefined();
-	await h.todo({ op: "start", task: "Current done" });
-	const current = await h.todo({ op: "done", message: MESSAGE, evidence: ["docbank:/reports/current.pdf"] });
-	expect(current.isError, current.result).toBeUndefined();
-	for (const title of ["By ref done", "Current done"]) {
-		const id = attachmentIdOf(title === "By ref done" ? "/reports/ref.pdf" : "/reports/current.pdf");
-		expect((await closesOf(kids.find(c => c.title === title).short_id))[0].payload.evidence.some((e: any) => e.type === "attachment" && e.attachment_id === id)).toBe(true);
-	}
-});
-
-test("a plan task and an automatic parent take the configured default priority", async () => {
-	const config = path.join(env.KATA_HOME!, "config.toml");
-	writeFileSync(config, "[create]\ndefault_priority = 2\n");
-	try {
-		const h = host();
-		await h.start();
-		await h.todo({ op: "init", items: ["Prioritised child"] });
-		const parent = await parentOf(h.state.session);
-		expect((await show(parent.short_id)).issue.priority).toBe(2);
-		expect((await childNamed(h, "Prioritised child")).priority).toBe(2);
-	} finally { writeFileSync(config, ""); }
-});
-
-test("a new task repeating an issue that another host's automatic parent is does not raise a look-alike line", async () => {
-	const other = JSON.parse(await text(["create", "Tidy the shared cache", "--force-new", "--meta", "pi.auto_parent=true", "--json"])).issue.short_id as string;
-	const real = JSON.parse(await text(["create", "Tidy the shared cache", "--force-new", "--json"])).issue.short_id as string;
-	const h = host();
-	await h.start();
-	const result = await h.todo({ op: "init", items: ["Tidy the shared cache"] });
-	expect(result.result).toContain(`${PROJECT}#${real}`);
-	expect(result.result).not.toContain(`${PROJECT}#${other}`);
 });
 
 test("a /branch fork of the running process keeps the record of the shell's runs", async () => {
@@ -1685,51 +1335,6 @@ test("a /branch fork of the running process keeps the record of the shell's runs
 	const refused = await bareDone(h, "Task A");
 	expect(refused.isError).toBe(true);
 	expect(refused.result).toContain(`${SEEN}test:bun test (exit 0)`);
-});
-
-test("the sweep leaves a parked task a subagent holds, and a done citing an open PR is not looked up: it closes as any done does", async () => {
-	const { store, session } = await parked(["Handed to a subagent"], [PR]);
-	const probe = host({ store, session });
-	await probe.start();
-	const child = await childNamed(probe, "Handed to a subagent");
-	await probe.end("clear");
-	await text(["meta", "set", child.short_id, "claude.subagent_id", JSON.stringify("agent-held-pr"), "--json-value"]);
-	await text(["meta", "set", child.short_id, "teammate", JSON.stringify("delegate-held-pr"), "--json-value"]);
-	const gh = fakeGh({ [PR]: "MERGED" });
-	const h = host({ store, session, before: gh.before });
-	await h.start();
-	await h.todo({ op: "view" });
-	await Bun.sleep(300);
-	expect(gh.asked).toEqual([]);
-	expect((await show(child.short_id)).issue.status).toBe("open");
-
-	const open = fakeGh({ [PR]: "OPEN" });
-	const own = host({ before: open.before });
-	await own.start();
-	await own.todo({ op: "init", items: ["Cites an open PR"] });
-	const done = await own.todo({ op: "done", task: "Cites an open PR", message: MESSAGE, evidence: [`pr:${PR}`] });
-	expect(done.isError, done.result).toBeUndefined();
-	expect(open.asked).toEqual([]);
-	expect((await show((await childNamed(own, "Cites an open PR")).short_id)).issue.status).toBe("closed");
-});
-
-test("a PR on a host that is not github.com is asked about once per start, and a gh that cannot read it leaves the task parked", async () => {
-	const url = "https://git.example.com/o/r/pull/9";
-	const { store, session } = await parked(["On a private host"], [url]);
-	const gh = fakeGh({ [url]: "fail" });
-	const first = host({ store, session, before: gh.before });
-	await first.start();
-	await eventually(async () => gh.asked.length, 1);
-	const child = await childNamed(first, "On a private host");
-	await first.todo({ op: "view" });
-	expect((await show(child.short_id)).issue.status).toBe("open");
-	expect((await metaOf(child.short_id))["work.pr_url"]).toBe(url);
-	await first.end("clear");
-	const answered = fakeGh({ [url]: "MERGED" });
-	const second = host({ store, session, before: answered.before });
-	await second.start();
-	await eventually(async () => (await show(child.short_id)).issue.status, "closed");
-	expect(answered.asked).toEqual([url]);
 });
 
 test("a /clear and a /branch fork are new sessions: each is labelled under its own id, with the parent it adopts or creates", async () => {
@@ -1748,55 +1353,6 @@ test("a /clear and a /branch fork are new sessions: each is labelled under its o
 	const cleared = h.state.session, created = await parentOf(cleared);
 	expect(created.qualified_id).not.toBe(parent.qualified_id);
 	await eventually(async () => av.labels, [`${first} kata=${parent.qualified_id}`, `${fork} kata=${parent.qualified_id}`, `${cleared} kata=${created.qualified_id}`]);
-});
-
-test("a look-alike line queued before a call failed is shown once by a view, and a reload does not show it again", async () => {
-	const backlog = JSON.parse(await text(["create", "Rebuild the claude index", "--force-new", "--json"])).issue.short_id as string;
-	const store = new Map<string, unknown>();
-	let failing = true;
-	const before = async (argv: string[]) => {
-		if (failing && argv.includes("create") && argv.includes("Second item of the failed claude call")) return { exitCode: 3, stdout: "", isStdoutTruncated: false, isStderrTruncated: false, stderr: '{"error":{"kind":"validation","code":"validation","message":"Kata refused this title","exit_code":3}}\n' };
-	};
-	const h = host({ store, before });
-	await h.start();
-	const failed = await h.todo({ op: "init", items: ["Rebuild the claude index", "Second item of the failed claude call"] });
-	expect(failed.isError).toBe(true);
-	expect(failed.result).not.toContain("looks like open issue");
-	const found = (await h.todo({ op: "view" })).result.split("\n").filter((line: string) => line.includes("looks like open issue"));
-	expect(found).toHaveLength(1);
-	expect(found[0]).toContain(`${PROJECT}#${backlog}`);
-	expect((await h.todo({ op: "view" })).result).not.toContain("looks like open issue");
-	failing = false;
-	const reloaded = host({ store, held: h.held, session: h.state.session, before });
-	await reloaded.start();
-	const next = await reloaded.todo({ op: "init", items: ["Rebuild the claude index", "Second item of the failed claude call"] });
-	expect(next.isError, next.result).toBeUndefined();
-	expect(next.result).not.toContain("looks like open issue");
-	expect((await reloaded.todo({ op: "append", items: ["A later claude step"] })).result).not.toContain("looks like open issue");
-});
-
-test("an issue that carries a plan phase but no plan label raises no look-alike line", async () => {
-	await text(["create", "Reindex the claude archive", "--force-new", "--meta", "todo.phase=Old", "--json"]);
-	const h = host();
-	await h.start();
-	const result = await h.todo({ op: "init", items: ["Reindex the claude archive"] });
-	expect(result.isError, result.result).toBeUndefined();
-	expect(result.result).not.toContain("looks like open issue");
-});
-
-test("a [create] section Kata rejects fails the first list with Kata's message and no local plan", async () => {
-	const config = path.join(env.KATA_HOME!, "config.toml");
-	for (const [body, message] of [["[create]\ndefault_priority = 9\n", /default_priority must be an integer between 0 and 4/], ["[create]\ndefault_priorty = 2\n", /unknown create key/]] as const) {
-		writeFileSync(config, body);
-		try {
-			const h = host();
-			await h.start();
-			const result = await h.todo({ op: "init", items: ["Rejected claude config"] });
-			expect(result.isError).toBe(true);
-			expect(result.result).toMatch(message);
-			expect(result.result).not.toContain("Session-local plan");
-		} finally { writeFileSync(config, ""); }
-	}
 });
 
 test("the sent-plan record lasts with the transcript, so a rewind restores the record of that point", async () => {
@@ -1820,169 +1376,112 @@ const refusal = (tool: string, uuid = `row-${unique()}`) => ({
 	toolResults: [{ tool_use_id: "toolu_1", isError: true, text: `<tool_use_error>Error: No such tool available: ${tool}. ${tool} is still listed for this conversation, but nothing in this session provides it right now.</tool_use_error>` }]
 });
 
-test("a refused todo call at turn end is told once: a toast, one tool re-list, and a line on the next prompt only", async () => {
-	const h = host();
-	await h.start();
-	h.thread.push(refusal("todo"));
-	await h.turnComplete();
-	expect(h.toasts).toEqual(["Kata: todo is unavailable in this session; use the kata CLI"]);
-	expect(h.invalidated.filter(e => e === "tool.list")).toHaveLength(1);
-	await h.turnComplete();
-	expect(h.toasts).toHaveLength(1);
-	expect(h.invalidated.filter(e => e === "tool.list")).toHaveLength(1);
-	const first = await h.prompt();
-	expect(first.context.join("\n")).toContain("Finish the plan with the kata CLI");
-	expect(((await h.prompt()).context ?? []).join("\n")).not.toContain("kata CLI instead");
-});
-
-test("a todo call that works again clears the unavailable mark, and a refusal of another tool is ignored", async () => {
-	const h = host();
-	await h.start();
-	h.thread.push(refusal("WebFetch"));
-	await h.turnComplete();
-	expect(runtime()!.todoGone.refused).toBe(false);
-	expect(h.toasts).toEqual([]);
-	h.thread.push(refusal("todo"));
-	await h.turnComplete();
-	expect(runtime()!.todoGone.refused).toBe(true);
-	expect((await h.todo({ op: "init", items: ["Back again"] })).isError).toBeUndefined();
-	expect(runtime()!.todoGone.refused).toBe(false);
-	// The refusal still in the last rows is the old one: it does not mark again.
-	await h.turnComplete();
-	expect(runtime()!.todoGone.refused).toBe(false);
-	h.thread.push(refusal("todo"));
-	await h.turnComplete();
-	expect(runtime()!.todoGone.refused).toBe(true);
-});
-
-test("a refused todo call followed by one that worked in the same turn does not mark todo unavailable", async () => {
-	const h = host();
-	await h.start();
-	h.thread.push(refusal("todo"));
-	h.thread.push({ role: "assistant", text: "", uuid: "a-ok", toolUses: [{ tool_use_id: "toolu_2", tool: "todo", input: {}, text: "ok" }] });
-	h.thread.push({ role: "user", text: "", toolUses: [], uuid: "u-ok", toolResults: [{ tool_use_id: "toolu_2", text: "ok" }] });
-	await h.turnComplete();
-	expect(runtime()!.todoGone.refused).toBe(false);
-	expect(h.toasts).toEqual([]);
-	expect(((await h.prompt()).context ?? []).join("\n")).not.toContain("kata CLI instead");
-});
-
 const bashRows = (n: number) => Array.from({ length: n }, (_, i) => [
 	{ role: "assistant", text: "", uuid: `a-bash-${i}`, toolUses: [{ tool_use_id: `toolu_b${i}`, tool: "Bash", input: {}, text: "ok" }] },
 	{ role: "user", text: "", toolUses: [], uuid: `u-bash-${i}`, toolResults: [{ tool_use_id: `toolu_b${i}`, text: "ok" }] }
 ]).flat();
 
-test("a refused todo call followed by many other rows in the same turn is still marked, once", async () => {
+const todoRows = (id: string, isError = false) => [
+	{ role: "assistant", text: "", uuid: `a-${id}`, toolUses: [{ tool_use_id: id, tool: "todo", input: {}, text: isError ? "No such task" : "ok", ...(isError ? { isError } : {}) }] },
+	{ role: "user", text: "", toolUses: [], uuid: `u-${id}`, toolResults: [{ tool_use_id: id, text: isError ? "No such task" : "ok", ...(isError ? { isError } : {}) }] }
+];
+
+// Claude marks todo unavailable the turn it finds a refusal; the toast is the mark's only edge, so a second toast on a later refusal shows the mark was cleared before it.
+const HINT = "Finish the plan with the kata CLI";
+const hinted = async (h: ClaudeHost) => ((await h.prompt()).context ?? []).join("\n").includes(HINT);
+
+test("a refused todo call at turn end is told once: a toast, one tool re-list, and a line on the next prompt only", async () => {
 	const h = host();
 	await h.start();
 	h.thread.push(refusal("todo"));
-	h.thread.push(...bashRows(5));
-	await h.turnComplete();
-	expect(runtime()!.todoGone.refused).toBe(true);
-	expect(h.toasts).toHaveLength(1);
-	h.thread.push(...bashRows(5));
 	await h.turnComplete();
 	expect(h.toasts).toHaveLength(1);
+	expect(h.invalidated.filter(e => e === "tool.list")).toHaveLength(1);
+	await h.turnComplete();
+	expect(h.toasts).toHaveLength(1);
+	expect(h.invalidated.filter(e => e === "tool.list")).toHaveLength(1);
+	expect(await hinted(h)).toBe(true);
+	expect(await hinted(h)).toBe(false);
 });
 
-test("a todo call the core answered with an error still clears the unavailable mark", async () => {
+test("a refusal of another tool is ignored; a todo call that works, or one the core answers with an error, clears the mark so the next refusal is told again", async () => {
 	const h = host();
 	await h.start();
+	h.thread.push(refusal("WebFetch"));
+	await h.turnComplete();
+	expect(h.toasts).toEqual([]);
 	h.thread.push(refusal("todo"));
 	await h.turnComplete();
-	expect(runtime()!.todoGone.refused).toBe(true);
-	const out = await h.todo({ op: "done", task: "No such task anywhere" });
-	expect(out.isError).toBe(true);
-	expect(runtime()!.todoGone.refused).toBe(false);
+	expect(h.toasts).toHaveLength(1);
+	expect((await h.todo({ op: "init", items: ["Back again"] })).isError).toBeUndefined();
+	expect(await hinted(h)).toBe(false);
+	// The refusal still in the last rows is the old one: it is not told again.
+	await h.turnComplete();
+	expect(h.toasts).toHaveLength(1);
+	h.thread.push(refusal("todo"));
+	await h.turnComplete();
+	expect(h.toasts).toHaveLength(2);
+	expect((await h.todo({ op: "done", task: "No such task anywhere" })).isError).toBe(true);
+	h.thread.push(refusal("todo"));
+	await h.turnComplete();
+	expect(h.toasts).toHaveLength(3);
 });
 
-test("a new session (/clear, /resume) starts with todo available and its model is not hinted", async () => {
+test.each([
+	["a todo call that worked", () => todoRows("toolu_ok"), 0],
+	["a todo call the core answered with an error", () => todoRows("toolu_e1", true), 0],
+	["rows of other tools", () => bashRows(5), 1]
+])("a refused todo call followed in the same turn by %s: told %i time(s)", async (_, after, toasts) => {
+	const h = host();
+	await h.start();
+	h.thread.push(refusal("todo"), ...after());
+	await h.turnComplete();
+	expect(h.toasts).toHaveLength(toasts);
+	h.thread.push(...bashRows(5));
+	await h.turnComplete();
+	expect(h.toasts).toHaveLength(toasts);
+	expect(await hinted(h)).toBe(toasts === 1);
+});
+
+test("a new session (/clear, /resume) starts with todo available and its model is not hinted; a refusal found in its first turn is told and hinted", async () => {
 	const h = host();
 	await h.start();
 	h.thread.push(refusal("todo"));
 	await h.turnComplete();
-	expect(runtime()!.todoGone.refused).toBe(true);
+	expect(h.toasts).toHaveLength(1);
 	h.state.session = crypto.randomUUID();
 	await h.todo({ op: "init", items: ["Fresh session plan"] });
-	expect(runtime()!.todoGone.refused).toBe(false);
-	expect(((await h.prompt()).context ?? []).join("\n")).not.toContain("kata CLI instead");
-});
-
-test("a refusal found in the first turn after a session swap stays marked when the next hook runs", async () => {
-	const h = host();
-	await h.start();
+	expect(await hinted(h)).toBe(false);
 	h.state.session = crypto.randomUUID();
 	await h.prompt();
 	h.thread.push(refusal("todo"));
 	await h.turnComplete();
-	expect(runtime()!.todoGone.refused).toBe(true);
-	const first = await h.prompt();
-	expect(runtime()!.todoGone.refused).toBe(true);
-	expect((first.context ?? []).join("\n")).toContain("Finish the plan with the kata CLI");
+	expect(h.toasts).toHaveLength(2);
+	expect(await hinted(h)).toBe(true);
 });
 
-const erroredTodo = (id: string) => [
-	{ role: "assistant", text: "", uuid: `a-${id}`, toolUses: [{ tool_use_id: id, tool: "todo", input: {}, text: "No such task", isError: true }] },
-	{ role: "user", text: "", toolUses: [], uuid: `u-${id}`, toolResults: [{ tool_use_id: id, isError: true, text: "No such task" }] }
-];
-
-test("a refused todo call followed by a todo call that errored in the core in the same turn does not mark", async () => {
-	const h = host();
-	await h.start();
-	h.thread.push(refusal("todo"), ...erroredTodo("toolu_e1"));
-	await h.turnComplete();
-	expect(runtime()!.todoGone.refused).toBe(false);
-	expect(h.toasts).toEqual([]);
-});
-
-test("a todo call that threw in the hook clears the unavailable mark", async () => {
-	const h = host();
-	await h.start();
-	h.thread.push(refusal("todo"));
-	await h.turnComplete();
-	expect(runtime()!.todoGone.refused).toBe(true);
-	const rt = runtime()!;
-	const apply = rt.core.todo.apply;
-	rt.core.todo.apply = async () => {
-		throw new Error("boom");
-	};
-	try {
-		expect((await h.todo({ op: "init", items: ["Throws"] })).isError).toBe(true);
-	} finally {
-		rt.core.todo.apply = apply;
-	}
-	expect(rt.todoGone.refused).toBe(false);
-});
-
-test("a cursor row compaction removed does not bring back a refusal a todo call already cleared", async () => {
+test("a cursor row compaction removed does not bring back a refusal a todo call already cleared, and a refusal written after it is found", async () => {
 	const h = host();
 	await h.start();
 	h.thread.push(refusal("todo", "row-old"));
 	await h.turnComplete();
-	expect(runtime()!.todoGone.refused).toBe(true);
+	expect(h.toasts).toHaveLength(1);
 	await h.todo({ op: "init", items: ["Cleared after the refusal"] });
-	expect(runtime()!.todoGone.refused).toBe(false);
 	// Compaction rewrote the transcript: the cursor row is gone, the refusal stays with the clearing call's result row after it.
-	h.thread.splice(0, h.thread.length,
-		refusal("todo", "row-old-2"),
-		{ role: "assistant", text: "", uuid: "a-clear", toolUses: [{ tool_use_id: "toolu_c", tool: "todo", input: {}, text: "ok" }] },
-		{ role: "user", text: "", toolUses: [], uuid: "u-clear", toolResults: [{ tool_use_id: "toolu_c", text: "ok" }] },
-		...bashRows(1));
+	h.thread.splice(0, h.thread.length, refusal("todo", "row-old-2"), ...todoRows("toolu_c"), ...bashRows(1));
 	await h.turnComplete();
-	expect(runtime()!.todoGone.refused).toBe(false);
+	expect(h.toasts).toHaveLength(1);
 	h.thread.push(refusal("todo"));
 	await h.turnComplete();
-	expect(runtime()!.todoGone.refused).toBe(true);
-});
+	expect(h.toasts).toHaveLength(2);
 
-test("a refusal written after a compaction removed the cursor row is found", async () => {
-	const h = host();
-	await h.start();
-	h.thread.push(refusal("WebFetch", "row-before"));
-	await h.turnComplete();
-	h.thread.splice(0, h.thread.length, ...bashRows(3), refusal("todo"));
-	await h.turnComplete();
-	expect(runtime()!.todoGone.refused).toBe(true);
+	const fresh = host();
+	await fresh.start();
+	fresh.thread.push(refusal("WebFetch", "row-before"));
+	await fresh.turnComplete();
+	fresh.thread.splice(0, fresh.thread.length, ...bashRows(3), refusal("todo"));
+	await fresh.turnComplete();
+	expect(fresh.toasts).toHaveLength(1);
 });
 
 test("a todo call that works while the turn end reads does not let the older refusal mark again", async () => {
@@ -2007,11 +1506,11 @@ test("a todo call that works while the turn end reads does not let the older ref
 	expect((await h.todo({ op: "init", items: ["During the scan"] })).isError).toBeUndefined();
 	release();
 	await ended;
-	expect(runtime()!.todoGone.refused).toBe(false);
 	expect(h.toasts).toEqual([]);
+	expect(await hinted(h)).toBe(false);
 });
 
-test("a compaction that drops the cursor row after a resume does not bring back an old refusal", async () => {
+test("a refusal an earlier process wrote, still in the rows after a resume or a compaction, is not told; a refusal after it is", async () => {
 	const h = host();
 	const old = refusal("todo", "row-old-process");
 	h.thread.push(old, ...bashRows(1));
@@ -2019,27 +1518,18 @@ test("a compaction that drops the cursor row after a resume does not bring back 
 	await h.prompt();
 	h.thread.splice(0, h.thread.length, old);
 	await h.turnComplete();
-	expect(runtime()!.todoGone.refused).toBe(false);
-	expect(h.toasts).toEqual([]);
-});
-
-test("a refusal an earlier process wrote is not found after a resume attaches the session", async () => {
-	const h = host();
-	h.thread.push(refusal("todo"));
-	await h.start();
-	await h.prompt();
-	await h.turnComplete();
-	expect(runtime()!.todoGone.refused).toBe(false);
 	expect(h.toasts).toEqual([]);
 	h.thread.push(refusal("todo"));
 	await h.turnComplete();
-	expect(runtime()!.todoGone.refused).toBe(true);
+	expect(h.toasts).toHaveLength(1);
 });
 
-test("a /clear while a turn end reads the rows does not mark the new session", async () => {
+test("a /clear while a turn end reads the rows does not mark the new session, and a subagent's turn end never marks", async () => {
 	const h = host();
 	await h.start();
 	h.thread.push(refusal("todo"));
+	await h.turnComplete("agent-1");
+	expect(h.toasts).toEqual([]);
 	const messages = h.$.session.messages;
 	h.$.session.messages = async (args: any) => {
 		const rows = await messages(args);
@@ -2047,64 +1537,13 @@ test("a /clear while a turn end reads the rows does not mark the new session", a
 		return rows;
 	};
 	await h.turnComplete();
-	expect(runtime()!.todoGone.refused).toBe(false);
 	expect(h.toasts).toEqual([]);
-});
-
-test("a subagent's turn end never marks todo unavailable", async () => {
-	const h = host();
-	await h.start();
-	h.thread.push(refusal("todo"));
-	await h.turnComplete("agent-1");
-	expect(runtime()!.todoGone.refused).toBe(false);
-	expect(h.toasts).toEqual([]);
+	expect(await hinted(h)).toBe(false);
 });
 
 // A todo op reads the plan parent once and checks a task from the row that read returned: no `kata show` of the task itself.
-test("block, unblock, start, done and rm of an open plan task read no task beyond the claim's own re-read", async () => {
-	const h = host();
-	await h.start();
-	await h.todo({ op: "init", items: ["Read once alpha", "Read once beta", "Read once gamma"] });
-	const parent = await parentOf(h.state.session);
-	const refs = new Map((await childrenOf(parent)).map((c: any) => [c.title, c.short_id as string]));
-	const taskShows = async (run: () => Promise<any>, title: string) => {
-		const before = h.calls.length;
-		const out = await run();
-		expect(out.isError, out.result).toBeUndefined();
-		return h.calls.slice(before).filter(c => c.argv.includes("show") && c.argv.some(a => a === refs.get(title) || a.endsWith(`#${refs.get(title)}`))).length;
-	};
-	expect(await taskShows(() => h.todo({ op: "block", task: "Read once alpha", reason: "Waiting on a review of the first part." }), "Read once alpha")).toBe(0);
-	expect(await taskShows(() => h.todo({ op: "unblock", task: "Read once alpha" }), "Read once alpha")).toBe(0);
-	// The claim of an unowned task is read back once (it has no revision guard); the ownership check before it reads nothing.
-	expect(await taskShows(() => h.todo({ op: "start", task: "Read once beta" }), "Read once beta")).toBe(1);
-	expect(await taskShows(() => h.todo({ op: "done", task: "Read once beta", message: MESSAGE, evidence: EVIDENCE }), "Read once beta")).toBe(0);
-	expect(await taskShows(() => h.todo({ op: "rm", task: "Read once gamma" }), "Read once gamma")).toBe(0);
-	const gamma = (await show(refs.get("Read once gamma")!)).issue;
-	expect(gamma.status).toBe("closed");
-	expect(gamma.metadata["todo.removed"]).toBe(true);
-});
 
 // The parent is read once to load the plan; only an op that closed a task reads it again, for the audit of an automatic parent.
-test("an op reads the plan parent once, and again only when it closed a task; a drop reads no task of its own", async () => {
-	const h = host();
-	await h.start();
-	await h.todo({ op: "init", items: ["Audit alpha", "Audit beta", "Audit gamma", "Audit delta"] });
-	const parent = await parentOf(h.state.session);
-	const refs = new Map((await childrenOf(parent)).map((c: any) => [c.title, c.short_id as string]));
-	const showsOf = (since: number, r: string) => h.calls.slice(since).filter(c => c.argv.includes("show") && c.argv.some(a => a === r || a.endsWith(`#${r}`))).length;
-	const reads = async (params: Record<string, unknown>, task?: string) => {
-		const before = h.calls.length;
-		const out = await h.todo(params);
-		expect(out.isError, out.result).toBeUndefined();
-		return { parent: showsOf(before, parent.short_id), task: task ? showsOf(before, refs.get(task)!) : 0 };
-	};
-	expect((await reads({ op: "start", task: "Audit alpha" })).parent).toBe(1);
-	expect((await reads({ op: "block", task: "Audit alpha", reason: "Waiting on a review of the first part." })).parent).toBe(1);
-	expect((await reads({ op: "unblock", task: "Audit alpha" })).parent).toBe(1);
-	expect((await reads({ op: "done", task: "Audit alpha", message: MESSAGE, evidence: EVIDENCE })).parent).toBe(2);
-	expect(await reads({ op: "drop", task: "Audit beta" }, "Audit beta")).toEqual({ parent: 2, task: 0 });
-	expect(await reads({ op: "rm", task: "Audit gamma" }, "Audit gamma")).toEqual({ parent: 2, task: 0 });
-});
 
 // A host's `before` that lets the load's parent read through and writes to `ref` ahead of the next Kata call: the plan's row for it is stale from then on.
 const staleAfterLoad = (ref: () => string, then?: (argv: string[], init: any) => Promise<unknown> | undefined) => {

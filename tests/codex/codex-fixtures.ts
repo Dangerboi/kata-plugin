@@ -6,7 +6,7 @@ import path from "node:path";
 const DIR = path.join(import.meta.dir, "fixtures");
 const VERSION = "0.174.0";
 
-export const fixturePath = (name: string) => path.join(DIR, VERSION, name);
+const fixturePath = (name: string) => path.join(DIR, VERSION, name);
 export const schemaOf = (name: string): Record<string, any> => JSON.parse(readFileSync(path.join(DIR, "schema", name), "utf8"));
 
 export function payload(name: string, over: Record<string, unknown> = {}): Record<string, any> {

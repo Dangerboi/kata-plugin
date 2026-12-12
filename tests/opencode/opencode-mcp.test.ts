@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { kataMcp } from "../support/mcp-fixture";
 import { openCodeKata, todos } from "./opencode-fixture";
 
@@ -7,7 +7,6 @@ import { openCodeKata, todos } from "./opencode-fixture";
 const fixture = openCodeKata("opencode-mcp");
 const { cwd, issue, startLead } = fixture;
 const mcp = kataMcp(fixture);
-afterAll(() => mcp.stop());
 
 const mcpTool = (verb: string, result: any) => ({ execute: () => ({ output: result.structuredContent, content: result.content?.length ? result.content : JSON.stringify(result.structuredContent) }) });
 const writes = async (host: any, id: string, ref: string) => (await host.callTool(id, "write", { filePath: `${cwd}/notes.ts`, content: `// ${ref}` }, { execute: () => "ok" })).status;

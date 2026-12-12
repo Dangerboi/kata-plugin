@@ -1,8 +1,8 @@
 import { isUnusable } from "../core/kata-cli";
 import { debugTo, messageOf } from "../core/platform";
 import { nodePlatform } from "../core/node-host";
-import { startupProblemText, type SessionView, type StartupProblem } from "../core/session-status";
-import { executableSettingOf, type HostSettings } from "../core/settings";
+import { startupProblemText, type SessionView } from "../core/session-status";
+import type { HostSettings } from "../core/settings";
 import { firstLine } from "./todo";
 
 // Where the plugin tells the person what it cannot do. dsh shows a plugin's stderr; the model's context never gets these lines.
@@ -39,13 +39,7 @@ export function createReporter(settings: HostSettings, write: (line: string) => 
 // The one line a lead's first start writes: the first problem with its fix (the core's startup wording), or that Kata is ready. Kata's own text is cut to its first line, and nothing of the session's plan or prompt goes in.
 export function startLine(view: SessionView, settings: HostSettings): string {
 	const kata = view.versions.kata;
-	const setting = executableSettingOf(settings.host);
-	const problem: StartupProblem | undefined = view.outageKind === "notRun" ? { kind: "notRun", detail: view.outage }
-		: kata?.meets === false ? { kind: "below", version: kata.version }
-		: kata && kata.meets === undefined && kata.version !== undefined ? { kind: "unproven", version: kata.version }
-		: view.outageKind ? { kind: view.outageKind, detail: view.outage }
-		: undefined;
-	if (problem) return startupProblemText(problem, setting);
+	if (view.problem) return startupProblemText(view.problem, view.settings.executableSetting);
 	if (settings.on("contract") && view.contract === "not-fetched" && view.contractError) return `Kata's contract was not fetched (${firstLine(view.contractError)}): run \`kata doctor\``;
 	const where = view.scope === "unbound" ? "not a Kata workspace" : `project ${view.project ?? "unknown"}`;
 	return `ready: workspace ${view.workspace} (${where}), kata ${kata?.version?.replace(/^v/, "") ?? "unknown"}`;

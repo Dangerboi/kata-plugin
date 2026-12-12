@@ -36,7 +36,7 @@ test("a lock is never visible without its owner, and holders under contention ne
     const counter = path.join(dir, "counter");
     writeFileSync(counter, "0");
     let ownerless = 0, running = true;
-    const watch = (async () => { while (running) { const lock = store.lockOf("s"); if (existsSync(lock) && !existsSync(path.join(lock, "owner"))) ownerless++; await new Promise(resolve => setTimeout(resolve, 0)); } })();
+    const watch = (async () => { while (running) { try { if (!readdirSync(store.lockOf("s")).includes("owner")) ownerless++; } catch { /* no lock now, or it was released between looks */ } await new Promise(resolve => setTimeout(resolve, 0)); } })();
     await Promise.all(Array.from({ length: 12 }, () => store.locked("s", 20_000, async () => {
       const seen = Number(readFileSync(counter, "utf8"));
       await new Promise(resolve => setTimeout(resolve, 5));

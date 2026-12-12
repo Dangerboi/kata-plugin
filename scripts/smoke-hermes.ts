@@ -65,7 +65,8 @@ async function run(scratch: string, hermes: string, name: string, kataHooks: boo
 	try {
 		hermesHome(home, { providerUrl: provider.url, plugins: ["kata"], acceptHooks: kataHooks, extra: { delegation: { oneshot_max_children: 4 }, gateway: { unmanaged_idle_exit_seconds: IDLE_EXIT } } });
 		// The working tree's plugin, as `hermes plugins install` lays it out (CI checks that install, which clones committed files only).
-		cpSync(path.join(root, "plugins/hermes"), path.join(home, "plugins/kata"), { recursive: true, filter: file => !file.includes("__pycache__") && !file.includes(`${path.sep}src${path.sep}`) && !file.includes(`${path.sep}core${path.sep}`) });
+		const hermesPlugin = path.join(root, "plugins/hermes");
+		cpSync(hermesPlugin, path.join(home, "plugins/kata"), { recursive: true, filter: file => { const parts = path.relative(hermesPlugin, file).split(path.sep); return !parts.includes("__pycache__") && parts[0] !== "src" && parts[0] !== "core"; } });
 		if (kataHooks) store.kata(["agent-hook", "install", "hermes", "--config", path.join(home, "config.yaml")]);
 		const validate = await runToEnd(hermes, ["plugins", "validate", path.join(root, "plugins/hermes")], { env, cwd, timeout: 120_000 });
 		report("hermes plugins validate passes", validate.code === 0, lastLines(validate.output, 10));

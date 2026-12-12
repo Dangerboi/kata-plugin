@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createKata, NO_JOB } from "../../core/kata-cli";
+import { createKata, MINIMUM_VERSION, NO_JOB } from "../../core/kata-cli";
 import { closeEnv, type Exec } from "../../core/platform";
 import { nodePlatform } from "../../core/node-host";
 
@@ -7,7 +7,7 @@ import { nodePlatform } from "../../core/node-host";
 function client() {
   const shows: string[] = [], contexts: unknown[] = [];
   const exec: Exec = async (_file, args, options) => {
-    if (args[0] === "version") return { code: 0, stdout: JSON.stringify({ kata_api_version: 1, version: "0.24.0" }) };
+    if (args[0] === "version") return { code: 0, stdout: JSON.stringify({ kata_api_version: 1, version: MINIMUM_VERSION }) };
     contexts.push(options.ctx);
     if (args[0] === "show") shows.push(args[1]);
     return { code: 0, stdout: JSON.stringify({ issue: { short_id: args[1], revision: shows.length } }) };

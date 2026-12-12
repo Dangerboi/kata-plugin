@@ -1,0 +1,45 @@
+import { expect, test } from "bun:test";
+import { NO_JOB } from "../../core/kata-cli";
+import { delegatesFixture } from "./delegates-fixture";
+
+// How a delegate's report reaches its issue: a short one goes on the command line, a long one whole on stdin, so that a host that exits right after the report cannot cut it short.
+const { lead, fault, childRef, reportsOf } = delegatesFixture();
+
+async function reported(title: string, report: string) {
+  const a = lead();
+  const parent = await a.plan([title, "Lead step"]);
+  const posts: { args: string[]; input?: string }[] = [];
+  fault.holding = async (args, opts) => { if (args[0] === "comment") posts.push({ args, input: opts.input }); };
+  await a.delegates.apply(a.started("rp", `Work "${title}"`), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: "rp" }, NO_JOB);
+  await a.delegates.apply({ type: "reported", id: "rp", text: report }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "rp", outcome: "completed" }, NO_JOB);
+  const ref = await childRef(parent, title);
+  const bodyOf = (post: { args: string[]; input?: string }) => post.input ?? post.args[post.args.indexOf("--body") + 1] ?? "";
+  return { ref, posts: posts.filter(post => bodyOf(post).startsWith("Report from subagent")), bodies: (await reportsOf(ref)).map(r => r.body) };
+}
+
+test("a short report goes on the command line and lands whole", async () => {
+  const { posts, bodies } = await reported("Short report item", "The parser is fine.");
+  expect(bodies).toHaveLength(1);
+  expect(bodies[0]).toContain("The parser is fine.");
+  expect(posts.length).toBeGreaterThan(0);
+  for (const post of posts) {
+    expect(post.args).toContain("--body");
+    expect(post.args).not.toContain("--body-stdin");
+    expect(post.input).toBeUndefined();
+  }
+});
+
+test("a long report is posted whole through stdin, not the command line", async () => {
+  const report = `${"r".repeat(50_000)}END`;
+  const { posts, bodies } = await reported("Long report item", report);
+  expect(bodies).toHaveLength(1);
+  expect(bodies[0]).toContain(report);
+  expect(posts.length).toBeGreaterThan(0);
+  for (const post of posts) {
+    expect(post.args).toContain("--body-stdin");
+    expect(post.args).not.toContain("--body");
+    expect(post.input).toContain(report);
+  }
+});

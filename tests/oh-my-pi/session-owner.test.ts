@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { eventually, EVIDENCE, MESSAGE, realKata, unique } from "../support/kata-fixture";
+import { EVIDENCE, MESSAGE, realKata, unique } from "../support/kata-fixture";
 import { ompHost } from "./omp-host";
 import type { TodoStatus } from "./omp-native-todo";
 
@@ -178,8 +178,9 @@ test("a switch to another session releases the tasks the previous one started", 
   const name = title("Switched task"), ref = await task(parent, name);
   const a = lead("session-a", parent);
   await a.begin(name);
+  expect((await meta(ref))["todo.session"]).toBe("session-a");
   await a.switchTo("session-a2");
-  await eventually(async () => (await meta(ref))["todo.session"], undefined);
+  expect((await meta(ref))["todo.session"]).toBeUndefined();
 });
 
 test("a switch to a fork of the session hands it the tasks the source held, and the fork's end releases them", async () => {
@@ -188,9 +189,9 @@ test("a switch to a fork of the session hands it the tasks the source held, and 
   const a = lead("session-a", parent);
   await a.begin(name);
   await a.switchTo("session-a-fork", { parentSession: "session-a" });
-  await eventually(async () => (await meta(ref))["todo.session"], "session-a-fork");
+  expect((await meta(ref))["todo.session"]).toBe("session-a-fork");
   await a.shutdown();
-  await eventually(async () => (await meta(ref))["todo.session"], undefined);
+  expect((await meta(ref))["todo.session"]).toBeUndefined();
 });
 
 test("a fork's shutdown leaves its source's started tasks held", async () => {
@@ -261,8 +262,9 @@ test("a switch to a fork whose history predates the plan releases the source's t
   const name = title("Early fork task"), ref = await task(parent, name);
   const a = lead("session-a", parent);
   await a.begin(name);
+  expect((await meta(ref))["todo.session"]).toBe("session-a");
   await a.switchTo("session-a-early-fork", { parentSession: "session-a" }, []);
-  await eventually(async () => (await meta(ref))["todo.session"], undefined);
+  expect((await meta(ref))["todo.session"]).toBeUndefined();
 });
 
 test("starting a task its session released holds it for the session that continues it", async () => {
@@ -286,8 +288,9 @@ test("a switch to a session whose plan parent no longer resolves still releases 
   const name = title("Gone parent task"), ref = await task(parent, name);
   const a = lead("session-a", parent);
   await a.begin(name);
+  expect((await meta(ref))["todo.session"]).toBe("session-a");
   await a.switchTo("session-gone", undefined, [{ type: "custom", customType: "io.kata.omp.parent", data: { parent: "omptest#zzzz" } }]);
-  await eventually(async () => (await meta(ref))["todo.session"], undefined);
+  expect((await meta(ref))["todo.session"]).toBeUndefined();
 });
 
 test("a lead's start marks the task with its session when a sub identity's session start reaches its handlers mid-call", async () => {

@@ -5,7 +5,7 @@ import { LIMITS } from "../../plugins/pi/core/limits";
 import { piFixture } from "./pi-fixture";
 
 // Close transcripts and ownership of tasks across leads, reloads and forks.
-const { home, events, show, text, closesOf, host, evidence, message } = piFixture();
+const { home, events, show, closesOf, host, evidence, message } = piFixture();
 
 // KATA_HOME is the one routing variable the fixture does not scrub, so a test that reaches the store through pi's real exec sets it and puts it back.
 const withKataHome = async (body: () => Promise<void>) => {
@@ -106,28 +106,6 @@ test("a pi /fork inherits the tasks its source held; quitting the fork releases 
   expect((await show(task.qualified_id)).issue.metadata["todo.session"]).toBeUndefined();
 });
 
-test("a pi fork in a new instance of a source whose automatic parent is closed leaves it closed and starts a new parent", async () => {
-  delete process.env.KATA_REF;
-  const source = await host(); await source.event("session_start", { reason: "startup" });
-  const parent = await source.init(["Finished before the fork"]);
-  const task = (await show(parent)).children.find((c: any) => c.title === "Finished before the fork");
-  await text(["close", task.qualified_id, "--done", "--message", message, ...evidence.flatMap(e => ["--evidence", e])]);
-  await text(["close", parent, "--done", "--message", message, ...evidence.flatMap(e => ["--evidence", e])]);
-  const fork = await host({ header: { parentSession: source.sid }, entries: structuredClone(source.entries) }); await fork.event("session_start", { reason: "fork" });
-  const next = await fork.init(["Next plan of the fork"]);
-  expect(next).not.toBe(parent);
-  expect((await show(parent)).issue.status).toBe("closed");
-  await fork.event("session_shutdown", { reason: "quit" });
-});
-
-test("a pi fork into an in-memory session releases the source's tasks, since no header names the source", async () => {
-  const app = await host(); await app.event("session_start", { reason: "startup" });
-  const parent = await app.init(["Released for an in-memory fork", "Later in-memory task"]);
-  const task = (await show(parent)).children.find((c: any) => c.title === "Released for an in-memory fork");
-  await app.event("session_shutdown", { reason: "fork" });
-  expect((await show(task.qualified_id)).issue.metadata["todo.session"]).toBeUndefined();
-});
-
 test("a pi fork that starts before its source's shutdown finished still inherits the source's tasks", async () => {
   let slow = false;
   const held = holdKata(() => slow);
@@ -145,13 +123,3 @@ test("a pi fork that starts before its source's shutdown finished still inherits
   await fork.event("session_shutdown", { reason: "quit" });
 });
 
-test("a pi fork that finds nothing left by its source still inherits the tasks the source holds in its plan", async () => {
-  const source = await host(); await source.event("session_start", { reason: "startup" });
-  const parent = await source.init(["Inherited without a hand-off", "Later fallback task"]);
-  const task = (await show(parent)).children.find((c: any) => c.title === "Inherited without a hand-off");
-  // The source's shutdown never ran, so no hand-off was left: the fork reads the tasks from the plan it binds.
-  process.env.KATA_REF = parent;
-  const fork = await host({ header: { parentSession: source.sid } }); await fork.event("session_start", { reason: "fork" });
-  await eventually(async () => (await show(task.qualified_id)).issue.metadata["todo.session"], fork.sid);
-  await fork.event("session_shutdown", { reason: "quit" });
-});

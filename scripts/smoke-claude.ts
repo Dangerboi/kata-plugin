@@ -18,6 +18,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import path from "node:path";
 import { ownComment } from "../core/delegates";
 import { REPORT_HEADING } from "../core/delegate-text";
+import { todoNoticeLine } from "../core/wording";
 import {
 	closeCount,
 	closeEvent,
@@ -165,6 +166,9 @@ function transcript({ home, sessionId }: Run): string {
 	return file ? readFileSync(file, "utf8") : "";
 }
 
+// The lead's notice of a delegate that failed before it ran a tool, from the core's own wording: any name, a reason.
+const failedNotice = new RegExp(todoNoticeLine({ kind: "delegate-failed", name: "\u0000", reason: "\u0001" }).replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace("\u0000", '[^"\\\\]*').replace("\u0001", "\\S"));
+
 function failedChecks(issues: Issue[], exit: Exit, run: Run): Check[] {
 	const task = issues.find(i => i.title.includes(TASK));
 	const parent = issues.find(i => i !== task && !i.title.includes(OTHER));
@@ -172,7 +176,7 @@ function failedChecks(issues: Issue[], exit: Exit, run: Run): Check[] {
 	return [
 		{ name: "claude exited cleanly", ok: exit.code === 0, detail: `exit ${exit.code}\n${lastLines(exit.output)}` },
 		{ name: `"${TASK}" has no comment and no report was posted for the failed subagent`, ok: !!task && !comments.some(b => b.startsWith(REPORT_HEADING)), detail: JSON.stringify(comments) },
-		{ name: "the lead was told the subagent failed before it ran a tool, with a reason", ok: /Kata: [^"\\]* failed before it ran a tool or answered, and left no comment: \S/.test(transcript(run)), detail: lastLines(exit.output, 30) }
+		{ name: "the lead was told the subagent failed before it ran a tool, with a reason", ok: failedNotice.test(transcript(run)), detail: lastLines(exit.output, 30) }
 	];
 }
 

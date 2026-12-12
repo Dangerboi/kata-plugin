@@ -10,7 +10,6 @@ import type { AssembleContext } from "@deepseek-ai/dsh-system-prompt";
 import type { PostToolDecision, PreToolDecision, ToolExecution, ToolExecutionResult } from "@deepseek-ai/dsh-tools";
 import type {} from "@deepseek-ai/dsh-storage-domain";
 import type {} from "@deepseek-ai/dsh-subprocess";
-import { NO_JOB } from "../core/kata-cli";
 import { spawnText } from "../core/delegates";
 import type { DelegateOutcome } from "../core/delegate-record";
 import { guardCall } from "./guard-call";
@@ -264,7 +263,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		const { lead, child } = role;
 		await waitAtMost(child.bound, LIMITS.delegateBindMs, debug, nodePlatform);
 		if (!lead.child(agent.id).tracked) return;
-		const again = child.stepped ? lead.core.delegates.retryAssignment(agent.id, NO_JOB, { wake: false }) : undefined;
+		const again = child.stepped ? lead.core.delegates.retryAssignment(agent.id, { wake: false }) : undefined;
 		const after = child.woken && again ? Promise.all([child.woken, again]) : child.woken ?? again;
 		const { sections } = await lead.core.delegate(agent.id).session.beforePrompt(lead.contextOf(agent.id), { contract: false, inbox: false, plan: false, after });
 		const sent = lead.core.session.ledger.unsent(agent.id, [{ name: "assignment", text: sections.assignment }]);
@@ -290,7 +289,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		if (role.kind === "other") return;
 		const id = exec.agent!.id, { lead } = role;
 		// A subagent's tool call: it did something, so its assignment is no longer rolled back at its exit.
-		if (role.kind === "child" && lead.child(id).tracked) await lead.core.delegates.used(id, NO_JOB);
+		if (role.kind === "child" && lead.child(id).tracked) await lead.core.delegates.used(id);
 
 		if (exec.name === TOOLS.todo) {
 			// A list dsh will reject itself changes nothing in Kata, and neither does a list only checked here: the changes wait for the
@@ -453,7 +452,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 	});
 	// The lead's start returns before its records are loaded when the bind is slow; a job queued behind the bind runs after it.
 	const loaded = (lead: Lead) => lead.core.tools.idle(LIMITS.sessionReadyMs);
-	const takeBack = (lead: Lead, childId: string) => lead.core.delegates.woken(childId, NO_JOB).catch(report.step("delegate wake"));
+	const takeBack = (lead: Lead, childId: string) => lead.core.delegates.woken(childId).catch(report.step("delegate wake"));
 
 	ctx.on("subagent/end", guarded("subagent end", async (info: SubagentRunEndInfo) => {
 		const child = children.get(info.id);

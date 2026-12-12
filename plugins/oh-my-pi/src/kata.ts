@@ -10,7 +10,7 @@ import { execKata, nodePlatform, spawnDetached, spawnEvents } from "../core/node
 import { exportTranscript, hostExec, listedSchema, startMain, toolResultOf } from "../core/pi-host";
 import { registerKataCommand } from "../core/kata-command";
 import { exportedTranscript, headerOf, sessionKey } from "./session-file";
-import { meetsMinimum, NO_JOB } from "../core/kata-cli";
+import { meetsMinimum } from "../core/kata-cli";
 import { debugTo, waitAtMost } from "../core/platform";
 import { PLUGIN_VERSION } from "../core/version";
 import { LIMITS } from "../core/limits";
@@ -118,7 +118,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			if (!outcome) continue;
 			const record = records.find(r => r.id === job.id || r.id === job.agentId);
 			if (!record || describe(record).ended || running.some(r => r.id === job.id || r.agentId === record.id)) continue;
-			void core.delegates.apply({ type: "exited", id: record.id, outcome }, NO_JOB);
+			void core.delegates.apply({ type: "exited", id: record.id, outcome });
 		}
 	}
 	// Every handler runs `enter` first, so `seen`, `leadSession()` and the lead's records are right when it reads them.
@@ -295,10 +295,10 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 				text: spawnText({ prompt: taskCalls.get(event.parentToolCallId)?.texts[index], description: event.description }), context: taskCalls.get(event.parentToolCallId)?.context,
 				description: typeof event.description === "string" && event.description ? event.description : undefined,
 				parentAgentId: ctx.agent?.id, call: event.parentToolCallId, index,
-			}, NO_JOB);
+			});
 		} else if (OUTCOME[event.status]) {
 			noteArchive(lead, event.id);
-			void lead.delegates.apply({ type: "exited", id: event.id, outcome: OUTCOME[event.status]! }, NO_JOB);
+			void lead.delegates.apply({ type: "exited", id: event.id, outcome: OUTCOME[event.status]! });
 		}
 	});
 
@@ -319,7 +319,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 				: typeof error === "string" && error.trim() ? `Failed: ${error.trim()}` : undefined;
 		}
 		if (!text?.trim() || !seen || typeof payload.id !== "string") return;
-		void leadOf(seen)?.delegates?.apply({ type: "reported", id: payload.id, text }, NO_JOB);
+		void leadOf(seen)?.delegates?.apply({ type: "reported", id: payload.id, text });
 	});
 
 	on("tool_call", async (event, ctx) => {
@@ -360,7 +360,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		forLead(leadSession());
 		taskCalls.set(event.toolCallId, { texts, context: typeof event.input?.context === "string" ? event.input.context : undefined });
 		// A spawn Kata could not be asked about runs unreserved: its delegate decides from its text when it starts.
-		const reason = await core.delegates.reserve(texts, event.toolCallId, NO_JOB);
+		const reason = await core.delegates.reserve(texts, event.toolCallId);
 		if (!reason) return;
 		over(event.toolCallId);
 		return { block: true, reason };
@@ -411,7 +411,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		const archive = archiveOf(sessionId);
 		if (!archive) return;
 		archiveSettled.add(settled);
-		void lead.delegates.apply({ type: "archived", id, archiveId: archive }, NO_JOB);
+		void lead.delegates.apply({ type: "archived", id, archiveId: archive });
 	}
 
 	on("tool_result", async (event, ctx) => {

@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
-import { applyWrite, phasesOf, renamesOf, resultList, titlesOf, type HermesItem } from "../../plugins/hermes/src/todo";
-import { fixture } from "./hermes-fixtures";
+import { applyWrite, phasesOf, renamesOf, titlesOf, type HermesItem } from "../../plugins/hermes/src/todo";
+import { fixture, hermesTodo } from "./hermes-fixtures";
 
 // The todo_list calls Hermes 1.0.2 made in the capture, in order: each call's args and the list its result returned.
 const calls = [0, 1, 2, 3, 4, 5, 6, 7].map(i => fixture("todo", "transform_tool_result", i, {}, kw => kw.tool_name === "todo_list"));
-const listAt = (i: number) => resultList(calls[i].result)!.items;
+const listAt = (i: number) => (JSON.parse(calls[i].result as string) as { todos: HermesItem[] }).todos;
 
 test("each captured write, applied to the list before it, gives the list Hermes returned: reordered, coerced and settled as Hermes does", () => {
 	let list: HermesItem[] = [];
@@ -14,6 +14,8 @@ test("each captured write, applied to the list before it, gives the list Hermes 
 		expect(next).toEqual(listAt(i));
 		list = next;
 	}
+	let modelled: HermesItem[] = [];
+	for (const [i, call] of calls.slice(0, 4).entries()) expect(modelled = hermesTodo(modelled, call.args as never) as HermesItem[]).toEqual(listAt(i));
 	expect(applyWrite(list, { todos: [{ id: "x", content: " " }] })).toBeUndefined();
 	expect(applyWrite(listAt(3), { todos: [{ id: "1", status: "nonsense" }], merge: true })?.[0].status).toBe("completed");
 });

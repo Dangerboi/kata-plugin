@@ -15,3 +15,5 @@ export const siblingThrottle = () => ({ code: 1, stdout: "", stderr: '{"error":{
 export const revisionConflict = () => ({ code: 6, stdout: "", stderr: '{"error":{"kind":"confirm","code":"revision_conflict","message":"revision_conflict: revision conflict: issue revision is 2","exit_code":6}}\n' });
 // A host that cannot spawn the executable: Bun's own error, as omp's exec throws it.
 export const missingExecutable = () => Object.assign(new Error('Executable not found in $PATH: "kata"'), { code: "ENOENT", path: "kata", errno: -2 });
+// A Kata call that fails for no reason a test cares about: the envelope of an internal error carrying `message`.
+export const internalFailure = (message: string) => ({ code: 1, stdout: "", stderr: JSON.stringify({ error: { kind: "internal", code: "internal", message, exit_code: 1 } }) + "\n" });

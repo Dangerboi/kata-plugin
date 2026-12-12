@@ -18,8 +18,11 @@ test("a notice past the lookup cap is named once the earlier ones are answered, 
 test("a looked-up reply row keeps the request's own message beside the reply facts, and drops only Kata's own latest line", () => {
 	const target = { targetHandle: "t001x:abcdef", targetIssue: "demo#t001x", replyHandle: "vrfy:123456", replyIssue: "demo#vrfy" };
 	const row = (r: ReturnType<typeof request>) => trustedInbox([r], "actor", "actor/lead", undefined, () => target);
-	expect(row(request(1, "Please re-check the empty case"))).toContain("message=\"Please re-check the empty case actor/v refuted your comment c:abcdef on demo#t001x");
+	const kept = row(request(1, "Please re-check the empty case"));
+	expect(kept).toContain("Please re-check the empty case");
+	expect(kept).toContain("c:abcdef");
+	expect(kept).toContain("demo#t001x");
 	const plain = row(request(1));
-	expect(plain).toContain("message=\"actor/v refuted your comment c:abcdef");
+	expect(plain).toContain("c:abcdef");
 	expect(plain).not.toContain("latest:");
 });

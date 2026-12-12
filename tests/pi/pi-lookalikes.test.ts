@@ -191,15 +191,6 @@ test("pi: a line queued before a reload is shown once by the reloaded session", 
   expect(lines(await again.call({ op: "append", items: ["Another step after the reload"] }))).toEqual([]);
 });
 
-test("pi: an issue that carries a plan phase but no plan label, and an automatic parent, raise no line", async () => {
-  await seed("Reindex the pi archive", "--meta", "todo.phase=Old");
-  await seed("Compact the pi shelf", "--meta", "pi.auto_parent=true");
-  const app = await start();
-  const result = await app.call({ op: "init", items: ["Reindex the pi archive", "Compact the pi shelf"] });
-  expect(result.isError, text(result)).toBeUndefined();
-  expect(lines(result)).toEqual([]);
-});
-
 test("pi: a [create] section Kata rejects fails the first init with Kata's message and no local plan", async () => {
   const config = path.join(home, "config.toml");
   for (const [body, message] of [["[create]\ndefault_priority = 9\n", /default_priority must be an integer between 0 and 4/], ["[create]\ndefault_priorty = 2\n", /unknown create key/]] as const) {

@@ -1,8 +1,11 @@
 import { expect, test } from "bun:test";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, watch, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, rmSync, watch, writeFileSync } from "node:fs";
+import net from "node:net";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { spawnDetached } from "../../core/node-host";
 import { assertIsolated } from "../support/isolation";
 
 assertIsolated();
@@ -23,31 +26,48 @@ for (const runtime of ["node", "bun"] as const) test(`an events follower does no
   const dir = mkdtempSync(path.join(process.env.KATA_TEST_ROOT!, "node-host-"));
   const marker = path.join(dir, "started"), bundle = path.join(dir, "node-host.mjs"), hostFile = path.join(dir, "host.mjs");
   const started = appears(dir, marker);
+  // The follower is not this process's child, so no event tells of its end; it holds a connection to this server, which closes when the follower dies.
+  const server = net.createServer();
+  const connected = Promise.withResolvers<net.Socket>();
+  server.once("connection", socket => connected.resolve(socket));
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as net.AddressInfo).port;
   let host: ReturnType<typeof spawn> | undefined;
   let exited: Promise<number | null> | undefined;
   try {
     const result = await Bun.build({ entrypoints: [path.resolve(import.meta.dir, "../../core/node-host.ts")], target: "node" });
     expect(result.success).toBe(true);
     writeFileSync(bundle, await result.outputs[0].text());
-    const childScript = `const fs = require('node:fs'); fs.writeFileSync(process.argv[1] + '.tmp', String(process.pid)); fs.renameSync(process.argv[1] + '.tmp', process.argv[1]); setTimeout(() => {}, 30000)`;
+    const childScript = `const fs = require('node:fs'); require('node:net').connect(Number(process.argv[2]), '127.0.0.1', () => { fs.writeFileSync(process.argv[1] + '.tmp', ''); fs.renameSync(process.argv[1] + '.tmp', process.argv[1]); }); setTimeout(() => {}, 30000)`;
     writeFileSync(hostFile, `import { spawnEvents } from ${JSON.stringify(pathToFileURL(bundle).href)};
       import { existsSync } from 'node:fs';
-      spawnEvents([process.execPath, '-e', ${JSON.stringify(childScript)}, ${JSON.stringify(marker)}], ${JSON.stringify(dir)});
+      spawnEvents([process.execPath, '-e', ${JSON.stringify(childScript)}, ${JSON.stringify(marker)}, ${JSON.stringify(String(port))}], ${JSON.stringify(dir)});
       const wait = setInterval(() => { if (existsSync(${JSON.stringify(marker)})) clearInterval(wait); }, 10);`);
     host = spawn(executable, [hostFile], { detached: true, stdio: "ignore" });
     exited = new Promise<number | null>((resolve, reject) => { host!.once("error", reject); host!.once("exit", resolve); });
     // The host exits only after the follower has started (the marker), then must not wait for it, and takes it along.
     await started.found;
-    const childPid = Number(readFileSync(marker, "utf8"));
-    expect(childPid).toBeGreaterThan(0);
+    const follower = await connected.promise;
+    const closed = new Promise<void>(resolve => follower.once("close", () => resolve()));
     expect(await exited).toBe(0);
-    // The follower is not this process's child, so no event tells of its end: poll for it, for up to 2 s.
-    const gone = async () => { for (let i = 0; i < 200; i++) { try { process.kill(childPid, 0); } catch (error: any) { if (error.code === "ESRCH") return true; throw error; } await Bun.sleep(10); } return false; };
-    expect(await gone()).toBe(true);
+    await closed;
   } finally {
     started.stop();
+    server.close();
     if (host?.pid) { try { process.kill(-host.pid, "SIGKILL"); } catch (error: any) { if (error.code !== "ESRCH") throw error; } }
     if (exited) await exited.catch(() => {});
     rmSync(dir, { recursive: true, force: true });
   }
 }, 15000);
+
+test("a guarded detached end reads an issue whose show prints megabytes of comments, and runs", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "guarded-")), marker = path.join(dir, "ran"), shown = path.join(dir, "show.json"), file = path.join(dir, "kata");
+  const ran = appears(dir, marker);
+  try {
+    writeFileSync(shown, JSON.stringify({ issue: { owner: "lead", metadata: {} }, comments: [{ body: "x".repeat(3 * 1024 * 1024) }] }));
+    writeFileSync(file, `#!/bin/sh\nif [ "$1" = show ]; then cat "${shown}"; else touch "${marker}"; fi\n`);
+    chmodSync(file, 0o755);
+    spawnDetached(file, ["agent-hook", "attention-native", "end"], { cwd: dir, guard: { show: ["show", "proj#a1"], owner: "lead", teammates: [""] } });
+    await ran.found;
+  } finally { ran.stop(); rmSync(dir, { recursive: true, force: true }); }
+});

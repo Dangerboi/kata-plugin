@@ -58,8 +58,9 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 	let preDecision: "allow" | "ask" | "deny" = "allow";
 	// What dsh's approval seam answers an `ask` decision with.
 	let approval: "allowed" | "denied" = "allowed";
-	// While set, dsh's approval seam has not answered an `ask` yet.
+	// While set, dsh's approval seam has not answered an `ask` yet; `reached` resolves when a call first waits on it.
 	let approvalHold: Promise<void> | undefined;
+	let approvalReached = () => {};
 	// What the process reports no one handled: dsh treats an orphaned rejection as a fatal load failure, so a plugin that leaks one
 	// ends the user's turn. The listeners live from `start` to `shutdown`.
 	const orphan = (reason: unknown) => { errors.push(reason); };
@@ -157,7 +158,7 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 		await emit("session/event", { id: agentId }, { type: "tool/call", seq: sessionEvents.length, time: Date.now(), data: { callId: exec.callId, name } });
 		const decision: PreToolDecision = await waterfall("tools/pre-execute", [exec], async () => (preDecision === "deny" ? { kind: "deny", reason: "dsh refused this call" } : { kind: preDecision }) satisfies PreToolDecision);
 		// A refusal, whoever made it, never reaches `tools/post-execute`; every outcome reaches `tools/result`.
-		if (decision.kind === "ask") await approvalHold;
+		if (decision.kind === "ask") { if (approvalHold) approvalReached(); await approvalHold; }
 		const refused = decision.kind === "deny" ? decision.reason : decision.kind === "ask" && approval === "denied" ? "The user denied this call." : undefined;
 		if (refused !== undefined) {
 			await emit("tools/result", exec, { isError: true, error: { message: refused }, content: [{ type: "text", text: refused }] });
@@ -189,8 +190,13 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 		ctx, sections, commands, storage, sessionEvents, todoWrites, errors, followups, steers,
 		setPreDecision(value: "allow" | "ask" | "deny") { preDecision = value; },
 		setApproval(value: "allowed" | "denied") { approval = value; },
-		/** Holds the answer of the approval seam until the returned function is called. */
-		holdApproval(): () => void { let release!: () => void; approvalHold = new Promise<void>(resolve => { release = () => { approvalHold = undefined; resolve(); }; }); return release; },
+		/** Holds the answer of the approval seam until `release` is called; `reached` resolves once a call waits for it. */
+		holdApproval(): { release(): void; reached: Promise<void> } {
+			const reached = new Promise<void>(resolve => { approvalReached = resolve; });
+			let release!: () => void;
+			approvalHold = new Promise<void>(resolve => { release = () => { approvalHold = undefined; resolve(); }; });
+			return { release, reached };
+		},
 		/** A session that is live in dsh before the plugin loads: no `agent/created` reaches the plugin for it. */
 		live(id: string, parent?: string) { agent(id, parent); },
 		async start(plugin: { apply(ctx: Context, config: Record<string, unknown> | undefined): unknown }) {
@@ -254,8 +260,8 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 			await Promise.resolve();
 			listeners.clear();
 			for (const dispose of disposers.splice(0).reverse()) await dispose();
-			// A rejection the teardown leaves unhandled is reported by the process a moment later: the listeners outlive the disposers.
-			await new Promise(resolve => setTimeout(resolve, 50));
+			// A rejection the teardown leaves unhandled is reported by the process after the microtasks drain: the listeners outlive the disposers by one timer turn.
+			await new Promise(resolve => setTimeout(resolve, 0));
 			process.off("unhandledRejection", orphan);
 			process.off("uncaughtException", orphan);
 		},
@@ -264,3 +270,6 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 }
 
 export type DshHost = ReturnType<typeof dshHost>;
+
+/** What the fake storage holds of the plugin's saved sessions (the plugin's `leads` table). */
+export const savedLeads = (storage: Map<string, Map<string, unknown>>): Map<string, unknown> => storage.get("kata_dsh/leads") ?? new Map();

@@ -4,7 +4,7 @@ import { untrackedMarker } from "./delegate-text";
 import type { RunPlugin, RunPorts } from "./delegates";
 import type { RunEngine } from "./core-api";
 import { openChildren } from "./held-close";
-import { isKataCode, type Job } from "./kata-cli";
+import { isKataCode, NO_JOB, type Job } from "./kata-cli";
 import { delegateKeys, doneCloseArgs, EVIDENCE, evidenceValue, evidenceArgs, META, TITLE_MAX, type KataIssue, type KataShow } from "./model";
 import { mcpVerb } from "./mcp";
 import { shellOptions, UNHELD_OPTIONS, VALUE_OPTIONS, type KataShell } from "./shell";
@@ -17,7 +17,7 @@ import { isRecord, OPEN } from "./status";
 // never imports it. The lifecycle calls the hooks below at one point each and hands this module what it needs through `RunPorts`.
 
 // A delegate's call as the host reports it: a shell command (and the folder it runs in), or a Kata MCP tool and its input.
-export type OwnClose = { shell: { command: string } } | { mcp: { tool: string; input: unknown } };
+type OwnClose = { shell: { command: string } } | { mcp: { tool: string; input: unknown } };
 type DoneClose = { ref: string; args: string[] };
 
 // Where an evidence item of an MCP close keeps its value: the model's table, and the attachment Kata also takes.
@@ -102,7 +102,7 @@ const keys = {
 	itemsMade: (r: Pick<DelegateRecord, "id">) => `run-items-made:${r.id}`,
 	child: (r: Pick<DelegateRecord, "id">) => `run-child:${r.id}`,
 	closeHeld: (ref: string, holder: string) => `close-held:${ref}:${holder}`,
-	closeStuck: (ref: string, holder: string) => `close-stuck:${ref}:${holder}`,
+	closeStuck: (ref: string, holder: string) => `run-close-stuck:${ref}:${holder}`,
 };
 
 type Wait = { call: string; task?: string; label: string; refs: string[] };
@@ -112,7 +112,7 @@ export interface WorkflowRuns extends RunPlugin, RunEngine {
 	phase(name: string): string;
 	// The delegate is about to run `call`. When it is its own done close of its issue and the records show open issues of agents that shared the item, the close is held, not run.
 	// The line to tell the agent in place of running the close, or undefined when nothing is held. No Kata call decides it.
-	holdOwnClose(id: string, call: OwnClose, within: Job): string | undefined;
+	holdOwnClose(id: string, call: OwnClose, within?: Job): string | undefined;
 	// What a Workflow call owes the lead: whether its agents are tracked. Undefined for a delegate or another session.
 	advice(ctx: unknown): string | undefined;
 	// A Workflow agent Kata refused: told to the lead with the run's other refusals. Returns the text the agent's spawn is denied with.
@@ -214,10 +214,9 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 			catch (error) { if (!isKataCode(error, "parent_has_open_children") && !isKataCode(error, "sibling_throttle")) throw error; }
 		} else if (stranded.length) {
 			// A child no agent of the run closes would hold the close for good: the item is left open, flagged and handed back, and the lead is told once.
-			const names = stranded;
-			const issue = (await kata.show(job, ref, cwd)).issue;
-			const flagged = await ports().flag(job, r, ref, cwd, issue, "stuck", `${nameOf(r)}'s item has open child issues no agent of its run closes (${names.join(", ")}), so the plugin did not close it.`);
-			ports().notices.tell(keys.closeStuck(ref, r.id), autoCloseStuckLine(nameOf(r), ref, names, flagged), r.leadSessionId);
+			const { issue } = view;
+			const flagged = await ports().flag(job, r, ref, cwd, issue, "stuck", `${nameOf(r)}'s item has open child issues no agent of its run closes (${stranded.join(", ")}), so the plugin did not close it.`);
+			ports().notices.tell(keys.closeStuck(ref, r.id), autoCloseStuckLine(nameOf(r), ref, stranded, flagged), r.leadSessionId);
 			await ports().handBack(job, r, ref, cwd, true, false);
 			return false;
 		}
@@ -387,7 +386,7 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 
 		// The delegate is about to run `call`. When it is its own done close of its issue and the records show open child issues of Workflow agents that shared the item, the close is held, not run:
 		// the plugin runs it as written once Kata reports the children closed. The line to tell the agent in place of running the close, or undefined when nothing is held. No Kata call decides it.
-		holdOwnClose(id, call, within) {
+		holdOwnClose(id, call, within = NO_JOB) {
 			const workspace = ports().store.get(id)?.binding?.workspace;
 			if (!workspace) return undefined;
 			for (const close of ownCloses(ports().shell, call, workspace)) {

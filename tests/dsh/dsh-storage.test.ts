@@ -1,10 +1,9 @@
 import { expect, test } from "bun:test";
-import { settingsOver } from "../support/core-settings";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import path from "node:path";
 import { JsonStorageBackend } from "@deepseek-ai/dsh-storage-json";
 import { descriptorOf, type DomainSpec } from "@deepseek-ai/dsh-storage-domain";
-import { DOMAIN, openLeadStore } from "../../plugins/dsh/src/host";
+import { openLeadStore } from "../../plugins/dsh/src/host";
 
 // A storage facility over a map, parsing every record the way dsh does when it opens a domain. The `per-record` JSON backend hands
 // `parse` only the records it can read as documents of an accepted version: a file that is not valid JSON, or carries another version
@@ -93,26 +92,30 @@ test("a record beside a readable one that this version cannot read is left as it
 test("two dsh processes that share a home keep each other's saved sessions", async () => {
 	const root = mkdtempSync(path.join(process.env.KATA_TEST_ROOT ?? "/tmp", "dsh-storage-"));
 	const opened: { close(): Promise<void> }[] = [];
+	// dsh's own JSON backend, the one a profile uses, behind the plugin's store: a domain's memory is loaded at open and each write touches one record file.
+	const facilityOver = {
+		async open(spec: DomainSpec) {
+			const backend = new JsonStorageBackend(root);
+			const kv = await backend.kv!.open(descriptorOf(spec));
+			opened.push(kv, backend);
+			const memory = new Map<string, unknown>(Object.entries((await kv.loadAll()).tables.leads ?? {}));
+			return { table: () => ({
+				get: (id: string) => memory.get(id), keys: () => memory.keys(),
+				put: async (id: string, value: unknown) => { await kv.putRecord("leads", id, value); memory.set(id, value); },
+				delete: async (id: string) => { await kv.deleteRecord("leads", id); return memory.delete(id); },
+			}), close: async () => {} };
+		},
+	} as any;
 	try {
-		// dsh's own JSON backend, the one a profile uses: one backend per process, one root between them.
-		const unit = async () => { const backend = new JsonStorageBackend(root); const kv = await backend.kv!.open(descriptorOf(DOMAIN as unknown as DomainSpec)); opened.push(kv, backend); return kv; };
-		const [first, second] = [await unit(), await unit()];
+		const [first, second] = [await openLeadStore(facilityOver), await openLeadStore(facilityOver)];
 		const saved = { directory: "/workspace", accepted: {}, entries: [] };
-		await first.putRecord("leads", "session-first", saved);
-		await second.putRecord("leads", "session-second", saved);
-		const reader = await unit();
-		expect(Object.keys((await reader.loadAll()).tables.leads ?? {}).sort()).toEqual(["session-first", "session-second"]);
-		// A record file that is not valid JSON reads as absent: the plugin never sees it, so it cannot count or keep it.
-		writeFileSync(path.join(root, "kata_dsh", "leads", "session-corrupt.json"), "{ not json");
-		expect(Object.keys((await (await unit()).loadAll()).tables.leads ?? {}).sort()).toEqual(["session-first", "session-second"]);
+		await first.put("session-first", saved);
+		await second.put("session-second", saved);
+		expect((await openLeadStore(facilityOver)).leads().sort()).toEqual(["session-first", "session-second"]);
+		await first.delete("session-first");
+		expect((await openLeadStore(facilityOver)).leads()).toEqual(["session-second"]);
 	} finally {
 		for (const handle of opened.reverse()) await handle.close().catch(() => undefined);
 		rmSync(root, { recursive: true, force: true });
 	}
-});
-
-test("live inbox resolves the option before the environment, defaulting on", () => {
-	expect(settingsOver("dsh", {}, {}).on("liveInbox")).toBe(true);
-	expect(settingsOver("dsh", {}, { KATA_DSH_LIVE_INBOX: "off" }).on("liveInbox")).toBe(false);
-	expect(settingsOver("dsh", { liveInbox: true }, { KATA_DSH_LIVE_INBOX: "off" }).on("liveInbox")).toBe(true);
 });

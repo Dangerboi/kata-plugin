@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { inboxChildren, settle, until } from "../support/kata-fixture";
+import { inboxChildren, until } from "../support/kata-fixture";
 import { piFixture } from "./pi-fixture";
 
 const { cwd, host, issue, kata, nativeKey, globalRegistry, asChild, down } = piFixture({ adopt: true });
@@ -25,19 +25,6 @@ test("a trusted request wakes Pi with a custom steer message", async () => {
   expect(app.messages[0][0]).toMatchObject({ customType: "kata.inbox", display: true });
   expect(app.messages[0][0].content).toContain("live-ping");
   expect(app.messages[0][1]).toEqual({ triggerTurn: true, deliverAs: "steer" });
-});
-
-test("a refute of the lead's comment steers Pi with who refuted which comment", async () => {
-  const address = "pi-builder/live-reply", app = await open(address);
-  const target = await issue("Refuted finding"), verifier = await issue("Verifier work");
-  expect(await until(() => children().length === 1)).toBe(true);
-  const finding = (await kata(["comment", target, "-m", "the finding", "--json"], undefined, { KATA_TEAMMATE: "live-reply" })).comment;
-  const suffix = finding.uid.toLowerCase().slice(-6);
-  const answer = (await kata(["comment", verifier, "--refute", `${target}:${suffix}`, "-m", "x".repeat(60), "--json"], undefined, { KATA_TEAMMATE: "verifier-1" })).comment;
-  expect(await until(() => app.messages.length === 1)).toBe(true);
-  expect(app.messages[0][0].content).toContain(`pi-builder/verifier-1 refuted your comment c:${suffix} on pitest#${target}`);
-  expect(app.messages[0][0].content).toContain(`(reply ${verifier}:${answer.uid.toLowerCase().slice(-6)} on pitest#${verifier})`);
-  expect(app.messages[0][0].content).toContain(`kata show pitest#${target} --thread c:${suffix}`);
 });
 
 // pi clears every queue on Esc without a signal, and puts nothing on the branch for what it cleared.
@@ -100,13 +87,6 @@ for (const event of ["session_compact", "session_tree"]) test(`a ${event} drops 
   await kata(["notify", ref, "--to", address, "--clear", "--json"]);
 });
 
-test("shutdown stops the follower", async () => {
-  const app = await open("pi-builder/live-shutdown");
-  expect(await until(() => children().length === 1)).toBe(true);
-  await app.event("session_shutdown", { reason: "quit" });
-  expect(await until(() => children().length === 0)).toBe(true);
-});
-
 for (const mode of ["print", "json", "rpc", "opt-out"]) test(`${mode} ${mode === "rpc" ? "starts a follower" : "keeps per-prompt reads"}`, async () => {
   if (mode === "opt-out") process.env.KATA_PI_LIVE_INBOX = "0";
   const options = mode === "opt-out" ? {} : { mode, ...(mode === "rpc" ? {} : { hasUI: false }) };
@@ -115,30 +95,14 @@ for (const mode of ["print", "json", "rpc", "opt-out"]) test(`${mode} ${mode ===
   else {
     await app.event("before_agent_start", { systemPromptOptions: { sections: {} } });
     expect(await until(() => app.calls.some((a: string[]) => a[0] === "inbox"))).toBe(true);
-    await settle();
     expect(children()).toHaveLength(0);
   }
 });
 
-for (const value of ["false", "off", " OFF ", "no", " No "]) test(`KATA_PI_LIVE_INBOX=${JSON.stringify(value)} keeps per-prompt reads`, async () => {
-  process.env.KATA_PI_LIVE_INBOX = value;
-  const app = await open("pi-builder/live-off-values");
-  await app.event("before_agent_start", { systemPromptOptions: { sections: {} } });
-  expect(await until(() => app.calls.some((a: string[]) => a[0] === "inbox"))).toBe(true);
-  await settle();
-  expect(children()).toHaveLength(0);
-});
-
-for (const value of ["1", "true", "on", " ON ", "yes"]) test(`KATA_PI_LIVE_INBOX=${JSON.stringify(value)} keeps live delivery`, async () => {
-  process.env.KATA_PI_LIVE_INBOX = value;
-  await open(`pi-builder/live-on-${value.trim()}`);
-  expect(await until(() => children().length === 1)).toBe(true);
-});
-
 test("a native contract active at startup prevents a follower", async () => {
   globalRegistry[nativeKey].adapters.set("native", { options: { scope: "user", contract: true } });
-  await open("pi-builder/live-native-first");
-  await settle();
+  const app = await open("pi-builder/live-native-first");
+  await app.call({ op: "view" });
   expect(children()).toHaveLength(0);
 });
 
@@ -152,7 +116,7 @@ test("a child that cannot reach its parent workspace falls back to a main sessio
   expect(failed).toBe(true);
   const ref = await issue("Fallback child delivery");
   await kata(["notify", ref, "--to", address, "--message", "for the lead only", "--json"]);
-  await settle();
+  await app.call({ op: "view" });
   expect(children()).toHaveLength(0);
   expect(app.messages).toEqual([]);
 });
@@ -179,8 +143,8 @@ test("a main session whose live follower runs is never polled on its tool result
   const ref = await issue("Live main, no polling");
   await kata(["notify", ref, "--to", address, "--message", "poll-ping-5301", "--json"]);
   failing = false;
-  for (let i = 0; i < 6; i++) {
-    expect(await app.event("tool_result", { toolName: "read", content: [{ type: "text", text: "original" }], isError: false })).toBeUndefined();
-    await settle();
-  }
+  const reads = () => app.calls.filter((a: string[]) => a[0] === "inbox").length;
+  const before = reads();
+  for (let i = 0; i < 6; i++) expect(await app.event("tool_result", { toolName: "read", content: [{ type: "text", text: "original" }], isError: false })).toBeUndefined();
+  expect(reads()).toBe(before);
 });

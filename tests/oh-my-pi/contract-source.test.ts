@@ -55,8 +55,10 @@ test("missing source warns once even when a failed fetch is retried", async () =
 	await app.event("before_agent_start", { systemPrompt: [] });
 	await app.event("before_agent_start", { systemPrompt: [] });
 	expect(app.calls.filter((args: string[]) => args[0] === "agent-contract-hook").length).toBeGreaterThan(1);
-	expect(app.calls.filter((args: string[]) => args[0] === "agent-contract-hook").every((args: string[]) => args[2] === "missing.md")).toBe(true);
+	expect(app.calls.filter((args: string[]) => args[0] === "agent-contract-hook").every((args: string[]) => args.includes("missing.md"))).toBe(true);
 	const warnings = app.notices.filter((notice: any[]) => notice[1] === "warning").map((notice: any[]) => String(notice[0]));
-	expect(warnings.filter(text => text.includes("does not exist"))).toEqual(["Kata contract source `missing.md` does not exist; Kata uses its built-in contract."]);
+	const missing = warnings.filter(text => text.includes("does not exist"));
+	expect(missing).toHaveLength(1);
+	expect(missing[0]).toContain("`missing.md`");
 	expect(warnings.filter(text => !text.includes("does not exist"))).toHaveLength(1);
 });
