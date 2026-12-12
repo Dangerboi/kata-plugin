@@ -7,7 +7,7 @@ import { delegatesFixture } from "./delegates-fixture";
 // The lead-notice channel: one-time `Kata:` lines queued for the lead's next todo result, through the core's todo call.
 const { lead, resume, fault } = delegatesFixture();
 
-const text = (result: any): string => result.content[0].text;
+const text = (result: any): string => result.text;
 const start = (a: ReturnType<typeof lead>, task: string) => a.core.todo.apply(a.ctx, "start", { task }, NO_JOB);
 const count = (haystack: string, needle: string) => haystack.split(needle).length - 1;
 
@@ -93,7 +93,7 @@ test("a failed call drains nothing: the line is shown by the next result", async
   const a = lead(); await a.plan(["Alpha step"]);
   a.core.todo.tell(a.ctx, "demo:failed", "Kata: after the failure.");
   const failed = await start(a, "No such task anywhere");
-  expect(failed.isError).toBe(true);
+  expect(failed.failed).toBeDefined();
   expect(text(failed)).not.toContain("after the failure");
   expect(text(await start(a, "Alpha step"))).toContain("after the failure.");
 });
@@ -151,17 +151,6 @@ test("the told set keeps the newest keys: the oldest is dropped past the cap, an
   const restored = createLeadNotices();
   restored.restore(saved);
   expect(restored.take()).toEqual(["Kata: queued."]);
-});
-
-test("retired keys are no longer told, and a line queued under one is still told once, without its key blocking a new line", () => {
-  const notices = createLeadNotices();
-  notices.push({ key: "verdict:7", line: "Kata: told before." }); notices.take();
-  notices.push({ key: "verdict:8", line: "Kata: still queued." });
-  notices.retire(key => /^verdict:\d+$/.test(key));
-  expect(notices.has("verdict:7")).toBe(false);
-  expect(notices.push({ key: "verdict:8", line: "Kata: a new line." })).toBe(true);
-  expect(notices.take()).toEqual(["Kata: still queued.", "Kata: a new line."]);
-  expect(notices.has("verdict:8")).toBe(true);
 });
 
 test("a text of several lines is queued with the prefix on every line, so a host that keeps the Kata lines keeps all of it", () => {

@@ -9,6 +9,7 @@ import { NO_JOB } from "../../core/kata-cli";
 import { LIMITS } from "../../core/limits";
 import type { ExecResult } from "../../core/platform";
 import { commandSegments } from "../../core/shell-lex";
+import { testSettings } from "../support/core-settings";
 
 const success = (text: string): ExecResult => ({ code: 0, stdout: JSON.stringify({ hookSpecificOutput: { additionalContext: text } }) });
 const fail = (stderr = "boom"): ExecResult => ({ code: 1, stdout: "", stderr });
@@ -31,7 +32,7 @@ function fixture(hook: (attempt: number) => ExecResult | Promise<ExecResult>, op
     if (args[0] === "list" && options.probe) return options.probe();
     if (args[0] === "agent-contract-hook") { timeouts.push(opts.timeout); sources.push(args[2]); return hook(++attempts); }
     return { code: 0, stdout: "{}" };
-  } }, { namespace: "omp", executable: options.executable ?? "kata", executableVars: [] });
+  } }, { settings: testSettings(options.executable) });
   return { core, context, warnings, timeouts, sources, attempts: () => attempts, expireReadBound };
 }
 

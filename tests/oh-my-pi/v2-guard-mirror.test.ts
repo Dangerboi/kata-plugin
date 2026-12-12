@@ -4,7 +4,8 @@ import { v2Fixture } from "./v2-fixture";
 import { kataViews, rawOmpHost } from "./omp-host";
 import { LIMITS as OMP_LIMITS } from "../../plugins/oh-my-pi/core/limits";
 import { closeCommand } from "../../core/wording";
-import { render } from "../../core/kata-core";
+import { render } from "../../core/wording";
+import { KATA_SUBCOMMANDS } from "../../core/session-status";
 
 // The omp adapter against a real Kata, on omp's native `todo`: the backend's `apply` that refuses calls before they commit and the mirror that follows
 // the list into Kata (the todo backend's `replace`). Edge cases of both, one behaviour per test.
@@ -50,7 +51,7 @@ test("done passes after the child's close, and Kata keeps that close with its ev
 test("omp completes /kata subcommands", async () => {
   const app = host(); await app.event("session_start");
   const names = (prefix: string) => app.commands.get("kata").getArgumentCompletions(prefix)?.map((c: any) => c.value) ?? null;
-  expect(names("")).toEqual(["status", "inbox"]);
+  expect(names("")).toEqual([...KATA_SUBCOMMANDS]);
   expect(names("in")).toEqual(["inbox"]);
   expect(names("zz")).toBeNull();
 });

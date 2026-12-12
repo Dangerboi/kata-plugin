@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { NO_JOB } from "../../core/kata-cli";
-import { isFinishedEntry, snapshotEntry } from "../../core/kata-core";
+import { finishedEntry, snapshotEntry } from "../../core/saved-state";
 import { EVIDENCE, holdKata, MESSAGE, planParent } from "../support/kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 
@@ -108,10 +108,10 @@ test("a session saved by an earlier version, with finished delegates in its snap
   await a.scout("lg-scout", "Legacy.");
   // An earlier version kept every saved record in the snapshot and wrote no finished entries.
   const records = savedDelegates(a.entries), snapshot = latestSnapshot(a.entries);
-  const legacy = [...structuredClone(a.entries.filter(e => !isFinishedEntry("omp", e.customType))), { type: "custom", customType: snapshotEntry("omp"), data: { ...structuredClone(snapshot), delegates: records } }];
+  const legacy = [...structuredClone(a.entries.filter(e => !e.customType.startsWith(finishedEntry("omp", "")))), { type: "custom", customType: snapshotEntry("omp"), data: { ...structuredClone(snapshot), delegates: records } }];
   const b = await resume(a, { entries: legacy });
   expect(b.store.get("lg-scout")).toMatchObject({ reportedOn: {} });
-  expect((await b.core.todo.apply(b.ctx, "start", { task: "Lead step" }, NO_JOB)).isError).toBeFalsy();
+  expect((await b.core.todo.apply(b.ctx, "start", { task: "Lead step" }, NO_JOB)).failed).toBeFalsy();
   const c = await resume(b);
   expect(c.store.get("lg-scout")).toMatchObject({ reportedOn: {} });
 });
@@ -120,7 +120,7 @@ test("a delegate that finished and runs again is restored from the snapshot that
   const a = lead(); await a.plan(["Lead step"]);
   await a.scout("again-scout", "First.");
   // The process dies while the second run is still going.
-  await a.delegates.apply(a.started("again-scout", "List the top-level directories of the repository", { agent: "scout" }), NO_JOB);
+  await a.delegates.apply(a.started("again-scout", "List the top-level directories of the repository"), NO_JOB);
   expect(savedDelegates(a.entries)).toMatchObject([{ id: "again-scout", state: "untracked", followUp: true }]);
   const b = await resume(a);
   await b.view();
@@ -133,7 +133,7 @@ test("a /tree to before a delegate finished saves its finished record again on t
   await a.scout("tr-scout", "Done.");
   a.entries.splice(older);
   await a.core.session.tree(a.ctx);
-  expect((await a.core.todo.apply(a.ctx, "start", { task: "Lead step" }, NO_JOB)).isError).toBeFalsy();
+  expect((await a.core.todo.apply(a.ctx, "start", { task: "Lead step" }, NO_JOB)).failed).toBeFalsy();
   const b = await resume(a);
   expect(b.store.get("tr-scout")).toMatchObject({ reportedOn: {} });
 });
@@ -212,7 +212,7 @@ test("a delegate's archive id leaves the lead's session id alone: the issue stil
   expect(meta["omp.delegate_session_id"]).toBe("omp:zayin-header");
   expect(meta["omp.session_id"]).toBe(a.id);
   const b = await resume(a);
-  expect((await b.view()).content[0].text).toContain("Build the zayin widget");
+  expect((await b.view()).text).toContain("Build the zayin widget");
   expect((await show(ref)).issue.metadata["omp.session_id"]).toBe(a.id);
   expect((await sessionParents("omp", a.id, true)).map((p: any) => p.qualified_id)).toContain(parent);
   expect((await sessionParents("omp", "omp:zayin-header")).length).toBe(0);
@@ -317,7 +317,7 @@ test("an append after a resume on a closed automatic parent starts the new paren
   const { a, old } = await closedLead();
   const b = await resume(a);
   const result = await b.core.todo.apply(b.ctx, "append", { items: ["Appended step"] }, NO_JOB);
-  expect(result.isError, result.content[0].text).toBeUndefined();
+  expect(result.failed, result.text).toBeUndefined();
   const parent = planParent(result);
   expect(parent).not.toBe(old);
   expect((await show(parent)).issue.status).toBe("open");
@@ -346,7 +346,7 @@ test("resuming twice before any work makes no new automatic parent; the work the
   expect((await sessionParents("omp", a.id, true)).map((p: any) => p.qualified_id).sort()).toEqual([old, parent].sort());
   const d = await resume(c);
   const more = await d.core.todo.apply(d.ctx, "append", { items: ["More work"] }, NO_JOB);
-  expect(more.isError, more.content[0].text).toBeUndefined();
+  expect(more.failed, more.text).toBeUndefined();
   expect(planParent(more)).toBe(parent);
 });
 
@@ -400,7 +400,7 @@ test("an append after two resumes on a closed automatic parent starts the new pa
   const { a, old } = await closedLead();
   const c = await resume(await resume(a));
   const result = await c.core.todo.apply(c.ctx, "append", { items: ["Appended after two resumes"] }, NO_JOB);
-  expect(result.isError, result.content[0].text).toBeUndefined();
+  expect(result.failed, result.text).toBeUndefined();
   const parent = planParent(result);
   expect(parent).not.toBe(old);
   expect((await show(parent)).issue.status).toBe("open");
@@ -424,7 +424,7 @@ test("a fork made in the resumed session's own process leaves the closed parent 
   const forkCtx = { ...b.ctx, sessionManager: { getSessionId: () => forkId, getBranch: () => b.entries, getHeader: () => ({ parentSession: a.id }) } };
   await b.core.session.start(forkCtx);
   const result = await b.core.todo.apply(forkCtx, "init", { items: ["Fork work"] }, NO_JOB);
-  expect(result.isError, result.content[0].text).toBeUndefined();
+  expect(result.failed, result.text).toBeUndefined();
   expect(planParent(result)).not.toBe(old);
   expect(await reopenings(old)).toBe(0);
 });
@@ -448,7 +448,7 @@ test("a /tree to before the resume binds the session's open parent made since", 
   const made = await b.plan(["Open task on the new parent"]);
   b.entries.splice(before);
   await b.core.session.start(b.ctx);
-  const view = (await b.view()).content[0].text as string;
+  const view = (await b.view()).text as string;
   expect(view).toContain("Open task on the new parent");
   expect(made).not.toBe(old);
   expect(await reopenings(old)).toBe(0);
@@ -469,7 +469,7 @@ test("a /tree to before the resume reopens the closed parent the session made si
   expect(await reopenings(old)).toBe(0);
   const forkCtx = { ...b.ctx, sessionManager: { getSessionId: () => `${a.id}-fork-2`, getBranch: () => b.entries.slice(0, before), getHeader: () => ({ parentSession: a.id }) } };
   await b.core.session.start(forkCtx);
-  const view = (await b.core.todo.apply(forkCtx, "view", {}, NO_JOB)).content[0].text as string;
+  const view = (await b.core.todo.apply(forkCtx, "view", {}, NO_JOB)).text as string;
   expect(view).toContain("After the tree move");
 });
 
@@ -497,7 +497,7 @@ test("a fork that made its own parent keeps it after a /tree to the fork point",
   const own = planParent(await b.core.todo.apply(forkCtx, "init", { items: ["Fork's own work"] }, NO_JOB));
   const back = { ...forkCtx, sessionManager: { ...forkCtx.sessionManager, getBranch: () => b.entries.slice(0, at) } };
   await b.core.session.start(back);
-  expect((await b.core.todo.apply(back, "view", {}, NO_JOB)).content[0].text).toContain("Fork's own work");
+  expect((await b.core.todo.apply(back, "view", {}, NO_JOB)).text).toContain("Fork's own work");
   expect(own).toBeTruthy();
 });
 
@@ -517,7 +517,7 @@ test("a /tree after resuming from before a closed second parent starts a new par
 });
 
 // The finding line, told once: the told flag rides the saved delegate record.
-const todoLines = async (a: ReturnType<typeof lead>, task: string) => ((await a.core.todo.apply(a.ctx, "start", { task }, NO_JOB)).content[0].text as string).split("\n").filter(line => line.includes("its finding is"));
+const todoLines = async (a: ReturnType<typeof lead>, task: string) => ((await a.core.todo.apply(a.ctx, "start", { task }, NO_JOB)).text as string).split("\n").filter(line => line.includes("its finding is"));
 async function settledWithReport(a: ReturnType<typeof lead>, name: string, title: string) {
   await a.delegates.apply(a.started(name, title), NO_JOB);
   await a.delegates.apply({ type: "ranTool", id: name }, NO_JOB);
@@ -533,11 +533,11 @@ test("a lead resumed after its finding line was told does not tell it again; one
   // Reloaded before the line was told: the saved record owes it.
   const before = await resume(a);
   expect(savedDelegates(before.entries)[0].finding).toMatchObject({ ref, outcome: "completed" });
-  expect(savedDelegates(before.entries)[0].finding.told).toBeFalsy();
+  expect((latestSnapshot(before.entries).lead?.told ?? []).some((k: string) => k.startsWith("finding:fd1:"))).toBe(false);
   expect(await todoLines(before, "Lead step")).toEqual([expect.stringContaining(`fd1 finished ${ref}; its finding is ${ref}:`)]);
   await before.view();
   const after = await resume(before);
-  expect(savedDelegates(after.entries)[0].finding.told).toBe(true);
+  expect((latestSnapshot(after.entries).lead?.told ?? []).some((k: string) => k.startsWith("finding:fd1:"))).toBe(true);
   expect(await todoLines(after, "Lead step two")).toEqual([]);
 });
 
@@ -573,13 +573,13 @@ test("a task's web URL reaches the core's lookup but is never saved or put in th
   };
   const a = lead(); const ticket = await ticketRef("Linked ticket");
   await a.plan(["Plain task", `${ticket}: follow the ticket`]);
-  const planned = ((await a.view()).details.kata as any).phases.flatMap((p: any) => p.tasks) as { ref: string; url?: string }[];
+  const planned = ((await a.view()).view as any).phases.flatMap((p: any) => p.tasks) as { ref: string; url?: string }[];
   expect(JSON.stringify(planned)).not.toContain("7777");
   expect(a.core.todo.urlOf(planned[0].ref)).toMatch(/^http:\/\/127\.0\.0\.1:7777\/issues\/\w+$/);
   expect(a.core.todo.urlOf(ticket)).toBe(`http://127.0.0.1:7777/issues/${ticket.split("#")[1]}`);
   expect(a.core.todo.urlOf("nobody#none")).toBeUndefined();
   // A later change saves the snapshot again.
-  expect((await a.core.todo.apply(a.ctx, "start", { task: "Plain task" }, NO_JOB)).isError).toBeFalsy();
+  expect((await a.core.todo.apply(a.ctx, "start", { task: "Plain task" }, NO_JOB)).failed).toBeFalsy();
   expect(JSON.stringify(latestSnapshot(a.entries))).not.toContain("7777");
   // A close the throttle defers is retried from a saved copy of its task: it holds no address either.
   fault.throttled = args => args[0] === "close";
@@ -590,6 +590,6 @@ test("a task's web URL reaches the core's lookup but is never saved or put in th
   // A resumed session carries none of the old address: it reads the daemon's current one.
   fault.rewrite = undefined;
   const b = await resume(a);
-  expect(JSON.stringify((await b.view()).details.kata)).not.toContain("7777");
+  expect(JSON.stringify((await b.view()).view)).not.toContain("7777");
   expect(b.core.todo.urlOf(ticket) ?? "").not.toContain("7777");
 });

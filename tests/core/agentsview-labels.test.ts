@@ -76,7 +76,7 @@ test("the lead's session is labelled with its plan parent, once, and not with th
   const a = lead(); const parent = await a.plan(["Build the omega widget", "Build the zeta widget"]);
   await eventually(async () => labelsNow(), [`omp:${a.id} kata=${parent}`]);
   const done = await a.core.todo.apply(a.ctx, "done", { task: "Build the omega widget", message: "Built the omega widget and ran its fixture.", evidence: ["test:bun test fixture"] }, NO_JOB);
-  expect(done.isError).toBeUndefined();
+  expect(done.failed).toBeUndefined();
   await a.view();
   // Binding the same session again (a reload, a branch switch) asks for the same label.
   await a.core.session.start(a.ctx);
@@ -88,11 +88,11 @@ test("the lead is labelled with a ticket its todo done closes, and not with one 
   const a = lead();
   const ticket = await ticketRef("Label ticket"), other = await ticketRef("Other ticket");
   const init = await a.core.todo.apply(a.ctx, "init", { items: [`${ticket}: write the parser`, `${other}: write the lexer`, `${other}: test the lexer`] }, NO_JOB);
-  expect(init.isError).toBeUndefined();
+  expect(init.failed).toBeUndefined();
   const worked = await a.core.todo.apply(a.ctx, "done", { task: `${other}: write the lexer`, message: "Wrote the lexer and ran its fixture.", evidence: ["test:bun test fixture"] }, NO_JOB);
-  expect(worked.isError).toBeUndefined();
+  expect(worked.failed).toBeUndefined();
   const done = await a.core.todo.apply(a.ctx, "done", { task: `${ticket}: write the parser`, message: "Wrote the parser and ran its fixture.", evidence: ["test:bun test fixture"] }, NO_JOB);
-  expect(done.isError).toBeUndefined();
+  expect(done.failed).toBeUndefined();
   await eventually(async () => labelsNow(), [`omp:${a.id} kata=${ticket}`]);
 });
 
@@ -101,10 +101,10 @@ test("the lead is labelled with a ticket whose close Kata held for an open child
   const bare = await issue("Held umbrella"), ticket = `${PROJECT}#${bare}`;
   const child = `${PROJECT}#${(await kata(["create", "Held child", "--parent", bare, "--json"])).issue.short_id}`;
   const proof = { message: "Wrote it and ran its fixture.", evidence: ["test:bun test fixture"] };
-  expect((await a.core.todo.apply(a.ctx, "init", { items: [`${ticket}: umbrella step`, `${child}: child step`] }, NO_JOB)).isError).toBeUndefined();
-  expect((await a.core.todo.apply(a.ctx, "done", { task: `${ticket}: umbrella step`, ...proof }, NO_JOB)).isError).toBeUndefined();
+  expect((await a.core.todo.apply(a.ctx, "init", { items: [`${ticket}: umbrella step`, `${child}: child step`] }, NO_JOB)).failed).toBeUndefined();
+  expect((await a.core.todo.apply(a.ctx, "done", { task: `${ticket}: umbrella step`, ...proof }, NO_JOB)).failed).toBeUndefined();
   expect(labelsNow().filter(l => l.endsWith(`kata=${ticket}`))).toEqual([]);
-  expect((await a.core.todo.apply(a.ctx, "done", { task: `${child}: child step`, ...proof }, NO_JOB)).isError).toBeUndefined();
+  expect((await a.core.todo.apply(a.ctx, "done", { task: `${child}: child step`, ...proof }, NO_JOB)).failed).toBeUndefined();
   await eventually(async () => labelsNow().filter(l => l.endsWith(`kata=${ticket}`)), [`omp:${a.id} kata=${ticket}`]);
 });
 

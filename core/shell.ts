@@ -2,11 +2,10 @@ import { closeEnv, type Platform } from "./platform";
 import type { Binding } from "./model";
 import { mcpVerb, type McpVerb } from "./mcp";
 import { projectOf, QUALIFIED_REF_ONLY, SHORT_ID_ONLY } from "./refs";
-import { ASSIGNMENT, assignedName, commandContext, commandSegments, loneCommand, quote, RESERVED, segmentFolders, type ShellWord } from "./shell-lex";
+import { ASSIGNMENT, assignedName, commandContext, commandSegments, loneCommand, provenSegments, quote, RESERVED, type ShellWord } from "./shell-lex";
 
 // Kata invocations inside a bash command, and the rewrite that pins a delegate's to its teammate.
 
-type CommandContext = NonNullable<ReturnType<typeof commandContext>>;
 type Invocation = { executable: ShellWord; words: ShellWord[]; assignments: ShellWord[]; directories: string[]; inject: { at: number; raw: boolean }; proven: boolean; dir: string | null | undefined };
 type Edit = { start: number; end: number; value: string };
 // A delegate call's folder context: where the shell starts, the project the `.kata.toml` of a folder (the parts `folders` gives) names, and
@@ -67,35 +66,6 @@ function splice(command: string, edits: readonly Edit[]): string {
 	const kept = edits.filter(edit => !cuts.some(cut => cut !== edit && cut.start <= edit.start && edit.start < cut.end && edit.end <= cut.end));
 	for (const edit of kept.sort((a, b) => b.start - a.start)) command = command.slice(0, edit.start) + edit.value + command.slice(edit.end);
 	return command;
-}
-
-// Each command of `command` as its words and where it starts (`commandContext`), the folder it runs in, and whether its success is
-// proven by the command's: it is last in its chain, or only `&&` follows it, and no `|`, `||` or `!` comes before it.
-// `true` after `;` or `||` hides the exit status, so `bun test; true` proves nothing about the test.
-export type ProvenSegment = { words: ShellWord[]; context: CommandContext; proven: boolean; dir: string | null | undefined };
-export function provenSegments(command: string, callFolder?: string): ProvenSegment[] {
-	const segments = commandSegments(command);
-	const places = segmentFolders(segments, callFolder);
-	const suffix: boolean[] = [];
-	let next: boolean | undefined;
-	for (let index = segments.length - 1; index >= 0; index--) {
-		const part = segments[index];
-		if (part.depth > 0) continue;
-		if (next === undefined && !part.words.length && !part.holdsRedirection && ["", ";", "\n"].includes(part.end)) continue;
-		next = part.end === "(" ? next ?? true : next === undefined ? ["", ";", "\n"].includes(part.end) : part.end === "&&" && next;
-		suffix[index] = next;
-	}
-	const found: ProvenSegment[] = [];
-	for (let index = 0; index < segments.length; index++) {
-		const { words, depth } = segments[index];
-		const context = commandContext(words);
-		if (!context) continue;
-		const { dir, before } = places[index];
-		const proven = !depth && !["||", "|", "|&"].includes(before)
-			&& !words.slice(0, context.index).some(w => w.value === "!") && suffix[index];
-		found.push({ words, context, proven: !!proven, dir });
-	}
-	return found;
 }
 
 // The variables Kata reads for who a call is attributed to and whose inbox it reads; a delegate's plugin sets them, so a delegate may not.
@@ -353,10 +323,10 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 		return Object.entries(pair).every(([name, value]) => set.get(name) === value) ? undefined : pair;
 	}
 
-	// A lead's command with its transcript pair in front of each Kata close that does not carry it yet; the rest as written.
+	// A command with its transcript pair (when there is one) in front of each Kata close that does not carry it yet; the rest as written.
 	// `extraEnv` goes in front of every Kata command.
 	// `inbox`: the session's own inbox address, set in front of each `kata inbox`, unless the command mentions `KATA_INBOX_USER` anywhere (an export, `env`, an assignment): it chose its own.
-	function withTranscript(command: string, transcript: Transcript, extraEnv: Record<string, string> = {}, inbox?: string): string {
+	function withTranscript(command: string, transcript: Transcript | undefined, extraEnv: Record<string, string> = {}, inbox?: string): string {
 		return splice(command, commands(command).flatMap(invocation => {
 			const args = shellOptions(invocation.words).args;
 			const own: Record<string, string> = inbox && args[0] === "inbox" && !command.includes("KATA_INBOX_USER") ? { KATA_INBOX_USER: inbox } : {};
@@ -477,8 +447,6 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 	return {
 		commands, variableCommand, call, folders, withTranscript, mcpCommands, mcpDelegate, doneCloses,
 		delegate: (command: string, teammate: string, binding?: Binding, transcript?: Transcript, extraEnv: Record<string, string> = {}, where?: Where) => splice(command, delegateEdits(command, teammate, binding, transcript, extraEnv, where)),
-		// Each bare `kata` word that runs Kata, as the configured executable.
-		useExecutable: (command: string) => executable === "kata" ? command : splice(command, commands(command).filter(invocation => invocation.executable.value === "kata").map(invocation => ({ start: invocation.executable.start, end: invocation.executable.end, value: quote(executable) }))),
 	};
 }
 

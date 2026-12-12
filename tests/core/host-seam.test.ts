@@ -6,11 +6,12 @@ import { expect, test } from "bun:test";
 import { digest } from "../../core/model";
 import { sha256Hex } from "../../core/sha256";
 import * as posix from "../../core/posix-path";
-import { canonicalPath } from "../../core/kata-core";
+import { canonicalPath } from "../../core/canonical-path";
 import { kataShell } from "../../core/shell";
 import { explicitParent } from "../../core/plan-parent";
 import { slotKey } from "../../core/inbox";
-import { CORE_ENV, debugTo, INTERNAL_ENV, SETTINGS, TRANSCRIPT_ENV, varsOf, waitAtMost, HOSTS, type Timers } from "../../core/platform";
+import { CORE_ENV, debugTo, TRANSCRIPT_ENV, waitAtMost, type Timers } from "../../core/platform";
+import { HOSTS, INTERNAL_ENV, SETTINGS, varsOf } from "../../core/settings";
 import { readEnv } from "../../plugins/claude-code/src/settings";
 import { spawnDetached } from "../../core/node-host";
 import { entryLog } from "../../core/host-session";
@@ -150,10 +151,12 @@ test("a guarded detached end reads an issue whose show prints megabytes of comme
 
 // What a host-neutral core may not reach: any import that is not a relative one, and the Node/Bun globals below.
 // Comments and string contents are not code, so the text is checked after Bun's transpiler has stripped them.
-test("core/ imports nothing from Node, except the Node host module", () => {
+// The Node host modules: what the core takes from Node (node-host) and the saved state of a host that keeps its sessions in files (file-session).
+const NODE_MODULES = ["node-host.ts", "file-session.ts"];
+test("core/ imports nothing from Node, except the Node host modules", () => {
   const transpiler = new Bun.Transpiler({ loader: "ts", minifyWhitespace: true });
   const coreDir = path.resolve(import.meta.dir, "../../core");
-  const files = readdirSync(coreDir).filter(name => name.endsWith(".ts") && name !== "node-host.ts");
+  const files = readdirSync(coreDir).filter(name => name.endsWith(".ts") && !NODE_MODULES.includes(name));
   expect(files.length).toBeGreaterThan(10);
   const offenders: string[] = [];
   for (const name of files) {

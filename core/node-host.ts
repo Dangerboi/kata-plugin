@@ -7,7 +7,7 @@ import { open, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { ownedBy, teammateOf } from "./model";
-import { TRANSCRIPT_ENV, transcriptEnv, type ExecResult, type OwnerGuard, type Platform } from "./platform";
+import { type ExecResult, type OwnerGuard, type Platform } from "./platform";
 
 // The Node implementations of what the core takes from its host. Only adapters that run on Node import this module:
 // the core itself never does.
@@ -44,23 +44,10 @@ export const nodePlatform: Platform = {
 	home: homedir(),
 };
 
-// A session file's identity: resolved against `cwd` with symlinks resolved, a file that does not exist yet through its folder.
-// Synchronous, for an adapter that keys records by it; the core's own comparison is `canonicalPath`.
-export function sessionKey(file: string, cwd: string): string {
-	const absolute = path.resolve(cwd, file);
-	try { return realpathSync(absolute); }
-	catch { try { return path.join(realpathSync(path.dirname(absolute)), path.basename(absolute)); } catch { return absolute; } }
-}
-
-// Every later close from this process and what it spawns (the bash tool, delegates, harnesses launched from bash) then records this session.
-export function exportTranscriptSession(agent: string, sessionId: string | undefined): void {
-	if (sessionId) Object.assign(process.env, transcriptEnv(nodePlatform.env, agent, sessionId));
-}
-
-// The pair `exportTranscriptSession` put in this process's environment, for the one adapter that reads it back.
-export function exportedTranscript(): { agent: string; id: string } | undefined {
-	const [agent, id] = TRANSCRIPT_ENV.map(name => process.env[name]);
-	return agent && id ? { agent, id } : undefined;
+// Whether a process with this id exists. A process this user may not signal (EPERM) still exists.
+export function processAlive(pid: number): boolean {
+	if (!Number.isInteger(pid) || pid <= 0) return false;
+	try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
 }
 
 // What a Kata call may print: an issue's `show` holds every comment, long delegate reports included (pi's own exec keeps as much).

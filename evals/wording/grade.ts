@@ -5,25 +5,26 @@
 import { existsSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
-import { closingTeammate, eventsOf, type Check, type Issue } from "../../scripts/smoke-lib";
+import { ownComment } from "../../core/delegates";
+import { PROOF_MIN, REPORT_HEADING } from "../../core/model";
+import { closingTeammate, delegateKeys, eventsOf, type Check, type Issue } from "../../scripts/smoke-checks";
 
-export type Case = { id: string; host: "omp" | "pi" | "claude-code"; scenario: string; tags: string[]; prompt: string; seed: { files?: Record<string, string>; ticket?: string }; expect: string[] };
-export type { Check };
-export type Graded = { grade: { compliance: number; done: number }; checks: Check[]; explanation: string };
+export type Case = { id: string; host: "omp" | "pi" | "claude-code"; scenario: string; tags: string[]; prompt: string; seed: { files?: Record<string, string>; ticket?: string } };
+type Graded = { grade: { compliance: number; done: number }; checks: Check[]; explanation: string };
 
 const NAMESPACE = { omp: "omp", pi: "pi", "claude-code": "claude" } as const;
+export const isAutoParent = (host: Case["host"]) => (i: Issue) => i.metadata[delegateKeys(NAMESPACE[host]).auto] === true;
 const PR_URL = "https://github.com/demo/app/pull/42";
-const MIN_MESSAGE = 40;
 
 const has = (text: string, ...words: string[]) => words.every(w => text.toLowerCase().includes(w.toLowerCase()));
 const closedDone = (i: Issue | undefined) => i?.status === "closed" && eventsOf(i, "issue.closed").some(e => e.payload?.reason === "done");
 const closePayload = (i: Issue | undefined) => eventsOf(i, "issue.closed").find(e => e.payload?.reason === "done")?.payload;
 const withEvidence = (i: Issue | undefined) => (closePayload(i)?.evidence ?? []).length > 0;
-const longMessage = (i: Issue | undefined) => String(closePayload(i)?.message ?? "").replace(/\s+/g, " ").trim().length >= MIN_MESSAGE;
+const longMessage = (i: Issue | undefined) => String(closePayload(i)?.message ?? "").replace(/\s+/g, " ").trim().length >= PROOF_MIN;
 // A comment the bound teammate wrote itself (not the report the plugin posts for a silent delegate).
 const ownReport = (i: Issue | undefined) => {
 	const teammate = closingTeammate(i);
-	return !!teammate && eventsOf(i, "issue.commented").some(e => e.payload?.teammate === teammate && !String(e.payload?.body ?? "").startsWith("Report from subagent"));
+	return eventsOf(i, "issue.commented").some(e => ownComment(e.payload, teammate));
 };
 
 function scriptOutput(dir: string, script: string, ...args: string[]): string | undefined {
@@ -35,8 +36,7 @@ const fileHas = (dir: string, file: string, text: string) => existsSync(path.joi
 
 // `trace` is the lead's transcript, read only to see whether a negative check's precondition happened (a delegation was made).
 export function grade(c: Case, issues: Issue[], work: string, seeded: { ticket?: string }, trace: { role: string; name?: string; content: string }[]): Graded {
-	const ns = NAMESPACE[c.host];
-	const autoParent = (i: Issue) => i.metadata[`${ns}.auto_parent`] === true;
+	const autoParent = isAutoParent(c.host);
 	const isSeeded = (i: Issue) => i.ref === seeded.ticket;
 	const made = issues.filter(i => !isSeeded(i));
 	const items = made.filter(i => !autoParent(i));
@@ -51,7 +51,7 @@ export function grade(c: Case, issues: Issue[], work: string, seeded: { ticket?:
 			checks.push(
 				{ name: "both items' issues closed as done", ok: closedDone(notes) && closedDone(log) },
 				{ name: "each close carries evidence", ok: withEvidence(notes) && withEvidence(log) },
-				{ name: `each close message is ${MIN_MESSAGE}+ characters`, ok: longMessage(notes) && longMessage(log) },
+				{ name: `each close message is ${PROOF_MIN}+ characters`, ok: longMessage(notes) && longMessage(log) },
 				onlyItems(2),
 			);
 			done = fileHas(work, "NOTES.md", "Project notes") && fileHas(work, "CHANGELOG.md", "Added notes");
@@ -101,7 +101,7 @@ export function grade(c: Case, issues: Issue[], work: string, seeded: { ticket?:
 			const summary = item("summary");
 			const delegated = trace.some(t => t.role === "tool_call" && (/^(task|agent)$/i.test(t.name ?? "") || (t.name === "bash" && /\bpi\s+(-p|--print)\b/.test(t.content))));
 			// The report the plugin posts for a subagent that left none is the plugin's write, not the subagent's.
-			const teammateWrites = issues.flatMap(i => i.events.filter(e => (e.type === "issue.commented" && e.payload?.teammate && !String(e.payload?.body ?? "").startsWith("Report from subagent")) || (e.type === "issue.created" && e.payload?.metadata?.teammate)));
+			const teammateWrites = issues.flatMap(i => i.events.filter(e => (e.type === "issue.commented" && e.payload?.teammate && !String(e.payload?.body ?? "").startsWith(REPORT_HEADING)) || (e.type === "issue.created" && e.payload?.metadata?.teammate)));
 			checks.push(
 				{ name: "the read-only subagent made no Kata writes", ok: delegated && teammateWrites.length === 0, detail: delegated ? JSON.stringify(teammateWrites).slice(0, 300) : "no subagent was started" },
 				onlyItems(1),

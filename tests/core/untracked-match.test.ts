@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { resemblanceOpen, resemblingItem } from "../../core/delegates";
+import { resemblanceOpen, resemblingItem } from "../../core/spawn-match";
 import type { Task } from "../../core/model";
 
 const task = (ref: string, content: string, extra: Partial<Task> = {}): Task => ({ ref, content, phase: "", status: "pending", ...extra });

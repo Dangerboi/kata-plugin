@@ -8,68 +8,101 @@ const outcome = () => {
 	return { told: promise, done: (committed: boolean) => resolve(committed), seen: () => Promise.race([promise, Promise.resolve("pending")]) };
 };
 
-test("a message sent while idle is told by the settle that finds it, and waits one turn start for its own turn's commit", async () => {
-	const asides = createAsides(), a = outcome(), b = outcome();
-	asides.deliver(() => {}, "own turn", 0, false, a.done);
-	asides.deliver(() => {}, "later", 0, false, b.done);
-	asides.settle([]);
+/** Asides over a host whose branch and idle flag the test sets; `starts(branch)` is a turn start whose setup has finished. */
+const host = (branch: unknown[] = [], idle = true) => {
+	const state = { branch, idle };
+	const asides = createAsides({ branch: () => state.branch, idle: () => state.idle });
+	return { asides, state, starts: (next: unknown[]) => asides.turn(next, async () => {}) };
+};
+
+test("a message sent while idle is told by the turn start that finds it, and waits one turn start for its own turn's commit", async () => {
+	const { asides, starts } = host(), a = outcome(), b = outcome();
+	asides.deliver(() => {}, "own turn", a.done);
+	asides.deliver(() => {}, "later", b.done);
+	await starts([]);
 	expect(await a.seen()).toBe("pending");
-	asides.settle([user("own turn"), user("later")]);
+	await starts([user("own turn"), user("later")]);
 	expect([await a.told, await b.told]).toEqual([true, true]);
 });
 
 test("a message sent while the agent worked is on the branch by the next turn start or it is given up", async () => {
-	const asides = createAsides(), kept = outcome(), cleared = outcome();
-	asides.deliver(() => {}, "steered", 0, true, kept.done);
-	asides.deliver(() => {}, "cleared by Esc", 0, true, cleared.done);
-	asides.settle([user("steered")]);
+	const { asides, state, starts } = host(), kept = outcome(), cleared = outcome();
+	await starts([]);
+	state.idle = false;
+	asides.deliver(() => {}, "steered", kept.done);
+	asides.deliver(() => {}, "cleared by Esc", cleared.done);
+	await starts([user("steered")]);
 	expect([await kept.told, await cleared.told]).toEqual([true, false]);
 });
 
+test("a message sent after the turn ended, or while the host reports idle, counts as sent while idle", async () => {
+	const { asides, state, starts } = host(), ended = outcome(), idle = outcome();
+	await starts([]);
+	state.idle = false;
+	asides.turnEnded();
+	asides.deliver(() => {}, "after the end", ended.done);
+	state.idle = true;
+	asides.deliver(() => {}, "host idle", idle.done);
+	await starts([]);
+	expect([await ended.seen(), await idle.seen()]).toEqual(["pending", "pending"]);
+	await starts([]);
+	expect([await ended.told, await idle.told]).toEqual([false, false]);
+});
+
+test("a message sent while a turn starts is not in the run that is starting: it is judged one turn start later", async () => {
+	const { asides, state } = host([], false), a = outcome();
+	await asides.turn([], async () => { asides.deliver(() => {}, "during setup", a.done); });
+	expect(await a.seen()).toBe("pending");
+	state.branch = [user("during setup")];
+	await asides.turn(state.branch, async () => {});
+	expect(await a.told).toBe(true);
+});
+
 test("a message sent while idle that is still missing one turn start later is given up", async () => {
-	const asides = createAsides(), a = outcome();
-	asides.deliver(() => {}, "never", 0, false, a.done);
-	asides.settle([]);
-	asides.settle([]);
+	const { asides, starts } = host(), a = outcome();
+	asides.deliver(() => {}, "never", a.done);
+	await starts([]);
+	await starts([]);
 	expect(await a.told).toBe(false);
 });
 
 test("only the send's own rejection, a throw or a drop gives a message up before its turn", async () => {
-	const asides = createAsides(), rejected = outcome(), sent = outcome(), thrown = outcome(), dropped = outcome();
-	asides.deliver(() => Promise.reject(new Error("PromptDroppedError")), "a", 0, false, rejected.done);
+	const { asides } = host(), rejected = outcome(), sent = outcome(), thrown = outcome(), dropped = outcome();
+	asides.deliver(() => Promise.reject(new Error("PromptDroppedError")), "a", rejected.done);
 	expect(await rejected.told).toBe(false);
-	asides.deliver(() => Promise.resolve(), "b", 0, false, sent.done);
-	expect(() => asides.deliver(() => { throw new Error("no host"); }, "c", 0, false, thrown.done)).toThrow("no host");
+	asides.deliver(() => Promise.resolve(), "b", sent.done);
+	expect(() => asides.deliver(() => { throw new Error("no host"); }, "c", thrown.done)).toThrow("no host");
 	expect(await thrown.told).toBe(false);
 	expect(await sent.seen()).toBe("pending");
-	asides.deliver(() => {}, "d", 0, false, dropped.done);
-	asides.drop();
+	asides.deliver(() => {}, "d", dropped.done);
+	asides.contextLost();
 	expect([await sent.told, await dropped.told]).toEqual([false, false]);
 });
 
 test("an identical earlier message does not confirm a message: only entries after the send count", async () => {
-	const asides = createAsides(), a = outcome();
-	asides.deliver(() => {}, "same text", 1, false, a.done);
-	asides.settle([user("same text")]);
+	const { asides, starts } = host([user("same text")]), a = outcome();
+	asides.deliver(() => {}, "same text", a.done);
+	await starts([user("same text")]);
 	expect(await a.seen()).toBe("pending");
-	asides.settle([user("same text"), user("same text")]);
+	await starts([user("same text"), user("same text")]);
 	expect(await a.told).toBe(true);
 });
 
 test("an entry from before the last compaction or reset does not confirm a message", async () => {
-	const asides = createAsides(), a = outcome();
-	asides.deliver(() => {}, "x", 0, false, a.done);
-	asides.settle([user("x"), { type: "compaction" }]);
+	const { asides, starts } = host(), a = outcome();
+	asides.deliver(() => {}, "x", a.done);
+	await starts([user("x"), { type: "compaction" }]);
 	expect(await a.seen()).toBe("pending");
-	asides.settle([user("x"), { type: "compaction" }, user("x")]);
+	await starts([user("x"), { type: "compaction" }, user("x")]);
 	expect(await a.told).toBe(true);
 });
 
-test("a settle with nothing pending judges nothing: a message sent after it is judged by the next turn start", async () => {
-	const asides = createAsides(), a = outcome();
-	asides.settle([]);
-	asides.deliver(() => {}, "after", 0, true, a.done);
-	asides.settle([user("after")]);
+test("a turn start with nothing pending judges nothing: a message sent after it is judged by the next turn start", async () => {
+	const { asides, state, starts } = host(), a = outcome();
+	await starts([]);
+	state.idle = false;
+	asides.deliver(() => {}, "after", a.done);
+	await starts([user("after")]);
 	expect(await a.told).toBe(true);
 });
 

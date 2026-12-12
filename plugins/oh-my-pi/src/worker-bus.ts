@@ -10,47 +10,42 @@
 
 import { BroadcastChannel, isMainThread, threadId } from "node:worker_threads";
 import { NO_JOB } from "../core/kata-cli";
-import { FINAL } from "../core/delegates";
+import { describe, leftTickets, mergeLeftTickets, type LeftTicket, type StoredDelegate } from "../core/delegate-record";
 import { LIMITS } from "../core/limits";
-import type { Known } from "../core/kata-core";
-import type { DelegateRecord, Delegates } from "../core/delegates";
+import type { Known } from "../core/ref-learning";
+import type { Delegates } from "../core/delegates";
 
 // What a lead's Delegates takes from another instance: a delegate's next use runs in the lead's queue.
-export type DelegateEvents = Pick<Delegates, "apply" | "start" | "used">;
+export type DelegateEvents = Pick<Delegates, "apply" | "start" | "used" | "retryAssignment">;
 
 export const onWorker = !isMainThread;
 
-const recordsBySession = new Map<string, DelegateRecord>();
+const recordsBySession = new Map<string, StoredDelegate>();
 const leads = new Map<string, DelegateEvents>();
 // The refs and learned projects each lead session works, read by the ref guard of a delegate on a worker thread (see askRefs).
 const leadRefs = new Map<string, () => Known | undefined>();
 
 type Wire =
 	| { kind: "nextUse"; req: string; key: string; id: string }
-	| { kind: "record"; req: string; record?: DelegateRecord }
+	| { kind: "record"; req: string; record?: StoredDelegate }
 	| { kind: "refsAsk"; req: string; key: string }
 	| { kind: "refsAnswer"; req: string; known?: Known }
 	| { kind: "ranTool"; key: string; id: string }
-	| { kind: "doneTickets"; key: string; id: string; doneTickets: NonNullable<DelegateRecord["doneTickets"]> };
+	| { kind: "doneTickets"; key: string; id: string; doneTickets: readonly LeftTicket[] };
 const channel = new BroadcastChannel("kata-plugin:omp-delegates:1");
 channel.unref();
 
-// Three unrelated give-ups, none retried; each falls back to "no record" or "no refs".
-// The main thread waits this long for a lead's started event that has not arrived yet (events and the channel are separate).
-const RECORD_WAIT_MS = 3000;
-const ANSWER_WAIT_MS = 30_000;
-// A worker's ref guard gives up on the lead's refs after this: inside the core's own ref guard bound, which asks only for a call that adds text.
-const REFS_WAIT_MS = LIMITS.refGuardMs / 2;
-
 export const records = {
-	of: (leadSession: string | undefined) => new Map([...recordsBySession.values()].filter(record => record.leadSessionId === leadSession).map(record => [record.id, record])),
+	of: (leadSession: string | undefined) => new Map([...recordsBySession.values()].filter(record => describe(record).leadSessionId === leadSession).map(record => [record.id, record])),
 	at: (key: string) => recordsBySession.get(key),
-	put(record: DelegateRecord) {
-		recordsBySession.set(record.sessionId, record);
-		for (const arrived of arrivals.get(record.sessionId) ?? []) arrived();
-		arrivals.delete(record.sessionId);
+	put(record: StoredDelegate) {
+		const { sessionId } = describe(record);
+		recordsBySession.set(sessionId, record);
+		for (const arrived of arrivals.get(sessionId) ?? []) arrived();
+		arrivals.delete(sessionId);
 		// The lead's copy of the record is the one it reads: a worker sends the tickets its delegate marked done there.
-		if (!isMainThread && record.doneTickets?.length) channel.postMessage({ kind: "doneTickets", key: record.sessionId, id: record.id, doneTickets: record.doneTickets } satisfies Wire);
+		const left = leftTickets(record);
+		if (!isMainThread && left.length) channel.postMessage({ kind: "doneTickets", key: sessionId, id: record.id, doneTickets: left } satisfies Wire);
 	},
 };
 
@@ -69,8 +64,9 @@ export const leadDelegates = (id: string): DelegateEvents | undefined => leads.g
 export function releaseLead(id: string) {
 	let kept = false;
 	for (const [key, record] of recordsBySession) {
-		if (record.leadSessionId !== id) continue;
-		if (record.exited && FINAL.has(record.state)) recordsBySession.delete(key); else kept = true;
+		const { leadSessionId, settled } = describe(record);
+		if (leadSessionId !== id) continue;
+		if (settled) recordsBySession.delete(key); else kept = true;
 	}
 	if (!kept) { leads.delete(id); leadRefs.delete(id); shutDown.delete(id); } else shutDown.add(id);
 }
@@ -79,8 +75,9 @@ export function releaseLead(id: string) {
 export function releaseOthers(current: string) {
 	const held = new Set<string>(), purged = new Set<string>();
 	for (const [key, record] of recordsBySession) {
-		if (record.leadSessionId === current) continue;
-		if (record.exited && FINAL.has(record.state)) { recordsBySession.delete(key); purged.add(record.leadSessionId); } else held.add(record.leadSessionId);
+		const { leadSessionId, settled } = describe(record);
+		if (leadSessionId === current) continue;
+		if (settled) { recordsBySession.delete(key); purged.add(leadSessionId); } else held.add(leadSessionId);
 	}
 	for (const id of purged) if (!held.has(id) && shutDown.has(id)) { leads.delete(id); leadRefs.delete(id); shutDown.delete(id); }
 }
@@ -94,7 +91,7 @@ function recordArrival(key: string): Promise<void> {
 			const rest = (arrivals.get(key) ?? []).filter(wait => wait !== arrived);
 			if (rest.length) arrivals.set(key, rest); else arrivals.delete(key);
 			resolve();
-		}, RECORD_WAIT_MS);
+		}, LIMITS.workerRecordMs);
 		timer.unref?.();
 		arrivals.set(key, [...(arrivals.get(key) ?? []), arrived]);
 	});
@@ -104,25 +101,21 @@ async function answerWorker(message: Wire) {
 	if (message.kind === "record" || message.kind === "refsAnswer") return;
 	if (!recordsBySession.has(message.key)) await recordArrival(message.key);
 	const record = recordsBySession.get(message.key);
-	if (message.kind === "refsAsk") return channel.postMessage({ kind: "refsAnswer", req: message.req, known: record ? leadRefs.get(record.leadSessionId)?.() : undefined } satisfies Wire);
+	if (message.kind === "refsAsk") return channel.postMessage({ kind: "refsAnswer", req: message.req, known: record ? leadRefs.get(describe(record).leadSessionId)?.() : undefined } satisfies Wire);
 	if (record?.id !== message.id) return message.kind === "nextUse" ? channel.postMessage({ kind: "record", req: message.req } satisfies Wire) : undefined;
-	const lead = leads.get(record.leadSessionId);
+	const lead = leads.get(describe(record).leadSessionId);
 	if (message.kind === "doneTickets") {
-		for (const entry of message.doneTickets) {
-			const held = record.doneTickets?.find(d => d.ref === entry.ref);
-			if (!held) record.doneTickets = [...(record.doneTickets ?? []), { ...entry, leadTold: undefined }];
-			else if (entry.delegateTold) held.delegateTold = true;
-		}
+		mergeLeftTickets(record, message.doneTickets);
 		return;
 	}
 	if (message.kind === "ranTool") await lead?.used(message.id, NO_JOB);
-	else await lead?.apply({ type: "nextUse", id: message.id }, NO_JOB);
+	else await lead?.retryAssignment(message.id, NO_JOB, { wake: false });
 	if (message.kind === "nextUse") channel.postMessage({ kind: "record", req: message.req, record: recordsBySession.get(message.key) } satisfies Wire);
 }
 
 let requestCount = 0;
 // A worker's questions by request id, until the main thread answers; a wait that gave up keeps its entry, so a late answer still lands.
-const awaitingAnswer = new Map<string, (record: DelegateRecord | undefined) => void>();
+const awaitingAnswer = new Map<string, (record: StoredDelegate | undefined) => void>();
 const awaitingRefs = new Map<string, (known?: Known) => void>();
 const latestQuestion = new Map<string, Promise<void>>();
 
@@ -144,11 +137,11 @@ export function joinBus(debug: (error: unknown) => void) {
 export function nextUse(key: string, id: string): Promise<void> | undefined {
 	if (isMainThread) {
 		const record = recordsBySession.get(key);
-		return record?.id === id ? leads.get(record.leadSessionId)?.apply({ type: "nextUse", id }, NO_JOB) : undefined;
+		return record?.id === id ? leads.get(describe(record).leadSessionId)?.retryAssignment(id, NO_JOB, { wake: false }) : undefined;
 	}
 	const req = `${threadId}:${++requestCount}`;
 	const answered = new Promise<void>(resolve => {
-		const timer = setTimeout(resolve, ANSWER_WAIT_MS);
+		const timer = setTimeout(resolve, LIMITS.workerAnswerMs);
 		timer.unref?.();
 		awaitingAnswer.set(req, record => {
 			clearTimeout(timer);
@@ -165,16 +158,17 @@ export function nextUse(key: string, id: string): Promise<void> | undefined {
 /** Resolves once the answer to the delegate's latest question is in: a record read before it misses the lead's state. */
 export const awaitAnswer = async (key: string): Promise<void> => { await latestQuestion.get(key); };
 
-export function ranTool(record: DelegateRecord) {
-	if (isMainThread) void leads.get(record.leadSessionId)?.used(record.id, NO_JOB);
-	else channel.postMessage({ kind: "ranTool", key: record.sessionId, id: record.id } satisfies Wire);
+export function ranTool(record: StoredDelegate) {
+	const { leadSessionId, sessionId } = describe(record);
+	if (isMainThread) void leads.get(leadSessionId)?.used(record.id, NO_JOB);
+	else channel.postMessage({ kind: "ranTool", key: sessionId, id: record.id } satisfies Wire);
 }
 
 /** A worker's copy knows only its delegate's own issue; the lead's refs and learned projects come from the main thread. Nothing when it does not answer in time. */
 export function askRefs(key: string): Promise<Known | undefined> {
 	const req = `${threadId}:${++requestCount}`;
 	return new Promise(resolve => {
-		const timer = setTimeout(() => { awaitingRefs.delete(req); resolve(undefined); }, REFS_WAIT_MS);
+		const timer = setTimeout(() => { awaitingRefs.delete(req); resolve(undefined); }, LIMITS.workerRefsMs);
 		timer.unref?.();
 		awaitingRefs.set(req, known => { clearTimeout(timer); resolve(known); });
 		channel.postMessage({ kind: "refsAsk", req, key } satisfies Wire);

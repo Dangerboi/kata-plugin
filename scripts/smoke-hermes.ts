@@ -7,19 +7,20 @@
 // workspace (the contract is Kata's), with the hooks and the gateway outside any workspace (Kata's hook gives none, so the plugin
 // does), and without the hooks (the plugin's). Each run gets a fresh Git folder, KATA_HOME, HOME and HERMES_HOME. No credentials or network are needed
 // once Hermes is installed.
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { parseAssignment } from "../core/model";
+import { parseAssignment } from "../core/delegate-text";
 import { HERMES_VERSION, hermesEnv, hermesHome, installHermes, runHermes } from "./hermes-lib";
-import { closeCount, closeEvent, closingTeammate, flag, kataProject, lastLines, out, report, reportChecks, runToEnd, scratchRoot, startChild, teardown, verdict, waitFor, type Child } from "./smoke-lib";
-import { startProvider, type Turn } from "./smoke-opencode-provider";
+import { closeCount, closeEvent, closingTeammate, waitFor } from "./smoke-checks";
+import { startProvider, type Turn } from "./smoke-chat-provider";
+import { flag, kataProject, lastLines, out, report, reportChecks, runSmoke, runToEnd, sandbox, scratchRoot, startChild, type Child } from "./smoke-lib";
 
 const root = path.resolve(import.meta.dirname, "..");
 const ITEMS = ["Write alpha.txt", "Write beta.txt"];
 const CONTRACT = "Use kata for requested changes";
 const MESSAGE = (file: string) => `Wrote ${file} with the requested content and checked that it exists.`;
 
-// A child's turns: write its file, close its issue with the ref its assignment names (the sidecar's prompt context), then answer.
+// A child gets its issue ref from the assignment in the sidecar's prompt context.
 const child = (file: string, letter: string): Turn[] => [
 	[{ tool: "terminal", args: { command: `echo ${letter} > ${file}` } }],
 	ctx => {
@@ -46,21 +47,17 @@ const SCRIPTS: Record<string, Turn[]> = {
 const IDLE_EXIT = 10;
 // The plugin's own contract, through KATA_CONTRACT_SOURCE: it tells the plugin's contract from Kata's hook's.
 const PLUGIN_CONTRACT = "kata-hermes-smoke: the plugin's contract.";
-const scratch = scratchRoot("kata-hermes-smoke-");
-const hermes = installHermes();
-out(`Hermes ${HERMES_VERSION}: ${hermes}`);
 
 /** One run. `kataHooks`: Kata's own hermes hooks installed and approved; `inWorkspace`: the gateway runs in the session's Kata workspace. */
-async function run(name: string, kataHooks: boolean, inWorkspace: boolean) {
+async function run(scratch: string, hermes: string, name: string, kataHooks: boolean, inWorkspace: boolean) {
 	out(`\n# run ${name}`);
-	const dir = path.join(scratch, name), home = path.join(dir, "hermes-home"), user = path.join(dir, "home"), cwd = path.join(dir, "work");
-	mkdirSync(cwd, { recursive: true });
+	const { dir, work: cwd, home: user, kataHome } = sandbox(path.join(scratch, name));
+	const home = path.join(dir, "hermes-home");
 	const debugFile = path.join(dir, "sidecar-debug.log"), contractFile = path.join(dir, "contract.md");
 	writeFileSync(contractFile, `${PLUGIN_CONTRACT}\n`);
-	const kataEnv = { KATA_HOME: path.join(dir, "kata-home"), KATA_AUTHOR: "hermes-smoke", KATA_HERMES_DEBUG: debugFile, KATA_CONTRACT_SOURCE: contractFile };
+	const kataEnv = { KATA_HOME: kataHome, KATA_AUTHOR: "hermes-smoke", KATA_HERMES_DEBUG: debugFile, KATA_CONTRACT_SOURCE: contractFile };
 	const env = hermesEnv(home, user, kataEnv);
-	const store = kataProject(env, cwd, "hermestest");
-	store.startDaemon(user);
+	const store = kataProject(env, cwd, "hermestest", user);
 	store.init();
 	const provider = await startProvider(SCRIPTS);
 	let gateway: Child | undefined;
@@ -101,16 +98,17 @@ async function run(name: string, kataHooks: boolean, inWorkspace: boolean) {
 			];
 		});
 	} finally {
-		// A gateway still running (a run that failed) would outlive the run: stop it before its home goes.
 		if (gateway && gateway.proc.exitCode === null && gateway.proc.signalCode === null) { gateway.proc.kill("SIGTERM"); await Promise.race([gateway.closed, new Promise(resolve => setTimeout(resolve, 15_000))]); }
 		provider.stop();
 		store.stopDaemon();
 	}
 }
 
-try {
-	await run("kata-hooks", true, true);
-	await run("kata-hooks-outside", true, false);
-	await run("plugin-only", false, false);
-} finally { teardown(); }
-process.exit(verdict());
+await runSmoke(async () => {
+	const scratch = scratchRoot("kata-hermes-smoke-");
+	const hermes = installHermes();
+	out(`Hermes ${HERMES_VERSION}: ${hermes}`);
+	await run(scratch, hermes, "kata-hooks", true, true);
+	await run(scratch, hermes, "kata-hooks-outside", true, false);
+	await run(scratch, hermes, "plugin-only", false, false);
+});

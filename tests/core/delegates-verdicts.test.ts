@@ -6,11 +6,12 @@ import { LIMITS } from "../../core/limits";
 import { projectHead } from "../../core/inbox";
 import { EVIDENCE, MESSAGE, memoryDelegateStore, planParent, poll, unique, until } from "../support/kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
+import { testSettings } from "../support/core-settings";
 
 // Verdicts on a delegate's comments reach the lead's next todo result from Kata's event stream, whatever state the verifier's issue is in.
 const { kata, run, binary, cwd, fault, lead, issue, refOf, qref, show } = delegatesFixture();
 
-const text = (result: any): string => result.content[0].text;
+const text = (result: any): string => result.text;
 const step = (a: ReturnType<typeof lead>, task: string) => a.core.todo.apply(a.ctx, "start", { task }, NO_JOB);
 const handleOf = (ref: string, comment: { uid: string }) => `${ref.split("#")[1]}:${comment.uid.toLowerCase().slice(-6)}`;
 // A reply of `teammate` to `target` on a new issue of its own, closed unless `keepOpen`; its comment.
@@ -164,12 +165,12 @@ async function liveRefute(deliver: (text: string) => void | Promise<unknown>, ad
 	const exited = new Promise<void>(resolve => { finish = resolve; });
 	const entries: any[] = o.resume?.entries ?? [], store = o.resume?.store ?? memoryDelegateStore();
 	const core = createKataCore({
-		platform: nodePlatform, appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }), exec: async (_file, args, opts) => fault.failing?.(args) ? { code: 1, stdout: "", stderr: "kata is down" } : run(args, opts.cwd),
+		platform: { ...nodePlatform, env: { ...nodePlatform.env, get: name => name === "KATA_INBOX_USER" ? address : name === "KATA_INBOX_POLL_SECONDS" ? o.pollSeconds ?? nodePlatform.env.get(name) : nodePlatform.env.get(name) } }, appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }), exec: async (_file, args, opts) => fault.failing?.(args) ? { code: 1, stdout: "", stderr: "kata is down" } : run(args, opts.cwd),
 		isMain: ctx => ctx.agent?.kind === "main", delegateStore: store,
 		liveInbox: { spawn: () => (spawned.push(1), { exited, kill: finish, lines: (async function* () { for (;;) { if (lines.length) { yield lines.shift()!; continue; } await new Promise<void>(resolve => { wake = resolve; }); } })() }),
 			// A host that takes the text at once says so; one that answers with a promise says it by settling it.
 			deliver: (text, done) => { const answer = deliver(text); if (answer) return answer; done(true); } },
-	}, { namespace: "omp", executable: binary, executableVars: ["KATA_OMP_EXECUTABLE"], env: name => name === "KATA_INBOX_USER" ? address : name === "KATA_INBOX_POLL_SECONDS" ? o.pollSeconds : undefined, delegateHost: { parentAgent: "omp.parent_agent_id", status: "omp.status" } });
+	}, { settings: testSettings(binary), delegateHost: { observes: true } });
 	const id = o.resume?.id ?? `live-verdicts-${Math.random()}`;
 	const ctx = { cwd, agent: { kind: "main", id: "lead" }, sessionManager: { getSessionId: () => id, getBranch: () => entries, getHeader: () => ({}) } };
 	await core.session.start(ctx);
@@ -328,40 +329,6 @@ function withSnapshot(entries: any[], change: (data: any) => void): any[] {
 	change(last.data);
 	return copy;
 }
-
-// A lead that read one refute, and its saved state rewritten as an earlier version wrote it: the verdict's key is its event id, and the
-// cursor is held back before it, as when an unreadable reply held it. `as` edits the snapshot's notices further.
-async function legacyLead(name: string, title: string, as: (data: any, key: string) => void) {
-	const { a, handle } = await started(name, title);
-	await step(a, "Lead step");
-	const before = await storeHead();
-	const { reply } = await answer("refute", handle, "mate-verifier");
-	fault.skew = LIMITS.inboxPollMs * 2;
-	expect(text(await step(a, "Lead step"))).toContain(`refuted ${name}'s comment`);
-	const key = `verdict:${await eventOf(reply.uid, before)}`;
-	const entries = withSnapshot(a.entries, data => {
-		expect(data.lead.told).toContain(`verdict:${reply.uid}`);
-		data.lead.told = data.lead.told.filter((k: string) => k !== `verdict:${reply.uid}`);
-		data.verdicts = before;
-		as(data, key);
-	});
-	const resume = async (saved = entries) => { const b = lead({ entries: saved, id: a.id }); await b.core.session.start(b.ctx); return text(await step(b, "Lead step")); };
-	return { entries, key, resume };
-}
-
-test("a session an earlier version saved, which told a verdict under its event id, does not tell it again when a resume reads it again", async () => {
-	const { entries, key, resume } = await legacyLead("builder-nine", "Build the legacy widget", (data, k) => { data.lead.told.push(k); });
-	expect(await resume()).not.toContain("refuted");
-	// The same resume with no told key at all reads the verdict again: the told key is what held it back.
-	expect(await resume(withSnapshot(entries, data => { data.lead.told = data.lead.told.filter((k: string) => k !== key); }))).toContain("refuted builder-nine's comment");
-});
-
-test("a session an earlier version saved with a verdict line still queued under its event id tells it once when a resume reads the verdict again", async () => {
-	const { resume } = await legacyLead("builder-eleven", "Build the queued widget", (data, k) => { data.lead.notices = [{ key: k, line: "Kata: the queued verdict line." }]; });
-	const result = await resume();
-	expect(result).toContain("the queued verdict line.");
-	expect(result).not.toContain("refuted builder-eleven's comment");
-});
 
 test("a lead resumed past the head of a daemon restored from an older database tells a reply written after it, though an earlier version told other verdicts under the event ids it gets", async () => {
 	const { a, handle } = await started("builder-ten", "Build the restore widget");

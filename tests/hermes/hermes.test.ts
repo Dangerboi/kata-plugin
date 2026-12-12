@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { createSidecar, SIDECAR_LIMITS, type Extra, type Init } from "../../plugins/hermes/src/sidecar";
+import { createSidecar, type Extra, type Init } from "../../plugins/hermes/src/sidecar";
 import { applyWrite, type HermesItem } from "../../plugins/hermes/src/todo";
 import { fixture } from "./hermes-fixtures";
 import { EVIDENCE, MESSAGE, poll, realKata, unique } from "../support/kata-fixture";
@@ -20,7 +20,8 @@ function sidecar(init: Partial<Init> = {}, dataDir = mkdtempSync(path.join(scrat
 	const files = () => readdirSync(dataDir).filter(name => name.endsWith(".json") && name !== "routes.json").sort();
 	const saved = (file: string) => JSON.parse(readFileSync(path.join(dataDir, file), "utf8"));
 	// `surface`: the surface the next events report (a child's own context is no kanban worker's, nor a cron run's).
-	return { ...s, dataDir, files, saved, send: (type: string, data: Record<string, unknown>) => s.handle(type, data, extra), surface: (surface: Extra["surface"]) => { extra = { ...extra, surface }; } };
+	// `wait`: the seconds the shim waits for the answers the next events ask for.
+	return { ...s, dataDir, files, saved, send: (type: string, data: Record<string, unknown>) => s.handle(type, data, extra), surface: (surface: Extra["surface"]) => { extra = { ...extra, surface }; }, wait: (waitMs: number | undefined) => { extra = { ...extra, waitMs }; } };
 }
 type Sidecar = ReturnType<typeof sidecar>;
 
@@ -165,11 +166,10 @@ test("a compaction that renames the session keeps its root: the next prompt carr
 });
 
 test("a prompt answered after the shim stopped waiting marks nothing as told: the next prompt carries it", async () => {
-	const l = lead(sidecar());
-	const wait = SIDECAR_LIMITS.promptWaitMs;
-	SIDECAR_LIMITS.promptWaitMs = -1;
-	try { expect(await l.prompt()).toBe(""); }
-	finally { SIDECAR_LIMITS.promptWaitMs = wait; }
+	const s = sidecar(), l = lead(s);
+	s.wait(0);
+	expect(await l.prompt()).toBe("");
+	s.wait(undefined);
 	expect(count(await l.prompt(), CONTRACT)).toBe(1);
 });
 
@@ -183,7 +183,7 @@ test("a lead's shell `kata claim` that succeeds makes the issue the plan's paren
 });
 
 test("a cron run's turn end and a finite run's exit each end their session", async () => {
-	const cron = sidecar(), c = lead(cron, `cron_job${unique()}_20261211`);
+	const cron = sidecar({}, undefined, { ...LOCAL, surface: "cron" }), c = lead(cron, `cron_job${unique()}_20261211`);
 	await c.prompt();
 	await c.end();
 	expect(cron.saved(cron.files()[0]).ended).toBe(true);
@@ -450,7 +450,7 @@ test("/new ends the plan once: the automatic parent closes, and the reset after 
 	expect(closes).toHaveLength(1);
 });
 
-test("a turn's reminder of open items reaches the next prompt, at most LIMITS.maxReminders times", async () => {
+test("a turn's reminder of open items reaches the next prompt, once per turn that did work since the last one", async () => {
 	const s = sidecar(), l = lead(s);
 	await l.prompt();
 	await l.todo(plan(["1", "Open step"]));
@@ -461,7 +461,8 @@ test("a turn's reminder of open items reaches the next prompt, at most LIMITS.ma
 		await l.end();
 		if ((await l.prompt()).includes("Open step")) reminders++;
 	}
-	expect(reminders).toBe(LIMITS.maxReminders);
+	// Each prompt is the person's: it starts the reminder count again, so the cap never ends the reminders of a session whose turns each did work.
+	expect(reminders).toBe(LIMITS.maxReminders + 2);
 });
 
 test("a sidecar started again rehydrates the plan with no second parent", async () => {
@@ -719,7 +720,7 @@ test("an ended session untouched for a week, or any session for a month, leaves 
 	const dataDir = mkdtempSync(path.join(scratch, "data-")), now = Date.now(), day = 24 * 3_600_000;
 	const write = (id: string, ended: boolean, at: number) => {
 		const file = path.join(dataDir, `${id}.json`);
-		writeFileSync(file, JSON.stringify({ version: 1, entries: [], delegates: [], told: {}, pending: [], reminders: 0, surface: "local", compacted: false, ended, lists: {} }));
+		writeFileSync(file, JSON.stringify({ entries: [], delegates: [], surface: "local", compacted: false, ended, lists: {} }));
 		utimesSync(file, at / 1000, at / 1000);
 	};
 	write("old-ended", true, now - 8 * day);

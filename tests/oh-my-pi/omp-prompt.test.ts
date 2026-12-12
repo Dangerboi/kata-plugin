@@ -4,7 +4,8 @@ import { eventually, holdKata } from "../support/kata-fixture";
 import { expectRules } from "../support/rules";
 import { daemonUnavailable } from "../support/kata-errors";
 import { PR_URL } from "../support/open-pr";
-import { nativeTodoRules } from "../../core/wording";
+import { NATIVE_WORDING } from "../../core/wording";
+const nativeTodoRules = NATIVE_WORDING.todoRules;
 import type { TodoPhase } from "./omp-native-todo";
 
 type Status = TodoPhase["tasks"][number]["status"];

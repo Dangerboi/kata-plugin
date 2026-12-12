@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { NO_JOB } from "../../core/kata-cli";
+import { createHeldCloses } from "../../core/held-close";
 import { createSettlement } from "../../core/settlement";
 import { EVIDENCE, MESSAGE as message, realKata, unique } from "../support/kata-fixture";
 
@@ -39,15 +40,17 @@ function settle() {
   };
   return createSettlement({
     namespace: "omp",
+    held: createHeldCloses({ namespace: "omp", identityKeys: [], isChild: () => false, agentHolds: () => false, flag: async () => {}, tell: () => {}, stuckNote: () => "", stuckLine: () => "" }),
     kata: { run: (_job, args) => runKata(args), show: async (_job, ref) => JSON.parse(await runKata(["show", ref])), projects: async () => [], fresh: job => job },
     owned: async (_job, ref) => (await show(ref)).issue,
     clock: () => 0,
     timer: () => () => {},
     due: () => {},
     delegatesRunning: () => false,
-    itemsOpen: () => false, heldDropped: () => {}, isRunChild: () => true, heldStuck: async () => {}, heldByAgent: () => false,
+    itemsOpen: () => false, heldDropped: () => {},
     performTask: async () => {},
     performTicket: async () => {},
+    performHeld: async () => {},
     flag: async (_job, ref) => { await kata(["label", "add", ref, "needs-review"]); },
     debug: () => {},
   });

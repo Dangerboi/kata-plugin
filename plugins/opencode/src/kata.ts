@@ -3,34 +3,30 @@ import { launchChecker } from "./launch-check";
 import { LIMITS } from "../core/limits";
 import { meetsMinimum } from "../core/kata-cli";
 import { waitAtMost } from "../core/platform";
+import { PLUGIN_VERSION } from "../core/version";
 import { nodePlatform } from "../core/node-host";
 import { createSeam, EXECUTION_TYPES, SESSION_ENDED, type Module } from "./seam";
 import type { Lead } from "./lead";
 import { resolveSettings, NAMESPACE } from "./settings";
-import { answerKataCommand, KATA_DESCRIPTION, kataCommand, MAIN_ONLY } from "../core/session-status";
+import { KATA_DESCRIPTION, kataCommand, MAIN_ONLY } from "../core/session-status";
+import { kataReply } from "../core/kata-command";
 import { install as installShellRoute } from "./shell-route";
 import { install as installWriteGuard } from "./write-guard";
 import { install as installSubagents } from "./subagents";
 import { install as installTodowrite } from "./todowrite";
 import { KATA_RPC } from "./tui-rpc";
+import { WORDING } from "./host-wording";
 
 // Kata plans for OpenCode: `todowrite` backed by Kata, one core per lead session, state saved in `ctx.storage`.
-// Plugin options (opencode.json) and their environment fallbacks are listed in settings.ts and in the core's settings table (core/platform.ts).
+// Plugin options (opencode.json) and their environment fallbacks are listed in settings.ts and in the core's settings table (core/settings.ts).
 // The Kata contract and inbox reach the agent through `kata agent-hook install opencode`, not through this plugin.
 
-// The order matters: handlers run in registration order, and the write guard must see a shell command as the agent wrote it,
-// before shell-route rewrites `event.input` (see shell-route.ts). Every other module is independent of the rest.
 const MODULES: Module[] = [
 	installWriteGuard,
 	installTodowrite,
 	installSubagents,
 	installShellRoute,
 ];
-
-// The version `/kata status` reports; the package manifest's, which tests/tooling/packaging.test.ts keeps equal.
-const PLUGIN_VERSION = "2.8.0";
-
-const RESUBSCRIBE_MS = 1000;
 
 // The `context` hook's messages are the request window OpenCode sends the model (`@opencode/ai` messages), with each tool call's
 // result in a `role: "tool"` message. What the window holds after a compaction is OpenCode's choice: a summary checkpoint, the
@@ -80,7 +76,9 @@ export default {
 			const { lead } = role;
 			// The plan section changes with almost every plan change, and a changed system prompt breaks the provider's cache for the
 			// whole history after it. While the request window holds a `todowrite` result the model has the plan already, so no section is built and Kata is not read for it.
-			const held = holdsPlan(event.messages, "todowrite");
+			// A request whose window ends with the person's message starts a turn of theirs.
+			if (event.messages.at(-1)?.role === "user") lead.core.session.input();
+			const held = holdsPlan(event.messages, WORDING.tool);
 			const { sections } = await lead.core.session.beforePrompt(lead.contextOf(lead.id), { contract: false, inbox: false, plan: !held });
 			if (sections.todo && !held) event.system.push({ type: "text", text: sections.todo });
 		});
@@ -92,14 +90,14 @@ export default {
 		onLead(["session.unarchived"], lead => lead.revive("alive"));
 		for (const install of MODULES) await install(seam);
 
-		// What `/kata status` says for one session: the text, and the error to debug when Kata could not answer.
-		const statusFor = (sessionID: string, args: string) => answerKataCommand(async () => {
+		// What `/kata status` says for one session; the error Kata could not answer with goes to the debug file.
+		const statusFor = async (sessionID: string, args: string) => (await kataReply(async () => {
 			const role = await seam.roleOf(sessionID);
 			if (role.kind !== "lead") return MAIN_ONLY;
 			await role.lead.ready();
 			// OpenCode runs this plugin with `context: false`: Kata's hook supplies the contract and the inbox.
 			return kataCommand(role.lead.core.session, role.lead.contextOf(role.lead.id), args, { context: false, nativeInbox: true, harness: NAMESPACE, plugin: PLUGIN_VERSION, host: hostVersion ? `opencode ${hostVersion}` : undefined, hostBelow });
-		});
+		}, seam.debug)).text;
 
 		// /kata answers as a synthetic message of the session, the one way a plugin command reaches the person; `resume: false` keeps it
 		// from waking the model, which reads it with the next prompt. An OpenCode without commands has no /kata. In the TUI the
@@ -108,8 +106,7 @@ export default {
 			name: "kata",
 			description: KATA_DESCRIPTION,
 			async execute({ sessionID, prompt }) {
-				const { text, error } = await statusFor(sessionID, prompt.text ?? "");
-				if (error !== undefined) seam.debug(error);
+				const text = await statusFor(sessionID, prompt.text ?? "");
 				await ctx.session.synthetic({ sessionID, text, resume: false });
 			},
 		}));
@@ -122,9 +119,7 @@ export default {
 		const launch = launchChecker(settings, seam.debug);
 		void Promise.resolve().then(() => ctx.rpc.register(KATA_RPC, {
 			async status(input) {
-				const { text, error } = await statusFor((input as { sessionID: string }).sessionID, "");
-				if (error !== undefined) seam.debug(error);
-				return { text };
+				return { text: await statusFor((input as { sessionID: string }).sessionID, "") };
 			},
 			async check() { return launch.check(ctx.location.directory); },
 			async report(input) { seam.debug(`kata-opencode TUI: ${(input as { message: string }).message}`); return {}; },
@@ -146,7 +141,7 @@ export default {
 				} catch (error) {
 					if (!stream.signal.aborted) seam.debug(error);
 				}
-				await pause(RESUBSCRIBE_MS, stream.signal);
+				await pause(LIMITS.resubscribeMs, stream.signal);
 			}
 		})();
 		// Saved work resumes in the background: a slow or unreachable Kata never holds OpenCode's boot of the location.

@@ -6,28 +6,25 @@
 // is keyed by its comment uid, not its event id: a daemon restored from an older database gives the ids past its head again.
 import { verdictText } from "./inbox";
 import { LIMITS } from "./limits";
-import { asRecord, isExitNote, REPORT_HEADING } from "./model";
+import { REPORT_HEADING } from "./model";
+import { isExitNote } from "./delegate-text";
+import { asRecord } from "./status";
 import { commentHandle, handleSuffix, qualify, sameRef, shortIdOf } from "./refs";
 
 const KINDS = new Set(["confirm", "refute", "supersede", "reply"]);
-// `id`: the reply's event id, which a daemon restored from an older database can give again; `uid`: its comment uid, which it never does.
-export type Verdict = { id: number; uid: string; text: string };
+// `uid`: the reply's comment uid, which a daemon restored from an older database never gives again.
+export type Verdict = { uid: string; text: string };
 export type VerdictDeps = {
 	/** Milliseconds on a monotonic clock. */
 	now(): number;
 	/** How long a read waits after the last one started (`KATA_INBOX_POLL_SECONDS`). */
 	intervalMs(): number;
-	/** The id of the session the cursor belongs to; undefined when the core holds none. */
 	session(): string | undefined;
 	/** The newest event id of the store (every project): the cursor starts there, so earlier history is never read. */
 	head(): Promise<number>;
 	cursor: { get(): number | undefined; set(id: number): void };
-	/** `head` is the store's newest event as a read found it: when the first delegate began, or a reset from a daemon restored from an older database.
-	 *  Ids past it that the lead kept from earlier reads name events no read has seen yet. */
-	freshHead(head: number): void;
 	/** The raw output of `kata events --all --json --after <after> --limit <limit>` (every project); rejects when Kata cannot answer. */
 	events(after: number, limit: number): Promise<string>;
-	/** The raw output of `kata show <ref> --json`. */
 	show(ref: string): Promise<string>;
 	/** The lead's own actor: only replies it wrote count. */
 	actor(): Promise<string>;
@@ -73,9 +70,8 @@ export function isVerdict(reply: Pick<Reply, "kind" | "teammate" | "body">, targ
 const withSuffix = (handle: string | undefined) => handle && handleSuffix(handle) ? handle : undefined;
 
 export function createVerdicts(deps: VerdictDeps) {
-	// Who wrote each comment seen, by uid: one `kata show` of the target's issue fills every comment of it. `failures`: the failed lookups of each reply, by its uid.
 	const authors = new Map<string, Author>(), handles = new Map<string, string>(), failures = new Map<string, number>();
-	// `running` is the read in flight and the session it is for; `queued` the one forced read waiting behind it (a stream line asked for it, and the running read may have fetched its page before that event).
+	// `queued` is a forced read waiting behind the running one: a stream line asked for it, and the running read may have fetched its page before that event.
 	// Verdicts handed over past a reply that is still being retried, by uid, with their event ids: the cursor stays before it, so a re-read meets them again.
 	const handed = new Map<string, number>();
 	let timer: unknown, misses = 0, epoch = 0;
@@ -87,12 +83,11 @@ export function createVerdicts(deps: VerdictDeps) {
 		if (deps.cursor.get() !== undefined || head?.session === session && head) return;
 		const ready: Promise<void> = deps.head().then(id => {
 			// A head that came back for another session is dropped, so arming again (the session came back) asks for it again.
-			if (deps.session() === session) { if (deps.cursor.get() === undefined) { deps.cursor.set(id); deps.freshHead(id); } } else if (head?.ready === ready) head = undefined;
+			if (deps.session() === session) { if (deps.cursor.get() === undefined) deps.cursor.set(id); } else if (head?.ready === ready) head = undefined;
 		}, error => { deps.debug(error); if (head?.ready === ready) head = undefined; });
 		head = { session, ready };
 	}
 
-	// Kata's handle of a comment, from a `kata show` this reader already made for its author lookup (no read of its own: a lookup costs one show, a saved finding none); undefined when none was read.
 	function keepHandles(shown: Record<string, unknown> | undefined) {
 		for (const comment of Array.isArray(shown?.comments) ? shown.comments : []) {
 			const c = asRecord(comment);
@@ -114,7 +109,6 @@ export function createVerdicts(deps: VerdictDeps) {
 		return authors.get(reply.targetUid);
 	}
 
-	// A read belongs to the session it started for: a switch to another session ends it at its next step, so it neither delivers into the new session nor moves its cursor.
 	// Resolves to whether the read stopped short of the newest event for a reason a later read can mend (the lookup cap, a reply whose target could not be read).
 	async function read(live: boolean, session: string | undefined): Promise<boolean> {
 		const names = deps.delegates();
@@ -143,13 +137,12 @@ export function createVerdicts(deps: VerdictDeps) {
 			if (page?.reset_required === true && next < from) {
 				pos = next;
 				if (next <= cursor!) { cursor = next; again = false; }
-				if (deps.session() === session) { deps.cursor.set(cursor!); deps.freshHead(next); }
+				if (deps.session() === session) deps.cursor.set(cursor!);
 				continue;
 			}
 			for (const raw of events) {
 				const reply = replyOf(raw);
 				if (!reply) { const id = asRecord(raw)?.event_id; if (typeof id === "number") advance(id); continue; }
-				// Events of every project are read: only a reply to a comment on a delegate's issue (or a saved finding) can be a verdict.
 				const own = reply.actor === mine && !reply.body.startsWith(REPORT_HEADING) && (deps.finding(reply.targetUid) !== undefined || deps.issues().some(issue => sameRef(issue, reply.targetIssue)));
 				if (own) {
 					let target: Author | undefined;
@@ -160,7 +153,6 @@ export function createVerdicts(deps: VerdictDeps) {
 						target = await authorOf(reply);
 					} catch (error) {
 						deps.debug(error);
-						// A reply whose target cannot be read is retried at the next read, and let go after a few.
 						const tried = (failures.get(reply.replyUid) ?? 0) + 1;
 						failures.set(reply.replyUid, tried);
 						if (tried < LIMITS.verdictAttempts) { again = true; continue; }
@@ -173,7 +165,7 @@ export function createVerdicts(deps: VerdictDeps) {
 						const text = verdictText({ of: delegate, replier: reply.teammate ? `${reply.actor}/${reply.teammate}` : reply.actor, kind: reply.kind,
 							targetHandle, targetIssue: reply.targetIssue, replyHandle, replyIssue: reply.replyIssue }, reply.body);
 						if (again) handed.set(reply.replyUid, reply.id);
-						deps.deliver({ id: reply.id, uid: reply.replyUid, text }, live);
+						deps.deliver({ uid: reply.replyUid, text }, live);
 					}
 				}
 				advance(reply.id);
@@ -190,14 +182,12 @@ export function createVerdicts(deps: VerdictDeps) {
 		if (timer !== undefined) deps.clearTimer(timer);
 		timer = undefined;
 	}
-	// Ends the reader's timers and the forced read waiting behind a running one: a read that fails after this arms none, and none starts.
 	function stop(): void {
 		epoch++;
 		queued = undefined;
 		clear();
 	}
 
-	// A read that failed or stopped short is read again after one interval, live, up to `verdictRetries` times in a row with no progress; one that moved the cursor starts the count over.
 	function settle(again: boolean, progressed: boolean, session: string | undefined, born: number): void {
 		misses = again && !progressed ? misses + 1 : 0;
 		if (!again || misses > LIMITS.verdictRetries || deps.session() !== session || epoch !== born) return;
@@ -216,10 +206,7 @@ export function createVerdicts(deps: VerdictDeps) {
 		return current.done;
 	}
 
-	/**
-	 * Reads the events after the cursor and hands over each verdict in them. Nothing while the lead has no delegate; reads are `intervalMs` apart unless `force`; one runs at a time.
-	 * A forced read that finds one running waits for it and then reads again, live if any of the forced reads asked for it.
-	 */
+	// A forced read that finds one running waits for it and then reads again, live if any of the forced reads asked for it.
 	function poll({ live = false, force = false }: { live?: boolean; force?: boolean } = {}, retry = false): Promise<void> {
 		const session = deps.session();
 		if (!deps.delegates().size) return Promise.resolve();

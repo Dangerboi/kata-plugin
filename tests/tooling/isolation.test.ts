@@ -4,6 +4,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import os from "node:os";
 import path from "node:path";
 import { CORE_ENV, TRANSCRIPT_ENV } from "../../core/platform";
+import { HOSTS, INTERNAL_ENV, SETTINGS, varsOf } from "../../core/settings";
 import { claudeEnv, cleanEnv, linkClaudeCredentials, teardown } from "../../scripts/smoke-lib";
 import { SCRUBBED_ENV } from "../../scripts/scrubbed-env";
 import { assertIsolated, FIXTURE_ACTORS, FIXTURE_PROJECT, ROOT_MARKER, snapshot, assertUnchanged } from "../support/isolation";
@@ -97,13 +98,13 @@ test("every actor and project the test files name literally is in the canary lis
   expect([...projects].filter(project => !FIXTURE_PROJECT.test(project))).toEqual([]);
 });
 
-test("the scrubbed variables include every transcript variable the core exports", () => {
-  for (const name of TRANSCRIPT_ENV) expect(SCRUBBED_ENV).toContain(name);
-});
-
 // USER and KATA_HOME are not scrubbed: the runner and `cleanEnv` set or drop them by name.
-test("the scrubbed variables include every variable the core reads", () => {
-  for (const name of CORE_ENV.filter(name => name !== "USER" && name !== "KATA_HOME")) expect(SCRUBBED_ENV).toContain(name);
+test("the scrubbed variables include every variable the core reads, every registry variable of every host and the ones a plugin sets for its children", () => {
+  const registry = SETTINGS.flatMap(setting => HOSTS.flatMap(host => setting.hosts[host] ? varsOf(setting, host) : []));
+  expect(registry.length).toBeGreaterThan(40);
+  const wanted = [...CORE_ENV.filter(name => name !== "USER" && name !== "KATA_HOME"), ...TRANSCRIPT_ENV, ...INTERNAL_ENV, ...registry];
+  expect(wanted.filter(name => !SCRUBBED_ENV.includes(name))).toEqual([]);
+  for (const name of ["KATA_DSH_EXECUTABLE", "KATA_CODEX_DELEGATES", "KATA_CLAUDE_REF_LINKS", "KATA_EXECUTABLE"]) expect(SCRUBBED_ENV, name).toContain(name);
 });
 
 test("the smoke runners drop every scrubbed variable and KATA_HOME a developer's shell sets, and keep the rest", () => {

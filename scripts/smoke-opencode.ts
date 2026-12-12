@@ -3,18 +3,18 @@
 //   bun run smoke:opencode [--scenario <name>] [--verbose]
 //
 // Each run gets a fresh Git folder, a throwaway KATA_HOME, HOME and XDG_* directories, and an opencode.json that registers
-// the repo's plugins/opencode folder directly and a scripted OpenAI-compatible provider (scripts/smoke-opencode-provider.ts,
+// the repo's plugins/opencode folder directly and a scripted OpenAI-compatible provider (scripts/smoke-chat-provider.ts,
 // started in this process). No credentials or network are needed.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import path from "node:path";
-import type { SmokeBlock } from "./smoke-provider";
-import { META, parseAssignment } from "../core/model";
-import { cleanEnv, closeCount, closeEvent, closeEvidence, closeTranscript, commentsOn, defer, eventsOf, FOREIGN_AGENT_ENV, kataProject, labelled, lastLines, option, pickScenarios, report, reportChecks, runToEnd, scratchRoot, startChild, syntheticHome, teardown, verdict, waitFor, type Check, type Issue } from "./smoke-lib";
-import { parseRefusal } from "./smoke-records";
-import { PROVIDER, startProvider, type Request, type Turn } from "./smoke-opencode-provider";
-import { MODEL } from "./smoke-provider";
+import { MODEL, type Request, type SmokeBlock } from "./smoke-provider";
+import { META } from "../core/model";
+import { parseAssignment } from "../core/delegate-text";
+import { closeCount, closeEvent, closeEvidence, closeTranscript, commentsOn, eventsOf, labelled, parseRefusal, waitFor, type Check, type Issue } from "./smoke-checks";
+import { attempt, cleanEnv, defer, FOREIGN_AGENT_ENV, kataProject, lastLines, pickScenarios, report, reportChecks, runSmoke, runToEnd, sandbox, scratchRoot, startChild } from "./smoke-lib";
+import { PROVIDER, startProvider, type Turn } from "./smoke-chat-provider";
 import { SUBAGENT_PREFIX } from "../plugins/opencode/src/subagents";
 
 type Store = {
@@ -23,7 +23,9 @@ type Store = {
 	issues(): Promise<Issue[]>;
 	children(ref: string): string[];
 };
-type Scenario = {
+type Scenario = PlainScenario | CustomScenario;
+type CustomScenario = { name: string; run(): Promise<void> };
+type PlainScenario = {
 	name: string;
 	/** User prompt for the lead; it must contain the lead script's marker. */
 	prompt: string;
@@ -69,7 +71,6 @@ SCENARIOS.push({
 		const byTitle = (title: string) => issues.find(i => i.title.includes(title));
 		const [one, two, three] = PLAN.map(byTitle);
 		const children = issues.filter(i => i.ref !== one?.ref && i.ref !== two?.ref && i.ref !== three?.ref);
-		// The automatic parent is the one issue the three items hang under.
 		const parent = children.find(i => store.children(i.ref).length === 3);
 		const kids = parent ? store.children(parent.ref) : [];
 		const refusal = requests[2]?.results[1]?.text ?? "";
@@ -93,7 +94,6 @@ SCENARIOS.push({
 	},
 });
 
-// ---- Delegates: a lead's `subagent` calls bound to its plan items ----
 const DELEGATE_PLAN = ["Build the parser", "Document the parser"];
 const planOf = (items: string[]) => [{ tool: "todowrite", args: { todos: items.map((content, n) => ({ content, status: n ? "pending" : "in_progress" })) } }];
 // OpenCode 2.4.2 runs every subagent in the background: the call returns at once and the child's report wakes the lead in a later
@@ -101,9 +101,7 @@ const planOf = (items: string[]) => [{ tool: "todowrite", args: { todos: items.m
 // lead that must act on the child's end ends its turn then, and acts on the next request (the wake) or, on 2.2.7, at once.
 const waits = (texts: string[]) => (texts.at(-1) ?? "").includes("working in the background");
 const woken = (texts: string[]) => (texts.at(-1) ?? "").includes("background-result");
-// The child's session id as the lead's subagent result names it.
 const childOf = (texts: string[]) => texts.map(t => /ses_[A-Za-z0-9]+/.exec(t.slice(t.indexOf("sessionID")))?.[0] ?? /sessionID[^A-Za-z0-9]+(ses_[A-Za-z0-9]+)/.exec(t)?.[1]).find(Boolean);
-/** The checks every delegate scenario shares: the assignment reached the child, the item came back to the lead open and labelled, the report is a comment. */
 function delegateChecks(store: Store, issues: Issue[], marker: string, report: string): Check[] {
 	const one = issues.find(i => i.title.includes(DELEGATE_PLAN[0]));
 	const two = issues.find(i => i.title.includes(DELEGATE_PLAN[1]));
@@ -285,7 +283,6 @@ SCENARIOS.push({
 	},
 });
 
-// ---- Compaction: the plan section comes back once the request window no longer holds the todowrite result ----
 // OpenCode's compaction asks the model for a summary in a fixed template and replaces the history with it. The lead's first user
 // message is then the summary checkpoint, so the agent after the compaction is keyed by that checkpoint, not by the prompt marker.
 const SUMMARY = ["Objective", "Requirements", "Decisions", "Work State", "Next Move", "Relevant Files", "Important Context"].map(h => `## ${h}\n- (none)`).join("\n");
@@ -326,22 +323,14 @@ SCENARIOS.push({
 const SHARED = "shared-server";
 const root = path.resolve(import.meta.dirname, "..");
 const pluginDir = path.join(root, "plugins/opencode");
-const scenarios = pickScenarios(SCENARIOS, [SHARED]);
 
 const PROJECT = "opencode-smoke";
 const TIMEOUT_MS = 120_000;
 const base = cleanEnv(FOREIGN_AGENT_ENV);
 const tmp = scratchRoot("opencode-kata-smoke-");
 
-/** The folders of one scenario under the run's root, and the environment that points OpenCode and Kata at them. */
-function sandbox(name: string, extra: NodeJS.ProcessEnv = {}) {
-	const dir = path.join(tmp, name), work = path.join(dir, "repo"), kataHome = path.join(dir, "kata"), home = path.join(dir, "home");
-	for (const d of [work, kataHome, home]) mkdirSync(d, { recursive: true });
-	const env: NodeJS.ProcessEnv = { ...base, ...extra, ...syntheticHome(home), KATA_HOME: kataHome, KATA_CLOSE_TRANSCRIPT_ENABLED: "true", PWD: work };
-	return { dir, work, env };
-}
+const openCodeSandbox = (name: string, extra: NodeJS.ProcessEnv = {}) => sandbox(path.join(tmp, name), { env: base, isolatedHome: true, extra: { ...extra, PWD: path.join(tmp, name, "repo") } });
 
-/** Writes the folder's opencode.json: the scripted provider and the repo's plugin folder with `options`. */
 function writeConfig(work: string, providerUrl: string, options: Record<string, unknown> = {}) {
 	const config = {
 		// The folder itself is the plugin (package.json `exports`); a file path is refused with "configured plugin path must be a directory".
@@ -351,16 +340,15 @@ function writeConfig(work: string, providerUrl: string, options: Record<string, 
 	writeFileSync(path.join(work, "opencode.json"), JSON.stringify(config, null, 2));
 }
 
-/** Runs `opencode run` for one prompt to its end; `events` are the `--format json` events it printed. */
 async function opencodeRun(env: NodeJS.ProcessEnv, cwd: string, mode: string[], prompt: string) {
 	const { code, output } = await runToEnd("opencode", ["run", ...mode, "--auto", "--archived", "--format", "json", "-m", `${PROVIDER}/${MODEL}`, prompt], { env, cwd, timeout: TIMEOUT_MS });
 	const events = output.split("\n").filter(l => l.startsWith("{")).flatMap(l => { try { return [JSON.parse(l)]; } catch { return []; } });
 	return { code, output, events };
 }
 
-async function run(scenario: Scenario) {
+async function run(scenario: PlainScenario) {
 	console.log(`\n# scenario ${scenario.name}`);
-	const { work, env } = sandbox(scenario.name);
+	const { work, env } = openCodeSandbox(scenario.name);
 	const provider = await startProvider(scenario.scripts);
 	const stopProvider = defer(provider.stop);
 	const project = kataProject(env, work, PROJECT);
@@ -388,15 +376,12 @@ async function run(scenario: Scenario) {
 		report("the provider saw a request", provider.requests.length > 0, "no model request reached the scripted provider");
 		const store: Store = { requests: () => provider.requests, events: () => events, children: project.children, issues: project.issues };
 		await reportChecks(() => scenario.check?.(store) ?? []);
-	} catch (error) {
-		report("scenario setup", false, String(error));
 	} finally {
 		project.stopDaemon();
 		stopProvider();
 	}
 }
 
-// ---- Shared server: the default OpenCode mode, one `opencode serve` for several leads ----
 const SHARED_PROJECT = "opencode-smoke-default";
 const sharedPlan = (tag: string) => [`${tag} one`, `${tag} two`];
 const sharedLead = (tag: string): Turn[] => {
@@ -432,7 +417,7 @@ async function rpcOf(url: string, directory: string, password: string, method: s
 async function runShared() {
 	console.log(`\n# scenario ${SHARED}`);
 	// `opencode serve` insists on a password, and its clients must present the same one.
-	const { dir, work, env } = sandbox(SHARED, { OPENCODE_PASSWORD: "smoke-password" });
+	const { dir, work, env } = openCodeSandbox(SHARED, { OPENCODE_PASSWORD: "smoke-password" });
 	const projectDir = path.join(dir, "project");
 	mkdirSync(projectDir);
 	const tags = ["alpha", "bravo"];
@@ -481,8 +466,6 @@ async function runShared() {
 		const [a, b] = parentOf;
 		checks.push({ name: "the two leads have different parents", ok: !!a && !!b && a.ref !== b.ref, detail: JSON.stringify([a?.ref, b?.ref]) });
 		await reportChecks(() => checks);
-	} catch (error) {
-		report("scenario setup", false, String(error));
 	} finally {
 		stopServer();
 		project.stopDaemon();
@@ -490,10 +473,7 @@ async function runShared() {
 	}
 }
 
-try {
-	for (const scenario of scenarios) await run(scenario);
-	if ([undefined, SHARED].includes(option("--scenario"))) await runShared();
-} finally {
-	teardown();
-}
-process.exit(verdict());
+SCENARIOS.push({ name: SHARED, run: runShared });
+await runSmoke(async () => {
+	for (const scenario of pickScenarios(SCENARIOS)) await attempt(() => "run" in scenario ? scenario.run() : run(scenario));
+});

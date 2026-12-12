@@ -8,11 +8,11 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { sessionTokens } from "./measure";
 
 const root = path.resolve(import.meta.dirname, "../..");
 const git = (...args: string[]) => spawnSync("git", args, { cwd: root, encoding: "utf8" }).stdout;
 
-// Code with comments removed and literal text blanked; what stays is what the change may not touch.
 function skeleton(source: string): string {
 	let out = "", i = 0;
 	const literal = (quote: string) => {
@@ -57,7 +57,7 @@ for (const file of git("ls-files", "--others", "--exclude-standard").split("\n")
 spawnSync("bun", ["scripts/vendor-core.ts"], { cwd: root });
 const rules = spawnSync("bun", ["scripts/check-rules.ts"], { cwd: root, encoding: "utf8" });
 if (rules.status !== 0) failures.push(`check:rules failed:\n${rules.stderr}`);
-const now = Number(/METRIC session_tokens=(\d+)/.exec(spawnSync("bun", ["scripts/measure-wording.ts"], { cwd: root, encoding: "utf8" }).stdout)?.[1]);
+const { tokens: now } = sessionTokens();
 const flow = path.join(root, ".omp/ratchet/wording");
 const bestVariant: string = JSON.parse(readFileSync(path.join(flow, "_state.json"), "utf8")).best.variant;
 const best = Number(JSON.parse(readFileSync(path.join(flow, bestVariant, "results.jsonl"), "utf8").split("\n")[0]).wording_tokens);

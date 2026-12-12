@@ -1,8 +1,10 @@
 import type { Hook, MatchedHook } from "claude-code";
-import type { PlanView } from "../core/kata-core";
-import { todoFailed, TODO_GONE_BAND, TODO_TOOL_NAME, type Runtime } from "./context";
+import type { PlanView } from "../core/core-api";
+import { todoFailed, TODO_TOOL_NAME, type Runtime } from "./context";
+import { TODO_GONE_BAND } from "./todo-gone";
 import { enter, runtime } from "./lead";
-import { NAMESPACE, PLUGIN_VERSION } from "./settings";
+import { NAMESPACE } from "./settings";
+import { PLUGIN_VERSION } from "../core/version";
 import { cardOf, planOf } from "./plan";
 import { answerKataCommand, kataCommand, parseKataCommand, USAGE } from "../core/session-status";
 
@@ -19,7 +21,7 @@ const clip = (text: string, width: number) => (text.length > width ? `${text.sli
 export const onBand: Render<"AbovePrompt"> = async ($, e, next) => {
 	if (e.props.hasSurvey) return next(e);
 	const { value: shown } = await planOf($);
-	if (runtime()?.todoGone) {
+	if (runtime()?.todoGone.refused) {
 		const { Text } = $.ui.resolve(e);
 		return <Text dimColor>{clip(TODO_GONE_BAND, e.props.bodyColumns)}</Text>;
 	}
@@ -69,7 +71,7 @@ export const onTodoCard: Render<"ToolResult"> = async ($, e, next) => {
 	if (!view) return next(e);
 	const { Box, Text, Link } = $.ui.resolve(e);
 	// Links are drawn on the terminal only, and only while the `refLinks` setting is on; the engine draws the hyperlink (a Text takes no escape sequence).
-	const linked = e.surface === "terminal" && runtime()?.settings.refLinks !== false;
+	const linked = e.surface === "terminal" && runtime()?.settings.on("refLinks") !== false;
 	// A ticket item's text starts with its ref (`<project>#<id>: action`): the ref is drawn once, in its place.
 	const named = (task: Task) => task.content.startsWith(`${task.ref}: `);
 	// The saved card holds no address (the daemon's changes between runs): the live plan supplies the current one, and a ref it has none for stays plain.
@@ -151,14 +153,13 @@ export const onTodoCommand: Hook<"command.run"> = async ($, e) => {
 	}
 };
 
-// /kata status and /kata inbox, for the person only: the text never reaches the model.
+// /kata, for the person only: the text never reaches the model.
 export const onKataCommand: Hook<"command.run"> = async ($, e) => {
 	if (!parseKataCommand(e.args)) return { text: USAGE, isTextDisplayOnly: true };
 	const { text } = await answerKataCommand(async () => {
 		const { rt, ctx } = await enter($);
-		const { context } = rt.settings;
 		const host = await $.session.version().then(v => `claude ${v.version}`, () => undefined);
-		return kataCommand(rt.core.session, ctx, e.args, { attention: true, context, harness: NAMESPACE, plugin: PLUGIN_VERSION, host });
+		return kataCommand(rt.core.session, ctx, e.args, { attention: true, context: rt.carriesContract, harness: NAMESPACE, plugin: PLUGIN_VERSION, host });
 	});
 	return { text, isTextDisplayOnly: true };
 };

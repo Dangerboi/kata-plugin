@@ -1,7 +1,7 @@
-import { coreValue, readSetting, settingByEnv, settingByName, settingsReport } from "../core/platform";
+import { hostSettings } from "../core/settings";
+import manifest from "../package.json" with { type: "json" };
 
-export const PLUGIN_NAME = "@dangerboi/kata-omp";
-export const REF_GUARD_VALUES = ["block", "off"] as const;
+const PLUGIN_NAME = manifest.name;
 
 export type StoredSettings = Record<string, unknown>;
 const moduleMissing = (error: unknown) => (error as { code?: unknown } | null)?.code === "ERR_MODULE_NOT_FOUND" || /Cannot find (module|package)/.test(String((error as Error | null)?.message));
@@ -20,17 +20,8 @@ export async function loadPluginSettings(cwd: string, debug: (error: unknown) =>
 		return value && typeof value === "object" && !Array.isArray(value) ? value as StoredSettings : {};
 	} catch (error) { debug(error); return {}; }
 }
-export function resolveSettings(settings: StoredSettings, env: Record<string, string | undefined> = process.env) {
-	// The stored values are read once; the environment stays live.
-	const from = { options: { ...settings }, variable: (name: string) => env[name] };
-	const read = (name: string) => readSetting(settingByName(name)!, "omp", from);
-	return {
-		get liveInbox() { return read("liveInbox").value === true; },
-		get sessionInbox() { return read("sessionInbox").value === true; },
-		env: (name: string): string | undefined => {
-			const setting = settingByEnv(name);
-			return setting?.hosts.omp?.option ? coreValue(setting, read(setting.name)) : undefined;
-		},
-		report: () => settingsReport("omp", from),
-	};
+/** omp's settings: the options omp stored for this plugin, copied once (a function is asked at each read, so a reload replaces them), and the live environment. */
+export function resolveSettings(stored: StoredSettings | (() => StoredSettings), env: Record<string, string | undefined> = process.env) {
+	const options = typeof stored === "function" ? stored : (copy => () => copy)({ ...stored });
+	return hostSettings("omp", { get options() { return options(); }, variable: name => env[name] });
 }

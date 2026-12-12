@@ -5,10 +5,12 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { assertIsolated } from "./isolation";
 import { SCRUBBED_ENV } from "../../scripts/scrubbed-env";
-import { recordStore, type DelegateRecord, type DelegateStore } from "../../core/delegates";
-import { CLAIM_EXPIRED, parseAssignment } from "../../core/model";
+import { recordStore, type DelegateStore } from "../../core/delegates";
+import { type DelegateRecord } from "../../core/delegate-record";
+import { CLAIM_EXPIRED } from "../../core/model";
+import { parseAssignment } from "../../core/delegate-text";
 import { LIMITS } from "../../core/limits";
-import type { PlanView } from "../../core/kata-core";
+import type { PlanView, TodoResult } from "../../core/core-api";
 
 export function memoryDelegateStore(): DelegateStore & { drop(id: string): void } {
   const records = new Map<string, DelegateRecord>();
@@ -331,15 +333,14 @@ export async function eventually<T>(read: () => Promise<T>, expected: Awaited<T>
   expect(await poll(read, value => Bun.deepEquals(value, expected), ms)).toEqual(expected);
 }
 /** The plan a todo result reports. A call from another identity reports a notice and no plan. */
-export function planOf(result: { details: { kata: PlanView | { notice?: string } } }): PlanView {
-  const kata = result.details.kata;
-  if (!("phases" in kata)) throw new Error(`The todo result holds no plan: ${kata.notice}`);
-  return kata;
+export function planOf(result: TodoResult): PlanView {
+  if (!result.view) throw new Error(`The todo result holds no plan: ${result.notice}`);
+  return result.view;
 }
 /** The Kata parent a todo result names. A local plan, an empty one or one whose items all name tickets has none. */
-export function planParent(result: Parameters<typeof planOf>[0]): string {
+export function planParent(result: TodoResult): string {
   const parent = planOf(result).parent;
-  if (!parent) throw new Error(`The todo result names no Kata parent: ${JSON.stringify(result.details.kata)}`);
+  if (!parent) throw new Error(`The todo result names no Kata parent: ${JSON.stringify(result.view ?? result.notice)}`);
   return parent;
 }
 /**

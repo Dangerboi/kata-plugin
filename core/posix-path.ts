@@ -1,7 +1,6 @@
 import type { PathOps } from "./platform";
 
-// The slash-separated path operations for a host without Node (the `path` of its Platform). They follow
-// path.posix; a relative path with no absolute base stays relative, since the core has no process cwd to anchor it.
+// Follows path.posix; a relative path with no absolute base stays relative, since the core has no process cwd to anchor it.
 
 function normalize(parts: string[], absolute: boolean): string[] {
 	const out: string[] = [];

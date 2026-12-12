@@ -34,13 +34,13 @@ test("an environment variable beats the stored setting, and an unrecognised one 
   const stored = { defaultProject: " Mixed Project ", liveInbox: "false", refGuard: "block" };
   expect(resolveSettings(stored, {}).env("KATA_DEFAULT_PROJECT")).toBe("Mixed Project");
   expect(resolveSettings(stored, { KATA_DEFAULT_PROJECT: "" }).env("KATA_DEFAULT_PROJECT")).toBe("");
-  expect(resolveSettings(stored, { KATA_OMP_LIVE_INBOX: " ON " }).liveInbox).toBe(true);
+  expect(resolveSettings(stored, { KATA_OMP_LIVE_INBOX: " ON " }).on("liveInbox")).toBe(true);
   expect(resolveSettings({ refGuard: "off" }, { KATA_REF_GUARD: " YES " }).env("KATA_REF_GUARD")).toBe("on");
   expect(resolveSettings(stored, { KATA_REF_GUARD: "0" }).env("KATA_REF_GUARD")).toBe("off");
   for (const spelling of ["false", "no", " FALSE ", "No"]) expect(resolveSettings(stored, { KATA_REF_GUARD: spelling }).env("KATA_REF_GUARD")).toBe("off");
   for (const spelling of ["1", "true", "on", "yes"]) expect(resolveSettings({ refGuard: "off" }, { KATA_REF_GUARD: spelling }).env("KATA_REF_GUARD")).toBe("on");
   expect(resolveSettings({ refGuard: "yes" }, {}).env("KATA_REF_GUARD")).toBe("on");
-  expect(resolveSettings(stored, { KATA_OMP_LIVE_INBOX: "bad", KATA_REF_GUARD: "bogus" })).toMatchObject({ liveInbox: false });
+  expect(resolveSettings(stored, { KATA_OMP_LIVE_INBOX: "bad", KATA_REF_GUARD: "bogus" }).on("liveInbox")).toBe(false);
   expect(resolveSettings({ refGuard: "off" }, { KATA_REF_GUARD: "bogus" }).env("KATA_REF_GUARD")).toBe("off");
   expect(resolveSettings(stored, { KATA_REF_GUARD: "bogus" }).env("KATA_REF_GUARD")).toBe("on");
   expect(resolveSettings({}, {}).env("KATA_REF_GUARD")).toBeUndefined();
@@ -48,8 +48,8 @@ test("an environment variable beats the stored setting, and an unrecognised one 
 
 test("a stored or variable liveInbox is read by the switch spellings", () => {
   for (const [input, expected] of [["0", false], ["false", false], ["off", false], ["no", false], ["1", true], ["true", true], ["on", true], ["yes", true]] as const) {
-    expect(resolveSettings({ liveInbox: input }, {}).liveInbox, input).toBe(expected);
-    expect(resolveSettings({ liveInbox: !expected }, { KATA_OMP_LIVE_INBOX: input }).liveInbox, input).toBe(expected);
+    expect(resolveSettings({ liveInbox: input }, {}).on("liveInbox"), input).toBe(expected);
+    expect(resolveSettings({ liveInbox: !expected }, { KATA_OMP_LIVE_INBOX: input }).on("liveInbox"), input).toBe(expected);
   }
 });
 
@@ -59,11 +59,11 @@ test("stored settings are read once while environment values are read live", () 
   const resolved = resolveSettings(snapshot, env);
   snapshot.defaultProject = "changed"; snapshot.liveInbox = true; snapshot.refGuard = "block";
   expect(resolved.env("KATA_DEFAULT_PROJECT")).toBe("initial");
-  expect(resolved.liveInbox).toBe(false);
+  expect(resolved.on("liveInbox")).toBe(false);
   expect(resolved.env("KATA_REF_GUARD")).toBe("off");
   env.KATA_DEFAULT_PROJECT = "environment"; env.KATA_OMP_LIVE_INBOX = "on"; env.KATA_REF_GUARD = "yes";
   expect(resolved.env("KATA_DEFAULT_PROJECT")).toBe("environment");
-  expect(resolved.liveInbox).toBe(true);
+  expect(resolved.on("liveInbox")).toBe(true);
   expect(resolved.env("KATA_REF_GUARD")).toBe("on");
 });
 

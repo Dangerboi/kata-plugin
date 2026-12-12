@@ -2,9 +2,12 @@ import { expect, test } from "bun:test";
 import { eventually, holdKata, holdNext, memoryDelegateStore, shortened } from "../support/kata-fixture";
 import { v2Fixture } from "./v2-fixture";
 import { clearTranscriptEnv, kataViews, mirrorFailures, ompHost, rawOmpHost as rawHost } from "./omp-host";
-import { createKataCore, snapshotEntry } from "../../core/kata-core";
+import { createKataCore } from "../../core/kata-core";
+import { snapshotEntry } from "../../core/saved-state";
 import { nodePlatform } from "../../core/node-host";
 import { LIMITS as OMP_LIMITS } from "../../plugins/oh-my-pi/core/limits";
+import { testSettings } from "../support/core-settings";
+import { NATIVE_WORDING } from "../../core/wording";
 
 const quick = (body: () => Promise<void>) => shortened(OMP_LIMITS, "todoApplyMs", 4000, body);
 const { binary: kataBinary, scratch, cwd, run, show, issue, host, down, commentsOf, kata, unique } = v2Fixture();
@@ -241,7 +244,7 @@ test("a session's newest list still lands when another session's list is mirrore
   const ctxOf = (id: string) => ({ cwd, sessionManager: { getSessionId: () => id, getBranch: () => entries } });
   const core = createKataCore({ platform: nodePlatform, appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
     exec: async (_file, args, opts) => await hold.before(args, opts) ?? run(args, opts.cwd, opts.timeout, undefined, opts.input), delegateStore: memoryDelegateStore() },
-    { namespace: "omp", executable: kataBinary, executableVars: ["KATA_OMP_EXECUTABLE"], native: true });
+    { settings: testSettings(kataBinary), mirror: true, autoStart: false, widget: false, parkedSweep: false, blockedStatus: false, recordRuns: false, entersEarly: true, wording: NATIVE_WORDING });
   const list = (inProgress?: string) => [{ name: "Tasks", tasks: [parserTask, docsTask].map(content => ({ content, status: content === inProgress ? "in_progress" as const : "pending" as const })) }];
   const a = ctxOf(sessionA), b = ctxOf(sessionB);
   await core.todo.mirror(a, list());
@@ -612,7 +615,7 @@ test("omp's list notice carries a queued lead notice once, and never another ses
   const ctxOf = (id: string) => ({ cwd, sessionManager: { getSessionId: () => id, getBranch: () => entries } });
   const core = createKataCore({ platform: nodePlatform, appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
     exec: async (_file, args, opts) => run(args, opts.cwd, opts.timeout, undefined, opts.input), delegateStore: memoryDelegateStore() },
-    { namespace: "omp", executable: kataBinary, executableVars: ["KATA_OMP_EXECUTABLE"], native: true });
+    { settings: testSettings(kataBinary), mirror: true, autoStart: false, widget: false, parkedSweep: false, blockedStatus: false, recordRuns: false, entersEarly: true, wording: NATIVE_WORDING });
   const phases = [{ name: "Tasks", tasks: [parserTask, docsTask].map(content => ({ content, status: "pending" as const })) }];
   const a = ctxOf(sessionA), b = ctxOf(sessionB);
   await core.todo.mirror(a, phases);

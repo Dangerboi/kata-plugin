@@ -22,6 +22,7 @@ const pathStringsOf = (text: string): string[] => [...text.matchAll(PATH_STRING)
 export type Selection = { all: string } | { selected: string[] };
 
 // A change anywhere in plugins/<host>/ (a manifest, a hook script, a Python shim) also selects every test of tests/<host>/, whose folder is named after the plugin's.
+// A Python test or helper under tests/<host>/ does the same: the TypeScript test that runs them names none of them.
 const hostFolder = (file: string, root: "plugins" | "tests") => new RegExp(`^${root}/([^/]+)/`).exec(file)?.[1];
 
 // Which of `candidates` a change can affect. `read` returns a repo file's text, or undefined when it does not exist.
@@ -65,7 +66,7 @@ export function selectAffected(changed: string[], candidates: string[], read: (f
     }
     return seen;
   };
-  const changedHosts = new Set(changed.map(file => hostFolder(file, "plugins")).filter((host): host is string => host !== undefined));
+  const changedHosts = new Set(changed.map(file => hostFolder(file, "plugins") ?? (file.endsWith(".py") ? hostFolder(file, "tests") : undefined)).filter((host): host is string => host !== undefined));
   const selected = candidates.filter(candidate => {
     const folder = hostFolder(candidate, "tests");
     if (folder !== undefined && changedHosts.has(folder)) return true;

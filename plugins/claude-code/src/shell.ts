@@ -1,7 +1,6 @@
 import type { Hook, Next, ToolCallEvent, ToolCallResult } from "claude-code";
 import type { Runtime } from "./context";
 import { runtime } from "./lead";
-import { NAMESPACE } from "./settings";
 
 // Kata commands in Bash calls. A rewrite of the call is the first choice. Auto mode refuses a tool call a hook changed after
 // the classifier read it (the model is told so and its repeat of the exact call goes through with the change dropped), so
@@ -32,12 +31,9 @@ function remember(rewrites: Map<string, string>, command: string, original: stri
 export const onLeadShell: Hook<"tool.call"> = async ($, e, next) => {
 	const rt = runtime();
 	if (e.agentId !== undefined || typeof e.command !== "string" || !rt) return next(e);
-	const transcript = { env: rt.platform.env, agent: NAMESPACE, id: await $.session.id() };
-	const closes = rt.core.shell.withTranscript(e.command, transcript);
-	const command = rt.core.shell.withTranscript(e.command, transcript, {}, rt.core.session.derivedAddress());
+	const command = await rt.core.shell.route(undefined, e.command, { session: await $.session.id() });
 	if (command === e.command) return next(e);
-	const why = [closes !== e.command && "A kata close records the session that made it.", command !== closes && "A kata inbox reads the address this session derived for itself."].filter(Boolean).join(" ");
-	return runRewritten(rt, e, next, command, why, false);
+	return runRewritten(rt, e, next, command, "A kata close records the session that made it, and a kata inbox reads the address this session derived for itself.", false);
 };
 
 // What a rewrite adds (`env KATA_TRANSCRIPT_...=…` before `kata`, or the same assignments as bare words behind `nohup`,

@@ -47,3 +47,14 @@ test("without an abandon every dispatched event is handled", async () => {
 	await registry.eventsHandled();
 	expect(handled).toEqual(["a", "b"]);
 });
+
+test("every before handler sees the input the agent wrote, whichever replaced it, and the replacement reaches the host after the last", async () => {
+	const registry = createSeam(host(fakeCtx()), {} as any);
+	const seen: unknown[] = [];
+	registry.seam.before(event => { event.input = { command: "rewritten" }; });
+	registry.seam.before(event => void seen.push(event.input));
+	const event = { tool: "shell", sessionID: "oc-1", input: { command: "written" } };
+	await registry.hooks.before(event as never);
+	expect(seen).toEqual([{ command: "written" }]);
+	expect(event.input).toEqual({ command: "rewritten" });
+});

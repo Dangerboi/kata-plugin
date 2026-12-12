@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { NO_JOB } from "../../core/kata-cli";
 import { findingHandle } from "../../core/delegates";
-import { handBackNotice } from "../../core/model";
+import { handBackNotice } from "../../core/delegate-text";
 import { slotAddress, slotKey, toSlot } from "../../core/inbox";
 import { EVIDENCE, expectRejection, finishes, holdKata, MESSAGE, notifyHas } from "../support/kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
@@ -189,7 +189,7 @@ test("the lead's own done on a handed-back item clears the hand-back's flag, mes
   await a.delegates.apply({ type: "exited", id: "gamma4", outcome: "completed" }, NO_JOB);
   expect(Object.keys((await show(ref)).issue.metadata).filter(k => k.startsWith("notify."))).toHaveLength(1);
   const done = await a.core.todo.apply(a.ctx, "done", { task: "Build the gamma4 widget", message: MESSAGE, evidence: EVIDENCE }, NO_JOB);
-  expect(done.isError).toBeUndefined();
+  expect(done.failed).toBeUndefined();
   const view = await show(ref);
   expect(view.issue.status).toBe("closed");
   expect(view.issue.metadata).toMatchObject({ "todo.status": "completed", "work.attention": "ok" });
@@ -273,7 +273,7 @@ test("a failed assignment is a named state; the delegate's next use retries it",
   expect(await delegate.unassigned()).toContain("delegation service permission denied");
   expect(await a.delegated("Build the zeta widget")).toBe(true);
   fault.failing = undefined;
-  await a.delegates.apply({ type: "nextUse", id: "zeta" }, NO_JOB);
+  await a.delegates.retryAssignment("zeta", NO_JOB, { wake: false });
   expect(await delegate.assignment()).toContain(ref);
   expect((await show(ref)).issue.metadata["omp.subagent_id"]).toBe("zeta");
 });
@@ -286,7 +286,7 @@ test("a delegate's next use waits for its own assignment, not for the ones queue
   const first = a.delegates.apply(a.started("iota", "Build the iota widget"), NO_JOB);
   const second = a.delegates.apply(a.started("kappa-gadget", "Build the kappa gadget"), NO_JOB);
   // Queued behind the held assignment, this call would never return.
-  const returned = await finishes(a.delegates.apply({ type: "nextUse", id: "iota" }, NO_JOB));
+  const returned = await finishes(a.delegates.retryAssignment("iota", NO_JOB, { wake: false }));
   held.release();
   await Promise.all([first, second]);
   expect(returned).toBe(true);
@@ -299,7 +299,7 @@ test("a next use that joins a still-queued assignment retries it once if that at
   let failures = 1;
   fault.failing = args => args[0] === "meta" && args[3] === "omp.subagent_id" && failures-- > 0;
   const start = a.delegates.apply(a.started("lambda", "Build the lambda widget"), NO_JOB);
-  await a.delegates.apply({ type: "nextUse", id: "lambda" }, NO_JOB);
+  await a.delegates.retryAssignment("lambda", NO_JOB, { wake: false });
   await start;
   expect(await a.delegate("lambda").assignment()).toContain(task.short_id);
 });
@@ -366,7 +366,7 @@ test("a resumed delegate whose settle never finished keeps its issue instead of 
   fault.failing = args => args[0] === "meta" && args[3] === "todo.status";
   await a.delegates.apply({ type: "exited", id: "kappa", outcome: "ended" }, NO_JOB);
   fault.failing = undefined;
-  await a.delegates.apply({ type: "nextUse", id: "kappa" }, NO_JOB);
+  await a.delegates.retryAssignment("kappa", NO_JOB, { wake: false });
   await a.view();
   const view = await show(ref);
   expect(view.issue.metadata["omp.subagent_id"]).toBe("kappa");
@@ -469,7 +469,7 @@ test("starting a closed item a past delegate still marks reopens it on the first
   await closeByDelegate(ref, "mate-chi2");
   const b = lead({ entries: a.entries, id: a.id });
   const result = await b.core.todo.apply(b.ctx, "start", { task: "Build the chi2 widget" }, NO_JOB);
-  expect(result.isError, result.content[0].text).toBeFalsy();
+  expect(result.failed, result.text).toBeFalsy();
   const view = await show(ref);
   expect(view.issue.status).toBe("open");
   expect(view.issue.metadata).toMatchObject({ teammate: LEAD, "todo.status": "in_progress" });
@@ -489,7 +489,7 @@ test("the turn-end reminder lists a task whose delegate handed it back while the
 
 // The finding line: the lead's next todo result names the handle of each settled delegate's finding.
 type Lead = ReturnType<typeof lead> & { parent: string };
-const todoText = async (a: ReturnType<typeof lead>, task: string) => (await a.core.todo.apply(a.ctx, "start", { task }, NO_JOB)).content[0].text as string;
+const todoText = async (a: ReturnType<typeof lead>, task: string) => (await a.core.todo.apply(a.ctx, "start", { task }, NO_JOB)).text as string;
 const findingLines = (text: string) => text.split("\n").filter(line => line.includes("its finding is"));
 const commentsBy = async (ref: string, teammate: string) => ((await show(ref)).comments ?? []).filter((c: any) => c.teammate === teammate);
 const handleIn = (ref: string, comment: { handle: string }) => `${ref}:${comment.handle.replace(/^c:/, "")}`;
@@ -578,8 +578,8 @@ test("two delegates that settle before the lead's next todo call get one line ea
 test("a view result carries the finding line once, and the next todo result does not repeat it", async () => {
   const a = await withParent(["Build the fa7 widget"]);
   await runs(a, "fa7", "Build the fa7 widget", { report: "Built." });
-  expect(findingLines((await a.view()).content[0].text)).toHaveLength(1);
-  expect(findingLines((await a.view()).content[0].text)).toEqual([]);
+  expect(findingLines((await a.view()).text)).toHaveLength(1);
+  expect(findingLines((await a.view()).text)).toEqual([]);
   expect(findingLines(await todoText(a, "Lead step"))).toEqual([]);
 });
 
@@ -588,7 +588,7 @@ test("a delegate's own todo result never carries the lead's finding line", async
   await runs(a, "fa8", "Build the fa8 widget", { report: "Built." });
   await a.delegates.apply(a.started("fa8b", "Build the fa8b widget"), NO_JOB);
   expect(findingLines(await a.delegate("fa8b").unassigned())).toEqual([]);
-  expect(findingLines((await a.delegate("fa8b").todo("view", {})).content[0].text)).toEqual([]);
+  expect(findingLines((await a.delegate("fa8b").todo("view", {})).text)).toEqual([]);
   expect(findingLines(await todoText(a, "Lead step"))).toHaveLength(1);
 });
 
@@ -1209,7 +1209,7 @@ test("a delegate's own core tidying a closed task of its plan clears the hand-ba
   const ref = await refOf(parent, text);
   await a.delegates.apply(a.started("ifl", text), NO_JOB);
   const own = a.delegate("ifl");
-  expect((await own.todo("init", { items: ["Ifl sub step"] })).isError).toBeUndefined();
+  expect((await own.todo("init", { items: ["Ifl sub step"] })).failed).toBeUndefined();
   const sub = await refOf(ref, "Ifl sub step");
   await kata(["notify", sub, "--to", `lead-actor/${LEAD}`, "--message", handBackNotice("ifl", "completed", sub), "--json"]);
   await closeByDelegate(sub, "mate-ifl");

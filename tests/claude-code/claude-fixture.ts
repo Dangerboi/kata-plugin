@@ -5,10 +5,11 @@ import { afterEach } from "bun:test";
 import { eventually, realKata, unique } from "../support/kata-fixture";
 import { assertIsolated } from "../support/isolation";
 import { register } from "../../plugins/claude-code/src/register";
-import { PLUGIN } from "../../plugins/claude-code/src/plan";
-import { reset, runtime } from "../../plugins/claude-code/src/lead";
+import { runtime } from "../../plugins/claude-code/src/lead";
 import { decideNow } from "../../plugins/claude-code/src/delegates";
 import { STATUS_POINTER } from "../../core/session-status";
+
+const PLUGIN = JSON.parse(readFileSync(path.join(import.meta.dir, "../../plugins/claude-code/.claude-plugin/plugin.json"), "utf8")).name as string;
 
 export const PROJECT = "claudetest";
 
@@ -94,7 +95,6 @@ function claudeHost(options: {
 	/** The bytes of stdout `$.process.run` keeps, as the engine's 4 MiB: a test lowers it to reach the cut with less data. */
 	stdoutLimit?: number;
 }) {
-	reset();
 	const state = { session: options.session ?? crypto.randomUUID(), cwd: options.cwd };
 	const store = options.store ?? new Map<string, unknown>();
 	const held = options.held ?? new Map<string, unknown>();

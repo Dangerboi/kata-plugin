@@ -1,5 +1,5 @@
 import type { EngineInterface, Hook } from "claude-code";
-import { TODO_COMMANDS } from "../core/kata-core";
+import { TODO_COMMANDS } from "../core/todo-tool";
 import { KATA_DESCRIPTION, KATA_SUBCOMMANDS } from "../core/session-status";
 import { contextOf, waitFor } from "./context";
 import { decideNow } from "./delegates";

@@ -1,7 +1,11 @@
 import type { EngineInterface } from "claude-code";
-import { entryLog, keepsSaved } from "../core/host-session";
+import { entryLog } from "../core/host-session";
+import { holdsWork, savedSnapshot } from "../core/saved-state";
 import type { SavedEntry } from "../core/host-types";
 import { NAMESPACE } from "./settings";
+
+// Whether a host keeps the saved session of one that ended: the core's rule (see `holdsWork`) over the entries it saved.
+const keepsSaved = (entries: readonly SavedEntry[], namespace: string, owing: boolean): boolean => holdsWork(savedSnapshot(entries, namespace), owing);
 
 // `$.store` is one JSON file for every Claude session on the machine, 4 MiB in all, and reading then writing a key is not
 // atomic. So each session keeps everything it saves under one key of its own, `session/<id>`, which only that session

@@ -1,0 +1,57 @@
+import { escapeRegExp } from "./refs";
+
+// The words a delegate's lifecycle reads and writes: what a lead puts in a spawn's text, what a hand back leaves on the issue, the assignment line.
+
+// The `work.attention` values Kata 0.24 accepts on a write; an older Kata stored any string.
+export const ATTENTION_VALUES: readonly string[] = ["ok", "needs-human", "stuck"];
+
+// The plugin's note that a delegate exited without closing its issue; it carries no teammate, so the body is how it is told from a user's own reply.
+export const exitNoteBody = (name: string, outcome: string) => `Subagent ${name} ${outcome} without closing its Kata issue. Review the work and supply evidence before closing.`;
+export const isExitNote = (body: string) => /^Subagent .+ without closing its Kata issue\. Review the work/.test(body);
+
+// What a lead writes in a delegate's task text to close the issue itself: the delegate then exits with it open and hands it back quietly.
+// The phrase is refused by a negation (`not`, `never`, `cannot`, a word ending in `n't`) directly before it, with only spaces, tabs, emphasis marks, backticks,
+// quotes, an opening bracket, an optional `to` and an optional `ever` (in either order) between. A comma, colon or dash may sit only between the negation and `ever`
+// ("Never, ever leave"). Any other word, a line break, or punctuation right before the phrase ends the negation, so "Do not merge it, leave…",
+// "Don't forget to leave…" and "If not, leave…" still ask. The plural "leave the Kata issues open" counts the same as the singular. A refusal wins over a request (see the spawn checks in delegates.ts).
+export const LEAVE_OPEN = "leave the Kata issue open";
+const PHRASE = escapeRegExp(LEAVE_OPEN).replace("issue", "issues?").replace(/ /g, "\\s+"), SOFT = "[ \\t*_~`\"'\u201c\u201d\u2018\u2019\u00ab\u00bb(\\[{<]+", HARD = "[ \\t*_~`\"'\u201c\u201d\u2018\u2019\u00ab\u00bb(\\[{<,:\\-\u2013\u2014]+";
+const NEGATION = `(?:\\b\\w*n['\u2019]t|\\bnot|\\bnever|\\bcannot)(?:(?:${HARD}ever[)\\]}>]*)?(?:${SOFT}to)?|${SOFT}to${SOFT}ever[)\\]}>]*)${SOFT}`;
+const LEAVE_OPEN_ASKED = new RegExp(`(?<!${NEGATION})${PHRASE}`, "i"), LEAVE_OPEN_REFUSED = new RegExp(`(?<=${NEGATION})${PHRASE}`, "i");
+export const asksLeaveOpen = (text: string) => LEAVE_OPEN_ASKED.test(text);
+export const refusesLeaveOpen = (text: string) => LEAVE_OPEN_REFUSED.test(text);
+// The two sentences a hand-back leaves on an issue the delegate did not close: `work.attention_msg` beside needs-human, and the `kata notify` to the lead.
+// A later close finds what the plugin wrote by matching them, so each matcher is built from its sentence.
+export const handBackAttention = (name: string, exited: string) => `Subagent ${name} ${exited} without closing its issue; review its report and verification.`;
+export const handBackNotice = (name: string, exited: string, ref: string) => `Subagent ${name} ${exited} without closing ${ref}; review it, then close or reassign it.`;
+const sentenceMatcher = (build: (name: string, exited: string, ref: string) => string) => {
+	const text = escapeRegExp(build("\u0001n", "\u0001e", "\u0001r"));
+	return new RegExp(`^${text.replace("\u0001n", "(.+)").replace("\u0001e", "\\w+").replace("\u0001r", "\\S+")}$`);
+};
+const HAND_BACK_ATTENTION = sentenceMatcher(handBackAttention), HAND_BACK_NOTICE = sentenceMatcher(handBackNotice);
+export const isHandBackAttention = (text: unknown) => typeof text === "string" && HAND_BACK_ATTENTION.test(text);
+export const handedBackBy = (text: unknown) => typeof text === "string" ? HAND_BACK_ATTENTION.exec(text)?.[1] : undefined;
+export const isHandBackNotice = (text: unknown) => typeof text === "string" && HAND_BACK_NOTICE.test(text);
+
+// A handle of a comment as Kata prints it: `c:<suffix>`, `<issue>:<suffix>` or `<project>#<issue>:<suffix>`. The suffix is six or more characters (Kata starts at 6 and lengthens a handle until it is unique in the project) of Kata's
+// id alphabet (Crockford base32, lowercase: no i, l, o or u; the tail of the comment's ULID) and an issue is four or more of them, so an evidence form
+// (`commit:abc1234`, `sha256:e3b0c44298fc1c`, `head:a1b2c3d`, `attachment:01hx7k9m2q`, `test:vitest`) and a status word are not read as one; the evidence kinds
+// that are themselves spelled in the alphabet are named. Neither end touches a word character, a path or URL separator, or a `#`.
+const HANDLE = /(?<![\w/.:#@-])(?:[\w.-]+#)?(?:c|(?!(?:test|docbank|sha256|head|attachment):)[0-9a-hjkmnp-tv-z]{4,}):[0-9a-hjkmnp-tv-z]{6,}(?![\w-])/;
+export const namesHandle = (text: string | undefined) => !!text && HANDLE.test(text);
+// Told to a delegate whose task names a comment handle: answer it with a typed reply, which links the two and notifies its author.
+export const HANDLE_REPLY = "Your task names a comment. Answer it with a typed reply on your own issue (comment <your ref> --confirm|--refute <handle> --body-stdin, with at least 40 characters of evidence; --supersede <handle> replaces it) instead of a plain comment. A bare c:<suffix> reads only on its own issue: qualify it with that issue as <issue>:<suffix>.";
+
+export const assignmentText = (ref: string, teammate: string) => `Your Kata issue is ${ref}; your teammate is ${teammate}.`;
+export function parseAssignment(text: string): { ref: string; teammate: string } | undefined {
+	const match = /Your Kata issue is ([^;\s]+); your teammate is (\S+?)\.(?:\s|$)/.exec(text);
+	return match ? { ref: match[1], teammate: match[2] } : undefined;
+}
+
+// A `Kata: untracked` line in a spawn's text: the agent is left out of tracking.
+export const untrackedMarker = (text: string): boolean => /^[ \t]*Kata: untracked[ \t]*\r?$/m.test(text);
+
+// The title a spawn's text asks to be made a plan item and worked: its `Kata task: <title>` line.
+export function taskMarker(text: string): string | undefined {
+	return /^[ \t]*Kata task:[ \t]*(\S[^\r\n]*?)[ \t]*\r?$/m.exec(text)?.[1];
+}

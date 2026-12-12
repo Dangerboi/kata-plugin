@@ -1,6 +1,7 @@
-import { spawnText, type DelegateEvent, type DelegateOutcome } from "../core/delegates";
+import { spawnText, type DelegateEvent } from "../core/delegates";
+import { type DelegateOutcome } from "../core/delegate-record";
 import { NO_JOB } from "../core/kata-cli";
-import { PROMPT_TAGS } from "../core/kata-core";
+import { PROMPT_TAGS } from "../core/wording";
 import { lastText, textOf } from "../core/model";
 import type { Lead } from "./lead";
 import { CallRefused, EXECUTION_ENDED, EXECUTION_TYPES, SESSION_ENDED, type Seam } from "./seam";
@@ -19,7 +20,6 @@ interface Call {
 	id: string;
 	prompt: string;
 	description: string;
-	agent?: string;
 	background: boolean;
 	// Its result said it was still running (`execute.after`): the child runs on after the call returned.
 	running?: boolean;
@@ -72,27 +72,24 @@ export function install(seam: Seam): void {
 		if (run.over) return;
 		run.over = true;
 		if (runs.get(run.childID) === run) runs.delete(run.childID);
-		// The exit saves the report, so it goes first.
-		if (report?.trim()) await delegateEvent(lead, { type: "reported", id: run.childID, text: report });
-		await delegateEvent(lead, { type: "exited", id: run.childID, outcome });
+		await lead.core.delegates.exit(run.childID, { outcome, report });
 	}
 
 	seam.before(async event => {
 		const role = await seam.roleOf(event.sessionID);
 		if (role.kind === "delegate") {
 			// A delegate's tool call: it did something, so its assignment is no longer rolled back at exit.
-			if (role.record) await role.lead.core.delegates.used(role.record.id, NO_JOB);
+			if (role.tracked) await role.lead.core.delegates.used(event.sessionID, NO_JOB);
 			return;
 		}
 		if (role.kind !== "lead" || event.tool !== "subagent") return;
 		const { lead } = role;
 		await lead.ready();
-		const input = (event.input ?? {}) as { prompt?: unknown; description?: unknown; agent?: unknown; background?: unknown; sessionID?: unknown };
+		const input = (event.input ?? {}) as { prompt?: unknown; description?: unknown; background?: unknown; sessionID?: unknown };
 		const call: Call = {
 			id: event.id,
 			prompt: typeof input.prompt === "string" ? input.prompt : "",
 			description: typeof input.description === "string" ? input.description : "",
-			agent: typeof input.agent === "string" && input.agent ? input.agent : undefined,
 			background: input.background === true,
 		};
 		// A follow-up stays on its delegate's record and issue: nothing is matched or reserved for it.
@@ -105,7 +102,11 @@ export function install(seam: Seam): void {
 		callsOf(lead.id).push(call);
 	});
 
-	seam.context(async (event, { first }) => {
+	// OpenCode's own `first` flag is not part of the hook's contract, so this instance's first context hook per session is tracked here.
+	const contextSeen = new Set<string>();
+	seam.context(async event => {
+		const first = !contextSeen.has(event.sessionID);
+		contextSeen.add(event.sessionID);
 		const role = await seam.roleOf(event.sessionID);
 		if (role.kind !== "delegate") return;
 		// Kata's own OpenCode hook gives every session its contract and the lead's inbox; a delegate has its assignment and no inbox of its own here.
@@ -117,19 +118,19 @@ export function install(seam: Seam): void {
 		await lead.ready();
 		const pending = callsOf(lead.id).filter(call => !call.run);
 		// A child with no record yet is bound from the call that spawned it, also when a follow-up to it was sent first.
-		const call = (!role.record && first ? callFor(pending, event.messages?.[0]) : undefined) ?? pending.find(other => other.followUp === event.sessionID);
+		const call = (!role.tracked && first ? callFor(pending, event.messages?.[0]) : undefined) ?? pending.find(other => other.followUp === event.sessionID);
 		// A follow-up goes on with its delegate's record and matches nothing again (`untracked`); a follow-up to a session the
 		// lead holds no record of is not tracked.
-		const begins = !!call && (!!role.record || !call.followUp);
+		const begins = !!call && (role.tracked || !call.followUp);
 		if (call && begins) {
 			runs.set(event.sessionID, call.run = { childID: event.sessionID, startedAt: Date.now(), over: false });
-			await lead.began(event.sessionID, { text: spawnText(call), name: call.description || undefined, description: call.description || undefined, agent: call.agent, call: call.id, untracked: !!call.followUp });
+			await lead.began(event.sessionID, { text: spawnText(call), name: call.description || undefined, description: call.description || undefined, call: call.id, untracked: !!call.followUp });
 		}
 		// A background call has returned by now: nothing is left to wait for.
 		if (call?.background) drop(lead, call);
-		if (!role.record && !begins) return;
+		if (!role.tracked && !begins) return;
 		// A later prompt retries an assignment that failed; the first one already waited for the binding.
-		const after = call ? undefined : delegateEvent(lead, { type: "nextUse", id: event.sessionID });
+		const after = call ? undefined : lead.core.delegates.retryAssignment(event.sessionID, NO_JOB, { wake: false });
 		const { sections } = await lead.core.delegate(event.sessionID).session.beforePrompt(lead.contextOf(event.sessionID), { contract: false, inbox: false, after });
 		if (sections.assignment) event.system.push({ type: "text", text: sections.assignment });
 	});

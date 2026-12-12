@@ -1,13 +1,15 @@
 import { afterAll, expect, test } from "bun:test";
 import { realKata } from "../support/kata-fixture";
 import { kataMcp } from "../support/mcp-fixture";
-import { hookBudgetMs, acquire, evict, fileOf, lockOf, releaseFile, saveState, SESSION_KEEP_DAYS } from "../../plugins/codex/src/codex-runtime";
-import { projectTrust, scanUpdatePlan, updatePlanEnabled } from "../../plugins/codex/src/codex-config";
+import { GUARDED_TOOLS, MCP_WRITES, hookBudgetMs, SESSION_KEEP_DAYS } from "../../plugins/codex/src/codex-runtime";
+import { inboxPollMs } from "../../plugins/codex/core/settings";
+import { projectTrust, scanSetting, updatePlanEnabled } from "../../plugins/codex/src/codex-config";
 import { MCP_TOOL_PATTERN } from "../../core/mcp";
-import { assistantMessage, codexSpawnText, bindsOrCloses, inboxIntervalMs, PLAN_UPDATED, pendingChange, pendingPlan, planChange } from "../../plugins/codex/src/codex-runtime";
+import { assistantMessage, codexSpawnText, bindsOrCloses, PLAN_UPDATED } from "../../plugins/codex/src/codex-runtime";
+const inboxIntervalMs = () => inboxPollMs(process.env.KATA_INBOX_POLL_SECONDS);
 import { fixturePath, payload, rolloutLine, schemaOf } from "./codex-fixtures";
 import { validate } from "./json-schema";
-import { PLUGIN_VERSION } from "../../plugins/codex/src/version";
+import { PLUGIN_VERSION } from "../../plugins/codex/core/version";
 import { spawn } from "node:child_process";
 import { chmodSync, existsSync, readdirSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -84,7 +86,7 @@ esac
   const lead = { session_id: "poll-lead", cwd: root };
   const statePath = path.join(root, "session", "poll-lead.json");
   const setRequest = (message: string) => writeFileSync(request, JSON.stringify({ kata_api_version: 1, requests: [{ ref: "demo#one", title: "Inbox item", from: "codex-builder", message }] }));
-  const due = () => { const state = JSON.parse(readFileSync(statePath, "utf8")); state.inboxes.lead.polledAt = Date.now() - inboxIntervalMs() - 1000; writeFileSync(statePath, JSON.stringify(state)); };
+  const due = () => { const state = JSON.parse(readFileSync(statePath, "utf8")); state.ledger.inbox.lead.polledAt = Date.now() - inboxIntervalMs() - 1000; writeFileSync(statePath, JSON.stringify(state)); };
   const run = (event: Record<string, unknown>) => { const result = hook(root, env, { ...event, ...lead }); expect(result.status).toBe(0); return result.stdout; };
   const bash = E.bashPost({ tool_input: { command: "true" }, tool_response: "" });
   const plan = E.planPost({ tool_input: { plan: [] } });
@@ -135,15 +137,15 @@ test("Codex announces an emptied inbox once on polls even after an empty prompt"
     const item = { ref: "codextest#one", title: "Inbox item", from: "codex-builder", message: "Pending request" };
     const prompt = E.prompt({ prompt: "Continue" });
     const bash = E.bashPost({ tool_input: { command: "true" }, tool_response: "" });
-    const due = () => { const state = f.state(); state.inboxes.lead.polledAt = Date.now() - inboxIntervalMs() - 1000; writeFileSync(path.join(f.root, "session", "empty-inbox-lead.json"), JSON.stringify(state)); };
+    const due = () => { const state = f.state(); state.ledger.inbox.lead.polledAt = Date.now() - inboxIntervalMs() - 1000; writeFileSync(path.join(f.root, "session", "empty-inbox-lead.json"), JSON.stringify(state)); };
     setRequest([item]); expect(f.run(prompt).stdout).toContain("Pending request");
     setRequest([]); due();
     expect(JSON.parse(f.run(bash).stdout).hookSpecificOutput.additionalContext).toContain("Kata inbox: empty now; the earlier requests need no action.");
     due(); expect(f.run(bash).stdout).toBe("");
     setRequest([item]); expect(f.run(prompt).stdout).toContain("Pending request");
-    const delivered = f.state().inboxes.lead.delivered;
+    const delivered = f.state().ledger.inbox.lead.delivered;
     setRequest([]); expect(f.run(prompt).stdout).not.toContain("empty now");
-    expect(f.state().inboxes.lead.delivered).toBe(delivered);
+    expect(f.state().ledger.inbox.lead.delivered).toBe(delivered);
     due(); expect(f.run(bash).stdout).toContain("Kata inbox: empty now; the earlier requests need no action.");
     due(); expect(f.run(bash).stdout).toBe("");
   } finally { f.close(); }
@@ -158,7 +160,7 @@ test("Codex delivers an emptied inbox after a non-blocking question Stop", () =>
     writeFileSync(request, JSON.stringify({ kata_api_version: 1, requests: [{ ref: "codextest#one", title: "Inbox item", from: "codex-builder", message: "Pending request" }] }));
     expect(f.run(E.prompt({ prompt: "Continue" })).stdout).toContain("Pending request");
     writeFileSync(request, JSON.stringify({ kata_api_version: 1, requests: [] }));
-    const due = () => { const state = f.state(); state.inboxes.lead.polledAt = Date.now() - inboxIntervalMs() - 1000; writeFileSync(path.join(f.root, "session", "question-inbox-lead.json"), JSON.stringify(state)); };
+    const due = () => { const state = f.state(); state.ledger.inbox.lead.polledAt = Date.now() - inboxIntervalMs() - 1000; writeFileSync(path.join(f.root, "session", "question-inbox-lead.json"), JSON.stringify(state)); };
     due(); f.run(E.stop({ last_assistant_message: "Should I wait?" }));
     due();
     const result = f.run(E.bashPost({ tool_input: { command: "true" }, tool_response: "" }));
@@ -174,14 +176,14 @@ test("Codex preserves the delivered inbox when a due poll fails to read it", () 
     writeFileSync(path.join(f.root, "request"), JSON.stringify({ kata_api_version: 1, requests: [{ ref: "codextest#one", title: "Inbox item", from: "codex-builder", message: "Pending request" }] }));
     expect(f.run(E.prompt({ prompt: "Continue" })).stdout).toContain("Pending request");
     const state = f.state();
-    const delivered = state.inboxes.lead.delivered;
-    state.inboxes.lead.polledAt = Date.now() - inboxIntervalMs() - 1000;
+    const delivered = state.ledger.inbox.lead.delivered;
+    state.ledger.inbox.lead.polledAt = Date.now() - inboxIntervalMs() - 1000;
     writeFileSync(path.join(f.root, "session", "failed-inbox-lead.json"), JSON.stringify(state));
     writeFileSync(path.join(f.root, "fail-inbox"), "");
     const result = f.run(E.bashPost({ tool_input: { command: "true" }, tool_response: "" }));
     expect(result.status).toBe(0);
     expect(result.stdout).not.toContain("Kata inbox: empty now");
-    expect(f.state().inboxes.lead.delivered).toBe(delivered);
+    expect(f.state().ledger.inbox.lead.delivered).toBe(delivered);
   } finally { f.close(); }
 });
 
@@ -208,14 +210,14 @@ esac
     run(E.subStart({ agent_id: "child" }));
     const file = path.join(root, "session", "recipients-lead.json");
     const initial = JSON.parse(readFileSync(file, "utf8"));
-    initial.inboxes.child.polledAt = Date.now() - inboxIntervalMs() - 1000;
+    initial.ledger.inbox.child.polledAt = Date.now() - inboxIntervalMs() - 1000;
     writeFileSync(file, JSON.stringify(initial));
     setRequest("Lead request");
     expect(run(E.prompt())).toContain("Lead request");
     setRequest("Child request");
     expect(run({ ...bash, agent_id: "child" })).toContain("Child request");
     const state = JSON.parse(readFileSync(file, "utf8"));
-    state.inboxes.lead.polledAt = Date.now() - inboxIntervalMs() - 1000;
+    state.ledger.inbox.lead.polledAt = Date.now() - inboxIntervalMs() - 1000;
     writeFileSync(file, JSON.stringify(state));
     setRequest("Lead request");
     expect(run(bash)).not.toContain("Lead request");
@@ -357,7 +359,7 @@ test("Codex binds two same-type children by rollout agent_path and records their
     // The lead is told how to name an item in task_name.
     expect(JSON.parse(f.run(E.start()).stdout).hookSpecificOutput.additionalContext).toContain("`kata_plugin_ab12`");
     expect(f.spawn("call-a", "demo_ab12").stdout).toBe("");
-    expect(f.state().calls).toEqual([expect.objectContaining({ agentPath: "/root/demo_ab12", ref: "demo#ab12" })]);
+    expect(f.state().pending).toEqual([expect.objectContaining({ call: "/root/demo_ab12" })]);
     const startA = f.start("child-a", "/root/demo_ab12");
     // A subagent hears its assignment only, not the lead's plan or update_plan rules.
     const contextA = JSON.parse(startA.stdout).hookSpecificOutput.additionalContext;
@@ -365,13 +367,13 @@ test("Codex binds two same-type children by rollout agent_path and records their
     expect(contextA).not.toContain("update_plan");
     expect(f.spawn("call-b", "demo_cd34").stdout).toBe("");
     expect(f.start("child-b", "/root/demo_cd34").status).toBe(0);
-    expect(f.record("child-a")).toMatchObject({ planRef: "demo#ab12", leadSessionId: "bind-lead", agent: "default" });
+    expect(f.record("child-a")).toMatchObject({ planRef: "demo#ab12", leadSessionId: "bind-lead" });
     expect(f.record("child-a").state).toBe("assigned");
     expect(f.record("child-b").state).toBe("assigned");
     const rewrite = f.run(E.childBashPre({ agent_id: "child-a", tool_input: { command: "kata list" } }));
     expect(JSON.parse(rewrite.stdout).hookSpecificOutput.updatedInput.command).toContain(`--teammate '${f.record("child-a").teammate}'`);
     expect(f.record("child-b")).toMatchObject({ planRef: "demo#cd34", leadSessionId: "bind-lead" });
-    expect(f.state().calls).toEqual([]);
+    expect(f.state().pending ?? []).toEqual([]);
 
     const stop = f.run(E.subStop({ agent_id: "child-a", last_assistant_message: "Counted 3 files." }));
     expect(stop.status).toBe(0);
@@ -388,7 +390,7 @@ test("Codex leaves a child untracked when its rollout can't be read or its task_
     expect(f.record("child-a")).toMatchObject({ state: "untracked" });
     expect(f.record("child-a").planRef).toBeUndefined();
     // The call keeps waiting under its exact path; no other child can take it.
-    expect(f.state().calls).toEqual([expect.objectContaining({ agentPath: "/root/demo_ab12" })]);
+    expect(f.state().pending).toEqual([expect.objectContaining({ call: "/root/demo_ab12" })]);
 
     f.spawn("call-b", "other_ab12");
     expect(f.start("child-b", "/root/other_ab12").status).toBe(0);
@@ -397,7 +399,7 @@ test("Codex leaves a child untracked when its rollout can't be read or its task_
     // A nested child whose path ends in a waiting call's name is not that call's.
     expect(f.start("grandchild", "/root/other_ab12/demo_ab12").status).toBe(0);
     expect(f.record("grandchild")).toMatchObject({ state: "untracked" });
-    expect(f.state().calls).toEqual([expect.objectContaining({ agentPath: "/root/demo_ab12" })]);
+    expect(f.state().pending).toEqual([expect.objectContaining({ call: "/root/demo_ab12" })]);
 
     // An untracked child's Kata commands still run as its own teammate.
     const rewrite = f.run(E.childBashPre({ agent_id: "child-a", tool_input: { command: "kata list" } }));
@@ -431,15 +433,15 @@ test("Codex lets a spawn Codex rejected be retried, and refuses an item a starte
     // Codex rejects `Demo_ab12` (not lowercase) after PreToolUse and sends no result hook; its call waits with no child.
     f.spawn("call-a", "Demo_ab12");
     expect(f.spawn("call-b", "demo_ab12").stdout).toBe("");
-    expect(f.state().calls).toEqual([expect.objectContaining({ text: "" }), expect.objectContaining({ ref: "demo#ab12" })]);
+    expect(f.state().pending.map((call: any) => call.texts)).toEqual([[""], expect.any(Array)]);
     f.start("child-b", "/root/demo_ab12");
     expect(f.record("child-b")).toMatchObject({ planRef: "demo#ab12" });
     const again = f.spawn("call-c", "demo_ab12");
     expect(JSON.parse(again.stdout).hookSpecificOutput).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: expect.stringContaining("demo#ab12") });
-    expect(f.state().calls).toEqual([expect.objectContaining({ agentPath: "/root/Demo_ab12" })]);
+    expect(f.state().pending).toEqual([expect.objectContaining({ call: "/root/Demo_ab12" })]);
     // A delegate's own spawn is not tracked.
     f.run(E.spawnPre({ agent_id: "child-b", tool_use_id: "call-d", tool_input: { task_name: "demo_cd34", message: "gAAAAA…" } }));
-    expect(f.state().calls).toEqual([expect.objectContaining({ agentPath: "/root/Demo_ab12" })]);
+    expect(f.state().pending).toEqual([expect.objectContaining({ call: "/root/Demo_ab12" })]);
   } finally { f.close(); }
 });
 
@@ -469,7 +471,7 @@ test("Codex's Stop blocks once on open plan items and not again after a turn wit
     const first = JSON.parse(stop().stdout);
     expect(first).toEqual({ decision: "block", reason: expect.stringContaining("Count the files (demo#ab12)") });
     expect(first.hookSpecificOutput).toBeUndefined();
-    expect(first.reason).toContain("kata close --wontfix");
+    expect(first.reason).toContain("--wontfix");
     expect(first.reason).not.toContain("block the remaining tasks");
     expect(stop().stdout).toBe("");
   } finally { f.close(); }
@@ -540,11 +542,15 @@ test("Codex validates plan inputs and refusal wording", { timeout: 20000 }, () =
     const pre = (plan: unknown) => f.run(E.planPre({ tool_input: { plan } }));
     for (const invalid of [null, [{ step: 1, status: "pending" }], [{ step: "Count the files", status: "done" }]]) expect(pre(invalid).stdout).toBe("");
     const duplicate = JSON.parse(pre([{ step: "same", status: "pending" }, { step: "same", status: "pending" }]).stdout);
-    expect(duplicate.hookSpecificOutput.permissionDecisionReason).toContain('"same" appears more than once');
+    expect(duplicate.hookSpecificOutput.permissionDecisionReason).toContain('"same" is listed more than once');
     const omitted = JSON.parse(pre([{ step: "Count the files", status: "pending" }]).stdout).hookSpecificOutput.permissionDecisionReason;
-    expect(omitted).toContain("kata close --wontfix");
+    expect(omitted).toContain("--wontfix --message");
     expect(omitted).toContain("Rewording a step");
     expect(omitted).not.toContain("init again");
+    // A step that is new and arrives completed has no issue to close: refused before the close rule is asked.
+    const fresh = JSON.parse(pre([{ step: "Count the files", status: "completed" }, { step: "Write the docs", status: "pending" }]).stdout);
+    expect(fresh.hookSpecificOutput.permissionDecisionReason).toContain("add it as pending first");
+    f.run(E.planPost({ tool_input: { plan: [{ step: "Count the files", status: "pending" }, { step: "Write the docs", status: "pending" }] } }));
     const completed = JSON.parse(pre([{ step: "Count the files", status: "completed" }, { step: "Write the docs", status: "pending" }]).stdout);
     expect(completed.hookSpecificOutput.permissionDecision).toBe("deny");
     expect(completed.hookSpecificOutput.permissionDecisionReason).toContain("demo#ab12");
@@ -662,17 +668,17 @@ test("the launcher runs the first Bun that is new enough, so an old Bun on the P
 });
 
 test("the config scanner reads update_plan from the table, dotted, inline and profile forms", async () => {
-  expect(scanUpdatePlan("")).toBe("no");
-  expect(scanUpdatePlan('model = "x"\n[tools]\nweb = true\n')).toBe("no");
-  expect(scanUpdatePlan("[tools.update_plan]\nenabled = false\n")).toBe("no");
-  expect(scanUpdatePlan("[tools.update_plan]\nenabled = true # on\n")).toBe("yes");
-  expect(scanUpdatePlan('[a]\nx = 1\n[b]\ny = "[tools.update_plan]"\n[ tools . "update_plan" ] # plan\nenabled = true\n[c]\nenabled = false\n')).toBe("yes");
-  expect(scanUpdatePlan("tools.update_plan.enabled = true\n")).toBe("yes");
-  expect(scanUpdatePlan("[tools]\nupdate_plan = { enabled = true }\n")).toBe("yes");
+  expect(scanSetting("")).toBe("unset");
+  expect(scanSetting('model = "x"\n[tools]\nweb = true\n')).toBe("unset");
+  expect(scanSetting("[tools.update_plan]\nenabled = false\n")).toBe("false");
+  expect(scanSetting("[tools.update_plan]\nenabled = true # on\n")).toBe("true");
+  expect(scanSetting('[a]\nx = 1\n[b]\ny = "[tools.update_plan]"\n[ tools . "update_plan" ] # plan\nenabled = true\n[c]\nenabled = false\n')).toBe("true");
+  expect(scanSetting("tools.update_plan.enabled = true\n")).toBe("true");
+  expect(scanSetting("[tools]\nupdate_plan = { enabled = true }\n")).toBe("true");
   // `enabled = true` of another table is not update_plan's.
-  expect(scanUpdatePlan("[features]\nenabled = true\n")).toBe("no");
+  expect(scanSetting("[features]\nenabled = true\n")).toBe("unset");
   // A profile may turn it on without the config's own table saying so.
-  expect(scanUpdatePlan("[profiles.work.tools.update_plan]\nenabled = true\n")).toBe("unknown");
+  expect(scanSetting("[profiles.work.tools.update_plan]\nenabled = true\n")).toBe("unknown");
   const dir = mkdtempSync(path.join(os.tmpdir(), "kata-codex-config-"));
   try {
     expect((await updatePlanEnabled({ CODEX_HOME: dir })).enabled).toBe("no");
@@ -707,7 +713,7 @@ test("status prints one row per check with the fix beside each failing one", () 
     const out = f.status();
     expect(out).toContain(`kata-codex ${PLUGIN_VERSION}`);
     expect(out).toMatch(/^bun +\d+\.\d+\.\d+$/m);
-    expect(out).toMatch(/^kata +0\.23\.0 — Kata 0\.24\.0 or later is required: upgrade Kata$/m);
+    expect(out).toMatch(/^kata +0\.23\.0 — below the minimum 0\.24\.0\. Upgrade Kata and retry\.$/m);
     expect(out).toMatch(/^contract hook +none — run kata agent-hook install codex$/m);
     expect(out).toMatch(/^attention hook +none — run kata agent-hook install codex$/m);
     expect(out).toContain(`no — set [tools.update_plan] enabled = true in ${path.join(f.home, "config.toml")} and restart Codex`);
@@ -782,7 +788,7 @@ test("Codex says the core's warning once, in a systemMessage, however many hooks
     expect(said).toContain("Kata refused the latest change to the todo list");
     const stops = [1, 2].map(() => f.run(E.stop({ last_assistant_message: "Done for now." })).stdout);
     for (const stop of stops) expect(warningsOf(stop)).not.toContain("Kata refused");
-    expect(f.state().warnings).toEqual([expect.objectContaining({ delivered: true })]);
+    expect(f.state().owed).toEqual([expect.objectContaining({ delivered: true })]);
   } finally { f.close(); }
 });
 
@@ -802,14 +808,14 @@ test("Codex keeps the lead's warnings for the lead: a delegate's hooks never car
     f.spawn("call-a", "demo_ab12");
     f.start("child-a", "/root/demo_ab12");
     const state = f.state();
-    state.warnings = [{ message: "Lead only warning.", level: "warning", at: Date.now() }];
+    state.owed = [{ message: "Lead only warning.", level: "warning", at: Date.now() }];
     writeFileSync(path.join(f.root, "session", "warn-delegate-lead.json"), JSON.stringify(state));
     for (const event of [E.subStart({ agent_id: "child-a", transcript_path: path.join(f.root, "rollout-child-a.jsonl") }), E.childBashPre({ agent_id: "child-a", tool_input: { command: "kata list" } }), E.subStop({ agent_id: "child-a", last_assistant_message: "Done." })]) {
       expect(warningsOf(f.run(event).stdout)).not.toContain("Lead only warning");
     }
-    expect(f.state().warnings[0].delivered).toBeUndefined();
+    expect(f.state().owed[0].delivered).toBeUndefined();
     expect(warningsOf(f.run(E.prompt({ prompt: "Continue" })).stdout)).toBe("Lead only warning.");
-    expect(f.state().warnings[0].delivered).toBe(true);
+    expect(f.state().owed[0].delivered).toBe(true);
   } finally { f.close(); }
 });
 
@@ -818,7 +824,7 @@ test("status shows the folder's undelivered warnings and a local plan waiting to
   try {
     const file = path.join(f.data, "session", "s.json");
     mkdirSync(path.dirname(file), { recursive: true });
-    const saved = (workspace: string, local: boolean, warnings: unknown[]) => JSON.stringify({ entries: [{ type: "custom", customType: "io.kata.codex.state", data: { version: 1, plan: { workspace, local, tasks: [] } } }], warnings });
+    const saved = (workspace: string, local: boolean, warnings: unknown[]) => JSON.stringify({ entries: [{ type: "custom", customType: "io.kata.codex.state", data: { version: 1, plan: { workspace, local, tasks: [] } } }], owed: warnings });
     writeFileSync(file, saved(path.resolve(import.meta.dir, "../.."), true, [{ message: "Kata is unreachable.", at: 1 }, { message: "Said already.", at: 2, delivered: true }]));
     const out = f.status();
     expect(out).toMatch(/^warnings +1 undelivered: Kata is unreachable\.$/m);
@@ -867,19 +873,6 @@ test("Codex's subagent holds its assignment from SubagentStart and hears it agai
     expect(f.run(E.prompt({ agent_id: "child-a", prompt: "Go on" })).stdout).toBe("");
     expect(contextOf(f.run(E.subStart({ agent_id: "child-a", transcript_path: path.join(f.root, "rollout-child-a.jsonl") })).stdout)).toContain("demo#ab12");
   } finally { f.close(); }
-});
-
-test("a plan the core reports empty clears what the model holds once; one it has not read yet changes nothing", () => {
-  const state: any = { entries: [], plans: [], delegates: [], calls: [] };
-  expect(planChange(state, "lead", "Current plan (refs in parentheses):\nTasks:\n  [ ] A (demo#ab12)")).toContain("demo#ab12");
-  expect(planChange(state, "lead", undefined)).toBe("");
-  expect(planChange(state, "lead", "")).toBe("The current Kata plan has been cleared; earlier plan messages no longer apply.");
-  expect(planChange(state, "lead", "")).toBe("");
-  expect(planChange(state, "child", "")).toBe("");
-  const send = (recipient: string) => { const pending = pendingChange(state, recipient, "rules", "rules"); pending.mark(); return pending.text; };
-  expect(send("lead")).toBe("rules");
-  expect(send("lead")).toBe("");
-  expect(send("child")).toBe("rules");
 });
 
 test("Codex carries the rendered plan after an accepted update_plan, and again after a close made in Kata", { timeout: 40000 }, async () => {
@@ -1064,6 +1057,20 @@ test("every Codex tool hook matches Kata's MCP tools by the shared name rule", (
   expect(hooks.PostToolUse[0].matcher.endsWith(`|${MCP_TOOL_PATTERN}`)).toBe(true);
 });
 
+test("hooks.json's timeouts leave room for the hook's own budgets, and run.sh's Bun-missing fallback guards the tools the hook guards", () => {
+  const dir = path.resolve(import.meta.dir, "../../plugins/codex");
+  const hooks = JSON.parse(readFileSync(path.join(dir, "hooks/hooks.json"), "utf8")).hooks;
+  const timeout = (event: string) => hooks[event][0].hooks[0].timeout * 1000;
+  for (const event of Object.keys(hooks)) expect(hookBudgetMs(event), event).toBeLessThan(timeout(event));
+  const script = readFileSync(path.join(dir, "src/run.sh"), "utf8");
+  const pre = new RegExp(hooks.PreToolUse[0].matcher);
+  const toolCase = /^\s*([A-Za-z_|]+)\)\s*$/m.exec(script.slice(script.indexOf("PreToolUse)") + "PreToolUse)".length))![1]!;
+  expect(toolCase.split("|").sort()).toEqual([...GUARDED_TOOLS].sort());
+  const writes = [...script.matchAll(/\*kata_(\w+)/g)].map(match => match[1]);
+  expect(writes.sort()).toEqual([...MCP_WRITES].sort());
+  for (const tool of [...GUARDED_TOOLS, ...MCP_WRITES.map(verb => `mcp__kata__kata_${verb}`)]) expect(pre.test(tool), tool).toBe(true);
+});
+
 test("a lead's SessionStart removes session files and lock folders older than the keep limit, never a recent one or its own", () => {
   const f = planFixture("prune-lead");
   try {
@@ -1162,14 +1169,14 @@ test("a Stop with work pending ends inside the hook's time budget and keeps what
     f.run(E.subStop({ agent_id: "child-a", last_assistant_message: "Counted." }));
     const state = f.state();
     // A spawn Codex rejected long ago: the Stop drops it, and that must be saved even when the rest does not finish.
-    state.calls = [{ agentPath: "/root/old", text: "", at: Date.now() - 10 * 60_000 }];
+    state.pending = [{ call: "/root/old", texts: [""], at: Date.now() - 10 * 60_000 }];
     writeFileSync(path.join(f.root, "session", "budget-lead.json"), JSON.stringify(state));
     const env = { ...f.env, KATA_CODEX_EXECUTABLE: slowKata(f.root, path.join(f.root, "kata"), 4_000, ["meta", "comment", "close", "claim", "assign", "unassign"]) };
     const started = Date.now();
     const result = hook(f.root, env, { ...E.stop({ last_assistant_message: "Done for now." }), session_id: "budget-lead", cwd: f.root });
     expect(Date.now() - started).toBeLessThan(HOOK_WALL_MS);
     expect(result.status).toBe(0);
-    expect(f.state().calls).toEqual([]);
+    expect(f.state().pending ?? []).toEqual([]);
     expect(f.record("child-a")).toMatchObject({ exited: "ended" });
   } finally { f.close(); }
 });
@@ -1205,15 +1212,15 @@ test("a spawn made just before a Stop still binds its child, and one made long b
   try {
     f.spawn("call-a", "demo_ab12");
     f.run(E.stop({ last_assistant_message: "Done for now." }));
-    expect(f.state().calls).toEqual([expect.objectContaining({ agentPath: "/root/demo_ab12" })]);
+    expect(f.state().pending).toEqual([expect.objectContaining({ call: "/root/demo_ab12" })]);
     f.start("child-a", "/root/demo_ab12");
     expect(f.record("child-a")).toMatchObject({ planRef: "demo#ab12" });
     f.spawn("call-b", "demo_cd34");
     const state = f.state();
-    state.calls[0].at = Date.now() - 5 * 60_000;
+    state.pending[0].at = Date.now() - 5 * 60_000;
     writeFileSync(path.join(f.root, "session", "calls-lead.json"), JSON.stringify(state));
     f.run(E.stop({ last_assistant_message: "Done again." }));
-    expect(f.state().calls).toEqual([]);
+    expect(f.state().pending ?? []).toEqual([]);
   } finally { f.close(); }
 });
 
@@ -1242,54 +1249,6 @@ test("a hook waits for the session lock as long as its budget allows, and says w
     expect(skipped.status).toBe(0);
     expect(skipped.stderr.trim().split("\n")).toEqual([expect.stringMatching(/^kata-codex: skipped the PostToolUse hook for Bash: another hook kept the session state locked/)]);
   } finally { f.close(); }
-});
-
-test("a lock whose owner is gone, or that is older than any hook runs, is reaped; a young live one is not", async () => {
-  const f = planFixture("reap-lead");
-  try {
-    const data = process.env.PLUGIN_DATA;
-    process.env.PLUGIN_DATA = f.root;
-    const file = fileOf("reap-lead");
-    try {
-      // The owner's process id is long gone.
-      holdLock(file, 0, "2147483646:" + Date.now() + ":dead");
-      expect(await acquire("reap-lead", 1_000)).toBeTruthy();
-      await releaseFile("reap-lead", readFileSync(path.join(lockOf("reap-lead"), "owner"), "utf8"));
-      expect(existsSync(lockOf("reap-lead"))).toBe(false);
-      // A live process id that was reused: only the lock's age says it is stale.
-      holdLock(file, 0, `${process.pid}:${Date.now() - 60_000}:reused`);
-      expect(await acquire("reap-lead", 1_000)).toBeTruthy();
-      rmSync(lockOf("reap-lead"), { recursive: true, force: true });
-      // A young lock of a live process keeps its place.
-      holdLock(file, 0);
-      await expect(acquire("reap-lead", 200)).rejects.toThrow("Timed out acquiring Codex state lock");
-      expect(readFileSync(path.join(lockOf("reap-lead"), "owner"), "utf8")).toContain(`${process.pid}:`);
-    } finally { if (data === undefined) delete process.env.PLUGIN_DATA; else process.env.PLUGIN_DATA = data; }
-  } finally { f.close(); }
-});
-
-test("a lock is never visible without its owner, and holders under contention never overlap", async () => {
-  const f = planFixture("atomic-lead");
-  const data = process.env.PLUGIN_DATA;
-  process.env.PLUGIN_DATA = f.root;
-  try {
-    const counter = path.join(f.root, "counter");
-    writeFileSync(counter, "0");
-    let ownerless = 0, running = true;
-    const watch = (async () => { while (running) { const lock = lockOf("atomic-lead"); if (existsSync(lock) && !existsSync(path.join(lock, "owner"))) ownerless++; await new Promise(resolve => setTimeout(resolve, 0)); } })();
-    await Promise.all(Array.from({ length: 12 }, async () => {
-      const token = await acquire("atomic-lead", 20_000);
-      const seen = Number(readFileSync(counter, "utf8"));
-      await new Promise(resolve => setTimeout(resolve, 5));
-      writeFileSync(counter, String(seen + 1));
-      await releaseFile("atomic-lead", token);
-    }));
-    running = false;
-    await watch;
-    expect(Number(readFileSync(counter, "utf8"))).toBe(12);
-    expect(ownerless).toBe(0);
-    expect(readdirSync(path.join(f.root, "session")).filter(name => /lock|\.new$|reaped|released/.test(name))).toEqual([]);
-  } finally { if (data === undefined) delete process.env.PLUGIN_DATA; else process.env.PLUGIN_DATA = data; f.close(); }
 });
 
 test.skipIf(process.getuid?.() === 0)("a lock that cannot be made for a real reason fails at once with that reason, not as a timeout", { timeout: 30000 }, () => {
@@ -1394,10 +1353,10 @@ test("a spawn made while Kata cannot give the plan makes no item of its own", { 
   const f = planFixture("blind-lead");
   try {
     f.spawn("call-0", "reader_zero");
-    expect(f.state().calls).toEqual([expect.objectContaining({ agentPath: "/root/reader_zero", text: "Kata task: reader_zero" })]);
+    expect(f.state().pending).toEqual([expect.objectContaining({ call: "/root/reader_zero", texts: ["Kata task: reader_zero"] })]);
     writeFileSync(path.join(f.root, "fail-show"), "");
     expect(f.spawn("call-b", "reader_blind").status).toBe(0);
-    expect(f.state().calls.find((call: any) => call.agentPath === "/root/reader_blind")).toMatchObject({ text: "" });
+    expect(f.state().pending.find((call: any) => call.call === "/root/reader_blind")).toMatchObject({ texts: [""] });
   } finally { f.close(); }
 });
 
@@ -1589,21 +1548,6 @@ test("a lead's claim whose Kata is slow still lets the hook process end inside t
   } finally { f.close(); }
 });
 
-test("a reaper that moved away a lock it had not judged puts it back", async () => {
-  const dir = mkdtempSync(path.join(os.tmpdir(), "kata-codex-evict-"));
-  try {
-    const lock = path.join(dir, "s.json.lock");
-    mkdirSync(lock);
-    writeFileSync(path.join(lock, "owner"), `${process.pid}:${Date.now()}:live`);
-    await evict(lock, "999:1:stale-judged-earlier");
-    expect(readFileSync(path.join(lock, "owner"), "utf8")).toContain(":live");
-    expect(readdirSync(dir)).toEqual(["s.json.lock"]);
-    // The lock it did judge is removed.
-    await evict(lock, readFileSync(path.join(lock, "owner"), "utf8"));
-    expect(readdirSync(dir)).toEqual([]);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
 test("the nearest config layer that sets update_plan wins over outer layers and the user's, in a trusted project", async () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "kata-codex-precedence-"));
   try {
@@ -1757,23 +1701,6 @@ test("an answer larger than a pipe buffer arrives whole", { timeout: 40000 }, ()
   } finally { f.close(); }
 });
 
-test("a state write is dropped once another hook holds the lock, and lands while this hook still does", async () => {
-  const f = planFixture("token-lead");
-  const data = process.env.PLUGIN_DATA;
-  process.env.PLUGIN_DATA = f.root;
-  try {
-    const state = (marker: string) => ({ entries: [], plans: [], delegates: [], calls: [], told: { lead: { rules: marker } } });
-    const token = await acquire("token-lead", 1_000);
-    await saveState("token-lead", state("mine") as any, token);
-    expect(JSON.parse(readFileSync(fileOf("token-lead"), "utf8")).told.lead.rules).toBe("mine");
-    // Another hook took the lock (this one's was reaped): this hook's later write must not land.
-    writeFileSync(path.join(lockOf("token-lead"), "owner"), `${process.pid}:${Date.now()}:another`);
-    await saveState("token-lead", state("stale") as any, token);
-    expect(JSON.parse(readFileSync(fileOf("token-lead"), "utf8")).told.lead.rules).toBe("mine");
-    expect(readdirSync(path.join(f.root, "session")).filter(name => name.endsWith(".tmp"))).toEqual([]);
-  } finally { if (data === undefined) delete process.env.PLUGIN_DATA; else process.env.PLUGIN_DATA = data; f.close(); }
-});
-
 test("input that is not JSON still refuses a guarded tool it can name, and does nothing for the rest", { timeout: 30000 }, () => {
   const f = planFixture("garbled-lead");
   try {
@@ -1805,21 +1732,6 @@ test("the lead is told what it is owed once, in its next prompt, and in a blocki
   expect(stop.decision).toBe("block");
   expect(stop.reason).toContain('added plan item "reader_stop"');
   expect(contextOf(f.run(E.prompt({ prompt: "Once more" })).stdout)).not.toContain("added plan item");
-});
-
-test("what a prompt would send stays due until its mark is applied, and an empty plan clears once", () => {
-  const state: any = { entries: [], plans: [], delegates: [], calls: [] };
-  const rules = pendingChange(state, "lead", "rules", "the rules"), plan = pendingPlan(state, "lead", "Current plan\n[ ] A (demo#ab12)");
-  expect([rules.text, plan.text]).toEqual(["the rules", "Current plan\n[ ] A (demo#ab12)"]);
-  // A hook cut off before it marked: a second look finds all of it still due.
-  expect(pendingChange(state, "lead", "rules", "the rules").text).toBe("the rules");
-  expect(pendingPlan(state, "lead", "Current plan\n[ ] A (demo#ab12)").text).toContain("demo#ab12");
-  rules.mark();
-  plan.mark();
-  expect(pendingChange(state, "lead", "rules", "the rules").text).toBe("");
-  expect(pendingPlan(state, "lead", "Current plan\n[ ] A (demo#ab12)").text).toBe("");
-  // A known empty plan clears what the model holds, once.
-  expect(pendingPlan(state, "lead", "").text).toContain("has been cleared");
 });
 
 test("a reset SessionStart that is cut off still leaves the rules and plan due for the next prompt", { timeout: 90000 }, () => {

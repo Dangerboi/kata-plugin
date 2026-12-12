@@ -4,9 +4,43 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+#### Settings
+
+- The `todoTool` and `subagentTool` options are gone: the plugin's wording and its parsing of the list name dsh's `todo_write` and `subagent`, so another name never worked. A profile that sets either now gets the unknown-key warning at start.
+
+#### Contract
+
+- The plan rules and the refusals spell the close-as-wontfix command one way (`kata close <ref> --wontfix --message '…'`), and the rules say there is no blocked status, as the other hosts' do.
+
+#### Plans
+
+- A list that starts an item another session holds is refused with the task's holder, before anything is written to Kata, as on the other hosts.
+
+#### Delegates
+
+- A subagent's shell command that assigns `KATA_AUTHOR`, `KATA_TEAMMATE` or `KATA_INBOX_USER` is refused even when it runs no Kata command, as in the other hosts.
+
+#### Status
+
+- The line dsh shows at start when Kata cannot be run, is too old or does not answer is the wording the other hosts use, naming the `executable` option and `KATA_DSH_EXECUTABLE` and the fix.
+
 ### Fixed
 
+#### Plans
+
+- Each turn of yours starts the stop-reminder count again. It was never reset, so after three reminders a session was never reminded again; a reminder still waits for the lead to make progress since the last one.
+
+#### Delegates
+
+- An issue a subagent of any host holds counts as held, so a plan task or ticket another host's subagent works is no longer offered to a delegate or closed over its head.
+
 - A session's attention end on an issue with more than 1 MiB of comments (long delegate reports) now runs: the ownership check before it could not read the issue.
+
+#### Inbox and attention
+
+- After a compaction, the requests the live inbox delivered before it are carried again in the inbox section, as on the other hosts; they stayed marked as told.
 
 ## [0.2.0] - 2026-12-11
 

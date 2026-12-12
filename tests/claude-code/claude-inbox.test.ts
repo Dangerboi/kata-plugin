@@ -460,7 +460,9 @@ test("a hand-back after the host's session-inbox switch is turned off does not g
 	const derivedAddress = addressIn((await h.todo({ op: "init", items: ["Implement parser module"] })).result as string)!;
 	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-back");
 	const { ref } = assignmentOf(/<kata_binding>\n([\s\S]*?)\n<\/kata_binding>/.exec(spawned.prompt)![1]);
-	runtime()!.settings.sessionInbox = false;
+	// The session-inbox switch turned off after the session started.
+	const settings = runtime()!.settings, on = settings.on;
+	settings.on = name => name === "sessionInbox" ? false : on(name);
 	await h.agentCall("agent-back", "Read");
 	await h.agentTurn("agent-back", "Stopped without closing.");
 	const slots = Object.keys((await kata(["show", ref, "--json"])).issue.metadata).flatMap(key => slotAddress(key) ?? []);

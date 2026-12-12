@@ -71,7 +71,7 @@ test("a delegate's idle rollback does not undo a person's deliberate unassign, a
   expect(view.issue.metadata["work.attention_msg"]).toBe("hand-written note");
   expect(a.core.session.owes()).toBe(false);
   const again = await a.core.todo.apply(a.ctx, "start", { task: "Build the zeta widget" }, NO_JOB);
-  expect(again.isError, again.content[0].text).toBeUndefined();
+  expect(again.failed, again.text).toBeUndefined();
 });
 
 test("a rollback retried after a person assigned the issue to someone else leaves that claim", async () => {
@@ -200,19 +200,6 @@ test("a rollback whose owner changed after it read the issue is refused by Kata:
   expect(view.owner).toBe("later-actor");
   expectNoDelegateKeys(view.metadata);
   expect(a.core.session.owes()).toBe(false);
-});
-
-test("a rollback from a restore point saved before attention_msg was captured leaves the message alone", async () => {
-  const a = lead(); const parent = await a.plan(["Build the sampi widget", "Lead step"]);
-  const ref = await refOf(parent, "Build the sampi widget");
-  await a.delegates.apply(a.started("sampi", "Build the sampi widget"), NO_JOB);
-  await kata(["meta", "set", ref, "work.attention_msg", "a person's note", "--json"]);
-  const cut = withSnapshot(a.entries, record => { record.state = "started"; delete record.ref; delete record.restore.meta["work.attention_msg"]; });
-  const b = await resume(a, { entries: cut });
-  await b.view();
-  const view = await show(ref);
-  expect(view.issue.metadata["work.attention_msg"]).toBe("a person's note");
-  expect(view.issue.metadata["omp.subagent_id"]).toBeUndefined();
 });
 
 async function leadClaim(a: ReturnType<typeof lead>, title: string) {
@@ -350,19 +337,6 @@ test("a rollback after the lead's deadline passed during the run re-times the cl
   expect(left).toBeGreaterThan(30_000);
   expect(left).toBeLessThanOrEqual(65_000);
   expect(expires - Date.parse(view.issue.assignment_expires_on)).toBeGreaterThan(3_600_000);
-});
-
-test("a rollback from a restore point saved without the claim deadline leaves the claim untimed", async () => {
-  const a = lead(); const { ref } = await leadClaim(a, "Build the heta widget");
-  await a.delegates.apply(a.started("heta", "Build the heta widget"), NO_JOB);
-  expect(savedDelegates(a.entries)[0].restore.expires).toBeTruthy();
-  const cut = withSnapshot(a.entries, record => { record.state = "started"; delete record.ref; delete record.restore.expires; });
-  const b = await resume(a, { entries: cut });
-  await b.view();
-  const view = await show(ref);
-  expect(view.issue.owner).toBe("lead-actor");
-  expect(view.issue.assignment_expires_on).toBeFalsy();
-  expect(view.issue.metadata["omp.subagent_id"]).toBeUndefined();
 });
 
 test("a renewal that lands while the assignment drops the claim's TTL becomes the deadline an idle delegate's rollback gives back", async () => {

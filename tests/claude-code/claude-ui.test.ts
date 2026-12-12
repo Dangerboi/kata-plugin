@@ -3,7 +3,7 @@ import { mkdtempSync } from "node:fs";
 import path from "node:path";
 import { LIMITS } from "../../core/limits";
 import { webUrl } from "../../core/model";
-import { STATUS_POINTER } from "../../core/session-status";
+import { KATA_SUBCOMMANDS, STATUS_POINTER, USAGE } from "../../core/session-status";
 import { daemonUnavailable } from "../support/kata-errors";
 import { claudeKata, pausedClock, PROJECT, type ClaudeHost } from "./claude-fixture";
 import { assignmentOf, EVIDENCE, eventually, finishes, holdKata, MESSAGE, until } from "../support/kata-fixture";
@@ -331,14 +331,14 @@ test("/kata is registered beside /todo and answers for the person only", async (
 	const h = host();
 	const ui = engineUi(h);
 	await h.start();
-	expect(ui.commands.find(c => c.name === "kata")).toMatchObject({ argumentHint: "[status|inbox]" });
+	expect(ui.commands.find(c => c.name === "kata")).toMatchObject({ argumentHint: `[${KATA_SUBCOMMANDS.join("|")}]` });
 	const run = (args: string) => h.fire("command.run", { command: "kata", args, origin: { kind: "composer" } });
 	const status = await run("");
 	expect(status).toMatchObject({ isTextDisplayOnly: true });
 	expect(status.text).toMatch(/^workspace  /);
 	expect(status.text).toContain("contract   none — run kata agent-hook install claude");
 	expect(status.text).toMatch(/\nversions   plugin \d+\.\d+\.\d+ · kata \d+\.\d+\.\d+(?:-\S+)? · claude 2\.1\.334\nNext: Run kata agent-hook install claude\.$/);
-	expect(await run("refresh")).toEqual({ text: "Usage: /kata [status|inbox]", isTextDisplayOnly: true });
+	expect(await run("nope")).toEqual({ text: USAGE, isTextDisplayOnly: true });
 });
 
 test("/kata status warns about a switch it cannot read and says what it treated it as", async () => {
@@ -415,7 +415,7 @@ test("an unknown /kata subcommand answers with the usage before any session work
 	const h = host();
 	engineUi(h);
 	const reply = await h.fire("command.run", { command: "kata", args: "explode", origin: { kind: "composer" } });
-	expect(reply).toEqual({ text: "Usage: /kata [status|inbox]", isTextDisplayOnly: true });
+	expect(reply).toEqual({ text: USAGE, isTextDisplayOnly: true });
 	expect(h.calls).toEqual([]);
 });
 

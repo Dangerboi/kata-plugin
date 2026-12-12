@@ -2,13 +2,51 @@
 
 ## [Unreleased]
 
+### Added
+
+#### Settings
+
+- A key of `plugins.entries.kata.settings` the sidecar does not read shows as a warning in `/kata status` (`X is not an option; did you mean Y?`), where it was ignored without a word.
+
 ### Changed
 
 - The plugin data folder no longer keeps every session: an ended session's file and routes are deleted once nothing has written them for 7 days, any session's after 30. A subagent's start appends its route to `routes.jsonl` instead of rewriting `routes.json`.
 
+#### Settings
+
+- A bare `kata` in the `terminal` commands is no longer rewritten to the configured executable, as in the other hosts: the setting names the Kata the plugin itself runs.
+
+#### Plans
+
+- A plan that becomes empty sends the lead one line saying so, once; before, the lead kept the last plan it was shown.
+
+- `completed` on the last open item that names a ticket is accepted while the ticket is open, as on oh-my-pi: the ticket stays open until the agent closes it once its work is reviewed and merged. It was refused until the ticket was closed.
+
+#### Display
+
+- A warning the core raises for the user is told to the lead once, and at most ten are kept, so one raised again at every event is no longer repeated; before, every one was queued.
+
+#### Development
+
+- A session file that cannot be parsed is moved aside (`<id>.json.corrupt-<time>`, removed after 30 days) and the session starts again; before, the sidecar logged it and overwrote the file. The first prompt after an update sends the contract, rules and plan once more: the record of what the model holds changed shape.
+
 ### Fixed
 
+#### Plans
+
+- Each prompt starts the stop-reminder count again. It was never reset, so after three reminders a session was never reminded again; a reminder still waits for the session to do some work since the last one.
+- A prompt or a todo_list result is dropped as late by the wait the shim sends with the request, where the sidecar assumed 9 seconds against the shim's 10.
+- A close the plugin itself runs (a dropped item's `wontfix`, a hand-back close) records the Hermes session, as a close the model makes does.
+
+#### Delegates
+
+- An issue a subagent of any host holds counts as held, so a plan task or ticket another host's subagent works is no longer offered to a delegate or closed over its head.
+
 - A session's attention end on an issue with more than 1 MiB of comments (long delegate reports) now runs: the ownership check before it could not read the issue.
+
+#### Inbox and attention
+
+- The lead's own `kata inbox` in a `terminal` command reads the inbox address its session derived, as in the other hosts.
 
 ## [0.1.0] - 2026-12-11
 

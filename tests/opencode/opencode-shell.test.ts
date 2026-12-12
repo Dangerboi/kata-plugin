@@ -137,7 +137,7 @@ test("an option that spells refGuard on does not beat a variable that turns it o
 			const { host, id } = await startLead({ refGuard: option });
 			await host.callTool(id, "todowrite", todos(["Guarded plan item", "in_progress"]));
 			const ref = qref(await parentOf(id));
-			const result = await host.callTool(id, "write", { path: `${cwd}/notes.ts`, content: `// ${ref}` }, { execute: () => "ok" });
+			const result = await host.callTool(id, "write", { filePath: `${cwd}/notes.ts`, content: `// ${ref}` }, { execute: () => "ok" });
 			expect(result.status === "completed", `${option} over ${variable}`).toBe(!guarded);
 		} finally {
 			delete process.env.KATA_REF_GUARD;
@@ -157,7 +157,7 @@ test("the refGuard setting reads false and no as off, as a variable and as a str
 			const { host, id } = await startLead(option === undefined ? {} : { refGuard: option });
 			await host.callTool(id, "todowrite", todos(["Spelled plan item", "in_progress"]));
 			const ref = qref(await parentOf(id));
-			const result = await host.callTool(id, "write", { path: `${cwd}/notes.ts`, content: `// ${ref}` }, { execute: () => "ok" });
+			const result = await host.callTool(id, "write", { filePath: `${cwd}/notes.ts`, content: `// ${ref}` }, { execute: () => "ok" });
 			expect(result.status === "completed", `${String(option)} / ${variable}`).toBe(!guarded);
 		} finally {
 			delete process.env.KATA_REF_GUARD;
@@ -221,7 +221,7 @@ test("the refGuard option accepts a JSON boolean false", async () => {
 	const { host, id } = await startLead({ refGuard: false });
 	await host.callTool(id, "todowrite", todos(["Guarded plan item", "in_progress"]));
 	const ref = qref(await parentOf(id));
-	const result = await host.callTool(id, "write", { path: `${cwd}/notes.ts`, content: `// ${ref}` }, { execute: () => "ok" });
+	const result = await host.callTool(id, "write", { filePath: `${cwd}/notes.ts`, content: `// ${ref}` }, { execute: () => "ok" });
 	expect(result.status, result.text).toBe("completed");
 });
 
@@ -233,8 +233,8 @@ test("a write, patch or commit that names a ref of the plan is refused until the
 		const ref = qref(await parentOf(id));
 		const file = `${cwd}/notes.ts`;
 		const attempts = [
-			call(host, id, "write", { path: file, content: `// tracked as ${ref}` }),
-			call(host, id, "edit", { path: file, oldString: "x", newString: `// ${ref}` }),
+			call(host, id, "write", { filePath: file, content: `// tracked as ${ref}` }),
+			call(host, id, "edit", { filePath: file, oldString: "x", newString: `// ${ref}` }),
 			call(host, id, "patch", { patchText: `*** Begin Patch\n*** Update File: ${file}\n+// ${ref}\n*** End Patch` }),
 			call(host, id, "shell", { command: `git commit -m "fix ${ref}"` }),
 		];
@@ -246,7 +246,7 @@ test("a write, patch or commit that names a ref of the plan is refused until the
 			expect(result.text).toContain("where Kata refs do not resolve");
 			expect(result.text).not.toContain("KATA_REF_GUARD");
 		}
-		for (const [tool, input] of [["write", { path: file, content: "// README.md#tasks" }], ["write", { path: "/tmp/outside-notes.ts", content: ref }], ["shell", { command: `kata comment ${ref} -m "note ${ref}"` }]] as const) {
+		for (const [tool, input] of [["write", { filePath: file, content: "// README.md#tasks" }], ["write", { filePath: "/tmp/outside-notes.ts", content: ref }], ["shell", { command: `kata comment ${ref} -m "note ${ref}"` }]] as const) {
 			const result = await call(host, id, tool, { ...input });
 			expect(result.status, result.text).toBe("completed");
 		}

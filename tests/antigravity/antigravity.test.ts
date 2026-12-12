@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, ut
 import * as fsp from "node:fs/promises";
 import path from "node:path";
 import { applyEdit, childConversation, exitCode, handle, HOOK_LIMITS, parseTask, type HookEvent } from "../../plugins/antigravity/src/hook";
-import { todoRules, WORDING } from "../../plugins/antigravity/src/agy-wording";
+import { WORDING } from "../../plugins/antigravity/src/host-wording";
 import { EVIDENCE, MESSAGE, realKata } from "../support/kata-fixture";
 import { LIMITS } from "../../plugins/antigravity/core/limits";
 
@@ -91,7 +91,7 @@ test("new completed items must be tracked before they are ticked", async () => {
   await c.event("SessionStart");
   const denied = await writeTask(c, "- [x] Ship\n").pre() as any;
   expect(denied.decision).toBe("deny");
-  expect(denied.reason).toContain("[ ]");
+  expect(denied.reason).toContain("add it as pending first");
   expect(denied.reason).toContain("kata close");
   expect(await sessionParents("antigravity", c.id)).toEqual([]);
 });
@@ -133,9 +133,8 @@ test("invoke_subagent's result text gives the child's conversation id; anything 
 const TODO_OPS = /\btodo (?:done|drop|rm|append|init|start)\b|\/todo\b|\bblock (?:with|the|them)\b|drop with a reason|call init again/i;
 
 test("the plan rules and the advice of core's messages name only what a task.md file can do", () => {
-  expect(todoRules()).not.toMatch(TODO_OPS);
-  expect(todoRules()).toContain("close the ticket with evidence before marking its last item [x]");
-  for (const [name, text] of Object.entries(WORDING.advice ?? {})) expect(text, name).not.toMatch(TODO_OPS);
+  expect(WORDING.todoRules(true)).not.toMatch(TODO_OPS);
+  for (const [name, text] of Object.entries(WORDING.advice)) expect(text, name).not.toMatch(TODO_OPS);
 });
 
 test("only the lead is given the plan rules: a subagent's task.md is not mirrored", async () => {
@@ -188,7 +187,7 @@ test("a state lock left by a dead hook, or with a torn owner once it is old, is 
     const lock = path.join(data, `${c.id}.json.lock`);
     mkdirSync(lock);
     writeFileSync(path.join(lock, "owner"), owner);
-    const old = new Date(Date.now() - 5_000);
+    const old = new Date(Date.now() - 40_000);
     utimesSync(lock, old, old);
     expect(await c.tool("run_command", { CommandLine: "echo hi", WaitMsBeforeAsync: 5000, toolSummary: "echo" }).pre()).toEqual({ decision: "ask" });
     expect(existsSync(lock)).toBe(false);
@@ -260,7 +259,7 @@ test("several edits in one edit_file call are read as agy sends them", async () 
   expect(refused.reason).not.toContain("\"Two\"");
 });
 
-test("the last item of an open reused ticket needs an evidence-backed close", async () => {
+test("the last item of an open reused ticket may be ticked: the ticket stays open", async () => {
   const ticket = (await kata(["create", "Reused ticket", "--force-new", "--json"])).issue;
   const ref = refOf(ticket), c = conversation();
   await c.event("SessionStart");
@@ -269,10 +268,6 @@ test("the last item of an open reused ticket needs an evidence-backed close", as
   const titles = (await kata(["list", "--status", "all", "--json"])).issues.map((issue: any) => issue.title);
   expect(titles.filter((title: string) => /fix it|Reused ticket/.test(title))).toEqual(["Reused ticket"]);
   const edit = { Target: "- [ ]", Replacement: "- [x]" };
-  const refused = await editTask(c, edit).pre() as any;
-  expect(refused.decision).toBe("deny");
-  expect(refused.reason).toContain(`kata close ${ref}`);
-  await close(ref);
   expect(await editTask(c, edit).pre()).toEqual({ decision: "ask" });
 });
 
@@ -424,7 +419,7 @@ test("a child event waits for the lead's pending spawn to bind its exact id", as
   const child = conversation(lead.id);
   const spawn = lead.tool("invoke_subagent", { Prompt: 'Plan item "Count files": run ls', Role: "File Counter", TypeName: "self" });
   expect(await spawn.pre()).toEqual({ decision: "ask" });
-  const pendingId = Object.keys(savedOf(lead.id).spawns)[0];
+  const pendingId = savedOf(lead.id).pending?.[0]?.call;
   expect(pendingId).toBeDefined();
   let observed!: () => void, returned = false, reads = 0;
   const checked = new Promise<void>(resolve => { observed = resolve; });
@@ -439,7 +434,7 @@ test("a child event waits for the lead's pending spawn to bind its exact id", as
     try {
       await Promise.race([checked, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Child did not check the pending spawn')), 2000); })]);
     } finally { if (timer) clearTimeout(timer); }
-    expect(savedOf(lead.id).spawns[pendingId]).toBeDefined();
+    expect(savedOf(lead.id).pending.map((call: any) => call.call)).toContain(pendingId);
     expect(returned).toBe(false);
   } finally {
     clock.mockRestore();
@@ -591,11 +586,11 @@ test("a spawn agy never ran stops reserving its item at the lead's next turn or 
   const first = lead.tool("invoke_subagent", { Prompt: 'Run "Alpha"', Role: "First", TypeName: "self" });
   expect(await first.pre()).toEqual({ decision: "ask" });
   await lead.event("PreInvocation", { initialNumSteps: 1, invocationNum: 1 });
-  expect(savedOf(lead.id).spawns).toEqual({});
+  expect(savedOf(lead.id).pending).toBeUndefined();
   const retry = lead.tool("invoke_subagent", { Prompt: 'Run "Alpha"', Role: "Second", TypeName: "self" });
   expect(await retry.pre()).toEqual({ decision: "ask" });
   await lead.event("Stop", stop());
-  expect(savedOf(lead.id).spawns).toEqual({});
+  expect(savedOf(lead.id).pending).toBeUndefined();
 });
 
 test("an older pending spawn still refuses a second subagent for the same item", async () => {
@@ -607,7 +602,7 @@ test("an older pending spawn still refuses a second subagent for the same item",
   const first = lead.tool("invoke_subagent", { Prompt: 'Run "Alpha"', Role: "First", TypeName: "self" });
   expect(await first.pre()).toEqual({ decision: "ask" });
   const state = savedOf(lead.id);
-  for (const spawn of Object.values(state.spawns) as { at: number }[]) spawn.at = Date.now() - 4_000;
+  for (const call of state.pending as { at: number }[]) call.at = Date.now() - 4_000;
   writeFileSync(path.join(data, `${lead.id}.json`), JSON.stringify(state));
   const second = lead.tool("invoke_subagent", { Prompt: 'Run "Alpha"', Role: "Second", TypeName: "self" });
   const refused = await second.pre() as { decision: string; reason: string };
@@ -648,25 +643,6 @@ async function withKata<T>(file: string, run: () => Promise<T>): Promise<T> {
   process.env.KATA_EXECUTABLE = file;
   try { return await run(); } finally { delete process.env.KATA_EXECUTABLE; }
 }
-
-test("a Kata that is too slow to check a ticket item is no refusal: the tick is answered ask", async () => {
-  const ticket = (await kata(["create", "Slow ticket", "--force-new", "--json"])).issue;
-  const ref = refOf(ticket), c = conversation();
-  await c.event("SessionStart");
-  const content = `- [ ] ${ref}: fix it\n`;
-  await written(c, writeTask(c, content), content, "Created file.");
-  const edit = { Target: "- [ ]", Replacement: "- [x]" };
-  const limits = LIMITS as { antigravityShowMs: number }, previous = limits.antigravityShowMs;
-  limits.antigravityShowMs = 300;
-  try {
-    const started = Date.now();
-    const answer = await withKata(wrapKata("slow-show.sh", "show", "sleep 1"), () => editTask(c, edit).pre());
-    expect(answer).toEqual({ decision: "ask" });
-    expect(Date.now() - started).toBeLessThan(15_000);
-  } finally { limits.antigravityShowMs = previous; }
-  // With Kata answering, the same tick is refused.
-  expect(((await editTask(c, edit).pre()) as any).decision).toBe("deny");
-});
 
 const hookStatus = (contract: boolean) => `printf '{"harnesses":[{"harness":"antigravity","configured":{"contract":${contract}}}]}'\nexit 0`;
 const MISSING = "Kata's contract hook for Antigravity is missing: none — run kata agent-hook install antigravity.";
@@ -823,16 +799,15 @@ test("the budget's own timer answers a PreToolUse ask, never {}, when nothing el
   const content = `- [ ] ${ref}: fix it\n`;
   await written(c, writeTask(c, content), content, "Created file.");
   const hold = path.join(scratch, "budget-show.release");
-  const limits = LIMITS as { antigravityShowMs: number }, shown = limits.antigravityShowMs, budget = HOOK_LIMITS.budgetMs;
-  // The show's own bound is above the budget, so only the budget can end the wait.
-  limits.antigravityShowMs = 60_000;
+  const budget = HOOK_LIMITS.budgetMs;
+  // The core's own wait for Kata is above the budget, so only the budget can end it.
   HOOK_LIMITS.budgetMs = 2_500;
   try {
     const started = Date.now();
     const answer = await withKata(wrapKata("budget-show.sh", "show", hangUntil(hold)), () => editTask(c, { Target: "- [ ]", Replacement: "- [x]" }).pre());
     expect(answer).toEqual({ decision: "ask" });
     expect(Date.now() - started).toBeLessThan(6_000);
-  } finally { limits.antigravityShowMs = shown; HOOK_LIMITS.budgetMs = budget; endHung(hold); }
+  } finally { HOOK_LIMITS.budgetMs = budget; endHung(hold); }
   await endHungWork(hold, path.join(data, `${c.id}.json.lock`));
 }, 40_000);
 
@@ -851,13 +826,13 @@ test("an event the budget answered for saves nothing; one that answered for itse
     expect(await lockCycle(lock)).toBe(true);
   } finally { HOOK_LIMITS.budgetMs = budget; }
   const after = savedOf(c.id);
-  expect(after.told).toEqual({});
+  expect(after.ledger?.told ?? {}).toEqual({});
   expect(after.seen).toBe(before.seen);
   expect(after.entries).toEqual(before.entries);
-  expect(after.reminders).toBe(before.reminders);
+  expect(after.ledger).toEqual(before.ledger);
   // Answered by the work: the step is given and recorded.
   expect(injected(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 1 }))).toContain("Count files");
-  expect(Object.keys(savedOf(c.id).told).length).toBeGreaterThan(0);
+  expect(Object.keys(savedOf(c.id).ledger?.told ?? {}).length).toBeGreaterThan(0);
 });
 
 test("a lock that cannot be removed after the work answered does not turn its answer into a failure", async () => {
@@ -871,7 +846,7 @@ test("a lock that cannot be removed after the work answered does not turn its an
   try { answer = await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 }); }
   finally { remove.mockRestore(); errors.mockRestore(); rmSync(path.join(data, `${c.id}.json.lock`), { recursive: true, force: true }); }
   expect(injected(answer)).toContain("Count files");
-  expect(Object.keys(savedOf(c.id).told).length).toBeGreaterThan(0);
+  expect(Object.keys(savedOf(c.id).ledger?.told ?? {}).length).toBeGreaterThan(0);
 });
 
 test("a queued core job that hangs past the budget is cut off before the answer, and the next event is not held by it", async () => {
@@ -917,12 +892,19 @@ test("Stop reminds the lead of open tasks a few times, and not while subagents s
     const content = "- [ ] Count files\n";
     await written(c, writeTask(c, content), content, "Created file.");
     expect(await c.event("Stop", stop(false))).toEqual({});
-    const answers = [];
-    for (let i = 0; i < 5; i++) answers.push(await c.event("Stop", stop()));
+    const first = await c.event("Stop", stop()) as any;
+    expect(first.decision).toBe("continue");
+    expect(first.reason).toContain("Count files");
+    // A reminder waits for work done since the last one: a turn of text alone gets none.
+    expect(await c.event("Stop", stop())).toEqual({});
+    const answers = [first];
+    for (let i = 0; i < 4; i++) {
+      await c.tool("run_command", { CommandLine: "echo progress" }).post("Command exited with code 0.");
+      answers.push(await c.event("Stop", stop()));
+    }
     const reminders = answers.filter((answer: any) => answer.decision === "continue");
     expect(reminders).toHaveLength(LIMITS.maxReminders);
     expect(answers.slice(LIMITS.maxReminders)).toEqual([{}, {}]);
-    expect((reminders[0] as any).reason).toContain("Count files");
     expect((reminders[1] as any).reason).toContain("reminder 2/3");
     expect((reminders[2] as any).reason).toContain("reminder 3/3");
   } finally { limits.boundMs = previousBound; }

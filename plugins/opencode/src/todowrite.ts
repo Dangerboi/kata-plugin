@@ -3,7 +3,8 @@ import { diffTodoList, LIST_STATUSES, listOf, planTail, type ListItem, type List
 import { RULES } from "../core/wording";
 import { PROOF_MIN } from "../core/model";
 import type { PlanItem } from "../core/plan-copies";
-import type { Planner, TodoResult } from "./lead";
+import type { TodoResult } from "../core/core-api";
+import type { Planner } from "../core/plan-lead";
 import type { Seam } from "./seam";
 import { WORDING } from "./host-wording";
 
@@ -69,9 +70,9 @@ function parseInput(input: unknown): { todos: ListItem[]; ref?: string; workspac
 	return { todos, ref: ref?.trim() || undefined, workspace: workspace?.trim() || undefined, takeover: takeover === true };
 }
 
-const planOf = (result: TodoResult): PlanItem[] => (result.kata.phases ?? []).flatMap(phase => phase.tasks.map(({ content, status, blocker, ref, pr }) => ({ content, status, blocker, ref, pr })));
+const planOf = (result: TodoResult): PlanItem[] => (result.view?.phases ?? []).flatMap(phase => phase.tasks.map(({ content, status, blocker, ref, pr }) => ({ content, status, blocker, ref, pr })));
 // The items whose ticket one of this session's delegates holds, by content and by ref, with the ticket and the delegate: no start while it does, it starts once the delegate lets go.
-const heldOf = (result: TodoResult): Map<string, { ref: string; delegate: string }> => new Map((result.kata.phases ?? []).flatMap(phase => phase.tasks.filter(t => t.held).flatMap(t => [[t.content, { ref: t.ref, delegate: t.held! }], [t.ref, { ref: t.ref, delegate: t.held! }]] as const)));
+const heldOf = (result: TodoResult): Map<string, { ref: string; delegate: string }> => new Map((result.view?.phases ?? []).flatMap(phase => phase.tasks.filter(t => t.held).flatMap(t => [[t.content, { ref: t.ref, delegate: t.held! }], [t.ref, { ref: t.ref, delegate: t.held! }]] as const)));
 
 function coreOp(op: ListOp, init: { ref?: string; workspace?: string } | undefined, takeover: boolean): [string, Record<string, unknown>] {
 	const taken = takeover ? { takeover: true } : {};
@@ -104,8 +105,8 @@ async function write(seam: Seam, planner: Planner, input: unknown) {
 	return planner.batch(async job => {
 		// This view only reads the plan the diff starts from: a refused list throws it away, so it leaves the owed lines for the result that is returned.
 		let result = await planner.todo("view", {}, job, true);
-		if (result.isError) throw new Error(result.text);
-		const hasPlan = !!result.kata.parent || !!result.kata.local || planOf(result).length > 0;
+		if (result.failed) throw new Error(result.text);
+		const hasPlan = !!result.view?.parent || !!result.view?.local || planOf(result).length > 0;
 		const accepted = new Set(await seam.storage.accepted(planner.id));
 		const diff = diffTodoList(planOf(result), accepted, todos, WORDING, item => planner.seen(item.content));
 		if ("refusal" in diff) throw new Error(diff.refusal);
@@ -129,17 +130,17 @@ async function write(seam: Seam, planner: Planner, input: unknown) {
 			for (const line of told) seen.add(line);
 			result = await planner.todo(name, params, job);
 			ran = true;
-			if (op.op === "append" && !result.isError) for (const item of op.items) accepted.add(item);
-			if (result.isError) {
+			if (op.op === "append" && !result.failed) for (const item of op.items) accepted.add(item);
+			if (result.failed) {
 				await seam.storage.accept(planner.id, [...accepted]);
-				const first = result.kata.notice || result.text;
+				const first = result.notice || result.text;
 				throw new Error([first, ...[...told, ...stayed].filter(line => !first.includes(line)), `Earlier changes of this call may have been applied. ${planTail(planOf(result))}`].join("\n"));
 			}
 		}
 		await seam.storage.accept(planner.id, todos.map(item => item.content));
 		// A list that ran no core op (it changes nothing, or its only ops were starts held back) returns a view, which carries the owed lines.
 		if (!ran) result = await planner.todo("view", {}, job);
-		return { content: [withEarlier(result.text, told), ...stayed].join("\n"), metadata: { todos: listOf(planOf(result)), ...(result.kata.parent ? { parent: result.kata.parent } : {}) } };
+		return { content: [withEarlier(result.text, told), ...stayed].join("\n"), metadata: { todos: listOf(planOf(result)), ...(result.view?.parent ? { parent: result.view?.parent } : {}) } };
 	});
 }
 
@@ -154,7 +155,7 @@ export function install(seam: Seam): Promise<unknown> {
 			if (role.kind === "lead") return write(seam, role.lead, input);
 			if (role.kind === "other") throw new Error("todowrite could not read this session from OpenCode, so it changed nothing. Send the list again.");
 			// A delegate bound to an issue plans under it, through its own core; one that is not bound has no plan, and the lead tracks its work.
-			if (!role.record) throw new Error("todowrite is for the lead session: a delegate reports its work in its reply, and the lead tracks it.");
+			if (!role.tracked) throw new Error("todowrite is for the lead session: a delegate reports its work in its reply, and the lead tracks it.");
 			return write(seam, role.lead.delegatePlan(context.sessionID), input);
 		},
 	}));

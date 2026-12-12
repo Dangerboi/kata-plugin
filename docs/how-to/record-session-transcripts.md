@@ -9,7 +9,7 @@ generated: { by: claude-code/claude-fable-5-2, at: "2026-12-04T07:40:38Z" }
 
 Kata can record which agent session closed an issue, and link it to that session in [AgentsView](https://github.com/kenn-io/agentsview). Versions: see [compatibility](install.md#compatibility).
 
-Kata keeps this off by default, and the plugins follow Kata's config: they never turn it on or off. The oh-my-pi, pi, OpenCode and Claude Code plugins name their own session on every close (agent and session ID), so when Kata's config turns recording on, a close records the session that made it. The plugin never edits `$KATA_HOME/config.toml` (`~/.kata/config.toml` when `KATA_HOME` is unset), which also configures the daemon.
+Kata keeps this off by default, and the plugins follow Kata's config: they never turn it on or off. The oh-my-pi, pi, OpenCode, Claude Code, Codex, Antigravity and Hermes plugins name their own session on every close (agent and session ID), the plugin's own closes included, so when Kata's config turns recording on, a close records the session that made it. The plugin never edits `$KATA_HOME/config.toml` (`~/.kata/config.toml` when `KATA_HOME` is unset), which also configures the daemon.
 
 ## Turn it on
 

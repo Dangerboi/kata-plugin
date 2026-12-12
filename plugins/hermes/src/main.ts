@@ -1,11 +1,10 @@
 import { createInterface } from "node:readline";
-import { createSidecar, type Extra, type Init, type Sidecar } from "./sidecar";
-import { PLUGIN_VERSION } from "./version";
+import { createSidecar, shimFacts, type Extra, type Init, type Sidecar } from "./sidecar";
 
 // The sidecar's process: one NDJSON request per stdin line, `{id, type, data, cwd, surface}`, one reply per stdout line, `{id, value}` or
 // `{id, error}`, written when its request settles (so replies may come out of order: the id pairs them). The first request is `hello`,
-// which creates the sidecar. stdin closing means Hermes is gone: the sidecar drains and exits.
-type Request = { id: number; type: string; data: Record<string, unknown>; cwd: string; surface: Extra["surface"]; oneshot?: boolean };
+// which creates the sidecar and answers with what the shim needs to know of it (`shimFacts`). `wait` is the seconds the shim waits for the reply. stdin closing means Hermes is gone: the sidecar drains and exits.
+type Request = { id: number; type: string; data: Record<string, unknown>; cwd: string; surface: Extra["surface"]; oneshot?: boolean; wait?: number };
 
 let sidecar: Sidecar | undefined;
 const reply = (message: Record<string, unknown>) => process.stdout.write(`${JSON.stringify(message)}\n`);
@@ -19,10 +18,10 @@ process.on("SIGINT", () => {});
 async function answer(request: Request): Promise<unknown> {
 	if (request.type === "hello") {
 		sidecar ??= createSidecar(request.data as Init);
-		return { version: PLUGIN_VERSION };
+		return shimFacts();
 	}
 	if (!sidecar) throw new Error("hello must come first");
-	return sidecar.handle(request.type, request.data ?? {}, { cwd: request.cwd || process.cwd(), surface: request.surface ?? "local", oneshot: request.oneshot === true });
+	return sidecar.handle(request.type, request.data ?? {}, { cwd: request.cwd || process.cwd(), surface: request.surface ?? "local", oneshot: request.oneshot === true, waitMs: typeof request.wait === "number" ? request.wait * 1000 : undefined });
 }
 
 const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });

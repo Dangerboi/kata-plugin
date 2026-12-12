@@ -1,0 +1,47 @@
+// Generated from core/pi-host.ts; edit there.
+import { mcpCarriesTeammate } from "./mcp";
+import { transcriptEnv, type CoreEnvName, type Exec, type ExecResult, type Platform } from "./platform";
+import type { KataCore } from "./core-api";
+
+// What omp's and pi's adapters both build on: the two hosts take the same extension API, so their way of running Kata, finding a Kata MCP tool and starting a session is one.
+
+// A call that carries an environment or stdin runs through `kata` (the host's own exec spawns with the environment it captured at startup and takes neither), any other through the host's.
+// `base`: the environment every call of this instance carries beneath its own.
+export function hostExec(
+	run: (file: string, args: string[], options: { cwd: string; timeout: number }) => Promise<ExecResult>,
+	kata: (file: string, args: string[], options: { cwd: string; timeout: number; env?: Record<string, string>; input?: string }) => Promise<ExecResult>,
+	base?: () => Record<string, string>,
+): Exec {
+	return (file, args, { ctx: _ctx, env, ...options }) => {
+		const extra = base ? { ...base(), ...env } : env;
+		return (extra && Object.keys(extra).length) || options.input !== undefined ? kata(file, args, { ...options, env: extra }) : run(file, args, options);
+	};
+}
+
+// Whether the call is a Kata MCP `create`, `comment` or message-carrying `notify` that must carry its teammate. The name and input decide first; only a candidate
+// asks the host for its tool list. A listed tool's own input schema tells Kata's server from a look-alike; a tool the host does not list, or a host without
+// `getAllTools`, gives none, and the name and input decide.
+export function carriesTeammate(host: { getAllTools?(): { name: string; parameters?: unknown }[] }, tool: string, input: unknown): boolean {
+	if (!mcpCarriesTeammate(tool, input)) return false;
+	const listed = typeof host.getAllTools === "function" ? host.getAllTools().find(one => one.name === tool) : undefined;
+	return mcpCarriesTeammate(tool, input, { schema: listed && (listed.parameters ?? null) });
+}
+
+// Every later close from this process and what it spawns (the bash tool, delegates, harnesses launched from bash) then records this session.
+export function exportTranscript(env: Platform["env"], agent: string, sessionId: string | undefined): void {
+	if (!sessionId) return;
+	for (const [name, value] of Object.entries(transcriptEnv(env, agent, sessionId))) env.set(name as CoreEnvName, value);
+}
+
+// The start of a main session: its transcript pair exported before the core starts, the startup notice (detached, so the start is not delayed) and the
+// ticket offer after it. `startup` and `ui` are asked once the start is over, since what the start found decides them; `ui` is the host's editor, when it has one that may be offered tickets.
+export async function startMain<T>(core: Pick<KataCore, "offerTickets"> & { session: Pick<KataCore["session"], "startupNotice"> }, ctx: any, options: {
+	transcript(): void; start(): Promise<T>; startup(): boolean; ui(): Parameters<KataCore["offerTickets"]>[0] | undefined; debug(error: unknown): void;
+}): Promise<T> {
+	options.transcript();
+	const started = await options.start();
+	if (options.startup()) void core.session.startupNotice(ctx).catch(options.debug);
+	const ui = options.ui();
+	if (ui) core.offerTickets(ui);
+	return started;
+}

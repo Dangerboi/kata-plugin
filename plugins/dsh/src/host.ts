@@ -1,8 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { closeEnv, type ExecResult } from "../core/platform";
-import { nodePlatform } from "../core/node-host";
+import type { ExecResult } from "../core/platform";
 import type { SavedEntry } from "../core/host-types";
-import { FINISHED_VERSION, isFinishedEntry, savedSnapshot, snapshotEntry } from "../core/kata-core";
+import { readable } from "../core/saved-state";
 import { NAMESPACE, type Settings } from "./settings";
 
 import type { UserMessage } from "@deepseek-ai/dsh-llm";
@@ -28,7 +27,7 @@ const kataVariables = (): Record<string, string> =>
 // Runs ordinary Kata calls through dsh's subprocess service, which starts them with dsh's scrubbed environment and contains the
 // process. The sandbox dsh puts around the model's own shell does not apply to these calls. Attention and live inbox use separate spawns in lead.ts. A non-zero exit is a
 // result; a timeout reports `killed`. A spawn failure rejects, as a missing executable does for the other hosts.
-// dsh has no transcript reader in Kata, so a close records none: the pair the process may have inherited from another harness is switched off.
+// dsh has no transcript reader in Kata, so the core switches a close's recording off (`noTranscript`): the pair the process may have inherited from another harness does not count.
 // `stop` ends every call still running when it aborts (the plugin's teardown): a call dsh does not wait for must not leave its
 // process behind the host. Such a call reports `killed`.
 export function createKataExec(subprocess: Subprocess, settings: Settings, stop?: AbortSignal): KataExec {
@@ -36,7 +35,7 @@ export function createKataExec(subprocess: Subprocess, settings: Settings, stop?
 		const signal = stop ? AbortSignal.any([AbortSignal.timeout(timeout), stop]) : AbortSignal.timeout(timeout);
 		const handle = subprocess.spawn({
 			argv: [file, ...args], cwd, graceMs: GRACE_MS, signal,
-			env: { ...kataVariables(), ...settings.kataEnv, ...closeEnv(nodePlatform.env, args, NAMESPACE, undefined), ...env },
+			env: { ...kataVariables(), ...settings.kataEnv, ...env },
 			stdio: { stdin: input === undefined ? "ignore" : { data: input }, stdout: { maxBytes: OUTPUT_BYTES }, stderr: { maxBytes: OUTPUT_BYTES } },
 		});
 		const outcome = await handle.done;
@@ -52,9 +51,7 @@ export type SavedLead = { directory: string; entries: SavedEntry[]; accepted: Re
 const isSaved = (value: unknown): value is SavedLead => {
 	const saved = value as Partial<SavedLead> | null;
 	return !!saved && typeof saved === "object" && typeof saved.directory === "string" && Array.isArray(saved.entries)
-		&& saved.entries.every(entry => !!entry && typeof entry === "object" && (entry as SavedEntry).type === "custom" && typeof (entry as SavedEntry).customType === "string"
-			&& (!isFinishedEntry(NAMESPACE, entry.customType) || (entry.data as { version?: unknown } | undefined)?.version === FINISHED_VERSION)
-			&& (entry.customType !== snapshotEntry(NAMESPACE) || savedSnapshot([entry], NAMESPACE) !== undefined))
+		&& saved.entries.every(entry => !!entry && typeof entry === "object" && (entry as SavedEntry).type === "custom" && typeof (entry as SavedEntry).customType === "string" && readable(NAMESPACE, entry))
 		&& !!saved.accepted && typeof saved.accepted === "object" && Object.values(saved.accepted).every(list => Array.isArray(list) && list.every(item => typeof item === "string"));
 };
 // The domain dsh validates every stored record against at open (`defineDomain`'s shape: dsh reads only a table schema's `parse`).

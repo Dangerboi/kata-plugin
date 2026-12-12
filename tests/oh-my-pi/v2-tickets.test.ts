@@ -6,7 +6,8 @@ import { v2Fixture } from "./v2-fixture";
 import { kataViews } from "./omp-host";
 import { isRead } from "../../core/kata-cli";
 import { execKata } from "../../core/node-host";
-import { nativeTodoRules } from "../../core/wording";
+import { NATIVE_WORDING } from "../../core/wording";
+const nativeTodoRules = NATIVE_WORDING.todoRules;
 import { revisionConflict } from "../support/kata-errors";
 
 // Behaviour that only the other hosts' todo tool still has (done with evidence, block, replace, held ticket closes) is in tests/pi/pi-tickets.test.ts.

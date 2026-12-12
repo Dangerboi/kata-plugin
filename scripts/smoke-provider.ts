@@ -1,11 +1,10 @@
-// Shared credential-free scripted provider. Hosts supply their maintained stream class.
+// What every scripted provider shares, whichever host or wire format it serves: how a request picks its agent's next turn, the
+// record kept of each request, and the pi-family provider registration (hosts supply their maintained stream class).
 // pi and omp load this file inside the host, so it imports nothing.
 export const PROVIDER = "kata-smoke", MODEL = "scripted";
 /** `{ hang: true }` never answers: the model call stays pending (no events) until the host dies, so the agent never reaches a tool call. */
 export type SmokeBlock = string | { tool: string; args: Record<string, unknown> } | { hang: true };
-/** What every scripted turn can read; each host adds its own fields. */
 export type SmokeContext = {
-  /** Text of every message so far (tool calls and tool results included), oldest first. */
   texts: string[];
   /** System prompt text as the host sent it, plugin sections included. */
   system: string;
@@ -34,6 +33,29 @@ export function pickTurn<C extends SmokeContext>(scripts: Record<string, SmokeTu
       if (blocks && !(repeated && typeof turn !== "function" && blocks.some(block => typeof block !== "string" && "tool" in block))) return blocks;
       return [`(smoke script has no turn ${index} for ${marker ?? "this agent"})`];
     },
+  };
+}
+
+/** One message of a request, in the host's own role names. `tool` is set on a tool result: the tool it answers. */
+export type Message = { role: string; text: string; tool?: string; error?: boolean };
+export type Request = {
+  /** The scenario marker that identified the agent; "" for an unscripted agent. */
+  agent: string;
+  system: string;
+  users: string[];
+  roles: string[];
+  messages: Message[];
+  /** Every tool result, in order: what the agent was told about its tool calls, refusals included, and whether the host marked it an error. */
+  results: { tool: string; error: boolean; text: string }[];
+  /** The tools the request offered, where the wire format lists them. */
+  tools: string[];
+};
+export function requestOf(agent: string, system: string, messages: Message[], tools: string[] = []): Request {
+  return {
+    agent, system, messages, tools,
+    users: messages.filter(m => m.role === "user").map(m => m.text),
+    roles: messages.map(m => m.role),
+    results: messages.filter(m => m.tool !== undefined).map(m => ({ tool: m.tool!, error: !!m.error, text: m.text })),
   };
 }
 

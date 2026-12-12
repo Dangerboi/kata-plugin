@@ -1,11 +1,10 @@
-import { type Pending, pendingChange, pendingPlan, assistantMessage, codexSpawnText, SPAWN_PHASE, trackFreeSpawns, PLAN_UPDATED, inboxIntervalMs, bindsOrCloses, CALL_KEEP_MS, atDeadline, hookLeft, hookSignal, notes, keepServers, pruneSessions, learnedServers, outgoing, planChange, forget, recordHook, withCore, type CodexEvent, type CodexPlan, type CodexCall, type CodexState } from "./codex-runtime";
-import { todoRules } from "./codex-wording";
+import { GUARDED_TOOLS, MCP_WRITES, assistantMessage, codexSpawnText, SPAWN_PHASE, trackFreeSpawns, PLAN_UPDATED, bindsOrCloses, atDeadline, hookLeft, hookSignal, notes, keepServers, pruneSessions, learnedServers, outgoing, recordHook, settings, withCore, type CodexEvent, type CodexState } from "./codex-runtime";
+import { LEAD_RECIPIENT, PLAN_CLEARED, type Ledger } from "../core/session-ledger";
+import { LockTimeout } from "../core/file-session";
 import { updatePlanEnabled } from "./codex-config";
-import { Refusal, teammateFor } from "../core/delegates";
-import type { NativePhase, NativeStatus } from "../core/native-mirror";
+import { Refusal } from "../core/spawn-match";
+import type { NativePhase } from "../core/native-mirror";
 import { NO_JOB } from "../core/kata-cli";
-import { nodePlatform } from "../core/node-host";
-import { delegateWhere } from "../core/kata-toml";
 import { createReadStream } from "node:fs";
 import { mcpCarriesTeammate, mcpLearn, mcpVerb } from "../core/mcp";
 import { createInterface } from "node:readline";
@@ -60,8 +59,7 @@ async function rolloutAgentPath(file: unknown): Promise<string | undefined> {
   } catch { /* unreadable */ } finally { lines.close(); }
   return undefined;
 }
-const phasesOf = (plan: CodexPlan): NativePhase[] => plan.map(phase => ({ name: phase.name, tasks: phase.tasks.map(item => ({ content: item.content, status: item.status as NativeStatus })) }));
-const codexPlan = (value: unknown): CodexPlan | undefined => {
+const planOf = (value: unknown): NativePhase[] | undefined => {
   if (!Array.isArray(value) || value.some(item => !item || typeof item.step !== "string" || !["pending", "in_progress", "completed"].includes(item.status))) return undefined;
   return [{ name: "Tasks", tasks: value.map(item => ({ content: item.step.trim(), status: item.status })) }];
 };
@@ -69,41 +67,27 @@ const codexPlan = (value: unknown): CodexPlan | undefined => {
 // The sources that mean the model's context was reset: what it held is no longer there.
 const RESET_SOURCES = ["compact", "clear", "resume"];
 
-async function planRefusal(core: any, ctx: any, state: any, next: CodexPlan): Promise<string | undefined> {
-  const seen = new Set<string>();
-  for (const task of next[0].tasks) {
-    if (seen.has(task.content)) return `"${task.content}" appears more than once`;
-    seen.add(task.content);
-  }
-  const previous = phasesOf(state.plans as CodexPlan), phases = phasesOf(next);
-  const missing = await core.todo.applyRefusal(ctx, { op: "init", previous, next: phases });
-  if (missing) return missing;
-  const completed = await core.todo.applyRefusal(ctx, { op: "done", previous, next: phases });
-  return completed;
-}
+// The recipient this hook speaks for in the core's ledger: the lead's, or the child's under its agent_id.
+const recipient = agentId ?? LEAD_RECIPIENT;
 
-// This hook's recipient's inbox poll: the lead's, or the child's under its agent_id.
-const recipientInbox = (state: CodexState) => (state.inboxes ??= {})[agentId ?? "lead"] ??= { polledAt: 0 };
-
-// What a prompt carries for this recipient, and the marks that it was sent (a reset's forgetting, the inbox, the told sections): the caller applies them in the step that sets the answer,
-// after every wait, so a hook cut off before that leaves everything still due.
 // The recipient's context was reset (a resume, a clear, a compaction, a subagent's thread starting): what it was sent is no longer there. Forgetting only makes more due, so it is applied
 // at once, before anything slow, and a hook cut off later still saves it.
-const resetRecipient = (state: CodexState) => { forget(state, agentId ?? "lead"); delete recipientInbox(state).delivered; };
+const resetRecipient = (_state: CodexState, ledger: Ledger) => ledger.forget(recipient);
 
-async function promptContext(core: any, ctx: any, state: CodexState): Promise<Pending> {
+// What a prompt carries for this recipient, and the mark that it was sent (the inbox poll, the told sections): the caller sets it in the step that sets the answer, after every wait, so a
+// hook cut off before that leaves everything still due.
+type Pending = { text: string; mark: () => void };
+async function promptContext(core: any, ctx: any, ledger: Ledger): Promise<Pending> {
   const { sections } = await core.session.beforePrompt(ctx, { contract: false });
-  const who = agentId ?? "lead", inbox = sections.inbox || "";
-  const assignment = pendingChange(state, who, "assignment", sections.assignment || "");
-  const marks: (() => void)[] = [
-    () => { const recipient = recipientInbox(state); recipient.polledAt = Date.now(); if (inbox) recipient.delivered = inbox; },
-    assignment.mark,
-  ];
+  const inbox = sections.inbox || "";
+  const polled = () => ledger.polled(recipient, inbox || undefined);
   // A subagent gets its assignment and inbox only: the plan and its update_plan rules are the lead's, and the hook refuses a subagent's update_plan.
-  if (agentId) return { text: [assignment.text, inbox].filter(Boolean).join("\n\n"), mark: () => marks.forEach(mark => mark()) };
-  const rules = pendingChange(state, who, "rules", todoRules(true)), plan = pendingPlan(state, who, sections.plan);
-  marks.push(rules.mark, plan.mark);
-  return { text: [sections.contract, assignment.text, inbox, rules.text, plan.text, sections.todo].filter(Boolean).join("\n\n"), mark: () => marks.forEach(mark => mark()) };
+  if (agentId) {
+    const sent = ledger.unsent(recipient, [{ name: "assignment", text: sections.assignment }, { text: inbox }]);
+    return { text: sent.text, mark: () => { sent.mark(); polled(); } };
+  }
+  const sent = ledger.unsent(recipient, [{ name: "assignment", text: sections.assignment }, { text: inbox }, { name: "rules", text: sections.todoRules }, { name: "plan", text: sections.plan, cleared: PLAN_CLEARED }]);
+  return { text: [sent.text, sections.todo].filter(Boolean).join("\n\n"), mark: () => { sent.mark(); polled(); } };
 }
 
 // What the core owes the lead that no plan change has carried. Asking takes the lines: the core marks them told, in its snapshot and on the delegate records, as it returns them.
@@ -128,48 +112,29 @@ async function updatePlanNotice(state: CodexState): Promise<{ text: string; mark
   return { text: `Kata: update_plan is not enabled in ${reading.file}; plans are not mirrored. Set [tools.update_plan] enabled = true there and restart.`, mark: () => { (state.notices ??= {}).updatePlan = true; } };
 }
 
-// The inbox change due now, and the mark that it was delivered, which the caller sets in the step that sets the answer carrying it: a hook cut off before that leaves it undelivered.
-type Delivery = { text: string; mark: () => void };
-const nothing: Delivery = { text: "", mark: () => undefined };
-async function pollInbox(core: any, ctx: any, state: CodexState): Promise<Delivery> {
-  const recipient = recipientInbox(state);
-  if (Date.now() - recipient.polledAt < inboxIntervalMs()) return nothing;
-  // The poll counts as made only with the answer, like what it found.
-  const polled = () => { recipient.polledAt = Date.now(); };
-  const { sections } = await core.session.beforePrompt(ctx, { contract: false });
-  if (sections.inbox === undefined) return { text: "", mark: polled };
-  const inbox = sections.inbox || "";
-  if (inbox === (recipient.delivered ?? "")) return { text: "", mark: polled };
-  return { text: inbox || "Kata inbox: empty now; the earlier requests need no action.", mark: () => { polled(); recipient.delivered = inbox; } };
-}
-
 async function run() {
   // A lead spawn reserves what its task_name names and waits for its child under that child's exact path.
   // A delegate's own spawns are not tracked.
   if (name === "PreToolUse" && tool === SPAWN && !agentId) {
     const taskName = typeof inputOf.task_name === "string" ? inputOf.task_name : "";
     if (!taskName) return;
-    await withCore(event, async (core, ctx, state, _save, root) => {
+    await withCore(event, async (core, ctx, _state, _save, root) => {
       const agentPath = leadSpawnPath(taskName);
       // A plan Kata could not give is not an empty one: a name that matches no item of it may still be one, so the spawn makes no item and runs untracked.
       let text = "";
       try {
-        const plan = (await core.todo.apply(ctx, "view", {}, NO_JOB, true))?.details?.kata;
+        const plan = (await core.todo.apply(ctx, "view", {}, NO_JOB, true))?.view;
         const known = !!plan && "phases" in plan && !plan.local && (await core.session.beforePrompt(ctx, { contract: false, inbox: false })).sections.plan !== undefined;
         const matches = (plan && "phases" in plan ? plan.phases : []).flatMap((phase: any) => phase.tasks || []).some((item: any) => typeof item.ref === "string" && item.ref.replace(/[^a-z0-9]/g, "_") === taskName);
         // A name that names no item becomes a `Kata task:` line, which the core turns into an item of that title when the child starts.
         if (known) text = matches ? codexSpawnText(taskName) : trackFreeSpawns() ? `Kata task: ${taskName}` : "";
         await root.tools.call(ctx, { startsChild: true });
       } catch { text = ""; }
-      let ref: string | undefined;
-      try { ref = (await root.delegates.check([text], callId, undefined, NO_JOB))[0]?.ref; }
-      catch (error) {
-        if (error instanceof Refusal) return deny(error.message);
-        /* Kata outage: the child decides on first use. */
-      }
-      // Codex starts a spawned child at once, and a spawn it rejects gets no result hook, so a call still waiting for the same
-      // path or item is a failed spawn: this one replaces it. A child already started holds its item, and check() refused that above.
-      state.calls = [...state.calls.filter((call: CodexCall) => call.agentPath !== agentPath && !(ref && call.ref === ref)), { agentPath, text, at: Date.now(), ...(ref ? { ref } : {}) }];
+      // Each hook is its own process: the spawns still waiting for their children are put back in force, so this one is refused an item one of them holds. The child binds
+      // under its exact path, the one key of the call; a spawn Codex rejected leaves a call that is replaced by the next of its path and is dropped after a minute.
+      await root.delegates.replay(NO_JOB);
+      const refusal = await root.delegates.reserve([text], agentPath, NO_JOB);
+      if (refusal) deny(refusal);
     });
     return;
   }
@@ -178,15 +143,15 @@ async function run() {
   if (name === "SubagentStart") {
     if (!agentId) return;
     const agentPath = await rolloutAgentPath(event.transcript_path);
-    await withCore(event, async (core, ctx, state, _save, root) => {
-      const call = agentPath ? state.calls.find((item: CodexCall) => item.agentPath === agentPath) : undefined;
-      if (call) state.calls = state.calls.filter((item: CodexCall) => item !== call);
-      if (!state.delegates.some(record => record.id === agentId)) {
-        // Each hook is its own process, so the spawn's check reserved nothing here: the start decides from the call's text.
-        await root.delegates.start({ id: agentId, sessionId: agentId, leadSessionId: rootId, text: call?.text ?? "", itemPhase: SPAWN_PHASE, agent: typeof event.agent_type === "string" ? event.agent_type : undefined, untracked: !call }, NO_JOB);
+    await withCore(event, async (core, ctx, _state, _save, root) => {
+      const text = agentPath ? root.delegates.spawnText(agentPath) : undefined;
+      if (agentPath) root.delegates.release(agentPath);
+      if (!root.delegates.agent(agentId)) {
+        // The spawn's reservation ended with the process that made it: the start decides from the call's text.
+        await root.delegates.start({ id: agentId, sessionId: agentId, leadSessionId: rootId, text: text ?? "", itemPhase: SPAWN_PHASE, untracked: text === undefined }, NO_JOB);
       }
       // A subagent's thread starts here: it holds nothing yet.
-      const prompt = await promptContext(core, ctx, state);
+      const prompt = await promptContext(core, ctx, root.session.ledger);
       prompt.mark();
       context("SubagentStart", prompt.text);
     }, resetRecipient);
@@ -198,8 +163,7 @@ async function run() {
     if (!agentId) return;
     await withCore(event, async (_core, _ctx, _state, _save, root) => {
       const report = String(event.last_assistant_message || "").trim();
-      if (report) await root.delegates.apply({ type: "reported", id: agentId, text: report }, NO_JOB);
-      await root.delegates.apply({ type: "exited", id: agentId, outcome: "ended" }, NO_JOB);
+      await root.delegates.exit(agentId, { outcome: "ended", report }, NO_JOB);
     });
     return;
   }
@@ -207,34 +171,35 @@ async function run() {
   if (name === "PreToolUse" && tool === "update_plan") {
     if (agentId) return deny("Only the lead Codex session can replace the shared Kata plan.");
     await withCore(event, async (core, ctx, state, _save, root) => {
-      const next = codexPlan(inputOf.plan);
+      const next = planOf(inputOf.plan);
       if (!next) return;
-      const refusal = await planRefusal(core, ctx, state, next);
+      const refusal = await core.todo.listRefusal(ctx, state.plans, next);
       if (refusal) deny(refusal);
-      else { state.stopAttempts = 0; state.stopProgressed = true; }
+      else root.session.ledger.progress();
     });
     return;
   }
 
   if (name === "PostToolUse" && tool === "update_plan") {
     if (event.tool_response !== PLAN_UPDATED || agentId) return;
-    const next = codexPlan(inputOf.plan);
+    const next = planOf(inputOf.plan);
     if (!next) return;
-    await withCore(event, async (core, ctx, state, save) => {
+    await withCore(event, async (core, ctx, state, save, root) => {
       // The core takes its one-time lines for the lead when it builds the notice, and keeps that in its snapshot: until the answer that carries them is set, a hook cut off
       // saves the entries as they were before, so the lines come again with the next result.
       const held = structuredClone(ctx.sessionManager?.getBranch?.() ?? []) as typeof state.entries;
       atDeadline.save = () => save(held);
       try {
-        const notice = await core.todo.notice(ctx, phasesOf(next), { applies: true });
+        const notice = await core.todo.notice(ctx, next, { applies: true });
         // Every wait comes first: what the answer carries is marked as told only after the last one, in the same step that sets the answer.
         const section = (await core.session.beforePrompt(ctx, { contract: false, inbox: false })).sections.plan;
-        const inbox = await pollInbox(core, ctx, state);
+        const inbox = await core.session.inboxDue(ctx, LEAD_RECIPIENT);
         // The rendered plan, refs included, as a prompt carries it: sent now, so the next prompt has no news.
-        const plan = planChange(state, "lead", section);
+        const plan = root.session.ledger.unsent(LEAD_RECIPIENT, [{ name: "plan", text: section, cleared: PLAN_CLEARED }]);
+        plan.mark();
         inbox.mark();
         atDeadline.save = () => save();
-        context("PostToolUse", [inbox.text, notice, plan].filter(Boolean).join("\n\n"));
+        context("PostToolUse", [inbox.text, notice, plan.text].filter(Boolean).join("\n\n"));
       } catch (error) {
         // A failure after the notice took its lines is a cut-off too: the entries go back as they were, so the lines come again.
         await save(held).catch(() => undefined);
@@ -247,25 +212,15 @@ async function run() {
   if (name === "PreToolUse" && (tool === "Bash" || tool === "apply_patch")) {
     await withCore(event, async (core, ctx, _state, _save, root) => {
       if (agentId) await root.delegates.used(agentId, NO_JOB);
-      const guardInput = tool === "apply_patch" && typeof inputOf.command === "string" && !inputOf.patchText
-        ? { ...inputOf, patchText: inputOf.command }
-        : inputOf;
-      const reason = await core.tools.refGuard(ctx, { tool, input: guardInput });
-      if (reason) return deny(reason);
-      if (tool === "apply_patch") return;
       const command = typeof inputOf.command === "string" ? inputOf.command : undefined;
-      if (!command) return;
-      const assignment = core.delegates.assignment(ctx);
+      // `apply_patch` carries its patch in `command`.
+      const patches = tool === "apply_patch" ? [inputOf.command, inputOf.patchText, inputOf.patch, inputOf.input].filter((patch): patch is string => typeof patch === "string").map(patch => ({ patch })) : [];
+      const guarded = tool === "Bash" ? command !== undefined && { shell: { command } } : { changes: patches };
+      const reason = guarded && await core.tools.refGuard(ctx, guarded);
+      if (reason) return deny(reason);
+      if (tool === "apply_patch" || !command) return;
       try {
-        const delegate = !!agentId;
-        const teammate = assignment?.teammate || teammateFor(agentId || rootId, rootId);
-        const binding = assignment?.binding;
-        const cwd = event.cwd || process.cwd();
-        const where = binding ? await delegateWhere(nodePlatform, core.shell, command, cwd, binding.workspace) : undefined;
-        const pinned = delegate ? await core.delegates.pinnedEnv(command, cwd, binding?.parent) : {};
-        const rewritten = delegate
-          ? core.shell.delegate(command, teammate, binding, { env: nodePlatform.env, agent: "codex", id: agentId || rootId }, pinned, where)
-          : core.shell.withTranscript(command, { env: nodePlatform.env, agent: "codex", id: rootId }, {}, core.session.derivedAddress());
+        const rewritten = await core.shell.route(ctx, command, { cwd: event.cwd || process.cwd(), ...(agentId ? { delegate: agentId, lead: rootId } : {}) });
         if (rewritten !== command) allow({ ...inputOf, command: rewritten });
       } catch (error) { deny(error instanceof Error ? error.message : String(error)); }
     });
@@ -276,11 +231,9 @@ async function run() {
   if (name === "PreToolUse" && mcpVerb(tool)) {
     await withCore(event, async (core, ctx, state, _save, root) => {
       if (agentId) await root.delegates.used(agentId, NO_JOB);
-      const reason = await core.tools.refGuard(ctx, { tool, input: inputOf });
-      if (reason) return deny(reason);
       if (!agentId || !mcpCarriesTeammate(tool, inputOf, { servers: learnedServers(state) })) return;
       // A delegate's create, comment and notify go under its own teammate; the lead's calls are left as they are.
-      const teammate = core.delegates.assignment(ctx)?.teammate || teammateFor(agentId, rootId);
+      const teammate = core.delegates.assignment(ctx)?.teammate || core.delegates.teammateOf(agentId, rootId);
       if (inputOf.teammate !== teammate) allow({ ...inputOf, teammate });
     });
     return;
@@ -298,10 +251,8 @@ async function run() {
       mcpLearn(servers, tool, source);
       keepServers(state, servers);
       await core.tools.result(ctx, { toolName: tool, input: inputOf, ...source });
-      state.stopAttempts = 0;
-      state.stopProgressed = true;
       if (bindsOrCloses(event)) await core.tools.idle(hookLeft(name, 2_500));
-      const inbox = await pollInbox(core, ctx, state);
+      const inbox = await core.session.inboxDue(ctx, recipient);
       inbox.mark();
       context("PostToolUse", inbox.text);
     });
@@ -309,15 +260,12 @@ async function run() {
   }
 
   if (name === "PostToolUse" && (tool === "Bash" || tool === "apply_patch")) {
-    await withCore(event, async (core, ctx, state) => {
+    await withCore(event, async (core, ctx) => {
       // Codex reports a Bash result as its output text alone, with no exit code (exitCode: null).
       await core.tools.result(ctx, { toolName: tool, input: inputOf, content: event.tool_response, details: { exitCode: null } });
-      // A tool result is progress for the persistent Stop reminder cap.
-      state.stopAttempts = 0;
-      state.stopProgressed = true;
       // The core adopts a claim and tidies a close in the background; this process saves and ends, so it waits for that.
       if (bindsOrCloses(event)) await core.tools.idle(hookLeft(name, 2_500));
-      const inbox = await pollInbox(core, ctx, state);
+      const inbox = await core.session.inboxDue(ctx, recipient);
       inbox.mark();
       context("PostToolUse", inbox.text);
     });
@@ -326,11 +274,11 @@ async function run() {
 
   if (name === "UserPromptSubmit" || name === "SessionStart") {
     if (name === "SessionStart" && !agentId) await pruneSessions(rootId);
-    await withCore(event, async (core, ctx, state, save) => {
-      if (!agentId) { state.stopAttempts = 0; state.stopProgressed = true; if (name === "UserPromptSubmit") state.reminders = 0; }
+    await withCore(event, async (core, ctx, state, save, root) => {
+      if (!agentId) { if (name === "UserPromptSubmit") core.session.input(); else root.session.ledger.progress(); }
       // The waits first, then the marks and the answer in one step.
       const notice = name === "SessionStart" ? await updatePlanNotice(state) : { text: "", mark: () => undefined };
-      const prompt = await promptContext(core, ctx, state);
+      const prompt = await promptContext(core, ctx, root.session.ledger);
       // The one-time lines the lead is owed (a delegate's finding, one that failed or ran untracked): told with the answer, never in a delegate's hooks.
       const owed = await owedLines(core, ctx, save);
       // Every wait is behind us: the marks that all of it was sent and the answer are one step.
@@ -338,7 +286,7 @@ async function run() {
       notice.mark();
       owed.done();
       context(name, [prompt.text, owed.text, notice.text].filter(Boolean).join("\n\n"));
-    }, state => { if (name === "SessionStart" && RESET_SOURCES.includes(String(event.source))) resetRecipient(state); });
+    }, (state, ledger) => { if (name === "SessionStart" && RESET_SOURCES.includes(String(event.source))) resetRecipient(state, ledger); });
     return;
   }
 
@@ -350,49 +298,37 @@ async function run() {
       });
       return;
     }
-    await withCore(event, async (core, ctx, state, save) => {
-      // Codex starts a child right after its spawn's result, before the lead's turn ends. A call still waiting after a minute is a spawn Codex rejected and would hold its item;
-      // a younger one belongs to a child whose SubagentStart is waiting for the state lock.
-      const last = String(event.last_assistant_message ?? "");
-      if (last.trim().endsWith("?")) { state.stopAttempts = 0; state.stopProgressed = true; await core.session.settle(ctx, signal); await save(); return; }
-      if ((state.stopAttempts ?? 0) >= 3 || state.stopProgressed === false) { await core.session.settle(ctx, signal); await save(); return; }
-      // The core counts its reminders in memory, which each hook process starts without: the saved count says which this one is.
-      const reminder = await core.session.stop(ctx, assistantMessage(last), signal, false, false, state.reminders ?? 0);
+    await withCore(event, async (core, ctx, _state, save) => {
+      const reminder = await core.session.stop(ctx, assistantMessage(String(event.last_assistant_message ?? "")), { signal });
       // Out of time before the turn could be judged: nothing is decided, and the next Stop tries again.
       if (signal.aborted && !reminder) return;
       if (reminder) {
-        const inbox = await pollInbox(core, ctx, state);
+        const inbox = await core.session.inboxDue(ctx, recipient);
         const owed = await owedLines(core, ctx, save);
         inbox.mark();
         owed.done();
         output = { decision: "block", reason: [reminder, owed.text, inbox.text].filter(Boolean).join("\n\n"), ...(inbox.text ? { systemMessage: inbox.text } : {}) };
       }
-      if (reminder) { state.stopAttempts = (state.stopAttempts ?? 0) + 1; state.reminders = (state.reminders ?? 0) + 1; state.stopProgressed = false; }
-      else { state.stopAttempts = 0; state.stopProgressed = true; await core.session.settle(ctx, signal); }
       await save();
-    }, state => { state.calls = state.calls.filter((call: CodexCall) => Date.now() - (call.at ?? 0) < CALL_KEEP_MS); });
+    });
     return;
   }
 
   // The chat was compacted: the model no longer holds what it was told, so the rules, plan and assignment go out again with the next prompt.
   if (name === "PostCompact") {
-    await withCore(event, async () => undefined, state => {
-      forget(state, agentId ?? "lead");
-      delete recipientInbox(state).delivered;
-    });
+    await withCore(event, async () => undefined, resetRecipient);
     return;
   }
 
   if (name === "SessionEnd") {
-    await withCore(event, async (core, ctx) => {
+    await withCore(event, async (core, ctx, _state, _save, root) => {
+      root.delegates.releaseAll();
       await core.session.end(ctx, { resumable: true });
-    }, state => { state.calls = []; });
+    });
   }
 }
 
-// A Kata write a delegate makes through MCP goes under its teammate, so a delegate's call the hook could not judge is refused rather than let through as the lead.
-const MCP_WRITES = new Set(["create", "comment", "notify", "close", "claim"]);
-const guarded = () => ["Bash", "apply_patch", "update_plan"].includes(tool) || (!!agentId && MCP_WRITES.has(mcpVerb(tool) ?? ""));
+const guarded = () => (GUARDED_TOOLS as readonly string[]).includes(tool) || (!!agentId && (MCP_WRITES as readonly string[]).includes(mcpVerb(tool) ?? ""));
 
 // The answer slot: before any work starts it holds the fail-safe answer (a guarded tool refused, anything else no answer), and the work only replaces it.
 // There is one deadline timer. Whatever the work is stuck on (the state file, Kata, a lock), it saves what it can, gives up the lock, and prints what stands.
@@ -438,7 +374,7 @@ try {
 catch (error) {
   const message = error instanceof Error ? error.message : String(error);
   if (name === "PreToolUse" && guarded()) deny("Kata hook unavailable; retry this operation so repository and delegate guards can run.");
-  else if (message.startsWith("Timed out acquiring Codex state lock")) {
+  else if (error instanceof LockTimeout) {
     // Say what this hook did not do, since Kata never sees it.
     notes.push(`kata-codex: skipped the ${name} hook${tool ? ` for ${tool}` : ""}${agentId ? " of a subagent" : ""}: another hook kept the session state locked for this hook's whole time budget, so Kata did not see it.\n`);
   } else notes.push(`${message}\n`);

@@ -1,0 +1,170 @@
+// Generated from core/delegate-record.ts; edit there.
+import type { Binding } from "./model";
+
+// What the lead keeps of one delegate: the record every lifecycle module reads and writes. Hosts never read its fields (see `Delegates` in delegates.ts for the questions it answers); they store the records opaquely.
+
+// What a host holds of a delegate: the record, opaque. It stores and moves records and asks the core about them (`Delegates.agent`, `describe`); it reads no field.
+export interface StoredDelegate { readonly id: string }
+
+export type DelegateOutcome = "completed" | "failed" | "aborted" | "ended";
+// untracked: no assignment (it named nothing, or the rules refused it), the lead tracks its work. recorded: a delegate that
+// exited with no issue (untracked, or never decided) and was settled: its report went on the plan parent or its targets, or it
+// had none to record (see settleUntracked).
+export type DelegateState = "started" | "assigned" | "failed" | "untracked" | "handed-back" | "settled" | "recorded";
+export const FINAL: ReadonlySet<DelegateState> = new Set(["handed-back", "settled", "recorded"]);
+export const isUntracked = (r: DelegateRecord | undefined): r is DelegateRecord & { state: "untracked" | "recorded" } => r?.state === "untracked" || r?.state === "recorded";
+
+export type Refused = { targets?: string[] };
+
+// An issue a host's run plug-in made for an agent of its own. `child`: the agent shares the plan item `shares` with the agent that holds it and works `ref`, a child issue made under it
+// when the agent is decided. `item`: the agent named no item, so a plan item was made from its label. `key`: the idempotency key of the create; `asked`: the create went out and its answer
+// is not known yet, so the settle replays it under its key and drops what it finds.
+type PluginIssue = { kind: "child" | "item"; title: string; key: string; shares?: string; phase?: string; asked?: true; ref?: string; closed?: true };
+
+// `expires` is the lead's claim deadline, which the assignment drops. Absent in a restore point saved by an earlier version.
+export type Restore = { claimed: boolean; meta: Record<string, unknown>; expires?: string };
+
+export interface DelegateRecord {
+	id: string;
+	// What messages call it, when that is not its id: a pi child's name (see childName in pi-child.ts).
+	name?: string;
+	// The Workflow run the agent belongs to and its place in it, when the host says (Claude Code's Workflow tool).
+	run?: string;
+	runAgent?: number;
+	// The name of the Workflow script the run belongs to, when the host knows it (Claude Code reads it from the script's `meta`).
+	workflowName?: string;
+	// The plan phase a `Kata task:` line of this agent's prompt makes its item under, when the host says (a Workflow's, for Claude Code).
+	itemPhase?: string;
+	// The plan item its `Kata task:` line made, with the phase it went under.
+	madeItem?: { title: string; phase: string; ref?: string };
+	// The issue the host's run plug-in (core/workflow-runs.ts) made for this agent, read and written by that plug-in alone.
+	pluginIssue?: PluginIssue;
+	// The record was restored with no exit of its own: its `aborted` exit is the session's end, not the agent being stopped.
+	lostExit?: true;
+	// Its `report` is the host's wording of how a turn ended (a stop with no answer), not the agent's own text: it is no work.
+	reportSynthetic?: true;
+	// Its `Kata task:` line was answered (told to the lead, or the item bound, blocked or taken), so the exit does not advise a marker line again.
+	markerTold?: true;
+	sessionId: string;
+	// The id AgentsView lists the delegate's own session under, once the host knows it; `archived` is where it last went: the issue and the id.
+	archiveId?: string;
+	archived?: { ref: string; id: string };
+	leadSessionId: string;
+	leadTeammate: string;
+	// The lead's session inbox (`<actor>/<name>`, what it reads), when it has one: a hand-back's notice goes there, else to the lead's teammate.
+	leadInbox?: string;
+	teammate: string;
+	// Everything the lead gave the spawn (its task, description and name), read for what it names.
+	text: string;
+	// The lead's text for the spawn (or the context a batch of spawns shares) asks it to leave its issue open (see asksLeaveOpen), unless one of them refuses it.
+	// Set when the record is made, and by a later run whose text says the phrase (set) or negates it (cleared); `text` is not saved.
+	leaveOpen?: boolean;
+	// The lead's text for the spawn, or the context its batch shares, names a comment handle (see namesHandle), so its brief tells it to answer with a typed reply.
+	// Set when the record is made, and by a later run whose text names one; a text that names none leaves it, and `text` is not saved.
+	citesHandle?: true;
+	// What the lead asked of it in a few words, when the host says (Claude Code's `description`, omp's, OpenCode's).
+	description?: string;
+	// Its line is in its automatic parent's body.
+	listed?: boolean;
+	parentAgentId?: string;
+	// A named agent of the session's team: it goes idle between turns and wakes on a message, so a turn that ends is not an exit
+	// (see settleOne).
+	isTeammate?: boolean;
+	// Its latest exit is a turn end while its loop holds it for something of its own (a subagent's background work): that exit is a teammate's idle,
+	// so its report is posted and it keeps its issue. Set by each exit and cleared by the idle settle.
+	waiting?: boolean;
+	// An idle settle ran for it (a teammate's turn end, a subagent held on background work): from then on it reports like a teammate, whatever its
+	// latest exit says (see `kept`).
+	idled?: boolean;
+	// Its `report` is a turn's (see the `reported` event): a later turn's report does not overwrite it unposted.
+	keep?: boolean;
+	// An exit that arrived while the idle settle of an earlier one was still posting (kept only for a delegate that idles): it takes the exit's place once that settle is done.
+	queuedExit?: { outcome: DelegateOutcome; waiting?: boolean; reason?: string };
+	// Why the run that exited `failed` ended, when the host knew and the run left no answer of its own: a delegate that ran a tool has it posted as its report
+	// (`Failed: <reason>`); one that ran none leaves no comment, and the lead is told this once (see `noticeKeys`).
+	failure?: { reason: string };
+	// The folder it runs in when that is not the lead's (a spawn's own directory, a worktree): the one its kata commands are read in.
+	dir?: string;
+	// Where the lead's plan lives when the delegate cannot read it from the lead's session (a pi child).
+	parent?: string;
+	workspace?: string;
+	parentLabel?: string;
+	state: DelegateState;
+	planRef?: string;
+	ticket?: boolean;
+	// Tickets its spawn cited without working them (see Reservation.context); saved, so a resumed delegate is told again.
+	contextRefs?: string[];
+	ref?: string;
+	binding?: Binding;
+	error?: string;
+	restore?: Restore;
+	ranTool?: boolean;
+	exited?: DelegateOutcome;
+	// Its latest report (its last assistant text, or what it yielded), posted for a delegate that left no comment of its own.
+	report?: string;
+	// The report of an earlier turn whose post failed; it goes ahead of the next exit's report.
+	held?: string;
+	// The comment that holds its latest finding (see `findingHandle`), named to the lead once (see `noticeKeys`). `ref`: the issue it is on,
+	// `outcome`: how the run that left it ended. A later report replaces it, and so is told again.
+	// `key` and `after`: the idempotency key of the report that posted it and the handle that report replied to, so a retry of that post replies to the same one.
+	finding?: { uid: string; handle: string; ref: string; outcome: DelegateOutcome; key?: string; after?: string };
+	// Tickets it marked done in its todo list that it was not assigned, so they stay open for the lead to close; each side is told once (see `noticeKeys`).
+	doneTickets?: { ref: string; content: string }[];
+	// It ran again after an earlier run ended: its report is posted even when it commented before, and a closed issue is no error.
+	followUp?: boolean;
+	// The plan parent its report went on, from the first post on (an untracked delegate only); a later run's report goes on it too.
+	reportedOn?: { ref: string; workspace: string };
+	// The issue of the blocked item its task named, which it did not take: its first report goes there, not on the plan parent, and becomes `reportedOn`.
+	blockedOn?: { ref: string; workspace: string };
+	// A pi child whose spawn the rules refused: untracked, and its run is not recorded on the plan parent. Its report goes on the targets it named,
+	// or nowhere for a conflict.
+	refused?: Refused;
+	// Set when the spawn's text was read against a plan with items and named none of them or a ticket (not for a refusal, a blank text, or an event that made it untracked):
+	// `match` is the open item the text most resembles, found while the text was at hand; the lead is told once (see `noticeKeys.untracked`).
+	// `parent`: the text marked the session's plan parent as its task (see `parentNamed`); it is no match and the lead's line says so.
+	unnamed?: { match?: Resemblance; parent?: true };
+	// The spawn's text marked the plan parent as its task, which cannot be delegated: its brief names the parent as read-only. `ref` and `auto` are read when it was marked;
+	// `namedParent` reads the parent as it is now and drops the mark once the plan moved to another parent.
+	parentNamed?: { ref: string; auto: boolean };
+}
+
+// A record as the lead saves it (in its snapshot while unfinished, in its own finished entry once finished). A prompt is only read to
+// decide an assignment, which a restored record never does, so it is left out; a finished record also leaves out what its next run starts without.
+export type SavedDelegate = Omit<DelegateRecord, "text">;
+
+// What a later run of a finished delegate goes on with: the issue it was assigned, or the issue its report went on (the plan parent, or the blocked item it named). A
+// finished record without either has nothing in Kata to resume, so it is not saved, unless the lead is still owed its line (see `saved`), and a later run starts a new record.
+export const resumable = (r: SavedDelegate): boolean => !!((r.ref && r.binding) || r.reportedOn || r.blockedOn);
+
+export const nameOf = (r: Pick<DelegateRecord, "id" | "name">) => r.name || r.id;
+export const idles = (r: Pick<DelegateRecord, "isTeammate" | "waiting">) => !!r.isTeammate || !!r.waiting;
+// A delegate that reports like a teammate: it has gone idle, so its issue may close while it goes on, and a later turn's report is no news
+// once that turn left a comment of its own or the issue is closed.
+export const kept = (r: Pick<DelegateRecord, "isTeammate" | "idled">) => !!r.isTeammate || !!r.idled;
+export const refOf = (r: Pick<DelegateRecord, "ref" | "planRef">) => r.ref ?? r.planRef;
+
+export type Resemblance = { title: string; ref?: string };
+
+// What the lead and its delegates are told once: each notice is told when its key is first taken from the session's told keys (see lead-notices.ts), so no record keeps a flag of it.
+export const noticeKeys = {
+	finding: (r: Pick<DelegateRecord, "id">, finding: { uid: string }) => `finding:${r.id}:${finding.uid}`,
+	failure: (r: Pick<DelegateRecord, "id">, failure: { reason: string }) => `delegate-failed:${r.id}:${failure.reason}`,
+	ticketDone: (r: Pick<DelegateRecord, "id">, ref: string) => `ticket-done:${r.id}:${ref}`,
+	ticketLeave: (r: Pick<DelegateRecord, "id">, ref: string) => `ticket-leave:${r.id}:${ref}`,
+	untracked: (r: Pick<DelegateRecord, "id">) => `untracked:${r.id}`,
+	itemMade: (r: Pick<DelegateRecord, "id">) => `item-made:${r.id}`,
+};
+
+// What a host that moves records between threads or processes needs of one: where it belongs and how far it got.
+// `ended`: it exited and does not idle, so it runs again only when woken; `settled`: its exit is settled and nothing more is written to it.
+export function describe(stored: StoredDelegate): { id: string; sessionId: string; leadSessionId: string; ended: boolean; settled: boolean } {
+	const r = stored as DelegateRecord;
+	return { id: r.id, sessionId: r.sessionId, leadSessionId: r.leadSessionId, ended: !!r.exited && !idles(r), settled: !!r.exited && FINAL.has(r.state) };
+}
+
+export type LeftTicket = { ref: string; content: string };
+export const leftTickets = (stored: StoredDelegate): readonly LeftTicket[] => (stored as DelegateRecord).doneTickets ?? [];
+export function mergeLeftTickets(stored: StoredDelegate, tickets: readonly LeftTicket[]): void {
+	const r = stored as DelegateRecord;
+	for (const ticket of tickets) if (!r.doneTickets?.some(d => d.ref === ticket.ref)) r.doneTickets = [...r.doneTickets ?? [], { ref: ticket.ref, content: ticket.content }];
+}

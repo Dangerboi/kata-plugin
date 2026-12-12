@@ -1,0 +1,23 @@
+name: Install Claude Code
+description: Installs one pinned Claude Code release under a throwaway HOME and CLAUDE_CONFIG_DIR for the rest of the job, and checks that it reports exactly that version.
+
+inputs:
+  version:
+    description: The Claude Code release to install (for example 2.1.337).
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        CLAUDE_VERSION: ${{ inputs.version }}
+      run: |
+        isolated=$(mktemp -d "$RUNNER_TEMP/claude.XXXXXX")
+        mkdir -p "$isolated"/{home,claude}
+        { echo "HOME=$isolated/home"; echo "CLAUDE_CONFIG_DIR=$isolated/claude"; } >> "$GITHUB_ENV"
+        npm install --global --prefix "$RUNNER_TEMP/claude-code" "@anthropic-ai/claude-code@$CLAUDE_VERSION"
+        echo "$RUNNER_TEMP/claude-code/bin" >> "$GITHUB_PATH"
+        claude="$RUNNER_TEMP/claude-code/bin/claude"
+        "$claude" --version
+        [ "$("$claude" --version)" = "$CLAUDE_VERSION (Claude Code)" ]

@@ -4,6 +4,16 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+#### Settings
+
+- A stored setting the plugin does not read shows as a warning in `/kata status` (`X is not an option; did you mean Y?`), where it was ignored without a word.
+
+#### Status
+
+- `/kata refresh` reloads the session's plan from Kata, as it does in dsh and Hermes; the usage line and the completions list it.
+
 ### Changed
 
 #### Install and update
@@ -11,6 +21,10 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 - The plugin's entry moved to `src/kata.ts`, so a checkout run with `omp -e` names `plugins/oh-my-pi/src/kata.ts`. A marketplace or npm install needs no change: the package manifest points at the new path.
 
 ### Fixed
+
+#### Delegates
+
+- An issue a subagent of any host holds counts as held, so a plan task or ticket another host's subagent works is no longer offered to a delegate or closed over its head.
 
 - A session's attention end on an issue with more than 1 MiB of comments (long delegate reports) now runs: the ownership check before it could not read the issue.
 

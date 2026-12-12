@@ -1,10 +1,11 @@
 import type { EngineInterface, Hook, Next } from "claude-code";
-import { TODO_SCHEMA } from "../core/kata-core";
-import { DESCRIPTION } from "../core/wording";
+import { TODO_SCHEMA } from "../core/todo-tool";
+import { DESCRIPTION, tagged } from "../core/wording";
+import { LEAD_RECIPIENT } from "../core/session-ledger";
 import { NO_JOB } from "../core/kata-cli";
 import { mcpLearn } from "../core/mcp";
 import { delegateOffered, delegateTodo } from "./delegates";
-import { clearTodoGone, contextOf, todoAnswer, todoFailed, TODO_TOOL_NAME } from "./context";
+import { contextOf, todoFailed, TODO_TOOL_NAME } from "./context";
 import { enter, runtime } from "./lead";
 import { rememberCard } from "./plan";
 import { remember, sentOf } from "./sent";
@@ -53,21 +54,24 @@ export async function onTodoCall($: EngineInterface, e: Record<string, unknown> 
 		const { rt, ctx } = await enter($);
 		const held = await sentOf($);
 		const out = await rt.core.todo.apply(ctx, op, params, NO_JOB);
-		const { text, isError } = todoAnswer(out);
+		const { text } = out, isError = out.failed !== undefined;
 		await rt.core.tools.result(ctx, { toolName: TODO_TOOL_NAME, isError });
 		// The result is the whole plan, the text the next prompt's plan section would carry: the model holds it now, unless the
 		// call was interrupted (it never saw the result) or a compaction cleared what it held meanwhile (the write then misses).
 		const section = rt.core.todo.section();
-		if (section && out.details.kata && "phases" in out.details.kata && !next.signal.aborted) await remember($, held, { todo: section }).catch(rt.debug);
-		// A call that reached the core, even one it answered with an error, proves the tool is provided.
-		clearTodoGone($, rt);
+		if (section && out.view && !next.signal.aborted) {
+			const { ledger } = rt.core.session;
+			ledger.importTold(held.value);
+			ledger.mark(LEAD_RECIPIENT, "todo", tagged("todo", section));
+			await remember($, held, ledger).catch(rt.debug);
+		}
+		rt.todoGone.clear();
 		if (isError) return failure(text);
-		await rememberCard($, rt.cards, String(callId), text, out.details.kata).catch(rt.debug);
+		await rememberCard($, rt.cards, String(callId), text, { ...out.view, ...(out.notice ? { notice: out.notice } : {}) }).catch(rt.debug);
 		return { result: text };
 	} catch (error) {
-		// The call reached this hook, so the tool is provided.
 		const rt = runtime();
-		if (rt) clearTodoGone($, rt);
+		rt?.todoGone.clear();
 		return failure(todoFailed(error));
 	}
 }
@@ -81,12 +85,16 @@ export const onToolCall: Hook<"tool.call"> = async ($, e, next) => {
 	// A subagent's calls are its own: they never adopt an issue as the lead's plan parent or count as the lead's progress.
 	if (!rt?.bound || !latest || e.agentId !== undefined) return done;
 	try {
+		const content = typeof done?.result === "string" ? done.result : (done?.result as { stdout?: string } | undefined)?.stdout ?? done?.text;
+		// Claude Code reports a failed command in its output text: `Exit code <n>` first.
+		const exit = /^Exit code (\d+)/m.exec(typeof content === "string" ? content : "")?.[1];
 		await rt.core.tools.result(contextOf($, rt, latest.held), {
 			toolName: String(e.tool).toLowerCase(),
 			isError: done?.isError === true || done?.deny !== undefined,
 			input: e,
-			content: typeof done?.result === "string" ? done.result : (done?.result as { stdout?: string } | undefined)?.stdout ?? done?.text,
+			content,
 			result: done?.result,
+			...(exit === undefined ? {} : { details: { exitCode: Number(exit) } }),
 		});
 		const told = rt.core.tools.unboundClaim(contextOf($, rt, latest.held));
 		// `context` is what the model reads after the result; `text` is only core's report of it.

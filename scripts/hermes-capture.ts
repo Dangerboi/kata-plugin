@@ -1,11 +1,11 @@
 // Captures what Hermes passes its plugin hooks, for the Kata plugin's tests: `bun scripts/hermes-capture.ts [scenario...]`.
 // Each scenario runs the pinned Hermes (scripts/hermes-lib.ts) once, on a fresh HERMES_HOME with the recording plugin in
 // scripts/hermes-capture enabled, against the scripted provider, and writes tests/hermes/fixtures/<version>/<scenario>.jsonl.
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { HERMES_VERSION, hermesHome, installHermes, runHermes } from "./hermes-lib";
 import { lastLines, scratchRoot, teardown } from "./smoke-lib";
-import { startProvider, type Turn } from "./smoke-opencode-provider";
+import { startProvider, type Turn } from "./smoke-chat-provider";
 
 const root = path.resolve(import.meta.dirname, "..");
 const OUT = path.join(root, "tests/hermes/fixtures", HERMES_VERSION);
@@ -40,7 +40,6 @@ const SCENARIOS: Scenario[] = [
 					{ id: "h", content: "Docs", status: "pending" },
 					{ id: "2", content: "Write the user guide", status: "cancelled", parent: "h" },
 				])],
-				// A read.
 				[{ tool: "todo_list", args: {} }],
 				// A replace whose in_progress item Hermes moves ahead of an earlier pending one with the same content.
 				[todo([{ id: "p", content: "Plain", status: "pending" }, { id: "q", content: "Plain", status: "in_progress" }])],
@@ -111,5 +110,5 @@ try {
 			writeFileSync(path.join(OUT, `${scenario.name}.jsonl`), lines);
 		} finally { provider.stop(); }
 	}
-} finally { teardown(); rmSync(scratch, { recursive: true, force: true }); }
+} finally { teardown(); }
 process.exit(failed ? 1 : 0);

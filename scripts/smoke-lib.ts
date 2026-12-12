@@ -1,74 +1,38 @@
-// omp loads the scenario file, and so this module, inside its own process: nothing here may read argv or install a handler at load.
+// The runner half of the smoke tests: environments, sandboxes, Kata, child processes and the report. The scenario file omp loads
+// into its own process imports smoke-checks.ts, never this module.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
-import { slotKey } from "../core/inbox";
-import { delegateKeys as coreDelegateKeys, sessionParentKeys } from "../core/model";
 import { SCRUBBED_ENV } from "./scrubbed-env";
+import type { Check, Issue } from "./smoke-checks";
 
-export type Issue = {
-	ref: string; title: string; status: string; owner?: string;
-	/** Kata stores JSON values: most are strings, `omp.auto_parent` is a boolean. */
-	metadata: Record<string, unknown>;
-	events: { type: string; payload: any }[];
-};
-export type Check = { name: string; ok: boolean; detail?: string };
+export const ROOT = path.resolve(import.meta.dirname, "..");
 
-/** The metadata keys a plugin namespace writes: the core's delegate keys beside the session keys. */
-export const delegateKeys = (namespace: string) => ({ ...coreDelegateKeys(namespace), ...sessionParentKeys(namespace) });
-/** Every inbox request an issue carries is a metadata key with this prefix. */
-export const NOTIFY_PREFIX = slotKey("");
-
-export const eventsOf = (i: Issue | undefined, type: string) => i?.events.filter(e => e.type === type) ?? [];
-export const closeCount = (i?: Issue) => eventsOf(i, "issue.closed").length;
-export const commentsOn = (i?: Issue) => eventsOf(i, "issue.commented").map(e => String(e.payload?.body ?? ""));
-export const labelled = (i?: Issue) => !!i?.events.some(e => /label/.test(e.type) && JSON.stringify(e.payload).includes("needs-review"));
-export const closeEvent = (i?: Issue) => eventsOf(i, "issue.closed")[0]?.payload;
-export const closeEvidence = (i?: Issue): { type?: string; command?: string }[] => closeEvent(i)?.evidence ?? [];
-/** The teammate an issue carried when it first closed, replayed from its creation and metadata events. */
-export const closingTeammate = (i?: Issue) => {
-	let teammate = "";
-	for (const e of i?.events ?? []) {
-		if (e.type === "issue.closed") return teammate;
-		if (e.type === "issue.created") teammate = e.payload?.metadata?.teammate ?? "";
-		else if (e.payload?.diff?.teammate) teammate = e.payload.diff.teammate.to ?? "";
-	}
-	return teammate;
-};
-export const closeTranscript = (i?: Issue): { agent?: string; session_id?: string } | undefined => closeEvent(i)?.transcript;
-
-// ---- Command line ----
 export const flag = (name: string) => process.argv.includes(name);
 export const option = (name: string) => flag(name) ? process.argv[process.argv.indexOf(name) + 1] : undefined;
-/** The scenarios `--scenario <name>` picks, all of them without it. An unknown name ends the process; `own` names the scenarios the caller runs outside `all`. */
-export function pickScenarios<S extends { name: string }>(all: S[], own: string[] = []): S[] {
+/** The scenarios `--scenario <name>` picks, all of them without it. An unknown name ends the process. */
+export function pickScenarios<S extends { name: string }>(all: S[]): S[] {
 	const picked = option("--scenario");
 	if (!picked) return all;
 	const scenarios = all.filter(s => s.name === picked);
-	if (!scenarios.length && !own.includes(picked)) { console.error(`Unknown scenario ${picked}. Known: ${[...all.map(s => s.name), ...own].join(", ")}`); process.exit(2); }
+	if (!scenarios.length) { console.error(`Unknown scenario ${picked}. Known: ${all.map(s => s.name).join(", ")}`); process.exit(2); }
 	return scenarios;
 }
 
-// ---- Environment and teardown ----
 // Inherited routing would point the child at someone else's Kata, an inherited transcript session would hide whether the
 // plugin exports its own, and an inherited identity would decide the teammate and actor a scenario sees.
-/** The other agents' configuration variables and the XDG directories; a run on a synthetic home drops them with `cleanEnv(FOREIGN_AGENT_ENV)`. */
-export const FOREIGN_AGENT_ENV = /^(CODEX_HOME|CLAUDE_CONFIG_DIR|OMP_AGENT_DIR|OPENCODE_.*|XDG_.*)$/;
-/** This process's environment without the variables Kata and the plugins read, and without the ones `also` matches. */
+export const FOREIGN_AGENT_ENV = /^(CODEX_HOME|CLAUDE_CONFIG_DIR|PI_CODING_AGENT_DIR|OPENCODE_.*|XDG_.*)$/;
 export const cleanEnv = (also?: RegExp): NodeJS.ProcessEnv => Object.fromEntries(Object.entries(process.env)
 	.filter(([key]) => key !== "KATA_HOME" && !SCRUBBED_ENV.includes(key) && !also?.test(key)));
 
 const cleanups: (() => void)[] = [];
-/** Undoes everything still registered, newest first; a failed undo does not skip the rest and is reported at the end. */
 export function teardown() {
 	const errors: unknown[] = [];
 	for (let undo = cleanups.pop(); undo; undo = cleanups.pop()) { try { undo(); } catch (error) { errors.push(error); } }
 	for (const error of errors) console.error(`teardown: ${String(error)}`);
 }
-/** Registers `undo` for the teardown. The returned function runs it now instead, once. */
 export function defer(undo: () => void): () => void {
 	cleanups.push(undo);
 	return () => {
@@ -79,9 +43,7 @@ export function defer(undo: () => void): () => void {
 	};
 }
 const interrupts: (() => void)[] = [];
-/** Registers `hook` to run when the run is interrupted (SIGINT or SIGTERM), before the teardown: output a run holds back goes here. */
 export const onInterrupt = (hook: () => void) => void interrupts.push(hook);
-/** Makes the run's throwaway root. The teardown removes it last, and from here on an interrupt tears the run down before it exits. */
 export function scratchRoot(prefix: string): string {
 	const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), prefix)));
 	defer(() => rmSync(root, { recursive: true, force: true }));
@@ -89,13 +51,22 @@ export function scratchRoot(prefix: string): string {
 	return root;
 }
 
-export const syntheticHome = (dir: string) => ({
+const syntheticHome = (dir: string) => ({
 	HOME: dir,
 	XDG_CONFIG_HOME: path.join(dir, "config"), XDG_DATA_HOME: path.join(dir, "data"), XDG_CACHE_HOME: path.join(dir, "cache"), XDG_STATE_HOME: path.join(dir, "state"),
 });
 
-/** The variables an outer Claude Code session exports to its children. `CLAUDE_CONFIG_DIR` and `XDG_*` go with `FOREIGN_AGENT_ENV`. */
-export const CLAUDE_SESSION_ENV = /^(CLAUDE_CODE_.*|CLAUDECODE|CLAUDE_PID|CLAUDE_EFFORT)$/;
+export function sandbox(dir: string, { env = cleanEnv(), isolatedHome = false, closeTranscript = true, extra = {} }: { env?: NodeJS.ProcessEnv | ((home: string) => NodeJS.ProcessEnv); isolatedHome?: boolean; closeTranscript?: boolean; extra?: NodeJS.ProcessEnv } = {}) {
+	const work = path.join(dir, "repo"), kataHome = path.join(dir, "kata"), home = path.join(dir, "home");
+	for (const d of [work, kataHome, home]) mkdirSync(d, { recursive: true });
+	return {
+		dir, work, kataHome, home,
+		env: { ...(typeof env === "function" ? env(home) : env), ...(isolatedHome ? syntheticHome(home) : {}), ...extra, KATA_HOME: kataHome, ...(closeTranscript ? { KATA_CLOSE_TRANSCRIPT_ENABLED: "true" } : {}) } as NodeJS.ProcessEnv,
+	};
+}
+
+/** The variables an outer Claude Code session exports to its children. */
+const CLAUDE_SESSION_ENV = /^(CLAUDE_CODE_.*|CLAUDECODE|CLAUDE_PID|CLAUDE_EFFORT)$/;
 /** The environment of a Claude smoke: no outer Claude session, no caller HOME or CLAUDE_CONFIG_DIR (Claude Code then uses `<home>/.claude`), and no auto-update into the throwaway home. */
 export const claudeEnv = (home: string): NodeJS.ProcessEnv => ({
 	...cleanEnv(new RegExp(`${FOREIGN_AGENT_ENV.source}|${CLAUDE_SESSION_ENV.source}`)),
@@ -103,18 +74,15 @@ export const claudeEnv = (home: string): NodeJS.ProcessEnv => ({
 	DISABLE_AUTOUPDATER: "1",
 });
 /**
- * Lets the developer's Claude login work under the throwaway `home` by linking only the credential store: nothing when
- * ANTHROPIC_API_KEY is set, `Library/Keychains` on macOS, `.claude/.credentials.json` elsewhere. The teardown removes the link.
- * Linux only: the credential file is read from CLAUDE_CONFIG_DIR when set. (macOS keeps the login in the keychain, keyed by
- * config dir, so a link to `Library/Keychains` is the best this does there.) A token Claude Code rotates by atomic rename
+ * Linux reads the credential file from CLAUDE_CONFIG_DIR when set. macOS keeps the login in the keychain, keyed by
+ * config dir, so a link to `Library/Keychains` is the best this does there. A token Claude Code rotates by atomic rename
  * replaces the link inside the throwaway home; the teardown writes its `claudeAiOauth` block into the real file when its
- * `expiresAt` is later, keeping the real file's other keys, so the rotated refresh token is not lost.
+ * `expiresAt` is later, so the rotated refresh token is not lost.
  */
 function keepRotatedLogin(scratch: string, real: string) {
 	try {
 		const next = JSON.parse(readFileSync(scratch, "utf8")), current = JSON.parse(readFileSync(real, "utf8"));
 		if (!(next.claudeAiOauth?.expiresAt > current.claudeAiOauth?.expiresAt)) return;
-		// Only the OAuth block moves; every other key of the real file stays, as does its mode.
 		writeFileSync(real, `${JSON.stringify({ ...current, claudeAiOauth: next.claudeAiOauth })}\n`, { mode: 0o600 });
 	} catch (error) { console.error(`teardown: the rotated Claude login was not copied back: ${String(error)}`); }
 }
@@ -133,19 +101,14 @@ export function linkClaudeCredentials(home: string, { realHome = os.homedir(), p
 	});
 }
 
-export async function waitFor(condition: () => boolean | Promise<boolean>, ms: number, step = 100): Promise<boolean> {
-	for (const end = Date.now() + ms; !(await condition());) {
-		if (Date.now() >= end) return false;
-		await sleep(step);
-	}
-	return true;
-}
-
-// ---- Kata ----
 type Listed = { uid: string; short_id: string; title: string; status: string; owner?: string; metadata?: Record<string, unknown> };
 type Logged = { issue_uid: string; type: string; payload: unknown };
-/** Kata in one folder of the run, under `env`; `name` is the project `init` creates there. The teardown stops its daemon. */
-export function kataProject(env: NodeJS.ProcessEnv, cwd: string, name: string) {
+/**
+ * A daemon follows the search-by-meaning choice recorded in the HOME it starts in (~/.kenn/embeddings) and then embeds every
+ * issue, so one started under the developer's real HOME costs seconds per scenario: a run that keeps the real HOME passes
+ * `daemonHome` to start it elsewhere. Later `kata` calls under any HOME attach to it by KATA_HOME.
+ */
+export function kataProject(env: NodeJS.ProcessEnv, cwd: string, name: string, daemonHome?: string) {
 	const kata = (args: string[], extra: NodeJS.ProcessEnv = {}): string => {
 		const out = spawnSync("kata", args, { env: { ...env, ...extra }, cwd, encoding: "utf8", timeout: 15_000 });
 		if (out.status !== 0) throw new Error(`kata ${args.join(" ")}: ${out.stderr || out.error}`);
@@ -153,12 +116,11 @@ export function kataProject(env: NodeJS.ProcessEnv, cwd: string, name: string) {
 	};
 	return {
 		kata,
-		/** Starts this run's daemon under a HOME of its own. A daemon follows the search-by-meaning choice recorded in the HOME it starts in (~/.kenn/embeddings) and then embeds every issue, so one started under the developer's real HOME costs seconds per scenario. Later `kata` calls under any HOME attach to it by KATA_HOME. */
-		startDaemon(home: string) {
-			mkdirSync(home, { recursive: true });
-			kata(["daemon", "start"], { HOME: home });
-		},
 		init() {
+			if (daemonHome) {
+				mkdirSync(daemonHome, { recursive: true });
+				kata(["daemon", "start"], { HOME: daemonHome });
+			}
 			spawnSync("git", ["init", "-q", "."], { cwd });
 			kata(["init", "--project", name]);
 		},
@@ -179,13 +141,8 @@ export function kataProject(env: NodeJS.ProcessEnv, cwd: string, name: string) {
 	};
 }
 
-// ---- Child processes ----
 export const lastLines = (output: string, count = 20) => output.trim().split("\n").slice(-count).join("\n");
 export type Child = { proc: ChildProcess; closed: Promise<number | null>; output: { text: string } };
-/**
- * Starts a child that never outlives the run: the teardown kills it, and so does `timeout` ms. Its stdout and stderr go
- * to `output` (shared across restarts when given); `onStdout` sees each stdout chunk.
- */
 export function startChild(file: string, args: string[], options: { env: NodeJS.ProcessEnv; cwd: string; timeout?: number; stdin?: boolean; output?: { text: string }; onStdout?(chunk: string): void }): Child {
 	const output = options.output ?? { text: "" };
 	const proc = spawn(file, args, { env: options.env, cwd: options.cwd, stdio: [options.stdin ? "pipe" : "ignore", "pipe", "pipe"] });
@@ -206,12 +163,9 @@ export async function runToEnd(file: string, args: string[], options: { env: Nod
 	return { code, output: child.output.text };
 }
 
-// ---- Report ----
 let failures = 0;
 const sinks = new AsyncLocalStorage<string[]>();
-/** Prints a line, or buffers it when called from inside `buffered`, so scenarios running side by side keep their output apart. */
 export const out = (line: string) => { const sink = sinks.getStore(); if (sink) sink.push(line); else console.log(line); };
-/** Runs `run` with every `out` and `report` line it (and what it awaits) makes collected, and returns them. */
 export async function buffered(run: () => Promise<void>): Promise<string[]> {
 	const lines: string[] = [];
 	await sinks.run(lines, run);
@@ -221,7 +175,6 @@ export function report(name: string, ok: boolean, detail?: string) {
 	if (!ok) failures++;
 	out(`${ok ? "PASS" : "FAIL"} ${name}${!ok && detail ? ` (${detail})` : ""}`);
 }
-/** Reports the checks `run` returns; a `run` that throws is one failed check named `name`. */
 export async function reportChecks(run: () => Check[] | Promise<Check[]>, name = "store readable") {
 	let checks: Check[];
 	try { checks = await run(); }
@@ -232,3 +185,34 @@ export function verdict(): number {
 	out(failures ? `\n${failures} check(s) failed` : "\nall checks passed");
 	return failures ? 1 : 0;
 }
+export const failed = () => failures > 0;
+
+export async function attempt(scenario: () => Promise<void>) {
+	try { await scenario(); } catch (error) { report("scenario setup", false, String(error)); }
+}
+
+export async function runSmoke(main: () => Promise<void>): Promise<never> {
+	const vendored = spawnSync("bun", ["scripts/vendor-core.ts", "--check"], { cwd: ROOT, encoding: "utf8" });
+	if (vendored.status !== 0) { console.error(`${vendored.stdout}${vendored.stderr}`.trim()); process.exit(2); }
+	try { await main(); }
+	catch (error) { report("run", false, String(error)); }
+	finally { teardown(); }
+	process.exit(verdict());
+}
+
+/** The omp overlay every run selects: the plugin mirrors and guards omp's native todo only while the `kata` backend is on. */
+const OMP_TODO_CONFIG = "todo:\n  backend: kata\n";
+export function writeOmpConfig(dir: string, more = ""): string {
+	const file = path.join(dir, "omp-config.yml");
+	writeFileSync(file, `${OMP_TODO_CONFIG}${more}`);
+	return file;
+}
+export const ompArgs = (extensions: string[], { config, session = false }: { config?: string; session?: boolean } = {}): string[] => [
+	"--no-extensions", "--no-skills", "--no-rules", "--no-context-files", "--no-lsp", "--no-title", ...(session ? [] : ["--no-session"]),
+	...extensions.flatMap(extension => ["-e", extension]), ...(config ? ["--config", config] : []),
+];
+/** The default permission mode refuses whatever would ask, so only `allowedTools` pass. */
+export const claudeArgs = ({ prompt, model, sessionId, allowedTools, budget = 1, extra = [] }: { prompt: string; model: string; sessionId: string; allowedTools: string[]; budget?: number; extra?: string[] }): string[] => [
+	"-p", prompt, "--model", model, "--plugin-dir", path.join(ROOT, "plugins/claude-code"), "--session-id", sessionId, ...extra,
+	"--permission-mode", "default", "--allowedTools", ...allowedTools, "--max-budget-usd", String(budget),
+];

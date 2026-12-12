@@ -36,7 +36,6 @@ export function installHermes(dir = path.join(os.tmpdir(), `kata-hermes-${HERMES
 	return hermes;
 }
 
-/** Writes `<dir>/config.yaml` for a run against the scripted provider at `providerUrl`, with `plugins` enabled. */
 export function hermesHome(dir: string, { providerUrl, plugins, acceptHooks = false, extra = {} }: { providerUrl: string; plugins: string[]; acceptHooks?: boolean; extra?: Record<string, unknown> }): string {
 	mkdirSync(dir, { recursive: true });
 	const config = {
@@ -50,7 +49,6 @@ export function hermesHome(dir: string, { providerUrl, plugins, acceptHooks = fa
 	return dir;
 }
 
-/** The environment a Hermes run gets: this process's without the Kata and Hermes variables, with `home` as HERMES_HOME. */
 export const hermesEnv = (home: string, scratchHome: string, env: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => ({
 	// The supervisor markers too: a gateway that inherits them believes a service started it and never exits when idle.
 	...cleanEnv(/^HERMES_|^KATA_|^OPENAI_|^ANTHROPIC_|^OPENROUTER_|^(INVOCATION_ID|JOURNAL_STREAM|XPC_SERVICE_NAME|LAUNCHD_SOCKET|NOTIFY_SOCKET|WATCHDOG_USEC|WATCHDOG_PID)$/),

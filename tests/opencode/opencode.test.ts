@@ -9,6 +9,7 @@ import { expectRules } from "../support/rules";
 import { PR_BLOCK } from "../support/open-pr";
 import { type OpenCodeInstance } from "./opencode-host";
 import opencode from "../../plugins/opencode/src/kata";
+import { USAGE } from "../../core/session-status";
 
 const {
 	kata, show, home: kataHome, startHost, startLead, newSession, restart, parentOf, ticketRef, childrenOf, closeEvents, savedOf, forgotten,
@@ -798,7 +799,7 @@ for (const [hook, shown] of [[true, "kata hook (user)"], [false, "none — run k
 			expect(text).toContain(`contract   ${shown}`);
 			expect(text).toMatch(/\nversions   plugin \d+\.\d+\.\d+ · kata \d+\.\d+\.\d+(?:-\S+)? · opencode 2\.2\.7\n/);
 			expect(text.split("\n").at(-1)).toBe(hook ? "More: kata doctor" : "Next: Run kata agent-hook install opencode.");
-			expect(await host.command("kata", id, "nope")).toEqual(["Usage: /kata [status|inbox]"]);
+			expect(await host.command("kata", id, "nope")).toEqual([USAGE]);
 		});
 	});
 }

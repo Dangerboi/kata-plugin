@@ -1,10 +1,10 @@
-import { holdsWork, savedSnapshot, withEntry } from "./kata-core";
+import { withEntry } from "./saved-state";
 import type { HostContext, SavedEntry } from "./host-types";
 
 // The two things a host that keeps its sessions itself (OpenCode, Claude Code) builds around the core: the entries the core
 // saved for a session, and the context the core reads a session through.
 
-interface EntryLog {
+export interface EntryLog {
 	// The core's latest entry of each type (its snapshot, its parent binding, one per finished delegate), oldest first.
 	readonly entries: SavedEntry[];
 	// Replaces the latest entry of `customType` and saves them all. A failed save goes to `debug`; the next save writes the
@@ -17,8 +17,6 @@ interface EntryLog {
 	freeze(): void;
 }
 
-// `save` gets a copy of the entries at the time it runs, one save at a time and in order. Appends made before a queued save starts
-// (the several entries of one core save) share it.
 export function entryLog(init: { entries?: readonly SavedEntry[]; save(entries: SavedEntry[]): Promise<unknown>; debug(error: unknown): void }): EntryLog {
 	let writes: Promise<unknown> = Promise.resolve(), queued: Promise<unknown> | undefined, frozen = false;
 	const log: EntryLog = {
@@ -39,8 +37,7 @@ export function entryLog(init: { entries?: readonly SavedEntry[]; save(entries: 
 	return log;
 }
 
-// The core's view of one session: its folder, id, saved entries and, for a delegate, the agent. `entries` and `header` are read
-// at each call, as the session changes under them.
+// `entries` and `header` are read at each call, as the session changes under them.
 // `ui` is the host's own notify (and widget) channel, for a host whose core warnings reach the user.
 export function hostContext(init: { cwd: string; id: string; entries: () => readonly SavedEntry[]; header?: () => { parentSession: string } | undefined; delegate?: string; ui?: HostContext["ui"] }): HostContext {
 	return {
@@ -50,6 +47,3 @@ export function hostContext(init: { cwd: string; id: string; entries: () => read
 		sessionManager: { getSessionId: () => init.id, getBranch: init.entries, getHeader: init.header ?? (() => undefined) },
 	};
 }
-
-// Whether a host keeps the saved session of one that ended: the core's rule (see `holdsWork`) over the entries it saved.
-export const keepsSaved = (entries: readonly SavedEntry[], namespace: string, owing: boolean): boolean => holdsWork(savedSnapshot(entries, namespace), owing);

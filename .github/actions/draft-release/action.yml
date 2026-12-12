@@ -1,0 +1,56 @@
+name: Draft a GitHub release from a changelog
+description: Drafts the release of a tag from its changelog section, unless the tag already has a release. Run it from a checkout of the commit the workflow runs at, so a re-run of an older tag works.
+
+inputs:
+  tag:
+    description: The release tag; it must exist (the release is created with --verify-tag).
+    required: true
+  version:
+    description: The version whose section of the changelog becomes the release notes. A version with a hyphen is a prerelease.
+    required: true
+  changelog:
+    description: The changelog file, relative to the workspace.
+    required: true
+  title:
+    description: The release title.
+    required: true
+  token:
+    description: A token that may create releases (contents write).
+    required: true
+
+outputs:
+  state:
+    description: "published or draft when the tag already had that release; created when this run drafted it."
+    value: ${{ steps.draft.outputs.state }}
+
+runs:
+  using: composite
+  steps:
+    - id: draft
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        GH_REPO: ${{ github.repository }}
+        TAG: ${{ inputs.tag }}
+        VERSION: ${{ inputs.version }}
+        CHANGELOG: ${{ inputs.changelog }}
+        TITLE: ${{ inputs.title }}
+        SECTION_SCRIPT: ${{ github.action_path }}/../../../scripts/changelog-section.awk
+      run: |
+        set -o pipefail
+        # A lookup by tag does not find drafts, so list every release and keep the draft flag of this tag's (gh filters, so no reader closes the pipe early).
+        state=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | select(.tag_name == env.TAG) | .draft')
+        state=${state%%$'\n'*}
+        case "$state" in
+          false) echo "::notice::$TAG already has a published release."; echo "state=published" >> "$GITHUB_OUTPUT"; exit 0 ;;
+          true) echo "::notice::$TAG already has a draft release."; echo "state=draft" >> "$GITHUB_OUTPUT"; exit 0 ;;
+        esac
+        awk -v v="$VERSION" -f "$SECTION_SCRIPT" "$CHANGELOG" > "$RUNNER_TEMP/notes.md"
+        if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then
+          echo "::error::$CHANGELOG has no section for $VERSION."
+          exit 1
+        fi
+        flags=(--draft --verify-tag)
+        [[ "$VERSION" == *-* ]] && flags+=(--prerelease)
+        gh release create "$TAG" "${flags[@]}" --title "$TITLE" --notes-file "$RUNNER_TEMP/notes.md"
+        echo "state=created" >> "$GITHUB_OUTPUT"

@@ -72,7 +72,7 @@ A `KATA_HERMES_*` variable in the environment Hermes starts with overrides the p
 |  | shared | `15` | `KATA_INBOX_POLL_SECONDS` | — | Seconds between inbox checks on tool results; `0` checks on every result. |
 |  | shared | none | `KATA_CLOSE_TRANSCRIPT_ENABLED` | — | Never set by the plugin. A value in the environment that launches Hermes overrides Kata's `[close.transcript]` config (`false` stops closes recording the session); unset or empty, Kata's config decides. |
 |  | shared | none | `KATA_HTTP_TIMEOUT` | — | Kata's own per-request wait for a slow daemon (`30s`, `2m`). |
-| `executable` | host | `kata` | `KATA_HERMES_EXECUTABLE` | variable | The Kata executable the sidecar runs; the model's `kata` commands are rewritten to it. |
+| `executable` | host | `kata` | `KATA_HERMES_EXECUTABLE` | variable | The Kata executable the sidecar runs. The `terminal` tool's commands are not rewritten to use it. |
 | `debugFile` | host | none | `KATA_HERMES_DEBUG` | variable | File the sidecar appends the errors it survives to. |
 | `tracking` | host | on | `KATA_HERMES_TRACKING` | variable | Off leaves every session of the profile untracked: no sidecar starts, and `/kata` says tracking is off. |
 | `node` | host | none | — | — | The Node 22+ executable that runs the sidecar. Unset: the Node Hermes installed, else `node` on `PATH`. |
@@ -84,9 +84,9 @@ A `KATA_HERMES_*` variable in the environment Hermes starts with overrides the p
 
 A lead is a session no other session started. The plugin tells a lead's surface from its first event: `cron` for a session id that starts with `cron_`, `kanban` for a worker that owns a kanban task, `gateway` for a messaging chat, and `local` for the CLI, TUI, desktop, ACP and one-shot runs. A subagent keeps its lead's surface.
 
-- **Prompts.** Each lead turn's `pre_llm_call` context carries the notices owed to the lead, the contract (unless Kata's hook supplies it), the `todo_list` rules, the inbox and the plan, each only when it changed since it was last given. The context holds at most 9,000 characters, under the 10,000 at which Hermes moves a context to a file; a part that does not fit goes with a later prompt. After a context compression everything is given again, the contract included even when Kata's hook supplies it.
+- **Prompts.** Each lead turn's `pre_llm_call` context carries the notices owed to the lead, the contract (unless Kata's hook supplies it), the `todo_list` rules, the inbox and the plan, each only when it changed since it was last given (a plan that becomes empty sends one line saying so). The context holds at most 9,000 characters, under the 10,000 at which Hermes moves a context to a file; a part that does not fit goes with a later prompt. After a context compression everything is given again, the contract included even when Kata's hook supplies it.
 - **Inbox.** A request that arrives mid-turn is added to the next tool result that is text. A result that is a JSON object keeps its shape: the line goes under a `kata` key.
-- **Turn end.** Each `on_session_end` settles the session's Kata work. When the turn completed and plan items are still open, a reminder of them waits for the next prompt, at most three per session.
+- **Turn end.** Each `on_session_end` settles the session's Kata work. When the turn completed and plan items are still open, a reminder of them waits for the next prompt. A reminder waits for the session to do some work (a tool call) before the next one, and each prompt starts the count of three again.
 - **Session end.** CLI exit, `/new`, a gateway reset, the exit of the gateway process that ran a `hermes -z` session and the end of a cron run's turn settle the session's work and close its automatic plan parent. A later prompt in the same session takes it up again.
 
 ## The plan
@@ -98,8 +98,9 @@ The lead's `todo_list` is its plan. Each item is a plan task under one plan pare
 - `completed` on an item whose issue is still open: close it with `kata close` first;
 - a write that leaves out an item still open in Kata: keep it, or mark it `cancelled`, which closes its issue as wontfix (a ticket item only gets a comment);
 - subtasks under an open task, which would turn it into a heading and close its issue;
-- an item added as `completed`;
-- `completed` on the last open item of a ticket that is still open in Kata.
+- an item added as `completed`.
+
+`completed` on an item that names a ticket goes through while the ticket is open, as on [omp](oh-my-pi.md#ticket-items): the ticket stays open until the agent closes it.
 
 After the call, the plugin mirrors the list Hermes returns. An item whose content changes under the same id renames its issue (`kata edit --title`). Two items with the same content are two issues: the later one is titled `<content> (<id>)`. The result carries what the mirror did and the plan with its refs.
 

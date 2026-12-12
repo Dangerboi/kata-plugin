@@ -1,5 +1,5 @@
 // Plan tasks that share a content (one title in two phases) are one item to a list: which copy stands for it.
-import { OPEN, type Status } from "./model";
+import { OPEN, type Status } from "./status";
 
 // `ref` tells apart plan tasks that share a content: ops then name the task by ref.
 export type PlanItem = { content: string; status: Status; blocker?: string; ref?: string; pr?: string };

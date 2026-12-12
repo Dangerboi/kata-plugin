@@ -14,8 +14,10 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSyn
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { cleanEnv, kataProject, option, flag, runToEnd } from "../../scripts/smoke-lib";
-import { grade, type Case } from "./grade";
+import { waitFor } from "../../scripts/smoke-checks";
+import { claudeArgs, cleanEnv, flag, kataProject, ompArgs, option, runToEnd, sandbox, writeOmpConfig } from "../../scripts/smoke-lib";
+import { grade, isAutoParent, type Case } from "./grade";
+import { sessionTokens } from "./measure";
 
 const root = path.resolve(import.meta.dirname, "../..");
 // The model under test; `--model` overrides it only for a pre-flight check (an unknown model must land in errors.jsonl).
@@ -50,8 +52,9 @@ const scored = new Set(existsSync(resultsFile) ? readFileSync(resultsFile, "utf8
 // The plugin copies the hosts load, rebuilt from core/ as the variant left it, and the target measured on that text.
 const vendor = spawnSync("bun", ["scripts/vendor-core.ts"], { cwd: root, encoding: "utf8" });
 if (vendor.status !== 0) die(`vendor-core failed: ${vendor.stderr}`);
-const measured = spawnSync("bun", ["scripts/measure-wording.ts"], { cwd: root, encoding: "utf8" });
-const wordingTokens = Number(/METRIC session_tokens=(\d+)/.exec(measured.stdout)?.[1] ?? die(`measure-wording failed: ${measured.stderr}`));
+const measured = sessionTokens();
+if (Number.isNaN(measured.tokens)) die(`measure-wording failed: ${measured.error}`);
+const wordingTokens = measured.tokens;
 
 type Trace = { role: "system" | "user" | "assistant" | "tool_call" | "tool_result"; content: string; thinking?: string; name?: string }[];
 type Session = { trace: Trace; model?: string; usage: { input: number; output: number; cacheRead: number; cacheWrite: number }; cost: number; answered: boolean };
@@ -114,12 +117,9 @@ function claude(stdout: string): Session {
 function hostCommand(c: Case, prompt: string, dir: string, work: string, env: NodeJS.ProcessEnv): { file: string; args: string[]; parse: (stdout: string) => Session } {
 	switch (c.host) {
 		case "omp": {
-			const config = path.join(dir, "omp-config.yml");
-			writeFileSync(config, "todo:\n  backend: kata\n");
 			return {
 				file: "omp", parse: piFamily,
-				args: ["-p", "--wait-async", "--mode", "json", "--no-extensions", "--no-skills", "--no-rules", "--no-context-files", "--no-lsp", "--no-title", "--no-session",
-					"-e", path.join(root, "plugins/oh-my-pi/src/kata.ts"), "--config", config, "--model", `anthropic/${MODEL}`, prompt],
+				args: ["-p", "--wait-async", "--mode", "json", ...ompArgs([path.join(root, "plugins/oh-my-pi/src/kata.ts")], { config: writeOmpConfig(dir) }), "--model", `anthropic/${MODEL}`, prompt],
 			};
 		}
 		case "pi": {
@@ -131,8 +131,10 @@ function hostCommand(c: Case, prompt: string, dir: string, work: string, env: No
 		case "claude-code":
 			return {
 				file: "claude", parse: claude,
-				args: ["-p", prompt, "--model", MODEL, "--plugin-dir", path.join(root, "plugins/claude-code"), "--session-id", randomUUID(), "--output-format", "stream-json", "--verbose",
-					"--permission-mode", "default", "--allowedTools", "Bash(kata *)", "Bash(cat *)", "Bash(sh *)", "Bash(ls *)", "Bash(find *)", "Bash(echo *)", "Bash(grep *)", "Bash(test *)", "Bash(chmod *)", "Read", "Write", "Edit", "Glob", "Grep", "--max-budget-usd", "3"],
+				args: claudeArgs({
+					prompt, model: MODEL, sessionId: randomUUID(), budget: 3, extra: ["--output-format", "stream-json", "--verbose"],
+					allowedTools: ["Bash(kata *)", "Bash(cat *)", "Bash(sh *)", "Bash(ls *)", "Bash(find *)", "Bash(echo *)", "Bash(grep *)", "Bash(test *)", "Bash(chmod *)", "Read", "Write", "Edit", "Glob", "Grep"],
+				}),
 			};
 	}
 }
@@ -141,10 +143,9 @@ type Outcome = { row?: Record<string, unknown>; error?: Record<string, unknown> 
 
 async function attempt(c: Case, rep: number): Promise<Outcome & { retry?: boolean }> {
 	const dir = mkdtempSync(path.join(SCRATCH, `${c.id}-`));
-	const work = path.join(dir, "repo"), kataHome = path.join(dir, "kata");
-	mkdirSync(work); mkdirSync(kataHome);
-	const env: NodeJS.ProcessEnv = { ...cleanEnv(/^CLAUDE_CODE_SESSION_ID$/), KATA_HOME: kataHome, PI_NO_TITLE: "1" };
-	const project = kataProject(env, work, "demo");
+	// The host keeps the developer's real HOME (its config and logins), so the daemon starts under a HOME of its own.
+	const { work, env } = sandbox(dir, { env: cleanEnv(/^CLAUDE_CODE_SESSION_ID$/), closeTranscript: false, extra: { PI_NO_TITLE: "1" } });
+	const project = kataProject(env, work, "demo", path.join(dir, "kata-user-home"));
 	const started = performance.now();
 	try {
 		project.init();
@@ -158,8 +159,10 @@ async function attempt(c: Case, rep: number): Promise<Outcome & { retry?: boolea
 		if (!session.answered) return { retry: true, error: { prompt_id: c.id, rep, class: "no_answer", detail: run.output.slice(-2000), exit: run.code } };
 		if (session.model && !session.model.includes(MODEL)) return { error: { prompt_id: c.id, rep, class: "served_model_mismatch", detail: session.model } };
 		// A delegate's settle and the automatic parent's close finish as the host exits; give Kata a moment.
-		await sleep(3000);
-		const graded = grade(c, await project.issues(), work, seeded, session.trace);
+		const isParent = isAutoParent(c.host);
+		let issues = await project.issues();
+		await waitFor(async () => (issues = await project.issues()).some(i => isParent(i) && i.status === "closed"), 10_000, 500);
+		const graded = grade(c, issues, work, seeded, session.trace);
 		// The pi-family stream starts with the user's prompt; Claude Code's does not, so only a leading user entry is replaced.
 		if (traced(c.id)) writeFileSync(path.join(out, "traces", `${c.id}_rep${rep}.json`), JSON.stringify([{ role: "user", content: prompt }, ...(session.trace[0]?.role === "user" ? session.trace.slice(1) : session.trace)], null, 1));
 		return {

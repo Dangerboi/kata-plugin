@@ -49,22 +49,9 @@ jobs:
         uses: ./.github/actions/setup-kata
         with:
           kata-version: none
-      - name: Isolate homes
-        run: |
-          isolated=$(mktemp -d "$RUNNER_TEMP/claude.XXXXXX")
-          mkdir -p "$isolated"/{home,claude}
-          { echo "HOME=$isolated/home"; echo "CLAUDE_CONFIG_DIR=$isolated/claude"; } >> "$GITHUB_ENV"
       - name: Install Claude Code ${{ matrix.claude }}
-        env:
-          CLAUDE_VERSION: ${{ matrix.claude }}
-        run: |
-          npm install --global --prefix "$RUNNER_TEMP/claude-code" "@anthropic-ai/claude-code@$CLAUDE_VERSION"
-          echo "$RUNNER_TEMP/claude-code/bin" >> "$GITHUB_PATH"
-      - name: Claude Code is the pinned version
-        env:
-          CLAUDE_VERSION: ${{ matrix.claude }}
-        run: |
-          claude --version
-          [ "$(claude --version)" = "$CLAUDE_VERSION (Claude Code)" ]
+        uses: ./.github/actions/install-claude-code
+        with:
+          version: ${{ matrix.claude }}
       - run: bun run validate:claude
       - run: bun run test:claude
