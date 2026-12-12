@@ -542,7 +542,7 @@ test("a lead resumed after its finding line was told does not tell it again; one
 });
 
 test("a fork of the lead gets no finding line, and the source keeps owing its own", async () => {
-  const a = lead(); const parent = await a.plan(["Build the fd2 widget", "Lead step", "Lead step two"]);
+  const a = lead(); await a.plan(["Build the fd2 widget", "Lead step", "Lead step two"]);
   await settledWithReport(a, "fd2", "Build the fd2 widget");
   await a.core.todo.command(a.ctx, "");
   const f = await resume(a, { fork: true });

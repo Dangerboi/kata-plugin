@@ -3,10 +3,10 @@
 
 const object = (properties: Record<string, unknown>, required: string[]) => ({ type: "object", properties, required, additionalProperties: false }) as const;
 
-export const LAUNCH_PROBLEMS = ["run", "version", "daemon", "hook"] as const;
-export const HOOK_STATES = ["none", "attention", "unknown"] as const;
-export type LaunchProblem = (typeof LAUNCH_PROBLEMS)[number];
-export type HookState = (typeof HOOK_STATES)[number];
+const LAUNCH_PROBLEMS = ["run", "version", "daemon", "hook"] as const;
+const HOOK_STATES = ["none", "attention", "unknown"] as const;
+type LaunchProblem = (typeof LAUNCH_PROBLEMS)[number];
+type HookState = (typeof HOOK_STATES)[number];
 
 // What the methods answer; the definition's schemas below are JSON Schema, which the types do not read.
 export type StatusAnswer = { text: string };

@@ -1,5 +1,5 @@
 import { messageOf } from "./platform";
-import { factsOf } from "./settings";
+import { factsOf, settingByName, type HostId } from "./settings";
 
 // Whether Kata's own agent hook supplies the contract, as `kata agent-hook status <harness> --json` reports it offline.
 export type AgentHook =
@@ -14,7 +14,8 @@ export type AgentHook =
 const reasonOf = (text: string): string => Array.from(text.replace(/\s+/g, " ").trim()).slice(0, 80).join("") || "unknown error";
 
 /** What `kata agent-hook status` says of one harness: who supplies the contract and, for a harness whose host facts say where Kata keeps session attention (`HOST_FACTS`), who writes it (`attention` is read only there). */
-export type AgentHooks = { contract: AgentHook; attention?: AgentHook };
+// `writes`: Kata's harness can write session attention at all (both directions, `capabilities`), whatever is installed; false for a status that lists no such harness, undefined when the status could not be read.
+export type AgentHooks = { contract: AgentHook; attention?: AgentHook; writes?: boolean };
 
 /**
  * Reads Kata's agent-hook status for `harness` through `read` (which runs the Kata command with `--json` in the session's folder).
@@ -27,6 +28,12 @@ export type AgentHooks = { contract: AgentHook; attention?: AgentHook };
  */
 export async function readAgentHooks(read: (args: string[]) => Promise<string>, harness: string): Promise<AgentHooks> {
 	const status = await readStatus(read, harness);
+	const hooks = await hooksOf(read, harness, status);
+	const own = "unknown" in status ? undefined : status.json.harnesses.find((h: any) => h?.harness === harness);
+	return "unknown" in status ? hooks : { ...hooks, writes: own?.capabilities?.attention_start === true && own.capabilities.attention_end === true };
+}
+
+async function hooksOf(read: (args: string[]) => Promise<string>, harness: string, status: Awaited<ReturnType<typeof readStatus>>): Promise<AgentHooks> {
 	const facts = factsOf(harness)?.agentHook;
 	const reads = facts?.attention === "status-rows", readsAttention = facts?.attention !== undefined;
 	if ("unknown" in status) return { contract: status.unknown, attention: readsAttention ? status.unknown : undefined };
@@ -65,7 +72,7 @@ async function readStatus(read: (args: string[]) => Promise<string>, harness: st
 
 export function hookFix(hook: AgentHook, harness: string): string | undefined {
 	const install = `kata agent-hook install ${harness}`;
-	if (hook.kind === "attention") return factsOf(harness)?.agentHook?.contractOption ? `turn on the plugin's contract option, or run ${install}` : `run ${install}`;
+	if (hook.kind === "attention") return settingByName("contract")?.hosts[harness as HostId]?.option ? `turn on the plugin's contract option, or run ${install}` : `run ${install}`;
 	return hook.kind === "none" ? `run ${install}` : undefined;
 }
 

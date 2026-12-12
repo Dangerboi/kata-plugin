@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import { NO_JOB } from "../../core/kata-cli";
-import { findingHandle } from "../../core/delegates";
 import { handBackNotice } from "../../core/delegate-text";
 import { slotAddress, slotKey, toSlot } from "../../core/inbox";
 import { EVIDENCE, expectRejection, finishes, holdKata, MESSAGE, notifyHas } from "../support/kata-fixture";
@@ -947,11 +946,6 @@ test("a follow-up that rolls back an idle assignment posts its report as a reply
   const newest = (await reportsBy(ref, "mate-fh1")).at(-1);
   expect(newest.body).toContain("Only an answer.");
   expect(newest.reply_to_uid).toBe(first.uid);
-});
-
-test("a finding's handle is the delegate's ref and Kata's suffix, qualified as the ref is", () => {
-  expect(findingHandle("abcd", "c:x7k2m9")).toBe("abcd:x7k2m9");
-  expect(findingHandle("proj#abcd", "c:x7k2m9")).toBe("proj#abcd:x7k2m9");
 });
 
 test("a delegate's archive id stays on its issue through the hand back and a close, and kata list finds the issue by it", async () => {

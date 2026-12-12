@@ -7,7 +7,7 @@ import { v2Fixture } from "./v2-fixture";
 
 // Kata's MCP tools seen by the omp adapter, with a real `kata mcp serve` supplying the results: the agent's claim and close through MCP count like the shell's.
 const fixture = v2Fixture();
-const { issue, expiry, host, show, kata, unique, cwd, scratch } = fixture;
+const { issue, expiry, host, show, kata, unique, scratch } = fixture;
 const mcp = kataMcp(fixture);
 afterAll(() => mcp.stop());
 const fenced = (value: unknown) => `\`\`\`json\n${JSON.stringify(value, null, 2)}\n\`\`\``;

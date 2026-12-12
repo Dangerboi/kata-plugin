@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import * as fsp from "node:fs/promises";
 import path from "node:path";
-import { applyEdit, childConversation, exitCode, handle, HOOK_LIMITS, parseTask, type HookEvent } from "../../plugins/antigravity/src/hook";
+import { applyEdit, childConversation, exitCode, handle, parseTask, type HookEvent } from "../../plugins/antigravity/src/hook";
 import { WORDING } from "../../plugins/antigravity/src/host-wording";
 import { EVIDENCE, MESSAGE, realKata } from "../support/kata-fixture";
 import { LIMITS } from "../../plugins/antigravity/core/limits";
@@ -29,12 +29,14 @@ function conversation(root?: string, omitRoot = false) {
   mkdirSync(path.dirname(transcriptPath), { recursive: true });
   writeFileSync(transcriptPath, JSON.stringify({ source: "MODEL", type: "PLANNER_RESPONSE", content: "Finished." }) + "\n");
   const base = { artifactDirectoryPath: brain, conversationId: id, cwd, ...(omitRoot ? {} : { rootConversationId: root ?? id }), workspacePaths: [cwd], modelName: "gemini-4-hydrogen-high", transcriptPath };
-  const event = (hookEventName: string, extra: HookEvent = {}) => handle({ ...base, hookEventName, ...extra });
+  // The hook's budget for this conversation's events; undefined: the hook's own.
+  const limit: { budgetMs?: number } = {};
+  const event = (hookEventName: string, extra: HookEvent = {}) => handle({ ...base, hookEventName, ...extra }, limit.budgetMs);
   const tool = (name: string, args: HookEvent, id = `call_${++sequence}`) => ({
     pre: () => event("PreToolUse", { stepIdx: 2, toolCall: { args, id, name } }),
     post: (result: string, error = "") => event("PostToolUse", { error, result, stepIdx: 2, toolCall: { args, id, name } }),
   });
-  return { id, brain, task: path.join(brain, "task.md"), transcriptPath, event, tool };
+  return { id, brain, task: path.join(brain, "task.md"), transcriptPath, event, tool, limit };
 }
 
 const stop = (fullyIdle = true) => ({ continuationActive: false, error: "", executionNum: 0, fullyIdle, terminationReason: "NO_TOOL_CALL" });
@@ -645,7 +647,7 @@ async function withKata<T>(file: string, run: () => Promise<T>): Promise<T> {
 }
 
 const hookStatus = (contract: boolean) => `printf '{"harnesses":[{"harness":"antigravity","configured":{"contract":${contract}}}]}'\nexit 0`;
-const MISSING = "Kata's contract hook for Antigravity is missing: none — run kata agent-hook install antigravity.";
+const MISSING = "Kata's contract hook is not set up for antigravity, so the model gets no Kata contract. Run kata agent-hook install antigravity.";
 const injected = (answer: any): string => answer.injectSteps?.[0]?.systemMessage?.systemMessage ?? "";
 const edited = (id: string, change: (state: any) => void) => {
   const file = path.join(data, `${id}.json`), state = JSON.parse(readFileSync(file, "utf8"));
@@ -662,7 +664,7 @@ test("the lead is told once, at its first event, that Kata's contract hook is mi
     await written(missing, writeTask(missing, content), content, "Created file.");
     const first = injected(await missing.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 }));
     expect(first).toContain("Count files");
-    expect(first.endsWith(MISSING)).toBe(true);
+    expect(first).toContain(MISSING);
     expect(injected(await missing.event("PreInvocation", { initialNumSteps: 1, invocationNum: 1 }))).not.toContain("contract hook");
   });
   const installed = conversation();
@@ -680,7 +682,7 @@ test("Kata's hook installed without the contract counts as missing, and the noti
   await withKata(wrapKata("hook-attention-only.sh", "agent-hook", attentionOnly), async () => {
     await c.event("SessionStart");
     expect(injected(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 })))
-      .toContain("Kata's contract hook for Antigravity is missing: attention only (user) — run kata agent-hook install antigravity.");
+      .toContain("Kata's contract hook is not set up for antigravity");
   });
 });
 
@@ -704,7 +706,7 @@ test("a status Kata could not give is no missing hook and is read again later", 
   });
 });
 
-test("a notice already given is not repeated after an idle gap unless the hook came back and went again", async () => {
+test("a notice already given is not repeated after an idle gap", async () => {
   const c = conversation();
   await withKata(wrapKata("hook-repeat-missing.sh", "agent-hook", hookStatus(false)), async () => {
     await c.event("SessionStart");
@@ -713,15 +715,17 @@ test("a notice already given is not repeated after an idle gap unless the hook c
     await c.tool("run_command", { CommandLine: "echo hi" }).pre();
     expect(injected(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 1 }))).not.toContain(MISSING);
   });
-  await withKata(wrapKata("hook-repeat-back.sh", "agent-hook", hookStatus(true)), async () => {
-    edited(c.id, state => { state.seen -= 11 * 60_000; });
-    await c.tool("run_command", { CommandLine: "echo hi" }).pre();
-  });
-  await withKata(wrapKata("hook-repeat-gone.sh", "agent-hook", hookStatus(false)), async () => {
-    edited(c.id, state => { state.seen -= 11 * 60_000; });
-    await c.tool("run_command", { CommandLine: "echo hi" }).pre();
-    expect(injected(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 2 }))).toContain(MISSING);
-  });
+});
+
+test("a Kata that cannot be started is told to the lead at its first event, once", async () => {
+  const c = conversation();
+  const missing = process.env.KATA_EXECUTABLE;
+  process.env.KATA_EXECUTABLE = path.join(scratch, "no-such-kata");
+  try {
+    await c.event("SessionStart");
+    expect(injected(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 }))).toContain("Kata cannot be started");
+    expect(injected(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 1 }))).not.toContain("Kata cannot be started");
+  } finally { if (missing === undefined) delete process.env.KATA_EXECUTABLE; else process.env.KATA_EXECUTABLE = missing; }
 });
 
 test("a conversation resumed after a long idle reads Kata's hook again", async () => {
@@ -799,15 +803,14 @@ test("the budget's own timer answers a PreToolUse ask, never {}, when nothing el
   const content = `- [ ] ${ref}: fix it\n`;
   await written(c, writeTask(c, content), content, "Created file.");
   const hold = path.join(scratch, "budget-show.release");
-  const budget = HOOK_LIMITS.budgetMs;
   // The core's own wait for Kata is above the budget, so only the budget can end it.
-  HOOK_LIMITS.budgetMs = 2_500;
+  c.limit.budgetMs = 2_500;
   try {
     const started = Date.now();
     const answer = await withKata(wrapKata("budget-show.sh", "show", hangUntil(hold)), () => editTask(c, { Target: "- [ ]", Replacement: "- [x]" }).pre());
     expect(answer).toEqual({ decision: "ask" });
     expect(Date.now() - started).toBeLessThan(6_000);
-  } finally { HOOK_LIMITS.budgetMs = budget; endHung(hold); }
+  } finally { endHung(hold); }
   await endHungWork(hold, path.join(data, `${c.id}.json.lock`));
 }, 40_000);
 
@@ -816,15 +819,15 @@ test("an event the budget answered for saves nothing; one that answered for itse
   await c.event("SessionStart");
   const content = "- [ ] Count files\n";
   await written(c, writeTask(c, content), content, "Created file.");
-  const budget = HOOK_LIMITS.budgetMs, before = savedOf(c.id);
-  HOOK_LIMITS.budgetMs = 1;
+  const before = savedOf(c.id);
+  c.limit.budgetMs = 1;
   try {
     // agy got `{}` at once; the work that built the step goes on, and its lock is taken and released.
     const lock = path.join(data, `${c.id}.json.lock`);
     const answered = c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 });
     expect(await answered).toEqual({});
     expect(await lockCycle(lock)).toBe(true);
-  } finally { HOOK_LIMITS.budgetMs = budget; }
+  } finally { c.limit.budgetMs = undefined; }
   const after = savedOf(c.id);
   expect(after.ledger?.told ?? {}).toEqual({});
   expect(after.seen).toBe(before.seen);
@@ -853,8 +856,7 @@ test("a queued core job that hangs past the budget is cut off before the answer,
   const c = conversation();
   await c.event("SessionStart");
   const hold = path.join(scratch, "queued-create.release");
-  const budget = HOOK_LIMITS.budgetMs;
-  HOOK_LIMITS.budgetMs = 3_000;
+  c.limit.budgetMs = 3_000;
   const content = "- [ ] Count files\n";
   const started = Date.now();
   try {
@@ -864,7 +866,7 @@ test("a queued core job that hangs past the budget is cut off before the answer,
       await writeTask(c, content).post("Created file.");
     });
     expect(Date.now() - started).toBeLessThan(4_000);
-  } finally { HOOK_LIMITS.budgetMs = budget; endHung(hold); }
+  } finally { c.limit.budgetMs = undefined; endHung(hold); }
   await endHungWork(hold, path.join(data, `${c.id}.json.lock`));
   // The hung job was ended: the next event is not held by it and gives its step.
   expect(injected(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 }))).toContain("is mirrored into Kata");

@@ -1,7 +1,7 @@
 import { withEntry } from "./saved-state";
 import type { HostContext, SavedEntry } from "./host-types";
 
-// The two things a host that keeps its sessions itself (OpenCode, Claude Code) builds around the core: the entries the core
+// The two things a host that keeps its sessions itself (OpenCode, Claude Code, dsh, the file-backed hosts) builds around the core: the entries the core
 // saved for a session, and the context the core reads a session through.
 
 export interface EntryLog {

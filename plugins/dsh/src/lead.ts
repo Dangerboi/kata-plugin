@@ -1,34 +1,29 @@
-import { waitAtMost } from "../core/platform";
 import { nodePlatform, spawnDetached, spawnEvents } from "../core/node-host";
 import { createKataCore } from "../core/kata-core";
+import { PLUGIN_VERSION } from "../core/version";
 import { sessionIdOf, type SavedEntry } from "../core/host-types";
 import { entryLog } from "../core/host-session";
-import { createPlanLead, type PlanLead, type Planner as BasePlanner } from "../core/plan-lead";
+import { createPlanLead, type KataExec, type PlanLead, type Planner as BasePlanner } from "../core/plan-lead";
 import { recordStore } from "../core/delegates";
 import { describe, type StoredDelegate } from "../core/delegate-record";
-import { NAMESPACE, type Settings } from "./settings";
-import type { KataExec, LeadStore, SavedLead } from "./host";
+import type { HostSettings } from "../core/settings";
+import type { LeadStore, SavedLead } from "./host";
 import { WORDING } from "./host-wording";
 import type { Reporter } from "./report";
 
-// What the lead keeps of each session's last accepted list.
-export interface Accepting {
-	// The contents of the last list Kata accepted from this session.
+interface Accepting {
 	accepted(): string[];
 	accept(contents: string[]): Promise<void>;
 }
 export type Planner = BasePlanner & Accepting;
 
-// One dsh lead session's core and what the adapter keeps for it. dsh runs a lead and its subagents in one process, so each lead
-// has its own core and its own saved record (see host.ts SavedLead).
+// dsh runs a lead and its subagents in one process, so each lead has its own core and saved record (see host.ts SavedLead).
 export interface Lead extends PlanLead<Accepting>, Accepting {
 	readonly directory: string;
-	// The session went away (`agent/disposed`): it ends as a session that may be resumed. What the core must keep stays saved,
-	// flagged as ended; with nothing left to keep its record is removed.
+	// The session went away (`agent/disposed`): it ends as a session that may be resumed; what the core must keep stays saved, flagged as ended, else its record is removed.
 	end(): Promise<void>;
-	// The plugin is going away while dsh keeps the session running (it loads again after a config edit or a reload): the session is
-	// not ended, so its delegates and its plan carry on in the next instance, which takes it up as a resume. It is marked as ending, so
-	// a start that finds no taker (dsh exited too) ends it.
+	// The plugin is going away while dsh keeps the session running (a config edit or reload): the session is not ended, so its delegates and plan carry on in the next instance, which takes it up as a resume.
+	// It is marked as ending, so a start that finds no taker (dsh exited too) ends it.
 	suspend(): Promise<void>;
 	// The session came back (`agent/created` with `source: resume`): it is no ended session any more.
 	revive(): Promise<void>;
@@ -37,7 +32,7 @@ export interface Lead extends PlanLead<Accepting>, Accepting {
 interface LeadDeps {
 	id: string;
 	directory: string;
-	settings: Settings;
+	settings: HostSettings;
 	exec: KataExec;
 	store: LeadStore;
 	report: Reporter;
@@ -78,13 +73,13 @@ export function createLead(deps: LeadDeps): Lead {
 		delegateStore: delegates,
 	}, {
 		settings: deps.settings,
+		pluginVersion: PLUGIN_VERSION,
 		autoStart: false,
 		closeParent: "shutdown",
 		wording: WORDING,
 	});
-	// The session's start binds the plan, reads the contract and the inbox ahead of the first prompt, and starts attention.
 	const plan = createPlanLead<Accepting>({
-		core, id, directory, namespace: NAMESPACE, platform: nodePlatform, entries: () => log.entries, settled: () => log.settled(), debug,
+		core, id, directory, namespace: deps.settings.host, platform: nodePlatform, entries: () => log.entries, settled: () => log.settled(), debug,
 		start: deps.start ? ctx => core.session.start(ctx, { live: deps.live() }).then(() => undefined, report.step("session start")) : undefined,
 		planner: sessionID => ({
 			accepted: () => [...saved.accepted[sessionID] ?? []],

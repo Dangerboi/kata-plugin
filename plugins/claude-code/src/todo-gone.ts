@@ -3,7 +3,7 @@ import { TODO_TOOL_NAME } from "./context";
 import { planUi, type CardQueue } from "./plan";
 
 export const TODO_GONE_BAND = "Kata: todo is unavailable in this session; use the kata CLI";
-export const TODO_GONE_HINT = "The todo tool is unavailable in this session (Claude Code refused it). Finish the plan with the kata CLI instead: kata create, kata comment, kata close.";
+const TODO_GONE_HINT = "The todo tool is unavailable in this session (Claude Code refused it). Finish the plan with the kata CLI instead: kata create, kata comment, kata close.";
 
 // Claude Code's refusal of a tool its list still names; the group is the tool's name.
 const REFUSED = /No such tool available: ([\w-]+)\. \1 is still listed/;
@@ -15,12 +15,10 @@ async function newestRow($: EngineInterface): Promise<string | undefined> {
 	return Array.isArray(rows) ? rows.findLast(row => row.uuid !== undefined)?.uuid : undefined;
 }
 
-// What a turn end finds of `todo` refusals in the rows written since the last scan (the newest 200 without a cursor): whether
-// Claude Code's refusal of `todo` is among them with no `todo` call that reached the tool after it, and the newest row, where
-// the next scan resumes. Any `todo` result that is not the refusal, an error included, shows the tool is there.
+// What a turn end finds of `todo` refusals in the rows written since the last scan (the newest 200 without a cursor): whether Claude Code's refusal is among them with no later `todo` call
+// that reached the tool, and the newest row, where the next scan resumes. Any `todo` result that is not the refusal, an error included, shows the tool is there.
 // A cursor row that is gone (a compaction) is read as the newest 200 rows: every clear leaves a `todo` result row after the refusal it clears, so the
 // reverse walk meets that row first and an old refusal is not brought back.
-// Rows whose uuid is in `known` were read by an earlier scan or the attach: after the cursor row is gone they are not looked at again.
 async function findRefusal($: EngineInterface, seen: string | undefined, known: ReadonlySet<string>): Promise<{ newest?: string; refused: boolean; ids: string[] }> {
 	let rows = await $.session.messages(seen === undefined ? { last: 200 } : { after: seen });
 	if (!Array.isArray(rows) && seen !== undefined) {
@@ -45,9 +43,8 @@ async function findRefusal($: EngineInterface, seen: string | undefined, known: 
 	return { newest, refused: false, ids };
 }
 
-// Claude Code refused a `todo` call as "No such tool available": the plan runs through the kata CLI until a `todo` call works
-// again. The mark is set by `scan` at a turn end, cleared by any `todo` call that reaches the plugin, and starts over for each
-// session. The model is told once per mark, with the next prompt.
+// Claude Code refused a `todo` call as "No such tool available": the plan runs through the kata CLI until a `todo` call works again.
+// Set by `scan` at a turn end, cleared by any `todo` call that reaches the plugin, per session. The model is told once per mark, with the next prompt.
 export function createTodoGone($: EngineInterface, debug: (error: unknown) => void, writes: CardQueue) {
 	let refused = false;
 	let untold = false;
@@ -103,7 +100,6 @@ export function createTodoGone($: EngineInterface, debug: (error: unknown) => vo
 			row = seeded.at(-1);
 			ids = new Set(seeded);
 		},
-		// One turn end of session `id`: read the rows written since the last scan and mark when they hold a refusal.
 		async scan(id: string) {
 			const before = clears;
 			const found = await findRefusal($, row, ids);

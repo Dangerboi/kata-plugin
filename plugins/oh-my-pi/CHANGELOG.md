@@ -26,7 +26,18 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 - An issue a subagent of any host holds counts as held, so a plan task or ticket another host's subagent works is no longer offered to a delegate or closed over its head.
 
+- A ticket a subagent running on a worker thread marks done without being assigned it reaches the lead once, whether the two sides spell its ref short or qualified, and never as the subagent's own item.
+
 - A session's attention end on an issue with more than 1 MiB of comments (long delegate reports) now runs: the ownership check before it could not read the issue.
+- A shell command that sets `KATA_DB`, `KATA_AUTH_TOKEN` or `KATA_DAEMON` for its own Kata call is no longer rewritten to the plan's project, as one that sets `KATA_HOME`, `KATA_SERVER` or `KATA_DSN` already was.
+
+#### Status
+
+- `/kata refresh` shows a warning, not an info notice, when the plan could not be reloaded.
+
+#### Inbox and attention
+
+- After a compaction, an unchanged inbox section is given to the model again on the next tool result that carries it, as the live inbox's delivered requests already were.
 
 ## [5.8.0] - 2026-12-11
 

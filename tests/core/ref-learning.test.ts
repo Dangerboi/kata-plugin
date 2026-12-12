@@ -14,7 +14,7 @@ function setup(isMain: (ctx: any) => boolean = () => true, home?: string) {
  const core = createKataCore({ platform: home ? { ...nodePlatform, home } : nodePlatform, isMain, appendEntry() {}, delegateStore: memoryDelegateStore(), exec: async (_file, args, opts) => { kataCalls.push({ args, cwd: opts.cwd }); return { code: 1, stdout: '', stderr: 'offline' }; } }, { settings: testSettings() });
  const ctx = { cwd };
  const call = (command: string) => core.tools.refGuard(ctx, { shell: { command } });
- const result = (command: string, content: string) => core.tools.result(ctx, { toolName: 'bash', input: { command }, content } as any);
+ const result = (command: string, content: string) => core.tools.result(ctx, { shell: { command }, content } as any);
  return { cwd, core, ctx, kataCalls, call, result, commit: (text: string) => call(`git commit -m "${text}"`) };
 }
 
@@ -35,7 +35,7 @@ test('symlinked plan workspace supplies project to a canonical invocation', asyn
  const ctx = { cwd: link, sessionManager: { getSessionId: () => 'symlink', getBranch: () => [{ type: 'custom', customType: 'io.kata.omp.parent', data: { parent: 'demo#q7x2', workspace: link, sessionId: 'symlink', auto: false } }] } };
  const started = await core.session.start(ctx, { wait: 10000 });
  expect(started?.parent).toBe('demo#q7x2');
- await core.tools.result({ ...ctx, cwd: actual }, { toolName: 'bash', input: { command: 'kata next --agent' }, content: 'OK next z7x2' });
+ await core.tools.result({ ...ctx, cwd: actual }, { shell: { command: 'kata next --agent' }, content: 'OK next z7x2' });
  expect(core.tools.refs(ctx).refs).toContain('demo#z7x2');
 });
 
@@ -69,22 +69,22 @@ test('a home-relative cd files a looked-at ref under the folder it names', async
 test('a claim after cd resolves the ticket where the command ran', async () => {
  const h = setup(), repo = path.join(h.cwd, 'repo');
  mkdirSync(repo);
- await h.core.tools.result(h.ctx, { toolName: 'bash', input: { command: 'cd repo && kata claim q7x2' }, isError: false } as any);
+ await h.core.tools.result(h.ctx, { shell: { command: 'cd repo && kata claim q7x2' }, isError: false } as any);
  expect(await until(() => h.kataCalls.some(call => call.cwd === repo))).toBe(true);
  expect(h.kataCalls.some(call => call.cwd === h.cwd && call.args.includes('q7x2'))).toBe(false);
 });
 
 test('a call whose folder a cd made unknown teaches no project and adopts no bare claim', async () => {
  const h = setup();
- await h.core.tools.result(h.ctx, { toolName: 'bash', input: { command: 'cd - && kata claim demo#c7x2' }, isError: false } as any);
- await h.core.tools.result(h.ctx, { toolName: 'bash', input: { command: 'cd - && kata claim q7x2' }, isError: false } as any);
+ await h.core.tools.result(h.ctx, { shell: { command: 'cd - && kata claim demo#c7x2' }, isError: false } as any);
+ await h.core.tools.result(h.ctx, { shell: { command: 'cd - && kata claim q7x2' }, isError: false } as any);
  await eventually(async () => (await h.core.session.view(h.ctx)).refs, ['demo#c7x2']);
  const sub = path.join(h.cwd, 'sub'); mkdirSync(sub); writeFileSync(path.join(sub, '.kata.toml'), 'version = 1\n[project]\nname = "inner"\n');
  await h.call('cd sub && cd - && kata comment q7x2 -m done');
  expect(await h.commit('inner#r7x2')).toBeUndefined();
  await h.call('cd sub && kata comment q7x2 -m done');
  expect(await h.commit('inner#r7x2')).toContain('inner#r7x2');
- await h.core.tools.result(h.ctx, { toolName: 'bash', input: { command: 'cd sub; kata claim demo#d7x2' }, isError: false } as any);
+ await h.core.tools.result(h.ctx, { shell: { command: 'cd sub; kata claim demo#d7x2' }, isError: false } as any);
  expect((await h.core.session.view(h.ctx)).refs).toEqual(['demo#c7x2', 'demo#d7x2']);
  expect(h.kataCalls.some(call => call.args.includes('q7x2'))).toBe(false);
 });
@@ -95,7 +95,7 @@ test('refs the session only looked at stay out of its status, and a claim stays 
  await h.result('kata next --json', '{"issue":{"short_id":"z7x2"}}');
  expect(h.core.tools.refs(h.ctx).refs).toEqual(expect.arrayContaining(['demo#q7x2', 'demo#z7x2']));
  expect((await h.core.session.view(h.ctx)).refs).toEqual([]);
- await h.core.tools.result(h.ctx, { toolName: 'bash', input: { command: 'kata claim demo#c7x2' }, isError: false } as any);
+ await h.core.tools.result(h.ctx, { shell: { command: 'kata claim demo#c7x2' }, isError: false } as any);
  expect((await h.core.session.view(h.ctx)).refs).toEqual(['demo#c7x2']);
  expect(h.core.tools.refs(h.ctx).refs).toContain('demo#c7x2');
 });
@@ -146,8 +146,8 @@ test('a show result in JSON teaches the shown ticket and a qualified id in its b
 
 test('a failed command teaches nothing', async () => {
  const h = setup();
- await h.core.tools.result(h.ctx, { toolName: 'bash', input: { command: 'kata show q7x2 --agent' }, content: 'OK show q7x2', isError: true } as any);
- await h.core.tools.result(h.ctx, { toolName: 'bash', input: { command: 'kata next --agent' }, content: 'OK next issue=z7x2', details: { exitCode: 1 } } as any);
+ await h.core.tools.result(h.ctx, { shell: { command: 'kata show q7x2 --agent' }, content: 'OK show q7x2', isError: true } as any);
+ await h.core.tools.result(h.ctx, { shell: { command: 'kata next --agent' }, content: 'OK next issue=z7x2', details: { exitCode: 1 } } as any);
  expect(await h.commit('q7x2')).toBeUndefined();
  expect(await h.commit('z7x2')).toBeUndefined();
 });
@@ -180,7 +180,7 @@ test('a workspace file of a future version is not read', async () => {
 
 test('a qualified claim from a folder the text does not show stays in the status', async () => {
  const h = setup();
- await h.core.tools.result(h.ctx, { toolName: 'bash', input: { command: 'cd "$REPO" && kata claim demo#c7x2' }, isError: false } as any);
+ await h.core.tools.result(h.ctx, { shell: { command: 'cd "$REPO" && kata claim demo#c7x2' }, isError: false } as any);
  expect((await h.core.session.view(h.ctx)).refs).toEqual(['demo#c7x2']);
 });
 
@@ -234,7 +234,7 @@ test('a commit message is checked after a backslash-c with a backslash or a non-
 });
 
 const mcpIssue = (ref: string, project = 'demo') => ({ qualified_ref: `${project}#${ref}`, ref, status: 'open' });
-const mcpResult = (h: ReturnType<typeof setup>, toolName: string, structuredContent: unknown, extra: object = {}) => h.core.tools.result(h.ctx, { toolName, input: {}, structuredContent, ...extra });
+const mcpResult = (h: ReturnType<typeof setup>, toolName: string, structuredContent: unknown, extra: object = {}) => h.core.tools.result(h.ctx, { mcp: toolName, structuredContent, ...extra });
 
 test('Kata MCP results teach the ref guard: a show, a create and a claim teach their issue, a list or a search only their projects', async () => {
  const h = setup();
@@ -256,14 +256,14 @@ test('a failed, a look-alike and a delegate MCP result teach nothing', async () 
  await mcpResult(lead, 'mcp__kata__kata_show', { ok: true });
  expect(await lead.commit('q7x2')).toBeUndefined();
  const h = setup(ctx => ctx.agent?.kind !== 'sub');
- await h.core.tools.result({ cwd: h.cwd, agent: { kind: 'sub' } }, { toolName: 'mcp__kata__kata_show', input: {}, structuredContent: shown });
+ await h.core.tools.result({ cwd: h.cwd, agent: { kind: 'sub' } }, { mcp: 'mcp__kata__kata_show', structuredContent: shown });
  expect(await h.commit('q7x2')).toBeUndefined();
 });
 
 test('omp bash form: the printed block teaches, a failed exit code does not', async () => {
  const h = setup(), block = '```json\n' + JSON.stringify({ issue: mcpIssue('q7x2'), project: { name: 'demo' } }) + '\n```';
- await h.core.tools.result(h.ctx, { toolName: 'bash', input: { command: 'mcp__kata_show q7x2' }, content: block, details: { exitCode: 1 } } as any);
+ await h.core.tools.result(h.ctx, { shell: { command: 'mcp__kata_show q7x2' }, content: block, details: { exitCode: 1 } } as any);
  expect(await h.commit('q7x2')).toBeUndefined();
- await h.core.tools.result(h.ctx, { toolName: 'bash', input: { command: 'mcp__kata_show q7x2' }, content: block, details: { exitCode: 0 } } as any);
+ await h.core.tools.result(h.ctx, { shell: { command: 'mcp__kata_show q7x2' }, content: block, details: { exitCode: 0 } } as any);
  expect(await h.commit('q7x2')).toContain('q7x2');
 });

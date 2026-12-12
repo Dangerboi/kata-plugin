@@ -3,7 +3,6 @@ import { handedBackBy } from "./delegate-text";
 import { qualifiedRef, qualifiedRefs, QUALIFIED_REF, QUALIFIED_REF_ONLY, SHORT_ID_ONLY } from "./refs";
 import { WORKING, type Status } from "./status";
 import { sha256Hex } from "./sha256";
-import { factsOf } from "./settings";
 
 // The plan vocabulary every core module shares: tasks, plan parents, Kata's issue shape, metadata keys and evidence.
 
@@ -14,6 +13,7 @@ export const closedTaskStatus = (closedReason?: string): "completed" | "abandone
 // `released`: started in Kata but marked by no session (its session released it).
 // `holder`: another lead session that started this plan task and has not released it (see heldBySession).
 export type Task = { ref: string; content: string; phase: string; status: Status; ticket?: string; url?: string; at?: number; blocker?: string; delegated?: boolean; holder?: string; released?: boolean; review?: boolean; handedBack?: string; revision?: number; proof?: { message?: string; evidence?: string[] }; pr?: string; /** The https `work.pr_url` of an open task: the PR its work waits on. */ prUrl?: string; /** Parked on the merge of its `prUrl`: marked done in the list, its issue open. */ waiting?: true };
+// A plan parent and the workspace its plan lives in; `sessionId`: the session an automatic parent was made for, `auto`: the plugin made it.
 export type Binding = { parent: string; workspace: string; sessionId?: string; auto?: boolean; label?: string };
 export type Plan = Partial<Binding> & { workspace: string; tasks: Task[]; local?: boolean; error?: string };
 // `linked`: the Docbank selector each `attachment:<id>` in `evidence` came from (a `docbank:` value the plugin linked before the close), kept so the record can show both.
@@ -45,21 +45,6 @@ export const sweepMarked = (issue: KataIssue) => issue.metadata?.[META.attention
 export const swept = (issue: KataIssue) => !issue.owner && sweepMarked(issue);
 export const TITLE_MAX = 120;
 export const NAMELESS_PLAN_TITLE = "Todo plan: tasks";
-const oneLine = (text: string | undefined, max: number) => (text ?? "").replace(/\s+/g, " ").trim().slice(0, max);
-export const delegateLabel = (d: { name?: string; description?: string }) => oneLine(d.description, TITLE_MAX) || oneLine(d.name, TITLE_MAX);
-export function delegateEntry(d: { name?: string; description?: string }): string | undefined {
-	const name = oneLine(d.name, 80), description = oneLine(d.description, 200);
-	const text = name && description && name !== description ? `${name}: ${description}` : name || description;
-	return text ? `- ${text}` : undefined;
-}
-export function delegatesTitle(first: string, second: string, count: number): string {
-	const a = first.split(" "), b = second.split(" ");
-	let shared = 0;
-	while (shared < a.length && shared < b.length && a[shared] === b[shared]) shared++;
-	const prefix = a.slice(0, shared).join(" ").replace(/[\s:,;.\u2014-]+$/, "");
-	return shared >= 2 && prefix ? prefix : `${first.slice(0, TITLE_MAX - 20)} (${count} delegates)`;
-}
-
 // An issue as `kata show --json` prints it, and each of its children; only the fields the plugin reads.
 // `qualified_id` is printed on children, not on the shown issue itself. Labels are strings (Kata 0.21); the object form is older output.
 export type KataIssue = {
@@ -94,7 +79,6 @@ export const ownWriteLanded = (after: KataIssue, owner: string, read: KataIssue)
 
 // `uid` and `handle` (`c:<suffix>`, valid only on the comment's own issue) are what Kata answers for a comment read back with `show`.
 type KataComment = { body: string; teammate?: string; uid?: string; handle?: string };
-export const REPORT_HEADING = "Report from subagent";
 // `web_url` sits at the top level: the shown issue itself carries none (its children each do).
 export type KataShow = { issue: KataIssue; web_url?: string; labels?: { label: string }[]; children?: KataIssue[]; comments?: KataComment[]; comments_truncated?: boolean };
 
@@ -173,11 +157,6 @@ export const delegateKeys = (namespace: string) => ({
 	status: `${namespace}.status`, parentAgent: `${namespace}.parent_agent_id`,
 	name: `${namespace}.subagent_name`, run: `${namespace}.workflow_run`, runAgent: `${namespace}.workflow_agent`, workflowName: `${namespace}.workflow_name`,
 });
-// The id AgentsView lists a delegate's session under: the host's own session id behind the prefix AgentsView gives that host's sessions (`HOST_FACTS`).
-export const archiveId = (namespace: string, sessionId: string): string | undefined => { const archive = factsOf(namespace)?.archive; return archive ? `${archive.delegate}${sessionId}` : undefined; };
-// The id AgentsView lists a lead's session under: Claude Code's own session id as it is, the other hosts' behind their prefix.
-export const leadArchiveId = (namespace: string, sessionId: string): string | undefined => { const archive = factsOf(namespace)?.archive; return archive ? `${archive.lead}${sessionId}` : undefined; };
-
 // Every evidence type Kata's `close` takes. `field`: where the type's value sits on a recorded evidence item (a list for paths).
 // `flag`, `hint`, `note`: the types the model is told to supply, by close flag, by `<kind>:<value>` form and by what limits them.
 type EvidenceSpec = { kind: string; field: string; flag?: string; hint?: string; note?: string };
@@ -195,7 +174,7 @@ export const evidenceValue = (kind: string, value: string) => `${kind}:${value}`
 // Each value once: two selectors naming one file link to one attachment, which a close cites once.
 export const evidenceArgs = (values: Iterable<string>) => [...new Set(values)].flatMap(value => ["--evidence", value]);
 // A `docbank:<node id | absolute path>` evidence value: the plugin links the file to the issue the close targets and cites it as an attachment.
-export const DOCBANK = "docbank:";
+const DOCBANK = "docbank:";
 export const docbankSelector = (value: string): string | undefined => { const text = value.trim(); return text.startsWith(DOCBANK) ? text.slice(DOCBANK.length).trim() : undefined; };
 export const attachmentEvidence = (id: string) => `attachment:${id}`;
 export const shownEvidence = (change: Pick<Change, "evidence" | "linked">): string[] =>
@@ -210,8 +189,12 @@ export function citedClose(evidence?: readonly string[]): { flag: string; ref: s
 	return found[0];
 }
 // A `no-change-audit:<rationale>` evidence makes it an audit that found nothing to change, which Kata takes under its own reason.
+const AUDIT_NO_CHANGE = "--audit-no-change";
+// The reason a close's arguments give Kata, as `closed_reason` reads back: what `doneCloseArgs` and a drop's cited close wrote.
+export const closeReasonOf = (args: readonly string[]): string =>
+	args.includes("--wontfix") ? "wontfix" : Object.values(CITED_CLOSES).find(c => args.includes(c.flag))?.reason ?? (args.includes(AUDIT_NO_CHANGE) ? "audit-no-change" : "done");
 export const doneCloseArgs = (ref: string, revision: number, message: string, evidence: readonly string[], extra: { key?: string; comment?: string } = {}) =>
-	["close", ref, evidence.some(e => e.startsWith("no-change-audit:")) ? "--audit-no-change" : "--done", "--if-match", String(revision), ...(extra.key ? ["--idempotency-key", extra.key] : []), "--message", message, ...(extra.comment ? ["--comment", extra.comment] : []), ...evidenceArgs(evidence)];
+	["close", ref, evidence.some(e => e.startsWith("no-change-audit:")) ? AUDIT_NO_CHANGE : "--done", "--if-match", String(revision), ...(extra.key ? ["--idempotency-key", extra.key] : []), "--message", message, ...(extra.comment ? ["--comment", extra.comment] : []), ...evidenceArgs(evidence)];
 
 
 export const hasAutoParentMark = (issue: Pick<KataIssue, "metadata">): boolean => Object.keys(issue.metadata ?? {}).some(key => key.endsWith(".auto_parent"));

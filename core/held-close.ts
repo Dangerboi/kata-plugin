@@ -1,10 +1,12 @@
 import type { Job } from "./kata-cli";
 import { delegateKeys, digest, META, teammateOf, type KataIssue, type KataShow } from "./model";
 import { qualifiedRef } from "./refs";
+import { closeDroppedLine, heldStuckNote } from "./wording";
+import type { RunEngine } from "./core-api";
 
 // Held closes: a plain task's done close that Kata refused (or that the plugin knew it would refuse) while the item still has open children
 // is kept here and retried whole once they close.
-// Settlement retries the closes and arms the timer; delegates make the holds of their agents.
+// Settlement retries the closes and arms the timer; the engine holds the lead's own closes and the Workflow runs their agents'; delegates only cancel and rebase them.
 
 // What a held close stands on: the item's work status and teammate in Kata, and the identity of the last agent that took it up (its name, and the Workflow run and place
 // it has, joined by NUL). A block, a restart, another agent taking the item up, or any other write that moves one of them means the item is no longer the finished one the close was made for.
@@ -15,59 +17,59 @@ export const LEAD = "lead";
 // `run`: the Workflow run of the holder; a child issue that carries it in Kata is the run's own.
 export type HeldClose = { key: string; args: string[]; holder: string; run?: string; mark: HeldMark; cwd: string };
 
-export type HeldReview =
+type HeldReview =
 	| { kind: "gone" }
 	| { kind: "wait" }
 	| { kind: "dropped"; reason: string }
 	| { kind: "stuck"; others: string[] }
 	| { kind: "ready" };
 
-export interface HeldDeps {
+interface HeldDeps {
 	namespace: string;
-	// The metadata keys that name the agent that last took an item up, in the order its mark joins them.
-	identityKeys: readonly string[];
-	// Whether `ref` is a child issue the delegates' records made for an agent that shares an item.
-	isChild(ref: string): boolean;
+	// The host's run plug-in, when it has one: its issues made for agents that share an item, and the identity keys it adds to the agent's name.
+	workflow?: Pick<RunEngine, "isChild" | "identityKeys">;
 	// Whether an agent holds `ref` again: its own held close waits for it to hand the item back.
 	agentHolds(ref: string): boolean;
 	// Labels the item needs-review and comments why.
 	flag(job: Job, ref: string, cwd: string, key: string, body: string): Promise<void>;
-	// Tells the lead once.
+	// Tells the lead the line each time it is called.
 	tell(key: string, line: string): void;
-	stuckNote(ref: string, others: readonly string[]): string;
-	stuckLine(ref: string, others: readonly string[]): string;
 }
+
+// The open children of `ref` in `view`, qualified as `ref` is.
+export const openChildren = (view: KataShow, ref: string): string[] => (view.children ?? []).filter(c => c.status !== "closed").map(c => qualifiedRef(c, ref));
 
 const GUARDS = new Set(["--if-match", "--idempotency-key"]);
 
 export interface HeldCloses {
+	// The metadata keys that name the agent that last took an item up, in the order its mark joins them: the agent's name, then the run plug-in's.
+	readonly identityKeys: readonly string[];
+	// The mark's agent part, from the values of `identityKeys` in their order.
 	identityMark(values: readonly (string | undefined)[]): string;
 	markOf(issue: KataIssue): HeldMark;
 	// The open children of `ref` that no agent of `run` closes.
 	stranded(view: KataShow, ref: string, run: string | undefined): string[];
-	stuckKey(ref: string, holder: string): string;
 	hold(ref: string, cwd: string, request: { args: string[]; holder: string; run?: string; mark: HeldMark }): void;
 	has(ref: string): boolean;
-	get(ref: string): HeldClose | undefined;
 	heldBy(ref: string): string | undefined;
 	entries(): [string, HeldClose][];
 	cancel(ref: string): boolean;
+	// Cancels the hold because its item changed (`reason` says how) and tells the lead; false when `ref` had none.
+	drop(ref: string, reason: string): boolean;
 	// The holder handed the item back itself: the hold now stands on the status and teammate that hand back wrote (the identity of the agent that took it up stays what it was).
 	rebase(ref: string, written: { status?: string; teammate?: string }): void;
 	review(view: KataShow, ref: string, held: HeldClose): HeldReview;
 	stuck(job: Job, ref: string, cwd: string, others: readonly string[], holder: string): Promise<void>;
-	snapshot(): [string, HeldClose][];
 	restore(saved: readonly [string, HeldClose][] | undefined): void;
 }
 
 export function createHeldCloses(deps: HeldDeps): HeldCloses {
 	const { namespace } = deps;
 	const holds = new Map<string, HeldClose>();
-	const runKey = delegateKeys(namespace).run;
-	const openChildren = (view: KataShow, ref: string) => (view.children ?? []).filter(c => c.status !== "closed").map(c => ({ issue: c, ref: qualifiedRef(c, ref) }));
-
+	const runKeys = delegateKeys(namespace), runKey = runKeys.run;
+	const identityKeys = [runKeys.name, ...deps.workflow?.identityKeys(namespace) ?? []];
 	const identityMark = (values: readonly (string | undefined)[]) => values.map(value => value ?? "").join("\u0000");
-	const markOf = (issue: KataIssue): HeldMark => ({ status: String(issue.metadata?.[META.status] ?? ""), teammate: teammateOf(issue), agent: identityMark(deps.identityKeys.map(key => { const value = issue.metadata?.[key]; return value === undefined ? undefined : String(value); })) });
+	const markOf = (issue: KataIssue): HeldMark => ({ status: String(issue.metadata?.[META.status] ?? ""), teammate: teammateOf(issue), agent: identityMark(identityKeys.map(key => { const value = issue.metadata?.[key]; return value === undefined ? undefined : String(value); })) });
 	function changed(issue: KataIssue, mark: HeldMark): string | undefined {
 		const now = markOf(issue);
 		if (now.agent !== mark.agent) return "another agent took the item up";
@@ -76,24 +78,28 @@ export function createHeldCloses(deps: HeldDeps): HeldCloses {
 		return undefined;
 	}
 
-	const stranded = (children: readonly { issue: KataIssue; ref: string }[], run: string | undefined) =>
-		children.filter(({ issue, ref }) => !(run !== undefined && issue.metadata?.[runKey] === run) && !deps.isChild(ref)).map(child => child.ref);
+	const stranded = (view: KataShow, ref: string, run: string | undefined) => (view.children ?? [])
+		.filter(c => c.status !== "closed" && !(run !== undefined && c.metadata?.[runKey] === run) && !deps.workflow?.isChild(qualifiedRef(c, ref))).map(c => qualifiedRef(c, ref));
 
 	return {
+		identityKeys,
 		identityMark,
 		markOf,
-		stranded: (view: KataShow, ref: string, run: string | undefined) => stranded(openChildren(view, ref), run),
-		stuckKey: (ref: string, holder: string) => `close-stuck:${ref}:${holder}`,
+		stranded,
 		hold(ref: string, cwd: string, request: { args: string[]; holder: string; run?: string; mark: HeldMark }): void {
 			const args: string[] = [];
 			for (let i = 0; i < request.args.length; i++) { if (GUARDS.has(request.args[i]!)) i++; else args.push(request.args[i]!); }
 			holds.set(ref, { key: `${namespace}-close-held:${digest(ref, ...args)}`, args, holder: request.holder, ...(request.run === undefined ? {} : { run: request.run }), mark: request.mark, cwd });
 		},
 		has: (ref: string) => holds.has(ref),
-		get: (ref: string) => holds.get(ref),
 		heldBy: (ref: string) => holds.get(ref)?.holder,
 		entries: () => [...holds.entries()],
 		cancel: (ref: string) => holds.delete(ref),
+		drop(ref: string, reason: string): boolean {
+			if (!holds.delete(ref)) return false;
+			deps.tell(`close-dropped:${ref}`, closeDroppedLine(ref, reason));
+			return true;
+		},
 		rebase(ref: string, written: { status?: string; teammate?: string }): void {
 			const held = holds.get(ref);
 			if (held) held.mark = { ...held.mark, ...written };
@@ -103,17 +109,15 @@ export function createHeldCloses(deps: HeldDeps): HeldCloses {
 			if (deps.agentHolds(ref)) return { kind: "wait" };
 			const reason = changed(view.issue, held.mark);
 			if (reason) return { kind: "dropped", reason };
-			const open = openChildren(view, ref);
-			if (!open.length) return { kind: "ready" };
-			const others = held.holder === LEAD ? [] : stranded(open, held.run);
+			if (!openChildren(view, ref).length) return { kind: "ready" };
+			const others = held.holder === LEAD ? [] : stranded(view, ref, held.run);
 			return others.length ? { kind: "stuck", others } : { kind: "wait" };
 		},
 		async stuck(job: Job, ref: string, cwd: string, others: readonly string[], holder: string): Promise<void> {
 			holds.delete(ref);
-			await deps.flag(job, ref, cwd, `${namespace}-held-stuck:${digest(ref, ...others)}`, deps.stuckNote(ref, others));
-			deps.tell(`close-stuck:${ref}:${holder}`, deps.stuckLine(ref, others));
+			await deps.flag(job, ref, cwd, `${namespace}-held-stuck:${digest(ref, ...others)}`, heldStuckNote(ref, others));
+			deps.tell(`close-stuck:${ref}:${holder}`, heldStuckNote(ref, others));
 		},
-		snapshot: (): [string, HeldClose][] => [...holds.entries()],
 		restore(saved: readonly [string, HeldClose][] | undefined): void {
 			holds.clear();
 			for (const [ref, held] of saved ?? []) holds.set(ref, held);

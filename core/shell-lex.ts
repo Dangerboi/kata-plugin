@@ -1,7 +1,6 @@
 export function quote(value: string): string { return `'${value.replace(/'/g, "'\\''")}'`; }
 export const quoteIfNeeded = (value: string, plain: RegExp) => plain.test(value) ? value : quote(value);
 
-export const isShellTool = (tool: string) => /^(bash|shell)$/i.test(tool);
 
 // `literal`: the word starts with a quote or a backslash (not one that continues the line), so the shell expands no `~` in it.
 export type ShellWord = { value: string; start: number; end: number; literal?: boolean };
@@ -14,10 +13,8 @@ type Segment = { words: ShellWord[]; bodies: string[]; end: string; depth: numbe
 // The fd a redirection starts with: digits, or a `{name}` the shell fills in.
 const FD_TEXT = String.raw`\d+|\{[A-Za-z_]\w*\}`;
 const FD = new RegExp(`^(?:${FD_TEXT})$`);
-// A redirection word: its fd, operator and what follows the operator (the target, when written attached).
 const REDIRECT_PARTS = new RegExp(`^(${FD_TEXT})?([<>][<>|&]*)([^]*)$`);
 const isRedirect = (word: string) => { const parts = REDIRECT_PARTS.exec(word); return !!parts && !parts[3]; };
-// Whether a word starts with a quote or backslash, so the shell expands no `~` in it.
 const LITERAL_START = /^\$?["'\\]/;
 // `text` is the start of a word; a backslash before a newline joins lines and is no part of it.
 const literalStart = (text: string) => LITERAL_START.test(text.replace(/\\\n/g, ""));
@@ -149,7 +146,7 @@ export function commandSegments(command: string): Segment[] {
 		else if (value === "esac" && (first || cases.at(-1) === "pattern")) cases.pop();
 		else if (!first && value === "in" && cases.at(-1) === "head") cases[cases.length - 1] = "pattern";
 	};
-	// Where the `((` at `open` closes when it is an arithmetic command or expansion: the matching `)` of the second parenthesis, found for all of them in one pass.
+	// Where the `((` at `open` closes when it is an arithmetic command or expansion: the matching `)` of the second parenthesis.
 	let matches: Int32Array | undefined;
 	const matchOf = (open: number) => {
 		if (!matches) {
@@ -406,7 +403,6 @@ const exits = (segment: Segment) => {
 	return (program === "exit" || program === "return") && !detached(segment.end);
 };
 
-// The segments of one list, linked at their own depth and its brace groups paired, found for all of them in one pass.
 export function links(segments: Segment[]) {
 	const next = new Int32Array(segments.length).fill(-1), previous = new Int32Array(segments.length).fill(-1), closer = new Map<number, number>();
 	const last: number[] = [], open: (number[] | undefined)[] = [];
@@ -459,12 +455,10 @@ export function segmentFolders(segments: Segment[], callFolder?: Folder): { dir:
 		const before = ends[depth] ?? "";
 		ends[depth] = segment.end;
 		const pipedIn = ["|", "|&"].includes(before), chained = ["&&", "||"].includes(before);
-		// A cd that may not have run is unknown from the end of its list, or at a `||` after it.
 		if (conditional[depth] && (before === "||" || (!chained && !pipedIn))) { folders[depth] = null; conditional[depth] = false; }
 		const dir = folders[depth];
 		// An and-or list starts after anything but `&&`, `||` and `|`; its folder at that point is where a trailing `&` returns to.
 		if (!pipedIn && !chained) starts[depth] = dir;
-		// Brace groups open in this list, allocated only when one opens.
 		let opened = 0;
 		for (; segment.words[opened]?.value === "{"; opened++) { (groups[depth] ??= []).push({ saved: dir, start: starts[depth], piped: pipedIn, conditional: chained, outerConditional: conditional[depth] }); conditional[depth] = false; afterCd[depth] = false; }
 		const context = commandContext(segment.words);
@@ -485,7 +479,6 @@ export function segmentFolders(segments: Segment[], callFolder?: Folder): { dir:
 			// A cd in a group that may not have run: unknown at once before `||`, else once the outer list ends.
 			if (segment.end === "||") folders[depth] = null; else conditional[depth] = true;
 		}
-		// Neighbouring segments mostly share their folder and operator; they share the record too.
 		if (previous && previous.dir === dir && previous.before === before) return previous;
 		return previous = { dir, before };
 	});
@@ -501,7 +494,7 @@ type CommandContext = NonNullable<ReturnType<typeof commandContext>>;
 // Each command of `command` as its words and where it starts (`commandContext`), the folder it runs in, and whether its success is
 // proven by the command's: it is last in its chain, or only `&&` follows it, and no `|`, `||` or `!` comes before it.
 // `true` after `;` or `||` hides the exit status, so `bun test; true` proves nothing about the test.
-export type ProvenSegment = { words: ShellWord[]; context: CommandContext; proven: boolean; dir: string | null | undefined };
+type ProvenSegment = { words: ShellWord[]; context: CommandContext; proven: boolean; dir: string | null | undefined };
 export function provenSegments(command: string, callFolder?: string): ProvenSegment[] {
 	const segments = commandSegments(command);
 	const places = segmentFolders(segments, callFolder);

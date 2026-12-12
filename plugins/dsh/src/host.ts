@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
-import type { ExecResult } from "../core/platform";
+import type { KataExec } from "../core/plan-lead";
 import type { SavedEntry } from "../core/host-types";
 import { readable } from "../core/saved-state";
-import { NAMESPACE, type Settings } from "./settings";
+import type { HostId, HostSettings } from "../core/settings";
 
 import type { UserMessage } from "@deepseek-ai/dsh-llm";
 import type { Domain, DomainFacility, DomainTableSpec } from "@deepseek-ai/dsh-storage-domain";
@@ -10,9 +10,9 @@ import type { SubprocessRuntime, SubprocessOutputReader } from "@deepseek-ai/dsh
 
 // The dsh services the adapter uses are typed by dsh's own packages (type-only imports, exact-pinned in the root package.json:
 // the built plugin imports nothing from @deepseek-ai). Only this file and kata.ts touch the host.
+// dsh's host id: the namespace of its saved entries and the one its settings are read under.
+export const NAMESPACE: HostId = "dsh";
 export type Subprocess = Pick<SubprocessRuntime, "spawn">;
-
-export type KataExec = (file: string, args: string[], options: { cwd: string; timeout: number; env?: Record<string, string>; input?: string }) => Promise<ExecResult>;
 
 // dsh's spawn requires both. The output cap bounds the memory a runaway Kata process can fill in the plugin; a whole plan
 // or event page stays far under it. The grace is how long a Kata process that ignores the timeout's abort holds the call before it is killed.
@@ -24,13 +24,11 @@ const GRACE_MS = 1000;
 const kataVariables = (): Record<string, string> =>
 	Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[0].startsWith("KATA_") && entry[1] !== undefined));
 
-// Runs ordinary Kata calls through dsh's subprocess service, which starts them with dsh's scrubbed environment and contains the
-// process. The sandbox dsh puts around the model's own shell does not apply to these calls. Attention and live inbox use separate spawns in lead.ts. A non-zero exit is a
-// result; a timeout reports `killed`. A spawn failure rejects, as a missing executable does for the other hosts.
-// dsh has no transcript reader in Kata, so the core switches a close's recording off (`noTranscript`): the pair the process may have inherited from another harness does not count.
-// `stop` ends every call still running when it aborts (the plugin's teardown): a call dsh does not wait for must not leave its
-// process behind the host. Such a call reports `killed`.
-export function createKataExec(subprocess: Subprocess, settings: Settings, stop?: AbortSignal): KataExec {
+// Runs ordinary Kata calls through dsh's subprocess service, which starts them with dsh's scrubbed environment; the sandbox around the model's own shell does not apply to them.
+// Attention and live inbox use separate spawns in lead.ts. A non-zero exit is a result; a timeout reports `killed`; a spawn failure rejects, as a missing executable does for the other hosts.
+// dsh has no transcript reader in Kata, so the core switches a close's recording off (`noTranscript`): a pair inherited from another harness does not count.
+// `stop` ends every call still running at the plugin's teardown, so none leaves a process behind the host; such a call reports `killed`.
+export function createKataExec(subprocess: Subprocess, settings: HostSettings, stop?: AbortSignal): KataExec {
 	return async (file, args, { cwd, timeout, env, input }) => {
 		const signal = stop ? AbortSignal.any([AbortSignal.timeout(timeout), stop]) : AbortSignal.timeout(timeout);
 		const handle = subprocess.spawn({
@@ -54,13 +52,10 @@ const isSaved = (value: unknown): value is SavedLead => {
 		&& saved.entries.every(entry => !!entry && typeof entry === "object" && (entry as SavedEntry).type === "custom" && typeof (entry as SavedEntry).customType === "string" && readable(NAMESPACE, entry))
 		&& !!saved.accepted && typeof saved.accepted === "object" && Object.values(saved.accepted).every(list => Array.isArray(list) && list.every(item => typeof item === "string"));
 };
-// The domain dsh validates every stored record against at open (`defineDomain`'s shape: dsh reads only a table schema's `parse`).
-// Version 1 is the first that stored anything. `parse` never throws: dsh parses every stored record when the domain opens, and a
-// record dsh reads but whose shape this version cannot parse (an older or newer shape of the plugin's own) must not stop the plugin.
-// It comes back as stored, stays in storage for a later version, and `openLeadStore` skips it. A record that is not valid JSON, or
-// whose version stamp is outside the domain's accepted versions, never reaches `parse`: dsh's JSON backend reads it as absent, so the
-// plugin cannot see it. A later version of the domain must therefore list the versions it still reads in `compatibleVersions`,
-// or the older records are read as absent and overwritten; migrating in `parse` stays non-throwing. A session whose record could not be read saves in `<id>-fresh`: a later version keeps reading that key as the session's own state, whether or not it can read the original.
+// The domain dsh validates every stored record against at open (`defineDomain`'s shape: dsh reads only a table schema's `parse`). Version 1 is the first that stored anything.
+// `parse` never throws: a record dsh reads whose shape this version cannot parse must not stop the plugin; it comes back as stored, stays in storage for a later version, and `openLeadStore` skips it.
+// A record that is not valid JSON, or whose version stamp is outside the accepted versions, never reaches `parse`: dsh's JSON backend reads it as absent, so a later version must list the versions it still reads
+// in `compatibleVersions`, or the older records are overwritten; migrating in `parse` stays non-throwing. A session whose record could not be read saves in `<id>-fresh`, which a later version keeps reading as its own state.
 export const DOMAIN = {
 	name: "kata_dsh",
 	version: 1,
@@ -73,17 +68,12 @@ export const DOMAIN = {
 } as const;
 
 export interface LeadStore {
-	// The saved session, when its record can be read.
 	get(leadID: string): SavedLead | undefined;
-	// A record this version cannot read stays in storage for a later version that can: it is never overwritten or deleted. What that
-	// session saves goes in a record of its own beside it (see `slot`).
+	// A record this version cannot read stays in storage for a later version: it is never overwritten or deleted. What that session saves goes in a record beside it (see `slot`).
 	put(leadID: string, saved: SavedLead): Promise<void>;
 	delete(leadID: string): Promise<unknown>;
-	// Whether a record exists under the id and cannot be read.
 	unreadable(leadID: string): boolean;
-	// The ids of the saved sessions the plugin can read.
 	leads(): string[];
-	// How many stored records could not be read.
 	unreadableCount(): number;
 	close(): Promise<void>;
 }
@@ -93,12 +83,10 @@ export async function openLeadStore(storage: Pick<DomainFacility, "open">): Prom
 	const table = domain.table("leads") as { get(key: string): unknown; put(key: string, value: unknown): Promise<void>; delete(key: string): Promise<boolean>; keys(): Iterable<string> };
 	const readable = (leadID: string): SavedLead | undefined => { const value = table.get(leadID); return isSaved(value) ? value : undefined; };
 	const unreadable = (leadID: string) => table.get(leadID) !== undefined && !readable(leadID);
-	// A record beside another is named for it, and belongs to it whether or not a later version can read the original: the session's
-	// state is the one beside it. Its key is `<id>-fresh`.
+	// A record beside another is keyed `<id>-fresh` and belongs to it whether or not a later version can read the original.
 	const hasBeside = (leadID: string) => table.get(`${leadID}${BESIDE}`) !== undefined;
 	const isBeside = (key: string) => key.endsWith(BESIDE) && key.length > BESIDE.length;
 	const slot = (leadID: string) => hasBeside(leadID) || unreadable(leadID) ? `${leadID}${BESIDE}` : leadID;
-	// A record under the key exists and this version cannot read it: it is left as it is.
 	const closedKey = (key: string) => table.get(key) !== undefined && !readable(key);
 	return {
 		get: leadID => readable(slot(leadID)),
@@ -133,7 +121,6 @@ export type KataMessage = UserMessage & { source: { kind: "kata" } };
 export const kataMessage = (text: string, summary: string): KataMessage =>
 	({ id: randomUUID() as UserMessage["id"], role: "user", content: [{ type: "text", text }], source: { kind: "kata", form: "notice", summary: summary.slice(0, 120) } });
 
-// The text of a dsh content-block list (an assistant message, a tool result).
 export const blocksText = (blocks: unknown): string =>
 	(Array.isArray(blocks) ? blocks : []).filter((block: any) => block?.type === "text" && typeof block.text === "string").map((block: any) => block.text as string).join("\n");
 

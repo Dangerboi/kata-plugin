@@ -1,15 +1,16 @@
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { CORE_ENV, TRANSCRIPT_ENV } from "../../core/platform";
+import { CORE_ENV, KATA_STORE_ENV, TRANSCRIPT_ENV } from "../../core/platform";
 import { HOSTS, INTERNAL_ENV, inboxPollMs, SETTINGS, defaultOf, hostSettings, readSetting, settingByName, settingsOf, settingsReport, varsOf, type HostId, type HostSettings } from "../../core/settings";
 import { resolveSettings as claude } from "../../plugins/claude-code/src/settings";
 import { resolveSettings as omp } from "../../plugins/oh-my-pi/src/settings";
-import { resolveSettings as opencode } from "../../plugins/opencode/src/settings";
-import { resolveSettings as dsh } from "../../plugins/dsh/src/settings";
-import { resolveSettings as hermes } from "../../plugins/hermes/src/settings";
+import { settingsOver } from "../support/core-settings";
 
 type Vars = Record<string, string | undefined>;
+const opencode = (options: Record<string, unknown> | undefined, vars: Vars) => settingsOver("opencode", options, vars);
+const dsh = (options: Record<string, unknown> | undefined, vars: Vars) => settingsOver("dsh", options, vars);
+
 const read = (name: string, host: HostId, options: Record<string, unknown> | undefined, vars: Vars = {}) => readSetting(settingByName(name)!, host, { options, variable: key => vars[key] });
 
 // `readSetting`, once, against literal cases: the reading rule is written in the registry and checked here, not restated per host.
@@ -56,9 +57,9 @@ test("variable order: a variable beats the stored option, a blank one included f
 const RESOLVERS: Record<string, (options: Record<string, unknown> | undefined, vars: Vars) => HostSettings> = {
 	claude: (options, vars) => claude(options, new Map(Object.entries(vars).flatMap(([name, value]) => value === undefined ? [] : [[name, value]]))),
 	omp: (options, vars) => omp(options ?? {}, vars),
-	opencode: (options, vars) => opencode(options, vars),
-	dsh: (options, vars) => dsh(options, vars),
-	hermes: (options, vars) => hermes(options ?? {}, vars),
+	opencode: (options, vars) => settingsOver("opencode", options, vars),
+	dsh: (options, vars) => settingsOver("dsh", options, vars),
+	hermes: (options, vars) => settingsOver("hermes", options, vars),
 };
 const probe = (setting: ReturnType<typeof settingsOf>[number], host: HostId) => setting.kind === "switch" ? !defaultOf(setting, host) : "probe";
 for (const [host, resolve] of Object.entries(RESOLVERS) as [HostId, (typeof RESOLVERS)[string]][]) {
@@ -214,7 +215,7 @@ const adapterFiles = (): string[] => {
 };
 
 test("every KATA_ variable an adapter names is a registry variable, a core variable or an internal one", () => {
-	const known = new Set<string>([...CORE_ENV, ...TRANSCRIPT_ENV, ...INTERNAL_ENV, "KATA_SERVER", "KATA_DSN", ...SETTINGS.flatMap(setting => HOSTS.flatMap(host => setting.hosts[host] ? varsOf(setting, host) : []))]);
+	const known = new Set<string>([...CORE_ENV, ...TRANSCRIPT_ENV, ...INTERNAL_ENV, ...KATA_STORE_ENV, ...SETTINGS.flatMap(setting => HOSTS.flatMap(host => setting.hosts[host] ? varsOf(setting, host) : []))]);
 	const unknown: string[] = [];
 	const files = adapterFiles();
 	expect(files.length).toBeGreaterThan(20);

@@ -3,13 +3,14 @@ import { Database } from "bun:sqlite";
 import { copyFileSync, existsSync, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { KATA_STORE_ENV } from "../../core/platform";
 
 /** The file that marks a directory as the test runner's throwaway root, and the prefix of the root's name. */
 export const ROOT_MARKER = ".omp-kata-test", ROOT_PREFIX = "omp-kata-tests-";
 export function assertIsolated(env: NodeJS.ProcessEnv = process.env) {
   const root = env.KATA_TEST_ROOT;
   const home = env.KATA_HOME;
-  if (!root || !home || env.KATA_SERVER || env.KATA_DAEMON || env.KATA_AUTH_TOKEN) throw new Error("Tests require an explicit throwaway KATA_HOME and no remote Kata routing. Use bun run test.");
+  if (!root || !home || KATA_STORE_ENV.some(name => name !== "KATA_HOME" && env[name])) throw new Error("Tests require an explicit throwaway KATA_HOME and no other Kata store or routing variable. Use bun run test.");
   const resolvedRoot = realpathSync(root);
   const resolvedHome = existsSync(home) ? realpathSync(home) : path.join(realpathSync(path.dirname(home)), path.basename(home));
   const tmp = realpathSync(os.tmpdir());

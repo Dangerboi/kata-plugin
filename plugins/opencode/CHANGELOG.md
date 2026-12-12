@@ -30,10 +30,15 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 - A `write` or `edit` call is checked against the file OpenCode names in `filePath`. The guard read `path`, which OpenCode does not send, so every write was checked as if it went anywhere.
 
+#### Plans
+
+- The notice shown when Kata is unreachable and the plan stays local names `todowrite`, this host's own tool, where it said `todo`.
+
 #### Delegates
 
 - An issue a subagent of any host holds counts as held, so a plan task or ticket another host's subagent works is no longer offered to a delegate or closed over its head.
 - A subagent's shell and file-write calls that reach the lead's core (the write guard, the shell route) no longer count as the lead's own.
+- A shell command that sets `KATA_DB`, `KATA_AUTH_TOKEN` or `KATA_DAEMON` for its own Kata call is no longer rewritten to the plan's project, as one that sets `KATA_HOME`, `KATA_SERVER` or `KATA_DSN` already was.
 
 ## [2.8.0] - 2026-12-11
 

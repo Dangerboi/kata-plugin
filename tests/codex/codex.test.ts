@@ -1,7 +1,8 @@
 import { afterAll, expect, test } from "bun:test";
 import { realKata } from "../support/kata-fixture";
 import { kataMcp } from "../support/mcp-fixture";
-import { GUARDED_TOOLS, MCP_WRITES, hookBudgetMs, SESSION_KEEP_DAYS } from "../../plugins/codex/src/codex-runtime";
+import { SESSION_KEEP_DAYS } from "../../core/file-session";
+import { GUARDED_TOOLS, MCP_WRITES, hookBudgetMs } from "../../plugins/codex/src/codex-runtime";
 import { inboxPollMs } from "../../plugins/codex/core/settings";
 import { projectTrust, scanSetting, updatePlanEnabled } from "../../plugins/codex/src/codex-config";
 import { MCP_TOOL_PATTERN } from "../../core/mcp";
@@ -1264,6 +1265,17 @@ test.skipIf(process.getuid?.() === 0)("a lock that cannot be made for a real rea
     expect(result.stderr).toContain("EACCES");
     expect(result.stderr).not.toContain("Timed out");
   } finally { chmodSync(path.join(f.root, "session"), 0o700); f.close(); }
+});
+
+test("a session started while Kata cannot be run tells the user so in the hook's system message, once", { timeout: 30000 }, () => {
+  const f = planFixture("outage-lead", false);
+  try {
+    f.env.KATA_CODEX_EXECUTABLE = path.join(f.root, "no-such-kata");
+    const first = f.run(E.start());
+    expect(first.status).toBe(0);
+    expect(JSON.parse(first.stdout).systemMessage).toContain("Kata cannot be started");
+    expect(f.run(E.prompt({ prompt: "Continue" })).stdout).not.toContain("Kata cannot be started");
+  } finally { f.close(); }
 });
 
 test("a saved state that is not valid is moved aside, not overwritten, and the session starts again", { timeout: 30000 }, () => {

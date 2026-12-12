@@ -3,11 +3,13 @@
 // the sources the core gathers; it never reads the environment or calls Kata.
 // Reachability of Kata (the core's `scope`) and the local plan stay outside.
 import type { PathOps } from "./platform";
+import type { Binding } from "./model";
 import { shortIdOf } from "./refs";
 
 // A plan parent remembered from an earlier bind: the session's saved state, the
 // fork source's, or an automatic parent found in Kata by session id.
-export type SavedParent = { parent: string; workspace?: string; sessionId?: string; auto?: boolean; label?: string };
+// (An entry from before a binding named its workspace has none.)
+export type SavedParent = Omit<Binding, "workspace"> & { workspace?: string };
 
 export type ParentSources = {
 	path: Pick<PathOps, "resolve">;

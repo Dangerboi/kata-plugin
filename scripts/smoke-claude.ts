@@ -17,7 +17,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { ownComment } from "../core/delegates";
-import { REPORT_HEADING } from "../core/model";
+import { REPORT_HEADING } from "../core/delegate-text";
 import {
 	closeCount,
 	closeEvent,

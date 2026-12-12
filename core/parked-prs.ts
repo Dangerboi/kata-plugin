@@ -6,7 +6,7 @@ import { LIMITS } from "./limits";
 import type { Task } from "./model";
 import type { Exec } from "./platform";
 
-export interface ParkedPlan {
+interface ParkedPlan {
 	id: string | undefined;
 	local: boolean;
 	down: boolean;

@@ -1,5 +1,6 @@
 // Generated from core/pi-host.ts; edit there.
-import { mcpCarriesTeammate } from "./mcp";
+import { mcpVerb } from "./mcp";
+import type { ToolResult } from "./ref-learning";
 import { transcriptEnv, type CoreEnvName, type Exec, type ExecResult, type Platform } from "./platform";
 import type { KataCore } from "./core-api";
 
@@ -18,13 +19,17 @@ export function hostExec(
 	};
 }
 
-// Whether the call is a Kata MCP `create`, `comment` or message-carrying `notify` that must carry its teammate. The name and input decide first; only a candidate
-// asks the host for its tool list. A listed tool's own input schema tells Kata's server from a look-alike; a tool the host does not list, or a host without
-// `getAllTools`, gives none, and the name and input decide.
-export function carriesTeammate(host: { getAllTools?(): { name: string; parameters?: unknown }[] }, tool: string, input: unknown): boolean {
-	if (!mcpCarriesTeammate(tool, input)) return false;
+// The input schema the host lists for `tool`, for `mcp.route`: undefined for a tool the host does not list or a host without `getAllTools`, which leaves the name and input to decide.
+export function listedSchema(host: { getAllTools?(): { name: string; parameters?: unknown }[] }, tool: string): unknown {
 	const listed = typeof host.getAllTools === "function" ? host.getAllTools().find(one => one.name === tool) : undefined;
-	return mcpCarriesTeammate(tool, input, { schema: listed && (listed.parameters ?? null) });
+	return listed && (listed.parameters ?? null);
+}
+
+// A tool result as omp and pi report it, in the shape `tools.result` takes: their `bash` tool's call is a shell call, a Kata MCP tool's is that tool's.
+export function toolResultOf(event: { toolName: string; input?: any; content?: unknown; isError?: boolean; details?: any; structuredContent?: unknown; result?: unknown }): ToolResult {
+	const { input, toolName } = event;
+	const call = toolName === "bash" && typeof input?.command === "string" ? { shell: { command: input.command as string, cwd: input.cwd, background: !!input.run_in_background } } : mcpVerb(toolName) ? { mcp: toolName } : {};
+	return { ...call, content: event.content, isError: event.isError, details: event.details, structuredContent: event.structuredContent, result: event.result };
 }
 
 // Every later close from this process and what it spawns (the bash tool, delegates, harnesses launched from bash) then records this session.

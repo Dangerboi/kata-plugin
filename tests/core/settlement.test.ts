@@ -46,8 +46,8 @@ function build(options: { fail?: (args: string[]) => Error | undefined; running?
     return r.stdout;
   };
   const held = createHeldCloses({
-    namespace: "omp", identityKeys: ["omp.a", "omp.b"], isChild: () => false, agentHolds: () => false,
-    flag: async () => {}, tell: () => {}, stuckNote: ref => `stuck ${ref}`, stuckLine: ref => `stuck ${ref}`,
+    namespace: "omp", agentHolds: () => false,
+    flag: async () => {}, tell: () => {},
   });
   const settlement = createSettlement({
     namespace: "omp", held,
@@ -57,7 +57,7 @@ function build(options: { fail?: (args: string[]) => Error | undefined; running?
     timer: (fire, ms) => { delays.push(ms); timers.add(fire); return () => { timers.delete(fire); }; },
     due: () => { due++; },
     delegatesRunning: () => options.running?.() ?? false,
-    itemsOpen: ticket => itemsOpen.has(ticket), heldDropped: () => {},
+    itemsOpen: ticket => itemsOpen.has(ticket),
     performTask: (_job, pending) => handlers.task(pending),
     performTicket: (_job, ticket) => handlers.ticket(ticket),
     performHeld: async (_job, ref) => { performed.push(ref); await closeDone(ref); },
@@ -234,7 +234,7 @@ test("a ticket close waits for its open children, retried at each drain with no 
 test("a held close rebased to the values its holder's hand back wrote lands on the item as it now stands, with no read of it", async () => {
   const ticket = await create("Handed back");
   const s = build();
-  const held = { args: ["close", ticket, "--done"], holder: "agent-1", mark: { status: "in_progress", teammate: "agent-mate", agent: s.held.identityMark([undefined, undefined]) } };
+  const held = { args: ["close", ticket, "--done"], holder: "agent-1", mark: { status: "in_progress", teammate: "agent-mate", agent: s.held.identityMark(s.held.identityKeys.map(() => undefined)) } };
   s.held.hold(ticket, cwd, held);
   expect(s.held.heldBy(ticket)).toBe("agent-1");
   s.held.rebase(ticket, { status: "", teammate: "" });

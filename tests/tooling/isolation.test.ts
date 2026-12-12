@@ -24,6 +24,8 @@ test("isolation rejects defaults, remote routing, unmarked stores and escaped ho
     [{ KATA_HOME: root + "-escape" }, /marked throwaway test root/],
     [{ KATA_SERVER: "localhost" }, /explicit throwaway KATA_HOME/],
     [{ KATA_DAEMON: "default" }, /explicit throwaway KATA_HOME/],
+    [{ KATA_DSN: "postgres://elsewhere" }, /explicit throwaway KATA_HOME/],
+    [{ KATA_DB: "/home/user/.kata/kata.db" }, /explicit throwaway KATA_HOME/],
   ];
   for (const [override, message] of rejected) expect(() => assertIsolated({ ...env, ...override })).toThrow(message);
 });

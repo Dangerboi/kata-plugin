@@ -1,20 +1,19 @@
 import { readAgentHook } from "../core/agent-hook";
-import { createKata, isKataCode, isUnusable, KataError, NO_JOB } from "../core/kata-cli";
+import { createKata, isKataCode, isUnusable, NO_JOB, outageKindOf } from "../core/kata-cli";
 import { LIMITS } from "../core/limits";
 import { nodePlatform } from "../core/node-host";
 import { messageOf } from "../core/platform";
-import { executableSettingOf } from "../core/settings";
-import { createProbeExec } from "./spawn";
+import { executableSettingOf, type HostSettings } from "../core/settings";
+import { createKataExec } from "./spawn";
 import { startupProblemText, type StartupProblem } from "../core/session-status";
-import { NAMESPACE, type Settings } from "./settings";
 import { installFailed, type CheckAnswer, type InstallAnswer } from "./tui-rpc";
 
 // An install writes the user's OpenCode configuration and may meet a cold Kata: `agentHookMs` is a read's limit, too short for it.
 const INSTALL_MS = LIMITS.probeMs;
 
 // What the TUI asks at launch, answered where the plugin's settings and Kata live: the server. Never shown in a session's transcript.
-export function launchChecker(settings: Settings, debug: (error: unknown) => void) {
-	const exec = createProbeExec(settings);
+export function launchChecker(settings: HostSettings, debug: (error: unknown) => void) {
+	const exec = createKataExec(settings), NAMESPACE = settings.host;
 	const kata = createKata({
 		exec,
 		path: nodePlatform.path,
@@ -35,8 +34,8 @@ export function launchChecker(settings: Settings, debug: (error: unknown) => voi
 			try { await kata.run(NO_JOB, ["list", "--limit", "1"], directory, { timeout: LIMITS.probeMs }); }
 			catch (error) {
 				if (isUnusable(error)) {
-					const notRun = error instanceof KataError && error.info.notRun && error.code !== "abandoned";
-					return { problem: notRun ? "run" : "daemon", text: withoutPointer({ kind: notRun ? "notRun" : "unreachable", detail: messageOf(error) }) };
+					const kind = outageKindOf(error);
+					return { problem: kind === "notRun" ? "run" : "daemon", text: withoutPointer({ kind, detail: messageOf(error) }) };
 				}
 				if (isKataCode(error, "unsupported_version")) {
 					const { version, meets } = kata.release() ?? {};

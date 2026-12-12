@@ -112,8 +112,8 @@ test("the lead is labelled with an issue it closes in its shell, by the qualifie
   const a = lead();
   const qualified = await ticketRef("Shell ticket"), bare = await issue("Bare ticket");
   for (const ref of [qualified, bare]) await kata(["close", ref.split("#").pop()!, "--wontfix", "--message", "Closed by the shell fixture; no work was done on this ticket at all.", "--json"]);
-  await a.core.tools.result(a.ctx, { toolName: "bash", input: { command: `kata close ${qualified} --wontfix --message x`, cwd }, isError: false });
-  await a.core.tools.result(a.ctx, { toolName: "bash", input: { command: `kata close ${bare} --wontfix --message x`, cwd }, isError: false });
+  await a.core.tools.result(a.ctx, { shell: { command: `kata close ${qualified} --wontfix --message x`, cwd }, isError: false });
+  await a.core.tools.result(a.ctx, { shell: { command: `kata close ${bare} --wontfix --message x`, cwd }, isError: false });
   await eventually(async () => labelsNow().sort(), [`omp:${a.id} kata=${qualified}`, `omp:${a.id} kata=${PROJECT}#${bare}`].sort());
 });
 
@@ -124,16 +124,16 @@ test("the lead is labelled with an issue it closes through MCP, once: a failed o
     const close = { ref: ticket.split("#").pop()!, reason: "done", message: "Closed through MCP by the label fixture with enough words.", evidence: [{ type: "test", command: "bun test fixture" }] };
     const failed = await mcp.call("close", { ...close, ref: "zzzz" });
     expect(failed.isError).toBe(true);
-    await a.core.tools.result(a.ctx, { toolName: "mcp__kata__kata_close", input: close, isError: true, content: [{ type: "text", text: "404 issue_not_found: issue not found" }] });
+    await a.core.tools.result(a.ctx, { mcp: "mcp__kata__kata_close", isError: true, content: [{ type: "text", text: "404 issue_not_found: issue not found" }] });
     await settle(150);
     expect(labelsNow()).toEqual([]);
     const closed = await mcp.call("close", close);
     expect(closed.isError, JSON.stringify(closed)).toBeFalsy();
-    await a.core.tools.result(a.ctx, { toolName: "mcp__kata__kata_close", input: close, isError: false, structuredContent: closed.structuredContent });
+    await a.core.tools.result(a.ctx, { mcp: "mcp__kata__kata_close", isError: false, structuredContent: closed.structuredContent });
     await eventually(async () => labelsNow(), [`omp:${a.id} kata=${ticket}`]);
     const repeated = await mcp.call("close", close);
     expect(repeated.structuredContent.changed).toBe(false);
-    await a.core.tools.result(a.ctx, { toolName: "mcp__kata__kata_close", input: close, isError: false, structuredContent: repeated.structuredContent });
+    await a.core.tools.result(a.ctx, { mcp: "mcp__kata__kata_close", isError: false, structuredContent: repeated.structuredContent });
     await settle(150);
     expect(labelsNow()).toEqual([`omp:${a.id} kata=${ticket}`]);
   } finally { mcp.stop(); }
@@ -253,8 +253,8 @@ test("the lead is not labelled with a plan task it closes in its shell, by the q
   const a = lead(); const parent = await a.plan(["Build the nu widget", "Build the xi widget"]);
   const [nu, xi] = [await refOf(parent, "Build the nu widget"), await refOf(parent, "Build the xi widget")];
   for (const ref of [nu, xi]) await kata(["close", ref.split("#").pop()!, "--wontfix", "--message", "Closed by the shell fixture; no work was done on this task at all.", "--json"]);
-  await a.core.tools.result(a.ctx, { toolName: "bash", input: { command: `kata close ${nu} --wontfix --message x`, cwd }, isError: false });
-  await a.core.tools.result(a.ctx, { toolName: "bash", input: { command: `kata close ${xi.split("#").pop()} --wontfix --message x`, cwd }, isError: false });
+  await a.core.tools.result(a.ctx, { shell: { command: `kata close ${nu} --wontfix --message x`, cwd }, isError: false });
+  await a.core.tools.result(a.ctx, { shell: { command: `kata close ${xi.split("#").pop()} --wontfix --message x`, cwd }, isError: false });
   await settle(200);
   expect(labelsNow()).toEqual([`omp:${a.id} kata=${parent}`]);
 });

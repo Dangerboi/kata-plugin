@@ -22,8 +22,7 @@ export async function forget($: EngineInterface): Promise<void> {
 	await write($, {});
 }
 
-// The record lasts with the transcript, so a rewind puts back the record that matched that point of the conversation: what the
-// model holds is what the transcript holds. A later write without `lasts` would stop that, so every write of this value goes
+// The record lasts with the transcript, so a rewind puts back the record that matched that point. A write without `lasts` would stop that, so every write goes
 // through here. Both `lasts` and the reference are written out in each `$.state` call, as in origin.ts.
 async function write($: EngineInterface, value: Told, ifVersion?: number): Promise<void> {
 	await $.state.set({ plugin: "kata-cc", key: "sent" }, value, { ...(ifVersion === undefined ? {} : { ifVersion }), lasts: "transcript" });

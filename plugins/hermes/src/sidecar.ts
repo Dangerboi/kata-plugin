@@ -8,22 +8,20 @@ import { NO_JOB } from "../core/kata-cli";
 import { findKataToml } from "../core/kata-toml";
 import type { GuardCall } from "../core/ref-guard";
 import { isRecord } from "../core/status";
-import { mcpDelegateInput, mcpVerb, MCP_TOOL_PATTERN } from "../core/mcp";
-import { execKata, nodePlatform, processAlive, spawnDetached } from "../core/node-host";
+import { mcpVerb, MCP_TOOL_PATTERN } from "../core/mcp";
+import { nodePlatform, processAlive, spawnDetached } from "../core/node-host";
 import { PLAN_CLEARED, type Unsent } from "../core/session-ledger";
 import { debugTo, waitAtMost } from "../core/platform";
+import { hostSettings } from "../core/settings";
 import type { AgentHook } from "../core/agent-hook";
 import type { AttentionDecision } from "../core/attention";
-import { kataCommand, MAIN_ONLY } from "../core/session-status";
+import { answerKataCommand, kataCommand, MAIN_ONLY } from "../core/session-status";
 import { WORDING } from "./host-wording";
-import { NAMESPACE, resolveSettings } from "./settings";
 import { PLUGIN_VERSION } from "../core/version";
 import { applyWrite, coerced, phasesOf, renamesOf, resultList, titlesOf, type HermesList } from "./todo";
 
-// One sidecar serves one Hermes plugin instance (one profile home): every session of that Hermes process, lead or child. A lead session
-// is a root: it has a core of its own, and its children's events run on that core's delegate cores. Each root's events run one after
-// another in the order they came; roots run side by side. What a root holds is saved under the plugin's data dir after each event, so a
-// sidecar that starts again (Hermes restarted it, or Hermes itself restarted) takes the session back where it was.
+// One sidecar serves one Hermes plugin instance (one profile home): every session of that Hermes process, lead or child. A lead is a root with its own core;
+// its children's events run on that core's delegate cores. A root's events run in order, roots side by side, and its state is saved after each event so a restarted sidecar resumes it.
 
 type Surface = "local" | "gateway" | "cron" | "kanban";
 // `oneshot`: the session is a finite run (`hermes -z`, `chat -q`), which may end without a finalize.
@@ -35,18 +33,11 @@ type KataHooks = { contract: boolean; attention: boolean };
 const NO_HOOKS: KataHooks = { contract: false, attention: false };
 type Data = Record<string, unknown>;
 
-// What a root saves beside what every file-backed host does (the core's entries, its delegate records, what the model of each session holds, the notices owed to the lead's next
-// prompt): `compacted`: the lead's history was compressed, so the next prompt carries the contract again. `ended`: the session's last event was its end, so a second end
-// (the CLI's `/new` finalizes, then resets) has nothing to do. `lists`: each todo_list as Hermes last returned it, the lead's under "lead" and a child's under its subagent id.
+// What a root saves beside the shared file-backed state: `compacted` (history compressed, so the next prompt repeats the contract), `ended` (the last event was its end, so the CLI's `/new` finalize-then-reset ends once),
+// `lists` (each todo_list as Hermes last returned it, under "lead" or the child's subagent id).
 type Saved = FileState & { surface: Surface; compacted: boolean; ended: boolean; lists: Record<string, HermesList> };
-// One per session id while the session has events, so all of them share one queue. An ended root leaves memory once nothing waits
-// behind its end; loaded again (its file says it ended), it has no core until the prompt that resumes the session builds one in it
-// (`files`), as a halted core cannot run again.
-// `cwd`: the folder of the lead's latest event (until one comes, of the event that loaded the root), where an end Hermes gives no
-// folder for (the drain at its exit) runs.
-// `oneshot`: this launch is a finite run (see Extra), so its exit ends the session. `stored`: the root's file holds its state as last
-// saved (false after a failed write).
-// `hooks`: what Kata's own hooks supply this session, read by its lead's events.
+// One per session id while it has events, so all share one queue. An ended root leaves memory once nothing waits behind its end; loaded again, it has no core until the resuming prompt builds one in `files` (a halted core cannot run again).
+// `cwd`: the lead's latest event's folder, where an end Hermes gives no folder for (the drain at exit) runs. `oneshot`: a finite run, so its exit ends the session. `stored`: false after a failed write.
 type Root = { id: string; files: FileCore; core: KataCore; started: Set<string>; queue: Promise<unknown>; saved: Saved; cwd: string; oneshot: boolean; stored: boolean; hooks: KataHooks };
 // `surface`: a child's lead's, as its start found it: a child's own events report its own context (no kanban card, no cron id).
 // `at`: when it was written, for a route whose root left no file to age by (a session its surface setting leaves untracked).
@@ -57,24 +48,23 @@ const PROMPT_BUDGET = 9_000;
 // What the shim's wait leaves for the pipe: a prompt or a todo_list result ready after `waitMs` less this is dropped and marks nothing as told.
 const REPLY_MARGIN_MS = 1_000;
 const deadlineOf = (extra: Extra) => extra.waitMs === undefined ? Infinity : Date.now() + extra.waitMs - REPLY_MARGIN_MS;
-// `pruneMs`: how long an ended session's file and routes outlive its last write (a background child keeps running after its lead's
-// end, and its route must find the lead); `staleMs`: the same for a session that never ended (a Hermes that crashed);
-// `pruneEveryMs`: how often a long-running sidecar sweeps.
+// `pruneMs`: how long an ended session's file and routes outlive its last write (a background child outlives its lead's end and must still find it); `staleMs`: the same for a session that never ended (a crashed Hermes).
 const DAY = 24 * 3_600_000;
 const SIDECAR_LIMITS: Record<"drainMs" | "shutdownMs" | "pruneMs" | "staleMs" | "pruneEveryMs", number> = { drainMs: 5_000, shutdownMs: 10_000, pruneMs: 7 * DAY, staleMs: 30 * DAY, pruneEveryMs: DAY };
 // A payload field as text: Hermes sends ids, names and results as strings; anything else reads as none.
 const str = (value: unknown) => typeof value === "string" ? value : "";
 const block = (message: string) => ({ action: "block", message });
-// The tools the shim must send in full (the sidecar reads their arguments and results) and the ones it must ask about before they run, besides Kata's
-// MCP tools; any other tool the shim reports by who ran it only, and lets run. The hello reply tells the shim.
+// The tools the shim sends in full (the sidecar reads their arguments and results) or asks about before they run, besides Kata's MCP tools; any other tool is reported by who ran it only. The hello reply tells the shim.
 const FULL_RESULT_TOOLS = ["terminal", "delegate_task", "todo_list"] as const;
 const CHECKED_TOOLS = ["todo_list", "delegate_task", "terminal", "write_file", "patch"] as const;
 export const shimFacts = () => ({ mcp: MCP_TOOL_PATTERN, checked: CHECKED_TOOLS, full: FULL_RESULT_TOOLS });
 const isChecked = (tool: string) => (CHECKED_TOOLS as readonly string[]).includes(tool);
+const NAMESPACE = "hermes";
 const EMPTY: HermesList = { items: [], revision: 0, titles: {} };
 
 export function createSidecar(init: Init) {
-	const settings = resolveSettings(init.options);
+	// Hermes's settings come from the profile's `plugins.entries.kata.settings` (sent by the Python shim at hello) and the environment Hermes was started with, whose KATA_HERMES_* variables win for that launch.
+	const settings = hostSettings(NAMESPACE, { options: init.options, variable: name => process.env[name] });
 	const debug = debugTo(settings.debugFile, nodePlatform.appendFile);
 	const store = fileStore(init.dataDir);
 	const roots = new Map<string, Root>();
@@ -112,9 +102,8 @@ export function createSidecar(init: Init) {
 		try { appendFileSync(routesLog, `\n${JSON.stringify(changed)}`); } catch (error) { debug(error); }
 	}
 
-	// The sweep: drops the file of each session that ended and was not written for `pruneMs` (any session, for `staleMs`), with every
-	// route to it, and each route older than `pruneMs` whose session left no file; then folds routes.jsonl into routes.json. A session
-	// in memory keeps both. It runs beside the sidecar's work, reading only the files old enough to go.
+	// The sweep: drops the file of each session that ended and was not written for `pruneMs` (any session, for `staleMs`), with every route to it, and each route older than `pruneMs` whose session left no file;
+	// then folds routes.jsonl into routes.json. A session in memory keeps both.
 	let pruned = 0, pruning: Promise<void> | undefined;
 		function prune(): Promise<void> {
 		pruned = Date.now();
@@ -148,8 +137,7 @@ export function createSidecar(init: Init) {
 		try {
 			if (changed) store.writeSync("routes.json", JSON.stringify(table));
 			unstamped = false;
-			// A crash before this leaves the folded logs for the next start or sweep to read again, routes this sweep dropped
-			// included: they come back until a later sweep drops them again.
+			// A crash before this leaves the folded logs to be read again, so routes this sweep dropped come back until a later sweep drops them.
 			for (const log of logs) { try { unlinkSync(log); } catch (error) { debug(error); } }
 		} catch (error) { debug(error); }
 	}
@@ -171,20 +159,16 @@ export function createSidecar(init: Init) {
 	// children run untracked. Its contract, inbox and shell attribution stay.
 	const unplanned = (root: Root) => root.saved.surface === "kanban" && !process.env.KATA_REF;
 
-	// Whether Kata's hermes harness can write session attention (`agent-hook status`): read once it answers, a failed read tried again by
-	// the next session. Undefined when it can; otherwise why not, for `/kata status`.
+	// Whether Kata's hermes harness can write session attention (`agent-hook status`): read once it answers, a failed read retried by the next session. Undefined when it can; otherwise why not, for `/kata status`.
 	let capability: Promise<AgentHook | undefined> | undefined;
-	const capable = (cwd: string) => capability ??= execKata(settings.executable, ["agent-hook", "status", NAMESPACE, "--json"], { cwd, timeout: 5_000 }).then(result => {
-		if (result.code !== 0) throw new Error(result.stderr.trim().split("\n")[0] || `kata agent-hook status exited with ${result.code}`);
-		const status: { harnesses?: { harness?: string; capabilities?: { attention_start?: boolean; attention_end?: boolean } }[] } = JSON.parse(result.stdout);
-		return status.harnesses?.some(h => h.harness === NAMESPACE && h.capabilities?.attention_start && h.capabilities.attention_end) ? undefined
-			: { kind: "unknown" as const, reason: "this Kata's hermes harness writes no session attention" };
-	}).catch((error: unknown) => { debug(error); capability = undefined; return { kind: "unknown" as const, reason: `kata agent-hook status failed: ${error instanceof Error ? error.message : String(error)}` }; });
-	// Who writes a lead's attention. The plugin does, unless Kata's own attention hooks are installed and approved: they write KATA_REF's,
-	// but end it only at Hermes's finalize, which a cron run and a one-shot run never fire, so there the plugin writes it too.
+	const capable = (root: Root, cwd: string) => capability ??= root.core.session.agentHooks(ctxOf(root, cwd), NAMESPACE).then(hooks => {
+		if (hooks.writes === undefined) capability = undefined;
+		return hooks.writes === undefined ? hooks.contract : hooks.writes ? undefined : { kind: "unknown" as const, reason: "this Kata's hermes harness writes no session attention" };
+	});
+	// The plugin writes a lead's attention unless Kata's own attention hooks are installed and approved; those end KATA_REF's only at Hermes's finalize, which cron and one-shot runs never fire, so there the plugin writes it too.
 	async function attentionOf(root: Root, cwd: string): Promise<AttentionDecision> {
 		if (root.saved.surface === "kanban") return { read: { kind: "unknown", reason: "a kanban worker's attention is its board's" } };
-		const missing = await capable(cwd);
+		const missing = await capable(root, cwd);
 		if (missing) return { read: missing };
 		return { harness: NAMESPACE, ...root.hooks.attention && !root.oneshot && root.saved.surface !== "cron" ? { hookOwnsRef: true } : {} };
 	}
@@ -212,7 +196,7 @@ export function createSidecar(init: Init) {
 			settings,
 			platform: { ...nodePlatform, pid: init.pid },
 			host: { detached: (file, args, options) => spawnDetached(file, args, options, debug) },
-			options: { mirror: true, autoStart: false, widget: false, parkedSweep: false, blockedStatus: false, recordRuns: false, entersEarly: true, wording: WORDING, closeParent: "shutdown" },
+			options: { pluginVersion: PLUGIN_VERSION, mirror: true, wording: WORDING, closeParent: "shutdown" },
 		});
 		Object.assign(root, { files, core: files.root, started: new Set() });
 	}
@@ -225,7 +209,6 @@ export function createSidecar(init: Init) {
 	const hooksRead: Promise<KataHooks> = (init.hookCwd ? findKataToml(nodePlatform, init.hookCwd).then(found => !!found, () => false) : Promise.resolve(false))
 		.then(inWorkspace => ({ contract: init.kataHooks.contract && inWorkspace, attention: init.kataHooks.attention && (inWorkspace || /#/.test(process.env.KATA_REF ?? "")) }));
 
-	// The core for an event and its context, its session started once.
 	async function begin(root: Root, cwd: string, child?: string) {
 		const ctx = ctxOf(root, cwd, child), core = child ? root.core.delegate(child) : root.core;
 		if (!child) root.hooks = await hooksRead;
@@ -237,9 +220,7 @@ export function createSidecar(init: Init) {
 		return { ctx, core };
 	}
 
-	// Runs `fn` after the root's earlier events, then saves the root. An event whose session has ended by its turn (before it came,
-	// or while it waited behind the end) does nothing; with `resume` (the lead's own prompt), it takes the session up again instead.
-	// An ended root with nothing queued behind leaves memory once its file says it ended; the next event loads it from there.
+	// Runs `fn` after the root's earlier events, then saves the root. An event whose session has ended by its turn does nothing; with `resume` (the lead's own prompt), it takes the session up again instead.
 	function queued<T>(root: Root, fn: () => Promise<T>, resume = false): Promise<T | null> {
 		const run = async (): Promise<T | null> => {
 			try {
@@ -317,23 +298,24 @@ export function createSidecar(init: Init) {
 		if (tool === "terminal" && typeof args.command === "string") {
 			let output: unknown = data.result, exitCode: number | null = null;
 			try { const parsed = JSON.parse(str(data.result)); output = parsed.output; exitCode = typeof parsed.exit_code === "number" ? parsed.exit_code : null; } catch { /* not JSON: no exit code */ }
-			event = { toolName: "bash", input: { command: args.command, cwd: args.workdir || extra.cwd }, content: output, details: { exitCode } };
-		} else if (mcpVerb(tool)) event = { toolName: tool, input: args, content: data.result };
+			event = { shell: { command: args.command, cwd: str(args.workdir) || extra.cwd }, content: output, details: { exitCode } };
+		} else if (mcpVerb(tool)) {
+			event = { mcp: tool, content: data.result };
+			root.core.mcp.learn(tool, event);
+		}
 		// Any other tool is still work done in the turn, which a stop reminder waits for.
-		else event = { toolName: tool };
+		else event = {};
 		queued(root, async () => {
 			await (route.child ? root.core.delegate(route.child) : root.core).tools.result(ctxOf(root, extra.cwd, route.child), event);
 		}).catch(debug);
 		return notice ?? null;
 	}
 
-	// A todo_list result: the list Hermes keeps now goes to Kata (a title changed under its id renames its issue), and the result gets
-	// the plan and what the mirror did. A result no newer than the list last mirrored changes nothing.
-	// What it adds is marked as told only when the shim still waits for it.
+	// A todo_list result: the list Hermes keeps now goes to Kata (a title changed under its id renames its issue), and the result gets the plan and what the mirror did, marked as told only when the shim still waits.
 	async function todoResult(root: Root, data: Data, extra: Extra, deadline: number, child?: string): Promise<string | null> {
 		const { ctx, core } = await begin(root, extra.cwd, child);
 		const parsed = resultList(data.result), key = child ?? "lead", list = root.saved.lists[key] ?? EMPTY;
-		await core.tools.result(ctx, { toolName: "todo_list" });
+		await core.tools.result(ctx, {});
 		let added: string[] = [];
 		// A read, or the same result again, changes nothing. A lower revision is Hermes's store starting over (a restored session): it is mirrored.
 		if (parsed && !unplanned(root) && !(parsed.revision === list.revision && JSON.stringify(parsed.items) === JSON.stringify(list.items))) {
@@ -355,7 +337,6 @@ export function createSidecar(init: Init) {
 		return [...added, inbox].filter(Boolean).join("\n\n") || null;
 	}
 
-	// Before a tool runs: the answer that blocks it or rewrites its arguments, or null to let it run.
 	async function preTool(root: Root, data: Data, extra: Extra, child?: string): Promise<unknown> {
 		const { ctx, core } = await begin(root, extra.cwd, child);
 		// A child running again after its stop (answered after a question) takes its record back.
@@ -391,8 +372,8 @@ export function createSidecar(init: Init) {
 			default: {
 				// A child's Kata MCP call goes under its teammate.
 				if (!child || !mcpVerb(tool)) return null;
-				const input = mcpDelegateInput(tool, args, root.core.delegates.teammateOf(child, root.id));
-				return input ? { action: "modify", args: { teammate: input.teammate } } : null;
+				const routed = root.core.mcp.route(ctx, tool, args, { delegate: child, lead: root.id });
+				return routed && "input" in routed ? { action: "modify", args: { teammate: routed.input.teammate } } : null;
 			}
 		}
 	}
@@ -499,12 +480,13 @@ export function createSidecar(init: Init) {
 		if (off(route, extra)) return "Kata tracking is off for this kind of session (the cron, gateway or kanban setting).";
 		if (ended(route.root)) return over;
 		const root = rootOf(route.root, extra);
-		const answer = await queued(root, async () => {
+		const answer = await queued(root, () => answerKataCommand(async () => {
 			const { ctx, core } = await begin(root, extra.cwd);
 			const args = str(data.args).trim();
-			return kataCommand(core.session, ctx, args, { attention: true, harness: NAMESPACE, context: !root.hooks.contract, plugin: PLUGIN_VERSION, host: "hermes" });
-		});
-		return answer ?? over;
+			return kataCommand(core.session, ctx, args, { attention: true, harness: NAMESPACE, context: !root.hooks.contract, host: "hermes" });
+		}));
+		if (answer?.error !== undefined) debug(answer.error);
+		return answer?.text ?? over;
 	}
 
 	return {
@@ -552,9 +534,7 @@ export function createSidecar(init: Init) {
 						const route = routes[str(data.session_id)] = routes[old] ?? { root: old, ...surface === "cron" ? { surface } : {}, at: Date.now() };
 						saveRoutes({ [str(data.session_id)]: route });
 					}
-					// The compacted history no longer holds what the session was told: it is told again, the lead's contract included.
-					// A session that never ran here was told nothing to tell again: no root is made for it (a `/compress` outside a turn
-					// reports no surface of its own).
+					// The compacted history no longer holds what the session was told, the contract included. A session that never ran here has nothing to repeat: no root is made for it.
 					const route = routeOf(data.session_id);
 					if (ended(route.root) || off(route, extra) || (!roots.has(route.root) && !stored(route.root))) return null;
 					const root = rootOf(route.root, extra);

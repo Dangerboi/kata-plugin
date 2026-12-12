@@ -1,14 +1,71 @@
 import { FINAL, nameOf, noticeKeys, type DelegateOutcome, type DelegateRecord, isUntracked } from "./delegate-record";
 import { untrackedMarker } from "./delegate-text";
 import type { RunPlugin, RunPorts } from "./delegates";
+import type { RunEngine } from "./core-api";
+import { openChildren } from "./held-close";
 import { isKataCode, type Job } from "./kata-cli";
-import { delegateKeys, doneCloseArgs, META, TITLE_MAX, type KataIssue, type KataShow } from "./model";
+import { delegateKeys, doneCloseArgs, EVIDENCE, evidenceValue, evidenceArgs, META, TITLE_MAX, type KataIssue, type KataShow } from "./model";
+import { mcpVerb } from "./mcp";
+import { shellOptions, UNHELD_OPTIONS, VALUE_OPTIONS, type KataShell } from "./shell";
+import { loneCommand } from "./shell-lex";
 import { sameRef } from "./refs";
-import { OPEN } from "./status";
+import { isRecord, OPEN } from "./status";
 
 // Claude Code's Workflow runs layered on the delegate lifecycle (delegates.ts): the agents of one run, the plan items and child issues the plugin makes for them,
 // the lines the lead is told about a run, and the tasks the lead leaves waiting on one. Only the Claude Code host builds it; every other host's core
 // never imports it. The lifecycle calls the hooks below at one point each and hands this module what it needs through `RunPorts`.
+
+// A delegate's call as the host reports it: a shell command (and the folder it runs in), or a Kata MCP tool and its input.
+export type OwnClose = { shell: { command: string } } | { mcp: { tool: string; input: unknown } };
+type DoneClose = { ref: string; args: string[] };
+
+// Where an evidence item of an MCP close keeps its value: the model's table, and the attachment Kata also takes.
+const EVIDENCE_FIELDS = new Map([...EVIDENCE.map(spec => [spec.kind, spec.field] as const), ["attachment", "attachment_id"]]);
+
+// The done close an MCP `close` call is, as the `kata close` arguments that run it; nothing for another verb, a dry run, another reason or evidence it cannot read.
+function mcpDoneClose(tool: string, input: unknown): DoneClose | undefined {
+	if (mcpVerb(tool) !== "close" || !isRecord(input) || typeof input.ref !== "string" || !input.ref || typeof input.message !== "string" || input.dry_run === true) return undefined;
+	if (input.reason !== "done" && input.reason !== "audit-no-change") return undefined;
+	const args = ["close", input.ref, "--reason", input.reason, "--message", input.message], values: string[] = [];
+	for (const item of Array.isArray(input.evidence) ? input.evidence : []) {
+		const field = isRecord(item) && typeof item.type === "string" ? EVIDENCE_FIELDS.get(item.type) : undefined, value = field && isRecord(item) ? item[field] : undefined;
+		const list = Array.isArray(value) ? value : [value];
+		if (!field || !list.length || list.some(one => typeof one !== "string" || !one)) return undefined;
+		for (const one of list) values.push(evidenceValue((item as { type: string }).type, one as string));
+	}
+	return { ref: input.ref, args: [...args, ...evidenceArgs(values)] };
+}
+
+// The `kata close <ref> --done` (or `--audit-no-change`, or `--reason` of either) that is the whole of `written`, as the agent wrote it: every option it gave, with its value (`--docbank`, `--test`, `--commit`,
+// `--comment`, …), but not Kata's global ones, nor the revision guard and idempotency key a retry sets itself. Nothing for a command with anything else in it (what ran before or after a close in a chain
+// says nothing of whether the close ran; a message written with a `$(…)` substitution or a heredoc is no lone command either, and a close written so is not held) and nothing for a `--dry` close, which changes nothing.
+function shellDoneCloses(shell: Pick<KataShell, "commands">, written: string, cwd: string): DoneClose[] {
+	// A trailing `2>&1` only sends the close's errors where its output goes: the close ran as written either way. It is the one redirection a held close allows.
+	const command = written.replace(/\s+2>&1\s*$/, "");
+	if (!loneCommand(command)) return [];
+	return shell.commands(command, cwd).flatMap(invocation => {
+		const parsed = shellOptions(invocation.words), [kind, ref] = parsed.args;
+		const on = (flag: string) => parsed.options.has(flag) && parsed.value(flag) !== "false";
+		const done = on("--done") || on("--audit-no-change") || ["done", "audit-no-change"].includes(parsed.value("--reason") ?? "");
+		if (kind !== "close" || !ref || !done || on("--dry")) return [];
+		const args = ["close", ref];
+		let positional = 0;
+		for (let i = 0; i < invocation.words.length; i++) {
+			const word = invocation.words[i].value, flag = word.split("=")[0];
+			if (!word.startsWith("-") || word === "--") { if (word !== "--" && positional++ >= 2) args.push(word); continue; }
+			const pair = VALUE_OPTIONS.has(flag) && !word.includes("=");
+			if (!UNHELD_OPTIONS.has(flag)) { args.push(word); if (pair && invocation.words[i + 1]) args.push(invocation.words[i + 1].value); }
+			if (pair) i++;
+		}
+		return [{ ref, args }];
+	});
+}
+
+export const ownCloses = (shell: Pick<KataShell, "commands">, call: OwnClose, workspace: string): DoneClose[] => {
+	if ("shell" in call) return shellDoneCloses(shell, call.shell.command, workspace);
+	const close = mcpDoneClose(call.mcp.tool, call.mcp.input);
+	return close ? [close] : [];
+};
 
 const ITEMS_PER_RUN = 250;
 const PHASE_PREFIX = "Workflow: ";
@@ -44,13 +101,17 @@ const keys = {
 	itemsMade: (r: Pick<DelegateRecord, "id">) => `run-items-made:${r.id}`,
 	child: (r: Pick<DelegateRecord, "id">) => `run-child:${r.id}`,
 	closeHeld: (ref: string, holder: string) => `close-held:${ref}:${holder}`,
+	closeStuck: (ref: string, holder: string) => `close-stuck:${ref}:${holder}`,
 };
 
 type Wait = { call: string; task?: string; label: string; refs: string[] };
 type Refusal = { run: string; name: string; reason: string };
 
-export interface WorkflowRuns extends RunPlugin {
+export interface WorkflowRuns extends RunPlugin, RunEngine {
 	phase(name: string): string;
+	// The delegate is about to run `call`. When it is its own done close of its issue and the records show open issues of agents that shared the item, the close is held, not run.
+	// The line to tell the agent in place of running the close, or undefined when nothing is held. No Kata call decides it.
+	holdOwnClose(id: string, call: OwnClose, within: Job): string | undefined;
 	// What a Workflow call owes the lead: whether its agents are tracked. Undefined for a delegate or another session.
 	advice(ctx: unknown): string | undefined;
 	// A Workflow agent Kata refused: told to the lead with the run's other refusals. Returns the text the agent's spawn is denied with.
@@ -145,7 +206,7 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 	async function closeOrHold(job: Job, r: DelegateRecord, ref: string, cwd: string, args: string[]): Promise<boolean> {
 		const { kata, held } = ports();
 		const view = await kata.show(job, ref, cwd);
-		const open = (view.children ?? []).filter(c => c.status !== "closed");
+		const open = openChildren(view, ref);
 		const stranded = held.stranded(view, ref, r.run);
 		if (!open.length) {
 			try { await ports().guard.close(job, args, cwd); return true; }
@@ -154,12 +215,8 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 			// A child no agent of the run closes would hold the close for good: the item is left open, flagged and handed back, and the lead is told once.
 			const names = stranded;
 			const issue = (await kata.show(job, ref, cwd)).issue;
-			const decision = await ports().claimForSettle(job, ref, cwd, issue, r.teammate);
-			if (decision) {
-				const flagged = await ports().guard.work(job, ref, META.attention, "stuck", cwd, decision);
-				await ports().guard.work(job, ref, META.attentionMsg, `${nameOf(r)}'s item has open child issues no agent of its run closes (${names.join(", ")}), so the plugin did not close it.`.slice(0, 400), cwd, flagged);
-			}
-			ports().notices.tell(held.stuckKey(ref, r.id), autoCloseStuckLine(nameOf(r), ref, names, !!decision), r.leadSessionId);
+			const flagged = await ports().flag(job, r, ref, cwd, issue, "stuck", `${nameOf(r)}'s item has open child issues no agent of its run closes (${names.join(", ")}), so the plugin did not close it.`);
+			ports().notices.tell(keys.closeStuck(ref, r.id), autoCloseStuckLine(nameOf(r), ref, names, flagged), r.leadSessionId);
 			await ports().handBack(job, r, ref, cwd, true, false);
 			return false;
 		}
@@ -190,12 +247,8 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 			return;
 		}
 		const reason = r.failure?.reason;
-		const decision = await ports().claimForSettle(job, ref, cwd, issue, r.teammate);
-		if (decision) {
-			const flagged = await ports().guard.work(job, ref, META.attention, "stuck", cwd, decision);
-			const said = exited === "failed" ? `${name} failed: ${reason ?? "no reason given"}` : r.lostExit || exited === "ended" ? `${name} ended with the session` : `${name} was stopped${reason ? `: ${reason}` : ""}`;
-			await ports().guard.work(job, ref, META.attentionMsg, said.slice(0, 400), cwd, flagged);
-		}
+		const said = exited === "failed" ? `${name} failed: ${reason ?? "no reason given"}` : r.lostExit || exited === "ended" ? `${name} ended with the session` : `${name} was stopped${reason ? `: ${reason}` : ""}`;
+		await ports().flag(job, r, ref, cwd, issue, "stuck", said);
 		await ports().handBack(job, r, ref, cwd, true, false, "blocked");
 		// An assignment that never landed leaves no delegate marks for the hand back to write over: the status is written directly.
 		const now = (await kata.show(job, ref, cwd)).issue;
@@ -206,8 +259,34 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 	const madeBy = (r: DelegateRecord): { phase: string } | undefined =>
 		r.madeItem ? { phase: r.madeItem.phase } : r.pluginIssue?.kind === "item" && r.pluginIssue.ref ? { phase: r.pluginIssue.phase ?? "" } : undefined;
 
+	// The line that holds `close`, one of the agent's own done closes, while agents that share its item have issues open: the plugin runs it as written once Kata reports them closed.
+	function holdClose(id: string, close: DoneClose, within: Job): string | undefined {
+		const { store } = ports();
+		// A child still being made (its record names the item, no issue yet) is open too, until its agent is done.
+		const openOf = (item: string) => store.records().flatMap(o => {
+			const child = o.pluginIssue;
+			if (child?.kind !== "child" || child.closed || !child.shares || !sameRef(child.shares, item)) return [];
+			return child.ref || (!o.exited && !FINAL.has(o.state) && o.state !== "untracked") ? [child.ref ?? `${nameOf(o)}'s, being made`] : [];
+		});
+		const r = store.get(id), ref = r && (r.ref ?? r.planRef);
+		if (!r || !ref || !r.binding || r.state !== "assigned" || r.pluginIssue?.kind === "child" || !sameRef(ref, close.ref)) return undefined;
+		const open = openOf(ref);
+		if (!open.length) return undefined;
+		const workspace = r.binding.workspace;
+		// The item as this agent's assignment wrote it: any change made to it since the assignment (before or after this deny) moves the item off it, and the close is dropped.
+		const mark = ports().assignedMark(r);
+		void ports().serial(async job => {
+			ports().held.hold(ref, workspace, { args: close.args, holder: r.id, run: r.run, mark });
+			ports().persist(job);
+			ports().notices.tell(keys.closeHeld(ref, r.id), closeHeldLine(nameOf(r), ref, open.length), r.leadSessionId);
+		}, within).catch(ports().debug);
+		return closeHeldAgentLine(ref, open);
+	}
 	const plugin: WorkflowRuns = {
-		attach(given) { p ??= given; },
+		attach(given) {
+			if (p) throw new Error("The Workflow runs plug-in is attached to the lead's core once.");
+			p = given;
+		},
 		phase: name => `${PHASE_PREFIX}${name}`,
 		owns: phase => phase.startsWith(PHASE_PREFIX),
 
@@ -305,29 +384,16 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 			return `Subagent ${nameOf(r)}'s work is tracked by the plugin on an item of its own, so it has no todo list; report in your reply.`;
 		},
 
-		// The delegate is about to run its own done close of its issue (`ref`, `args`: see `doneCloses`). When the records show open child issues of Workflow agents that shared the item, the close is held, not run:
+		// The delegate is about to run `call`. When it is its own done close of its issue and the records show open child issues of Workflow agents that shared the item, the close is held, not run:
 		// the plugin runs it as written once Kata reports the children closed. The line to tell the agent in place of running the close, or undefined when nothing is held. No Kata call decides it.
-		holdOwnClose(id, close, within) {
-			const { store } = ports();
-			// A child still being made (its record names the item, no issue yet) is open too, until its agent is done.
-			const openOf = (item: string) => store.records().flatMap(o => {
-				const child = o.pluginIssue;
-				if (child?.kind !== "child" || child.closed || !child.shares || !sameRef(child.shares, item)) return [];
-				return child.ref || (!o.exited && !FINAL.has(o.state) && o.state !== "untracked") ? [child.ref ?? `${nameOf(o)}'s, being made`] : [];
-			});
-			const r = store.get(id), ref = r && (r.ref ?? r.planRef);
-			if (!r || !ref || !r.binding || r.state !== "assigned" || r.pluginIssue?.kind === "child" || !sameRef(ref, close.ref)) return undefined;
-			const open = openOf(ref);
-			if (!open.length) return undefined;
-			const workspace = r.binding.workspace;
-			// The item as this agent's assignment wrote it: any change made to it since the assignment (before or after this deny) moves the item off it, and the close is dropped.
-			const mark = ports().assignedMark(r);
-			void ports().serial(async job => {
-				ports().held.hold(ref, workspace, { args: close.args, holder: r.id, run: r.run, mark });
-				ports().persist(job);
-				ports().notices.tell(keys.closeHeld(ref, r.id), closeHeldLine(nameOf(r), ref, open.length), r.leadSessionId);
-			}, within).catch(ports().debug);
-			return closeHeldAgentLine(ref, open);
+		holdOwnClose(id, call, within) {
+			const workspace = ports().store.get(id)?.binding?.workspace;
+			if (!workspace) return undefined;
+			for (const close of ownCloses(ports().shell, call, workspace)) {
+				const line = holdClose(id, close, within);
+				if (line) return line;
+			}
+			return undefined;
 		},
 		isChild: ref => ports().store.records().some(r => r.pluginIssue?.kind === "child" && !!r.pluginIssue.ref && sameRef(r.pluginIssue.ref, ref)),
 

@@ -8,7 +8,7 @@ import * as dsh from "../../plugins/dsh/src/kata";
 import { createKataExec, shellOutcome } from "../../plugins/dsh/src/host";
 import type { DomainSpec } from "@deepseek-ai/dsh-storage-domain";
 import { settingsOf } from "../../core/settings";
-import { resolveSettings } from "../../plugins/dsh/src/settings";
+import { settingsOver } from "../support/core-settings";
 import { nodePlatform } from "../../plugins/dsh/core/node-host";
 import { gate, listOfCall, storedButNotApplied, type Refusal } from "../../plugins/dsh/src/todo";
 import type { Planner } from "../../plugins/dsh/src/lead";
@@ -73,8 +73,8 @@ test("refusal plans can be sent to dsh after a block or drop", async () => {
 		{ content: "Start", status: "pending", ref: "test#start" },
 	];
 	const planner = {
-		batch: async (fn: any) => fn({}), refusal: async () => undefined, accepted: () => [], accept: async () => {},
-		todo: async (op: string) => ({ text: "start failed", notice: "start failed", ...op === "start" ? { failed: "error" as const } : {}, view: { parent: "test#parent", phases: [{ name: "Work", tasks }] } }),
+		unstarted: new Set<string>(), batch: async (fn: any) => fn({}), refusal: async () => undefined, accepted: () => [], accept: async () => {},
+		todo: async (op: string) => ({ text: "start failed", body: "start failed", told: [], notice: "start failed", ...op === "start" ? { failed: "error" as const } : {}, view: { parent: "test#parent", phases: [{ name: "Work", tasks }] } }),
 	} as unknown as Planner;
 	const blocked = { content: "Blocked", status: "in_progress" as const };
 	const dropped = { content: "Dropped", status: "completed" as const };
@@ -95,7 +95,7 @@ test("refusal plans can be sent to dsh after a block or drop", async () => {
 
 test("only an outage is reported as Kata being unreachable when the plan cannot be read", async () => {
 	const failing = (failure: { notice: string; outage?: true }) => ({
-		batch: async (fn: any) => fn({}), accepted: () => [], accept: async () => {},
+		unstarted: new Set<string>(), batch: async (fn: any) => fn({}), accepted: () => [], accept: async () => {},
 		todo: async () => ({ text: "read failed", failed: "error" as const, ...failure }),
 	}) as unknown as Planner;
 	const items = [{ content: "Anything", status: "pending" as const }];
@@ -128,14 +128,14 @@ test("a successful append remains session-owned when a later start fails", async
 	let accepted = ["Existing"];
 	const tasks = [{ content: "Existing", status: "pending", ref: "test#old" }];
 	const planner = {
-		id: "lead",
+		id: "lead", unstarted: new Set<string>(),
 		batch: async (fn: any) => fn({}),
 		refusal: async () => undefined,
 		accepted: () => accepted,
 		accept: async (items: string[]) => { accepted = items; },
 		todo: async (op: string, params: any) => {
 			if (op === "append") tasks.push(...params.items.map((content: string) => ({ content, status: "pending", ref: "test#new" })));
-			return { text: op === "start" ? "start failed" : "ok", notice: "", ...op === "start" ? { failed: "error" as const } : {}, view: { parent: "test#parent", phases: [{ name: "Work", tasks: [...tasks] }] } };
+			return { text: op === "start" ? "start failed" : "ok", body: op === "start" ? "start failed" : "ok", told: [], notice: "", ...op === "start" ? { failed: "error" as const } : {}, view: { parent: "test#parent", phases: [{ name: "Work", tasks: [...tasks] }] } };
 		},
 	} as unknown as Planner;
 	await gate(planner, [{ content: "Existing", status: "in_progress" }, { content: "Added", status: "pending" }]);
@@ -193,7 +193,7 @@ test("Kata's attention hook is told a harness it accepts, never dsh", async () =
 	const ticket = `${PROJECT}#${await store.issue("Attention ticket")}`;
 	// Attention starts for the session's KATA_REF issue, which the session's actor holds.
 	await kata(["claim", ticket, "--json"]);
-	const { host, id } = await startLead({ ref: ticket });
+	const { id } = await startLead({ ref: ticket });
 	await poll(async () => (await show(ticket)).issue.metadata?.["work.attention"], value => value === "ok", 8000).then(value => expect(value).toBe("ok"));
 	const attention = kataCalls().filter(call => call.startsWith("agent-hook attention-native"));
 	expect(attention.length).toBeGreaterThan(0);
@@ -682,19 +682,19 @@ test("a step that fails repeatedly writes one stderr line per step kind, and deb
 });
 
 test("an unknown option and an unreadable switch warn, and the ref guard and contract keep their defaults", () => {
-	const typo = resolveSettings({ refguard: false, defaultproject: "vault" }, {});
+	const typo = settingsOver("dsh", { refguard: false, defaultproject: "vault" }, {});
 	expect(typo.report().warnings).toEqual(["refguard is not an option; did you mean refGuard?", "defaultproject is not an option; did you mean defaultProject?"]);
 	expect(typo.env("KATA_REF_GUARD")).toBeUndefined();
-	expect(resolveSettings({ refGuard: "off" }, {}).env("KATA_REF_GUARD")).toBe("off");
-	expect(resolveSettings({ nonsense: 1 }, {}).report().warnings).toEqual(["nonsense is not an option"]);
-	expect(resolveSettings({ contract: "off" }, {}).on("contract")).toBe(false);
-	expect(resolveSettings({ contract: "off" }, {}).report().warnings).toEqual([]);
-	expect(resolveSettings({ contract: "no" }, {}).on("contract")).toBe(false);
-	expect(resolveSettings({ contract: false }, {}).on("contract")).toBe(false);
-	expect(resolveSettings({ contract: "maybe" }, {}).on("contract")).toBe(true);
-	expect(resolveSettings({ contract: "maybe" }, {}).report().warnings).toEqual(['contract option "maybe" is not on/off; treated as on']);
-	expect(resolveSettings({ executable: 5, debugFile: ["x"] }, {}).report().warnings).toEqual(["executable must be text, not 5; it is ignored", 'debugFile must be text, not ["x"]; it is ignored']);
-	expect(resolveSettings({}, {}).report().warnings).toEqual([]);
+	expect(settingsOver("dsh", { refGuard: "off" }, {}).env("KATA_REF_GUARD")).toBe("off");
+	expect(settingsOver("dsh", { nonsense: 1 }, {}).report().warnings).toEqual(["nonsense is not an option"]);
+	expect(settingsOver("dsh", { contract: "off" }, {}).on("contract")).toBe(false);
+	expect(settingsOver("dsh", { contract: "off" }, {}).report().warnings).toEqual([]);
+	expect(settingsOver("dsh", { contract: "no" }, {}).on("contract")).toBe(false);
+	expect(settingsOver("dsh", { contract: false }, {}).on("contract")).toBe(false);
+	expect(settingsOver("dsh", { contract: "maybe" }, {}).on("contract")).toBe(true);
+	expect(settingsOver("dsh", { contract: "maybe" }, {}).report().warnings).toEqual(['contract option "maybe" is not on/off; treated as on']);
+	expect(settingsOver("dsh", { executable: 5, debugFile: ["x"] }, {}).report().warnings).toEqual(["executable must be text, not 5; it is ignored", 'debugFile must be text, not ["x"]; it is ignored']);
+	expect(settingsOver("dsh", {}, {}).report().warnings).toEqual([]);
 	// Every option the reference documents is known.
 	expect(settingsOf("dsh").flatMap(setting => setting.hosts.dsh?.option ?? [])).toEqual(expect.arrayContaining(["executable", "ref", "defaultProject", "author", "teammate", "refGuard", "contract", "debugFile", "liveInbox"]));
 });
@@ -1317,7 +1317,7 @@ test("a Kata call still running when the plugin's teardown ends is killed, not l
 	writeFileSync(hanging, `#!/bin/bash\nexec sleep 30\n`);
 	chmodSync(hanging, 0o755);
 	const stop = new AbortController();
-	const exec = createKataExec(dshHost({ cwd, config: {} }).ctx.subprocess as never, resolveSettings({}), stop.signal);
+	const exec = createKataExec(dshHost({ cwd, config: {} }).ctx.subprocess as never, settingsOver("dsh", {}), stop.signal);
 	const call = exec(hanging, ["list"], { cwd, timeout: 120_000 });
 	await pause(300);
 	const started = Date.now();

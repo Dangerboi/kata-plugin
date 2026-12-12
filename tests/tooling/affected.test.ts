@@ -59,8 +59,15 @@ describe("selectAffected", () => {
   });
 
   test("files the runner and CI depend on run everything", () => {
-    for (const file of ["tests/run.ts", "tests/support/isolation.ts", "package.json", "bun.lock", "bunfig.toml", "tsconfig.json", ".github/workflows/compatibility.yml", "scripts/vendor-core.ts", "scripts/scrubbed-env.ts", "core/kata-cli.ts"]) {
+    for (const file of ["tests/run.ts", "package.json", "bun.lock", "bunfig.toml", "tsconfig.json", ".github/workflows/compatibility.yml", "scripts/vendor-core.ts", "core/kata-cli.ts"]) {
       expect(selectAffected([file, "docs/other.md"], candidates, read)).toEqual({ all: `${file} changed` });
+    }
+  });
+
+  test("a file the runner imports, however deep, runs everything", () => {
+    const runner: Record<string, string> = { ...files, "tests/run.ts": 'import "../scripts/env";', "scripts/env.ts": 'import "../core/registry";', "core/registry.ts": "export const r = 1;" };
+    for (const file of ["scripts/env.ts", "core/registry.ts"]) {
+      expect(selectAffected([file], candidates, name => runner[name])).toEqual({ all: `${file} changed` });
     }
   });
 
@@ -71,7 +78,8 @@ describe("selectAffected", () => {
   });
 
   test("a change to the selector itself runs everything", () => {
-    expect(selectAffected(["tests/support/affected.ts"], candidates, read)).toEqual({ all: "tests/support/affected.ts changed" });
+    const runner: Record<string, string> = { ...files, "tests/run.ts": 'import "./support/affected";', "tests/support/affected.ts": "export {};" };
+    expect(selectAffected(["tests/support/affected.ts"], candidates, name => runner[name])).toEqual({ all: "tests/support/affected.ts changed" });
   });
 
   test("a change in a plugin's folder selects the tests of the folder of the same name", () => {

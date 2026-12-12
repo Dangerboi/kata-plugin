@@ -19,6 +19,8 @@ interface AttentionDeps {
 	namespace: string;
 	executable: string;
 	platform: Pick<Platform, "pid" | "env">;
+	// Kata's own `KATA_HTTP_TIMEOUT`, when set: the one reading every Kata call of the core waits by.
+	httpTimeout(): string | undefined;
 	kata: Kata;
 	// Spawns a command that outlives the host's shutdown; absent: the ends run inside the shutdown's bounded work.
 	detached?(file: string, args: string[], options: { cwd: string; env?: Record<string, string>; guard?: OwnerGuard }): void;
@@ -48,7 +50,7 @@ export function createAttention(deps: AttentionDeps) {
 	const launcher = `${deps.namespace}-${platform.pid}-${performance.timeOrigin}`;
 	const env = () => ({ KATA_SESSION_ID: launcher });
 	// Kata's CLI waits `KATA_HTTP_TIMEOUT` for a slow daemon; the fixed waits follow it.
-	const wait = (limit: number) => kataWait(limit, platform.env.get("KATA_HTTP_TIMEOUT"));
+	const wait = (limit: number) => kataWait(limit, deps.httpTimeout());
 	// A host without a process of its own (pid 0) names no host pid: Kata refuses a pid that is not positive.
 	const args = (mode: "start" | "end", id: string, ref: string, named: string) =>
 		["agent-hook", "attention-native", named, mode, "--session", id, ...platform.pid > 0 ? ["--host-pid", String(platform.pid)] : [], "--ref", ref];
@@ -79,7 +81,7 @@ export function createAttention(deps: AttentionDeps) {
 			session.guard = ownGuard(ref, session.cwd, await deps.owned(job, ref, session.cwd));
 			await hook(job, mode, session.id, ref, session.cwd, session.harness);
 			if (mode === "start" && session.hostRef && platform.pid > 0) {
-				const daemon = await locateDaemon(kata.run, job, session.hostCwd, platform.env.get("KATA_HTTP_TIMEOUT"));
+				const daemon = await locateDaemon(kata.run, job, session.hostCwd, deps.httpTimeout());
 				if (daemon) {
 					const identity = JSON.stringify({ ref: session.hostRef.trim(), daemon, cwd: session.hostCwd });
 					platform.env.set(HOST_MARKER, session.marker = JSON.stringify({ pid: platform.pid, identity }));

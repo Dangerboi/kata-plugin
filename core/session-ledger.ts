@@ -12,12 +12,12 @@ export const PLAN_CLEARED = "The current Kata plan has been cleared; earlier pla
 
 // What each recipient holds, by section: the digest of the text it was last given.
 export type Told = Record<string, Record<string, string>>;
-export type InboxMarks = { polledAt?: number; delivered?: string };
+type InboxMarks = { polledAt?: number; delivered?: string };
 export type SavedLedger = { reminders?: number; progressed?: false; told?: Told; inbox?: Record<string, InboxMarks> };
 
 // `text` undefined: not known now, nothing is said. `""`: known empty, which clears what a recipient held of it when `cleared` says how.
 // A part with no `name` is a line owed rather than a section (a notice): it is always sent, and `mark` says it went.
-export type Section = { name?: string; text: string | undefined; cleared?: string; mark?: () => void };
+type Section = { name?: string; text: string | undefined; cleared?: string; mark?: () => void };
 // `text`: the parts joined; `mark`: said once the answer carrying them is set, after every wait, so a hook cut off before leaves them due.
 export type Unsent = { text: string; parts: string[]; mark: () => void };
 

@@ -3,7 +3,7 @@
 // Queuing a told key, or one already queued, does nothing. The queue and the told keys are saved in the session snapshot.
 import { LIMITS } from "./limits";
 
-export type LeadNotice = { key: string; line: string };
+type LeadNotice = { key: string; line: string };
 export type SavedLeadNotices = { notices?: LeadNotice[]; told?: string[] };
 
 const PREFIX = "Kata: ";

@@ -6,8 +6,8 @@ import path from "node:path";
 import { waitFor } from "./smoke-checks";
 import { cleanEnv, FOREIGN_AGENT_ENV, kataProject, ompArgs, ROOT as repo, runSmoke, sandbox, scratchRoot } from "./smoke-lib";
 import { linesIn } from "./smoke-records";
+import { ATTENTION_MODEL_ID, PI_FLAGS } from "./smoke-attention-provider";
 
-const PI_FLAGS = ["--no-extensions", "--no-skills", "--no-prompt-templates", "--no-session"];
 const scratch = scratchRoot("omp-attention-");
 const pi = process.env.PI_BIN || path.join(repo, "node_modules/.bin/pi"), omp = process.env.OMP_BIN || "omp";
 
@@ -36,7 +36,7 @@ export default function(api){attentionProvider(api,AssistantMessageEventStream);
     const refs = ["lead", "other"].map(role => `session-probe#${project.create(`${host} ${role}`)}`);
     for (const ref of refs) kata(["claim", ref]);
     const args = host === "pi" ? [...PI_FLAGS, "-e", native, "-e", path.join(repo, "plugins/pi/src/kata.ts")] : ompArgs([path.join(repo, "plugins/oh-my-pi/src/kata.ts")]);
-    args.push("-e", provider, "--model", "probe/dummy", "--mode", "json", "-p", "lead");
+    args.push("-e", provider, "--model", ATTENTION_MODEL_ID, "--mode", "json", "-p", "lead");
     console.log(run(host === "pi" ? pi : omp, args, { ...probe, KATA_REF: refs[0], ATTENTION_OTHER_REF: refs[1], ATTENTION_HOST: host, PI_CODING_AGENT_DIR: path.join(scratch, host + "-agent") }));
     if (host === "omp") {
       // The driver appends its row only after the live lead survived both child checks, so a child's end cannot pass for the lead's.

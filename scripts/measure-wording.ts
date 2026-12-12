@@ -1,6 +1,6 @@
 // What the text the plugins send agents costs over one fixed session, in tokens (characters / 4), by component.
 //
-// The session, on each host (Claude Code, pi, omp, OpenCode, Codex): a lead of 60 requests with one compaction after request 30, a 5-item
+// The session, on each host (Claude Code, pi, omp, OpenCode, Codex, dsh, Antigravity, Hermes): a lead of 60 requests with one compaction after request 30, a 5-item
 // plan in two phases with 10 todo calls, and 3 bound delegates of 25 requests each. A tool description or system-prompt text counts
 // once per request that carries it; a history item (a tool result, a plan section, a reminder, a notice) counts once per later
 // request until the compaction or the end.
@@ -14,7 +14,8 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { antigravityRules, binding, hermesRules, DELEGATES, dshRules, HOSTS, notices, codexRules, ompRules, plan, planSection, reminder, todoResult, toolText, type Host } from "./wording-texts";
+import { antigravityRules, binding, hermesRules, DELEGATES, dshRules, notices, codexRules, ompRules, plan, planSection, reminder, todoResult, toolText, type Host } from "./wording-texts";
+import { HOST_IDS } from "./plugins";
 
 const LEAD = 60, COMPACTED_AFTER = 30, DELEGATE_REQUESTS = 25;
 const DELEGATED = DELEGATES.length * DELEGATE_REQUESTS;
@@ -51,7 +52,7 @@ function components(): Record<string, Part[]> {
 	return {
 		cc_description: hostsWithTool.map(host => per(`${host} todo tool`, toolText(host), LEAD + DELEGATED)),
 		opencode_system: [per("opencode todowrite tool", toolText("opencode"), LEAD + DELEGATED), ...sections("opencode")],
-		cc_binding: HOSTS.flatMap(host => DELEGATES.map(name => per(`${host} binding ${name}`, binding(host, name), DELEGATE_REQUESTS))),
+		cc_binding: HOST_IDS.flatMap(host => DELEGATES.map(name => per(`${host} binding ${name}`, binding(host, name), DELEGATE_REQUESTS))),
 		omp_rules: [per("omp lead rules", ompRules(true), LEAD), per("omp delegate rules", ompRules(false), DELEGATED)],
 		dsh_system: [per("dsh lead rules", dshRules(true), LEAD), per("dsh delegate rules", dshRules(false), DELEGATED), ...sections("dsh")],
 		codex_rules: [per("codex lead rules", codexRules(true), LEAD)],
@@ -61,7 +62,7 @@ function components(): Record<string, Part[]> {
 		hermes_rules: [per("hermes lead rules", hermesRules(), later(1))],
 		todo_results: [...results("claude"), ...results("pi"), ...results("opencode"), ...results("dsh")],
 		plan_section: [...sections("claude"), ...sections("pi"), ...sections("omp"), ...sections("codex"), ...sections("antigravity"), ...sections("hermes")],
-		notices: HOSTS.flatMap(noticeParts),
+		notices: HOST_IDS.flatMap(noticeParts),
 		reminder: REMINDERS.flatMap(r => (["claude", "pi", "codex", "dsh", "antigravity", "hermes"] as const).map(host => per(`${host} reminder ${r.count}`, reminder(host, r.plan, r.count), later(r.at)))),
 	};
 }

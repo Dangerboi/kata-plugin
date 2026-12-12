@@ -2,10 +2,8 @@ import type { Hook, Next, ToolCallEvent, ToolCallResult } from "claude-code";
 import type { Runtime } from "./context";
 import { runtime } from "./lead";
 
-// Kata commands in Bash calls. A rewrite of the call is the first choice. Auto mode refuses a tool call a hook changed after
-// the classifier read it (the model is told so and its repeat of the exact call goes through with the change dropped), so
-// there the call is refused with the exact command to run instead: the model's next call already carries the change and
-// passes untouched. `refuse`: the call is known to run under auto mode.
+// Kata commands in Bash calls: a rewrite of the call is the first choice. Auto mode refuses a call a hook changed after the classifier read it (the model's repeat of the exact call
+// goes through with the change dropped), so there the call is refused with the exact command to run instead. `refuse`: the call is known to run under auto mode.
 export async function runRewritten(rt: Runtime, e: ToolCallEvent, next: Next<"tool.call">, command: string, why: string, refuse: boolean): Promise<ToolCallResult> {
 	remember(rt.rewrites, command, e.command);
 	return runChanged(next, { ...e, command }, `${why} Run it again exactly like this: ${command}`, refuse);
@@ -18,9 +16,8 @@ export async function runChanged(next: Next<"tool.call">, changed: ToolCallEvent
 	return done.deny !== undefined && /changed this call's input/i.test(done.deny) ? { deny: exact } : done;
 }
 
-// `Runtime.rewrites` keeps the command each rewrite started from, by the rewritten text, the latest MAX_REWRITES: the permission
-// check judges a rewritten call as the command the model wrote (`onShellCheck`). Keyed by text, so the model's repeat of a
-// refused rewrite is found too.
+// `Runtime.rewrites` keeps the command each rewrite started from, by rewritten text: the permission check judges a rewritten call as the command the model wrote (`onShellCheck`).
+// Keyed by text, so the model's repeat of a refused rewrite is found too.
 const MAX_REWRITES = 64;
 function remember(rewrites: Map<string, string>, command: string, original: string) {
 	rewrites.delete(command);

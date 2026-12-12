@@ -23,6 +23,8 @@ export const LIMITS = {
 	// omp gives the stop hook 30 s.
 	turnSettleMs: 15_000,
 	sessionReadyMs: 5000,
+	// How long a hook waits for a session's first binding to its plan before it carries on without the plan.
+	planReadyMs: 10_000,
 	// Claude Code's engine raises `turn.complete` while it still shows the agent running, and `waiting` appears once the task is finalized.
 	agentSettleMs: 1000,
 	// omp copies the environment its bash tool passes on when the handler returns, so `KATA_ATTENTION_HOST` must be set by then.
@@ -64,6 +66,8 @@ export const LIMITS = {
 	inboxPollMs: 15_000,
 	followedInboxPollMs: 120_000,
 	toldNoticeKeys: 200,
+	// The message of a needs-review or stuck flag, in characters.
+	attentionMessage: 400,
 	replyLookups: 8,
 	verdictLookups: 8,
 	verdictPage: 500,

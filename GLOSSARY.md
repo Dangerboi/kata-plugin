@@ -2,7 +2,7 @@
 type: Reference
 title: kata-plugin glossary
 description: The terms kata-plugin uses for sessions and delegates, plans, closing, repository content and the inbox, each with the words to avoid.
-generated: { by: omp/claude-sonnet-5-5, at: "2026-12-12T00:00:00Z" }
+generated: { by: omp/claude-opus-5-5, at: "2026-12-12T04:40:00Z" }
 ---
 
 # kata-plugin
@@ -92,7 +92,7 @@ A plan parent the plugin created for one session; it closes itself once its chil
 _Avoid_: auto parent, session parent, session issue
 
 **Explicit parent**:
-A plan parent the user or agent chose (`KATA_REF`, an init `ref`, omp's `/todo ref`, a claimed ticket, or an adopted issue); it never closes itself.
+A plan parent the user or agent chose (`KATA_REF`, an init `ref`, `/todo ref`, a claimed ticket, or an adopted issue); it never closes itself.
 _Avoid_: bound parent, claimed parent
 
 **Plan task**:
@@ -112,17 +112,21 @@ The text that refuses a change of a host's own todo list (omp's `todo`, Codex's 
 _Avoid_: guard, todo gate, apply refusal
 
 **Mirror**:
-A host whose own todo list is the view of the plan (omp's `todo`, Codex's `update_plan`, Antigravity's `task.md`, Hermes's `todo_list`). The core follows that list, sends each change to Kata as the plan operations it stands for, and keeps what it last mirrored with the session branch; the host sets `mirror` and the switches that go with it (see `CoreOptions`).
+A host whose own todo list is the view of the plan (omp's `todo`, Codex's `update_plan`, Antigravity's `task.md`, Hermes's `todo_list`). The core follows that list, sends each change to Kata as the plan operations it stands for, and keeps what it last mirrored with the session branch; the host sets `mirror`, and the core derives everything else mirroring means (see `CoreOptions`).
 _Avoid_: native host, native list
 
 ## Closing
 
 **Pending close**:
-A close Kata refused for now (throttled, or waiting on open children) that the plugin retries.
+A close Kata refused for now (throttled, or a ticket's close waiting on its open plan items) that the plugin retries.
 _Avoid_: deferred close, retry
 
+**Held close**:
+A plan item's done close that Kata refused, or would refuse, while the item has open children: the plugin keeps it whole and makes it once they close, unless another agent takes the item up first.
+_Avoid_: blocked close, parked close
+
 **Settlement**:
-The closes the plugin still owes for a session: its pending closes, its held closes (waiting on children) and its automatic parent's close.
+The closes the plugin still owes for a session: its pending closes, its held closes and its automatic parent's close.
 _Avoid_: reconcile, close queue
 
 **Ended session**:

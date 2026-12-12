@@ -101,7 +101,7 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 				const key = `${spec.name}/${table}`;
 				const stored = storage.get(key) ?? new Map<string, unknown>();
 				storage.set(key, stored);
-				for (const [id, raw] of stored) tableSpec.valueSchema.parse(structuredClone(raw));
+				for (const raw of stored.values()) tableSpec.valueSchema.parse(structuredClone(raw));
 				tables.set(table, stored);
 			}
 			let closed = false;

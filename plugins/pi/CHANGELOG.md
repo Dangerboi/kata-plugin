@@ -30,6 +30,15 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 - An issue a subagent of any host holds counts as held, so a plan task or ticket another host's subagent works is no longer offered to a delegate or closed over its head.
 - A command that runs pi behind `timeout` (`timeout 60 pi -p ...`) now counts as a child launch, so the child binds to the lead's plan as one started with `env` or `nohup` already did.
+- A shell command that sets `KATA_DB`, `KATA_AUTH_TOKEN` or `KATA_DAEMON` for its own Kata call is no longer rewritten to the plan's project, as one that sets `KATA_HOME`, `KATA_SERVER` or `KATA_DSN` already was.
+
+#### Status
+
+- `/kata refresh` shows a warning, not an info notice, when the plan could not be reloaded.
+
+#### Inbox and attention
+
+- After a compaction, an unchanged inbox section is given to the model again on the next tool result that carries it, as the live inbox's delivered requests already were.
 
 ## [3.8.0] - 2026-12-11
 

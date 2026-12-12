@@ -1,15 +1,16 @@
 // Generated from core/plan-lead.ts; edit there.
 import { NO_JOB, type Job } from "./kata-cli";
-import { waitAtMost, type Platform } from "./platform";
+import { LIMITS } from "./limits";
+import { waitAtMost, type ExecResult, type Platform } from "./platform";
 import type { KataCore, TodoResult } from "./core-api";
 import { hostContext } from "./host-session";
 import type { HostContext, SavedEntry } from "./host-types";
-import { archiveId } from "./model";
+import { archiveId } from "./settings";
 import type { DelegateAssignment } from "./delegates";
 import type { NativePhase } from "./native-mirror";
 
-// How long a hook waits for a session's first binding to its plan before it carries on without the plan.
-const READY_MS = 10_000;
+// How a host with one core per lead runs a Kata call: the core's `exec` without the context of the call.
+export type KataExec = (file: string, args: string[], options: { cwd: string; timeout: number; env?: Record<string, string>; input?: string }) => Promise<ExecResult>;
 
 // A session's own plan, as a host whose todo tool sends the whole list uses it: the core holds one session's plan, so a delegate has a core of its own and
 // never shares the lead's.
@@ -25,6 +26,8 @@ export interface Planner {
 	seen(content: string): string | undefined;
 	// The core's refusal of a change of this session's list (`todo.listRefusal`), run in the batch `job`.
 	refusal(previous: NativePhase[], next: NativePhase[], job: Job): Promise<string | undefined>;
+	// The items a list's start was held back for (see `applyList`); kept for the life of the lead, whichever call of the session asks.
+	readonly unstarted: Set<string>;
 }
 
 // What a lead knows of one of its child sessions. `tracked`: the lead has a record of it as a delegate. `assignment` (ref, workspace,
@@ -42,7 +45,7 @@ export interface PlanLead<P extends object = {}> extends Planner {
 	readonly core: KataCore;
 	readonly ctx: HostContext;
 	contextOf(sessionID: string): HostContext;
-	// Settles once the core bound the session to its plan parent, or after READY_MS; never rejects.
+	// Settles once the core bound the session to its plan parent, or after LIMITS.planReadyMs; never rejects.
 	readonly bound: Promise<void>;
 	ready(): Promise<void>;
 	child(sessionID: string): PlanChild;
@@ -82,10 +85,13 @@ interface PlanLeadInit<P> {
 export function createPlanLead<P extends object = {}>(init: PlanLeadInit<P>): PlanLead<P> & P {
 	const { core, id, directory, entries, settled, debug } = init;
 	const contextOf = (sessionID: string): HostContext => hostContext({ cwd: directory, id: sessionID, entries, delegate: sessionID === id ? undefined : sessionID });
+	const unstarted = new Map<string, Set<string>>();
 	const plannerOf = (of: KataCore, sessionID: string): Planner & P => {
 		const ctx = contextOf(sessionID);
+		if (!unstarted.has(sessionID)) unstarted.set(sessionID, new Set());
 		return {
 			id: sessionID,
+			unstarted: unstarted.get(sessionID)!,
 			batch: fn => of.todo.batch(ctx, fn),
 			todo: (op, params, job, quiet) => of.todo.apply(ctx, op, params, job, quiet),
 			seen: content => of.todo.seen(content),
@@ -102,7 +108,7 @@ export function createPlanLead<P extends object = {}>(init: PlanLeadInit<P>): Pl
 		ctx,
 		bound,
 		contextOf,
-		ready: () => waitAtMost(bound, READY_MS, debug, init.platform).then(() => undefined),
+		ready: () => waitAtMost(bound, LIMITS.planReadyMs, debug, init.platform).then(() => undefined),
 		child: sessionID => ({ teammate: core.delegates.teammateOf(sessionID, id), tracked: core.delegates.agent(sessionID) !== undefined, assignment: core.delegates.assignment(contextOf(sessionID)) }),
 		delegatePlan: sessionID => plannerOf(core.delegate(sessionID), sessionID),
 		reserve: (call, text) => core.todo.batch(ctx, job => core.delegates.reserve([text], call, job)),

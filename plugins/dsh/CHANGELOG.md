@@ -30,7 +30,9 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 
 #### Plans
 
+- The notice shown when Kata is unreachable and the plan stays local names `todo_write`, this host's own tool, where it said `todo`.
 - Each turn of yours starts the stop-reminder count again. It was never reset, so after three reminders a session was never reminded again; a reminder still waits for the lead to make progress since the last one.
+- `todo_write` keeps an item pending after its ticket's delegate lets go, until the list sends it pending and then in_progress again, as OpenCode's `todowrite` does, so a resent in_progress no longer clears the hand-back before the lead reviews it. A failure part-way through a list also reports the `Kata:` lines of the changes that did run.
 
 #### Delegates
 
@@ -40,7 +42,9 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 
 #### Inbox and attention
 
+- After a compaction, an unchanged inbox section is given to the model again on the next tool result that carries it, as the live inbox's delivered requests already were.
 - After a compaction, the requests the live inbox delivered before it are carried again in the inbox section, as on the other hosts; they stayed marked as told.
+- A shell command that sets `KATA_DB`, `KATA_AUTH_TOKEN` or `KATA_DAEMON` for its own Kata call is no longer rewritten to the plan's project, as one that sets `KATA_HOME`, `KATA_SERVER` or `KATA_DSN` already was.
 
 ## [0.2.0] - 2026-12-11
 

@@ -3,26 +3,28 @@
 
 import type { HostId } from "../core/settings";
 import type { Plan, Task } from "../core/model";
+import type { ToolWording } from "../core/wording";
 import type { Status } from "../core/status";
+import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { HOST_IDS, PLUGINS } from "./plugins";
 
 export type Host = HostId;
-export const HOSTS = HOST_IDS;
 
 const load = <T>(host: Host, file: string): Promise<T> => import(`../plugins/${PLUGINS[host].folder}/${file}`);
 type Copy = { tool: typeof import("../core/todo-tool"); wording: typeof import("../core/wording"); delegate: typeof import("../core/delegate-context") };
-const copies = Object.fromEntries(await Promise.all(HOSTS.map(async host => [host, {
+const copies = Object.fromEntries(await Promise.all(HOST_IDS.map(async host => [host, {
 	tool: await load(host, "core/todo-tool"), wording: await load(host, "core/wording"), delegate: await load(host, "core/delegate-context"),
 }]))) as Record<Host, Copy>;
 const { planMessage } = await load<typeof import("../plugins/oh-my-pi/src/prompt-replay")>("omp", "src/prompt-replay");
 const { DESCRIPTION: OC_DESCRIPTION, SCHEMA: OC_SCHEMA } = await load<typeof import("../plugins/opencode/src/todowrite")>("opencode", "src/todowrite");
-const { WORDING: OC_WORDING } = await load<typeof import("../plugins/opencode/src/host-wording")>("opencode", "src/host-wording");
-const { WORDING: CX_WORDING } = await load<typeof import("../plugins/codex/src/host-wording")>("codex", "src/host-wording");
-const { WORDING: DSH_WORDING } = await load<typeof import("../plugins/dsh/src/host-wording")>("dsh", "src/host-wording");
-const { WORDING: AGY_WORDING } = await load<typeof import("../plugins/antigravity/src/host-wording")>("antigravity", "src/host-wording");
-const { WORDING: HERMES_WORDING } = await load<typeof import("../plugins/hermes/src/host-wording")>("hermes", "src/host-wording");
 
-const toolWording = (host: Host) => host === "omp" ? copies.omp.wording.NATIVE_WORDING : host === "opencode" ? OC_WORDING : host === "codex" ? CX_WORDING : host === "dsh" ? DSH_WORDING : host === "antigravity" ? AGY_WORDING : host === "hermes" ? HERMES_WORDING : copies[host].wording.TODO_WORDING;
+// A host with a `src/host-wording.ts` words its own tool there; omp's native tool is worded in the core, and a host with neither uses the core's `TODO_WORDING`.
+const ownWording = (host: Host) => existsSync(fileURLToPath(new URL(`../plugins/${PLUGINS[host].folder}/src/host-wording.ts`, import.meta.url)));
+const wordings = Object.fromEntries(await Promise.all(HOST_IDS.map(async host => [host,
+	ownWording(host) ? (await load<{ WORDING: ToolWording }>(host, "src/host-wording")).WORDING : host === "omp" ? copies.omp.wording.NATIVE_WORDING : copies[host].wording.TODO_WORDING,
+]))) as Record<Host, ToolWording>;
+const toolWording = (host: Host) => wordings[host];
 
 const PROJECT = "demo";
 const ref = (id: string) => `${PROJECT}#${id}`;
@@ -67,10 +69,10 @@ export function toolText(host: Exclude<Host, "omp" | "codex" | "dsh" | "antigrav
 }
 
 export const ompRules = (lead: boolean) => toolWording("omp").todoRules(lead);
-export const codexRules = (lead: boolean) => CX_WORDING.todoRules(lead);
-export const dshRules = (lead: boolean) => DSH_WORDING.todoRules(lead);
-export const antigravityRules = () => AGY_WORDING.todoRules(true);
-export const hermesRules = () => HERMES_WORDING.todoRules(true);
+export const codexRules = (lead: boolean) => toolWording("codex").todoRules(lead);
+export const dshRules = (lead: boolean) => toolWording("dsh").todoRules(lead);
+export const antigravityRules = () => toolWording("antigravity").todoRules(true);
+export const hermesRules = () => toolWording("hermes").todoRules(true);
 
 export const binding = (host: Host, name: string) =>
 	copies[host].delegate.delegateContext("kata", name, ITEMS[2].ref, `${name.toLowerCase()}-teammate`, { parent: PARENT, workspace: "/home/user/project" });
@@ -123,9 +125,9 @@ export function ruleTexts(): Record<string, string> {
 		"dsh delegate rules": dshRules(false),
 		"antigravity lead rules": antigravityRules(),
 		"hermes lead rules": hermesRules(),
-		...Object.fromEntries(HOSTS.map(host => [`binding (${host})`, binding(host, DELEGATES[0])])),
-		...Object.fromEntries(HOSTS.map(host => [`untracked (${host})`, untracked(host, DELEGATES[2])])),
-		...Object.fromEntries(HOSTS.map(host => [`untracked parent (${host})`, untracked(host, DELEGATES[2], PARENT)])),
+		...Object.fromEntries(HOST_IDS.map(host => [`binding (${host})`, binding(host, DELEGATES[0])])),
+		...Object.fromEntries(HOST_IDS.map(host => [`untracked (${host})`, untracked(host, DELEGATES[2])])),
+		...Object.fromEntries(HOST_IDS.map(host => [`untracked parent (${host})`, untracked(host, DELEGATES[2], PARENT)])),
 		"reminder (claude)": reminder("claude", p, 1),
 		"reminder (pi)": reminder("pi", p, 1),
 		"reminder (dsh)": reminder("dsh", p, 1),

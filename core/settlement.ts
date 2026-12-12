@@ -1,7 +1,8 @@
 import { isKataCode, isUnusable, KataError, type Job, type Kata } from "./kata-cli";
-import { EVIDENCE, evidenceArgs, evidenceValue, isAutomaticParent, NO_PROOF_REASONS, REPORT_HEADING, reviewLabelArgs, sessionParentKeys, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Task } from "./model";
+import { EVIDENCE, evidenceArgs, evidenceValue, isAutomaticParent, NO_PROOF_REASONS, reviewLabelArgs, sessionParentKeys, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Task } from "./model";
 import { type Status } from "./status";
-import type { HeldClose, HeldCloses } from "./held-close";
+import { openChildren, type HeldClose, type HeldCloses } from "./held-close";
+import { isReport } from "./delegate-text";
 import { LIMITS } from "./limits";
 import { projectOf, qualifiedRef } from "./refs";
 
@@ -38,8 +39,6 @@ interface SettlementDeps {
 	due(): void;
 	delegatesRunning(): boolean;
 	itemsOpen(ticket: string): boolean;
-	// A held close was dropped because its item changed in Kata since the hold (`reason` says how): the lead is told.
-	heldDropped(ref: string, reason: string): void;
 	performTask(job: Job, pending: TaskClose): Promise<void>;
 	performTicket(job: Job, ticket: string, request: PendingClose): Promise<void>;
 	performHeld(job: Job, ref: string, held: HeldClose): Promise<void>;
@@ -82,8 +81,6 @@ interface Settlement {
 	owes(): boolean;
 	restore(saved: SettlementSnapshot | undefined): void;
 }
-
-export const openChildren = (view: KataShow, ticket: string): string[] => (view.children ?? []).filter(c => c.status !== "closed").map(c => qualifiedRef(c, ticket));
 
 // Kata takes these evidence kinds only under their own close reason, never under the parent's `--done`.
 const OWN_REASON_EVIDENCE: ReadonlySet<string> = new Set(["duplicate-of", "superseded-by", "no-change-audit"]);
@@ -241,8 +238,8 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 					continue;
 				}
 				if (review.kind === "stuck") await deps.held.stuck(job, ref, held.cwd, review.others, held.holder);
+				else if (review.kind === "dropped") deps.held.drop(ref, review.reason);
 				else deps.held.cancel(ref);
-				if (review.kind === "dropped") deps.heldDropped(ref, review.reason);
 				failures.delete(heldKey(ref)); throttled.delete(ref);
 			} catch (error) {
 				if (isKataCode(error, "sibling_throttle")) { debug(error); continue; }
@@ -262,7 +259,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 				if (initial.issue.status === "closed" || !isAutomaticParent(namespace, initial.issue, binding.sessionId, binding.auto)) { parentDone.add(parent); throttled.delete(parent); continue; }
 				const children = initial.children ?? [];
 				// A parent with no child that only holds untracked runs' reports (made for them, or left childless) held no proven work.
-				const reportsOnly = ending && !children.length && (initial.comments ?? []).some(c => (c.body ?? "").startsWith(REPORT_HEADING));
+				const reportsOnly = ending && !children.length && (initial.comments ?? []).some(c => isReport(c.body));
 				if ((!children.length && !reportsOnly) || children.some(c => c.status !== "closed")) { parentDone.add(parent); continue; }
 				if (flagged.get(parent) === verdictKey(initial)) { parentDone.add(parent); continue; }
 				const proven = provenWork(children);
@@ -414,10 +411,10 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 		snapshot: () => ({
 			autoParents: [...autoParents.values()], retries: [...retries.entries()],
 			...(pendingCloses.size ? { pendingCloses: [...pendingCloses.entries()] } : {}),
-			...(deps.held.snapshot().length ? { held: deps.held.snapshot() } : {}),
+			...(deps.held.entries().length ? { held: deps.held.entries() } : {}),
 			...(owedBackoffs().length ? { throttled: owedBackoffs() } : {}),
 		}),
-		owes: () => retries.size > 0 || pendingCloses.size > 0 || deps.held.snapshot().length > 0 || [...autoParents.keys()].some(parent => !parentDone.has(parent)),
+		owes: () => retries.size > 0 || pendingCloses.size > 0 || deps.held.entries().length > 0 || [...autoParents.keys()].some(parent => !parentDone.has(parent)),
 		restore(saved) {
 			retries.clear(); autoParents.clear(); pendingCloses.clear(); failures.clear(); flagged.clear(); parentDone.clear(); throttled.clear();
 			deps.held.restore(saved?.held);

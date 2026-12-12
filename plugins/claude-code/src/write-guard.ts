@@ -1,11 +1,11 @@
 import type { Hook } from "claude-code";
 import { contextOf } from "./context";
-import { guardCall } from "./guard-call";
+import { GUARDED, guardCall } from "./guard-call";
 import { runtime } from "./lead";
 
 // The Claude Code tools `guardCall` maps for the core's guard (`tools.refGuard`). The matcher also keeps `claude plugin validate` from refusing a second unmatched
 // `tool.call` hook.
-export const GUARDED_TOOLS = /^(Write|Edit|MultiEdit|NotebookEdit|Bash)$/;
+export const GUARDED_TOOLS = new RegExp(`^(${GUARDED.join("|")})$`);
 
 // A lead's or a delegate's call alike; a call before the session is bound runs unchecked.
 export const onWriteGuard: Hook<"tool.call"> = async ($, e, next) => {

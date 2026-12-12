@@ -40,14 +40,14 @@ function settle() {
   };
   return createSettlement({
     namespace: "omp",
-    held: createHeldCloses({ namespace: "omp", identityKeys: [], isChild: () => false, agentHolds: () => false, flag: async () => {}, tell: () => {}, stuckNote: () => "", stuckLine: () => "" }),
+    held: createHeldCloses({ namespace: "omp", agentHolds: () => false, flag: async () => {}, tell: () => {} }),
     kata: { run: (_job, args) => runKata(args), show: async (_job, ref) => JSON.parse(await runKata(["show", ref])), projects: async () => [], fresh: job => job },
     owned: async (_job, ref) => (await show(ref)).issue,
     clock: () => 0,
     timer: () => () => {},
     due: () => {},
     delegatesRunning: () => false,
-    itemsOpen: () => false, heldDropped: () => {},
+    itemsOpen: () => false,
     performTask: async () => {},
     performTicket: async () => {},
     performHeld: async () => {},

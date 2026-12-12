@@ -5,6 +5,10 @@ import { escapeRegExp } from "./refs";
 // The `work.attention` values Kata 0.24 accepts on a write; an older Kata stored any string.
 export const ATTENTION_VALUES: readonly string[] = ["ok", "needs-human", "stuck"];
 
+// The heading of the comment the plugin posts with a delegate's report for it, and the test of a body for it.
+export const REPORT_HEADING = "Report from subagent";
+export const isReport = (body: string | undefined) => (body ?? "").startsWith(REPORT_HEADING);
+
 // The plugin's note that a delegate exited without closing its issue; it carries no teammate, so the body is how it is told from a user's own reply.
 export const exitNoteBody = (name: string, outcome: string) => `Subagent ${name} ${outcome} without closing its Kata issue. Review the work and supply evidence before closing.`;
 export const isExitNote = (body: string) => /^Subagent .+ without closing its Kata issue\. Review the work/.test(body);

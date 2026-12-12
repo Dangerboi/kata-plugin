@@ -1,14 +1,14 @@
 import { waitAtMost } from "../core/platform";
 import { nodePlatform } from "../core/node-host";
 import { createKataCore } from "../core/kata-core";
+import { PLUGIN_VERSION } from "../core/version";
 import { sessionIdOf, type SavedEntry } from "../core/host-types";
 import { entryLog } from "../core/host-session";
-import { createPlanLead, type PlanLead } from "../core/plan-lead";
+import { createPlanLead, type KataExec, type PlanLead } from "../core/plan-lead";
 import { recordStore } from "../core/delegates";
 import type { StoredDelegate } from "../core/delegate-record";
 import type { SessionStorage } from "./saved";
-import { NAMESPACE, type Settings } from "./settings";
-import type { KataExec } from "./spawn";
+import type { HostSettings } from "../core/settings";
 import { WORDING } from "./host-wording";
 
 // How long an end attempt waits for OpenCode to say what became of the lead's session; a later answer counts as unknown.
@@ -18,20 +18,15 @@ const FATE_MS = 10_000;
 export type Fate = "alive" | "archived" | "gone" | "unknown";
 
 
-// One lead session's core and everything the adapter keeps for it. OpenCode runs many sessions in one server process, so
-// each lead has its own core and its own saved state. Modules call `core` directly with the context of the session a call is
-// for; the lead keeps only what outlives a call: the session's lifecycle, its delegate records and its spawn reservations.
+// One lead session's core and everything the adapter keeps for it: OpenCode runs many sessions in one server process, so each lead has its own core and saved state.
+// Modules call `core` directly with the session's context; the lead keeps only what outlives a call: its lifecycle, delegate records and spawn reservations.
 export interface Lead extends PlanLead {
 	// The session ended (deleted or archived): frees every reservation, drains, releases the tasks it holds (one whose close still waits keeps its hold), closes the automatic parent when its work is done.
-	// With nothing left to keep it forgets its saved state and returns true. While the core says the session must be kept (see
-	// `session.end`) it stays saved as an ended session and returns false; it ends again when its core saves a change and
-	// OpenCode still says the session ended, and at the next setup.
+	// With nothing left to keep it forgets its saved state and returns true; while the core says to keep it (see `session.end`) it stays saved as ended and returns false, and ends again when its core saves a change and OpenCode still says ended, and at the next setup.
 	// `resumable`: false for a deleted session, which can never come back and so keeps only what it owes; an archived one also keeps open plan tasks.
 	end(resumable?: boolean): Promise<boolean>;
-	// What OpenCode says of the session now decides whether it ended. One it no longer holds ended, whether or not an instance saw
-	// that, and is finished like `end()`. An archived one ended only when it is saved as an ended session: a session can run after
-	// its archive, and then it is alive. An alive one is no ended session any more (unarchived, or its own hook ran), so nothing
-	// finishes it. An unknown fate changes nothing.
+	// What OpenCode says of the session now decides whether it ended. One it no longer holds ended (finished like `end()`), seen or not. An archived one ended only when saved as ended, since a session can run after its archive.
+	// An alive one is no ended session any more (unarchived, or its own hook ran), so nothing finishes it; an unknown fate changes nothing.
 	revive(fate: Fate): Promise<void>;
 	// The plugin instance is going away but the session may resume: waits for an end in flight, drains what fits, keeps the rest saved; closes and releases nothing. Past the cleanup's deadline (`deps.abandoned`) no Kata call starts (one already running may still land), so what is left stays saved.
 	suspend(): Promise<void>;
@@ -40,7 +35,7 @@ export interface Lead extends PlanLead {
 interface LeadDeps {
 	id: string;
 	directory: string;
-	settings: Settings;
+	settings: HostSettings;
 	exec: KataExec;
 	// True once the host's cleanup deadline has passed: the lead's core starts no Kata call after that.
 	abandoned(): boolean;
@@ -51,9 +46,8 @@ interface LeadDeps {
 	forget(): void;
 }
 
-// Where the lead is in its life. `live`: `flagged` says whether storage records it as an ended session (unknown until read
-// once). `owing`: it ended and the core says to keep it, so storage records it as ended; `changed`: its core saved a change
-// since its last end's look at the core returned, so what it kept may be finished now. `ended`: forgotten, and nothing more is saved. `suspended`: the instance is going away.
+// Where the lead is in its life. `live`: `flagged` says whether storage records it as ended (unknown until read once). `owing`: it ended and the core says to keep it; `changed`: its core saved a change
+// since its last end's look at the core returned, so what it kept may be finished now. `ended`: forgotten, nothing more saved. `suspended`: the instance is going away.
 type State = { kind: "live"; flagged?: boolean } | { kind: "owing"; changed: boolean } | { kind: "ended" } | { kind: "suspended" };
 
 export function createLead(deps: LeadDeps): Lead {
@@ -66,9 +60,7 @@ export function createLead(deps: LeadDeps): Lead {
 		log.append(customType, data);
 		if (state.kind === "owing") { state.changed = true; kick(); }
 	}
-	// One end attempt at a time; `again` covers it to the end. A change saved while its fate read is out is that read's to handle:
-	// the end it leads to looks at the core then, and an unknown answer, which leads to none, runs the attempt once more. A change
-	// saved after the read answered makes it run once more too.
+	// One end attempt at a time; `again` covers it to the end. A change saved while its fate read is out is that read's to handle (the end it leads to looks at the core then; an unknown answer runs the attempt once more); one saved after the read answered also runs it once more.
 	type Attempt = { looked: boolean; waiting: boolean; rerun: boolean };
 	let again: Promise<void> = Promise.resolve(), attempt: Attempt | undefined;
 	function kick() {
@@ -96,12 +88,13 @@ export function createLead(deps: LeadDeps): Lead {
 		delegateStore: delegates,
 	}, {
 		settings: deps.settings,
+		pluginVersion: PLUGIN_VERSION,
 		autoStart: false,
 		closeParent: "shutdown",
 		abandoned: deps.abandoned,
 		wording: WORDING,
 	});
-	const plan = createPlanLead({ core, id, directory, namespace: NAMESPACE, platform: nodePlatform, entries: () => log.entries, settled: () => log.settled(), debug });
+	const plan = createPlanLead({ core, id, directory, namespace: deps.settings.host, platform: nodePlatform, entries: () => log.entries, settled: () => log.settled(), debug });
 	const { ctx, bound } = plan;
 
 	// One end at a time. A change saved after its look at the core returned may be one it did not see, so it ends once more.
@@ -135,10 +128,8 @@ export function createLead(deps: LeadDeps): Lead {
 			if (state.kind === "owing" && state.changed) kick();
 		});
 	}
-	// What an ended lead kept may be finished now: it ends again, once OpenCode confirms its session is still ended. A
-	// session that is back is no ended session any more. Not while the instance goes away: the next setup looks again.
-	// `looked` runs once what decides the attempt is known: the fate read answered, or no read is needed (an end in flight
-	// kicks again when it is done). Returns the fate read, if any; a read OpenCode does not answer within FATE_MS is unknown.
+	// What an ended lead kept may be finished now: it ends again, once OpenCode confirms its session is still ended. Not while the instance goes away: the next setup looks again.
+	// `looked` runs once what decides the attempt is known (the fate read answered, or no read is needed). Returns the fate read, if any; one OpenCode does not answer within FATE_MS is unknown.
 	async function endAgain(looked: () => void): Promise<Fate | undefined> {
 		if (state.kind !== "owing" || !state.changed || ending) { looked(); return undefined; }
 		const fate = await waitAtMost(deps.fate(), FATE_MS, debug, nodePlatform) ?? "unknown";

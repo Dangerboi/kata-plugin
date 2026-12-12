@@ -40,11 +40,17 @@
 
 #### Plans
 
+- The notice shown when Kata is unreachable and the plan stays local names `update_plan`, this host's own tool, where it said `todo`.
 - A close the plugin itself runs (a dropped item's `wontfix`, a hand-back close) records the Codex session, as a close the model makes does.
 
 #### Delegates
 
 - A subagent's parent-agent metadata is written under `codex.parent_agent_id`, the key the other hosts and the plugin's own reads use, not `codex.parent_agent`.
+- A shell command that sets `KATA_DB`, `KATA_AUTH_TOKEN` or `KATA_DAEMON` for its own Kata call is no longer rewritten to the plan's project, as one that sets `KATA_HOME`, `KATA_SERVER` or `KATA_DSN` already was.
+
+#### Status
+
+- A session that starts while Kata cannot be run, is below the minimum version, is unreachable, or has no contract hook installed now tells the user so once, in the hook's system message, as the other hosts do.
 
 ## [0.3.0] - 2026-12-11
 

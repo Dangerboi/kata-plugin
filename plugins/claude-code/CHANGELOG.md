@@ -10,6 +10,10 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 - A plugin option that the plugin does not read shows as a warning in `/kata status` (`X is not an option; did you mean Y?`), where it was ignored without a word.
 
+#### Plans
+
+- `/todo ref <issue>` and `/todo workspace <folder>` set the plan's parent or project, as they do in omp; the command's hint lists them.
+
 #### Status
 
 - `/kata refresh` reloads the session's plan from Kata, as it does in dsh and Hermes; the usage line lists it.
@@ -22,6 +26,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Plans
 
+- The stop reminder's plain text carries the same two instruction lines as the other hosts' reminders (continue or update the plan, and what to do when the user asked to stop), where it had a shorter copy of them.
 - A stop reminder is given again after each prompt of yours, even when the model made no tool call since the last reminder; before, a prompt that left the model idle after a reminder got none.
 
 ### Fixed
@@ -35,6 +40,11 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 - An agent whose plan item the plugin made from its label is no longer offered the `todo` tool only to be refused when it calls it: the tool is hidden from it, as the other hosts do.
 
 - A plan parent holding long delegate reports no longer breaks every read of the plan: a Kata read whose output passes the 4 MiB Claude Code keeps of a command runs again in a way that keeps all of it.
+- A shell command that sets `KATA_DB`, `KATA_AUTH_TOKEN` or `KATA_DAEMON` for its own Kata call is no longer rewritten to the plan's project, as one that sets `KATA_HOME`, `KATA_SERVER` or `KATA_DSN` already was.
+
+#### Inbox and attention
+
+- After a compaction, an unchanged inbox section is given to the model again on the next tool result that carries it, as the live inbox's delivered requests already were.
 
 ## [3.7.0] - 2026-12-11
 

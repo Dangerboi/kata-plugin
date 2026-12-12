@@ -3,7 +3,7 @@
 import type { KataCore, PromptSections } from "../core/core-api";
 import { PROMPT_TAGS, tagged } from "../core/wording";
 
-export const PROMPT_MESSAGE = "kata-prompt";
+const PROMPT_MESSAGE = "kata-prompt";
 type Details = { inbox: string; plan: string };
 
 // The hidden message that brings the model's plan up to date.
@@ -61,7 +61,7 @@ export function promptReplay(tools: Pick<KataCore["tools"], "delivered">) {
 			const out: string[] = [];
 			// Something else (an earlier injection, another installer) may already carry the contract.
 			// The stub of a failed fetch also yields to a contract already in the prompt: two contract sections confuse more than a missing stub.
-			const stub = sections.contractStub && base.some((s: string) => s.includes("<kata_contract>"));
+			const stub = sections.contractStub && base.some((s: string) => s.includes(`<${PROMPT_TAGS.contract}>`));
 			if (sections.contract && !stub && !base.some((s: string) => s.includes(sections.contract!.slice(0, 80)))) out.push(tagged("contract", sections.contract));
 			if (sections.assignment) out.push(tagged("assignment", sections.assignment));
 			if (useTodo && sections.todoRules) out.push(tagged("todo", sections.todoRules));

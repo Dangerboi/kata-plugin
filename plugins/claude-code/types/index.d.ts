@@ -6,6 +6,8 @@ declare module "claude-code" {
 		workspace?: string;
 		label?: string;
 		local?: true;
+		// The plan could not be read: the line the band shows instead of the plan.
+		error?: string;
 		phases: {
 			name: string;
 			tasks: { content: string; status: "pending" | "in_progress" | "blocked" | "completed" | "abandoned"; ref: string; blocker?: string }[];
@@ -19,9 +21,8 @@ declare module "claude-code" {
 	}
 	interface PluginState {
 		"kata-cc": {
-			// The lead's plan as the core last pushed it to its widget; the band above the prompt draws from it. `error`: the core
-			// shows one line instead of a plan.
-			plan: (KataPlan & { error?: string }) | null;
+			// The lead's plan as the core last pushed it to its widget; the band above the prompt draws from it.
+			plan: KataPlan | null;
 			// The checklist card of one `todo` call, by tool_use_id: the plan as that call left it. null: evicted.
 			cards: StateFamily<KataTodoCard | null>;
 			// The ids of the newest cards, oldest first.

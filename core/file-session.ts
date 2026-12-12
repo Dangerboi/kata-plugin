@@ -1,7 +1,5 @@
 // The saved state of a host that keeps a session in a file of its own: Codex and Antigravity run each hook as a process, and the Hermes
-// sidecar serves every session of a profile. Node only. One data root, one file per session, one cross-process lock, a load that
-// puts an unreadable file aside, an atomic save, a prune by age, the notices owed to the lead's next answer, and the core built over
-// the saved entries and delegate records. A host keeps only its own fields in the file and its events.
+// sidecar serves every session of a profile. Node only. A host keeps only its own fields in the file and its events.
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -46,9 +44,8 @@ async function judge(lock: string): Promise<string | undefined> {
 	return !processAlive(Number(pidText)) || age > LOCK_MAX_AGE_MS ? owner : undefined;
 }
 
-// Removes a lock judged gone by renaming it away first, so a second reaper that judged the same lock finds nothing to delete. What the rename moved is
-// checked against what was judged: when it is another holder's lock (it was taken between the judgement and the rename), it is put back, and when the
-// lock's place has been taken again meanwhile it is left where it is, never deleted. The residual window is that one: two holders may then overlap once.
+// Removes a lock judged gone by renaming it away first, so a second reaper finds nothing to delete. A lock another holder took meanwhile is put back, and one whose place
+// was retaken is left alone; two holders may then overlap once.
 async function evict(lock: string, judged: string): Promise<void> {
 	const away = `${lock}.reaped-${unique()}`;
 	try { await rename(lock, away); } catch { return; }
@@ -122,6 +119,8 @@ export interface FileStore {
 	// Removes what `expired` says has gone: each entry of the folder (a session file, its lock folder, a file put aside) whose age it is asked about, except `keep`.
 	// Just before a removal `held` and the age are checked again, with no wait between, so a session loaded or written meanwhile keeps its file. Returns the names removed.
 	prune(rule: { now?: number; keep?: (name: string) => boolean; held?: (name: string) => boolean; expired: (name: string, ageMs: number) => boolean | Promise<boolean>; minAgeMs?: number }): Promise<string[]>;
+	// The retention every file host shares: what `SESSION_KEEP_DAYS` has outdated goes, except the session `current` and what hangs off its file (its lock, a copy put aside).
+	pruneSessions(current: string, now?: number): Promise<string[]>;
 }
 
 // A file a newer plugin wrote is not this one's to overwrite: reading it fails, and the host's event goes unanswered rather than start the session again over it.
@@ -213,6 +212,10 @@ export function fileStore(dir: string): FileStore {
 		read: name => readFile(path.join(dir, name), "utf8").catch(() => undefined),
 		readSync(name) { try { return readFileSync(path.join(dir, name), "utf8"); } catch { return undefined; } },
 		sessions: async () => (await readdir(dir).catch(() => [] as string[])).filter(name => name.endsWith(".json")).map(name => name.slice(0, -5)),
+		pruneSessions(current, now = Date.now()) {
+			const own = path.basename(fileOf(current));
+			return this.prune({ now, keep: name => name === own || name.startsWith(`${own}.`), expired: (_name, age) => age > SESSION_KEEP_DAYS * 86_400_000 });
+		},
 		async prune({ now = Date.now(), keep, held, expired, minAgeMs = 0 }) {
 			const removed: string[] = [];
 			for (const name of await readdir(dir).catch(() => [] as string[])) {
@@ -231,9 +234,8 @@ export function fileStore(dir: string): FileStore {
 	};
 }
 
-// The notices owed to the lead's next answer (what the core says to the user, what a mirror pass did, a stop reminder). Newest last and at most `MAX_OWED`. A warning is kept once:
-// one already told stays on the list, so a warning the core raises again at every event is not told again. A `repeat` notice is news each time it comes (a reminder's text is the
-// same at each turn), so only one still waiting counts as the same.
+// The notices owed to the lead's next answer, newest last, at most `MAX_OWED`. A warning is kept once, so one the core raises at every event is not told again;
+// a `repeat` notice (a reminder) is news each time, so only one still waiting counts as the same.
 const MAX_OWED = 10;
 export type Owed = { message: string; level?: string; at: number; delivered?: boolean };
 export interface OwedQueue {

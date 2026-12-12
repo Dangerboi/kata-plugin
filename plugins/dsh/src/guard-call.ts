@@ -2,7 +2,6 @@ import type { GuardCall, GuardChange } from "../core/ref-guard";
 
 const text = (value: unknown): string | undefined => typeof value === "string" ? value : undefined;
 
-// dsh's `bash`, `write`, `edit` and `str_replace_editor` calls in the core's one call shape; any other tool adds no text to a file.
 export function guardCall(tool: string, input: unknown): GuardCall | undefined {
 	const args = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
 	const file = text(args.path) ?? text(args.file_path);

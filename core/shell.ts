@@ -1,10 +1,8 @@
-import { closeEnv, type Platform } from "./platform";
+import { closeEnv, KATA_STORE_ENV, type Platform } from "./platform";
 import type { Binding } from "./model";
 import { mcpVerb, type McpVerb } from "./mcp";
 import { projectOf, QUALIFIED_REF_ONLY, SHORT_ID_ONLY } from "./refs";
 import { ASSIGNMENT, assignedName, commandContext, commandSegments, loneCommand, provenSegments, quote, RESERVED, type ShellWord } from "./shell-lex";
-
-// Kata invocations inside a bash command, and the rewrite that pins a delegate's to its teammate.
 
 type Invocation = { executable: ShellWord; words: ShellWord[]; assignments: ShellWord[]; directories: string[]; inject: { at: number; raw: boolean }; proven: boolean; dir: string | null | undefined };
 type Edit = { start: number; end: number; value: string };
@@ -42,7 +40,7 @@ export const REF_AFTER: Record<string, "one" | "all" | "move"> = Object.fromEntr
 ]);
 const REF_OPTIONS = ["--parent", "--related", "--blocked-by", "--blocks", "--remove-parent", "--remove-related", "--remove-blocked-by", "--remove-blocks", "--issue", "--duplicate-of", "--superseded-by"];
 // The options a held close does not keep: Kata's global ones (the plugin pins them again), and the revision guard and idempotency key a retry sets itself.
-const UNHELD_OPTIONS = new Set(["--teammate", "--workspace", "--project", "--as", "--daemon", "--format", "--json", "--agent", "-q", "--quiet", "--if-match", "--idempotency-key"]);
+export const UNHELD_OPTIONS = new Set(["--teammate", "--workspace", "--project", "--as", "--daemon", "--format", "--json", "--agent", "-q", "--quiet", "--if-match", "--idempotency-key"]);
 
 export function callRefs(words: ShellWord[]): string[] {
 	const refs = new Set<string>();
@@ -60,7 +58,7 @@ export function callRefs(words: ShellWord[]): string[] {
 // a `claim`, or a `meta set work.attention ok`, names. `closes`: the issue a `close` names. `as`: the call passes `--as`.
 export type KataCall = { kind: string | undefined; refs: string[]; target: string | undefined; project: string | undefined; folder: string[] | undefined; proven: boolean; as: boolean; closes: string | undefined };
 
-// Applies edits from the end, so offsets stay valid. A removed range can hold a Kata call of its own; that call's edits go with the text they would change.
+// A removed range can hold a Kata call of its own; that call's edits go with the text they would change.
 function splice(command: string, edits: readonly Edit[]): string {
 	const cuts = edits.filter(edit => edit.end > edit.start);
 	const kept = edits.filter(edit => !cuts.some(cut => cut !== edit && cut.start <= edit.start && edit.start < cut.end && edit.end <= cut.end));
@@ -71,16 +69,13 @@ function splice(command: string, edits: readonly Edit[]): string {
 // The variables Kata reads for who a call is attributed to and whose inbox it reads; a delegate's plugin sets them, so a delegate may not.
 const IDENTITY_VARS = new Set(["KATA_AUTHOR", "KATA_TEAMMATE", "KATA_INBOX_USER"]);
 const FOLDER_COMMANDS = new Set(["init", "doctor"]);
-const OWN_STORE = new Set(["KATA_HOME", "KATA_SERVER", "KATA_DSN"]);
+const OWN_STORE = new Set<string>(KATA_STORE_ENV);
 // Prefixes that start a program: the builtin is no program, so behind one of these `mcp__kata_<verb>` is not found.
 const PROGRAM_PREFIXES = new Set(["env", "/usr/bin/env", "nohup", "exec", "timeout"]);
 const SETTERS = new Set(["export", "declare", "typeset", "readonly", "local"]);
 // The variables Kata takes its actor from, in its order.
 const ACTOR_VARS = new Set(["KATA_AUTHOR", "USER"]);
 
-// Whether `command` may change the variables Kata takes its actor from, judged at each segment's command position: it assigns one (as a
-// prefix word, behind `env` or a setter builtin, or in an assignment-only segment), clears variables (`env` with an option, `unset`) or
-// sources a file. A `.` or `unset` that is only an argument (`git add .`) does not count.
 export function movesActor(command: string): boolean {
 	const actorAssignment = (word: ShellWord) => ASSIGNMENT.test(word.value) && ACTOR_VARS.has(assignedName(word.value));
 	return commandSegments(command).some(({ words }) => {
@@ -98,12 +93,9 @@ export function movesActor(command: string): boolean {
 const plainValue = (word: ShellWord, name: string) => word.value.startsWith(`${name}=`) ? word.value.slice(name.length + 1) : undefined;
 
 const PRINTERS = new Set(["which", "realpath", "readlink", "echo"]);
-// A substitution nested deeper than this inside a variable's value is not read.
 const MAX_NESTING = 32;
-// A command word longer than this (in source characters) names none of the programs that print a path; `basename` would read all of it.
+// A command word longer than this names none of the programs that print a path; `basename` would read all of it.
 const MAX_PROGRAM = 256;
-// Whether the `${` at the start of `source` (a word as written, outer quotes dropped) closes at its end: nested `${…}` counted, a `}` in quotes,
-// behind a backslash or inside `$( )` not.
 function closesAtEnd(source: string): boolean {
 	const text = /^(["']).*\1$/s.test(source) ? source.slice(1, -1) : source;
 	if (!text.startsWith("${")) return false;
@@ -155,7 +147,6 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 		return found;
 	}
 
-	// The folder each Kata call in `command` runs in, for a host to look up the project each names before `delegate`.
 	function folders(command: string, cwd: string): string[][] {
 		return commands(command, cwd).flatMap(invocation => { const folder = folderOf(invocation, shellOptions(invocation.words), cwd); return folder ? [folder] : []; });
 	}
@@ -178,7 +169,6 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 	// an array `K=(kata ...)`), or where the word's own default (`:-`, `-`, `:=`, `=`) is Kata. A host's allow rule for `kata *` does not match any of these.
 	function variableCommand(command: string): string | undefined {
 		const set = new Map<string, boolean>(), segments = commandSegments(command), { children, lastWords, next } = substitutionLayout(segments), cursor = new Int32Array(segments.length);
-		// Where the `)` (or backtick) that closes the substitution body starting at segment `first` stands in `command`, or -1.
 		const closeAt = (first: number, ticks: boolean): number => {
 			const end = segments[lastWords.get(first) ?? -1]?.words.at(-1)?.end;
 			return end === undefined ? -1 : command.indexOf(ticks ? "`" : ")", end);
@@ -206,8 +196,7 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 				if (at < 0) return false;
 			}
 		};
-		// The first segment of the body of the substitution `word` (of segment `at`) starts with, or undefined: the lexer lists the bodies of a segment's
-		// substitutions after it, in word order, so a cursor per segment finds each in turn.
+		// The lexer lists the bodies of a segment's substitutions after it, in word order, so a cursor per segment finds each in turn.
 		const bodyOf = (at: number, word: ShellWord): number | undefined => {
 			const list = children.get(at);
 			if (!list) return undefined;
@@ -219,10 +208,8 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 		};
 		// Whether `text` (a word's value, or the text after `NAME=`) starts with the program Kata: `kata`, a substitution that prints it, or a default that
 		// names it (`${KATA:-kata}`, `${K:=$(which kata)}`, `${K:-${J:-kata}}`, `${KATA:-kata --teammate t}`), each followed by a boundary, not by more word (`$(which kata)-x`).
-		// `at` is the segment and `word` the word holding `text`.
 		const namesKata = (text: string | undefined, at: number, word: ShellWord, level = 0): boolean => {
 			if (text === undefined || level > MAX_NESTING) return false;
-			// A variable's own default `${NAME:-` (also `-`, `:=`, `=`).
 			const defaults = /\$\{\w+:?[-=]/y;
 			let pos = text.length - text.trimStart().length, opens = 0;
 			for (;;) {
@@ -233,7 +220,6 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 			if (text.startsWith("$(", pos) || text[pos] === "`") {
 				const ticks = text[pos] === "`", body = bodyOf(at, word);
 				if (body === undefined || !printsKata(body, level)) return false;
-				// What follows the substitution in the source: closing quotes, the `}` of each default, then the end of the word or whitespace.
 				let close = closeAt(body, ticks);
 				if (close < 0) return false;
 				const quotes = () => { while (command[close + 1] === '"' || command[close + 1] === "'") close++; };
@@ -241,7 +227,6 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 				for (let n = 0; n < opens; n++) { if (command[++close] !== "}") return false; quotes(); }
 				return close + 1 >= word.end || /\s/.test(command[close + 1]);
 			}
-			// A plain word: its first word is where whitespace ends it, and a default ends at its own `}` (a `${…}` inside it does not).
 			let end = pos, depth = 0, first = -1;
 			for (; end < text.length; end++) {
 				const char = text[end];
@@ -265,7 +250,6 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 				continue;
 			}
 			for (const word of words) if (ASSIGNMENT.test(word.value)) set.set(assignedName(word.value), namesKata(word.value.slice(word.value.indexOf("=") + 1), at, word));
-			// An array assignment `K=(kata ...)`: its elements are the segment after the `(`.
 			const last = words.at(-1)?.value, element = segments[at + 1]?.words[0];
 			if (end === "(" && last && /^[A-Za-z_]\w*=$/.test(last)) set.set(assignedName(last), segments[at + 1]?.fresh === true && element !== undefined && namesKata(element.value, at + 1, element));
 		}
@@ -287,14 +271,12 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 			if (!verb) continue;
 			const rest = words.slice(context.index + 1), parsed = shellOptions(rest), named = [...parsed.args.filter(arg => !arg.startsWith("@")), parsed.value("--ref") ?? ""];
 			for (const word of rest) { try { const input = JSON.parse(word.value); if (typeof input?.ref === "string") named.push(input.ref); } catch { /* not JSON */ } }
-			// Only a verb that takes an issue names one: a create's title or `-j` JSON, or a next's operands, are no ref.
 			found.push({ verb, words: verb === "create" || verb === "next" ? [] : named.filter(Boolean), proven });
 		}
 		return found;
 	}
 
-	// A delegate's omp bash-form `mcp__kata_create` / `mcp__kata_comment` / `mcp__kata_notify` under its teammate: exactly one `--teammate` (the builtin takes the field
-	// as a flag). Claim and close take none, and the other verbs write nothing. The builtin is found behind the prefixes `mcpCommands` names.
+	// Exactly one `--teammate` on a delegate's omp bash-form `mcp__kata_create`, `comment` or `notify` (the builtin takes the field as a flag); the other verbs write nothing.
 	function mcpDelegate(command: string, teammate: string): string {
 		const edits: Edit[] = [];
 		for (const { words, context } of provenSegments(command)) {
@@ -314,8 +296,7 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 		return [{ start: at, end: at, value: `${raw ? assignments : `env ${assignments}`} ` }];
 	}
 
-	// The pair `transcript` gives a close, or nothing for any other command and for a close whose own assignments already set
-	// that pair (the last assignment of a name is the one Kata gets).
+	// A close whose own assignments already set the pair needs none: the last assignment of a name is the one Kata gets.
 	function owedPair(invocation: Invocation, args: readonly string[], transcript: Transcript | undefined): Record<string, string> | undefined {
 		const pair = transcript && closeEnv(transcript.env, args, transcript.agent, transcript.id);
 		if (!pair) return undefined;
@@ -323,8 +304,6 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 		return Object.entries(pair).every(([name, value]) => set.get(name) === value) ? undefined : pair;
 	}
 
-	// A command with its transcript pair (when there is one) in front of each Kata close that does not carry it yet; the rest as written.
-	// `extraEnv` goes in front of every Kata command.
 	// `inbox`: the session's own inbox address, set in front of each `kata inbox`, unless the command mentions `KATA_INBOX_USER` anywhere (an export, `env`, an assignment): it chose its own.
 	function withTranscript(command: string, transcript: Transcript | undefined, extraEnv: Record<string, string> = {}, inbox?: string): string {
 		return splice(command, commands(command).flatMap(invocation => {
@@ -334,10 +313,7 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 		}));
 	}
 
-	// The identity variable `command` sets for a Kata call (as prefix words or behind `env`, unless `env -u`/`-i` clears it) or for
-	// the shell that runs it past the segment: a bare assignment-only segment or an export/declare/typeset/readonly/local naming it.
-	// Prefix assignments on any other command stay with that command and are not looked at. An assignment of exactly the value
-	// `pinned` gives the name is no change (a command the plugin rewrote, run again).
+	// Prefix assignments on any other command stay with that command. An assignment of exactly the value `pinned` gives the name is no change (a command the plugin rewrote, run again).
 	function identityAssignment(command: string, pinned: Record<string, string> = {}): string | undefined {
 		const identity = (word: ShellWord) => {
 			if (!ASSIGNMENT.test(word.value)) return undefined;
@@ -357,7 +333,6 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 		return undefined;
 	}
 
-	// The folder parts a call runs in, or undefined when a `cd` left it unknown.
 	function folderOf(invocation: Invocation, parsed: ReturnType<typeof shellOptions>, cwd: string): string[] | undefined {
 		return invocation.dir === null ? undefined : [invocation.dir || cwd, ...invocation.directories, parsed.value("--workspace") || "."];
 	}
@@ -376,8 +351,6 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 		return !project || project === projectOf(binding.parent) || project === where!.workspaceProject;
 	}
 
-	// Exactly one `--teammate <teammate>` on a call: the edits that remove every other `--teammate` the call carries, and the flag to
-	// add after its command word (empty when the call already has exactly that one).
 	function teammateEdits(command: string, parsed: ReturnType<typeof shellOptions>, teammate: string): { edits: Edit[]; flag: string } {
 		const own = parsed.occurrences.get("--teammate") ?? [], edits: Edit[] = [];
 		if (own.length === 1 && parsed.value("--teammate") === teammate) return { edits, flag: "" };
@@ -393,8 +366,6 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 		return { edits, flag: ` --teammate ${quote(teammate)}` };
 	}
 
-	// What pins a delegate's Kata calls to its teammate: exactly one `--teammate`, `--workspace` and `--project` when it has a binding and the call's
-	// target is the plan's (`pinsToPlan`), a close's transcript pair, and `extraEnv`. Refuses `--as` and an identity assignment.
 	function delegateEdits(command: string, teammate: string, binding: Binding | undefined, transcript: Transcript | undefined, extraEnv: Record<string, string>, where?: Where): Edit[] {
 		const assigned = identityAssignment(command, extraEnv);
 		if (assigned) throw new Error(`Kata subagents keep the current actor, and the plugin sets your identity. Do not assign ${assigned}; KATA_AUTHOR, KATA_TEAMMATE and KATA_INBOX_USER are not permitted.`);
@@ -410,42 +381,14 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 				if (!parsed.options.has("--project")) flags += ` --project ${quote(projectOf(binding.parent))}`;
 			}
 			if (flags) edits.push({ start: invocation.executable.end, end: invocation.executable.end, value: flags });
-			// The session the host names for the delegate: its own where it has one, else the lead's that holds its transcript.
-			// Without it a close would record whatever pair the process carries.
-			// `extraEnv` a call's own assignments already give it is not written twice.
 			const owed = Object.fromEntries(Object.entries(extraEnv).filter(([name, value]) => !invocation.assignments.some(word => plainValue(word, name) === value)));
 			edits.push(...prefixEdit(invocation, { ...owedPair(invocation, parsed.args, transcript), ...owed }));
 		}
 		return edits;
 	}
 
-	// The `kata close <ref> --done` (or `--audit-no-change`, or `--reason` of either) that is the whole of `command`, as the agent wrote it: every option it gave, with its value (`--docbank`, `--test`, `--commit`,
-	// `--comment`, …), but not Kata's global ones, nor the revision guard and idempotency key a retry sets itself. Nothing for a command with anything else in it (what ran before or after a close in a chain
-	// says nothing of whether the close ran; a message written with a `$(…)` substitution or a heredoc is no lone command either, and a close written so is not held) and nothing for a `--dry` close, which changes nothing.
-	function doneCloses(written: string, cwd: string): { ref: string; args: string[] }[] {
-		// A trailing `2>&1` only sends the close's errors where its output goes: the close ran as written either way. It is the one redirection a held close allows.
-		const command = written.replace(/\s+2>&1\s*$/, "");
-		if (!loneCommand(command)) return [];
-		return commands(command, cwd).flatMap(invocation => {
-			const parsed = shellOptions(invocation.words), [kind, ref] = parsed.args;
-			const on = (flag: string) => parsed.options.has(flag) && parsed.value(flag) !== "false";
-			const done = on("--done") || on("--audit-no-change") || ["done", "audit-no-change"].includes(parsed.value("--reason") ?? "");
-			if (kind !== "close" || !ref || !done || on("--dry")) return [];
-			const args = ["close", ref];
-			let positional = 0;
-			for (let i = 0; i < invocation.words.length; i++) {
-				const word = invocation.words[i].value, flag = word.split("=")[0];
-				if (!word.startsWith("-") || word === "--") { if (word !== "--" && positional++ >= 2) args.push(word); continue; }
-				const pair = VALUE_OPTIONS.has(flag) && !word.includes("=");
-				if (!UNHELD_OPTIONS.has(flag)) { args.push(word); if (pair && invocation.words[i + 1]) args.push(invocation.words[i + 1].value); }
-				if (pair) i++;
-			}
-			return [{ ref, args }];
-		});
-	}
-
 	return {
-		commands, variableCommand, call, folders, withTranscript, mcpCommands, mcpDelegate, doneCloses,
+		commands, variableCommand, call, folders, withTranscript, mcpCommands, mcpDelegate,
 		delegate: (command: string, teammate: string, binding?: Binding, transcript?: Transcript, extraEnv: Record<string, string> = {}, where?: Where) => splice(command, delegateEdits(command, teammate, binding, transcript, extraEnv, where)),
 	};
 }

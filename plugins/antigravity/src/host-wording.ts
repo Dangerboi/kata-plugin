@@ -1,7 +1,6 @@
 import { CLAIM_SHAPE, closeCommand, listRules, OWN_LIST_WORDING, RULES, wontfixCommand, type ToolWording } from "../core/wording";
 
-// Antigravity's plan is a task.md checklist the lead edits as a file: a line is `[ ]`, `[/]` or `[x]`, and there is no done, drop, block
-// or ref operation. So the core's advice names Kata commands for what a file cannot carry: a close, a wontfix, a wait.
+// A task.md line is `[ ]`, `[/]` or `[x]`, with no done, drop, block or ref operation, so the advice names Kata commands for a close, a wontfix, a wait.
 const KEEP_OR_WONTFIX = `Keep them in task.md, or close each with \`${wontfixCommand("<ref>")}\` first, then write task.md again.`;
 
 export const WORDING: ToolWording = {
@@ -26,8 +25,7 @@ export const WORDING: ToolWording = {
 		tasks: "task.md items",
 		nextCall: "task.md write",
 	},
-	// What task.md does in Kata, which agy cannot say itself: the rules nothing refuses and the commands a file cannot carry. It is injected
-	// once per conversation, to the lead only: a subagent's own task.md is not mirrored, and its assignment says what it needs.
+	// Injected once per conversation, to the lead only: a subagent's own task.md is not mirrored.
 	todoRules: lead => listRules({
 		list: "task.md checklist", item: "task", done: "done", tick: "mark its task.md item [x]",
 		hold: "leave the task and its issue open",

@@ -262,7 +262,7 @@ test("authenticated daemon actor can create and complete a plan despite local ac
 });
 
 // The agent's own `kata claim` of another issue makes that issue the plan parent only of the session's first plan. The result is read through a view: adoption runs in the session queue.
-const claimed = (a: ReturnType<typeof app>, ref: string) => a.core.tools.result(a.ctx, { toolName: "bash", input: { command: `kata claim ${ref}` }, details: { exitCode: 0 } });
+const claimed = (a: ReturnType<typeof app>, ref: string) => a.core.tools.result(a.ctx, { shell: { command: `kata claim ${ref}` }, details: { exitCode: 0 } });
 test("a claim after the plan has a populated automatic parent leaves the plan under it, and the parent unchanged", async () => {
   const a = app(); const old = await init(a); const b = app(); const next = await init(b, ["Elsewhere"]);
   const before = await issueOf(old);

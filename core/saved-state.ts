@@ -15,7 +15,7 @@ export const entryName = (namespace: string, kind: string) => `io.kata.${namespa
 export const snapshotEntry = (namespace: string) => entryName(namespace, "state");
 export type Snapshot = SettlementSnapshot & { version: number; sessionId: string; ownSessions?: string[]; plan: Plan; delegates?: SavedDelegate[]; named?: Task[]; deletedParent?: string; planned?: true; lead?: SavedLeadNotices; verdicts?: number; native?: SavedNative };
 const SNAPSHOT_VERSION = 1;
-export type SnapshotParts = { sessionId: string; ownSessions: readonly string[]; plan: Plan; named: readonly Task[]; deletedParent?: string; planned?: boolean; settlement: SettlementSnapshot; delegates: readonly SavedDelegate[]; lead: SavedLeadNotices; verdicts?: number; native?: Snapshot["native"] };
+type SnapshotParts = { sessionId: string; ownSessions: readonly string[]; plan: Plan; named: readonly Task[]; deletedParent?: string; planned?: boolean; settlement: SettlementSnapshot; delegates: readonly SavedDelegate[]; lead: SavedLeadNotices; verdicts?: number; native?: Snapshot["native"] };
 // A web URL names the daemon's per-run address, so a saved task keeps none: the next read supplies it.
 const withoutUrl = ({ url: _url, ...task }: Task): Task => task;
 export function encodeSnapshot({ sessionId, ownSessions, plan, named, deletedParent, planned, settlement, delegates, lead, verdicts, native }: SnapshotParts): Snapshot {
@@ -45,15 +45,13 @@ export function owes(snapshot: Partial<Snapshot> | undefined): boolean {
 export const withEntry = (entries: readonly SavedEntry[], customType: string, data: unknown): SavedEntry[] =>
 	[...entries.filter(entry => entry.customType !== customType), { type: "custom", customType, data: structuredClone(data) }];
 
-// The entry a lead saves a finished delegate's record in (one handed back, settled or recorded), one type per delegate: written when
-// that record changes, so the snapshot does not repeat every finished record at each change. The id in the type keeps one entry per
-// delegate in a host's log that keeps the latest entry of each type. `record` is absent once the record is no longer saved.
+// The entry a lead saves a finished delegate's record in, one type per delegate so a host log that keeps the latest entry of each type keeps one per delegate.
+// Written when the record changes; `record` is absent once it is no longer saved.
 export const finishedEntry = (namespace: string, id: string) => `${entryName(namespace, "finished")}.${id}`;
 const isFinishedEntry = (namespace: string, type: string) => type.startsWith(`${entryName(namespace, "finished")}.`);
 type FinishedData = { version: number; sessionId: string; id: string; record?: SavedDelegate };
 const FINISHED_VERSION = 1;
 export const encodeFinished = (sessionId: string, id: string, record?: SavedDelegate): FinishedData => ({ version: FINISHED_VERSION, sessionId, id, ...(record ? { record: structuredClone(record) } : {}) });
-// The latest finished entry `session` saved for each delegate among `entries`, and where it is.
 function finishedEntries(entries: readonly unknown[], namespace: string, session: string): Map<string, { at: number; record?: SavedDelegate }> {
 	const found = new Map<string, { at: number; record?: SavedDelegate }>();
 	entries.forEach((entry, at) => {
@@ -87,7 +85,6 @@ export function savedSnapshot(entries: readonly unknown[] | undefined, namespace
 // The entries the core writes for one session: its snapshot and a finished delegate's. The parent binding is not one: it names its owner,
 // which a fork's is its source, not the session that wrote it.
 export const isCoreEntry = (namespace: string, type: string): boolean => type === snapshotEntry(namespace) || isFinishedEntry(namespace, type);
-// The session a core entry was written for; undefined when its data names none.
 export const entrySession = (data: unknown): string | undefined => isRecord(data) && typeof data.sessionId === "string" ? data.sessionId : undefined;
 // Whether the core can read an entry a host saved: any other entry is the host's own, and a core entry is readable at the version this core writes.
 export function readable(namespace: string, entry: SavedEntry): boolean {
@@ -97,7 +94,7 @@ export function readable(namespace: string, entry: SavedEntry): boolean {
 
 // The entry that names the plan parent: written when it is set or rehomed, and as `parent: null` once a person deleted it, so
 // that a resumed or forked session does not look for it again.
-export type ParentEntry = { parent: string | null; workspace?: string; sessionId?: string; auto?: boolean; label?: string };
+export type ParentEntry = Omit<SavedParent, "parent"> & { parent: string | null };
 export const parentEntry = (namespace: string) => entryName(namespace, "parent");
 export function savedParent(branch: readonly any[], namespace: string, owner: string | undefined, from: SavedParent | undefined): SavedParent | undefined {
 	let stored = from;
@@ -105,15 +102,13 @@ export function savedParent(branch: readonly any[], namespace: string, owner: st
 		if (entry?.type !== "custom" || entry.customType !== parentEntry(namespace)) continue;
 		const data: ParentEntry | undefined = entry.data;
 		if (data?.sessionId && data.sessionId !== owner) continue;
-		if (typeof data?.parent === "string") stored = data as SavedParent;
+		if (typeof data?.parent === "string") stored = { ...data, parent: data.parent };
 		else if (data?.parent === null) stored = undefined;
 	}
 	return stored;
 }
-// The one rule for whether a host keeps what an ended session saved: it has work a resume would take up. That is what the core
-// owes (`owing`: its live answer, which also counts an automatic parent's close the snapshot does not), what the snapshot says
-// is owed, or a plan that still has open tasks, whatever holds it (an automatic parent, an explicit one, named tickets or a
-// session-local plan).
+// Whether a host keeps what an ended session saved: the core owes work (`owing` also counts an automatic parent's close the snapshot lacks),
+// the snapshot says work is owed, or the plan still has open tasks, whatever holds it.
 export const holdsWork = (snapshot: Partial<Snapshot> | undefined, owing = false): boolean =>
 	owing || owes(snapshot) || [...(snapshot?.plan?.tasks ?? []), ...(snapshot?.named ?? [])].some(task => OPEN.has(task.status));
 

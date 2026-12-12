@@ -1,6 +1,5 @@
-// omp's `todo.backend` setting, found once per module copy (per thread). One settings listener feeds the watchers; whether
-// the backend is Kata is read through `setting` against the calling instance's own settings each time, so it stays right
-// when the listener's settings object is gone.
+// omp's `todo.backend` setting, found once per module copy (per thread). One settings listener feeds the watchers; whether the backend is Kata is read through `setting`
+// against the calling instance's own settings, so it stays right when the listener's settings object is gone.
 
 import type { Setting } from "@oh-my-pi/pi-coding-agent/config/registry";
 

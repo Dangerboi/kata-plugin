@@ -56,8 +56,7 @@ export function nativeTargets(known: ReadonlySet<string>, task: string | readonl
 }
 
 // The op the call is and the lists it changes between, or undefined when there is nothing to check: an op the guard leaves to omp, or no list at all.
-// `plan`: the open tasks of the Kata plan. A task of it that omp's list does not hold can still be named: it joins the lists, as it was before the call
-// (`previous`) and as the call leaves it, so a finish of it is checked against Kata though omp would answer that its list lacks it.
+// `plan`: the open tasks of the Kata plan. One that omp's list lacks can still be named: it joins the lists before (`previous`) and after the call, so a finish of it is checked against Kata.
 export function nativeChange(list: NativePhase[], plan: readonly string[], input: unknown): { op: string; previous: NativePhase[]; next: NativePhase[] } | undefined {
 	if (!input || typeof input !== "object") return undefined;
 	const call = input as Call;

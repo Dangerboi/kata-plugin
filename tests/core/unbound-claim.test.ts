@@ -8,7 +8,7 @@ const { kata, show, sessionParents, lead, LEAD, ticketRef, reportsOf } = delegat
 const claim = async (ref: string) => { await kata(["claim", ref, "--json"]); await kata(["meta", "set", ref, "teammate", LEAD, "--json"]); };
 
 const claimResult = (a: ReturnType<typeof lead>, command: string, exit = 0, content = "") =>
-  a.core.tools.result(a.ctx, { toolName: "bash", input: { command }, content, isError: exit !== 0, details: { exitCode: exit } });
+  a.core.tools.result(a.ctx, { shell: { command }, content, isError: exit !== 0, details: { exitCode: exit } });
 
 test("a piped claim is adopted for an untracked delegate: its report lands on the claimed issue and no automatic parent is made", async () => {
   const a = lead(); await a.view();

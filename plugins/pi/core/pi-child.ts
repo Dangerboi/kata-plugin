@@ -1,11 +1,12 @@
 // Generated from core/pi-child.ts; edit there.
-import { teammateFor, TEAMMATE, type DelegateStore } from "./delegates";
+import { archiveId } from "./settings";
+import { teammateFor, TEAMMATE } from "./delegates";
 import { Refusal, type Reservation } from "./spawn-match";
 import { type Refused } from "./delegate-record";
 import { sessionIdOf, type HostContext } from "./host-types";
 import { isUnusable, NO_JOB } from "./kata-cli";
 import type { ChildLead, KataCore } from "./core-api";
-import { archiveId, slug, type Binding } from "./model";
+import { slug, type Binding } from "./model";
 
 export type ChildParent = { sessionId: string; ref?: string; workspace: string; label?: string; teammate: string;
 	// The lead's session inbox (`<actor>/<name>`) when it has one: where a hand-back's notice goes.
@@ -21,12 +22,11 @@ function childName(sessionName: string | undefined, reserved: Reservation | unde
 
 // What a join decided: the child's identity, to set for every later Kata call (bash included) before `begin` runs; `parent`, when the join had to
 // find or make the lead's automatic parent, to keep on the lead's marker; and `begin`, which applies the lead's record of the child and binds its session.
-export type Joined = { teammate: string; inbox: string; parent?: { ref: string; label?: string }; begin(): Promise<void> };
+type Joined = { teammate: string; inbox: string; parent?: { ref: string; label?: string }; begin(): Promise<void> };
 
 interface PiChildDeps {
 	namespace: string;
-	core: Pick<KataCore, "child"> & { delegates: Pick<KataCore["delegates"], "apply" | "check" | "resume"> };
-	delegateStore: DelegateStore;
+	core: Pick<KataCore, "child"> & { delegates: Pick<KataCore["delegates"], "agentOf" | "apply" | "check" | "resume"> };
 	sessionName(): string | undefined;
 	// The teammate the lead chose for this child, as the environment holds it, if any.
 	chosenTeammate(): string | undefined;
@@ -37,7 +37,7 @@ export function createPiChild(deps: PiChildDeps) {
 	const { core } = deps;
 
 	async function join(ctx: HostContext, parent: ChildParent, prompt: string): Promise<Joined> {
-		const known = deps.delegateStore.of(ctx);
+		const known = core.delegates.agentOf(ctx);
 		if (known) {
 			const inbox = await core.child.inbox(known.teammate, known.binding?.workspace ?? parent.workspace, known.ref ?? parent.ref);
 			return { teammate: known.teammate, inbox, begin: async () => { await core.delegates.resume(known.id, prompt); await core.child.bind(ctx); } };

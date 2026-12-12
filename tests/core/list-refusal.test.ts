@@ -14,7 +14,7 @@ function session() {
   const id = `listref-${unique()}`, entries: any[] = [];
   const core = createKataCore({ platform: nodePlatform, appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
     exec: async (_file, args, opts) => run(args, opts.cwd, opts.timeout, undefined, opts.input), delegateStore: memoryDelegateStore() },
-    { settings: testSettings(binary), mirror: true, autoStart: false, widget: false, parkedSweep: false, blockedStatus: false, recordRuns: false, entersEarly: true, wording: NATIVE_WORDING });
+    { settings: testSettings(binary), mirror: true, autoStart: false, wording: NATIVE_WORDING });
   const sessionManager = { getSessionId: () => id, getBranch: () => entries };
   return { core, ctx: { cwd, sessionManager }, sub: { cwd, agent: { kind: "sub", id: "child" }, sessionManager } };
 }

@@ -1,7 +1,6 @@
 import { CLAIM_SHAPE, listRules, OWN_LIST_WORDING, wontfixCommand, type ToolWording } from "../core/wording";
 
-// Codex's own `update_plan`: the whole list, items `{step, status}` with pending, in_progress and completed, and no other
-// parameter. So the core's advice names Kata commands for what the tool cannot carry: a close, a drop, a takeover.
+// `update_plan` takes the whole list, items `{step, status}`, and no other parameter, so the advice names Kata commands for a close, a drop, a takeover.
 const KEEP_OR_WONTFIX = `Keep the steps in the list, or close their issues with ${wontfixCommand("<ref>")} first. Rewording a step means closing the old issue as wontfix.`;
 
 // Codex encrypts the spawn's message, so only its task_name can name a plan item, or name a new one.
@@ -30,8 +29,7 @@ export const WORDING: ToolWording = {
 		tasks: "plan steps",
 		nextCall: "update_plan call",
 	},
-	// What update_plan does in Kata, which Codex's own description of the tool cannot say: the rules nothing refuses, and the commands the
-	// tool cannot carry (it has no done, drop or ref). It goes into the prompt after Kata's contract. A subagent's list is the lead's: it has none.
+	// What update_plan does in Kata, which Codex's description cannot say. It goes into the prompt after Kata's contract; a subagent's list is the lead's, so it has none.
 	todoRules: lead => listRules({
 		list: "update_plan list", item: "step", done: "completed", tick: "send the step completed",
 		hold: "leave the step and its issue open",

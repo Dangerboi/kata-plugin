@@ -4,6 +4,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import os from "node:os";
 import path from "node:path";
 import { HOSTS } from "../../core/settings";
+import { HERMES_VERSION } from "../../scripts/hermes-version";
 import { PLUGINS } from "../../scripts/plugins";
 const root = path.resolve(import.meta.dir, "../..");
 const json = (name: string) => JSON.parse(readFileSync(path.join(root, name), "utf8"));
@@ -413,4 +414,26 @@ test("the Claude release drafts the release, adds a plugin-only commit without f
   expect(release).toContain("actions/setup-node");
   expect(publishJobs.publish).toContain("group: npm-${{ matrix.prefix }}");
   expect(publishJobs.publish).toContain("cancel-in-progress: false");
+});
+
+// The rows of the compatibility table of docs/how-to/install.md: host, minimum host, tested host, minimum Kata, tested Kata.
+const compatibilityRow = (host: string) => {
+  const row = readFileSync(path.join(root, "docs/how-to/install.md"), "utf8").split("\n").find(line => line.startsWith(`| ${host} |`));
+  expect(row, host).toBeDefined();
+  const [, , minimumHost, testedHost, minimumKata, testedKata] = row!.split("|").map(cell => cell.trim());
+  return { minimumHost, testedHost, minimumKata, testedKata };
+};
+
+test("the oh-my-pi minimum is the same in the plugin, the attention workflow and the compatibility table", () => {
+  const { minimumHost } = compatibilityRow("oh-my-pi");
+  expect(readFileSync(path.join(root, "plugins/oh-my-pi/src/kata.ts"), "utf8").match(/^const OMP_MINIMUM = "([^"]+)";$/m)?.[1]).toBe(minimumHost);
+  expect(readFileSync(path.join(root, ".github/workflows/omp-attention.yml"), "utf8").match(/^\s+OMP_VERSION: "([^"]+)"$/m)?.[1]).toBe(minimumHost);
+});
+
+test("the Hermes release and the tested Kata are the same in the pin, the manifest, the Hermes workflow and the compatibility table", () => {
+  const row = compatibilityRow("Hermes Agent");
+  expect(HERMES_VERSION).toBe(row.minimumHost);
+  expect(HERMES_VERSION).toBe(row.testedHost);
+  expect(readFileSync(path.join(root, "plugins/hermes/plugin.yaml"), "utf8").match(/^requires_hermes: ">=([^"]+)"$/m)?.[1]).toBe(row.minimumHost);
+  expect(readFileSync(path.join(root, ".github/workflows/hermes.yml"), "utf8").match(/^\s+kata-version: "([^"]+)"$/m)?.[1]).toBe(row.testedKata);
 });

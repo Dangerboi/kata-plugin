@@ -34,6 +34,7 @@
 
 #### Plans
 
+- The notice shown when Kata is unreachable and the plan stays local names `todo_list`, this host's own tool, where it said `todo`.
 - Each prompt starts the stop-reminder count again. It was never reset, so after three reminders a session was never reminded again; a reminder still waits for the session to do some work since the last one.
 - A prompt or a todo_list result is dropped as late by the wait the shim sends with the request, where the sidecar assumed 9 seconds against the shim's 10.
 - A close the plugin itself runs (a dropped item's `wontfix`, a hand-back close) records the Hermes session, as a close the model makes does.
@@ -43,10 +44,16 @@
 - An issue a subagent of any host holds counts as held, so a plan task or ticket another host's subagent works is no longer offered to a delegate or closed over its head.
 
 - A session's attention end on an issue with more than 1 MiB of comments (long delegate reports) now runs: the ownership check before it could not read the issue.
+- A subagent's `kata_create`, `kata_comment` or `kata_notify` on another server that only has Kata's tool names no longer gets a `teammate` added: a server is Kata's by the shape of the results it gave, as in the other hosts.
 
 #### Inbox and attention
 
 - The lead's own `kata inbox` in a `terminal` command reads the inbox address its session derived, as in the other hosts.
+- A shell command that sets `KATA_DB`, `KATA_AUTH_TOKEN` or `KATA_DAEMON` for its own Kata call is no longer rewritten to the plan's project, as one that sets `KATA_HOME`, `KATA_SERVER` or `KATA_DSN` already was.
+
+#### Status
+
+- `/kata` answers `Kata could not answer /kata: <reason>` when it fails, where Hermes showed "Kata did not answer /kata in time".
 
 ## [0.1.0] - 2026-12-11
 

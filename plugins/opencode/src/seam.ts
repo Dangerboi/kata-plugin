@@ -8,7 +8,7 @@ import type { SavedEntry } from "../core/host-types";
 import { sessionStorage, type SessionStorage } from "./saved";
 import type { DelegateOutcome } from "../core/delegate-record";
 import { createKataExec } from "./spawn";
-import { NAMESPACE, type Settings } from "./settings";
+import type { HostId, HostSettings } from "../core/settings";
 import type { AfterEvent, BeforeEvent, ContextEvent, HostContext, HostEvent, HostEventType } from "./host-api";
 
 // A session's run ended (its turn, for a lead), and how, as a delegate's outcome.
@@ -35,22 +35,18 @@ export type Module = (seam: Seam) => void | Promise<unknown>;
 // A `before` handler's deliberate refusal of the tool call: the call ends as an error with this message.
 export class CallRefused extends Error {}
 
-// The adapter's internal seam: what kata.ts hands to every module that adds behaviour to one plugin instance (an instance
-// is one location). A module is a file exporting `install(seam: Seam)`, a `Module`; kata.ts calls it once, after its own
-// handlers are registered, so a module's handlers run after the adapter's. A new module is wired by one `import` and one
-// entry in the `MODULES` list of kata.ts. Modules do not depend on each other's order.
+// The adapter's internal seam: what kata.ts hands to every module that adds behaviour to one plugin instance (one location). A module exports `install(seam: Seam)`,
+// called once after the adapter's own handlers, and is wired by one `import` and one entry in `MODULES` of kata.ts. Modules do not depend on each other's order.
 export interface Seam {
 	readonly ctx: HostContext;
-	readonly settings: Settings;
+	readonly settings: HostSettings;
 	readonly storage: SessionStorage;
 	debug(error: unknown): void;
 	// The session's role, for a hook or tool call of a running session: OpenCode is asked about a session once, and a lead's
 	// core is created at first use. Rejects when storage cannot be read.
 	roleOf(sessionID: string): Promise<Role>;
 
-	// Handlers run in registration order. A `before` handler that throws CallRefused ends the tool call as an error (the
-	// call does not run); any other throw, in any handler, is logged to the debug file and skipped, so a failed lookup never
-	// fails a session's call.
+	// Handlers run in registration order. A `before` handler that throws CallRefused ends the tool call as an error (it does not run); any other throw is logged to the debug file and skipped, so a failed lookup never fails a call.
 	// `execute.before`: `event` is `{ tool, sessionID, id, messageID, agent, input }`; the handler may replace `event.input`. Every
 	// handler sees the input the agent wrote; the replacements are applied after the last handler, and the last one set wins.
 	before(handler: (event: BeforeEvent) => void | Promise<void>): void;
@@ -58,11 +54,8 @@ export interface Seam {
 	after(handler: (event: AfterEvent) => void | Promise<void>): void;
 	// The `context` hook: `event` is the session context (`sessionID`, `messages`, `system`, ...).
 	context(handler: (event: ContextEvent) => void | Promise<void>): void;
-	// Session events of the given types (`session.execution.*`, `session.deleted`, ...) from `ctx.event.subscribe`. A
-	// session's events are handled one after another, in the order they arrived; the events of other sessions do not wait
-	// for them. `role`: the session's, resolved once for the event from what this instance and its storage hold, for a session
-	// that may be gone or may never have run here. A lead with nothing saved, and a child no lead in memory tracks, are `other`;
-	// no lead is created from scratch.
+	// Session events of the given types (`session.execution.*`, `session.deleted`, ...) from `ctx.event.subscribe`, handled one after another per session; other sessions do not wait.
+	// `role`: resolved once per event from this instance and its storage, for a session that may be gone or never ran here. A lead with nothing saved, and a child no lead tracks, are `other`; no lead is created from scratch.
 	events(types: readonly HostEventType[], handler: (event: SessionEvent, role: Role) => void | Promise<void>): void;
 }
 
@@ -98,10 +91,12 @@ interface SeamRegistry {
 	abandon(): void;
 }
 
+// OpenCode's host id: the name its settings and saved entries are read under.
+export const NAMESPACE: HostId = "opencode";
 const MAX_DEPTH = 8;
 const OTHER: Role = { kind: "other" };
 
-export function createSeam(ctx: HostContext, settings: Settings): SeamRegistry {
+export function createSeam(ctx: HostContext, settings: HostSettings): SeamRegistry {
 	const directory: string = ctx.location.directory;
 	const debug = debugTo(settings.debugFile, nodePlatform.appendFile);
 	const exec = createKataExec(settings);
@@ -180,7 +175,7 @@ export function createSeam(ctx: HostContext, settings: Settings): SeamRegistry {
 		const flagged = await storage.ended(id);
 		const fate = await openCodeSays(id);
 		// The instance stopped meanwhile: a lead made now would never be suspended.
-		if (stopped || !(flagged || fate === "gone" || owes(savedSnapshot(entries, NAMESPACE)))) return;
+		if (stopped || !(flagged || fate === "gone" || owes(savedSnapshot(entries, settings.host)))) return;
 		await leadFor(id, entries).revive(fate);
 	}
 
