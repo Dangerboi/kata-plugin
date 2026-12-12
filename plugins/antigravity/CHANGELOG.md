@@ -13,12 +13,17 @@
 #### Contract
 
 - `rules/AGENTS.md` and the `kata-run` skill are built from the plugin's own wording, so they say what the hook injects, and the close-as-wontfix command is spelled one way: `kata close <ref> --wontfix --message '…'`.
+- The record of what the model was given changed shape, so each conversation's first model invocation after an update injects the inbox, rules and plan once more.
 
 #### Plans
 
 - A plan that becomes empty sends the lead one line saying so, once; before, the lead kept the last plan it was shown.
 
 - Ticking `[x]` the last open item that names a ticket is accepted while the ticket is open, as on oh-my-pi: the ticket stays open until you close it once its work is reviewed and merged. It was refused until the ticket was closed.
+
+#### Delegates
+
+- The `work.attention_msg` a subagent's hand-back leaves on its issue is cut at 400 characters, as the plugin's other attention messages are.
 
 #### Display
 
@@ -39,7 +44,7 @@
 - The notice shown when Kata is unreachable and the plan stays local names `task.md`, this host's own tool, where it said `todo`.
 - The stop-reminder count starts again at the first model invocation after a turn that ended with no reminder owed. It was never reset, so after three reminders a conversation was never reminded again; agy sends no event for your prompt, so a turn's end is where the count restarts.
 
-- A stop reminder waits for the lead to make progress (a tool call) since the last one, as on every other host; the lead no longer gets all three in a row for turns of text alone.
+- A stop reminder waits for the lead to make progress since the last one: a tool call agy runs this plugin's hooks for (file writes and edits, shell commands, subagent calls and messages; not file reads) or a prompt of yours. The lead no longer gets all three in a row for turns of text alone.
 
 #### Delegates
 

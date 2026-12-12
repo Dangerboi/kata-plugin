@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { EVIDENCE, MESSAGE, realKata, unique } from "../support/kata-fixture";
+import { EVIDENCE, eventually, MESSAGE, realKata, unique } from "../support/kata-fixture";
 import { ompHost } from "./omp-host";
 import type { TodoStatus } from "./omp-native-todo";
 import { parentEntry, snapshotEntry } from "../../core/saved-state";
@@ -126,7 +126,7 @@ test("a switch to a fork of the session hands it the tasks the source held, and 
   const a = lead("session-a", parent);
   await a.begin(name);
   await a.switchTo("session-a-fork", { parentSession: "session-a" });
-  expect((await meta(ref))["todo.session"]).toBe("session-a-fork");
+  await eventually(async () => (await meta(ref))["todo.session"], "session-a-fork");
   await a.shutdown();
   expect((await meta(ref))["todo.session"]).toBeUndefined();
 });

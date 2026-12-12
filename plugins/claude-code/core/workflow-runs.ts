@@ -1,5 +1,5 @@
 // Generated from core/workflow-runs.ts; edit there.
-import { FINAL, nameOf, noticeKeys, type DelegateOutcome, type DelegateRecord, isUntracked } from "./delegate-record";
+import { FINAL, nameOf, type DelegateOutcome, type DelegateRecord, isUntracked } from "./delegate-record";
 import { untrackedMarker } from "./delegate-text";
 import type { RunPlugin, RunPorts } from "./delegates";
 import type { RunEngine } from "./core-api";
@@ -99,8 +99,6 @@ const childrenLine = (run: string, item: string, count: number) => `Kata: ${coun
 const keys = {
 	parentNamed: (run: string) => `parent-named:${run}`,
 	cap: (run: string) => `marker-cap:${run}`,
-	itemsMade: (r: Pick<DelegateRecord, "id">) => `run-items-made:${r.id}`,
-	child: (r: Pick<DelegateRecord, "id">) => `run-child:${r.id}`,
 	closeHeld: (ref: string, holder: string) => `close-held:${ref}:${holder}`,
 	closeStuck: (ref: string, holder: string) => `run-close-stuck:${ref}:${holder}`,
 };
@@ -235,7 +233,7 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 		const name = nameOf(r);
 		await ports().postReport(job, r, ref, cwd, shown, exited);
 		// The finding is this item's close, which the lead sees in the plan: no line per agent.
-		if (r.finding) ports().notices.markTold(noticeKeys.finding(r, r.finding));
+		if (r.finding) r.finding.told = true;
 		const issue = (await kata.show(job, ref, cwd)).issue;
 		if (exited === "completed") {
 			const run = r.run ?? "", where = `Workflow agent ${name}, run ${run}`;
@@ -256,8 +254,8 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 		r.state = "handed-back"; ports().save(job, r);
 	}
 
-	const madeBy = (r: DelegateRecord): { phase: string } | undefined =>
-		r.madeItem ? { phase: r.madeItem.phase } : r.pluginIssue?.kind === "item" && r.pluginIssue.ref ? { phase: r.pluginIssue.phase ?? "" } : undefined;
+	const madeBy = (r: DelegateRecord): { phase: string; flag: { told?: true } } | undefined =>
+		r.madeItem ? { phase: r.madeItem.phase, flag: r.madeItem } : r.pluginIssue?.kind === "item" && r.pluginIssue.ref ? { phase: r.pluginIssue.phase ?? "", flag: r.pluginIssue } : undefined;
 
 	// The line that holds `close`, one of the agent's own done closes, while agents that share its item have issues open: the plugin runs it as written once Kata reports them closed.
 	function holdClose(id: string, close: DoneClose, within: Job): string | undefined {
@@ -418,7 +416,7 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 
 		owed(ctx) {
 			if (!isLead(ctx)) return [];
-			const { notices: { once }, plan, namedParent } = ports();
+			const { notices: { once }, plan, namedParent } = ports(), toldOnce = (r: DelegateRecord, flag: { told?: true }) => { if (flag.told) return false; flag.told = true; ports().store.put(r); return true; };
 			const lines: string[] = [];
 			const made = new Map<string, { count: number; phase: string }>();
 			const children = new Map<string, { run: string; item: string; count: number }>();
@@ -426,16 +424,16 @@ export function createWorkflowRuns(options: { trackItems(): boolean }): Workflow
 			for (const r of records()) {
 				if (r.run === undefined) continue;
 				const item = madeBy(r);
-				if (item && once(keys.itemsMade(r))) {
+				if (item && toldOnce(r, item.flag)) {
 					const seen = made.get(r.run);
 					const phase = plan.current().tasks.find(t => t.ref === (r.ref ?? r.planRef))?.phase || item.phase;
 					if (seen) seen.count++; else made.set(r.run, { count: 1, phase });
 				}
-				if (r.pluginIssue?.kind === "child" && r.pluginIssue.ref && once(keys.child(r))) {
+				if (r.pluginIssue?.kind === "child" && r.pluginIssue.ref && toldOnce(r, r.pluginIssue)) {
 					const key = `${r.run}\0${r.pluginIssue.shares}`, seen = children.get(key);
 					if (seen) seen.count++; else children.set(key, { run: r.run, item: r.pluginIssue.shares!, count: 1 });
 				}
-				if (r.exited && isUntracked(r) && r.unnamed && once(noticeKeys.untracked(r))) {
+				if (r.exited && isUntracked(r) && r.unnamed && toldOnce(r, r.unnamed)) {
 					// A mark of the plan parent that the plan has since moved off is no news; a run is told once, whichever of its agents exits first.
 					if (r.unnamed.parent) {
 						const parent = namedParent(r);

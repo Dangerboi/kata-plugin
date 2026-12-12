@@ -7,6 +7,9 @@ import { execKata } from "../../core/node-host";
 import { revisionConflict } from "../support/kata-errors";
 import { OMP_KEYS } from "../support/host-keys";
 import { metaWrite, touches } from "./omp-host";
+import { records } from "../../plugins/oh-my-pi/src/worker-bus";
+import { sessionKey } from "../../plugins/oh-my-pi/src/session-file";
+import { describe as describeRecord } from "../../plugins/oh-my-pi/core/delegate-record";
 
 // Behaviour that only the other hosts' todo tool still has (done with evidence, block, replace, held ticket closes) is in tests/pi/pi-tickets.test.ts.
 const { binary, env, scratch, cwd, kata, show, labelsOf, childRef, issue, host, down, message, total, commentsOf, sessionParents, closesOf, reopenings, ran } = v2Fixture();
@@ -832,7 +835,8 @@ test("a delegate's done on a ticket it was not assigned tells the delegate to le
   expect(done.isError, resultText(done)).toBeUndefined();
   expect(resultText(done)).toContain(`v2test#${b} ("${other}") stays open`);
   expect(resultText(done)).toMatch(/closing it to the lead/i);
-  const again = await worker.call({ op: "view" });
+  const again = await worker.call({ op: "append", items: ["Plain step"] });
+  expect(again.isError, resultText(again)).toBeUndefined();
   expect(resultText(again)).not.toContain(`ticket v2test#${b} ("${other}") stays open`);
   const lead = await app.call({ op: "start", task: `v2test#${a}: write the widget parser` });
   expect(resultText(lead)).toContain(`subagent Parser marked ticket v2test#${b} ("${other}") done`);
@@ -877,9 +881,30 @@ test("a delegate on a worker thread that marks a foreign ticket done has the lea
   const worker = new Worker(new URL("./omp-worker-delegate.ts", import.meta.url), { workerData: { binary, env, cwd, sessionFile, id: "Parser", parentId: app.ctx.agent.id, doneItem: other } } as any);
   const { promise: finished, resolve } = Promise.withResolvers<any>();
   worker.once("message", resolve);
-  try { expect((await finished).done).toContain("Leave closing it to the lead"); } finally { void worker.terminate(); }
+  try {
+    const message = await finished;
+    expect(message.done).toContain("Leave closing it to the lead");
+    expect(message.again).not.toContain("stays open");
+  } finally { void worker.terminate(); }
   await eventually(async () => resultText(await app.call({ op: "start", task: `v2test#${a}: write the widget parser` })).includes(`subagent Parser marked ticket v2test#${b}`), true);
   expect((await show(b)).issue.status).toBe("open");
+}, 30_000);
+
+test("a ticket a worker-thread delegate left lands on its own record after the lead moved to another session", async () => {
+  const app = await begin();
+  const [a, b] = [await issue("Ticket A"), await issue("Ticket B")];
+  await app.call({ op: "init", items: [`v2test#${a}: write the widget parser`] });
+  const sessionFile = `${scratch}/moved-lead.jsonl`;
+  await app.event("tool_call", { toolName: "task", toolCallId: "moved-lead", input: { name: "Parser", task: `Work v2test#${a} and report back.` } });
+  await app.emit("task:subagent:lifecycle", { id: "Parser", status: "started", sessionFile, parentToolCallId: "moved-lead", index: 0 });
+  const record = records.at(sessionKey(sessionFile, cwd))!;
+  expect(record).toBeDefined();
+  await app.switchSession(`${app.sid}-moved`);
+  const worker = new Worker(new URL("./omp-worker-delegate.ts", import.meta.url), { workerData: { binary, env, cwd, sessionFile, id: "Parser", parentId: app.ctx.agent.id, doneItem: `v2test#${b}: parse the extras` } } as any);
+  const { promise: finished, resolve } = Promise.withResolvers<any>();
+  worker.once("message", resolve);
+  try { await finished; } finally { void worker.terminate(); }
+  await eventually(async () => describeRecord(record).left.map(left => left.ref), [`v2test#${b}`]);
 }, 30_000);
 
 const closeChild = (ticket: string) => childRef(`v2test#${ticket}`, "Add the ignore file").then(ref => closeRef(ref, "child done"));

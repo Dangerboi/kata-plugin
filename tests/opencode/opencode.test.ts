@@ -926,3 +926,19 @@ test("what the shell ran is kept through a Kata outage: a completed item refused
 	expect(refused.text).toContain("seen since this task started: test:go test ./... (exit 0)");
 });
 
+
+test("/kata refresh in OpenCode reads a bound session's plan parent from Kata and says it refreshed", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Refresh me", "in_progress"]));
+	const parent = qref(await parentOf(id));
+	const mark = kataCalls().length;
+	expect(await host.command("kata", id, "refresh")).toEqual(["Kata plan refreshed."]);
+	expect(kataCalls().slice(mark).filter(line => /^show\b/.test(line)).map(line => line.split(" ")[1])).toEqual([parent]);
+});
+
+test("/kata refresh in OpenCode before the session's first list binds the session and says it refreshed, with no plan to read", async () => {
+	const { host, id } = await startLead();
+	const mark = kataCalls().length;
+	expect(await host.command("kata", id, "refresh")).toEqual(["Kata plan refreshed."]);
+	expect(kataCalls().slice(mark).filter(line => /^show\b/.test(line))).toEqual([]);
+});

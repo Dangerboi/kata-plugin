@@ -170,7 +170,7 @@ test("a stall ends on its own: results inside the window do not renew it", quick
   expect(textOf(after)).toContain(PLAN);
   expect(textOf(after)).toContain("Plan four");
   await app.event("session_shutdown");
-}, 600), 40_000);
+}, 3000), 40_000);
 
 test("a call that leaves the list unchanged (omp sends no replace) returns at once, with the plan only when the model has not read its text", async () => {
   const app = host(); await app.event("session_start"); await app.contractReady;

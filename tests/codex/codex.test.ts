@@ -1135,6 +1135,19 @@ test("a spawn made just before a Stop still binds its child, and one made long b
   } finally { f.close(); }
 });
 
+test("a re-spawn of the same task_name gets a fresh minute for its child to bind, however old the first spawn's saved call was", { timeout: 30000 }, () => {
+  const f = planFixture("respawn-lead");
+  try {
+    f.env.KATA_CODEX_DELEGATES = "off";
+    f.spawn("call-a", "demo_ab12");
+    const state = f.state();
+    state.pending[0].at = Date.now() - 55_000;
+    writeFileSync(path.join(f.root, "session", "respawn-lead.json"), JSON.stringify(state));
+    f.spawn("call-b", "demo_ab12");
+    expect(Date.now() - f.state().pending[0].at).toBeLessThan(20_000);
+  } finally { f.close(); }
+});
+
 test("a hook waits for the session lock while another hook holds it, then runs", { timeout: 60000 }, async () => {
   const f = planFixture("busy-lead"), kata = stuckKata(f);
   try {

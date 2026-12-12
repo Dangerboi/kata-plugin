@@ -232,6 +232,7 @@ async function preToolUse({ core, root, ctx, state, child }: Run, event: HookEve
 
 async function postToolUse({ core, root, ctx, state, files, rootId, child }: Run, event: HookEvent): Promise<void> {
 	const name = event.toolCall?.name, args = event.toolCall?.args ?? {};
+	if (!child) root.session.ledger.progress();
 	if (name === "invoke_subagent" && !child && typeof event.toolCall?.id === "string") root.delegates.release(event.toolCall.id);
 	if (event.error) return;
 	if (name === "invoke_subagent" && !child) {

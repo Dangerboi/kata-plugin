@@ -664,6 +664,7 @@ test("a held close whose item also has an open child no agent of the run closes 
 	const told = (await toldOver(h)).split("\n").filter(line => line.includes(`close held for ${item} was dropped`));
 	expect(told).toHaveLength(1);
 	expect(told[0]).toContain(own);
+	expect(told[0]!.startsWith("Kata: ")).toBe(true);
 	await h.idle();
 	expect((await labelsOf(item)).includes("needs-review")).toBe(true);
 	const notes = (await commentsOf(item)).filter(body => body.includes(`close held for ${item} was dropped`));

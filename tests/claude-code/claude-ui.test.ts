@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { LIMITS } from "../../plugins/claude-code/core/limits";
 import { KATA_SUBCOMMANDS, STATUS_POINTER, USAGE } from "../../core/session-status";
@@ -9,7 +10,7 @@ import { assignmentOf, EVIDENCE, eventually, finishes, holdKata, MESSAGE, shorte
 // The Claude mod's plan band, todo cards, `#` ticket completion and /todo, against a real Kata. A todo call writes `$.state`,
 // the render hooks read it back: the cards and the band are checked through `ui.render`, as the transcript would draw them.
 // How each surface lays them out is drawn in plugins/claude-code/tests/ui.test.tsx.
-const { host, issue, deleteIssue, sessionParents, show, binary, author, kata, scratch, userHome } = claudeKata("claude-ui");
+const { host, issue, deleteIssue, sessionParents, show, binary, author, kata, scratch, userHome, cwd: workCwd, home: hostHome } = claudeKata("claude-ui");
 
 // The engine's JSX factory, which the render hooks call: an element is its type, props and children.
 (globalThis as any).h = (type: string, props: Record<string, unknown> | null, ...children: unknown[]) => ({ type, props, children });
@@ -705,4 +706,67 @@ test("a ticket item's ref is drawn once, and the todo result text carries no esc
 	const text = shown(await card(h, "tu-ticket"));
 	expect(text.split(ticket)).toHaveLength(2);
 	expect(text).toContain(`${ticket} : follow the ticket`);
+});
+
+// The core's rules for `/todo ref` and `/todo workspace` are in tests/core; these go through Claude Code's own /todo command.
+const todoCommand = (h: ClaudeHost, args: string) => h.fire("command.run", { command: "todo", args, origin: { kind: "composer" } });
+async function otherRepo(where: string, project = `ccother${Math.random().toString(36).slice(2, 8)}`) {
+	mkdirSync(where, { recursive: true });
+	await kata(["init", "--project", project, "--json"], where);
+	return { folder: where, project };
+}
+
+test("/todo ref with a short id makes that issue the plan's parent through Claude Code's command", async () => {
+	const short = await issue("Short ref parent");
+	const h = host();
+	engineUi(h);
+	await h.start();
+	const said = await todoCommand(h, `ref ${short}`);
+	expect(said).toEqual({ text: `${PROJECT}#${short} is now this plan's parent.`, isTextDisplayOnly: true });
+	expect((await h.todo({ op: "init", items: ["Under the pinned parent"] })).isError).toBeUndefined();
+	expect((await show(`${PROJECT}#${short}`)).children.map((c: any) => c.title)).toEqual(["Under the pinned parent"]);
+});
+
+for (const [name, folderFor] of [
+	["a relative folder", (abs: string) => path.relative(workCwd, abs)],
+	["a ~ folder", (abs: string) => `~/${path.relative(hostHome, abs)}`],
+] as const) {
+	test(`/todo workspace with ${name} plans in that folder's project through Claude Code's command`, async () => {
+		const base = name === "a ~ folder" ? hostHome : scratch;
+		// The host's HOME is the test's throwaway one: a folder is never made in the machine's own home.
+		expect(path.resolve(base).startsWith(process.env.KATA_TEST_ROOT!)).toBe(true);
+		const other = await otherRepo(path.join(base, `ws-${crypto.randomUUID().slice(0, 8)}`));
+		const h = host();
+		engineUi(h);
+		await h.start();
+		const said = await todoCommand(h, `workspace ${folderFor(other.folder)}`);
+		expect(said.text).toContain(`is now this plan's parent, in ${other.project}`);
+		const parent = said.text.split(" ")[0];
+		expect(parent.startsWith(`${other.project}#`)).toBe(true);
+		expect((await h.todo({ op: "init", items: ["Work there"] })).isError).toBeUndefined();
+		expect((await show(parent)).children.map((c: any) => c.title)).toEqual(["Work there"]);
+	});
+}
+
+const kataRefresh = (h: ClaudeHost) => h.fire("command.run", { command: "kata", args: "refresh", origin: { kind: "composer" } });
+const shows = (h: ClaudeHost, from: number) => h.calls.slice(from).filter(c => c.argv.includes("show")).map(c => c.argv[c.argv.indexOf("show") + 1]);
+
+test("/kata refresh in a bound session reads the session's plan parent from Kata and answers that it refreshed", async () => {
+	const h = host();
+	engineUi(h);
+	await h.start();
+	await h.todo({ op: "init", items: ["Planned here"] });
+	const [parent] = await sessionParents("claude", h.state.session, true);
+	const mark = h.calls.length;
+	expect(await kataRefresh(h)).toEqual({ text: "Kata plan refreshed.", isTextDisplayOnly: true });
+	expect(shows(h, mark)).toEqual([`${PROJECT}#${parent.short_id}`]);
+});
+
+test("/kata refresh typed before the session's first plan binds the session and answers that it refreshed, with no plan to read", async () => {
+	const h = host();
+	engineUi(h);
+	await h.start();
+	const mark = h.calls.length;
+	expect(await kataRefresh(h)).toEqual({ text: "Kata plan refreshed.", isTextDisplayOnly: true });
+	expect(shows(h, mark)).toEqual([]);
 });

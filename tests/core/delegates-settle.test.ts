@@ -1244,3 +1244,111 @@ test("a resumed lead's new core asks with --if-from again once, after the earlie
   expect(sent.map(args => args.includes("--if-from"))).toEqual([true, false]);
   expect(Object.keys((await show(refs[1]!)).issue.metadata).filter(k => k.startsWith("notify."))).toEqual([]);
 });
+
+// Notices about a delegate are told by what they are about, not by a key the session may trim.
+const fillToldKeys = async (a: Lead, prefix: string) => {
+  for (let i = 0; i < LIMITS.toldNoticeKeys + 20; i++) a.core.todo.tell(a.ctx, `${prefix}:${i}`, `Kata: filler ${prefix} ${i}.`);
+  await a.view();
+};
+
+test("a finding is told once however many other notices the session has told", async () => {
+  const a = await withParent(["Build the fz1 widget"]);
+  const ref = await childRef(a.parent, "Build the fz1 widget");
+  await runs(a, "fz1", "Build the fz1 widget", { report: "Built the fz1 widget." });
+  expectFinding(findingLines(await todoText(a, "Lead step")), "fz1", "finished", ref, (await commentsBy(ref, "mate-fz1"))[0]);
+  await fillToldKeys(a, "fz1");
+  expect(findingLines(await todoText(a, "Lead step two"))).toEqual([]);
+});
+
+test("a delegate that fails before any tool again with the same reason is told again, and each only once", async () => {
+  const a = await withParent(["Build the fz2 widget"]);
+  const failures = async (task: string) => (await todoText(a, task)).split("\n").filter(line => line.includes("boom fz2"));
+  await a.delegates.apply(a.started("fz2", "Build the fz2 widget"));
+  await a.delegates.apply({ type: "exited", id: "fz2", outcome: "failed", reason: "boom fz2" });
+  expect(await failures("Lead step")).toHaveLength(1);
+  await fillToldKeys(a, "fz2");
+  expect(await failures("Lead step two")).toHaveLength(0);
+  await a.delegates.woken("fz2");
+  await a.delegates.apply({ type: "exited", id: "fz2", outcome: "failed", reason: "boom fz2" });
+  expect(await failures("Lead step three")).toHaveLength(1);
+  expect(await failures("Lead step three")).toHaveLength(0);
+});
+
+test("returning a closed issue unsets this host's delegate key and leaves the key of another host's running delegate", async () => {
+  const a = lead(); const parent = await a.plan(["Build the omega2 widget", "Lead step"]);
+  const ref = await childRef(parent, "Build the omega2 widget");
+  for (const [key, value] of [["teammate", "mate-omega2"], [DELEGATE.subagent, "omega2"], [SESSION.session, a.id], [DELEGATE.status, "running"], ["claude-code.subagent_id", "other-host-agent"]]) await kata(["meta", "set", ref, key, value, "--json"]);
+  await kata(["close", ref, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--teammate", "mate-omega2", "--json"]);
+  await a.view();
+  const metadata = (await show(ref)).issue.metadata;
+  expect(metadata[DELEGATE.subagent]).toBeUndefined();
+  expect(metadata["claude-code.subagent_id"]).toBe("other-host-agent");
+});
+
+test("a delegate with a very long name that exits without closing is handed back with a message a later close recognises and clears", async () => {
+  const name = `fz3-${"n".repeat(500)}`;
+  const a = lead(); const parent = await a.plan(["Build the fz3 widget", "Lead step"]);
+  const ref = await childRef(parent, "Build the fz3 widget");
+  await a.delegates.apply(a.started(name, "Build the fz3 widget"));
+  await a.delegates.apply({ type: "ranTool", id: name });
+  await a.delegates.apply({ type: "exited", id: name, outcome: "completed" });
+  expect((await show(ref)).issue.metadata["work.attention"]).toBe("needs-human");
+  await kata(["close", ref, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--json"]);
+  await a.view();
+  const metadata = (await show(ref)).issue.metadata;
+  expect(metadata["work.attention"]).toBe("ok");
+  expect(metadata["work.attention_msg"]).toBeUndefined();
+});
+
+test("a spawn whose check cannot reach Kata keeps its text for its delegate, and a replay during the outage keeps it", async () => {
+  const a = await withParent(["Build the fz4 widget"]);
+  fault.unreachable = () => true;
+  await a.delegates.reserve(["Build the fz4 widget"], "call-fz4");
+  expect(a.delegates.spawnText("call-fz4")).toBe("Build the fz4 widget");
+  await a.delegates.replay();
+  fault.unreachable = undefined;
+  expect(a.delegates.spawnText("call-fz4")).toBe("Build the fz4 widget");
+});
+
+test("a spawn replayed during an outage keeps the time it was first checked at", async () => {
+  const a = await withParent(["Build the fz7 widget"]);
+  fault.unreachable = () => true;
+  await a.delegates.reserve(["Build the fz7 widget"], "call-fz7");
+  const [saved] = a.delegates.pending();
+  a.delegates.releaseAll();
+  fault.skew = 5000;
+  a.delegates.restorePending([saved!], 60_000);
+  await a.delegates.replay();
+  fault.unreachable = undefined;
+  expect(a.delegates.pending().map(call => call.at)).toEqual([saved!.at]);
+});
+
+test("a spawn kept during an outage is dropped when its children start, the last one of a call with several", async () => {
+  const a = await withParent(["Build the fz8 widget", "Build the fz9 widget"]);
+  fault.unreachable = () => true;
+  await a.delegates.reserve(["Build the fz8 widget", "Build the fz9 widget"], "call-fz8");
+  fault.unreachable = undefined;
+  expect(a.delegates.pending()).toHaveLength(1);
+  await a.delegates.apply(a.started("fz8", "Build the fz8 widget", { call: "call-fz8", index: 0 }));
+  expect(a.delegates.pending()).toHaveLength(1);
+  expect(a.delegates.spawnText("call-fz8", 1)).toBe("Build the fz9 widget");
+  await a.delegates.apply(a.started("fz9", "Build the fz9 widget", { call: "call-fz8", index: 1 }));
+  expect(a.delegates.pending()).toEqual([]);
+});
+
+test("a settle whose close Kata throttles outside the settlement arms the settlement's timer, so it runs again without another turn", async () => {
+  const a = lead(); await a.plan(["Build the fz5 widget", "Lead step"]);
+  const timers: number[] = [];
+  Object.assign(a.ctx, { setTimeout: (_run: () => void, ms: number) => { timers.push(ms); return {}; }, clearTimer: () => {} });
+  const text = 'Complete "Build the fz5 widget"';
+  await a.delegates.check([text], "fz5-1", { run: "wf_fz5" });
+  await a.delegates.apply(a.started("fz5a", text, { call: "fz5-1", run: "wf_fz5" }));
+  await a.delegates.check([text], "fz5-2", { run: "wf_fz5" });
+  await a.delegates.apply(a.started("fz5b", text, { call: "fz5-2", run: "wf_fz5" }));
+  expect(a.store.get("fz5b")?.pluginIssue?.kind).toBe("child");
+  timers.length = 0;
+  fault.throttled = args => args[0] === "close";
+  await a.delegates.apply({ type: "exited", id: "fz5b", outcome: "aborted" });
+  fault.throttled = undefined;
+  expect(timers.length).toBeGreaterThan(0);
+});

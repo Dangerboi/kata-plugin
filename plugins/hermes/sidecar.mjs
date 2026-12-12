@@ -229,7 +229,8 @@ var LEAVE_OPEN_ASKED = new RegExp(`(?<!${NEGATION})${PHRASE}`, "i");
 var LEAVE_OPEN_REFUSED = new RegExp(`(?<=${NEGATION})${PHRASE}`, "i");
 var asksLeaveOpen = (text) => LEAVE_OPEN_ASKED.test(text);
 var refusesLeaveOpen = (text) => LEAVE_OPEN_REFUSED.test(text);
-var handBackAttention = (name, exited) => `Subagent ${name} ${exited} without closing its issue; review its report and verification.`;
+var NAME_CAP = 200;
+var handBackAttention = (name, exited) => `Subagent ${name.slice(0, NAME_CAP)} ${exited} without closing its issue; review its report and verification.`;
 var handBackNotice = (name, exited, ref) => `Subagent ${name} ${exited} without closing ${ref}; review it, then close or reassign it.`;
 var sentenceMatcher = (build) => {
   const text = escapeRegExp(build("\x01n", "\x01e", "\x01r"));
@@ -4392,7 +4393,8 @@ var LEAD_RECIPIENT = "lead";
 var EMPTY = digest("");
 var PLAN_CLEARED = "The current Kata plan has been cleared; earlier plan messages no longer apply.";
 function createLedger(now) {
-  let reminders = 0, progressed = true, told = {}, inbox = {};
+  let reminders = 0, progressed = true, forgotAll = 0, told = {}, inbox = {};
+  const forgot = new Map;
   const heldOf = (recipient) => told[recipient] ??= {};
   return {
     unsent(recipient, sections, budget) {
@@ -4445,11 +4447,13 @@ function createLedger(now) {
     },
     forget(recipient) {
       if (recipient === undefined) {
+        forgotAll++;
         told = {};
         for (const marks of Object.values(inbox))
           delete marks.delivered;
         return;
       }
+      forgot.set(recipient, (forgot.get(recipient) ?? 0) + 1);
       delete told[recipient];
       if (inbox[recipient])
         delete inbox[recipient].delivered;
@@ -4461,6 +4465,7 @@ function createLedger(now) {
       if (delivered !== undefined)
         marks.delivered = delivered;
     },
+    forgets: (recipient) => forgotAll + (forgot.get(recipient) ?? 0),
     get reminders() {
       return reminders;
     },
@@ -4998,14 +5003,6 @@ var nameOf = (r) => r.name || r.id;
 var idles = (r) => !!r.isTeammate || !!r.waiting;
 var kept = (r) => !!r.isTeammate || !!r.idled;
 var refOf = (r) => r.ref ?? r.planRef;
-var noticeKeys = {
-  finding: (r, finding) => `finding:${r.id}:${finding.uid}`,
-  failure: (r, failure) => `delegate-failed:${r.id}:${failure.reason}`,
-  ticketDone: (r, ref) => `ticket-done:${r.id}:${ref}`,
-  ticketLeave: (r, ref) => `ticket-leave:${r.id}:${ref}`,
-  untracked: (r) => `untracked:${r.id}`,
-  itemMade: (r) => `item-made:${r.id}`
-};
 function describe(stored) {
   const r = stored;
   return { id: r.id, sessionId: r.sessionId, leadSessionId: r.leadSessionId, ended: !!r.exited && !idles(r), settled: !!r.exited && FINAL.has(r.state), left: r.doneTickets ?? [] };
@@ -5224,6 +5221,7 @@ function createDelegates(env) {
   const pendingCalls = new Map;
   const unreplayed = new Set;
   const checks = new Map;
+  const answered = new Map;
   function take(call, index) {
     const spawns = reservations.get(call), reserved = spawns?.[index];
     if (spawns)
@@ -5231,6 +5229,17 @@ function createDelegates(env) {
     if (spawns?.every((spawn) => !spawn)) {
       reservations.delete(call);
       pendingCalls.delete(call);
+      answered.delete(call);
+    } else if (!spawns) {
+      const pending = pendingCalls.get(call), done = answered.get(call) ?? new Set;
+      if (pending) {
+        done.add(index);
+        if (done.size >= pending.texts.length) {
+          pendingCalls.delete(call);
+          answered.delete(call);
+        } else
+          answered.set(call, done);
+      }
     }
     return reserved;
   }
@@ -5336,10 +5345,12 @@ function createDelegates(env) {
     for (const ref of refs)
       env.notices.tell(`unresolved-ref:${ref}`, unresolvedRefLine(ref), lead);
   };
-  async function check(texts, call, scope = {}, within = NO_JOB) {
+  async function check(texts, call, scope = {}, within = NO_JOB, at) {
     const token = Symbol(call);
-    if (call !== undefined)
+    if (call !== undefined) {
       checks.set(call, token);
+      pendingCalls.set(call, { call, texts: [...texts], ...scope.run === undefined ? {} : { run: scope.run }, at: at ?? env.clock() });
+    }
     try {
       return await env.serial(async (job) => {
         const src = await source(job, scope);
@@ -5366,10 +5377,13 @@ function createDelegates(env) {
         tellUnresolved(unresolved, scope.leadSession);
         if (call !== undefined && checks.get(call) === token) {
           reservations.set(call, [...reserved]);
-          pendingCalls.set(call, { call, texts: [...texts], ...scope.run === undefined ? {} : { run: scope.run }, at: env.clock() });
         }
         return reserved;
       }, within);
+    } catch (error) {
+      if (error instanceof Refusal && call !== undefined && checks.get(call) === token)
+        pendingCalls.delete(call);
+      throw error;
     } finally {
       if (call !== undefined && checks.get(call) === token)
         checks.delete(call);
@@ -5430,7 +5444,7 @@ function createDelegates(env) {
           const src = await source(job, scopeOf(r));
           r.unnamed = await unnamedBy(job, r, src, await env.kata.projectNames(job, src.workspace));
         }
-        if (!r.unnamed || env.notices.toldKey(noticeKeys.untracked(r)))
+        if (!r.unnamed || r.unnamed.told)
           return;
         const parent = r.unnamed.parent ? namedParent(r) : undefined;
         if (r.unnamed.parent && !parent)
@@ -5449,8 +5463,8 @@ function createDelegates(env) {
     return env.serial(async (job) => {
       const r = env.store.get(id);
       if (r?.unnamed) {
-        env.notices.markTold(noticeKeys.untracked(r));
-        env.persist(job);
+        r.unnamed.told = true;
+        save(job, r);
       }
     }, within).catch(env.debug);
   }
@@ -5894,7 +5908,7 @@ function createDelegates(env) {
         set(statusKey, "ended");
     }
     const notices = handBackNotices(meta);
-    const held = release ? heldKeys(meta) : [];
+    const held = release ? [keySubagent, ...env.host.alsoHeldBy ?? []].filter((key) => meta[key]) : [];
     let at = revision;
     const guarded = async (args) => {
       at = revisionOf(await env.kata.run(job, [...args, "--if-match", String(at)], cwd), at + 1);
@@ -6185,6 +6199,8 @@ ${newer}` : cut(r.held);
           ;
       } catch (error) {
         env.debug(error);
+        if (isKataCode(error, "sibling_throttle"))
+          env.retryLater();
       }
     }
   }
@@ -6435,6 +6451,7 @@ ${newer}` : cut(r.held);
       checks.delete(call);
       pendingCalls.delete(call);
       unreplayed.delete(call);
+      answered.delete(call);
     },
     pending: () => structuredClone([...pendingCalls.values()]),
     restorePending(saved, keepMs) {
@@ -6452,11 +6469,11 @@ ${newer}` : cut(r.held);
         if (!saved)
           continue;
         try {
-          await check(saved.texts, call, saved.run === undefined ? undefined : { run: saved.run }, within);
-          pendingCalls.get(call).at = saved.at;
+          await check(saved.texts, call, saved.run === undefined ? undefined : { run: saved.run }, within, saved.at);
         } catch (error) {
-          pendingCalls.delete(call);
-          if (!(error instanceof Refusal))
+          if (error instanceof Refusal)
+            pendingCalls.delete(call);
+          else
             env.debug(error);
         }
       }
@@ -6488,6 +6505,7 @@ ${newer}` : cut(r.held);
       checks.clear();
       pendingCalls.clear();
       unreplayed.clear();
+      answered.clear();
     },
     async exit(id, { outcome, report, turn, synthetic, waiting, reason }, within = NO_JOB) {
       if (report?.trim())
@@ -6508,24 +6526,62 @@ ${newer}` : cut(r.held);
       const r = own(env.sessionId()).find((r) => r.finding?.uid === uid);
       return r && { teammate: r.teammate, handle: r.finding?.handle };
     },
-    leftTickets: () => own(env.sessionId()).flatMap((r) => (r.doneTickets ?? []).map((d) => ({ agent: { id: r.id, name: nameOf(r) }, ...d }))),
-    noteLeftTicket(id, ticket, content, ctx) {
-      const r = ctx === undefined ? env.store.get(id) : env.store.of(ctx);
-      if (!r || r.ref && sameRef(r.ref, ticket) || r.doneTickets?.some((d) => sameRef(d.ref, ticket)))
+    leftTickets: () => own(env.sessionId()).flatMap((r) => (r.doneTickets ?? []).map((d) => ({ agent: { id: r.id, name: nameOf(r) }, ref: d.ref, content: d.content }))),
+    tellLeft(ctx) {
+      const r = env.store.of(ctx), due = r?.doneTickets?.filter((d) => !d.delegateTold) ?? [];
+      if (!r || !due.length)
+        return [];
+      for (const d of due)
+        d.delegateTold = true;
+      env.store.put(r);
+      return due.map((d) => ({ ref: d.ref, content: d.content }));
+    },
+    leadToldLeft(id, ref) {
+      return !!env.store.get(id)?.doneTickets?.find((t) => sameRef(t.ref, ref))?.leadTold;
+    },
+    markLeadToldLeft(id, ref, told = true) {
+      const r = env.store.get(id), d = r?.doneTickets?.find((t) => sameRef(t.ref, ref));
+      if (!r || !d)
         return;
-      r.doneTickets = [...r.doneTickets ?? [], { ref: ticket, content }];
+      if (told)
+        d.leadTold = true;
+      else
+        delete d.leadTold;
+      env.store.put(r);
+    },
+    recordOf: (ctx) => env.store.of(ctx),
+    noteLeftTicket(record, ticket, content, told) {
+      const r = record;
+      if (r.ref && sameRef(r.ref, ticket))
+        return;
+      const known = r.doneTickets?.find((d) => sameRef(d.ref, ticket));
+      if (known) {
+        if (told && !known.delegateTold) {
+          known.delegateTold = true;
+          env.store.put(r);
+        }
+        return;
+      }
+      r.doneTickets = [...r.doneTickets ?? [], { ref: ticket, content, ...told ? { delegateTold: true } : {} }];
       env.store.put(r);
     },
     owed(tasks) {
       const mine = own(env.sessionId()), out = [];
+      const once = (r, about) => {
+        if (about.told)
+          return false;
+        about.told = true;
+        env.store.put(r);
+        return true;
+      };
       for (const r of mine)
-        if (r.finding && env.notices.once(noticeKeys.finding(r, r.finding)))
+        if (r.finding && once(r, r.finding))
           out.push({ kind: "finding", name: nameOf(r), ref: r.finding.ref, handle: r.finding.handle, outcome: r.finding.outcome });
       for (const r of mine)
-        if (r.exited === "failed" && !r.ranTool && r.failure && env.notices.once(noticeKeys.failure(r, r.failure)))
+        if (r.exited === "failed" && !r.ranTool && r.failure && once(r, r.failure))
           out.push({ kind: "delegate-failed", name: nameOf(r), reason: r.failure.reason });
       for (const r of mine) {
-        if (!r.exited || !isUntracked(r) || r.run !== undefined || !r.unnamed || !env.notices.once(noticeKeys.untracked(r)))
+        if (!r.exited || !isUntracked(r) || r.run !== undefined || !r.unnamed || !once(r, r.unnamed))
           continue;
         const parent = r.unnamed.parent ? namedParent(r) : undefined;
         if (r.unnamed.parent && !parent)
@@ -6534,7 +6590,7 @@ ${newer}` : cut(r.held);
         out.push({ kind: "untracked", name: nameOf(r), ...parent ? { parent } : match ? { title: match.title, ...match.ref ? { ref: match.ref } : {} } : {} });
       }
       for (const r of mine)
-        if (r.madeItem && r.run === undefined && env.notices.once(noticeKeys.itemMade(r)))
+        if (r.madeItem && r.run === undefined && once(r, r.madeItem))
           out.push({ kind: "item-made", name: nameOf(r), title: r.madeItem.title, ref: r.ref ?? r.planRef ?? "" });
       return out;
     },
@@ -6603,7 +6659,7 @@ ${newer}` : cut(r.held);
     pendingIds: () => unfinished().filter((r) => !!r.exited).map((r) => r.id),
     owes: () => unfinished().some((r) => r.binding || r.reportedOn),
     saved: () => env.store.records().flatMap(({ text: _text, ...r }) => {
-      const owesLine = !!r.unnamed && !env.notices.toldKey(noticeKeys.untracked(r)) || !!r.failure && !r.ranTool && !env.notices.toldKey(noticeKeys.failure(r, r.failure));
+      const owesLine = !!r.unnamed && !r.unnamed.told || !!r.failure && !r.failure.told && !r.ranTool;
       if (!FINAL.has(r.state))
         return r.binding || r.reportedOn || owesLine ? [r] : [];
       const { report: _report, restore: _restore, error: _error, ...ended } = r;
@@ -8057,9 +8113,9 @@ function createNativeMirror(e) {
     if (!decision)
       return;
     if (!isLeadCall(job)) {
-      const ctx = job.ctx ?? currentCtx(), agent = delegates.agentOf(ctx);
-      if (agent)
-        delegates.noteLeftTicket(agent.id, ticket, task.content, ctx);
+      const record = delegates.recordOf(job.ctx ?? currentCtx());
+      if (record)
+        delegates.noteLeftTicket(record, ticket, task.content);
     }
     await writeTicketStatus(job, ticket, cwd, "completed", decision).catch(afterLanded("status"));
   }
@@ -8195,25 +8251,25 @@ function createNativeMirror(e) {
   const heldTries = new Map;
   async function handoffNotices(ctx, left) {
     if (!main(ctx)) {
-      const own = delegates.agentOf(ctx);
-      return (own?.left ?? []).filter((d) => memory().lead.once(noticeKeys.ticketLeave(own, d.ref))).map((d) => ({ kind: "ticket-leave", ref: d.ref, content: d.content }));
+      return delegates.tellLeft(ctx).map((d) => ({ kind: "ticket-leave", ref: d.ref, content: d.content }));
     }
     if (sid(ctx) !== currentId() || state.plan.local)
       return [];
     const out = [];
     for (const d of delegates.leftTickets()) {
-      const key = noticeKeys.ticketDone(d.agent, d.ref);
-      if (memory().lead.has(key))
+      const key = `${d.agent.id}:${d.ref}`;
+      if (delegates.leadToldLeft(d.agent.id, d.ref))
         continue;
       const held = heldTries.get(key) ?? 0, unchecked = held >= 2;
       if (!unchecked && left() <= 0) {
         heldTries.set(key, held + 1);
         continue;
       }
-      memory().lead.once(key);
-      const closed = unchecked ? false : await bounded(serial(async (job) => (await kata.show(kata.fresh(job), d.ref, state.plan.workspace)).issue.status !== "open"), left()).catch(() => false);
+      delegates.markLeadToldLeft(d.agent.id, d.ref);
+      const bound = currentId(), workspace = state.plan.workspace;
+      const closed = unchecked ? false : await bounded(serial(async (job) => bound !== currentId() || (await kata.show(kata.fresh(job), d.ref, workspace)).issue.status !== "open"), left()).catch(() => false);
       if (closed === undefined) {
-        memory().lead.untell(key);
+        delegates.markLeadToldLeft(d.agent.id, d.ref, false);
         heldTries.set(key, held + 1);
         continue;
       }
@@ -8231,7 +8287,7 @@ function createNativeMirror(e) {
   }
   async function todoResult(ctx, phases, { applies = false, plan: wantsPlan = false, read } = {}) {
     const deadline = now() - applyStalledAt < LIMITS.todoApplyMs ? 0 : now() + LIMITS.todoApplyMs, left = () => Math.max(0, deadline - now());
-    const session = sid(ctx) ?? "", listKey = listDigest(phases), since = lists.mark();
+    const session = sid(ctx) ?? "", listKey = listDigest(phases), since = lists.mark(), boundAtStart = currentId();
     let arrived = wantsPlan && state.scope !== "down" ? lists.wait(session, listKey, since, left()) : undefined;
     const open = nativeItems(phases).some((item) => nativeOpen(item.status));
     if (open)
@@ -8245,6 +8301,11 @@ function createNativeMirror(e) {
       applied = await bounded(mirror(ctx, phases).then(() => serial(async () => true)), left()) === true;
       if (stale)
         arrived = lists.wait(session, listKey, retried, left(), true);
+      if (boundAtStart !== undefined && boundAtStart !== currentId()) {
+        if (arrived)
+          lists.take(session, listKey);
+        return {};
+      }
     }
     const notices = memory().todoNotices.splice(0);
     if ((state.plan.parent || state.plan.tasks.length) && !state.plan.local)
@@ -8273,17 +8334,18 @@ function createNativeMirror(e) {
       }
     }
     if (!open && !memory().autoParentTold && state.plan.auto && state.plan.parent && !state.plan.local) {
-      const parent = state.plan.parent, binding = { sessionId: state.plan.sessionId, auto: state.plan.auto };
-      const closes = await bounded(serial(async (job) => autoParentCloses(namespace, await kata.show(kata.fresh(job), parent, state.plan.workspace), binding)), left());
+      const parent = state.plan.parent, binding = { sessionId: state.plan.sessionId, auto: state.plan.auto }, workspace = state.plan.workspace, bound = currentId(), session = memory();
+      const closes = await bounded(serial(async (job) => bound !== currentId() ? undefined : autoParentCloses(namespace, await kata.show(kata.fresh(job), parent, workspace), binding)), left());
       if (closes) {
-        memory().autoParentTold = true;
+        session.autoParentTold = true;
         notices.push({ kind: "auto-parent", ref: parent, closed: closes === "closed" });
       }
     }
     if (namedParentDue(ctx, open)) {
-      const session = memory();
+      const session = memory(), bound = currentId();
       await bounded(serial(async (job) => {
-        session.todoNotices.push(...await namedParentNotices(job, ctx, session));
+        if (bound === currentId())
+          session.todoNotices.push(...await namedParentNotices(job, ctx, session));
       }), left());
       notices.push(...session.todoNotices.splice(0));
     }
@@ -10100,6 +10162,7 @@ function buildCore(host, given, newSession, signals, ledger, leadCore) {
     wording,
     store: host.delegateStore,
     persist,
+    retryLater: () => settlement.schedule(),
     kata,
     shell,
     serial,
@@ -10115,9 +10178,7 @@ function buildCore(host, given, newSession, signals, ledger, leadCore) {
         if (!lead || lead === currentId)
           tellLead(key, line, undefined, { keep });
       },
-      once: (key) => mem.lead.once(key),
-      toldKey: (key) => mem.lead.has(key),
-      markTold: (key) => mem.lead.told(key)
+      once: (key) => mem.lead.once(key)
     },
     inbox: {
       address: () => box.sessionAddress(),
@@ -12079,7 +12140,7 @@ ${task.content}` : task.ref || task.content;
     const due = namedParentDue(ctx, planOpen(), on);
     if (!due)
       return [];
-    const { parent, ownerDue, closeDue } = due;
+    const { parent, ownerDue, closeDue } = due, bound = currentId;
     let issue;
     try {
       ({ issue } = await kata.show(job, parent, state.plan.workspace, { timeout: LIMITS.parentReadMs }));
@@ -12088,6 +12149,8 @@ ${task.content}` : task.ref || task.content;
       if (!isKataCode(error, "issue_not_found"))
         return [];
     }
+    if (bound !== currentId)
+      return [];
     const notices = [];
     if (issue?.status === "open") {
       if (ownerDue && !issue.owner)
@@ -12306,7 +12369,8 @@ ${planText}` : planText;
     return { text: failed || pending ? notice : text, changed: !failed && !pending && sub !== "" };
   }
   async function observeToolResult(event, ctx) {
-    ledger.progress();
+    if (leadCore)
+      ledger.progress();
     const invocation = shellInvocation(ctx, event);
     if (failedResult(event)) {
       const text = textOf(event.content), exit = event.details?.exitCode;
@@ -12325,13 +12389,18 @@ ${planText}` : planText;
         if (workspace && (QUALIFIED_REF_ONLY.test(ref) || SHORT_ID_ONLY.test(ref))) {
           if (QUALIFIED_REF_ONLY.test(ref) && !isPlanTask(ref))
             labelLead(ref, ctx);
+          const bound = currentId, memory = mem;
           await bounded(serial(async (job) => {
+            if (bound !== currentId)
+              return;
             const closed = (await kata.show(job, ref, workspace)).issue;
             const qualified = closed.qualified_id || ref;
             const resolved = await kata.qualify(job, closed, workspace, ref);
+            if (bound !== currentId)
+              return;
             if (!isPlanTask(resolved))
               labelLead(resolved, ctx);
-            mem.ticketClosed.set(qualified, closed.status !== "open");
+            memory.ticketClosed.set(qualified, closed.status !== "open");
             await tidy(job, qualified, workspace, closed);
           }).catch(debug));
         }
@@ -12363,7 +12432,10 @@ ${planText}` : planText;
       if (!workspace || !found.proven || !names)
         continue;
       const target = ref;
+      const queuedFor = currentId;
       await bounded(serial(async (job) => {
+        if (queuedFor !== currentId)
+          return;
         const planned = inPlan(target);
         const configuredParent = !!configuredRef() && namesPlanParent(state.plan.parent, state.aliases, target);
         if (planned || configuredRef()) {
@@ -12726,9 +12798,9 @@ ${planText}` : planText;
           return { text: "", mark: () => {
             return;
           } };
-        const { delivered, polledAt } = marks;
+        const { delivered, polledAt } = marks, forgets = ledger.forgets(recipient);
         const { sections } = await this.beforePrompt(ctx, { contract: false });
-        marks.delivered = delivered;
+        marks.delivered = forgets === ledger.forgets(recipient) ? delivered : undefined;
         marks.polledAt = polledAt;
         const inbox = sections.inbox;
         if (inbox === undefined || inbox === (marks.delivered ?? ""))

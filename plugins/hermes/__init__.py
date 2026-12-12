@@ -46,6 +46,16 @@ def config_keys():
     return re.findall(r"^  (\w+):\s*$", block, re.M)
 
 
+def profile_settings():
+    """Every key of the profile's `plugins.entries.kata.settings`, the unknown ones too: the sidecar warns of a key it does not read."""
+    try:
+        from hermes_cli.config import load_config
+        entry = load_config()["plugins"]["entries"]["kata"]["settings"]
+        return {key: value for key, value in entry.items() if value is not None}
+    except Exception:
+        return {}
+
+
 def find_node(ctx):
     configured = ctx.get_config("node")
     if configured:
@@ -113,7 +123,7 @@ class Plugin:
                 if not node:
                     self.problem = NODE_MISSING
                     return None
-                options = {key: value for key in config_keys() if (value := self.ctx.get_config(key)) is not None}
+                options = {**profile_settings(), **{key: value for key in config_keys() if (value := self.ctx.get_config(key)) is not None}}
                 data_dir = Path(self.ctx.state.data_dir)
                 data_dir.mkdir(parents=True, exist_ok=True)
                 # Kata's own hooks run in this process's folder: Kata reads their workspace from it.

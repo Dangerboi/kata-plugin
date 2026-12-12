@@ -413,8 +413,10 @@ test("a hand-back by a resumed session whose session-inbox switch is now off doe
 	// The process restarted with the switch off: the resumed session settles the delegate its record kept.
 	const resumed = host({ store, session: first.state.session, options: { kataExecutable: binary, sessionInbox: false } });
 	await resumed.start();
-	await eventually(async () => ((await kata(["show", ref, "--json"])).labels ?? []).some((label: any) => label.label === "needs-review"), true);
-	const slots = Object.keys((await kata(["show", ref, "--json"])).issue.metadata).flatMap(key => slotAddress(key) ?? []);
+	await resumed.idle();
+	const shown = await kata(["show", ref, "--json"]);
+	expect((shown.labels ?? []).some((label: any) => label.label === "needs-review")).toBe(true);
+	const slots = Object.keys(shown.issue.metadata).flatMap(key => slotAddress(key) ?? []);
 	expect(slots).toHaveLength(1);
 	expect(slots).not.toContain(derivedAddress);
 });

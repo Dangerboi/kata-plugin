@@ -772,6 +772,46 @@ test("a turn's inbox section shows a request sent while an earlier inbox read wa
     if (previousUser === undefined) delete process.env.KATA_INBOX_USER; else process.env.KATA_INBOX_USER = previousUser;
   }
 });
+for (const [title, forgotten, kept] of [
+  ["a context reset that lands while the inbox is being read is not undone by the read", undefined, false],
+  ["another recipient's reset that lands while the lead's inbox is being read leaves the lead's delivered mark", "subagent-x", true],
+] as const) test(title, async () => {
+  const note = `forget-note-${++seq}`;
+  const previous = { user: process.env.KATA_INBOX_USER, poll: process.env.KATA_INBOX_POLL_SECONDS };
+  process.env.KATA_INBOX_USER = "actor-a/forget-lead";
+  process.env.KATA_INBOX_POLL_SECONDS = "0";
+  try {
+    let holding = false;
+    const reading = Promise.withResolvers<void>(), released = Promise.withResolvers<void>();
+    const a = app({ before: async (args: string[]) => {
+      if (args[0] !== "inbox" || !holding) return undefined;
+      holding = false;
+      const out = await run(args, cwd);
+      reading.resolve();
+      await released.promise;
+      return out;
+    } });
+    const ref = await issue("Forgotten inbox");
+    const first = await a.core.session.inboxDue(a.ctx);
+    const address = a.calls.find(c => c[0] === "inbox")![2];
+    await kata(["notify", ref, "--to", address, "--message", note, "--json"]);
+    const second = await a.core.session.inboxDue(a.ctx);
+    expect(second.text).toContain(note);
+    second.mark();
+    await kata(["notify", ref, "--to", address, "--clear", "--json"]);
+    holding = true;
+    const third = a.core.session.inboxDue(a.ctx);
+    await reading.promise;
+    a.core.session.forgetTold(forgotten);
+    released.resolve();
+    await third;
+    const delivered = a.core.session.ledger.inbox("lead").delivered;
+    if (kept) expect(delivered).toContain(note); else expect(delivered).toBeUndefined();
+    void first;
+  } finally {
+    for (const [key, value] of [["KATA_INBOX_USER", previous.user], ["KATA_INBOX_POLL_SECONDS", previous.poll]] as const) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  }
+});
 test("/todo ref makes an issue the plan parent on a host that does not mirror its list", async () => {
   const other = app(); const p = await init(other, ["Existing"]);
   const a = app();

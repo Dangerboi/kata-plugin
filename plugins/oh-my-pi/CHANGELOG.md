@@ -20,6 +20,16 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 - The plugin's entry moved to `src/kata.ts`, so a checkout run with `omp -e` names `plugins/oh-my-pi/src/kata.ts`. A marketplace or npm install needs no change: the package manifest points at the new path.
 
+#### Plans
+
+- `/new` or a switch to another session starts the plugin's memory afresh: a one-time `Kata:` line the previous session was given is given again in the new one when it applies. A fork keeps the tickets its source completed.
+- A stop reminder is given again after each prompt of yours, even when the model made no tool call since the last reminder; before, a prompt that left the model idle after a reminder got none.
+
+#### Delegates
+
+- A session saved in the shapes older versions used is no longer converted, so a verdict or a subagent report such a version recorded may be told or posted once more after the update.
+- The `work.attention_msg` a subagent's hand-back leaves on its issue is cut at 400 characters, as the plugin's other attention messages are.
+
 ### Fixed
 
 #### Delegates

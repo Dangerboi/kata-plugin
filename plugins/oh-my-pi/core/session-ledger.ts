@@ -34,6 +34,8 @@ export interface Ledger {
 	inbox(recipient: string): InboxMarks;
 	// A poll or a delivery of the recipient's inbox: now, and the section text when one went out.
 	polled(recipient: string, delivered?: string): void;
+	// How many times `recipient` or the whole ledger was forgotten: a read of its inbox that spans a change of it knows a reset landed meanwhile.
+	forgets(recipient: string): number;
 	readonly reminders: number;
 	readonly progressed: boolean;
 	// A reminder was given: it counts, and no other is given before the session makes progress.
@@ -51,7 +53,8 @@ export interface Ledger {
 }
 
 export function createLedger(now: () => number): Ledger {
-	let reminders = 0, progressed = true, told: Told = {}, inbox: Record<string, InboxMarks> = {};
+	let reminders = 0, progressed = true, forgotAll = 0, told: Told = {}, inbox: Record<string, InboxMarks> = {};
+	const forgot = new Map<string, number>();
 	const heldOf = (recipient: string) => told[recipient] ??= {};
 	return {
 		unsent(recipient, sections, budget) {
@@ -79,7 +82,8 @@ export function createLedger(now: () => number): Ledger {
 		holds: (recipient, name) => told[recipient]?.[name] !== undefined,
 		mark(recipient, name, text) { heldOf(recipient)[name] = digest(text); },
 		forget(recipient) {
-			if (recipient === undefined) { told = {}; for (const marks of Object.values(inbox)) delete marks.delivered; return; }
+			if (recipient === undefined) { forgotAll++; told = {}; for (const marks of Object.values(inbox)) delete marks.delivered; return; }
+			forgot.set(recipient, (forgot.get(recipient) ?? 0) + 1);
 			delete told[recipient];
 			if (inbox[recipient]) delete inbox[recipient].delivered;
 		},
@@ -89,6 +93,7 @@ export function createLedger(now: () => number): Ledger {
 			marks.polledAt = now();
 			if (delivered !== undefined) marks.delivered = delivered;
 		},
+		forgets: recipient => forgotAll + (forgot.get(recipient) ?? 0),
 		get reminders() { return reminders; },
 		get progressed() { return progressed; },
 		reminded() { progressed = false; return ++reminders; },

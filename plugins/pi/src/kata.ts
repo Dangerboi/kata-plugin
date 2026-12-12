@@ -22,7 +22,7 @@ import { PLUGIN_VERSION } from "../core/version";
 import { execKata, nodePlatform, spawnEvents } from "../core/node-host";
 import { recordStore, spawnText } from "../core/delegates";
 import { describe, type StoredDelegate } from "../core/delegate-record";
-import { isSessionAddress, lastText, textOf } from "../core/model";
+import { delegateKeys, isSessionAddress, lastText, textOf } from "../core/model";
 import { isRecord } from "../core/status";
 import { provenSegments, quote } from "../core/shell-lex";
 import { completions, kataCommand, MAIN_ONLY } from "../core/session-status";
@@ -183,7 +183,7 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 		allowUI: ctx => ctx.hasUI === true,
 		isMain: () => role.kind !== "child",
 		delegateStore: store,
-	}, { settings, pluginVersion: PLUGIN_VERSION, wording: PI_WORDING,
+	}, { settings, pluginVersion: PLUGIN_VERSION, wording: PI_WORDING, delegateHost: { alsoHeldBy: [delegateKeys("omp").subagent] },
 		sessionInbox: () => role.kind === "main" && !shared });
 
 	const piChild = createPiChild({ namespace: NAMESPACE, core, sessionName: () => pi.getSessionName(), chosenTeammate: () => instanceEnv.get("KATA_TEAMMATE"), debug });

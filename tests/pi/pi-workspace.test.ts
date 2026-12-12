@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test";
 import { mkdirSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { eventually } from "../support/kata-fixture";
 import { piFixture } from "./pi-fixture";
 
 // A plan made in the Kata project of another repo's folder (`todo init` with `workspace`), and the lead's line when its work is in such a folder.
 // The rules are tested in tests/core/workspace-plans.test.ts; these tests drive them through pi's todo tool and its tool_call events.
-const { scratch, kata, show, unique, host } = piFixture();
+const { scratch, cwd, kata, show, unique, host, issue } = piFixture();
 const start = async (options: { before?: (args: string[], opts: any) => unknown } = {}) => {
   const app = await host(options);
   await app.event("session_start", { reason: "startup" });
@@ -58,3 +59,36 @@ test("a shell call that names another project's folder tells the lead, also once
   await app.event("tool_call", { toolName: "bash", input: { command: "ls", cwd: folder } });
   expect(textOf(await app.call({ op: "view" }))).toContain(`Kata: this work is in ${project} (${folder}); the plan is in pitest.`);
 });
+
+// pi's own /todo command: `ref` and `workspace` answer the person through notify and change nothing the model is sent.
+const said = (app: { notices: any[][] }) => String(app.notices.at(-1)?.[0] ?? "");
+
+test("/todo ref with a short id makes that issue the plan's parent", async () => {
+  const short = await issue("Short ref parent");
+  const app = await start();
+  await app.command(`ref ${short}`);
+  expect(said(app)).toBe(`pitest#${short} is now this plan's parent.`);
+  expect(app.messages).toEqual([]);
+  await app.call({ op: "init", items: ["Under the pinned parent"] });
+  expect((await children(`pitest#${short}`)).map((c: any) => c.title)).toEqual(["Under the pinned parent"]);
+});
+
+for (const [name, base, folderFor] of [
+  ["a relative folder", () => scratch, (abs: string) => path.relative(cwd, abs)],
+  ["a ~ folder", () => os.homedir(), (abs: string) => `~/${path.relative(os.homedir(), abs)}`],
+] as const) {
+  test(`/todo workspace with ${name} plans in that folder's project`, async () => {
+    // The test process's home is the run's throwaway one: a folder is never made in the machine's own home.
+    expect(path.resolve(base()).startsWith(process.env.KATA_TEST_ROOT!)).toBe(true);
+    const folder = path.join(base(), `ws-${unique()}`), project = `piws${unique()}`;
+    mkdirSync(folder, { recursive: true });
+    await kata(["init", "--project", project, "--json"], folder);
+    const app = await start();
+    await app.command(`workspace ${folderFor(folder)}`);
+    expect(said(app)).toContain(`is now this plan's parent, in ${project}`);
+    const parent = said(app).split(" ")[0];
+    expect(parent.startsWith(`${project}#`)).toBe(true);
+    await app.call({ op: "init", items: ["Work there"] });
+    expect((await children(parent)).map((c: any) => c.title)).toEqual(["Work there"]);
+  });
+}
