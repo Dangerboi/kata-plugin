@@ -15,14 +15,11 @@
   },
   "include": [
     "core/**/*.ts",
-    "plugins/oh-my-pi/*.ts",
-    "plugins/pi/*.ts",
-    "plugins/opencode/*.ts",
-    "plugins/codex/**/*.ts",
-    "plugins/dsh/*.ts",
-    "plugins/antigravity/*.ts",
-    "plugins/hermes/sidecar/**/*.ts",
+    "plugins/*/src/**/*.ts",
+    "plugins/*/core/**/*.ts",
+    "plugins/*/types/**/*.ts",
     "scripts/*.ts",
     "evals/**/*.ts"
-  ]
+  ],
+  "exclude": ["plugins/claude-code"]
 }

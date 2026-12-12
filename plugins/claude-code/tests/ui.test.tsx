@@ -1,12 +1,12 @@
 import type { On } from "claude-code";
 import { expect, mock, test } from "claude-code/testing";
-import { PLUGIN } from "../hooks/plan";
+import { PLUGIN } from "../src/plan";
 
-// The band and the todo card draw from `$.state`, which the lead's plan fills (hooks/plan.ts); these tests fill it directly.
-// Kata and the lead's runtime are covered by tests/claude-ui.test.ts.
+// The band and the todo card draw from `$.state`, which the lead's plan fills (src/plan.ts); these tests fill it directly.
+// Kata and the lead's runtime are covered by tests/claude-code/claude-ui.test.ts.
 
 // The test's `$` has no `state` noun; its stubs answer the plugin's reads. `held` is what the plugin's `$.state.get` finds, by
-// key and, for a card, `cards#<id>` (the keying of tests/claude-ui.test.ts, whose todo calls write what is read here).
+// key and, for a card, `cards#<id>` (the keying of tests/claude-code/claude-ui.test.ts, whose todo calls write what is read here).
 const held = new Map<string, unknown>();
 const standing = (on: On, entries: [string, unknown][]) => {
 	held.clear();
@@ -170,7 +170,7 @@ test("a Kata that never answers holds the first fill for the core's wait at most
 	expect((await pending).suggestions).toEqual([]);
 });
 
-// The card holds no address (the daemon's changes between runs): the lead's live plan supplies it (tests/claude-ui.test.ts), so a card drawn with no live plan, an old one with a saved address included, shows plain refs.
+// The card holds no address (the daemon's changes between runs): the lead's live plan supplies it (tests/claude-code/claude-ui.test.ts), so a card drawn with no live plan, an old one with a saved address included, shows plain refs.
 for (const surface of SURFACES) {
 	test(`the todo card draws plain refs, and links none from a saved address, on ${surface}`, async ($, on) => {
 		const view = copy(VIEW);

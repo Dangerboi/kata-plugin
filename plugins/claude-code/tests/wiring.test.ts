@@ -1,7 +1,7 @@
 import { expect, mock, test } from "claude-code/testing";
 
 // Wiring only: the engine's own host loads the module and answers `$` with stubs. Kata itself runs in the repository's
-// tests/claude-*.test.ts (a real Kata needs a process, which this sandbox lacks).
+// tests/claude-code/claude-*.test.ts (a real Kata needs a process, which this sandbox lacks).
 
 // The kit's `$` has no tool.list, so a second plugin asks for it.
 const lister = {
@@ -22,7 +22,7 @@ test("tool.list swaps the task tools for todo", { plugins: [lister] }, async ($,
 });
 
 // Live inbox: the kit stubs the stream child and answers Kata's reads, so only the wiring is under test (the real stream
-// is tests/claude-inbox.test.ts). `lead/worker` is the session's address and `lead` its actor, from git's user name.
+// is tests/claude-code/claude-inbox.test.ts). `lead/worker` is the session's address and `lead` its actor, from git's user name.
 const KEY = "notify." + btoa("lead/worker").replace(/=+$/, "");
 const slotLine = (id: number, to: object) =>
 	JSON.stringify({

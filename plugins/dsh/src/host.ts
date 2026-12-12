@@ -1,0 +1,149 @@
+import { randomUUID } from "node:crypto";
+import { closeEnv, type ExecResult } from "../core/platform";
+import { nodePlatform } from "../core/node-host";
+import type { SavedEntry } from "../core/host-types";
+import { FINISHED_VERSION, isFinishedEntry, savedSnapshot, snapshotEntry } from "../core/kata-core";
+import { NAMESPACE, type Settings } from "./settings";
+
+import type { UserMessage } from "@deepseek-ai/dsh-llm";
+import type { Domain, DomainFacility, DomainTableSpec } from "@deepseek-ai/dsh-storage-domain";
+import type { SubprocessRuntime, SubprocessOutputReader } from "@deepseek-ai/dsh-subprocess";
+
+// The dsh services the adapter uses are typed by dsh's own packages (type-only imports, exact-pinned in the root package.json:
+// the built plugin imports nothing from @deepseek-ai). Only this file and kata.ts touch the host.
+export type Subprocess = Pick<SubprocessRuntime, "spawn">;
+
+export type KataExec = (file: string, args: string[], options: { cwd: string; timeout: number; env?: Record<string, string>; input?: string }) => Promise<ExecResult>;
+
+// dsh's spawn requires both. The output cap bounds the memory a runaway Kata process can fill in the plugin; a whole plan
+// or event page stays far under it. The grace is how long a Kata process that ignores the timeout's abort holds the call before it is killed.
+const OUTPUT_BYTES = 64 * 1024 * 1024;
+const GRACE_MS = 1000;
+
+// dsh starts every child from the parent environment without credential-shaped names (KEY, PASSWORD, SECRET, TOKEN), so
+// KATA_AUTH_TOKEN would never reach Kata. Every KATA_ variable the user set is the user's Kata configuration: it is passed on.
+const kataVariables = (): Record<string, string> =>
+	Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[0].startsWith("KATA_") && entry[1] !== undefined));
+
+// Runs ordinary Kata calls through dsh's subprocess service, which starts them with dsh's scrubbed environment and contains the
+// process. The sandbox dsh puts around the model's own shell does not apply to these calls. Attention and live inbox use separate spawns in lead.ts. A non-zero exit is a
+// result; a timeout reports `killed`. A spawn failure rejects, as a missing executable does for the other hosts.
+// dsh has no transcript reader in Kata, so a close records none: the pair the process may have inherited from another harness is switched off.
+// `stop` ends every call still running when it aborts (the plugin's teardown): a call dsh does not wait for must not leave its
+// process behind the host. Such a call reports `killed`.
+export function createKataExec(subprocess: Subprocess, settings: Settings, stop?: AbortSignal): KataExec {
+	return async (file, args, { cwd, timeout, env, input }) => {
+		const signal = stop ? AbortSignal.any([AbortSignal.timeout(timeout), stop]) : AbortSignal.timeout(timeout);
+		const handle = subprocess.spawn({
+			argv: [file, ...args], cwd, graceMs: GRACE_MS, signal,
+			env: { ...kataVariables(), ...settings.kataEnv, ...closeEnv(nodePlatform.env, args, NAMESPACE, undefined), ...env },
+			stdio: { stdin: input === undefined ? "ignore" : { data: input }, stdout: { maxBytes: OUTPUT_BYTES }, stderr: { maxBytes: OUTPUT_BYTES } },
+		});
+		const outcome = await handle.done;
+		const text = (reader?: SubprocessOutputReader) => reader?.readFrom(0).text ?? "";
+		return { code: outcome.exitCode ?? 1, stdout: text(handle.collected.stdout), stderr: text(handle.collected.stderr), killed: signal.aborted || outcome.signal !== null };
+	};
+}
+
+// What the adapter saves per lead session: the core's entries, the folder they belong to, the contents of the last list Kata
+// accepted from each session that plans (the lead, a delegate under its issue), and whether the session ended with work left.
+export type SavedLead = { directory: string; entries: SavedEntry[]; accepted: Record<string, string[]>; ended?: true; /** The session's end started and has not finished: a start that finds it finishes the end (the automatic parent's close is no pending work of its own). */ ending?: true; /** When the startup sweep last tried to end this record: the sweep takes the longest-untried first. */ swept?: number };
+
+const isSaved = (value: unknown): value is SavedLead => {
+	const saved = value as Partial<SavedLead> | null;
+	return !!saved && typeof saved === "object" && typeof saved.directory === "string" && Array.isArray(saved.entries)
+		&& saved.entries.every(entry => !!entry && typeof entry === "object" && (entry as SavedEntry).type === "custom" && typeof (entry as SavedEntry).customType === "string"
+			&& (!isFinishedEntry(NAMESPACE, entry.customType) || (entry.data as { version?: unknown } | undefined)?.version === FINISHED_VERSION)
+			&& (entry.customType !== snapshotEntry(NAMESPACE) || savedSnapshot([entry], NAMESPACE) !== undefined))
+		&& !!saved.accepted && typeof saved.accepted === "object" && Object.values(saved.accepted).every(list => Array.isArray(list) && list.every(item => typeof item === "string"));
+};
+// The domain dsh validates every stored record against at open (`defineDomain`'s shape: dsh reads only a table schema's `parse`).
+// Version 1 is the first that stored anything. `parse` never throws: dsh parses every stored record when the domain opens, and a
+// record dsh reads but whose shape this version cannot parse (an older or newer shape of the plugin's own) must not stop the plugin.
+// It comes back as stored, stays in storage for a later version, and `openLeadStore` skips it. A record that is not valid JSON, or
+// whose version stamp is outside the domain's accepted versions, never reaches `parse`: dsh's JSON backend reads it as absent, so the
+// plugin cannot see it. A later version of the domain must therefore list the versions it still reads in `compatibleVersions`,
+// or the older records are read as absent and overwritten; migrating in `parse` stays non-throwing. A session whose record could not be read saves in `<id>-fresh`: a later version keeps reading that key as the session's own state, whether or not it can read the original.
+export const DOMAIN = {
+	name: "kata_dsh",
+	version: 1,
+	// One file per session. The default layout rewrites one file for the whole table, so two dsh processes that share a home
+	// (a TUI and a headless run, two terminals) would each save over the other's sessions.
+	layout: "per-record",
+	tables: {
+		leads: { valueSchema: { parse: (value: unknown): unknown => value } as unknown as DomainTableSpec<string, unknown>["valueSchema"] },
+	},
+} as const;
+
+export interface LeadStore {
+	// The saved session, when its record can be read.
+	get(leadID: string): SavedLead | undefined;
+	// A record this version cannot read stays in storage for a later version that can: it is never overwritten or deleted. What that
+	// session saves goes in a record of its own beside it (see `slot`).
+	put(leadID: string, saved: SavedLead): Promise<void>;
+	delete(leadID: string): Promise<unknown>;
+	// Whether a record exists under the id and cannot be read.
+	unreadable(leadID: string): boolean;
+	// The ids of the saved sessions the plugin can read.
+	leads(): string[];
+	// How many stored records could not be read.
+	unreadableCount(): number;
+	close(): Promise<void>;
+}
+
+export async function openLeadStore(storage: Pick<DomainFacility, "open">): Promise<LeadStore> {
+	const domain: Domain<typeof DOMAIN> = await storage.open(DOMAIN);
+	const table = domain.table("leads") as { get(key: string): unknown; put(key: string, value: unknown): Promise<void>; delete(key: string): Promise<boolean>; keys(): Iterable<string> };
+	const readable = (leadID: string): SavedLead | undefined => { const value = table.get(leadID); return isSaved(value) ? value : undefined; };
+	const unreadable = (leadID: string) => table.get(leadID) !== undefined && !readable(leadID);
+	// A record beside another is named for it, and belongs to it whether or not a later version can read the original: the session's
+	// state is the one beside it. Its key is `<id>-fresh`.
+	const hasBeside = (leadID: string) => table.get(`${leadID}${BESIDE}`) !== undefined;
+	const isBeside = (key: string) => key.endsWith(BESIDE) && key.length > BESIDE.length;
+	const slot = (leadID: string) => hasBeside(leadID) || unreadable(leadID) ? `${leadID}${BESIDE}` : leadID;
+	// A record under the key exists and this version cannot read it: it is left as it is.
+	const closedKey = (key: string) => table.get(key) !== undefined && !readable(key);
+	return {
+		get: leadID => readable(slot(leadID)),
+		put: (leadID, saved) => closedKey(slot(leadID)) ? Promise.resolve() : table.put(slot(leadID), saved),
+		delete: async leadID => {
+			const had = hasBeside(leadID), key = slot(leadID);
+			if (table.get(key) !== undefined && !closedKey(key)) await table.delete(key);
+			// The original, once a later version reads it, is the stale state the record beside it replaced; one still unreadable is never deleted.
+			if (had && !closedKey(key) && !unreadable(leadID) && table.get(leadID) !== undefined) await table.delete(leadID);
+		},
+		unreadable,
+		leads: () => {
+			const keys = [...table.keys()];
+			return keys.flatMap(key => isBeside(key) ? (readable(key) ? [key.slice(0, -BESIDE.length)] : [])
+				: keys.includes(`${key}${BESIDE}`) || !readable(key) ? [] : [key]);
+		},
+		// A session whose original record cannot be read but whose record beside it can still resumes: it is not counted.
+		unreadableCount: () => new Set([...table.keys()].filter(key => closedKey(key) && (isBeside(key) || !readable(`${key}${BESIDE}`))).map(key => isBeside(key) ? key.slice(0, -BESIDE.length) : key)).size,
+		close: () => domain.close(),
+	};
+}
+const BESIDE = "-fresh";
+
+// A message the plugin adds to a step (`agent/pre-step`) or a result (`additionalContexts`): a dsh `UserMessage`, with the id
+// dsh's own `createUserMessage` would give it and a source kind of its own, which the plugin declares in dsh-llm's `MessageSourceMap`.
+declare module "@deepseek-ai/dsh-llm" {
+	interface MessageSourceMap {
+		kata: { kind: "kata"; form: "notice"; summary: string };
+	}
+}
+export type KataMessage = UserMessage & { source: { kind: "kata" } };
+export const kataMessage = (text: string, summary: string): KataMessage =>
+	({ id: randomUUID() as UserMessage["id"], role: "user", content: [{ type: "text", text }], source: { kind: "kata", form: "notice", summary: summary.slice(0, 120) } });
+
+// The text of a dsh content-block list (an assistant message, a tool result).
+export const blocksText = (blocks: unknown): string =>
+	(Array.isArray(blocks) ? blocks : []).filter((block: any) => block?.type === "text" && typeof block.text === "string").map((block: any) => block.text as string).join("\n");
+
+// How a `bash` result ended. A command that ran and failed is a success of the tool (`isError: false`) with its code in
+// `value.exitCode`; a timeout or an abort says so in `value`. A result without an exit code proved nothing, so it counts as failed.
+export function shellOutcome(result: { isError: boolean; value?: any }): { failed: boolean; exitCode: number | null } {
+	const value = result.value ?? {};
+	const exitCode = typeof value.exitCode === "number" ? value.exitCode : null;
+	return { failed: result.isError || exitCode !== 0 || value.timedOut === true || value.aborted === true, exitCode };
+}

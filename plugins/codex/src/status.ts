@@ -1,0 +1,88 @@
+import { spawnSync } from "node:child_process";
+import { readdir, readFile, stat } from "node:fs/promises";
+import path from "node:path";
+import { hookText, readAgentHooks, type AgentHook } from "../core/agent-hook";
+import { MINIMUM_VERSION, meetsMinimum } from "../core/kata-cli";
+import { PLUGIN_VERSION } from "./version";
+import { codexHome, updatePlanEnabled } from "./codex-config";
+import { dataRoot, lastHook, sessionFileCount } from "./codex-runtime";
+
+const read = async (args: string[]) => {
+  const result = spawnSync(process.env.KATA_CODEX_EXECUTABLE || "kata", args, { cwd: process.cwd(), encoding: "utf8", timeout: 5_000, env: process.env });
+  if (result.status !== 0) throw new Error(result.stderr || `kata exited with status ${result.status}`);
+  return result.stdout || "";
+};
+
+const BUN_MINIMUM = [1, 4];
+const bunOk = (version: string) => { const [major = 0, minor = 0] = version.split(".").map(Number); return major > BUN_MINIMUM[0]! || (major === BUN_MINIMUM[0] && minor >= BUN_MINIMUM[1]!); };
+const age = (ms: number) => ms < 90_000 ? `${Math.max(0, Math.round(ms / 1000))} s` : ms < 90 * 60_000 ? `${Math.round(ms / 60_000)} min` : ms < 36 * 3600_000 ? `${Math.round(ms / 3600_000)} h` : `${Math.round(ms / 86400_000)} days`;
+const row = (name: string, value: string) => `${name.padEnd(15)} ${value}`;
+
+// Where Codex keeps this plugin's data: `$CODEX_HOME/plugins/data/kata-codex-<marketplace>`. The newest such folder wins.
+async function installedData(): Promise<string | undefined> {
+  const base = path.join(codexHome(), "plugins", "data");
+  try {
+    const found = await Promise.all((await readdir(base)).filter(name => name.startsWith("kata-codex-")).map(async name => ({ dir: path.join(base, name), at: (await stat(path.join(base, name))).mtimeMs })));
+    return found.sort((a, b) => b.at - a.at)[0]?.dir;
+  } catch { return undefined; }
+}
+
+// The plugin's data folder when run by hand: `--data <dir>`, else `PLUGIN_DATA`, else the folder Codex made for it, else the hook's own default.
+export async function resolveDataRoot(args: string[]): Promise<string> {
+  const flag = args.indexOf("--data");
+  const chosen = flag >= 0 && args[flag + 1] ? path.resolve(args[flag + 1]!) : undefined;
+  if (chosen) process.env.PLUGIN_DATA = chosen;
+  else if (!process.env.PLUGIN_DATA) { const installed = await installedData(); if (installed) process.env.PLUGIN_DATA = installed; }
+  return dataRoot();
+}
+
+// The newest saved session of this folder: its undelivered warnings, and whether its plan is local and waits to replay into Kata.
+async function sessionRows(root: string): Promise<string[]> {
+  const folder = path.join(root, "session");
+  try {
+    const files = await Promise.all((await readdir(folder)).filter(name => name.endsWith(".json")).map(async name => ({ file: path.join(folder, name), at: (await stat(path.join(folder, name))).mtimeMs })));
+    for (const { file } of files.sort((a, b) => b.at - a.at)) {
+      const state = JSON.parse(await readFile(file, "utf8"));
+      const plan = (state.entries ?? []).find((entry: any) => entry?.customType === "io.kata.codex.state")?.data?.plan;
+      if (!plan || path.resolve(String(plan.workspace ?? "")) !== path.resolve(process.cwd())) continue;
+      const waiting = (state.warnings ?? []).filter((item: any) => !item.delivered).map((item: any) => String(item.message));
+      return [row("warnings", waiting.length ? `${waiting.length} undelivered: ${waiting.join(" | ")}` : "none"), ...(plan.local ? [row("local plan", "waiting to replay into Kata")] : [])];
+    }
+  } catch { /* no session saved for this folder */ }
+  return [];
+}
+
+async function kataRow(): Promise<string> {
+  try {
+    const version = JSON.parse(await read(["version", "--json"]))?.version;
+    if (typeof version !== "string") return row("kata", "unknown — kata version names no release");
+    const meets = meetsMinimum(version);
+    return row("kata", meets === false ? `${version} — Kata ${MINIMUM_VERSION} or later is required: upgrade Kata` : meets === undefined ? `${version} — not a release: install a versioned Kata` : version);
+  } catch (error) { return row("kata", `unknown — ${(error instanceof Error ? error.message : String(error)).trim().split("\n")[0]}`); }
+}
+
+const hookRow = (name: string, hook: AgentHook | undefined) => row(name, hook ? hookText(hook, "codex") : "unknown");
+
+export async function status(args: string[] = []): Promise<string> {
+  const root = await resolveDataRoot(args);
+  const hooks = await readAgentHooks(read, "codex");
+  const plan = await updatePlanEnabled(process.env, process.cwd());
+  const bun = process.versions.bun;
+  const last = await lastHook(root);
+  return [
+    `kata-codex ${PLUGIN_VERSION}`,
+    row("bun", bun ? (bunOk(bun) ? bun : `${bun} — Bun 1.4 or later is required: install it from https://bun.sh`) : "not running under Bun — run this with Bun 1.4 or later"),
+    await kataRow(),
+    hookRow("contract hook", hooks.contract),
+    hookRow("attention hook", hooks.attention),
+    row("update_plan", plan.enabled === "yes" ? `yes (${plan.file})` : plan.enabled === "no" ? `no — set [tools.update_plan] enabled = true in ${plan.file} and restart Codex` : `unknown — ${plan.file} can't be read, or a profile or -c may set it`),
+    row("state", `${root} (${await sessionFileCount(root)} session files)`),
+    ...await sessionRows(root),
+    row("last hook", last ? `${last.event} ${age(Date.now() - last.at)} ago` : "hooks never ran — trust them in /hooks and check that bun is on PATH"),
+  ].join("\n");
+}
+
+if (import.meta.main) {
+  try { process.stdout.write(`${await status(process.argv.slice(2))}\n`); }
+  catch (error) { process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`); process.exitCode = 1; }
+}

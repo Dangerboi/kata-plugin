@@ -79,7 +79,7 @@ Optional: record the agent session on each close, with a link to it in AgentsVie
 To try it without installing:
 
 ```sh
-omp --no-extensions -e /path/to/kata-plugin/plugins/oh-my-pi/kata.ts
+omp --no-extensions -e /path/to/kata-plugin/plugins/oh-my-pi/src/kata.ts
 ```
 
 To check another omp release, run `bun run smoke:omp` from a checkout (see [development](../development.md#smoke-test-against-a-real-omp)).
@@ -96,7 +96,7 @@ pi install /path/to/kata-plugin/plugins/pi
 
 The root manifest supports `pi install git:github.com/Dangerboi/kata-plugin`. Pi still cannot select a repository subdirectory through a Git URL; appending `/plugins/pi` changes the clone URL. Use the root shim or a local plugin directory.
 
-To run a checkout for one session: `pi -ne -e /path/to/kata-plugin/plugins/pi` (`-ne` is `--no-extensions`). Without `-ne`, pi also loads an installed copy of the plugin, and the run stops with `Tool "todo" conflicts with …`. `-ne` leaves out every discovered extension and package for that run, so nothing needs uninstalling; the `-e` path still loads. It leaves out Kata's native adapter too; add `-e ~/.pi/agent/extensions/kata.js` when the run needs it. Keep each plugin directory intact: every `.ts` file next to its `kata.ts` is a required core module. Do not overwrite the native adapter at the user extension path `kata agent-hook install pi` writes (`~/.pi/agent/extensions/kata.js`).
+To run a checkout for one session: `pi -ne -e /path/to/kata-plugin/plugins/pi` (`-ne` is `--no-extensions`). Without `-ne`, pi also loads an installed copy of the plugin, and the run stops with `Tool "todo" conflicts with …`. `-ne` leaves out every discovered extension and package for that run, so nothing needs uninstalling; the `-e` path still loads. It leaves out Kata's native adapter too; add `-e ~/.pi/agent/extensions/kata.js` when the run needs it. Keep each plugin directory intact: every `.ts` file in its `src` and `core` folders is a required module. Do not overwrite the native adapter at the user extension path `kata agent-hook install pi` writes (`~/.pi/agent/extensions/kata.js`).
 
 The omp marketplace identifies the plugin as `kata@kata-plugin`. The same catalog lists `kata-pi` (source `plugins/pi`) so tools that read the catalog, such as Skillshare, can install the pi build from the Git URL; it is for pi, and under omp its entry exits without loading. On npm the pi build is `@dangerboi/kata-pi` and the omp build is `@dangerboi/kata-omp`. omp packages lists the pi build too, as untested on omp; installed into omp it registers nothing, so install `@dangerboi/kata-omp` there. The root pi shim does not make the OMP package a pi extension.
 
@@ -120,7 +120,7 @@ To load a checkout instead of the npm package, point `package` (or a plain strin
 { "plugins": ["/path/to/kata-plugin/plugins/opencode"] }
 ```
 
-The directory's `package.json` `exports` resolves the plugin, so no wrapper file is needed. OpenCode refuses a bare file path such as `plugins/opencode/kata.ts`. Keep `plugins/opencode` intact: every `.ts` file next to its `kata.ts` is a required module.
+The directory's `package.json` `exports` resolves the plugin, so no wrapper file is needed. OpenCode refuses a bare file path such as `plugins/opencode/src/kata.ts`. Keep `plugins/opencode` intact: every `.ts` file in its `src` and `core` folders is a required module.
 
 Plugin options (all optional) go in the `options` object: `executable`, `ref`, `defaultProject`, `author`, `teammate`, `refGuard`, `debugFile`. Each falls back to a variable in the server's environment (see the [reference](../reference/opencode.md#settings)):
 

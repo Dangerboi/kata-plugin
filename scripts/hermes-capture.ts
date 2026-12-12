@@ -1,6 +1,6 @@
 // Captures what Hermes passes its plugin hooks, for the Kata plugin's tests: `bun scripts/hermes-capture.ts [scenario...]`.
 // Each scenario runs the pinned Hermes (scripts/hermes-lib.ts) once, on a fresh HERMES_HOME with the recording plugin in
-// scripts/hermes-capture enabled, against the scripted provider, and writes tests/fixtures/hermes/<version>/<scenario>.jsonl.
+// scripts/hermes-capture enabled, against the scripted provider, and writes tests/hermes/fixtures/<version>/<scenario>.jsonl.
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { HERMES_VERSION, hermesHome, installHermes, runHermes } from "./hermes-lib";
@@ -8,7 +8,7 @@ import { lastLines, scratchRoot, teardown } from "./smoke-lib";
 import { startProvider, type Turn } from "./smoke-opencode-provider";
 
 const root = path.resolve(import.meta.dirname, "..");
-const OUT = path.join(root, "tests/fixtures/hermes", HERMES_VERSION);
+const OUT = path.join(root, "tests/hermes/fixtures", HERMES_VERSION);
 
 const todo = (todos: unknown[], merge?: boolean) => ({ tool: "todo_list", args: merge === undefined ? { todos } : { todos, merge } });
 const ok = (text: string): Turn => [text];

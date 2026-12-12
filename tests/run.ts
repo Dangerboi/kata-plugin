@@ -1,8 +1,8 @@
 import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { assertIsolated, assertUnchanged, ROOT_MARKER, ROOT_PREFIX, snapshot } from "./isolation";
-import { selectAffected } from "./affected";
+import { assertIsolated, assertUnchanged, ROOT_MARKER, ROOT_PREFIX, snapshot } from "./support/isolation";
+import { selectAffected } from "./support/affected";
 import { SCRUBBED_ENV } from "../scripts/scrubbed-env";
 
 // The adapter suites load the vendored copies in plugins/*, not core/: refuse to test a stale copy.
@@ -159,11 +159,15 @@ async function runOne(command: string[]): Promise<number> {
 
 // Every file that takes over about 15 s on CI, slowest first (CI times with 4 workers per job), so the pool's last jobs
 // are short; the rest follow alphabetically. A slow file left out lands at the end and stretches the run by its own length.
-const SLOW_FIRST = ["claude-todo", "dsh", "delegates-settle", "claude-delegates", "v2-guard-mirror", "delegates-untracked", "pi-children", "v2-tickets", "reliability",
-  "opencode-delegates", "v2-sessions", "delegates-claims", "delegates-assignment", "delegates-resume", "omp-todo-plan", "delegates-verdicts", "opencode",
-  "v2-mirror-sessions", "v2-turn-end", "v2-delegate-binding", "pi-host", "shell", "omp-attention", "opencode-shell", "v2-phase-links", "omp-mcp",
-  "v2-forks-projects", "pi-docbank", "agentsview-labels", "pi-sessions", "pi-tickets", "claude-ui", "v2-claims", "omp-plan-lines", "pi-lookalikes",
-  "pi-live-inbox", "pi-session-owner", "verdict-head", "session-owner", "v2-hosted"].map(name => `./tests/${name}.test.ts`);
+const SLOW_FIRST = [
+  "claude-code/claude-todo", "dsh/dsh", "core/delegates-settle", "claude-code/claude-delegates", "oh-my-pi/v2-guard-mirror",
+  "core/delegates-untracked", "pi/pi-children", "oh-my-pi/v2-tickets", "core/reliability", "opencode/opencode-delegates", "oh-my-pi/v2-sessions",
+  "core/delegates-claims", "core/delegates-assignment", "core/delegates-resume", "oh-my-pi/omp-todo-plan", "core/delegates-verdicts",
+  "opencode/opencode", "oh-my-pi/v2-mirror-sessions", "oh-my-pi/v2-turn-end", "oh-my-pi/v2-delegate-binding", "pi/pi-host", "core/shell",
+  "oh-my-pi/omp-attention", "opencode/opencode-shell", "oh-my-pi/v2-phase-links", "oh-my-pi/omp-mcp", "oh-my-pi/v2-forks-projects", "pi/pi-docbank",
+  "core/agentsview-labels", "pi/pi-sessions", "pi/pi-tickets", "claude-code/claude-ui", "oh-my-pi/v2-claims", "oh-my-pi/omp-plan-lines",
+  "pi/pi-lookalikes", "pi/pi-live-inbox", "pi/pi-session-owner", "core/verdict-head", "oh-my-pi/session-owner", "oh-my-pi/v2-hosted"
+].map(name => `./tests/${name}.test.ts`);
 const slowFirst = (files: string[]) => [...SLOW_FIRST.filter(file => files.includes(file)), ...files.filter(file => !SLOW_FIRST.includes(file))];
 
 // KATA_TEST_SHARD=<i>/<n> keeps slice i of n of every test file. Files are dealt in pool order, reversing direction each
@@ -208,15 +212,16 @@ try {
   const args = process.argv.slice(2);
   // Sorted: readdir order follows the filesystem, so two CI machines could list the files differently and their shards
   // would then miss or repeat files.
-  const allTests = readdirSync("tests").filter(file => file.endsWith(".test.ts")).sort().map(file => "./tests/" + file);
+  // Test files live in one folder per subject (tests/<host>, tests/core, tests/tooling); the helpers in tests/support and the recorded fixtures are no test sources.
+  const allTests = (readdirSync("tests", { recursive: true }) as string[]).map(file => file.split(path.sep).join("/")).filter(file => file.endsWith(".test.ts") && !/(^|\/)(support|fixtures)\//.test(file)).sort().map(file => "./tests/" + file);
   // A slow file that was renamed would otherwise drop out of the order silently and change which CI job runs which file.
   const gone = SLOW_FIRST.filter(file => !allTests.includes(file));
   if (gone.length) throw new Error(`SLOW_FIRST in tests/run.ts names test files that do not exist: ${gone.join(", ")}.`);
   // KATA_TEST_AFFECTED_SINCE=<ref> makes `all` run only the test files a change since the merge base with <ref> can
-  // affect (see tests/affected.ts); revision conformance runs only when its own inputs are affected. Whenever the
+  // affect (see tests/support/affected.ts); revision conformance runs only when its own inputs are affected. Whenever the
   // selection cannot be trusted, everything runs.
   const since = args[0] === "all" ? process.env.KATA_TEST_AFFECTED_SINCE || undefined : undefined;
-  const revisionsFile = "./tests/revision-conformance.ts";
+  const revisionsFile = "./tests/support/revision-conformance.ts";
   let testPool = allTests;
   let revisionsSelected = true;
   if (since) {
@@ -243,7 +248,7 @@ try {
   // `changed [ref]` keeps only the test files whose imports reach a file git sees as changed
   // (staged, unstaged, untracked, or since ref). It misses files read from disk and a changed Kata binary.
   const changed = args[0] === "changed" ? [args[1] ? `--changed=${args[1]}` : "--changed"] : [];
-  const revisions = [process.execPath, "tests/revision-conformance.ts"];
+  const revisions = [process.execPath, "tests/support/revision-conformance.ts"];
   const everything = !args.length || args[0] === "all";
   // Two or more test files named with nothing else (compat-min's selection, say) run in the pool too; a name list with
   // `bun test` flags such as `-t` keeps one `bun test` for all of them, so the flags apply as written.

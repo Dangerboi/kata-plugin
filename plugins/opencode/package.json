@@ -17,13 +17,14 @@
     "opencode-plugin",
     "kata"
   ],
-  "main": "./kata.ts",
+  "main": "./src/kata.ts",
   "exports": {
-    ".": "./kata.ts",
-    "./tui": "./tui.ts"
+    ".": "./src/kata.ts",
+    "./tui": "./src/tui.ts"
   },
   "files": [
-    "*.ts",
+    "src/*.ts",
+    "core/*.ts",
     "README.md",
     "LICENSE",
     "CHANGELOG.md"

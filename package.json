@@ -14,7 +14,7 @@
   ],
   "pi": {
     "extensions": [
-      "./plugins/pi/kata.ts"
+      "./plugins/pi/src/kata.ts"
     ]
   },
   "scripts": {

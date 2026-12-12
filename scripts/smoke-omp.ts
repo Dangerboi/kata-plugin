@@ -155,7 +155,7 @@ async function run(scenario: Scenario) {
 			}
 		};
 		const installed = await scenario.install?.({ omp, root, work, dir, env });
-		const extension = installed?.extension ?? path.join(root, "plugins/oh-my-pi/kata.ts");
+		const extension = installed?.extension ?? path.join(root, "plugins/oh-my-pi/src/kata.ts");
 		// The plugin mirrors and guards omp's native todo only while the `kata` backend is selected, so every run selects it; the scenario's own settings follow.
 		writeFileSync(ompConfig, `todo:\n  backend: kata\n${scenario.ompConfig ?? ""}`);
 		// The smoke extension also records each agent's system prompt, so it loads after the plugin in live runs too.

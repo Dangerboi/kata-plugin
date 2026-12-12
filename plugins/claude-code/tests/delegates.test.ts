@@ -1,7 +1,7 @@
 import { expect, mock, test } from "claude-code/testing";
 
 // Wiring only: the engine's own host loads the module and fires the delegate events at it. Binding against Kata itself runs
-// in the repository's tests/claude-delegates.test.ts (a real Kata needs a process, which this sandbox lacks); here Kata is
+// in the repository's tests/claude-code/claude-delegates.test.ts (a real Kata needs a process, which this sandbox lacks); here Kata is
 // unreachable, which is the case a spawn and a shell call must survive.
 
 function engine(on: any) {

@@ -8,8 +8,8 @@ import { spawnSync } from "node:child_process";
 const root = path.resolve(import.meta.dirname, "..");
 // Each plugin that ships one bundled file: its folder, the entry in it and the bundle it commits.
 export const BUNDLES = {
-  antigravity: { dir: "plugins/antigravity", entry: "hook.ts", out: "hook.mjs" },
-  hermes: { dir: "plugins/hermes", entry: "sidecar/main.ts", out: "sidecar.mjs" },
+  antigravity: { dir: "plugins/antigravity", entry: "src/hook.ts", out: "hook.mjs" },
+  hermes: { dir: "plugins/hermes", entry: "src/main.ts", out: "sidecar.mjs" },
 } as const;
 export type BundleName = keyof typeof BUNDLES;
 export const bundleFile = (name: BundleName) => path.join(root, BUNDLES[name].dir, BUNDLES[name].out);
