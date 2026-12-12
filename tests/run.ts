@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { assertIsolated, assertUnchanged, ROOT_MARKER, ROOT_PREFIX, snapshot, TEST_DEFAULTS, throwawayHome } from "./support/isolation";
 import { selectAffected } from "./support/affected";
+import { testArguments } from "./support/run-args";
 import { SCRUBBED_ENV } from "../scripts/scrubbed-env";
 
 // The adapter suites load the vendored copies in plugins/*, not core/: refuse to test a stale copy.
@@ -243,14 +244,17 @@ try {
   // (staged, unstaged, untracked, or since ref). It misses files read from disk and a changed Kata binary.
   const changed = args[0] === "changed" ? [args[1] ? `--changed=${args[1]}` : "--changed"] : [];
   const everything = !args.length || args[0] === "all";
-  // Two or more test files named with nothing else (compat-min's selection, say) run in the pool too; a name list with
-  // `bun test` flags such as `-t` keeps one `bun test` for all of them, so the flags apply as written.
-  const named = !everything && !changed.length && args.length > 1 && args.every(arg => arg.endsWith(".test.ts"));
+  // A test folder stands for its test files, so `./tests/core ./tests/pi` runs in the pool too: one `bun test` for a
+  // folder runs its files one after another (tests/core alone takes minutes that way).
+  const named = changed.length || everything ? args : testArguments(args, allTests, process.cwd());
+  // Two or more test files run in the pool; a name list with `bun test` flags such as `-t` keeps one `bun test` for all
+  // of them, so the flags apply as written.
+  const pooled = !everything && !changed.length && named.length > 1 && named.every(arg => arg.endsWith(".test.ts"));
   // `bun test` with no file names would run every test file under the directory, so an empty slice runs nothing at all.
   const suites: (() => Promise<number>)[] = everything && !shardTests.length ? []
     : everything && poolSize() > 1 ? [() => runPool(shardTests, bunTest)]
-    : named && poolSize() > 1 ? [() => runPool(args, bunTest)]
-    : [() => runOne([...bunTest, ...changed, ...(changed.length ? allTests : everything ? shardTests : args)])];
+    : pooled && poolSize() > 1 ? [() => runPool(named, bunTest)]
+    : [() => runOne([...bunTest, ...changed, ...(changed.length ? allTests : everything ? shardTests : named)])];
   if (everything && !shardTests.length) console.log("No test files in this slice.");
   for (const suite of suites) {
     const code = await suite();
