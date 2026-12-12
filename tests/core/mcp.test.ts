@@ -1,8 +1,19 @@
 import { expect, test } from "bun:test";
-import { jsonBlocks, mcpBlocks, mcpDelegateInput, mcpDoneClose, mcpLearn, mcpOutcome, mcpPrefix, mcpServers, mcpVerb } from "../../core/mcp";
+import { createMcpRoute, jsonBlocks, mcpBlocks, mcpLearn, mcpOutcome, mcpPrefix, mcpServers, mcpVerb, type McpServers } from "../../core/mcp";
 import { kataShell } from "../../core/shell";
+import { ownCloses } from "../../core/workflow-runs";
 
 const shell = kataShell({ basename: file => file.split("/").pop()!, executable: "kata", vars: [] });
+
+// What a host's `mcp.route` makes of a delegate's call: the input to use, or undefined when the call goes as it is. `schema`: what the host lists for the tool; `servers`: what results taught.
+const mcpDelegateInput = (tool: string, input: Record<string, unknown>, teammate: string, evidence: { schema?: unknown; servers?: McpServers } = {}) => {
+	const mcp = createMcpRoute({ agent: () => ({ teammate }), assignment: () => undefined, teammateOf: () => teammate } as any);
+	for (const prefix of evidence.servers?.kata ?? []) mcp.known.kata.add(prefix);
+	for (const prefix of evidence.servers?.foreign ?? []) mcp.known.foreign.add(prefix);
+	const routed = mcp.route({}, tool, input, { delegate: "agent", ...evidence.schema !== undefined ? { schema: () => evidence.schema } : {} });
+	return routed && "input" in routed ? routed.input : undefined;
+};
+const doneClose = (tool: string, input: unknown) => ownCloses(shell, { mcp: { tool, input } }, "/work")[0];
 const issue = { qualified_ref: "demo#8nch", ref: "8nch", status: "open" };
 const claimed = { changed: true, issue, project: { name: "demo" }, event: { type: "issue.assigned" } };
 
@@ -193,7 +204,7 @@ test("a create or comment prefix that answers in another shape stops carrying th
 });
 
 test("a delegate's done close is held as written: every flag stays, and a dry run, a chained command and another reason are not a close to hold", () => {
-	const closes = (command: string) => shell.doneCloses(command, "/work");
+	const closes = (command: string) => ownCloses(shell, { shell: { command } }, "/work");
 	expect(closes("kata close 8nch --done -m 'Fixed it, tests pass.' --comment c --test 'bun test' --commit abc123 --docbank node1 --if-match 4 --idempotency-key k --teammate boss --workspace /w --json"))
 		.toEqual([{ ref: "8nch", args: ["close", "8nch", "--done", "-m", "Fixed it, tests pass.", "--comment", "c", "--test", "bun test", "--commit", "abc123", "--docbank", "node1"] }]);
 	expect(closes("kata close --message=m --reason done 8nch")).toEqual([{ ref: "8nch", args: ["close", "8nch", "--message=m", "--reason", "done"] }]);
@@ -206,6 +217,25 @@ test("a delegate's done close is held as written: every flag stays, and a dry ru
 
 test("Kata's MCP done close is the kata close that repeats it, and any other close, a dry run or evidence of an unknown type is none", () => {
 	const input = { ref: "demo#8nch", reason: "done", message: "Fixed it, tests pass.", evidence: [{ type: "test", command: "bun test" }, { type: "commit", sha: "abc123" }, { type: "reviewed-paths", paths: ["a.ts", "b.ts"] }] };
-	expect(mcpDoneClose("mcp__kata__kata_close", input)).toEqual({ ref: "demo#8nch", args: ["close", "demo#8nch", "--reason", "done", "--message", "Fixed it, tests pass.", "--evidence", "test:bun test", "--evidence", "commit:abc123", "--evidence", "reviewed-paths:a.ts", "--evidence", "reviewed-paths:b.ts"] });
-	for (const [tool, changed] of [["mcp__kata__kata_close", { dry_run: true }], ["mcp__kata__kata_close", { reason: "wontfix" }], ["mcp__kata__kata_close", { evidence: [{ type: "novel", x: "y" }] }], ["mcp__kata__kata_comment", {}]] as const) expect(mcpDoneClose(tool, { ...input, ...changed }), `${tool} ${JSON.stringify(changed)}`).toBeUndefined();
+	expect(doneClose("mcp__kata__kata_close", input)).toEqual({ ref: "demo#8nch", args: ["close", "demo#8nch", "--reason", "done", "--message", "Fixed it, tests pass.", "--evidence", "test:bun test", "--evidence", "commit:abc123", "--evidence", "reviewed-paths:a.ts", "--evidence", "reviewed-paths:b.ts"] });
+	for (const [tool, changed] of [["mcp__kata__kata_close", { dry_run: true }], ["mcp__kata__kata_close", { reason: "wontfix" }], ["mcp__kata__kata_close", { evidence: [{ type: "novel", x: "y" }] }], ["mcp__kata__kata_comment", {}]] as const) expect(doneClose(tool, { ...input, ...changed }), `${tool} ${JSON.stringify(changed)}`).toBeUndefined();
+});
+
+test("mcp.route attributes a delegate's call by its agent view, then its assignment, then the derived teammate, refuses an unbound child and gives the lead its configured teammate only when the call names none", () => {
+	const created = { title: "T", idempotency_key: "k" };
+	const make = (agent?: string, assignment?: string) => createMcpRoute({ agent: () => agent ? { teammate: agent } : undefined, assignment: () => assignment ? { teammate: assignment } : undefined, teammateOf: (_id: string, lead?: string) => `derived-${lead}` } as any);
+	const input = (routed: ReturnType<ReturnType<typeof make>["route"]>) => routed && "input" in routed ? routed.input.teammate : routed;
+	expect(input(make("view", "assigned").route({}, "mcp__kata__kata_create", created, { delegate: "a", lead: "L" }))).toBe("view");
+	expect(input(make(undefined, "assigned").route({}, "mcp__kata__kata_create", created, { delegate: "a", lead: "L" }))).toBe("assigned");
+	expect(input(make().route({}, "mcp__kata__kata_create", created, { delegate: "a", lead: "L" }))).toBe("derived-L");
+	expect(make().route({}, "mcp__kata__kata_create", created, { delegate: null })).toEqual({ refused: expect.stringContaining("binding is unavailable") });
+	expect(make().route({}, "mcp__kata__kata_claim", { ref: "x" }, { delegate: null })).toBeUndefined();
+	expect(input(make().route({}, "mcp__kata__kata_create", created, { teammate: "boss" }))).toBe("boss");
+	expect(make().route({}, "mcp__kata__kata_create", { ...created, teammate: "own" }, { teammate: "boss" })).toBeUndefined();
+	expect(make().route({}, "mcp__kata__kata_create", created, {})).toBeUndefined();
+	// A server that refused `teammate` is learned once, by the core, and never given one again.
+	const route = make("view");
+	route.learn("mcp__other__kata_create", { isError: true, content: [{ type: "text", text: "unexpected additional properties [\"teammate\"]" }] });
+	expect(route.route({}, "mcp__other__kata_create", created, { delegate: "a" })).toBeUndefined();
+	expect(input(route.route({}, "mcp__kata__kata_create", created, { delegate: "a" }))).toBe("view");
 });

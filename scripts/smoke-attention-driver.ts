@@ -2,6 +2,7 @@
 // checks that a child `pi` the lead starts leaves the lead's attention marks alone and tracks its own issue, then appends one row to ATTENTION_RESULTS.
 import { spawnSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
+import { ATTENTION_MODEL_ID, PI_FLAGS } from "./smoke-attention-provider";
 
 const env = process.env;
 const show = (ref: string) => {
@@ -12,7 +13,7 @@ const show = (ref: string) => {
 const ref = env.KATA_REF!, before = show(ref), marker = env.KATA_ATTENTION_HOST;
 if (!marker || before["work.attention"] !== "ok" || !before["work.attention_session"]) throw Error("lead baseline missing " + JSON.stringify({ marker, before }));
 const child = (childRef: string) => {
-	const r = spawnSync(env.ATTENTION_PI!, ["--no-extensions", "--no-skills", "--no-prompt-templates", "--no-session", "-e", env.ATTENTION_NATIVE!, "-e", env.ATTENTION_PROVIDER!, "--model", "probe/dummy", "--mode", "json", "-p", "child"], {
+	const r = spawnSync(env.ATTENTION_PI!, [...PI_FLAGS, "-e", env.ATTENTION_NATIVE!, "-e", env.ATTENTION_PROVIDER!, "--model", ATTENTION_MODEL_ID, "--mode", "json", "-p", "child"], {
 		encoding: "utf8", timeout: 45000, env: { ...env, KATA_REF: childRef, ATTENTION_CHILD: "1", PI_CODING_AGENT_DIR: env.ATTENTION_CHILD_AGENT },
 	});
 	if (r.status !== 0) throw Error(r.stderr + "\n" + r.stdout);

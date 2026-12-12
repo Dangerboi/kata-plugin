@@ -22,7 +22,7 @@ const PREFIX = "session/";
 const keyOf = (id: string) => `${PREFIX}${id}`;
 const ENDED_KEEP_MS = 7 * 86_400_000;
 const STALE_MS = 30 * 86_400_000;
-// Pruning also keeps the saved sessions together under this many bytes of JSON (counted as UTF-8, as the store holds them), well inside the store's 4 MiB.
+// Pruning also keeps the saved sessions under this many bytes of JSON (UTF-8), well inside the store's 4 MiB.
 const STORE_BUDGET = 2 * 1024 * 1024;
 const encoder = new TextEncoder();
 
@@ -55,8 +55,7 @@ export function sessionWriter($: EngineInterface, id: string, now: () => Promise
 	};
 }
 
-// Drops what no later start can use: records past their keep time, then, oldest first, while the store is over budget: ended
-// sessions that owe nothing, then ended ones that owe work. A session that owes work is otherwise kept until it is stale, but
+// Drops what no later start can use: records past their keep time, then, oldest first while over budget, ended sessions that owe nothing, then ended ones that owe work:
 // a store over its limit fails the current session's saves, which costs more than an old session's debts.
 export async function pruneSessions($: EngineInterface, now: number, except?: string): Promise<number> {
 	const rows: { key: string; at: number; ended: boolean; owing: boolean; size: number }[] = [];

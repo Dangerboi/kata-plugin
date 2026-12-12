@@ -1,22 +1,15 @@
-// The delegate records and lead Delegates of one omp process, shared by every plugin instance on a thread and, over a
-// channel, with the copies omp loads on worker threads.
-//
-// omp rebinds extension factories in the same module graph, so every instance on a thread shares this module's state.
-// A delegate's session file is the correlation key: agent names alone can collide across simultaneous sessions.
-//
-// omp runs a subagent on a worker thread once enough run at once, and loads a separate copy of this module there, so
-// the records and lead Delegates stay on the main thread. A worker's copy asks the main thread's copy over the channel
-// (omp's event bus does not cross threads) and keeps the answer in its own map, which its store then reads.
+// The delegate records and lead Delegates of one omp process: instances on a thread share this module's state (omp rebinds extension factories in one module graph), keyed by a delegate's session file since agent names can collide.
+// omp loads a separate copy on worker threads, so the records stay on the main thread; a worker's copy asks it over the channel (omp's event bus does not cross threads) and keeps the answer in its own map.
 
 import { BroadcastChannel, isMainThread, threadId } from "node:worker_threads";
 import { NO_JOB } from "../core/kata-cli";
-import { describe, leftTickets, mergeLeftTickets, type LeftTicket, type StoredDelegate } from "../core/delegate-record";
+import { describe, type StoredDelegate } from "../core/delegate-record";
 import { LIMITS } from "../core/limits";
 import type { Known } from "../core/ref-learning";
-import type { Delegates } from "../core/delegates";
+import type { HostDelegates } from "../core/core-api";
 
 // What a lead's Delegates takes from another instance: a delegate's next use runs in the lead's queue.
-export type DelegateEvents = Pick<Delegates, "apply" | "start" | "used" | "retryAssignment">;
+export type DelegateEvents = Pick<HostDelegates, "apply" | "start" | "used" | "retryAssignment" | "noteLeftTicket">;
 
 export const onWorker = !isMainThread;
 
@@ -31,7 +24,7 @@ type Wire =
 	| { kind: "refsAsk"; req: string; key: string }
 	| { kind: "refsAnswer"; req: string; known?: Known }
 	| { kind: "ranTool"; key: string; id: string }
-	| { kind: "doneTickets"; key: string; id: string; doneTickets: readonly LeftTicket[] };
+	| { kind: "doneTickets"; key: string; id: string; doneTickets: readonly { ref: string; content: string }[] };
 const channel = new BroadcastChannel("kata-plugin:omp-delegates:1");
 channel.unref();
 
@@ -44,7 +37,7 @@ export const records = {
 		for (const arrived of arrivals.get(sessionId) ?? []) arrived();
 		arrivals.delete(sessionId);
 		// The lead's copy of the record is the one it reads: a worker sends the tickets its delegate marked done there.
-		const left = leftTickets(record);
+		const { left } = describe(record);
 		if (!isMainThread && left.length) channel.postMessage({ kind: "doneTickets", key: sessionId, id: record.id, doneTickets: left } satisfies Wire);
 	},
 };
@@ -105,7 +98,7 @@ async function answerWorker(message: Wire) {
 	if (record?.id !== message.id) return message.kind === "nextUse" ? channel.postMessage({ kind: "record", req: message.req } satisfies Wire) : undefined;
 	const lead = leads.get(describe(record).leadSessionId);
 	if (message.kind === "doneTickets") {
-		mergeLeftTickets(record, message.doneTickets);
+		for (const ticket of message.doneTickets) lead?.noteLeftTicket(message.id, ticket.ref, ticket.content);
 		return;
 	}
 	if (message.kind === "ranTool") await lead?.used(message.id, NO_JOB);
@@ -119,10 +112,7 @@ const awaitingAnswer = new Map<string, (record: StoredDelegate | undefined) => v
 const awaitingRefs = new Map<string, (known?: Known) => void>();
 const latestQuestion = new Map<string, Promise<void>>();
 
-/**
- * Starts answering on this thread. The main thread's copy answers workers' questions, a failure reported through `debug`
- * (the worker's wait ends on its own); a worker's copy receives the answers.
- */
+/** Starts answering on this thread: the main thread's copy answers workers' questions (a failure goes to `debug`; the worker's wait ends on its own), a worker's copy receives the answers. */
 export function joinBus(debug: (error: unknown) => void) {
 	channel.onmessage = (event: { data: unknown }) => {
 		// Only this module's copies post on this channel.

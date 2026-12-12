@@ -1,8 +1,7 @@
 import { CLAIM_SHAPE, closeCommand, listRules, OWN_LIST_WORDING, RULES, type ToolWording } from "../core/wording";
 
-// Hermes's plan is its own `todo_list` tool: items `{id, content, status, parent?}` with pending, in_progress, completed and cancelled,
-// written whole or merged by id. It has no ref, block or evidence, so the core's advice names Kata commands for a close and a wait,
-// and `cancelled` for a drop (the mirror closes a cancelled item as wontfix).
+// Hermes's plan is its own `todo_list` tool: items `{id, content, status, parent?}` (pending, in_progress, completed, cancelled), written whole or merged by id.
+// It has no ref, block or evidence, so the advice names Kata commands for a close and a wait, and `cancelled` for a drop (closed as wontfix).
 const KEEP_OR_CANCEL = "Keep them in the todo_list, or mark each cancelled (it closes as wontfix), then write the todo_list again.";
 
 export const WORDING: ToolWording = {

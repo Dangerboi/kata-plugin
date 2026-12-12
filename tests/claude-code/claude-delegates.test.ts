@@ -1521,7 +1521,7 @@ test("a subagent the lead does not track gets the teammate derived for it on its
 test("a delegate's todo done on its own assigned issue names the command that closes it, by ref or by title", async () => {
 	const h = await started();
 	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-own-done");
-	const { ref, close, teammate } = assignmentOf(tagged(spawned.prompt));
+	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
 	for (const task of [ref, "Implement parser module"]) {
 		const refused = await h.todo({ op: "done", task, message: MESSAGE, evidence: EVIDENCE }, "agent-own-done");
 		expect(refused.isError).toBe(true);

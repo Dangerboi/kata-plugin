@@ -1,9 +1,10 @@
 import path from "node:path";
 
-// Repo-relative paths (posix, no "./") whose change can alter what any test does without a test importing them: the
-// runner itself, what CI installs and how it runs (bunfig.toml can preload code into every test), and the Kata version
-// CI tests against (MINIMUM in core/kata-cli.ts).
-const FORCE_ALL = new Set(["tests/run.ts", "tests/support/affected.ts", "tests/support/isolation.ts", "package.json", "bun.lock", "bunfig.toml", "scripts/vendor-core.ts", "scripts/scrubbed-env.ts", "core/kata-cli.ts"]);
+// Repo-relative paths (posix, no "./") whose change can alter what any test does without a test importing them: what CI
+// installs and how it runs (bunfig.toml can preload code into every test), and the Kata version CI tests against (MINIMUM in
+// core/kata-cli.ts). The runner's own code (tests/run.ts and everything it imports, such as the environment it scrubs) joins them in
+// `selectAffected`.
+const FORCE_ALL = new Set(["package.json", "bun.lock", "bunfig.toml", "scripts/vendor-core.ts", "core/kata-cli.ts"]);
 const forcesAll = (file: string) => FORCE_ALL.has(file) || file.startsWith(".github/") || /^tsconfig[^/]*\.json$/.test(path.posix.basename(file));
 const SCANS_FOLDER = /\breaddirSync\b|\breaddir\(|\bGlob\b/;
 
@@ -35,8 +36,6 @@ const hostFolder = (file: string, root: "plugins" | "tests") => new RegExp(`^${r
 // `readdir(`, `Glob`, `Bun.Glob`) reads every file in it without importing them, so it is always selected: those tests
 // run in under 2 s on CI, and a test that scans a folder is covered without being named here, provided the scan is in that test file's own source (a scan inside a helper it imports is not seen).
 export function selectAffected(changed: string[], candidates: string[], read: (file: string) => string | undefined): Selection {
-  const trigger = changed.find(forcesAll);
-  if (trigger) return { all: `${trigger} changed` };
   const changedSet = new Set(changed);
   const needles = changed.flatMap(file => {
     const base = path.posix.basename(file);
@@ -66,6 +65,9 @@ export function selectAffected(changed: string[], candidates: string[], read: (f
     }
     return seen;
   };
+  const runner = closureOf("tests/run.ts");
+  const trigger = changed.find(file => forcesAll(file) || runner.has(file));
+  if (trigger) return { all: `${trigger} changed` };
   const changedHosts = new Set(changed.map(file => hostFolder(file, "plugins") ?? (file.endsWith(".py") ? hostFolder(file, "tests") : undefined)).filter((host): host is string => host !== undefined));
   const selected = candidates.filter(candidate => {
     const folder = hostFolder(candidate, "tests");

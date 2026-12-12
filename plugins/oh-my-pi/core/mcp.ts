@@ -1,12 +1,13 @@
 // Generated from core/mcp.ts; edit there.
 import { isRecord } from "./status";
+import type { Delegates } from "./delegates";
 import { projectOf, QUALIFIED_REF_ONLY } from "./refs";
 
 // Kata's MCP tools as a host reports them: the tool name ends in `kata_<verb>` whatever the server is called (Claude Code and pi
 // `mcp__<server>__kata_<verb>`, OpenCode `<server>_kata_<verb>`, omp `mcp__kata_<verb>`), and the result has the shape Kata gives
 // that verb. The name alone is not enough: a tool of another server may end the same way, and only its result tells.
 
-export const MCP_VERBS = ["claim", "close", "create", "show", "search", "list", "next", "comment", "notify"] as const;
+const MCP_VERBS = ["claim", "close", "create", "show", "search", "list", "next", "comment", "notify"] as const;
 export type McpVerb = (typeof MCP_VERBS)[number];
 
 const VERB_NAME = /(?:^|[^a-z0-9])kata_([a-z]+)$/i;
@@ -45,7 +46,7 @@ export function mcpLearn(servers: McpServers, tool: string, source: McpSource): 
 }
 
 // Kata's create and comment require the call's fields and declare `teammate`; a tool whose schema does not is another server's look-alike.
-export type McpEvidence = { schema?: unknown; servers?: McpServers };
+type McpEvidence = { schema?: unknown; servers?: McpServers };
 
 // The call has no result yet, so the name's ending and the input's fit stand in for the result shape. Kata's claim and close take no teammate.
 export function mcpCarriesTeammate(tool: string, input: unknown, evidence: McpEvidence = {}): boolean {
@@ -63,24 +64,36 @@ export function mcpCarriesTeammate(tool: string, input: unknown, evidence: McpEv
 	return "teammate" in properties && required.every(field => requires.includes(field));
 }
 
-export function mcpDelegateInput<T extends object>(tool: string, input: T, teammate: string, evidence?: McpEvidence): (T & { teammate: string }) | undefined {
-	return mcpCarriesTeammate(tool, input, evidence) && (input as { teammate?: unknown }).teammate !== teammate ? { ...input, teammate } : undefined;
-}
+// Where a Kata MCP call comes from, as a host knows it. `delegate`: the agent's id (null: a delegate whose binding the host has not got yet, which no call may be
+// attributed for); `lead`: the lead session it works for; `teammate`: the lead's own configured teammate; `schema`: the tool's input schema as the host lists it
+// (undefined when it lists none), asked only for a call that would carry a teammate.
+export type McpCaller = { delegate?: string | null; lead?: string; teammate?: string; schema?(): unknown };
+export type McpRouted = { input: Record<string, unknown> } | { refused: string };
+export const CHILD_UNBOUND = "Kata child binding is unavailable; retry after parent startup.";
 
-const EVIDENCE_FIELDS: Record<string, string> = { attachment: "attachment_id", commit: "sha", pr: "url", test: "command", "reviewed-paths": "paths", external: "account", "no-change-audit": "rationale", "duplicate-of": "issue_ref", "superseded-by": "issue_ref" };
-
-export function mcpDoneClose(tool: string, input: unknown): { ref: string; args: string[] } | undefined {
-	if (mcpVerb(tool) !== "close" || !isRecord(input) || typeof input.ref !== "string" || !input.ref || typeof input.message !== "string" || input.dry_run === true) return undefined;
-	if (input.reason !== "done" && input.reason !== "audit-no-change") return undefined;
-	const args = ["close", input.ref, "--reason", input.reason, "--message", input.message];
-	for (const item of Array.isArray(input.evidence) ? input.evidence : []) {
-		const field = isRecord(item) && typeof item.type === "string" ? EVIDENCE_FIELDS[item.type] : undefined, value = field && isRecord(item) ? item[field] : undefined;
-		const values = Array.isArray(value) ? value : [value];
-		if (!field || !values.length || values.some(one => typeof one !== "string" || !one)) return undefined;
-		for (const one of values) args.push("--evidence", `${(item as { type: string }).type}:${one}`);
-	}
-	return { ref: input.ref, args };
+// The one rule for a Kata MCP create, comment or message-carrying notify: a delegate's call goes under the delegate's teammate (its agent view's, else its assignment's, else
+// the one derived for an agent the lead does not track); a lead's carries the lead's configured teammate when it names none. Undefined: the call goes as it is. A tool is
+// Kata's by what its result showed (`learn`) and, for a host that lists its tools, by its input schema; a look-alike server's call is never given a teammate.
+export function createMcpRoute(delegates: Pick<Delegates, "agent" | "assignment" | "teammateOf">) {
+	const known = mcpServers();
+	return {
+		known,
+		learn: (tool: string, source: McpSource) => mcpLearn(known, tool, source),
+		route(ctx: unknown, tool: string, input: unknown, caller: McpCaller = {}): McpRouted | undefined {
+			if (!isRecord(input) || !mcpCarriesTeammate(tool, input, { servers: known })) return undefined;
+			if (caller.schema) {
+				const schema = caller.schema();
+				if (!mcpCarriesTeammate(tool, input, { servers: known, schema })) return undefined;
+			}
+			if (caller.delegate === null) return { refused: CHILD_UNBOUND };
+			const teammate = caller.delegate !== undefined
+				? delegates.agent(caller.delegate)?.teammate || delegates.assignment(ctx)?.teammate || delegates.teammateOf(caller.delegate, caller.lead)
+				: input.teammate === undefined ? caller.teammate : undefined;
+			return teammate && input.teammate !== teammate ? { input: { ...input, teammate } } : undefined;
+		},
+	};
 }
+export type McpRoute = ReturnType<typeof createMcpRoute>;
 
 // A repeated close or claim reports `changed: false`.
 export type McpOutcome = { verb: McpVerb; issue: string | undefined; issues: string[]; projects: string[]; changed: boolean };
@@ -91,7 +104,7 @@ const projectName = (value: unknown): string | undefined => isRecord(value) && t
 
 // The result of `verb` if `value` has its shape: create, claim, close and show `{issue, project}`; next `{issue}`; list `{issues[], project}`;
 // search `{results[].issue, project}`; comment `{comment, issue}`; notify none (it is no evidence of work or of a server).
-export function mcpShape(verb: McpVerb, value: unknown): McpOutcome | undefined {
+function mcpShape(verb: McpVerb, value: unknown): McpOutcome | undefined {
 	if (!isRecord(value)) return undefined;
 	const issue = issueRef(value.issue), project = projectName(value.project), changed = value.changed !== false;
 	switch (verb) {
@@ -121,7 +134,7 @@ export function jsonBlocks(text: string): unknown[] {
 
 const textOfContent = (content: unknown): string => typeof content === "string" ? content : Array.isArray(content) ? content.map(part => isRecord(part) && typeof part.text === "string" ? part.text : "").join("\n") : "";
 
-export type McpSource = { structuredContent?: unknown; result?: unknown; details?: unknown; content?: unknown; isError?: boolean };
+type McpSource = { structuredContent?: unknown; result?: unknown; details?: unknown; content?: unknown; isError?: boolean };
 function* candidates(source: McpSource): Generator<unknown> {
 	const holders = [source.structuredContent, source.result, source.details];
 	for (const holder of holders) {

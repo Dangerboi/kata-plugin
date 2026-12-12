@@ -3,13 +3,13 @@ import { launchChecker } from "./launch-check";
 import { LIMITS } from "../core/limits";
 import { meetsMinimum } from "../core/kata-cli";
 import { waitAtMost } from "../core/platform";
-import { PLUGIN_VERSION } from "../core/version";
 import { nodePlatform } from "../core/node-host";
 import { createSeam, EXECUTION_TYPES, SESSION_ENDED, type Module } from "./seam";
 import type { Lead } from "./lead";
-import { resolveSettings, NAMESPACE } from "./settings";
-import { KATA_DESCRIPTION, kataCommand, MAIN_ONLY } from "../core/session-status";
-import { kataReply } from "../core/kata-command";
+import { hostSettings } from "../core/settings";
+import { NAMESPACE } from "./seam";
+import { answerKataCommand, KATA_DESCRIPTION, kataCommand, MAIN_ONLY } from "../core/session-status";
+import { replyOf } from "../core/kata-command";
 import { install as installShellRoute } from "./shell-route";
 import { install as installWriteGuard } from "./write-guard";
 import { install as installSubagents } from "./subagents";
@@ -18,7 +18,6 @@ import { KATA_RPC } from "./tui-rpc";
 import { WORDING } from "./host-wording";
 
 // Kata plans for OpenCode: `todowrite` backed by Kata, one core per lead session, state saved in `ctx.storage`.
-// Plugin options (opencode.json) and their environment fallbacks are listed in settings.ts and in the core's settings table (core/settings.ts).
 // The Kata contract and inbox reach the agent through `kata agent-hook install opencode`, not through this plugin.
 
 const MODULES: Module[] = [
@@ -28,9 +27,8 @@ const MODULES: Module[] = [
 	installShellRoute,
 ];
 
-// The `context` hook's messages are the request window OpenCode sends the model (`@opencode/ai` messages), with each tool call's
-// result in a `role: "tool"` message. What the window holds after a compaction is OpenCode's choice: a summary checkpoint, the
-// provider's own compacted window, or older history when the current model cannot replay that one.
+// The `context` hook's messages are the request window OpenCode sends the model (`@opencode/ai` messages), each tool result in a `role: "tool"` message.
+// After a compaction the window is OpenCode's choice: a summary checkpoint, the provider's compacted window, or older history.
 type Part = { type?: string; name?: string; result?: { type?: string } };
 type Message = { role?: string; content?: Part[] };
 
@@ -54,15 +52,16 @@ const OPENCODE_MINIMUM = "2.2.7";
 export default {
 	id: "kata",
 	async setup(ctx: HostContext) {
-		const settings = resolveSettings(ctx.options);
+		// OpenCode's settings come from the plugin options (`ctx.options`, from opencode.json globally or per project) first, then the server's environment. A shell variable reaches the plugin only when the
+		// server was started from that shell (`opencode --standalone`): put a setting in opencode.json to make it hold for every server.
+		const settings = hostSettings(NAMESPACE, { options: ctx.options, variable: name => process.env[name] });
 		const registry = createSeam(ctx, settings);
 		const { seam } = registry;
 		const hostVersion: string | undefined = typeof ctx.app?.version === "string" ? ctx.app.version : undefined;
 		const hostBelow = hostVersion !== undefined && meetsMinimum(hostVersion, OPENCODE_MINIMUM) === false ? OPENCODE_MINIMUM : undefined;
 		if (hostBelow) seam.debug(`kata-opencode needs OpenCode ${OPENCODE_MINIMUM} or later; this is ${hostVersion}. The plugin still loads.`);
 
-		// A lead's core is created at the lead's first context hook or tool call, or for a session with saved state at the setup's
-		// resume or its first event; never at its `session.created` (not delivered).
+		// A lead's core is created at its first context hook or tool call, or for a session with saved state at the setup's resume or its first event; never at `session.created` (not delivered).
 		// A lead that runs a hook or tool is alive: it is no longer an ended session. A delegate's tool call says nothing of its lead.
 		seam.before(async event => {
 			const role = await seam.roleOf(event.sessionID);
@@ -74,8 +73,7 @@ export default {
 			await role.lead.revive("alive");
 			await role.lead.ready();
 			const { lead } = role;
-			// The plan section changes with almost every plan change, and a changed system prompt breaks the provider's cache for the
-			// whole history after it. While the request window holds a `todowrite` result the model has the plan already, so no section is built and Kata is not read for it.
+			// A changed system prompt breaks the provider's cache for the whole history after it, and the plan section changes with almost every plan change: while the window holds a `todowrite` result no section is built.
 			// A request whose window ends with the person's message starts a turn of theirs.
 			if (event.messages.at(-1)?.role === "user") lead.core.session.input();
 			const held = holdsPlan(event.messages, WORDING.tool);
@@ -91,17 +89,16 @@ export default {
 		for (const install of MODULES) await install(seam);
 
 		// What `/kata status` says for one session; the error Kata could not answer with goes to the debug file.
-		const statusFor = async (sessionID: string, args: string) => (await kataReply(async () => {
+		const statusFor = async (sessionID: string, args: string) => replyOf(await answerKataCommand(async () => {
 			const role = await seam.roleOf(sessionID);
-			if (role.kind !== "lead") return MAIN_ONLY;
+			if (role.kind !== "lead") return { text: MAIN_ONLY, failed: false };
 			await role.lead.ready();
 			// OpenCode runs this plugin with `context: false`: Kata's hook supplies the contract and the inbox.
-			return kataCommand(role.lead.core.session, role.lead.contextOf(role.lead.id), args, { context: false, nativeInbox: true, harness: NAMESPACE, plugin: PLUGIN_VERSION, host: hostVersion ? `opencode ${hostVersion}` : undefined, hostBelow });
-		}, seam.debug)).text;
+			return kataCommand(role.lead.core.session, role.lead.contextOf(role.lead.id), args, { context: false, nativeInbox: true, harness: NAMESPACE, host: hostVersion ? `opencode ${hostVersion}` : undefined, hostBelow });
+		}), seam.debug).text;
 
-		// /kata answers as a synthetic message of the session, the one way a plugin command reaches the person; `resume: false` keeps it
-		// from waking the model, which reads it with the next prompt. An OpenCode without commands has no /kata. In the TUI the
-		// same answer opens in a dialog through the RPC below (tui.ts).
+		// /kata answers as a synthetic message of the session, the one way a plugin command reaches the person; `resume: false` keeps it from waking the model, which reads it with the next prompt.
+		// An OpenCode without commands has no /kata; in the TUI the same answer opens in a dialog through the RPC below (tui.ts).
 		await ctx.command?.transform?.((editor: CommandEditor) => editor.add({
 			name: "kata",
 			description: KATA_DESCRIPTION,
@@ -130,7 +127,7 @@ export default {
 		const types = registry.eventTypes();
 		// A failed or ended subscription would stop every lead's settle, end and unarchive handling for the life of the
 		// instance, so it is reported and taken again.
-		const consumer = (async () => {
+		void (async () => {
 			while (!stream.signal.aborted) {
 				try {
 					// A host iterator that ignores the abort may still deliver: nothing is dispatched once the cleanup has begun.
@@ -147,11 +144,8 @@ export default {
 		// Saved work resumes in the background: a slow or unreachable Kata never holds OpenCode's boot of the location.
 		registry.resumeSaved();
 
-		// Location eviction or server exit: the session may resume later, so nothing is closed or released. `eventsHandled`
-		// settles once the events dispatched so far are handled: OpenCode itself never waits for them, a test host does.
-		// OpenCode puts no limit on a plugin's cleanup, so one overall deadline bounds the drain. Past it the cleanup returns;
-		// events not yet handled are dropped and a running event handler stops before its next handler, and the leads' saves start no Kata call, those already waiting included (one
-		// already running may still land), so whatever is left stays saved for the next start. The consumer is not awaited: a host iterator may ignore the abort.
+		// Location eviction or server exit: the session may resume later, so nothing is closed or released. `eventsHandled` settles once the events dispatched so far are handled (OpenCode never waits for it, a test host does).
+		// OpenCode puts no limit on a plugin's cleanup, so one deadline bounds the drain: past it unhandled events are dropped, a running handler stops before its next one and no Kata call starts (a running one may still land), leaving the rest saved. The consumer is not awaited: a host iterator may ignore the abort.
 		return Object.assign(async () => {
 			stream.abort();
 			const drained = (async () => { await registry.eventsHandled(); await registry.suspendAll(); })().then(() => true, error => { seam.debug(error); return true; });

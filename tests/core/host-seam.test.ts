@@ -10,7 +10,7 @@ import { canonicalPath } from "../../core/canonical-path";
 import { kataShell } from "../../core/shell";
 import { explicitParent } from "../../core/plan-parent";
 import { slotKey } from "../../core/inbox";
-import { CORE_ENV, debugTo, TRANSCRIPT_ENV, waitAtMost, type Timers } from "../../core/platform";
+import { CORE_ENV, debugTo, KATA_STORE_ENV, TRANSCRIPT_ENV, waitAtMost, type Timers } from "../../core/platform";
 import { HOSTS, INTERNAL_ENV, SETTINGS, varsOf } from "../../core/settings";
 import { readEnv } from "../../plugins/claude-code/src/settings";
 import { spawnDetached } from "../../core/node-host";
@@ -175,8 +175,8 @@ test("the Claude Code adapter asks its host for every variable the core reads", 
   for (const name of CORE_ENV) expect(asked).toContain(name);
 });
 
-// Named only to recognise them in a shell command's text (core/shell.ts OWN_STORE); the core never reads them from its environment.
-const NAMED_IN_COMMANDS = ["KATA_SERVER", "KATA_DSN"];
+// The store variables are named only to recognise them in a shell command's text (core/shell.ts OWN_STORE) and to scrub them from test runs; the core never reads them from its environment.
+const NAMED_IN_COMMANDS: readonly string[] = KATA_STORE_ENV;
 
 // The registry names the host variables (platform.ts, one of the core files), so they are known by it.
 const internal = new Set<string>(INTERNAL_ENV);

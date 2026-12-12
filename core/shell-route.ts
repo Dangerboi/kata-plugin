@@ -1,14 +1,13 @@
 import type { Delegates } from "./delegates";
 import type { Platform } from "./platform";
-import { delegateWhere, expandHome } from "./kata-toml";
-import { movesActor, type KataShell } from "./shell";
+import { expandHome, findKataToml, projectOfToml } from "./kata-toml";
+import { movesActor, type KataShell, type Where } from "./shell";
 import type { HostContext } from "./host-types";
 
-// How a host's shell command reaches Kata as the lead or as a delegate: the one place that says whose command it is, which teammate it runs
-// under, where Kata resolves the actor, what the close records and what the lead's own `kata inbox` reads. A host keeps only whether the
+// The one place that says whose shell command it is, which teammate it runs under and what the close records. A host keeps only whether the
 // tool is a shell and how a changed command is applied (rewrite the call, or refuse it with the exact command to run).
 
-export interface ShellRouteOptions {
+interface ShellRouteOptions {
 	// The folder the command runs in; default the delegate's own (`AgentView.dir`) or the context's.
 	cwd?: string;
 	// The agent that runs the command; absent: the lead.
@@ -19,11 +18,10 @@ export interface ShellRouteOptions {
 	session?: string;
 	// Pin the actor only on a command that may move it (`USER=`, `env -u`): for a host that keeps no variable between calls and refuses a call it changed.
 	onlyWhenMoved?: boolean;
-	// Set in front of every Kata command, for the lead or the delegate alike.
 	env?: Record<string, string>;
 }
 
-export interface ShellRouteDeps {
+interface ShellRouteDeps {
 	shell: KataShell;
 	platform: Platform;
 	namespace: string;
@@ -51,9 +49,22 @@ async function pinnedEnv(deps: ShellRouteDeps, command: string, cwd: string, ref
 	}
 }
 
-// The command to run in place of `command`, which is `command` itself when nothing changes. A delegate's carries its teammate, its binding's
-// workspace and project, its actor and its own transcript pair; the lead's carries its transcript pair on a close and its derived inbox on
-// `kata inbox`. Throws the refusal to show the agent (`--as`, an identity variable, an actor that cannot be pinned). The configured executable
+// The folders a delegate's command works in, with the project each one's `.kata.toml` names, for pinning its Kata calls to the plan.
+export async function delegateWhere(host: Pick<Platform, "path" | "readFile" | "realpath" | "home">, shell: { folders(command: string, cwd: string): string[][] }, command: string, cwd: string, workspace?: string): Promise<Where> {
+	const found = new Map<string, string | undefined>();
+	const dirOf = (parts: string[]) => host.path.resolve(...parts.map(part => expandHome(host, part)));
+	const read = async (dir: string) => {
+		if (found.has(dir)) return;
+		const text = (await findKataToml(host, dir))?.text;
+		found.set(dir, text === undefined ? undefined : projectOfToml(text));
+	};
+	for (const parts of shell.folders(command, cwd)) await read(dirOf(parts));
+	if (workspace) await read(dirOf([workspace]));
+	const within = (dir: string, base: string) => { const rel = host.path.relative(base, dir); return rel === "" || !(rel === ".." || /^\.\.[\\/]/.test(rel) || /^([a-zA-Z]:)?[\\/]/.test(rel)); };
+	return { cwd, resolve: dirOf, within, projectAt: parts => found.get(dirOf(parts)), ...(workspace ? { workspaceProject: found.get(dirOf([workspace])) } : {}) };
+}
+
+// Throws the refusal to show the agent (`--as`, an identity variable, an actor that cannot be pinned). The configured executable
 // is never written into a command: the agent's bare `kata` stays what it wrote.
 export function createShellRoute(deps: ShellRouteDeps): ShellRoute {
 	const { shell, platform } = deps;

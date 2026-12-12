@@ -11,7 +11,7 @@ export type HostId = (typeof HOSTS)[number];
 export type Order = "option" | "variable" | "either-off";
 export type Source = "default" | "option" | `env:${string}`;
 
-export interface HostSetting {
+interface HostSetting {
 	// Key in the host's option store; absent: variables only.
 	option?: string;
 	// Variables in read order (aliases after the first); absent: the setting's own `env`.
@@ -108,7 +108,6 @@ export const SETTINGS: readonly Setting[] = [
 ];
 
 export const settingByName = (name: string): Setting | undefined => SETTINGS.find(setting => setting.name === name);
-export const settingByEnv = (env: string): Setting | undefined => SETTINGS.find(setting => setting.env === env);
 export const executableSettingOf = (host: HostId): string => { const h = settingByName("executable")!.hosts[host]!; return [h.option, ...(h.vars ?? [])].filter(Boolean).join(" or "); };
 export const settingsOf = (host: HostId): Setting[] => SETTINGS.filter(setting => host in setting.hosts);
 export const varsOf = (setting: Setting, host: HostId): readonly string[] => setting.hosts[host]?.vars ?? (setting.env ? [setting.env] : []);
@@ -169,7 +168,7 @@ export function readSetting(setting: Setting, host: HostId, from: { options?: Re
 	};
 }
 
-export const coreValue = (setting: Setting, reading: Reading): string | undefined =>
+const coreValue = (setting: Setting, reading: Reading): string | undefined =>
 	reading.source === "default" ? undefined : setting.kind === "switch" ? (reading.value ? "on" : "off") : String(reading.value);
 
 export function settingsReport(host: HostId, from: { options?: Record<string, unknown>; variable(name: string): unknown }, extra: readonly string[] = []): { sources: Partial<Record<string, Source>>; warnings: string[] } {
@@ -202,37 +201,36 @@ export interface HostFacts {
 	noTranscript?: true;
 	// What precedes a session id in AgentsView: a delegate's session and the lead's. Absent: AgentsView lists no session of the host.
 	archive?: { delegate: string; lead: string };
-	// What `kata agent-hook status <host>` reports beyond the contract. `attention`: where the status keeps session attention (absent: not read); `contractOption`: the plugin has a `contract` option that stands in for Kata's hook.
-	agentHook?: { attention?: "workspace-entries" | "status-rows"; contractOption?: true };
-	// The milliseconds a host's hook, lock or prompt answer may take, where the host's own timeout sets them.
-	budgetsMs?: { hook?: number; hookEnd?: number; lockWait?: number };
+	// What `kata agent-hook status <host>` reports beyond the contract. `attention`: where the status keeps session attention (absent: not read).
+	agentHook?: { attention?: "workspace-entries" | "status-rows" };
 }
 export const HOST_FACTS = {
-	claude: { inboxPrefix: "cc", archive: { delegate: "agent-", lead: "" }, agentHook: { attention: "workspace-entries", contractOption: true } },
+	claude: { inboxPrefix: "cc", archive: { delegate: "agent-", lead: "" }, agentHook: { attention: "workspace-entries" } },
 	omp: { inboxPrefix: "omp", attentionHarness: "pi", archive: { delegate: "omp:", lead: "omp:" } },
 	opencode: { archive: { delegate: "opencode:", lead: "opencode:" } },
 	pi: { inboxPrefix: "pi", archive: { delegate: "pi:", lead: "pi:" } },
 	dsh: { inboxPrefix: "dsh", attentionHarness: "pi", noTranscript: true },
-	// Codex's own hook timeout is 10 s (3 s for SessionEnd), so a hook plans for less and saves its state before that.
-	codex: { inboxPrefix: "codex", agentHook: { attention: "status-rows" }, budgetsMs: { hook: 8_000, hookEnd: 2_500 } },
-	// agy abandons a hook that runs past about 30 s; a lock wait stays under the budget so an event queued behind a slow one is answered by its own turn.
-	antigravity: { budgetsMs: { hook: 20_000, lockWait: 16_000 } },
+	codex: { inboxPrefix: "codex", agentHook: { attention: "status-rows" } },
+	antigravity: {},
 	hermes: { inboxPrefix: "hermes" },
 } as const satisfies Record<HostId, HostFacts>;
 /** The facts of a harness name, which is a host id for every host Kata's agent hook knows; undefined for any other name. */
 export const factsOf = (harness: string): HostFacts | undefined => (HOST_FACTS as Record<string, HostFacts | undefined>)[harness];
+// The id AgentsView lists a delegate's session under: the host's own session id behind the prefix AgentsView gives that host's sessions (`HOST_FACTS`).
+export const archiveId = (namespace: string, sessionId: string): string | undefined => { const archive = factsOf(namespace)?.archive; return archive ? `${archive.delegate}${sessionId}` : undefined; };
+// The id AgentsView lists a lead's session under: Claude Code's own session id as it is, the other hosts' behind their prefix.
+export const leadArchiveId = (namespace: string, sessionId: string): string | undefined => { const archive = factsOf(namespace)?.archive; return archive ? `${archive.lead}${sessionId}` : undefined; };
 
 export function inboxPollMs(raw: string | undefined): number {
 	const seconds = raw?.trim() ? Number(raw) : NaN;
 	return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : LIMITS.inboxPollMs;
 }
 
-export type SettingsFrom = { options?: Record<string, unknown>; variable(name: string): unknown };
+type SettingsFrom = { options?: Record<string, unknown>; variable(name: string): unknown };
 export interface HostSettings {
 	readonly host: HostId;
 	value(name: string): boolean | string;
 	on(name: string): boolean;
-	text(name: string): string;
 	readonly executable: string;
 	readonly debugFile: string | undefined;
 	/** The core's `env(name)`: the reading of a setting this host keeps an option for, as the core parses it; nothing for any other (the core then reads the variable from the host's platform, which a host with per-session variables overlays). */
@@ -264,7 +262,6 @@ export function hostSettings(host: HostId, from: SettingsFrom, notes: () => read
 		host,
 		value: name => read(name).value,
 		on: name => read(name).value === true,
-		text: name => String(read(name).value),
 		get executable() { return String(read("executable").value); },
 		get debugFile() { return String(read("debugFile").value) || undefined; },
 		env(name) {

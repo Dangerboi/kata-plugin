@@ -1,9 +1,8 @@
 import type { ToolEditor } from "./host-api";
 import { diffTodoList, LIST_STATUSES, listOf, planTail, type ListItem, type ListOp } from "../core/list-diff";
+import { applyList, planOf } from "../core/list-apply";
 import { RULES } from "../core/wording";
 import { PROOF_MIN } from "../core/model";
-import type { PlanItem } from "../core/plan-copies";
-import type { TodoResult } from "../core/core-api";
 import type { Planner } from "../core/plan-lead";
 import type { Seam } from "./seam";
 import { WORDING } from "./host-wording";
@@ -70,10 +69,6 @@ function parseInput(input: unknown): { todos: ListItem[]; ref?: string; workspac
 	return { todos, ref: ref?.trim() || undefined, workspace: workspace?.trim() || undefined, takeover: takeover === true };
 }
 
-const planOf = (result: TodoResult): PlanItem[] => (result.view?.phases ?? []).flatMap(phase => phase.tasks.map(({ content, status, blocker, ref, pr }) => ({ content, status, blocker, ref, pr })));
-// The items whose ticket one of this session's delegates holds, by content and by ref, with the ticket and the delegate: no start while it does, it starts once the delegate lets go.
-const heldOf = (result: TodoResult): Map<string, { ref: string; delegate: string }> => new Map((result.view?.phases ?? []).flatMap(phase => phase.tasks.filter(t => t.held).flatMap(t => [[t.content, { ref: t.ref, delegate: t.held! }], [t.ref, { ref: t.ref, delegate: t.held! }]] as const)));
-
 function coreOp(op: ListOp, init: { ref?: string; workspace?: string } | undefined, takeover: boolean): [string, Record<string, unknown>] {
 	const taken = takeover ? { takeover: true } : {};
 	switch (op.op) {
@@ -86,61 +81,29 @@ function coreOp(op: ListOp, init: { ref?: string; workspace?: string } | undefin
 	}
 }
 
-// The items a start was skipped for because a delegate held their ticket, by planner: a resent in_progress does not start them (and clear the hand-back's flag) until the list sends them pending.
-const unstartedOf = new Map<string, Set<string>>();
-
-// The earlier results' lines go before the last result's own trailing `Kata:` lines, as the core orders them within one result.
-function withEarlier(text: string, earlier: string[]): string {
-	const extra = earlier.filter(line => !text.includes(line));
-	if (!extra.length) return text;
-	const lines = text.split("\n");
-	let at = lines.length;
-	while (at > 0 && lines[at - 1].startsWith("Kata: ")) at--;
-	lines.splice(at, 0, ...extra);
-	return lines.join("\n");
-}
-
 async function write(seam: Seam, planner: Planner, input: unknown) {
 	const { todos, ref, workspace, takeover } = parseInput(input);
 	return planner.batch(async job => {
 		// This view only reads the plan the diff starts from: a refused list throws it away, so it leaves the owed lines for the result that is returned.
-		let result = await planner.todo("view", {}, job, true);
+		const result = await planner.todo("view", {}, job, true);
 		if (result.failed) throw new Error(result.text);
 		const hasPlan = !!result.view?.parent || !!result.view?.local || planOf(result).length > 0;
 		const accepted = new Set(await seam.storage.accepted(planner.id));
 		const diff = diffTodoList(planOf(result), accepted, todos, WORDING, item => planner.seen(item.content));
 		if ("refusal" in diff) throw new Error(diff.refusal);
 
-		let init = hasPlan ? undefined : { ref, workspace };
-		const stayed: string[] = [];
-		let ran = false;
-		// The Kata lines of the results before the last one, which is the only one whose text this call returns.
-		const told: string[] = [], seen = new Set<string>();
-		const unstarted = unstartedOf.get(planner.id) ?? new Set<string>();
-		unstartedOf.set(planner.id, unstarted);
-		for (const item of todos) if (item.status !== "in_progress") unstarted.delete(item.content);
-		for (const op of diff.ops) {
-			const held = op.op === "start" ? heldOf(result).get(op.task) : undefined;
-			if (op.op === "start" && held) { unstarted.add(op.task); stayed.push(`"${op.task}" stays pending: its ticket ${held.ref} is held by your delegate ${held.delegate}. Once the delegate lets go, send the item pending, then in_progress, to start it.`); continue; }
-			if (op.op === "start" && unstarted.has(op.task)) { stayed.push(`"${op.task}" stays pending: its ticket was held by your delegate, and the hand-back is for you to review. Send the item pending, then in_progress, to start it.`); continue; }
-			const [name, params] = coreOp(op, init, takeover);
-			init = undefined;
-			// A call of several core ops shows only the last result, so the Kata lines of the earlier ones are carried along.
-			told.push(...result.text.split("\n").filter(line => line.startsWith("Kata: ") && !seen.has(line)));
-			for (const line of told) seen.add(line);
-			result = await planner.todo(name, params, job);
-			ran = true;
-			if (op.op === "append" && !result.failed) for (const item of op.items) accepted.add(item);
-			if (result.failed) {
-				await seam.storage.accept(planner.id, [...accepted]);
-				const first = result.notice || result.text;
-				throw new Error([first, ...[...told, ...stayed].filter(line => !first.includes(line)), `Earlier changes of this call may have been applied. ${planTail(planOf(result))}`].join("\n"));
-			}
-		}
-		await seam.storage.accept(planner.id, todos.map(item => item.content));
-		// A list that ran no core op (it changes nothing, or its only ops were starts held back) returns a view, which carries the owed lines.
-		if (!ran) result = await planner.todo("view", {}, job);
-		return { content: [withEarlier(result.text, told), ...stayed].join("\n"), metadata: { todos: listOf(planOf(result)), ...(result.view?.parent ? { parent: result.view?.parent } : {}) } };
+		const written = await applyList({
+			planner, job, items: todos, result, ops: diff.ops, accepted, init: hasPlan ? undefined : { ref, workspace },
+			coreOp: (op, init) => coreOp(op, init, takeover),
+			stay: {
+				held: (task, held) => `"${task}" stays pending: its ticket ${held.ref} is held by your delegate ${held.delegate}. Once the delegate lets go, send the item pending, then in_progress, to start it.`,
+				unstarted: task => `"${task}" stays pending: its ticket was held by your delegate, and the hand-back is for you to review. Send the item pending, then in_progress, to start it.`,
+			},
+			tail: planTail,
+			accept: contents => seam.storage.accept(planner.id, contents),
+		});
+		if (!written.ok) throw new Error(written.message);
+		return { content: written.text, metadata: { todos: listOf(planOf(written.result)), ...(written.result.view?.parent ? { parent: written.result.view?.parent } : {}) } };
 	});
 }
 

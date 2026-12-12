@@ -244,7 +244,7 @@ test("a session's newest list still lands when another session's list is mirrore
   const ctxOf = (id: string) => ({ cwd, sessionManager: { getSessionId: () => id, getBranch: () => entries } });
   const core = createKataCore({ platform: nodePlatform, appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
     exec: async (_file, args, opts) => await hold.before(args, opts) ?? run(args, opts.cwd, opts.timeout, undefined, opts.input), delegateStore: memoryDelegateStore() },
-    { settings: testSettings(kataBinary), mirror: true, autoStart: false, widget: false, parkedSweep: false, blockedStatus: false, recordRuns: false, entersEarly: true, wording: NATIVE_WORDING });
+    { settings: testSettings(kataBinary), mirror: true, autoStart: false, wording: NATIVE_WORDING });
   const list = (inProgress?: string) => [{ name: "Tasks", tasks: [parserTask, docsTask].map(content => ({ content, status: content === inProgress ? "in_progress" as const : "pending" as const })) }];
   const a = ctxOf(sessionA), b = ctxOf(sessionB);
   await core.todo.mirror(a, list());
@@ -615,14 +615,14 @@ test("omp's list notice carries a queued lead notice once, and never another ses
   const ctxOf = (id: string) => ({ cwd, sessionManager: { getSessionId: () => id, getBranch: () => entries } });
   const core = createKataCore({ platform: nodePlatform, appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
     exec: async (_file, args, opts) => run(args, opts.cwd, opts.timeout, undefined, opts.input), delegateStore: memoryDelegateStore() },
-    { settings: testSettings(kataBinary), mirror: true, autoStart: false, widget: false, parkedSweep: false, blockedStatus: false, recordRuns: false, entersEarly: true, wording: NATIVE_WORDING });
+    { settings: testSettings(kataBinary), mirror: true, autoStart: false, wording: NATIVE_WORDING });
   const phases = [{ name: "Tasks", tasks: [parserTask, docsTask].map(content => ({ content, status: "pending" as const })) }];
   const a = ctxOf(sessionA), b = ctxOf(sessionB);
   await core.todo.mirror(a, phases);
   core.todo.tell(b, "demo:other", "Kata: for session B.");
   core.todo.tell(a, "demo:mine", "Kata: for session A.");
   core.todo.tell(a, "demo:mine", "Kata: for session A.");
-  const first = await core.todo.notice(a, phases);
+  const first = (await core.todo.result(a, phases)).notice;
   expect(first).toBe("Kata: for session A.");
-  expect(await core.todo.notice(a, phases)).toBeUndefined();
+  expect((await core.todo.result(a, phases)).notice).toBeUndefined();
 });

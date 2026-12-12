@@ -12,7 +12,7 @@ export class OwnershipRefused extends Error {
 	constructor(readonly why: string, advice = "") { super(`${why}; no work metadata was written.${advice ? ` ${advice}` : ""}`); }
 }
 
-export interface GuardSession {
+interface GuardSession {
 	id: string | undefined;
 	down: boolean;
 	parent: string | undefined;
@@ -20,7 +20,7 @@ export interface GuardSession {
 	teammate: string;
 }
 
-export interface IssueGuardDeps {
+interface IssueGuardDeps {
 	kata: Kata;
 	exec: Exec;
 	path: { resolve(...segments: string[]): string };

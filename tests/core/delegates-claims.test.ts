@@ -293,7 +293,7 @@ for (const spelling of ["qualified", "short"] as const) test(`a renewal the clai
   const renewed = Date.parse((await show(ref)).issue.assignment_expires_on);
   expect(renewed - expires).toBeGreaterThan(50 * 60_000);
   const named = spelling === "short" ? ref.split("#")[1] : ref;
-  await a.core.tools.result(a.ctx, { toolName: "bash", input: { command: `kata claim ${named} --ttl 3h` }, isError: false, details: { exitCode: 0 } });
+  await a.core.tools.result(a.ctx, { shell: { command: `kata claim ${named} --ttl 3h` }, isError: false, details: { exitCode: 0 } });
   expect((await show(ref)).issue.assignment_expires_on).toBeFalsy();
   await a.delegates.apply({ type: "exited", id: "omicron", outcome: "ended" }, NO_JOB);
   const view = (await show(ref)).issue;

@@ -10,7 +10,8 @@
 import { cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseAssignment } from "../core/delegate-text";
-import { HERMES_VERSION, hermesEnv, hermesHome, installHermes, runHermes } from "./hermes-lib";
+import { hermesEnv, hermesHome, installHermes, runHermes } from "./hermes-lib";
+import { HERMES_VERSION } from "./hermes-version";
 import { closeCount, closeEvent, closingTeammate, waitFor } from "./smoke-checks";
 import { startProvider, type Turn } from "./smoke-chat-provider";
 import { flag, kataProject, lastLines, out, report, reportChecks, runSmoke, runToEnd, sandbox, scratchRoot, startChild, type Child } from "./smoke-lib";

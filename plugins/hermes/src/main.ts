@@ -1,9 +1,8 @@
 import { createInterface } from "node:readline";
 import { createSidecar, shimFacts, type Extra, type Init, type Sidecar } from "./sidecar";
 
-// The sidecar's process: one NDJSON request per stdin line, `{id, type, data, cwd, surface}`, one reply per stdout line, `{id, value}` or
-// `{id, error}`, written when its request settles (so replies may come out of order: the id pairs them). The first request is `hello`,
-// which creates the sidecar and answers with what the shim needs to know of it (`shimFacts`). `wait` is the seconds the shim waits for the reply. stdin closing means Hermes is gone: the sidecar drains and exits.
+// The sidecar's process: one NDJSON request per stdin line, `{id, type, data, cwd, surface}`, one reply per stdout line, `{id, value}` or `{id, error}` as each settles (out of order; the id pairs them).
+// The first request is `hello` (answers with `shimFacts`); `wait` is the seconds the shim waits for the reply. stdin closing means Hermes is gone: the sidecar drains and exits.
 type Request = { id: number; type: string; data: Record<string, unknown>; cwd: string; surface: Extra["surface"]; oneshot?: boolean; wait?: number };
 
 let sidecar: Sidecar | undefined;

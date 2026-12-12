@@ -3,7 +3,8 @@
 // scripts/hermes-capture enabled, against the scripted provider, and writes tests/hermes/fixtures/<version>/<scenario>.jsonl.
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { HERMES_VERSION, hermesHome, installHermes, runHermes } from "./hermes-lib";
+import { hermesHome, installHermes, runHermes } from "./hermes-lib";
+import { HERMES_VERSION } from "./hermes-version";
 import { lastLines, scratchRoot, teardown } from "./smoke-lib";
 import { startProvider, type Turn } from "./smoke-chat-provider";
 

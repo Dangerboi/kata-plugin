@@ -6,9 +6,8 @@ import type { NativePhase, NativeRename, NativeStatus } from "../core/native-mir
 
 type HermesStatus = "pending" | "in_progress" | "completed" | "cancelled";
 export type HermesItem = { id: string; content: string; status: HermesStatus; parent?: string };
-// The list as Hermes last returned it, its revision, and the title each item's id has in Kata. `retired`: each title a rename left
-// behind, with the id that left it. No item takes it again, that id included: Kata keys a task's issue by its first title, so an item
-// created under it would land on the renamed issue.
+// The list as Hermes last returned it, its revision, and the title each item's id has in Kata.
+// `retired`: titles a rename left behind, with the id that left them; no item takes one again, as Kata keys a task's issue by its first title.
 export type HermesList = { items: HermesItem[]; revision: number; titles: Record<string, string>; retired?: Record<string, string> };
 
 const STATUSES: ReadonlySet<string> = new Set(["pending", "in_progress", "completed", "cancelled"]);
@@ -28,9 +27,8 @@ function validated(item: unknown): HermesItem | undefined {
 }
 
 const json = (value: string): unknown => { try { return JSON.parse(value); } catch { return undefined; } };
-// What Hermes's argument coercion (tools/arg_coercion.py) makes of an argument before the tool runs. An array: a native array's elements
-// that are JSON text of an object are parsed, JSON text that is an array is parsed (its elements left as they are), and any other value but
-// null is wrapped as a one-item list. A boolean: "true" and "false".
+// What Hermes's argument coercion (tools/arg_coercion.py) makes of an argument before the tool runs. An array: elements that are JSON text of an object are parsed, JSON text of an array is parsed,
+// any other non-null value is wrapped as a one-item list. A boolean: "true" and "false".
 export function coerced(value: unknown, kind: "array" | "boolean"): unknown {
 	if (kind === "boolean") return typeof value === "string" ? ({ true: true, false: false } as Record<string, boolean>)[value.trim().toLowerCase()] ?? value : value;
 	if (value === undefined || value === null) return value;
@@ -65,7 +63,6 @@ function ordered(items: HermesItem[]): HermesItem[] {
 	return moved;
 }
 
-// Collapses repeated ids, the last one kept at its own position.
 function dedupe(todos: unknown[]): unknown[] {
 	const last = new Map<string, number>();
 	todos.forEach((item, at) => last.set(isRecord(item) ? text(item.id) || "?" : `__invalid_${at}`, at));
@@ -73,8 +70,7 @@ function dedupe(todos: unknown[]): unknown[] {
 }
 
 // The list a `todo_list` call leaves, as Hermes's TodoStore.write builds it: undefined for a read (no `todos`) or a write Hermes rejects.
-// Hermes also drops a dangling parent and reorders an unparented list's in_progress item; the mirror reads the list Hermes returns, so
-// this is for the checks made before the call runs.
+// It skips Hermes's dangling-parent drop and in_progress reorder: the mirror reads the list Hermes returns, so this serves only the checks before the call.
 export function applyWrite(previous: readonly HermesItem[], args: { todos?: unknown; merge?: unknown }): HermesItem[] | undefined {
 	const given = coerced(args.todos, "array");
 	if (!Array.isArray(given)) return undefined;

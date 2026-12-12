@@ -1,4 +1,4 @@
-import { EVIDENCE, heldMessage, itemTicket, PROOF_MIN, WONTFIX_MIN, type Change, type Plan, type Task } from "./model";
+import { EVIDENCE, heldMessage, itemTicket, NEEDS_REVIEW, PROOF_MIN, WONTFIX_MIN, type Change, type Plan, type Task } from "./model";
 import { LEAVE_OPEN } from "./delegate-text";
 import { type Status } from "./status";
 import { LIMITS } from "./limits";
@@ -75,7 +75,7 @@ export const TODO_ADVICE: ToolAdvice = {
 };
 
 // The clause a host whose delegates read a `Kata task: <title>` line in the spawn text gives a spawn whose item is held.
-export const OWN_ITEM = `give this work its own item with a "Kata task: <title>" line`;
+const OWN_ITEM = `give this work its own item with a "Kata task: <title>" line`;
 
 // What the hosts with a list of their own (no ops) word the same way: a spawn's `Kata task:` line, the agent's `kata claim` read as the plan parent,
 // and child issues made with `kata create`. A host overrides what its own tool changes, and gives the rest of `ToolWording`.
@@ -203,8 +203,7 @@ export const WONTFIX_OPTION = "Kata: closed as wontfix. For superseded or duplic
 export const WONTFIX_DEFERRED_OPTION = "Kata: for superseded or duplicate instead, put superseded-by:<ref> or duplicate-of:<ref> in `evidence` and send it again (a ref, or a plan item's text).";
 export const wontfixCommand = (ref: string) => `kata close ${ref} --wontfix --message '<${WONTFIX_MIN}+ characters>'`;
 
-// How the model is told to run `kata claim` so the plugin reads it as the plan parent, in the prompt rule and in the claim notice: a narrower form than
-// core/shell.ts `proven` accepts (a command before the claim is read too), so the notice understates what the plugin reads; the wording is the issue's own.
+// How the model is told to run `kata claim` so the plugin reads it as the plan parent: a narrower form than core/shell.ts `proven` accepts, so the notice understates what the plugin reads.
 export const CLAIM_SHAPE = "alone or with only `&&` commands after it";
 
 // The Kata lines a todo result carries after the list: what the plugin did in Kata for the call. One kind per sentence; `ref` is the
@@ -265,7 +264,6 @@ export function unboundClaimLine(n: Extract<TodoNotice, { kind: "claim" }>, word
 	return `Kata: ${n.ref} is not the plan parent${n.parent ? `, which stays ${n.parent}` : ""}: ${claimReason(n)}. ${fix}.`;
 }
 
-// How many look-alikes one line names, and how long each quoted title runs.
 export const LOOKALIKES_NAMED = 3;
 const LOOKALIKE_TITLE_MAX = 80;
 // The line for a new plan task that repeats open issues outside the plan. Titles are untrusted text: whitespace collapsed, capped and markup-escaped.
@@ -301,7 +299,6 @@ export const markerWaitingLine = (name: string, title: string, ref: string, pr?:
 export const markerClosedLine = (name: string, title: string, ref: string) => `Kata: subagent ${name}'s "Kata task: ${title}" names ${ref}, which is closed, so it ran untracked with ${ref} as context. To work it again, reopen it (\`kata reopen ${ref}\`) and name it in the prompt.`;
 // A held close the plugin dropped because the item has other open children, which no agent of the run closes: the note on the item and the lead's line.
 export const heldStuckNote = (ref: string, others: readonly string[]) => `The close held for ${ref} was dropped: ${others.join(", ")} ${others.length === 1 ? "is" : "are"} still open and no agent of the run closes ${others.length === 1 ? "it" : "them"}, so the held close would wait for good. ${ref} stays open and needs review: close ${others.length === 1 ? "that child" : "those children"}, then close ${ref}.`;
-export const heldStuckLine = (ref: string, others: readonly string[]) => `Kata: ${heldStuckNote(ref, others)}`;
 
 export function todoNoticeLine(n: TodoNotice, advice: ToolAdvice = TODO_ADVICE): string {
 	switch (n.kind) {
@@ -341,8 +338,7 @@ export function todoNoticeLine(n: TodoNotice, advice: ToolAdvice = TODO_ADVICE):
 	}
 }
 
-// What a host's own list is called and done with, in the rules of its prompt.
-export interface ListWords {
+interface ListWords {
 	// "Your <list> is mirrored into Kata": what the host calls its list.
 	list: string;
 	// What an entry of the list is called: task, step, item.
@@ -388,8 +384,6 @@ export function listRules(w: ListWords, lead: boolean): string {
 }
 
 export const unresolvedRefLine = (ref: string) => `Kata: ${ref} in a subagent's task text is no Kata issue (a GitHub ref, say), so it was read as text and bound nothing. To have a subagent work a Kata ticket, write "task: <ref>".`;
-
-// ---- the plan as text: the todo result, the prompt's plan section, the reminder
 
 /** Request text must not close `<kata_inbox>` or open a tag: `&`, `<`, `>` become entities. */
 export const escapeMarkup = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -450,7 +444,7 @@ export const nativePlanText = (plan: Plan, wording: ToolWording, delegation: (ta
 export function reminderText(parent: string | undefined, count: number, open: Task[], plain: boolean, advice: ToolAdvice = TODO_ADVICE): string {
 	const head = `Open Kata ${advice.tasks}${parent ? ` under ${parent}` : ""} (reminder ${count}/${LIMITS.maxReminders}):`;
 	const list = open.map(t => `- ${listedName(t)} — ${t.status}${handedBackMark(t)}`);
-	if (plain) return [head, ...list, "Continue, or update the plan: done with evidence, block or drop with a reason. If the user asked you to stop, block them with that reason."].join("\n");
+	if (plain) return [head, ...list, `${advice.reminderNext} ${advice.reminderStop}`].join("\n");
 	return [
 		"<system-reminder>",
 		head,
@@ -482,7 +476,6 @@ export const PROMPT_TAGS = { contract: "kata_contract", inbox: "kata_inbox", ass
 export const PROMPT_SECTIONS = Object.keys(PROMPT_TAGS) as (keyof typeof PROMPT_TAGS)[];
 export const tagged = (name: keyof typeof PROMPT_TAGS, text: string) => `<${PROMPT_TAGS[name]}>\n${text}\n</${PROMPT_TAGS[name]}>`;
 
-// ---- sentences of the engine's refusals and notices, which the model reads
 export const noSessionIdLine = () => "Kata needs a real session id before creating an automatic parent.";
 export const parentDeletedLine = (parent: string) => `Kata parent ${parent} was deleted, and this session's plan with it. Its tasks stay in Kata as they were.`;
 export const changedBeforeRestartLine = (ref: string) => `Kata task ${ref} changed before restart.`;
@@ -535,3 +528,119 @@ export const closeTicketFirstLine = (content: string, ticket: string) => `"${con
 export const ticketNotWritableLine = (content: string, why: string) => `"${content}": ${why}. Leave the item open or drop it from your list, or ask the user to free the ticket; do not work around it.`;
 export const listedTwiceLine = (content: string, list: string) => `"${content}" is listed more than once in ${list}. Give each task its own title.`;
 export const newItemDoneLine = (content: string, list: string) => `"${content}" is not in ${list} yet: add it as pending first, then close its issue with kata close before marking it done.`;
+
+export const goLocalNotice = (outage: string | undefined, tool: string) => `Kata is unreachable${outage ? ` (${outage})` : ""}. ${tool} keeps a local plan and replays it into Kata when Kata returns.`;
+export const adoptedParentClose = (parent: string) => `This session adopted ${parent} as its plan parent.`;
+export const takeoverComment = (to: string, from: string, kind: string) => `Taken over by session ${to} from session ${from}, ${kind}.`;
+export const movedPlanClose = (by: string) => `This session moved its plan to ${by}, in project ${projectOf(by)}; this parent held no completed work.`;
+export const planParentBody = (namespace: string, sessionId: string) => `Todo plan from ${namespace} session ${sessionId}.`;
+// A refused done: what Kata needs to close `ref`, where the evidence goes and how to hold the task instead.
+export const requireProofLine = (problem: string, ref: string, content: string, hold: string, seen?: string) => `Kata needs ${problem} to close ${ref} ("${content}") as done; evidence is ${RULES.evidence}. If it is not verified, block it instead. ${hold}${seen ? `\n${seen}` : ""}`;
+// The note on a ticket whose last item is done while open children outside this todo plan keep Kata from closing it.
+export const ticketOutsidePlanLine = (why: string, open: number) => `${why} ${open !== 1 ? "They are" : "It is"} outside this todo plan, so close the ticket yourself once ${open !== 1 ? "they are" : "it is"} done.`;
+// The reason a dropped or removed task is closed as wontfix with: Kata wants WONTFIX_MIN characters, so the plan's context pads the caller's reason.
+export const wontfixMessage = (verb: string, parent: string, content: string, ref: string, change: Change) => `${verb} from the todo plan under ${parent}: "${content}" (${ref}). Reason: ${whyDropped(change)}. This task was intentionally retired from the plan without asserting completion.`;
+export const noPhaseLine = (phase: string, names: string[]) => `No phase "${phase}". Phases: ${names.join(", ") || "none"}`;
+export const noTaskLine = (ambiguous: boolean, target: string, tasks: Task[]) => `${ambiguous ? "Ambiguous" : "No"} task "${target}". Tasks: ${tasks.map(t => `"${t.content}"${startsWithRef(t) ? "" : ` (${t.ticket ?? t.ref})`}`).join(", ") || "none"}`;
+export const WORKSPACE_NEEDS_FOLDER = "workspace needs the folder of the repo the work is in, so nothing changed.";
+export const workspaceFixedLine = (fixed: string) => `${fixed} fixes the plan parent, so workspace is not used and nothing changed.`;
+export const lineNotKeptLine = (name: string | undefined, parent: string) => `The line for ${name ?? "a delegate"} did not stay in the body of ${parent}.`;
+export const TAKEOVER_NEEDS_SESSION = "takeover needs a lead session with an id; nothing was taken over.";
+export const TAKEOVER_NEEDS_TASK = "takeover needs the task it takes over; nothing was taken over.";
+export const bodyNotForOpLine = (op: string) => `body is for init or append, not ${op}, so nothing changed.`;
+export const INIT_NEEDS_LIST = "init needs list (phases with items) or items.";
+export const APPEND_NEEDS_ITEMS = "append needs items.";
+export const blockedFirstLine = (content: string) => `"${content}" is blocked; unblock it first.`;
+export const sentBackLine = (names: string) => `${names} went back to pending: one item of yours is in progress at a time. A delegate spawned on an item starts it, so parallel delegates need no start.`;
+
+export const PIN_REF_NEEDS_REF = "/todo ref needs the Kata issue the todo plan serves: /todo ref <project>#<id>.";
+export const PIN_REF_MAIN_ONLY = "/todo ref sets the main session's plan parent.";
+export const pinRefFixedLine = (explicit: string, ref: string) => `KATA_REF is set to ${explicit}, which fixes the plan parent; ${ref} is not used.`;
+export const pinRefKeptLine = (parent: string | undefined) => parent ? `This plan's parent is ${parent}; it is not changed.` : "This plan already has items and no parent issue; it is not changed.";
+export const pinRefAlreadyLine = (parent: string) => `${parent} is already this plan's parent.`;
+export const pinRefExplicitLine = (parent: string) => `${parent} is now this plan's parent, and it will not close automatically.`;
+export const pinRefDoneLine = (parent: string) => `${parent} is now this plan's parent.`;
+export const PIN_WORKSPACE_NEEDS_FOLDER = "/todo workspace needs the folder of the repo the plan's work is in: /todo workspace <folder>.";
+export const PIN_WORKSPACE_MAIN_ONLY = "/todo workspace sets the main session's plan.";
+export const pinWorkspaceAlreadyLine = (project: string, parent: string | undefined) => `The plan is already in ${project}${parent ? `, under ${parent}` : ""}.`;
+export const pinWorkspaceStaysLine = (stays: string, project: string, folder: string) => `This plan has had tasks, so it stays in ${stays}. To plan in ${project}, start the next session in ${folder}.`;
+export const pinWorkspaceDoneLine = (ref: string | undefined, project: string) => `${ref} is now this plan's parent, in ${project}.`;
+export const commandFailedLine = (sub: string, arg: string, why: string) => `/todo ${sub} ${arg} failed: ${why}`;
+export const commandUnavailableLine = (sub: string, commands: readonly string[]) => `/todo ${sub} is not available with Kata. Use /todo [${commands.join("|")}], or kata tui.`;
+export const commandDoneMessage = (user: string, namespace: string) => `Marked done by ${user} through /todo in ${namespace}; the user attests the work is complete.`;
+export const commandDropMessage = (user: string) => `dropped by ${user} through /todo`;
+export const commandRmMessage = (user: string) => `removed by ${user} through /todo`;
+
+// The prompt's stand-in for a contract Kata could not give: how the agent reads it itself. `source`: the configured contract source, else the command that prints it.
+export const contractStubLine = (reason: string, how: { source: string } | { command: string }) =>
+	`Kata contract is unavailable (${escapeMarkup(reason)}). Before using kata, ${"source" in how ? `read the configured contract source \`${escapeMarkup(how.source)}\`` : `run: ${how.command} quickstart --format contract`}`;
+export const contractUnreadNotice = (reason: string, source: string | undefined) => source ? `Kata contract source \`${source}\` could not be read (${reason}).` : `Kata contract was unavailable (${reason}).`;
+export const contractSourceMissingNotice = (source: string) => `Kata contract source \`${source}\` does not exist; Kata uses its built-in contract.`;
+export const personalInboxNotice = (user: string) => `KATA_INBOX_USER=${user} is a personal inbox, so this session reads none. Use ${user}/<name> for a session inbox.`;
+export const derivedInboxLine = (address: string) => `Kata: this session's Kata inbox is ${address}; a request sent there (\`kata notify <ref> --to ${address}\`) reaches it.`;
+
+// What the native-list mirror tells the user when Kata refused or missed part of a change to the host's list.
+const retryClause = (again: boolean) => again ? "the next change tries again" : "nothing tries again";
+export const mirrorStatusFailedLine = (why: string, again: boolean) => `Kata did not write the ticket's todo.status (${why}). The status was not written, and ${retryClause(again)}.`;
+export const mirrorStartFailedLine = (content: string, why: string, again: boolean) => `Kata added "${content}" but did not start it (${why}). The item is added, and ${retryClause(again)}.`;
+export const mirrorLabelFailedLine = (content: string, why: string, again: boolean) => `Kata did not add the ${NEEDS_REVIEW} label to "${content}" (${why}). The flag comment is on the task, and ${retryClause(again)}.`;
+export const mirrorOutageLine = (why: string, list: string) => `Kata did not take the latest change to the todo list (${why}). The change stays in ${list}; the next change tries again.`;
+export const mirrorRefusedLine = (why: string, stays: string) => `Kata refused the latest change to the todo list (${why}). ${stays}`;
+// What stays after a refusal: `tasks` the items it concerned, `removed` how they were taken out of the list.
+export function mirrorStaysLine(list: string, tasks: { content: string; ref?: string }[], removed: "task" | "ticket" | undefined): string {
+	if (!tasks.length) return `The change stays in ${list}; the next change tries again.`;
+	const names = tasks.map(t => `"${t.content}"`).join(", "), many = tasks.length > 1;
+	if (removed === "ticket") return `${names} ${many ? "are ticket items" : "is a ticket item"}. Kata refused part of removing ${many ? "them" : "it"} from the plan; ${many ? "the tickets stay" : "the ticket stays"} open and ${many ? "need" : "needs"} no close, and if ${many ? "one was" : "it was"} in progress or blocked, Kata may still show it so.`;
+	if (removed) return `${names} ${many ? "stay" : "stays"} open in Kata; close ${many ? "them" : "it"} there with ${tasks.map(t => `\`${wontfixCommand(String(t.ref))}\``).join(", ")}.`;
+	return `${names} ${many ? "stay" : "stays"} in ${list}. ${many ? "Each is" : "It is"} sent to Kata again only when ${many ? "it" : "that task"} changes in the list.`;
+}
+// The comment on a plan task whose item the host's list marked completed with the issue naming an open PR, and the attention message beside it.
+export const parkedComment = (content: string, list: string, pr: string) => `Todo item done: "${content}"\nMarked completed in ${list}: its work is done here and waits on ${pr}. The issue stays open; close it with the merged PR as evidence once the PR is merged.`;
+export const waitingOnMerge = (pr: string) => `Waiting on merge of ${pr}`;
+// The comment on a ticket whose last item is done: it stays open, and `delegated` says its delegate closes it.
+export const ticketItemDoneNote = (content: string, list: string, delegated: boolean) => `Todo item done: "${content}"\nMarked completed in ${list}: its work is done here. The ticket stays open${delegated ? "." : `; close it ${RULES.ticketClose}.`}`;
+export const ticketItemDoneEarlierNote = (content: string, list: string) => `Todo item done: "${content}"\nMarked completed in ${list}; the ticket stays open while other items of it are open.`;
+export const completedUnclosedFlag = (content: string, list: string) => `"${content}" was marked completed in ${list} without a Kata close, so it stays open. Close it with its evidence, or set it back to pending in ${list}.`;
+export const removedFromListMessage = (list: string) => `removed from ${list}`;
+export const droppedInListMessage = (list: string) => `dropped in ${list}`;
+export const movedLeftFailedLine = (made: string, ref: string, content: string, why: string) => `Kata: the plan moved to ${made}, but closing ${ref} ("${content}") in ${projectOf(ref)} failed (${why}); close it with ${wontfixCommand(ref)}.`;
+export const mergedCloseMessage = (content: string, url: string) => `Merged: ${content} (${url}); the session start found its PR merged`;
+export const retireFailedMessage = (old: string, why: string) => `could not retire the empty automatic parent ${old}: ${why}`;
+export const ticketItemDoneComment = (content: string, proof: string, evidence: readonly string[]) => `Todo item done: "${content}"\n${proof}\nEvidence: ${evidence.join(", ")}`;
+export const COMPLETED_WHILE_DOWN = "Completed while Kata was unreachable; add evidence and close it.";
+export const replacedByPlanMessage = (moved?: { project: string; parent: string }) => moved ? `replaced by a new todo plan in ${moved.project} (${moved.parent})` : "replaced by a new todo plan";
+// What a refused done says of the attachments it had already linked: they stay linked and a retry reuses them. `attachments`: their evidence forms.
+export const linkedKeptNote = (attachments: readonly string[], issue: string) => `. The task stays open; ${attachments.join(", ")} ${attachments.length === 1 ? "is" : "are"} already linked to ${issue}, and the same docbank: evidence on a retry reuses ${attachments.length === 1 ? "it" : "them"}`;
+export const refGuardRefusal = (kind: "shell" | "write", found: readonly string[]) => `Refused: this ${kind} call puts ${found.join(", ")} into the repository, where Kata refs do not resolve. Describe the behaviour instead and retry.`;
+// What a recipient is told when its inbox section was non-empty and is empty now.
+export const INBOX_EMPTY = "Kata inbox: empty now; the earlier requests need no action.";
+
+// The blocked reason a task keeps: its PR's review, or the lead's own words, else the plan's tool says it is blocked.
+export const waitingOnReviewReason = (pr: string, reason?: string) => `Waiting on review of ${pr}${reason ? `: ${reason}` : ""}`;
+export const blockedInPlanReason = (tool: string) => `Blocked in the ${tool} plan.`;
+export const BLOCKED_IN_LOCAL_PLAN = "Blocked in the local plan.";
+// The comment of a plan task's done close: what was said and the evidence cited.
+export const taskDoneComment = (said: string, evidence: readonly string[]) => `Done: ${said}\nEvidence: ${evidence.join(", ")}`;
+// The comment of a task whose replay from the local plan failed, flagged for review (a host whose list has no blocked status).
+export const replayFailedReason = (status: string, why: string) => `Replaying "${status}" from the local plan failed: ${why}`;
+export const replayFlagComment = (reason: string, list: string) => `${reason}\nThe task stays open: check it, then set it in ${list}.`;
+
+// A call of several core ops that failed part way.
+export const earlierChangesLine = "Earlier changes of this call may have been applied.";
+
+// A whole list (OpenCode's `todowrite`, dsh's `todo_write`) refused against the Kata plan.
+export const listRefusal = (problems: readonly string[], tail: string) => ["Refused: this list disagrees with the Kata plan. Nothing was changed.", ...problems.map(p => `- ${p}`), tail].join("\n");
+export const listPlanTail = (plan: string) => `The current Kata plan is below. Send it again with your changes applied on top:\n${plan}`;
+export const LIST_BLANK_ITEM = "an item has blank content";
+export const listRepeatedItem = (content: string) => `"${content}" appears more than once`;
+export const listSharedTicketItem = (content: string, tool: string) => `"${content}" appears in more than one phase naming the same ticket, so ${tool} cannot change it: ask the user to remove the duplicate item (for example from the session that made it), then send the list again`;
+export const listNewItemCancelled = (content: string) => `"${content}" is new and cannot be cancelled: leave it out instead`;
+export const listItemAlreadyClosed = (content: string, closed: string, sent: string) => `"${content}" is already ${closed} in Kata and cannot be sent as ${sent}`;
+export const listCancelNeedsReason = (content: string) => `"${content}" cannot be cancelled without a reason`;
+export const listCompleteNeedsProof = (content: string, problem: string, cited?: string) => `"${content}" cannot be completed without ${problem}${cited ? `\n  ${cited}` : ""}`;
+export const listBackToPending = (content: string) => `"${content}" is in progress and cannot go back to pending: to pause it, keep it in_progress and set blocker`;
+export const listItemMissing = (content: string, listed: boolean) => listed
+	? `"${content}" is missing from the list: keep it, or mark it cancelled with a reason`
+	: `"${content}" was added to the Kata plan outside this session and is requested work: send it back unchanged`;
+// What a close message of a plan task (or of a ticket item) ends with, naming it.
+export const taskTail = (kind: "task" | "item", content: string, ref: string) => `(${kind}: ${content}; ${ref})`;

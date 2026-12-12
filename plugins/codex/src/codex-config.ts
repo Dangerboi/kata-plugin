@@ -2,7 +2,7 @@ import { lstat, readFile, realpath, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-export type UpdatePlan = "yes" | "no" | "unknown";
+type UpdatePlan = "yes" | "no" | "unknown";
 
 export const codexHome = (env: NodeJS.ProcessEnv = process.env) => env.CODEX_HOME || path.join(env.HOME || os.homedir(), ".codex");
 const configPath = (env: NodeJS.ProcessEnv = process.env) => path.join(codexHome(env), "config.toml");
@@ -126,7 +126,7 @@ export function projectTrust(text: string): Map<string, string> {
   return level;
 }
 
-export type UpdatePlanReading = { enabled: UpdatePlan; file: string };
+type UpdatePlanReading = { enabled: UpdatePlan; file: string };
 
 // Whether update_plan is enabled for a session in `cwd`, and the file that decided it (or that could not be read; the user's config when nothing sets it, since that is where to
 // set it). The layers are the user's config, then the `.codex/config.toml` of each folder from the project root down to `cwd` that Codex trusts; the nearest layer that sets

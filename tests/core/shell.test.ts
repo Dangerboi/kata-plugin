@@ -9,7 +9,7 @@ import { REF_AFTER, VALUE_OPTIONS, callRefs, kataShell, movesActor, shellOptions
 import { commandSegments, loneCommand } from "../../core/shell-lex";
 import { createSeen, passingRuns } from "../../core/seen";
 import { nodePlatform } from "../../core/node-host";
-import { delegateWhere } from "../../core/kata-toml";
+import { delegateWhere } from "../../core/shell-route";
 import { growth, nonLinear } from "./scaling";
 
 assertIsolated();
@@ -769,7 +769,7 @@ const PLAN_FLAGS = ` --workspace '/work space' --project 'proj'`;
 const projects = (map: Record<string, string>) => (folder: string[]) => map[join(...folder)];
 test("a delegate's kata init, doctor, --daemon and own-store calls keep their own target", () => {
   const where = { cwd: "/work space", projectAt: projects({}), resolve: (f: string[]) => join(...f), within: () => false };
-  for (const command of ["kata init --project scratch", "kata doctor", "kata --daemon x list", "KATA_HOME=/tmp/h kata list", "env KATA_SERVER=http://x kata list", "KATA_DSN=d kata list"]) {
+  for (const command of ["kata init --project scratch", "kata doctor", "kata --daemon x list", "KATA_HOME=/tmp/h kata list", "env KATA_SERVER=http://x kata list", "KATA_DSN=d kata list", "KATA_DB=/tmp/d.db kata list", "KATA_DAEMON=x kata list", "KATA_AUTH_TOKEN=t kata list"]) {
     const routed = shell.delegate(command, "tm-1", BINDING, undefined, {}, where);
     expect(routed, command).not.toContain("--workspace");
     expect(routed, command).not.toContain("--project 'proj'");

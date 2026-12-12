@@ -2,12 +2,11 @@
 // and the refusal of a call that would write a Kata ref into the repository.
 import { canonicalNew, canonicalPath } from "./canonical-path";
 import type { Delegates } from "./delegates";
-import type { Memory, ShellMemory, SessionState } from "./engine-state";
+import type { ShellMemory, SessionState } from "./engine-state";
 import { sessionIdOf as sid, type HostContext } from "./host-types";
-import type { Job } from "./kata-cli";
 import { LIMITS } from "./limits";
-import { delegateFolderLine, workFolderLine, type ToolWording } from "./wording";
-import { findKataToml, projectOfToml, readKataToml } from "./kata-toml";
+import { delegateFolderLine, refGuardRefusal, workFolderLine, type ToolWording } from "./wording";
+import { findKataToml, projectOfToml } from "./kata-toml";
 import { mcpBlocks, mcpOutcome, mcpToolCommands, mcpVerb, type McpOutcome } from "./mcp";
 import { outputRefs, textOf } from "./model";
 import type { Platform } from "./platform";
@@ -15,19 +14,16 @@ import { offendingRefs, writtenPlaces, type GuardCall } from "./ref-guard";
 import { projectOf, qualify, sameRef } from "./refs";
 import { passingRuns } from "./seen";
 import type { KataCall, KataShell } from "./shell";
-import { isShellTool } from "./shell-lex";
 
 // What a session works, as another thread's ref guard needs it: its refs, and the projects it learned without any ref of them.
 export type Known = { refs: string[]; projects: string[] };
 
-export interface RefLearningEngine {
+interface RefLearningEngine {
 	state: SessionState;
-	memory(): Memory;
 	touched(): ShellMemory;
 	currentId(): string | undefined;
 	platform: Platform;
 	shell: KataShell;
-	// Whether the host's own todo list is mirrored: its shell runs prove no test or commit for a refused done.
 	// Whether the passing runs of the lead's shell calls are recorded (see `CoreOptions.recordRuns`).
 	records: boolean;
 	wording: ToolWording;
@@ -42,11 +38,12 @@ export interface RefLearningEngine {
 }
 
 // A tool result as a host hands it over. A Kata MCP result carries its structure where the host puts it: `structuredContent`, `result`, `details` or JSON in `content`.
-export type ToolResult = { toolName: string; input?: unknown; content?: unknown; isError?: boolean; details?: { exitCode?: number | null; toolCommands?: unknown }; structuredContent?: unknown; result?: unknown };
+// `shell`: the result is a shell call's (`command`, the folder it ran in when the host names one, whether it ran in the background); `mcp`: it is the Kata MCP tool of that name's. A host maps its own tool names and field spellings to one of the two.
+export type ToolResult = { shell?: { command: string; cwd?: string; background?: boolean }; mcp?: string; content?: unknown; isError?: boolean; details?: { exitCode?: number | null; toolCommands?: unknown }; structuredContent?: unknown; result?: unknown };
 export type MoreRefs = () => Promise<Known | undefined> | Known | undefined;
 
 export function createRefLearning(e: RefLearningEngine) {
-	const { state, memory, touched, currentId, platform, shell, wording, main, bounded, debug } = e;
+	const { state, touched, currentId, platform, shell, wording, main, bounded, debug } = e;
 	const path = platform.path, home = e.home;
 	function knownRefs(ctx: HostContext): Set<string> {
 		const refs = new Set<string>();
@@ -62,7 +59,7 @@ export function createRefLearning(e: RefLearningEngine) {
 	// The project the folder's `.kata.toml` names, read without starting the daemon; a folder with none is the plan's project when it is the plan's workspace.
 	async function workspaceProject(folder: string): Promise<string | undefined> {
 		const origin = path.resolve(folder);
-		const text = await readKataToml(platform, origin);
+		const text = (await findKataToml(platform, origin))?.text;
 		if (text !== undefined) return projectOfToml(text);
 		return state.plan.parent && await canonicalPath(platform, state.plan.workspace, state.plan.workspace) === await canonicalPath(platform, origin, origin) ? projectOf(state.plan.parent) : undefined;
 	}
@@ -71,24 +68,21 @@ export function createRefLearning(e: RefLearningEngine) {
 		const folder = callFolder(call);
 		return call.project || (folder === undefined ? undefined : workspaceProject(folder));
 	}
-	// What a main session's shell tool call runs and where; undefined for any other tool call.
-	function shellInvocation(ctx: HostContext, tool: string, input: unknown): { command: string; cwd: string } | undefined {
-		const { command, cwd, workdir } = (input ?? {}) as { command?: unknown; cwd?: string; workdir?: string };
-		return !main(ctx) || !isShellTool(tool) || typeof command !== "string" ? undefined : { command, cwd: cwd || workdir || ctx.cwd };
+	function shellInvocation(ctx: HostContext, event: ToolResult): { command: string; cwd: string } | undefined {
+		return !main(ctx) || !event.shell ? undefined : { command: event.shell.command, cwd: event.shell.cwd || ctx.cwd };
 	}
-	// Whether a tool result reports a failure: an error, or a nonzero exit code.
-	// `exitCode: null` is a shell call with no exit code yet (running, backgrounded); it is no failure, but it proved nothing either.
+	// `exitCode: null` is a shell call with no exit code yet (running, backgrounded): no failure, but no proof either.
 	const failedResult = (event: { isError?: boolean; details?: { exitCode?: number | null } }) => !!event.isError || (typeof event.details?.exitCode === "number" && event.details.exitCode !== 0);
 	// The lead's Kata calls a result reports through Kata's MCP tools (see `./mcp`): a tool of that name whose result has the shape of its verb, or omp's bash
 	// form of one. Never a delegate's, and never a failed result (the caller checks). The folder of an MCP call is the session's, and its refs are qualified by the result.
 	function mcpCalls(ctx: HostContext, event: ToolResult): { call: KataCall; outcome: McpOutcome }[] {
 		if (!main(ctx)) return [];
 		const found: { outcome: McpOutcome; proven: boolean }[] = [];
-		const verb = mcpVerb(event.toolName), command = (event.input as { command?: unknown } | undefined)?.command;
+		const verb = event.mcp ? mcpVerb(event.mcp) : undefined, command = event.shell?.command;
 		if (verb) {
 			const outcome = mcpOutcome(verb, event);
 			if (outcome) found.push({ outcome, proven: true });
-		} else if (isShellTool(event.toolName) && typeof command === "string") {
+		} else if (command !== undefined) {
 			const text = textOf(event.content), used = new Set<McpOutcome>();
 			// A result that lists the builtin calls omp ran has them proven, each naming its issue; one without the list has the command text read for them.
 			const ran = mcpToolCommands(event.details);
@@ -103,18 +97,16 @@ export function createRefLearning(e: RefLearningEngine) {
 			call: {
 				kind: outcome.verb, refs: outcome.issues, project: outcome.projects[0], folder: [ctx.cwd], proven, as: false,
 				target: outcome.verb === "claim" ? outcome.issue : undefined,
-				// A repeated close changed nothing: there is nothing to tidy a second time.
 				closes: outcome.verb === "close" && outcome.changed ? outcome.issue : undefined,
 			},
 		}));
 	}
-	// A successful shell result of the lead's: the passing tests and commits it proves, for the suggestion a refused done carries. Off for omp, whose `todo` takes no evidence.
-	// A host that reports an exit code (`details.exitCode`) proves success only by 0; the others by no error and no background run, which has no exit code at call time.
-	function recordRuns(ctx: HostContext, event: { content?: unknown; input?: unknown; details?: { exitCode?: number | null } }, command: string): void {
-		// A late result of a session the core has left is nobody's record now.
+	// The passing tests and commits a successful shell result proves, for the suggestion a refused done carries. Off for omp, whose `todo` takes no evidence.
+	// A host that reports `details.exitCode` proves success only by 0; the others by no error and no background run.
+	function recordRuns(ctx: HostContext, event: ToolResult, command: string): void {
 		if (!e.records || sid(ctx) !== currentId()) return;
 		const code = event.details && "exitCode" in event.details ? event.details.exitCode : undefined;
-		const passed = code === undefined ? !(event.input as { run_in_background?: unknown } | undefined)?.run_in_background : code === 0;
+		const passed = code === undefined ? !event.shell?.background : code === 0;
 		if (passed) touched().seen.record(passingRuns(command, textOf(event.content)));
 	}
 	async function learnCall(ctx: HostContext, call: GuardCall): Promise<void> {
@@ -133,7 +125,7 @@ export function createRefLearning(e: RefLearningEngine) {
 			// A list or a search only teaches its projects; the issue a call names is this session's work, as the one a shell call prints.
 			if (outcome.issue) touched().learned.add(outcome.issue);
 		}
-		const invocation = shellInvocation(ctx, event.toolName, event.input);
+		const invocation = shellInvocation(ctx, event);
 		if (!invocation) return;
 		recordRuns(ctx, event, invocation.command);
 		const { calls, lone } = shell.call(invocation.command, invocation.cwd);
@@ -147,10 +139,8 @@ export function createRefLearning(e: RefLearningEngine) {
 		// Only the issue the command prints is this session's work; every other ref in its text (links, children, parent, prose) teaches its project.
 		for (const ref of output.refs) touched().learnedProjects.add(projectOf(ref));
 	}
-	// The project each folder's `.kata.toml` names, with the folder that holds it, read once per folder a call names.
 	const workFolders = new Map<string, Promise<{ folder: string; project?: string } | undefined>>();
-	// The project `origin`'s nearest `.kata.toml` names, with the folder that holds it; undefined for a folder that names none, which is read again next time
-	// (a `kata init` there may give it one).
+	// A folder that names no project is not cached: a `kata init` there may give it one.
 	async function projectAt(origin: string): Promise<{ folder: string; project: string } | undefined> {
 		if (!workFolders.has(origin)) workFolders.set(origin, findKataToml(platform, origin).then(found => found && { folder: found.folder, project: projectOfToml(found.text) }));
 		const found = await workFolders.get(origin)!;
@@ -163,17 +153,14 @@ export function createRefLearning(e: RefLearningEngine) {
 		if (delegate.leadSessionId !== currentId()) return;
 		const parent = delegate.parent ?? state.plan.parent;
 		if (!parent || state.plan.local) return;
-		// The lead's own folder is where the lead already works: a delegate there is no delegate in another project.
 		if (path.resolve(platform.cwd(), delegate.dir) === path.resolve(platform.cwd())) return;
 		const found = await projectAt(path.resolve(platform.cwd(), delegate.dir));
-		// The lead session may have changed while the folder was read: the line is for the session that spawned the delegate.
 		if (delegate.leadSessionId !== currentId()) return;
 		// A folder in the plan parent's own project (a worktree of the lead's repo) is where the plan already lives: a cross-project ticket worked there needs no new issue.
 		if (!found || found.project === projectOf(delegate.ref) || found.project === projectOf(parent)) return;
 		e.tellLead(`delegate-folder:${parent}:${found.project}`, delegateFolderLine(delegate.name, found.folder, found.project, delegate.ref, parent));
 	}
-	// A tool call of the lead's, or of a delegate this session runs, that writes in a folder whose `.kata.toml` names another project than the plan's:
-	// the lead's next todo result says so, once per project and plan. A write tool's files count, and a shell call's folder when the call names one.
+	// A write in a folder whose `.kata.toml` names another project than the plan's (by the lead or a delegate it runs) is told to the lead once per project and plan.
 	async function noteWorkFolder(ctx: HostContext, call: GuardCall): Promise<void> {
 		const parent = state.plan.parent;
 		// Only a plan `workspace` can move hears of it: an automatic parent, with no KATA_REF or assigned issue fixing it.
@@ -181,7 +168,6 @@ export function createRefLearning(e: RefLearningEngine) {
 		const base = ctx.cwd ?? platform.cwd();
 		const named = "shell" in call ? (call.shell.cwd ? [{ place: call.shell.cwd, below: true }] : []) : writtenPlaces(call);
 		for (const { place, below } of named) {
-			// A written file's folder; a shell call's folder, and the paths of a change that reaches below them (folders as well as files), as they are.
 			const at = path.resolve(base, home(place)), origin = below ? at : path.dirname(at);
 			const found = await projectAt(origin);
 			if (!found) continue;
@@ -189,11 +175,9 @@ export function createRefLearning(e: RefLearningEngine) {
 			e.tellLead(`work-folder:${parent}:${found.project}`, workFolderLine(found.project, found.folder, projectOf(parent), wording));
 		}
 	}
-	// Called before a tool runs: the text that refuses a call that would put a Kata ref into the repository, or undefined to let it run. It
-	// never rejects: an error, a slow check or an off switch (KATA_REF_GUARD=off, 0, false or no) lets the call through. `also`: refs a host knows that
-	// this core does not (a delegate on another thread asks its lead); called once, inside the bound, and only for a call that adds text.
-	// Every host calls it before each write and shell call, so it also notes the folder the call works in (`noteWorkFolder`), whatever the switch says,
-	// within the same bound, so the line is queued before the call runs.
+	// The text that refuses a call that would put a Kata ref into the repository, or undefined. It never rejects: an error, a slow check or an off switch
+	// (KATA_REF_GUARD=off, 0, false or no) lets the call through. `also`: refs a host knows that this core does not (a delegate on another thread asks its lead).
+	// It also notes the call's work folder, whatever the switch says, so the line is queued before the call runs.
 	function refGuard(ctx: HostContext, call: GuardCall, also: MoreRefs = () => undefined): Promise<string | undefined> {
 		const noted = bounded(noteWorkFolder(ctx, call).catch(debug), LIMITS.refGuardMs);
 		if (!e.refGuardOn()) return noted.then(() => undefined);
@@ -226,7 +210,7 @@ export function createRefLearning(e: RefLearningEngine) {
 				resolve: (base, dir) => { const at = home(dir); return at.startsWith("~") ? dir : path.resolve(base, at); },
 			});
 			if (!found.length) return undefined;
-			return `Refused: this ${"shell" in call ? "shell" : "write"} call puts ${found.join(", ")} into the repository, where Kata refs do not resolve. Describe the behaviour instead and retry.`;
+			return refGuardRefusal("shell" in call ? "shell" : "write", found);
 		})(), LIMITS.refGuardMs)]).then(([, refused]) => refused);
 	}
 

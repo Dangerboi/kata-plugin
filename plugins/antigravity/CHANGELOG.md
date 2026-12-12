@@ -36,6 +36,7 @@
 
 #### Plans
 
+- The notice shown when Kata is unreachable and the plan stays local names `task.md`, this host's own tool, where it said `todo`.
 - The stop-reminder count starts again at the first model invocation after a turn that ended with no reminder owed. It was never reset, so after three reminders a conversation was never reminded again; agy sends no event for your prompt, so a turn's end is where the count restarts.
 
 - A stop reminder waits for the lead to make progress (a tool call) since the last one, as on every other host; the lead no longer gets all three in a row for turns of text alone.
@@ -45,6 +46,11 @@
 - An issue a subagent of any host holds counts as held, so a plan task or ticket another host's subagent works is no longer offered to a delegate or closed over its head.
 
 - A conversation whose saved state cannot be parsed is moved aside (`<id>.json.corrupt-<time>`) and starts again, with a line on stderr. Every event of it was answered `ask` for good before.
+- A shell command that sets `KATA_DB`, `KATA_AUTH_TOKEN` or `KATA_DAEMON` for its own Kata call is no longer rewritten to the plan's project, as one that sets `KATA_HOME`, `KATA_SERVER` or `KATA_DSN` already was.
+
+#### Status
+
+- The lead is told once, at its first event of a conversation (and again after it sat idle), when Kata cannot be run, is below the minimum version, or is unreachable. The missing-contract-hook line takes the wording the other hosts use, and a resumed conversation does not repeat a notice it already gave.
 
 ## [0.3.0] - 2026-12-11
 

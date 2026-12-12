@@ -201,7 +201,7 @@ test("real detached shutdown leaves a claimed ticket assigned to someone else as
   try {
     await core.session.start(ctx);
     await text(["claim", ref]);
-    await core.tools.result(ctx, { toolName: "bash", input: { command: `kata claim ${ref}`, cwd }, isError: false });
+    await core.tools.result(ctx, { shell: { command: `kata claim ${ref}`, cwd }, isError: false });
     await eventually(async () => (await attention(ref)).state, "ok");
     await text(["assign", ref, "other-actor"]);
     processHost.kill(); await processHost.exited;
@@ -236,7 +236,7 @@ function leadCore(options: { detached?: typeof spawnDetached; executable?: strin
   const start = (id: string, begin: { wait?: number } = {}) => { live = id; return core.session.start(ctxOf(id), begin); };
   const claim = async (ref: string) => {
     await text(["claim", ref]);
-    await core.tools.result(ctxOf(leadId), { toolName: "bash", input: { command: `kata claim ${ref}`, cwd }, isError: false });
+    await core.tools.result(ctxOf(leadId), { shell: { command: `kata claim ${ref}`, cwd }, isError: false });
     await eventually(async () => (await attention(ref)).state, "ok");
   };
   const handoff = async (ref: string, who: Handoff) => {
@@ -637,7 +637,7 @@ for (const change of ["none", "actor", "teammate"] as const) test(`real detached
         delete process.env.KATA_REF;
         for (const ticket of [await fresh(), await fresh()]) {
           attended.push(ticket); await text(["claim", ticket]);
-          await core.tools.result(ctx, { toolName: "bash", input: { command: `kata claim ${ticket}`, cwd }, isError: false });
+          await core.tools.result(ctx, { shell: { command: `kata claim ${ticket}`, cwd }, isError: false });
           await eventually(async () => (await attention(ticket)).state, "ok");
         }
       }

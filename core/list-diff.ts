@@ -1,7 +1,7 @@
 // A whole todo list against the Kata plan, as OpenCode's `todowrite` and dsh's `todo_write` send it: pure, no Kata, no host, no I/O.
 import { proofProblem } from "./model";
 import { OPEN, type Status } from "./status";
-import type { ToolWording } from "./wording";
+import { LIST_BLANK_ITEM, listBackToPending, listCancelNeedsReason, listCompleteNeedsProof, listItemAlreadyClosed, listItemMissing, listNewItemCancelled, listPlanTail, listRefusal, listRepeatedItem, listSharedTicketItem, type ToolWording } from "./wording";
 import { groupsOf, representative, type PlanItem } from "./plan-copies";
 
 export const LIST_STATUSES = ["pending", "in_progress", "completed", "cancelled"] as const;
@@ -14,7 +14,7 @@ export type ListOp =
 	| { op: "drop"; task: string; message: string; evidence?: string[] }
 	| { op: "block"; task: string; reason: string; evidence?: string[] }
 	| { op: "unblock"; task: string };
-export type ListView = { content: string; status: ListStatus; blocker?: string };
+type ListView = { content: string; status: ListStatus; blocker?: string };
 
 const LISTED: Record<Status, ListStatus> = { pending: "pending", in_progress: "in_progress", blocked: "in_progress", completed: "completed", abandoned: "cancelled" };
 
@@ -22,14 +22,13 @@ export function listOf(plan: readonly PlanItem[]): ListView[] {
 	return [...groupsOf(plan).values()].map(representative).map(t => t.status === "blocked" ? { content: t.content, status: "in_progress", blocker: t.blocker || "blocked" } : { content: t.content, status: LISTED[t.status] });
 }
 // `shape`: how a host spells an item of its own list, when its tool takes fewer fields or statuses than the shared list.
-export const planTail = (plan: readonly PlanItem[], shape: (item: ListView) => unknown = item => item) => `The current Kata plan is below. Send it again with your changes applied on top:\n${JSON.stringify({ todos: listOf(plan).map(shape) })}`;
+export const planTail = (plan: readonly PlanItem[], shape: (item: ListView) => unknown = item => item) => listPlanTail(JSON.stringify({ todos: listOf(plan).map(shape) }));
 
 // `cited`: the `Kata:` line naming what the shell ran that the item could cite; it goes under a refusal for missing evidence, never for a message alone.
 const proofMissing = (item: ListItem, cited?: (item: ListItem) => string | undefined): string | undefined => {
 	const problem = proofProblem(item);
 	if (!problem) return;
-	const line = item.evidence?.some(e => e.trim()) ? undefined : cited?.(item);
-	return `"${item.content}" cannot be completed without ${problem}${line ? `\n  ${line}` : ""}`;
+	return listCompleteNeedsProof(item.content, problem, item.evidence?.some(e => e.trim()) ? undefined : cited?.(item));
 };
 
 export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<string>, incoming: readonly ListItem[], wording: Pick<ToolWording, "tool">, cited?: (item: ListItem) => string | undefined): { ops: ListOp[] } | { refusal: string; problems: string[] } {
@@ -38,12 +37,11 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 	const seen = new Set<string>();
 	const appended: string[] = [], closes: ListOp[] = [], unblocks: ListOp[] = [], blocks: ListOp[] = [], starts: ListOp[] = [];
 
-	// Names the ops for these copies out of all the plan tasks of the content. Core cannot resolve a shared content, so each
-	// copy is named by its ref. Copies that share one ref (ticket items expose the ticket's ref) cannot be told apart by either,
-	// so a list that needs an op for them is refused.
+	// Names the ops for these copies. Core cannot resolve a shared content, so each copy is named by its ref; copies sharing one ref
+	// (ticket items expose the ticket's) cannot be told apart, so a list that needs an op for them is refused.
 	const names = (item: ListItem, copies: readonly PlanItem[], all: readonly PlanItem[]): string[] => {
 		if (all.length > 1 && copies.some(c => c.ref && all.filter(t => t.ref === c.ref).length > 1)) {
-			const problem = `"${item.content}" appears in more than one phase naming the same ticket, so ${wording.tool} cannot change it: ask the user to remove the duplicate item (for example from the session that made it), then send the list again`;
+			const problem = listSharedTicketItem(item.content, wording.tool);
 			if (!problems.includes(problem)) problems.push(problem);
 			return [];
 		}
@@ -55,13 +53,13 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 		else for (const task of names(item, copies, all)) closes.push({ op: "done", task, message: item.message!, evidence: item.evidence!.filter(e => e.trim()) });
 	};
 	const cancel = (item: ListItem, copies: readonly PlanItem[], all: readonly PlanItem[]) => {
-		if (!item.reason?.trim()) problems.push(`"${item.content}" cannot be cancelled without a reason`);
+		if (!item.reason?.trim()) problems.push(listCancelNeedsReason(item.content));
 		else for (const task of names(item, copies, all)) closes.push({ op: "drop", task, message: item.reason, ...(item.evidence?.length ? { evidence: item.evidence } : {}) });
 	};
 
 	for (const item of incoming) {
-		if (!item.content.trim()) { problems.push("an item has blank content"); continue; }
-		if (seen.has(item.content)) { problems.push(`"${item.content}" appears more than once`); continue; }
+		if (!item.content.trim()) { problems.push(LIST_BLANK_ITEM); continue; }
+		if (seen.has(item.content)) { problems.push(listRepeatedItem(item.content)); continue; }
 		seen.add(item.content);
 		const blocker = item.blocker?.trim() ? item.blocker : undefined;
 		// The evidence a blocked item carries (a `pr:<url>` parks it on that PR); the core reads only that kind of it.
@@ -70,7 +68,7 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 		const all = known.get(item.content);
 
 		if (!all) {
-			if (item.status === "cancelled") { problems.push(`"${item.content}" is new and cannot be cancelled: leave it out instead`); continue; }
+			if (item.status === "cancelled") { problems.push(listNewItemCancelled(item.content)); continue; }
 			appended.push(item.content);
 			const fresh = [{ content: item.content, status: "pending" as Status }];
 			if (item.status === "completed") finish(item, fresh, fresh);
@@ -87,7 +85,7 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 			// so either closed status is the same item.
 			const mixed = all.some(t => t.status === "completed") && all.some(t => t.status === "abandoned");
 			if (mixed && (item.status === "completed" || item.status === "cancelled")) continue;
-			if (item.status !== LISTED[current.status]) problems.push(`"${item.content}" is already ${LISTED[current.status]} in Kata and cannot be sent as ${item.status}`);
+			if (item.status !== LISTED[current.status]) problems.push(listItemAlreadyClosed(item.content, LISTED[current.status], item.status));
 			continue;
 		}
 		const copies = all.filter(t => OPEN.has(t.status));
@@ -110,7 +108,7 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 		} else if (current.status === "pending") {
 			if (item.status === "in_progress") for (const task of names(item, copies, all)) starts.push({ op: "start", task });
 		} else if (item.status === "pending") {
-			problems.push(`"${item.content}" is in progress and cannot go back to pending: to pause it, keep it in_progress and set blocker`);
+			problems.push(listBackToPending(item.content));
 		}
 	}
 
@@ -118,14 +116,11 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 	for (const t of plan) {
 		if (seen.has(t.content) || reported.has(t.content) || !OPEN.has(t.status)) continue;
 		reported.add(t.content);
-		problems.push(accepted.has(t.content)
-			? `"${t.content}" is missing from the list: keep it, or mark it cancelled with a reason`
-			: `"${t.content}" was added to the Kata plan outside this session and is requested work: send it back unchanged`);
+		problems.push(listItemMissing(t.content, accepted.has(t.content)));
 	}
 
 	if (problems.length) {
-		const refusal = ["Refused: this list disagrees with the Kata plan. Nothing was changed.", ...problems.map(p => `- ${p}`), planTail(plan)].join("\n");
-		return { refusal, problems };
+		return { refusal: listRefusal(problems, planTail(plan)), problems };
 	}
 	return { ops: [...(appended.length ? [{ op: "append", items: appended } as ListOp] : []), ...closes, ...unblocks, ...blocks, ...starts] };
 }

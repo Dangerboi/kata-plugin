@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { switchValue } from "../../core/platform";
-import { KATA_DESCRIPTION } from "../../core/session-status";
+import { KATA_DESCRIPTION, KATA_SUBCOMMANDS } from "../../core/session-status";
 import { defaultOf, settingsOf, varsOf } from "../../core/settings";
 
 const root = path.join(import.meta.dir, "../..");
@@ -24,8 +24,9 @@ describe.skipIf(!hasPython)("the Hermes Python shim", () => {
   test("what the shim restates of the core equals the core's", () => {
     const run = python(["tests/hermes/probe.py"]);
     expect(run.status, run.stderr).toBe(0);
-    const shim = JSON.parse(run.stdout) as { description: string; configKeys: string[]; off: Record<string, boolean>; offBooleans: Record<string, boolean> };
+    const shim = JSON.parse(run.stdout) as { description: string; argsHint: string; configKeys: string[]; off: Record<string, boolean>; offBooleans: Record<string, boolean> };
     expect(shim.description).toBe(KATA_DESCRIPTION);
+    expect(shim.argsHint).toBe(KATA_SUBCOMMANDS.join(" | "));
     for (const [word, off] of Object.entries(shim.off)) expect([word, off]).toEqual([word, switchValue(word) === false]);
     expect(shim.offBooleans).toEqual({ false: true, true: false });
 

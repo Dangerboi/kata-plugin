@@ -14,6 +14,10 @@ export type Timers = Pick<Platform, "setTimer" | "clearTimer">;
 export const CORE_ENV = ["KATA_REF", "KATA_TEAMMATE", "KATA_AUTHOR", "USER", "KATA_DEFAULT_PROJECT", "KATA_INBOX_USER", "KATA_INBOX_POLL_SECONDS", "KATA_HOME", "KATA_ATTENTION_HOST", "KATA_CLOSE_TRANSCRIPT_ENABLED", "KATA_REF_GUARD", "KATA_CONTRACT_SOURCE", "KATA_AGENTSVIEW_LABELS", "KATA_HTTP_TIMEOUT"] as const;
 export type CoreEnvName = (typeof CORE_ENV)[number];
 
+// The variables Kata picks its store and daemon by. `KATA_DSN` (and the legacy `KATA_DB`) override the store even when `KATA_HOME` is set.
+// The test isolation check, the scrubbed environment of the runners and the shell rewrite's "its own store" test all read this one list.
+export const KATA_STORE_ENV = ["KATA_HOME", "KATA_DB", "KATA_DSN", "KATA_SERVER", "KATA_AUTH_TOKEN", "KATA_DAEMON"] as const;
+
 export const trimmed = (value: unknown): string | undefined => typeof value === "string" && value.trim() ? value.trim() : undefined;
 
 // What the core needs from the machine it runs on, so that it imports nothing from Node. A Node host passes node-host.ts's

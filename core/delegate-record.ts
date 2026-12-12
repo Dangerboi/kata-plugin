@@ -155,15 +155,9 @@ export const noticeKeys = {
 };
 
 // What a host that moves records between threads or processes needs of one: where it belongs and how far it got.
-// `ended`: it exited and does not idle, so it runs again only when woken; `settled`: its exit is settled and nothing more is written to it.
-export function describe(stored: StoredDelegate): { id: string; sessionId: string; leadSessionId: string; ended: boolean; settled: boolean } {
+// `ended`: it exited and does not idle, so it runs again only when woken; `settled`: its exit is settled and nothing more is written to it;
+// `left`: the tickets its agent marked done without being assigned them (see `Delegates.noteLeftTicket`).
+export function describe(stored: StoredDelegate): { id: string; sessionId: string; leadSessionId: string; ended: boolean; settled: boolean; left: readonly { ref: string; content: string }[] } {
 	const r = stored as DelegateRecord;
-	return { id: r.id, sessionId: r.sessionId, leadSessionId: r.leadSessionId, ended: !!r.exited && !idles(r), settled: !!r.exited && FINAL.has(r.state) };
-}
-
-export type LeftTicket = { ref: string; content: string };
-export const leftTickets = (stored: StoredDelegate): readonly LeftTicket[] => (stored as DelegateRecord).doneTickets ?? [];
-export function mergeLeftTickets(stored: StoredDelegate, tickets: readonly LeftTicket[]): void {
-	const r = stored as DelegateRecord;
-	for (const ticket of tickets) if (!r.doneTickets?.some(d => d.ref === ticket.ref)) r.doneTickets = [...r.doneTickets ?? [], { ref: ticket.ref, content: ticket.content }];
+	return { id: r.id, sessionId: r.sessionId, leadSessionId: r.leadSessionId, ended: !!r.exited && !idles(r), settled: !!r.exited && FINAL.has(r.state), left: r.doneTickets ?? [] };
 }

@@ -1,5 +1,5 @@
 import type { EngineInterface } from "claude-code";
-import { mcpServers } from "../core/mcp";
+import { PLUGIN_VERSION } from "../core/version";
 import { debugTo } from "../core/platform";
 import { LIMITS } from "../core/limits";
 import { recordStore } from "../core/delegates";
@@ -11,14 +11,13 @@ import { createWorkflowRuns } from "../core/workflow-runs";
 import { contextOf, waitFor, type Entered, type Runtime } from "./context";
 import { backgroundOf, execOf, platformOf, type RunContext, type Session } from "./host";
 import { originOf, rememberOrigin } from "./origin";
-import { cardQueue, planWidget } from "./plan";
+import { cardQueue } from "./plan";
 import { createTodoGone } from "./todo-gone";
 import { liveInboxOf } from "./live-inbox";
 import { loadSession, pruneSessions, sessionWriter } from "./saved";
 import { NAMESPACE, readEnv, resolveSettings } from "./settings";
 
-// One core serves the process's one lead session. A hot reload starts a fresh module (and a fresh `session.start`), so
-// nothing here has to survive one; what must survive a restart is saved per session id (saved.ts).
+// One core serves the process's one lead session. A hot reload starts a fresh module and a fresh `session.start`; what must survive a restart is saved per session id (saved.ts).
 
 let options: Record<string, unknown> | undefined;
 let current: Runtime | undefined;
@@ -65,8 +64,7 @@ async function create($: EngineInterface): Promise<Runtime> {
 				exec,
 				background: backgroundOf($),
 				appendEntry: (type, data) => rt.bound?.writer.append(type, data),
-				// Runs inside the core's bind, before the new session's snapshot is restored. The leaving session's debts are read
-				// first: its delegates' records are looked up through `rt.bound`.
+				// Runs inside the core's bind, before the new session's snapshot is restored: the leaving session's debts are read first, through `rt.bound`.
 				switched: (ctx: RunContext) => {
 					const owed = rt.core.session.owes();
 					const before = rt.bound;
@@ -82,7 +80,8 @@ async function create($: EngineInterface): Promise<Runtime> {
 			},
 			{
 				settings,
-				widget: planWidget,
+				pluginVersion: PLUGIN_VERSION,
+				widget: view => view,
 				workflow
 			}
 		)
@@ -90,11 +89,9 @@ async function create($: EngineInterface): Promise<Runtime> {
 	return rt;
 }
 
-// With the `contract` option on, Kata's own contract hook (user or project scope) supplies the contract instead: the plugin then
-// leaves the contract to it. A read that fails or finds no hook keeps the option's answer.
-// The same read decides session attention, with one writer per ref: with no Kata attention hook the plugin writes it (harness `claude`);
-// with Kata's hook, the hook writes it for KATA_REF and the plugin for every other ref it starts attention on (claims, /todo ref,
-// restored parents); an unknown read leaves attention off.
+// With the `contract` option on, Kata's own contract hook (user or project scope) supplies the contract instead; a read that fails or finds no hook keeps the option's answer.
+// The same read decides session attention, one writer per ref: without Kata's attention hook the plugin writes it (harness `claude`); with it, the hook writes it for KATA_REF and
+// the plugin for every other ref (claims, /todo ref, restored parents); an unknown read leaves attention off.
 async function standDown($: EngineInterface, rt: Runtime, ctx: RunContext): Promise<AttentionDecision> {
 	const { settings } = rt;
 	if (!settings.on("contract")) return {};
@@ -106,8 +103,7 @@ async function standDown($: EngineInterface, rt: Runtime, ctx: RunContext): Prom
 	return { read: attention };
 }
 
-// Run beside the session start, so a slow Kata holds the first hook for `LIMITS.sessionReadyMs` in all, not for both waits one after the other.
-// The start's attention waits for the read's answer.
+// Run beside the session start, so a slow Kata holds the first hook for `LIMITS.sessionReadyMs` in all; the start's attention waits for the read's answer.
 // At the session's start the same wait also covers the startup notice: a Kata call still running when the hook returns is cancelled, so a late answer is dropped.
 async function bindWith($: EngineInterface, rt: Runtime, ctx: RunContext, startup: boolean) {
 	const stood = standDown($, rt, ctx);
@@ -122,9 +118,8 @@ async function bindWith($: EngineInterface, rt: Runtime, ctx: RunContext, startu
 	}
 }
 
-// A call that finds another session id (/clear, /resume, /branch, which fire no `session.start`) switches the core to it, as
-// omp's session switch does. Calls queue, so parallel hooks bind once. The session a /branch leaves is marked by its
-// `session.load` (`rt.branching`): the next other id binds as its fork.
+// A call that finds another session id (/clear, /resume, /branch, which fire no `session.start`) switches the core to it; calls queue, so parallel hooks bind once.
+// The session a /branch leaves is marked by its `session.load` (`rt.branching`): the next other id binds as its fork.
 // `startup`: this is the `session.start` hook, which alone shows the startup notice.
 export function enter($: EngineInterface, startup = false): Promise<Entered> {
 	const run = chain.then(() => attach($, startup));
@@ -146,9 +141,8 @@ async function attach($: EngineInterface, startup: boolean): Promise<Entered> {
 	rt.todoGone.reset();
 	await rt.todoGone.seed();
 	const own = await loadSession($, id);
-	// A fork's own record is empty: it starts from what its source saved (the core's bind reads the source's snapshot
-	// through the header). In a running process the source is the session the process held. A new process (`--fork-session`)
-	// finds it in the value its transcript kept, when it has no record of its own and the named session's record is still saved.
+	// A fork's own record is empty: it starts from what its source saved (the core's bind reads the source's snapshot through the header). In a running process the source is the session the process held;
+	// a new process (`--fork-session`) finds it in the value its transcript kept, when it has no record of its own and the named session's record is still saved.
 	const forked = before && rt.branching === before.id;
 	rt.branching = undefined;
 	let source: { id: string; entries?: readonly SavedEntry[] } | undefined = forked ? { id: before.id, entries: before.writer.entries } : undefined;
@@ -164,10 +158,8 @@ async function attach($: EngineInterface, startup: boolean): Promise<Entered> {
 		records: new Map(),
 		workflowNames: new Map(),
 		autoMode: new Set(),
-		kataServers: mcpServers()
 	};
 	const ctx = (rt.latest = contextOf($, rt, session));
-	// The saved plan, pending closes and unfinished delegates of a resumed session are picked up by the core's bind.
 	await bindWith($, rt, ctx, startup);
 	await rememberOrigin($, id).catch(rt.debug);
 	void $.clock.now().then(now => pruneSessions($, now, id)).catch(rt.debug);

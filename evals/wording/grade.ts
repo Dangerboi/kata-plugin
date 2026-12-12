@@ -6,7 +6,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { ownComment } from "../../core/delegates";
-import { PROOF_MIN, REPORT_HEADING } from "../../core/model";
+import { REPORT_HEADING } from "../../core/delegate-text";
+import { PROOF_MIN } from "../../core/model";
 import { closingTeammate, delegateKeys, eventsOf, type Check, type Issue } from "../../scripts/smoke-checks";
 
 export type Case = { id: string; host: "omp" | "pi" | "claude-code"; scenario: string; tags: string[]; prompt: string; seed: { files?: Record<string, string>; ticket?: string } };

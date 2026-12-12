@@ -1,6 +1,5 @@
-"""Kata tracking for Hermes: a thin pipe from Hermes's plugin hooks to the Kata sidecar (sidecar.mjs, run on Node).
+"""Kata tracking for Hermes: a thin pipe from Hermes's plugin hooks to the Kata sidecar (sidecar.mjs, run on Node), which answers in Hermes's own return shape.
 
-Every hook forwards its kwargs to the sidecar, which answers in Hermes's own return shape; all of Kata's logic lives there.
 ``register`` does no I/O: ``hermes plugins validate`` calls it with a stub context. The sidecar starts on the first hook.
 """
 import json
@@ -18,6 +17,7 @@ DROPPED = ("conversation_history", "middleware_trace", "tool_call_history")
 # `ctx.session_surface()` of a session on this machine; anything else is a messaging gateway's chat.
 LOCAL_SURFACES = {"", "cli", "tui", "desktop", "acp", "oneshot", "subagent"}
 KATA_DESCRIPTION = "Show this session's Kata actor, inbox, refs and contract"
+KATA_ARGS_HINT = "status | inbox | refresh"
 NODE_MISSING = ("Node.js was not found: set plugins.entries.kata.settings.node to a Node 22+ executable, "
                 "or put node on PATH")
 
@@ -87,7 +87,7 @@ def kata_hooks():
 
 
 class Plugin:
-    """``find_node(ctx)``, ``kata_hooks()`` and ``argv(node)`` (the sidecar's command line) are the plugin's outside lookups, replaceable by a caller."""
+    """``find_node(ctx)``, ``kata_hooks()`` and ``argv(node)`` are the plugin's outside lookups, replaceable by a caller."""
 
     def __init__(self, ctx, find_node=find_node, kata_hooks=kata_hooks, argv=lambda node: [node, str(PLUGIN_DIR / "sidecar.mjs")]):
         self.ctx = ctx
@@ -179,8 +179,6 @@ class Plugin:
             self.problem = client.problem
         return value
 
-    # ---- hooks ----
-
     def pre_llm_call(self, **kw):
         value = self.forward("pre_llm_call", kw, 10)
         if self.problem and not self.told_problem and not kw.get("parent_session_id"):
@@ -259,5 +257,5 @@ def register(ctx, **collaborators):
     ctx.register_hook("post_compaction", plugin.post_compaction)
     ctx.register_hook("subagent_start", plugin.subagent_start)
     ctx.register_hook("subagent_stop", plugin.subagent_stop)
-    ctx.register_command("kata", plugin.command, description=KATA_DESCRIPTION, args_hint="status | inbox | refresh")
+    ctx.register_command("kata", plugin.command, description=KATA_DESCRIPTION, args_hint=KATA_ARGS_HINT)
     return plugin

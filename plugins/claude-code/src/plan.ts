@@ -23,18 +23,12 @@ export function cardOf($: EngineInterface, id: string) {
 	return $.state.get({ ...cards, id });
 }
 
-// The core hands `setWidget` what the host's `widget` option returns for a plan, `undefined` for no plan, and the lines of its own
-// error text when the plan could not be read: the plan is tagged so that only the core's error shape is read as an error.
-const SHOWN = Symbol("plan");
-type Shown = { [SHOWN]: PlanView };
-export const planWidget = (view: PlanView): Shown => ({ [SHOWN]: view });
-
-// The context's `ui` for the core: `setWidget` takes each plan change, `notify` its warnings. Nothing here may fail the call
-// that caused it; what fails goes to `debug`.
+// Nothing here may fail the call that caused it; what fails goes to `debug`.
 export function planUi($: EngineInterface, debug: (error: unknown) => void, queue: { tail: Promise<unknown> }) {
 	return {
+		// The core hands `setWidget` the plan view (which carries `error` when the plan could not be read), or `undefined` for no plan.
 		setWidget(_key: string, content: unknown) {
-			const shown = content === undefined ? null : typeof content === "object" && content !== null && SHOWN in content ? (content as Shown)[SHOWN] : { phases: [], error: String(Array.isArray(content) ? content[0] ?? "" : content) };
+			const shown = (content ?? null) as PlanView | null;
 			queue.tail = queue.tail.then(() => $.state.set(plan, shown)).then(() => undefined, debug);
 		},
 		notify(message: string) {

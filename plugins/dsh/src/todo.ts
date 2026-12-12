@@ -1,4 +1,5 @@
 import { diffTodoList, planTail as planTailOf, type ListItem, type ListOp } from "../core/list-diff";
+import { applyList, planOf } from "../core/list-apply";
 import { representative, groupsOf, type PlanItem } from "../core/plan-copies";
 import { closeCommand, wontfixCommand } from "../core/wording";
 import { itemTicket } from "../core/model";
@@ -33,8 +34,6 @@ export function listOfCall(args: unknown): Item[] | undefined {
 	return items;
 }
 
-const planOf = (result: TodoResult): PlanItem[] => (result.view?.phases ?? []).flatMap(phase => phase.tasks.map(({ content, status, blocker, ref, pr }) => ({ content, status, blocker, ref, pr })));
-const heldOf = (result: TodoResult): Map<string, { ref: string; delegate: string }> => new Map((result.view?.phases ?? []).flatMap(phase => phase.tasks.filter(t => t.held).map(t => [t.content, { ref: t.ref, delegate: t.held! }] as const)));
 // dsh has no cancelled status and no blocker: a dropped task reads as completed.
 const planTail = (plan: readonly PlanItem[]) => planTailOf(plan, ({ content, status }) => ({ content, status: status === "cancelled" ? "completed" : status }));
 
@@ -58,10 +57,8 @@ function phasesOf(plan: readonly PlanItem[], items: readonly Item[]): { previous
 	};
 }
 
-// What a dsh list asks of the plan that the core's refusal and the shared diff do not read: a ticket item completed while its ticket is open
-// (the list carries no evidence to close it with), an item sent back to pending once it was started in Kata, what a plan only this session has
-// (Kata is unreachable) cannot take, and, once the core refused nothing, an open task left out that the core lets a list leave out (one a subagent
-// holds, a ticket item). Each is a refusal line naming the Kata command that does it instead.
+// What a dsh list asks of the plan that neither the core's refusal nor the shared diff reads: a ticket item completed while its ticket is open, an item sent back to pending once started in Kata,
+// what a plan only this session has (Kata is unreachable) cannot take, and an open task left out that the core lets a list leave out. Each is a refusal line naming the Kata command that does it instead.
 function dshProblems(plan: readonly PlanItem[], accepted: ReadonlySet<string>, items: readonly Item[], local: boolean, refusedByCore: boolean): string[] {
 	const problems: string[] = [];
 	const groups = groupsOf(plan), listed = new Set(items.map(item => item.content));
@@ -108,11 +105,10 @@ export const storedButNotApplied = (stopped: Refusal): string => stopped.stage =
 		? `dsh stored this list, but Kata took none of it: the plan no longer agrees with it. The next todo_write reconciles it.\n${stopped.refusal.split("\n").slice(1).join("\n")}`
 		: `dsh stored this list, but Kata may have applied only part of it. The next todo_write reconciles it. ${stopped.refusal}`;
 
-export type GateResult = Refusal | { text: string };
+type GateResult = Refusal | { text: string };
 
 type Checked = Refusal | { result: TodoResult; accepted: Set<string>; hasPlan: boolean; ops: ListOp[] };
 
-// Reads the Kata plan and decides what the list asks of it, changing nothing.
 async function check(planner: Planner, job: Parameters<Parameters<Planner["batch"]>[0]>[0], items: Item[]): Promise<Checked> {
 	const result = await planner.todo("view", {}, job, true);
 	if (result.failed) return { refusal: `Kata could not read the plan, so todo_write changed nothing. ${result.text}`, stage: "read", cause: result.notice || result.text, ...(result.outage ? { outage: true as const } : {}) };
@@ -128,7 +124,6 @@ async function check(planner: Planner, job: Parameters<Parameters<Planner["batch
 	return { result, accepted, hasPlan, ops: diff.ops };
 }
 
-// Checks one `todo_write` list against the Kata plan without changing anything (`tools/pre-execute`).
 export function checkList(planner: Planner, items: Item[]): Promise<Refusal | undefined> {
 	return planner.batch(async job => {
 		const checked = await check(planner, job, items);
@@ -136,29 +131,21 @@ export function checkList(planner: Planner, items: Item[]): Promise<Refusal | un
 	});
 }
 
-// Checks one `todo_write` list and makes its changes in Kata (`tools/post-execute`, once dsh stored the list). A refusal changed nothing, or says what it did change before Kata refused.
+// Makes the list's changes in Kata (`tools/post-execute`, once dsh stored the list). A refusal changed nothing, or says what it did change before Kata refused.
 export function gate(planner: Planner, items: Item[]): Promise<GateResult> {
 	return planner.batch(async job => {
 		const checked = await check(planner, job, items);
 		if ("refusal" in checked) return checked;
-		let { result, accepted, hasPlan } = checked;
-		let init = !hasPlan, ran = false;
-		const stayed: string[] = [];
-		for (const op of checked.ops) {
-			const held = op.op === "start" ? heldOf(result).get(op.task) : undefined;
-			if (op.op === "start" && held) { stayed.push(`"${op.task}" stays pending in Kata: its ticket ${held.ref} is held by your subagent ${held.delegate}. Send it pending until the subagent lets go.`); continue; }
-			const [name, params] = coreOp(op, init);
-			init = false;
-			if (op.op === "append") for (const item of op.items) accepted.add(item);
-			result = await planner.todo(name, params, job);
-			ran = true;
-			if (result.failed) {
-				await planner.accept([...accepted]);
-				return { refusal: [result.notice || result.text, ...stayed, `Earlier changes of this call may have been applied. ${planTail(planOf(result))}`].join("\n"), stage: "write" };
-			}
-		}
-		await planner.accept(items.map(item => item.content));
-		if (!ran) result = await planner.todo("view", {}, job);
-		return { text: [result.text, ...stayed].filter(Boolean).join("\n") };
+		const written = await applyList({
+			planner, job, items, result: checked.result, ops: checked.ops, accepted: checked.accepted, init: checked.hasPlan ? undefined : true as const,
+			coreOp: (op, init) => coreOp(op, !!init),
+			stay: {
+				held: (task, held) => `"${task}" stays pending in Kata: its ticket ${held.ref} is held by your subagent ${held.delegate}. Send it pending until the subagent lets go.`,
+				unstarted: task => `"${task}" stays pending in Kata: its ticket was held by your subagent, and the hand-back is for you to review. Send it pending, then in_progress, to start it.`,
+			},
+			tail: planTail,
+			accept: contents => planner.accept(contents),
+		});
+		return written.ok ? { text: written.text } : { refusal: written.message, stage: "write" as const };
 	});
 }

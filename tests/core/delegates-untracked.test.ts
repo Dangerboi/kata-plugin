@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import { NO_JOB } from "../../core/kata-cli";
-import { snapshotEntry } from "../../core/saved-state";
 import { delegatesFixture } from "./delegates-fixture";
 import { notInitialized } from "../support/kata-errors";
 

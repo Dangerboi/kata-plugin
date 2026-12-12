@@ -18,8 +18,7 @@ export interface Runtime {
 	state: { cwd: string };
 	// The context of the latest event. Its session changes at /clear, /resume and /branch, which fire no `session.start`.
 	latest?: RunContext;
-	// The session the core is bound to, set only when the core switches to it (the host's `switched`); the core's own binding
-	// lags `latest` until its switch job has run. Its writer and its delegates' records are the ones the core works with.
+	// The session the core is bound to, set only when the core switches to it (the host's `switched`); the core's own binding lags `latest` until its switch job has run.
 	bound?: Session;
 	// The session a /branch's `session.load` is leaving: the next other id a hook finds binds as its fork. Set only while that
 	// load runs.
@@ -42,7 +41,6 @@ export interface Runtime {
 	planWrites: CardQueue;
 }
 
-// The tool the Kata plan runs through, replacing Claude Code's task tools.
 export const TODO_TOOL_NAME = "todo";
 
 export const todoFailed = (error: unknown) => `Kata todo could not run: ${messageOf(error)}`;

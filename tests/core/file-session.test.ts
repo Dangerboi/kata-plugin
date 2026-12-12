@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { createOwed, fileStore, LockTimeout } from "../../core/file-session";
+import { createOwed, fileStore, LockTimeout, SESSION_KEEP_DAYS } from "../../core/file-session";
 import { assertIsolated } from "../support/isolation";
 
 assertIsolated();
@@ -122,4 +122,15 @@ test("an owed notice is kept once, at most ten, and told with the answer that ca
   for (let i = 0; i < 12; i++) owed.owe(`n${i}`);
   expect(owed.saved()).toHaveLength(10);
   expect(owed.due().messages).toEqual(Array.from({ length: 10 }, (_, i) => `n${i + 2}`));
+});
+
+test("pruneSessions removes what the keep days outdated and spares the current session's file, lock and copies", async () => {
+  const dir = folder(), store = fileStore(dir);
+  try {
+    const old = (Date.now() - (SESSION_KEEP_DAYS + 1) * 86_400_000) / 1000;
+    for (const name of ["a.json", "a.json.lock", "a.json.corrupt-1", "b.json", "b.json.lock"]) { writeFileSync(path.join(dir, name), "{}"); utimesSync(path.join(dir, name), old, old); }
+    writeFileSync(path.join(dir, "fresh.json"), "{}");
+    expect((await store.pruneSessions("a")).sort()).toEqual(["b.json", "b.json.lock"]);
+    expect(readdirSync(dir).sort()).toEqual(["a.json", "a.json.corrupt-1", "a.json.lock", "fresh.json"]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

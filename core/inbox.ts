@@ -96,10 +96,10 @@ export function trustedInbox(requests: unknown, mine: string, recipient: string,
 }
 
 /** Handles are Kata's `<issue>:<suffix of the uid, 6 characters or more>`. */
-export type ReplyFacts = { replier: string; kind: string; targetHandle: string; targetIssue: string; replyHandle: string; replyIssue: string;
+type ReplyFacts = { replier: string; kind: string; targetHandle: string; targetIssue: string; replyHandle: string; replyIssue: string;
 	/** Whose comment it was, when that is not the reader's own: a lead is told of its delegate's. */
 	of?: string };
-export type ReplyTarget = Omit<ReplyFacts, "replier" | "kind">;
+type ReplyTarget = Omit<ReplyFacts, "replier" | "kind">;
 const REPLY_VERBS: Record<string, string> = { confirm: "confirmed", refute: "refuted", supersede: "superseded", reply: "replied to" };
 
 export function replyFactsLines(facts: ReplyFacts, escape: (text: string) => string): [string, string] {

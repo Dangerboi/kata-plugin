@@ -4,10 +4,9 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
+import { HERMES_VERSION } from "./hermes-version";
 import { cleanEnv, runToEnd } from "./smoke-lib";
 
-/** The one Hermes release the fixtures, tests and smoke are pinned to. */
-export const HERMES_VERSION = "1.0.2";
 const TARBALL = `https://codeload.github.com/NousResearch/hermes-agent/tar.gz/v${HERMES_VERSION}`;
 // Hermes wants Python >=3.11,<3.15; its uv.lock covers 3.14 only.
 const PYTHON = "3.14";

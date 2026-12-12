@@ -1,7 +1,6 @@
 import { listRules, OWN_LIST_WORDING, RULES, wontfixCommand, type ToolWording } from "../core/wording";
 
-// dsh's own `todo_write`: the whole list, items `{content, status}` with pending, in_progress and completed, and no other
-// parameter. So the core's advice names Kata commands for what the tool cannot carry: a ref, a takeover, a drop.
+// `todo_write` takes the whole list, items `{content, status}`, and no other parameter, so the advice names Kata commands for a ref, a takeover, a drop.
 const KEEP_OR_WONTFIX = `Keep the items in the list, or close their issues with ${wontfixCommand("<ref>")} first, then send the whole list again.`;
 
 export const WORDING: ToolWording = {
@@ -29,8 +28,7 @@ export const WORDING: ToolWording = {
 		tasks: "todo_write items",
 		nextCall: "todo_write call",
 	},
-	// What todo_write does in Kata, which dsh's own description of the tool cannot say: the rules nothing refuses, and the commands the
-	// tool cannot carry. It goes into the system prompt with the Kata contract. A subagent's list plans under the issue it was assigned.
+	// What todo_write does in Kata, which dsh's description cannot say. It goes into the system prompt with the Kata contract; a subagent's list plans under its assigned issue.
 	todoRules: lead => listRules({
 		list: "todo_write list", item: "item", done: "completed", tick: "send the item completed",
 		intro: lead => lead

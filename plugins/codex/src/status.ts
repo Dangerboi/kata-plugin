@@ -2,7 +2,9 @@ import { spawnSync } from "node:child_process";
 import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { hookText, readAgentHooks, type AgentHook } from "../core/agent-hook";
+import { createOwed } from "../core/file-session";
 import { MINIMUM_VERSION, meetsMinimum } from "../core/kata-cli";
+import { savedSnapshot } from "../core/saved-state";
 import { fixFor } from "../core/session-status";
 import { executableSettingOf } from "../core/settings";
 import { PLUGIN_VERSION } from "../core/version";
@@ -43,9 +45,9 @@ async function sessionRows(root: string): Promise<string[]> {
     const files = await Promise.all((await readdir(folder)).filter(name => name.endsWith(".json")).map(async name => ({ file: path.join(folder, name), at: (await stat(path.join(folder, name))).mtimeMs })));
     for (const { file } of files.sort((a, b) => b.at - a.at)) {
       const state = JSON.parse(await readFile(file, "utf8"));
-      const plan = (state.entries ?? []).find((entry: any) => entry?.customType === "io.kata.codex.state")?.data?.plan;
+      const plan = savedSnapshot(state.entries, settings.host)?.plan;
       if (!plan || path.resolve(String(plan.workspace ?? "")) !== path.resolve(process.cwd())) continue;
-      const waiting = (state.owed ?? []).filter((item: any) => !item.delivered).map((item: any) => String(item.message));
+      const waiting = createOwed(state.owed).due().messages;
       return [row("warnings", waiting.length ? `${waiting.length} undelivered: ${waiting.join(" | ")}` : "none"), ...(plan.local ? [row("local plan", "waiting to replay into Kata")] : [])];
     }
   } catch { /* no session saved for this folder */ }

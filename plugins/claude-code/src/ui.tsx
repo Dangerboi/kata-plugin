@@ -4,7 +4,6 @@ import { todoFailed, TODO_TOOL_NAME, type Runtime } from "./context";
 import { TODO_GONE_BAND } from "./todo-gone";
 import { enter, runtime } from "./lead";
 import { NAMESPACE } from "./settings";
-import { PLUGIN_VERSION } from "../core/version";
 import { cardOf, planOf } from "./plan";
 import { answerKataCommand, kataCommand, parseKataCommand, USAGE } from "../core/session-status";
 
@@ -142,8 +141,7 @@ export const onTickets: Hook<"prompt.autocomplete"> = async ($, e, next) => {
 	return ours.length ? { suggestions: [...beneath.suggestions, ...ours] } : beneath;
 };
 
-// The omp subcommands, answered by the core: the plan with no subcommand, takeover included. The text is for the person; the
-// plan the model reads is sent with the next prompt once it changed.
+// The omp subcommands, answered by the core: the plan with no subcommand, takeover included. The text is for the person; the model's plan goes with the next prompt.
 export const onTodoCommand: Hook<"command.run"> = async ($, e) => {
 	try {
 		const { rt, ctx } = await enter($);
@@ -159,7 +157,7 @@ export const onKataCommand: Hook<"command.run"> = async ($, e) => {
 	const { text } = await answerKataCommand(async () => {
 		const { rt, ctx } = await enter($);
 		const host = await $.session.version().then(v => `claude ${v.version}`, () => undefined);
-		return kataCommand(rt.core.session, ctx, e.args, { attention: true, context: rt.carriesContract, harness: NAMESPACE, plugin: PLUGIN_VERSION, host });
+		return kataCommand(rt.core.session, ctx, e.args, { attention: true, context: rt.carriesContract, harness: NAMESPACE, host });
 	});
 	return { text, isTextDisplayOnly: true };
 };

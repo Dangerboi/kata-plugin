@@ -48,9 +48,8 @@ export const onPrompt: Hook<"prompt.submit"> = async ($, e, next) => {
 	return done;
 };
 
-// Only the main conversation's compaction that installs makes the model lose what it holds. A subagent's or fork's compaction
-// (`agentId`) leaves the lead's context alone. A `precompute` installs nothing: the compaction that later installs its result
-// is dispatched on its own (`manual`, `auto` or `plugin`; core answers it from the kept result), so it is seen and resets then.
+// Only the main conversation's compaction that installs makes the model lose what it holds; a subagent's or fork's (`agentId`) leaves the lead's context alone.
+// A `precompute` installs nothing: the compaction that later installs its result is dispatched on its own (`manual`, `auto` or `plugin`; core answers it from the kept result).
 export const onCompact: Hook<"session.compact"> = async ($, e, next) => {
 	if (e.agentId !== undefined || e.trigger === "precompute") return next(e);
 	const done = await next(e);

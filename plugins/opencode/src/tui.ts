@@ -49,7 +49,7 @@ export function tuiPlugin() {
 		const signal = AbortSignal.timeout(LIMITS.tuiStatusMs);
 		// `answerKataCommand` turns any failure, including the RPC's `{ type, message }` rejection, into one text.
 		const { text } = await answerKataCommand(async () =>
-			((await call(() => client.status({ sessionID: route.sessionID }, { location, signal }), signal)) as StatusAnswer).text);
+			({ text: ((await call(() => client.status({ sessionID: route.sessionID }, { location, signal }), signal)) as StatusAnswer).text, failed: false }));
 		await context.ui.dialog.alert({ title: TITLE, message: text });
 	}
 

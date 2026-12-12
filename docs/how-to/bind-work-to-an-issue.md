@@ -1,8 +1,8 @@
 ---
 type: Guide
 title: Bind a session to an existing Kata issue
-description: How to make an existing open Kata issue a session's plan parent with KATA_REF, omp's /todo ref, a kata claim from the lead's shell or the OpenCode ref option.
-generated: { by: claude-code/claude-fable-5-2, at: "2026-12-04T07:40:38Z" }
+description: How to make an existing open Kata issue a session's plan parent with KATA_REF, /todo ref, a kata claim from the lead's shell or the OpenCode ref option.
+generated: { by: omp/claude-opus-5-5, at: "2026-12-12T04:40:00Z" }
 ---
 
 # Bind work to an issue
@@ -10,7 +10,7 @@ generated: { by: claude-code/claude-fable-5-2, at: "2026-12-04T07:40:38Z" }
 The main ways to bind an existing open issue to a session:
 
 - Set `KATA_REF=example#abcd` before launching the harness (on OpenCode only with `opencode --standalone`; otherwise use the plugin's `ref` option). Use a qualified ref when projects could be ambiguous. This is an explicit parent: the plugin never closes it automatically.
-- On oh-my-pi, type `/todo ref example#abcd`: the issue becomes the plan parent at once and its open children load. It sets the parent of the session's first plan only, and `KATA_REF` wins.
+- On oh-my-pi, pi and Claude Code, type `/todo ref example#abcd`: the issue becomes the plan parent at once and its open children load. It sets the parent of the session's first plan only, and `KATA_REF` wins.
 - On oh-my-pi, pi and Claude Code, run `kata claim example#abcd` from the lead session's shell. The plugin binds it only when the command's success proves the claim:
   - `cd repo && kata claim example#abcd` and `make && kata claim example#abcd` bind.
   - `kata claim example#abcd; next` binds nothing, because the command's exit status is `next`'s, not the claim's; `make; kata claim example#abcd` binds.

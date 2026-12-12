@@ -1,7 +1,8 @@
-import { hostSettings } from "../core/settings";
+import { hostSettings, type HostId } from "../core/settings";
 import manifest from "../package.json" with { type: "json" };
 
 const PLUGIN_NAME = manifest.name;
+export const NAMESPACE: HostId = "omp";
 
 export type StoredSettings = Record<string, unknown>;
 const moduleMissing = (error: unknown) => (error as { code?: unknown } | null)?.code === "ERR_MODULE_NOT_FOUND" || /Cannot find (module|package)/.test(String((error as Error | null)?.message));
@@ -23,5 +24,5 @@ export async function loadPluginSettings(cwd: string, debug: (error: unknown) =>
 /** omp's settings: the options omp stored for this plugin, copied once (a function is asked at each read, so a reload replaces them), and the live environment. */
 export function resolveSettings(stored: StoredSettings | (() => StoredSettings), env: Record<string, string | undefined> = process.env) {
 	const options = typeof stored === "function" ? stored : (copy => () => copy)({ ...stored });
-	return hostSettings("omp", { get options() { return options(); }, variable: name => env[name] });
+	return hostSettings(NAMESPACE, { get options() { return options(); }, variable: name => env[name] });
 }

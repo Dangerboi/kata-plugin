@@ -3,34 +3,28 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { realpathSync } from "node:fs";
-import { HOST_FACTS, hostSettings } from "../core/settings";
+import { hostSettings } from "../core/settings";
 import type { KataCore } from "../core/core-api";
-import { dataRoot, fileCore, fileStore, SESSION_KEEP_DAYS, type FileCore, type FileState } from "../core/file-session";
+import { dataRoot, fileCore, fileStore, type FileCore, type FileState } from "../core/file-session";
 import { PLAN_CLEARED } from "../core/session-ledger";
 import type { HostContext } from "../core/host-types";
-import { hookText } from "../core/agent-hook";
 import type { GuardCall } from "../core/ref-guard";
 import { NO_JOB } from "../core/kata-cli";
 import type { NativePhase, NativeStatus } from "../core/native-mirror";
-import { execKata, nodePlatform } from "../core/node-host";
 import { WORDING } from "./host-wording";
 
-// Antigravity (agy) runs this file once per hook event, as its own process. Each run loads what the core saved for the
-// root conversation, runs the core for the event, and saves it again: the core owns the plan mirror, its parent, delegate
-// binding and settlement, the inbox and the ref guard. This file reads agy's payloads and shapes agy's answers.
+// Antigravity (agy) runs this file once per hook event, as its own process: it loads the root conversation's saved state, runs the core, and saves again.
 
-// agy's settings are variables only, read live. The core reads the same registry object.
+// agy's settings are variables only, read live.
 const settings = hostSettings("antigravity", { variable: name => process.env[name] });
 const NAMESPACE = settings.host;
 
-// agy abandons a hook that runs past about 30 s and runs the tool as if no hook had answered. An event gets this long in all: past it
-// the answer is the one that lets the tool run (`ask`; `{}` for any other event) and the process ends, whatever Kata is still doing.
-// A lock wait stays under it, so an event queued behind a slow one is answered by its own turn, not abandoned with it.
-export const HOOK_LIMITS: { budgetMs: number } = { budgetMs: HOST_FACTS.antigravity.budgetsMs.hook };
-const LOCK_WAIT_MS = HOST_FACTS.antigravity.budgetsMs.lockWait;
+// agy abandons a hook that runs past about 30 s and runs the tool as if no hook had answered, so past this budget the answer is `ask` (`{}` for other events).
+// A lock wait stays under it, so an event queued behind a slow one gets its own turn.
+const HOOK_BUDGET_MS = 20_000;
+const LOCK_WAIT_MS = 16_000;
 // A conversation with no event for this long was left and resumed (agy sends no SessionStart for a resume): Kata's hook is read again.
 const RESUME_GAP_MS = 10 * 60_000;
-// An unreadable Kata hook status is tried again no sooner than this.
 const HOOK_RETRY_MS = 60_000;
 
 export type HookEvent = Record<string, any>;
@@ -107,7 +101,6 @@ const rootOf = (event: HookEvent) => {
 };
 const cwdOf = (event: HookEvent) => typeof event.cwd === "string" && event.cwd ? event.cwd : process.cwd();
 
-// agy's shell, write and edit calls in the core's one call shape (`GuardCall`).
 function guardCall(event: HookEvent): GuardCall | undefined {
 	const args = event.toolCall?.args ?? {};
 	switch (event.toolCall?.name) {
@@ -119,15 +112,11 @@ function guardCall(event: HookEvent): GuardCall | undefined {
 }
 const str = (value: unknown): string | undefined => typeof value === "string" ? value : undefined;
 
-// What the hook keeps per root conversation besides what every file-backed host does (the core's saved entries, its delegate records, what the model of each conversation holds, the
-// notices owed, the lead spawns between their PreToolUse and PostToolUse, which the next event's process puts back in force so a parallel spawn of the same item is refused):
-// the lead's task.md list as the plugin last mirrored it, which a write's gate compares with (the file on disk may have changed through the shell), whether the lead's last Stop
-// ended its turn (the next invocation is then the person's), when the last event of any conversation of this root ran, when Kata's contract hook status was last read conclusively
-// (cleared after `RESUME_GAP_MS` without an event), the last attempt, the missing-hook line owed to the lead's next injected step, and the line last given (a recheck owes the same
-// line again only after the hook was seen installed in between).
-type State = FileState & { mirrored?: NativePhase[]; turnEnded?: true; seen?: number; hookRead?: number; hookTried?: number; hookNotice?: string; hookShown?: string };
+// Per-root extras: the task.md list as last mirrored (a write's gate compares with it; the shell may have changed the file), whether the lead's last Stop ended its turn,
+// when the last event ran, and when Kata's contract hook status was last read conclusively (cleared after `RESUME_GAP_MS`) and last tried.
+type State = FileState & { mirrored?: NativePhase[]; turnEnded?: true; seen?: number; hookRead?: number; hookTried?: number };
 
-// A spawn the lead left pending ends with its next turn or stop (see `decided`); a child waits this long for its PostToolUse to bind it.
+// A child waits this long for the lead's PostToolUse to bind it.
 const SPAWN_TTL = 3_000;
 
 const store = () => fileStore(dataRoot("kata-antigravity"));
@@ -147,14 +136,12 @@ function decided(state: State, event: HookEvent, child?: string): State {
 	return state;
 }
 
-// Who answers the event: the work (once its function has returned) or the budget's timer. The first to set it wins, and both set it in
-// one synchronous step, so an answer the timer printed is never saved as given and one the work printed is never replaced.
+// Who answers the event: the work or the budget's timer; the first to set it wins.
 type Claim = { who?: "work" | "late" };
 
 type Run = { core: KataCore; root: KataCore; ctx: HostContext; state: State; files: FileCore; rootId: string; child?: string };
 
-// Waits, outside the lock, for the lead's PostToolUse to bind this exact child: through its root's state when its events name the
-// root, through every root's pending spawns when they do not (until its child-to-lead record appears). A wait that runs out proceeds as before.
+// Waits, outside the lock, for the lead's PostToolUse to bind this child: through its root's state, or every root's pending spawns when its events name no root.
 async function awaitSpawn(event: HookEvent, id: string): Promise<void> {
 	for (const deadline = Date.now() + SPAWN_TTL; Date.now() < deadline; await new Promise(resolve => setTimeout(resolve, 25))) {
 		const rootId = rootOf(event), rootless = rootId === id && !event.rootConversationId;
@@ -165,8 +152,7 @@ async function awaitSpawn(event: HookEvent, id: string): Promise<void> {
 	}
 }
 
-// The core for one event: the lead's, or the delegate core of a child conversation. Its entries and delegate records are
-// saved when the event is done.
+// The lead's core or a child's delegate core; its entries and delegate records are saved when the event is done.
 async function withCore<T>(event: HookEvent, deadline: number, claim: Claim, fn: (run: Run) => Promise<T>): Promise<T> {
 	const id = String(event.conversationId || rootOf(event));
 	await awaitSpawn(event, id);
@@ -177,27 +163,21 @@ async function withCore<T>(event: HookEvent, deadline: number, claim: Claim, fn:
 			state,
 			save: async entries => { state.entries = entries; },
 			settings,
-			options: { mirror: true, autoStart: false, widget: false, parkedSweep: false, blockedStatus: false, recordRuns: false, entersEarly: true, wording: WORDING },
+			options: { mirror: true, wording: WORDING },
 			pendingKeepMs: Number.POSITIVE_INFINITY,
 		});
 		const { root } = file;
 		const ctx = file.contextOf({ cwd: cwdOf(event), id, ...(child ? { delegate: child } : {}) });
 		const core = child ? root.delegate(child) : root;
 		await core.session.start(ctx, { wait: 2_000 }).catch(file.debug);
-		// Kata's contract hook is read at the lead's first event, and again at the first one after the conversation sat idle (a resume has no
-		// SessionStart). Only a hook that is plainly not installed is reported: a status that could not be read is tried again later.
+		// The startup check runs at the lead's first event and the first after an idle gap (agy sends no SessionStart for a resume); an unreadable hook status is retried later.
 		const now = Date.now();
 		if (state.seen !== undefined && now - state.seen > RESUME_GAP_MS) state.hookRead = state.hookTried = undefined;
 		state.seen = now;
 		if (!child && state.hookRead === undefined && (state.hookTried === undefined || now - state.hookTried > HOOK_RETRY_MS)) {
 			state.hookTried = now;
-			const hook = await root.session.agentHook(ctx, NAMESPACE).catch(file.debug);
-			if (hook && hook.kind !== "unknown") {
-				state.hookRead = now;
-				const line = hook.kind !== "hook" && hook.kind !== "loaded" ? `Kata's contract hook for Antigravity is missing: ${hookText(hook, NAMESPACE)}.` : undefined;
-				if (!line) state.hookShown = undefined;
-				state.hookNotice = line && line !== state.hookShown ? line : undefined;
-			}
+			const [hook] = await Promise.all([root.session.agentHook(ctx, NAMESPACE).catch(file.debug), root.session.startupNotice(ctx, { hook: NAMESPACE }).catch(file.debug)]);
+			if (hook && hook.kind !== "unknown") state.hookRead = now;
 		}
 		try { return await fn({ core, root, ctx, state, files: file, rootId, child }); }
 		finally {
@@ -205,8 +185,7 @@ async function withCore<T>(event: HookEvent, deadline: number, claim: Claim, fn:
 			const lost = claim.who === "late";
 			if (!lost) {
 				claim.who = "work";
-				// The process ends with the event: the work the core queued for it (a delegate's claim, a close) finishes first, within the budget.
-				// It ends with the budget, not with a Kata that is still answering.
+				// The process ends with the event, so the work the core queued for it finishes first, within the budget.
 				await Promise.all([...new Set([root, core])].map(each => each.tools.idle(Math.max(0, deadline - 1_000 - Date.now())))).catch(() => undefined);
 				await file.log.flush();
 				await lock.save(() => file.capture());
@@ -223,7 +202,7 @@ async function preToolUse({ core, root, ctx, state, child }: Run, event: HookEve
 		// A child's own subagents run untracked; a lead's spawn is refused only for what core refuses (a task another session holds).
 		if (child || typeof args.Prompt !== "string") return ASK;
 		await root.tools.call(ctx, { startsChild: true });
-		// Each event is a new process, so core holds none of the other pending spawns' reservations until they are put back in force; its own refusal fires when this spawn is for an item they took.
+		// Each event is a new process: put the other pending spawns' reservations back in force so a spawn of the same item is refused.
 		await root.delegates.replay(NO_JOB);
 		const refused = await root.delegates.reserve([args.Prompt], event.toolCall?.id, NO_JOB);
 		return refused ? deny(refused) : ASK;
@@ -269,19 +248,17 @@ async function postToolUse({ core, root, ctx, state, files, rootId, child }: Run
 	}
 	const file = taskFile(event);
 	if (file) {
-		// The write happened: the plan follows the file as it now is.
 		const list = parseTask(await readFile(file, "utf8").catch(() => ""));
 		await core.todo.mirror(ctx, list);
-		const notice = await core.todo.notice(ctx, list);
+		const notice = (await core.todo.result(ctx, list)).notice;
 		if (notice) files.owed.owe(notice, undefined, true);
 		state.mirrored = list;
 		return;
 	}
 	const call = guardCall(event);
-	if (call) await core.tools.result(ctx, "shell" in call ? { toolName: "bash", input: call.shell, content: event.result, details: { exitCode: exitCode(event.result) } } : { toolName: "write", input: {}, content: event.result });
+	if (call) await core.tools.result(ctx, "shell" in call ? { shell: call.shell, content: event.result, details: { exitCode: exitCode(event.result) } } : { content: event.result });
 }
 
-// What a model invocation is given: the plan rules, the plan, the inbox and a child's assignment, when they changed since the conversation last held them.
 async function preInvocation({ core, root, ctx, files, state, child }: Run, event: HookEvent): Promise<HookResult> {
 	// A child's turn after its Stop (woken by the lead's answer) resumes its record before its assignment is shown again.
 	if (child) await root.delegates.woken(child, NO_JOB);
@@ -290,15 +267,13 @@ async function preInvocation({ core, root, ctx, files, state, child }: Run, even
 	const { sections } = await core.session.beforePrompt(ctx, { contract: false, inbox: true });
 	const notice = child ? "" : await core.todo.view(ctx);
 	const owed = child ? { messages: [], mark: () => undefined } : files.owed.due();
-	const hook = child || !state.hookNotice ? "" : state.hookNotice;
 	const sent = root.session.ledger.unsent(String(event.conversationId), [
 		{ name: "assignment", text: sections.assignment }, { name: "inbox", text: sections.inbox }, { name: "rules", text: child ? undefined : sections.todoRules },
 		{ name: "plan", text: sections.plan, cleared: PLAN_CLEARED }, { name: "notice", text: notice },
 	]);
-	const message = [...owed.messages, sent.text, hook].filter(Boolean).join("\n\n");
+	const message = [...owed.messages, sent.text].filter(Boolean).join("\n\n");
 	owed.mark();
 	sent.mark();
-	if (hook) { state.hookShown = hook; state.hookNotice = undefined; }
 	return message ? { injectSteps: [{ systemMessage: { systemMessage: message } }] } : {};
 }
 
@@ -323,15 +298,9 @@ async function onStop({ core, root, ctx, state, child }: Run, event: HookEvent):
 	return {};
 }
 
-// Conversations nobody has touched for a month leave their files behind (and the root of each child they started).
-async function prune(current: string): Promise<void> {
-	const own = path.basename(store().fileOf(current));
-	await store().prune({ keep: name => name === own || name.startsWith(`${own}.`), expired: (_name, age) => age > SESSION_KEEP_DAYS * 86_400_000 });
-}
-
 const dispatch = (event: HookEvent, deadline: number, claim: Claim): Promise<HookResult> => {
 	switch (event.hookEventName) {
-		case "SessionStart": return withCore(event, deadline, claim, async ({ files, rootId }) => { await prune(rootId).catch(files.debug); return {}; });
+		case "SessionStart": return withCore(event, deadline, claim, async ({ files, rootId }) => { await store().pruneSessions(rootId).catch(files.debug); return {}; });
 		case "PreInvocation": return withCore(event, deadline, claim, run => preInvocation(run, event));
 		case "PreToolUse": return withCore(event, deadline, claim, run => preToolUse(run, event));
 		case "PostToolUse": return withCore(event, deadline, claim, async run => { await postToolUse(run, event); return {}; });
@@ -340,13 +309,12 @@ const dispatch = (event: HookEvent, deadline: number, claim: Claim): Promise<Hoo
 	}
 };
 
-export async function handle(event: HookEvent): Promise<HookResult> {
+export async function handle(event: HookEvent, budgetMs = HOOK_BUDGET_MS): Promise<HookResult> {
 	const claim: Claim = {};
-	const work = dispatch(event, Date.now() + HOOK_LIMITS.budgetMs, claim);
+	const work = dispatch(event, Date.now() + budgetMs, claim);
 	work.catch(() => undefined);
 	let timer: ReturnType<typeof setTimeout> | undefined;
-	// The timer answers only for work that has not returned its own answer; one that has is waited for (its save is bounded).
-	const late = new Promise<HookResult>(resolve => { timer = setTimeout(() => { if (!claim.who) { claim.who = "late"; resolve(event.hookEventName === "PreToolUse" ? ASK : {}); } }, HOOK_LIMITS.budgetMs); });
+	const late = new Promise<HookResult>(resolve => { timer = setTimeout(() => { if (!claim.who) { claim.who = "late"; resolve(event.hookEventName === "PreToolUse" ? ASK : {}); } }, budgetMs); });
 	try { return await Promise.race([work, late]); } finally { clearTimeout(timer); }
 }
 

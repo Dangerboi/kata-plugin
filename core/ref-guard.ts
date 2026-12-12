@@ -1,10 +1,8 @@
 import { commandContext, commandSegments, foldDir, foldDirs, GIT_VALUE_OPTIONS, links, segmentFolders } from "./shell-lex";
-// Two spellings of one file compare equal once their `.`, empty and resolvable `..` parts are gone.
 import { join as sameFile } from "./posix-path";
 import { projectOf, qualifiedRefs, shortIdOf, wholeRef } from "./refs";
 
-// Kata refs resolve only in the local tracker, so a write or commit that puts one into the repository is refused. This module is the
-// pure part: which refs a tool call would add, never ones the text it replaces, or the file it changes, already holds.
+// Kata refs resolve only in the local tracker, so a write or commit that puts one into the repository is refused.
 
 // Text a call adds. `files` are the places it goes: undefined means anywhere, and files that lie outside the workspace make it no
 // repository content. `old` is the text it replaces; the call's refs are held by that and by what the files already say. `role`: "message" when the
@@ -18,9 +16,7 @@ export type GuardCall = { shell: { command: string; cwd?: string } } | { changes
 export type GuardChange =
 	// `text` goes into `file` (any place when absent; several places for a tool that edits a set), replacing `old`. `below`: each place is a folder or file the change reaches into, not one file.
 	| { file?: string | readonly string[]; text: string; old?: string; below?: true }
-	// The rows a unified diff adds (the ones that start with `+`) to `file`.
 	| { file?: string; diff: string }
-	// A patch in one of the formats `patchRows` reads; it names its own files.
 	| { patch: string };
 
 const INTERNAL_URL = /^[a-z][a-z0-9+.-]*:\/\//i;
@@ -82,7 +78,6 @@ const GIT_MESSAGE_OPTIONS = new Map<string, { values: RegExp; trailer?: boolean 
 // Where a message file or redirection target `value` lies below `place`: a Windows drive or UNC path is absolute, and a quoted `~` is no home.
 const DRIVE = /^(?:[A-Za-z]:[\\/]|\\\\)/;
 const foldFile = (place: string | null | undefined, word: { value: string; literal?: boolean }) => DRIVE.test(word.value) ? word.value : foldDir(place, word.literal && word.value.startsWith("~") ? `./${word.value}` : word.value);
-// A stdin path: a hyphen, or what a Linux process reads as its own stdin.
 const STDIN = new Set(["-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0", "/proc/thread-self/fd/0"]);
 // Another descriptor of this or any process (`/dev/fd/3`, `/proc/self/fd/3`, `/proc/123/fd/3`): never read.
 const OTHER_FD = /^\/(?:dev\/fd|proc\/(?:self|thread-self|\d+)\/fd)\/\d+$/;
@@ -98,13 +93,12 @@ function gitMessages(command: string, cwd: string | undefined, folder: string | 
 	const segments = commandSegments(command), folders = segmentFolders(segments, cwd === undefined || folder === undefined ? cwd ?? folder : resolve(folder, cwd));
 	// The nearest segment before each at its own depth: a substitution's inner segments come after their word's segment, so the one just before may belong to it.
 	const { previous } = links(segments);
-	// Stdin is the heredoc or here-string of this command, or the heredoc of the command piped into it (`cat <<EOF | git commit -F -`).
+	// Stdin is the command's heredoc or here-string, or the heredoc of the command piped into it (`cat <<EOF | git commit -F -`).
 	const stdinOf = (index: number) => {
 		if (segments[index].bodies.length) return segments[index].bodies;
 		const piped = segments[previous[index]];
 		return piped && ["|", "|&"].includes(piped.end) ? piped.bodies : [];
 	};
-	// The files the segment writes: output redirection targets and `tee` operands.
 	const written: (Set<string> | undefined)[] = [];
 	const writes = (index: number): Set<string> => written[index] ??= (() => {
 		const { words, redirects } = segments[index], out = new Set<string>();
@@ -125,7 +119,6 @@ function gitMessages(command: string, cwd: string | undefined, folder: string | 
 		}
 		return out;
 	})();
-	// Reads `file` for the command at `index` unless an earlier command of the call writes it.
 	const source = (index: number, file: string, files: string[]) => {
 		const wanted = sameFile(file);
 		for (let before = 0; before < index; before++) if (writes(before).has(wanted)) return;
@@ -175,7 +168,6 @@ function gitMessages(command: string, cwd: string | undefined, folder: string | 
 	return added;
 }
 
-// Where `dir` lies when set against the folder `base`, by the host's path rules.
 export type Resolve = (base: string, dir: string) => string;
 const joinFolder: Resolve = (base, dir) => foldDir(base, dir) as string;
 
@@ -222,11 +214,8 @@ function refsIn(body: string, projects: ReadonlySet<string>, shortIds: readonly 
 	return found;
 }
 
-// The refs a call would add to repository content, in order of appearance; empty when it adds none. Files outside the workspace, files
-// inside a `.git` directory and internal URLs are not repository content.
 export async function offendingRefs(call: RefGuardCall): Promise<string[]> {
 	const adds = (await Promise.all(addedBy(call.call, call.folder, call.resolve ?? joinFolder).map(async added => {
-		// A message file that cannot be read adds nothing.
 		const fromFiles = await Promise.all((added.messageFiles ?? []).map(file => call.message(file).catch(() => "")));
 		return { ...added, text: [added.text, ...fromFiles].filter(Boolean).join("\n") };
 	}))).filter(added => added.text);
@@ -245,7 +234,6 @@ export async function offendingRefs(call: RefGuardCall): Promise<string[]> {
 			for (const file of added.files.filter(name => !INTERNAL_URL.test(name))) { const place = await call.locate(file, added.role); if (place) located.push(place); }
 			if (!located.length) continue;
 		}
-		// Held: what the call replaces and what the files it changes already say.
 		const before = [added.old ?? "", ...await Promise.all(located.map(file => call.read(file).catch(() => "")))].join("\n");
 		const held = new Set(refsIn(before, projects, shortIds));
 		for (const ref of candidates) if (!held.has(ref)) found.add(ref);

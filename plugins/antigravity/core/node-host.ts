@@ -100,10 +100,8 @@ export function spawnDetached(file: string, args: string[], options: { cwd: stri
 	} catch (error) { report(error); }
 }
 
-// The follower never holds the host process open; its owner stops it on shutdown. A follower writes only when an event
-// comes, so it would not notice a host that exited without that stop: it is killed when the host process exits (not
-// when a signal the host does not handle kills it). One set and one listener per process, however many copies of this
-// module a host loads (a reload imports the extension again).
+// A follower writes only when an event comes, so it would not notice a host that exited without its owner's stop: it is killed when the host process exits (not when an
+// unhandled signal kills it). One set and one listener per process, however many copies of this module a reload imports.
 const followers: Set<ChildProcess> = ((globalThis as Record<symbol, unknown>)[Symbol.for("kata.followers.v1")] ??= (() => {
 	const all = new Set<ChildProcess>();
 	process.once("exit", () => { for (const child of all) child.kill("SIGKILL"); });

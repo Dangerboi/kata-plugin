@@ -1,4 +1,4 @@
-import { spawnText, type DelegateEvent } from "../core/delegates";
+import { spawnText } from "../core/delegates";
 import { type DelegateOutcome } from "../core/delegate-record";
 import { NO_JOB } from "../core/kata-cli";
 import { PROMPT_TAGS } from "../core/wording";
@@ -65,7 +65,6 @@ export function install(seam: Seam): void {
 		forget(lead, call);
 		lead.release(call.id);
 	};
-	const delegateEvent = (lead: Lead, event: DelegateEvent) => lead.core.delegates.apply(event, NO_JOB);
 	const runs = new Map<string, Run>();
 	// A run ends once, with its report: by its foreground call's result or by the child's own end, whichever comes first.
 	async function exit(lead: Lead, run: Run, outcome: DelegateOutcome, report?: string) {
@@ -155,10 +154,8 @@ export function install(seam: Seam): void {
 	seam.events(EXECUTION_TYPES, async (event, role) => {
 		const sessionID = event.data.sessionID;
 		if (role.kind === "lead") {
-			// The lead's turn ended (and freed every reservation). A call still without a child either was refused by a later
-			// hook (neither the tool nor `execute.after` ran) or has a background child that has not reached a context hook yet
-			// (every call on OpenCode 2.4.2). A call `execute.after` reported running stays matchable until the lead's session
-			// ends, so a child that starts now binds from it and the core resolves its text again; any other is dropped.
+			// The lead's turn ended (and freed every reservation). A call still without a child was either refused by a later hook (neither the tool nor `execute.after` ran) or has a background child not yet at a context hook.
+			// One `execute.after` reported running stays matchable until the lead's session ends, so a late child binds from it and the core resolves its text again; any other is dropped.
 			for (const call of [...callsOf(role.lead.id)]) {
 				if (call.run) continue;
 				if (call.running) call.late = true;

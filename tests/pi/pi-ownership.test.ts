@@ -5,7 +5,7 @@ import { piFixture } from "./pi-fixture";
 // alone at every point a handoff can race them.
 
 const ACTOR = "pi-builder";
-const { kata, show, host: piHost, issue: makeIssue, unique, evidence, message } = piFixture();
+const { kata, show, host: piHost, issue: makeIssue, unique, message } = piFixture();
 const issue = (meta: string[] = [], parent?: string) => makeIssue(`Pi ownership regression ${unique()}`, { meta, parent });
 const issueOf = async (ref: string) => (await show(ref)).issue;
 async function set(ref: string, key: string, value: string) { await kata(["meta", "set", ref, key, value, "--json"]); }

@@ -6,8 +6,7 @@
 // is keyed by its comment uid, not its event id: a daemon restored from an older database gives the ids past its head again.
 import { verdictText } from "./inbox";
 import { LIMITS } from "./limits";
-import { REPORT_HEADING } from "./model";
-import { isExitNote } from "./delegate-text";
+import { isExitNote, isReport } from "./delegate-text";
 import { asRecord } from "./status";
 import { commentHandle, handleSuffix, qualify, sameRef, shortIdOf } from "./refs";
 
@@ -58,7 +57,7 @@ function replyOf(value: unknown): Reply | undefined {
 
 /** The pure rule: whether a reply to the comment of `target` is a verdict for the lead (whose own teammate is `lead`). */
 export function isVerdict(reply: Pick<Reply, "kind" | "teammate" | "body">, target: { teammate: string }, lead: string): boolean {
-	if (reply.body.startsWith(REPORT_HEADING) || isExitNote(reply.body)) return false;
+	if (isReport(reply.body) || isExitNote(reply.body)) return false;
 	if (reply.kind !== "reply") return true;
 	// A plain reply is a verdict only from a third party: not the author answering itself, not the lead's own words or the plugin's notes.
 	// A reply with no teammate is a user's own, from a shell, but only while the lead has a teammate to tell its own replies by: a lead without one writes teammate-less replies too.
@@ -143,7 +142,7 @@ export function createVerdicts(deps: VerdictDeps) {
 			for (const raw of events) {
 				const reply = replyOf(raw);
 				if (!reply) { const id = asRecord(raw)?.event_id; if (typeof id === "number") advance(id); continue; }
-				const own = reply.actor === mine && !reply.body.startsWith(REPORT_HEADING) && (deps.finding(reply.targetUid) !== undefined || deps.issues().some(issue => sameRef(issue, reply.targetIssue)));
+				const own = reply.actor === mine && !isReport(reply.body) && (deps.finding(reply.targetUid) !== undefined || deps.issues().some(issue => sameRef(issue, reply.targetIssue)));
 				if (own) {
 					let target: Author | undefined;
 					try {

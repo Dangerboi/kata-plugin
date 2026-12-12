@@ -14,7 +14,7 @@ import { daemonUnavailable } from "../support/kata-errors";
 const view = (over: Partial<SessionView> = {}): SessionView => ({
 	workspace: "/home/a/repo", scope: "bound", outage: "", project: "v2test", actor: "alice", teammate: "lead",
 	inbox: { address: "alice/lead", delivery: "per prompt" }, refs: ["kp#12", "kp#14"], contract: 1834,
-	counts: { trusted: 2, foreign: 1 }, settings: { executable: "kata", refGuard: true, liveInbox: false, debug: false },
+	counts: { trusted: 2, foreign: 1 }, settings: { executable: "kata", executableSetting: "executable", refGuard: true, liveInbox: false, debug: false },
 	versions: { plugin: "1.2.3", kata: { version: "0.24.0", meets: true }, host: "omp 19.4.0" }, ...over,
 });
 
@@ -162,7 +162,7 @@ test("/kata status names each missing piece", () => {
 	expect(lines(view({ inbox: { address: "alice/lead", delivery: "failed", code: "project_not_initialized" } })).requests).toBe("read failed: project_not_initialized");
 	expect(lines(view({ contract: "off" })).contract).toBe("off — kata agent-hook supplies it");
 	expect(lines(view({ inbox: { address: "alice/lead", delivery: "kata" }, counts: undefined }))).toMatchObject({ inbox: "alice/lead · kata supplies it", requests: "Kata supplies the inbox, without this plugin's actor filter" });
-	expect(lines(view({ settings: { executable: "/opt/kata", refGuard: false, liveInbox: true, debug: true } })).settings).toBe("executable=/opt/kata · ref guard off · live inbox on · debug on · contract source built-in");
+	expect(lines(view({ settings: { executable: "/opt/kata", executableSetting: "executable", refGuard: false, liveInbox: true, debug: true } })).settings).toBe("executable=/opt/kata · ref guard off · live inbox on · debug on · contract source built-in");
 });
 
 test("/kata status says to set KATA_TEAMMATE when the inbox address names one the setting does not", () => {
@@ -186,14 +186,14 @@ test("/kata status says to set KATA_TEAMMATE when the inbox address names one th
 
 test("/kata status names the contract's source, its failure reason and the configured source setting", () => {
 	const lines = (v: SessionView) => Object.fromEntries(statusText(v).split("\n").map(l => [l.slice(0, 11).trim(), l.slice(11)]));
-	const source = { executable: "kata", refGuard: true, liveInbox: false, debug: false, contractSource: "docs/contract.md" };
+	const source = { executable: "kata", executableSetting: "executable", refGuard: true, liveInbox: false, debug: false, contractSource: "docs/contract.md" };
 	expect(lines(view({ contractSource: "docs/contract.md", settings: source }))).toMatchObject({ contract: "1834 bytes from docs/contract.md", settings: "executable=kata · ref guard on · live inbox off · debug off · contract source docs/contract.md" });
 	expect(lines(view({ contract: "not-fetched", contractError: "kata agent-contract-hook failed: boom" })).contract).toBe("unavailable — kata agent-contract-hook failed: boom");
 	expect(lines(view({ contract: "not-fetched", contractError: "prompt source must be a text file", contractSource: "docs/contract.md", settings: source })).contract).toBe("unavailable from docs/contract.md — prompt source must be a text file");
 });
 
 test("/kata status names where a non-default setting came from, and warns between the settings and the versions", () => {
-	const settings = { executable: "kata", refGuard: true, liveInbox: false, debug: false, sources: { liveInbox: "env:KATA_CLAUDE_LIVE_INBOX", executable: "option" }, warnings: ['KATA_REF_GUARD="disable" is not on/off; treated as on', "x wins over y"] };
+	const settings = { executable: "kata", executableSetting: "executable", refGuard: true, liveInbox: false, debug: false, sources: { liveInbox: "env:KATA_CLAUDE_LIVE_INBOX", executable: "option" }, warnings: ['KATA_REF_GUARD="disable" is not on/off; treated as on', "x wins over y"] };
 	const text = statusText(view({ settings }));
 	expect(text).toContain("settings   executable=kata (option) · ref guard on · live inbox off (KATA_CLAUDE_LIVE_INBOX) · debug off · contract source built-in");
 	const rows = text.split("\n").map(line => line.slice(0, 11).trim());
@@ -232,13 +232,15 @@ test("/kata inbox labels the trusted lines for the person and counts the rest", 
 test("an unknown /kata subcommand prints the usage and reads nothing", async () => {
 	const touched: string[] = [];
 	const source = { view: async () => { touched.push("view"); return view(); }, inbox: async () => { touched.push("inbox"); return {}; }, refreshPlan: async () => { touched.push("refresh"); return true; } };
-	for (const args of ["explode", "toString", "status extra", "__proto__"]) expect(await kataCommand(source, {}, args)).toBe(USAGE);
+	for (const args of ["explode", "toString", "status extra", "__proto__"]) expect((await kataCommand(source, {}, args)).text).toBe(USAGE);
 	expect(USAGE).toBe("Usage: /kata [status|inbox|refresh]");
 	expect(touched).toEqual([]);
-	expect(await kataCommand(source, {}, "  ")).toContain("workspace  /home/a/repo");
+	expect((await kataCommand(source, {}, "  ")).text).toContain("workspace  /home/a/repo");
 	expect(touched).toEqual(["view"]);
-	expect(await kataCommand(source, {}, "refresh")).toBe("Kata plan refreshed.");
-	expect(await kataCommand({ ...source, refreshPlan: async () => false }, {}, "refresh")).toBe("Kata plan could not be refreshed.");
+	expect(await kataCommand(source, {}, "refresh")).toEqual({ failed: false, text: "Kata plan refreshed." });
+	expect(await kataCommand({ ...source, refreshPlan: async () => false }, {}, "refresh")).toEqual({ failed: true, text: "Kata plan could not be refreshed." });
+	const broken = await kataCommand({ ...source, view: async () => { throw new Error("boom"); } }, {}, "status");
+	expect(broken).toMatchObject({ failed: true, text: "Kata could not answer /kata: boom" });
 });
 
 // ------------------------------------------------------------------ omp

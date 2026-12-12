@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { eventually, inboxChildren, settle, until } from "../support/kata-fixture";
+import { inboxChildren, settle, until } from "../support/kata-fixture";
 import { piFixture } from "./pi-fixture";
 
 const { cwd, host, issue, kata, nativeKey, globalRegistry, asChild, down } = piFixture({ adopt: true });

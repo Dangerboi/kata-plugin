@@ -2,10 +2,13 @@ import type { GuardCall, GuardChange } from "../core/ref-guard";
 
 const text = (value: unknown): string | undefined => typeof value === "string" ? value : undefined;
 
-// Claude Code's `Bash`, `Write`, `Edit`, `MultiEdit` and `NotebookEdit` calls (the event's own fields) in the core's one call shape.
+// The tools `guardCall` maps; the hook's matcher is built from this list, so a tool added to the switch below is guarded only once it is here.
+export const GUARDED = ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit"] as const;
+export type GuardedTool = (typeof GUARDED)[number];
+
 export function guardCall(tool: string, input: Record<string, unknown>): GuardCall | undefined {
 	const file = text(input.file_path) ?? text(input.notebook_path);
-	switch (tool) {
+	switch (tool as GuardedTool) {
 		case "Bash": return typeof input.command === "string" ? { shell: { command: input.command } } : undefined;
 		case "Write": return typeof input.content === "string" ? { changes: [{ file, text: input.content }] } : undefined;
 		case "Edit": return typeof input.new_string === "string" ? { changes: [{ file, text: input.new_string, old: text(input.old_string) }] } : undefined;

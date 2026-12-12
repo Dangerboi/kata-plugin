@@ -50,8 +50,7 @@ export const onSessionLoad: Hook<"session.load"> = async ($, e, next) => {
 	}
 };
 
-// The whole chain of session.end hooks has 1.5 s. The core's shutdown gets at most SHUTDOWN_MS of what the chain has left,
-// less SAVE_RESERVE_MS kept for saving the record; what it did not finish stays in the record, and the session's resume finishes it.
+// The whole chain of session.end hooks has 1.5 s; the core's shutdown gets what is left less SAVE_RESERVE_MS for saving the record, and a resume finishes what it did not.
 const SHUTDOWN_MS = 1200;
 const SAVE_RESERVE_MS = 300;
 const DECIDE_MS = 150;
@@ -68,7 +67,6 @@ export const onEnd: Hook<"session.end"> = async ($, e, next) => {
 	}
 	const latest = rt.latest;
 	if (latest) {
-		// A subagent's turn end still waiting for its decision is decided now, so the shutdown settles it.
 		const begun = await $.clock.now();
 		await waitFor($, rt, decideNow(), DECIDE_MS);
 		const spent = (await $.clock.now()) - begun;

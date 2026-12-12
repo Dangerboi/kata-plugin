@@ -3,8 +3,8 @@ import { TODO_SCHEMA } from "../core/todo-tool";
 import { DESCRIPTION, tagged } from "../core/wording";
 import { LEAD_RECIPIENT } from "../core/session-ledger";
 import { NO_JOB } from "../core/kata-cli";
-import { mcpLearn } from "../core/mcp";
 import { delegateOffered, delegateTodo } from "./delegates";
+import { mcpVerb } from "../core/mcp";
 import { contextOf, todoFailed, TODO_TOOL_NAME } from "./context";
 import { enter, runtime } from "./lead";
 import { rememberCard } from "./plan";
@@ -27,7 +27,6 @@ export const onToolList: Hook<"tool.list"> = async ($, e, next) => {
 };
 
 // `todo` stays in the lead's loop, and in a tracked delegate's: an untracked subagent is only ever refused it, so its model is not shown it.
-// Registered for `todo` alone; whatever the hooks beneath decide stands wherever this one does not refuse.
 export const onToolOffer: Hook<"tool.offer"> = async ($, e, next) => {
 	if (e.agentId === undefined) return next(e);
 	return (await delegateOffered($, e.agentId)) ? next(e) : { isOffered: false };
@@ -55,7 +54,7 @@ export async function onTodoCall($: EngineInterface, e: Record<string, unknown> 
 		const held = await sentOf($);
 		const out = await rt.core.todo.apply(ctx, op, params, NO_JOB);
 		const { text } = out, isError = out.failed !== undefined;
-		await rt.core.tools.result(ctx, { toolName: TODO_TOOL_NAME, isError });
+		await rt.core.tools.result(ctx, { isError });
 		// The result is the whole plan, the text the next prompt's plan section would carry: the model holds it now, unless the
 		// call was interrupted (it never saw the result) or a compaction cleared what it held meanwhile (the write then misses).
 		const section = rt.core.todo.section();
@@ -81,7 +80,7 @@ export const onToolCall: Hook<"tool.call"> = async ($, e, next) => {
 	const rt = runtime();
 	const latest = rt?.latest;
 	// Any caller's result, a subagent's too, shows what its server answers with; `text` is what the model reads of it.
-	if (rt?.bound && done?.deny === undefined) mcpLearn(rt.bound.kataServers, String(e.tool), { result: done?.result, content: done?.text, isError: done?.isError });
+	if (rt?.bound && done?.deny === undefined) rt.core.mcp.learn(String(e.tool), { result: done?.result, content: done?.text, isError: done?.isError });
 	// A subagent's calls are its own: they never adopt an issue as the lead's plan parent or count as the lead's progress.
 	if (!rt?.bound || !latest || e.agentId !== undefined) return done;
 	try {
@@ -89,9 +88,8 @@ export const onToolCall: Hook<"tool.call"> = async ($, e, next) => {
 		// Claude Code reports a failed command in its output text: `Exit code <n>` first.
 		const exit = /^Exit code (\d+)/m.exec(typeof content === "string" ? content : "")?.[1];
 		await rt.core.tools.result(contextOf($, rt, latest.held), {
-			toolName: String(e.tool).toLowerCase(),
+			...e.tool === "Bash" && typeof e.command === "string" ? { shell: { command: e.command, background: e.run_in_background === true } } : mcpVerb(String(e.tool)) ? { mcp: String(e.tool) } : {},
 			isError: done?.isError === true || done?.deny !== undefined,
-			input: e,
 			content,
 			result: done?.result,
 			...(exit === undefined ? {} : { details: { exitCode: Number(exit) } }),

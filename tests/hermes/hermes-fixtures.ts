@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { HERMES_VERSION } from "../../scripts/hermes-version";
 
-// What Hermes 1.0.2 passed its plugin hooks, as scripts/hermes-capture.ts recorded it (tests/hermes/fixtures/README.md).
-const DIR = path.join(import.meta.dir, "fixtures/1.0.2");
+// What the pinned Hermes (`HERMES_VERSION`) passed its plugin hooks, as scripts/hermes-capture.ts recorded it (tests/hermes/fixtures/README.md).
+const DIR = path.join(import.meta.dir, "fixtures", HERMES_VERSION);
 type Call = { hook: string; kwargs: Record<string, unknown> };
 const cache = new Map<string, Call[]>();
 const calls = (scenario: string): Call[] => {

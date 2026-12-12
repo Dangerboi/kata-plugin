@@ -1,72 +1,85 @@
 // Generated from core/session-inbox.ts; edit there.
 // The lead's session inbox and what each prompt reads from Kata: the contract, the inbox requests, the address a session reads them at, and the live follower
-// that has the host deliver a request as it arrives. One object behind which the engine asks for a section, an address or a live delivery; its primitives
-// are in `./inbox`.
+// that has the host deliver a request as it arrives. Its primitives are in `./inbox`.
 import type { AgentView } from "./delegates";
 import type { Asked, SessionState } from "./engine-state";
 import { sessionIdOf as sid, type HostContext } from "./host-types";
-import { createInboxFollower, createReplyStore, inboxRequests, type ReplyStore, knownProjectHead, projectHead, replyLookups, slotKey, trustedInbox, type InboxFollower, type InboxSignals, type LiveInbox } from "./inbox";
-import { isKataCode, isUnusable, locateDaemon, NO_JOB, type Job, type Kata } from "./kata-cli";
-import { readKataToml } from "./kata-toml";
-import { kataErrorOf } from "./kata-cli";
+import { countInbox, createInboxFollower, createReplyStore, inboxRequests, knownProjectHead, projectHead, replyLookups, slotKey, trustedInbox, type InboxCounts, type InboxFollower, type InboxSignals, type LiveInbox } from "./inbox";
+import { isKataCode, isUnusable, kataErrorOf, locateDaemon, NO_JOB, type Job, type Kata } from "./kata-cli";
+import { findKataToml } from "./kata-toml";
 import { LIMITS } from "./limits";
-import { digest, isSessionAddress, type Binding } from "./model";
+import { digest, isSessionAddress } from "./model";
 import { messageOf, type CoreEnvName, type Platform } from "./platform";
 import { projectOf } from "./refs";
+import { quoteIfNeeded } from "./shell-lex";
+import { LEAD_RECIPIENT } from "./session-ledger";
+import type { SessionView } from "./session-status";
 import { inboxPollMs } from "./settings";
-import { escapeMarkup, tagged } from "./wording";
-
-// What a recipient is told when its inbox section was non-empty and is empty now.
-export const INBOX_EMPTY = "Kata inbox: empty now; the earlier requests need no action.";
+import { contractSourceMissingNotice, contractStubLine, contractUnreadNotice, derivedInboxLine, INBOX_EMPTY, personalInboxNotice, tagged } from "./wording";
 
 // What one session's prompt reads from Kata, kept between turns. A core serves the lead and every delegate running in its
 // process, so each has its own: the lead's by session id ("" when the host gives none), a delegate's by delegate id.
-export type PromptReads = { cwd: string; contract?: string; contractError?: string; contractWarned?: boolean; contractSource?: string; missingSourceWarned?: boolean; inbox?: string; address?: string; pending?: Promise<void>; inboxPending?: Promise<void>; inboxNext?: Promise<void>; personInbox?: boolean; delivered?: string; polledAt?: number };
+type PromptReads = { cwd: string; contract?: string; contractError?: string; contractWarned?: boolean; contractSource?: string; missingSourceWarned?: boolean; inbox?: string; address?: string; pending?: Promise<void>; inboxPending?: Promise<void>; inboxNext?: Promise<void>; personInbox?: boolean; delivered?: string; polledAt?: number };
 // Where the inbox address comes from: KATA_INBOX_USER unset, a person's own inbox (a bare actor: requests written for them, read by
 // kata inbox and tern-kata's Attention Page, never instructions for this session), or a session inbox (`<actor>/<teammate>`).
-export type InboxMode = { kind: "unset" } | { kind: "personal"; user: string } | { kind: "session"; user: string; derived?: true };
-export type Reads = { cwd: string; entry: PromptReads; agent: AgentView | undefined };
+type InboxMode = { kind: "unset" } | { kind: "personal"; user: string } | { kind: "session"; user: string; derived?: true };
+type Reads = { cwd: string; entry: PromptReads; agent: AgentView | undefined };
 
-// The inbox as the engine uses it.
+// One prompt's reads, started by `warm`. `done` resolves when they landed or the wait ran out; the rest is known once they did.
+export interface Turn {
+	readonly done: Promise<void>;
+	readonly agent: AgentView | undefined;
+	// The address this session's inbox is read at, once the read named it.
+	address(): string | undefined;
+}
+// What a prompt carries of the inbox and the contract (see `PromptSections`).
+export type InboxSections = { contract?: string; contractStub?: true; inbox?: string; inboxTold?: true };
+
+// The inbox as the engine uses it: what a prompt and a tool result read of it, the address of the session, and the live follower's life around a session's start.
 export interface SessionInbox {
-	warm(ctx: HostContext, reads: Reads, options?: { inbox?: boolean; contract?: boolean }): { entry: PromptReads; agent: AgentView | undefined; showsInbox: boolean; inboxEligible: boolean; done: Promise<void> };
-	readsOf(ctx: HostContext): Reads;
-	warnContract(ctx: HostContext | undefined, entry: PromptReads): void;
+	// Starts the reads of the contract and the inbox that `ctx`'s prompt needs. `inbox: false` leaves the inbox to a caller that keeps it current another way; `contract: false`, the contract.
+	warm(ctx: HostContext, options?: { inbox?: boolean; contract?: boolean }): Turn;
+	// The contract and inbox sections of the prompt the reads in `turn` made, as the prompt carries them; marks the inbox as delivered.
+	sections(ctx: HostContext, turn: Turn, options: { contract: boolean; inbox: boolean }): InboxSections;
 	toolNotice(ctx: HostContext): string | undefined;
-	contractSourceSetting(): string | undefined;
+	// The inbox text `ctx`'s model was last given; `inbox` records that a host told it some other way.
+	delivered(ctx: HostContext, inbox?: string): string | undefined;
 	inboxIntervalMs(): number;
-	inboxMode(forSid?: string): InboxMode;
+	// The address this session reads, explicit or derived; undefined when it has none.
 	sessionAddress(): string | undefined;
 	// The address the plugin derived for `forSid` (default: the bound session), when it applies: not an explicit `KATA_INBOX_USER`.
 	derivedFor(forSid?: string): string | undefined;
-	deriveThenReconcile(ctx: HostContext): void;
-	reconcileFollower(ctx: HostContext): void;
-	stopFollower(): void;
-	startFollower(ctx: HostContext, address: string): void;
-	liveAddress(forSid?: string): string | undefined;
-	rescopeFollower(): Promise<void>;
-	readInboxRequests(job: Job, cwd: string, address: string | ((actor: string) => string), ref?: string): Promise<{ mine: string; address: string; requests: ReturnType<typeof inboxRequests> }>;
-	deliverLive(live: LiveInbox, text: string, report: (committed: boolean) => void): void;
-	replyStore: ReplyStore;
-	// Whether the live follower runs, the section text it keeps and the requests it holds.
-	readonly following: boolean;
-	readonly liveInbox: string | undefined;
-	readonly liveRequests: { requests: unknown[]; mine: string; told: number } | undefined;
+	// Resolves once a derive in flight has ended (at most the `whoami` wait).
+	ready(): Promise<void>;
+	// The session `id` starts: the previous one's address and reads go, the live follower starts at its address, and `bind` (queued here, as the session's bind) runs with
+	// `starting` naming `id` until it ends. `prefetch` runs once the previous session's state is gone, before the follower exists. Returns what `bind` returns.
+	begin<T>(ctx: HostContext, id: string | undefined, run: { prefetch(): void; bind(): Promise<T> }): Promise<T>;
+	// The id of the session `begin` is binding, until its bind has run.
 	readonly starting: string | undefined;
-	readonly deriveWhy: { sid: string; source: string } | undefined;
-	readonly derivePending: Promise<void> | undefined;
-	readonly leadReads: Map<string, PromptReads>;
-	forgetTold(): void;
-	markStarting(id: string | undefined): void;
-	endStarting(id: string | undefined): void;
-	resetDerived(keep?: string): void;
-	keepOnlyReads(keep: string | undefined): void;
-	leadKey(id: string | undefined): string;
+	// The session moved within its branch set (a branch switch): the follower follows the address the settings now give, and the address is derived again.
+	rejoin(ctx: HostContext): void;
+	// The follower reads the scope the plan's project gives: a plan bound after the stream started restarts it.
+	rescope(): Promise<void>;
+	// The model no longer holds what it was told of the inbox: the follower's delivered requests are told again, and with a `recipient` (the lead's, or a delegate's id) so is
+	// the section its polled reads delivered.
+	forgetTold(recipient?: string): void;
+	// A delegate's reads and inbox slots go when its own session ends.
 	forgetDelegate(id: string): void;
+	// The live follower stops, and every delivery it still waits for is dropped.
+	stop(): void;
+	// Delivers `text` through the follower's host when the follower runs; false when it does not.
+	deliver(text: string, report: (committed: boolean) => void): boolean;
+	// What `/kata status` shows of the inbox.
+	describe(): SessionView["inbox"];
+	// The inbox of `address` as the model reads it and its counts: from the live follower when it runs, else read from Kata now.
+	render(ctx: HostContext, address: string): Promise<{ text: string; counts: InboxCounts }>;
+	// The contract the lead's reads hold: its text and the error that stopped it, and the configured source.
+	contractOf(ctx: HostContext): { contract?: string; error?: string };
+	contractSource(): string | undefined;
 }
 
 // What the inbox takes from the engine.
-export interface SessionInboxEngine {
+interface SessionInboxEngine {
 	state: SessionState;
 	currentId(): string | undefined;
 	currentCtx(): HostContext | undefined;
@@ -89,7 +102,6 @@ export interface SessionInboxEngine {
 	sessionInbox(): string | undefined;
 	// The host follows its session inbox live: it spawns the event stream and delivers each request as an aside.
 	liveInbox: LiveInbox | undefined;
-	// A leading `~/` expanded.
 	home(dir: string): string;
 	executable: string;
 	signals: InboxSignals;
@@ -110,11 +122,10 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 	function warnContract(ctx: HostContext | undefined, entry: PromptReads) {
 		const ui = uiOf(ctx);
 		if (sid(currentCtx()) !== sid(ctx) || leadReads.get(leadKey(sid(ctx))) !== entry || entry.contractWarned || !entry.contractError || !ui?.notify) return;
-		ui.notify(entry.contractSource ? `Kata contract source \`${entry.contractSource}\` could not be read (${entry.contractError}).` : `Kata contract was unavailable (${entry.contractError}).`, "warning");
+		ui.notify(contractUnreadNotice(entry.contractError, entry.contractSource), "warning");
 		entry.contractWarned = true;
 	}
 
-	// A custom source's reason is Kata's own text; the default fetch keeps the command that failed in front of it.
 	const contractReason = (error: unknown, custom = false) => {
 		const failed = kataErrorOf(error);
 		// A custom source's reason is Kata's own text; the default fetch keeps the command that failed in front of it.
@@ -157,9 +168,9 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 		derived = { sid: id, address };
 		signals.derived = address;
 		deriveWhy = undefined;
-		tellLead(`session-inbox:${id}`, `Kata: this session's Kata inbox is ${address}; a request sent there (\`kata notify <ref> --to ${address}\`) reaches it.`, ctx, { keep: true });
+		tellLead(`session-inbox:${id}`, derivedInboxLine(address), ctx, { keep: true });
 	}
-		// At most one derive per session id in flight; `session.start` and `branch` ask whatever came before, `warm` only outside the backoff after an unanswered `whoami`.
+	// At most one derive per session id in flight; `session.start` and `branch` ask whatever came before, `warm` only outside the backoff after an unanswered `whoami`.
 	const deriveThenReconcile = (ctx: HostContext) => {
 		const id = sid(ctx);
 		if (deriveBusy === id) return;
@@ -185,12 +196,13 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 		return { cwd, entry, agent };
 	}
 
-	// The contract is fetched until one arrives non-empty: Kata sends an empty one outside a `.kata.toml`
-	// folder, so a mid-session `kata init` takes effect on the next turn. The inbox is read on every call, and a call
-	// waits for a read that began after it was made, so a request sent before a turn reaches that turn. A read slower
-	// than the caller's budget keeps running and lands in the cache for the next turn. `inbox: false` leaves the
-	// inbox to a caller that keeps it current another way; `contract: false`, the contract.
-	function warm(ctx: HostContext, { cwd, entry, agent }: Reads, { inbox = true, contract = true } = {}) {
+	// The contract is fetched until one arrives non-empty (Kata sends an empty one outside a `.kata.toml` folder). The inbox is read on every call, which
+	// waits for a read begun after it, so a request sent before a turn reaches it; a read slower than the caller's budget lands in the cache for the next turn.
+	function warm(ctx: HostContext, { inbox = true, contract = true } = {}): Turn & Held {
+		const { cwd, entry, agent } = readsOf(ctx);
+		// The live follower keeps the main session's inbox current, and only the main session is given the contract.
+		inbox &&= !(main(ctx) && follower);
+		contract &&= main(ctx);
 		const job = NO_JOB;
 		if (contract && !entry.pending && !entry.contract) {
 			// Keep the reserved source for the default: some Kata builds need this exact form.
@@ -203,7 +215,7 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 					catch {
 						if (!entry.missingSourceWarned && uiOf(ctx)?.notify) {
 							entry.missingSourceWarned = true;
-							uiOf(ctx)?.notify?.(`Kata contract source \`${configured}\` does not exist; Kata uses its built-in contract.`, "warning");
+							uiOf(ctx)?.notify?.(contractSourceMissingNotice(configured), "warning");
 						}
 					}
 				}
@@ -218,7 +230,7 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 				debug(error);
 				// Kata stopped answering (the daemon, the hook's timeout), or the folder has no project to read a source for: like the probe's outage, no stub and no warning; the next prompt asks again.
 				if (isKataCode(error, "unsupported_version") || isUnusable(error)) { entry.contractError = undefined; if (isUnusable(error)) wentDown(error); return; }
-				if (configured && await readKataToml(platform, platform.path.resolve(cwd)) === undefined) { entry.contractError = undefined; return; }
+				if (configured && (await findKataToml(platform, platform.path.resolve(cwd)))?.text === undefined) { entry.contractError = undefined; return; }
 				entry.contractSource = configured;
 				entry.contractError = contractReason(error, !!configured);
 				if (!agent) warnContract(currentCtx(), entry);
@@ -238,18 +250,35 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 				inboxRead = readInbox(entry, job, cwd, e.assignment(ctx)?.ref, mine => { const at = own ? user : `${mine}/${agent.teammate}`; signals.keys.set(agent.id, slotKey(at)); return at; });
 			}
 		} else if (mode.kind === "personal") {
-			// A bare actor is a person's own inbox (requests written for them, read by kata inbox and tern-kata's
-			// Attention Page), never instructions for this session. Only <actor>/<teammate> is a session inbox.
 			if (!entry.personInbox) {
 				entry.personInbox = true;
-				uiOf(ctx)?.notify?.(`KATA_INBOX_USER=${mode.user} is a personal inbox, so this session reads none. Use ${mode.user}/<name> for a session inbox.`, "warning");
+				uiOf(ctx)?.notify?.(personalInboxNotice(mode.user), "warning");
 			}
 		} else if (inbox && mode.kind === "session") {
 			const user = mode.user;
 			inboxRead = readInbox(entry, job, cwd, undefined, () => user);
 		}
 		const done = Promise.all([entry.pending && bounded(entry.pending, LIMITS.contractReadMs), inboxRead]).then(() => undefined);
-		return { entry, agent, showsInbox: main(ctx) || !!agent, inboxEligible: mode.kind === "session" && (main(ctx) || !!agent), done };
+		return { entry, agent, showsInbox: main(ctx) || !!agent, inboxEligible: mode.kind === "session" && (main(ctx) || !!agent), done, address: () => entry.address };
+	}
+
+	type Held = { entry: PromptReads; showsInbox: boolean; inboxEligible: boolean };
+	function sections(ctx: HostContext, turn: Turn, { contract, inbox: wantsInbox }: { contract: boolean; inbox: boolean }): InboxSections {
+		const { entry, showsInbox, inboxEligible } = turn as Turn & Held;
+		const out: InboxSections = {};
+		if (contract && main(ctx)) {
+			if (entry.contract) out.contract = entry.contract;
+			else if (entry.contractError) {
+				out.contract = contractStubLine(entry.contractError, entry.contractSource ? { source: entry.contractSource } : { command: quoteIfNeeded(e.executable, /^[\w./-]+$/) });
+				out.contractStub = true;
+			}
+		}
+		if (contract) warnContract(ctx, entry);
+		const inbox = main(ctx) && liveInbox !== undefined ? liveInbox : entry.inbox;
+		if (showsInbox && wantsInbox) out.inbox = inboxEligible ? inbox : "";
+		if (main(ctx) && follower && liveRequests && liveRequests.told > 0) out.inboxTold = true;
+		if (out.inbox) entry.delivered = out.inbox;
+		return out;
 	}
 
 	// A folder with no `.kata.toml` gives Kata no project to read the inbox or the event stream of: they name the plan's project, and every project
@@ -311,8 +340,6 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 		// shared by every call made meanwhile.
 		return !entry.inboxPending ? read() : entry.inboxNext ??= entry.inboxPending.then(() => { entry.inboxNext = undefined; return read(); });
 	}
-
-	// ------------------------------------------------------------ live inbox
 
 	// A host answers a delivery by settling the promise it returns, or (for a message it can only confirm later) by calling `done` and returning nothing.
 	// An answer that never comes is a drop when the follower stops (the session ended or changed): every delivery ends up told or queued.
@@ -414,7 +441,7 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 	function toolNotice(ctx: HostContext): string | undefined {
 		if (main(ctx) && follower) return undefined;
 		if (!main(ctx) && !e.delegateAgent(ctx)) return undefined;
-		const reads = readsOf(ctx), { entry, agent } = reads;
+		const { entry, agent } = readsOf(ctx);
 		const inbox = entry.inbox ?? "";
 		let notice: string | undefined;
 		if (inbox !== (entry.delivered ?? "")) {
@@ -423,29 +450,63 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 		}
 		const now = performance.now(), polled = entry.polledAt;
 		const due = polled === undefined || (agent && signals.following ? signals.due.has(agent.id) || now - polled >= LIMITS.followedInboxPollMs : now - polled >= inboxIntervalMs());
-		if (!entry.inboxPending && due) { if (agent) signals.due.delete(agent.id); void warm(ctx, reads, { contract: false }); }
+		if (!entry.inboxPending && due) { if (agent) signals.due.delete(agent.id); void warm(ctx, { contract: false }); }
 		return notice;
 	}
 
+	// A delegate's own session inbox is read apart from the lead's: its recipient is its agent id.
+	const readsFor = (recipient: string) => recipient === LEAD_RECIPIENT ? leadReads.get(leadKey(currentId())) : delegateReads.get(recipient);
+
 	return {
-		warm, readsOf, warnContract, toolNotice, contractSourceSetting, inboxIntervalMs, inboxMode, sessionAddress, derivedFor, deriveThenReconcile, reconcileFollower, stopFollower, startFollower, liveAddress, rescopeFollower, readInboxRequests, deliverLive, replyStore,
-		// Whether the live follower runs, the section text it keeps and the requests it holds (see `liveInbox`, `liveRequests`).
-		get following() { return !!follower; },
-		get liveInbox() { return liveInbox; },
-		get liveRequests() { return liveRequests; },
+		warm, sections, toolNotice, inboxIntervalMs, sessionAddress, derivedFor,
+		delivered(ctx, inbox) {
+			if (!main(ctx) && !e.delegateAgent(ctx)) return undefined;
+			const { entry } = readsOf(ctx);
+			if (inbox !== undefined) entry.delivered = inbox;
+			return entry.delivered;
+		},
+		ready: () => derivePending ? bounded(derivePending, LIMITS.whoamiMs + LIMITS.boundMs).then(() => undefined) : Promise.resolve(),
+		begin(ctx, id, { prefetch, bind }) {
+			// The previous session's address must not be read while the new one binds (the prefetch, a delegate's core, a hand-back).
+			if (derived && derived.sid !== id) { derived = undefined; signals.derived = undefined; }
+			stopFollower();
+			for (const other of [...leadReads.keys()]) if (other !== leadKey(id)) leadReads.delete(other);
+			const address = liveAddress(id);
+			prefetch();
+			if (address) startFollower(ctx, address);
+			starting = id;
+			const binding = bind();
+			void binding.catch(debug).finally(() => { if (starting === id) starting = undefined; });
+			deriveThenReconcile(ctx);
+			return binding;
+		},
 		get starting() { return starting; },
-		get deriveWhy() { return deriveWhy; },
-		get derivePending() { return derivePending; },
-		get leadReads() { return leadReads; },
-		forgetTold() { follower?.forgetTold(); },
-		markStarting(id: string | undefined) { starting = id; },
-		endStarting(id: string | undefined) { if (starting === id) starting = undefined; },
-		// A new session starts: the previous one's derived address must not be read while it binds.
-		resetDerived(keep?: string) { if (derived && derived.sid !== keep) { derived = undefined; signals.derived = undefined; } },
-		// The reads of every lead session but `keep` are dropped.
-		keepOnlyReads(keep: string | undefined) { for (const other of [...leadReads.keys()]) if (other !== leadKey(keep)) leadReads.delete(other); },
-		leadKey,
-		// A delegate's reads and inbox slots live in its own core and go when its own session ends.
-		forgetDelegate(id: string) { delegateReads.delete(id); signals.keys.delete(id); signals.due.delete(id); },
+		rejoin(ctx) { reconcileFollower(ctx); deriveThenReconcile(ctx); },
+		rescope: rescopeFollower,
+		forgetTold(recipient) {
+			follower?.forgetTold();
+			const reads = recipient === undefined ? undefined : readsFor(recipient);
+			if (reads) reads.delivered = undefined;
+		},
+		forgetDelegate(id) { delegateReads.delete(id); signals.keys.delete(id); signals.due.delete(id); },
+		stop: stopFollower,
+		deliver(text, report) {
+			if (!follower || !e.liveInbox) return false;
+			deliverLive(e.liveInbox, text, report);
+			return true;
+		},
+		describe(): SessionView["inbox"] {
+			const mode = inboxMode();
+			if (mode.kind === "session") return { address: mode.user, ...mode.derived ? { derived: true as const } : {}, delivery: e.liveInbox ? "live" : "per prompt" };
+			const why = mode.kind === "unset" && e.sessionInbox() && deriveWhy && deriveWhy.sid === currentId() ? deriveWhy.source : undefined;
+			return { none: mode.kind, ...why !== undefined ? { unconfirmed: why } : {} };
+		},
+		async render(ctx, address) {
+			if (main(ctx) && follower && liveRequests) return { text: trustedInbox(liveRequests.requests, liveRequests.mine, address, "", replyStore.get), counts: countInbox(liveRequests.requests, liveRequests.mine) };
+			const { mine, requests } = await readInboxRequests(NO_JOB, ctx.cwd, address);
+			return { text: trustedInbox(requests, mine, address, "", replyStore.get), counts: countInbox(requests, mine) };
+		},
+		contractOf(ctx) { const reads = leadReads.get(leadKey(sid(ctx))); return { contract: reads?.contract, error: reads?.contractError }; },
+		contractSource: contractSourceSetting,
 	};
 }

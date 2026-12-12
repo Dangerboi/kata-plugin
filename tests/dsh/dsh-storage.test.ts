@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { resolveSettings } from "../../plugins/dsh/src/settings";
+import { settingsOver } from "../support/core-settings";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { JsonStorageBackend } from "@deepseek-ai/dsh-storage-json";
@@ -112,7 +112,7 @@ test("two dsh processes that share a home keep each other's saved sessions", asy
 });
 
 test("live inbox resolves the option before the environment, defaulting on", () => {
-	expect(resolveSettings({}, {}).on("liveInbox")).toBe(true);
-	expect(resolveSettings({}, { KATA_DSH_LIVE_INBOX: "off" }).on("liveInbox")).toBe(false);
-	expect(resolveSettings({ liveInbox: true }, { KATA_DSH_LIVE_INBOX: "off" }).on("liveInbox")).toBe(true);
+	expect(settingsOver("dsh", {}, {}).on("liveInbox")).toBe(true);
+	expect(settingsOver("dsh", {}, { KATA_DSH_LIVE_INBOX: "off" }).on("liveInbox")).toBe(false);
+	expect(settingsOver("dsh", { liveInbox: true }, { KATA_DSH_LIVE_INBOX: "off" }).on("liveInbox")).toBe(true);
 });

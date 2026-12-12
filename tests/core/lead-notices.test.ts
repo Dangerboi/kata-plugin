@@ -170,7 +170,7 @@ test("a result of several lines of notices lists the finding, the untracked line
   const b = lead(); await b.plan(["Build the tau widget", "Lead step"]);
   await b.scout("ord3", "The layout is flat.");
   b.core.todo.tell(b.ctx, "demo:omp", "Kata: the omp demo line.");
-  const notice = (await b.core.todo.notice(b.ctx, [{ name: "Lead", tasks: [{ content: "Lead step", status: "in_progress" as const }] }])) ?? "";
+  const notice = (await b.core.todo.result(b.ctx, [{ name: "Lead", tasks: [{ content: "Lead step", status: "in_progress" as const }] }])).notice ?? "";
   const kinds = notice.split("\n").map(l => l.includes("ord3 finished") ? "finding" : l.includes("omp demo line") ? "demo" : "other");
   expect(kinds.indexOf("finding")).toBe(0);
   expect(kinds.indexOf("demo")).toBeGreaterThan(0);
@@ -179,11 +179,11 @@ test("a result of several lines of notices lists the finding, the untracked line
 test("omp's native result saves the snapshot after it takes the queue, so a reload does not tell the line again", async () => {
   const a = lead(); await a.plan(["Lead step"]);
   const phases = [{ name: "Lead", tasks: [{ content: "Lead step", status: "in_progress" as const }] }];
-  await a.core.todo.notice(a.ctx, phases);
+  await a.core.todo.result(a.ctx, phases);
   a.core.todo.tell(a.ctx, "demo:omp-reload", "Kata: shown once.");
   await a.core.todo.command(a.ctx, "");
-  expect(await a.core.todo.notice(a.ctx, phases)).toContain("shown once.");
+  expect((await a.core.todo.result(a.ctx, phases)).notice).toContain("shown once.");
   await Bun.sleep(50);
   const b = await resume(a);
-  expect(await b.core.todo.notice(b.ctx, phases) ?? "").not.toContain("shown once.");
+  expect((await b.core.todo.result(b.ctx, phases)).notice ?? "").not.toContain("shown once.");
 });
