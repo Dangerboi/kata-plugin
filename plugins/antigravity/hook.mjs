@@ -5559,7 +5559,8 @@ function createDelegates(env) {
     }
   }
   async function assign(job, r) {
-    if (!r.parent && r.leadSessionId !== env.sessionId())
+    const live = env.sessionId();
+    if (!r.parent && live !== undefined && r.leadSessionId !== live)
       return;
     r.error = undefined;
     try {
@@ -6302,7 +6303,7 @@ ${newer}` : cut(r.held);
   function used(delegate, within = NO_JOB) {
     const r = resolve(delegate);
     if (r && !r.ranTool)
-      apply({ type: "ranTool", id: r.id, record: r }, within);
+      apply(typeof delegate === "string" ? { type: "ranTool", id: r.id } : { type: "ranTool", id: r.id, record: r }, within);
     return Promise.resolve();
   }
   Object.assign(ports, { save, holders: taken, source: (job, r) => source(job, scopeOf(r)), assignedMark, namedParent, flag: flagForSettle, handBack, postReport, returnAfterClose });
@@ -6509,10 +6510,10 @@ ${newer}` : cut(r.held);
         await wakeSettled(r, within);
         r = resolve(delegate);
         if (r)
-          used(r, within);
+          used(delegate, within);
       }
       if (r && (!wake || r.exited || r.state === "started" || r.state === "failed"))
-        await apply({ type: "nextUse", id: r.id, record: r }, within);
+        await apply(typeof delegate === "string" ? { type: "nextUse", id: r.id } : { type: "nextUse", id: r.id, record: r }, within);
     },
     async woken(delegate, within = NO_JOB) {
       await wakeSettled(resolve(delegate), within);
@@ -6520,11 +6521,12 @@ ${newer}` : cut(r.held);
       if (!r?.exited)
         return;
       await track(assigning, r, env.serial(async (queued) => {
-        if (FINAL.has(r.state))
+        const now = typeof delegate === "string" ? env.store.get(delegate) : r;
+        if (!now || FINAL.has(now.state))
           return;
-        await takeBackExit(queued, r);
-        if (undecided(r))
-          await assign(queued, r);
+        await takeBackExit(queued, now);
+        if (undecided(now))
+          await assign(queued, now);
       }, within).catch(env.debug));
     },
     heldBy,

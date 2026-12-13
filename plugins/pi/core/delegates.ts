@@ -785,9 +785,11 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		try { await env.inFolder({ name: nameOf(r), ref: r.ref, dir: r.dir, parent: r.parent, leadSessionId: r.leadSessionId }); } catch (error) { env.debug(error); }
 	}
 	async function assign(job: Job, r: DelegateRecord) {
-		// Only the lead's own core knows its plan: another lead session's record with no plan parent of its own stays undecided, and
-		// is assigned by the next use once that session is live again.
-		if (!r.parent && r.leadSessionId !== env.sessionId()) return;
+		// Only the lead's own core knows its plan: a record of another lead session with no plan parent of its own stays undecided, and
+		// is assigned by the next use once that session is live again. A core bound to no session yet (a delegate's own core, whose
+		// lead was never started in this process) is no other session's, and decides as it always did.
+		const live = env.sessionId();
+		if (!r.parent && live !== undefined && r.leadSessionId !== live) return;
 		r.error = undefined;
 		try { await decide(job, r); }
 		catch (error) { r.state = "failed"; r.error = messageOf(error); env.debug(error); }
@@ -1465,7 +1467,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 
 	function used(delegate: string | StoredDelegate, within = NO_JOB): Promise<void> {
 		const r = resolve(delegate);
-		if (r && !r.ranTool) void apply({ type: "ranTool", id: r.id, record: r }, within);
+		if (r && !r.ranTool) void apply(typeof delegate === "string" ? { type: "ranTool", id: r.id } : { type: "ranTool", id: r.id, record: r }, within);
 		return Promise.resolve();
 	}
 
@@ -1599,9 +1601,10 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				await wakeSettled(r, within);
 				// An id is looked up again after the wait, as the wake may have replaced what it named; a record stays the one held.
 				r = resolve(delegate);
-				if (r) void used(r, within);
+				if (r) void used(delegate, within);
 			}
-			if (r && (!wake || r.exited || r.state === "started" || r.state === "failed")) await apply({ type: "nextUse", id: r.id, record: r }, within);
+			// An id stays an id in the event, so `apply` looks it up again wherever it waits; only a record the host passed is held.
+			if (r && (!wake || r.exited || r.state === "started" || r.state === "failed")) await apply(typeof delegate === "string" ? { type: "nextUse", id: r.id } : { type: "nextUse", id: r.id, record: r }, within);
 		},
 		async woken(delegate, within = NO_JOB) {
 			await wakeSettled(resolve(delegate), within);
@@ -1609,9 +1612,11 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			if (!r?.exited) return;
 			// In the queue, behind the settle of the exit it takes back.
 			await track(assigning, r, env.serial(async queued => {
-				if (FINAL.has(r.state)) return;
-				await takeBackExit(queued, r);
-				if (undecided(r)) await assign(queued, r);
+				// An id is looked up again in the queue, as the settle it waited for may have moved the live session on.
+				const now = typeof delegate === "string" ? env.store.get(delegate) : r;
+				if (!now || FINAL.has(now.state)) return;
+				await takeBackExit(queued, now);
+				if (undecided(now)) await assign(queued, now);
 			}, within).catch(env.debug));
 		},
 		heldBy,

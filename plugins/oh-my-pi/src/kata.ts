@@ -280,7 +280,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		return { id: leadSessionId, delegates: bus.leadDelegates(leadSessionId) };
 	};
 
-	// The handler settles once the lifecycle event's own work has: a start when the delegate's assignment has been written, an exit when its settle ended. An exit of another lead session's delegate is recorded on its own record at once and settles once that session is live again. omp's bus does not wait for it.
+	// The handler settles once the lifecycle event's own work has: a start when the delegate's assignment has been written, an exit once the live session's drain ended. An exit of another lead session's delegate is recorded on its own record at once; the handler does not wait for it, and its settle happens once that session is live. omp's bus does not wait for the handler.
 	pi.events?.on("task:subagent:lifecycle", (event: any): Promise<void> | undefined => {
 		const ctx = seen;
 		if (!ctx || !event?.id) return;

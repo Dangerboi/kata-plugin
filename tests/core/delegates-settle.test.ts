@@ -1412,16 +1412,22 @@ test("a retry for a delegate of another lead session leaves it undecided and the
   expect((record as any).state).toBe("assigned");
 });
 
-test("an event for one lead session's delegate does not wait for the wake of another session's delegate with the same id", async () => {
-  // One core whose lead session changes, over records kept per lead session as omp's bus does.
-  const all = new Map<string, any>(), key = (r: any) => `${r.leadSessionId}\0${r.id}`;
+// Records kept per lead session, as omp's bus keeps them: `get` finds only the live session's, `put` files a record under its own lead session.
+function sessionStore() {
+  const all = new Map<string, any>();
   let live = "";
   const store: any = {
-    records: () => [...all.values()], get: (id: string) => all.get(`${live}\0${id}`), put: (r: any) => { all.set(key(r), r); },
+    records: (lead?: string) => [...all.values()].filter(r => r.leadSessionId === (lead ?? live)), get: (id: string) => all.get(`${live}\0${id}`), put: (r: any) => { all.set(`${r.leadSessionId}\0${r.id}`, r); },
     of: (ctx: any) => [...all.values()].find(r => r.sessionId === ctx.sessionManager.getSessionId()), drop: () => {},
   };
+  return { store, live: (id: string) => { live = id; } };
+}
+
+test("an event for one lead session's delegate does not wait for the wake of another session's delegate with the same id", async () => {
+  // One core whose lead session changes, over records kept per lead session as omp's bus does.
+  const { store, live: setLive } = sessionStore();
   const a = lead(undefined, undefined, undefined, store);
-  live = a.id;
+  setLive(a.id);
   const parent = await a.plan(["Build the tau widget", "Lead step"]);
   await childRef(parent, "Build the tau widget");
   await a.delegates.apply(a.started("twin", "Build the tau widget"));
@@ -1431,7 +1437,7 @@ test("an event for one lead session's delegate does not wait for the wake of ano
   const mine = a.store.get("twin")!;
   expect(describe(mine).settled).toBe(true);
   const other = sessionCtx(a, "other-lead");
-  live = "other-lead";
+  setLive("other-lead");
   await a.core.session.start(other);
   await a.delegates.apply(a.started("twin", "List the top-level directories", { untracked: true, leadSessionId: "other-lead" }));
   const theirs = a.store.get("twin")!;
@@ -1446,4 +1452,69 @@ test("an event for one lead session's delegate does not wait for the wake of ano
     await a.delegates.apply({ type: "ranTool", id: "twin", record: theirs });
     expect((theirs as any).ranTool).toBe(true);
   } finally { held.release(); fault.holding = undefined; await busy; await waking; }
+});
+
+test("a retry or a turn of a delegate of another lead session, passed as its record, takes back its unsettled exit and leaves it undecided; an id finds nothing", async () => {
+  const { store, live } = sessionStore();
+  const a = lead(undefined, undefined, undefined, store);
+  live(a.id);
+  const parent = await a.plan(["Build the gamma widget", "Lead step"]);
+  await childRef(parent, "Build the gamma widget");
+  fault.failing = args => args[0] === "meta" && args[1] === "set";
+  await a.delegates.apply(a.started("gamma", "Build the gamma widget"));
+  fault.failing = undefined;
+  const record = a.store.get("gamma")! as any;
+  expect(record.state).toBe("failed");
+  const other = sessionCtx(a, "other-lead");
+  live("other-lead");
+  await a.core.session.start(other);
+  await a.core.todo.apply(other, "init", { items: ["Other plan item"] });
+  await a.delegates.apply({ type: "exited", id: "gamma", outcome: "failed", record });
+  expect(record.exited).toBe("failed");
+  // An id is the live session's: it finds no delegate, and nothing of the other session's record changes.
+  await a.delegates.retryAssignment("gamma", { wake: false });
+  await a.delegates.woken("gamma");
+  expect(record.exited).toBe("failed");
+  // Its own record is taken back; the plan is not the lead's, so it stays undecided.
+  await a.delegates.retryAssignment(record, { wake: false });
+  expect(record.exited).toBeUndefined();
+  expect(record.state).toBe("failed");
+  await a.delegates.apply({ type: "exited", id: "gamma", outcome: "failed", record });
+  await a.delegates.woken(record);
+  expect(record.exited).toBeUndefined();
+  expect(record.state).toBe("failed");
+  live(a.id);
+  await a.core.session.start(a.ctx, { live: new Set(["gamma"]) });
+  await a.delegates.retryAssignment(record, { wake: false });
+  expect(record.state).toBe("assigned");
+});
+
+test("a woken delegate named by an id finds its record again in the queue: one the live session no longer holds is left alone", async () => {
+  const { store, live } = sessionStore();
+  const a = lead(undefined, undefined, undefined, store);
+  live(a.id);
+  const parent = await a.plan(["Build the delta widget", "Lead step"]);
+  await childRef(parent, "Build the delta widget");
+  fault.failing = args => args[0] === "meta" && args[1] === "set";
+  await a.delegates.apply(a.started("delta", "Build the delta widget"));
+  fault.failing = undefined;
+  const record = a.store.get("delta")! as any;
+  const other = sessionCtx(a, "other-lead");
+  live("other-lead");
+  await a.core.session.start(other);
+  await a.core.todo.apply(other, "init", { items: ["Other plan item"] });
+  await a.delegates.apply({ type: "exited", id: "delta", outcome: "failed", record });
+  // A held job of the other session's lead core is queued ahead; the id is then the first session's again, and moves on before the job runs.
+  const held = holdKata();
+  fault.holding = held.before;
+  const busy = a.core.todo.apply(other, "append", { items: ["Another item"] });
+  await held.entered;
+  live(a.id);
+  const waking = a.delegates.woken("delta");
+  // Let woken reach its queued job (behind the held call) before the live session moves on.
+  await new Promise(resolve => setTimeout(resolve, 20));
+  live("other-lead");
+  held.release(); fault.holding = undefined;
+  await Promise.all([busy, waking]);
+  expect(record.exited).toBe("failed");
 });

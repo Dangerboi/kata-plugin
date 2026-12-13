@@ -6,11 +6,14 @@ import path from "node:path";
 import { handle, type HookEvent } from "../../plugins/antigravity/src/hook";
 import { EVIDENCE, MESSAGE, realKata, until } from "../support/kata-fixture";
 import { kataWrapper } from "../support/kata-wrapper";
+import { internalFailure } from "../support/kata-errors";
+import { delegateKeys } from "../../core/model";
 import { LIMITS } from "../../plugins/antigravity/core/limits";
 
 // The Antigravity hook against a real Kata, fed the payloads agy 1.5.23 sent in the maintainer's capture
 // (https://gist.github.com/Dangerboi/d3cd52cb662e45110595970792c35147): field names, tool names and `result` texts as captured.
 const PROJECT = "agytest";
+const DELEGATE = delegateKeys("antigravity");
 const { kata, show, cwd, scratch, sessionParents, binary, qref, children, childRef, titles, commentsOf, ticketRef } = realKata({ prefix: "antigravity", author: "antigravity-builder", project: PROJECT, adopt: true });
 const plugin = path.join(import.meta.dir, "../../plugins/antigravity");
 
@@ -304,6 +307,23 @@ test("a subagent is bound by its spawn result and hands back a closed assignment
   await child.event("Stop", stop());
   await lead.event("Stop", stop());
   expect((await commentsOf(ref)).join("\n")).toContain("3 entries");
+});
+
+test("a child's next tool call retries a ticket assignment that failed at its start, though the child's own core never started the lead's session", async () => {
+  const ref = await ticketRef("Retried ticket");
+  const lead = await planned(`- [ ] ${ref}: count files\n`);
+  const child = conversation(lead.id);
+  const refusing = wrapKata("refuse-assign");
+  refusing.refuse("meta set * antigravity.subagent_id*", internalFailure("Kata is busy"));
+  try {
+    await withKata(refusing.path, async () => {
+      await (await spawning(lead, `Work "${ref}: count files" and report back.`)).bind(child);
+      await child.event("SessionStart");
+    });
+  } finally { refusing.refuse(undefined); }
+  expect((await show(ref)).issue.metadata[DELEGATE.subagent]).toBeUndefined();
+  await shell(child, "ls").pre();
+  expect((await show(ref)).issue.metadata[DELEGATE.subagent]).toBeDefined();
 });
 
 // The core decides the `--body-stdin` switch; this is the one check that a report too long for an argument reaches Kata through the hook's exec.
