@@ -299,7 +299,9 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			});
 		} else if (OUTCOME[event.status]) {
 			noteArchive(lead, event.id);
-			return lead.delegates.apply({ type: "exited", id: event.id, outcome: OUTCOME[event.status]! });
+			// The record the lifecycle event names, found by its session file: after the lead's /new it is not in the live session's store.
+			const held = event.sessionFile ? bus.records.at(sessionKey(event.sessionFile, ctx.cwd)) : undefined;
+			return lead.delegates.apply({ type: "exited", id: event.id, outcome: OUTCOME[event.status]!, ...(held && describe(held).id === event.id ? { record: held } : {}) });
 		}
 		return undefined;
 	});

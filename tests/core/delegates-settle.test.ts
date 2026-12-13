@@ -1352,3 +1352,37 @@ test("a settle whose close Kata throttles outside the settlement arms the settle
   fault.throttled = undefined;
   expect(timers.length).toBeGreaterThan(0);
 });
+
+test("a reference to a delegate's record held across a wake of its ended run sees the new run, not the old one", async () => {
+  // A delegate that named nothing and was cut off has no issue or parent to resume. Its next run, started while the settle of that exit is
+  // still queued, is queued behind it and finds the record ended with nothing to resume.
+  const a = lead();
+  await a.delegates.apply(a.started("sigma", "List the top-level directories of the repository", { untracked: true }));
+  const held = a.store.get("sigma")!;
+  const exiting = a.delegates.apply({ type: "exited", id: "sigma", outcome: "aborted" });
+  const waking = a.delegates.apply(a.started("sigma", "List the top-level directories again"));
+  await Promise.all([exiting, waking]);
+  expect(a.store.get("sigma")).toBe(held);
+  expect((held as any).text).toBe("List the top-level directories again");
+  expect(describe(held).ended).toBe(false);
+});
+
+test("an event for one lead session's delegate does not wait for the wake of another session's delegate with the same id", async () => {
+  const a = lead(), b = lead();
+  const [parentA, parentB] = [await a.plan(["Build the tau widget", "Lead step"]), await b.plan(["Build the upsilon widget", "Lead step"])];
+  await childRef(parentA, "Build the tau widget"); await childRef(parentB, "Build the upsilon widget");
+  await a.delegates.apply(a.started("twin", "Build the tau widget"));
+  await b.delegates.apply(b.started("twin", "Build the upsilon widget"));
+  await a.delegates.apply({ type: "ranTool", id: "twin" });
+  await a.delegates.apply({ type: "exited", id: "twin", outcome: "completed" });
+  await a.view();
+  const other = b.store.get("twin")!;
+  const held = holdKata();
+  fault.holding = held.before;
+  const waking = a.delegates.apply(a.started("twin", "Build the tau widget again"));
+  await held.entered;
+  try {
+    const landed = a.delegates.apply({ type: "ranTool", id: "twin", record: other });
+    expect(await Promise.race([landed.then(() => "landed"), new Promise(resolve => setTimeout(() => resolve("waited"), 500))])).toBe("landed");
+  } finally { held.release(); fault.holding = undefined; await waking; }
+});

@@ -907,6 +907,49 @@ test("a ticket a worker-thread delegate left lands on its own record after the l
   await eventually(async () => describeRecord(record).left.map(left => left.ref), [`v2test#${b}`]);
 }, 30_000);
 
+// The lead's own session is left for another and the delegate keeps running on its worker thread: what it does lands on its own record.
+async function leftBehind(name: string) {
+  const app = await begin();
+  const a = await issue("Ticket A");
+  await app.call({ op: "init", items: [`v2test#${a}: write the widget parser`] });
+  const sessionFile = `${scratch}/${name}.jsonl`;
+  await app.event("tool_call", { toolName: "task", toolCallId: name, input: { name: "Parser", task: `Work v2test#${a} and report back.` } });
+  await app.emit("task:subagent:lifecycle", { id: "Parser", status: "started", sessionFile, parentToolCallId: name, index: 0 });
+  const record = records.at(sessionKey(sessionFile, cwd))!;
+  expect(record).toBeDefined();
+  const first = app.sid!;
+  await app.switchSession(`${first}-${name}`);
+  return { app, a, sessionFile, record, first };
+}
+
+test("a worker-thread delegate's tool use after the lead moved to another session is its own, so its later failure hands the ticket back instead of rolling it back", async () => {
+  const { app, a, sessionFile, first } = await leftBehind("moved-tool");
+  const channel = new BroadcastChannel("kata-plugin:omp-delegates:1");
+  const { promise: reported, resolve: heard } = Promise.withResolvers<void>();
+  channel.onmessage = event => { if (event.data?.kind === "ranTool" && event.data.id === "Parser") heard(); };
+  const worker = new Worker(new URL("./omp-worker-delegate.ts", import.meta.url), { workerData: { binary, env, cwd, sessionFile, id: "Parser", parentId: app.ctx.agent.id } } as any);
+  const { promise: ran, resolve: toolRan } = Promise.withResolvers<unknown>();
+  worker.once("message", toolRan);
+  try { await reported; await ran; } finally { void worker.terminate(); channel.close(); }
+  // The main thread answers the worker's message on its own turn.
+  await new Promise(resolve => setTimeout(resolve, 100));
+  await app.switchSession(first, { resume: true });
+  await app.emit("task:subagent:lifecycle", { id: "Parser", status: "failed", sessionFile });
+  // A delegate that ran a tool did work: its failed exit hands the ticket back for review, where one that ran none is rolled back quietly.
+  await app.call({ op: "append", items: ["Another step"] });
+  await eventually(async () => (await labelsOf(a)).includes("needs-review"), true);
+}, 30_000);
+
+test("a lifecycle exit after the lead moved to another session settles the delegate's own record", async () => {
+  const { app, sessionFile, record, first } = await leftBehind("moved-exit");
+  expect(describeRecord(record).ended).toBe(false);
+  await app.emit("task:subagent:lifecycle", { id: "Parser", status: "completed", sessionFile });
+  expect(describeRecord(record).ended).toBe(true);
+  await app.switchSession(first, { resume: true });
+  await app.call({ op: "append", items: ["Another step"] });
+  await eventually(async () => describeRecord(record).settled, true);
+}, 30_000);
+
 const closeChild = (ticket: string) => childRef(`v2test#${ticket}`, "Add the ignore file").then(ref => closeRef(ref, "child done"));
 
 test("a plan-parent ticket whose item was done is marked completed when its last plain child closes in a fork", async () => {

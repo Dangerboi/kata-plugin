@@ -54,15 +54,17 @@ export type DelegateEvent =
 	// (a closed one is never reopened and only takes the run's report as a comment), or the plan parent its report went on.
 	| { type: "started"; id: string; sessionId: string; archiveId?: string; leadSessionId: string; leadTeammate: string; leadInbox?: string; teammate: string; text: string; context?: string;
 		name?: string; description?: string; parentAgentId?: string; isTeammate?: boolean; dir?: string; parent?: string; workspace?: string; parentLabel?: string; call?: string; index?: number; run?: string; runAgent?: number; workflowName?: string; itemPhase?: string; untracked?: boolean; refused?: Refused }
+	// Every event but `started` may carry the delegate's `record`, which a host that holds it passes so the event lands on that record
+	// whichever lead session is current; without it the record is the live lead session's, found by `id`.
 	// The id AgentsView lists the delegate's own session under became known, or changed.
-	| { type: "archived"; id: string; archiveId: string }
+	| { type: "archived"; id: string; archiveId: string; record?: StoredDelegate }
 	// The delegate ran a tool: blocks rollback at exit.
-	| { type: "ranTool"; id: string }
+	| { type: "ranTool"; id: string; record?: StoredDelegate }
 	// `turn`: the report of one turn of a delegate that may go on (a subagent's turn end is decided a moment later): an earlier turn's report that was
 	// not posted yet is kept in `held`, ahead of this one, instead of being overwritten.
-	| { type: "reported"; id: string; text: string; turn?: boolean; synthetic?: boolean }
+	| { type: "reported"; id: string; text: string; turn?: boolean; synthetic?: boolean; record?: StoredDelegate }
 	// `reason`: why a run that ended `failed` with no answer did (the host's own words, else its code).
-	| { type: "exited"; id: string; outcome: DelegateOutcome; waiting?: boolean; reason?: string };
+	| { type: "exited"; id: string; outcome: DelegateOutcome; waiting?: boolean; reason?: string; record?: StoredDelegate };
 type DelegateStart = Omit<Extract<DelegateEvent, { type: "started" }>, "type" | "leadTeammate" | "teammate">;
 
 export type DelegateAssignment = { ref: string; workspace: string; teammate: string; binding: Binding; leaveOpen?: boolean };
@@ -254,13 +256,16 @@ export interface Delegates {
 	// call refuse its spawns, or undefined. A check that fails otherwise (Kata unusable) is logged and the spawns run unreserved.
 	// `run`: the group of the spawn, which may share an item another agent of that group holds.
 	reserve(texts: string[], call: string | undefined, run?: string, within?: Job): Promise<string | undefined>;
-	// The delegate ran a tool: its first blocks the rollback at exit. Later uses change nothing.
-	used(id: string, within?: Job): Promise<void>;
+	// The delegate ran a tool: its first blocks the rollback at exit. Later uses change nothing. A record is the delegate's own, found
+	// whichever lead session is current; an id is looked up in the live lead session.
+	used(delegate: string | StoredDelegate, within?: Job): Promise<void>;
 	// The delegate's next prompt or todo call retries an assignment that failed, and resolves once that settled. By default it is also a use (see `used`) and
 	// goes on with the record after the run ended; `wake: false` is the retry alone, for a host that wakes and marks uses by its own events.
-	retryAssignment(id: string, options?: { wake?: boolean }, within?: Job): Promise<void>;
+	// A record is the delegate's own, as in `used`.
+	retryAssignment(delegate: string | StoredDelegate, options?: { wake?: boolean }, within?: Job): Promise<void>;
 	// A turn of the delegate began: one that settled (or handed its issue back) meanwhile is taken up again as a resume does, and an exit not yet settled is taken back.
-	woken(id: string, within?: Job): Promise<void>;
+	// A record is the delegate's own, as in `used`.
+	woken(delegate: string | StoredDelegate, within?: Job): Promise<void>;
 	assignment(ctx: any): DelegateAssignment | undefined;
 	offersTodo(ctx: any): boolean;
 	unassigned(ctx: any): string;
@@ -1297,11 +1302,17 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	}
 
 	type Started = Extract<DelegateEvent, { type: "started" }>;
-	type NextUse = { type: "nextUse"; id: string };
-	function fresh(event: Started): DelegateRecord {
+	type NextUse = { type: "nextUse"; id: string; record?: StoredDelegate };
+	// The record of a run's start. With `into`, that record is reset to it: no field of its earlier run stays, and the references held to it follow the new run.
+	function fresh(event: Started, into?: DelegateRecord): DelegateRecord {
 		const { type: _type, call, index, untracked, context, ...fields } = event;
 		const reserved = call === undefined ? undefined : take(call, index ?? 0);
-		const r: DelegateRecord = { ...fields, ...(leavesOpen({ text: fields.text, context }) ? { leaveOpen: true } : {}), ...(namesHandle(fields.text) || namesHandle(context) ? { citesHandle: true as const } : {}), state: untracked || fields.refused || reserved?.blocked ? "untracked" : "started", planRef: reserved?.ref, ticket: !!reserved?.ticket, ...(reserved?.context ? { contextRefs: reserved.context } : {}) };
+		let r: DelegateRecord = { ...fields, ...(leavesOpen({ text: fields.text, context }) ? { leaveOpen: true } : {}), ...(namesHandle(fields.text) || namesHandle(context) ? { citesHandle: true as const } : {}), state: untracked || fields.refused || reserved?.blocked ? "untracked" : "started", planRef: reserved?.ref, ticket: !!reserved?.ticket, ...(reserved?.context ? { contextRefs: reserved.context } : {}) };
+		if (into) {
+			for (const key of Object.keys(into)) delete (into as unknown as Record<string, unknown>)[key];
+			r = Object.assign(into, r);
+			spawnOf.delete(r);
+		}
 		if (reserved?.shares) env.workflow!.share(r, reserved.shares, reserved.title ?? "");
 		if (reserved?.blocked && !fields.refused) r.blockedOn = { ref: reserved.blocked.ref, workspace: reserved.blocked.workspace ?? fields.workspace ?? env.plan.current().workspace };
 		if (call !== undefined) spawnOf.set(r, { call, index: index ?? 0 });
@@ -1333,14 +1344,13 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// settle running or queued is not undone half way. An exit that never settled is taken back and the delegate keeps what it
 	// holds; an ended record starts again on its issue, or as untracked again with the parent its report went on. One the settle left with
 	// nothing to resume starts over.
-	async function wake(job: Job, event: Started) {
-		let r = env.store.get(event.id);
-		if (r && !FINAL.has(r.state)) await takeBackExit(job, r);
+	async function wake(job: Job, event: Started, r: DelegateRecord) {
+		if (!FINAL.has(r.state)) await takeBackExit(job, r);
 		else {
-			if (r && resumable(r)) {
+			if (resumable(r)) {
 				clearExit(r);
 			Object.assign(r, { idled: undefined, report: undefined, held: undefined, followUp: true, ranTool: false, lostExit: undefined, reportSynthetic: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" } : { state: "started", restore: undefined, error: undefined });
-			} else r = fresh(event);
+			} else fresh(event, r);
 			save(job, r);
 		}
 		// A run that says the phrase sets the flag, and one that negates it clears it; a text without the phrase (a follow-up that only asks for more) leaves the flag as it was.
@@ -1354,30 +1364,32 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// A record's queued work, dropped once done: each record's assignment (its start or a retry), so its next use waits for that
 	// and not for the lead's whole queue; and each record's wake, which every later event of the record waits for, so none is
 	// lost to the wake's reset or taken for the earlier run's.
-	const assigning = new Map<string, Promise<void>>(), waking = new Map<string, Promise<void>>();
-	function track(queued: Map<string, Promise<void>>, id: string, work: Promise<void>): Promise<void> {
-		queued.set(id, work);
-		void work.then(() => { if (queued.get(id) === work) queued.delete(id); });
+	// Keyed by the record, not its id: two lead sessions' delegates may share an id.
+	const assigning = new Map<DelegateRecord, Promise<void>>(), waking = new Map<DelegateRecord, Promise<void>>();
+	function track(queued: Map<DelegateRecord, Promise<void>>, r: DelegateRecord, work: Promise<void>): Promise<void> {
+		queued.set(r, work);
+		void work.then(() => { if (queued.get(r) === work) queued.delete(r); });
 		return work;
 	}
+	// The record of a delegate a host named by a record or an id: the record itself, else the live lead session's.
+	const resolve = (delegate: string | StoredDelegate): DelegateRecord | undefined => typeof delegate === "string" ? env.store.get(delegate) : delegate as DelegateRecord;
 
-	function open(job: Job, event: Started): Promise<void> {
+	function open(job: Job, event: Started, held?: DelegateRecord): Promise<void> {
 		env.began();
-		const known = env.store.get(event.id);
+		const known = held ?? env.store.get(event.id);
 		if (known && (!FINAL.has(known.state) || resumable(known))) {
 			// At once, so the delegate is found by its session before the queued wake runs.
 			if (known.sessionId !== event.sessionId) { known.sessionId = event.sessionId; save(job, known); }
 			if (event.dir && known.dir !== event.dir) { known.dir = event.dir; save(job, known); void tellFolder(known); }
 			if (event.archiveId && known.archiveId !== event.archiveId) { known.archiveId = event.archiveId; save(job, known); labelSession(known); }
-			return track(waking, event.id, env.serial(queued => wake(queued, event), job).catch(env.debug));
+			return track(waking, known, env.serial(queued => wake(queued, event, known), job).catch(env.debug));
 		}
 		const r = fresh(event);
 		save(job, r);
-		return track(assigning, r.id, env.serial(async queued => { if (undecided(r)) await assign(queued, r); }, job).catch(env.debug));
+		return track(assigning, r, env.serial(async queued => { if (undecided(r)) await assign(queued, r); }, job).catch(env.debug));
 	}
 
-	function note(job: Job, event: Exclude<DelegateEvent | NextUse, Started>): DelegateRecord | undefined {
-		const r = env.store.get(event.id);
+	function note(job: Job, event: Exclude<DelegateEvent | NextUse, Started>, r: DelegateRecord | undefined): DelegateRecord | undefined {
 		switch (event.type) {
 			case "archived":
 				if (r && r.archiveId !== event.archiveId) { r.archiveId = event.archiveId; save(job, r); labelSession(r); }
@@ -1413,15 +1425,17 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	}
 
 	function apply(event: DelegateEvent | NextUse, job = NO_JOB): Promise<void> {
-		const woken = waking.get(event.id);
+		const held = event.type === "started" ? undefined : event.record as DelegateRecord | undefined;
+		const known = held ?? env.store.get(event.id);
+		const woken = known && waking.get(known);
 		if (woken) return woken.then(() => apply(event, job));
 		if (event.type === "started") return open(job, event);
-		const r = note(job, event);
+		const r = note(job, event, known);
 		if (!r || event.type === "ranTool" || event.type === "reported") return Promise.resolve();
 		if (event.type === "archived") return env.serial(queued => writeArchive(queued, r), job).catch(env.debug);
 		if (event.type === "nextUse") {
 			// A queued attempt that leaves a running delegate unassigned gets one retry before this use goes on.
-			const queued = assigning.get(r.id);
+			const queued = assigning.get(r);
 			if (queued) return queued.then(() => undecided(r) ? apply(event, job) : undefined);
 			if (r.state !== "started" && r.state !== "failed") return Promise.resolve();
 		}
@@ -1429,22 +1443,22 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			if (event.type === "exited") await env.plan.drain(queued);
 			else if (undecided(r)) await assign(queued, r);
 		}, job).catch(env.debug);
-		return event.type === "exited" ? work : track(assigning, r.id, work);
+		return event.type === "exited" ? work : track(assigning, r, work);
 	}
 
 	// A delegate that acts after its issue was handed back or settled, with no spawn between (a teammate woken by a message), goes on
 	// as a resume does. A closed issue is not taken again and nothing more is posted on it: that run's report is not recorded (an untracked delegate's goes on the parent it went on before).
-	function wakeSettled(id: string, within: Job): Promise<void> {
-		const pending = waking.get(id);
-		if (pending) return pending.then(() => wakeSettled(id, within));
-		const r = env.store.get(id);
-		if (!r || !FINAL.has(r.state) || !resumable(r)) return Promise.resolve();
-		return open(within, startedOf(r, ""));
+	function wakeSettled(r: DelegateRecord | undefined, within: Job): Promise<void> {
+		if (!r) return Promise.resolve();
+		const pending = waking.get(r);
+		if (pending) return pending.then(() => wakeSettled(r, within));
+		if (!FINAL.has(r.state) || !resumable(r)) return Promise.resolve();
+		return open(within, startedOf(r, ""), r);
 	}
 
-	function used(id: string, within = NO_JOB): Promise<void> {
-		const r = env.store.get(id);
-		if (r && !r.ranTool) void apply({ type: "ranTool", id }, within);
+	function used(delegate: string | StoredDelegate, within = NO_JOB): Promise<void> {
+		const r = resolve(delegate);
+		if (r && !r.ranTool) void apply({ type: "ranTool", id: r.id, record: r }, within);
 		return Promise.resolve();
 	}
 
@@ -1572,21 +1586,21 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			const parent = env.workflow?.noTodo(r) || isUntracked(r) ? namedParent(r) : undefined;
 			return isUntracked(r) || parent ? untrackedDelegateContext(nameOf(r), { inbox, parent: parent?.ref }) : undefined;
 		},
-		async retryAssignment(id, { wake = true } = {}, within = NO_JOB) {
+		async retryAssignment(delegate, { wake = true } = {}, within = NO_JOB) {
+			const r = resolve(delegate);
 			if (wake) {
-				await wakeSettled(id, within);
-				void used(id, within);
+				await wakeSettled(r, within);
+				if (r) void used(r, within);
 			}
-			const r = env.store.get(id);
-			if (r && (!wake || r.exited || r.state === "started" || r.state === "failed")) await apply({ type: "nextUse", id }, within);
+			if (r && (!wake || r.exited || r.state === "started" || r.state === "failed")) await apply({ type: "nextUse", id: r.id, record: r }, within);
 		},
-		async woken(id, within = NO_JOB) {
-			await wakeSettled(id, within);
-			if (!env.store.get(id)?.exited) return;
+		async woken(delegate, within = NO_JOB) {
+			const r = resolve(delegate);
+			await wakeSettled(r, within);
+			if (!r?.exited) return;
 			// In the queue, behind the settle of the exit it takes back.
-			await track(assigning, id, env.serial(async queued => {
-				const r = env.store.get(id);
-				if (!r || FINAL.has(r.state)) return;
+			await track(assigning, r, env.serial(async queued => {
+				if (FINAL.has(r.state)) return;
 				await takeBackExit(queued, r);
 				if (undecided(r)) await assign(queued, r);
 			}, within).catch(env.debug));

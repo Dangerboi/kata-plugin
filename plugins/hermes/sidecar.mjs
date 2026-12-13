@@ -6207,10 +6207,16 @@ ${newer}` : cut(r.held);
       }
     }
   }
-  function fresh(event) {
+  function fresh(event, into) {
     const { type: _type, call, index, untracked, context, ...fields } = event;
     const reserved = call === undefined ? undefined : take(call, index ?? 0);
-    const r = { ...fields, ...leavesOpen({ text: fields.text, context }) ? { leaveOpen: true } : {}, ...namesHandle(fields.text) || namesHandle(context) ? { citesHandle: true } : {}, state: untracked || fields.refused || reserved?.blocked ? "untracked" : "started", planRef: reserved?.ref, ticket: !!reserved?.ticket, ...reserved?.context ? { contextRefs: reserved.context } : {} };
+    let r = { ...fields, ...leavesOpen({ text: fields.text, context }) ? { leaveOpen: true } : {}, ...namesHandle(fields.text) || namesHandle(context) ? { citesHandle: true } : {}, state: untracked || fields.refused || reserved?.blocked ? "untracked" : "started", planRef: reserved?.ref, ticket: !!reserved?.ticket, ...reserved?.context ? { contextRefs: reserved.context } : {} };
+    if (into) {
+      for (const key of Object.keys(into))
+        delete into[key];
+      r = Object.assign(into, r);
+      spawnOf.delete(r);
+    }
     if (reserved?.shares)
       env.workflow.share(r, reserved.shares, reserved.title ?? "");
     if (reserved?.blocked && !fields.refused)
@@ -6252,16 +6258,15 @@ ${newer}` : cut(r.held);
     clearExit(r);
     save(job, r);
   }
-  async function wake(job, event) {
-    let r = env.store.get(event.id);
-    if (r && !FINAL.has(r.state))
+  async function wake(job, event, r) {
+    if (!FINAL.has(r.state))
       await takeBackExit(job, r);
     else {
-      if (r && resumable(r)) {
+      if (resumable(r)) {
         clearExit(r);
         Object.assign(r, { idled: undefined, report: undefined, held: undefined, followUp: true, ranTool: false, lostExit: undefined, reportSynthetic: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" } : { state: "started", restore: undefined, error: undefined });
       } else
-        r = fresh(event);
+        fresh(event, r);
       save(job, r);
     }
     const told = leavesOpen(event) ? true : refusesOpen(event) ? undefined : r.leaveOpen;
@@ -6281,17 +6286,18 @@ ${newer}` : cut(r.held);
     }
   }
   const assigning = new Map, waking = new Map;
-  function track(queued, id, work) {
-    queued.set(id, work);
+  function track(queued, r, work) {
+    queued.set(r, work);
     work.then(() => {
-      if (queued.get(id) === work)
-        queued.delete(id);
+      if (queued.get(r) === work)
+        queued.delete(r);
     });
     return work;
   }
-  function open(job, event) {
+  const resolve = (delegate) => typeof delegate === "string" ? env.store.get(delegate) : delegate;
+  function open(job, event, held) {
     env.began();
-    const known = env.store.get(event.id);
+    const known = held ?? env.store.get(event.id);
     if (known && (!FINAL.has(known.state) || resumable(known))) {
       if (known.sessionId !== event.sessionId) {
         known.sessionId = event.sessionId;
@@ -6307,17 +6313,16 @@ ${newer}` : cut(r.held);
         save(job, known);
         labelSession(known);
       }
-      return track(waking, event.id, env.serial((queued) => wake(queued, event), job).catch(env.debug));
+      return track(waking, known, env.serial((queued) => wake(queued, event, known), job).catch(env.debug));
     }
     const r = fresh(event);
     save(job, r);
-    return track(assigning, r.id, env.serial(async (queued) => {
+    return track(assigning, r, env.serial(async (queued) => {
       if (undecided(r))
         await assign(queued, r);
     }, job).catch(env.debug));
   }
-  function note(job, event) {
-    const r = env.store.get(event.id);
+  function note(job, event, r) {
     switch (event.type) {
       case "archived":
         if (r && r.archiveId !== event.archiveId) {
@@ -6369,18 +6374,20 @@ ${newer}` : cut(r.held);
     }
   }
   function apply(event, job = NO_JOB) {
-    const woken = waking.get(event.id);
+    const held = event.type === "started" ? undefined : event.record;
+    const known = held ?? env.store.get(event.id);
+    const woken = known && waking.get(known);
     if (woken)
       return woken.then(() => apply(event, job));
     if (event.type === "started")
       return open(job, event);
-    const r = note(job, event);
+    const r = note(job, event, known);
     if (!r || event.type === "ranTool" || event.type === "reported")
       return Promise.resolve();
     if (event.type === "archived")
       return env.serial((queued) => writeArchive(queued, r), job).catch(env.debug);
     if (event.type === "nextUse") {
-      const queued = assigning.get(r.id);
+      const queued = assigning.get(r);
       if (queued)
         return queued.then(() => undecided(r) ? apply(event, job) : undefined);
       if (r.state !== "started" && r.state !== "failed")
@@ -6392,21 +6399,22 @@ ${newer}` : cut(r.held);
       else if (undecided(r))
         await assign(queued, r);
     }, job).catch(env.debug);
-    return event.type === "exited" ? work : track(assigning, r.id, work);
+    return event.type === "exited" ? work : track(assigning, r, work);
   }
-  function wakeSettled(id, within) {
-    const pending = waking.get(id);
-    if (pending)
-      return pending.then(() => wakeSettled(id, within));
-    const r = env.store.get(id);
-    if (!r || !FINAL.has(r.state) || !resumable(r))
+  function wakeSettled(r, within) {
+    if (!r)
       return Promise.resolve();
-    return open(within, startedOf(r, ""));
+    const pending = waking.get(r);
+    if (pending)
+      return pending.then(() => wakeSettled(r, within));
+    if (!FINAL.has(r.state) || !resumable(r))
+      return Promise.resolve();
+    return open(within, startedOf(r, ""), r);
   }
-  function used(id, within = NO_JOB) {
-    const r = env.store.get(id);
+  function used(delegate, within = NO_JOB) {
+    const r = resolve(delegate);
     if (r && !r.ranTool)
-      apply({ type: "ranTool", id }, within);
+      apply({ type: "ranTool", id: r.id, record: r }, within);
     return Promise.resolve();
   }
   Object.assign(ports, { save, holders: taken, source: (job, r) => source(job, scopeOf(r)), assignedMark, namedParent, flag: flagForSettle, handBack, postReport, returnAfterClose });
@@ -6607,22 +6615,23 @@ ${newer}` : cut(r.held);
       const parent = env.workflow?.noTodo(r) || isUntracked(r) ? namedParent(r) : undefined;
       return isUntracked(r) || parent ? untrackedDelegateContext(nameOf(r), { inbox, parent: parent?.ref }) : undefined;
     },
-    async retryAssignment(id, { wake = true } = {}, within = NO_JOB) {
+    async retryAssignment(delegate, { wake = true } = {}, within = NO_JOB) {
+      const r = resolve(delegate);
       if (wake) {
-        await wakeSettled(id, within);
-        used(id, within);
+        await wakeSettled(r, within);
+        if (r)
+          used(r, within);
       }
-      const r = env.store.get(id);
       if (r && (!wake || r.exited || r.state === "started" || r.state === "failed"))
-        await apply({ type: "nextUse", id }, within);
+        await apply({ type: "nextUse", id: r.id, record: r }, within);
     },
-    async woken(id, within = NO_JOB) {
-      await wakeSettled(id, within);
-      if (!env.store.get(id)?.exited)
+    async woken(delegate, within = NO_JOB) {
+      const r = resolve(delegate);
+      await wakeSettled(r, within);
+      if (!r?.exited)
         return;
-      await track(assigning, id, env.serial(async (queued) => {
-        const r = env.store.get(id);
-        if (!r || FINAL.has(r.state))
+      await track(assigning, r, env.serial(async (queued) => {
+        if (FINAL.has(r.state))
           return;
         await takeBackExit(queued, r);
         if (undecided(r))

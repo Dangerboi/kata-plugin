@@ -100,8 +100,8 @@ async function answerWorker(message: Wire) {
 		for (const ticket of message.doneTickets) lead?.noteLeftTicket(record, ticket.ref, ticket.content, ticket.delegateTold);
 		return;
 	}
-	if (message.kind === "ranTool") await lead?.used(message.id);
-	else await lead?.retryAssignment(message.id, { wake: false });
+	if (message.kind === "ranTool") await lead?.used(record);
+	else await lead?.retryAssignment(record, { wake: false });
 	if (message.kind === "nextUse") channel.postMessage({ kind: "record", req: message.req, record: recordsBySession.get(message.key) } satisfies Wire);
 }
 
@@ -126,7 +126,7 @@ export function joinBus(debug: (error: unknown) => void) {
 export function nextUse(key: string, id: string): Promise<void> | undefined {
 	if (isMainThread) {
 		const record = recordsBySession.get(key);
-		return record?.id === id ? leads.get(describe(record).leadSessionId)?.retryAssignment(id, { wake: false }) : undefined;
+		return record?.id === id ? leads.get(describe(record).leadSessionId)?.retryAssignment(record, { wake: false }) : undefined;
 	}
 	const req = `${threadId}:${++requestCount}`;
 	const answered = new Promise<void>(resolve => {
@@ -149,7 +149,7 @@ export const awaitAnswer = async (key: string): Promise<void> => { await latestQ
 
 export function ranTool(record: StoredDelegate) {
 	const { leadSessionId, sessionId } = describe(record);
-	if (isMainThread) void leads.get(leadSessionId)?.used(record.id);
+	if (isMainThread) void leads.get(leadSessionId)?.used(record);
 	else channel.postMessage({ kind: "ranTool", key: sessionId, id: record.id } satisfies Wire);
 }
 
