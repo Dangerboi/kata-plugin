@@ -47,28 +47,28 @@ test("the lead's done on an item whose child issues are open is held and made on
   expect((await show(item)).issue.status).toBe("closed");
 });
 
-test("a held done does not land once the lead blocked or started the item again, or once another agent took it up", async () => {
-  const cases: [string, (a: Lead) => Promise<unknown>][] = [
-    ["the lead blocks it", (a) => a.core.todo.apply(a.ctx, "block", { task: ITEM, reason: "waiting on the review" })],
-    ["the lead starts it again", (a) => a.core.todo.apply(a.ctx, "start", { task: ITEM })],
-    ["another run's agent takes it up", async (a) => {
-      await a.delegates.check([TEXT], "late-call", { run: "wf_other" });
-      await a.delegates.apply(a.started("late", TEXT, { call: "late-call", run: "wf_other" }));
-      await a.delegates.apply({ type: "ranTool", id: "late" });
-      await a.delegates.apply({ type: "exited", id: "late", outcome: "completed" });
-    }],
-  ];
-  for (const [name, change] of cases) {
-    const a = lead();
-    await a.plan([ITEM, "Lead step"]);
-    const { item, child } = await shared(a, `wf_${cases.findIndex(c => c[0] === name)}`);
-    expect((await lead_done(a)).failed).toBeFalsy();
-    await change(a);
-    await closeByDelegate(child, "mate-w2");
-    await settle(a);
-    expect((await show(item)).issue.status, name).toBe("open");
-  }
-});
+// One test per case, each with its own 15 s budget: a plan, a shared item, a held done and a settle against a real Kata take
+// about 1 s alone and 5 to 7 s at load 40 (2026-12-13); the three in one test timed out under load.
+const undoneCases: [string, (a: Lead) => Promise<unknown>][] = [
+  ["the lead blocks it", (a) => a.core.todo.apply(a.ctx, "block", { task: ITEM, reason: "waiting on the review" })],
+  ["the lead starts it again", (a) => a.core.todo.apply(a.ctx, "start", { task: ITEM })],
+  ["another run's agent takes it up", async (a) => {
+    await a.delegates.check([TEXT], "late-call", { run: "wf_other" });
+    await a.delegates.apply(a.started("late", TEXT, { call: "late-call", run: "wf_other" }));
+    await a.delegates.apply({ type: "ranTool", id: "late" });
+    await a.delegates.apply({ type: "exited", id: "late", outcome: "completed" });
+  }],
+];
+undoneCases.forEach(([name, change], index) => test(`a held done does not land once ${name}`, async () => {
+  const a = lead();
+  await a.plan([ITEM, "Lead step"]);
+  const { item, child } = await shared(a, `wf_${index}`);
+  expect((await lead_done(a)).failed).toBeFalsy();
+  await change(a);
+  await closeByDelegate(child, "mate-w2");
+  await settle(a);
+  expect((await show(item)).issue.status).toBe("open");
+}));
 
 test("the lead's done on the last item of a ticket whose children are agents' child issues is held and closes the ticket once they close", async () => {
   const ticket = await ticketRef("Parser ticket");
