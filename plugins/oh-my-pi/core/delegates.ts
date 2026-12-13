@@ -56,7 +56,8 @@ export type DelegateEvent =
 	| { type: "started"; id: string; sessionId: string; archiveId?: string; leadSessionId: string; leadTeammate: string; leadInbox?: string; teammate: string; text: string; context?: string;
 		name?: string; description?: string; parentAgentId?: string; isTeammate?: boolean; dir?: string; parent?: string; workspace?: string; parentLabel?: string; call?: string; index?: number; run?: string; runAgent?: number; workflowName?: string; itemPhase?: string; untracked?: boolean; refused?: Refused }
 	// Every event but `started` may carry the delegate's `record`, which a host that holds it passes so the event lands on that record
-	// whichever lead session is current; without it the record is the live lead session's, found by `id`.
+	// whichever lead session is current; without it the record is the live lead session's, found by `id`. A held record is written
+	// through the host's `put` (see `recordStore`), so a host whose `put` keys by id passes only its live session's records.
 	// The id AgentsView lists the delegate's own session under became known, or changed.
 	| { type: "archived"; id: string; archiveId: string; record?: StoredDelegate }
 	// The delegate ran a tool: blocks rollback at exit.
@@ -80,7 +81,8 @@ export interface DelegateStore {
 }
 // A store over records a host keeps in memory, by id; `of` finds the record of the delegate running in a context. `put` is the
 // host's own way to keep a record (to persist it, or to wake what waits for it); by default the record goes into `records()`.
-// Hosts hold the records opaquely (`StoredDelegate`) and ask the core about them (see `Delegates`).
+// Hosts hold the records opaquely (`StoredDelegate`) and ask the core about them (see `Delegates`). A record a host passes back to the
+// core (`used`, `retryAssignment`, `woken`, an event's `record`) is written through `put` like any other, whichever lead session is live.
 export const recordStore = (records: (lead?: string) => Map<string, StoredDelegate>, of: (ctx: any) => StoredDelegate | undefined, put: (record: StoredDelegate) => void = record => { records().set(record.id, record); }): DelegateStore => ({
 	records: lead => [...records(lead).values()] as DelegateRecord[],
 	get: id => records().get(id) as DelegateRecord | undefined,
@@ -783,6 +785,9 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		try { await env.inFolder({ name: nameOf(r), ref: r.ref, dir: r.dir, parent: r.parent, leadSessionId: r.leadSessionId }); } catch (error) { env.debug(error); }
 	}
 	async function assign(job: Job, r: DelegateRecord) {
+		// Only the lead's own core knows its plan: another lead session's record with no plan parent of its own stays undecided, and
+		// is assigned by the next use once that session is live again.
+		if (!r.parent && r.leadSessionId !== env.sessionId()) return;
 		r.error = undefined;
 		try { await decide(job, r); }
 		catch (error) { r.state = "failed"; r.error = messageOf(error); env.debug(error); }
@@ -1385,7 +1390,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			if (event.archiveId && known.archiveId !== event.archiveId) { known.archiveId = event.archiveId; save(job, known); labelSession(known); }
 			return track(waking, known, env.serial(queued => wake(queued, event, known), job).catch(env.debug));
 		}
-		const r = fresh(event);
+		// A record whose settle already ran and that has nothing to resume starts over in the same object, so a held reference follows the new run.
+		const r = fresh(event, known);
 		save(job, r);
 		return track(assigning, r, env.serial(async queued => { if (undecided(r)) await assign(queued, r); }, job).catch(env.debug));
 	}
@@ -1588,16 +1594,18 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			return isUntracked(r) || parent ? untrackedDelegateContext(nameOf(r), { inbox, parent: parent?.ref }) : undefined;
 		},
 		async retryAssignment(delegate, { wake = true } = {}, within = NO_JOB) {
-			const r = resolve(delegate);
+			let r = resolve(delegate);
 			if (wake) {
 				await wakeSettled(r, within);
+				// An id is looked up again after the wait, as the wake may have replaced what it named; a record stays the one held.
+				r = resolve(delegate);
 				if (r) void used(r, within);
 			}
 			if (r && (!wake || r.exited || r.state === "started" || r.state === "failed")) await apply({ type: "nextUse", id: r.id, record: r }, within);
 		},
 		async woken(delegate, within = NO_JOB) {
+			await wakeSettled(resolve(delegate), within);
 			const r = resolve(delegate);
-			await wakeSettled(r, within);
 			if (!r?.exited) return;
 			// In the queue, behind the settle of the exit it takes back.
 			await track(assigning, r, env.serial(async queued => {

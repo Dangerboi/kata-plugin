@@ -1353,37 +1353,97 @@ test("a settle whose close Kata throttles outside the settlement arms the settle
   expect(timers.length).toBeGreaterThan(0);
 });
 
-test("a reference to a delegate's record held across a wake of its ended run sees the new run, not the old one", async () => {
+// The context of another session of the same process, as a host's switch gives it.
+const sessionCtx = (a: ReturnType<typeof lead>, id: string) => ({ ...a.ctx, sessionManager: { getSessionId: () => id, getBranch: () => [], getHeader: () => ({}) } });
+
+test("a reference to a delegate's record held across a wake of its ended run sees the new run: nothing of the old one stays, and the new spawn's reservation is its own", async () => {
   // A delegate that named nothing and was cut off has no issue or parent to resume. Its next run, started while the settle of that exit is
   // still queued, is queued behind it and finds the record ended with nothing to resume.
-  const a = lead();
-  await a.delegates.apply(a.started("sigma", "List the top-level directories of the repository", { untracked: true }));
+  const a = lead(); await a.plan(["Build the sigma widget", "Lead step"]);
+  await a.delegates.apply(a.started("sigma", "List the top-level directories of the repository", { untracked: true, archiveId: "old-archive" }));
   const held = a.store.get("sigma")!;
-  const exiting = a.delegates.apply({ type: "exited", id: "sigma", outcome: "aborted" });
-  const waking = a.delegates.apply(a.started("sigma", "List the top-level directories again"));
+  const text = 'Complete "Build the sigma widget"';
+  await a.delegates.check([text], "sigma-call", undefined);
+  const exiting = a.delegates.apply({ type: "exited", id: "sigma", outcome: "failed", reason: "old failure" });
+  const waking = a.delegates.apply(a.started("sigma", text, { call: "sigma-call", index: 0 }));
   await Promise.all([exiting, waking]);
   expect(a.store.get("sigma")).toBe(held);
+  const now = held as any;
+  expect(now.text).toBe(text);
+  expect(describe(held).ended).toBe(false);
+  for (const key of ["failure", "archiveId", "exited", "report", "reportedOn", "finding", "listed"]) expect(now[key]).toBeUndefined();
+  expect(now.planRef).toBeDefined();
+  expect(now.state).not.toBe("untracked");
+});
+
+test("a reference to a delegate's record held across a start after its settle ran is the new run's record", async () => {
+  const a = lead();
+  await a.delegates.apply(a.started("omega", "List the top-level directories of the repository", { untracked: true }));
+  await a.delegates.apply({ type: "exited", id: "omega", outcome: "aborted" });
+  await a.view();
+  const held = a.store.get("omega")!;
+  expect(describe(held).settled).toBe(true);
+  await a.delegates.apply(a.started("omega", "List the top-level directories again"));
+  expect(a.store.get("omega")).toBe(held);
   expect((held as any).text).toBe("List the top-level directories again");
+  expect(describe(held).settled).toBe(false);
   expect(describe(held).ended).toBe(false);
 });
 
+test("a retry for a delegate of another lead session leaves it undecided and the live plan alone until its session is live again", async () => {
+  const a = lead(); const parent = await a.plan(["Build the gamma widget", "Lead step"]);
+  const ref = await childRef(parent, "Build the gamma widget");
+  fault.failing = args => args[0] === "meta" && args[1] === "set";
+  await a.delegates.apply(a.started("gamma", "Build the gamma widget"));
+  fault.failing = undefined;
+  const record = a.store.get("gamma")!;
+  expect((record as any).state).toBe("failed");
+  const other = sessionCtx(a, "other-lead");
+  await a.core.session.start(other);
+  await a.core.todo.apply(other, "init", { items: ["Other plan item"] });
+  const planned = (await a.core.todo.apply(other, "view", {})).text;
+  const before = await show(ref);
+  await a.delegates.retryAssignment(record, { wake: false });
+  expect((record as any).state).toBe("failed");
+  expect((await show(ref)).issue.revision).toBe(before.issue.revision);
+  expect((await a.core.todo.apply(other, "view", {})).text).toBe(planned);
+  await a.core.session.start(a.ctx, { live: new Set(["gamma"]) });
+  await a.delegates.retryAssignment(record, { wake: false });
+  expect((record as any).state).toBe("assigned");
+});
+
 test("an event for one lead session's delegate does not wait for the wake of another session's delegate with the same id", async () => {
-  const a = lead(), b = lead();
-  const [parentA, parentB] = [await a.plan(["Build the tau widget", "Lead step"]), await b.plan(["Build the upsilon widget", "Lead step"])];
-  await childRef(parentA, "Build the tau widget"); await childRef(parentB, "Build the upsilon widget");
+  // One core whose lead session changes, over records kept per lead session as omp's bus does.
+  const all = new Map<string, any>(), key = (r: any) => `${r.leadSessionId}\0${r.id}`;
+  let live = "";
+  const store: any = {
+    records: () => [...all.values()], get: (id: string) => all.get(`${live}\0${id}`), put: (r: any) => { all.set(key(r), r); },
+    of: (ctx: any) => [...all.values()].find(r => r.sessionId === ctx.sessionManager.getSessionId()), drop: () => {},
+  };
+  const a = lead(undefined, undefined, undefined, store);
+  live = a.id;
+  const parent = await a.plan(["Build the tau widget", "Lead step"]);
+  await childRef(parent, "Build the tau widget");
   await a.delegates.apply(a.started("twin", "Build the tau widget"));
-  await b.delegates.apply(b.started("twin", "Build the upsilon widget"));
   await a.delegates.apply({ type: "ranTool", id: "twin" });
   await a.delegates.apply({ type: "exited", id: "twin", outcome: "completed" });
   await a.view();
-  const other = b.store.get("twin")!;
+  const mine = a.store.get("twin")!;
+  expect(describe(mine).settled).toBe(true);
+  const other = sessionCtx(a, "other-lead");
+  live = "other-lead";
+  await a.core.session.start(other);
+  await a.delegates.apply(a.started("twin", "List the top-level directories", { untracked: true, leadSessionId: "other-lead" }));
+  const theirs = a.store.get("twin")!;
+  expect(theirs).not.toBe(mine);
+  // The first session's delegate wakes behind a Kata call another job holds; the live session's event must not wait for that wake.
   const held = holdKata();
   fault.holding = held.before;
-  const waking = a.delegates.apply(a.started("twin", "Build the tau widget again"));
+  const busy = a.core.todo.apply(other, "view", {});
   await held.entered;
+  const waking = a.delegates.retryAssignment(mine, { wake: true });
   try {
-    // The wake stays held until the finally: an event that waits on it never resolves here, and the test runs out its budget.
-    await a.delegates.apply({ type: "ranTool", id: "twin", record: other });
-    expect(other.ranTool).toBe(true);
-  } finally { held.release(); fault.holding = undefined; await waking; }
+    await a.delegates.apply({ type: "ranTool", id: "twin", record: theirs });
+    expect((theirs as any).ranTool).toBe(true);
+  } finally { held.release(); fault.holding = undefined; await busy; await waking; }
 });

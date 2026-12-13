@@ -940,6 +940,17 @@ test("a worker-thread delegate's tool use after the lead moved to another sessio
   await eventually(async () => (await labelsOf(a)).includes("needs-review"), true);
 }, 30_000);
 
+test("a main-thread subagent's tool use after the lead moved to another session is its own, so its later failure hands the ticket back for review", async () => {
+  const { app, a, sessionFile, first } = await leftBehind("moved-main-tool");
+  const child = host({ sessionFile, agent: { kind: "sub", id: "Parser", parentId: app.ctx.agent.id } });
+  await child.event("session_start");
+  await child.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  await app.switchSession(first, { resume: true });
+  await app.emit("task:subagent:lifecycle", { id: "Parser", status: "failed", sessionFile });
+  await app.call({ op: "append", items: ["Another step"] });
+  await eventually(async () => (await labelsOf(a)).includes("needs-review"), true);
+}, 30_000);
+
 test("a lifecycle exit after the lead moved to another session settles the delegate's own record", async () => {
   const { app, sessionFile, record, first } = await leftBehind("moved-exit");
   expect(describeRecord(record).ended).toBe(false);

@@ -5559,6 +5559,8 @@ function createDelegates(env) {
     }
   }
   async function assign(job, r) {
+    if (!r.parent && r.leadSessionId !== env.sessionId())
+      return;
     r.error = undefined;
     try {
       await decide(job, r);
@@ -6201,7 +6203,7 @@ ${newer}` : cut(r.held);
       }
       return track(waking, known, env.serial((queued) => wake(queued, event, known), job).catch(env.debug));
     }
-    const r = fresh(event);
+    const r = fresh(event, known);
     save(job, r);
     return track(assigning, r, env.serial(async (queued) => {
       if (undecided(r))
@@ -6502,9 +6504,10 @@ ${newer}` : cut(r.held);
       return isUntracked(r) || parent ? untrackedDelegateContext(nameOf(r), { inbox, parent: parent?.ref }) : undefined;
     },
     async retryAssignment(delegate, { wake = true } = {}, within = NO_JOB) {
-      const r = resolve(delegate);
+      let r = resolve(delegate);
       if (wake) {
         await wakeSettled(r, within);
+        r = resolve(delegate);
         if (r)
           used(r, within);
       }
@@ -6512,8 +6515,8 @@ ${newer}` : cut(r.held);
         await apply({ type: "nextUse", id: r.id, record: r }, within);
     },
     async woken(delegate, within = NO_JOB) {
+      await wakeSettled(resolve(delegate), within);
       const r = resolve(delegate);
-      await wakeSettled(r, within);
       if (!r?.exited)
         return;
       await track(assigning, r, env.serial(async (queued) => {

@@ -8,7 +8,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Delegates
 
-- A subagent's tool use, its retry of a failed assignment and its exit now land on its own record after the lead's `/new` or switch to another session, so a subagent that ran a tool and later failed is no longer rolled back as one that did nothing, and its exit is no longer missed.
+- A subagent's tool use, its retry of a failed assignment and its exit now land on its own record after the lead's `/new` or switch to another session. They take effect when the lead returns to that session in the same omp process, and a retry waits until then. A subagent that ran a tool and later failed is no longer rolled back as one that did nothing.
 
 ## [6.0.0] - 2026-12-12
 

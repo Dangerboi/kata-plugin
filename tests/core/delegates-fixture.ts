@@ -28,10 +28,10 @@ export function delegatesFixture() {
 
   // A lead session and its delegates: each is an agent with its own core, as in omp, sharing the one delegate store.
   // `from` resumes a past session (same id and entries, no records in memory) or, with `fork`, forks it (new id, parentSession in the header).
-  function lead(from?: { entries: any[]; id: string; fork?: boolean }, wording?: ToolWording, trackItems?: () => boolean) {
+  function lead(from?: { entries: any[]; id: string; fork?: boolean }, wording?: ToolWording, trackItems?: () => boolean, delegateStore?: ReturnType<typeof memoryDelegateStore>) {
     const entries: any[] = from ? structuredClone(from.entries) : [], id = from?.fork ? `${from.id}-fork` : from?.id ?? `delegates-lead-${unique()}`;
     const header = from?.fork ? { parentSession: from.id } : {};
-    const store = memoryDelegateStore();
+    const store = delegateStore ?? memoryDelegateStore();
     // Every core gets the Workflow run plug-in, as Claude Code's does; items are made for agents that name none only when `trackItems` says so.
     const workflows: ReturnType<typeof createWorkflowRuns>[] = [];
     const agent = () => { const made = createWorkflowRuns({ trackItems: trackItems ?? (() => false) }); workflows.push(made); return createKataCore({
