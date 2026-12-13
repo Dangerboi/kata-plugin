@@ -786,8 +786,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	}
 	async function assign(job: Job, r: DelegateRecord) {
 		// Only the lead's own core knows its plan: a record of another lead session with no plan parent of its own stays undecided, and
-		// is assigned by the next use once that session is live again. A core bound to no session yet (a delegate's own core, whose
-		// lead was never started in this process) is no other session's, and decides as it always did.
+		// is assigned by the next use once that session is live again. A lead's core that this process never bound to a session
+		// (antigravity's in a child's process, a hermes root rebuilt before its first start) is no other session's, and decides as it always did.
 		const live = env.sessionId();
 		if (!r.parent && live !== undefined && r.leadSessionId !== live) return;
 		r.error = undefined;

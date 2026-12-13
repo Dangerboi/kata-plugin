@@ -1417,8 +1417,12 @@ function sessionStore() {
   const all = new Map<string, any>();
   let live = "";
   const store: any = {
-    records: (lead?: string) => [...all.values()].filter(r => r.leadSessionId === (lead ?? live)), get: (id: string) => all.get(`${live}\0${id}`), put: (r: any) => { all.set(`${r.leadSessionId}\0${r.id}`, r); },
+    records: (lead?: string) => [...all.values()].filter(r => r.leadSessionId === (lead ?? live)),
+    get: (id: string) => { const r = all.get(`${live}\0${id}`); store.onGet?.(id); return r; },
+    put: (r: any) => { all.set(`${r.leadSessionId}\0${r.id}`, r); },
     of: (ctx: any) => [...all.values()].find(r => r.sessionId === ctx.sessionManager.getSessionId()), drop: () => {},
+    // Called after each lookup by id, to move the live session at a known step.
+    onGet: undefined as ((id: string) => void) | undefined,
   };
   return { store, live: (id: string) => { live = id; } };
 }
@@ -1510,10 +1514,10 @@ test("a woken delegate named by an id finds its record again in the queue: one t
   const busy = a.core.todo.apply(other, "append", { items: ["Another item"] });
   await held.entered;
   live(a.id);
+  // woken looks the id up twice before it queues its job (behind the held call): the live session moves on after the second.
+  let lookups = 0;
+  store.onGet = (id: string) => { if (id === "delta" && ++lookups === 2) live("other-lead"); };
   const waking = a.delegates.woken("delta");
-  // Let woken reach its queued job (behind the held call) before the live session moves on.
-  await new Promise(resolve => setTimeout(resolve, 20));
-  live("other-lead");
   held.release(); fault.holding = undefined;
   await Promise.all([busy, waking]);
   expect(record.exited).toBe("failed");
