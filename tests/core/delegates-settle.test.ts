@@ -1382,7 +1382,8 @@ test("an event for one lead session's delegate does not wait for the wake of ano
   const waking = a.delegates.apply(a.started("twin", "Build the tau widget again"));
   await held.entered;
   try {
-    const landed = a.delegates.apply({ type: "ranTool", id: "twin", record: other });
-    expect(await Promise.race([landed.then(() => "landed"), new Promise(resolve => setTimeout(() => resolve("waited"), 500))])).toBe("landed");
+    // The wake stays held until the finally: an event that waits on it never resolves here, and the test runs out its budget.
+    await a.delegates.apply({ type: "ranTool", id: "twin", record: other });
+    expect(other.ranTool).toBe(true);
   } finally { held.release(); fault.holding = undefined; await waking; }
 });
