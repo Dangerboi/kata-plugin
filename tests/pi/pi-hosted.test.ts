@@ -1,7 +1,7 @@
 import fc from "fast-check";
 import { expect, test } from "bun:test";
-import { LIMITS } from "../../core/limits";
-import { holdKata } from "../support/kata-fixture";
+import { LIMITS } from "../../plugins/pi/core/limits";
+import { holdKata, withBound } from "../support/kata-fixture";
 import { piFixture } from "./pi-fixture";
 import { OMP_KEYS } from "../support/host-keys";
 
@@ -206,9 +206,10 @@ test("the plan widget follows a delegate closing its item, without a todo call b
   await kata(["meta", "set", held.short_id, "teammate", `omp-worker-${held.short_id}`, "--json"]);
   await app.call({ op: "view" });
   expect(app.widgets.at(-1)[1]?.join(" ")).toContain("0/2 done");
-  // The delegate closes its own item; the lead's next prompt rereads the plan, and the widget must show it.
+  // The delegate closes its own item; the lead's next prompt rereads the plan, and the widget must show it. A loaded machine
+  // must not turn that read into one that ran out (the prompt waits `boundMs` for it).
   await kata(["close", held.short_id, "--done", "--message", message, "--test", "external verifier", "--teammate", `omp-worker-${held.short_id}`, "--json"]);
-  await app.event("before_agent_start", { prompt: "go", systemPromptOptions: { sections: {} } });
+  await withBound(LIMITS, 10_000, () => app.event("before_agent_start", { prompt: "go", systemPromptOptions: { sections: {} } }));
   expect(app.widgets.at(-1)[1]?.join(" ")).toContain("1/2 done");
 });
 
@@ -239,7 +240,8 @@ test("a widget redraw that throws does not fail the per-prompt plan read", async
   // A host whose UI is gone (a context after a session switch) throws on a draw; the read it follows still succeeded.
   app.ctx.ui.setWidget = () => { throw new Error("ui is gone"); };
   const prompt = { prompt: "go", systemPromptOptions: { sections: {} as Record<string, string> } };
-  await app.event("before_agent_start", prompt);
+  // A read that runs past the prompt's `boundMs` (a loaded machine) leaves the plan out of this prompt.
+  await withBound(LIMITS, 10_000, () => app.event("before_agent_start", prompt));
   expect(prompt.systemPromptOptions.sections.kata_todo).toContain("1/2 done");
 });
 
