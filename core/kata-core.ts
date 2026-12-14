@@ -1274,7 +1274,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				// A ticket this session's own delegate was assigned and has closed joins the plan as completed: the next read of the ticket completes the item.
 				if (shown.status !== "open" && !delegates.tookRef(ticket)) {
 					const successor = successorOf(shown);
-					skip("closed", successor ? `names ${ref}, which is already closed as ${closedAs(successor)}; the plugin never reopens a ticket. Name ${successor.ref} as the ticket instead.` : `names ${ref}, which is already closed; the plugin never reopens a ticket.`, ref, undefined, successor);
+					skip("closed", successor ? `names ${ref}, which is already closed as ${closedAs(successor)}${successor.open ? "" : ", which is closed too"}; the plugin never reopens a ticket.${successor.open ? ` Name ${successor.ref} as the ticket instead.` : ""}` : `names ${ref}, which is already closed; the plugin never reopens a ticket.`, ref, undefined, successor);
 					continue;
 				}
 				// A ticket this session's own delegate holds joins the plan as it would have had the plan held it first: the delegate keeps it.

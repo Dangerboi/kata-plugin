@@ -1269,6 +1269,21 @@ test("a start on a ticket closed as a duplicate or superseded names the replacem
   expect(wont.line).not.toContain("Name ");
 });
 
+test("a start on a ticket closed as a duplicate of a ticket that is closed too keeps the reopen advice", async () => {
+  if (!testKataMeets("0.27.0")) return;
+  const target = `v2test#${await issue("Replacement")}`;
+  const app = await begin();
+  const a = await issue("Ticket duplicate closed");
+  await app.call({ op: "init", items: [`v2test#${a}: first step`, `v2test#${a}: second step`] });
+  await kata(["close", `v2test#${a}`, "--duplicate-of", target, "--message", "Same work as the replacement ticket.", "--json"]);
+  await kata(["close", target, "--wontfix", "--message", "Decided against it, since the change would break the public interface for no gain here.", "--json"]);
+  await app.call({ op: "start", task: `v2test#${a}: second step` });
+  const line = app.notices.map(args => String(args[0])).find(text => /already closed/i.test(text))!;
+  expect(line).toContain(`already closed as duplicate of ${target}, which is closed too`);
+  expect(line).toContain("Reopen it yourself if the work continues");
+  expect(line).not.toContain("Name ");
+});
+
 test("an item naming a ticket someone else closed after this session's delegate failed its assignment is refused as closed", async () => {
   const app = host({ before: (args: string[]) => touches(args, OMP_KEYS.subagent) ? { code: 1, stdout: "", stderr: "delegation service permission denied" } : undefined });
   await app.event("session_start");

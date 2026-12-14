@@ -111,6 +111,19 @@ test("a ticket item closed as a duplicate or superseded names the ticket that re
   await app.event("session_shutdown");
 });
 
+test("a ticket item closed as a duplicate of a ticket that is closed too does not tell the model to name that ticket", async () => {
+  if (!testKataMeets("0.27.0")) return;
+  const app = host(); await app.event("session_start"); await app.contractReady;
+  await app.init(["Plan one"]);
+  const target = `v2test#${await issue("Replacement")}`, dup = `v2test#${await issue("Duplicate ticket")}`;
+  await kata(["close", dup, "--duplicate-of", target, "--message", "Same work as the replacement ticket.", "--json"]);
+  await kata(["close", target, "--wontfix", "--message", "Decided against it, since the change would break the public interface for no gain here.", "--json"]);
+  const text = textOf(await app.call({ op: "append", items: [`${dup}: late step`] }));
+  expect(text).toContain(`${dup} is already closed as duplicate of ${target}, which is closed too`);
+  expect(text).not.toContain("as the ticket instead");
+  await app.event("session_shutdown");
+});
+
 test("a result whose list adds a task before its pass answered says the refs are not assigned yet; one that adds none says nothing", quick(async () => {
   const app = host(); await app.event("session_start"); await app.contractReady;
   await app.init(["Plan one", "Plan two"]);
