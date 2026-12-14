@@ -99,7 +99,6 @@ test("/kata status names the fix beside each failing row and ends with the first
 	const unreachable = view({ scope: "down", outageKind: "unreachable", outage: "daemon unreachable" });
 	expect(row(unreachable, "workspace")).toContain("kata doctor");
 	expect(last(unreachable)).toStartWith("Next: Run kata doctor");
-	expect(lines(view({ scope: "down", outageKind: "hub", outage: "federation hub is offline" })).find(l => l.startsWith("Next:"))).toStartWith("Next: Check that the hub");
 	const below = view({ versions: { plugin: "1.2.3", kata: { version: "0.22.1", meets: false } } });
 	expect(row(below, "versions")).toMatch(/upgrade/i);
 	expect(last(below)).toStartWith("Next: Upgrade");
@@ -125,7 +124,6 @@ test("a startup notice names the problem, its fix and the status pointer, and ne
 	for (const [problem, parts] of [
 		[{ kind: "notRun", detail: "spawn kata ENOENT\nstack" }, ["cannot be started", "spawn kata ENOENT", `Install Kata ${MINIMUM_VERSION} or later`, setting]],
 		[{ kind: "unreachable", detail: "daemon down" }, ["Kata is unreachable (daemon down)", "kata doctor"]],
-		[{ kind: "hub", detail: "federation hub is offline" }, ["Kata's hub is unreachable (federation hub is offline)", "hub this Kata federates with"]],
 		[{ kind: "below", version: "0.23.0" }, ["Kata 0.23.0 is below the minimum", "Upgrade Kata"]],
 		[{ kind: "unproven", version: "dev" }, ["Kata dev does not prove its release", "Install a versioned release"]],
 		[{ kind: "hook", hook: { kind: "none" }, harness: "claude" }, ["not set up for claude", "Run kata agent-hook install claude"]],

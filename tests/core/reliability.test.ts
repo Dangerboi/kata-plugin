@@ -9,7 +9,7 @@ import { nodePlatform } from "../../core/node-host";
 import { delegateKeys } from "../../core/model";
 import { snapshotEntry } from "../../core/saved-state";
 import { EVIDENCE, finishes, isolatedKata, later, memoryDelegateStore, MESSAGE as message, planOf, planParent, realKata, retryNote } from "../support/kata-fixture";
-import { claimPending, daemonUnavailable, federationOffline, notInitialized, notInitializedBound, notInitializedNoData, notInitializedProject, siblingThrottle } from "../support/kata-errors";
+import { daemonUnavailable, federationOffline, notInitialized, notInitializedBound, notInitializedNoData, notInitializedProject, siblingThrottle } from "../support/kata-errors";
 import { testSettings } from "../support/core-settings";
 const OMP = delegateKeys("omp");
 const { binary, scratch: root, cwd, env, run, text, kata, show, issue, closesOf, deleteIssue, sessionParents } = realKata({ prefix: "reliability", author: "actor-a", project: "reliability-test" });
@@ -140,36 +140,21 @@ for (const failure of ["marker", "claim"]) test(`automatic parent setup recovers
   const p = await init(a, ["Recovered"]);
   const state = await issueOf(p); expect(state.owner).toBe("actor-a"); expect(state.metadata["work.attention"]).toBe("ok");
 });
-// A claim the hub may have taken: exit 7 with `pending`. `landed`: the claim reaches Kata before the spoke answers.
-for (const landed of [true, false]) test(`a pending claim ${landed ? "that landed carries on" : "that did not land says it may have landed"}`, async () => {
-  let once = true;
-  const a = app({ before: (args: string[]) => {
-    if (!once || args[0] !== "claim") return undefined;
-    once = false;
-    return landed ? run(args, cwd).then(claimPending) : claimPending();
-  } });
-  const first = await a.call({ op: "init", items: ["Pending"] });
-  if (landed) {
-    expect(first.failed).toBeUndefined();
-    const p = planParent(first), state = await issueOf(p);
-    expect(state.owner).toBe("actor-a"); expect(state.metadata["work.attention"]).toBe("ok");
-  } else {
-    expect(first.failed).toBeDefined();
-    expect(first.text).toContain("may have landed");
-    expect(first.text).not.toContain("unreachable");
-    const p = await init(a, ["Pending"]);
-    expect((await issueOf(p)).owner).toBe("actor-a");
-  }
-});
-// A hub that cannot be reached is not the local daemon being down: no local plan, and the write is tried again.
-test("an unreachable hub on create keeps the plan out of local mode and the next call succeeds", async () => {
-  let once = true;
-  const a = app({ before: (args: string[]) => { if (once && args[0] === "create") { once = false; return federationOffline(); } } });
-  const first = await a.call({ op: "init", items: ["Hub"] });
+// A hub that cannot be reached is not the local daemon being down: no local plan, and the failed call says the hub is unreachable and the write is retried.
+test("an unreachable hub on a start keeps the plan out of local mode, says so, and the next call succeeds", async () => {
+  let offline = false;
+  const b = app({ before: (args: string[]) => { if (offline && args[0] === "claim") { offline = false; return federationOffline(); } } });
+  await init(b, ["Hub", "Other"]);
+  offline = true;
+  const first = await b.call({ op: "start", task: "Other" });
   expect(first.outage).toBe(true);
+  expect(first.text).toContain("Kata's hub is unreachable");
+  expect(first.text).toContain("retries it");
   expect(first.text).not.toContain("Session-local");
-  const p = await init(a, ["Hub"]);
-  expect((await issueOf(p)).owner).toBe("actor-a");
+  expect(first.text).not.toContain("Kata is unreachable");
+  const second = await b.call({ op: "start", task: "Other" });
+  expect(second.failed).toBeUndefined();
+  expect(tasksOf(second).find(t => t.content === "Other")!.status).toBe("in_progress");
 });
 for (const status of ["pending", "in_progress", "completed", "blocked"]) test(`local append reuses a ${status} task without losing state`, async () => {
   const a = app({ cwd: outside, before: down }); await init(a, ["Anchor", "Repeated"]);

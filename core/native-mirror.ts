@@ -5,7 +5,7 @@ import { ClosePending } from "./engine-state";
 import { sessionIdOf, type HostContext } from "./host-types";
 import { OwnershipRefused, type IssueGuard } from "./issue-guard";
 import { itemKey, needsParent, TICKET, type PlanOps } from "./plan-ops";
-import { isKataCode, outageOf, reasonOf, type Job, type Kata } from "./kata-cli";
+import { isHubOutage, isKataCode, outageOf, reasonOf, type Job, type Kata } from "./kata-cli";
 import { LIMITS } from "./limits";
 import { digest, itemTicket, META, sessionParentKeys, type KataIssue, type Task } from "./model";
 import { messageOf, type Timers } from "./platform";
@@ -252,7 +252,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 			debug(error);
 			if (group === OUTAGE) {
 				memory().notices.add(OUTAGE);
-				uiOf(ctx)?.notify?.(mirrorOutageLine(message, listName), "warning");
+				uiOf(ctx)?.notify?.(mirrorOutageLine(message, listName, isHubOutage(error)), "warning");
 				continue;
 			}
 			for (const f of members) memory().notices.add(shownKey(f));

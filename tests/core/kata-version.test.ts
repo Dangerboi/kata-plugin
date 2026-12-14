@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { claimPending, daemonUnavailable, federationOffline } from "../support/kata-errors";
+import { daemonUnavailable, federationOffline } from "../support/kata-errors";
 import { createKata, meetsMinimum, MINIMUM_VERSION, NO_JOB } from "../../core/kata-cli";
 import type { Exec } from "../../core/platform";
 import { nodePlatform } from "../../core/node-host";
@@ -95,11 +95,10 @@ for (const [name, failure, code, message] of [
   expect(await kata.run(NO_JOB, ["list"], "/fixture")).toBe("recovered");
 });
 
-// Kata 0.27 exits 7 for these; 0.24-0.26 exited 1 for federation_offline, which stays a plain failure.
+// Kata 0.27 exits 7 for federation_offline; 0.24-0.26 exited 1, which stays a plain failure.
 for (const [name, failure, expected] of [
-  ["federation_offline on 0.27", federationOffline, { code: "federation_offline", unusable: true, pending: false }],
-  ["claim_pending", claimPending, { code: "claim_pending", unusable: true, pending: true }],
-  ["federation_offline before 0.27", () => ({ ...federationOffline(), code: 1 }), { code: "federation_offline", unusable: false, pending: false }],
+  ["federation_offline on 0.27", federationOffline, { code: "federation_offline", unusable: true }],
+  ["federation_offline before 0.27", () => ({ ...federationOffline(), code: 1 }), { code: "federation_offline", unusable: false }],
 ] as const) test(`${name} is classified by its exit code and envelope`, async () => {
   const kata = client(async (_file, args) => args[0] === "version" ? reply(MINIMUM_VERSION) : failure());
   await expect(kata.run(NO_JOB, ["claim", "x"], "/fixture")).rejects.toMatchObject(expected);

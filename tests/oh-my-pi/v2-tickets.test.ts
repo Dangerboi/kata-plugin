@@ -4,7 +4,7 @@ import { eventually, holdKata, shortened } from "../support/kata-fixture";
 import { LIMITS } from "../../plugins/oh-my-pi/core/limits";
 import { v2Fixture } from "./v2-fixture";
 import { execKata } from "../../core/node-host";
-import { revisionConflict } from "../support/kata-errors";
+import { federationOffline, revisionConflict } from "../support/kata-errors";
 import { OMP_KEYS } from "../support/host-keys";
 import { metaWrite, touches } from "./omp-host";
 import { records } from "../../plugins/oh-my-pi/src/worker-bus";
@@ -1422,4 +1422,23 @@ test("a ticket's last item saved as completed while Kata stops answering after i
   expect(warnings[0]).toContain("todo.status");
   expect(warnings[0]).not.toContain("did not take the latest change");
   unreachable = false;
+});
+
+test("a ticket item started while Kata's hub cannot be reached says the hub is unreachable and the change stays in the list", async () => {
+  let offline = false;
+  const app = host({ before: (args: string[]) => offline && args[0] === "claim" ? federationOffline() : undefined });
+  await app.event("session_start");
+  const [a, b] = [await issue("Ticket A"), await issue("Ticket B")];
+  await app.call({ op: "init", list: namingPlan(a, b) });
+  const phases = app.list();
+  phases[1].tasks[0].status = "in_progress";
+  offline = true;
+  await app.edit(phases);
+  const warnings = app.mirrorFailures().map(args => String(args[0]));
+  expect(warnings).toHaveLength(1);
+  expect(warnings[0]).toContain("Kata's hub is unreachable");
+  expect(warnings[0]).toContain("the next change tries again");
+  expect(warnings[0]).not.toContain("Kata is unreachable");
+  expect((await show(b)).issue.owner).toBeUndefined();
+  offline = false;
 });

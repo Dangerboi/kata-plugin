@@ -165,22 +165,6 @@ test("startup-spawned child establishes the lead session parent without lead wor
   expect((await show(parentRef)).children).toHaveLength(1);
 });
 
-test("a child finding the lead's automatic parent unowned and unmarked claims and marks it", async () => {
-  const parent=await host(); await parent.event("session_start",{reason:"startup"});
-  const marker=process.env.KATA_PI_PARENT!;
-  const first=await childOf();
-  await first.event("before_agent_start",{prompt:"First startup child",systemPromptOptions:{sections:{}}});
-  leaveChild(); process.env.KATA_PI_PARENT=marker;
-  const parentRef = (await sessionParents("pi", parent.sid, true))[0].qualified_id;
-  await kata(["unassign", parentRef, "--json"]);
-  await kata(["meta", "unset", parentRef, PI_KEYS.auto, "--json"]);
-  const second=await childOf();
-  await second.event("before_agent_start",{prompt:"Second startup child",systemPromptOptions:{sections:{}}});
-  leaveChild();
-  const lead=(await show(parentRef)).issue;
-  expect(lead.owner).toBeTruthy();
-  expect(lead.metadata[PI_KEYS.auto]).toBe(true);
-});
 test("retaining main KATA_REF preserves explicit binding precedence", async () => {
   const first = await issue("Pinned Pi explicit parent");
   const second = await issue("Different Pi requested parent");

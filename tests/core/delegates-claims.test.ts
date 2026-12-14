@@ -92,18 +92,22 @@ test("a rollback retried after a person assigned the issue to someone else leave
   expect(a.core.session.owes()).toBe(false);
 });
 
-test("a delegate's claim the hub may have taken counts as landed, so its rollback releases it", async () => {
-  const a = lead(); const parent = await a.plan(["Build the pending widget", "Lead step"]);
-  const ref = await childRef(parent, "Build the pending widget");
-  await kata(["unassign", ref, "--json"]);
-  fault.refuse = async args => { if (args[0] !== "claim") return undefined; fault.refuse = undefined; await kata(["claim", ref, "--if-unowned", "--json"]); return claimPending(); };
+test("a rollback's claim re-time the hub did not confirm throws, and the next settle finds the claim timed", async () => {
+  const a = lead(); const { ref, expires } = await leadClaim(a, "Build the pending widget");
   await a.delegates.apply(a.started("pending", "Build the pending widget"));
-  expect(await a.delegate("pending").assignment()).toContain("claimed for you");
-  expect((await show(ref)).issue.metadata[DELEGATE.subagent]).toBe("pending");
+  let refused = 0;
+  fault.refuse = async args => {
+    if (args[0] !== "claim" || !args.includes("--ttl")) return undefined;
+    refused++; fault.refuse = undefined;
+    await kata([...args, "--json"]);
+    return claimPending();
+  };
   await a.delegates.apply({ type: "exited", id: "pending", outcome: "ended" });
-  const view = await show(ref);
-  expect(view.issue.owner ?? null).toBeNull();
-  expectNoDelegateKeys(view.issue.metadata);
+  expect(refused).toBe(1);
+  expect(a.core.session.owes()).toBe(true);
+  await a.view();
+  expect(sameDeadline(Date.parse((await show(ref)).issue.assignment_expires_on), expires)).toBe(true);
+  expect(a.core.session.owes()).toBe(false);
 });
 
 test("a delegate's hand back does not undo a person's deliberate unassign, and the delegate keys clear", async () => {
