@@ -874,7 +874,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// and the claim still untimed (a renewal the lead made since keeps its own deadline). Its output must show the owner and the
 	// revision of that read + 1, as `dropExpiry` checks, or it throws; what remains is the single call between that read and the claim.
 	// A restore point saved by an earlier version has no deadline and leaves the claim untimed. The read waits at most `retimeMs`
-	// (longer on a slow daemon, see `kataWait`), the claim `claimMs` or `KATA_HTTP_TIMEOUT` (see `claimWait`), so Kata's own claim budget answers first; a failure throws, and the next settle
+	// (longer on a slow daemon, see `kataWait`), the claim 1 s past Kata's own claim budget (see `claimWait`), so Kata's own claim budget answers first; a failure throws, and the next settle
 	// tries again, finding the claim timed (and doing nothing) once a claim landed.
 	async function retimeClaim(job: Job, ref: string, cwd: string, actor: string, restore: Restore) {
 		if (restore.claimed || !restore.expires) return;

@@ -256,7 +256,7 @@ test("a rollback releases the delegate's keys before it re-times the lead's clai
   expect(waited.show).toBe(LIMITS.retimeMs);
 });
 
-test("a rollback's claim re-time waits as long as KATA_HTTP_TIMEOUT when that is longer than Kata's claim budget", async () => {
+test("a rollback's claim re-time waits 1 s past KATA_HTTP_TIMEOUT when that is longer than Kata's claim budget", async () => {
   const a = lead(); const { ref } = await leadClaim(a, "Build the sho widget");
   await a.delegates.apply(a.started("sho", "Build the sho widget"));
   let claim = 0, read = 0;
@@ -266,7 +266,7 @@ test("a rollback's claim re-time waits as long as KATA_HTTP_TIMEOUT when that is
   };
   process.env.KATA_HTTP_TIMEOUT = "30s";
   try { await a.delegates.apply({ type: "exited", id: "sho", outcome: "ended" }); } finally { delete process.env.KATA_HTTP_TIMEOUT; }
-  expect(claim).toBe(30_000);
+  expect(claim).toBe(31_000);
   expect(read).toBe(LIMITS.httpWaitCapMs);
   expect((await show(ref)).issue.assignment_expires_on).toBeTruthy();
 });

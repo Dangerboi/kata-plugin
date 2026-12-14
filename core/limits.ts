@@ -136,5 +136,5 @@ export function goDurationMs(raw: string | undefined): number | undefined {
 
 export const kataWait = (limit: number, httpTimeout: string | undefined): number => Math.max(limit, Math.min(goDurationMs(httpTimeout) ?? 0, LIMITS.httpWaitCapMs));
 
-/** The wait for a `kata claim`: Kata's own claim budget, or `KATA_HTTP_TIMEOUT` when that is longer (not capped at `httpWaitCapMs`). */
-export const claimWait = (httpTimeout: string | undefined): number => Math.max(LIMITS.claimMs, goDurationMs(httpTimeout) ?? 0);
+/** The wait for a `kata claim`: 1 s past Kata's own budget, which is `KATA_HTTP_TIMEOUT` when that is longer than its 15 s default (not capped at `httpWaitCapMs`); `claimMs` is the floor. */
+export const claimWait = (httpTimeout: string | undefined): number => Math.max(LIMITS.claimMs, (goDurationMs(httpTimeout) ?? 0) + 1000);
