@@ -7,12 +7,11 @@ import { assignmentOf, EVIDENCE, MESSAGE, realKata, unique } from "../support/ka
 import { quote } from "../../core/shell-lex";
 import { openCodeHost, type FakeSession, type OpenCodePlugin, type OpenCodeInstance } from "./opencode-host";
 import opencode from "../../plugins/opencode/src/kata";
-import { meetsMinimum } from "../../core/kata-cli";
+import { testKataMeets } from "../support/kata-version";
 import { OPENCODE_KATA_MINIMUM } from "../../plugins/opencode/src/minimum";
 
 // The plugin refuses a Kata older than OPENCODE_KATA_MINIMUM, so a test that starts it runs only against a Kata that meets it (the compatibility job runs the oldest release the other hosts support).
-const kataVersion = (() => { try { return JSON.parse(new TextDecoder().decode(Bun.spawnSync([process.env.KATA_TEST_EXECUTABLE!, "version", "--json"]).stdout)).version as string; } catch { return ""; } })();
-export const kataServes = meetsMinimum(kataVersion, OPENCODE_KATA_MINIMUM) === true;
+export const kataServes = testKataMeets(OPENCODE_KATA_MINIMUM);
 const skipped = Object.assign((...args: Parameters<typeof bunTest.skip>) => bunTest.skip(...args), { skipIf: () => (...args: Parameters<typeof bunTest.skip>) => bunTest.skip(...args) });
 export const test = (kataServes ? bunTest : skipped) as typeof bunTest;
 
