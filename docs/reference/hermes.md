@@ -71,7 +71,7 @@ A `KATA_HERMES_*` variable in the environment Hermes starts with overrides the p
 |  | shared | none | `KATA_INBOX_USER` | — | The session's inbox address, `<actor>/<name>`; derived when unset. A bare `<actor>` is a personal inbox: the session reads none and says so once. |
 |  | shared | `15` | `KATA_INBOX_POLL_SECONDS` | — | Seconds between inbox checks on tool results; `0` checks on every result. |
 |  | shared | none | `KATA_CLOSE_TRANSCRIPT_ENABLED` | — | Never set by the plugin. A value in the environment that launches Hermes overrides Kata's `[close.transcript]` config (`false` stops closes recording the session); unset or empty, Kata's config decides. |
-|  | shared | none | `KATA_HTTP_TIMEOUT` | — | Kata's own per-request wait for a slow daemon (`30s`, `2m`). |
+|  | shared | none | `KATA_HTTP_TIMEOUT` | — | Kata's own per-request wait for a slow daemon (`30s`, `2m`); Kata 0.27 waits at least 11 s for a remote request and 15 s for a claim. |
 | `executable` | host | `kata` | `KATA_HERMES_EXECUTABLE` | variable | The Kata executable the sidecar runs. The `terminal` tool's commands are not rewritten to use it. |
 | `debugFile` | host | none | `KATA_HERMES_DEBUG` | variable | File the sidecar appends the errors it survives to. |
 | `tracking` | host | on | `KATA_HERMES_TRACKING` | variable | Off leaves every session of the profile untracked: no sidecar starts, and `/kata` says tracking is off. |

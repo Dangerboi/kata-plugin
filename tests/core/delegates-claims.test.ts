@@ -228,15 +228,32 @@ test("an idle delegate's rollback re-times the lead's claim to the deadline it h
 test("a rollback releases the delegate's keys before it re-times the lead's claim, and gives the re-time its own bounded wait", async () => {
   const a = lead(); const { ref } = await leadClaim(a, "Build the san widget");
   await a.delegates.apply(a.started("san", "Build the san widget"));
-  let keysWhenClaimed: unknown = "unread", waited = 0;
+  let keysWhenClaimed: unknown = "unread"; const waited: Record<string, number> = {};
   fault.holding = async (args, opts) => {
+    if (args[0] === "show" && waited.claim === undefined) waited.show = opts.timeout;
     if (args[0] !== "claim" || !args.includes("--ttl")) return;
-    waited = opts.timeout;
+    waited.claim = opts.timeout;
     keysWhenClaimed = (await show(ref)).issue.metadata[DELEGATE.subagent];
   };
   await a.delegates.apply({ type: "exited", id: "san", outcome: "ended" });
   expect(keysWhenClaimed).toBeUndefined();
-  expect(waited).toBe(LIMITS.retimeMs);
+  expect(waited.claim).toBe(LIMITS.claimMs);
+  expect(waited.show).toBe(LIMITS.retimeMs);
+});
+
+test("a rollback's claim re-time waits as long as KATA_HTTP_TIMEOUT when that is longer than Kata's claim budget", async () => {
+  const a = lead(); const { ref } = await leadClaim(a, "Build the sho widget");
+  await a.delegates.apply(a.started("sho", "Build the sho widget"));
+  let claim = 0, read = 0;
+  fault.holding = async (args, opts) => {
+    if (args[0] === "show" && !claim) read = opts.timeout;
+    if (args[0] === "claim" && args.includes("--ttl")) claim = opts.timeout;
+  };
+  process.env.KATA_HTTP_TIMEOUT = "30s";
+  try { await a.delegates.apply({ type: "exited", id: "sho", outcome: "ended" }); } finally { delete process.env.KATA_HTTP_TIMEOUT; }
+  expect(claim).toBe(30_000);
+  expect(read).toBe(LIMITS.httpWaitCapMs);
+  expect((await show(ref)).issue.assignment_expires_on).toBeTruthy();
 });
 
 test("a rollback whose re-time fails has already cleared the delegate's keys, and the next settle re-times the claim", async () => {

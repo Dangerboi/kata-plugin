@@ -11,7 +11,7 @@ import { delegateContext, untrackedDelegateContext } from "./delegate-context";
 import { Refusal, namedTargets, resemblanceOpen, resemblingItem, resolveSpawn, taskPosition, isIssue, isParent, itemTitle, marks, namesTitle, THE_TASK, type Held, type Reservation, type Resolved } from "./spawn-match";
 import { namesPlanParent } from "./plan-parent";
 import { slotAddress, slotOf } from "./inbox";
-import { kataWait, LIMITS } from "./limits";
+import { claimWait, kataWait, LIMITS } from "./limits";
 import { messageOf } from "./platform";
 import type { KataShell } from "./shell";
 
@@ -873,8 +873,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// owner guard and takes an unowned issue, so it runs only after a read taken right before it shows the actor still owns the issue
 	// and the claim still untimed (a renewal the lead made since keeps its own deadline). Its output must show the owner and the
 	// revision of that read + 1, as `dropExpiry` checks, or it throws; what remains is the single call between that read and the claim.
-	// A restore point saved by an earlier version has no deadline and leaves the claim untimed. Each call waits at most `retimeMs`
-	// (longer on a slow daemon, see `kataWait`), so a slow hub does not hold the lead's queue; a failure throws, and the next settle
+	// A restore point saved by an earlier version has no deadline and leaves the claim untimed. The read waits at most `retimeMs`
+	// (longer on a slow daemon, see `kataWait`), the claim `claimMs` or `KATA_HTTP_TIMEOUT` (see `claimWait`), so Kata's own claim budget answers first; a failure throws, and the next settle
 	// tries again, finding the claim timed (and doing nothing) once a claim landed.
 	async function retimeClaim(job: Job, ref: string, cwd: string, actor: string, restore: Restore) {
 		if (restore.claimed || !restore.expires) return;
@@ -883,7 +883,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (last.status !== "open" || last.owner !== actor || last.assignment_expires_on) return;
 		const left = Math.ceil((Date.parse(restore.expires) - env.clock()) / 1000);
 		const ttl = Number.isFinite(left) ? Math.min(LIMITS.retimeMaxS, Math.max(LIMITS.retimeMinS, left)) : LIMITS.retimeMinS;
-		const out: { issue: KataIssue } = JSON.parse(await env.kata.run(job, ["claim", ref, "--ttl", `${ttl}s`], cwd, { timeout }));
+		const out: { issue: KataIssue } = JSON.parse(await env.kata.run(job, ["claim", ref, "--ttl", `${ttl}s`], cwd, { timeout: claimWait(env.httpTimeout()) }));
 		if (!ownWriteLanded(out.issue, actor, last)) throw new Error(`Kata issue ${ref} changed while its claim was re-timed; the next settle retries.`);
 	}
 
