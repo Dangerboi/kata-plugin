@@ -19,6 +19,8 @@ interface ShellRouteOptions {
 	// Pin the actor only on a command that may move it (`USER=`, `env -u`): for a host that keeps no variable between calls and refuses a call it changed.
 	onlyWhenMoved?: boolean;
 	env?: Record<string, string>;
+	// The input schema the host lists for an omp bash-form tool name (`mcp__kata_close`); undefined when it lists none. The delegate's writes other than create, comment and notify carry a teammate only when it declares one.
+	schema?(tool: string): unknown;
 }
 
 interface ShellRouteDeps {
@@ -82,7 +84,7 @@ export function createShellRoute(deps: ShellRouteDeps): ShellRoute {
 		const cwd = options.cwd ?? (view?.dir ? platform.path.resolve(base, expandHome(platform, view.dir)) : base);
 		const where = binding ? await delegateWhere(platform, shell, command, cwd, binding.workspace) : undefined;
 		const pinned = await pinnedEnv(deps, command, binding?.workspace ?? cwd, binding?.parent, !!options.onlyWhenMoved);
-		return shell.mcpDelegate(shell.delegate(command, teammate, binding, transcript, { ...pinned, ...extra }, where), teammate, deps.kataVersion());
+		return shell.mcpDelegate(shell.delegate(command, teammate, binding, transcript, { ...pinned, ...extra }, where), teammate, deps.kataVersion(), options.schema);
 	};
 }
 

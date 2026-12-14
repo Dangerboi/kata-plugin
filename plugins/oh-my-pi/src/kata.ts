@@ -378,7 +378,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		if (kindOf(ctx) !== "sub" || typeof event.input?.command !== "string") return;
 		const id = agent?.id ?? ctx.agent.id;
 		try {
-			const command = await core.shell.route(ctx, event.input.command, { delegate: id, lead: leadSession() });
+			const command = await core.shell.route(ctx, event.input.command, { delegate: id, lead: leadSession(), schema: tool => listedSchema(pi, tool) });
 			if (command === event.input.command) return;
 			if (!noted.has(id)) rewrittenCalls.set(event.toolCallId, id);
 			return { input: { ...event.input, command } };

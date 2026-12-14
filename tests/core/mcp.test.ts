@@ -250,15 +250,22 @@ test("omp's bash form of a delegate's create or comment carries exactly one --te
 	for (const command of ["mcp__kata_claim 8nch", "mcp__kata_close 8nch --reason x", "mcp__kata_show 8nch", "env KATA_TEAMMATE=x mcp__kata_create 'T'", "echo mcp__kata_create", "kata comment 8nch --body b", "other_kata_create T"]) expect(shell.mcpDelegate(command, "ana"), command).toBe(command);
 });
 
-test("omp's bash form of a delegate's other issue writes carries --teammate only from Kata 0.27.0; reads and prefixed commands never", () => {
+test("omp's bash form of a delegate's other issue writes carries --teammate only from Kata 0.27.0 and for a tool whose listed schema declares it; reads and prefixed commands never", () => {
+	const listed = (tool: string) => ({ type: "object", properties: { ref: {}, teammate: {} } });
+	const withoutTeammate = () => ({ type: "object", properties: { ref: {} } });
 	for (const version of ["0.27.0", "0.27.0-3-gabc1234"]) {
-		expect(shell.mcpDelegate("mcp__kata_claim 8nch", "ana", version)).toBe("mcp__kata_claim --teammate 'ana' 8nch");
-		expect(shell.mcpDelegate("mcp__kata_set_label 8nch bug && mcp__kata_show 8nch", "ana", version)).toBe("mcp__kata_set_label --teammate 'ana' 8nch bug && mcp__kata_show 8nch");
-		expect(shell.mcpDelegate("mcp__kata_close 8nch --teammate boss --reason done", "ana", version).trim().replace(/\s+/g, " ")).toBe("mcp__kata_close --teammate 'ana' 8nch --reason done");
-		expect(shell.mcpDelegate("env X=1 mcp__kata_claim 8nch", "ana", version)).toBe("env X=1 mcp__kata_claim 8nch");
+		expect(shell.mcpDelegate("mcp__kata_claim 8nch", "ana", version, listed)).toBe("mcp__kata_claim --teammate 'ana' 8nch");
+		expect(shell.mcpDelegate("mcp__kata_set_label 8nch bug && mcp__kata_show 8nch", "ana", version, listed)).toBe("mcp__kata_set_label --teammate 'ana' 8nch bug && mcp__kata_show 8nch");
+		expect(shell.mcpDelegate("mcp__kata_close 8nch --teammate boss --reason done", "ana", version, listed).trim().replace(/\s+/g, " ")).toBe("mcp__kata_close --teammate 'ana' 8nch --reason done");
+		expect(shell.mcpDelegate("env X=1 mcp__kata_claim 8nch", "ana", version, listed)).toBe("env X=1 mcp__kata_claim 8nch");
+		// A tool listed without `teammate`, one listed without a schema and an unlisted one are left as written; create still carries it.
+		for (const schema of [withoutTeammate, () => null, () => undefined, undefined]) {
+			expect(shell.mcpDelegate("mcp__kata_close 8nch --reason done", "ana", version, schema)).toBe("mcp__kata_close 8nch --reason done");
+			expect(shell.mcpDelegate("mcp__kata_create 'T'", "ana", version, schema)).toBe("mcp__kata_create --teammate 'ana' 'T'");
+		}
 	}
 	for (const version of ["0.26.9", "0.27.0-rc.1", undefined]) {
-		for (const command of ["mcp__kata_claim 8nch", "mcp__kata_close 8nch --reason done", "mcp__kata_edit 8nch --title T"]) expect(shell.mcpDelegate(command, "ana", version), `${version} ${command}`).toBe(command);
+		for (const command of ["mcp__kata_claim 8nch", "mcp__kata_close 8nch --reason done", "mcp__kata_edit 8nch --title T"]) expect(shell.mcpDelegate(command, "ana", version, listed), `${version} ${command}`).toBe(command);
 		expect(shell.mcpDelegate("mcp__kata_comment 8nch --body hi", "ana", version)).toBe("mcp__kata_comment --teammate 'ana' 8nch --body hi");
 	}
 });

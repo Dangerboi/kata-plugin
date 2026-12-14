@@ -50,8 +50,8 @@ test("a delegate's Kata call that names no ref is pinned to the daemon's actor w
 });
 
 // A delegate's Kata MCP create and comment run under its teammate, direct or in omp's bash form; the lead's calls are left alone, and a delegate's claim, close and other issue writes carry it on Kata 0.27 or later.
-async function mcpCalls(sid: string) {
-  const app = ompHost({ run: args => run(args), cwd, sid });
+async function mcpCalls(sid: string, tools?: any[]) {
+  const app = ompHost({ run: args => run(args), cwd, sid, ...tools && { tools } });
   await app.event("session_start");
   const sub = { ...app.ctx, agent: { kind: "sub", id: "scout-mcp" } };
   const teammate = /--teammate '([^']+)'/.exec((await app.event("tool_call", { toolName: "bash", input: { command: "kata show ab12" } }, sub)).input.command)![1];
@@ -122,7 +122,7 @@ test("omp's tool list is read only for a delegate's call that looks like a Kata 
 });
 
 test("a delegate's mcp__kata_comment in bash gains --teammate once, replacing another; so do claim and close, while a read and a call behind a program prefix stay as written", async () => {
-  const { teammate, bash } = await mcpCalls("omp-mcp-bash");
+  const { teammate, bash } = await mcpCalls("omp-mcp-bash", ["claim", "close"].map(verb => ({ name: `mcp__kata_${verb}`, parameters: { type: "object", required: ["ref"], properties: { ref: {}, teammate: {} } } })));
   const once = await bash("mcp__kata_comment ab12 --body hi");
   expect(once).toBe(`mcp__kata_comment --teammate '${teammate}' ab12 --body hi`);
   expect(await bash(once)).toBe(once);
@@ -143,6 +143,23 @@ test("a delegate's mcp__kata_comment in bash gains --teammate once, replacing an
   expect(await bash("command mcp__kata_comment ab12 --body hi")).toBe(`command ${pinned("ab12 --body hi")}`);
   expect(await bash("if mcp__kata_comment ab12 --body hi; then echo ok; fi")).toBe(`if ${pinned("ab12 --body hi")}; then echo ok; fi`);
   expect(await bash("for i in 1; do mcp__kata_create 'T' --idempotency-key k; done")).toBe(`for i in 1; do mcp__kata_create --teammate '${teammate}' 'T' --idempotency-key k; done`);
+});
+
+test("a delegate's bash-form close gets --teammate only when omp lists the tool with a teammate property; unlisted or listed without one, it stays as written", async () => {
+  const since = testKataMeets("0.27.0");
+  const listed = (properties: string[]) => ({ type: "object", required: ["ref"], properties: Object.fromEntries(properties.map(key => [key, {}])) });
+  const bashWith = async (sid: string, tools?: any[]) => {
+    const app = ompHost({ run: args => run(args), cwd, sid, ...tools && { tools } });
+    await app.event("session_start");
+    const sub = { ...app.ctx, agent: { kind: "sub", id: "scout-mcp-listed" } };
+    return async (command: string) => (await app.event("tool_call", { toolName: "bash", input: { command } }, sub))?.input?.command ?? command;
+  };
+  const close = "mcp__kata_close ab12 --reason done";
+  expect(await (await bashWith("omp-mcp-listed-0", [{ name: "mcp__kata_close", parameters: listed(["ref", "reason"]) }]))(close)).toBe(close);
+  expect(await (await bashWith("omp-mcp-listed-1"))(close)).toBe(close);
+  const carried = await (await bashWith("omp-mcp-listed-2", [{ name: "mcp__kata_close", parameters: listed(["ref", "reason", "teammate"]) }]))(close);
+  if (since) expect(carried).toMatch(/^mcp__kata_close --teammate '[^']+' ab12 --reason done$/);
+  else expect(carried).toBe(close);
 });
 
 test("a delegate's MCP pin is local: it still applies when every Kata call fails", async () => {
