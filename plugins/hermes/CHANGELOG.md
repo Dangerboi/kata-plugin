@@ -9,6 +9,12 @@
 - With Kata 0.27 on a federated spoke, a claim the hub may already have taken (`claim_pending`, exit 7) is no longer reported as Kata being unreachable. The plugin reads the issue again: when you own it, the claim counts as landed and the work carries on; when you do not, the message says the claim may have landed and the next call reads it again.
 - A hub that cannot be reached (`federation_offline`, exit 7 since Kata 0.27) no longer turns the plan session-local while the local daemon answers. The write is tried again, and `/kata status` and the startup notice say the hub is unreachable instead of pointing to `kata doctor`.
 
+### Changed
+
+#### Delegates
+
+- A child's Kata MCP claim, close and other issue writes now go under its teammate on Kata 0.27.0 and later; on an older Kata they run as written.
+
 ## [0.2.0] - 2026-12-12
 
 ### Added

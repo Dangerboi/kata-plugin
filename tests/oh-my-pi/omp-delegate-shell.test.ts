@@ -48,7 +48,7 @@ test("a delegate's Kata call that names no ref is pinned to the daemon's actor w
   expect(await pinned({ actor: "actor-a", source: "env" })).toContain("KATA_AUTHOR='actor-a'");
 });
 
-// A delegate's Kata MCP create and comment run under its teammate, direct or in omp's bash form; the lead's calls and a delegate's claim and close are left alone.
+// A delegate's Kata MCP create and comment run under its teammate, direct or in omp's bash form; the lead's calls are left alone, and a delegate's claim, close and other issue writes carry it on Kata 0.27 or later.
 async function mcpCalls(sid: string) {
   const app = ompHost({ run: args => run(args), cwd, sid });
   await app.event("session_start");
@@ -61,7 +61,7 @@ const create = { title: "Found a bug", idempotency_key: "k1" };
 const comment = { ref: "ab12", body: "progress", idempotency_key: "k2", reply_to: "c:1", kind: "note" };
 const notify = { ref: "ab12", to: "boss", message: "done", re: "c:1" };
 
-test("a delegate's direct mcp__kata_create and mcp__kata_comment carry its teammate, overwriting another one; claim and close are untouched", async () => {
+test("a delegate's direct mcp__kata_create and mcp__kata_comment carry its teammate, overwriting another one, and so do claim, close and the other issue writes", async () => {
   const { teammate, direct } = await mcpCalls("omp-mcp-direct");
   expect((await direct("mcp__kata_create", create)).input).toEqual({ ...create, teammate });
   expect((await direct("mcp__kata_comment", comment)).input).toEqual({ ...comment, teammate });
@@ -70,8 +70,11 @@ test("a delegate's direct mcp__kata_create and mcp__kata_comment carry its teamm
   expect((await direct("mcp__kata_notify", notify)).input).toEqual({ ...notify, teammate });
   expect((await direct("mcp__kata_notify", { ref: "ab12", broadcast: true, message: "m", teammates: true })).input).toEqual({ ref: "ab12", broadcast: true, message: "m", teammates: true, teammate });
   expect(await direct("mcp__kata_notify", { ref: "ab12", to: "boss", clear: true })).toBeUndefined();
-  expect(await direct("mcp__kata_claim", { ref: "ab12" })).toBeUndefined();
-  expect(await direct("mcp__kata_close", { ref: "ab12", ...create })).toBeUndefined();
+  expect((await direct("mcp__kata_claim", { ref: "ab12" })).input).toEqual({ ref: "ab12", teammate });
+  const close = { ref: "ab12", reason: "done", message: "m", evidence: [] };
+  expect((await direct("mcp__kata_close", { ...close, teammate: "somebody-else" })).input).toEqual({ ...close, teammate });
+  expect((await direct("mcp__kata_set_label", { ref: "ab12", label: "bug", present: true })).input).toEqual({ ref: "ab12", label: "bug", present: true, teammate });
+  expect(await direct("mcp__kata_show", { ref: "ab12" })).toBeUndefined();
   expect(await direct("x_kata_create", { name: "widget" })).toBeUndefined();
 });
 
@@ -102,13 +105,13 @@ test("omp's tool list is read only for a delegate's call that looks like a Kata 
   await app.event("session_start");
   const asked = reads;
   const sub = { ...app.ctx, agent: { kind: "sub", id: "scout-mcp-reads" } };
-  for (const [toolName, input] of [["read", { path: "a.ts" }], ["mcp__kata_claim", { ref: "ab12" }], ["mcp__kata_create", { name: "widget" }]] as const) await app.event("tool_call", { toolName, input }, sub);
+  for (const [toolName, input] of [["read", { path: "a.ts" }], ["mcp__kata_claim", {}], ["mcp__kata_create", { name: "widget" }]] as const) await app.event("tool_call", { toolName, input }, sub);
   expect(reads).toBe(asked);
   await app.event("tool_call", { toolName: "mcp__kata_create", input: create }, sub);
   expect(reads).toBe(asked + 1);
 });
 
-test("a delegate's mcp__kata_comment in bash gains --teammate once, replacing another; claim, close and a call behind a program prefix stay as written", async () => {
+test("a delegate's mcp__kata_comment in bash gains --teammate once, replacing another; so do claim and close, while a read and a call behind a program prefix stay as written", async () => {
   const { teammate, bash } = await mcpCalls("omp-mcp-bash");
   const once = await bash("mcp__kata_comment ab12 --body hi");
   expect(once).toBe(`mcp__kata_comment --teammate '${teammate}' ab12 --body hi`);
@@ -119,7 +122,9 @@ test("a delegate's mcp__kata_comment in bash gains --teammate once, replacing an
   expect(await bash("mcp__kata_notify ab12 --to boss --message hi --teammate somebody-else")).toBe(`mcp__kata_notify --teammate '${teammate}' ab12 --to boss --message hi `);
   expect(await bash("mcp__kata_comment @body.json")).toBe(`mcp__kata_comment --teammate '${teammate}' @body.json`);
   expect(await bash("mcp__kata_create @c.json --teammate somebody-else")).toBe(`mcp__kata_create --teammate '${teammate}' @c.json `);
-  for (const command of ["mcp__kata_claim ab12", "mcp__kata_close ab12 --reason done", "env KATA_TEAMMATE=x mcp__kata_create 'T'", "nohup mcp__kata_comment ab12 --body hi"]) expect(await bash(command)).toBe(command);
+  expect(await bash("mcp__kata_claim ab12")).toBe(`mcp__kata_claim --teammate '${teammate}' ab12`);
+  expect(await bash("mcp__kata_close ab12 --reason done")).toBe(`mcp__kata_close --teammate '${teammate}' ab12 --reason done`);
+  for (const command of ["mcp__kata_show ab12", "env KATA_TEAMMATE=x mcp__kata_create 'T'", "nohup mcp__kata_comment ab12 --body hi"]) expect(await bash(command)).toBe(command);
   // omp runs the builtin behind assignments, `!`, `time`, `command` and reserved words, so each gets the pin.
   const pinned = (rest: string) => `mcp__kata_comment --teammate '${teammate}' ${rest}`;
   expect(await bash("FOO=1 mcp__kata_comment ab12 --body hi")).toBe(`FOO=1 ${pinned("ab12 --body hi")}`);

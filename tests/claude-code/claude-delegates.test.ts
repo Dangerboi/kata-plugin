@@ -1130,7 +1130,7 @@ test("the background exec kills a child past its timeout and reports it killed; 
 	await expect(backgroundOf(h.$)("/nonexistent/background-exec", [], { cwd: h.state.cwd, timeout: 5000 })).rejects.toMatchObject({ code: "ENOENT" });
 });
 
-test("a subagent's Kata MCP create and comment carry its teammate, overwriting another; only teammate is added, and claim, close and the lead's calls are untouched", async () => {
+test("a subagent's Kata MCP create and comment carry its teammate, overwriting another; only teammate is added, and the lead's calls are untouched; its claim and close and other writes carry it on Kata 0.27 or later", async () => {
 	const h = await started();
 	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-mcp");
 	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
@@ -1170,10 +1170,12 @@ test("a subagent's Kata MCP create and comment carry its teammate, overwriting a
 
 	const again = await h.agentCall("agent-mcp", "mcp__kata__kata_comment", { ...comment, teammate });
 	expect(again.teammate).toBe(teammate);
-	for (const tool of ["mcp__kata__kata_claim", "mcp__kata__kata_close"]) {
-		const out = await h.agentCall("agent-mcp", tool, { ref, ...create });
-		expect(out.teammate, tool).toBeUndefined();
+	// The installed Kata is 0.27 or later, so every issue write is the delegate's.
+	for (const [tool, input] of [["mcp__kata__kata_claim", { ref }], ["mcp__kata__kata_close", { ref, reason: "done", message: "m", evidence: [] }], ["mcp__kata__kata_set_label", { ref, label: "bug", present: true }], ["mcp__kata__kata_reopen", { ref, teammate: "somebody-else" }]] as const) {
+		const out = await h.agentCall("agent-mcp", tool, input);
+		expect(out.teammate, tool).toBe(teammate);
 	}
+	expect((await h.agentCall("agent-mcp", "mcp__kata__kata_show", { ref })).teammate).toBeUndefined();
 	expect((await h.agentCall("agent-mcp", "mcp__other__x_kata_create", { name: "widget" })).teammate).toBeUndefined();
 	expect((await h.fire("tool.call", { tool: "mcp__kata__kata_create", tool_use_id: "t", ...create })).teammate).toBeUndefined();
 });

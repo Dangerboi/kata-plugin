@@ -2451,12 +2451,13 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		owedNotices, nativePlanSection, namedParentDue, namedParentNotices, claimWhy, saveSoon,
 	});
 
+	const mcp = createMcpRoute(delegates, { release: () => kata.release() });
 	const route = createShellRoute({ shell, platform, namespace, transcript: transcriptOf, noTranscript: options.noTranscript, delegates: () => delegates,
-		actor: (cwd, ref) => actor(NO_JOB, cwd, ref), localActor: issues.localActor, derivedAddress: () => box.derivedFor() });
+		actor: (cwd, ref) => actor(NO_JOB, cwd, ref), localActor: issues.localActor, derivedAddress: () => box.derivedFor(), kataVersion: mcp.version });
 
 	return {
 		shell: { variableCommand: shell.variableCommand, route },
-		mcp: createMcpRoute(delegates),
+		mcp,
 		session: {
 			refreshPlan: (ctx: HostContext) => reloadPlan(ctx, "always") ?? Promise.resolve(false),
 			view: sessionView.view,

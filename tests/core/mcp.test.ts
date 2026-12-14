@@ -5,10 +5,10 @@ import { ownCloses } from "../../core/workflow-runs";
 
 const shell = kataShell({ basename: file => file.split("/").pop()!, executable: "kata", vars: [] });
 
-const route = (teammate: string) => createMcpRoute({ agent: () => ({ teammate }), assignment: () => undefined, teammateOf: () => teammate } as any);
+const route = (teammate: string, version?: string) => createMcpRoute({ agent: () => ({ teammate }), assignment: () => undefined, teammateOf: () => teammate } as any, { release: () => version === undefined ? undefined : { version } });
 // What a host's `mcp.route` makes of a delegate's call: the input to use, or undefined when the call goes as it is. `schema`: what the host lists for the tool.
-const mcpDelegateInput = (tool: string, input: Record<string, unknown>, teammate: string, evidence: { schema?: unknown } = {}) => {
-	const routed = route(teammate).route({}, tool, input, { delegate: "agent", ...evidence.schema !== undefined ? { schema: () => evidence.schema } : {} });
+const mcpDelegateInput = (tool: string, input: Record<string, unknown>, teammate: string, evidence: { schema?: unknown; version?: string } = {}) => {
+	const routed = route(teammate, evidence.version).route({}, tool, input, { delegate: "agent", ...evidence.schema !== undefined ? { schema: () => evidence.schema } : {} });
 	return routed && "input" in routed ? routed.input : undefined;
 };
 // A route that results taught which servers answer in Kata's shape; `carries`: whether it gives a delegate's call to `tool` a teammate.
@@ -28,7 +28,7 @@ test("a tool is a Kata verb by the kata_<verb> ending of its name, whatever the 
 	const named: [string, string | undefined][] = [
 		["mcp__kata__kata_claim", "claim"], ["mcp__kata-mcp__kata_close", "close"], ["mcp__tracker__kata_create", "create"],
 		["kata_kata_show", "show"], ["tracker_kata_next", "next"], ["mcp__kata_search", "search"], ["mcp__kata_mcp_kata_list", "list"], ["mcp__kata_comment", "comment"], ["mcp__kata_notify", "notify"], ["mcp__kata__kata_wait", undefined], ["mcp__kata__kata_inbox", undefined], ["kata.notify", undefined],
-		["mcp__kata__kata_load_issue_lifecycle", undefined], ["mcp__kata__kata_delete", undefined], ["mcp__kata__katas_claim", undefined], ["bash", undefined], ["claim", undefined],
+		["mcp__kata__kata_load_issue_lifecycle", undefined], ["mcp__kata__kata_delete", "delete"], ["mcp__kata__kata_set_label", "set_label"], ["kata_kata_edit_comment", "edit_comment"], ["mcp__kata_set_metadata", "set_metadata"], ["opencode_kata_kata_create", "create"], ["mcp__kata__kata_label", undefined], ["mcp__kata__kata_bridge_bind", undefined], ["mcp__kata__katas_claim", undefined], ["bash", undefined], ["claim", undefined],
 	];
 	for (const [tool, verb] of named) expect(mcpVerb(tool), tool).toBe(verb as any);
 });
@@ -101,12 +101,65 @@ test("a delegate's create and comment input gets its teammate, whatever the host
 	expect(mcpDelegateInput("mcp__kata__kata_create", { ...created, teammate: "ana" }, "ana")).toBeUndefined();
 });
 
-test("a delegate's claim, close and reads take no teammate, and a look-alike tool whose input does not fit Kata's is left alone", () => {
-	for (const tool of ["mcp__kata__kata_claim", "mcp__kata__kata_close", "mcp__kata__kata_show", "mcp__kata__kata_search", "bash", "mcp__kata__kata_load_issue_mutation"]) expect(mcpDelegateInput(tool, { ...created, ...commented }, "ana"), tool).toBeUndefined();
+test("a delegate's reads take no teammate, and a look-alike tool whose input does not fit Kata's is left alone", () => {
+	for (const tool of ["mcp__kata__kata_show", "mcp__kata__kata_search", "bash", "mcp__kata__kata_load_issue_mutation"]) expect(mcpDelegateInput(tool, { ...created, ...commented }, "ana", { version: "0.27.0" }), tool).toBeUndefined();
 	expect(mcpDelegateInput("x_kata_create", { name: "widget" }, "ana")).toBeUndefined();
 	expect(mcpDelegateInput("x_kata_create", { title: "t" }, "ana")).toBeUndefined();
 	expect(mcpDelegateInput("x_kata_comment", { ref: "8nch", body: "b" }, "ana")).toBeUndefined();
 	expect(mcpDelegateInput("x_kata_comment", { ref: 1, body: "b", idempotency_key: "k" }, "ana")).toBeUndefined();
+});
+
+// What each issue write needs to fit Kata's input, and the call that has it.
+const writes: [string, Record<string, unknown>][] = [
+	["claim", { ref: "8nch" }], ["close", { ref: "8nch", reason: "done", message: "m", evidence: [] }], ["edit", { ref: "8nch", title: "T" }],
+	["edit_comment", { ref: "8nch", comment_ref: "c:1", body: "b" }], ["move", { ref: "8nch", to_project: "other" }], ["set_deadline", { ref: "8nch", deadline: "2026-12-31" }],
+	["set_label", { ref: "8nch", label: "bug", present: true }], ["set_metadata", { ref: "8nch", patch: { a: 1 } }], ["set_schedule", { ref: "8nch", schedule: "2026-12-31" }],
+	["delete", { ref: "8nch", confirm: "8nch" }], ["reopen", { ref: "8nch" }], ["restore", { ref: "8nch" }], ["assign", { ref: "8nch", owner: "boss" }], ["unassign", { ref: "8nch" }],
+];
+
+test("from Kata 0.27.0 a delegate's claim, close and every other issue write gets its teammate, whatever the host names the tool", () => {
+	for (const version of ["0.27.0", "v0.27.1", "0.27.0-4-gabc1234", "0.28.0"]) for (const [verb, input] of writes) {
+		for (const tool of [`mcp__kata__kata_${verb}`, `kata_kata_${verb}`, `mcp__kata_${verb}`]) expect(mcpDelegateInput(tool, input, "ana", { version }), `${version} ${tool}`).toEqual({ ...input, teammate: "ana" });
+		expect(mcpDelegateInput(`mcp__kata__kata_${verb}`, { ...input, teammate: "boss" }, "ana", { version }), `${version} ${verb} overwrites`).toEqual({ ...input, teammate: "ana" });
+	}
+});
+
+test("on Kata below 0.27.0, a prerelease of it or an unknown version, the writes besides create, comment and notify are left alone", () => {
+	for (const version of ["0.26.0", "0.24.0", "0.27.0-rc.1", "dev", undefined]) {
+		for (const [verb, input] of writes) expect(mcpDelegateInput(`mcp__kata__kata_${verb}`, input, "ana", { version }), `${version} ${verb}`).toBeUndefined();
+		expect(mcpDelegateInput("mcp__kata__kata_create", created, "ana", { version })).toEqual({ ...created, teammate: "ana" });
+		expect(mcpDelegateInput("mcp__kata__kata_comment", commented, "ana", { version })).toEqual({ ...commented, teammate: "ana" });
+		expect(mcpDelegateInput("mcp__kata__kata_notify", notified, "ana", { version })).toEqual({ ...notified, teammate: "ana" });
+	}
+});
+
+test("an issue write whose input does not fit Kata's is left alone even on Kata 0.27.0, and the schema decides for a host that lists it", () => {
+	const version = "0.27.0";
+	for (const [tool, input] of [["x_kata_close", { ref: "8nch" }], ["x_kata_assign", { ref: "8nch" }], ["x_kata_set_label", { ref: 1, label: "l" }], ["x_kata_claim", {}]] as const) expect(mcpDelegateInput(tool, input, "ana", { version }), tool).toBeUndefined();
+	const claim = { type: "object", required: ["ref"], properties: { ref: {}, teammate: {} } };
+	expect(mcpDelegateInput("mcp__kata_claim", { ref: "8nch" }, "ana", { version, schema: claim })).toEqual({ ref: "8nch", teammate: "ana" });
+	expect(mcpDelegateInput("mcp__kata_claim", { ref: "8nch" }, "ana", { version, schema: { ...claim, properties: { ref: {} } } })).toBeUndefined();
+	// The schema cannot lift the version gate: a tool that declares a teammate on an older Kata is still not given one.
+	expect(mcpDelegateInput("mcp__kata_claim", { ref: "8nch" }, "ana", { version: "0.26.0", schema: claim })).toBeUndefined();
+});
+
+test("a refusal of a teammate on an issue write teaches nothing, so Kata's own create still carries it", () => {
+	const server = learner();
+	for (const [verb, input] of writes) server.learn(`mcp__kata__kata_${verb}`, { isError: true, content: [{ type: "text", text: 'validating "arguments": unexpected additional properties ["teammate"]' }] });
+	expect(server.carries("mcp__kata__kata_create")).toBe(true);
+	expect(route("ana").known.foreign.size).toBe(0);
+});
+
+test("the route's version is the probe's, else the one a host put back", () => {
+	const delegates = { agent: () => undefined, assignment: () => undefined, teammateOf: () => "ana" } as any;
+	const remembered = createMcpRoute(delegates);
+	expect(remembered.version()).toBeUndefined();
+	remembered.remember("0.27.0");
+	expect(remembered.route({}, "mcp__kata__kata_claim", { ref: "8nch" }, { delegate: "a" })).toEqual({ input: { ref: "8nch", teammate: "ana" } });
+	const probed = createMcpRoute(delegates, { release: () => ({ version: "0.26.1" }) });
+	probed.remember("0.27.0");
+	expect(probed.version()).toBe("0.26.1");
+	expect(probed.route({}, "mcp__kata__kata_claim", { ref: "8nch" }, { delegate: "a" })).toBeUndefined();
 });
 
 const notified = { ref: "8nch", to: "boss", message: "done" };
@@ -175,7 +228,20 @@ test("omp's bash form of a delegate's create or comment carries exactly one --te
 	expect(shell.mcpDelegate("KATA_TEAMMATE=x mcp__kata_create 'T'", "ana")).toBe("KATA_TEAMMATE=x mcp__kata_create --teammate 'ana' 'T'");
 	expect(squeezed("mcp__kata_notify 8nch --to boss --message m --teammate boss")).toBe("mcp__kata_notify --teammate 'ana' 8nch --to boss --message m");
 	expect(shell.mcpCommands("mcp__kata_notify 8nch --to boss --message m").map(call => [call.verb, call.words])).toEqual([["notify", ["8nch"]]]);
-	for (const command of ["mcp__kata_claim 8nch", "mcp__kata_close 8nch --reason x", "env KATA_TEAMMATE=x mcp__kata_create 'T'", "echo mcp__kata_create", "kata comment 8nch --body b", "other_kata_create T"]) expect(shell.mcpDelegate(command, "ana"), command).toBe(command);
+	for (const command of ["mcp__kata_claim 8nch", "mcp__kata_close 8nch --reason x", "mcp__kata_show 8nch", "env KATA_TEAMMATE=x mcp__kata_create 'T'", "echo mcp__kata_create", "kata comment 8nch --body b", "other_kata_create T"]) expect(shell.mcpDelegate(command, "ana"), command).toBe(command);
+});
+
+test("omp's bash form of a delegate's other issue writes carries --teammate only from Kata 0.27.0; reads and prefixed commands never", () => {
+	for (const version of ["0.27.0", "0.27.0-3-gabc1234"]) {
+		expect(shell.mcpDelegate("mcp__kata_claim 8nch", "ana", version)).toBe("mcp__kata_claim --teammate 'ana' 8nch");
+		expect(shell.mcpDelegate("mcp__kata_set_label 8nch bug && mcp__kata_show 8nch", "ana", version)).toBe("mcp__kata_set_label --teammate 'ana' 8nch bug && mcp__kata_show 8nch");
+		expect(shell.mcpDelegate("mcp__kata_close 8nch --teammate boss --reason done", "ana", version).trim().replace(/\s+/g, " ")).toBe("mcp__kata_close --teammate 'ana' 8nch --reason done");
+		expect(shell.mcpDelegate("env X=1 mcp__kata_claim 8nch", "ana", version)).toBe("env X=1 mcp__kata_claim 8nch");
+	}
+	for (const version of ["0.26.9", "0.27.0-rc.1", undefined]) {
+		for (const command of ["mcp__kata_claim 8nch", "mcp__kata_close 8nch --reason done", "mcp__kata_edit 8nch --title T"]) expect(shell.mcpDelegate(command, "ana", version), `${version} ${command}`).toBe(command);
+		expect(shell.mcpDelegate("mcp__kata_comment 8nch --body hi", "ana", version)).toBe("mcp__kata_comment --teammate 'ana' 8nch --body hi");
+	}
 });
 
 test("a create or comment prefix that answers in another shape stops carrying the teammate; one that answers in Kata's shape never does; other verbs and failures teach nothing", () => {
@@ -252,6 +318,11 @@ test("mcp.route attributes a delegate's call by its agent view, then its assignm
 	expect(input(make().route({}, "mcp__kata__kata_create", created, { delegate: "a", lead: "L" }))).toBe("derived-L");
 	expect(make().route({}, "mcp__kata__kata_create", created, { delegate: null })).toEqual({ refused: expect.stringContaining("binding is unavailable") });
 	expect(make().route({}, "mcp__kata__kata_claim", { ref: "x" }, { delegate: null })).toBeUndefined();
+	const since = (delegate: string | null | undefined, teammate?: string) => createMcpRoute({ agent: () => undefined, assignment: () => undefined, teammateOf: () => "derived" } as any, { release: () => ({ version: "0.27.0" }) })
+		.route({}, "mcp__kata__kata_close", { ref: "x", reason: "done", message: "m" }, { ...delegate === undefined ? {} : { delegate }, ...teammate ? { teammate } : {} });
+	expect(since(null)).toEqual({ refused: expect.stringContaining("binding is unavailable") });
+	expect(since("a")).toEqual({ input: { ref: "x", reason: "done", message: "m", teammate: "derived" } });
+	expect(since(undefined, "boss")).toEqual({ input: { ref: "x", reason: "done", message: "m", teammate: "boss" } });
 	expect(input(make().route({}, "mcp__kata__kata_create", created, { teammate: "boss" }))).toBe("boss");
 	expect(make().route({}, "mcp__kata__kata_create", { ...created, teammate: "own" }, { teammate: "boss" })).toBeUndefined();
 	expect(make().route({}, "mcp__kata__kata_create", created, {})).toBeUndefined();

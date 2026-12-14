@@ -228,7 +228,7 @@ ${item("cd34", titles[1])}
   inbox*) [ ! -f "${root}/fail-inbox" ] || exit 1; [ ! -f "${root}/request" ] || cat "${root}/request" ;;
   create*) [ ! -f "${root}/fail-create" ] || { echo "boom" >&2; exit 1; }; printf '%s\\n' '{}' ;;
   projects*) printf '%s\\n' '{"projects":[{"name":"demo"}]}' ;;
-  version*) printf '%s\\n' '{"kata_api_version":1,"version":"0.24.0"}' ;;
+  version*) [ ! -f "${root}/fail-version" ] || exit 1; printf '{"kata_api_version":1,"version":"%s"}\\n' "$(cat "${root}/version" 2>/dev/null || echo 0.24.0)" ;;
   status*) printf '%s\\n' '{"actor":"codex-builder"}' ;;
   show*) printf '%s\\n' '{"issue":{"short_id":"par1","qualified_id":"demo#par1","uid":"u-par1","title":"Parent","status":"open","metadata":{},"labels":[],"owner":"codex-builder","revision":1},"children":[${child("ab12", titles[0])},${child("cd34", titles[1])}],"labels":[]}' ;;
   list*) printf '%s\\n' '{"issues":[]}' ;;
@@ -867,12 +867,29 @@ test("a delegate's Kata MCP comment goes under its teammate, and the lead's call
     const teammate = f.teammate("ab12");
     const rewritten = f.run(mcpCall("mcp__kata__kata_comment", COMMENT, { agent_id: "child-a" }));
     expect(JSON.parse(rewritten.stdout).hookSpecificOutput).toMatchObject({ permissionDecision: "allow", updatedInput: { ...COMMENT, teammate } });
-    // Another teammate is overwritten; the right one is left alone; kata_claim and kata_close take none.
+    // Another teammate is overwritten; the right one is left alone; the fake Kata is 0.24.0, which takes none on close.
     expect(JSON.parse(f.run(mcpCall("mcp__kata__kata_comment", { ...COMMENT, teammate: "someone" }, { agent_id: "child-a" })).stdout).hookSpecificOutput.updatedInput.teammate).toBe(teammate);
     expect(f.run(mcpCall("mcp__kata__kata_comment", { ...COMMENT, teammate }, { agent_id: "child-a" })).stdout).toBe("");
     expect(f.run(mcpCall("mcp__kata__kata_close", { ref: "demo#ab12", reason: "done", message: "x" }, { agent_id: "child-a" })).stdout).toBe("");
     expect(f.run(mcpCall("mcp__kata__kata_comment", COMMENT)).stdout).toBe("");
     expect(f.run(mcpCall("mcp__kata__kata_create", { title: "New", idempotency_key: "k-2" }, { agent_id: "child-a" })).stdout).toContain(teammate);
+  } finally { f.close(); }
+});
+
+test("a delegate's Kata MCP close, claim and other writes go under its teammate from Kata 0.27, by the version the state keeps when a hook never asks Kata", { timeout: 40000 }, () => {
+  const f = planFixture("mcp-since-lead");
+  try {
+    writeFileSync(path.join(f.root, "version"), "0.27.0\n");
+    f.spawn("call-a", "demo_ab12");
+    f.start("child-a", "/root/demo_ab12");
+    const teammate = f.teammate("ab12");
+    const writes = [["claim", { ref: "demo#ab12" }], ["close", { ref: "demo#ab12", reason: "done", message: "x" }], ["set_label", { ref: "demo#ab12", label: "bug", present: true }]] as const;
+    const through = () => writes.map(([verb, input]) => f.run(mcpCall(`mcp__kata__kata_${verb}`, input, { agent_id: "child-a" })).stdout);
+    for (const [index, out] of through().entries()) expect(JSON.parse(out).hookSpecificOutput, writes[index][0]).toMatchObject({ permissionDecision: "allow", updatedInput: { ...writes[index][1], teammate } });
+    expect(f.state().mcp.version).toBe("0.27.0");
+    // A hook whose Kata does not answer the version probe still has the saved one.
+    writeFileSync(path.join(f.root, "fail-version"), "");
+    for (const [index, out] of through().entries()) expect(JSON.parse(out).hookSpecificOutput.updatedInput.teammate, writes[index][0]).toBe(teammate);
   } finally { f.close(); }
 });
 
@@ -914,12 +931,12 @@ test("every Codex tool hook matches Kata's MCP tools by the shared name rule", (
   const hooks = JSON.parse(readFileSync(path.resolve(import.meta.dir, "../../plugins/codex/hooks/hooks.json"), "utf8")).hooks;
   for (const event of ["PreToolUse", "PostToolUse"]) {
     const matcher = new RegExp(hooks[event][0].matcher);
-    for (const tool of ["mcp__kata__kata_create", "mcp__kata__kata_comment", "mcp__kata_prod__kata_notify", "mcp__other__kata_close"]) expect(matcher.test(tool), `${event} ${tool}`).toBe(true);
-    for (const tool of ["mcp__kata__kata_skills", "mcp__kata__kata_set_label", "mcp__fs__read_file", "collaborationlist_agents"]) expect(matcher.test(tool), `${event} ${tool}`).toBe(false);
+    for (const tool of ["mcp__kata__kata_create", "mcp__kata__kata_comment", "mcp__kata_prod__kata_notify", "mcp__other__kata_close", "mcp__kata__kata_set_label", "mcp__kata__kata_edit_comment"]) expect(matcher.test(tool), `${event} ${tool}`).toBe(true);
+    for (const tool of ["mcp__kata__kata_skills", "mcp__kata__kata_bridge_bind", "mcp__kata__kata_label", "mcp__fs__read_file", "collaborationlist_agents"]) expect(matcher.test(tool), `${event} ${tool}`).toBe(false);
   }
   // The tools the hook refuses or rewrites for a subagent (and the launcher refuses without Bun) are all reached by PreToolUse.
   const pre = new RegExp(hooks.PreToolUse[0].matcher);
-  for (const tool of ["Bash", "apply_patch", "update_plan", ...["create", "comment", "notify", "close", "claim"].map(verb => `mcp__kata__kata_${verb}`)]) expect(pre.test(tool), tool).toBe(true);
+  for (const tool of ["Bash", "apply_patch", "update_plan", ...["create", "comment", "notify", "close", "claim", "edit", "set_metadata", "unassign"].map(verb => `mcp__kata__kata_${verb}`)]) expect(pre.test(tool), tool).toBe(true);
 });
 
 test("hooks.json's timeouts leave room for the hook's own budgets", () => {

@@ -47,7 +47,7 @@ case "$event" in
       Bash|apply_patch|update_plan)
         deny "kata-codex needs Bun 1.4 or later ($seen), so its Kata guards cannot run. Every Bash, apply_patch and update_plan call is blocked until Bun is installed (https://bun.sh) and on the PATH Codex gives hooks."
         ;;
-      *kata_create|*kata_comment|*kata_notify|*kata_close|*kata_claim)
+      *kata_create|*kata_comment|*kata_notify|*kata_close|*kata_claim|*kata_edit|*kata_edit_comment|*kata_move|*kata_set_deadline|*kata_set_label|*kata_set_metadata|*kata_set_schedule|*kata_delete|*kata_reopen|*kata_restore|*kata_assign|*kata_unassign)
         # A subagent's Kata write goes under its own teammate, which only the hook can add; the lead's call runs as it is.
         if [ -n "$agent" ]; then
           deny "kata-codex needs Bun 1.4 or later ($seen), so it cannot put your Kata call under your own teammate. Kata calls of subagents are blocked until Bun is installed (https://bun.sh) and on the PATH Codex gives hooks."

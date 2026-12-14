@@ -913,7 +913,7 @@ test("a look-alike answer a subagent saw stops the lead's teammate setting on it
 	expect(await mcpCall(host, id, "second_kata_comment", comment)).toEqual({ ...comment, teammate: "lead-mate" });
 });
 
-test("the lead's Kata MCP create and comment carry the teammate setting when the call names none; other tools and a named teammate run as written", async () => {
+test("the lead's Kata MCP create and comment, and on Kata 0.27 or later its claim and other issue writes, carry the teammate setting when the call names none; other tools and a named teammate run as written", async () => {
 	const { host, id } = await startLead({ teammate: "lead-mate" });
 	const ran = (tool: string, input: object, answer?: () => unknown) => mcpCall(host, id, tool, input, answer);
 	const create = { title: "Found a bug", idempotency_key: "k1" };
@@ -924,7 +924,10 @@ test("the lead's Kata MCP create and comment carry the teammate setting when the
 	const notify = { ref: "ab12", to: "boss", message: "m" };
 	expect(await ran("tracker_kata_notify", notify)).toEqual({ ...notify, teammate: "lead-mate" });
 	expect(await ran("kata_kata_notify", { ref: "ab12", to: "boss", clear: true })).toEqual({ ref: "ab12", to: "boss", clear: true });
-	expect(await ran("kata_kata_claim", { ref: "ab12", idempotency_key: "k3" })).toEqual({ ref: "ab12", idempotency_key: "k3" });
+	expect(await ran("kata_kata_claim", { ref: "ab12", idempotency_key: "k3" })).toEqual({ ref: "ab12", idempotency_key: "k3", teammate: "lead-mate" });
+	expect(await ran("kata_kata_set_label", { ref: "ab12", label: "bug", present: true })).toEqual({ ref: "ab12", label: "bug", present: true, teammate: "lead-mate" });
+	expect(await ran("kata_kata_claim", { ref: "ab12", teammate: "other" })).toEqual({ ref: "ab12", teammate: "other" });
+	expect(await ran("kata_kata_show", { ref: "ab12" })).toEqual({ ref: "ab12" });
 	expect(await ran("x_kata_create", { name: "widget" })).toEqual({ name: "widget" });
 });
 

@@ -9,6 +9,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 #### Delegates
 
 - A reply or verdict notice names its author as `actor/teammate` and, when Kata 0.27 reports that the reply was written as a different teammate, adds ` (as <teammate>)`, so the lead can tell which delegate or verifier replied. Without that report, the text is unchanged.
+- A subagent's Kata MCP claim, close and other issue writes, direct or in bash (`--teammate`), now carry its teammate on Kata 0.27.0 and later when the tool declares `teammate`; on an older Kata they run as written.
 
 #### Plans
 

@@ -826,7 +826,7 @@ test("AgentsView labels: a pi lead carries its plan parent as pi:<id> and its ch
   await eventually(async () => av.labels.filter(l => l.startsWith(`pi:${child.sid} `)), [`pi:${child.sid} kata=pitest#${task.short_id}`]);
 });
 
-test("a pi child's Kata MCP create and comment run under its teammate, also nested in Code Mode; claim, close and the lead's calls are untouched", async () => {
+test("a pi child's Kata MCP create and comment run under its teammate, also nested in Code Mode, as do its claim, close and other issue writes on Kata 0.27 or later; the lead's calls and reads are untouched", async () => {
   const parent = await host(); await parent.event("session_start", { reason: "startup" });
   await parent.init(["Delegated mcp work", "Remaining lead work"]);
   const lead = { title: "From the lead", idempotency_key: "k0" };
@@ -847,11 +847,14 @@ test("a pi child's Kata MCP create and comment run under its teammate, also nest
   const clear: any = { ref, to: "boss", clear: true };
   await child.event("tool_call", { toolName: "mcp__kata__kata_notify", input: clear });
   expect(clear).toEqual({ ref, to: "boss", clear: true });
-  for (const toolName of ["mcp__kata__kata_claim", "mcp__kata__kata_close"]) {
-    const input: any = { ref, idempotency_key: "k3" };
+  for (const [toolName, fields] of [["mcp__kata__kata_claim", {}], ["mcp__kata__kata_close", { reason: "done", message: "m" }], ["mcp__kata__kata_set_label", { label: "bug", present: true }]] as const) {
+    const input: any = { ref, idempotency_key: "k3", ...fields };
     await child.event("tool_call", { toolName, input });
-    expect(input).toEqual({ ref, idempotency_key: "k3" });
+    expect(input).toEqual({ ref, idempotency_key: "k3", ...fields, teammate });
   }
+  const read: any = { ref };
+  await child.event("tool_call", { toolName: "mcp__kata__kata_show", input: read });
+  expect(read).toEqual({ ref });
 });
 
 test("a pi child's create or comment is left as written when the tool pi lists for it lacks Kata's schema, another server's look-alike; an unlisted tool is judged by name and input, and the list is read only for a candidate", async () => {
@@ -890,7 +893,7 @@ test("pi's tool list is read only for a child's call that looks like a Kata crea
   tools.find = (() => { reads++; return undefined; }) as any;
   const child = await childOf({ tools });
   await child.event("before_agent_start", { prompt: "Complete Delegated list work", systemPromptOptions: { sections: {} } });
-  await child.event("tool_call", { toolName: "mcp__kata__kata_claim", input: { ref: "ab12" } });
+  await child.event("tool_call", { toolName: "mcp__kata__kata_claim", input: {} });
   await child.event("tool_call", { toolName: "mcp__kata__kata_create", input: { name: "widget" } });
   expect(reads).toBe(0);
   await child.event("tool_call", { toolName: "mcp__kata__kata_create", input: { title: "t", idempotency_key: "k" } });

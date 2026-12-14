@@ -13,7 +13,7 @@ import { mcpVerb } from "../core/mcp";
 export type CodexState = FileState & {
   plans: NativePhase[];
   // The MCP servers (tool-name prefixes) whose `kata_create` and `kata_comment` answered like Kata's, and those that answered like another server's.
-  mcp?: { kata: string[]; foreign: string[] };
+  mcp?: { kata: string[]; foreign: string[]; version?: string };
   notices?: { updatePlan?: boolean };
 };
 export type CodexEvent = Record<string, any> & { session_id?: string; cwd?: string; hook_event_name?: string; tool_name?: string; tool_input?: any; tool_response?: any };
@@ -57,7 +57,7 @@ export function bindsOrCloses(event: CodexEvent): boolean {
 // The tools whose PreToolUse the hook refuses when it cannot run, and the Kata MCP writes a delegate's hook must put under its teammate: run.sh's Bun-missing fallback
 // spells both out in shell, and a test holds the two together.
 export const GUARDED_TOOLS = ["Bash", "apply_patch", "update_plan"] as const;
-export const MCP_WRITES = ["create", "comment", "notify", "close", "claim"] as const;
+export const MCP_WRITES = ["create", "comment", "notify", "close", "claim", "edit", "edit_comment", "move", "set_deadline", "set_label", "set_metadata", "set_schedule", "delete", "reopen", "restore", "assign", "unassign"] as const;
 // What Codex 0.174.0 answers an accepted update_plan with; the mirror runs only on it.
 export const PLAN_UPDATED = "Plan updated";
 
@@ -116,7 +116,9 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
     // The servers the session has learned are the state's (each hook is a process of its own): the core takes them back here and they are saved with the rest.
     for (const prefix of state.mcp?.kata ?? []) root.mcp.known.kata.add(prefix);
     for (const prefix of state.mcp?.foreign ?? []) root.mcp.known.foreign.add(prefix);
-    const captured = (entries?: SavedEntry[]) => { state.mcp = { kata: [...root.mcp.known.kata], foreign: [...root.mcp.known.foreign] }; return file.capture(entries); };
+    // The Kata version the probe last reported goes with them: a hook that never ran Kata still knows whether the release takes a teammate on every write.
+    root.mcp.remember(state.mcp?.version);
+    const captured = (entries?: SavedEntry[]) => { const version = root.mcp.version(); state.mcp = { kata: [...root.mcp.known.kata], foreign: [...root.mcp.known.foreign], ...(version === undefined ? {} : { version }) }; return file.capture(entries); };
     // What the hook decides without Kata is set before anything slow, so a hook that runs out of time still saves it.
     before?.(state, root.session.ledger);
     const ctx = file.contextOf({ cwd, id: agent ?? id, ...(agent ? { delegate: agent } : {}) });

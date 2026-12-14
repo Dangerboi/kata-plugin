@@ -10,6 +10,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 - A subagent rollback's claim re-time waits 16 s, or `KATA_HTTP_TIMEOUT` when that is longer, so Kata 0.27's own 15 s claim budget answers before the plugin ends the call; it waited 5 s before and could cut off a claim Kata would have completed on a slow hub.
 - A reply or verdict notice names its author as `actor/teammate` and, when Kata 0.27 reports that the reply was written as a different teammate, adds ` (as <teammate>)`, so the lead can tell which delegate or verifier replied. Without that report, the text is unchanged.
+- A subagent's Kata MCP claim, close and other issue writes (`kata_edit`, `kata_set_label`, `kata_assign` and the rest) now go under its teammate on Kata 0.27.0 and later; on an older Kata they run as written.
 
 #### Plans
 

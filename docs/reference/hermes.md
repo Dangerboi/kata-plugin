@@ -118,7 +118,7 @@ A kanban worker without `KATA_REF` plans nothing: its `todo_list` and `delegate_
 
 - A lead's `kata close` in `terminal` records the Hermes session for its transcript. The exit code comes from the `exit_code` of the `terminal` result.
 - The ref guard refuses a `terminal` command, `write_file` or `patch` (a V4A body or one `old_string`/`new_string` replacement) that would put a Kata ref the session knows into the repository or a Git message.
-- Kata's MCP tools are any tool whose name ends in `kata_<verb>`. The lead's `kata_claim` and `kata_close` count like their shell forms; a child's calls get its `teammate`.
+- Kata's MCP tools are any tool whose name ends in `kata_<verb>`. The lead's `kata_claim` and `kata_close` count like their shell forms; a child's create, comment and notify calls get its `teammate`, and on Kata 0.27.0 and later so do its claim, close and other issue writes.
 
 ## Attention
 
