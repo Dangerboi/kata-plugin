@@ -10,6 +10,7 @@ import { metaWrite, touches } from "./omp-host";
 import { records } from "../../plugins/oh-my-pi/src/worker-bus";
 import { sessionKey } from "../../plugins/oh-my-pi/src/session-file";
 import { describe as describeRecord } from "../../plugins/oh-my-pi/core/delegate-record";
+import { testKataMeets } from "../support/kata-version";
 
 // Behaviour that only the other hosts' todo tool still has (done with evidence, block, replace, held ticket closes) is in tests/pi/pi-tickets.test.ts.
 const { binary, env, scratch, cwd, kata, show, labelsOf, childRef, issue, host, down, message, total, commentsOf, sessionParents, closesOf, reopenings, ran } = v2Fixture();
@@ -1251,11 +1252,18 @@ test("a start on a ticket closed as a duplicate or superseded names the replacem
     return { line: line!, ref: `v2test#${a}` };
   };
   const dup = await refused(["--duplicate-of", target, "--message", "Same work as the replacement ticket."], "duplicate");
-  expect(dup.line).toContain(`already closed as duplicate of ${target}`);
-  expect(dup.line).toContain(`Name ${target} as the ticket instead`);
-  expect(dup.line).not.toContain("Reopen it yourself");
+  const successor = testKataMeets("0.27.0");
+  if (successor) {
+    expect(dup.line).toContain(`already closed as duplicate of ${target}`);
+    expect(dup.line).toContain(`Name ${target} as the ticket instead`);
+    expect(dup.line).not.toContain("Reopen it yourself");
+  } else {
+    expect(dup.line).toContain("Reopen it yourself if the work continues");
+    expect(dup.line).not.toContain("Name ");
+  }
   const sup = await refused(["--superseded-by", target, "--message", "The replacement ticket covers it now."], "superseded");
-  expect(sup.line).toContain(`already closed as superseded by ${target}`);
+  if (successor) expect(sup.line).toContain(`already closed as superseded by ${target}`);
+  else expect(sup.line).toContain("Reopen it yourself if the work continues");
   const wont = await refused(["--wontfix", "--message", "Decided against it, since the change would break the public interface for no gain here."], "wontfix");
   expect(wont.line).toContain("Reopen it yourself if the work continues");
   expect(wont.line).not.toContain("Name ");

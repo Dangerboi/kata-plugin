@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { v2Fixture } from "./v2-fixture";
 import { LIMITS } from "../../plugins/oh-my-pi/core/limits";
 import { shortened } from "../support/kata-fixture";
+import { testKataMeets } from "../support/kata-version";
 
 // The Kata lines an omp todo result carries for the refs it created and for a ticket item Kata cannot track, and the refs the stop reminder gets.
 const { host, issue, kata, childRef } = v2Fixture();
@@ -98,9 +99,12 @@ test("a ticket item closed as a duplicate or superseded names the ticket that re
   await kata(["close", sup, "--superseded-by", target, "--message", "The replacement ticket covers it now.", "--json"]);
   await kata(["close", wont, "--wontfix", "--message", "Decided against it, since the change would break the public interface for no gain here.", "--json"]);
   const duplicate = textOf(await app.call({ op: "append", items: [`${dup}: late step`] }));
-  expect(duplicate).toContain(`${dup} is already closed as duplicate of ${target}; name ${target} as the ticket instead`);
+  const plain = (ref: string) => `${ref} is already closed, and the plugin never reopens a ticket`;
+  if (testKataMeets("0.27.0")) expect(duplicate).toContain(`${dup} is already closed as duplicate of ${target}; name ${target} as the ticket instead`);
+  else { expect(duplicate).toContain(plain(dup)); expect(duplicate).not.toContain("as the ticket instead"); }
   const superseded = textOf(await app.call({ op: "append", items: [`${sup}: late step`] }));
-  expect(superseded).toContain(`${sup} is already closed as superseded by ${target}; name ${target} as the ticket instead`);
+  if (testKataMeets("0.27.0")) expect(superseded).toContain(`${sup} is already closed as superseded by ${target}; name ${target} as the ticket instead`);
+  else { expect(superseded).toContain(plain(sup)); expect(superseded).not.toContain("as the ticket instead"); }
   const wontfix = textOf(await app.call({ op: "append", items: [`${wont}: late step`] }));
   expect(wontfix).toContain(`${wont} is already closed, and the plugin never reopens a ticket`);
   expect(wontfix).not.toContain("as the ticket instead");
