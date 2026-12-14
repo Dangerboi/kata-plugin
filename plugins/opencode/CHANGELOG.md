@@ -4,6 +4,16 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 ## [Unreleased]
 
+### Changed
+
+#### Install and update
+
+- **Breaking:** the plugin needs Kata 0.27.0 or later. An older Kata is refused as other hosts refuse one below their minimum: `/kata status` shows `kata 0.26.0 (below 0.27.0)` with `Upgrade Kata and retry.`, the TUI names it at launch, and plan tools fail until Kata is upgraded. After upgrading, rerun `kata agent-hook install opencode` with your original flags and restart OpenCode.
+
+#### Delegates
+
+- A delegate's system prompt is no longer filtered: Kata's OpenCode hook (0.27.0 or later) adds the contract and the lead's inbox to the lead only, so the plugin no longer removes them from a delegate, and no longer depends on which hook ran first.
+
 ## [2.9.0] - 2026-12-12
 
 ### Added

@@ -73,6 +73,15 @@ test("/kata status shows a Kata below the minimum, one that proves no release, a
 	expect(versions(undefined)).toBe("plugin 1.2.3 · kata unknown");
 });
 
+test("a host that needs a newer Kata names its own minimum in the status row, the startup notice and the fix", () => {
+	const versions = (kata: SessionView["versions"]["kata"]) => statusText(view({ versions: { plugin: "1.2.3", kata, minimum: "0.27.0" } })).split("\n").find(l => l.startsWith("versions"))!.slice(11);
+	expect(versions({ version: "0.26.0", meets: false, minimum: "0.27.0" })).toStartWith("plugin 1.2.3 · kata 0.26.0 (below 0.27.0)");
+	expect(startupText({ kind: "below", version: "0.26.0", minimum: "0.27.0" }, "X")).toStartWith("Kata 0.26.0 is below the minimum 0.27.0. Upgrade Kata");
+	expect(startupText({ kind: "unproven", version: "dev", minimum: "0.27.0" }, "X")).toContain("(minimum 0.27.0)");
+	expect(startupText({ kind: "notRun", detail: "spawn kata ENOENT", minimum: "0.27.0" }, "X")).toContain("Install Kata 0.27.0 or later");
+	expect(statusText(view({ scope: "down", outageKind: "notRun", versions: { plugin: "1.2.3", minimum: "0.27.0" } }))).toContain("Install Kata 0.27.0 or later");
+});
+
 test("/kata status shows an OpenCode below its minimum, and only that host", () => {
 	const row = (versions: SessionView["versions"]) => statusText(view({ versions })).split("\n").find(l => l.startsWith("versions"))!.slice(11);
 	expect(row({ plugin: "1.2.3", kata: { version: "0.24.0", meets: true }, host: "opencode 2.1.0", hostBelow: "2.2.7" })).toBe("plugin 1.2.3 · kata 0.24.0 · opencode 2.1.0 (below 2.2.7)");

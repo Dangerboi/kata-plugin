@@ -1,8 +1,8 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { attentionOnly, openCodeKata, withHome } from "./opencode-fixture";
+import { attentionOnly, openCodeKata, withHome, test } from "./opencode-fixture";
 import { openCodeTui, type FakeTui, type OpenCodeInstance, type OpenCodeTuiOptions } from "./opencode-host";
 import { LIMITS } from "../../plugins/opencode/core/limits";
 import { tuiPlugin } from "../../plugins/opencode/src/tui";
@@ -286,6 +286,16 @@ test("a Kata below the minimum is named once at launch", async () => {
 		expect(tui.alerts).toHaveLength(1);
 		expect(tui.alerts[0].message).toContain("Upgrade Kata");
 		expect(tui.alerts[0].message).toMatch(/ \/kata:status for more\.$/);
+	});
+});
+
+test("a Kata older than OpenCode's own minimum is refused at launch with that minimum named", async () => {
+	await withHome(true, async () => {
+		const host = await startHost({ executable: stub(`printf '%s\\n' '{"kata_api_version":1,"version":"0.26.0"}'`) });
+		const tui = tuiOn(host);
+		await tui.idle();
+		expect(tui.alerts).toHaveLength(1);
+		expect(tui.alerts[0].message).toContain("Kata 0.26.0 is below the minimum 0.27.0. Upgrade Kata");
 	});
 });
 

@@ -100,6 +100,8 @@ interface CoreOptions {
 	sessionInbox?(): boolean;
 	// The plugin's version, for the versions row of `/kata status`.
 	pluginVersion?: string;
+	// The oldest Kata this host works with, when newer than `MINIMUM_VERSION` (OpenCode: its hook keeps the contract and the lead's inbox off a delegate from Kata 0.27.0).
+	minimumKata?: string;
 }
 
 function resolved(given: CoreOptions) {
@@ -247,7 +249,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		const pair = closeEnv(platform.env, args, namespace, options.noTranscript ? undefined : transcriptOf(run.ctx));
 		return host.exec(file, args, pair ? { ...run, env: { ...pair, ...run.env } } : run);
 	};
-	const kata = createKata({ path, exec, executable: options.executable, teammate: () => state.sessionTeammate, ctx: () => currentCtx, session: () => currentId, debug, abandoned: options.abandoned });
+	const kata = createKata({ path, exec, executable: options.executable, teammate: () => state.sessionTeammate, ctx: () => currentCtx, session: () => currentId, debug, abandoned: options.abandoned, minimum: options.minimumKata });
 	// What the engine's helper modules ask of the delegates before they exist.
 	const late: Pick<Delegates, "assignment" | "agentOf" | "refs" | "roster" | "finding"> = {
 		assignment: ctx => delegates.assignment(ctx), agentOf: ctx => delegates.agentOf(ctx), refs: (purpose, ctx) => delegates.refs(purpose, ctx),

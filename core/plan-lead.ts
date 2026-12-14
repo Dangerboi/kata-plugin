@@ -76,6 +76,8 @@ interface PlanLeadInit<P> {
 	settings: HostSettings;
 	// The plugin's version (the generated `version.ts` of its core folder).
 	pluginVersion: string;
+	// The oldest Kata the host works with, when newer than the shared minimum.
+	minimumKata?: string;
 	wording: ToolWording;
 	exec: KataExec;
 	// The host's own parts of the core: where entries are appended, the transcript of a context, detached processes and the live inbox.
@@ -107,6 +109,7 @@ export function createPlanLead<P extends object = {}>(init: PlanLeadInit<P>): Pl
 	}, {
 		settings: init.settings,
 		pluginVersion: init.pluginVersion,
+		minimumKata: init.minimumKata,
 		autoStart: false,
 		closeParent: "shutdown",
 		abandoned: init.abandoned,

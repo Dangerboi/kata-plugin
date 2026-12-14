@@ -1,5 +1,6 @@
 import { readAgentHook } from "../core/agent-hook";
 import { createKata, isKataCode, NO_JOB } from "../core/kata-cli";
+import { OPENCODE_KATA_MINIMUM } from "./minimum";
 import { LIMITS } from "../core/limits";
 import { nodePlatform } from "../core/node-host";
 import { messageOf } from "../core/platform";
@@ -22,6 +23,7 @@ export function launchChecker(settings: HostSettings, debug: (error: unknown) =>
 		ctx: () => undefined,
 		session: () => undefined,
 		debug,
+		minimum: OPENCODE_KATA_MINIMUM,
 	});
 	const read = (directory: string) => (args: string[]) => kata.run(NO_JOB, args, directory, { timeout: LIMITS.agentHookMs });
 	const setting = executableSettingOf("opencode");
@@ -33,7 +35,7 @@ export function launchChecker(settings: HostSettings, debug: (error: unknown) =>
 			// A cold daemon takes longer than a hook read: this probe has the budget the startup notice gives it.
 			try { await kata.run(NO_JOB, ["list", "--limit", "1"], directory, { timeout: LIMITS.probeMs }); }
 			catch (error) {
-				const found = startupProblemOfError(error, kata.release());
+				const found = startupProblemOfError(error, kata.release(), kata.minimum);
 				if (found) return { problem: found.kind === "notRun" ? "run" : found.kind === "unreachable" ? "daemon" : "version", text: withoutPointer(found) };
 				// A folder with no Kata project is not a launch problem, and neither is any other failure of this probe.
 				if (!isKataCode(error, "project_not_initialized")) debug(error);

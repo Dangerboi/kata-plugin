@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect } from "bun:test";
+import { afterEach, beforeEach, expect, test as bunTest } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import path from "node:path";
 import { throwawayHome } from "../support/isolation";
@@ -7,6 +7,14 @@ import { assignmentOf, EVIDENCE, MESSAGE, realKata, unique } from "../support/ka
 import { quote } from "../../core/shell-lex";
 import { openCodeHost, type FakeSession, type OpenCodePlugin, type OpenCodeInstance } from "./opencode-host";
 import opencode from "../../plugins/opencode/src/kata";
+import { meetsMinimum } from "../../core/kata-cli";
+import { OPENCODE_KATA_MINIMUM } from "../../plugins/opencode/src/minimum";
+
+// The plugin refuses a Kata older than OPENCODE_KATA_MINIMUM, so a test that starts it runs only against a Kata that meets it (the compatibility job runs the oldest release the other hosts support).
+const kataVersion = (() => { try { return JSON.parse(new TextDecoder().decode(Bun.spawnSync([process.env.KATA_TEST_EXECUTABLE!, "version", "--json"]).stdout)).version as string; } catch { return ""; } })();
+export const kataServes = meetsMinimum(kataVersion, OPENCODE_KATA_MINIMUM) === true;
+const skipped = Object.assign((...args: Parameters<typeof bunTest.skip>) => bunTest.skip(...args), { skipIf: () => (...args: Parameters<typeof bunTest.skip>) => bunTest.skip(...args) });
+export const test = (kataServes ? bunTest : skipped) as typeof bunTest;
 
 export const PROJECT = "opencodetest";
 const AUTHOR = "opencode-builder";
@@ -56,8 +64,8 @@ export function openCodeKata(prefix: string) {
 		await Promise.all(hosts.splice(0).map(host => host.shutdown()));
 	});
 
-	async function startHost({ executable = wrapper.path, plugin = opencode, nativeContext, ignoreAbort, version, ...options }: { executable?: string; plugin?: OpenCodePlugin; version?: string | null; [option: string]: unknown } = {}) {
-		const host = await openCodeHost({ plugin, directory: cwd, ...(version !== undefined ? { version } : {}), ...(nativeContext ? { nativeContext: true as const } : {}), ...(ignoreAbort ? { ignoreAbort: true as const } : {}), options: { executable, author: AUTHOR, ...options } });
+	async function startHost({ executable = wrapper.path, plugin = opencode, ignoreAbort, version, ...options }: { executable?: string; plugin?: OpenCodePlugin; version?: string | null; [option: string]: unknown } = {}) {
+		const host = await openCodeHost({ plugin, directory: cwd, ...(version !== undefined ? { version } : {}), ...(ignoreAbort ? { ignoreAbort: true as const } : {}), options: { executable, author: AUTHOR, ...options } });
 		hosts.push(host);
 		return host;
 	}

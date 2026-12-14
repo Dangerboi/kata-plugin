@@ -1,6 +1,6 @@
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
 import { kataMcp } from "../support/mcp-fixture";
-import { openCodeKata, todos } from "./opencode-fixture";
+import { openCodeKata, todos, test } from "./opencode-fixture";
 
 // Kata's MCP tools seen by the OpenCode adapter, with a real `kata mcp serve` supplying the results. OpenCode runs no result observer, so a lead's
 // MCP calls only teach the ref guard, as its shell calls do.

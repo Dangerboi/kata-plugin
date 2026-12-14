@@ -84,7 +84,9 @@ export interface Kata {
 	pin(job: Job, ref: string, cwd: string): Promise<string>;
 	// What the compatibility check last learned of the Kata release: its version text (absent when Kata did not report one) and whether it
 	// meets `MINIMUM`; undefined before the first check ran.
-	release(): { version?: string; meets?: boolean } | undefined;
+	release(): { version?: string; meets?: boolean; minimum?: string } | undefined;
+	// The oldest release this client accepts: the host's `minimum`, else `MINIMUM_VERSION`.
+	minimum: string;
 	// Registers a project in the daemon (idempotent; no files in the repo).
 	createProject(job: Job, name: string, cwd: string): Promise<void>;
 	// Runs `fn` as one operation, with the job it passes on: an identical `kata show` through that job is read once until a
@@ -107,6 +109,8 @@ export function createKata(env: {
 	path: Pick<PathOps, "resolve">;
 	executable: string;
 	teammate(): string | undefined;
+	// The oldest Kata this host works with; default `MINIMUM_VERSION`. A host that needs a newer Kata names it here, and the refusal and `release()` carry it.
+	minimum?: string;
 	ctx(): any;
 	// The session the registered-project list was read for: a new one reads it again.
 	session(): string | undefined;
@@ -174,7 +178,8 @@ export function createKata(env: {
 	// Share one bounded check across concurrent reads. Failed checks retry so installing
 	// or upgrading Kata can recover without restarting the host; outages stay outages.
 	let compatible: Promise<void> | undefined;
-	let release: { version?: string; meets?: boolean } | undefined;
+	let release: { version?: string; meets?: boolean; minimum?: string } | undefined;
+	const minimum = env.minimum ?? MINIMUM_VERSION;
 	async function run(job: Job, args: string[], cwd: string, options?: { timeout?: number; workspace?: boolean; env?: Record<string, string>; input?: string }): Promise<string> {
 		await (compatible ??= (async () => {
 			let version: unknown, output = "";
@@ -184,9 +189,8 @@ export function createKata(env: {
 				const identity = JSON.parse(output);
 				if (identity?.kata_api_version === 1) version = identity.version;
 			} catch { /* Malformed JSON cannot prove a compatible release. */ }
-			const meets = typeof version === "string" ? meetsMinimum(version) : undefined;
-			release = { version: typeof version === "string" ? version : undefined, meets };
-			const minimum = MINIMUM_VERSION;
+			const meets = typeof version === "string" ? meetsMinimum(version, minimum) : undefined;
+			release = { version: typeof version === "string" ? version : undefined, meets, minimum };
 			if (meets === undefined) {
 				throw new KataError(`kata-plugin requires Kata >=${minimum}, but this Kata reports version ${JSON.stringify(version ?? "unknown")}, which does not prove its release. ${FIX_INSTALL}`, { exit: 1, code: "unsupported_version" });
 			}
@@ -222,6 +226,7 @@ export function createKata(env: {
 	return {
 		argv, run, show, projects, qualify,
 		release: () => release,
+		minimum,
 		operation,
 		fresh: job => ({ ...job, reads: undefined }),
 		projectNames: (job, cwd) => projects(job, cwd).then(list => new Set(list.map(p => p.name)), error => { env.debug(error); return new Set<string>(); }),

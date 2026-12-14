@@ -1,11 +1,11 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, spyOn } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { LIMITS } from "../../plugins/opencode/core/limits";
 import { nodePlatform } from "../../plugins/opencode/core/node-host";
 import { attachmentIdOf, EVIDENCE as evidence, eventually, finishes, later, MESSAGE as message, shortened, until, withBound } from "../support/kata-fixture";
-import { attentionOnly, openCodeKata, PROJECT, statusOf, todos, withHome, write } from "./opencode-fixture";
+import { attentionOnly, openCodeKata, PROJECT, statusOf, todos, withHome, write, test } from "./opencode-fixture";
 import { expectRules } from "../support/rules";
 import { PR_BLOCK } from "../support/open-pr";
 import { type OpenCodeInstance } from "./opencode-host";
@@ -746,6 +746,16 @@ for (const [version, below] of [["2.1.0", true], ["2.2.7", false], ["2.4.5", fal
 		expect(logged).toHaveLength(below ? 1 : 0);
 	});
 }
+
+test("/kata status reports a Kata below 0.27.0 against OpenCode's own minimum, and the plan tools refuse it", async () => {
+	const executable = path.join(mkdtempSync(path.join(tmpdir(), "oc-old-kata-")), "kata");
+	writeFileSync(executable, `#!/bin/sh\nprintf '%s\\n' '{"kata_api_version":1,"version":"0.26.0"}'\n`);
+	chmodSync(executable, 0o755);
+	const { host, id } = await startLead({ executable });
+	const [text] = await host.command("kata", id);
+	expect(text).toContain("kata 0.26.0 (below 0.27.0)");
+	expect(text).toContain("Next: Upgrade Kata and retry.");
+});
 
 test.skipIf(!attentionOnly)("/kata in OpenCode names the install that adds the contract where Kata's hook writes attention only", async () => {
 	const saved = process.env.KATA_INBOX_USER;

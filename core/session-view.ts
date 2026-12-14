@@ -76,7 +76,7 @@ export function createSessionView(e: SessionViewEngine) {
 		if (state.scope === "workspace" || state.scope === "unbound" || state.scope === "bound") return undefined;
 		const asked = await askKata(NO_JOB, cwd);
 		if (asked.kind !== "down" && asked.kind !== "other") return undefined;
-		const problem = startupProblemOfError(asked.error, kata.release());
+		const problem = startupProblemOfError(asked.error, kata.release(), kata.minimum);
 		if (!problem && asked.kind === "other") debug(asked.error);
 		return problem;
 	}
@@ -99,7 +99,7 @@ export function createSessionView(e: SessionViewEngine) {
 		} else if (opts.harness && (opts.context === false || opts.nativeInbox)) hook = await suppliedBy(ctx, opts.harness, opts.adapterLoaded);
 		const release = kata.release();
 		const outageKind = state.scope === "down" ? state.outageKind : undefined;
-		return { hook, problem: startupProblemOf({ kind: outageKind, detail: state.outage }, release), attention: opts.attention ? attention.enabled && !attention.hookOwnsRef ? "plugin" : attentionHook : undefined, attentionSplit: opts.attention && attention.enabled && attention.hookOwnsRef, hookHarness: opts.harness, versions: { plugin: e.pluginVersion, kata: release, host: opts.host, ...opts.hostBelow ? { hostBelow: opts.hostBelow } : {} },
+		return { hook, problem: startupProblemOf({ kind: outageKind, detail: state.outage }, release, kata.minimum), attention: opts.attention ? attention.enabled && !attention.hookOwnsRef ? "plugin" : attentionHook : undefined, attentionSplit: opts.attention && attention.enabled && attention.hookOwnsRef, hookHarness: opts.harness, versions: { plugin: e.pluginVersion, kata: release, minimum: kata.minimum, host: opts.host, ...opts.hostBelow ? { hostBelow: opts.hostBelow } : {} },
 			workspace: path.resolve(ctx.cwd), scope: state.scope, outage: state.outage, outageKind, project: parent ? projectOf(parent) : e.candidate(ctx.cwd).project ?? await e.workspaceProject(ctx.cwd),
 			actor: identity.who, actorError: identity.error, actorLocal: identity.who !== undefined && e.actorConfirmed(currentId()) !== identity.who, teammate: e.teammate(), inbox, refs: candidateRefs(), counts: read?.counts,
 			contract: opts.context === false ? "off" : contract ? new TextEncoder().encode(contract).length : "not-fetched",

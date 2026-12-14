@@ -1,10 +1,10 @@
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { subagentMessage, type FakeSession, type OpenCodeInstance } from "./opencode-host";
 import { assignmentOf } from "../support/kata-fixture";
-import { openCodeKata, todos } from "./opencode-fixture";
+import { openCodeKata, todos, test } from "./opencode-fixture";
 
 const { binary, cwd, kata, sh, qref, closeEvents, startHost, startLead, parentOf } = openCodeKata("opencode-shell");
 

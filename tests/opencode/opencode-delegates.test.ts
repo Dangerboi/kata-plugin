@@ -1,10 +1,10 @@
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { assignmentOf, EVIDENCE as evidence, eventually, finishes, MESSAGE as message, until } from "../support/kata-fixture";
 import { subagentMessage, userMessage, type FakeSession, type OpenCodeInstance } from "./opencode-host";
 import { kataMcp } from "../support/mcp-fixture";
-import { openCodeKata, statusOf, todos, write } from "./opencode-fixture";
+import { openCodeKata, statusOf, todos, write, test } from "./opencode-fixture";
 import opencode from "../../plugins/opencode/src/kata";
 
 // What a real `kata mcp serve` answers a create or a comment with, as an MCP tool of OpenCode returns it (`output` the structured content): one call each time.
@@ -415,19 +415,6 @@ async function running(host: OpenCodeInstance, leadID: string, prompt: string) {
 	host.addAssistantText(child.id, "Stopped before closing.");
 	return { child, system, ref: assignmentOf(system).ref };
 }
-
-test("a delegate's context drops Kata's own contract and lead inbox, keeps its assignment; the lead keeps both", async () => {
-	const { host, id } = await startLead({ nativeContext: true });
-	await write(host, id, todos(["Implement parser module", "pending"]));
-	const { child } = await spawn(host, id, { prompt: "Implement parser module", description: "Parser", background: true });
-	const system = (await host.context(child.id)).system.join("\n");
-	expect(system).not.toContain("KATA CONTRACT");
-	expect(system).not.toContain("LEAD INBOX");
-	expect(system).toContain("Your Kata issue");
-	const lead = (await host.context(id)).system.join("\n");
-	expect(lead).toContain("KATA CONTRACT");
-	expect(lead).toContain("LEAD INBOX");
-});
 
 test("a delegate's todowrite while another delegate exits hands the other's issue back once, under the lead's teammate", async () => {
 	const { host, id } = await startLead();
