@@ -24,11 +24,11 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 #### Delegates
 
-- A subagent rollback's claim re-time waits the larger of 18 s and `KATA_HTTP_TIMEOUT` + 3 s (Kata's own 15 s claim budget, or that value, plus 3 s for its ref resolve and the process), so Kata 0.27's own budget answers before the plugin ends the call; it waited 5 s before and could cut off a claim Kata would have completed on a slow hub.
+- A subagent rollback's claim re-time waits the larger of 18 s and `KATA_HTTP_TIMEOUT` + 3 s (Kata's own 15 s claim budget, or that value, plus 3 s for its ref resolve and the process), up from 5 s. The wait is bounded so a slow hub does not hold the lead's settle queue longer; Kata may still be answering when it ends, and a re-time cut off before Kata answers is retried by the next settle, which re-reads first.
 
 #### Plans
 
-- A hub that cannot be reached (`federation_offline`, exit 7 since Kata 0.27) no longer turns the plan session-local while the local daemon answers. The todo tool does not retry: the call that hit it says Kata's hub is unreachable and may not have gone through, so call it again once the hub answers. The omp/pi list mirror names the hub and keeps its own wording (the next change tries again). Kata 0.24-0.26 return it with exit 1, which stays a plain failure.
+- A hub that cannot be reached (`federation_offline`, exit 7 since Kata 0.27) no longer turns the plan session-local while the local daemon answers. The todo tool does not retry: the call that hit it says Kata's hub is unreachable and may not have gone through, so call it again once the hub answers. Kata 0.24-0.26 return it with exit 1, which stays a plain failure.
 - Kata 0.27's `kata close … --confirmed <claim>`, `--refuted <claim>` and `--file <source>:<path>`, and `kata notify … --follow-up <date>`, are read with their values, so the value is no longer taken for the issue the command names.
 
 ## [2.9.0] - 2026-12-12

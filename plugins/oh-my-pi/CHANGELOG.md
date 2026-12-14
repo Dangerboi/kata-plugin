@@ -9,7 +9,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 #### Delegates
 
 - A reply or verdict notice names its author as `actor/teammate` and, when Kata 0.27 reports that the reply was written as a different teammate, adds ` (as <teammate>)`, so the lead can tell which delegate or verifier replied. Without that report, the text is unchanged.
-- A subagent's Kata MCP claim, close and other issue writes, direct or in bash (`--teammate`), now carry its teammate on Kata 0.27.0 and later when omp lists the tool with a `teammate` property (the bash form follows the same listed schema as the direct tool, and is left as written when omp lists none); on an older Kata they run as written.
+- A subagent's Kata MCP claim, close and other issue writes, direct or in bash (`--teammate`), now carry its teammate on Kata 0.27.0 and later when omp lists the tool with a `teammate` property (when omp lists no tool of that name, the direct tool still carries it and the bash form is left as written); on an older Kata they run as written.
 
 #### Plans
 
@@ -19,13 +19,13 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Plans
 
-- A hub that cannot be reached (`federation_offline`, exit 7 since Kata 0.27) no longer turns the plan session-local while the local daemon answers. The todo tool does not retry: the call that hit it says Kata's hub is unreachable and may not have gone through, so call it again once the hub answers. The omp/pi list mirror names the hub and keeps its own wording (the next change tries again). Kata 0.24-0.26 return it with exit 1, which stays a plain failure.
+- A hub that cannot be reached (`federation_offline`, exit 7 since Kata 0.27) no longer turns the plan session-local while the local daemon answers. The todo tool does not retry: the call that hit it says Kata's hub is unreachable and may not have gone through, so call it again once the hub answers. The list mirror's line names the hub and says whether the next change tries again. Kata 0.24-0.26 return it with exit 1, which stays a plain failure.
 - Kata 0.27's `kata close … --confirmed <claim>`, `--refuted <claim>` and `--file <source>:<path>`, and `kata notify … --follow-up <date>`, are read with their values, so the value is no longer taken for the issue the command names.
 
 #### Delegates
 
 - A subagent's tool use, its retry of a failed assignment and its exit now land on its own record after the lead's `/new` or switch to another session. They take effect when the lead returns to that session in the same omp process: a failed assignment is retried by the subagent's next use after that. A subagent that ran a tool and later failed is no longer rolled back as one that did nothing.
-- A delegate rollback's claim re-time waits the larger of 18 s and `KATA_HTTP_TIMEOUT` + 3 s (Kata's own 15 s claim budget, or that value, plus 3 s for its ref resolve and the process), so Kata 0.27's own budget answers before the plugin ends the call; it waited 5 s before and could cut off a claim Kata would have completed on a slow hub.
+- A delegate rollback's claim re-time waits the larger of 18 s and `KATA_HTTP_TIMEOUT` + 3 s (Kata's own 15 s claim budget, or that value, plus 3 s for its ref resolve and the process), up from 5 s. The wait is bounded so a slow hub does not hold the lead's settle queue longer; Kata may still be answering when it ends, and a re-time cut off before Kata answers is retried by the next settle, which re-reads first.
 
 ## [6.0.0] - 2026-12-12
 
