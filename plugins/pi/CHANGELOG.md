@@ -19,7 +19,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 #### Delegates
 
-- A delegate rollback's claim re-time waits 1 s past Kata's own claim budget (16 s, or `KATA_HTTP_TIMEOUT` + 1 s when that is longer), so Kata 0.27's own budget answers before the plugin ends the call; it waited 5 s before and could cut off a claim Kata would have completed on a slow hub.
+- A delegate rollback's claim re-time waits the larger of 18 s and `KATA_HTTP_TIMEOUT` + 3 s (Kata's own 15 s claim budget, or that value, plus 3 s for its ref resolve and the process), so Kata 0.27's own budget answers before the plugin ends the call; it waited 5 s before and could cut off a claim Kata would have completed on a slow hub.
 
 #### Plans
 

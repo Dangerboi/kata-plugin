@@ -117,8 +117,8 @@ export const LIMITS = {
 	// Claude Code's mod: the todo cards it keeps in `$.state`, newest last.
 	cardsKept: 40,
 	retimeMs: 5000,
-	// Kata's own budget for `kata claim` is 15 s: the re-time's claim waits past it so Kata answers with an exit code before the plugin kills it.
-	claimMs: 16_000,
+	// Kata's own budget for `kata claim` is 15 s, and it resolves the ref (a daemon round trip) before that budget starts: 3 s more cover the resolve and the process, so Kata answers with an exit code before the plugin kills it.
+	claimMs: 18_000,
 	retimeMinS: 60,
 	retimeMaxS: 24 * 60 * 60,
 } as const;
@@ -136,5 +136,5 @@ export function goDurationMs(raw: string | undefined): number | undefined {
 
 export const kataWait = (limit: number, httpTimeout: string | undefined): number => Math.max(limit, Math.min(goDurationMs(httpTimeout) ?? 0, LIMITS.httpWaitCapMs));
 
-/** The wait for a `kata claim`: 1 s past Kata's own budget, which is `KATA_HTTP_TIMEOUT` when that is longer than its 15 s default (not capped at `httpWaitCapMs`); `claimMs` is the floor. */
-export const claimWait = (httpTimeout: string | undefined): number => Math.max(LIMITS.claimMs, (goDurationMs(httpTimeout) ?? 0) + 1000);
+/** The wait for a `kata claim`: Kata's budget is any `KATA_HTTP_TIMEOUT` that is set (else 15 s), and it resolves the ref before that budget starts, so the wait is the larger of `claimMs` (18 s) and that value + 3 s (not capped at `httpWaitCapMs`). */
+export const claimWait = (httpTimeout: string | undefined): number => Math.max(LIMITS.claimMs, (goDurationMs(httpTimeout) ?? 0) + 3000);

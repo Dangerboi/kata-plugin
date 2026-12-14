@@ -260,7 +260,7 @@ test("a rollback releases the delegate's keys before it re-times the lead's clai
   expect(waited.show).toBe(LIMITS.retimeMs);
 });
 
-test("a rollback's claim re-time waits 1 s past KATA_HTTP_TIMEOUT when that is longer than Kata's claim budget", async () => {
+test("a rollback's claim re-time waits 3 s past KATA_HTTP_TIMEOUT, whatever its length", async () => {
   const a = lead(); const { ref } = await leadClaim(a, "Build the sho widget");
   await a.delegates.apply(a.started("sho", "Build the sho widget"));
   let claim = 0, read = 0;
@@ -270,7 +270,7 @@ test("a rollback's claim re-time waits 1 s past KATA_HTTP_TIMEOUT when that is l
   };
   process.env.KATA_HTTP_TIMEOUT = "30s";
   try { await a.delegates.apply({ type: "exited", id: "sho", outcome: "ended" }); } finally { delete process.env.KATA_HTTP_TIMEOUT; }
-  expect(claim).toBe(31_000);
+  expect(claim).toBe(33_000);
   expect(read).toBe(LIMITS.httpWaitCapMs);
   expect((await show(ref)).issue.assignment_expires_on).toBeTruthy();
 });
@@ -439,6 +439,29 @@ test("a write between the rollback's read and its re-time makes the revision che
   expect(claims).toBe(1);
   const view = (await show(ref)).issue;
   expect(view.assignment_expires_on).toBeTruthy();
+  expect(a.core.session.owes()).toBe(false);
+});
+
+test("a rollback re-time whose claim is refused as already claimed throws, and the next settle finds the claim owned and timed and does nothing", async () => {
+  const a = lead(); const { ref } = await leadClaim(a, "Build the vex widget");
+  await a.delegates.apply(a.started("vex", "Build the vex widget"));
+  let claims = 0;
+  fault.refuse = async args => {
+    if (args[0] !== "claim" || !args.includes("--ttl")) return undefined;
+    claims++; fault.refuse = undefined;
+    await kata([...args, "--json"]);
+    return { code: 5, stdout: "", stderr: '{"error":{"kind":"conflict","code":"already_claimed","message":"issue is already claimed","exit_code":5}}\n' };
+  };
+  await a.delegates.apply({ type: "exited", id: "vex", outcome: "ended" });
+  expect(claims).toBe(1);
+  expect(a.core.session.owes()).toBe(true);
+  fault.holding = async args => { if (args[0] === "claim" && args.includes("--ttl")) claims++; };
+  await a.view();
+  fault.holding = undefined;
+  expect(claims).toBe(1);
+  const issue = (await show(ref)).issue;
+  expect(issue.owner).toBe("lead-actor");
+  expect(issue.assignment_expires_on).toBeTruthy();
   expect(a.core.session.owes()).toBe(false);
 });
 
