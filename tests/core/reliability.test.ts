@@ -140,7 +140,7 @@ for (const failure of ["marker", "claim"]) test(`automatic parent setup recovers
   const p = await init(a, ["Recovered"]);
   const state = await issueOf(p); expect(state.owner).toBe("actor-a"); expect(state.metadata["work.attention"]).toBe("ok");
 });
-// A hub that cannot be reached is not the local daemon being down: no local plan, and the failed call says the hub is unreachable and the write is retried.
+// A hub that cannot be reached is not the local daemon being down: no local plan, and the failed call says the hub is unreachable and to call again (the tool does not retry).
 test("an unreachable hub on a start keeps the plan out of local mode, says so, and the next call succeeds", async () => {
   let offline = false;
   const b = app({ before: (args: string[]) => { if (offline && args[0] === "claim") { offline = false; return federationOffline(); } } });
@@ -149,12 +149,39 @@ test("an unreachable hub on a start keeps the plan out of local mode, says so, a
   const first = await b.call({ op: "start", task: "Other" });
   expect(first.outage).toBe(true);
   expect(first.text).toContain("Kata's hub is unreachable");
-  expect(first.text).toContain("retries it");
+  expect(first.text).toContain("Call it again once the hub answers");
+  expect(first.text).not.toContain("retries");
+  expect(first.text).not.toContain("did not go through");
   expect(first.text).not.toContain("Session-local");
   expect(first.text).not.toContain("Kata is unreachable");
+  // The tool queued nothing: a different op leaves the task as it was.
+  const other = await b.call({ op: "view" });
+  expect(tasksOf(other).find(t => t.content === "Other")!.status).toBe("pending");
   const second = await b.call({ op: "start", task: "Other" });
   expect(second.failed).toBeUndefined();
   expect(tasksOf(second).find(t => t.content === "Other")!.status).toBe("in_progress");
+});
+test("an unreachable hub on a close says so and leaves the task open", async () => {
+  let offline = false;
+  const b = app({ before: (args: string[]) => { if (offline && args[0] === "close") { offline = false; return federationOffline(); } } });
+  await init(b, ["Hub", "Other"]);
+  offline = true;
+  const first = await b.call({ ...done, task: "Hub" });
+  expect(first.outage).toBe(true);
+  expect(first.text).toContain("Kata's hub is unreachable");
+  expect(first.text).toContain("Call it again once the hub answers");
+  expect(first.text).not.toContain("Session-local");
+  expect(tasksOf(await b.call({ op: "view" })).find(t => t.content === "Hub")!.status).not.toBe("completed");
+});
+test("federation_offline with exit 1 (Kata 0.24-0.26) is a plain failure, not a hub outage", async () => {
+  let offline = false;
+  const b = app({ before: (args: string[]) => { if (offline && args[0] === "claim") { offline = false; return { ...federationOffline(), code: 1 }; } } });
+  await init(b, ["Hub", "Other"]);
+  offline = true;
+  const first = await b.call({ op: "start", task: "Other" });
+  expect(first.failed).toBeDefined();
+  expect(first.outage).toBeUndefined();
+  expect(first.text).not.toContain("Call it again once the hub answers");
 });
 for (const status of ["pending", "in_progress", "completed", "blocked"]) test(`local append reuses a ${status} task without losing state`, async () => {
   const a = app({ cwd: outside, before: down }); await init(a, ["Anchor", "Repeated"]);

@@ -235,10 +235,10 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 			if (outage ? wasDown : memory().notices.has(key)) continue;
 			memory().notices.add(key);
 			debug(f.error);
-			const why = messageOf(f.error), again = !!f.again;
-			uiOf(ctx)?.notify?.(f.status ? mirrorStatusFailedLine(why, again)
-				: f.landed === "start" ? mirrorStartFailedLine(f.task!.content, why, again)
-				: mirrorLabelFailedLine(f.task!.content, why, again), "warning");
+			const why = messageOf(f.error), again = !!f.again, hub = isHubOutage(f.error);
+			uiOf(ctx)?.notify?.(f.status ? mirrorStatusFailedLine(why, again, hub)
+				: f.landed === "start" ? mirrorStartFailedLine(f.task!.content, why, again, hub)
+				: mirrorLabelFailedLine(f.task!.content, why, again, hub), "warning");
 		}
 		const failures = all.filter(f => !f.status && !f.landed);
 		const groups = new Map<string, MirrorFailure[]>();

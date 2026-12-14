@@ -29,8 +29,8 @@ export const outageOf = (error: unknown): boolean => isUnusable(error) || (error
 export const reasonOf = (error: unknown, max = 200): string => messageOf(error).replace(/\s+/g, " ").trim().slice(0, max);
 // Kata never started (missing executable) is a setup problem; an abandoned call and everything else unusable is Kata not answering.
 export const outageKindOf = (error: unknown): "notRun" | "unreachable" => { const found = kataErrorOf(error); return found?.info.notRun && !(found instanceof KataAbandoned) ? "notRun" : "unreachable"; };
-// A federated spoke whose hub cannot be reached while the local daemon answers (exit 7 on Kata 0.27): the write is tried again, and the plan stays where it is.
-export const isHubOutage = (error: unknown): boolean => kataErrorOf(error)?.code === "federation_offline";
+// A federated spoke whose hub cannot be reached while the local daemon answers: the plan stays where it is. Only Kata 0.27 exits 7 for it; 0.24-0.26 returned exit 1, which stays a plain failure.
+export const isHubOutage = (error: unknown): boolean => { const found = kataErrorOf(error); return found?.code === "federation_offline" && found.info.exit === 7; };
 
 const MINIMUM = [0, 24, 0];
 export const MINIMUM_VERSION = MINIMUM.join(".");

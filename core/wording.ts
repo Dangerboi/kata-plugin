@@ -538,8 +538,8 @@ export const ticketNotWritableLine = (content: string, why: string) => `"${conte
 export const listedTwiceLine = (content: string, list: string) => `"${content}" is listed more than once in ${list}. Give each task its own title.`;
 export const newItemDoneLine = (content: string, list: string) => `"${content}" is not in ${list} yet: add it as pending first, then close its issue with kata close before marking it done.`;
 
-// A federated spoke's hub that does not answer while the local daemon does.
-export const HUB_UNREACHABLE = "Kata's hub is unreachable, so the write did not go through; the plugin retries it on the next call.";
+// A federated spoke's hub that does not answer while the local daemon does: the todo tool does not retry, so it says to call again. The mirror's own lines name the hub and keep their retry wording.
+export const HUB_UNREACHABLE = "Kata's hub is unreachable, so the call may not have gone through. Call it again once the hub answers.";
 export const goLocalNotice = (outage: string | undefined, tool: string) => `Kata is unreachable${outage ? ` (${outage})` : ""}. ${tool} keeps a local plan and replays it into Kata when Kata returns.`;
 export const adoptedParentClose = (parent: string) => `This session adopted ${parent} as its plan parent.`;
 export const takeoverComment = (to: string, from: string, kind: string) => `Taken over by session ${to} from session ${from}, ${kind}.`;
@@ -592,10 +592,11 @@ export const derivedInboxLine = (address: string) => `Kata: this session's Kata 
 
 // What the native-list mirror tells the user when Kata refused or missed part of a change to the host's list.
 const retryClause = (again: boolean) => again ? "the next change tries again" : "nothing tries again";
-export const mirrorStatusFailedLine = (why: string, again: boolean) => `Kata did not write the ticket's todo.status (${why}). The status was not written, and ${retryClause(again)}.`;
-export const mirrorStartFailedLine = (content: string, why: string, again: boolean) => `Kata added "${content}" but did not start it (${why}). The item is added, and ${retryClause(again)}.`;
-export const mirrorLabelFailedLine = (content: string, why: string, again: boolean) => `Kata did not add the ${NEEDS_REVIEW} label to "${content}" (${why}). The flag comment is on the task, and ${retryClause(again)}.`;
-export const mirrorOutageLine = (why: string, list: string, hub = false) => `Kata did not take the latest change to the todo list${hub ? ": Kata's hub is unreachable" : ""} (${why}). The change stays in ${list}; the next change tries again.`;
+const hubClause = (hub: boolean) => hub ? ": Kata's hub is unreachable" : "";
+export const mirrorStatusFailedLine = (why: string, again: boolean, hub = false) => `Kata did not write the ticket's todo.status${hubClause(hub)} (${why}). The status was not written, and ${retryClause(again)}.`;
+export const mirrorStartFailedLine = (content: string, why: string, again: boolean, hub = false) => `Kata added "${content}" but did not start it${hubClause(hub)} (${why}). The item is added, and ${retryClause(again)}.`;
+export const mirrorLabelFailedLine = (content: string, why: string, again: boolean, hub = false) => `Kata did not add the ${NEEDS_REVIEW} label to "${content}"${hubClause(hub)} (${why}). The flag comment is on the task, and ${retryClause(again)}.`;
+export const mirrorOutageLine = (why: string, list: string, hub = false) => `Kata did not take the latest change to the todo list${hubClause(hub)} (${why}). The change stays in ${list}; the next change tries again.`;
 export const mirrorRefusedLine = (why: string, stays: string) => `Kata refused the latest change to the todo list (${why}). ${stays}`;
 // What stays after a refusal: `tasks` the items it concerned, `removed` how they were taken out of the list.
 export function mirrorStaysLine(list: string, tasks: { content: string; ref?: string }[], removed: "task" | "ticket" | undefined): string {

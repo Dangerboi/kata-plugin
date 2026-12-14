@@ -1424,6 +1424,23 @@ test("a ticket's last item saved as completed while Kata stops answering after i
   unreachable = false;
 });
 
+test("a ticket's last item saved as completed while Kata's hub cannot be reached after its done comment landed names the hub", async () => {
+  let unreachable = false;
+  const app = host({ before: (args: string[]) => unreachable && args.includes("todo.status") ? federationOffline() : undefined });
+  await app.event("session_start");
+  const a = await issue("Ticket A");
+  await app.call({ op: "init", items: [`v2test#${a}: write the script`] });
+  const phases = app.list();
+  phases[0].tasks[0].status = "completed";
+  unreachable = true;
+  await app.edit(phases);
+  const warnings = app.mirrorFailures().map(args => String(args[0]));
+  expect(warnings).toHaveLength(1);
+  expect(warnings[0]).toContain("Kata's hub is unreachable");
+  expect(warnings[0]).toContain("todo.status");
+  unreachable = false;
+});
+
 test("a ticket item started while Kata's hub cannot be reached says the hub is unreachable and the change stays in the list", async () => {
   let offline = false;
   const app = host({ before: (args: string[]) => offline && args[0] === "claim" ? federationOffline() : undefined });
