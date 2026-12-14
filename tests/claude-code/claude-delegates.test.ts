@@ -1219,8 +1219,7 @@ test("under auto mode a subagent's Kata MCP create is refused with the exact cal
 	const { teammate } = assignmentOf(tagged(spawned.prompt));
 	const create = { title: "Auto found", idempotency_key: `mcp-auto-${Date.now()}` };
 	const refused = await h.agentCall("agent-mcp-auto", "mcp__kata__kata_create", create, () => { throw new Error("the engine ran a changed call"); });
-	expect(refused.deny).toContain("create, comment and notify");
-	expect(refused.deny).not.toContain("close");
+	expect(refused.deny).toContain("create, comment, notify and, on Kata 0.27.0 and later, claim, close");
 	const exact = JSON.parse(refused.deny.split("exactly like this: ")[1]);
 	expect(exact).toEqual({ ...create, teammate });
 	const repeat = await h.agentCall("agent-mcp-auto", "mcp__kata__kata_create", exact);

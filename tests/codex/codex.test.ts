@@ -893,6 +893,24 @@ test("a delegate's Kata MCP close, claim and other writes go under its teammate 
   } finally { f.close(); }
 });
 
+test("a server that refuses a teammate on close is left alone for the extended writes across hook processes, and keeps it on create", { timeout: 40000 }, () => {
+  const f = planFixture("mcp-noextended-lead");
+  try {
+    writeFileSync(path.join(f.root, "version"), "0.27.0\n");
+    f.spawn("call-a", "demo_ab12");
+    f.start("child-a", "/root/demo_ab12");
+    const close = { ref: "demo#ab12", reason: "done", message: "x" };
+    expect(JSON.parse(f.run(mcpCall("mcp__old__kata_close", close, { agent_id: "child-a" })).stdout).hookSpecificOutput.updatedInput.teammate).toBe(f.teammate("ab12"));
+    const refusal = { content: [{ type: "text", text: 'validating "arguments": unexpected additional properties ["teammate"]' }], isError: true };
+    expect(f.run(E.bashPost({ tool_name: "mcp__old__kata_close", tool_input: close, tool_response: refusal })).status).toBe(0);
+    expect(f.state().mcp.noExtended).toEqual(["mcp__old__"]);
+    expect(f.run(mcpCall("mcp__old__kata_close", close, { agent_id: "child-a" })).stdout).toBe("");
+    expect(f.run(mcpCall("mcp__old__kata_claim", { ref: "demo#ab12" }, { agent_id: "child-a" })).stdout).toBe("");
+    expect(JSON.parse(f.run(mcpCall("mcp__old__kata_create", { title: "New", idempotency_key: "k-4" }, { agent_id: "child-a" })).stdout).hookSpecificOutput.updatedInput.teammate).toBe(f.teammate("ab12"));
+    expect(JSON.parse(f.run(mcpCall("mcp__kata__kata_close", close, { agent_id: "child-a" })).stdout).hookSpecificOutput.updatedInput.teammate).toBe(f.teammate("ab12"));
+  } finally { f.close(); }
+});
+
 test("a server whose kata_create answers with another shape is not taught as Kata's, across hook processes", { timeout: 30000 }, () => {
   const f = planFixture("mcp-foreign-lead");
   try {

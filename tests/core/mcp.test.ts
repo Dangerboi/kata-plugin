@@ -150,6 +150,25 @@ test("a refusal of a teammate on an issue write teaches nothing, so Kata's own c
 	expect(route("ana").known.foreign.size).toBe(0);
 });
 
+test("a server that refuses a teammate on an extended write is left alone for those writes only, and only that server", () => {
+	const mcp = route("ana", "0.27.0");
+	const carries = (tool: string, input: Record<string, unknown>) => { const routed = mcp.route({}, tool, input, { delegate: "agent" }); return !!routed && "input" in routed; };
+	const close = { ref: "8nch", reason: "done", message: "m", evidence: [] };
+	expect(carries("mcp__old__kata_close", close)).toBe(true);
+	// A call that succeeded or failed for another reason teaches nothing.
+	mcp.learn("mcp__old__kata_close", { isError: true, content: [{ type: "text", text: "database is locked" }] });
+	mcp.learn("mcp__old__kata_claim", { structuredContent: claimed });
+	expect(carries("mcp__old__kata_close", close)).toBe(true);
+	mcp.learn("mcp__old__kata_close", { isError: true, content: [{ type: "text", text: 'validating "arguments": unexpected additional properties ["teammate"]' }] });
+	expect(carries("mcp__old__kata_close", close)).toBe(false);
+	expect(carries("mcp__old__kata_claim", { ref: "8nch" })).toBe(false);
+	expect(carries("mcp__old__kata_create", created)).toBe(true);
+	expect(carries("mcp__old__kata_comment", commented)).toBe(true);
+	expect(carries("mcp__old__kata_notify", notified)).toBe(true);
+	expect(mcp.known.foreign.size).toBe(0);
+	expect(carries("mcp__kata__kata_close", close)).toBe(true);
+});
+
 test("the route's version is the probe's, else the one a host put back", () => {
 	const delegates = { agent: () => undefined, assignment: () => undefined, teammateOf: () => "ana" } as any;
 	const remembered = createMcpRoute(delegates);

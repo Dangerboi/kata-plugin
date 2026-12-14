@@ -8,7 +8,7 @@
 
 #### Delegates
 
-- A subagent's Kata MCP claim, close and other issue writes now go under its teammate on Kata 0.27.0 and later; the hook keeps the Kata version it saw in the session state, and on an older or unknown Kata they run as written. A subagent's calls of these tools are also refused while Bun is missing, like create and comment.
+- A subagent's Kata MCP claim, close and other issue writes now go under its teammate on Kata 0.27.0 and later; the hook keeps the Kata version it saw in the session state, and on an older or unknown Kata they run as written; a server that refuses the field on them (a `kata mcp` older than the CLI) is left alone for those writes, and keeps it on create, comment and notify, in the session state. A subagent's calls of these tools are also refused while Bun is missing, like create and comment.
 
 ### Fixed
 
