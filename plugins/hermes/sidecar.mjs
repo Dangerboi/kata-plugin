@@ -94,7 +94,7 @@ var LIMITS = {
   appliedListsKept: 16,
   cardsKept: 40,
   retimeMs: 5000,
-  claimMs: 16000,
+  claimMs: 18000,
   retimeMinS: 60,
   retimeMaxS: 24 * 60 * 60
 };
@@ -109,7 +109,7 @@ function goDurationMs(raw) {
   return total > 0 ? total : undefined;
 }
 var kataWait = (limit, httpTimeout) => Math.max(limit, Math.min(goDurationMs(httpTimeout) ?? 0, LIMITS.httpWaitCapMs));
-var claimWait = (httpTimeout) => Math.max(LIMITS.claimMs, (goDurationMs(httpTimeout) ?? 0) + 1000);
+var claimWait = (httpTimeout) => Math.max(LIMITS.claimMs, (goDurationMs(httpTimeout) ?? 0) + 3000);
 
 // core/file-session.ts
 import { mkdir, readdir, readFile as readFile2, rename, rm, stat as stat2, writeFile } from "node:fs/promises";
@@ -933,7 +933,7 @@ var closeTicketFirstLine = (content, ticket) => `"${content}" is the last open i
 var ticketNotWritableLine = (content, why) => `"${content}": ${why}. Leave the item open or drop it from your list, or ask the user to free the ticket; do not work around it.`;
 var listedTwiceLine = (content, list) => `"${content}" is listed more than once in ${list}. Give each task its own title.`;
 var newItemDoneLine = (content, list) => `"${content}" is not in ${list} yet: add it as pending first, then close its issue with kata close before marking it done.`;
-var HUB_UNREACHABLE = "Kata's hub is unreachable, so the write did not go through; the plugin retries it on the next call.";
+var HUB_UNREACHABLE = "Kata's hub is unreachable, so the call may not have gone through. Call it again once the hub answers.";
 var goLocalNotice = (outage, tool) => `Kata is unreachable${outage ? ` (${outage})` : ""}. ${tool} keeps a local plan and replays it into Kata when Kata returns.`;
 var adoptedParentClose = (parent) => `This session adopted ${parent} as its plan parent.`;
 var takeoverComment = (to, from, kind) => `Taken over by session ${to} from session ${from}, ${kind}.`;
@@ -978,10 +978,11 @@ var contractSourceMissingNotice = (source) => `Kata contract source \`${source}\
 var personalInboxNotice = (user) => `KATA_INBOX_USER=${user} is a personal inbox, so this session reads none. Use ${user}/<name> for a session inbox.`;
 var derivedInboxLine = (address) => `Kata: this session's Kata inbox is ${address}; a request sent there (\`kata notify <ref> --to ${address}\`) reaches it.`;
 var retryClause = (again) => again ? "the next change tries again" : "nothing tries again";
-var mirrorStatusFailedLine = (why, again) => `Kata did not write the ticket's todo.status (${why}). The status was not written, and ${retryClause(again)}.`;
-var mirrorStartFailedLine = (content, why, again) => `Kata added "${content}" but did not start it (${why}). The item is added, and ${retryClause(again)}.`;
-var mirrorLabelFailedLine = (content, why, again) => `Kata did not add the ${NEEDS_REVIEW} label to "${content}" (${why}). The flag comment is on the task, and ${retryClause(again)}.`;
-var mirrorOutageLine = (why, list, hub = false) => `Kata did not take the latest change to the todo list${hub ? ": Kata's hub is unreachable" : ""} (${why}). The change stays in ${list}; the next change tries again.`;
+var hubClause = (hub) => hub ? ": Kata's hub is unreachable" : "";
+var mirrorStatusFailedLine = (why, again, hub = false) => `Kata did not write the ticket's todo.status${hubClause(hub)} (${why}). The status was not written, and ${retryClause(again)}.`;
+var mirrorStartFailedLine = (content, why, again, hub = false) => `Kata added "${content}" but did not start it${hubClause(hub)} (${why}). The item is added, and ${retryClause(again)}.`;
+var mirrorLabelFailedLine = (content, why, again, hub = false) => `Kata did not add the ${NEEDS_REVIEW} label to "${content}"${hubClause(hub)} (${why}). The flag comment is on the task, and ${retryClause(again)}.`;
+var mirrorOutageLine = (why, list, hub = false) => `Kata did not take the latest change to the todo list${hubClause(hub)} (${why}). The change stays in ${list}; the next change tries again.`;
 var mirrorRefusedLine = (why, stays) => `Kata refused the latest change to the todo list (${why}). ${stays}`;
 function mirrorStaysLine(list, tasks, removed) {
   if (!tasks.length)
@@ -1180,7 +1181,10 @@ var outageKindOf = (error) => {
   const found = kataErrorOf(error);
   return found?.info.notRun && !(found instanceof KataAbandoned) ? "notRun" : "unreachable";
 };
-var isHubOutage = (error) => kataErrorOf(error)?.code === "federation_offline";
+var isHubOutage = (error) => {
+  const found = kataErrorOf(error);
+  return found?.code === "federation_offline" && found.info.exit === 7;
+};
 var MINIMUM = [0, 24, 0];
 var MINIMUM_VERSION = MINIMUM.join(".");
 var FIX_UPGRADE = "Upgrade Kata and retry.";
@@ -1442,6 +1446,7 @@ var FITS = {
   assign: ["ref", "owner"],
   unassign: ["ref"]
 };
+var schemaDeclaresTeammate = (schema) => isRecord(schema) && isRecord(schema.properties) && ("teammate" in schema.properties);
 function mcpCarriesTeammate(tool, input, evidence = {}) {
   const verb = mcpVerb(tool);
   const fits = verb && FITS[verb];
@@ -1457,8 +1462,8 @@ function mcpCarriesTeammate(tool, input, evidence = {}) {
   const { schema } = evidence;
   if (schema === undefined)
     return true;
-  const requires = isRecord(schema) && Array.isArray(schema.required) ? schema.required : [], properties = isRecord(schema) && isRecord(schema.properties) ? schema.properties : {};
-  return "teammate" in properties && required.every((field) => requires.includes(field));
+  const requires = isRecord(schema) && Array.isArray(schema.required) ? schema.required : [];
+  return schemaDeclaresTeammate(schema) && required.every((field) => requires.includes(field));
 }
 var CHILD_UNBOUND = "Kata child binding is unavailable; retry after parent startup.";
 function createMcpRoute(delegates, options = {}) {
@@ -8146,8 +8151,8 @@ function createNativeMirror(e) {
         continue;
       memory().notices.add(key);
       debug(f.error);
-      const why = messageOf(f.error), again = !!f.again;
-      uiOf(ctx)?.notify?.(f.status ? mirrorStatusFailedLine(why, again) : f.landed === "start" ? mirrorStartFailedLine(f.task.content, why, again) : mirrorLabelFailedLine(f.task.content, why, again), "warning");
+      const why = messageOf(f.error), again = !!f.again, hub = isHubOutage(f.error);
+      uiOf(ctx)?.notify?.(f.status ? mirrorStatusFailedLine(why, again, hub) : f.landed === "start" ? mirrorStartFailedLine(f.task.content, why, again, hub) : mirrorLabelFailedLine(f.task.content, why, again, hub), "warning");
     }
     const failures = all.filter((f) => !f.status && !f.landed);
     const groups = new Map;
@@ -9566,11 +9571,13 @@ function kataShell({ basename, executable, vars }) {
     }
     return found;
   }
-  function mcpDelegate(command, teammate, version) {
+  function mcpDelegate(command, teammate, version, schema) {
     const edits = [];
     for (const { words, context } of provenSegments(command)) {
       const word = words[context.index], verb = builtinVerb(words, context.index);
       if (!mcpTakesTeammate(verb, version))
+        continue;
+      if (verb && SINCE_VERBS.includes(verb) && !schemaDeclaresTeammate(schema?.(word.value)))
         continue;
       const pin = teammateEdits(command, shellOptions(words.slice(context.index + 1)), teammate);
       edits.push(...pin.edits);
@@ -9742,7 +9749,7 @@ function createShellRoute(deps) {
     const cwd = options.cwd ?? (view?.dir ? platform.path.resolve(base, expandHome(platform, view.dir)) : base);
     const where = binding ? await delegateWhere(platform, shell, command, cwd, binding.workspace) : undefined;
     const pinned = await pinnedEnv(deps, command, binding?.workspace ?? cwd, binding?.parent, !!options.onlyWhenMoved);
-    return shell.mcpDelegate(shell.delegate(command, teammate, binding, transcript, { ...pinned, ...extra }, where), teammate, deps.kataVersion());
+    return shell.mcpDelegate(shell.delegate(command, teammate, binding, transcript, { ...pinned, ...extra }, where), teammate, deps.kataVersion(), options.schema);
   };
 }
 

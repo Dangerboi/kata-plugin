@@ -13,7 +13,7 @@ const MCP_VERBS = ["claim", "close", "create", "show", "search", "list", "next",
 	"edit", "edit_comment", "move", "set_deadline", "set_label", "set_metadata", "set_schedule", "delete", "reopen", "restore", "assign", "unassign"] as const;
 export type McpVerb = (typeof MCP_VERBS)[number];
 const TEAMMATE_SINCE = "0.27.0";
-const SINCE_VERBS: readonly McpVerb[] = MCP_VERBS.filter(verb => !["create", "comment", "notify", "show", "search", "list", "next"].includes(verb));
+export const SINCE_VERBS: readonly McpVerb[] = MCP_VERBS.filter(verb => !["create", "comment", "notify", "show", "search", "list", "next"].includes(verb));
 export const releaseTakesTeammate = (version: string | undefined): boolean => version !== undefined && meetsMinimum(version, TEAMMATE_SINCE) === true;
 
 // Whether a delegate's call of `verb` gets a teammate on a Kata of `version` (an issue write that takes one there).
@@ -69,6 +69,9 @@ const FITS: Partial<Record<McpVerb, string[]>> = {
 	assign: ["ref", "owner"], unassign: ["ref"],
 };
 
+// Whether a tool's listed input schema declares `teammate`: the host's own proof that its Kata takes the field.
+export const schemaDeclaresTeammate = (schema: unknown): boolean => isRecord(schema) && isRecord(schema.properties) && "teammate" in schema.properties;
+
 // The call has no result yet, so the name's ending and the input's fit stand in for the result shape. `since`: the Kata release takes `teammate` on the writes besides create, comment and notify.
 function mcpCarriesTeammate(tool: string, input: unknown, evidence: McpEvidence = {}): boolean {
 	const verb = mcpVerb(tool);
@@ -82,8 +85,8 @@ function mcpCarriesTeammate(tool: string, input: unknown, evidence: McpEvidence 
 	if (evidence.servers?.foreign.size && evidence.servers.foreign.has(mcpPrefix(tool)!)) return false;
 	const { schema } = evidence;
 	if (schema === undefined) return true;
-	const requires = isRecord(schema) && Array.isArray(schema.required) ? schema.required : [], properties = isRecord(schema) && isRecord(schema.properties) ? schema.properties : {};
-	return "teammate" in properties && required.every(field => requires.includes(field));
+	const requires = isRecord(schema) && Array.isArray(schema.required) ? schema.required : [];
+	return schemaDeclaresTeammate(schema) && required.every(field => requires.includes(field));
 }
 
 // Where a Kata MCP call comes from, as a host knows it. `delegate`: the agent's id (null: a delegate whose binding the host has not got yet, which no call may be
