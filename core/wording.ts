@@ -1,4 +1,4 @@
-import { EVIDENCE, heldMessage, itemTicket, NEEDS_REVIEW, PROOF_MIN, WONTFIX_MIN, type Change, type Plan, type Task } from "./model";
+import { EVIDENCE, heldMessage, itemTicket, NEEDS_REVIEW, PROOF_MIN, WONTFIX_MIN, type Change, type Plan, type Successor, type Task } from "./model";
 import { LEAVE_OPEN } from "./delegate-text";
 import { type Status } from "./status";
 import { LIMITS } from "./limits";
@@ -220,7 +220,7 @@ export type TodoNotice =
 	| { kind: "failed"; ref: string; content: string; ticket: boolean; reason: string }
 	| { kind: "auto-parent"; ref: string; closed: boolean }
 	// A ticket item the mirror left out of Kata: `why` it was not tracked.
-	| { kind: "unresolved"; ref: string; content: string; why: "missing" | "closed" | "held" }
+	| { kind: "unresolved"; ref: string; content: string; why: "missing" | "closed" | "held"; successor?: Successor }
 	// A parent the plugin did not make. `claim`: whether the host's agent is told to claim it (`feedsClaims`).
 	| { kind: "parent-unowned"; ref: string; claim: boolean }
 	| { kind: "parent-open"; ref: string }
@@ -310,7 +310,7 @@ export function todoNoticeLine(n: TodoNotice, advice: ToolAdvice = TODO_ADVICE):
 	switch (n.kind) {
 		case "auto-parent": return n.closed ? `Kata: the plan has no open task left. Parent ${n.ref} is automatic and the plugin has closed it.` : `Kata: the plan has no open task left. Parent ${n.ref} is automatic: the plugin closes it itself once delegated work settles, so ignore Kata's parent_ready hint to close it.`;
 		case "lead": return n.line;
-		case "unresolved": return `Kata: item "${n.content.replace(/\s+/g, " ").trim()}" is not tracked: ${n.why === "missing" ? `${n.ref} was not found (kata show)` : n.why === "closed" ? `${n.ref} is already closed, and the plugin never reopens a ticket` : `${n.ref} is held by another actor, teammate or session`}. ${advice.unresolved}`;
+		case "unresolved": return `Kata: item "${n.content.replace(/\s+/g, " ").trim()}" is not tracked: ${n.why === "missing" ? `${n.ref} was not found (kata show)` : n.why === "closed" ? (n.successor ? `${n.ref} is already closed as ${closedAs(n.successor)}; name ${n.successor.ref} as the ticket instead` : `${n.ref} is already closed, and the plugin never reopens a ticket`) : `${n.ref} is held by another actor, teammate or session`}. ${advice.unresolved}`;
 		case "finding": return `Kata: ${n.name} ${n.outcome === "failed" ? "failed" : n.outcome === "aborted" ? "was aborted on" : "finished"} ${n.ref}; its finding is ${n.handle}`;
 		case "delegate-failed": return `Kata: ${n.name} failed before it ran a tool or answered, and left no comment: ${escapeMarkup(n.reason)}`;
 		case "untracked": {
@@ -487,7 +487,10 @@ export const parentDeletedLine = (parent: string) => `Kata parent ${parent} was 
 export const changedBeforeRestartLine = (ref: string) => `Kata task ${ref} changed before restart.`;
 export const EMPTY_DOCBANK = "A docbank: evidence names a Docbank file as docbank:<node-id|/absolute/path>; this one is empty, so nothing changed.";
 export const docbankRaceLine = (issue: string | number) => `Kata issue ${issue} changed while its Docbank files were linked; nothing was closed.`;
-export const ticketClosedLine = (ticket: string, content: string) => `Kata ticket ${ticket} ("${content}") is already closed; the plugin never reopens a ticket. Reopen it yourself if the work continues.`;
+export const closedAs = (successor: Successor) => `${successor.reason === "duplicate" ? "duplicate of" : "superseded by"} ${successor.ref}`;
+export const ticketClosedLine = (ticket: string, content: string, successor?: Successor) => successor
+	? `Kata ticket ${ticket} ("${content}") is already closed as ${closedAs(successor)}; the plugin never reopens a ticket. Name ${successor.ref} as the ticket instead.`
+	: `Kata ticket ${ticket} ("${content}") is already closed; the plugin never reopens a ticket. Reopen it yourself if the work continues.`;
 export const itemNotCreatedLine = (content: string, why: string) => `Todo item "${content}" ${why} Nothing was created.`;
 export const unresolvableRefLine = (ref: string, why: string) => `names ${ref}, which Kata cannot resolve: ${why}.`;
 export const ticketBlockedByChildrenLine = (ticket: string, open: number) => `Every todo item for ${ticket} is done, but ${open} open ${open > 1 ? "children block" : "child blocks"} closing it, so it stays open.`;

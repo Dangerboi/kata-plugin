@@ -1238,6 +1238,29 @@ test("an item added later that names a ticket this session's delegate closed joi
   expect(named.map((task: any) => task.status)).toEqual(["completed"]);
 });
 
+test("a start on a ticket closed as a duplicate or superseded names the replacement; a wontfix close keeps the reopen advice", async () => {
+  const target = `v2test#${await issue("Replacement")}`;
+  const refused = async (close: string[], reason: string) => {
+    const app = await begin();
+    const a = await issue(`Ticket ${reason}`);
+    await app.call({ op: "init", items: [`v2test#${a}: first step`, `v2test#${a}: second step`] });
+    await kata(["close", `v2test#${a}`, ...close, "--json"]);
+    await app.call({ op: "start", task: `v2test#${a}: second step` });
+    const line = app.notices.map(args => String(args[0])).find(text => /already closed/i.test(text));
+    expect(line, reason).toBeDefined();
+    return { line: line!, ref: `v2test#${a}` };
+  };
+  const dup = await refused(["--duplicate-of", target, "--message", "Same work as the replacement ticket."], "duplicate");
+  expect(dup.line).toContain(`already closed as duplicate of ${target}`);
+  expect(dup.line).toContain(`Name ${target} as the ticket instead`);
+  expect(dup.line).not.toContain("Reopen it yourself");
+  const sup = await refused(["--superseded-by", target, "--message", "The replacement ticket covers it now."], "superseded");
+  expect(sup.line).toContain(`already closed as superseded by ${target}`);
+  const wont = await refused(["--wontfix", "--message", "Decided against it, since the change would break the public interface for no gain here."], "wontfix");
+  expect(wont.line).toContain("Reopen it yourself if the work continues");
+  expect(wont.line).not.toContain("Name ");
+});
+
 test("an item naming a ticket someone else closed after this session's delegate failed its assignment is refused as closed", async () => {
   const app = host({ before: (args: string[]) => touches(args, OMP_KEYS.subagent) ? { code: 1, stdout: "", stderr: "delegation service permission denied" } : undefined });
   await app.event("session_start");

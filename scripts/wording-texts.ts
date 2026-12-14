@@ -97,6 +97,7 @@ export function notices(host: Host): string[] {
 		line({ kind: "delayed", ...named }),
 		line({ kind: "failed", ...named, ticket: false, reason: "Kata refused the close" }),
 		line({ kind: "unresolved", ...ticket, why: "missing" }),
+		line({ kind: "unresolved", ...ticket, why: "closed", successor: { ref: PARENT, reason: "duplicate" } }),
 		line({ kind: "parent-unowned", ref: PARENT, claim: toolWording(host).feedsClaims }),
 		line({ kind: "parent-open", ref: PARENT }),
 		line({ kind: "delegate-failed", name: DELEGATES[2], reason: "the model refused the task" }),

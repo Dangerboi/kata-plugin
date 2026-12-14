@@ -89,6 +89,24 @@ test("a ticket item that is closed, or held by another actor, says so in the sam
   await app.event("session_shutdown");
 });
 
+test("a ticket item closed as a duplicate or superseded names the ticket that replaced it; any other close keeps the plain line", async () => {
+  const app = host(); await app.event("session_start"); await app.contractReady;
+  await app.init(["Plan one"]);
+  const target = `v2test#${await issue("Replacement")}`;
+  const dup = `v2test#${await issue("Duplicate ticket")}`, sup = `v2test#${await issue("Superseded ticket")}`, wont = `v2test#${await issue("Wontfix ticket")}`;
+  await kata(["close", dup, "--duplicate-of", target, "--message", "Same work as the replacement ticket.", "--json"]);
+  await kata(["close", sup, "--superseded-by", target, "--message", "The replacement ticket covers it now.", "--json"]);
+  await kata(["close", wont, "--wontfix", "--message", "Decided against it, since the change would break the public interface for no gain here.", "--json"]);
+  const duplicate = textOf(await app.call({ op: "append", items: [`${dup}: late step`] }));
+  expect(duplicate).toContain(`${dup} is already closed as duplicate of ${target}; name ${target} as the ticket instead`);
+  const superseded = textOf(await app.call({ op: "append", items: [`${sup}: late step`] }));
+  expect(superseded).toContain(`${sup} is already closed as superseded by ${target}; name ${target} as the ticket instead`);
+  const wontfix = textOf(await app.call({ op: "append", items: [`${wont}: late step`] }));
+  expect(wontfix).toContain(`${wont} is already closed, and the plugin never reopens a ticket`);
+  expect(wontfix).not.toContain("as the ticket instead");
+  await app.event("session_shutdown");
+});
+
 test("a result whose list adds a task before its pass answered says the refs are not assigned yet; one that adds none says nothing", quick(async () => {
   const app = host(); await app.event("session_start"); await app.contractReady;
   await app.init(["Plan one", "Plan two"]);
