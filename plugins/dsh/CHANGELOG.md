@@ -4,13 +4,11 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 
 ## [Unreleased]
 
-### Changed
+### Fixed
 
 #### Delegates
 
 - A subagent rollback's claim re-time waits 16 s, or `KATA_HTTP_TIMEOUT` when that is longer, so Kata 0.27's own 15 s claim budget answers before the plugin ends the call; it waited 5 s before and could cut off a claim Kata would have completed on a slow hub.
-
-### Fixed
 
 #### Plans
 

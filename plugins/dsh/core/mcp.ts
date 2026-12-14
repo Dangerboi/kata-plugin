@@ -2,16 +2,27 @@
 import { isRecord } from "./status";
 import type { Delegates } from "./delegates";
 import { projectOf, QUALIFIED_REF_ONLY } from "./refs";
+import { meetsMinimum } from "./kata-cli";
 
 // Kata's MCP tools as a host reports them: the tool name ends in `kata_<verb>` whatever the server is called (Claude Code and pi
 // `mcp__<server>__kata_<verb>`, OpenCode `<server>_kata_<verb>`, omp `mcp__kata_<verb>`), and the result has the shape Kata gives
 // that verb. The name alone is not enough: a tool of another server may end the same way, and only its result tells.
 
-const MCP_VERBS = ["claim", "close", "create", "show", "search", "list", "next", "comment", "notify"] as const;
+// Kata takes `teammate` on create, comment and notify; from 0.27.0 (`TEAMMATE_SINCE`) on every other issue write too.
+const MCP_VERBS = ["claim", "close", "create", "show", "search", "list", "next", "comment", "notify",
+	"edit", "edit_comment", "move", "set_deadline", "set_label", "set_metadata", "set_schedule", "delete", "reopen", "restore", "assign", "unassign"] as const;
 export type McpVerb = (typeof MCP_VERBS)[number];
+const TEAMMATE_SINCE = "0.27.0";
+const SINCE_VERBS: readonly McpVerb[] = MCP_VERBS.filter(verb => !["create", "comment", "notify", "show", "search", "list", "next"].includes(verb));
+export const releaseTakesTeammate = (version: string | undefined): boolean => version !== undefined && meetsMinimum(version, TEAMMATE_SINCE) === true;
 
-const VERB_NAME = /(?:^|[^a-z0-9])kata_([a-z]+)$/i;
-export const MCP_TOOL_PATTERN = VERB_NAME.source.replace("([a-z]+)", `(?:${MCP_VERBS.join("|")})`);
+// Whether a delegate's call of `verb` gets a teammate on a Kata of `version` (an issue write that takes one there).
+export const mcpTakesTeammate = (verb: McpVerb | undefined, version: string | undefined): boolean => verb !== undefined && FITS[verb] !== undefined && (!SINCE_VERBS.includes(verb) || releaseTakesTeammate(version));
+
+// Built from the verb list, so `kata_set_label` matches whole and `kata_kata_create` is still a create (the name ends in one `kata_<verb>`).
+const VERBS_ALTERNATION = MCP_VERBS.join("|");
+const VERB_NAME = new RegExp(`(?:^|[^a-z0-9])kata_(${VERBS_ALTERNATION})$`, "i");
+export const MCP_TOOL_PATTERN = `(?:^|[^a-z0-9])kata_(?:${VERBS_ALTERNATION})$`;
 function kataTool(tool: string): { prefix: string; verb: McpVerb } | undefined {
 	const match = VERB_NAME.exec(tool), word = match?.[1].toLowerCase();
 	const verb = MCP_VERBS.find(known => known === word);
@@ -46,15 +57,24 @@ function mcpLearn(servers: McpServers, tool: string, source: McpSource): void {
 }
 
 // Kata's create and comment require the call's fields and declare `teammate`; a tool whose schema does not is another server's look-alike.
-type McpEvidence = { schema?: unknown; servers?: McpServers };
+type McpEvidence = { schema?: unknown; servers?: McpServers; since?: boolean };
 
-// The call has no result yet, so the name's ending and the input's fit stand in for the result shape. Kata's claim and close take no teammate.
+// The string fields a call of each verb that takes a teammate has: all of them are Kata's required fields (`close`'s `evidence` list is required too, but not a string).
+const FITS: Partial<Record<McpVerb, string[]>> = {
+	create: ["title", "idempotency_key"], comment: ["ref", "body", "idempotency_key"], notify: ["ref", "message"],
+	claim: ["ref"], close: ["ref", "reason", "message"], edit: ["ref"], edit_comment: ["ref", "comment_ref", "body"], move: ["ref", "to_project"],
+	set_deadline: ["ref"], set_label: ["ref", "label"], set_metadata: ["ref"], set_schedule: ["ref"], delete: ["ref", "confirm"], reopen: ["ref"], restore: ["ref"],
+	assign: ["ref", "owner"], unassign: ["ref"],
+};
+
+// The call has no result yet, so the name's ending and the input's fit stand in for the result shape. `since`: the Kata release takes `teammate` on the writes besides create, comment and notify.
 function mcpCarriesTeammate(tool: string, input: unknown, evidence: McpEvidence = {}): boolean {
 	const verb = mcpVerb(tool);
+	const fits = verb && FITS[verb];
 	// Kata's notify schema requires only `ref`.
-	const fits = verb === "create" ? ["title", "idempotency_key"] : verb === "comment" ? ["ref", "body", "idempotency_key"] : verb === "notify" ? ["ref", "message"] : undefined;
 	const required = verb === "notify" ? ["ref"] : fits;
-	if (!fits || !required || !isRecord(input) || !fits.every(field => typeof input[field] === "string")) return false;
+	if (!verb || !fits || !required || !isRecord(input) || !fits.every(field => typeof input[field] === "string")) return false;
+	if (SINCE_VERBS.includes(verb) && !evidence.since) return false;
 	// A notify that carries is a send: to an address or a broadcast, never a clear (Kata's clear reads no `teammate`).
 	if (verb === "notify" && (input.clear === true || !(typeof input.to === "string" || input.broadcast === true))) return false;
 	if (evidence.servers?.foreign.size && evidence.servers.foreign.has(mcpPrefix(tool)!)) return false;
@@ -74,16 +94,25 @@ export const CHILD_UNBOUND = "Kata child binding is unavailable; retry after par
 // The one rule for a Kata MCP create, comment or message-carrying notify: a delegate's call goes under the delegate's teammate (its agent view's, else its assignment's, else
 // the one derived for an agent the lead does not track); a lead's carries the lead's configured teammate when it names none. Undefined: the call goes as it is. A tool is
 // Kata's by what its result showed (`learn`) and, for a host that lists its tools, by its input schema; a look-alike server's call is never given a teammate.
-export function createMcpRoute(delegates: Pick<Delegates, "agent" | "assignment" | "teammateOf">) {
+// `release`: what the plugin's Kata probe last learned of the release; the other writes carry a teammate only when it is 0.27.0 or later (unknown: they do not).
+type McpRelease = { release?(): { version?: string } | undefined };
+export function createMcpRoute(delegates: Pick<Delegates, "agent" | "assignment" | "teammateOf">, options: McpRelease = {}) {
 	const known = mcpServers();
+	// A host that runs a process per event (Codex) keeps the version beside the learned servers and puts it back here.
+	let remembered: string | undefined;
+	const version = (): string | undefined => options.release?.()?.version ?? remembered;
+	const since = (): boolean => releaseTakesTeammate(version());
 	return {
 		known,
+		version,
+		remember(value: string | undefined) { remembered = value; },
 		learn: (tool: string, source: McpSource) => mcpLearn(known, tool, source),
 		route(ctx: unknown, tool: string, input: unknown, caller: McpCaller = {}): McpRouted | undefined {
-			if (!isRecord(input) || !mcpCarriesTeammate(tool, input, { servers: known })) return undefined;
+			const evidence = { servers: known, since: since() };
+			if (!isRecord(input) || !mcpCarriesTeammate(tool, input, evidence)) return undefined;
 			if (caller.schema) {
 				const schema = caller.schema();
-				if (!mcpCarriesTeammate(tool, input, { servers: known, schema })) return undefined;
+				if (!mcpCarriesTeammate(tool, input, { ...evidence, schema })) return undefined;
 			}
 			if (caller.delegate === null) return { refused: CHILD_UNBOUND };
 			const teammate = caller.delegate !== undefined
@@ -115,6 +144,7 @@ function mcpShape(verb: McpVerb, value: unknown): McpOutcome | undefined {
 		case "comment":
 			return issue && isRecord(value.comment) ? { verb, issue, issues: [issue], projects: [projectOf(issue)], changed } : undefined;
 		case "notify": return undefined; // a notified issue is not the session's work
+		default: return undefined; // the other writes name an issue the session already knows
 		case "list": case "search": {
 			const rows = verb === "list" ? value.issues : value.results;
 			if (!Array.isArray(rows) || !project) return undefined;

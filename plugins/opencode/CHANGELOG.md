@@ -13,17 +13,23 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 #### Delegates
 
 - A delegate's system prompt is no longer filtered: Kata's OpenCode hook (0.27.0 or later) adds the contract and the lead's inbox to the lead only, so the plugin no longer removes them from a delegate, and no longer depends on which hook ran first.
-- A subagent rollback's claim re-time waits 16 s, or `KATA_HTTP_TIMEOUT` when that is longer, so Kata 0.27's own 15 s claim budget answers before the plugin ends the call; it waited 5 s before and could cut off a claim Kata would have completed on a slow hub.
 - A reply or verdict notice names its author as `actor/teammate` and, when Kata 0.27 reports that the reply was written as a different teammate, adds ` (as <teammate>)`, so the lead can tell which delegate or verifier replied. Without that report, the text is unchanged.
 - A subagent's Kata MCP claim, close and other issue writes, and the lead's own with the teammate setting, now carry the teammate on Kata 0.27.0 and later; on an older Kata they run as written.
 
 #### Plans
 
 - A todo item or `todo start` that names a ticket closed as a duplicate or as superseded now says which ticket replaced it ("already closed as duplicate of `<ref>`", "superseded by `<ref>`") and to name that one instead, where it advised reopening the ticket. It needs Kata 0.27 or later; any other close, and an older Kata, keep the earlier text.
-- With Kata 0.27 on a federated spoke, a claim the hub may already have taken (`claim_pending`, exit 7) is no longer reported as Kata being unreachable. The plugin reads the issue again: when you own it, the claim counts as landed and the work carries on; when you do not, the message says the claim may have landed and the next call reads it again.
-- A hub that cannot be reached (`federation_offline`, exit 7 since Kata 0.27) no longer turns the plan session-local while the local daemon answers. The write is tried again, and `/kata status` and the startup notice say the hub is unreachable instead of pointing to `kata doctor`.
 
 ### Fixed
+
+#### Delegates
+
+- A subagent rollback's claim re-time waits 16 s, or `KATA_HTTP_TIMEOUT` when that is longer, so Kata 0.27's own 15 s claim budget answers before the plugin ends the call; it waited 5 s before and could cut off a claim Kata would have completed on a slow hub.
+
+#### Plans
+
+- With Kata 0.27 on a federated spoke, a claim the hub may already have taken (`claim_pending`, exit 7) is no longer reported as Kata being unreachable. The plugin reads the issue again: when you own it, the claim counts as landed and the work carries on; when you do not, the message says the claim may have landed and the next call reads it again.
+- A hub that cannot be reached (`federation_offline`, exit 7 since Kata 0.27) no longer turns the plan session-local while the local daemon answers. The write is tried again, and `/kata status` and the startup notice say the hub is unreachable instead of pointing to `kata doctor`.
 
 ## [2.9.0] - 2026-12-12
 

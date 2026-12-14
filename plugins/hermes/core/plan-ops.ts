@@ -7,7 +7,7 @@ import type { Call, Memory, SessionState } from "./engine-state";
 import { ClosePending } from "./engine-state";
 import { sessionIdOf, type HostContext } from "./host-types";
 import type { IssueGuard } from "./issue-guard";
-import { isUnusable, type Job, type Kata } from "./kata-cli";
+import { isUnusable, outageKindOf, type Job, type Kata } from "./kata-cli";
 import { findKataToml, projectOfToml } from "./kata-toml";
 import { digest, itemTicket, META, NAMELESS_PLAN_TITLE, NO_PROOF_REASONS, sessionParentKeys, TITLE_MAX, type Binding, type Change, type KataIssue, type Task, type Who } from "./model";
 import { messageOf, type PathOps, type Platform } from "./platform";
@@ -210,6 +210,8 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 			// A folder with no git ancestor is refused client-side, so the probe never reached the daemon.
 			if (moved || !isUnusable(error)) throw error;
 			d.wentDown(error);
+			// A hub that does not answer while the local daemon does: the write is tried again, not kept in a local plan.
+			if (outageKindOf(error) === "hub") throw error;
 			d.goLocal(ctx); return;
 		}
 		const { ref } = created;

@@ -1,7 +1,7 @@
 // Generated from core/shell.ts; edit there.
 import { closeEnv, KATA_STORE_ENV, type Platform } from "./platform";
 import type { Binding } from "./model";
-import { mcpVerb, type McpVerb } from "./mcp";
+import { mcpTakesTeammate, mcpVerb, type McpVerb } from "./mcp";
 import { projectOf, QUALIFIED_REF_ONLY, SHORT_ID_ONLY } from "./refs";
 import { ASSIGNMENT, assignedName, commandContext, commandSegments, loneCommand, provenSegments, quote, RESERVED, type ShellWord } from "./shell-lex";
 
@@ -277,12 +277,12 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 		return found;
 	}
 
-	// Exactly one `--teammate` on a delegate's omp bash-form `mcp__kata_create`, `comment` or `notify` (the builtin takes the field as a flag); the other verbs write nothing.
-	function mcpDelegate(command: string, teammate: string): string {
+	// Exactly one `--teammate` on a delegate's omp bash-form `mcp__kata_create`, `comment` or `notify`, and on the other issue writes when `version` (the Kata release) takes it there (the builtin takes the field as a flag); the reads carry none.
+	function mcpDelegate(command: string, teammate: string, version?: string): string {
 		const edits: Edit[] = [];
 		for (const { words, context } of provenSegments(command)) {
 			const word = words[context.index], verb = builtinVerb(words, context.index);
-			if (verb !== "create" && verb !== "comment" && verb !== "notify") continue;
+			if (!mcpTakesTeammate(verb, version)) continue;
 			const pin = teammateEdits(command, shellOptions(words.slice(context.index + 1)), teammate);
 			edits.push(...pin.edits);
 			if (pin.flag) edits.push({ start: word.end, end: word.end, value: pin.flag });
