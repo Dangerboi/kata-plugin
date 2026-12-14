@@ -1,19 +1,18 @@
 // Generated from core/session-status.ts; edit there.
 import { hookFix, hookText, type AgentHook } from "./agent-hook";
 import type { InboxCounts } from "./inbox";
-import { FIX_INSTALL, FIX_UPGRADE, isKataCode, isUnusable, MINIMUM_VERSION, outageKindOf, type OutageKind } from "./kata-cli";
+import { FIX_INSTALL, FIX_UPGRADE, isKataCode, isUnusable, MINIMUM_VERSION, outageKindOf } from "./kata-cli";
 import { messageOf } from "./platform";
 
 // Nothing here runs Kata.
 
-/** Kata could not be started, or ran and did not answer (a down daemon, a timeout), or its federation hub did not answer. */
-export type Outage = OutageKind;
+/** Kata could not be started, or ran and did not answer (a down daemon, a timeout). */
+export type Outage = "notRun" | "unreachable";
 type KataFault = Outage | "below" | "unproven";
 /** `setting`: the host's name for its executable setting. */
 export function fixFor(fault: KataFault, setting: string, minimum: string = MINIMUM_VERSION): string {
 	return fault === "notRun" ? `Install Kata ${minimum} or later, or set ${setting} to its path.`
 		: fault === "unreachable" ? "Run kata doctor to see why."
-		: fault === "hub" ? "Check that the hub this Kata federates with is running and reachable, then retry."
 		: fault === "below" ? FIX_UPGRADE : FIX_INSTALL;
 }
 
@@ -125,8 +124,8 @@ const hookNotice = ({ hook, harness }: Extract<StartupProblem, { kind: "hook" }>
 };
 /** The notice without its pointer to the status command, for a host that points to its own. */
 export function startupProblemText(problem: StartupProblem, setting: string): string {
-	return problem.kind === "notRun" || problem.kind === "unreachable" || problem.kind === "hub"
-		? `${problem.kind === "notRun" ? "Kata cannot be started" : problem.kind === "hub" ? "Kata's hub is unreachable" : "Kata is unreachable"} (${firstLine(problem.detail)}). ${fixFor(problem.kind, setting, problem.minimum)}`
+	return problem.kind === "notRun" || problem.kind === "unreachable"
+		? `${problem.kind === "notRun" ? "Kata cannot be started" : "Kata is unreachable"} (${firstLine(problem.detail)}). ${fixFor(problem.kind, setting, problem.minimum)}`
 		: problem.kind === "below" ? `Kata ${problem.version ? `${problem.version.replace(/^v/, "")} is` : "is"} below the minimum ${problem.minimum ?? MINIMUM_VERSION}. ${fixFor("below", setting)}`
 		: problem.kind === "unproven" ? `Kata ${problem.version ?? "(no version)"} does not prove its release (minimum ${problem.minimum ?? MINIMUM_VERSION}). ${fixFor("unproven", setting)}`
 		: hookNotice(problem as Extract<StartupProblem, { kind: "hook" }>);

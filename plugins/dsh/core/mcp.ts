@@ -32,8 +32,9 @@ export const mcpVerb = (tool: string): McpVerb | undefined => kataTool(tool)?.ve
 const mcpPrefix = (tool: string): string | undefined => kataTool(tool)?.prefix;
 
 // A `kata_notify` is judged by what `kata_create` and `kata_comment` showed, never teaches.
-type McpServers = { kata: Set<string>; foreign: Set<string> };
-const mcpServers = (): McpServers => ({ kata: new Set(), foreign: new Set() });
+// `noExtended`: servers that refused a `teammate` on a write besides create, comment and notify (a `kata mcp` older than the CLI the plugin probes); their create, comment and notify still carry it.
+type McpServers = { kata: Set<string>; foreign: Set<string>; noExtended: Set<string> };
+const mcpServers = (): McpServers => ({ kata: new Set(), foreign: new Set(), noExtended: new Set() });
 
 const failed = (source: McpSource): boolean => !!source.isError || (isRecord(source.result) && source.result.isError === true);
 const delivered = (source: McpSource): boolean => source.structuredContent !== undefined || source.result !== undefined || source.details !== undefined || !!textOfContent(source.content).trim();
@@ -49,6 +50,7 @@ function refusesTeammate(source: McpSource): boolean {
 // (an empty `kata_next` is `{}`). A failed call teaches only when its error says `teammate` is an unexpected property: Kata declares it, so another server said so.
 function mcpLearn(servers: McpServers, tool: string, source: McpSource): void {
 	const found = kataTool(tool);
+	if (found && SINCE_VERBS.includes(found.verb)) { if (failed(source) && refusesTeammate(source)) servers.noExtended.add(found.prefix); return; }
 	if (!found || (found.verb !== "create" && found.verb !== "comment") || servers.kata.has(found.prefix)) return;
 	if (failed(source)) { if (refusesTeammate(source)) servers.foreign.add(found.prefix); return; }
 	if (!delivered(source)) return;
@@ -74,7 +76,7 @@ function mcpCarriesTeammate(tool: string, input: unknown, evidence: McpEvidence 
 	// Kata's notify schema requires only `ref`.
 	const required = verb === "notify" ? ["ref"] : fits;
 	if (!verb || !fits || !required || !isRecord(input) || !fits.every(field => typeof input[field] === "string")) return false;
-	if (SINCE_VERBS.includes(verb) && !evidence.since) return false;
+	if (SINCE_VERBS.includes(verb) && (!evidence.since || evidence.servers?.noExtended.has(mcpPrefix(tool)!))) return false;
 	// A notify that carries is a send: to an address or a broadcast, never a clear (Kata's clear reads no `teammate`).
 	if (verb === "notify" && (input.clear === true || !(typeof input.to === "string" || input.broadcast === true))) return false;
 	if (evidence.servers?.foreign.size && evidence.servers.foreign.has(mcpPrefix(tool)!)) return false;

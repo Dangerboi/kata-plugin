@@ -108,7 +108,7 @@ function goDurationMs(raw) {
   return total > 0 ? total : undefined;
 }
 var kataWait = (limit, httpTimeout) => Math.max(limit, Math.min(goDurationMs(httpTimeout) ?? 0, LIMITS.httpWaitCapMs));
-var claimWait = (httpTimeout) => Math.max(LIMITS.claimMs, goDurationMs(httpTimeout) ?? 0);
+var claimWait = (httpTimeout) => Math.max(LIMITS.claimMs, (goDurationMs(httpTimeout) ?? 0) + 1000);
 
 // core/platform.ts
 var KATA_STORE_ENV = ["KATA_HOME", "KATA_DB", "KATA_DSN", "KATA_SERVER", "KATA_AUTH_TOKEN", "KATA_DAEMON"];
@@ -689,7 +689,7 @@ var NAMELESS_PLAN_TITLE = "Todo plan: tasks";
 function successorOf(issue) {
   const reason = issue.closed_reason;
   const ref = issue.successor?.qualified_id;
-  return issue.status === "closed" && ref && (reason === "duplicate" || reason === "superseded") ? { ref, reason } : undefined;
+  return issue.status === "closed" && ref && (reason === "duplicate" || reason === "superseded") ? { ref, reason, open: issue.successor?.status === "open" } : undefined;
 }
 function webUrl(value) {
   return typeof value === "string" && /^https?:\/\/[^\s\u0000-\u001f\u007f-\u009f]+$/i.test(value) ? value : undefined;
@@ -1024,7 +1024,7 @@ function todoNoticeLine(n, advice = TODO_ADVICE) {
     case "lead":
       return n.line;
     case "unresolved":
-      return `Kata: item "${n.content.replace(/\s+/g, " ").trim()}" is not tracked: ${n.why === "missing" ? `${n.ref} was not found (kata show)` : n.why === "closed" ? n.successor ? `${n.ref} is already closed as ${closedAs(n.successor)}; name ${n.successor.ref} as the ticket instead` : `${n.ref} is already closed, and the plugin never reopens a ticket` : `${n.ref} is held by another actor, teammate or session`}. ${advice.unresolved}`;
+      return `Kata: item "${n.content.replace(/\s+/g, " ").trim()}" is not tracked: ${n.why === "missing" ? `${n.ref} was not found (kata show)` : n.why === "closed" ? n.successor ? `${n.ref} is already closed as ${closedAs(n.successor)}${n.successor.open ? `; name ${n.successor.ref} as the ticket instead` : `, which is closed too, and the plugin never reopens a ticket`}` : `${n.ref} is already closed, and the plugin never reopens a ticket` : `${n.ref} is held by another actor, teammate or session`}. ${advice.unresolved}`;
     case "finding":
       return `Kata: ${n.name} ${n.outcome === "failed" ? "failed" : n.outcome === "aborted" ? "was aborted on" : "finished"} ${n.ref}; its finding is ${n.handle}`;
     case "delegate-failed":
@@ -1161,7 +1161,7 @@ var changedBeforeRestartLine = (ref) => `Kata task ${ref} changed before restart
 var EMPTY_DOCBANK = "A docbank: evidence names a Docbank file as docbank:<node-id|/absolute/path>; this one is empty, so nothing changed.";
 var docbankRaceLine = (issue) => `Kata issue ${issue} changed while its Docbank files were linked; nothing was closed.`;
 var closedAs = (successor) => `${successor.reason === "duplicate" ? "duplicate of" : "superseded by"} ${successor.ref}`;
-var ticketClosedLine = (ticket, content, successor) => successor ? `Kata ticket ${ticket} ("${content}") is already closed as ${closedAs(successor)}; the plugin never reopens a ticket. Name ${successor.ref} as the ticket instead.` : `Kata ticket ${ticket} ("${content}") is already closed; the plugin never reopens a ticket. Reopen it yourself if the work continues.`;
+var ticketClosedLine = (ticket, content, successor) => successor?.open ? `Kata ticket ${ticket} ("${content}") is already closed as ${closedAs(successor)}; the plugin never reopens a ticket. Name ${successor.ref} as the ticket instead.` : `Kata ticket ${ticket} ("${content}") is already closed${successor ? ` as ${closedAs(successor)}, which is closed too` : ""}; the plugin never reopens a ticket. Reopen it yourself if the work continues.`;
 var itemNotCreatedLine = (content, why) => `Todo item "${content}" ${why} Nothing was created.`;
 var unresolvableRefLine = (ref, why) => `names ${ref}, which Kata cannot resolve: ${why}.`;
 var ticketBlockedByChildrenLine = (ticket, open) => `Every todo item for ${ticket} is done, but ${open} open ${open > 1 ? "children block" : "child blocks"} closing it, so it stays open.`;
@@ -1221,7 +1221,7 @@ var closeTicketFirstLine = (content, ticket) => `"${content}" is the last open i
 var ticketNotWritableLine = (content, why) => `"${content}": ${why}. Leave the item open or drop it from your list, or ask the user to free the ticket; do not work around it.`;
 var listedTwiceLine = (content, list) => `"${content}" is listed more than once in ${list}. Give each task its own title.`;
 var newItemDoneLine = (content, list) => `"${content}" is not in ${list} yet: add it as pending first, then close its issue with kata close before marking it done.`;
-var claimPendingLine = (ref, actor) => `Kata did not confirm the claim on ${ref}: the hub may have taken it, but ${ref} does not show ${actor} as its owner yet. The claim may have landed; the next call reads it again.`;
+var HUB_UNREACHABLE = "Kata's hub is unreachable, so the write did not go through; the plugin retries it on the next call.";
 var goLocalNotice = (outage, tool) => `Kata is unreachable${outage ? ` (${outage})` : ""}. ${tool} keeps a local plan and replays it into Kata when Kata returns.`;
 var adoptedParentClose = (parent) => `This session adopted ${parent} as its plan parent.`;
 var takeoverComment = (to, from, kind) => `Taken over by session ${to} from session ${from}, ${kind}.`;
@@ -1269,7 +1269,7 @@ var retryClause = (again) => again ? "the next change tries again" : "nothing tr
 var mirrorStatusFailedLine = (why, again) => `Kata did not write the ticket's todo.status (${why}). The status was not written, and ${retryClause(again)}.`;
 var mirrorStartFailedLine = (content, why, again) => `Kata added "${content}" but did not start it (${why}). The item is added, and ${retryClause(again)}.`;
 var mirrorLabelFailedLine = (content, why, again) => `Kata did not add the ${NEEDS_REVIEW} label to "${content}" (${why}). The flag comment is on the task, and ${retryClause(again)}.`;
-var mirrorOutageLine = (why, list) => `Kata did not take the latest change to the todo list (${why}). The change stays in ${list}; the next change tries again.`;
+var mirrorOutageLine = (why, list, hub = false) => `Kata did not take the latest change to the todo list${hub ? ": Kata's hub is unreachable" : ""} (${why}). The change stays in ${list}; the next change tries again.`;
 var mirrorRefusedLine = (why, stays) => `Kata refused the latest change to the todo list (${why}). ${stays}`;
 function mirrorStaysLine(list, tasks, removed) {
   if (!tasks.length)
@@ -1390,9 +1390,6 @@ class KataError extends Error {
   get code() {
     return this.info.code;
   }
-  get pending() {
-    return this.info.code === "claim_pending" || this.info.data?.pending === true;
-  }
   get unusable() {
     return Boolean(this.info.notRun || this.info.killed || this.info.code === "daemon_unavailable" || this.info.exit === 7);
   }
@@ -1410,8 +1407,9 @@ var outageOf = (error) => isUnusable(error) || error instanceof Error && error.c
 var reasonOf = (error, max = 200) => messageOf(error).replace(/\s+/g, " ").trim().slice(0, max);
 var outageKindOf = (error) => {
   const found = kataErrorOf(error);
-  return found?.info.notRun && !(found instanceof KataAbandoned) ? "notRun" : found?.code === "federation_offline" ? "hub" : "unreachable";
+  return found?.info.notRun && !(found instanceof KataAbandoned) ? "notRun" : "unreachable";
 };
+var isHubOutage = (error) => kataErrorOf(error)?.code === "federation_offline";
 var MINIMUM = [0, 24, 0];
 var MINIMUM_VERSION = MINIMUM.join(".");
 var FIX_UPGRADE = "Upgrade Kata and retry.";
@@ -1621,7 +1619,7 @@ function kataTool(tool) {
 }
 var mcpVerb = (tool) => kataTool(tool)?.verb;
 var mcpPrefix = (tool) => kataTool(tool)?.prefix;
-var mcpServers = () => ({ kata: new Set, foreign: new Set });
+var mcpServers = () => ({ kata: new Set, foreign: new Set, noExtended: new Set });
 var failed = (source) => !!source.isError || isRecord(source.result) && source.result.isError === true;
 var delivered = (source) => source.structuredContent !== undefined || source.result !== undefined || source.details !== undefined || !!textOfContent(source.content).trim();
 var REFUSES_TEAMMATE = /teammate/i;
@@ -1634,6 +1632,11 @@ function refusesTeammate(source) {
 }
 function mcpLearn(servers, tool, source) {
   const found = kataTool(tool);
+  if (found && SINCE_VERBS.includes(found.verb)) {
+    if (failed(source) && refusesTeammate(source))
+      servers.noExtended.add(found.prefix);
+    return;
+  }
   if (!found || found.verb !== "create" && found.verb !== "comment" || servers.kata.has(found.prefix))
     return;
   if (failed(source)) {
@@ -1674,7 +1677,7 @@ function mcpCarriesTeammate(tool, input, evidence = {}) {
   const required = verb === "notify" ? ["ref"] : fits;
   if (!verb || !fits || !required || !isRecord(input) || !fits.every((field) => typeof input[field] === "string"))
     return false;
-  if (SINCE_VERBS.includes(verb) && !evidence.since)
+  if (SINCE_VERBS.includes(verb) && (!evidence.since || evidence.servers?.noExtended.has(mcpPrefix(tool))))
     return false;
   if (verb === "notify" && (input.clear === true || !(typeof input.to === "string" || input.broadcast === true)))
     return false;
@@ -3287,7 +3290,7 @@ function hookText(hook, harness) {
 
 // core/session-status.ts
 function fixFor(fault, setting, minimum = MINIMUM_VERSION) {
-  return fault === "notRun" ? `Install Kata ${minimum} or later, or set ${setting} to its path.` : fault === "unreachable" ? "Run kata doctor to see why." : fault === "hub" ? "Check that the hub this Kata federates with is running and reachable, then retry." : fault === "below" ? FIX_UPGRADE : FIX_INSTALL;
+  return fault === "notRun" ? `Install Kata ${minimum} or later, or set ${setting} to its path.` : fault === "unreachable" ? "Run kata doctor to see why." : fault === "below" ? FIX_UPGRADE : FIX_INSTALL;
 }
 var supplies = (hook) => !hook || hook.kind === "hook" || hook.kind === "loaded";
 var KATA_SUBCOMMANDS = ["status", "inbox", "refresh"];
@@ -3312,7 +3315,7 @@ var hookNotice = ({ hook, harness }) => {
   return `Kata's contract hook is not set up for ${harness}, so the model gets no Kata contract. ${fix.charAt(0).toUpperCase()}${fix.slice(1)}.`;
 };
 function startupProblemText(problem, setting) {
-  return problem.kind === "notRun" || problem.kind === "unreachable" || problem.kind === "hub" ? `${problem.kind === "notRun" ? "Kata cannot be started" : problem.kind === "hub" ? "Kata's hub is unreachable" : "Kata is unreachable"} (${firstLine(problem.detail)}). ${fixFor(problem.kind, setting, problem.minimum)}` : problem.kind === "below" ? `Kata ${problem.version ? `${problem.version.replace(/^v/, "")} is` : "is"} below the minimum ${problem.minimum ?? MINIMUM_VERSION}. ${fixFor("below", setting)}` : problem.kind === "unproven" ? `Kata ${problem.version ?? "(no version)"} does not prove its release (minimum ${problem.minimum ?? MINIMUM_VERSION}). ${fixFor("unproven", setting)}` : hookNotice(problem);
+  return problem.kind === "notRun" || problem.kind === "unreachable" ? `${problem.kind === "notRun" ? "Kata cannot be started" : "Kata is unreachable"} (${firstLine(problem.detail)}). ${fixFor(problem.kind, setting, problem.minimum)}` : problem.kind === "below" ? `Kata ${problem.version ? `${problem.version.replace(/^v/, "")} is` : "is"} below the minimum ${problem.minimum ?? MINIMUM_VERSION}. ${fixFor("below", setting)}` : problem.kind === "unproven" ? `Kata ${problem.version ?? "(no version)"} does not prove its release (minimum ${problem.minimum ?? MINIMUM_VERSION}). ${fixFor("unproven", setting)}` : hookNotice(problem);
 }
 var startupText = (problem, setting) => `${startupProblemText(problem, setting)} ${STATUS_POINTER}`;
 
@@ -7342,8 +7345,6 @@ function createAppliedLists(timers) {
 }
 
 // core/issue-guard.ts
-var pendingClaim = (ref, actor, cause) => new Error(claimPendingLine(ref, actor), { cause });
-
 class OwnershipRefused extends Error {
   why;
   constructor(why, advice = "") {
@@ -7444,24 +7445,8 @@ function createIssueGuard(deps) {
       throw new OwnershipRefused(ownership.teammate(ref, assignedTeammate, teammate));
     const claimedNow = !issue.owner && mayClaim === true;
     if (claimedNow) {
-      let pending;
-      try {
-        await kata.run(job, ["claim", ref, "--if-unowned"], cwd);
-      } catch (error) {
-        if (!(error instanceof KataError && error.pending))
-          throw error;
-        pending = error;
-      }
-      if (pending) {
-        try {
-          issue = (await kata.show(job, ref, cwd)).issue;
-        } catch {
-          throw pendingClaim(ref, currentActor, pending);
-        }
-        if (issue.owner !== currentActor)
-          throw pendingClaim(ref, currentActor, pending);
-      } else
-        issue = (await kata.show(job, ref, cwd)).issue;
+      await kata.run(job, ["claim", ref, "--if-unowned"], cwd);
+      issue = (await kata.show(job, ref, cwd)).issue;
       if (issue.status !== "open" && !(allowClosed && issue.status === "closed") || issue.owner !== currentActor)
         throw new OwnershipRefused(ownership.lost(ref, currentActor));
       if (teammate && !teammateOf(issue))
@@ -7669,8 +7654,6 @@ function createPlanOps(d) {
       if (moved || !isUnusable(error))
         throw error;
       d.wentDown(error);
-      if (outageKindOf(error) === "hub")
-        throw error;
       d.goLocal(ctx);
       return;
     }
@@ -8065,7 +8048,7 @@ function createNativeMirror(e) {
       debug(error);
       if (group === OUTAGE) {
         memory().notices.add(OUTAGE);
-        uiOf(ctx)?.notify?.(mirrorOutageLine(message, listName), "warning");
+        uiOf(ctx)?.notify?.(mirrorOutageLine(message, listName, isHubOutage(error)), "warning");
         continue;
       }
       for (const f of members)
@@ -10578,11 +10561,11 @@ ${task.content}` : task.ref || task.content;
     return done;
   }
   function wentDown(error) {
-    const kind = outageKindOf(error);
-    if (kind !== "hub")
+    if (!isHubOutage(error)) {
       state.scope = "down";
-    state.outage = messageOf(error);
-    state.outageKind = kind;
+      state.outage = messageOf(error);
+      state.outageKind = outageKindOf(error);
+    }
     debug(error);
   }
   function candidate(cwd) {
@@ -11316,7 +11299,7 @@ ${task.content}` : task.ref || task.content;
         ticket = await kata.qualify(job, shown, cwd, ref);
         if (shown.status !== "open" && !delegates.tookRef(ticket)) {
           const successor = successorOf(shown);
-          skip("closed", successor ? `names ${ref}, which is already closed as ${closedAs(successor)}; the plugin never reopens a ticket. Name ${successor.ref} as the ticket instead.` : `names ${ref}, which is already closed; the plugin never reopens a ticket.`, ref, undefined, successor);
+          skip("closed", successor ? `names ${ref}, which is already closed as ${closedAs(successor)}${successor.open ? "" : ", which is closed too"}; the plugin never reopens a ticket.${successor.open ? ` Name ${successor.ref} as the ticket instead.` : ""}` : `names ${ref}, which is already closed; the plugin never reopens a ticket.`, ref, undefined, successor);
           continue;
         }
         if (shown.status === "open" && !delegates.liveHolder(ticket)) {
@@ -12222,7 +12205,7 @@ ${planText}` : planText;
           await load(job, state.plan.workspace).catch(debug);
         const planText = render(state.plan, wording, delegation);
         const option = quiet || params.op !== "drop" && params.op !== "rm" ? "" : call.wontfixClosed > 0 ? WONTFIX_OPTION : call.wontfixDeferred > 0 ? WONTFIX_DEFERRED_OPTION : "";
-        const notice = [deletionNotice(), messageOf(err), option].filter(Boolean).join(`
+        const notice = [deletionNotice(), messageOf(err), isHubOutage(err) ? HUB_UNREACHABLE : "", option].filter(Boolean).join(`
 
 `);
         return { ...withNotice(notice, planText), ...err instanceof ClosePending ? { pending: true } : { failed: "error" }, ...outageOf(err) ? { outage: true } : {} };
@@ -12573,24 +12556,14 @@ ${planText}` : planText;
       await probe(job, workspace);
     });
     const found = await automaticParentOf(job, lead.sessionId, workspace);
-    let ref, issue, label;
-    if (found) {
-      ref = found.parent;
-      issue = (await kata.show(job, ref, workspace)).issue;
-    } else {
-      const where = await destination(job, workspace);
-      const created = await createAutomaticParent(job, lead.sessionId, NAMELESS_PLAN_TITLE, where, workspace, lead.teammate, undefined, true);
-      ref = created.ref;
-      issue = created.issue;
-      label = lead.label ?? where.label;
-    }
-    if (!issue.owner) {
-      await kata.run(job, ["claim", ref, "--if-unowned"], workspace);
-      issue = (await kata.show(job, ref, workspace)).issue;
-    }
-    if (issue.metadata?.[keys.auto] === undefined)
-      await markAutomaticParent(job, ref, workspace, issue, false);
-    return label === undefined ? { ref } : { ref, label };
+    if (found)
+      return { ref: found.parent };
+    const where = await destination(job, workspace);
+    const created = await createAutomaticParent(job, lead.sessionId, NAMELESS_PLAN_TITLE, where, workspace, lead.teammate, undefined, true);
+    if (!created.issue.owner)
+      await kata.run(job, ["claim", created.ref, "--if-unowned", "--teammate", lead.teammate], workspace);
+    await markAutomaticParent(job, created.ref, workspace, (await kata.show(job, created.ref, workspace)).issue, false);
+    return { ref: created.ref, label: lead.label ?? where.label };
   }
   const owing = () => settlement.owes() || delegates.owes();
   async function shutdown(ctx, reason = { kind: "end" }) {

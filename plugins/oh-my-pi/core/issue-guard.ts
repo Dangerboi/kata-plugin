@@ -2,14 +2,11 @@
 // Who may write to an issue: Kata's effective actor, the ownership check every plan write starts with, and the guarded metadata writes
 // that keep a claim.
 import { kataWait, LIMITS } from "./limits";
-import { KataError, type Job, type Kata } from "./kata-cli";
+import type { Job, Kata } from "./kata-cli";
 import { CLAIM_EXPIRED, heldBySession, META, nextRevision, ownWriteLanded, reviewLabelArgs, sweepMarked, teammateOf, type KataIssue, type OwnedOptions } from "./model";
 import type { CoreEnvName, Exec } from "./platform";
 import { projectOf } from "./refs";
-import { claimPendingLine, ownership } from "./wording";
-
-// The outcome of a pending claim is unknown: the message says so, and the cause keeps the exit-7 outage detection.
-const pendingClaim = (ref: string, actor: string, cause: KataError) => new Error(claimPendingLine(ref, actor), { cause });
+import { ownership } from "./wording";
 
 export class OwnershipRefused extends Error {
 	constructor(readonly why: string, advice = "") { super(`${why}; no work metadata was written.${advice ? ` ${advice}` : ""}`); }
@@ -142,14 +139,8 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 		if (assignedTeammate !== teammate && (issue.owner || assignedTeammate)) throw new OwnershipRefused(ownership.teammate(ref, assignedTeammate, teammate));
 		const claimedNow = !issue.owner && mayClaim === true;
 		if (claimedNow) {
-			let pending: KataError | undefined;
-			try { await kata.run(job, ["claim", ref, "--if-unowned"], cwd); }
-			catch (error) { if (!(error instanceof KataError && error.pending)) throw error; pending = error; }
-			// A claim the hub may have taken is confirmed by a read: the actor owning the issue means it landed.
-			if (pending) {
-				try { issue = (await kata.show(job, ref, cwd)).issue; } catch { throw pendingClaim(ref, currentActor, pending); }
-				if (issue.owner !== currentActor) throw pendingClaim(ref, currentActor, pending);
-			} else issue = (await kata.show(job, ref, cwd)).issue;
+			await kata.run(job, ["claim", ref, "--if-unowned"], cwd);
+			issue = (await kata.show(job, ref, cwd)).issue;
 			if ((issue.status !== "open" && !(allowClosed && issue.status === "closed")) || issue.owner !== currentActor) throw new OwnershipRefused(ownership.lost(ref, currentActor));
 			if (teammate && !teammateOf(issue)) issue = await work(job, ref, META.teammate, teammate, cwd, issue);
 		}

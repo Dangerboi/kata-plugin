@@ -55,11 +55,11 @@ export type KataIssue = {
 	successor?: { uid: string; short_id: string; qualified_id: string; title: string; status: string };
 };
 // The issue that replaced a ticket closed as a duplicate or as superseded, when Kata names it; any other close, or none named, has no successor.
-export type Successor = { ref: string; reason: "duplicate" | "superseded" };
+export type Successor = { ref: string; reason: "duplicate" | "superseded"; open: boolean };
 export function successorOf(issue: KataIssue): Successor | undefined {
 	const reason = issue.closed_reason;
 	const ref = issue.successor?.qualified_id;
-	return issue.status === "closed" && ref && (reason === "duplicate" || reason === "superseded") ? { ref, reason } : undefined;
+	return issue.status === "closed" && ref && (reason === "duplicate" || reason === "superseded") ? { ref, reason, open: issue.successor?.status === "open" } : undefined;
 }
 // Kata prints `web_url` only when its web UI is served. Self-contained checks only: the value reaches a terminal's hyperlink.
 export function webUrl(value: unknown): string | undefined {

@@ -11,7 +11,7 @@ import { createDelegates, type Delegates, type DelegateAssignment, type Delegate
 import { FINAL } from "./delegate-record";
 import { createHeldCloses, LEAD, type HeldClose, openChildren } from "./held-close";
 import { createSettlement, MAX_FAILURES, type PendingClose, type TaskClose } from "./settlement";
-import { createKata, isKataCode, isUnusable, KataError, NO_JOB, outageKindOf, outageOf, reasonOf, type Job } from "./kata-cli";
+import { createKata, isHubOutage, isKataCode, isUnusable, KataError, NO_JOB, outageKindOf, outageOf, reasonOf, type Job } from "./kata-cli";
 import { closeEnv, debugTo, messageOf, switchValue, waitAtMost, type CoreEnvName, type Exec, type OwnerGuard, type PathOps, type Platform, type Timers } from "./platform";
 import { executableSettingOf, HOST_FACTS, settingByName, varsOf, type HostFacts, type HostSettings, leadArchiveId } from "./settings";
 import { canonicalPath } from "./canonical-path";
@@ -35,7 +35,7 @@ import { createLabels } from "./agentsview";
 import { LIMITS } from "./limits";
 import { expandHome } from "./kata-toml";
 import { delegatedMark, delegatedMessage, leftPlan, listedName, nativePlanText, ownership, phasesOf, reminderText, render, todoSectionText, withRef, RULES, TODO_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, unboundClaimLine, itemRow, reminderRefs, citedLine, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, parentDeletedLine, changedBeforeRestartLine, EMPTY_DOCBANK, docbankRaceLine, ticketClosedLine, closedAs, itemNotCreatedLine, unresolvableRefLine, ticketBlockedByChildrenLine, ticketRetriesLine, severalActiveLine, NAME_THE_TASK, initDelegatedLine, leavesOutHeldLine, leavesOutOpenLine, BODY_NO_AUTO_PARENT, BODY_WITH_REF, BODY_SEVERAL_ITEMS, BODY_TICKET_ITEM, replayFailedLine, initTakeoverLine, BLANK_NAMES, WORKSPACE_TICKETS_ONLY, workspaceLeavesOpenLine, refConflictLine, noPlanYetLine, ambiguousLocalLine, IDENTITY_CHANGED, mergedHeldLine, mergedDelayedLine, mergedTicketOpenLine, mergedClosedLine, ticketDropCitedLine, assignedIssueLine, gaveUpLine, dropRefusedLine, doneHeldLine, type ClaimWhy, type ToolWording, type TodoNotice, INBOX_EMPTY, COMPLETED_WHILE_DOWN, linkedKeptNote, replacedByPlanMessage, mergedCloseMessage, retireFailedMessage, ticketItemDoneComment, adoptedParentClose, APPEND_NEEDS_ITEMS, blockedFirstLine, bodyNotForOpLine, commandDoneMessage, commandDropMessage, commandFailedLine, commandRmMessage, commandUnavailableLine, goLocalNotice, INIT_NEEDS_LIST, lineNotKeptLine, noPhaseLine, noTaskLine, PIN_REF_MAIN_ONLY, PIN_REF_NEEDS_REF, PIN_WORKSPACE_MAIN_ONLY, PIN_WORKSPACE_NEEDS_FOLDER, pinRefAlreadyLine, pinRefDoneLine, pinRefExplicitLine, pinRefFixedLine, pinRefKeptLine, pinWorkspaceAlreadyLine, pinWorkspaceDoneLine, pinWorkspaceStaysLine, requireProofLine, sentBackLine, TAKEOVER_NEEDS_SESSION, TAKEOVER_NEEDS_TASK, takeoverComment, ticketOutsidePlanLine, wontfixMessage } from "./wording";
-import { BLOCKED_IN_LOCAL_PLAN, blockedInPlanReason, replayFailedReason, replayFlagComment, taskDoneComment, taskTail as taskTailText, waitingOnReviewReason } from "./wording";
+import { BLOCKED_IN_LOCAL_PLAN, HUB_UNREACHABLE, blockedInPlanReason, replayFailedReason, replayFlagComment, taskDoneComment, taskTail as taskTailText, waitingOnReviewReason } from "./wording";
 import { createPlanOps, givenBody, itemKey, needsParent, TICKET, type Candidate, type Created, type PlanOps, type PlanParams } from "./plan-ops";
 import { forkSourceOf, sessionIdOf as sid, type HostContext } from "./host-types";
 import { type AgentHook } from "./agent-hook";
@@ -634,9 +634,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	}
 	function wentDown(error: unknown) {
 		// A hub that does not answer leaves the scope as it is: the local daemon answers, so nothing turns session-local.
-		const kind = outageKindOf(error);
-		if (kind !== "hub") state.scope = "down";
-		state.outage = messageOf(error); state.outageKind = kind; debug(error);
+		if (!isHubOutage(error)) { state.scope = "down"; state.outage = messageOf(error); state.outageKind = outageKindOf(error); }
+		debug(error);
 	}
 
 	function candidate(cwd: string): { project?: string; label?: string; register?: boolean } {
@@ -1275,7 +1274,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				// A ticket this session's own delegate was assigned and has closed joins the plan as completed: the next read of the ticket completes the item.
 				if (shown.status !== "open" && !delegates.tookRef(ticket)) {
 					const successor = successorOf(shown);
-					skip("closed", successor ? `names ${ref}, which is already closed as ${closedAs(successor)}; the plugin never reopens a ticket. Name ${successor.ref} as the ticket instead.` : `names ${ref}, which is already closed; the plugin never reopens a ticket.`, ref, undefined, successor);
+					skip("closed", successor ? `names ${ref}, which is already closed as ${closedAs(successor)}${successor.open ? "" : ", which is closed too"}; the plugin never reopens a ticket.${successor.open ? ` Name ${successor.ref} as the ticket instead.` : ""}` : `names ${ref}, which is already closed; the plugin never reopens a ticket.`, ref, undefined, successor);
 					continue;
 				}
 				// A ticket this session's own delegate holds joins the plan as it would have had the plan held it first: the delegate keeps it.
@@ -2071,7 +2070,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				const planText = render(state.plan, wording, delegation);
 				// A drop or rm that closed or deferred a task as wontfix before it failed says what else a close can cite.
 				const option = quiet || (params.op !== "drop" && params.op !== "rm") ? "" : call.wontfixClosed > 0 ? WONTFIX_OPTION : call.wontfixDeferred > 0 ? WONTFIX_DEFERRED_OPTION : "";
-				const notice = [deletionNotice(), messageOf(err), option].filter(Boolean).join("\n\n");
+				const notice = [deletionNotice(), messageOf(err), isHubOutage(err) ? HUB_UNREACHABLE : "", option].filter(Boolean).join("\n\n");
 				return { ...withNotice(notice, planText), ...(err instanceof ClosePending ? { pending: true as const } : { failed: "error" as const }), ...(outageOf(err) ? { outage: true as const } : {}) };
 			} finally {
 				persist(job);
@@ -2387,17 +2386,12 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		const job = NO_JOB, workspace = lead.workspace;
 		await serial(async job => { await probe(job, workspace); });
 		const found = await automaticParentOf(job, lead.sessionId, workspace);
-		// A parent found open may be one an earlier call made and did not finish: it is claimed and marked here too.
-		let ref: string, issue: KataIssue, label: string | undefined;
-		if (found) { ref = found.parent; issue = (await kata.show(job, ref, workspace)).issue; }
-		else {
-			const where = await destination(job, workspace);
-			const created = await createAutomaticParent(job, lead.sessionId, NAMELESS_PLAN_TITLE, where, workspace, lead.teammate, undefined, true);
-			ref = created.ref; issue = created.issue; label = lead.label ?? where.label;
-		}
-		if (!issue.owner) { await kata.run(job, ["claim", ref, "--if-unowned"], workspace); issue = (await kata.show(job, ref, workspace)).issue; }
-		if (issue.metadata?.[keys.auto] === undefined) await markAutomaticParent(job, ref, workspace, issue, false);
-		return label === undefined ? { ref } : { ref, label };
+		if (found) return { ref: found.parent };
+		const where = await destination(job, workspace);
+		const created = await createAutomaticParent(job, lead.sessionId, NAMELESS_PLAN_TITLE, where, workspace, lead.teammate, undefined, true);
+		if (!created.issue.owner) await kata.run(job, ["claim", created.ref, "--if-unowned", "--teammate", lead.teammate], workspace);
+		await markAutomaticParent(job, created.ref, workspace, (await kata.show(job, created.ref, workspace)).issue, false);
+		return { ref: created.ref, label: lead.label ?? where.label };
 	}
 
 	const owing = () => settlement.owes() || delegates.owes();
