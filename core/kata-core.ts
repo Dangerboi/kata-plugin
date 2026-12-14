@@ -632,7 +632,10 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		return done;
 	}
 	function wentDown(error: unknown) {
-		state.scope = "down"; state.outage = messageOf(error); state.outageKind = outageKindOf(error); debug(error);
+		// A hub that does not answer leaves the scope as it is: the local daemon answers, so nothing turns session-local.
+		const kind = outageKindOf(error);
+		if (kind !== "hub") state.scope = "down";
+		state.outage = messageOf(error); state.outageKind = kind; debug(error);
 	}
 
 	function candidate(cwd: string): { project?: string; label?: string; register?: boolean } {
@@ -2383,12 +2386,17 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		const job = NO_JOB, workspace = lead.workspace;
 		await serial(async job => { await probe(job, workspace); });
 		const found = await automaticParentOf(job, lead.sessionId, workspace);
-		if (found) return { ref: found.parent };
-		const where = await destination(job, workspace);
-		const created = await createAutomaticParent(job, lead.sessionId, NAMELESS_PLAN_TITLE, where, workspace, lead.teammate, undefined, true);
-		if (!created.issue.owner) await kata.run(job, ["claim", created.ref, "--if-unowned", "--teammate", lead.teammate], workspace);
-		await markAutomaticParent(job, created.ref, workspace, (await kata.show(job, created.ref, workspace)).issue, false);
-		return { ref: created.ref, label: lead.label ?? where.label };
+		// A parent found open may be one an earlier call made and did not finish: it is claimed and marked here too.
+		let ref: string, issue: KataIssue, label: string | undefined;
+		if (found) { ref = found.parent; issue = (await kata.show(job, ref, workspace)).issue; }
+		else {
+			const where = await destination(job, workspace);
+			const created = await createAutomaticParent(job, lead.sessionId, NAMELESS_PLAN_TITLE, where, workspace, lead.teammate, undefined, true);
+			ref = created.ref; issue = created.issue; label = lead.label ?? where.label;
+		}
+		if (!issue.owner) { await kata.run(job, ["claim", ref, "--if-unowned"], workspace); issue = (await kata.show(job, ref, workspace)).issue; }
+		if (issue.metadata?.[keys.auto] === undefined) await markAutomaticParent(job, ref, workspace, issue, false);
+		return label === undefined ? { ref } : { ref, label };
 	}
 
 	const owing = () => settlement.owes() || delegates.owes();

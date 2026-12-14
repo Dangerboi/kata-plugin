@@ -16,6 +16,8 @@ export class KataError extends Error {
 		detail?: string; // what Kata (or its output) said of the failure, without the plugin's own words around it
 	}) { super(message); }
 	get code() { return this.info.code; }
+	// Exit 7 on a claim the hub may already have taken (`claim_pending`: `data.sent` and `data.pending` are true): the outcome is unknown, not an outage.
+	get pending() { return this.info.code === "claim_pending" || this.info.data?.pending === true; }
 	get unusable() { return Boolean(this.info.notRun || this.info.killed || this.info.code === "daemon_unavailable" || this.info.exit === 7); }
 }
 // A call the host's deadline refused to start (`env.abandoned`): Kata never ran, so a caller treats it like an unreachable Kata and keeps what it holds saved.
@@ -27,8 +29,10 @@ export const isKataCode = (error: unknown, code: string) => error instanceof Kat
 export const kataErrorOf = (error: unknown): KataError | undefined => error instanceof KataError ? error : error instanceof Error && error.cause !== undefined ? kataErrorOf(error.cause) : undefined;
 export const outageOf = (error: unknown): boolean => isUnusable(error) || (error instanceof Error && error.cause !== undefined && outageOf(error.cause));
 export const reasonOf = (error: unknown, max = 200): string => messageOf(error).replace(/\s+/g, " ").trim().slice(0, max);
-// Kata never started (missing executable) is a setup problem; an abandoned call and everything else unusable is Kata not answering.
-export const outageKindOf = (error: unknown): "notRun" | "unreachable" => { const found = kataErrorOf(error); return found?.info.notRun && !(found instanceof KataAbandoned) ? "notRun" : "unreachable"; };
+// Kata never started (missing executable) is a setup problem; `hub` is a federated spoke whose hub cannot be reached while the local daemon answers;
+// an abandoned call and everything else unusable is Kata not answering.
+export type OutageKind = "notRun" | "unreachable" | "hub";
+export const outageKindOf = (error: unknown): OutageKind => { const found = kataErrorOf(error); return found?.info.notRun && !(found instanceof KataAbandoned) ? "notRun" : found?.code === "federation_offline" ? "hub" : "unreachable"; };
 
 const MINIMUM = [0, 24, 0];
 export const MINIMUM_VERSION = MINIMUM.join(".");

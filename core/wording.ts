@@ -538,6 +538,8 @@ export const ticketNotWritableLine = (content: string, why: string) => `"${conte
 export const listedTwiceLine = (content: string, list: string) => `"${content}" is listed more than once in ${list}. Give each task its own title.`;
 export const newItemDoneLine = (content: string, list: string) => `"${content}" is not in ${list} yet: add it as pending first, then close its issue with kata close before marking it done.`;
 
+// A claim whose outcome Kata did not confirm: the hub may have taken it.
+export const claimPendingLine = (ref: string, actor: string) => `Kata did not confirm the claim on ${ref}: the hub may have taken it, but ${ref} does not show ${actor} as its owner yet. The claim may have landed; the next call reads it again.`;
 export const goLocalNotice = (outage: string | undefined, tool: string) => `Kata is unreachable${outage ? ` (${outage})` : ""}. ${tool} keeps a local plan and replays it into Kata when Kata returns.`;
 export const adoptedParentClose = (parent: string) => `This session adopted ${parent} as its plan parent.`;
 export const takeoverComment = (to: string, from: string, kind: string) => `Taken over by session ${to} from session ${from}, ${kind}.`;

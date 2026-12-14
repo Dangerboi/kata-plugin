@@ -19,6 +19,10 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 #### Plans
 
 - A todo item or `todo start` that names a ticket closed as a duplicate or as superseded now says which ticket replaced it ("already closed as duplicate of `<ref>`", "superseded by `<ref>`") and to name that one instead, where it advised reopening the ticket. It needs Kata 0.27 or later; any other close, and an older Kata, keep the earlier text.
+- With Kata 0.27 on a federated spoke, a claim the hub may already have taken (`claim_pending`, exit 7) is no longer reported as Kata being unreachable. The plugin reads the issue again: when you own it, the claim counts as landed and the work carries on; when you do not, the message says the claim may have landed and the next call reads it again.
+- A hub that cannot be reached (`federation_offline`, exit 7 since Kata 0.27) no longer turns the plan session-local while the local daemon answers. The write is tried again, and `/kata status` and the startup notice say the hub is unreachable instead of pointing to `kata doctor`.
+
+### Fixed
 
 ## [2.9.0] - 2026-12-12
 

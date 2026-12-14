@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { LIMITS } from "../../core/limits";
+import { claimPending } from "../support/kata-errors";
 import { delegatesFixture } from "./delegates-fixture";
 import { delegateKeys, sessionParentKeys } from "../../core/model";
 const DELEGATE = delegateKeys("omp"), SESSION = sessionParentKeys("omp");
@@ -89,6 +90,20 @@ test("a rollback retried after a person assigned the issue to someone else leave
   expect(view.issue.owner).toBe("later-actor");
   expect(view.issue.metadata[DELEGATE.subagent]).toBeUndefined();
   expect(a.core.session.owes()).toBe(false);
+});
+
+test("a delegate's claim the hub may have taken counts as landed, so its rollback releases it", async () => {
+  const a = lead(); const parent = await a.plan(["Build the pending widget", "Lead step"]);
+  const ref = await childRef(parent, "Build the pending widget");
+  await kata(["unassign", ref, "--json"]);
+  fault.refuse = async args => { if (args[0] !== "claim") return undefined; fault.refuse = undefined; await kata(["claim", ref, "--if-unowned", "--json"]); return claimPending(); };
+  await a.delegates.apply(a.started("pending", "Build the pending widget"));
+  expect(await a.delegate("pending").assignment()).toContain("claimed for you");
+  expect((await show(ref)).issue.metadata[DELEGATE.subagent]).toBe("pending");
+  await a.delegates.apply({ type: "exited", id: "pending", outcome: "ended" });
+  const view = await show(ref);
+  expect(view.issue.owner ?? null).toBeNull();
+  expectNoDelegateKeys(view.issue.metadata);
 });
 
 test("a delegate's hand back does not undo a person's deliberate unassign, and the delegate keys clear", async () => {

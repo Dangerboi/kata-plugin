@@ -10,6 +10,13 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 
 - A subagent rollback's claim re-time waits 16 s, or `KATA_HTTP_TIMEOUT` when that is longer, so Kata 0.27's own 15 s claim budget answers before the plugin ends the call; it waited 5 s before and could cut off a claim Kata would have completed on a slow hub.
 
+### Fixed
+
+#### Plans
+
+- With Kata 0.27 on a federated spoke, a claim the hub may already have taken (`claim_pending`, exit 7) is no longer reported as Kata being unreachable. The plugin reads the issue again: when you own it, the claim counts as landed and the work carries on; when you do not, the message says the claim may have landed and the next call reads it again.
+- A hub that cannot be reached (`federation_offline`, exit 7 since Kata 0.27) no longer turns the plan session-local while the local daemon answers. The write is tried again, and `/kata status` and the startup notice say the hub is unreachable instead of pointing to `kata doctor`.
+
 ## [0.3.0] - 2026-12-12
 
 ### Changed
