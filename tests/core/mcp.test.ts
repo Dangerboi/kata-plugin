@@ -145,7 +145,7 @@ test("an issue write whose input does not fit Kata's is left alone even on Kata 
 
 test("a refusal of a teammate on an issue write teaches nothing, so Kata's own create still carries it", () => {
 	const server = learner();
-	for (const [verb, input] of writes) server.learn(`mcp__kata__kata_${verb}`, { isError: true, content: [{ type: "text", text: 'validating "arguments": unexpected additional properties ["teammate"]' }] });
+	for (const [verb] of writes) server.learn(`mcp__kata__kata_${verb}`, { isError: true, content: [{ type: "text", text: 'validating "arguments": unexpected additional properties ["teammate"]' }] });
 	expect(server.carries("mcp__kata__kata_create")).toBe(true);
 	expect(route("ana").known.foreign.size).toBe(0);
 });
