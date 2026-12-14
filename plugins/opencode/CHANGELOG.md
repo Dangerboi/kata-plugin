@@ -12,7 +12,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 #### Delegates
 
-- A delegate's system prompt is no longer filtered: Kata's OpenCode hook (0.27.0 or later) adds the contract and the lead's inbox to the lead only, so the plugin no longer removes them from a delegate, and no longer depends on which hook ran first.
+- Kata's OpenCode hook from 0.27.0 keeps the contract and the lead's inbox off a delegate's system prompt. A hook installed by an older Kata still adds them to every session and Kata 0.27 reports it `ok`, so the plugin still removes them from a delegate (which holds only when Kata's hook runs first); rerunning `kata agent-hook install opencode` replaces it with the 0.27 hook.
 - A reply or verdict notice names its author as `actor/teammate` and, when Kata 0.27 reports that the reply was written as a different teammate, adds ` (as <teammate>)`, so the lead can tell which delegate or verifier replied. Without that report, the text is unchanged.
 - A subagent's Kata MCP claim, close and other issue writes, and the lead's own with the teammate setting, now carry the teammate on Kata 0.27.0 and later; on an older Kata they run as written.
 

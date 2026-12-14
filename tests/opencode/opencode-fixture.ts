@@ -63,8 +63,8 @@ export function openCodeKata(prefix: string) {
 		await Promise.all(hosts.splice(0).map(host => host.shutdown()));
 	});
 
-	async function startHost({ executable = wrapper.path, plugin = opencode, ignoreAbort, version, ...options }: { executable?: string; plugin?: OpenCodePlugin; version?: string | null; [option: string]: unknown } = {}) {
-		const host = await openCodeHost({ plugin, directory: cwd, ...(version !== undefined ? { version } : {}), ...(ignoreAbort ? { ignoreAbort: true as const } : {}), options: { executable, author: AUTHOR, ...options } });
+	async function startHost({ executable = wrapper.path, plugin = opencode, nativeContext, ignoreAbort, version, ...options }: { executable?: string; plugin?: OpenCodePlugin; version?: string | null; [option: string]: unknown } = {}) {
+		const host = await openCodeHost({ plugin, directory: cwd, ...(version !== undefined ? { version } : {}), ...(nativeContext ? { nativeContext: true as const } : {}), ...(ignoreAbort ? { ignoreAbort: true as const } : {}), options: { executable, author: AUTHOR, ...options } });
 		hosts.push(host);
 		return host;
 	}
