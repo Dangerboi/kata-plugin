@@ -14,6 +14,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 - A delegate's system prompt is no longer filtered: Kata's OpenCode hook (0.27.0 or later) adds the contract and the lead's inbox to the lead only, so the plugin no longer removes them from a delegate, and no longer depends on which hook ran first.
 - A subagent rollback's claim re-time waits 16 s, or `KATA_HTTP_TIMEOUT` when that is longer, so Kata 0.27's own 15 s claim budget answers before the plugin ends the call; it waited 5 s before and could cut off a claim Kata would have completed on a slow hub.
+- A reply or verdict notice names its author as `actor/teammate` and, when Kata 0.27 reports that the reply was written as a different teammate, adds ` (as <teammate>)`, so the lead can tell which delegate or verifier replied. Without that report, the text is unchanged.
 
 ## [2.9.0] - 2026-12-12
 

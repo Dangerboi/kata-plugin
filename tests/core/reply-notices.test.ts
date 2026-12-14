@@ -26,3 +26,22 @@ test("a looked-up reply row keeps the request's own message beside the reply fac
 	expect(plain).toContain("c:abcdef");
 	expect(plain).not.toContain("latest:");
 });
+
+test("a looked-up reply row names the attributed contributor only when it differs from the routing teammate", async () => {
+	const comment = (attributed?: string) => ({ uid: "x", issue_short_id: "vrfy", project_name: "demo", project_uid: "p1", ...attributed !== undefined ? { attributed_teammate: attributed } : {}, reply: { handle: "t001x:abcdef", issue_short_id: "t001x", project_uid: "p1" } });
+	const row = async (attributed?: string, ref = "demo#t001x") => {
+		const store = createReplyStore();
+		await store.load(ref, "x", async () => JSON.stringify({ comments: [comment(attributed)] }));
+		return trustedInbox([{ ...request(1), re: "x", ref }], "actor", "actor/lead", undefined, store.get);
+	};
+	expect(await row("writer")).toContain("actor/v (as writer) refuted");
+	expect(await row("v")).toContain("actor/v refuted");
+	expect(await row("")).toContain("actor/v refuted");
+	expect(await row()).not.toContain("(as ");
+});
+
+test("a row whose lookup is missing or failed carries no attribution", () => {
+	const plain = trustedInbox([request(1)], "actor", "actor/lead", undefined, () => undefined);
+	expect(plain).not.toContain("(as ");
+	expect(plain).toContain("by actor/v");
+});

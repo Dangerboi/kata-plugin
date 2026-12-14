@@ -799,6 +799,15 @@ test("a reply notice names the reply by the handle Kata gives its comment, where
 	expect(target?.replyHandle).toBe(`cq8s:${RE.toLowerCase().slice(-8)}`);
 });
 
+test("a reply notice names the attributed contributor from the reply comment only when it differs from the routing teammate", async () => {
+	const comment = (attributed: string) => ({ uid: RE, issue_short_id: "cq8s", project_name: "demo", project_uid: "p1", attributed_teammate: attributed, reply: { handle: "xvfk:qnb1mp", issue_short_id: "xvfk", project_uid: "p1" } });
+	const target = (attributed: string) => createReplyStore().load("proj#cq8s", RE, async () => JSON.stringify({ comments: [comment(attributed)] }));
+	expect(deliveryText("demo#cq8s", ADDRESS, reply(), await target("writer"))).toContain("fleet/verifier-1 (as writer) refuted your comment");
+	expect(deliveryText("demo#cq8s", ADDRESS, reply(), await target("verifier-1"))).toContain("\n\nfleet/verifier-1 refuted your comment");
+	expect(deliveryText("demo#cq8s", ADDRESS, reply(), await target(""))).not.toContain("(as ");
+	expect(deliveryText("demo#cq8s", ADDRESS, reply(), TARGET)).not.toContain("(as ");
+});
+
 test("a reply notice keeps an empty handle suffix as Kata wrote it", async () => {
 	const comment = { uid: RE, handle: "c:", issue_short_id: "cq8s", project_name: "demo", project_uid: "p1", reply: { handle: "xvfk:qnb1mp", issue_short_id: "xvfk", project_uid: "p1" } };
 	const target = await createReplyStore().load("proj#cq8s", RE, async () => JSON.stringify({ comments: [comment] }));
@@ -889,9 +898,12 @@ test("a reply notice's target is read from the notice's issue by one show, kept 
 	const replies = createReplyStore();
 	expect(replies.get(verifier, answer.uid)).toBeUndefined();
 	const expected = { targetHandle: handle, targetIssue: target, replyHandle: `${verifier.split("#")[1]}:${answer.uid.toLowerCase().slice(-6)}`, replyIssue: verifier };
-	expect(await replies.load(verifier, answer.uid, show)).toEqual(expected);
-	expect(await replies.load(verifier.split("#")[1]!, answer.uid, show)).toEqual(expected);
-	expect(replies.get(verifier, answer.uid)).toEqual(expected);
+	// Kata 0.27 adds the reply comment's attributed teammate; an older daemon leaves it out.
+	const loaded = await replies.load(verifier, answer.uid, show);
+	expect(loaded).toMatchObject(expected);
+	expect(loaded?.attributed ?? "verifier-1").toBe("verifier-1");
+	expect(await replies.load(verifier.split("#")[1]!, answer.uid, show)).toEqual(loaded);
+	expect(replies.get(verifier, answer.uid)).toEqual(loaded);
 	expect(shows).toEqual([verifier]);
 	const slotValue = (await kata(["show", verifier, "--json"])).issue.metadata[slotKey("v2-builder/lead-1")];
 	expect(toSlot(slotValue)).toMatchObject({ from: "v2-builder", teammate: "verifier-1", kind: "refute", re: answer.uid });
@@ -902,8 +914,8 @@ test("a reply notice's target is read from the notice's issue by one show, kept 
 	expect(await other.load(verifier, answer.uid, flaky)).toBeNull();
 	expect(other.get(verifier, answer.uid)).toBeUndefined();
 	offline = false;
-	expect(await other.load(verifier, answer.uid, flaky)).toEqual(expected);
-	expect(other.get(verifier, answer.uid)).toEqual(expected);
+	expect(await other.load(verifier, answer.uid, flaky)).toMatchObject(expected);
+	expect(other.get(verifier, answer.uid)).toMatchObject(expected);
 });
 
 test("a reply notice whose issue Kata does not have is kept as no target, and an outage is asked again", async () => {

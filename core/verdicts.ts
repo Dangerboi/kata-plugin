@@ -44,14 +44,14 @@ export type VerdictDeps = {
 type Author = { author: string; teammate: string } | null;
 const str = (value: unknown) => typeof value === "string" ? value : "";
 
-type Reply = { id: number; actor: string; teammate: string; kind: string; body: string; replyUid: string; targetUid: string; targetShort: string; targetIssue: string; replyIssue: string };
+type Reply = { id: number; actor: string; teammate: string; attributed: string; kind: string; body: string; replyUid: string; targetUid: string; targetShort: string; targetIssue: string; replyIssue: string };
 function replyOf(value: unknown): Reply | undefined {
 	const event = asRecord(value), payload = asRecord(event?.payload);
 	if (!event || !payload || event.type !== "issue.commented" || typeof event.event_id !== "number") return undefined;
 	const kind = str(payload.reply_kind), targetUid = str(payload.reply_to_uid), replyUid = str(payload.comment_uid);
 	const reply = str(event.issue_short_id), target = str(event.related_issue_short_id), project = str(event.project_name) || undefined;
 	if (!KINDS.has(kind) || !targetUid || !replyUid || !reply || !target) return undefined;
-	return { id: event.event_id, actor: str(event.actor), teammate: str(payload.teammate), kind, body: str(payload.body), replyUid, targetUid, targetShort: target, targetIssue: qualify(target, project), replyIssue: qualify(reply, project) };
+	return { id: event.event_id, actor: str(event.actor), teammate: str(payload.teammate), attributed: str(event.attributed_teammate) || str(payload.attributed_teammate), kind, body: str(payload.body), replyUid, targetUid, targetShort: target, targetIssue: qualify(target, project), replyIssue: qualify(reply, project) };
 }
 
 /** The pure rule: whether a reply to the comment of `target` is a verdict for the lead (whose own teammate is `lead`). */
@@ -160,7 +160,7 @@ export function createVerdicts(deps: VerdictDeps) {
 					const delegate = target && target.author === mine ? names.get(target.teammate) : undefined;
 					if (delegate && !handed.has(reply.replyUid) && isVerdict(reply, target!, deps.leadTeammate())) {
 						const targetHandle = commentHandle(shortIdOf(reply.targetIssue), reply.targetUid, withSuffix(handles.get(reply.targetUid))), replyHandle = commentHandle(shortIdOf(reply.replyIssue), reply.replyUid, withSuffix(handles.get(reply.replyUid)));
-						const text = verdictText({ of: delegate, replier: reply.teammate ? `${reply.actor}/${reply.teammate}` : reply.actor, kind: reply.kind,
+						const text = verdictText({ of: delegate, replier: reply.teammate ? `${reply.actor}/${reply.teammate}` : reply.actor, teammate: reply.teammate, attributed: reply.attributed, kind: reply.kind,
 							targetHandle, targetIssue: reply.targetIssue, replyHandle, replyIssue: reply.replyIssue }, reply.body);
 						if (again) handed.set(reply.replyUid, reply.id);
 						deps.deliver({ uid: reply.replyUid, text }, live);

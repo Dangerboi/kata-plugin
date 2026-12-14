@@ -6,9 +6,9 @@ import { createVerdicts, type Verdict, type VerdictDeps } from "../../core/verdi
 const LEAD = "lead-mate";
 const uid = (n: number) => `01M8VF5GSHGYQC4AABXF3R${String(n).padStart(4, "0")}`;
 // `o.uid`: the reply's comment uid, when it is not the one its event id names (a reply that takes an id a restored daemon gives again).
-function replyEvent(id: number, target: number, o: { kind?: string; teammate?: string; actor?: string; body?: string; issue?: string; uid?: string } = {}) {
-	return { event_id: id, type: "issue.commented", project_name: "proj", issue_short_id: "vrfy", related_issue_short_id: o.issue ?? `t${String(target).padStart(3, "0")}x`, actor: o.actor ?? "lead-actor",
-		payload: { reply_to_uid: uid(target), reply_kind: o.kind ?? "refute", comment_uid: o.uid ?? uid(id), teammate: o.teammate ?? "verifier", body: o.body ?? "no" } };
+function replyEvent(id: number, target: number, o: { kind?: string; teammate?: string; actor?: string; body?: string; issue?: string; uid?: string; attributed?: string; payloadAttributed?: string } = {}) {
+	return { event_id: id, type: "issue.commented", project_name: "proj", ...o.attributed !== undefined ? { attributed_teammate: o.attributed } : {}, issue_short_id: "vrfy", related_issue_short_id: o.issue ?? `t${String(target).padStart(3, "0")}x`, actor: o.actor ?? "lead-actor",
+		payload: { reply_to_uid: uid(target), reply_kind: o.kind ?? "refute", comment_uid: o.uid ?? uid(id), teammate: o.teammate ?? "verifier", body: o.body ?? "no", ...o.payloadAttributed !== undefined ? { attributed_teammate: o.payloadAttributed } : {} } };
 }
 function harness(o: { session?: () => string | undefined; headGate?: Promise<void>; afterFetch?: (read: number) => Promise<void> | undefined; events?: any[]; authors?: Record<string, string>; handle?: string; delegates?: [string, string][]; head?: number; findings?: Record<string, string>; findingHandles?: Record<string, string>; issues?: string[]; pageFails?: () => boolean; showFails?: () => boolean; purgedBefore?: number; restored?: boolean; lead?: string } = {}) {
 	const delivered: { verdict: Verdict; live: boolean }[] = [], shows: string[] = [], reads: number[] = [], debugged: unknown[] = [];
@@ -72,6 +72,20 @@ test("a verdict names whose comment it is, states the reply as data, and escapes
 	expect(text).toContain("lead-actor/lead/verifier refuted Builder's comment c:3r0001");
 	expect(text).toContain("&lt;x&gt;zzz");
 	expect(text.length).toBeLessThan(1400);
+});
+
+test("a verdict adds the attributed contributor only when Kata names one that differs from the routing teammate", async () => {
+	const said = async (o: Parameters<typeof replyEvent>[2]) => {
+		const t = harness({ events: [replyEvent(5, 1, o)], authors });
+		t.v.arm(); await t.v.poll({ force: true });
+		return t.delivered[0]!.verdict.text.split(" refuted")[0];
+	};
+	expect(await said({ attributed: "writer" })).toBe("lead-actor/verifier (as writer)");
+	expect(await said({ payloadAttributed: "writer" })).toBe("lead-actor/verifier (as writer)");
+	expect(await said({ attributed: "writer", payloadAttributed: "other" })).toBe("lead-actor/verifier (as writer)");
+	expect(await said({ attributed: "verifier" })).toBe("lead-actor/verifier");
+	expect(await said({ payloadAttributed: "" })).toBe("lead-actor/verifier");
+	expect(await said({})).toBe("lead-actor/verifier");
 });
 
 test("a read hands over each verdict once and moves the cursor; the same events are not read again", async () => {
