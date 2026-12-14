@@ -109,16 +109,19 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	async function syncJobs(ctx: any) {
 		const snapshot = ctx?.getAsyncJobSnapshot?.();
 		if (!snapshot) return;
-		const running: any[] = snapshot.running ?? [], records = store.records();
+		const running: any[] = snapshot.running ?? [], records = bus.records.unfinished();
 		for (const [call, { jobs }] of taskCalls) {
 			if (jobs && !running.some(job => jobs.has(job.id) || jobs.has(job.agentId))) over(call);
 		}
 		for (const job of snapshot.recent ?? []) {
 			const outcome = job.type === "task" ? OUTCOME[job.status] : undefined;
 			if (!outcome) continue;
-			const record = records.find(r => r.id === job.id || r.id === job.agentId);
-			if (!record || describe(record).ended || running.some(r => r.id === job.id || r.agentId === record.id)) continue;
-			void core.delegates.apply({ type: "exited", id: record.id, outcome });
+			// A record of another lead session (the lead moved on with the delegate still running) is exited through its own record.
+			for (const record of records) {
+				if (record.id !== job.id && record.id !== job.agentId) continue;
+				if (describe(record).ended || running.some(r => r.id === job.id || r.agentId === record.id)) continue;
+				void core.delegates.apply({ type: "exited", id: record.id, outcome, record });
+			}
 		}
 	}
 	// Every handler runs `enter` first, so `seen`, `leadSession()` and the lead's records are right when it reads them.
@@ -288,17 +291,20 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		if (!lead?.delegates) return;
 		if (event.status === "started") {
 			forLead(lead.id);
-			bus.releaseOthers(lead.id);
 			const index = event.index ?? 0;
 			const sessionId = event.sessionFile ? sessionKey(event.sessionFile, ctx.cwd) : `${lead.id}:${event.id}`;
+			// A start for a session file another lead session's record holds goes on that record, not a new one of this session's.
+			const held = event.sessionFile ? bus.records.at(sessionId) : undefined;
+			const owner = held && describe(held).id === event.id && describe(held).leadSessionId !== lead.id ? held : undefined;
+			bus.releaseOthers(lead.id);
 			return lead.delegates.start({
-				id: event.id, sessionId, archiveId: archiveOf(sessionId), leadSessionId: lead.id,
+				id: event.id, sessionId, archiveId: archiveOf(sessionId), leadSessionId: owner ? describe(owner).leadSessionId : lead.id, ...(owner ? { record: owner } : {}),
 				text: spawnText({ prompt: taskCalls.get(event.parentToolCallId)?.texts[index], description: event.description }), context: taskCalls.get(event.parentToolCallId)?.context,
 				description: typeof event.description === "string" && event.description ? event.description : undefined,
 				parentAgentId: ctx.agent?.id, call: event.parentToolCallId, index,
 			});
 		} else if (OUTCOME[event.status]) {
-			noteArchive(lead, event.id);
+			noteArchive(lead, event.id, event.sessionFile);
 			// The record the lifecycle event names, found by its session file: after the lead's /new it is not in the live session's store.
 			const held = event.sessionFile ? bus.records.at(sessionKey(event.sessionFile, ctx.cwd)) : undefined;
 			return lead.delegates.apply({ type: "exited", id: event.id, outcome: OUTCOME[event.status]!, ...(held && describe(held).id === event.id ? { record: held } : {}) });
@@ -311,7 +317,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	pi.events?.on("task:subagent:event", (payload: any) => {
 		const event = payload?.event, type = event?.type;
 		if (type !== "message_end" && type !== "tool_execution_start") return;
-		if (seen && typeof payload.id === "string") { const lead = leadOf(seen); if (lead) noteArchive(lead, payload.id); }
+		if (seen && typeof payload.id === "string") { const lead = leadOf(seen); if (lead) noteArchive(lead, payload.id, payload.sessionFile); }
 		let text: string | undefined;
 		if (type === "message_end" && event.message?.role === "assistant") text = textOf(event.message.content);
 		// A yield whose `type` is a non-empty list is one section of an incremental result, not the whole report; a string
@@ -323,7 +329,8 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 				: typeof error === "string" && error.trim() ? `Failed: ${error.trim()}` : undefined;
 		}
 		if (!text?.trim() || !seen || typeof payload.id !== "string") return;
-		void leadOf(seen)?.delegates?.apply({ type: "reported", id: payload.id, text });
+		const record = runningRecord(payload.id, payload.sessionFile);
+		if (record) void leadOf(seen)?.delegates?.apply({ type: "reported", id: payload.id, text, record });
 	});
 
 	on("tool_call", async (event, ctx) => {
@@ -407,20 +414,26 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 
 	// The id AgentsView lists a delegate's session under: its header's id, known once the session file has one.
 	const archiveOf = (file?: string) => { const id = childSession(file)?.id; return id ? archiveId(NAMESPACE, id) : undefined; };
+	// The record a subagent event is for, whichever lead session is live: the one its session file names when omp gives one, else the one record with the id that has not exited. None or several: no record.
+	function runningRecord(id: string, file?: unknown, quiet = false) {
+		const found = bus.records.running(id, typeof file === "string" && file ? sessionKey(file, seen?.cwd) : undefined);
+		if (found.length > 1 || (found.length === 0 && !quiet)) debug(`subagent event for ${id} dropped: ${found.length} running records`);
+		return found.length === 1 ? found[0] : undefined;
+	}
 	// A delegate whose session header was unreadable at its start tells its lead's core the id once it is; it is looked at until the id is known or can never be (no session file), so the work stays small.
 	// Keyed by the lead's session too: a later session in this process may reuse a delegate id.
 	const archiveSettled = new Set<string>();
-	function noteArchive(lead: { id: string; delegates?: bus.DelegateEvents }, id: string) {
-		const settled = `${lead.id}:${id}`;
-		if (archiveSettled.has(settled)) return;
-		const record = store.records(lead.id).find(r => r.id === id);
+	function noteArchive(lead: { id: string; delegates?: bus.DelegateEvents }, id: string, file?: string) {
+		const record = runningRecord(id, file, true);
 		if (!record || !lead.delegates) return;
-		const { sessionId } = describe(record);
-		if (sessionId === `${lead.id}:${id}`) { archiveSettled.add(settled); return; }
+		const { sessionId, leadSessionId } = describe(record);
+		const settled = `${leadSessionId}:${id}`;
+		if (archiveSettled.has(settled)) return;
+		if (sessionId === `${leadSessionId}:${id}`) { archiveSettled.add(settled); return; }
 		const archive = archiveOf(sessionId);
 		if (!archive) return;
 		archiveSettled.add(settled);
-		void lead.delegates.apply({ type: "archived", id, archiveId: archive });
+		void lead.delegates.apply({ type: "archived", id, archiveId: archive, record });
 	}
 
 	on("tool_result", async (event, ctx) => {

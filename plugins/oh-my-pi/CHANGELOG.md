@@ -25,6 +25,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 #### Delegates
 
 - A subagent's tool use, its retry of a failed assignment and its exit now land on its own record after the lead's `/new` or switch to another session. They take effect when the lead returns to that session in the same omp process: a failed assignment is retried by the subagent's next use after that. A subagent that ran a tool and later failed is no longer rolled back as one that did nothing.
+- After the lead's `/new` or switch to another session, a still-running subagent's report and archive id now land on its own record, as do its later turns (a revival) and an async job that ended unnoticed. They are matched by the subagent's id while one record holds it running; when two sessions' running subagents share an id, the event is dropped (debug log) rather than applied to the wrong one.
 - A delegate rollback's claim re-time waits the larger of 18 s and `KATA_HTTP_TIMEOUT` + 3 s (Kata's own 15 s claim budget, or that value, plus 3 s for its ref resolve and the process), up from 5 s. The wait is bounded so a slow hub does not hold the lead's settle queue longer; Kata may still be answering when it ends, and a re-time cut off before Kata answers is retried by the next settle, which re-reads first.
 
 ## [6.0.0] - 2026-12-12

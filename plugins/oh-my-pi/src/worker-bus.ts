@@ -30,6 +30,14 @@ channel.unref();
 export const records = {
 	of: (leadSession: string | undefined) => new Map([...recordsBySession.values()].filter(record => describe(record).leadSessionId === leadSession).map(record => [record.id, record])),
 	at: (key: string) => recordsBySession.get(key),
+	/** Every record of every lead session that has not settled. */
+	unfinished: () => [...recordsBySession.values()].filter(record => !describe(record).settled),
+	/** The records with this id that have not exited, across all lead sessions. The record held under `key` (an event's session file) is the one when it has the id. */
+	running(id: string, key?: string): StoredDelegate[] {
+		const named = key ? recordsBySession.get(key) : undefined;
+		if (named && describe(named).id === id) return [named];
+		return [...recordsBySession.values()].filter(record => { const d = describe(record); return d.id === id && !d.ended; });
+	},
 	put(record: StoredDelegate) {
 		const { sessionId } = describe(record);
 		recordsBySession.set(sessionId, record);

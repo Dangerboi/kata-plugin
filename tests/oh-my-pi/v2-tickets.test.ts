@@ -909,18 +909,18 @@ test("a ticket a worker-thread delegate left lands on its own record after the l
 }, 30_000);
 
 // The lead's own session is left for another and the delegate keeps running on its worker thread: what it does lands on its own record.
-async function leftBehind(name: string) {
+async function leftBehind(name: string, id = "Parser") {
   const app = await begin();
   const a = await issue("Ticket A");
   await app.call({ op: "init", items: [`v2test#${a}: write the widget parser`] });
   const sessionFile = `${scratch}/${name}.jsonl`;
   await app.event("tool_call", { toolName: "task", toolCallId: name, input: { name: "Parser", task: `Work v2test#${a} and report back.` } });
-  await app.emit("task:subagent:lifecycle", { id: "Parser", status: "started", sessionFile, parentToolCallId: name, index: 0 });
+  await app.emit("task:subagent:lifecycle", { id, status: "started", sessionFile, parentToolCallId: name, index: 0 });
   const record = records.at(sessionKey(sessionFile, cwd))!;
   expect(record).toBeDefined();
   const first = app.sid!;
   await app.switchSession(`${first}-${name}`);
-  return { app, a, sessionFile, record, first };
+  return { app, a, sessionFile, record, first, id };
 }
 
 test("a worker-thread delegate's tool use after the lead moved to another session is its own, so its later failure hands the ticket back instead of rolling it back", async () => {
@@ -961,6 +961,44 @@ test("a lifecycle exit after the lead moved to another session settles the deleg
   await app.call({ op: "append", items: ["Another step"] });
   await eventually(async () => describeRecord(record).settled, true);
 }, 30_000);
+
+test("a report event after the lead moved to another session is the delegate's own record's", async () => {
+  const { app, record, id } = await leftBehind("moved-report", "Parser-moved-report");
+  await app.emit("task:subagent:event", { id, event: { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "Parsed the widgets." }] } } });
+  expect((record as any).report).toBe("Parsed the widgets.");
+}, 30_000);
+
+test("a lifecycle start for a session file another lead session's record holds goes on that record", async () => {
+  const { app, record, sessionFile, first, id } = await leftBehind("moved-start", "Parser-moved-start");
+  await app.emit("task:subagent:lifecycle", { id, status: "started", sessionFile, index: 0 });
+  expect(records.at(sessionKey(sessionFile, cwd))).toBe(record);
+  expect(describeRecord(record).leadSessionId).toBe(first);
+  expect(records.running(id).length).toBe(1);
+}, 30_000);
+
+test("an async job that finished while the lead was in another session exits that session's delegate", async () => {
+  let recent: any[] = [];
+  const app = host({ snapshot: () => ({ running: [], recent }) });
+  await app.event("session_start");
+  const a = await issue("Ticket A");
+  await app.call({ op: "init", items: [`v2test#${a}: write the widget parser`] });
+  const sessionFile = `${scratch}/moved-job.jsonl`;
+  await app.event("tool_call", { toolName: "task", toolCallId: "moved-job", input: { name: "Parser", task: `Work v2test#${a} and report back.` } });
+  await app.emit("task:subagent:lifecycle", { id: "Parser-moved-job", status: "started", sessionFile, parentToolCallId: "moved-job", index: 0 });
+  const record = records.at(sessionKey(sessionFile, cwd))!;
+  await app.switchSession(`${app.sid}-moved-job`);
+  recent = [{ id: "Parser-moved-job", agentId: "Parser-moved-job", type: "task", status: "completed" }];
+  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  await eventually(async () => describeRecord(record).ended, true);
+}, 30_000);
+
+test("the lookup of a running record prefers the one the event's session file holds, and skips exited ones", async () => {
+  const { record, sessionFile, id } = await leftBehind("moved-lookup", "Parser-moved-lookup");
+  const key = sessionKey(sessionFile, cwd);
+  expect(records.running(id, key)).toEqual([record]);
+  expect(records.running("Nobody", key)).toEqual([]);
+  expect(records.running(id)).toEqual([record]);
+});
 
 const closeChild = (ticket: string) => childRef(`v2test#${ticket}`, "Add the ignore file").then(ref => closeRef(ref, "child done"));
 

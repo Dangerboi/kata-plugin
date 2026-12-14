@@ -66,6 +66,7 @@ test("a later session of the same lead plugin that reuses a delegate id has its 
   await eventually(async () => (await one()).metadata[OMP_KEYS.archive], "omp:delegate-header-reuse-a");
   // An event of the first session's delegate settles it: its archive id is known.
   await app.emit("task:subagent:event", { id, event: { type: "tool_execution_start", toolName: "read", args: {} } });
+  await app.emit("task:subagent:lifecycle", { id, status: "completed", sessionFile: first });
   await app.switchSession(`archive-${unique()}`);
   const two = await spawn("Implement the second reuse widget", second);
   expect((await two()).metadata[OMP_KEYS.archive]).toBeUndefined();
@@ -111,3 +112,42 @@ test("a delegate on a worker thread has its archive id written by the lead's cor
     expect((await task()).metadata[OMP_KEYS.session]).toBe(app.sid);
   } finally { await worker.terminate(); }
 }, 20_000);
+
+test("an archive id for a delegate left running by the lead's /new is written on that delegate's issue", async () => {
+  const file = `${scratch}/header-moved-${unique()}.jsonl`;
+  const { app, id, task } = await leadWithDelegate(file, "Implement the moved widget");
+  expect((await task()).metadata[OMP_KEYS.archive]).toBeUndefined();
+  await app.switchSession(`archive-${unique()}`);
+  header(file, "delegate-header-moved");
+  await app.emit("task:subagent:event", { id, event: { type: "tool_execution_start", toolName: "read", args: {} } });
+  await eventually(async () => (await task()).metadata[OMP_KEYS.archive], "omp:delegate-header-moved");
+});
+
+test("an event for an id that two running delegates hold is applied to neither", async () => {
+  const id = `twin-${unique()}`;
+  const first = `${scratch}/header-twin-a-${unique()}.jsonl`, second = `${scratch}/header-twin-b-${unique()}.jsonl`;
+  const app = ompHost({ cwd, sid: `archive-${unique()}`, snapshot: () => ({ running: [], recent: [] }), run: kataRun });
+  apps.push(app);
+  await app.event("session_start");
+  const spawn = async (title: string, file: string) => {
+    const parent = await app.init([title, "Lead step"]);
+    await app.emit("task:subagent:lifecycle", { id, agent: "task", status: "started", sessionFile: file, description: title });
+    const child = ompHost({ cwd, sid: `sub-${unique()}`, sessionFile: file, agent: { kind: "sub", id, parentId: app.ctx.agent.id }, run: kataRun });
+    apps.push(child);
+    await child.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+    return async () => (await show(parent)).children.find((c: any) => c.title === title);
+  };
+  const one = await spawn("Implement the first twin widget", first);
+  await app.switchSession(`archive-${unique()}`);
+  const two = await spawn("Implement the second twin widget", second);
+  header(first, "delegate-header-twin-a");
+  header(second, "delegate-header-twin-b");
+  await app.emit("task:subagent:event", { id, event: { type: "tool_execution_start", toolName: "read", args: {} } });
+  await new Promise(resolve => setTimeout(resolve, 500));
+  expect((await one()).metadata[OMP_KEYS.archive]).toBeUndefined();
+  expect((await two()).metadata[OMP_KEYS.archive]).toBeUndefined();
+  // The event names its session: that record is the one.
+  await app.emit("task:subagent:event", { id, sessionFile: second, event: { type: "tool_execution_start", toolName: "read", args: {} } });
+  await eventually(async () => (await two()).metadata[OMP_KEYS.archive], "omp:delegate-header-twin-b");
+  expect((await one()).metadata[OMP_KEYS.archive]).toBeUndefined();
+});
