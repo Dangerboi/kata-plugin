@@ -8,6 +8,7 @@ import { LIMITS } from "../../plugins/pi/core/limits";
 import { launchesPi } from "../../plugins/pi/src/kata";
 import { piFixture } from "./pi-fixture";
 import { OMP_KEYS, PI_KEYS } from "../support/host-keys";
+import { testKataMeets } from "../support/kata-version";
 
 // Child sessions: binding to a plan task or ticket, naming, reports, hand-back, models, throttled closes and automatic parents.
 const { cwd, home, nativeKey, globalRegistry, run, kata, show, issue, closesOf, sessionParents, deleteIssue, host, asChild, evidence, message, unique } = piFixture();
@@ -850,7 +851,7 @@ test("a pi child's Kata MCP create and comment run under its teammate, also nest
   for (const [toolName, fields] of [["mcp__kata__kata_claim", {}], ["mcp__kata__kata_close", { reason: "done", message: "m" }], ["mcp__kata__kata_set_label", { label: "bug", present: true }]] as const) {
     const input: any = { ref, idempotency_key: "k3", ...fields };
     await child.event("tool_call", { toolName, input });
-    expect(input).toEqual({ ref, idempotency_key: "k3", ...fields, teammate });
+    expect(input).toEqual({ ref, idempotency_key: "k3", ...fields, ...(testKataMeets("0.27.0") ? { teammate } : {}) });
   }
   const read: any = { ref };
   await child.event("tool_call", { toolName: "mcp__kata__kata_show", input: read });

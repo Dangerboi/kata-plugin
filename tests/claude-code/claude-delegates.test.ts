@@ -10,6 +10,7 @@ import { PLUGIN_SETS } from "../../plugins/claude-code/core/wording";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { testKataMeets } from "../support/kata-version";
 
 // Subagents and Workflow agents on the Claude mod, against a real Kata: a hand-made `$` stands in for the engine.
 const fixture = claudeKata("claude-delegates");
@@ -1170,10 +1171,10 @@ test("a subagent's Kata MCP create and comment carry its teammate, overwriting a
 
 	const again = await h.agentCall("agent-mcp", "mcp__kata__kata_comment", { ...comment, teammate });
 	expect(again.teammate).toBe(teammate);
-	// The installed Kata is 0.27 or later, so every issue write is the delegate's.
+	// From Kata 0.27 every issue write is the delegate's; before it the call is left as written.
 	for (const [tool, input] of [["mcp__kata__kata_claim", { ref }], ["mcp__kata__kata_close", { ref, reason: "done", message: "m", evidence: [] }], ["mcp__kata__kata_set_label", { ref, label: "bug", present: true }], ["mcp__kata__kata_reopen", { ref, teammate: "somebody-else" }]] as const) {
 		const out = await h.agentCall("agent-mcp", tool, input);
-		expect(out.teammate, tool).toBe(teammate);
+		expect(out.teammate, tool).toBe(testKataMeets("0.27.0") ? teammate : "teammate" in input ? input.teammate : undefined);
 	}
 	expect((await h.agentCall("agent-mcp", "mcp__kata__kata_show", { ref })).teammate).toBeUndefined();
 	expect((await h.agentCall("agent-mcp", "mcp__other__x_kata_create", { name: "widget" })).teammate).toBeUndefined();

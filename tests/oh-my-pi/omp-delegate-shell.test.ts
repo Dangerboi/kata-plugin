@@ -4,6 +4,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { realKata } from "../support/kata-fixture";
 import { ompHost } from "./omp-host";
+import { testKataMeets } from "../support/kata-version";
 
 const { cwd, run, env, binary, issue, show } = realKata({ prefix: "omp-delegate-shell", author: "actor-a", project: "ompshell" });
 
@@ -70,10 +71,19 @@ test("a delegate's direct mcp__kata_create and mcp__kata_comment carry its teamm
   expect((await direct("mcp__kata_notify", notify)).input).toEqual({ ...notify, teammate });
   expect((await direct("mcp__kata_notify", { ref: "ab12", broadcast: true, message: "m", teammates: true })).input).toEqual({ ref: "ab12", broadcast: true, message: "m", teammates: true, teammate });
   expect(await direct("mcp__kata_notify", { ref: "ab12", to: "boss", clear: true })).toBeUndefined();
-  expect((await direct("mcp__kata_claim", { ref: "ab12" })).input).toEqual({ ref: "ab12", teammate });
+  // From Kata 0.27 every issue write is the delegate's; before it the call is left as written.
+  const since = testKataMeets("0.27.0");
   const close = { ref: "ab12", reason: "done", message: "m", evidence: [] };
-  expect((await direct("mcp__kata_close", { ...close, teammate: "somebody-else" })).input).toEqual({ ...close, teammate });
-  expect((await direct("mcp__kata_set_label", { ref: "ab12", label: "bug", present: true })).input).toEqual({ ref: "ab12", label: "bug", present: true, teammate });
+  const claimed = await direct("mcp__kata_claim", { ref: "ab12" });
+  const closed = await direct("mcp__kata_close", { ...close, teammate: "somebody-else" });
+  const labelled = await direct("mcp__kata_set_label", { ref: "ab12", label: "bug", present: true });
+  if (since) {
+    expect(claimed.input).toEqual({ ref: "ab12", teammate });
+    expect(closed.input).toEqual({ ...close, teammate });
+    expect(labelled.input).toEqual({ ref: "ab12", label: "bug", present: true, teammate });
+  } else {
+    expect([claimed, closed, labelled]).toEqual([undefined, undefined, undefined]);
+  }
   expect(await direct("mcp__kata_show", { ref: "ab12" })).toBeUndefined();
   expect(await direct("x_kata_create", { name: "widget" })).toBeUndefined();
 });
@@ -122,8 +132,9 @@ test("a delegate's mcp__kata_comment in bash gains --teammate once, replacing an
   expect(await bash("mcp__kata_notify ab12 --to boss --message hi --teammate somebody-else")).toBe(`mcp__kata_notify --teammate '${teammate}' ab12 --to boss --message hi `);
   expect(await bash("mcp__kata_comment @body.json")).toBe(`mcp__kata_comment --teammate '${teammate}' @body.json`);
   expect(await bash("mcp__kata_create @c.json --teammate somebody-else")).toBe(`mcp__kata_create --teammate '${teammate}' @c.json `);
-  expect(await bash("mcp__kata_claim ab12")).toBe(`mcp__kata_claim --teammate '${teammate}' ab12`);
-  expect(await bash("mcp__kata_close ab12 --reason done")).toBe(`mcp__kata_close --teammate '${teammate}' ab12 --reason done`);
+  const since = testKataMeets("0.27.0");
+  expect(await bash("mcp__kata_claim ab12")).toBe(since ? `mcp__kata_claim --teammate '${teammate}' ab12` : "mcp__kata_claim ab12");
+  expect(await bash("mcp__kata_close ab12 --reason done")).toBe(since ? `mcp__kata_close --teammate '${teammate}' ab12 --reason done` : "mcp__kata_close ab12 --reason done");
   for (const command of ["mcp__kata_show ab12", "env KATA_TEAMMATE=x mcp__kata_create 'T'", "nohup mcp__kata_comment ab12 --body hi"]) expect(await bash(command)).toBe(command);
   // omp runs the builtin behind assignments, `!`, `time`, `command` and reserved words, so each gets the pin.
   const pinned = (rest: string) => `mcp__kata_comment --teammate '${teammate}' ${rest}`;
