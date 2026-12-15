@@ -334,3 +334,22 @@ test("a child start while the bind never restored makes no automatic parent", as
   await b.core.tools.call(b.ctx, { startsChild: true });
   expect(await sessionParents("omp", b.id, true)).toEqual([]);
 });
+
+test("a child start carrying another session's context leaves the entered session in place", async () => {
+  const a = lead(); await a.view();
+  const b = lead(); await b.view();
+  const parent = (await b.core.tools.call(b.ctx, { startsChild: true })).parent;
+  const lead2 = await b.core.tools.call(a.ctx, { startsChild: true });
+  expect(lead2.parent).toBe(parent);
+  expect((await b.view()).view?.parent).toBe(parent);
+  expect(await openParents(a.id)).not.toContain(parent);
+});
+
+test("a core that never entered a resumed session restores the stored parent on its first child start and makes no new automatic parent", async () => {
+  const a = lead(); const parent = await a.plan(["First", "Second"]);
+  const before = await openParents(a.id);
+  const b = lead({ entries: a.entries, id: a.id });
+  const got = await b.core.tools.call(b.ctx, { startsChild: true });
+  expect(got.parent).toBe(parent);
+  expect(await openParents(a.id)).toEqual(before);
+});
