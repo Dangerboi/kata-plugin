@@ -10864,6 +10864,8 @@ ${task.content}` : task.ref || task.content;
         state.hubOutage = found;
     } catch (error) {
       debug(error);
+      if (state.pending !== pending)
+        state.hubOutage = undefined;
       if (isUnusable(error)) {
         wentDown(error);
         if (state.pending === pending) {
@@ -13472,8 +13474,12 @@ async function waiterFresh(lock) {
   for (const name of names) {
     const file = path2.join(path2.dirname(lock), name);
     const pid = Number(name.slice(markerPrefix(lock).length).split("-")[0]);
-    const stamp = Number(await readFile2(file, "utf8").catch(() => ""));
-    const age = Date.now() - stamp;
+    const text = await readFile2(file, "utf8").catch(() => {
+      return;
+    });
+    if (text === undefined)
+      continue;
+    const age = Date.now() - Number(text);
     if (!processAlive(pid) || age > LIMITS.fileLockMaxAgeMs) {
       await rm(file, { force: true }).catch(() => {
         return;
