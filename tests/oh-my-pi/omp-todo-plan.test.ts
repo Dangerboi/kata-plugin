@@ -80,7 +80,8 @@ test("a replace held past the bound leaves the result without the plan and the n
   await app.init(["Plan one", "Plan two"]);
   const release = app.holdReplace();
   const heldCall = app.call({ op: "start", task: "Plan two" });
-  expect(await finishes(heldCall, 400)).toBe(false);
+  // The probe is short against the bound, so only a stall of the whole bound's length could let the bound run out first.
+  expect(await finishes(heldCall, 200)).toBe(false);
   const held = await heldCall;
   expect(textOf(held)).not.toContain(PLAN);
   // The stall rule: the wait that ran out spares the next result its own.
@@ -91,7 +92,7 @@ test("a replace held past the bound leaves the result without the plan and the n
   release(); await app.settled();
   expect((await prompt(app)).message.content).toContain("Current plan");
   await app.event("session_shutdown");
-}), 30_000);
+}, 4000), 30_000);
 
 test("two todo calls in a row each carry the plan once their list applied, and the prompt after them sends none", async () => {
   const app = host({ queuedReplace: true }); await app.event("session_start"); await app.contractReady;
