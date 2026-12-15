@@ -10729,7 +10729,6 @@ ${task.content}` : task.ref || task.content;
   }
   const forkSource = (ctx) => forkSourceOf(ctx.sessionManager?.getHeader?.()?.parentSession);
   let retrying = false;
-  let forcedRetry = false;
   async function retryKata(job, ctx, force = false) {
     const pending = state.pending;
     if (!pending || retrying || currentId !== sessionIdOf(ctx))
@@ -10738,18 +10737,24 @@ ${task.content}` : task.ref || task.content;
     if (!force && inWindow)
       return false;
     retrying = true;
-    forcedRetry = force && inWindow;
+    const found = force && inWindow ? state.hubOutage : undefined;
     try {
       if (!await probe(job, ctx.cwd) || state.pending !== pending)
         return false;
       await pending.run(job);
       if (state.pending !== pending)
         state.hubOutage = undefined;
+      else if (found && state.hubOutage)
+        state.hubOutage = found;
     } catch (error) {
       debug(error);
       if (isUnusable(error)) {
         wentDown(error);
-        holdAgainst(error);
+        if (state.pending === pending) {
+          holdAgainst(error);
+          if (found && isHubOutage(error))
+            state.hubOutage = found;
+        }
         if (state.held)
           state.plan = { ...state.held, tasks: withNamed(state.held.tasks) };
       } else {
@@ -10761,7 +10766,6 @@ ${task.content}` : task.ref || task.content;
       }
     } finally {
       retrying = false;
-      forcedRetry = false;
     }
     return false;
   }
@@ -10770,8 +10774,6 @@ ${task.content}` : task.ref || task.content;
       state.hubOutage = undefined;
       return;
     }
-    if (forcedRetry && state.hubOutage)
-      return;
     const delay = state.hubOutage ? Math.min(state.hubOutage.delay * 2, LIMITS.hubRetryMaxMs) : LIMITS.hubRetryMs;
     state.hubOutage = { retryAfter: now() + delay, delay };
   }
@@ -12439,9 +12441,11 @@ ${planText}` : planText;
       return "folder";
     return note.outcome ?? "pending";
   }
-  const viewNotice = async (ctx) => {
+  const viewNotice = async (ctx, { force = false } = {}) => {
     if (!main(ctx))
       return "";
+    if (force && state.pending)
+      await serial((job) => parentReady(job, ctx, true)).catch(debug);
     const { delegate, lead } = await owedNotices(ctx);
     return [...delegate.map(noticeLine), ...lead].join(`
 `);
@@ -13030,13 +13034,16 @@ ${planText}` : planText;
         see(ctx);
         if (call.startsChild && main(ctx))
           await serial(async (job) => {
-            if (currentId === undefined || currentId === sessionIdOf(ctx) && !state.bound)
+            const fresh = currentId === undefined;
+            const entering = fresh || currentId === sessionIdOf(ctx) && !state.bound;
+            if (entering)
               await enter(job, ctx).catch((error) => {
-                if (currentId === undefined)
+                if (fresh)
                   throw error;
                 debug(error);
               });
-            await parentReady(job, ctx);
+            else
+              await parentReady(job, ctx);
             if (state.settled)
               await ensureParent(job, { delegated: true, claimed: true }, ctx);
           });
@@ -13333,6 +13340,17 @@ async function reap(lock) {
 }
 var WAITER_FRESH_MS = 250;
 var markerPrefix = (lock) => `${path2.basename(lock)}.waiter-`;
+async function announce(lock, marker) {
+  const temporary = path2.join(path2.dirname(lock), `.${path2.basename(lock)}.w-${unique()}.tmp`);
+  try {
+    await writeFile(temporary, String(Date.now()));
+    await rename(temporary, marker);
+  } catch {
+    await rm(temporary, { force: true }).catch(() => {
+      return;
+    });
+  }
+}
 async function waiterFresh(lock) {
   const names = (await readdir(path2.dirname(lock)).catch(() => [])).filter((name) => name.startsWith(markerPrefix(lock)));
   let fresh = false;
@@ -13340,15 +13358,14 @@ async function waiterFresh(lock) {
     const file = path2.join(path2.dirname(lock), name);
     const pid = Number(name.slice(markerPrefix(lock).length).split("-")[0]);
     const stamp = Number(await readFile2(file, "utf8").catch(() => ""));
-    const valid = Number.isFinite(stamp) && stamp > 0;
     const age = Date.now() - stamp;
-    if (!processAlive(pid) || valid && age > LIMITS.fileLockMaxAgeMs) {
+    if (!processAlive(pid) || age > LIMITS.fileLockMaxAgeMs) {
       await rm(file, { force: true }).catch(() => {
         return;
       });
       continue;
     }
-    if (valid && age >= 0 && age <= WAITER_FRESH_MS)
+    if (age >= 0 && age <= WAITER_FRESH_MS)
       fresh = true;
   }
   return fresh;
@@ -13385,9 +13402,7 @@ async function takeLock(lock, id, waitMs, polite) {
       }
       if (marker) {
         announced = true;
-        await writeFile(marker, String(Date.now())).catch(() => {
-          return;
-        });
+        await announce(lock, marker);
       }
       if (!polite)
         await reap(lock);

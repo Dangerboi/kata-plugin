@@ -751,8 +751,6 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	// Runs the Kata step a failed bind left (see `bind`) once Kata answers again, without the restore. Every caller runs in the serial queue; `retrying` keeps one that the step itself reaches from starting it again.
 	// A Kata that is unreachable again keeps the step pending. Any other failure is the step's final answer: the bind starts over (`restored` false, so no save until it restored) and the next bind uses its caller's own ref.
 	let retrying = false;
-	// Set while a retry the caller forced inside the backoff window runs: its failure keeps the wait it found.
-	let forcedRetry = false;
 	// A hub outage backs the step's retry off (see `holdAgainst`); `force` (the model's own todo view, the user's /todo and /kata status) retries at once.
 	async function retryKata(job: Job, ctx: HostContext, force = false): Promise<boolean> {
 		const pending = state.pending;
@@ -760,25 +758,29 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		const inWindow = !!state.hubOutage && now() < state.hubOutage.retryAfter;
 		if (!force && inWindow) return false;
 		retrying = true;
-		forcedRetry = force && inWindow;
+		// A retry forced inside the backoff window that fails again keeps the wait it found.
+		const found = force && inWindow ? state.hubOutage : undefined;
 		try {
 			if (!await probe(job, ctx.cwd) || state.pending !== pending) return false;
 			await pending.run(job);
 			if (state.pending !== pending) state.hubOutage = undefined;
+			else if (found && state.hubOutage) state.hubOutage = found;
 		} catch (error) {
 			debug(error);
 			if (isUnusable(error)) {
 				wentDown(error);
-				holdAgainst(error);
+				if (state.pending === pending) {
+					holdAgainst(error);
+					if (found && isHubOutage(error)) state.hubOutage = found;
+				}
 				if (state.held) state.plan = { ...state.held, tasks: withNamed(state.held.tasks) };
 			} else { state.pending = undefined; state.hubOutage = undefined; state.bound = false; state.restored = false; return true; }
-		} finally { retrying = false; forcedRetry = false; }
+		} finally { retrying = false; }
 		return false;
 	}
 	// The held step failed with `error`: a hub outage waits 15 s before the next unforced retry, then twice as long each time it fails again, to 5 min; any other failure keeps no wait.
 	function holdAgainst(error: unknown) {
 		if (!isHubOutage(error)) { state.hubOutage = undefined; return; }
-		if (forcedRetry && state.hubOutage) return;
 		const delay = state.hubOutage ? Math.min(state.hubOutage.delay * 2, LIMITS.hubRetryMaxMs) : LIMITS.hubRetryMs;
 		state.hubOutage = { retryAfter: now() + delay, delay };
 	}
@@ -2234,8 +2236,10 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 
 	// The owed one-time lines a main session's `view` of its plan carries (omp's native `todo` view): the finding, untracked and queued lead lines, with no mirror pass or plan wait.
 	// Taken like any result's, so they are told once; "" when none is owed or the session is a delegate's.
-	const viewNotice = async (ctx: HostContext): Promise<string> => {
+	// `force`: the model's own view first retries a held Kata step at once, inside a hub outage's backoff.
+	const viewNotice = async (ctx: HostContext, { force = false }: { force?: boolean } = {}): Promise<string> => {
 		if (!main(ctx)) return "";
+		if (force && state.pending) await serial(job => parentReady(job, ctx, true)).catch(debug);
 		const { delegate, lead } = await owedNotices(ctx);
 		return [...delegate.map(noticeLine), ...lead].join("\n");
 	};
@@ -2700,7 +2704,14 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			async call(ctx, call = {}) {
 				see(ctx);
 				// A core that has entered no session, or whose bind of this session did not complete, binds first (a fresh one has nothing to restore); a call carrying another session's context never switches it. A bind that has not settled makes no parent for the child (as `recordParent`); the parent the bind finds is bound when it settles.
-				if (call.startsChild && main(ctx)) await serial(async job => { if (currentId === undefined || (currentId === sid(ctx) && !state.bound)) await enter(job, ctx).catch(error => { if (currentId === undefined) throw error; debug(error); }); await parentReady(job, ctx); if (state.settled) await ensureParent(job, { delegated: true, claimed: true }, ctx); });
+				if (call.startsChild && main(ctx)) await serial(async job => {
+					const fresh = currentId === undefined;
+					const entering = fresh || (currentId === sid(ctx) && !state.bound);
+					if (entering) await enter(job, ctx).catch(error => { if (fresh) throw error; debug(error); });
+					// A bind that just ran in this call has already made the Kata attempt; running its held step again would cost a second Kata timeout.
+					else await parentReady(job, ctx);
+					if (state.settled) await ensureParent(job, { delegated: true, claimed: true }, ctx);
+				});
 				return lead();
 			},
 			async result(ctx, event) {
