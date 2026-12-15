@@ -111,9 +111,8 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	};
 
 	// Delegates whose end the lifecycle events missed: the async-job snapshot says they finished. Read in memory before every session or tool event.
-	// Delegates whose end the lifecycle events missed: the async-job snapshot says they finished. Read in memory before every session or tool event.
-	// Which job ends a record depends on whose it is. The live lead's own records (the session omp has live, not the caller's `leadOf`, so a same-thread subagent instance decides the same): a job no longer running ends the record by its status,
-	// cancelled included, and without an end time. Another lead session's records: only a job with a numeric end time that is not `cancelled`, as omp cancels the old session's jobs at `/new` and stamps them then
+	// Which job ends a record depends on whose it is. The live lead's own records (the session omp has live, as the lead's main instance sees it; a same-thread subagent instance sees none and applies the stricter rule below): a job no longer running ends the record by its status,
+	// cancelled included, and without an end time. Another lead session's records: only a job with a numeric end time that is not `cancelled`, as omp cancels the old session's jobs at `/new` (a wake job settles, with an end time, at the cancel)
 	// while the turn goes on; its lifecycle exit or the session's resume settles it. Either way the job must be of the record's current run (`endsCurrentRun`: registered at or after its last lifecycle exit; ended at or after its latest start when it has an end time).
 	async function syncJobs(ctx: any) {
 		const snapshot = ctx?.getAsyncJobSnapshot?.();
