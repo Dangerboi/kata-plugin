@@ -577,3 +577,41 @@ test("a task's web URL reaches the core's lookup but is never saved or put in th
   expect(JSON.stringify((await b.view()).view)).not.toContain("7777");
   expect(b.core.todo.urlOf(ticket) ?? "").not.toContain("7777");
 });
+
+test("a lead resumed with the records its host kept while another session was live goes on from those: a failed exit that ran a tool is handed back", async () => {
+  const a = lead(); const parent = await a.plan(["Build the sigma widget", "Lead step"]);
+  const ref = await childRef(parent, "Build the sigma widget");
+  await a.delegates.apply(a.started("sigma", "Build the sigma widget"));
+  const atLeave = structuredClone(a.entries);
+  // The delegate went on after the host's session moved: its tool use and exit reached the host's record only.
+  fault.failing = args => args[0] === "label";
+  await a.delegates.apply({ type: "ranTool", id: "sigma" });
+  await a.delegates.apply({ type: "exited", id: "sigma", outcome: "failed" });
+  fault.failing = undefined;
+  const kept = savedDelegates(a.entries).filter(r => r.id === "sigma");
+  expect(kept[0]).toMatchObject({ ranTool: true });
+  const b = await resume(a, { entries: atLeave, leftBehind: { records: kept, done: [] } });
+  await b.view();
+  expect(labels(await show(ref))).toContain("needs-review");
+  expect(b.delegates.agent("sigma")?.ended).toBe(true);
+});
+
+test("a lead resumed with only its entries ends a delegate they hold as lost: its assignment is rolled back", async () => {
+  const a = lead(); const parent = await a.plan(["Build the upsilon widget", "Lead step"]);
+  const ref = await childRef(parent, "Build the upsilon widget");
+  const before = await show(ref);
+  await a.delegates.apply(a.started("upsilon", "Build the upsilon widget"));
+  const b = await resume(a);
+  await b.view();
+  expectRolledBack(await show(ref), before);
+});
+
+test("a record the host kept as ended and no longer saved is not brought back from the snapshot", async () => {
+  const a = lead(); const parent = await a.plan(["Build the tau widget", "Lead step"]);
+  await childRef(parent, "Build the tau widget");
+  await a.delegates.apply(a.started("tau", "Build the tau widget"));
+  expect(savedDelegates(a.entries).map(r => r.id)).toContain("tau");
+  const b = await resume(a, { leftBehind: { records: [], done: ["tau"] } });
+  await b.view();
+  expect(b.delegates.agent("tau")).toBeUndefined();
+});

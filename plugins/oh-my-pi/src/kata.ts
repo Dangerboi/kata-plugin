@@ -2,7 +2,8 @@
 
 import { createAsides } from "../core/asides";
 import { createKataCore } from "../core/kata-core";
-import { entrySession, isCoreEntry } from "../core/saved-state";
+import { entrySession, isCoreEntry, snapshotEntry } from "../core/saved-state";
+import { left } from "./left-state";
 import { NATIVE_TODO_COMMANDS } from "../core/todo-tool";
 import { itemRow, NATIVE_WORDING, REWRITTEN_NOTE, TODO_WORDING } from "../core/wording";
 import { guardCall } from "./guard-call";
@@ -54,9 +55,10 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	};
 	// The context of the latest event: the lifecycle bus carries none. A sub identity that reaches a main-session handler (omp's advisor) never replaces the main one.
 	let seen: any;
-	const see = (ctx: any) => { if (main(ctx) || !seen || !main(seen)) seen = ctx; };
+	const see = (ctx: any) => { if (main(ctx) || !seen || !main(seen)) seen = ctx; if (main(ctx)) left.attach(leadSession, debug); };
 	const leadSession = () => seen && main(seen) ? sessionId(seen) : undefined;
 	bus.joinBus(debug);
+	bus.observePuts(left.put);
 	const store = recordStore(
 		lead => bus.records.of(lead ?? leadSession()),
 		ctx => {
@@ -84,7 +86,10 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			const live = leadSession();
 			if (isCoreEntry(NAMESPACE, type) && live && session !== live) { debug(`skipped ${type} for ${session}: live session is ${live}`); return; }
 			pi.appendEntry(type, data);
+			// The session's own snapshot holds what its sidecar did: the sidecar is no longer needed.
+			if (type === snapshotEntry(NAMESPACE)) left.saved(session, data);
 		},
+		leftBehind: left.recall,
 		getSessionName: () => pi.getSessionName?.(),
 		isMain: main,
 		delegateStore: store,
@@ -512,7 +517,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		oldNotice(ctx, backend);
 	}
 
-	on("session_start", (_event, ctx) => begin(ctx, true));
+	on("session_start", (_event, ctx) => { left.prune(sessionId(ctx)); return begin(ctx, true); });
 	// The audit of the session a switch leaves, until it has ended: `begin` waits for it, so the new session's settings, records and transcript never replace the leaving session's while a Kata call is still to run.
 	let leaving: Promise<void> | undefined;
 	// Registered without `on`: its `enter` would move the latest context to the new session before the wait.
@@ -521,11 +526,12 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		const audit = leaving;
 		if (audit) { await waitAtMost(audit, LIMITS.switchAuditMs, debug, nodePlatform); if (leaving === audit) leaving = undefined; }
 		await enter(ctx);
+		left.switched();
 		return begin(ctx);
 	});
 	// omp emits no shutdown for the session `/new` or `/resume` leaves; this runs while it is still live (omp awaits it), so the audit of its automatic parents reads its own context, settings, records and transcript.
 	// Not for a fork, nor a resume of the session itself or of a fork of it, which keep the plan. A `/new` that omp makes a fork (`parentSession`) says so nowhere in this event: it is audited like a quit.
-	on("session_before_switch", async (event, ctx) => {
+	const leave = async (event: any, ctx: any) => {
 		if (!main(ctx) || event.reason === "fork") return;
 		if (event.reason === "resume" && typeof event.targetSessionFile === "string") {
 			const current = ctx.sessionManager?.getSessionFile?.(), id = sessionId(ctx);
@@ -541,6 +547,11 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		if (!await waitAtMost(began, LIMITS.switchAuditStartMs, debug, nodePlatform)) { abandon.abort(); return; }
 		leaving = audit;
 		await waitAtMost(audit, LIMITS.shutdownMs, debug, nodePlatform);
+	};
+	// The point of the session the lead leaves, taken once its own writes are done: a delegate's later change goes to the session's sidecar, which is only good against this point.
+	on("session_before_switch", async (event, ctx) => {
+		try { await leave(event, ctx); }
+		finally { if (main(ctx)) left.leave(sessionId(ctx), ctx.sessionManager?.getBranch?.()); }
 	});
 	// A branch move leaves the branch the asides were sent from.
 	on("session_branch", async (_event, ctx) => { if (main(ctx)) asides.contextLost(); await reload(ctx); await core.session.branch(ctx); });

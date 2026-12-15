@@ -255,7 +255,7 @@ export function fakeHost(options: FakeHostOptions) {
   const api: any = {
     registerTool: (value: any) => tool = value,
     registerTodoBackend: (value: any) => { todoBackend = value; },
-    appendEntry: (customType: string, data: any) => entries.push({ type: "custom", customType, data }),
+    appendEntry: (customType: string, data: any) => entries.push({ id: `entry-${entries.length + 1}`, type: "custom", customType, data }),
     on: handlers.on,
     // pi.exec takes no stdin; `execKata` is the runtime route that does.
     exec: (file: string, args: string[], { input: _input, ...opts }: any) => execKata(file, args, opts),

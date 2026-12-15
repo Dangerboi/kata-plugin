@@ -1,4 +1,4 @@
-import { describe, FINAL, idles, isUntracked, kept, nameOf, refOf, resumable, type StoredDelegate, type DelegateOutcome, type DelegateRecord, type DelegateState, type Refused, type Restore, type SavedDelegate } from "./delegate-record";
+import { describe, FINAL, idles, isUntracked, kept, nameOf, refOf, resumable, savedForm, type StoredDelegate, type DelegateOutcome, type DelegateRecord, type DelegateState, type Refused, type Restore, type SavedDelegate } from "./delegate-record";
 import type { HeldCloses, HeldMark } from "./held-close";
 import { closedTaskStatus, delegateKeys, digest, hasLabel, heldBySession, META, NEEDS_REVIEW, reviewLabelArgs, sessionParentKeys, swept, tasksOf, teammateOf, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
 import { isReport, REPORT_HEADING, taskMarker, namesHandle, asksLeaveOpen, refusesLeaveOpen, ATTENTION_VALUES, handBackAttention, handBackNotice, isHandBackAttention, isHandBackNotice, exitNoteBody } from "./delegate-text";
@@ -1648,13 +1648,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		cleanupPending: () => unfinished().some(r => !!r.exited),
 		pendingIds: () => unfinished().filter(r => !!r.exited).map(r => r.id),
 		owes: () => unfinished().some(r => r.binding || r.reportedOn),
-		saved: () => env.store.records().flatMap(({ text: _text, ...r }): SavedDelegate[] => {
-			// An untracked line not told yet outlives a record with nothing to resume.
-			const owesLine = (!!r.unnamed && !r.unnamed.told) || (!!r.failure && !r.failure.told && !r.ranTool);
-			if (!FINAL.has(r.state)) return r.binding || r.reportedOn || owesLine ? [r] : [];
-			const { report: _report, restore: _restore, error: _error, ...ended } = r;
-			return resumable(r) || owesLine ? [ended] : [];
-		}),
+		saved: () => env.store.records().flatMap(savedForm),
 		restore(records, within, live) {
 			const back = (r: SavedDelegate): DelegateRecord => ({ ...r, text: "", exited: live?.has(r.id) ? r.exited : r.exited ?? "aborted", ...(!live?.has(r.id) && r.exited === undefined ? { lostExit: true as const } : {}) });
 			const lost = records.filter(r => !env.store.get(r.id));

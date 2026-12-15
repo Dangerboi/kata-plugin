@@ -135,6 +135,14 @@ export type SavedDelegate = Omit<DelegateRecord, "text">;
 // finished record without either has nothing in Kata to resume, so it is not saved, unless the lead is still owed its line (see `saved`), and a later run starts a new record.
 export const resumable = (r: SavedDelegate): boolean => !!((r.ref && r.binding) || r.reportedOn || r.blockedOn);
 
+// What the lead saves of one record: nothing when it has nothing to resume. An untracked line not told yet outlives a record with nothing to resume.
+export const savedForm = ({ text: _text, ...r }: DelegateRecord): SavedDelegate[] => {
+	const owesLine = (!!r.unnamed && !r.unnamed.told) || (!!r.failure && !r.failure.told && !r.ranTool);
+	if (!FINAL.has(r.state)) return r.binding || r.reportedOn || owesLine ? [r] : [];
+	const { report: _report, restore: _restore, error: _error, ...ended } = r;
+	return resumable(r) || owesLine ? [ended] : [];
+};
+
 export const nameOf = (r: Pick<DelegateRecord, "id" | "name">) => r.name || r.id;
 export const idles = (r: Pick<DelegateRecord, "isTeammate" | "waiting">) => !!r.isTeammate || !!r.waiting;
 // A delegate that reports like a teammate: it has gone idle, so its issue may close while it goes on, and a later turn's report is no news

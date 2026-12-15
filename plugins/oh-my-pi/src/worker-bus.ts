@@ -27,6 +27,10 @@ type Wire =
 const channel = new BroadcastChannel("kata-plugin:omp-delegates:1");
 channel.unref();
 
+/** The hook of the main thread's plugin instance: it hears every record put there, to keep the ones of a lead session that was left (see left-state.ts). */
+let onPut: ((record: StoredDelegate) => void) | undefined;
+export const observePuts = (hook: ((record: StoredDelegate) => void) | undefined) => { onPut = hook; };
+
 export const records = {
 	of: (leadSession: string | undefined) => new Map([...recordsBySession.values()].filter(record => describe(record).leadSessionId === leadSession).map(record => [record.id, record])),
 	at: (key: string) => recordsBySession.get(key),
@@ -41,6 +45,7 @@ export const records = {
 	put(record: StoredDelegate) {
 		const { sessionId } = describe(record);
 		recordsBySession.set(sessionId, record);
+		if (isMainThread) onPut?.(record);
 		for (const arrived of arrivals.get(sessionId) ?? []) arrived();
 		arrivals.delete(sessionId);
 		// The lead's copy of the record is the one it reads: a worker sends the tickets its delegate marked done there.
@@ -48,6 +53,9 @@ export const records = {
 		if (!isMainThread && left.length) channel.postMessage({ kind: "doneTickets", key: sessionId, id: record.id, doneTickets: left } satisfies Wire);
 	},
 };
+
+/** Forgets every record and lead: a process that starts with none. */
+export function resetBus() { recordsBySession.clear(); leads.clear(); leadRefs.clear(); shutDown.clear(); }
 
 export function registerLead(id: string, delegates: DelegateEvents, refs: () => Known | undefined) {
 	leads.set(id, delegates);

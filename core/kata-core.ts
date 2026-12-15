@@ -17,7 +17,7 @@ import { canonicalPath } from "./canonical-path";
 import { ChildrenHeld, ClosePending, newCall, newMemory, newShell, newState, type Asked, type Call, type ClaimNote, type Memory } from "./engine-state";
 import { createIssueGuard, OwnershipRefused } from "./issue-guard";
 import { sweepParked, type ParkedSweepDeps } from "./parked-prs";
-import { branchSnapshot, decodeSnapshot, onBranch, encodeFinished, encodeSnapshot, finishedEntry, finishedWritten, holdsWork, parentEntry, savedDelegates, savedParent, snapshotEntry, type ParentEntry, type Snapshot } from "./saved-state";
+import { branchSnapshot, decodeSnapshot, onBranch, encodeFinished, encodeSnapshot, finishedEntry, finishedWritten, holdsWork, parentEntry, savedDelegates, savedParent, snapshotEntry, withLeftBehind, type LeftBehind, type ParentEntry, type Snapshot } from "./saved-state";
 import { PLAN_COMMANDS, TODO_COMMANDS, TODO_OPS, todoInputProblem } from "./todo-tool";
 import { createTicketCompletion } from "./autocomplete";
 import { createMcpRoute } from "./mcp";
@@ -60,6 +60,9 @@ interface CoreHost {
 	// session before it: the host moves what it keeps per session (its saved record, its delegate records) at that point, not
 	// before. A bind of the session the core already holds (/tree, a branch switch) does not call it.
 	switched?(ctx: any): void;
+	// A resumed main session's delegate records the host kept outside the session's entries while another session was live (omp's delegates keep running after `/new`).
+	// Called by a bind that resumes `sessionId`, with its `branch`; they replace the entries' records by id.
+	leftBehind?(sessionId: string, branch: readonly unknown[]): LeftBehind | undefined;
 	getSessionName?(): string | undefined;
 	// Whether the context is the main session's. Default: a context with an `agent` is a delegate's (the convention of `hostContext`).
 	isMain?(ctx: any): boolean;
@@ -778,7 +781,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		state.ownSessions = id && main(ctx) ? [...new Set([id, ...(source ? [source] : []), ...saved.lineage])] : [];
 		settlement.restore(snapshot && !source ? snapshot : undefined);
 		// Delegate records are in memory only: a resumed lead takes back the ones it saved (its snapshot and its finished entries). A fork leaves them to the source.
-		if (isNew && !source && id && main(ctx)) { const restored = savedDelegates(branch, namespace, id, snapshot); delegates.restore(restored, job, live); if (restored.length) verdicts.arm(); }
+		if (isNew && !source && id && main(ctx)) { const restored = withLeftBehind(savedDelegates(branch, namespace, id, snapshot), host.leftBehind?.(id, branch)); delegates.restore(restored, job, live); if (restored.length) verdicts.arm(); }
 		if (!source && saved.localPlan && !requested) state.plan = { ...saved.localPlan, workspace: state.plan.workspace };
 		state.named = saved.named;
 		state.stamp = Math.max(0, ...state.named.map(t => t.at || 0));

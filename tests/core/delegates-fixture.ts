@@ -1,6 +1,6 @@
 import { beforeEach, expect } from "bun:test";
 import { createKataCore } from "../../core/kata-core";
-import { decodeSnapshot, encodeFinished, encodeSnapshot, finishedEntry, savedDelegates as savedOf, savedSnapshot, snapshotEntry } from "../../core/saved-state";
+import { decodeSnapshot, encodeFinished, encodeSnapshot, finishedEntry, savedDelegates as savedOf, savedSnapshot, snapshotEntry, type LeftBehind } from "../../core/saved-state";
 import { delegateKeys, sessionParentKeys } from "../../core/model";
 import { nodePlatform } from "../../core/node-host";
 import { type DelegateEvent } from "../../core/delegates";
@@ -28,7 +28,7 @@ export function delegatesFixture() {
 
   // A lead session and its delegates: each is an agent with its own core, as in omp, sharing the one delegate store.
   // `from` resumes a past session (same id and entries, no records in memory) or, with `fork`, forks it (new id, parentSession in the header).
-  function lead(from?: { entries: any[]; id: string; fork?: boolean }, wording?: ToolWording, trackItems?: () => boolean, delegateStore?: ReturnType<typeof memoryDelegateStore>) {
+  function lead(from?: { entries: any[]; id: string; fork?: boolean; leftBehind?: LeftBehind }, wording?: ToolWording, trackItems?: () => boolean, delegateStore?: ReturnType<typeof memoryDelegateStore>) {
     const entries: any[] = from ? structuredClone(from.entries) : [], id = from?.fork ? `${from.id}-fork` : from?.id ?? `delegates-lead-${unique()}`;
     const header = from?.fork ? { parentSession: from.id } : {};
     const store = delegateStore ?? memoryDelegateStore();
@@ -41,6 +41,7 @@ export function delegatesFixture() {
       exec: async (file, args, opts) => { if (agentsview.claims(file)) return agentsview.run(args, opts); await fault.holding?.(args, opts); if (fault.throttled?.(args)) return siblingThrottle(); const refused = await fault.refuse?.(args, opts); if (refused) return refused; if (fault.unreachable?.(args)) return daemonUnavailable(); return fault.failing?.(args) ? { code: 1, stdout: "", stderr: "delegation service permission denied" } : fault.rewrite ? (fault.rewrite(args, await run(args, opts.cwd, undefined, undefined, opts.input)) ) : run(args, opts.cwd, undefined, undefined, opts.input); },
       isMain: ctx => ctx.agent?.kind === "main",
       delegateStore: store,
+      ...(from?.leftBehind ? { leftBehind: () => from.leftBehind } : {}),
     }, {
       settings: testSettings(binary), wording, delegateHost: { observes: true }, workflow: made, clock: () => Date.now() + (fault.skew ?? 0) }); };
     const core = agent(), workflow = workflows[0]!;
@@ -81,8 +82,8 @@ export function delegatesFixture() {
 
   // The same session resumed on `options.entries` (default: what `a` saved), or forked from it: a lead holding no records in memory.
   // `live` names the delegates whose runs are still going: their records come back unexited instead of settling as lost.
-  async function resume(a: ReturnType<typeof lead>, options: { entries?: any[]; fork?: boolean; live?: string[] } = {}) {
-    const b = lead({ entries: options.entries ?? a.entries, id: a.id, fork: options.fork });
+  async function resume(a: ReturnType<typeof lead>, options: { entries?: any[]; fork?: boolean; live?: string[]; leftBehind?: LeftBehind } = {}) {
+    const b = lead({ entries: options.entries ?? a.entries, id: a.id, fork: options.fork, leftBehind: options.leftBehind });
     await b.core.session.start(b.ctx, options.live ? { live: new Set(options.live) } : undefined);
     return b;
   }
