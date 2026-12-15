@@ -17,7 +17,7 @@ import type { NativePhase, NativeRename } from "./native-mirror";
 import type { TicketCompletion } from "./autocomplete";
 import type { Ledger } from "./session-ledger";
 
-// `settled`: the lead's Kata step (the bind) is over, so no later call retries it. False until the bind has asked Kata, and while a Kata that could not be reached for the plan parent leaves the step pending (`parentReady` still owes it); a hub outage that ends the step as down counts as settled.
+// `settled`: the lead's Kata step (the bind) is over, so no later call retries it. False until the bind has asked Kata, and while a Kata that could not be reached for the plan parent leaves the step pending (`parentReady` still owes it); a hub outage on the plan parent keeps the step pending, and the step ends as down (settled) only when no parent is stored or given and the probe fails on any outage.
 export type Lead = { parent?: string; workspace: string; label?: string; settled?: boolean };
 // Why a session shuts down. `end`: the session is over, so its lead's work in Kata is left as it stands. `reload`: the same session goes on (pi's reload) and keeps its tasks.
 // `fork`: a fork replaces this session in a new instance (pi's /fork into a saved session); `leave` is given the tasks this session leaves for it, before the bounded work, and the host hands them to the fork's `session.start` as `source`.
