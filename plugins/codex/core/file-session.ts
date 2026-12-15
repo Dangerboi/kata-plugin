@@ -125,11 +125,15 @@ export interface FileStore {
 
 // A file a newer plugin wrote is not this one's to overwrite: reading it fails, and the host's event goes unanswered rather than start the session again over it.
 const STATE_VERSION = 1;
+/** Thrown when a saved file carries a version this plugin does not know. */
+export class NewerStateError extends Error {
+	constructor() { super("The saved state was written by a newer plugin."); this.name = "NewerStateError"; }
+}
 const parseState = <T extends object>(text: string): T | undefined => {
 	let value: unknown;
 	try { value = JSON.parse(text); } catch { return undefined; }
 	if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-	if (typeof (value as { version?: unknown }).version === "number" && (value as { version: number }).version > STATE_VERSION) throw new Error("The saved state was written by a newer plugin.");
+	if (typeof (value as { version?: unknown }).version === "number" && (value as { version: number }).version > STATE_VERSION) throw new NewerStateError();
 	return value as T;
 };
 const encoded = (value: unknown) => JSON.stringify({ ...(value as object), version: STATE_VERSION });

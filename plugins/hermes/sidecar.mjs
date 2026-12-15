@@ -13294,6 +13294,13 @@ async function takeLock(lock, id, waitMs) {
   }
 }
 var STATE_VERSION = 1;
+
+class NewerStateError extends Error {
+  constructor() {
+    super("The saved state was written by a newer plugin.");
+    this.name = "NewerStateError";
+  }
+}
 var parseState = (text) => {
   let value;
   try {
@@ -13304,7 +13311,7 @@ var parseState = (text) => {
   if (!value || typeof value !== "object" || Array.isArray(value))
     return;
   if (typeof value.version === "number" && value.version > STATE_VERSION)
-    throw new Error("The saved state was written by a newer plugin.");
+    throw new NewerStateError;
   return value;
 };
 var encoded = (value) => JSON.stringify({ ...value, version: STATE_VERSION });
