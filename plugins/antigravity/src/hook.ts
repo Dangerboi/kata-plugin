@@ -342,23 +342,26 @@ const dispatch = (event: HookEvent, deadline: number, claim: Claim): Promise<Hoo
 // Binds the lead's session and posts the reports its untracked children left waiting, then ends; the lead's own events take the session lock between its steps.
 // Bounded by `DRAIN_MS` whatever Kata does; it starts no bind when nothing is owed. Each hold of the lock is one attempt of at most `DRAIN_HOLD_MS`, released before the next, so a lead event
 // waiting `LOCK_WAIT_MS` always gets its turn; a bind that ran its whole wait is tried again in the next attempt, one that failed sooner is left for the lead's next event.
-// Drains of one session run one after the other (the later one waits on `drainLock`): two of them waiting on the session lock would hand it to each other with no pause, and a lead event polling for it could lose every round.
+// Drains of one session run one after the other (a later one waits on the lock `drain-<root>`): two of them waiting on the session lock would hand it to each other with no pause, and a lead event polling for it could lose every round.
+// A drain's one deadline starts when it is called: its wait for that lock, its attempts and (in the detached process) its exit all count from then. Each attempt, the first of a drain included, follows a pause with the session lock free.
 export async function drain(rootId: string, cwd: string, { now = Date.now }: { now?: () => number } = {}): Promise<void> {
+	const deadline = now() + DRAIN_MS;
 	const turn = await store().acquire(`drain-${rootId}`, DRAIN_MS).catch(() => undefined);
 	if (!turn) return;
-	try { await drainAttempts(rootId, cwd, now); } finally { await turn.release(); }
+	try { await drainAttempts(rootId, cwd, now, deadline); } finally { await turn.release(); }
 }
 
-async function drainAttempts(rootId: string, cwd: string, now: () => number): Promise<void> {
-	const deadline = now() + DRAIN_MS;
+async function drainAttempts(rootId: string, cwd: string, now: () => number, deadline: number): Promise<void> {
 	for (;;) {
+		// The previous holder of the session lock (the drain before this one, or this drain's last attempt) let it go just before: a lead event polling for it gets the pause to take it.
+		await new Promise(resolve => setTimeout(resolve, DRAIN_PAUSE_MS));
+		if (deadline - now() < 4_000) return;
 		const began = now(), until = Math.min(deadline, began + DRAIN_HOLD_MS);
 		const bind: { wait: number | null } = { wait: null };
 		const claim: Claim = { now, lockWaitMs: DRAIN_LOCK_MS, startWait: root => bind.wait = root.delegates.cleanupPending() ? Math.max(0, until - claim.now() - 2_000) : null };
 		await withCore({ hookEventName: "Drain", conversationId: rootId, rootConversationId: rootId, cwd }, until, claim, async () => undefined).catch(() => undefined);
 		// Another attempt only for a bind that ran out its wait, with time for one.
-		if (bind.wait === null || now() - began < bind.wait || deadline - now() < DRAIN_PAUSE_MS + 4_000) return;
-		await new Promise(resolve => setTimeout(resolve, DRAIN_PAUSE_MS));
+		if (bind.wait === null || now() - began < bind.wait) return;
 	}
 }
 
@@ -382,7 +385,7 @@ function detachedDrain(rootId: string, cwd: string): void {
 
 const realPath = (value: string) => { try { return realpathSync(value); } catch { return path.resolve(value); } };
 if (process.argv[1] && realPath(fileURLToPath(import.meta.url)) === realPath(process.argv[1]) && process.argv[2] === "--drain") {
-	// The detached drain's own stop, in case Kata or the lock holds it past its bound.
+	// The detached drain's own stop, in case Kata or the lock holds it past its deadline (`drain` sets that from this same start).
 	setTimeout(() => process.exit(0), DRAIN_MS + 2_000);
 	void drain(process.argv[3], process.cwd()).finally(() => process.exit(0));
 } else if (process.argv[1] && realPath(fileURLToPath(import.meta.url)) === realPath(process.argv[1])) {
