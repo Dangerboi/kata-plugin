@@ -23,8 +23,8 @@ export type EndingJob = { id?: unknown; startTime?: unknown; endTime?: unknown; 
  * A job ends the record only when all hold:
  * - the record is the live lead's own, or the job has ended (a numeric `endTime`, not `cancelled`). For the live lead's records a job no longer running ends them by status (cancelled included, no end time needed).
  *   Another lead session's record needs the stricter test, as omp cancels the old session's jobs at `/new` and a cancelled wake job settles, with an end time, at the cancel while the turn goes on;
- * - it was not cancelled before the record's lead session became live (again): omp cancels a session's jobs at `/new` and keeps cancelled jobs listed, so after a resume the old cancel is not the end of a subagent still running.
- *   A cancelled snapshot row has no end time until the job settles (`AsyncJobManager.cancel` sets only `status`), so the cancel is dated by the earlier of its end time and the first time `ends` saw it cancelled;
+ * - it is not a cancelled job that started before the record's lead session became live (again): omp cancels every job a session owns when it switches to another session (`/new` or resume) and keeps them listed, so such a cancel is the switch's, not the end of a subagent still running after a resume.
+ *   A job that started after the session became live and was cancelled ends the record as aborted. No date is stored: the job's own `startTime` against `liveSince` decides;
  * - it is of the record's current run. omp's lifecycle frames carry no job id, so timestamps (ms, main thread) are the evidence: the job was registered at or after the record's last lifecycle exit
  *   (omp registers a first run's job and a restored revival's before the run starts, a wake revival's after; a job registered before the exit is of the run that exited, unless it was still running when the record's latest start arrived: a follow-up's re-sent start after the wake that beat it), and, when it has an `endTime`,
  *   it ended at or after the record's latest lifecycle start (one that ended before it is of an earlier run). The stamps are read from the bus by the record's id and session key, and judge only a record in the lifecycle set; any other record passes this test.
@@ -32,9 +32,9 @@ export type EndingJob = { id?: unknown; startTime?: unknown; endTime?: unknown; 
  */
 export function ends(job: EndingJob, record: StoredDelegate, live: string | undefined): boolean {
 	const { id, sessionId, leadSessionId } = describe(record);
-	if (job.status === "cancelled") {
-		const cancelledAt = Math.min(sight(job).at, typeof job.endTime === "number" ? job.endTime : Infinity), liveAt = liveSince.get(leadSessionId ?? "");
-		if (leadSessionId === live && liveAt !== undefined && cancelledAt < liveAt) return false;
+	if (job.status === "cancelled" && typeof job.startTime === "number") {
+		const liveAt = liveSince.get(leadSessionId ?? "");
+		if (liveAt !== undefined && job.startTime < liveAt) return false;
 	}
 	if (leadSessionId !== live && !(typeof job.endTime === "number" && job.status !== "cancelled")) return false;
 	// A record outside the lifecycle set (restored on resume, or exited with the exit's end missed) is of the run that exited: its job was registered before the exit stamp, so the stamps judge only a record between its start and exit.
@@ -50,35 +50,16 @@ export function ends(job: EndingJob, record: StoredDelegate, live: string | unde
 /** The lead session omp has live, published by the lead's main instance (`publishLive`) so subagent instances on the thread decide a job's end as the lead does. */
 let liveSession: string | undefined;
 export const liveLead = (): string | undefined => liveSession;
-/** `undefined` while a switch is under way (omp has cancelled the old session's jobs, the new session is not yet published): the stricter rule for every lead's records applies. Publishing the session cleared again does not date it afresh. */
+/** `undefined` while a switch is under way (omp has cancelled the old session's jobs, the new session is not yet published): the stricter rule for every lead's records applies. Publishing the session again after it was cleared does not move its live-since time. */
 export const publishLive = (id: string | undefined) => { if (id !== undefined && id !== lastLive) { liveSince.set(id, Date.now()); lastLive = id; } liveSession = id; };
 let lastLive: string | undefined;
-const cancelKey = (job: EndingJob) => `${String(job.id)}@${String(job.startTime)}`;
-/**
- * Records a cancelled job's sighting and returns its entry. The cancel date is the first sighting and never changes; the expiry is refreshed on every sighting to `(endTime ?? now) + CANCEL_KEPT_MS`, because omp's retention starts when the job settles, not when it is cancelled.
- */
-function sight(job: EndingJob, now = Date.now()) {
-	const key = cancelKey(job);
-	const entry = cancelSeen.get(key) ?? { at: now, expires: 0 };
-	entry.expires = (typeof job.endTime === "number" ? job.endTime : now) + CANCEL_KEPT_MS;
-	cancelSeen.set(key, entry);
-	return entry;
-}
-/** Dates the cancelled jobs of a snapshot as first seen now: the lead's switch calls it when omp has just cancelled the leaving session's jobs, so a cancel is never first seen after the session returns. */
-export function noteCancelled(rows: readonly EndingJob[] | undefined) {
-	for (const job of rows ?? []) if (job.status === "cancelled") sight(job);
-}
-/** How long after a job settles omp may still list it: its retention (DEFAULT_RETENTION_MS, 5 minutes, from the settle, in async/job-manager.ts), up to the 30 second grace a consumed result re-arms the eviction with, and a margin for a snapshot read just after. */
-const CANCEL_KEPT_MS = 5 * 60 * 1000 + 60 * 1000;
-/** Forgets the cancel dates whose expiry has passed, and the live-since time of a session that is neither live, nor the last one published (a switch may be about to republish it), nor has a record. The snapshot lists only the newest finished jobs, so a job can drop out of it and come back: its date must outlive that. Called after a pass over the snapshot, which has refreshed the expiry of every job still listed. */
-export function pruneSeen(now = Date.now()) {
-	for (const [key, entry] of cancelSeen) if (now > entry.expires) cancelSeen.delete(key);
+/** Forgets the live-since time of a session that is neither live, nor the last one published (a switch may be about to republish it), nor the lead of a record. */
+export function pruneLive() {
 	const held = new Set([...recordsBySession.values()].map(record => describe(record).leadSessionId));
 	for (const session of liveSince.keys()) if (session !== liveSession && session !== lastLive && !held.has(session)) liveSince.delete(session);
 }
-// When each lead session last became live, and when `ends` first saw each job (by id and start time) cancelled.
+// When each lead session last became live.
 const liveSince = new Map<string, number>();
-const cancelSeen = new Map<string, { at: number; expires: number }>();
 // Per delegate id, the session keys of the records between a lifecycle `started` and the lifecycle exit, each with the time of its latest start.
 const inLifecycleKeys = new Map<string, Map<string, number>>();
 // Per delegate id, the time each record first had a lifecycle start; kept across exits.
@@ -180,7 +161,7 @@ export const records = {
 };
 
 /** Forgets every record and lead: a process that starts with none. */
-export function resetBus() { liveSession = undefined; lastLive = undefined; liveSince.clear(); cancelSeen.clear(); recordsBySession.clear(); inLifecycleKeys.clear(); firstStartKeys.clear(); unplacedExits.clear(); exitedKeys.clear(); leads.clear(); leadRefs.clear(); shutDown.clear(); for (const reset of resets) reset(); }
+export function resetBus() { liveSession = undefined; lastLive = undefined; liveSince.clear(); recordsBySession.clear(); inLifecycleKeys.clear(); firstStartKeys.clear(); unplacedExits.clear(); exitedKeys.clear(); leads.clear(); leadRefs.clear(); shutDown.clear(); for (const reset of resets) reset(); }
 const resets = new Set<() => void>();
 /** Registers state kept beside the bus that a fresh process starts without. */
 export const onReset = (reset: () => void) => { resets.add(reset); };

@@ -156,7 +156,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			if (!own || !bus.ends(job, own, live) || running.some(r => r.id === job.id || r.agentId === own.id)) continue;
 			void core.delegates.apply({ type: "exited", id: own.id, outcome });
 		}
-		if (main(ctx)) bus.pruneSeen();
+		if (main(ctx)) bus.pruneLive();
 	}
 	// Every handler runs `enter` first, so `seen`, `leadSession()` and the lead's records are right when it reads them.
 	const enter = async (ctx: any) => { see(ctx); await syncJobs(ctx); };
@@ -576,7 +576,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	let leaving: Promise<void> | undefined;
 	// Registered without `on`: its `enter` would move the latest context to the new session before the wait.
 	pi.on("session_switch", async (_event: any, ctx: any) => {
-		if (main(ctx)) { switching = false; asides.contextLost(); bus.noteCancelled(ctx.getAsyncJobSnapshot?.()?.recent); }
+		if (main(ctx)) { switching = false; asides.contextLost(); }
 		const audit = leaving;
 		if (audit) { await waitAtMost(audit, LIMITS.switchAuditMs, debug, nodePlatform); if (leaving === audit) leaving = undefined; }
 		await enter(ctx);
@@ -605,7 +605,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	// The lead's own writes to the session it leaves are done here; omp then aborts its subagents, whose changes can still write core entries until the switch has retargeted the session.
 	// The sidecar's point is fixed by `left.switched`, after that.
 	on("session_before_switch", async (event, ctx) => {
-		// omp cancels the leaving session's jobs next and emits `session_switch` after this returns; `see` publishes the session again at the next main event if the switch does not happen, and `session_shutdown` clears `switching` too, so a quit right after a cancelled switch still publishes it.
+		// omp cancels the leaving session's jobs next and emits `session_switch` after this returns; `see` publishes the session again at the next main event if the switch does not happen.
 		if (main(ctx)) { switching = true; bus.publishLive(undefined); }
 		try { await leave(event, ctx); }
 		finally { if (main(ctx)) left.leave(sessionId(ctx), ctx.sessionManager?.getBranch?.()); }
@@ -622,8 +622,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	// The transcript pair is left for the next session_start to overwrite: clearing after a slow cleanup could delete the pair of an instance omp already started in this process.
 	// A main session's shutdown runs the job sync beside the core's shutdown, which omp gives only a short budget: it is registered without `on`, which would run the sync first.
 	pi.on("session_shutdown", async (_event: any, ctx: any) => {
-		// omp emits this before it disposes the jobs: a cancelled switch's `switching` ends here, so the live session is published for the final job sync.
-		if (main(ctx)) switching = false;
+		// A quit during a `/new` still under way keeps `switching` set, so the session stays unpublished and the stricter rule holds; a cancelled switch then a quit with no turn leaves a delegate whose exit was missed unfinished.
 		see(ctx);
 		if (main(ctx)) asides.contextLost();
 		if (!main(ctx)) {

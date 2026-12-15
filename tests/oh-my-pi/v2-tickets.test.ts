@@ -1436,7 +1436,7 @@ test("a job no longer running ends the live lead's record by its status, cancell
   const app = host({ snapshot: () => ({ running: [], recent }) });
   await app.event("session_start");
   await app.init(["Implement gizmo"]);
-  const job = (id: string, extra: object = {}) => ({ id, agentId: id, type: "task", status: "cancelled", startTime: Date.now() - 1000, ...extra });
+  const job = (id: string, extra: object = {}) => ({ id, agentId: id, type: "task", status: "cancelled", startTime: Date.now(), ...extra });
   // The live lead's record in the lifecycle set: a cancelled job without an end time ends it.
   const live = await spawnAs(app, "Parser-cancel-live", "cancel-live");
   recent = [job("Parser-cancel-live")];
@@ -1462,27 +1462,31 @@ test("a job no longer running ends the live lead's record by its status, cancell
   await eventually(async () => records.inLifecycle("Parser-cancel-old").length, 0);
 }, 30_000);
 
-test("a job cancelled before the lead's session became live again does not end its still-running record; the record's own completed job does", async () => {
+test("a job started before the resume and cancelled by the switch never ends its still-running record, though the plugin first lists it after the resume and it settles later; the record's own completed job does", async () => {
   let recent: any[] = [];
   const app = host({ snapshot: () => ({ running: [], recent }) });
   await app.event("session_start");
   await app.init(["Implement gizmo"]);
   const first = app.sid!, sleep = () => new Promise(resolve => setTimeout(resolve, 5));
   const one = await spawnAs(app, "Parser-cancel-resume", "cancel-resume");
+  const startTime = Date.now();
+  await sleep();
   await app.switchSession(`${first}-cancel-resume`);
-  recent = [{ id: "Parser-cancel-resume", agentId: "Parser-cancel-resume", type: "task", status: "cancelled", startTime: Date.now() - 1000 }];
-  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
   await sleep();
   await app.switchSession(first, { resume: true });
+  recent = [{ id: "Parser-cancel-resume", agentId: "Parser-cancel-resume", type: "task", status: "cancelled", startTime }];
+  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  expect(records.inLifecycle("Parser-cancel-resume")).toEqual([one.record]);
+  recent = [{ ...recent[0], endTime: Date.now() }];
   await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
   expect(records.inLifecycle("Parser-cancel-resume")).toEqual([one.record]);
   expect(describeRecord(one.record).ended).toBeFalsy();
-  recent = [{ id: "Parser-cancel-resume", agentId: "Parser-cancel-resume", type: "task", status: "completed", startTime: Date.now() - 1000, endTime: Date.now() }];
+  recent = [{ id: "Parser-cancel-resume", agentId: "Parser-cancel-resume", type: "task", status: "completed", startTime, endTime: Date.now() }];
   await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
   await eventually(async () => records.inLifecycle("Parser-cancel-resume").length, 0);
 }, 30_000);
 
-test("a job cancelled while the lead's session is live, after a resume, still ends its record", async () => {
+test("a job started after the resume and cancelled ends its record as aborted", async () => {
   let recent: any[] = [];
   const app = host({ snapshot: () => ({ running: [], recent }) });
   await app.event("session_start");
@@ -1493,7 +1497,7 @@ test("a job cancelled while the lead's session is live, after a resume, still en
   await app.switchSession(first, { resume: true });
   await sleep();
   const one = await spawnAs(app, "Parser-cancel-after", "cancel-after");
-  recent = [{ id: "Parser-cancel-after", agentId: "Parser-cancel-after", type: "task", status: "cancelled", startTime: Date.now() - 1000 }];
+  recent = [{ id: "Parser-cancel-after", agentId: "Parser-cancel-after", type: "task", status: "cancelled", startTime: Date.now() }];
   await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
   await eventually(async () => records.inLifecycle("Parser-cancel-after").length, 0);
   expect(one.record).toBeDefined();
@@ -1506,7 +1510,7 @@ test("a subagent instance ends the live lead's record by a cancelled job without
   await app.init(["Implement gizmo"]);
   const { sessionFile, record } = await spawnAs(app, "Parser-sub-instance", "sub-instance");
   const sub = host({ sessionFile, agent: { kind: "sub", id: "Parser-sub-instance", parentId: app.ctx.agent.id }, snapshot: () => ({ running: [], recent }) });
-  recent = [{ id: "Parser-sub-instance", agentId: "Parser-sub-instance", type: "task", status: "cancelled", startTime: Date.now() - 1000 }];
+  recent = [{ id: "Parser-sub-instance", agentId: "Parser-sub-instance", type: "task", status: "cancelled", startTime: Date.now() }];
   await sub.event("tool_call", { toolName: "read", input: { path: "README.md" } });
   await eventually(async () => records.inLifecycle("Parser-sub-instance").length, 0);
   expect(record).toBeDefined();
@@ -1520,7 +1524,7 @@ test("a subagent instance does not end the leaving session's record by the job o
   const { sessionFile, record } = await spawnAs(app, "Parser-switch-window", "switch-window");
   const sub = host({ sessionFile, agent: { kind: "sub", id: "Parser-switch-window", parentId: app.ctx.agent.id }, snapshot: () => ({ running: [], recent }) });
   await app.event("session_before_switch", { type: "session_before_switch", reason: "new" });
-  recent = [{ id: "Parser-switch-window", agentId: "Parser-switch-window", type: "task", status: "cancelled", startTime: Date.now() - 1000 }];
+  recent = [{ id: "Parser-switch-window", agentId: "Parser-switch-window", type: "task", status: "cancelled", startTime: Date.now() }];
   await sub.event("tool_call", { toolName: "read", input: { path: "README.md" } });
   expect(records.inLifecycle("Parser-switch-window")).toEqual([record]);
   await app.event("before_agent_start", { type: "before_agent_start", prompt: "go", systemPrompt: "" });
@@ -1531,75 +1535,38 @@ test("a subagent instance does not end the leaving session's record by the job o
 const tick = () => new Promise(resolve => setTimeout(resolve, 4));
 const bareRecord: any = { id: "J", sessionId: "k", leadSessionId: "lead" };
 
-test("resetBus forgets when a cancel was first seen and when a session became live", async () => {
-  const job = { id: "J", startTime: 1, status: "cancelled" };
+test("a session's live-since time survives a prune while it is the last one published or leads a record, and goes once another session is live; resetBus forgets it", async () => {
+  const job = { id: "J", startTime: Date.now(), status: "cancelled" };
   bus.resetBus();
-  bus.noteCancelled([job]);
   await tick();
   bus.publishLive("lead");
   expect(bus.ends(job, bareRecord, "lead")).toBe(false);
-  bus.resetBus();
+  // A cancelled switch leaves it unpublished; republishing it does not move its time.
   bus.publishLive(undefined);
+  bus.pruneLive();
+  bus.publishLive("lead");
+  expect(bus.ends(job, bareRecord, "lead")).toBe(false);
+  bus.publishLive("other");
+  bus.publishLive(undefined);
+  bus.pruneLive();
   expect(bus.ends(job, bareRecord, "lead")).toBe(true);
   bus.resetBus();
-});
-
-test("a cancel date outlives its job dropping out of the snapshot and is pruned only by age", async () => {
-  const job = { id: "J", startTime: 1, status: "cancelled" };
-  bus.resetBus();
-  bus.noteCancelled([job]);
-  await tick();
-  bus.publishLive("lead");
-  // The job leaves the snapshot for a while (only the newest finished jobs are listed) and comes back: the date is still its first.
-  bus.pruneSeen(Date.now() + 60_000);
-  expect(bus.ends(job, bareRecord, "lead")).toBe(false);
-  bus.pruneSeen(Date.now() + 10 * 60_000);
   expect(bus.ends(job, bareRecord, "lead")).toBe(true);
-  bus.resetBus();
 });
 
-test("a cancel date of a job that stops slowly outlives six minutes from the cancel, since omp lists it from its settle", async () => {
-  const t0 = Date.now();
-  const running = { id: "J", startTime: 1, status: "cancelled" };
-  bus.resetBus();
-  bus.noteCancelled([running]);
-  await tick();
-  bus.publishLive("lead");
-  expect(bus.ends(running, bareRecord, "lead")).toBe(false);
-  // The job settles 90 seconds after the cancel; the next pass over the snapshot sees its end time.
-  const settled = { ...running, endTime: t0 + 90_000 };
-  expect(bus.ends(settled, bareRecord, "lead")).toBe(false);
-  bus.pruneSeen(t0 + 6 * 60_000 + 10_000);
-  expect(bus.ends(settled, bareRecord, "lead")).toBe(false);
-  bus.pruneSeen(t0 + 90_000 + 7 * 60_000);
-  expect(bus.ends(settled, bareRecord, "lead")).toBe(true);
-  bus.resetBus();
-});
-
-test("the live-since time of the last published session survives a prune while a cancelled switch has left it unpublished", async () => {
-  const job = { id: "J", startTime: 1, status: "cancelled" };
-  bus.resetBus();
-  bus.noteCancelled([job]);
-  await tick();
-  bus.publishLive("lead");
-  bus.publishLive(undefined);
-  bus.pruneSeen();
-  bus.publishLive("lead");
-  expect(bus.ends(job, bareRecord, "lead")).toBe(false);
-  bus.resetBus();
-});
-
-test("quitting after a cancelled switch, with no turn between, still ends a delegate by its cancelled job whose exit was missed", async () => {
+test("quitting during a /new that has not finished does not end the leaving session's delegates by the jobs omp cancelled at the switch", async () => {
   let recent: any[] = [];
   const app = host({ snapshot: () => ({ running: [], recent }) });
   await app.event("session_start");
   await app.init(["Implement gizmo"]);
-  const one = await spawnAs(app, "Parser-quit-after-switch", "quit-after-switch");
+  const one = await spawnAs(app, "Parser-quit-during-new", "quit-during-new");
+  const startTime = Date.now();
+  await tick();
   await app.event("session_before_switch", { type: "session_before_switch", reason: "new" });
-  recent = [{ id: "Parser-quit-after-switch", agentId: "Parser-quit-after-switch", type: "task", status: "cancelled", startTime: Date.now() - 1000 }];
+  recent = [{ id: "Parser-quit-during-new", agentId: "Parser-quit-during-new", type: "task", status: "cancelled", startTime }];
   await app.event("session_shutdown");
-  await eventually(async () => records.inLifecycle("Parser-quit-after-switch").length, 0);
-  expect(one.record).toBeDefined();
+  expect(records.inLifecycle("Parser-quit-during-new")).toEqual([one.record]);
+  expect(describeRecord(one.record).ended).toBeFalsy();
 }, 30_000);
 
 test("a first start under a new key keeps the held file-less exits, so the exits of all three records settle them", async () => {
