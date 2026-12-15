@@ -219,6 +219,7 @@ function planFixture(session: string, seed = true, titles = ["Count the files", 
   writeFileSync(fake, `#!/bin/sh
 echo "$@" >> "${root}/log"
 [ ! -f "${root}/fail-show" ] || [ "$1" != show ] || { echo 'error: boom' >&2; exit 1; }
+[ ! -f "${root}/slow-show" ] || [ "$1" != show ] || sleep 8
 # demo#zz99 does not exist.
 [ "$1 $2" = "show demo#zz99" ] && { echo 'error: issue demo#zz99 not found' >&2; exit 4; }
 [ "$1 $2 $4" = "meta set teammate" ] && printf '%s' "$5" > "${root}/teammate-\${3#demo#}"
@@ -1616,5 +1617,44 @@ test("an untracked child's final report lands on the plan parent from its own Su
     const before = f.log().length;
     expect(f.run(E.subStop({ agent_id: "child-a", last_assistant_message: "alpha printed" })).status).toBe(0);
     expect(f.log().slice(before).join("\n")).toMatch(/comment demo#par1[^]*alpha printed/);
+  } finally { f.close(); }
+});
+
+const snapshotOf = (state: { entries: { customType: string }[] }) => state.entries.filter(entry => entry.customType.endsWith(".state")).at(-1);
+
+test("a SubagentStop saves the child's exit within its budget when Kata is too slow for the lead's bind", { timeout: 30000 }, () => {
+  const f = planFixture("slow-lead");
+  try {
+    f.env.KATA_CODEX_DELEGATES = "off";
+    expect(f.spawn("call-a", "other_ab12").status).toBe(0);
+    expect(f.start("child-a", "/root/other_ab12").status).toBe(0);
+    const before = snapshotOf(f.state());
+    expect(before).toBeDefined();
+    // Every `kata show` hangs: the bind's read of the plan parent never answers.
+    writeFileSync(path.join(f.root, "slow-show"), "");
+    const started = Date.now();
+    expect(f.run(E.subStop({ agent_id: "child-a", last_assistant_message: "alpha printed" })).status).toBe(0);
+    expect(Date.now() - started).toBeLessThan(5000);
+    rmSync(path.join(f.root, "slow-show"));
+    const saved = f.state();
+    // The exit and its report are saved, and no half-bound snapshot replaced the lead's.
+    expect(saved.delegates.find((record: any) => record.id === "child-a")).toMatchObject({ exited: "ended", report: "alpha printed" });
+    expect(snapshotOf(saved)).toEqual(before);
+    // The lead's next event settles the exit and posts the report that waited.
+    f.run(E.prompt({ prompt: "Go on" }));
+    expect(f.log().join("\n")).toMatch(/comment demo#par1[^]*alpha printed/);
+  } finally { f.close(); }
+});
+
+test("a tracked child's SubagentStop does not bind the lead's session", { timeout: 20000 }, () => {
+  const f = planFixture("tracked-lead");
+  try {
+    expect(f.spawn("call-a", "demo_ab12").status).toBe(0);
+    expect(f.start("child-a", "/root/demo_ab12").status).toBe(0);
+    const before = f.log().length;
+    expect(f.run(E.subStop({ agent_id: "child-a", last_assistant_message: "Counted 3 files." })).status).toBe(0);
+    const calls = f.log().slice(before);
+    expect(calls.some(line => line.startsWith("show demo#ab12 "))).toBe(true);
+    expect(calls.some(line => line.startsWith("show demo#par1 "))).toBe(false);
   } finally { f.close(); }
 });

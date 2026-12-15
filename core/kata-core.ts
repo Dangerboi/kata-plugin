@@ -364,6 +364,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		// A task gained ends the stretch the parent's "stays open" line was said for, whoever gained it (a /todo command included).
 		if (planOpen()) mem.namedParentTold = false;
 		if (!currentId || !isLeadCall(job)) return false;
+		// A bind in flight (or one that failed) holds the plan as the new session starts it, empty: a snapshot of that would replace the last good one.
+		if (!state.bound) return false;
 		const records = delegates.saved();
 		// A finished record that changed goes in its own entry ahead of the snapshot, so the snapshot stays the last entry a mirror pass lands.
 		// A record that runs again keeps its entry while it is saved: the snapshot after it holds the newer record.
@@ -2509,6 +2511,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			async branch(ctx) { const lead = await rebind(ctx); if (main(ctx)) box.rejoin(ctx); return lead; },
 			address: () => box.sessionAddress(),
 			inboxReady: () => box.ready(),
+			bound: () => state.bound,
 			stopInbox: () => box.stop(),
 			// A move within the session may leave the messages a live request was delivered in behind.
 			tree: ctx => { box.forgetTold(); return rebind(ctx); },

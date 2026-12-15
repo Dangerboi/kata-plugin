@@ -6658,6 +6658,14 @@ ${newer}` : cut(r.held);
     cleanupPending: () => unfinished().some((r) => !!r.exited),
     pendingIds: () => unfinished().filter((r) => !!r.exited).map((r) => r.id),
     owes: () => unfinished().some((r) => r.binding || r.reportedOn),
+    reportsOnParent(id, report) {
+      const r = env.store.get(id);
+      if (!r || FINAL.has(r.state) || r.refused || r.state !== "untracked" && refOf(r))
+        return false;
+      if (r.reportedOn || r.blockedOn || r.parent && r.workspace)
+        return false;
+      return !!(report?.trim() || r.report || r.held || r.failure && r.ranTool);
+    },
     saved: () => env.store.records().flatMap(savedForm),
     restore(records, within, live) {
       const back = (r) => ({ ...r, text: "", exited: live?.has(r.id) ? r.exited : r.exited ?? "aborted", ...!live?.has(r.id) && r.exited === undefined ? { lostExit: true } : {} });
@@ -10256,6 +10264,8 @@ function buildCore(host, given, newSession, signals, ledger, leadCore) {
       mem.namedParentTold = false;
     if (!currentId || !isLeadCall(job))
       return false;
+    if (!state.bound)
+      return false;
     const records = delegates.saved();
     const kept = new Set;
     for (const r of records) {
@@ -12786,6 +12796,7 @@ ${planText}` : planText;
       },
       address: () => box.sessionAddress(),
       inboxReady: () => box.ready(),
+      bound: () => state.bound,
       stopInbox: () => box.stop(),
       tree: (ctx) => {
         box.forgetTold();
@@ -13610,15 +13621,17 @@ async function withCore(event, deadline, claim, fn) {
       if (hook && hook.kind !== "unknown")
         state.hookRead = now;
     }
+    const run = { core, root, ctx, state, files: file, rootId, child };
     try {
-      return await fn({ core, root, ctx, state, files: file, rootId, child });
+      return await fn(run);
     } finally {
       const lost = claim.who === "late";
       if (!lost) {
         claim.who = "work";
-        await Promise.all([...new Set([root, core])].map((each) => each.tools.idle(Math.max(0, deadline - 1000 - claim.now())))).catch(() => {
-          return;
-        });
+        if (!run.abandon)
+          await Promise.all([...new Set([root, core])].map((each) => each.tools.idle(Math.max(0, deadline - 1000 - claim.now())))).catch(() => {
+            return;
+          });
         await file.log.flush();
         await lock.save(() => file.capture());
       }
@@ -13724,11 +13737,16 @@ async function preInvocation({ core, root, ctx, files, state, child }, event) {
   sent.mark();
   return message ? { injectSteps: [{ systemMessage: { systemMessage: message } }] } : {};
 }
-async function onStop({ core, root, ctx, state, files, rootId, child }, event) {
+async function onStop(run, event) {
+  const { core, root, ctx, state, files, rootId, child } = run;
   if (child) {
     if (event.fullyIdle !== false) {
-      await root.session.start(files.contextOf({ cwd: cwdOf(event), id: rootId }), { wait: LIMITS.fileStartWaitAntigravityMs }).catch(files.debug);
-      await root.delegates.apply({ type: "exited", id: child, outcome: "ended" });
+      const binds = root.delegates.reportsOnParent(child);
+      if (binds)
+        await root.session.start(files.contextOf({ cwd: cwdOf(event), id: rootId }), { wait: LIMITS.fileStartWaitAntigravityMs }).catch(files.debug);
+      root.delegates.apply({ type: "exited", id: child, outcome: "ended" });
+      if (binds && !root.session.bound())
+        run.abandon = true;
     }
     return {};
   }

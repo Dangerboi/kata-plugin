@@ -785,3 +785,49 @@ test("an untracked child's report lands on the plan parent when a restarted side
 	});
 	expect((await show(parent.short_id)).comments.map((c: any) => c.body).join("\n")).toContain("alpha printed");
 });
+
+// What the sidecar saved of a lead: its entries and delegate records, as the next sidecar finds them.
+const savedOf = (s: Sidecar, id: string): { entries: { customType: string }[]; delegates: { id: string; exited?: string }[] } => JSON.parse(readFileSync(path.join(s.dataDir, `${id}.json`), "utf8"));
+const lastSnapshot = (s: Sidecar, id: string) => savedOf(s, id).entries.filter(entry => entry.customType.endsWith(".state")).at(-1);
+
+test("a restarted sidecar records an untracked child's exit and returns when Kata is too slow for the lead's bind; the report follows when Kata answers", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Solo step"]));
+	const [parent] = await sessionParents("hermes", l.id);
+	let childId = "", session = "";
+	await l.delegate({ action: "list", goal: "Count the files." }, async () => { const child = await l.child(0); childId = child.sub; session = child.session; });
+	await s.drain();
+	const before = lastSnapshot(s, l.id);
+	expect(JSON.stringify(before)).toContain(parent.short_id);
+	// Every `kata show` hangs: the bind's read of the plan parent never answers.
+	const hold = kataWrapper(mkdtempSync(path.join(scratch, "held-")), { target: process.env.KATA_TEST_EXECUTABLE! });
+	hold.holdCalls("show");
+	const after = sidecar({ options: { executable: hold.path } }, s.dataDir);
+	try {
+		const stopped = after.send("subagent_stop", fixture("delegate-joined", "subagent_stop", 0, { parent_session_id: l.id, child_session_id: session, child_status: "completed", child_summary: "alpha printed" }));
+		expect(await Promise.race([stopped.then(() => "returned"), new Promise(resolve => setTimeout(() => resolve("hung"), 8_000))])).toBe("returned");
+		const saved = savedOf(after, l.id);
+		expect(saved.delegates.find(record => record.id === childId)?.exited).toBe("completed");
+		expect(lastSnapshot(after, l.id)).toEqual(before);
+	} finally { hold.releaseCalls(); }
+	expect(await poll(async () => (await show(parent.short_id)).comments.map((c: any) => c.body).join("\n"), text => text.includes("alpha printed"), 10_000)).toContain("alpha printed");
+	await after.drain();
+	await s.drain();
+}, 40_000);
+
+test("a tracked child's stop on a restarted sidecar does not bind the lead's session", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Solo step"]));
+	const [parent] = await sessionParents("hermes", l.id);
+	let session = "";
+	await l.delegate({ goal: 'Work on "Solo step".' }, async () => { session = (await l.child(0)).session; });
+	await s.drain();
+	const watch = loggingKata();
+	const after = sidecar({ options: { executable: watch.path } }, s.dataDir);
+	await after.send("subagent_stop", fixture("delegate-joined", "subagent_stop", 0, { parent_session_id: l.id, child_session_id: session, child_status: "completed", child_summary: "done" }));
+	expect(watch.kataCalls().length).toBeGreaterThan(0);
+	expect(watch.kataCalls().filter(call => call.includes(parent.short_id) && call.startsWith("show"))).toEqual([]);
+	await after.drain();
+});

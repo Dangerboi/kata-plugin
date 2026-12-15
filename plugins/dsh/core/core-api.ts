@@ -84,6 +84,8 @@ export interface SessionApi {
 	address(): string | undefined;
 	// Resolves once a derive in flight has ended: a child about to be started names the lead's address then.
 	inboxReady(): Promise<void>;
+	// Whether the lead's session finished binding in this core: a `start` that ran out of its wait leaves it still binding (or failed), and the plan parent unknown.
+	bound(): boolean;
 	stopInbox(): void;
 	tree(ctx: HostContext): Promise<Lead>;
 	// The model no longer holds what it was told (a compaction): the inbox section carries the delivered requests again.
@@ -188,7 +190,7 @@ export interface RunEngine {
 }
 
 // What a host asks of the delegates: the lifecycle events and spawn checks it reports, and the answers about an agent it needs for its own calls. The rest of `Delegates` is the engine's own.
-export type HostDelegates = Pick<Delegates, "start" | "apply" | "exit" | "resume" | "check" | "reserve" | "release" | "releaseAll" | "used" | "retryAssignment" | "woken" | "agent" | "agentOf" | "teammateOf" | "assignment" | "offersTodo"
+export type HostDelegates = Pick<Delegates, "start" | "apply" | "exit" | "reportsOnParent" | "resume" | "check" | "reserve" | "release" | "releaseAll" | "used" | "retryAssignment" | "woken" | "agent" | "agentOf" | "teammateOf" | "assignment" | "offersTodo"
 	| "untrackedAtSpawn" | "toldAtSpawn" | "noteLeftTicket" | "pending" | "restorePending" | "replay" | "spawnText">;
 
 export interface KataCore {

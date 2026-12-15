@@ -157,6 +157,12 @@ async function run() {
     if (!agentId) return;
     await withCore(event, async (_core, _ctx, _state, _save, root) => {
       const report = String(event.last_assistant_message || "").trim();
+      // A lead bind that ran past its wait leaves the parent unknown and the report queued behind it, which this hook (and its lock) does not wait for: the exit is recorded now, and the lead's next event settles it and retries the report.
+      if (root.delegates.reportsOnParent(agentId, report) && !root.session.bound()) {
+        if (report) void root.delegates.apply({ type: "reported", id: agentId, text: report });
+        void root.delegates.apply({ type: "exited", id: agentId, outcome: "ended" });
+        return;
+      }
       await root.delegates.exit(agentId, { outcome: "ended", report });
     });
     return;

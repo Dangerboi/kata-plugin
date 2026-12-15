@@ -757,3 +757,54 @@ test("an untracked child's final report lands on the plan parent from its own St
     expect(existsSync(debugFile) ? readFileSync(debugFile, "utf8") : "").not.toContain("no plan parent");
   } finally { delete process.env.KATA_ANTIGRAVITY_DEBUG; }
 });
+
+/** The saved state of a lead's conversation, as the next hook process finds it. */
+const savedOf = (lead: Conversation): { entries: { customType: string; data: unknown }[]; delegates: { id: string; exited?: string }[] } => JSON.parse(readFileSync(path.join(data, `${lead.id}.json`), "utf8"));
+const lastSnapshot = (lead: Conversation) => savedOf(lead).entries.filter(entry => entry.customType.endsWith(".state")).at(-1);
+/** An untracked child (its prompt names no plan item) that has sent its report and is about to stop. */
+async function reported(text: string) {
+  const lead = await planned("- [ ] Count files\n");
+  const child = conversation(lead.id);
+  await (await spawning(lead, "Run: echo alpha", "Alpha Runner")).bind(child);
+  await child.event("SessionStart");
+  await child.tool("send_message", { Message: text, Recipient: lead.id }).post(`Message sent to "${lead.id}".`);
+  return { lead, child };
+}
+
+test("a child's Stop saves its exit and answers within its budget when Kata is too slow for the lead's bind", async () => {
+  const { lead, child } = await reported("alpha printed");
+  const parent = (await parentOf(lead.id))!;
+  const before = lastSnapshot(lead);
+  expect(JSON.stringify(before)).toContain(parent);
+  // Every `kata show` hangs: the bind's read of the plan parent never answers.
+  const hold = hung("stop-bind", "show");
+  child.limit.budgetMs = 6_000;
+  const started = Date.now();
+  try {
+    expect(await withKata(hold.path, () => child.event("Stop", stop()))).toEqual({});
+    expect(Date.now() - started).toBeLessThan(6_000);
+    // The exit is saved, and no half-bound snapshot replaced the lead's.
+    expect(savedOf(lead).delegates.find(record => record.id === child.id)?.exited).toBe("ended");
+    expect(lastSnapshot(lead)).toEqual(before);
+    expect(existsSync(lockOf(lead))).toBe(false);
+  } finally { child.limit.budgetMs = undefined; }
+  expect(await endHungWork(hold, lockOf(lead))).toBe(true);
+}, 40_000);
+
+test("a tracked child's Stop does not bind the lead's session; an untracked child's does", async () => {
+  const lead = await planned("- [ ] Count files\n");
+  const parent = (await parentOf(lead.id))!;
+  const child = conversation(lead.id);
+  await (await spawning(lead, COUNT_FILES)).bind(child);
+  await child.event("SessionStart");
+  await child.tool("send_message", { Message: "five", Recipient: lead.id }).post(`Message sent to "${lead.id}".`);
+  const watch = wrapKata("stop-tracked");
+  await withKata(watch.path, () => child.event("Stop", stop()));
+  expect(watch.kataCalls().length).toBeGreaterThan(0);
+  expect(watch.kataCalls().filter(call => call.includes(parent))).toEqual([]);
+  const { lead: other, child: untracked } = await reported("alpha printed");
+  watch.forgetCalls();
+  await withKata(watch.path, () => untracked.event("Stop", stop()));
+  const otherParent = (await parentOf(other.id))!;
+  expect(watch.kataCalls().filter(call => call.startsWith(`show ${otherParent}`)).length).toBeGreaterThan(0);
+});

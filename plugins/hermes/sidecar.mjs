@@ -6772,6 +6772,14 @@ ${newer}` : cut(r.held);
     cleanupPending: () => unfinished().some((r) => !!r.exited),
     pendingIds: () => unfinished().filter((r) => !!r.exited).map((r) => r.id),
     owes: () => unfinished().some((r) => r.binding || r.reportedOn),
+    reportsOnParent(id, report) {
+      const r = env.store.get(id);
+      if (!r || FINAL.has(r.state) || r.refused || r.state !== "untracked" && refOf(r))
+        return false;
+      if (r.reportedOn || r.blockedOn || r.parent && r.workspace)
+        return false;
+      return !!(report?.trim() || r.report || r.held || r.failure && r.ranTool);
+    },
     saved: () => env.store.records().flatMap(savedForm),
     restore(records, within, live) {
       const back = (r) => ({ ...r, text: "", exited: live?.has(r.id) ? r.exited : r.exited ?? "aborted", ...!live?.has(r.id) && r.exited === undefined ? { lostExit: true } : {} });
@@ -10370,6 +10378,8 @@ function buildCore(host, given, newSession, signals, ledger, leadCore) {
       mem.namedParentTold = false;
     if (!currentId || !isLeadCall(job))
       return false;
+    if (!state.bound)
+      return false;
     const records = delegates.saved();
     const kept = new Set;
     for (const r of records) {
@@ -12900,6 +12910,7 @@ ${planText}` : planText;
       },
       address: () => box.sessionAddress(),
       inboxReady: () => box.ready(),
+      bound: () => state.bound,
       stopInbox: () => box.stop(),
       tree: (ctx) => {
         box.forgetTold();
@@ -14252,10 +14263,19 @@ ${JSON.stringify(changed)}`);
     return queued(root, async () => {
       if (!root.files.records.has(id))
         return;
-      await begin(root, extra.cwd);
       const summary = str2(data.child_summary);
       const status = str2(data.child_status);
-      await root.core.delegates.exit(id, status === "completed" ? { outcome: "completed", report: summary } : status === "interrupted" ? { outcome: "aborted", report: summary } : { outcome: "failed", report: summary, reason: `the child ended with status ${status}` });
+      const exit = status === "completed" ? { outcome: "completed", report: summary } : status === "interrupted" ? { outcome: "aborted", report: summary } : { outcome: "failed", report: summary, reason: `the child ended with status ${status}` };
+      const binds = root.core.delegates.reportsOnParent(id, summary);
+      if (binds)
+        await begin(root, extra.cwd);
+      if (binds && !root.core.session.bound()) {
+        if (summary.trim())
+          root.core.delegates.apply({ type: "reported", id, text: summary });
+        root.core.delegates.apply({ type: "exited", id, outcome: exit.outcome, ...exit.reason ? { reason: exit.reason } : {} });
+        return;
+      }
+      await root.core.delegates.exit(id, exit);
     });
   }
   async function command(data, extra) {

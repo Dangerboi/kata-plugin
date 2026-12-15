@@ -465,13 +465,21 @@ export function createSidecar(init: Init) {
 		const root = rootOf(route.root, extra), id = route.child;
 		return queued(root, async () => {
 			if (!root.files.records.has(id)) return;
-			// A sidecar restarted since the lead's last event has not seen the lead's context: an untracked child's report needs the plan parent it binds.
-			await begin(root, extra.cwd);
 			const summary = str(data.child_summary);
 			const status = str(data.child_status);
-			await root.core.delegates.exit(id, status === "completed" ? { outcome: "completed", report: summary }
+			const exit: { outcome: "completed" | "aborted" | "failed"; report: string; reason?: string } = status === "completed" ? { outcome: "completed", report: summary }
 				: status === "interrupted" ? { outcome: "aborted", report: summary }
-				: { outcome: "failed", report: summary, reason: `the child ended with status ${status}` });
+				: { outcome: "failed", report: summary, reason: `the child ended with status ${status}` };
+			// A sidecar restarted since the lead's last event has not seen the lead's context: an untracked child's report needs the plan parent that the lead's bind finds, so only such a report waits for it.
+			const binds = root.core.delegates.reportsOnParent(id, summary);
+			if (binds) await begin(root, extra.cwd);
+			// A bind that ran past its wait leaves the report queued behind it, which this queue does not wait for: the exit is recorded now, and the lead's next event settles it and retries the report.
+			if (binds && !root.core.session.bound()) {
+				if (summary.trim()) void root.core.delegates.apply({ type: "reported", id, text: summary });
+				void root.core.delegates.apply({ type: "exited", id, outcome: exit.outcome, ...exit.reason ? { reason: exit.reason } : {} });
+				return;
+			}
+			await root.core.delegates.exit(id, exit);
 		});
 	}
 
