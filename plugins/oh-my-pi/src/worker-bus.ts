@@ -60,10 +60,11 @@ const cancelKey = (job: EndingJob) => `${String(job.id)}@${String(job.startTime)
 export function noteCancelled(rows: readonly EndingJob[] | undefined) {
 	for (const job of rows ?? []) if (job.status === "cancelled" && !cancelSeen.has(cancelKey(job))) cancelSeen.set(cancelKey(job), Date.now());
 }
-/** Forgets the cancels of jobs the snapshot no longer lists, and the live-since time of a session that is neither live nor has a record. Called after a pass over the snapshot. */
-export function pruneSeen(rows: readonly EndingJob[] | undefined) {
-	const listed = new Set((rows ?? []).filter(job => job.status === "cancelled").map(cancelKey));
-	for (const key of cancelSeen.keys()) if (!listed.has(key)) cancelSeen.delete(key);
+/** omp keeps an undelivered cancelled job's row for its retention window (DEFAULT_RETENTION_MS, 5 minutes, in async/job-manager.ts); the margin covers a snapshot read just after. */
+const CANCEL_KEPT_MS = 5 * 60 * 1000 + 60 * 1000;
+/** Forgets the cancel dates older than omp keeps a cancelled job, and the live-since time of a session that is neither live nor has a record. The snapshot lists only the newest finished jobs, so a job can drop out of it and come back: its date must outlive that. Called after a pass over the snapshot. */
+export function pruneSeen(now = Date.now()) {
+	for (const [key, at] of cancelSeen) if (now - at > CANCEL_KEPT_MS) cancelSeen.delete(key);
 	const held = new Set([...recordsBySession.values()].map(record => describe(record).leadSessionId));
 	for (const session of liveSince.keys()) if (session !== liveSession && !held.has(session)) liveSince.delete(session);
 }
@@ -76,10 +77,10 @@ const inLifecycleKeys = new Map<string, Map<string, number>>();
 const firstStartKeys = new Map<string, Map<string, number>>();
 export function started(id: string, key: string) {
 	const firsts = firstStartKeys.get(id) ?? new Map<string, number>();
-	if (!firsts.has(key)) firsts.set(key, Date.now());
+	// Held exits were counted against the runs known before this start. A revival of a record already known changes that count, so none is kept: a lost hold leaves records unended for the job path, a kept one could end a running record.
+	// A first start under a new key cannot be the record whose exit was held, so the hold stays.
+	if (firsts.has(key)) unplacedExits.delete(id); else firsts.set(key, Date.now());
 	firstStartKeys.set(id, firsts);
-	// Held exits were counted against the runs known before this start; a start (a first run, or a revival of a record already in the set) changes that count, so none is kept: a lost hold leaves records unended for the job path, a kept one could end a running record.
-	unplacedExits.delete(id);
 	const keys = inLifecycleKeys.get(id) ?? new Map<string, number>(); keys.set(key, Date.now()); inLifecycleKeys.set(id, keys);
 }
 // Per delegate id, the outcomes of lifecycle exits that came without a session file while several records with the id were between their start and exit: each belongs to one of those records, none can be told which.

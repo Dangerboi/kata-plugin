@@ -55,7 +55,9 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	};
 	// The context of the latest event: the lifecycle bus carries none. A sub identity that reaches a main-session handler (omp's advisor) never replaces the main one.
 	let seen: any;
-	const see = (ctx: any) => { if (main(ctx) || !seen || !main(seen)) seen = ctx; if (main(ctx)) { bus.publishLive(sessionId(ctx)); left.attach(leadSession, debug); } };
+	// Set from `session_before_switch` until the switch lands (`session_switch`) or is known not to have (the main session's next turn): omp emits the former before it aborts the leaving session, whose own events must not publish it again.
+	let switching = false;
+	const see = (ctx: any) => { if (main(ctx) || !seen || !main(seen)) seen = ctx; if (main(ctx)) { if (!switching) bus.publishLive(sessionId(ctx)); left.attach(leadSession, debug); } };
 	const leadSession = () => seen && main(seen) ? sessionId(seen) : undefined;
 	bus.joinBus(debug);
 	bus.observePuts(left.put);
@@ -154,7 +156,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			if (!own || !bus.ends(job, own, live) || running.some(r => r.id === job.id || r.agentId === own.id)) continue;
 			void core.delegates.apply({ type: "exited", id: own.id, outcome });
 		}
-		if (main(ctx)) bus.pruneSeen([...running, ...snapshot.recent ?? []]);
+		if (main(ctx)) bus.pruneSeen();
 	}
 	// Every handler runs `enter` first, so `seen`, `leadSession()` and the lead's records are right when it reads them.
 	const enter = async (ctx: any) => { see(ctx); await syncJobs(ctx); };
@@ -543,6 +545,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	// omp discards the result of a revive and nothing needs the work.
 	pi.on("before_agent_start", async (event: any, ctx: any) => {
 		if (event.reason === "revive") return;
+		if (main(ctx)) switching = false;
 		await enter(ctx);
 		if (main(ctx)) left.stayed(sessionId(ctx));
 		const prepare = async () => {
@@ -573,7 +576,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	let leaving: Promise<void> | undefined;
 	// Registered without `on`: its `enter` would move the latest context to the new session before the wait.
 	pi.on("session_switch", async (_event: any, ctx: any) => {
-		if (main(ctx)) { asides.contextLost(); bus.noteCancelled(ctx.getAsyncJobSnapshot?.()?.recent); }
+		if (main(ctx)) { switching = false; asides.contextLost(); bus.noteCancelled(ctx.getAsyncJobSnapshot?.()?.recent); }
 		const audit = leaving;
 		if (audit) { await waitAtMost(audit, LIMITS.switchAuditMs, debug, nodePlatform); if (leaving === audit) leaving = undefined; }
 		await enter(ctx);
@@ -603,7 +606,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	// The sidecar's point is fixed by `left.switched`, after that.
 	on("session_before_switch", async (event, ctx) => {
 		// omp cancels the leaving session's jobs next and emits `session_switch` after this returns; `see` publishes the session again at the next main event if the switch does not happen.
-		if (main(ctx)) bus.publishLive(undefined);
+		if (main(ctx)) { switching = true; bus.publishLive(undefined); }
 		try { await leave(event, ctx); }
 		finally { if (main(ctx)) left.leave(sessionId(ctx), ctx.sessionManager?.getBranch?.()); }
 	});

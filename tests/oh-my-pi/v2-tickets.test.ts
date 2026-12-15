@@ -1544,18 +1544,58 @@ test("resetBus forgets when a cancel was first seen and when a session became li
   bus.resetBus();
 });
 
-test("pruning the cancel dates keeps a listed cancelled job's and drops an unlisted one's", async () => {
+test("a cancel date outlives its job dropping out of the snapshot and is pruned only by age", async () => {
   const job = { id: "J", startTime: 1, status: "cancelled" };
   bus.resetBus();
   bus.noteCancelled([job]);
   await tick();
   bus.publishLive("lead");
-  bus.pruneSeen([job]);
+  // The job leaves the snapshot for a while (only the newest finished jobs are listed) and comes back: the date is still its first.
+  bus.pruneSeen(Date.now() + 60_000);
   expect(bus.ends(job, bareRecord, "lead")).toBe(false);
-  bus.pruneSeen([]);
+  bus.pruneSeen(Date.now() + 10 * 60_000);
   expect(bus.ends(job, bareRecord, "lead")).toBe(true);
   bus.resetBus();
 });
+
+test("a first start under a new key keeps the held file-less exits, so the exits of all three records settle them", async () => {
+  const app = host();
+  await app.event("session_start");
+  await app.init(["Implement gizmo"]);
+  const found: any[] = [];
+  const next = async (n: number) => {
+    if (n > 1) { await app.switchSession(`${app.sid}-newkey${n}`); await app.init([`Implement gizmo ${n}`]); }
+    await startLess(app, "Parser-newkey");
+    found.push(records.inLifecycle("Parser-newkey").find(r => !found.includes(r))!);
+  };
+  await next(1);
+  await next(2);
+  await app.emit("task:subagent:lifecycle", { id: "Parser-newkey", status: "completed" });
+  await next(3);
+  await app.emit("task:subagent:lifecycle", { id: "Parser-newkey", status: "completed" });
+  await app.emit("task:subagent:lifecycle", { id: "Parser-newkey", status: "completed" });
+  await eventually(async () => found.every(r => describeRecord(r).ended), true);
+  expect(records.inLifecycle("Parser-newkey")).toEqual([]);
+}, 30_000);
+
+test("a lead event while a switch is under way does not publish the leaving session; a cancelled switch's next turn does", async () => {
+  const app = host();
+  await app.event("session_start");
+  await app.init(["Implement gizmo"]);
+  const first = app.sid!;
+  expect(bus.liveLead()).toBe(first);
+  await app.switchSession(`${first}-switching`, { afterLeave: async () => {
+    await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+    expect(bus.liveLead()).toBeUndefined();
+  } });
+  expect(bus.liveLead()).toBe(app.sid);
+  const second = app.sid!;
+  await app.event("session_before_switch", { type: "session_before_switch", reason: "new" });
+  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  expect(bus.liveLead()).toBeUndefined();
+  await app.event("before_agent_start", { type: "before_agent_start", prompt: "go", systemPrompt: "" });
+  expect(bus.liveLead()).toBe(second);
+}, 30_000);
 
 test("a job omp cancelled at the lead's switch does not end a record outside the lifecycle set when the lead resumes that session", async () => {
   let recent: any[] = [];
