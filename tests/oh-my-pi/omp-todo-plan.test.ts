@@ -90,7 +90,9 @@ test("a replace held past the bound leaves the result without the plan and the n
   expect(performance.now() - startedAt).toBeGreaterThanOrEqual(LIMITS.todoApplyMs * 0.8);
   expect(textOf(held)).not.toContain(PLAN);
   // The stall rule: the wait that ran out spares the next result its own.
-  const nextCall = app.done("Plan two");
+  // Kata's own close runs first, so the window times only the call that must not wait again.
+  await app.close("Plan two");
+  const nextCall = app.call({ op: "done", task: "Plan two" });
   expect(await finishes(nextCall, LIMITS.todoApplyMs / 2)).toBe(true);
   const next = await nextCall;
   expect(textOf(next)).not.toContain(PLAN);
