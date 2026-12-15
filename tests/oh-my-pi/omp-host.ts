@@ -366,13 +366,13 @@ export function ompHost(options: OmpHostOptions) {
      * The main session changes to another one (omp `/new`, `/resume` with `resume`, or a fork with `fork`); omp's `session_before_switch` comes first: a new id, and for a fork a header naming the
      * source and the list carried over. With `listFirst` omp sends the new session's list to the backend before `session_switch`; `afterLeave` runs when `session_before_switch` has returned (the wait for the leaving session's audit is over).
      */
-    async switchSession(next: string, { listFirst = false, fork = false, resume = false, afterLeave }: { listFirst?: boolean; fork?: boolean; resume?: boolean; afterLeave?: () => void } = {}) {
+    async switchSession(next: string, { listFirst = false, fork = false, resume = false, afterLeave }: { listFirst?: boolean; fork?: boolean; resume?: boolean; afterLeave?: () => unknown } = {}) {
       const previous = manager.getSessionId();
       // The session file moves with the session, as omp's does: `<dir>/<id>.jsonl` beside the current one.
       const current = manager.getSessionFile();
       const file = current ? `${dirname(current)}/${next}.jsonl` : undefined;
       await app.event("session_before_switch", { type: "session_before_switch", reason: fork ? "fork" : resume ? "resume" : "new", ...resume && { targetSessionFile: file ?? `${next}.jsonl` } });
-      afterLeave?.();
+      await afterLeave?.();
       manager.switchTo(next, fork ? { parentSession: previous } : {}, file);
       if (!fork) lists.delete(mainId);
       if (listFirst) await flush(sync(ctx));

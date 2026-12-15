@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
 import { eventually } from "../support/kata-fixture";
 import { v2Fixture } from "./v2-fixture";
-import { resetBus } from "../../plugins/oh-my-pi/src/worker-bus";
+import { records as busRecords, resetBus } from "../../plugins/oh-my-pi/src/worker-bus";
 import { entrySession } from "../../core/saved-state";
 
 // The delegates of a lead session omp has left keep running; what they do is kept in a file of its own until that session is resumed.
@@ -29,7 +29,7 @@ const read = (session: string) => JSON.parse(readFileSync(fileOf(session), "utf8
 const child = (app: ReturnType<typeof host>, sessionFile: string) => host({ sessionFile, agent: { kind: "sub", id: "Parser", parentId: app.ctx.agent.id } });
 
 /** A lead whose delegate "Parser" is running when the lead moves to another session (a new one, or a fork of the first). */
-async function leftBehind(name: string, fork = false) {
+async function leftBehind(name: string, fork = false, afterLeave?: (app: ReturnType<typeof host>) => unknown) {
   const app = host();
   await app.event("session_start");
   const a = await issue("Ticket A");
@@ -38,7 +38,7 @@ async function leftBehind(name: string, fork = false) {
   await app.event("tool_call", { toolName: "task", toolCallId: name, input: { name: "Parser", task: `Work v2test#${a} and report back.` } });
   await app.emit("task:subagent:lifecycle", { id: "Parser", status: "started", sessionFile, parentToolCallId: name, index: 0 });
   const first = app.sid!;
-  await app.switchSession(`${first}-${name}`, { fork });
+  await app.switchSession(`${first}-${name}`, { fork, afterLeave: afterLeave && (() => afterLeave(app)) });
   return { app, a, sessionFile, first };
 }
 /** The entries session `id` saved, as omp reads them when it resumes it in a new process. */
@@ -117,6 +117,7 @@ test("a folder that cannot be written is logged, and the delegate's record still
   await app.emit("task:subagent:lifecycle", { id: "Parser", status: "completed", sessionFile });
   await until(() => existsSync(log) && /ENOTDIR|EEXIST|not a directory/i.test(readFileSync(log, "utf8")), true);
   expect(existsSync(path.join(data, "blocked", "left", `${first}.json`))).toBe(false);
+  expect([...busRecords.of(first).values()].map((r: any) => r.exited)).toEqual(["completed"]);
 }, 60_000);
 
 test("two sessions the lead left each have a file of their own", async () => {
@@ -157,4 +158,123 @@ test("a worker-thread delegate's tool use after the lead moved is written by the
   const { app, sessionFile, first } = await leftBehind("worker");
   const worker = new Worker(new URL("./omp-worker-delegate.ts", import.meta.url), { workerData: { binary, env, cwd, sessionFile, id: "Parser", parentId: app.ctx.agent.id } } as any);
   try { await eventually(() => existsSync(fileOf(first)) && read(first).records[0]?.ranTool, true); } finally { void worker.terminate(); }
+}, 60_000);
+
+test("a subagent that ran a tool and never exited is handed back when the first session is resumed in a new process", async () => {
+  const { app, a, sessionFile, first } = await leftBehind("ran-only");
+  await child(app, sessionFile).event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  await eventually(() => existsSync(fileOf(first)) && read(first).records[0]?.ranTool, true);
+  await app.event("session_shutdown");
+  const resumed = await resumeAnew(app, first);
+  await resumed.call({ op: "append", items: ["Another step"] });
+  await eventually(async () => (await labelsOf(a)).includes("needs-review"), true);
+}, 60_000);
+
+test("a subagent that settles after session_before_switch, before the switch is done, still writes its session's entries: the file is good against the last of them", async () => {
+  const { app, a, sessionFile, first } = await leftBehind("late-entry", false, app => app.call({ op: "append", items: ["Late step"] }));
+  await child(app, sessionFile).event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  await app.emit("task:subagent:lifecycle", { id: "Parser", status: "failed", sessionFile });
+  await eventually(() => existsSync(fileOf(first)) && read(first).records[0]?.exited, "failed");
+  const own = entriesOf(app, first);
+  expect(own.some(entry => JSON.stringify(entry.data).includes("Late step"))).toBe(true);
+  expect(read(first).base).toBe(own.filter(entry => entry.type === "custom").at(-1).id);
+  await app.event("session_shutdown");
+  const resumed = await resumeAnew(app, first);
+  await resumed.call({ op: "append", items: ["Another step"] });
+  await eventually(async () => (await labelsOf(a)).includes("needs-review"), true);
+}, 60_000);
+
+test("a file left from before the session saved again is ignored when the session is resumed in a new process", async () => {
+  const { app, a, sessionFile, first } = await leftBehind("saved-since");
+  await app.emit("task:subagent:lifecycle", { id: "Parser", status: "started", sessionFile });
+  const copy = path.join(data, "copy.json");
+  await until(() => existsSync(fileOf(first)), true);
+  copyFileSync(fileOf(first), copy);
+  // The lead returns to the session and it saves: the file goes with that save.
+  await app.switchSession(first, { resume: true });
+  await app.call({ op: "append", items: ["Saved since"] });
+  await until(() => existsSync(fileOf(first)), false);
+  const old = JSON.parse(readFileSync(copy, "utf8"));
+  writeFileSync(fileOf(first), JSON.stringify({ ...old, records: old.records.map((r: any) => ({ ...r, ranTool: true })) }));
+  await app.event("session_shutdown");
+  const resumed = await resumeAnew(app, first);
+  await resumed.call({ op: "append", items: ["Another step"] });
+  await until(() => existsSync(fileOf(first)), false);
+  expect(await labelsOf(a)).not.toContain("needs-review");
+}, 60_000);
+
+test("a change made to a record in the middle of the switch is written when the session switch has run", async () => {
+  const sessionFile = `${scratch}/flush.jsonl`;
+  const { app, first } = await leftBehind("flush", false, app => app.emit("task:subagent:lifecycle", { id: "Parser", status: "completed", sessionFile }));
+  expect(read(first).records.length + read(first).done.length).toBeGreaterThan(0);
+}, 60_000);
+
+test("a put is in the file as soon as the event that made it returns, so a shutdown right after loses nothing", async () => {
+  const { app, sessionFile, first } = await leftBehind("shutdown");
+  await app.emit("task:subagent:lifecycle", { id: "Parser", status: "completed", sessionFile });
+  expect(read(first).records[0]?.exited).toBe("completed");
+  await app.event("session_shutdown");
+  expect(read(first).records[0]?.exited).toBe("completed");
+}, 60_000);
+
+test("a file with elements that are not records still restores the session's own delegates", async () => {
+  const { app, a, first } = await leftBehind("junk");
+  await app.event("session_shutdown");
+  const base = entriesOf(app, first).filter(entry => entry.type === "custom").at(-1).id;
+  mkdirSync(folder(), { recursive: true });
+  writeFileSync(fileOf(first), JSON.stringify({ version: 1, sessionId: first, base, records: [null, 3, { noId: true }], done: [null, 7] }));
+  const resumed = await resumeAnew(app, first);
+  await resumed.call({ op: "append", items: ["Another step"] });
+  expect(await labelsOf(a)).not.toContain("needs-review");
+  await until(() => existsSync(fileOf(first)), false);
+}, 60_000);
+
+test("a file a newer plugin wrote is neither overwritten nor deleted", async () => {
+  const { app, sessionFile, first } = await leftBehind("newer");
+  await app.emit("task:subagent:lifecycle", { id: "Parser", status: "completed", sessionFile });
+  await until(() => existsSync(fileOf(first)), true);
+  const future = JSON.stringify({ version: 99, sessionId: first, base: null, records: [], done: [], future: true });
+  writeFileSync(fileOf(first), future);
+  await child(app, sessionFile).event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  await app.event("session_shutdown");
+  expect(readFileSync(fileOf(first), "utf8")).toBe(future);
+  const resumed = await resumeAnew(app, first);
+  await resumed.call({ op: "append", items: ["Another step"] });
+  expect(readFileSync(fileOf(first), "utf8")).toBe(future);
+}, 60_000);
+
+test("a file untouched for more than 30 days is removed at a session start, a recent one is kept", async () => {
+  mkdirSync(folder(), { recursive: true });
+  const old = fileOf("old-session"), recent = fileOf("recent-session");
+  writeFileSync(old, "{}"); writeFileSync(recent, "{}");
+  const then = new Date(Date.now() - 31 * 86_400_000);
+  utimesSync(old, then, then);
+  await host().event("session_start");
+  await until(() => existsSync(old), false);
+  expect(existsSync(recent)).toBe(true);
+}, 60_000);
+
+test("an id the file says ended while the lead was away is not restored from the session's snapshot", async () => {
+  const { app, first } = await leftBehind("tombstone");
+  await app.event("session_shutdown");
+  const base = entriesOf(app, first).filter(entry => entry.type === "custom").at(-1).id;
+  // Without the file the snapshot's running subagent is restored.
+  await resumeAnew(app, first);
+  expect([...busRecords.of(first).keys()]).toEqual(["Parser"]);
+  mkdirSync(folder(), { recursive: true });
+  writeFileSync(fileOf(first), JSON.stringify({ version: 1, sessionId: first, base, records: [], done: ["Parser"] }));
+  await resumeAnew(app, first);
+  expect([...busRecords.of(first).keys()]).toEqual([]);
+}, 60_000);
+
+test("the file goes with the session's first save even when the snapshot lacks an id the file held", async () => {
+  const { app, first } = await leftBehind("ghost");
+  await app.event("session_shutdown");
+  const base = entriesOf(app, first).filter(entry => entry.type === "custom").at(-1).id;
+  mkdirSync(folder(), { recursive: true });
+  const ghost = { id: "Ghost", sessionId: `${scratch}/ghost.jsonl`, leadSessionId: first, state: "completed", exited: "completed" };
+  writeFileSync(fileOf(first), JSON.stringify({ version: 1, sessionId: first, base, records: [ghost], done: [] }));
+  const resumed = await resumeAnew(app, first);
+  await resumed.call({ op: "append", items: ["Another step"] });
+  await until(() => existsSync(fileOf(first)), false);
 }, 60_000);

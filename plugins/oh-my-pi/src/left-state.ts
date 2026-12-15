@@ -1,6 +1,6 @@
 // The delegate records of a lead session omp has left (`/new`, a switch) while its subagents still run. omp keeps appending to the live session only, so what those
 // delegates do after the switch (tool use, exit, report) would live in memory alone: a quit before the old session is resumed would lose it. They are kept in a file of their
-// own, `<data>/left/<session>.json`, written from the main thread, and merged into the session's records when it is resumed (in this process or another).
+// own, `<data>/left/<session>.json`, written from the main thread (synchronously, so a change made while omp shuts down is not lost), and merged into the session's records when it is resumed (in this process or another).
 import { rmSync } from "node:fs";
 import path from "node:path";
 import { dataRoot, fileStore } from "../core/file-session";
@@ -26,21 +26,29 @@ export const baseOf = (branch: readonly unknown[] | undefined): string | null =>
 
 // omp loads this module once per process and an instance of the plugin runs per session (a subagent's too), so the state is the module's: a delegate's instance writes
 // what the lead's instance noted. The lead's instance says which session is live.
+// The point of each session a sidecar is good against, once the lead has left it.
 const bases = new Map<string, string | null>();
-// The ids a session's file holds and the ids it says ended, while it exists: its next snapshot has to hold them before the file is deleted.
-const held = new Map<string, { ids: Set<string>; done: Set<string> }>();
-const chains = new Map<string, Promise<void>>();
+// The id of the latest core entry written for each session: omp aborts a leaving session's subagents after `session_before_switch`, and what they settle still writes
+// core entries into its file until the lead is on the other session, so the point is only known then.
+const lastCore = new Map<string, string | null>();
+let leaving: string | undefined;
+// The sessions whose file exists (written, or merged at a resume): the next core entry of the session removes it.
+const held = new Set<string>();
 let live: () => string | undefined = () => undefined;
 let debug: (error: unknown) => void = () => undefined;
 
-const queue = (session: string, job: () => void | Promise<void>) => {
-	const next = (chains.get(session) ?? Promise.resolve()).then(job).catch(error => debug(error));
-	chains.set(session, next);
-	void next.then(() => { if (chains.get(session) === next) chains.delete(session); });
+const isRecord = (value: unknown): value is SavedDelegate => !!value && typeof value === "object" && typeof (value as { id?: unknown }).id === "string";
+
+// A file a newer plugin wrote is not this one's to overwrite or delete (the same rule as the other file hosts'): reading it fails.
+const newer = (files: ReturnType<typeof store>, session: string): boolean => {
+	try { files.loadSync(session, { aside: false }); return false; } catch { return true; }
+};
+const remove = (session: string) => {
+	const files = store();
+	try { if (!newer(files, session)) rmSync(files.fileOf(session), { force: true }); } catch (error) { debug(error); }
 };
 
-async function write(session: string) {
-	// Written as the job runs: a session resumed meanwhile writes nothing, and a later change replaces an earlier one.
+function write(session: string) {
 	const base = bases.get(session);
 	if (base === undefined || live() === session) return;
 	const records: SavedDelegate[] = [], done: string[] = [];
@@ -49,54 +57,59 @@ async function write(session: string) {
 		if (saved.length) records.push(...saved); else done.push(id);
 	}
 	const files = store();
-	held.set(session, { ids: new Set(records.map(r => r.id)), done: new Set(done) });
-	await files.write(path.basename(files.fileOf(session)), JSON.stringify({ version: 1, sessionId: session, base, records, done } satisfies File & { version: number }));
+	try {
+		if (newer(files, session)) { debug(new Error(`left-behind file of ${session} was written by a newer plugin: kept`)); return; }
+		files.saveSync(session, { sessionId: session, base, records, done } satisfies File);
+		held.add(session);
+	} catch (error) { debug(error); }
 }
 
 export const left = {
 	/** The lead's instance of the plugin: `isLive` names the live lead session, `onError` takes a failed write. */
 	attach(isLive: () => string | undefined, onError: (error: unknown) => void) { live = isLive; debug = onError; },
-	/** The lead is leaving `session`: the point its sidecar will be checked against. Called while the session is live, after its own writes. */
+	/** The lead is about to leave `session` (omp's `session_before_switch`, after the plugin's own writes). Its sidecar's point is fixed at `switched`. */
 	leave(session: string | undefined, branch: readonly unknown[] | undefined) {
-		if (session) bases.set(session, baseOf(branch));
+		if (!session) return;
+		lastCore.set(session, baseOf(branch));
+		leaving = session;
+	},
+	/** A core entry was appended to `session`, whose branch is now `branch`. */
+	wrote(session: string | undefined, branch: readonly unknown[] | undefined) {
+		if (session) lastCore.set(session, baseOf(branch));
 	},
 	/** A record changed (main thread only). It is kept when its lead session is one the lead has left. */
 	put(record: StoredDelegate) {
 		const session = describe(record).leadSessionId;
-		if (session && bases.has(session) && live() !== session) queue(session, () => write(session));
+		if (session && bases.has(session) && live() !== session) write(session);
 	},
-	/** The lead is now another session: what changed in a session left a moment ago, while the switch was still running, is written too. */
+	/** The lead is now another session: the one it left cannot get another core entry, so its point is fixed, and what changed while the switch was running is written. */
 	switched() {
-		for (const session of bases.keys()) if (live() !== session && bus.records.of(session).size) queue(session, () => write(session));
+		const session = leaving;
+		leaving = undefined;
+		if (session && live() !== session && lastCore.has(session)) bases.set(session, lastCore.get(session)!);
+		for (const other of bases.keys()) if (live() !== other && bus.records.of(other).size) write(other);
 	},
 	/** A resumed session's records from its file, when the file was written against the session as it is now; otherwise the file is deleted. */
 	recall(session: string, branch: readonly unknown[]): LeftBehind | undefined {
 		bases.delete(session);
-		const files = store();
-		let loaded: File | undefined;
-		try { loaded = files.loadSync<File>(session).value; } catch (error) { debug(error); return undefined; }
-		if (!loaded) return undefined;
-		if (loaded.sessionId !== session || loaded.base !== baseOf(branch) || !Array.isArray(loaded.records)) {
-			queue(session, () => rmSync(files.fileOf(session), { force: true }));
-			return undefined;
-		}
-		const done = Array.isArray(loaded.done) ? loaded.done.filter(id => typeof id === "string") : [];
-		held.set(session, { ids: new Set(loaded.records.map(r => r.id)), done: new Set(done) });
-		return { records: loaded.records, done };
+		lastCore.delete(session);
+		try {
+			const loaded = store().loadSync<File>(session).value;
+			if (!loaded) return undefined;
+			if (loaded.sessionId !== session || loaded.base !== baseOf(branch) || !Array.isArray(loaded.records)) { remove(session); return undefined; }
+			held.add(session);
+			return { records: loaded.records.filter(isRecord), done: Array.isArray(loaded.done) ? loaded.done.filter(id => typeof id === "string") : [] };
+		} catch (error) { debug(error); return undefined; }
 	},
-	/** The session saved its snapshot: its file goes once the snapshot holds what the file held. */
-	saved(session: string | undefined, data: unknown) {
-		const pending = session ? held.get(session) : undefined;
-		if (!session || !pending) return;
-		const list = (data as { delegates?: { id?: unknown }[] } | undefined)?.delegates;
-		const ids = new Set(Array.isArray(list) ? list.map(r => r.id) : []);
-		if ([...pending.ids].some(id => !ids.has(id)) || [...pending.done].some(id => ids.has(id))) return;
-		held.delete(session);
-		const files = store();
-		queue(session, () => rmSync(files.fileOf(session), { force: true }));
+	/** The session wrote a core entry: what its file held is in the session's own state now, and the file goes. */
+	saved(session: string | undefined) {
+		if (session && held.delete(session)) remove(session);
 	},
 	/** Removes the files nothing has touched for the retention period. */
 	prune(current: string | undefined) {
 		void store().pruneSessions(current ?? "").catch(error => debug(error));
 	},
+	/** A process that starts with nothing noted. */
+	reset() { bases.clear(); lastCore.clear(); held.clear(); leaving = undefined; live = () => undefined; debug = () => undefined; },
 };
+bus.onReset(left.reset);

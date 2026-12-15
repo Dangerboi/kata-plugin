@@ -2,7 +2,7 @@
 
 import { createAsides } from "../core/asides";
 import { createKataCore } from "../core/kata-core";
-import { entrySession, isCoreEntry, snapshotEntry } from "../core/saved-state";
+import { entrySession, isCoreEntry } from "../core/saved-state";
 import { left } from "./left-state";
 import { NATIVE_TODO_COMMANDS } from "../core/todo-tool";
 import { itemRow, NATIVE_WORDING, REWRITTEN_NOTE, TODO_WORDING } from "../core/wording";
@@ -86,8 +86,8 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			const live = leadSession();
 			if (isCoreEntry(NAMESPACE, type) && live && session !== live) { debug(`skipped ${type} for ${session}: live session is ${live}`); return; }
 			pi.appendEntry(type, data);
-			// The session's own snapshot holds what its sidecar did: the sidecar is no longer needed.
-			if (type === snapshotEntry(NAMESPACE)) left.saved(session, data);
+			// A core entry of the session: its sidecar's point moves on, and what the sidecar held is in the session's own state now.
+			if (isCoreEntry(NAMESPACE, type)) { left.wrote(session, seen?.sessionManager?.getBranch?.()); left.saved(session); }
 		},
 		leftBehind: left.recall,
 		getSessionName: () => pi.getSessionName?.(),
@@ -550,7 +550,8 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		leaving = audit;
 		await waitAtMost(audit, LIMITS.shutdownMs, debug, nodePlatform);
 	};
-	// The point of the session the lead leaves, taken once its own writes are done: a delegate's later change goes to the session's sidecar, which is only good against this point.
+	// The lead's own writes to the session it leaves are done here; omp then aborts its subagents, whose changes can still write core entries until the switch has retargeted the session.
+	// The sidecar's point is fixed by `left.switched`, after that.
 	on("session_before_switch", async (event, ctx) => {
 		try { await leave(event, ctx); }
 		finally { if (main(ctx)) left.leave(sessionId(ctx), ctx.sessionManager?.getBranch?.()); }

@@ -55,7 +55,10 @@ export const records = {
 };
 
 /** Forgets every record and lead: a process that starts with none. */
-export function resetBus() { recordsBySession.clear(); leads.clear(); leadRefs.clear(); shutDown.clear(); }
+export function resetBus() { recordsBySession.clear(); leads.clear(); leadRefs.clear(); shutDown.clear(); for (const reset of resets) reset(); }
+const resets = new Set<() => void>();
+/** Registers state kept beside the bus that a fresh process starts without. */
+export const onReset = (reset: () => void) => { resets.add(reset); };
 
 export function registerLead(id: string, delegates: DelegateEvents, refs: () => Known | undefined) {
 	leads.set(id, delegates);
