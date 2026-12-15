@@ -34,13 +34,13 @@ export const observePuts = (hook: ((record: StoredDelegate) => void) | undefined
 export const records = {
 	of: (leadSession: string | undefined) => new Map([...recordsBySession.values()].filter(record => describe(record).leadSessionId === leadSession).map(record => [record.id, record])),
 	at: (key: string) => recordsBySession.get(key),
-	/** Every record of every lead session that has not settled. */
-	unfinished: () => [...recordsBySession.values()].filter(record => !describe(record).settled),
-	/** The records with this id that have not settled (idle and waiting ones match), across all lead sessions. The record held under `key` (an event's session file) is the one when it has the id. */
+	/** Every record of every lead session that has not ended. */
+	unfinished: () => [...recordsBySession.values()].filter(record => !describe(record).ended),
+	/** The records with this id that have not ended, across all lead sessions: an ended record, one omp aborted at a session switch included, takes no event or exit. The record held under `key` (an event's session file) is the one when it has the id. */
 	running(id: string, key?: string): StoredDelegate[] {
 		const named = key ? recordsBySession.get(key) : undefined;
 		if (named && describe(named).id === id) return [named];
-		return [...recordsBySession.values()].filter(record => { const d = describe(record); return d.id === id && !d.settled; });
+		return [...recordsBySession.values()].filter(record => { const d = describe(record); return d.id === id && !d.ended; });
 	},
 	put(record: StoredDelegate) {
 		const { sessionId } = describe(record);

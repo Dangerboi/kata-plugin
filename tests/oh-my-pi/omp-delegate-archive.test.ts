@@ -1,5 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { eventually, fakeAgentsview, realKata, unique } from "../support/kata-fixture";
 import { OMP_KEYS } from "../support/host-keys";
 import { ompHost } from "./omp-host";
@@ -125,6 +127,8 @@ test("an archive id for a delegate left running by the lead's /new is written on
 
 test("an event for an id that two running delegates hold is applied to neither", async () => {
   const id = `twin-${unique()}`;
+  const log = path.join(mkdtempSync(path.join(os.tmpdir(), "omp-debug-")), "debug.log");
+  process.env.KATA_OMP_DEBUG = log;
   const first = `${scratch}/header-twin-a-${unique()}.jsonl`, second = `${scratch}/header-twin-b-${unique()}.jsonl`;
   const app = ompHost({ cwd, sid: `archive-${unique()}`, snapshot: () => ({ running: [], recent: [] }), run: kataRun });
   apps.push(app);
@@ -143,7 +147,8 @@ test("an event for an id that two running delegates hold is applied to neither",
   header(first, "delegate-header-twin-a");
   header(second, "delegate-header-twin-b");
   await app.emit("task:subagent:event", { id, event: { type: "tool_execution_start", toolName: "read", args: {} } });
-  await new Promise(resolve => setTimeout(resolve, 500));
+  await eventually(async () => readFileSync(log, "utf8").includes(`subagent event for ${id} dropped: 2 running records`), true);
+  delete process.env.KATA_OMP_DEBUG;
   expect((await one()).metadata[OMP_KEYS.archive]).toBeUndefined();
   expect((await two()).metadata[OMP_KEYS.archive]).toBeUndefined();
   // The event names its session: that record is the one.

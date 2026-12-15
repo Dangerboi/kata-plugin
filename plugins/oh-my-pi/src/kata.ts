@@ -122,11 +122,11 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			const outcome = job.type === "task" ? OUTCOME[job.status] : undefined;
 			if (!outcome) continue;
 			// A record of another lead session (the lead moved on with the delegate still running) is exited through its own record.
-			// Only when exactly one unfinished record has the id: with several, the job cannot say whose it is.
+			// Only when exactly one record that has not ended has the id: with several, the job cannot say whose it is.
 			const named = records.filter(record => record.id === job.id || record.id === job.agentId);
-			if (named.length > 1) { debug(`async job end for ${job.id} dropped: ${named.length} unfinished records`); continue; }
+			if (named.length > 1) { debug(`async job end for ${job.id} dropped: ${named.length} running records`); continue; }
 			const [record] = named;
-			if (!record || describe(record).ended || running.some(r => r.id === job.id || r.agentId === record.id)) continue;
+			if (!record || running.some(r => r.id === job.id || r.agentId === record.id)) continue;
 			void core.delegates.apply({ type: "exited", id: record.id, outcome, record });
 		}
 	}
@@ -420,7 +420,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 
 	// The id AgentsView lists a delegate's session under: its header's id, known once the session file has one.
 	const archiveOf = (file?: string) => { const id = childSession(file)?.id; return id ? archiveId(NAMESPACE, id) : undefined; };
-	// The record a subagent event is for, whichever lead session is live: the one its session file names when omp gives one, else the one record with the id that is not settled. Several: no record. None: the live lead's own record with the id, which a revived delegate keeps `exited` on until the lead's queue wakes it.
+	// The record a subagent event is for, whichever lead session is live: the one its session file names when omp gives one, else the one record with the id that has not ended. Several: no record. None: the live lead's own record with the id, which a revived delegate keeps `exited` on until the lead's queue wakes it.
 	function runningRecord(id: string, file?: unknown) {
 		const found = bus.records.running(id, typeof file === "string" && file ? sessionKey(file, seen?.cwd) : undefined);
 		if (found.length === 0) return seen ? bus.records.of(leadOf(seen)?.id).get(id) : undefined;

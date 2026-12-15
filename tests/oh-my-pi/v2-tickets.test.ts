@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
 import { Worker } from "node:worker_threads";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { eventually, holdKata, shortened } from "../support/kata-fixture";
 import { LIMITS } from "../../plugins/oh-my-pi/core/limits";
 import { v2Fixture } from "./v2-fixture";
@@ -1029,6 +1032,8 @@ test("a start for a finished record of an earlier session is the live lead's to 
 
 test("an async job end applies to another session's record only when exactly one unfinished record has the job's id", async () => {
   let recent: any[] = [];
+  const log = path.join(mkdtempSync(path.join(os.tmpdir(), "omp-debug-")), "debug.log");
+  process.env.KATA_OMP_DEBUG = log;
   const app = host({ snapshot: () => ({ running: [], recent }) });
   await app.event("session_start");
   const a = await issue("Ticket A");
@@ -1044,9 +1049,33 @@ test("an async job end applies to another session's record only when exactly one
   const two = await spawn("twin-job-b");
   recent = [{ id: "Parser-twin-job", agentId: "Parser-twin-job", type: "task", status: "completed" }];
   await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
-  await new Promise(resolve => setTimeout(resolve, 500));
+  await eventually(async () => /async job end for Parser-twin-job dropped: 2 running records/.test(existsSync(log) ? readFileSync(log, "utf8") : ""), true);
   expect(describeRecord(one).ended).toBe(false);
   expect(describeRecord(two).ended).toBe(false);
+  delete process.env.KATA_OMP_DEBUG;
+}, 30_000);
+
+test("a record omp aborted at the lead's session switch takes no part in matching a later delegate with the same id", async () => {
+  let recent: any[] = [];
+  const app = host({ snapshot: () => ({ running: [], recent }) });
+  await app.event("session_start");
+  const a = await issue("Ticket A");
+  await app.call({ op: "init", items: [`v2test#${a}: write the widget parser`] });
+  const spawn = async (name: string) => {
+    const sessionFile = `${scratch}/${name}.jsonl`;
+    await app.event("tool_call", { toolName: "task", toolCallId: name, input: { name: "Parser", task: `Work v2test#${a} and report back.` } });
+    await app.emit("task:subagent:lifecycle", { id: "Parser-aborted-twin", status: "started", sessionFile, parentToolCallId: name, index: 0 });
+    return { sessionFile, record: records.at(sessionKey(sessionFile, cwd))! };
+  };
+  const one = await spawn("aborted-twin-a");
+  await app.switchSession(`${app.sid}-aborted-twin`);
+  await app.emit("task:subagent:lifecycle", { id: "Parser-aborted-twin", status: "aborted", sessionFile: one.sessionFile });
+  expect(describeRecord(one.record)).toMatchObject({ ended: true, settled: false });
+  const two = await spawn("aborted-twin-b");
+  expect(records.running("Parser-aborted-twin")).toEqual([two.record]);
+  recent = [{ id: "Parser-aborted-twin", agentId: "Parser-aborted-twin", type: "task", status: "completed" }];
+  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  await eventually(async () => describeRecord(two.record).ended, true);
 }, 30_000);
 
 const closeChild = (ticket: string) => childRef(`v2test#${ticket}`, "Add the ignore file").then(ref => closeRef(ref, "child done"));
