@@ -344,7 +344,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			},
 			async recordParent(job) {
 				// A local plan replays into its own parent first; a parent made now would orphan its tasks.
-				if (state.plan.local || !currentCtx || !main(currentCtx)) return undefined;
+				// A state not yet restored has no parent to find: the report waits for the next bind.
+				if (!state.restored || state.plan.local || !currentCtx || !main(currentCtx)) return undefined;
 				if (!state.plan.parent) await ensureParent(job, { delegated: true, claimed: true }, currentCtx);
 				return state.plan.parent && !state.plan.local ? { parent: state.plan.parent, workspace: state.plan.workspace } : undefined;
 			},
@@ -360,8 +361,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	});
 	const snapshotNow = (records = delegates.saved()): Snapshot => encodeSnapshot({ sessionId: currentId ?? "", ownSessions: state.ownSessions, plan: state.plan, named: state.named, deletedParent: state.deletedParent, planned: mem.planned,
 		settlement: settlement.snapshot(), delegates: records.filter(r => !FINAL.has(r.state)), lead: mem.lead.saved(), verdicts: mem.verdictCursor, native: savedNative(state.native) });
-	// `bindJobs`: binds started by a session start and not yet finished (queued, running or draining); `rebuilding`: a bind is rebuilding the state; `draining`: it has, and is replaying what waited (its saves are the state's).
-	let bindJobs = 0, rebuilding = false, draining = false;
+	// Binds started by a session start and not yet finished (queued or running): what `binding()` tells the adapters.
+	let bindJobs = 0;
 	function persist(job: Job): boolean {
 		mem.planned ||= state.plan.tasks.some(t => !runMade(t));
 		// A task gained ends the stretch the parent's "stays open" line was said for, whoever gained it (a /todo command included).
@@ -385,8 +386,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			host.appendEntry(finishedEntry(namespace, id), encodeFinished(currentId, id));
 			state.finished.delete(id);
 		}
-		// A bind in flight holds the plan as the new session starts it, empty: a snapshot of that would replace the last good one. One that failed does not hold saves back.
-		if (rebuilding || (bindJobs > 0 && !state.bound && !draining)) return false;
+		// A bind that has not finished restoring holds the plan as the new session starts it, empty or half rebuilt: a snapshot of that would replace the last good one. A failed bind leaves it so until the next bind.
+		if (!state.restored) return false;
 		const data = snapshotNow(records);
 		const encoded = JSON.stringify(data);
 		if (encoded === state.lastSnapshot) return false;
@@ -746,11 +747,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	const forkSource = (ctx: HostContext): string | undefined => forkSourceOf(ctx.sessionManager?.getHeader?.()?.parentSession);
 
 	type BindOptions = { replay?: boolean; initRef?: string; live?: ReadonlySet<string> };
-	async function bind(job: Job, ctx: HostContext, options: BindOptions = {}) {
-		rebuilding = true;
-		try { await bindSession(job, ctx, options); } finally { rebuilding = false; draining = false; }
-	}
-	async function bindSession(job: Job, ctx: HostContext, { replay = true, initRef, live }: BindOptions = {}) {
+	async function bind(job: Job, ctx: HostContext, { replay = true, initRef, live }: BindOptions = {}) {
 		let assigned: DelegateAssignment | undefined;
 		if (!main(ctx)) { assigned = delegates.assignment(ctx); if (!assigned) return; }
 		const priorEnded = mem.endedParent;
@@ -803,7 +800,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		if (source && !snapshot) stored = stored && { ...stored, sessionId: parentOwner };
 		if (state.plan.local && !requested) stored = undefined;
 		const choice = await decidePlanParent({ ...sources, stored, session: () => probedSession(job, ctx, state.plan.local) });
-		if (choice.provenance === "down") { rebuilding = false; draining = true; await drain(job); state.bound = true; refresh(ctx); return; }
+		if (choice.provenance === "down") { state.restored = true; await drain(job); state.bound = true; refresh(ctx); return; }
 		const savedChoice = choice.saved;
 		if (choice.parent) {
 			const workspace = choice.workspace;
@@ -842,7 +839,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				}
 			}
 		}
-		rebuilding = false; draining = true;
+		state.restored = true;
 		if (replay) await drain(job);
 		state.bound = true; state.planRead = true;
 		refresh(ctx);

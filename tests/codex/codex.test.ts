@@ -1658,3 +1658,22 @@ test("a tracked child's SubagentStop does not bind the lead's session", { timeou
     expect(calls.some(line => line.startsWith("show demo#par1 "))).toBe(false);
   } finally { f.close(); }
 });
+
+test("a SubagentStop whose lead bind failed makes no second plan parent and posts its report after the next bind", { timeout: 30000 }, () => {
+  const f = planFixture("failed-bind-lead");
+  try {
+    f.env.KATA_CODEX_DELEGATES = "off";
+    expect(f.spawn("call-a", "other_ab12").status).toBe(0);
+    expect(f.start("child-a", "/root/other_ab12").status).toBe(0);
+    const before = f.log().length;
+    // Every `kata show` fails: the lead's bind ends half rebuilt.
+    writeFileSync(path.join(f.root, "fail-show"), "");
+    expect(f.run(E.subStop({ agent_id: "child-a", last_assistant_message: "alpha printed" })).status).toBe(0);
+    rmSync(path.join(f.root, "fail-show"));
+    expect(f.log().slice(before).filter(line => line.startsWith("create"))).toEqual([]);
+    f.run(E.prompt({ prompt: "Go on" }));
+    const calls = f.log().slice(before);
+    expect(calls.filter(line => line.startsWith("create"))).toEqual([]);
+    expect(calls.join("\n")).toMatch(/comment demo#par1[^]*alpha printed/);
+  } finally { f.close(); }
+});

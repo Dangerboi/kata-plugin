@@ -8853,6 +8853,7 @@ function createNativeMirror(e) {
 // core/engine-state.ts
 var newState = (workspace) => ({
   bound: false,
+  restored: false,
   planRead: false,
   boundAgent: undefined,
   sessionTeammate: undefined,
@@ -10229,7 +10230,7 @@ function buildCore(host, given, newSession, signals, ledger, leadCore) {
         return { ref: created.ref };
       },
       async recordParent(job) {
-        if (state.plan.local || !currentCtx || !main(currentCtx))
+        if (!state.restored || state.plan.local || !currentCtx || !main(currentCtx))
           return;
         if (!state.plan.parent)
           await ensureParent(job, { delegated: true, claimed: true }, currentCtx);
@@ -10258,7 +10259,7 @@ function buildCore(host, given, newSession, signals, ledger, leadCore) {
     verdicts: mem.verdictCursor,
     native: savedNative(state.native)
   });
-  let bindJobs = 0, rebuilding = false, draining = false;
+  let bindJobs = 0;
   function persist(job) {
     mem.planned ||= state.plan.tasks.some((t) => !runMade(t));
     if (planOpen())
@@ -10283,7 +10284,7 @@ function buildCore(host, given, newSession, signals, ledger, leadCore) {
       host.appendEntry(finishedEntry(namespace, id), encodeFinished(currentId, id));
       state.finished.delete(id);
     }
-    if (rebuilding || bindJobs > 0 && !state.bound && !draining)
+    if (!state.restored)
       return false;
     const data = snapshotNow(records);
     const encoded = JSON.stringify(data);
@@ -10714,16 +10715,7 @@ ${task.content}` : task.ref || task.content;
       return automaticParentOf(job, id, ctx.cwd);
   }
   const forkSource = (ctx) => forkSourceOf(ctx.sessionManager?.getHeader?.()?.parentSession);
-  async function bind(job, ctx, options = {}) {
-    rebuilding = true;
-    try {
-      await bindSession(job, ctx, options);
-    } finally {
-      rebuilding = false;
-      draining = false;
-    }
-  }
-  async function bindSession(job, ctx, { replay = true, initRef, live } = {}) {
+  async function bind(job, ctx, { replay = true, initRef, live } = {}) {
     let assigned;
     if (!main(ctx)) {
       assigned = delegates.assignment(ctx);
@@ -10791,8 +10783,7 @@ ${task.content}` : task.ref || task.content;
       stored = undefined;
     const choice = await decidePlanParent({ ...sources, stored, session: () => probedSession(job, ctx, state.plan.local) });
     if (choice.provenance === "down") {
-      rebuilding = false;
-      draining = true;
+      state.restored = true;
       await drain(job);
       state.bound = true;
       refresh(ctx);
@@ -10834,8 +10825,7 @@ ${task.content}` : task.ref || task.content;
         }
       }
     }
-    rebuilding = false;
-    draining = true;
+    state.restored = true;
     if (replay)
       await drain(job);
     state.bound = true;

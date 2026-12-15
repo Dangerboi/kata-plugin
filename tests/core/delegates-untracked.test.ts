@@ -555,13 +555,29 @@ test("an item whose ticket is the plan parent is never offered as the item an un
   expectGeneric(lines[0]);
 });
 
-test("a lead whose bind failed still saves what its delegates settle after it", async () => {
-  const a = lead();
-  // The host's branch cannot be read once: the bind fails for good.
+// The last state snapshot a lead saved: what a resume takes back.
+const lastSnapshot = (entries: any[]) => structuredClone(entries.filter(e => e.customType === "io.kata.omp.state").at(-1)?.data);
+
+test("a bind that fails on the branch read leaves the saved snapshot as it was, whatever a scout does after it", async () => {
+  const a = lead(); await a.plan(["Build the chi widget"]);
+  const before = lastSnapshot(a.entries);
+  expect(before.plan.tasks).toHaveLength(1);
+  const b = lead({ entries: a.entries, id: a.id });
   let reads = 0;
-  const broken = { ...a.ctx, sessionManager: { ...a.ctx.sessionManager, getBranch: () => { if (reads++ === 0) throw new Error("branch unreadable"); return a.entries; } } };
-  await a.core.session.start(broken, { wait: 5_000 }).catch(() => undefined);
-  await a.scout("phi-scout", "Nothing unusual.");
-  await a.core.tools.idle(10_000);
-  expect(a.entries.map(e => e.customType)).toContain("io.kata.omp.finished.phi-scout");
+  const broken = { ...b.ctx, sessionManager: { ...b.ctx.sessionManager, getBranch: () => { if (reads++ === 0) throw new Error("branch unreadable"); return b.entries; } } };
+  await b.core.session.start(broken, { wait: 5_000 }).catch(() => undefined);
+  await b.scout("chi-scout", "Nothing unusual.");
+  await b.core.tools.idle(10_000);
+  expect(lastSnapshot(b.entries)).toEqual(before);
+});
+
+test("a bind that fails after it reset the state leaves the saved snapshot as it was, whatever a scout does after it", async () => {
+  const a = lead(); await a.plan(["Build the psi widget"]);
+  const before = lastSnapshot(a.entries);
+  fault.failing = args => args[0] === "show";
+  const b = lead({ entries: a.entries, id: a.id });
+  await b.core.session.start(b.ctx, { wait: 5_000 }).catch(() => undefined);
+  await b.scout("psi-scout", "Nothing unusual.");
+  await b.core.tools.idle(10_000);
+  expect(lastSnapshot(b.entries)).toEqual(before);
 });
