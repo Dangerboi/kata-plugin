@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+### Fixed
+
 #### Delegates
 
 - The detached drain now takes the conversation's lock only while no lead event is waiting for it (waiting events announce themselves), instead of relying on a 75 ms timing rule: the drain steps aside while an event waiting for the lock keeps polling (within 250 ms), apart from the moment before a waiter's first try fails.
