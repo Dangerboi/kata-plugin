@@ -1194,14 +1194,41 @@ test("an async job end that predates a record's latest lifecycle start does not 
   recent = [{ ...job, startTime: Date.now() - 120_000, endTime: Date.now() - 60_000 }];
   await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
   expect(records.inLifecycle("Parser-revived")).toEqual([record]);
-  // A stale run's end is set after the revival started, but its job was registered before the lifecycle exit.
-  recent = [{ ...job, startTime: Date.now() - 1000, endTime: Date.now() + 60_000 }];
-  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
-  expect(records.inLifecycle("Parser-revived")).toEqual([record]);
   // The revival's own job registers after its start.
   recent = [{ ...job, startTime: Date.now(), endTime: Date.now() + 60_000 }];
   await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
   expect(records.inLifecycle("Parser-revived")).toEqual([]);
+}, 30_000);
+
+test("a follow-up that lost the race to an IRC wake is ended by its job when its own exit is missed", async () => {
+  let recent: any[] = [];
+  const app = host({ snapshot: () => ({ running: [], recent }) });
+  await app.event("session_start");
+  await app.init(["Implement gizmo"]);
+  const { sessionFile, record } = await spawnAs(app, "Parser-wake-race", "wake-race-a");
+  // The wake settles the id, then omp re-sends the follow-up's start; the follow-up's job was registered before the wake's exit.
+  await app.emit("task:subagent:lifecycle", { id: "Parser-wake-race", status: "completed", sessionFile });
+  await new Promise(resolve => setTimeout(resolve, 10));
+  await app.emit("task:subagent:lifecycle", { id: "Parser-wake-race", status: "started", sessionFile, index: 0 });
+  expect(records.inLifecycle("Parser-wake-race")).toEqual([record]);
+  recent = [{ id: "Parser-wake-race", agentId: "Parser-wake-race", type: "task", status: "completed", startTime: Date.now() - 1000, endTime: Date.now() + 60_000 }];
+  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  expect(records.inLifecycle("Parser-wake-race")).toEqual([]);
+}, 30_000);
+
+test("the wake's own job, ended before the follow-up's re-sent start, does not end the follow-up's run", async () => {
+  let recent: any[] = [];
+  const app = host({ snapshot: () => ({ running: [], recent }) });
+  await app.event("session_start");
+  await app.init(["Implement gizmo"]);
+  const { sessionFile, record } = await spawnAs(app, "Parser-wake-own", "wake-own-a");
+  await app.emit("task:subagent:lifecycle", { id: "Parser-wake-own", status: "completed", sessionFile });
+  const endTime = Date.now();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  await app.emit("task:subagent:lifecycle", { id: "Parser-wake-own", status: "started", sessionFile, index: 0 });
+  recent = [{ id: "Parser-wake-own", agentId: "Parser-wake-own", type: "task", status: "completed", startTime: Date.now() - 1000, endTime }];
+  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  expect(records.inLifecycle("Parser-wake-own")).toEqual([record]);
 }, 30_000);
 
 test("a job omp cancelled at the lead's switch, with no end time yet, leaves the old session's record in the lifecycle set", async () => {

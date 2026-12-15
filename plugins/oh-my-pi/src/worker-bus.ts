@@ -27,7 +27,7 @@ export type EndingJob = { id?: unknown; startTime?: unknown; endTime?: unknown; 
  * - it was not cancelled before the record's lead session became live (again): omp cancels a session's jobs at `/new` and keeps cancelled jobs listed, so after a resume the old cancel is not the end of a subagent still running.
  *   A cancelled snapshot row has no end time until the job settles (`AsyncJobManager.cancel` sets only `status`), so the cancel is dated by the earlier of its end time and the first time `ends` saw it cancelled;
  * - it is of the record's current run. omp's lifecycle frames carry no job id, so timestamps (ms, main thread) are the evidence: the job was registered at or after the record's last lifecycle exit
- *   (omp registers a first run's job and a restored revival's before the run starts, a wake revival's after; a job registered before the exit is of the run that exited), and, when it has an `endTime`,
+ *   (omp registers a first run's job and a restored revival's before the run starts, a wake revival's after; a job registered before the exit is of the run that exited, unless it was still running when the record's latest start arrived: a follow-up's re-sent start after the wake that beat it), and, when it has an `endTime`,
  *   it ended at or after the record's latest lifecycle start (one that ended before it is of an earlier run). The stamps are read from the bus by the record's id and session key, and judge only a record in the lifecycle set; any other record passes this test.
  * The caller still checks that no running job holds the id.
  */
@@ -43,7 +43,9 @@ export function ends(job: EndingJob, record: StoredDelegate, live: string | unde
 	if (leadSessionId !== live && !(typeof job.endTime === "number" && job.status !== "cancelled")) return false;
 	// A record outside the lifecycle set (restored on resume, or exited with the exit's end missed) is of the run that exited: its job was registered before the exit stamp, so the stamps judge only a record between its start and exit.
 	const startedAt = inLifecycleKeys.get(id)?.get(sessionId), exitedAt = startedAt === undefined ? undefined : exitedKeys.get(id)?.get(sessionId);
-	if (exitedAt !== undefined && typeof job.startTime === "number" && job.startTime < exitedAt) return false;
+	// A follow-up that lost the race to an IRC wake has its `started` re-sent after the wake's exit, so its restored job was registered before that exit; a job already running at the start (registered by then, ending at or after it) is of the run that start opened.
+	const runningAtStart = startedAt !== undefined && typeof job.startTime === "number" && job.startTime <= startedAt && typeof job.endTime === "number" && job.endTime >= startedAt;
+	if (exitedAt !== undefined && typeof job.startTime === "number" && job.startTime < exitedAt && !runningAtStart) return false;
 	if (startedAt !== undefined && typeof job.endTime === "number" && job.endTime < startedAt) return false;
 	return true;
 }
