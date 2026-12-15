@@ -3,7 +3,7 @@
 // own, `<data>/left/<session>.json`, written from the main thread (synchronously, so a change made while omp shuts down is not lost), and merged into the session's records when it is resumed (in this process or another).
 import { rmSync } from "node:fs";
 import path from "node:path";
-import { dataRoot, fileStore } from "../core/file-session";
+import { dataRoot, fileStore, NewerStateError } from "../core/file-session";
 import { describe, savedForm, type DelegateRecord, type SavedDelegate, type StoredDelegate } from "../core/delegate-record";
 import { isCoreEntry, type LeftBehind } from "../core/saved-state";
 import { NAMESPACE } from "./settings";
@@ -31,7 +31,7 @@ const bases = new Map<string, string | null>();
 // The id of the latest core entry written for each session: omp aborts a leaving session's subagents after `session_before_switch`, and what they settle still writes
 // core entries into its file until the lead is on the other session, so the point is only known then.
 const lastCore = new Map<string, string | null>();
-// The sessions the lead is leaving, from `session_before_switch` until `switched`; one slot would let a second switch drop the first's.
+// The sessions the lead is leaving, from `session_before_switch` until `switched` (a switch that left the session live, cancelled or a resume of itself, drops it there); one slot would let a second switch drop the first's.
 const leaving = new Set<string>();
 // The sessions whose file exists (written, or merged at a resume): the next core entry of the session removes it.
 const held = new Set<string>();
@@ -44,7 +44,7 @@ const isRecord = (value: unknown): value is SavedDelegate => !!value && typeof v
 // Any other failure to read it is not an answer: it is thrown to the caller, which logs it.
 const newer = (files: ReturnType<typeof store>, session: string): boolean => {
 	try { files.loadSync(session, { aside: false }); return false; } catch (error) {
-		if (error instanceof Error && /newer plugin/.test(error.message)) return true;
+		if (error instanceof NewerStateError) return true;
 		throw error;
 	}
 };
@@ -90,8 +90,8 @@ export const left = {
 	/** The lead is now another session: the one it left cannot get another core entry, so its point is fixed, and what changed while the switch was running is written. */
 	switched() {
 		for (const session of [...leaving]) {
-			if (live() === session) continue;
 			leaving.delete(session);
+			if (live() === session) continue;
 			if (lastCore.has(session)) bases.set(session, lastCore.get(session)!);
 		}
 		for (const other of bases.keys()) if (live() !== other && bus.records.of(other).size) write(other);

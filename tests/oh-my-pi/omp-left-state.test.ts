@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
@@ -302,16 +302,60 @@ test("a record that ends with nothing to resume while the lead is away is in the
 
 test("two sessions left before either switch has finished each keep their point", async () => {
   left.reset();
-  left.attach(() => "C", () => undefined);
-  left.leave("A", undefined);
-  left.leave("B", undefined);
-  left.switched();
-  // Only the lead session is read from a record here.
-  left.put({ id: "x", leadSessionId: "A" } as unknown as StoredDelegate);
-  left.put({ id: "y", leadSessionId: "B" } as unknown as StoredDelegate);
-  expect(existsSync(fileOf("A"))).toBe(true);
-  expect(existsSync(fileOf("B"))).toBe(true);
+  try {
+    left.attach(() => "C", () => undefined);
+    left.leave("A", undefined);
+    left.leave("B", undefined);
+    left.switched();
+    // Only the lead session is read from a record here.
+    left.put({ id: "x", leadSessionId: "A" } as unknown as StoredDelegate);
+    left.put({ id: "y", leadSessionId: "B" } as unknown as StoredDelegate);
+    expect(existsSync(fileOf("A"))).toBe(true);
+    expect(existsSync(fileOf("B"))).toBe(true);
+  } finally { left.reset(); }
+}, 60_000);
+
+test("a session that is still live after its switch (cancelled, or a resume of itself) is not copied at each core entry, and is left again by the next switch", () => {
   left.reset();
+  try {
+    let live = "A";
+    left.attach(() => live, () => undefined);
+    let reads = 0;
+    const branch = () => { reads++; return []; };
+    left.leave("A", []);
+    left.switched();
+    left.wrote("A", branch);
+    left.wrote("A", branch);
+    expect(reads).toBe(0);
+    // A later real switch away from A still fixes its point.
+    left.leave("A", []);
+    live = "B";
+    left.wrote("A", branch);
+    expect(reads).toBe(1);
+    left.switched();
+    left.wrote("A", branch);
+    expect(reads).toBe(1);
+    left.put({ id: "x", leadSessionId: "A" } as unknown as StoredDelegate);
+    expect(existsSync(fileOf("A"))).toBe(true);
+  } finally { left.reset(); }
+}, 60_000);
+
+test("a data folder whose path says 'newer plugin' is not taken for a file a newer plugin wrote", async () => {
+  const log = path.join(data, "debug.log");
+  process.env.KATA_OMP_DEBUG = log;
+  const odd = path.join(data, "newer plugin data");
+  process.env.PLUGIN_DATA = odd;
+  const dir = path.join(odd, "left");
+  const { app, sessionFile, first } = await leftBehind("oddpath");
+  await app.emit("task:subagent:lifecycle", { id: "Parser", status: "completed", sessionFile });
+  await until(() => existsSync(path.join(dir, `${first}.json`)), true);
+  rmSync(path.join(dir, `${first}.json`));
+  // A link to itself: reading it fails with ELOOP, whose message names the path.
+  symlinkSync(`${first}.json`, path.join(dir, `${first}.json`));
+  const before = existsSync(log) ? readFileSync(log, "utf8").length : 0;
+  await child(app, sessionFile).event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  await until(() => existsSync(log) && /ELOOP/i.test(readFileSync(log, "utf8").slice(before)), true);
+  expect(readFileSync(log, "utf8").slice(before)).not.toMatch(/was written by a newer plugin: kept/);
 }, 60_000);
 
 test("the file goes with the session's first save even when the snapshot lacks an id the file held", async () => {
