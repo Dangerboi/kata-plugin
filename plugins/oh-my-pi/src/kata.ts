@@ -121,13 +121,14 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		for (const [call, { jobs }] of taskCalls) {
 			if (jobs && !running.some(job => jobs.has(job.id) || jobs.has(job.agentId))) over(call);
 		}
-		// Record ids a several-records branch already ended in this pass: omp gives a second job of one agent a suffixed id, so the job id alone does not tell a row's records were handled.
+		// Record ids already ended in this pass: omp gives a second job of one agent a suffixed id, so the job id alone does not tell a row's records were handled.
 		const handled = new Set<string>();
-		const liveRecords = live === undefined ? undefined : bus.records.of(live);
+		// Only a live-lead record still running (between a lifecycle start and exit, or unfinished) can own a row: a finished or resume-restored one is of an earlier run.
+		const liveRecords = live === undefined ? undefined : new Map([...bus.records.of(live)].filter(([, record]) => !describe(record).ended || bus.records.startedAt(record.id, describe(record).sessionId) !== undefined));
 		for (const job of snapshot.recent ?? []) {
 			const outcome = job.type === "task" ? OUTCOME[job.status] : undefined;
 			if (!outcome) continue;
-			// A completed or failed row whose id matches a record of the live lead is the live lead's (omp drops the leaving session's settled rows at a switch, an entry fork or branch and `/btw`): it ends no other lead's record.
+			// A completed or failed row whose id matches a running record of the live lead is the live lead's (omp drops the leaving session's settled rows at a switch, an entry fork or branch and `/btw`): it ends no other lead's record.
 			// Any other row may end another lead's record, as `bus.ends` allows; a cancelled row is never the collision's, `bus.ends` judges it by the live-since time.
 			const owned = job.status !== "cancelled" && !!liveRecords && (liveRecords.has(job.id) || liveRecords.has(job.agentId));
 			// Only when exactly one record between its lifecycle start and exit has the id: with several, the job cannot say whose it is.
@@ -150,6 +151,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			if (record) {
 				if (!bus.ends(job, record, live)) continue;
 				if (running.some(r => r.id === job.id || r.agentId === record.id)) continue;
+				handled.add(record.id);
 				bus.exited(record.id, describe(record).sessionId);
 				void core.delegates.apply({ type: "exited", id: record.id, outcome, record });
 				continue;
@@ -637,7 +639,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	// The transcript pair is left for the next session_start to overwrite: clearing after a slow cleanup could delete the pair of an instance omp already started in this process.
 	// A main session's shutdown runs the job sync beside the core's shutdown, which omp gives only a short budget: it is registered without `on`, which would run the sync first.
 	pi.on("session_shutdown", async (_event: any, ctx: any) => {
-		// A quit during a `/new` still under way keeps `switching` set, so the session stays unpublished and the stricter rule holds; a cancelled switch then a quit with no turn leaves a delegate whose exit was missed unfinished.
+		// A quit during a `/new` still under way has `switching` set, which only `see` reads: the session is published here anyway, so the sync below judges its delegates as the live lead's.
 		see(ctx);
 		// A quit after a vetoed switch has the session unpublished: the sync below still judges its delegates as the live lead's.
 		if (main(ctx)) { asides.contextLost(); bus.publishLive(sessionId(ctx)); }

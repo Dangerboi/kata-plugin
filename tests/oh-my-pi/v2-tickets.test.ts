@@ -1212,7 +1212,7 @@ test("a file-less exit never ends the still-running one of two subagents sharing
   expect(records.inLifecycle("Parser-pending")).toEqual([]);
 }, 30_000);
 
-test("a completed job ends neither of two old sessions' records sharing its id until both jobs ended, then both, and a live session's same-id record is not asked", async () => {
+test("a completed job ends neither of two old sessions' records sharing its id until both jobs ended, then both, though the live session has a finished record with the id", async () => {
   let recent: any[] = [];
   const app = host({ snapshot: () => ({ running: [], recent }) });
   await app.event("session_start");
@@ -1222,6 +1222,11 @@ test("a completed job ends neither of two old sessions' records sharing its id u
   await app.init(["Implement another gizmo"]);
   const two = await spawnAs(app, "Parser-jobs", "jobs-b");
   await app.switchSession(`${app.sid}-jobs-third`);
+  await app.init(["Implement a third gizmo"]);
+  // The live session's twin has finished: no live-lead record with the id is running, so the old records are the row's.
+  const live = await spawnAs(app, "Parser-jobs", "jobs-c");
+  await app.emit("task:subagent:lifecycle", { id: "Parser-jobs", status: "completed", sessionFile: live.sessionFile });
+  await eventually(async () => describeRecord(live.record).ended, true);
   // omp gives a second job of one agent a suffixed id.
   const job = { id: "Parser-jobs", agentId: "Parser-jobs", type: "task", status: "completed" }, second = { ...job, id: "Parser-jobs-2" };
   recent = [{ ...job, endTime: Date.now() }];
@@ -1233,6 +1238,43 @@ test("a completed job ends neither of two old sessions' records sharing its id u
   await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
   await eventually(async () => describeRecord(one.record).ended && describeRecord(two.record).ended, true);
   expect(records.inLifecycle("Parser-jobs")).toEqual([]);
+}, 30_000);
+
+test("a completed row ends a revived old session's record when the live lead's record with its id has finished", async () => {
+  let recent: any[] = [];
+  const app = host({ snapshot: () => ({ running: [], recent }) });
+  await app.event("session_start");
+  await app.init(["Implement gizmo"]);
+  const one = await spawnAs(app, "Reviewer-owned", "owned-a");
+  // A's Reviewer left the lifecycle set without a settled exit, so the switch keeps its record.
+  bus.exited("Reviewer-owned", describeRecord(one.record).sessionId);
+  await app.switchSession(`${app.sid}-owned`);
+  await app.init(["Implement another gizmo"]);
+  const two = await spawnAs(app, "Reviewer-owned", "owned-b");
+  await app.emit("task:subagent:lifecycle", { id: "Reviewer-owned", status: "completed", sessionFile: two.sessionFile });
+  await eventually(async () => describeRecord(two.record).ended, true);
+  // A's Reviewer is revived; its lifecycle exit is missed.
+  bus.started("Reviewer-owned", describeRecord(one.record).sessionId);
+  expect(records.inLifecycle("Reviewer-owned", describeRecord(one.record).sessionId)[0]).toBe(one.record);
+  recent = [{ id: "Reviewer-owned", agentId: "Reviewer-owned", type: "task", status: "completed", endTime: Date.now() }];
+  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  await eventually(async () => records.inLifecycle("Reviewer-owned").length, 0);
+}, 30_000);
+
+test("two settled rows naming one old session's record end it once; the second row does not queue an exit", async () => {
+  let recent: any[] = [];
+  const app = host({ snapshot: () => ({ running: [], recent }) });
+  await app.event("session_start");
+  await app.init(["Implement gizmo"]);
+  const one = await spawnAs(app, "Parser-rows", "rows-a");
+  await app.switchSession(`${app.sid}-rows`);
+  (one.record as any).isTeammate = true; (one.record as any).state = "assigned";
+  const job = { id: "Parser-rows", agentId: "Parser-rows", type: "task", status: "completed" };
+  recent = [{ ...job, endTime: Date.now() }, { ...job, id: "Parser-rows-2", endTime: Date.now() }];
+  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  await eventually(async () => records.inLifecycle("Parser-rows").length === 0, true);
+  await new Promise(resolve => setTimeout(resolve, 200));
+  expect((one.record as any).queuedExit).toBeUndefined();
 }, 30_000);
 
 test("the job ends of several old sessions' subagents sharing an id end each record once, not again for the id's second job row", async () => {
