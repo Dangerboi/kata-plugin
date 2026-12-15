@@ -13537,6 +13537,7 @@ function fileStore(dir) {
     fileOf,
     lockOf,
     acquire,
+    reapLock: (id) => reap(lockOf(id)),
     async locked(id, waitMs, run) {
       const lock = await acquire(id, waitMs);
       try {

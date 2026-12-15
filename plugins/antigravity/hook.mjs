@@ -13424,6 +13424,7 @@ function fileStore(dir) {
     fileOf,
     lockOf,
     acquire,
+    reapLock: (id) => reap(lockOf(id)),
     async locked(id, waitMs, run) {
       const lock = await acquire(id, waitMs);
       try {
@@ -13968,6 +13969,9 @@ async function drainAttempts(rootId, cwd, now, deadline) {
     if (deadline - now() < 4000)
       return;
     const lock = store().lockOf(rootId);
+    await store().reapLock(rootId).catch(() => {
+      return;
+    });
     if (existsSync(lock))
       continue;
     await new Promise((resolve) => setTimeout(resolve, DRAIN_YIELD_MS));
