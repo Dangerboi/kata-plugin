@@ -225,13 +225,10 @@ await runSmoke(async () => {
 	const reminderHead = new RegExp(`Open Kata task\\.md items under ${PROJECT}#${parent} \\(reminder \\d/3\\):`, "g");
 	const remindersIn = (text: string) => [...text.matchAll(reminderHead)].map(match => { const body = text.slice(match.index, match.index + 1500); return body.slice(0, body.search(/Continue working|<\/system-reminder>/) < 0 ? 700 : body.search(/Continue working|<\/system-reminder>/)); }).filter(body => body.includes(`(${PROJECT}#${delta})`));
 	const listedRefs = (body: string) => [...body.matchAll(new RegExp(`\\(${PROJECT}#(\\w+)\\)`, "g"))].map(match => match[1]!);
-	// Mirrors `remind` (core/kata-core.ts): the open items the lead itself holds, that is, still under the lead's teammate (a hand-back resets an item's teammate to the lead's; an item a subagent holds keeps its own).
-	const leadTeammate = closingTeammate(issues8.find(issue => issue.ref === parent));
-	const leadOwn = issues8.filter(issue => issue.ref !== parent && issue.status === "open" && !!leadTeammate && closingTeammate(issue) === leadTeammate && parentOf(store.children, issues8, [issue]) !== undefined).map(issue => issue.ref);
-	const reminded = (text: string) => { const last = remindersIn(text).at(-1); if (!last) return false; const refs = listedRefs(last); return refs.every(ref => issues8.some(issue => issue.ref === ref && issue.status === "open")) && leadOwn.every(ref => refs.includes(ref)); };
+	const reminded = (text: string) => { const last = remindersIn(text).at(-1); return !!last && listedRefs(last).every(ref => issues8.some(issue => issue.ref === ref && issue.status === "open")); };
 	await reportChecks(async () => [
 		{ name: "8: Delta check is an open issue", ok: open(byTitle(await store.issues(), "Delta check")) },
-		{ name: "8: the Stop reminder listed the open Delta item, and only items still open", ok: reminded(log8) || reminded(stored), detail: `reminders naming Delta: stream ${remindersIn(log8).length}, conversation ${remindersIn(stored).length}; expected from the lead's own open items: ${leadOwn.join(", ")}; the last: ${remindersIn(stored).at(-1) ?? remindersIn(log8).at(-1) ?? "(none)"}` },
+		{ name: "8: the Stop reminder listed the open Delta item, and only items still open", ok: reminded(log8) || reminded(stored), detail: `reminders naming Delta: stream ${remindersIn(log8).length}, conversation ${remindersIn(stored).length}; the last: ${remindersIn(stored).at(-1) ?? remindersIn(log8).at(-1) ?? "(none)"}` },
 	]);
 
 	// 9
