@@ -1087,18 +1087,19 @@ test("a completed row of the live session's subagent whose own exit came first d
   expect(records.inLifecycle("Parser-exit-first")).toEqual([one.record]);
 }, 30_000);
 
-test("a revived old session's subagent is ended by its own job row although the live session's running twin used the same id", async () => {
+test("a revived old session's subagent is ended by its own job row although the live session's running twin has the same agent name", async () => {
   const rows = jobBoard();
   const app = host({ snapshot: () => rows });
   await app.event("session_start");
   await app.init(["Implement gizmo"]);
   const one = await spawnAs(app, "Parser-own-row", "own-row-a");
-  await launched(app, rows, "own-row-a", "job-own-row-a", "Parser-own-row");
+  // omp: a job id is the agent id, with `-N` when the earlier job is still registered; every progress id is the agent's name.
+  await launched(app, rows, "own-row-a", "Parser-own-row", "Parser-own-row");
   await app.switchSession(`${app.sid}-own-row`);
   await app.init(["Implement another gizmo"]);
   const two = await spawnAs(app, "Parser-own-row", "own-row-b");
-  await launched(app, rows, "own-row-b", "job-own-row-b", "agent-own-row-b");
-  settleJob(rows, "job-own-row-a", "Parser-own-row");
+  await launched(app, rows, "own-row-b", "Parser-own-row-2", "Parser-own-row");
+  settleJob(rows, "Parser-own-row", "Parser-own-row");
   await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
   await eventually(async () => describeRecord(one.record).ended, true);
   expect(describeRecord(two.record).ended).toBe(false);
@@ -1143,22 +1144,46 @@ test("two rows naming one restored teammate record of the live session apply its
   expect(queued).toEqual([]);
 }, 30_000);
 
-test("a lead's started job ids are dropped once omp no longer lists any of the call's jobs", async () => {
+test("a row that already exited an idle teammate record exits it no more on a later sync", async () => {
   const rows = jobBoard();
   const app = host({ snapshot: () => rows });
   await app.event("session_start");
-  await app.init(["Implement gizmo"]);
-  const before = bus.jobGroups();
-  await spawnAs(app, "Parser-bound", "bound-a");
-  await launched(app, rows, "bound-a", "job-bound-a", "Parser-bound");
-  expect(bus.jobGroups()).toBe(before + 1);
-  settleJob(rows, "job-bound-a", "Parser-bound");
+  const a = await issue("Ticket A");
+  await app.call({ op: "init", items: [`v2test#${a}: write the widget parser`] });
+  const sessionFile = `${scratch}/resync-a.jsonl`;
+  await app.event("tool_call", { toolName: "task", toolCallId: "resync-a", input: { name: "Parser", task: `Work v2test#${a} and report back.` } });
+  await app.emit("task:subagent:lifecycle", { id: "Parser-resync", status: "started", sessionFile, parentToolCallId: "resync-a", index: 0 });
+  const one = { record: records.at(sessionKey(sessionFile, cwd))! };
+  bus.exited("Parser-resync", describeRecord(one.record).sessionId);
+  (one.record as any).isTeammate = true; (one.record as any).state = "assigned";
+  const exits: unknown[] = [];
+  let held: unknown;
+  Object.defineProperty(one.record, "exited", { configurable: true, get: () => held, set: value => { if (value) exits.push(value); held = value; } });
+  settleJob(rows, "job-resync", "Parser-resync");
   await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
-  expect(bus.jobGroups()).toBe(before + 1);
-  rows.recent = [];
+  await eventually(async () => exits.length, 1);
+  await new Promise(resolve => setTimeout(resolve, 300));
+  // The row stays listed: later syncs see it again.
   await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
-  expect(bus.jobGroups()).toBe(before);
+  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  await new Promise(resolve => setTimeout(resolve, 300));
+  expect(exits.length).toBe(1);
 }, 30_000);
+
+test("the job ids kept per lead session are bounded: the oldest are dropped and fall back to the unknown-row rule", () => {
+  const ids = Array.from({ length: bus.MAX_JOB_IDS + 10 }, (_, n) => `bound-${n}`);
+  for (const id of ids) bus.noteJobs("bound-lead", new Set([id]));
+  expect(bus.jobOwners({ id: ids[0] })).toBeUndefined();
+  expect(bus.jobOwners({ id: ids[9] })).toBeUndefined();
+  expect(bus.jobOwners({ id: ids[10] })).toEqual(new Set(["bound-lead"]));
+  expect(bus.jobOwners({ id: ids.at(-1) })).toEqual(new Set(["bound-lead"]));
+}, 30_000);
+
+test("a progress id that is only an agent name does not make a lead the owner of another's job row", () => {
+  bus.noteJobs("name-lead", new Set(["Named-2"]));
+  expect(bus.jobOwners({ id: "Named", agentId: "Named" })).toBeUndefined();
+  expect(bus.jobOwners({ id: "Named-2", agentId: "Named" })).toEqual(new Set(["name-lead"]));
+});
 
 test("a record omp aborted at the lead's session switch takes no part in matching a later delegate with the same id", async () => {
   let recent: any[] = [];

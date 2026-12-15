@@ -17,36 +17,43 @@ const leads = new Map<string, DelegateEvents>();
 /** The async-job fields `ends` and `jobOwners` read. */
 export type EndingJob = { id?: unknown; agentId?: unknown; startTime?: unknown; endTime?: unknown; status?: unknown };
 
-// Per lead session, one id set per async task call the adapter saw that session's model make: the job id its result named and the spawn ids it listed.
+// Per lead session, the job ids its own task calls returned (`details.async.jobId` and `jobIds`), oldest first. Only job ids: a progress id is an agent name, and omp gives a second job of one agent a suffixed job id
+// while the earlier is registered, so another session's agent of the same name has a different job id and the same progress id.
 // Kept here, beside the records, because every instance on the thread (the lead's and its subagents') reads it when it syncs the job rows, and a row has no session of its own.
-// A group lives while omp still lists one of its ids as a job row (running or settled): the row is then still to be judged, and omp's own eviction bounds the set. `pruneJobs` drops the rest.
-const startedJobs = new Map<string, Set<string>[]>();
+const startedJobs = new Map<string, Set<string>>();
+/**
+ * At most this many job ids are kept per lead session, the oldest dropped first. omp lists only running jobs and the five newest settled ones, so the snapshot cannot say which settled rows still exist;
+ * a plain bound stands in. 256 is far more task jobs than one session has in flight or has settled rows still to judge (a hidden settled row is judged when it is listed, and is listed only while among the newest);
+ * a dropped id is an unknown row again and keeps the allowance of one nobody started.
+ */
+export const MAX_JOB_IDS = 256;
 export function noteJobs(lead: string | undefined, ids: ReadonlySet<string>) {
 	if (lead === undefined || !ids.size) return;
-	startedJobs.set(lead, [...startedJobs.get(lead) ?? [], new Set(ids)]);
+	const held = startedJobs.get(lead) ?? new Set<string>();
+	for (const id of ids) { held.delete(id); held.add(id); }
+	for (const id of held) { if (held.size <= MAX_JOB_IDS) break; held.delete(id); }
+	startedJobs.set(lead, held);
 }
-/** How many task calls' id groups are held, over all lead sessions. */
-export const jobGroups = () => [...startedJobs.values()].reduce((sum, groups) => sum + groups.length, 0);
 /**
- * The lead sessions whose own task calls started this row's job, or `undefined` when none did (a job from before the plugin loaded or a process restart, or one of a kind the adapter never saw).
- * The row's own id decides; the agent id only when no call named the row's id. Two sessions can name the same id: both are then owners.
+ * The lead sessions whose own task calls returned this row's job id, or `undefined` when none did (a job from before the plugin loaded or a process restart, one of a kind the adapter never saw, or an id dropped by the bound): the row is then judged by `ends` alone.
+ * The row's own id only, never its agent id: another session's agent of the same name is a different job. Two sessions can return the same id: both are then owners.
  */
 export function jobOwners(job: EndingJob): Set<string> | undefined {
-	const by = (key: unknown) => {
-		if (typeof key !== "string") return undefined;
-		const found = new Set<string>();
-		for (const [lead, groups] of startedJobs) if (groups.some(group => group.has(key))) found.add(lead);
-		return found.size ? found : undefined;
-	};
-	return by(job.id) ?? by(job.agentId);
+	if (typeof job.id !== "string") return undefined;
+	const found = new Set<string>();
+	for (const [lead, ids] of startedJobs) if (ids.has(job.id)) found.add(lead);
+	return found.size ? found : undefined;
 }
-/** Drops the groups none of whose ids omp still lists as a job row: their rows are evicted, so nothing is left to judge. */
-export function pruneJobs(rows: readonly EndingJob[]) {
-	const listed = new Set<unknown>(rows.flatMap(row => [row.id, row.agentId]));
-	for (const [lead, groups] of startedJobs) {
-		const kept = groups.filter(group => [...group].some(id => listed.has(id)));
-		if (kept.length) startedJobs.set(lead, kept); else startedJobs.delete(lead);
-	}
+// Per record (its session key), the job-row ids that already took an exit from it through the fallback lookup, so a row that stays listed exits a record at most once. Cleared with the record.
+const rowExits = new Map<string, Set<string>>();
+/** At most this many row ids are held per record, the oldest dropped first: a record meets as many distinct rows as it has runs, and omp lists few settled rows. */
+const MAX_ROW_EXITS = 16;
+export const rowExited = (key: string, row: string) => rowExits.get(key)?.has(row) === true;
+export function noteRowExit(key: string, row: string) {
+	const held = rowExits.get(key) ?? new Set<string>();
+	held.add(row);
+	for (const id of held) { if (held.size <= MAX_ROW_EXITS) break; held.delete(id); }
+	rowExits.set(key, held);
 }
 
 /**
@@ -55,7 +62,7 @@ export function pruneJobs(rows: readonly EndingJob[]) {
  * A job ends the record only when all hold:
  * - the record is the live lead's own, or the job has ended (a numeric `endTime`, not `cancelled`). For the live lead's records a job no longer running ends them by status (cancelled included, no end time needed).
  *   Another lead session's record needs the stricter test, as omp cancels the old session's jobs at `/new`, resume, an entry fork or branch and `/btw` and a cancelled wake job settles, with an end time, at the cancel while the turn goes on.
- *   `syncJobs` applies the evidence rule before this one: a completed or failed row whose id a lead session's own task call returned (`jobOwners`) is that session's, and ends no other lead's record. A row with an unknown id is judged by this rule alone;
+ *   `syncJobs` applies the evidence rule before this one: a completed or failed row whose job id a lead session's own task call returned (`jobOwners`) is that session's, and ends no other lead's record. A row whose id no session recorded is judged by this rule alone;
  * - it is not a cancelled job that started before the record's lead session became live (again): omp cancels every job a session owns when it switches to another session (`/new` or resume) and keeps them listed, so such a cancel is the switch's, not the end of a subagent still running after a resume.
  *   A job that started after the session became live and was cancelled ends the record as aborted. No date is stored: the job's own `startTime` against `liveSince` decides;
  * - it is of the record's current run. omp's lifecycle frames carry no job id, so timestamps (ms, main thread) are the evidence: the job was registered at or after the record's last lifecycle exit
@@ -141,6 +148,7 @@ export function exited(id: string, key: string, { keepHeld = false }: { keepHeld
 }
 const dropRecord = (key: string, record: StoredDelegate) => {
 	recordsBySession.delete(key);
+	rowExits.delete(key);
 	exited(record.id, key);
 	const stamps = exitedKeys.get(record.id);
 	stamps?.delete(key);
