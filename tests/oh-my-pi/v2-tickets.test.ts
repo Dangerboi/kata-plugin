@@ -1558,6 +1558,50 @@ test("a cancel date outlives its job dropping out of the snapshot and is pruned 
   bus.resetBus();
 });
 
+test("a cancel date of a job that stops slowly outlives six minutes from the cancel, since omp lists it from its settle", async () => {
+  const t0 = Date.now();
+  const running = { id: "J", startTime: 1, status: "cancelled" };
+  bus.resetBus();
+  bus.noteCancelled([running]);
+  await tick();
+  bus.publishLive("lead");
+  expect(bus.ends(running, bareRecord, "lead")).toBe(false);
+  // The job settles 90 seconds after the cancel; the next pass over the snapshot sees its end time.
+  const settled = { ...running, endTime: t0 + 90_000 };
+  expect(bus.ends(settled, bareRecord, "lead")).toBe(false);
+  bus.pruneSeen(t0 + 6 * 60_000 + 10_000);
+  expect(bus.ends(settled, bareRecord, "lead")).toBe(false);
+  bus.pruneSeen(t0 + 90_000 + 7 * 60_000);
+  expect(bus.ends(settled, bareRecord, "lead")).toBe(true);
+  bus.resetBus();
+});
+
+test("the live-since time of the last published session survives a prune while a cancelled switch has left it unpublished", async () => {
+  const job = { id: "J", startTime: 1, status: "cancelled" };
+  bus.resetBus();
+  bus.noteCancelled([job]);
+  await tick();
+  bus.publishLive("lead");
+  bus.publishLive(undefined);
+  bus.pruneSeen();
+  bus.publishLive("lead");
+  expect(bus.ends(job, bareRecord, "lead")).toBe(false);
+  bus.resetBus();
+});
+
+test("quitting after a cancelled switch, with no turn between, still ends a delegate by its cancelled job whose exit was missed", async () => {
+  let recent: any[] = [];
+  const app = host({ snapshot: () => ({ running: [], recent }) });
+  await app.event("session_start");
+  await app.init(["Implement gizmo"]);
+  const one = await spawnAs(app, "Parser-quit-after-switch", "quit-after-switch");
+  await app.event("session_before_switch", { type: "session_before_switch", reason: "new" });
+  recent = [{ id: "Parser-quit-after-switch", agentId: "Parser-quit-after-switch", type: "task", status: "cancelled", startTime: Date.now() - 1000 }];
+  await app.event("session_shutdown");
+  await eventually(async () => records.inLifecycle("Parser-quit-after-switch").length, 0);
+  expect(one.record).toBeDefined();
+}, 30_000);
+
 test("a first start under a new key keeps the held file-less exits, so the exits of all three records settle them", async () => {
   const app = host();
   await app.event("session_start");

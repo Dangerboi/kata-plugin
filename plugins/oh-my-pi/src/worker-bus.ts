@@ -33,9 +33,7 @@ export type EndingJob = { id?: unknown; startTime?: unknown; endTime?: unknown; 
 export function ends(job: EndingJob, record: StoredDelegate, live: string | undefined): boolean {
 	const { id, sessionId, leadSessionId } = describe(record);
 	if (job.status === "cancelled") {
-		const key = cancelKey(job);
-		if (!cancelSeen.has(key)) cancelSeen.set(key, Date.now());
-		const cancelledAt = Math.min(cancelSeen.get(key)!, typeof job.endTime === "number" ? job.endTime : Infinity), liveAt = liveSince.get(leadSessionId ?? "");
+		const cancelledAt = Math.min(sight(job).at, typeof job.endTime === "number" ? job.endTime : Infinity), liveAt = liveSince.get(leadSessionId ?? "");
 		if (leadSessionId === live && liveAt !== undefined && cancelledAt < liveAt) return false;
 	}
 	if (leadSessionId !== live && !(typeof job.endTime === "number" && job.status !== "cancelled")) return false;
@@ -56,21 +54,31 @@ export const liveLead = (): string | undefined => liveSession;
 export const publishLive = (id: string | undefined) => { if (id !== undefined && id !== lastLive) { liveSince.set(id, Date.now()); lastLive = id; } liveSession = id; };
 let lastLive: string | undefined;
 const cancelKey = (job: EndingJob) => `${String(job.id)}@${String(job.startTime)}`;
+/**
+ * Records a cancelled job's sighting and returns its entry. The cancel date is the first sighting and never changes; the expiry is refreshed on every sighting to `(endTime ?? now) + CANCEL_KEPT_MS`, because omp's retention starts when the job settles, not when it is cancelled.
+ */
+function sight(job: EndingJob, now = Date.now()) {
+	const key = cancelKey(job);
+	const entry = cancelSeen.get(key) ?? { at: now, expires: 0 };
+	entry.expires = (typeof job.endTime === "number" ? job.endTime : now) + CANCEL_KEPT_MS;
+	cancelSeen.set(key, entry);
+	return entry;
+}
 /** Dates the cancelled jobs of a snapshot as first seen now: the lead's switch calls it when omp has just cancelled the leaving session's jobs, so a cancel is never first seen after the session returns. */
 export function noteCancelled(rows: readonly EndingJob[] | undefined) {
-	for (const job of rows ?? []) if (job.status === "cancelled" && !cancelSeen.has(cancelKey(job))) cancelSeen.set(cancelKey(job), Date.now());
+	for (const job of rows ?? []) if (job.status === "cancelled") sight(job);
 }
-/** omp keeps an undelivered cancelled job's row for its retention window (DEFAULT_RETENTION_MS, 5 minutes, in async/job-manager.ts); the margin covers a snapshot read just after. */
+/** How long after a job settles omp may still list it: its retention (DEFAULT_RETENTION_MS, 5 minutes, from the settle, in async/job-manager.ts), up to the 30 second grace a consumed result re-arms the eviction with, and a margin for a snapshot read just after. */
 const CANCEL_KEPT_MS = 5 * 60 * 1000 + 60 * 1000;
-/** Forgets the cancel dates older than omp keeps a cancelled job, and the live-since time of a session that is neither live nor has a record. The snapshot lists only the newest finished jobs, so a job can drop out of it and come back: its date must outlive that. Called after a pass over the snapshot. */
+/** Forgets the cancel dates whose expiry has passed, and the live-since time of a session that is neither live, nor the last one published (a switch may be about to republish it), nor has a record. The snapshot lists only the newest finished jobs, so a job can drop out of it and come back: its date must outlive that. Called after a pass over the snapshot, which has refreshed the expiry of every job still listed. */
 export function pruneSeen(now = Date.now()) {
-	for (const [key, at] of cancelSeen) if (now - at > CANCEL_KEPT_MS) cancelSeen.delete(key);
+	for (const [key, entry] of cancelSeen) if (now > entry.expires) cancelSeen.delete(key);
 	const held = new Set([...recordsBySession.values()].map(record => describe(record).leadSessionId));
-	for (const session of liveSince.keys()) if (session !== liveSession && !held.has(session)) liveSince.delete(session);
+	for (const session of liveSince.keys()) if (session !== liveSession && session !== lastLive && !held.has(session)) liveSince.delete(session);
 }
 // When each lead session last became live, and when `ends` first saw each job (by id and start time) cancelled.
 const liveSince = new Map<string, number>();
-const cancelSeen = new Map<string, number>();
+const cancelSeen = new Map<string, { at: number; expires: number }>();
 // Per delegate id, the session keys of the records between a lifecycle `started` and the lifecycle exit, each with the time of its latest start.
 const inLifecycleKeys = new Map<string, Map<string, number>>();
 // Per delegate id, the time each record first had a lifecycle start; kept across exits.
