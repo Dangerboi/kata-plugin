@@ -13116,7 +13116,7 @@ ${planText}` : planText;
         see(ctx);
         if (call.startsChild && main(ctx))
           await serial(async (job) => {
-            if (currentId !== sessionIdOf(ctx))
+            if (currentId === undefined)
               await enter(job, ctx);
             await parentReady(job, ctx);
             if (state.settled)
