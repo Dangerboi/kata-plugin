@@ -222,17 +222,19 @@ export function createSidecar(init: Init) {
 	}
 
 	// Runs `fn` after the root's earlier events, then saves the root. An event whose session has ended by its turn does nothing; with `resume` (the lead's own prompt), it takes the session up again instead.
-	// `late`: the event of a child that stopped after its lead's session ended; it runs on a core of its own and the root stays ended.
-	function queued<T>(root: Root, fn: () => Promise<T>, resume = false, late = false): Promise<T | null> {
+	// `late`: the event of a child's stop; read at its turn in the queue, a session that has ended by then (not before: an end or a prompt may be queued ahead of it) gets a core of its own for the event and stays ended.
+	// `fn` is told so (`carried`).
+	function queued<T>(root: Root, fn: (carried: boolean) => Promise<T>, resume = false, late = false): Promise<T | null> {
 		const run = async (): Promise<T | null> => {
 			try {
+				let carried = false;
 				if (root.saved.ended) {
 					// An end that never reached the root's file is saved again by every event that comes after it.
 					if (!resume && !late) { if (!root.stored) save(root); return null; }
 					build(root);
-					if (resume) root.saved.ended = false;
+					if (resume) root.saved.ended = false; else carried = true;
 				}
-				try { return await fn(); }
+				try { return await fn(carried); }
 				finally { await root.files.log.flush(); save(root); }
 			} finally {
 				if (root.stored && root.saved.ended && root.queue === tail && roots.get(root.id) === root) roots.delete(root.id);
@@ -464,7 +466,7 @@ export function createSidecar(init: Init) {
 	}
 
 	// Binds the lead's session for a report an untracked child left waiting (a child's stop, or the lead's end): bounded, once per core.
-	// `stopBound`: an earlier bind already read the plan in this core and drained the replay (read in the queue, so a second child stopping at once waits for the first's bind and skips its own). A bind that fails or runs past the wait leaves it unset, so the next one tries again. It is not `started`: the lead's own first event still starts its session.
+	// `stopBound`: an earlier bind already read the plan in this core and drained the replay (read in the queue, so a second child stopping at once waits for the first's bind and skips its own). A bind that leaves a report waiting (it failed, or runs past the wait) leaves it unset, so the next one tries again. It is not `started`: the lead's own first event still starts its session.
 	async function bindLead(root: Root, cwd: string) {
 		// Only a root the lead has not started in this sidecar, and not through `begin`: a bind that fails here must not use up the lead's own start, which its next event still makes.
 		if (root.started.has(root.id) || root.stopBound) return;
@@ -473,15 +475,15 @@ export function createSidecar(init: Init) {
 		const core = root.core;
 		const lead = await core.session.start(ctxOf(root, cwd), { wait: LIMITS.fileStartWaitHermesMs, attention: attentionOf(root, cwd) }).catch(debug);
 		// A core built again meanwhile (the session ended and resumed) is not the one this bind served.
-		if (lead?.parent && root.core === core) root.stopBound = true;
+		// A down bind gives the core's held parent back too, so the plan parent alone does not say it settled: only a bind that left nothing owed did.
+		if (lead?.parent && root.core === core && !core.delegates.cleanupPending()) root.stopBound = true;
 	}
 
 	function childStop(data: Data, extra: Extra) {
 		const route = routes[str(data.child_session_id)];
 		if (!route?.child || off(route, extra)) return Promise.resolve();
-		const late = ended(route.root);
 		const root = rootOf(route.root, extra), id = route.child;
-		return queued(root, async () => {
+		return queued(root, async carried => {
 			if (!root.files.records.has(id)) return;
 			const summary = str(data.child_summary);
 			const status = str(data.child_status);
@@ -493,8 +495,8 @@ export function createSidecar(init: Init) {
 			await root.core.delegates.exit(id, exit);
 			if (binds) await bindLead(root, extra.cwd);
 			// The lead's session had ended: this core only carried the report, so the session ends again with it.
-			if (late) { await root.core.session.shutdown(ctxOf(root, extra.cwd), { kind: "end" }); root.core.session.halt(); }
-		}, false, late);
+			if (carried) { await root.core.session.shutdown(ctxOf(root, extra.cwd), { kind: "end" }); root.core.session.halt(); }
+		}, false, true);
 	}
 
 	async function command(data: Data, extra: Extra): Promise<string> {

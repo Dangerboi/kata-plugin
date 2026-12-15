@@ -894,6 +894,30 @@ test("a stop whose lead bind failed leaves the lead's own start to its next even
 	expect(text.split("beta printed").length - 1).toBe(1);
 }, 40_000);
 
+test("a stop whose lead bind found Kata down does not use up the once-per-core bind: the next stop binds again and posts both reports", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Solo step"]));
+	const [parent] = await sessionParents("hermes", l.id);
+	const sessions: string[] = [];
+	await l.delegate({ action: "list", goal: "Count the files." }, async () => { sessions.push((await l.child(0)).session); });
+	await l.delegate({ action: "list", goal: "Count them again." }, async () => { sessions.push((await l.child(0)).session); });
+	await s.drain();
+	let binds = 0;
+	const flaky = loggingKata();
+	const after = sidecar({ options: { executable: flaky.path }, onStopBind: () => { binds++; } }, s.dataDir);
+	const stop = (session: string, summary: string) => after.send("subagent_stop", fixture("delegate-joined", "subagent_stop", 0, { parent_session_id: l.id, child_session_id: session, child_status: "completed", child_summary: summary }));
+	flaky.refuse("show *", daemonUnavailable());
+	await stop(sessions[0], "alpha printed");
+	flaky.refuse(undefined);
+	await stop(sessions[1], "beta printed");
+	await after.drain();
+	expect(binds).toBe(2);
+	const text = (await show(parent.short_id)).comments.map((c: any) => c.body).join("\n");
+	expect(text.split("alpha printed").length - 1).toBe(1);
+	expect(text.split("beta printed").length - 1).toBe(1);
+}, 40_000);
+
 test("a second untracked child's stop after a failed bind on an explicit plan parent waits: no second parent, and both reports post on it once the lead binds", async () => {
 	const parentRef = `${PROJECT}#${await issue("Hermes explicit parent")}`;
 	process.env.KATA_REF = parentRef;
@@ -996,4 +1020,49 @@ test("a child that stops after its lead's session ended has its exit recorded an
 	expect((await show(parent.short_id)).comments.map((c: any) => c.body).join("\n")).toContain("alpha printed");
 	const saved = JSON.parse(readFileSync(path.join(s.dataDir, `${l.id}.json`), "utf8"));
 	expect(saved.ended).toBe(true);
+}, 40_000);
+
+/** A lead on a plan parent from its KATA_REF, with one untracked child, on a sidecar that restarted since: its stop names the child. */
+async function untrackedChild() {
+	const short = await issue("Hermes queued parent");
+	process.env.KATA_REF = `${PROJECT}#${short}`;
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	delete process.env.KATA_REF;
+	let session = "";
+	await l.delegate({ action: "list", goal: "Count the files." }, async () => { session = (await l.child(0)).session; });
+	const stop = () => s.send("subagent_stop", fixture("delegate-joined", "subagent_stop", 0, { parent_session_id: l.id, child_session_id: session, child_status: "completed", child_summary: "alpha printed" }));
+	return { short, s, l, stop };
+}
+const endedOf = (s: Sidecar, l: { id: string }): boolean => JSON.parse(readFileSync(path.join(s.dataDir, `${l.id}.json`), "utf8")).ended;
+
+test("a child's stop that arrives while the lead's end is queued still has its exit recorded and its report posted", async () => {
+	const { short, s, l, stop } = await untrackedChild();
+	const ending = l.finalize();
+	const stopping = stop();
+	await Promise.all([ending, stopping]);
+	await s.drain();
+	expect((await show(short)).comments.map((c: any) => c.body).join("\n")).toContain("alpha printed");
+	expect(endedOf(s, l)).toBe(true);
+}, 40_000);
+
+test("a child's stop queued behind the prompt that resumes its ended lead runs on the live session and does not end it", async () => {
+	const short = await issue("Hermes resumed parent");
+	process.env.KATA_REF = `${PROJECT}#${short}`;
+	const kataLog = loggingKata();
+	const s = sidecar({ options: { executable: kataLog.path } }), l = lead(s);
+	await l.prompt();
+	delete process.env.KATA_REF;
+	let session = "";
+	await l.delegate({ action: "list", goal: "Count the files." }, async () => { session = (await l.child(0)).session; });
+	await l.finalize();
+	const resuming = l.prompt();
+	const stopping = s.send("subagent_stop", fixture("delegate-joined", "subagent_stop", 0, { parent_session_id: l.id, child_session_id: session, child_status: "completed", child_summary: "alpha printed" }));
+	await Promise.all([resuming, stopping]);
+	await s.drain();
+	// After the report, the one read of the plan parent is the post's own; an end of the session would audit it with another.
+	const calls = kataLog.kataCalls();
+	expect(calls.slice(calls.findIndex(call => call.startsWith("comment")) + 1).filter(call => call.startsWith("show"))).toHaveLength(1);
+	expect((await show(short)).comments.map((c: any) => c.body).join("\n")).toContain("alpha printed");
+	expect(endedOf(s, l)).toBe(false);
 }, 40_000);

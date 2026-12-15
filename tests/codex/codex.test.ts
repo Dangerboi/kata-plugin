@@ -1699,7 +1699,8 @@ test("SessionEnd with a report waiting posts it within its budget when Kata answ
   } finally { f.close(); }
 });
 
-test("SessionEnd with nothing waiting does not wait for the lead's bind", { timeout: 30000 }, () => {
+// The end's own work queues behind the bind its start began, so a slow Kata holds SessionEnd to its deadline timer, which prints and exits within the budget: the end is bounded, not quick.
+test("SessionEnd with nothing waiting and a slow Kata still ends within its budget", { timeout: 30000 }, () => {
   const f = planFixture("end-nothing-owed");
   try {
     writeFileSync(path.join(f.root, "slow-show"), "");

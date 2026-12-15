@@ -121,6 +121,9 @@ type State = FileState & { mirrored?: NativePhase[]; turnEnded?: true; seen?: nu
 const DRAIN_MS = 30_000;
 // The drain's wait for the session lock: a lead event waiting behind it gets its own turn within the hook's budget.
 const DRAIN_LOCK_MS = 10_000;
+// One attempt of the drain holds the session lock for at most this long (its bind wait, then the work it queued), well under a lead event's `LOCK_WAIT_MS`, and the lock is free for `DRAIN_PAUSE_MS` before the next.
+const DRAIN_HOLD_MS = 10_000;
+const DRAIN_PAUSE_MS = 500;
 
 // A child waits this long for the lead's PostToolUse to bind it.
 const SPAWN_TTL = 3_000;
@@ -332,11 +335,19 @@ const dispatch = (event: HookEvent, deadline: number, claim: Claim): Promise<Hoo
 };
 
 // Binds the lead's session and posts the reports its untracked children left waiting, then ends; the lead's own events take the session lock between its steps.
-// Bounded by `DRAIN_MS` whatever Kata does; it starts no bind when nothing is owed.
+// Bounded by `DRAIN_MS` whatever Kata does; it starts no bind when nothing is owed. Each hold of the lock is one attempt of at most `DRAIN_HOLD_MS`, released before the next, so a lead event
+// waiting `LOCK_WAIT_MS` always gets its turn; a bind that ran its whole wait is tried again in the next attempt, one that failed sooner is left for the lead's next event.
 export async function drain(rootId: string, cwd: string, { now = Date.now }: { now?: () => number } = {}): Promise<void> {
 	const deadline = now() + DRAIN_MS;
-	const claim: Claim = { now, lockWaitMs: DRAIN_LOCK_MS, startWait: root => root.delegates.cleanupPending() ? Math.max(0, deadline - claim.now() - 2_000) : null };
-	await withCore({ hookEventName: "Drain", conversationId: rootId, rootConversationId: rootId, cwd }, deadline, claim, async () => undefined).catch(() => undefined);
+	for (;;) {
+		const began = now(), until = Math.min(deadline, began + DRAIN_HOLD_MS);
+		const bind: { wait: number | null } = { wait: null };
+		const claim: Claim = { now, lockWaitMs: DRAIN_LOCK_MS, startWait: root => bind.wait = root.delegates.cleanupPending() ? Math.max(0, until - claim.now() - 2_000) : null };
+		await withCore({ hookEventName: "Drain", conversationId: rootId, rootConversationId: rootId, cwd }, until, claim, async () => undefined).catch(() => undefined);
+		// Another attempt only for a bind that ran out its wait, with time for one.
+		if (bind.wait === null || now() - began < bind.wait || deadline - now() < DRAIN_PAUSE_MS + 4_000) return;
+		await new Promise(resolve => setTimeout(resolve, DRAIN_PAUSE_MS));
+	}
 }
 
 export async function handle(event: HookEvent, { budgetMs = HOOK_BUDGET_MS, now = Date.now, spawnPending, spawnDrain = detachedDrain }: HandleOptions = {}): Promise<HookResult> {

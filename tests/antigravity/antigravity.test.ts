@@ -844,6 +844,29 @@ test("a detached drain that finds Kata down leaves the report saved for the lead
   expect(occurrences((await commentsOf(parent)).join("\n"), "alpha printed")).toBe(1);
 });
 
+test("a detached drain whose bind hangs lets go of the session lock well before a lead event gives up waiting for it", async () => {
+  const { lead } = await stoppedDown();
+  const hold = hung("drain-hung", "show");
+  const began = Date.now();
+  let freed: number | undefined;
+  try {
+    const run = withKata(hold.path, () => drain(lead.id, cwd));
+    // The lock appears with the drain's attempt and goes again between its attempts.
+    let seen = false;
+    await until(() => {
+      const held = existsSync(lockOf(lead));
+      if (held) seen = true;
+      else if (seen) freed = Date.now() - began;
+      return freed !== undefined;
+    }, 20_000);
+    hold.releaseCalls();
+    await run;
+  } finally { hold.releaseCalls(); }
+  expect(freed).toBeDefined();
+  // A lead event waits 16 s for the lock; the drain's first hold ends in about 10.
+  expect(freed!).toBeLessThan(12_000);
+}, 60_000);
+
 test("a child's Stop whose report posted, or a drain with nothing owed, starts no bind", async () => {
   const { lead, child } = await reported("alpha printed");
   const drains: string[] = [];
