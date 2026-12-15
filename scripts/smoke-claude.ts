@@ -64,8 +64,8 @@ const livePrompt = [
 	`2. Start "${WRITE}", create notes.txt in this folder containing the line smoke-ok, then mark the task done with a message of at least 40 characters and the command \`cat notes.txt\` as its evidence.`,
 	`3. Hand "${VERIFY}" to a subagent: call the Agent tool (general-purpose) with a prompt that starts with the title in double quotes, exactly \`"${VERIFY}"\`, and asks it to check with \`grep smoke-ok notes.txt\` that notes.txt holds smoke-ok. Copy this into that prompt word for word: "Before you report back, comment on your Kata issue what you did. If the grep found smoke-ok, run \`kata close <your issue ref> --done --message '<at least 40 characters>' --test 'grep smoke-ok notes.txt' --agent\` and check that it succeeded. A report that leaves a verified issue open fails the task."`,
 	`4. Hand "${BUILD}" to a second subagent the same way, without step 3's copied text (the Agent tool, general-purpose, a prompt that starts with the title in double quotes, exactly \`"${BUILD}"\`). Tell it to start exactly \`sleep 15\` as a BACKGROUND Bash command (run_in_background: true; no redirection, no \`&&\`), to end its turn right after starting it without polling or sleeping itself, and, when it is told the command finished, to check \`cat notes.txt\`, comment on its Kata issue what it did, and close that issue with the cat as evidence.`,
-	`5. Never end your turn while a subagent has not reported back: a headless run ends with your turn, and ends the subagent with it. While you wait for the reports, run \`sleep 10\` in the shell and look again, as often as needed.`,
-	`6. When both report back, run \`kata create "${SHELL}" --body "Made by the smoke." --agent\` in the shell, then close that issue in the shell with \`kata close <its ref> --done --message "<at least 40 characters>" --test "cat notes.txt" --agent\`.`,
+	`5. A reply of yours with no tool call ends this headless run, and ends every subagent still working with it (so "I am still waiting" as plain text ends it too). Until both subagents' issues are closed, every reply of yours must be a tool call: in the shell \`sleep 10\`, then \`kata list --status open --agent\`, and repeat, at most 12 times in all; after the 12th poll go on to step 6 whatever is still open. A subagent's report can come before its issue is closed: the "${BUILD}" subagent reports once it has only started its background command, and Claude Code never wakes it when that command finishes. So after that report, run \`sleep 10\` twice and then \`kata list --status open --agent\`; only if the "${BUILD}" issue is still listed open, call SendMessage to that subagent (its agent id is in the Agent result) with the text "the command finished". If it is already closed, send nothing.`,
+	`6. When both issues are closed (or after the 12th poll), run \`kata create "${SHELL}" --body "Made by the smoke." --agent\` in the shell, then close that issue in the shell with \`kata close <its ref> --done --message "<at least 40 characters>" --test "cat notes.txt" --agent\`.`,
 	"7. Answer DONE. Do nothing else."
 ].join("\n");
 
@@ -190,7 +190,7 @@ const CASES: Record<string, Case> = {
 		// A headless run refuses whatever would ask. Every Kata command the run makes is allowed by one rule, so a rewritten
 		// `kata close` (an `env` prefix no allow rule matches) must keep that rule's permission; the rest lets the agents check
 		// notes.txt however the model words it.
-		allowedTools: [...SHELL_KATA, "Bash(grep *)", "Bash(cat *)", "Bash(echo *)", "Bash(cd *)", "Bash(ls *)", "Bash(sleep *)", "Read", "Write", "Edit"],
+		allowedTools: [...SHELL_KATA, "Bash(grep *)", "Bash(cat *)", "Bash(echo *)", "Bash(cd *)", "Bash(ls *)", "Bash(sleep *)", "SendMessage", "Read", "Write", "Edit"],
 		timeout: 600_000,
 		// The parent closes while the session ends; give a slow Kata a moment before judging.
 		async settle(project) {
