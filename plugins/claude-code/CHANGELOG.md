@@ -4,6 +4,12 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ## [Unreleased]
 
+### Changed
+
+#### Delegates
+
+- When a subagent ends its turn waiting on a command it started in the background, the lead's next Stop is blocked once with a note naming the subagent (as `SendMessage` takes it) and saying to message it once the command is done, because Claude Code does not wake it. Each wait is told once.
+
 ## [3.9.0] - 2026-12-15
 
 ### Changed

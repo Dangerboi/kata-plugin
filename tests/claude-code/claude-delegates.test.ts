@@ -1851,6 +1851,37 @@ test("a subagent that ends its turn with a background Bash command running is wa
 	expect(issue.status).toBe("closed");
 });
 
+test("the lead's Stop names a subagent waiting on its background command once, and a subagent that finished normally gets no hint", async () => {
+	const h = await started();
+	await h.spawn({ prompt: "Implement parser module", description: "Parser", name: "parser" }, "agent-hint-bg");
+	await h.spawn({ prompt: "Implement lexer module", description: "Lexer" }, "agent-hint-done");
+	await h.agentCall("agent-hint-bg", "Bash", { command: "sleep 15", run_in_background: true }, backgroundStarted("bg1"));
+	await h.agentTurn("agent-hint-bg", "Started sleep 15 in the background.");
+	await h.agentTurn("agent-hint-done", "Finished the lexer.");
+	const first = (await h.stop()).block ?? "";
+	expect(first).toContain("`parser`");
+	expect(first).toContain("SendMessage");
+	expect(first).not.toContain("agent-hint-done");
+	// The same wait is told once: a second Stop, and a repeated turn end of the same wait, add nothing.
+	expect((await h.stop()).block ?? "").not.toContain("SendMessage");
+	await h.agentTurn("agent-hint-bg", "Still waiting.");
+	expect((await h.stop()).block ?? "").not.toContain("SendMessage");
+	// The message wakes it; a later wait is a new one and is told again.
+	await h.turnStart("agent-hint-bg");
+	await h.agentCall("agent-hint-bg", "Bash", { command: "sleep 20", run_in_background: true }, backgroundStarted("bg2"));
+	await h.agentTurn("agent-hint-bg", "Started another.");
+	expect((await h.stop()).block ?? "").toContain("`parser`");
+});
+
+test("a subagent that stopped its background command before the lead's Stop is not named", async () => {
+	const h = await started();
+	await h.spawn({ prompt: "Implement parser module", description: "Parser", name: "parser" }, "agent-hint-killed");
+	await h.agentCall("agent-hint-killed", "Bash", { command: "sleep 15", run_in_background: true }, backgroundStarted("bg1"));
+	await h.agentTurn("agent-hint-killed", "Started sleep 15 in the background.");
+	await h.agentCall("agent-hint-killed", "TaskStop", { task_id: "bg1" });
+	expect((await h.stop()).block ?? "").not.toContain("SendMessage");
+});
+
 // The engine reads `run_in_background` loosely (a model may send "true"), and a foreground call can be moved to the background (timeout, Ctrl+B, a queued message): the
 // result's own `backgroundTaskId` is what says the command runs, whatever the input looked like.
 for (const [name, input] of [

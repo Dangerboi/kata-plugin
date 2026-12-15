@@ -1,5 +1,6 @@
 import type { Hook } from "claude-code";
 import { PROMPT_SECTIONS, tagged } from "../core/wording";
+import { waitingHint } from "./delegates";
 import { enter, runtime } from "./lead";
 import { LEAD_RECIPIENT, type Unsent } from "../core/session-ledger";
 import { forget, remember, sentOf, type Held } from "./sent";
@@ -73,7 +74,8 @@ export const onStop: Hook<"classic.Stop"> = async ($, e, next) => {
 			// A Workflow, a subagent or a shell that is running or pending holds the reminder back. A monitor can outlive every piece of work, so it alone does not.
 			const busy = (tasks ?? []).some(t => (t.type === "workflow" || t.type === "subagent" || t.type === "shell") && (t.status === "running" || t.status === "pending"));
 			const reminder = await rt.core.session.stop(ctx, [{ role: "assistant", content: e.last_assistant_message ?? "" }], { signal: next.signal, plain: true, waiting: busy });
-			if (reminder) return { block: reminder };
+			const hint = waitingHint(rt);
+			if (reminder || hint) return { block: [reminder, hint].filter(Boolean).join("\n\n") };
 		} catch (error) {
 			runtime()?.debug(error);
 		}

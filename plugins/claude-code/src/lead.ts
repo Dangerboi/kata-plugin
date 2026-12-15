@@ -50,6 +50,7 @@ async function create($: EngineInterface): Promise<Runtime> {
 		spawning: new Set(),
 		deciding: new Map(),
 		backgrounded: new Map(),
+		messageHint: new Map(),
 		failures: new Map(),
 		busy: false,
 		todoGone: createTodoGone($, debug, planWrites),

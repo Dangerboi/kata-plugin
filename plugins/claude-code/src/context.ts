@@ -30,6 +30,9 @@ export interface Runtime {
 	// Subagents, with the ids of the background `Bash` commands they started in their current run and did not stop: the engine finishes such an agent's turn
 	// with no row left in `$.agent.list()`, and wakes it when the command ends only where the Bash result sets `backgroundWakesOwner` (with `backgroundEndsWithFinalResponse` the command ends with the agent's turn; otherwise only a message from the lead gives it another turn), so this is the only sign that the turn end is a wait.
 	backgrounded: Map<string, Set<string>>;
+	// Subagents that ended their turn on a background command, by agent id: `owed` until the lead's Stop carried the hint to message the agent, `given` after (see `waitingHint`).
+	// Cleared when the agent's next turn begins, so a later wait is told again and a repeated turn end of one wait is not.
+	messageHint: Map<string, "owed" | "given">;
 	// Subagents, with why the API refused their latest turn (`classic.StopFailure`): the text of the failure, read by the turn end that follows it (see `delegateTurn`).
 	failures: Map<string, string>;
 	busy: boolean;

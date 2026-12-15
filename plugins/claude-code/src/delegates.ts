@@ -289,7 +289,10 @@ export async function delegateTurn($: EngineInterface, e: TurnEnd) {
 		// A subagent whose loop holds it for background work is no exit (a teammate's rule, which always idles): its next turn takes the issue up again, so the report is posted and the issue kept.
 		// Whether it is held is read after the engine finalized the turn.
 		if (outcome !== "completed" || rt.core.delegates.agent(record.id)?.isTeammate) await waitFor($, rt, rt.core.delegates.exit(record.id, { outcome, report, turn: true, reason, synthetic: !answer && !!report }), EVENT_MS);
-		else if (rt.backgrounded.get(e.agentId)?.size) await waitFor($, rt, rt.core.delegates.exit(record.id, { outcome, report, turn: true, waiting: true }), EVENT_MS);
+		else if (rt.backgrounded.get(e.agentId)?.size) {
+			if (!rt.messageHint.has(e.agentId)) rt.messageHint.set(e.agentId, "owed");
+			await waitFor($, rt, rt.core.delegates.exit(record.id, { outcome, report, turn: true, waiting: true }), EVENT_MS);
+		}
 		else {
 			if (report) await waitFor($, rt, reported(rt, record.id, report), EVENT_MS);
 			decideLater($, rt, e.agentId, record.id);
@@ -297,6 +300,20 @@ export async function delegateTurn($: EngineInterface, e: TurnEnd) {
 	} catch (error) {
 		runtime()?.debug(error);
 	}
+}
+
+// Claude Code never wakes a subagent whose background command ended (only a `SendMessage` from the lead does), so the lead's Stop names each subagent still held on one, once per wait.
+// The agent is named as `SendMessage` takes it: the name the lead gave it, else its agent id.
+export function waitingHint(rt: Runtime): string | undefined {
+	const lines: string[] = [];
+	for (const [agentId, state] of rt.messageHint) {
+		if (state !== "owed" || !rt.backgrounded.get(agentId)?.size) continue;
+		rt.messageHint.set(agentId, "given");
+		const record = rt.bound && recordOf(rt.bound, agentId);
+		const name = (record && rt.core.delegates.agent(record.id)?.name) || agentId;
+		lines.push(`Subagent \`${name}\` ended its turn waiting on a command it started in the background, and Claude Code does not wake it when the command ends. Once the command is done, send it a message with SendMessage (to: "${name}") so it takes another turn and finishes its work; until then its issue stays open.`);
+	}
+	return lines.length ? lines.join("\n") : undefined;
 }
 
 // A teammate woken by a message takes its handed-back issue up again.
@@ -307,6 +324,7 @@ export async function delegateWoken($: EngineInterface, agentId: string) {
 		runtime()?.failures.delete(agentId);
 		// The run it waited for goes on: a new background command starts the wait again.
 		runtime()?.backgrounded.delete(agentId);
+		runtime()?.messageHint.delete(agentId);
 		const found = await find($, agentId);
 		if (found?.record) await waitFor($, found.rt, found.rt.core.delegates.woken(found.record.id), EVENT_MS);
 	} catch (error) {
