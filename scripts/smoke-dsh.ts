@@ -109,7 +109,7 @@ await runSmoke(async () => {
 			name: "subs",
 			async run() {
 				const before = (await store.issues()).length;
-				const prompt = (word: string) => `Task: \\"Write ${word}.txt\\". Create ${word}.txt containing ${word}, then close your Kata issue with kata close <your issue ref> --done --message \\"Created ${word}.txt with the word ${word} and checked it with cat\\" --test \\"cat ${word}.txt\\"`;
+				const prompt = (word: string) => `Task: "Write ${word}.txt". Create ${word}.txt containing ${word}, then close your Kata issue with kata close <your issue ref> --done --message \\"Created ${word}.txt with the word ${word} and checked it with cat\\" --test \\"cat ${word}.txt\\"`;
 				const events = await finish("subs", dsh(`Do exactly these steps. 1) Run the shell command false exactly as written, with nothing added, and report the result. 2) Call todo_write with three pending items: 'Write one.txt', 'Write two.txt', 'Write three.txt'. 3) Using the subagent tool, start ONE subagent with the prompt: '${prompt("one")}'. Wait for it to finish. 4) Then start TWO subagents in the same turn, in parallel, with the same kind of prompt for 'Write two.txt' (word two) and 'Write three.txt' (word three). Wait for both. 5) Report what each subagent returned, call todo_write marking the three items completed, and stop.`));
 				const titles = ["Write one.txt", "Write two.txt", "Write three.txt"];
 				await waitFor(async () => { const issues = await store.issues(); return titles.every(title => byTitle(issues, title)?.status === "closed"); }, 30_000, POLL);

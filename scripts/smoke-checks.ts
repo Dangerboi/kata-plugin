@@ -8,7 +8,7 @@ export type Issue = {
 	ref: string; title: string; status: string; owner?: string;
 	/** Kata stores JSON values: most are strings, `omp.auto_parent` is a boolean. */
 	metadata: Record<string, unknown>;
-	events: { type: string; payload: any; /** Kata's `created_at`. */ at?: string; actor?: string; teammate?: string | null }[];
+	events: { type: string; payload: any; /** Kata's `created_at`. */ at?: string; actor?: string; attributed_teammate?: string | null }[];
 };
 export type Check = { name: string; ok: boolean; detail?: string };
 
@@ -21,13 +21,17 @@ export const commentsOn = (i?: Issue) => eventsOf(i, "issue.commented").map(e =>
 export const labelled = (i?: Issue) => !!i?.events.some(e => /label/.test(e.type) && JSON.stringify(e.payload).includes("needs-review"));
 export const closeEvent = (i?: Issue) => eventsOf(i, "issue.closed")[0]?.payload;
 export const closeEvidence = (i?: Issue): { type?: string; command?: string }[] => closeEvent(i)?.evidence ?? [];
-/** Kata 0.27 records a teammate's action as payload.attributed_teammate (older Kata: metadata.teammate on creation, diff.teammate on edits). */
+/**
+ * Kata 0.27+ stamps every event with `attributed_teammate` (null when none): the closing teammate is the close event's own. Older Kata
+ * records it on creation (metadata.teammate) or an edit (diff.teammate): the last one before the close, or the latest for an open issue.
+ */
 export const closingTeammate = (i?: Issue) => {
+	const events = i?.events ?? [];
+	if (events.some(e => "attributed_teammate" in e)) return events.find(e => e.type === "issue.closed")?.attributed_teammate ?? "";
 	let teammate = "";
-	for (const e of i?.events ?? []) {
-		if (e.type === "issue.closed") return e.payload?.attributed_teammate || e.teammate || teammate;
+	for (const e of events) {
+		if (e.type === "issue.closed") return teammate;
 		if (e.type === "issue.created") teammate = e.payload?.metadata?.teammate ?? "";
-		else if (e.payload?.attributed_teammate || e.teammate) teammate = e.payload?.attributed_teammate || e.teammate!;
 		else if (e.payload?.diff?.teammate) teammate = e.payload.diff.teammate.to ?? "";
 	}
 	return teammate;
@@ -52,11 +56,11 @@ export function parseRefusal(text: string): { content: string; status: string; [
 /** True when a shell result reports exit status `code`: dsh varies between `EXIT_STATUS=2`, `EXIT:2`, `exit status 2` and `exit code: 2`. */
 export const exitedWith = (result: string | undefined, code: number) => new RegExp(`\\bexit(_status| status| code)?[:= ]+${code}(?!\\d)`, "i").test(result ?? "");
 
-/** Evidence for a teammate check: each event up to the close as `type:actor/attributed_teammate/teammate/diff.teammate/metadata.teammate`. */
+/** Evidence for a teammate check: each event up to the close as `type:actor/attributed_teammate/diff.teammate/metadata.teammate`. */
 export function teammateTrail(i?: Issue): string {
 	const out: string[] = [];
 	for (const e of i?.events ?? []) {
-		out.push(`${e.type.replace("issue.", "")}:${[e.actor, e.payload?.attributed_teammate, e.teammate, e.payload?.diff?.teammate?.to, e.payload?.metadata?.teammate].map(v => v ?? "").join("/")}`);
+		out.push(`${e.type.replace("issue.", "")}:${[e.actor, e.attributed_teammate, e.payload?.diff?.teammate?.to, e.payload?.metadata?.teammate].map(v => v ?? "").join("/")}`);
 		if (e.type === "issue.closed") break;
 	}
 	return out.join(" ");
