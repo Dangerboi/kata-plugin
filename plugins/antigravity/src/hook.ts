@@ -11,7 +11,7 @@ import { PLAN_CLEARED } from "../core/session-ledger";
 import type { HostContext } from "../core/host-types";
 import type { GuardCall } from "../core/ref-guard";
 import type { NativePhase, NativeStatus } from "../core/native-mirror";
-import { spawnDetached } from "../core/node-host";
+import { execKata, spawnDetached } from "../core/node-host";
 import { WORDING } from "./host-wording";
 
 // Antigravity (agy) runs this file once per hook event, as its own process: it loads the root conversation's saved state, runs the core, and saves again.
@@ -172,8 +172,11 @@ async function withCore<T>(event: HookEvent, deadline: number, claim: Claim, fn:
 	const rootId = rootOf(event), child = id !== rootId ? id : undefined;
 	return store().locked(rootId, claim.lockWaitMs ?? LOCK_WAIT_MS, async lock => {
 		const state = decided(await load(rootId), event, child);
+		// What the core still has running when the event is done (a bind that outran its wait, a queued drain) must not reach Kata once the lock is let go: the next attempt or a lead event holds it then, and what this core did would be neither saved nor ordered with theirs.
+		let released = false;
 		const file = fileCore({
 			state,
+			host: { exec: (...args) => released ? Promise.reject(new Error("the session lock was released")) : execKata(...args) },
 			save: async entries => { state.entries = entries; },
 			settings,
 			options: { mirror: true, wording: WORDING },
@@ -205,6 +208,8 @@ async function withCore<T>(event: HookEvent, deadline: number, claim: Claim, fn:
 				await file.log.flush();
 				await lock.save(() => file.capture());
 			}
+			released = true;
+			root.session.halt();
 		}
 	});
 }

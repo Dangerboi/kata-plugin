@@ -269,3 +269,50 @@ test("a closed automatic parent held while Kata is down is left closed when Kata
   expect((await show(old)).issue.status).toBe("closed");
   expect(await reopenings(old)).toBe(0);
 });
+
+test("a parent set while the bind step is pending ends that step: the next call does not put the old parent back", async () => {
+  const other = await ticketRef("Other epic"), parent = await ticketRef("First epic");
+  const a = lead();
+  await a.core.todo.apply(a.ctx, "init", { ref: parent, items: ["First"] });
+  const b = lead({ entries: a.entries, id: a.id });
+  const bare = parent.split("#").at(-1)!;
+  fault.refuse = args => args[0] === "show" && args.some(arg => arg === parent || arg === bare) ? daemonUnavailable() : undefined;
+  await b.view().catch(() => {});
+  const result = await b.core.todo.apply(b.ctx, "init", { ref: other, items: ["Next"] });
+  expect(result.failed, result.text).toBeFalsy();
+  expect(lastPlan(b.entries)).toMatchObject({ parent: other });
+  fault.refuse = undefined;
+  expect((await b.view()).view?.parent).toBe(other);
+  expect((await b.view()).view?.parent).toBe(other);
+  expect(lastPlan(b.entries)).toMatchObject({ parent: other });
+});
+
+// A session whose explicit parent is stored, and an open automatic parent of the same session left by an earlier run.
+async function storedExplicitWithLeftover() {
+  const explicit = await ticketRef("Explicit epic");
+  const a = lead();
+  await a.core.todo.apply(a.ctx, "init", { ref: explicit, items: ["First"] });
+  const x = lead({ entries: [], id: a.id });
+  await x.view();
+  await x.scout("leftover-scout", "Looked around.");
+  const [auto] = await sessionParents("omp", a.id, true);
+  expect(auto).toBeDefined();
+  return { a, explicit, auto: auto.qualified_id as string };
+}
+
+test("a report that settles when the bind could not read the saved parent waits: the stored explicit parent is unknown, so a leftover automatic parent is not posted on", async () => {
+  const { a, auto } = await storedExplicitWithLeftover();
+  const b = lead({ entries: a.entries, id: a.id });
+  b.ctx.sessionManager.getBranch = () => { throw new Error("branch unreadable"); };
+  await b.view().catch(() => {});
+  await untracked(b, "omega-scout");
+  expect((await reportsOf(auto)).map(c => c.body).join("\n")).not.toContain("omega-scout report");
+});
+
+test("a child start while the bind never restored makes no automatic parent", async () => {
+  const b = lead();
+  b.ctx.sessionManager.getBranch = () => { throw new Error("branch unreadable"); };
+  await b.view().catch(() => {});
+  await b.core.tools.call(b.ctx, { startsChild: true });
+  expect(await sessionParents("omp", b.id, true)).toEqual([]);
+});

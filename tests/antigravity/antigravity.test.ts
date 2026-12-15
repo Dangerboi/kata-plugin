@@ -867,6 +867,23 @@ test("a detached drain whose bind hangs lets go of the session lock well before 
   expect(freed!).toBeLessThan(12_000);
 }, 60_000);
 
+test("a drain attempt whose bind outruns its wait leaves no Kata call running once it let go of the session lock", async () => {
+  const { lead } = await stoppedDown();
+  const hold = hung("drain-outrun", "show");
+  let run: Promise<void> | undefined;
+  try {
+    run = withKata(hold.path, () => drain(lead.id, cwd));
+    let seen = false;
+    await until(() => { const held = existsSync(lockOf(lead)); if (held) seen = true; return seen && !held; }, 20_000);
+    const calls = hold.kataCalls().length;
+    hold.releaseCalls();
+    // The pause before the next attempt is 500 ms: whatever the old attempt still did, it did in this gap.
+    await new Promise(resolve => setTimeout(resolve, 350));
+    expect(hold.kataCalls().length).toBe(calls);
+  } finally { hold.releaseCalls(); }
+  await run;
+}, 60_000);
+
 test("a child's Stop whose report posted, or a drain with nothing owed, starts no bind", async () => {
   const { lead, child } = await reported("alpha printed");
   const drains: string[] = [];

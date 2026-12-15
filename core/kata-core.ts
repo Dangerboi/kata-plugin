@@ -589,6 +589,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		state.deletedParent = parent;
 	}
 	function restartPlan(tasks: Task[] = [], local = false) {
+		if (state.held && !state.settled) releaseStep();
 		state.plan = { tasks, ...(local ? { local: true as const } : {}), workspace: state.plan.workspace };
 	}
 
@@ -773,6 +774,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 
 	// While the lead's bind has not settled, a report may still post on the session's own open automatic parent, which the bind would find as well; an explicit or stored parent waits for the bind.
 	async function unsettledParent(job: Job, ctx: HostContext): Promise<Pick<Binding, "parent" | "workspace"> | undefined> {
+		// Before the restore the stored parent is unknown (`held` is empty because the snapshot was not read, not because there is none), so an explicit one may exist.
+		if (!state.restored) return undefined;
 		if (explicitParent(parentSources(ctx, state.requestedRef)) || (state.held && !state.held.auto)) return undefined;
 		const found = await probedSession(job, ctx).catch(error => { debug(error); return undefined; });
 		return found && found !== "down" && (!state.held || state.held.parent === found.parent) ? { parent: found.parent, workspace: found.workspace } : undefined;
@@ -838,6 +841,10 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		// this step alone is run again (`retryKata`), never the restore above.
 		const kataStep: PendingKata = { run: step };
 		async function step(job: Job): Promise<void> {
+			stepping = true;
+			try { await stepBody(job); } finally { stepping = false; }
+		}
+		async function stepBody(job: Job): Promise<void> {
 			const retrying = state.pending === kataStep;
 			if (retrying) state.plan = { tasks: withNamed([]), workspace: state.plan.workspace };
 			const choice = await decidePlanParent({ ...sources, stored, session: () => probedSession(job, ctx, state.plan.local) });
@@ -935,7 +942,16 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			: mergedClosedLine(url, named));
 	}
 
+	// The Kata step a refused bind left holds the parent it was bound to. A parent set or dropped by anything else (an adopted ref, a deleted parent's restart) ends that step: running it again would put the old parent back over the new one, and the snapshot would keep naming the old one.
+	// Not while the step itself runs: its own parent changes are the step's answer, and the restored plan stays what a save writes until it ends.
+	let stepping = false;
+	function releaseStep() {
+		if (stepping) return;
+		state.pending = undefined; state.held = undefined; state.settled = true;
+	}
+
 	function setParent(binding: Binding) {
+		if (state.held && !state.settled && state.held.parent !== binding.parent) releaseStep();
 		labelLead(binding.parent);
 		state.scope = "bound";
 		markPlanRead();
@@ -2664,7 +2680,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			},
 			async call(ctx, call = {}) {
 				see(ctx);
-				if (call.startsChild && main(ctx)) await serial(async job => { await parentReady(job, ctx); await ensureParent(job, { delegated: true, claimed: true }, ctx); });
+				// A bind that has not settled makes no parent for the child (as `recordParent`); the parent the bind finds is bound when it settles.
+				if (call.startsChild && main(ctx)) await serial(async job => { await parentReady(job, ctx); if (state.settled) await ensureParent(job, { delegated: true, claimed: true }, ctx); });
 				return lead();
 			},
 			async result(ctx, event) {
