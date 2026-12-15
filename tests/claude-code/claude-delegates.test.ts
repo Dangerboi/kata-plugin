@@ -3,7 +3,7 @@ import { claudeKata, entering, KEYS, pausedClock, PROJECT, savedSessions, SESSIO
 import { assignmentOf, EVIDENCE, eventually, fakeAgentsview, holdKata, holdNext, MESSAGE, notifyHas } from "../support/kata-fixture";
 import { expectRules } from "../support/rules";
 import { backgroundOf } from "../../plugins/claude-code/src/host";
-import { backgroundRoute } from "../../plugins/claude-code/src/delegates";
+import { endsWithFinalResponse } from "../../plugins/claude-code/src/delegates";
 import { quote } from "../../core/shell-lex";
 import { kataMcp } from "../support/mcp-fixture";
 import { slotAddress } from "../../core/inbox";
@@ -1856,7 +1856,7 @@ const endsWithTurn = (id: string) => (e: any) => {
 	const out = backgroundStarted(id)(e);
 	return { ...out, result: { ...out.result, backgroundEndsWithFinalResponse: true } };
 };
-// What a synchronous subagent's Bash result says without the structured field (Claude Code 2.1.337).
+// The text a synchronous subagent's Bash result carries (the Claude Code 2.1.337 probe saw it; a reviewer read the structured field in that binary): the code accepts either.
 const endsByText = (id: string) => (e: any) => {
 	const out = backgroundStarted(id)(e);
 	return { ...out, result: { ...out.result }, text: `Command running in background with ID: ${id}. It is terminated when you give your final response and no notification can follow that.` };
@@ -1866,13 +1866,13 @@ const bareStarted = (id: string) => (e: any) => {
 	return { ...out, text: `Command running in background with ID: ${id}.` };
 };
 
-test("the route of a background command is decided by the flag, else the text, else it is unknown", () => {
-	const text = { ends: "It is terminated when you give your final response.", survives: "You will be notified when it completes." };
+test("a background command ends with the final response by the flag or by the text, and holds when neither says", () => {
+	const ends = "It is terminated when you give your final response.";
+	const other = ["You will be notified when it completes.", "Command running in background with ID: b."];
 	for (const flag of [true, false, undefined]) {
-		for (const t of ["ends", "survives", undefined] as const) {
-			const expected = flag ? "ends" : t === "ends" ? "ends" : t === "survives" ? "survives" : "unknown";
-			const result = { result: flag === undefined ? { backgroundTaskId: "b" } : { backgroundTaskId: "b", backgroundEndsWithFinalResponse: flag }, text: t ? text[t] : "Command running in background with ID: b." };
-			expect(backgroundRoute(result), `${flag} ${t}`).toBe(expected);
+		for (const text of [ends, ...other]) {
+			const result = { result: flag === undefined ? { backgroundTaskId: "b" } : { backgroundTaskId: "b", backgroundEndsWithFinalResponse: flag }, text };
+			expect(endsWithFinalResponse(result), `${flag} ${text}`).toBe(flag === true || text === ends);
 		}
 	}
 });

@@ -8,7 +8,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Delegates
 
-- A subagent whose background command ends with its final response (a synchronous subagent's: the Bash result sets `backgroundEndsWithFinalResponse`, or says it is terminated when the agent gives its final response) no longer holds its issue at its turn end: that turn end is an exit, with the report and the hand-back of any subagent that ended without closing. A command that survives (an async subagent's, which Claude Code wakes when it ends) still holds it.
+- A subagent whose background command ends with its final response (a synchronous subagent's: the Bash result sets `backgroundEndsWithFinalResponse`, or says it is terminated when the agent gives its final response) no longer holds its issue at its turn end: that turn end is an exit, with the report and the hand-back of any subagent that ended without closing. Any other background command still holds it.
 
 ## [3.9.0] - 2026-12-15
 
