@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { realpathSync } from "node:fs";
-import { eventually, inboxChildren } from "../support/kata-fixture";
+import { eventually, inboxChildren, until } from "../support/kata-fixture";
 import { piFixture } from "./pi-fixture";
 const pi = piFixture();
 
@@ -94,5 +94,7 @@ test("a child that fell back to main mode reads none of the lead's inbox: not pe
   expect(reads(next)).toBe(nextBefore);
   expect(JSON.stringify(after)).not.toContain("for-the-lead-5520");
   expect(next.messages).toEqual([]);
-  expect(inboxChildren(pi.cwd)).toHaveLength(0);
+  // The main-mode start may have begun a follower before the fallback made this a child: the core kills it once its spawn
+  // resolves (late under load) and the process then exits. None may be left once that has happened.
+  expect(await until(() => inboxChildren(pi.cwd).length === 0)).toBe(true);
 });
