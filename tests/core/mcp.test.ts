@@ -184,6 +184,13 @@ test("a server that refuses a teammate on an extended write is left alone for th
 	expect(carries("mcp__old__kata_close", close)).toBe(false);
 	clock -= 60_000;
 	expect(carries("mcp__old__kata_close", close)).toBe(true);
+	// An expired refusal is gone, so a clock set back into its old window does not bring it back.
+	mcp.learn("mcp__old__kata_close", { isError: true, content: [{ type: "text", text: 'validating "arguments": unexpected additional properties ["teammate"]' }] });
+	clock += LIMITS.mcpRefusalMs + 120_000;
+	expect(carries("mcp__old__kata_close", close)).toBe(true);
+	expect(mcp.known.noExtended.size).toBe(0);
+	clock -= 300_000;
+	expect(carries("mcp__old__kata_close", close)).toBe(true);
 });
 
 test("the route's version is the probe's, else the one a host put back", () => {
