@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
 import { delegatesFixture } from "./delegates-fixture";
-import { daemonUnavailable } from "../support/kata-errors";
+import { daemonUnavailable, federationOffline } from "../support/kata-errors";
 import { snapshotEntry } from "../../core/saved-state";
 
 // A lead's bind restores the saved snapshot and parent before it asks Kata anything; a bind that fails keeps the last good snapshot.
-const { show, fault, lead, deleteIssue, PROJECT } = delegatesFixture();
+const { show, fault, lead, deleteIssue, PROJECT, ticketRef, sessionParents, reportsOf, reopenings, resume } = delegatesFixture();
 const snapshots = (entries: any[]) => entries.filter(e => e.customType === snapshotEntry("omp"));
 const lastPlan = (entries: any[]) => snapshots(entries).at(-1).data.plan;
 const refuseShow = () => { fault.refuse = args => args[0] === "show" ? daemonUnavailable() : undefined; };
@@ -24,9 +24,13 @@ test("a bind that fails before it restored the snapshot writes none, so the next
 test("a Kata that cannot be reached for the plan parent counts as down: the lead keeps the restored parent and tasks, and a save keeps them", async () => {
   const a = lead(); const parent = await a.plan(["First", "Second"]);
   const b = lead({ entries: a.entries, id: a.id });
+  const kept = snapshots(b.entries).length;
   refuseShow();
   await b.view().catch(() => {});
-  await b.view().catch(() => {});
+  // The live plan, not only the snapshot, holds the restored parent while Kata is down.
+  expect((await b.view()).view?.parent).toBe(parent);
+  await b.delegates.apply(b.started("scout", "Survey the layout"));
+  expect(snapshots(b.entries).length).toBeGreaterThan(kept);
   expect(lastPlan(b.entries)).toMatchObject({ parent });
   expect(lastPlan(b.entries).tasks.map((t: any) => t.content)).toEqual(["First", "Second"]);
 });
@@ -52,6 +56,9 @@ test("when Kata answers again the step that failed runs once, without a new bind
   const b = lead({ entries: a.entries, id: a.id });
   refuseShow();
   await b.view().catch(() => {});
+  let reads = 0;
+  const branch = b.ctx.sessionManager.getBranch;
+  b.ctx.sessionManager.getBranch = () => { reads++; return branch(); };
   const shows: string[][] = [];
   let release!: () => void, held!: () => void;
   const reached = new Promise<void>(resolve => { held = resolve; }), gate = new Promise<void>(resolve => { release = resolve; });
@@ -69,6 +76,8 @@ test("when Kata answers again the step that failed runs once, without a new bind
   expect(view.text).toContain("First");
   // The pin and its read of the parent, once each: the retry does not start the bind again.
   expect(shows).toHaveLength(2);
+  // The saved snapshot is not read again: a full bind reads the branch for it.
+  expect(reads).toBe(0);
   expect((await b.view()).failed).toBeFalsy();
   expect((await show(parent)).children).toHaveLength(2);
 });
@@ -92,4 +101,171 @@ test("an explicit parent Kata reports as not found fails the call and is not hel
   // An answer from a working Kata is not an outage: the missing parent is not held as the plan's, so a later save cannot write it back.
   expect(result.view?.parent).toBeUndefined();
   expect((await b.view()).view?.parent).toBeUndefined();
+});
+
+
+test("a retry that fails with an answer other than an outage ends the pending step, and the next call binds with its own ref", async () => {
+  const explicit = await ticketRef("Explicit epic"), other = await ticketRef("Other epic");
+  const a = lead();
+  const first = await a.core.todo.apply(a.ctx, "init", { ref: explicit, items: ["First"] });
+  expect(first.failed, first.text).toBeFalsy();
+  const b = lead({ entries: a.entries, id: a.id });
+  refuseShow();
+  await b.view().catch(() => {});
+  await deleteIssue(explicit);
+  fault.refuse = undefined;
+  const result = await b.core.todo.apply(b.ctx, "init", { ref: other, items: ["Next"] });
+  expect(result.failed, result.text).toBeFalsy();
+  expect(result.view?.parent).toBe(other);
+  expect((await b.view()).view?.parent).toBe(other);
+});
+
+// A resumed lead whose automatic parent holds only an untracked report and closed when its session ended.
+async function closedLead() {
+  const a = lead(); await a.view();
+  await a.scout("kappa-scout", "core, docs, plugins, scripts and tests.");
+  await a.core.session.shutdown(a.ctx);
+  const [old] = await sessionParents("omp", a.id, true);
+  expect((await show(old.qualified_id)).issue.status).toBe("closed");
+  return { a, old: old.qualified_id as string };
+}
+const openParents = async (id: string) => (await sessionParents("omp", id, true)).filter((i: any) => i.status === "open").map((i: any) => i.qualified_id);
+
+test("a child start while the bind is pending runs the Kata step first: a closed automatic parent stays closed and the child gets a new one", async () => {
+  const { a, old } = await closedLead();
+  const b = lead({ entries: a.entries, id: a.id });
+  refuseShow();
+  await b.view().catch(() => {});
+  fault.refuse = undefined;
+  await b.core.tools.call(b.ctx, { startsChild: true });
+  const open = await openParents(a.id);
+  expect(open).toHaveLength(1);
+  expect(open[0]).not.toBe(old);
+  expect(await reopenings(old)).toBe(0);
+});
+
+test("a fork's shutdown while the bind is pending runs the Kata step first, so the automatic parent it shares is closed with it", async () => {
+  const a = lead(); await a.view();
+  await a.scout("sigma-scout", "core, docs, plugins, scripts and tests.");
+  const [parent] = await sessionParents("omp", a.id, true);
+  const b = lead({ entries: a.entries, id: a.id, fork: true });
+  refuseShow();
+  await b.view().catch(() => {});
+  fault.refuse = undefined;
+  await b.core.session.shutdown(b.ctx);
+  expect((await show(parent.qualified_id)).issue.status).toBe("closed");
+});
+
+test("a save after the bind set a newer parent but could not read its tasks writes the restored plan, not the empty one", async () => {
+  // The saved parent closed with its session; the session made a new one since, which the bind sets and then reads.
+  const { a, old } = await closedLead();
+  const next = await (await resume(a)).plan(["Next step"]);
+  const b = lead({ entries: a.entries, id: a.id });
+  const kept = snapshots(b.entries).length;
+  let shows = 0, release!: () => void, held!: () => void;
+  const reached = new Promise<void>(resolve => { held = resolve; }), gate = new Promise<void>(resolve => { release = resolve; });
+  fault.refuse = async args => { if (args[0] !== "show" || ++shows < 2) return undefined; held(); await gate; return daemonUnavailable(); };
+  const binding = b.view().catch(() => {});
+  await reached;
+  const started = b.delegates.apply(b.started("scout", "Survey the layout"));
+  await new Promise(resolve => setTimeout(resolve, 50));
+  expect(snapshots(b.entries).length).toBeGreaterThan(kept);
+  expect(lastPlan(b.entries).parent).toBe(old);
+  expect(next).not.toBe(old);
+  release();
+  await Promise.all([binding, started]);
+});
+
+test("a report that settles when Kata answers again settles once, whichever call found Kata back first", async () => {
+  const a = lead(); await a.view();
+  await a.scout("tau-scout", "Nothing unusual in the layout.");
+  const b = lead({ entries: a.entries, id: a.id });
+  refuseShow();
+  await b.view().catch(() => {});
+  fault.refuse = undefined;
+  let attempts = 0;
+  fault.holding = async args => { if (args[0] === "comment") attempts++; };
+  await b.delegates.apply(b.started("upsilon-scout", "Survey the layout"));
+  await b.delegates.apply({ type: "reported", id: "upsilon-scout", text: "Plain make." });
+  await b.delegates.apply({ type: "exited", id: "upsilon-scout", outcome: "completed" });
+  expect(attempts).toBe(1);
+});
+
+// A bind that fails with an answer other than an outage leaves the lead unbound with its restored parent.
+async function failedBind(explicit?: string) {
+  const a = lead();
+  await a.core.todo.apply(a.ctx, "init", { ...(explicit ? { ref: explicit } : {}), items: ["First"] });
+  const b = lead({ entries: a.entries, id: a.id });
+  fault.failing = args => args[0] === "show";
+  await b.view().catch(() => {});
+  fault.failing = undefined;
+  return b;
+}
+const untracked = async (b: ReturnType<typeof lead>, name: string) => {
+  await b.delegates.apply(b.started(name, "Survey the layout"));
+  await b.delegates.apply({ type: "reported", id: name, text: `${name} report` });
+  await b.delegates.apply({ type: "exited", id: name, outcome: "completed" });
+};
+
+test("a report that settles before the bind did posts on the session's open automatic parent", async () => {
+  const b = await failedBind();
+  const [parent] = await sessionParents("omp", b.id, true);
+  await untracked(b, "chi-scout");
+  expect((await reportsOf(parent.qualified_id)).map(c => c.body)).toContainEqual(expect.stringContaining("chi-scout report"));
+});
+
+test("a report that settles before the bind did waits for an explicit parent, and no automatic parent is made", async () => {
+  const explicit = await ticketRef("Explicit epic");
+  const b = await failedBind(explicit);
+  await untracked(b, "psi-scout");
+  expect(await reportsOf(explicit)).toEqual([]);
+  expect(await sessionParents("omp", b.id, true)).toEqual([]);
+});
+
+test("a session whose bind never restored reports that it holds work, though its empty state holds none", async () => {
+  const b = lead();
+  b.ctx.sessionManager.getBranch = () => { throw new Error("branch unreadable"); };
+  await b.view().catch(() => {});
+  expect(await b.core.session.end(b.ctx)).toBe(true);
+});
+
+test("a hub outage on the plan parent holds it as the restored plan and leaves the scope as it is, as every other hub outage does", async () => {
+  const a = lead(); const parent = await a.plan(["First"]);
+  const b = lead({ entries: a.entries, id: a.id });
+  fault.refuse = args => args[0] === "show" ? federationOffline() : undefined;
+  await b.view().catch(() => {});
+  expect((await b.core.session.view(b.ctx)).outage).toBeFalsy();
+  expect(lastPlan(b.entries)).toMatchObject({ parent });
+});
+
+test("an explicit parent held while Kata is down keeps its parent and tasks in the live plan and the snapshot", async () => {
+  const explicit = await ticketRef("Explicit epic");
+  const a = lead();
+  await a.core.todo.apply(a.ctx, "init", { ref: explicit, items: ["First"] });
+  const b = lead({ entries: a.entries, id: a.id });
+  refuseShow();
+  await b.view().catch(() => {});
+  expect((await b.view()).view?.parent).toBe(explicit);
+  expect(lastPlan(b.entries)).toMatchObject({ parent: explicit });
+});
+
+test("a fork's parent from its source is held while Kata is down", async () => {
+  const a = lead(); const parent = await a.plan(["First"]);
+  const b = lead({ entries: a.entries, id: a.id, fork: true });
+  refuseShow();
+  await b.view().catch(() => {});
+  expect((await b.view()).view?.parent).toBe(parent);
+});
+
+test("a closed automatic parent held while Kata is down is left closed when Kata answers", async () => {
+  const { a, old } = await closedLead();
+  const b = lead({ entries: a.entries, id: a.id });
+  refuseShow();
+  await b.view().catch(() => {});
+  fault.refuse = undefined;
+  const view = await b.view();
+  expect(view.failed).toBeFalsy();
+  expect(view.view?.parent).toBeUndefined();
+  expect((await show(old)).issue.status).toBe("closed");
+  expect(await reopenings(old)).toBe(0);
 });

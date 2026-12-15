@@ -12,7 +12,7 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 
 #### Session
 
-- A session whose bind fails no longer saves an empty plan over its last saved one: nothing is saved until the saved plan and parent are back, and a Kata that cannot be reached for the pin or the read of the plan parent leaves the session running on its saved parent and tasks, with only that step run again (never the restore); an answer such as not found keeps its earlier handling. A subagent's report that needs the lead's plan parent waits until the lead's bind has finished, so a second report after a failed bind no longer makes a second plan parent.
+- A session whose bind fails no longer saves an empty plan over its last saved one: nothing is saved until the saved plan and parent are back, and a Kata that cannot be reached for the pin or the read of the plan parent leaves the session running on its saved parent and tasks, with only that step run again (never the restore); an answer such as not found keeps its earlier handling. A subagent's report that needs the lead's plan parent waits until the lead's bind has finished (unless it posts on the session's own open automatic parent), so a second report after a failed bind no longer makes a second plan parent. A retry that Kata answers with anything but an outage ends the held step and the next call binds afresh.
 
 ## [0.4.0] - 2026-12-15
 
