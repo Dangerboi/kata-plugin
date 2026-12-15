@@ -512,6 +512,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	pi.on("before_agent_start", async (event: any, ctx: any) => {
 		if (event.reason === "revive") return;
 		await enter(ctx);
+		if (main(ctx)) left.stayed(sessionId(ctx));
 		const prepare = async () => {
 			const { sections } = await core.session.beforePrompt(ctx, { after: !main(ctx) ? nextUseOf(ctx) : undefined });
 			const backend = await kataBackend();

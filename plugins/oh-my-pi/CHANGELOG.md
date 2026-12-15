@@ -9,6 +9,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 #### Delegates
 
 - A subagent's session now ends a delegate whose async job finished the same way the lead's own session does: a job that is no longer running ends a delegate of the live session even when it was cancelled or has no end time (before, only a job with an end time that was not cancelled did), and a job that names a session other than the delegate's lead session never ends it (omp 19.6.1 puts no session on its job rows yet).
+- A `/new` or resume that another extension cancels, or that omp rejects, no longer leaves the session marked as being left: its later Kata entries stop copying and scanning the session branch each time.
 
 ## [6.1.0] - 2026-12-15
 
