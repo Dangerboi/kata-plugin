@@ -2699,7 +2699,14 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			async call(ctx, call = {}) {
 				see(ctx);
 				// A core that has entered no session, or whose bind of this session did not complete, binds first (a fresh one has nothing to restore); a call carrying another session's context never switches it. A bind that has not settled makes no parent for the child (as `recordParent`); the parent the bind finds is bound when it settles.
-				if (call.startsChild && main(ctx)) await serial(async job => { if (currentId === undefined || (currentId === sid(ctx) && !state.bound)) await enter(job, ctx).catch(error => { if (currentId === undefined) throw error; debug(error); }); await parentReady(job, ctx); if (state.settled) await ensureParent(job, { delegated: true, claimed: true }, ctx); });
+				if (call.startsChild && main(ctx)) await serial(async job => {
+					const fresh = currentId === undefined;
+					const entering = fresh || (currentId === sid(ctx) && !state.bound);
+					if (entering) await enter(job, ctx).catch(error => { if (fresh) throw error; debug(error); });
+					// A bind that just ran in this call has already made the Kata attempt; running its held step again would cost a second Kata timeout.
+					else await parentReady(job, ctx);
+					if (state.settled) await ensureParent(job, { delegated: true, claimed: true }, ctx);
+				});
 				return lead();
 			},
 			async result(ctx, event) {
