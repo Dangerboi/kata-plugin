@@ -13984,7 +13984,7 @@ ${JSON.stringify(changed)}`);
       host: { detached: (file, args, options) => spawnDetached(file, args, options, debug) },
       options: { pluginVersion: PLUGIN_VERSION, mirror: true, wording: WORDING, closeParent: "shutdown" }
     });
-    Object.assign(root, { files, core: files.root, started: new Set });
+    Object.assign(root, { files, core: files.root, started: new Set, stopBound: false });
   }
   const ctxOf = (root, cwd, child) => root.files.contextOf({ cwd, id: child ?? root.id, ...child ? { delegate: child } : {} });
   const hooksRead = (init.hookCwd ? findKataToml(nodePlatform, init.hookCwd).then((found) => !!found, () => false) : Promise.resolve(false)).then((inWorkspace) => ({ contract: init.kataHooks.contract && inWorkspace, attention: init.kataHooks.attention && (inWorkspace || /#/.test(process.env.KATA_REF ?? "")) }));
@@ -14265,9 +14265,13 @@ ${JSON.stringify(changed)}`);
       const exit = status === "completed" ? { outcome: "completed", report: summary } : status === "interrupted" ? { outcome: "aborted", report: summary } : { outcome: "failed", report: summary, reason: `the child ended with status ${status}` };
       const binds = root.core.delegates.reportsOnParent(id, summary, exit.outcome === "failed");
       await root.core.delegates.exit(id, exit);
-      if (binds && !root.started.has(root.id)) {
+      if (binds && !root.started.has(root.id) && !root.stopBound) {
         root.hooks = await hooksRead;
-        await root.core.session.start(ctxOf(root, extra.cwd), { wait: LIMITS.fileStartWaitHermesMs, attention: attentionOf(root, extra.cwd) }).catch(debug);
+        init.onStopBind?.();
+        const core = root.core;
+        const lead = await core.session.start(ctxOf(root, extra.cwd), { wait: LIMITS.fileStartWaitHermesMs, attention: attentionOf(root, extra.cwd) }).catch(debug);
+        if (lead?.parent && root.core === core)
+          root.stopBound = true;
       }
     });
   }
