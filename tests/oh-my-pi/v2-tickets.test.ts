@@ -991,7 +991,7 @@ test("an async job that finished while the lead was in another session exits tha
   await app.emit("task:subagent:lifecycle", { id: "Parser-moved-job", status: "started", sessionFile, parentToolCallId: "moved-job", index: 0 });
   const record = records.at(sessionKey(sessionFile, cwd))!;
   await app.switchSession(`${app.sid}-moved-job`);
-  recent = [{ id: "Parser-moved-job", agentId: "Parser-moved-job", type: "task", status: "completed" }];
+  recent = [{ id: "Parser-moved-job", agentId: "Parser-moved-job", type: "task", status: "completed", endTime: Date.now() }];
   await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
   await eventually(async () => describeRecord(record).ended, true);
 }, 30_000);
@@ -1194,9 +1194,28 @@ test("an async job end that predates a record's latest lifecycle start does not 
   recent = [{ ...job, startTime: Date.now() - 120_000, endTime: Date.now() - 60_000 }];
   await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
   expect(records.inLifecycle("Parser-revived")).toEqual([record]);
+  // A stale run's end is set after the revival started, but its job was registered before the lifecycle exit.
   recent = [{ ...job, startTime: Date.now() - 1000, endTime: Date.now() + 60_000 }];
   await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  expect(records.inLifecycle("Parser-revived")).toEqual([record]);
+  // The revival's own job registers after its start.
+  recent = [{ ...job, startTime: Date.now(), endTime: Date.now() + 60_000 }];
+  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
   expect(records.inLifecycle("Parser-revived")).toEqual([]);
+}, 30_000);
+
+test("a job omp cancelled at the lead's switch, with no end time yet, leaves the old session's record in the lifecycle set", async () => {
+  let recent: any[] = [];
+  const app = host({ snapshot: () => ({ running: [], recent }) });
+  await app.event("session_start");
+  await app.init(["Implement gizmo"]);
+  const { record } = await spawnAs(app, "Parser-cancelled-switch", "cancelled-switch");
+  await app.switchSession(`${app.sid}-cancelled-switch`);
+  recent = [{ id: "Parser-cancelled-switch", agentId: "Parser-cancelled-switch", type: "task", status: "cancelled", startTime: Date.now() - 1000 }];
+  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  expect(records.inLifecycle("Parser-cancelled-switch")).toEqual([record]);
+  await app.emit("task:subagent:event", { id: "Parser-cancelled-switch", event: text("Parsed before the cancel landed.") });
+  await eventually(async () => (record as any).report, "Parsed before the cancel landed.");
 }, 30_000);
 
 const closeChild = (ticket: string) => childRef(`v2test#${ticket}`, "Add the ignore file").then(ref => closeRef(ref, "child done"));

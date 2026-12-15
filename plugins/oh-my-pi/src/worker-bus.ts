@@ -17,13 +17,24 @@ const leads = new Map<string, DelegateEvents>();
 // Per delegate id, the session keys of the records between a lifecycle `started` and the lifecycle exit, each with the time of its latest start.
 const inLifecycleKeys = new Map<string, Map<string, number>>();
 export function started(id: string, key: string) { const keys = inLifecycleKeys.get(id) ?? new Map<string, number>(); keys.set(key, Date.now()); inLifecycleKeys.set(id, keys); }
+// Per delegate id, the time each record last had a lifecycle exit. omp registers a run's async job before the run's lifecycle exit, so a job that started before this time is of an earlier run.
+const exitedKeys = new Map<string, Map<string, number>>();
 export function exited(id: string, key: string) {
+	const stamps = exitedKeys.get(id) ?? new Map<string, number>();
+	stamps.set(key, Date.now());
+	exitedKeys.set(id, stamps);
 	const keys = inLifecycleKeys.get(id);
 	if (!keys) return;
 	keys.delete(key);
 	if (!keys.size) inLifecycleKeys.delete(id);
 }
-const dropRecord = (key: string, record: StoredDelegate) => { recordsBySession.delete(key); exited(record.id, key); };
+const dropRecord = (key: string, record: StoredDelegate) => {
+	recordsBySession.delete(key);
+	exited(record.id, key);
+	const stamps = exitedKeys.get(record.id);
+	stamps?.delete(key);
+	if (!stamps?.size) exitedKeys.delete(record.id);
+};
 // The refs and learned projects each lead session works, read by the ref guard of a delegate on a worker thread (see askRefs).
 const leadRefs = new Map<string, () => Known | undefined>();
 
@@ -50,8 +61,8 @@ export const records = {
 		if (named && describe(named).id === id) return [named];
 		return [...(inLifecycleKeys.get(id)?.keys() ?? [])].flatMap(held => { const record = recordsBySession.get(held); return record ? [record] : []; });
 	},
-	/** When the record under `key` last had a lifecycle start, while it is between that start and its exit. */
-	startedAt: (id: string, key: string) => inLifecycleKeys.get(id)?.get(key),
+	/** When the record under `key` last had a lifecycle exit, if it has had one. */
+	exitedAt: (id: string, key: string) => exitedKeys.get(id)?.get(key),
 	/** Every record of every lead session between a lifecycle `started` and its exit. */
 	allInLifecycle: () => [...inLifecycleKeys.values()].flatMap(keys => [...keys.keys()].flatMap(held => { const record = recordsBySession.get(held); return record ? [record] : []; })),
 	put(record: StoredDelegate) {
@@ -67,7 +78,7 @@ export const records = {
 };
 
 /** Forgets every record and lead: a process that starts with none. */
-export function resetBus() { recordsBySession.clear(); inLifecycleKeys.clear(); leads.clear(); leadRefs.clear(); shutDown.clear(); for (const reset of resets) reset(); }
+export function resetBus() { recordsBySession.clear(); inLifecycleKeys.clear(); exitedKeys.clear(); leads.clear(); leadRefs.clear(); shutDown.clear(); for (const reset of resets) reset(); }
 const resets = new Set<() => void>();
 /** Registers state kept beside the bus that a fresh process starts without. */
 export const onReset = (reset: () => void) => { resets.add(reset); };

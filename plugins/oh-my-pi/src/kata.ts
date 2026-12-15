@@ -126,8 +126,10 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			const named = records.filter(record => record.id === job.id || record.id === job.agentId);
 			if (named.length > 1) { debug(`async job end for ${job.id} dropped: ${named.length} records between lifecycle start and exit`); continue; }
 			const [record] = named;
-			// A job that ended before the record's latest lifecycle start belongs to an earlier run of it, not the revival.
-			if (record && typeof job.endTime === "number" && job.endTime < (bus.records.startedAt(record.id, describe(record).sessionId) ?? 0)) continue;
+			// A record of another lead session is not the live lead's: the job's own end must be what ends it. omp sets a job `cancelled` at /new with no `endTime` until its run returns, while the delegate still runs.
+			if (record && describe(record).leadSessionId !== leadOf(ctx)?.id && typeof job.endTime !== "number") continue;
+			// omp registers a run's job before that run's lifecycle exit, so a job that started before the record's last exit is of an earlier run, whenever its `endTime` was set; a revival's own job registers after the revival's start.
+			if (record && typeof job.startTime === "number" && job.startTime < (bus.records.exitedAt(record.id, describe(record).sessionId) ?? 0)) continue;
 			if (record) {
 				if (running.some(r => r.id === job.id || r.agentId === record.id)) continue;
 				bus.exited(record.id, describe(record).sessionId);
