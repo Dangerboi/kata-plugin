@@ -3,7 +3,7 @@ import { readFile as readFile3 } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import path3 from "node:path";
 import { fileURLToPath } from "node:url";
-import { realpathSync as realpathSync2 } from "node:fs";
+import { existsSync, realpathSync as realpathSync2 } from "node:fs";
 
 // core/limits.ts
 var OMP_HANDLER_BUDGET_MS = 30000;
@@ -13704,9 +13704,9 @@ function guardCall(event) {
 }
 var str2 = (value) => typeof value === "string" ? value : undefined;
 var DRAIN_MS = 30000;
-var DRAIN_LOCK_MS = 1e4;
 var DRAIN_HOLD_MS = 1e4;
 var DRAIN_PAUSE_MS = 500;
+var DRAIN_YIELD_MS = 75;
 var SPAWN_TTL = 3000;
 var store = () => fileStore(dataRoot("kata-antigravity"));
 var childRootName = (id) => `child-${createHash("sha256").update(id).digest("hex")}.root`;
@@ -13742,6 +13742,7 @@ async function withCore(event, deadline, claim, fn) {
   await awaitSpawn(event, id, claim);
   const rootId = rootOf(event), child = id !== rootId ? id : undefined;
   return store().locked(rootId, claim.lockWaitMs ?? LOCK_WAIT_MS, async (lock) => {
+    claim.locked = true;
     const state = decided(await load(rootId), event, child);
     let released = false;
     const file = fileCore({
@@ -13950,7 +13951,7 @@ var dispatch = (event, deadline, claim) => {
 };
 async function drain(rootId, cwd, { now = Date.now } = {}) {
   const deadline = now() + DRAIN_MS;
-  const turn = await store().acquire(`drain-${rootId}`, DRAIN_MS).catch(() => {
+  const turn = await store().acquire(`drain-${rootId}`, Math.max(0, deadline - now())).catch(() => {
     return;
   });
   if (!turn)
@@ -13966,14 +13967,22 @@ async function drainAttempts(rootId, cwd, now, deadline) {
     await new Promise((resolve) => setTimeout(resolve, DRAIN_PAUSE_MS));
     if (deadline - now() < 4000)
       return;
+    const lock = store().lockOf(rootId);
+    if (existsSync(lock))
+      continue;
+    await new Promise((resolve) => setTimeout(resolve, DRAIN_YIELD_MS));
+    if (existsSync(lock))
+      continue;
     const began = now(), until = Math.min(deadline, began + DRAIN_HOLD_MS);
     const bind = { wait: null };
-    const claim = { now, lockWaitMs: DRAIN_LOCK_MS, startWait: (root) => bind.wait = root.delegates.cleanupPending() ? Math.max(0, until - claim.now() - 2000) : null };
+    const claim = { now, lockWaitMs: 0, startWait: (root) => bind.wait = root.delegates.cleanupPending() ? Math.max(0, until - claim.now() - 2000) : null };
     await withCore({ hookEventName: "Drain", conversationId: rootId, rootConversationId: rootId, cwd }, until, claim, async () => {
       return;
     }).catch(() => {
       return;
     });
+    if (!claim.locked)
+      continue;
     if (bind.wait === null || now() - began < bind.wait)
       return;
   }
