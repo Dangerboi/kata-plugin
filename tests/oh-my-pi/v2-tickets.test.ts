@@ -1032,15 +1032,18 @@ test("a start for a finished record of an earlier session is the live lead's to 
 }, 30_000);
 
 // The async-job rows the host's snapshot lists, and the task call's tool result that tells the adapter which job id a session's call started.
+let clock = 0;
+const nextStart = () => (clock = Math.max(Date.now(), clock + 1));
 const jobBoard = () => ({ running: [] as any[], recent: [] as any[] });
 // omp: a job id is the agent id, with `-N` when an earlier job is still registered under it; every progress id is the agent's name.
 const launched = async (app: ReturnType<typeof host>, rows: ReturnType<typeof jobBoard>, call: string, jobId: string, agentId: string) => {
-  rows.running.push({ id: jobId, agentId, type: "task", status: "running" });
+  rows.running.push({ id: jobId, agentId, type: "task", status: "running", startTime: nextStart() });
   await app.event("tool_result", { toolName: "task", toolCallId: call, isError: false, input: {}, content: [], details: { async: { state: "running", jobId, type: "task" }, progress: [{ id: "Parser" }] } });
 };
 const settleJob = (rows: ReturnType<typeof jobBoard>, jobId: string, agentId: string, status = "completed") => {
+  const startTime = rows.running.find(row => row.id === jobId)?.startTime;
   rows.running = rows.running.filter(row => row.id !== jobId);
-  rows.recent.push({ id: jobId, agentId, type: "task", status, endTime: Date.now() });
+  rows.recent.push({ id: jobId, agentId, type: "task", status, startTime, endTime: Date.now() });
 };
 
 test("a completed job of the live session does not end another session's still-running record that shares its id", async () => {
@@ -1199,19 +1202,20 @@ test("a job id omp reuses for a later job exits an idle teammate record again, o
   expect(exits.length).toBe(2);
 }, 30_000);
 
-test("the job ids kept per lead session are bounded: the oldest are dropped and fall back to the unknown-row rule", () => {
-  const ids = Array.from({ length: bus.MAX_JOB_IDS + 10 }, (_, n) => `bound-${n}`);
-  for (const id of ids) bus.noteJobs("bound-lead", new Set([id]));
-  expect(bus.jobOwners({ id: ids[0] })).toBeUndefined();
-  expect(bus.jobOwners({ id: ids[9] })).toBeUndefined();
-  expect(bus.jobOwners({ id: ids[10] })).toEqual(new Set(["bound-lead"]));
-  expect(bus.jobOwners({ id: ids.at(-1) })).toEqual(new Set(["bound-lead"]));
-}, 30_000);
+test("the job identities kept per lead session are bounded: the oldest are dropped and fall back to the unknown-row rule", () => {
+  const rows = Array.from({ length: bus.MAX_JOB_IDS + 10 }, (_, n) => ({ id: `bound-${n}`, startTime: n }));
+  for (const row of rows) bus.noteJobs("bound-lead", new Set([bus.jobKey(row)]));
+  expect(bus.jobOwners(rows[0]!)).toBeUndefined();
+  expect(bus.jobOwners(rows[9]!)).toBeUndefined();
+  expect(bus.jobOwners(rows[10]!)).toEqual(new Set(["bound-lead"]));
+  expect(bus.jobOwners(rows.at(-1)!)).toEqual(new Set(["bound-lead"]));
+});
 
-test("a progress id that is only an agent name does not make a lead the owner of another's job row", () => {
-  bus.noteJobs("name-lead", new Set(["Named-2"]));
-  expect(bus.jobOwners({ id: "Named", agentId: "Named" })).toBeUndefined();
-  expect(bus.jobOwners({ id: "Named-2", agentId: "Named" })).toEqual(new Set(["name-lead"]));
+test("a row belongs to a session only when its id and start time both match the recorded job", () => {
+  bus.noteJobs("name-lead", new Set([bus.jobKey({ id: "Named-2", startTime: 5 })]));
+  expect(bus.jobOwners({ id: "Named", agentId: "Named", startTime: 5 })).toBeUndefined();
+  expect(bus.jobOwners({ id: "Named-2", agentId: "Named", startTime: 6 })).toBeUndefined();
+  expect(bus.jobOwners({ id: "Named-2", agentId: "Named", startTime: 5 })).toEqual(new Set(["name-lead"]));
 });
 
 test("a record omp aborted at the lead's session switch takes no part in matching a later delegate with the same id", async () => {
@@ -1456,16 +1460,60 @@ test("a job id omp reuses for another session's job is that session's alone: the
   expect(describeRecord(one.record).ended).toBe(false);
 }, 30_000);
 
+test("a mixed call's returned id that omp never registered is not recorded and does not take another session's row", async () => {
+  const rows = jobBoard();
+  const app = host({ snapshot: () => rows });
+  await app.event("session_start");
+  await app.init(["Implement gizmo"]);
+  const one = await spawnAs(app, "Parser-nr", "never-a");
+  await launched(app, rows, "never-a", "Parser-nr", "Parser-nr");
+  bus.exited("Parser-nr", describeRecord(one.record).sessionId);
+  await app.switchSession(`${app.sid}-never`);
+  await app.init(["Implement another gizmo"]);
+  const two = await spawnAs(app, "Parser-nr", "never-b");
+  // Every async spawn of B's call failed to register; the result still names the agent id, which A's running job holds.
+  await app.event("tool_result", { toolName: "task", toolCallId: "never-b", isError: true, input: {}, content: [], details: { async: { state: "running", jobId: "Parser-nr", type: "task" }, progress: [{ id: "Parser-nr" }] } });
+  // A's record is revived with its job still running; the job settles.
+  bus.started("Parser-nr", describeRecord(one.record).sessionId);
+  settleJob(rows, "Parser-nr", "Parser-nr");
+  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  await eventually(async () => records.inLifecycle("Parser-nr").filter(r => r !== two.record).length, 0);
+  expect(records.inLifecycle("Parser-nr")).toEqual([two.record]);
+}, 30_000);
+
+test("a wake job that reuses an evicted id is unknown and ends the live session's revived record, whichever session held the id before", async () => {
+  const rows = jobBoard();
+  const app = host({ snapshot: () => rows });
+  await app.event("session_start");
+  await app.init(["Implement gizmo"]);
+  const one = await spawnAs(app, "Parser-wr", "wake-reuse-a");
+  await launched(app, rows, "wake-reuse-a", "Parser-wr", "Parser-wr");
+  // A's job settles and is evicted by the switch.
+  rows.running = [];
+  bus.exited("Parser-wr", describeRecord(one.record).sessionId);
+  await app.switchSession(`${app.sid}-wake-reuse`);
+  await app.init(["Implement another gizmo"]);
+  const two = await spawnAs(app, "Parser-wr", "wake-reuse-b");
+  await app.emit("task:subagent:lifecycle", { id: "Parser-wr", status: "completed", sessionFile: two.sessionFile });
+  await eventually(async () => describeRecord(two.record).ended, true);
+  // B's record is revived by a wake, which registers a job under the freed id; no task call of any session returned it.
+  bus.started("Parser-wr", describeRecord(two.record).sessionId);
+  expect(records.inLifecycle("Parser-wr", describeRecord(two.record).sessionId)[0]).toBe(two.record);
+  rows.recent.push({ id: "Parser-wr", agentId: "Parser-wr", type: "task", status: "completed", startTime: nextStart(), endTime: Date.now() + 60_000 });
+  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  await eventually(async () => records.inLifecycle("Parser-wr").length, 0);
+}, 30_000);
+
 test("a mixed task call, one spawn failed inline, records the job ids of the jobs it started", async () => {
   const rows = jobBoard();
   const app = host({ snapshot: () => rows });
   await app.event("session_start");
   await app.init(["Implement gizmo"]);
   const one = await spawnAs(app, "Parser-mixed", "mixed-a");
-  rows.running.push({ id: "Parser-mixed", agentId: "Parser-mixed", type: "task", status: "running" });
+  rows.running.push({ id: "Parser-mixed", agentId: "Parser-mixed", type: "task", status: "running", startTime: nextStart() });
   // A mixed call: one spawn failed inline (isError) beside the async job it started.
   await app.event("tool_result", { toolName: "task", toolCallId: "mixed-a", isError: true, input: {}, content: [], details: { async: { state: "running", jobId: "Parser-mixed", type: "task" }, progress: [{ id: "Parser-mixed" }] } });
-  expect([...bus.jobOwners({ id: "Parser-mixed" })!]).toHaveLength(1);
+  expect([...bus.jobOwners(rows.running[0])!]).toHaveLength(1);
   await app.switchSession(`${app.sid}-mixed`);
   settleJob(rows, "Parser-mixed", "Parser-mixed");
   await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
@@ -1478,9 +1526,10 @@ test("a task call that started several jobs records every id of jobIds", async (
   await app.event("session_start");
   await app.init(["Implement gizmo"]);
   await spawnAs(app, "Parser-multi", "multi-a");
+  for (const id of ["Parser-multi", "Parser-multi-2", "Reviewer-multi"]) rows.running.push({ id, agentId: id, type: "task", status: "running", startTime: nextStart() });
   await app.event("tool_result", { toolName: "task", toolCallId: "multi-a", isError: false, input: {}, content: [], details: { async: { state: "running", jobId: "Parser-multi", jobIds: ["Parser-multi", "Parser-multi-2", "Reviewer-multi"], type: "task" }, progress: [{ id: "Parser-multi" }, { id: "Reviewer-multi" }] } });
-  for (const id of ["Parser-multi", "Parser-multi-2", "Reviewer-multi"]) expect(bus.jobOwners({ id })?.size).toBe(1);
-  expect(bus.jobOwners({ id: "Parser-multi-3" })).toBeUndefined();
+  for (const row of rows.running) expect(bus.jobOwners(row)?.size).toBe(1);
+  expect(bus.jobOwners({ id: "Parser-multi-3", startTime: nextStart() })).toBeUndefined();
 }, 30_000);
 
 test("two settled rows naming one old session's record end it once; the second row does not queue an exit", async () => {

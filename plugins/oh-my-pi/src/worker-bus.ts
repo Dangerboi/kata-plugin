@@ -17,33 +17,33 @@ const leads = new Map<string, DelegateEvents>();
 /** The async-job fields `ends` and `jobOwners` read. */
 export type EndingJob = { id?: unknown; agentId?: unknown; startTime?: unknown; endTime?: unknown; status?: unknown };
 
-// Per lead session, the job ids its own task calls returned (`details.async.jobId` and `jobIds`), oldest first. Only job ids: a progress id is an agent name, and omp gives a second job of one agent a suffixed job id
-// while the earlier is registered, so another session's agent of the same name has a different job id and the same progress id.
+// Per lead session, the identities of the jobs its own task calls returned (`details.async.jobId` and `jobIds`), oldest first. A job is its id plus its start time: omp hands an id out again once no registered job holds it,
+// so the id alone does not say whose row it is. Only job ids, never progress ids (agent names). Each identity is read from omp's job snapshot when the call's result arrives, so an id the call returned but omp never registered is not kept.
 // Kept here, beside the records, because every instance on the thread (the lead's and its subagents') reads it when it syncs the job rows, and a row has no session of its own.
 const startedJobs = new Map<string, Set<string>>();
+/** A job's identity: its id and start time. */
+export const jobKey = (job: EndingJob) => `${String(job.id)}@${String(job.startTime)}`;
 /**
- * At most this many job ids are kept per lead session, the oldest dropped first. omp lists only running jobs and the five newest settled ones, so the snapshot cannot say which settled rows still exist;
+ * At most this many job identities are kept per lead session, the oldest dropped first. omp lists only running jobs and the five newest settled ones, so the snapshot cannot say which settled rows still exist;
  * a plain bound stands in. 256 is far more task jobs than one session has in flight or has settled rows still to judge (a hidden settled row is judged when it is listed, and is listed only while among the newest);
- * a dropped id is an unknown row again and keeps the allowance of one nobody started.
+ * a dropped job is an unknown row again and keeps the allowance of one nobody started.
  */
 export const MAX_JOB_IDS = 256;
-export function noteJobs(lead: string | undefined, ids: ReadonlySet<string>) {
-	if (lead === undefined || !ids.size) return;
+export function noteJobs(lead: string | undefined, keys: ReadonlySet<string>) {
+	if (lead === undefined || !keys.size) return;
 	const held = startedJobs.get(lead) ?? new Set<string>();
-	// omp hands an id to a new job only once the earlier job holding it is evicted, so the earlier row can never be listed again: the id is this session's alone from here.
-	for (const [other, theirs] of startedJobs) if (other !== lead) for (const id of ids) theirs.delete(id);
-	for (const id of ids) { held.delete(id); held.add(id); }
-	for (const id of held) { if (held.size <= MAX_JOB_IDS) break; held.delete(id); }
+	for (const key of keys) { held.delete(key); held.add(key); }
+	for (const key of held) { if (held.size <= MAX_JOB_IDS) break; held.delete(key); }
 	startedJobs.set(lead, held);
 }
 /**
- * The lead sessions whose own task calls returned this row's job id, or `undefined` when none did (a job from before the plugin loaded or a process restart, one of a kind the adapter never saw, or an id dropped by the bound): the row is then judged by `ends` alone.
- * The row's own id only, never its agent id: another session's agent of the same name is a different job. An id omp reuses for a later job belongs to the session that recorded it last (`noteJobs`).
+ * The lead sessions whose own task calls returned this row's job (same id and start time), or `undefined` when none did (a job from before the plugin loaded or a process restart, one of a kind the adapter never saw such as a wake, an agent run or a workpool job that reuses an id, or a job dropped by the bound): the row is then judged by `ends` alone.
+ * The row's own id only, never its agent id: another session's agent of the same name is a different job.
  */
 export function jobOwners(job: EndingJob): Set<string> | undefined {
 	if (typeof job.id !== "string") return undefined;
-	const found = new Set<string>();
-	for (const [lead, ids] of startedJobs) if (ids.has(job.id)) found.add(lead);
+	const key = jobKey(job), found = new Set<string>();
+	for (const [lead, keys] of startedJobs) if (keys.has(key)) found.add(lead);
 	return found.size ? found : undefined;
 }
 // Per record (its session key), the job rows (job id and start time: omp reuses an id for a later job) that already took an exit from it through the fallback lookup, so a row that stays listed exits a record at most once. Cleared with the record.
