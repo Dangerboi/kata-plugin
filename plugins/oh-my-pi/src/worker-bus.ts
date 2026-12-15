@@ -14,9 +14,9 @@ export const onWorker = !isMainThread;
 
 const recordsBySession = new Map<string, StoredDelegate>();
 const leads = new Map<string, DelegateEvents>();
-// Per delegate id, the session keys of the records between a lifecycle `started` and the lifecycle exit.
-const inLifecycleKeys = new Map<string, Set<string>>();
-export function started(id: string, key: string) { const keys = inLifecycleKeys.get(id) ?? new Set<string>(); keys.add(key); inLifecycleKeys.set(id, keys); }
+// Per delegate id, the session keys of the records between a lifecycle `started` and the lifecycle exit, each with the time of its latest start.
+const inLifecycleKeys = new Map<string, Map<string, number>>();
+export function started(id: string, key: string) { const keys = inLifecycleKeys.get(id) ?? new Map<string, number>(); keys.set(key, Date.now()); inLifecycleKeys.set(id, keys); }
 export function exited(id: string, key: string) {
 	const keys = inLifecycleKeys.get(id);
 	if (!keys) return;
@@ -48,10 +48,12 @@ export const records = {
 	inLifecycle(id: string, key?: string): StoredDelegate[] {
 		const named = key ? recordsBySession.get(key) : undefined;
 		if (named && describe(named).id === id) return [named];
-		return [...(inLifecycleKeys.get(id) ?? [])].flatMap(held => { const record = recordsBySession.get(held); return record ? [record] : []; });
+		return [...(inLifecycleKeys.get(id)?.keys() ?? [])].flatMap(held => { const record = recordsBySession.get(held); return record ? [record] : []; });
 	},
+	/** When the record under `key` last had a lifecycle start, while it is between that start and its exit. */
+	startedAt: (id: string, key: string) => inLifecycleKeys.get(id)?.get(key),
 	/** Every record of every lead session between a lifecycle `started` and its exit. */
-	allInLifecycle: () => [...inLifecycleKeys.values()].flatMap(keys => [...keys].flatMap(held => { const record = recordsBySession.get(held); return record ? [record] : []; })),
+	allInLifecycle: () => [...inLifecycleKeys.values()].flatMap(keys => [...keys.keys()].flatMap(held => { const record = recordsBySession.get(held); return record ? [record] : []; })),
 	put(record: StoredDelegate) {
 		const { sessionId } = describe(record);
 		recordsBySession.set(sessionId, record);

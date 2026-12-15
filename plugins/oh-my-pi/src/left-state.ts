@@ -31,7 +31,7 @@ const bases = new Map<string, string | null>();
 // The id of the latest core entry written for each session: omp aborts a leaving session's subagents after `session_before_switch`, and what they settle still writes
 // core entries into its file until the lead is on the other session, so the point is only known then.
 const lastCore = new Map<string, string | null>();
-// The sessions the lead is leaving, from `session_before_switch` until `switched` (a switch that left the session live, cancelled or a resume of itself, drops it there); one slot would let a second switch drop the first's.
+// The sessions the lead is leaving, from `session_before_switch` until `switched` (a switch that left the session live, a resume of the session itself, drops it there); one slot would let a second switch drop the first's.
 const leaving = new Set<string>();
 // The sessions whose file exists (written, or merged at a resume): the next core entry of the session removes it.
 const held = new Set<string>();

@@ -126,6 +126,8 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			const named = records.filter(record => record.id === job.id || record.id === job.agentId);
 			if (named.length > 1) { debug(`async job end for ${job.id} dropped: ${named.length} records between lifecycle start and exit`); continue; }
 			const [record] = named;
+			// A job that ended before the record's latest lifecycle start belongs to an earlier run of it, not the revival.
+			if (record && typeof job.endTime === "number" && job.endTime < (bus.records.startedAt(record.id, describe(record).sessionId) ?? 0)) continue;
 			if (record) {
 				if (running.some(r => r.id === job.id || r.agentId === record.id)) continue;
 				bus.exited(record.id, describe(record).sessionId);
@@ -320,10 +322,13 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			});
 		} else if (OUTCOME[event.status]) {
 			noteArchive(lead, event.id, event.sessionFile);
-			const [only, ...rest] = bus.records.inLifecycle(event.id);
-			bus.exited(event.id, event.sessionFile ? sessionKey(event.sessionFile, ctx.cwd) : only && !rest.length ? describe(only).sessionId : `${lead.id}:${event.id}`);
+			// Without a session file the record is the one in the lifecycle set with the id; with several the event cannot say whose it is, so none is exited.
+			const named = event.sessionFile ? [] : bus.records.inLifecycle(event.id);
+			if (named.length > 1) { debug(`lifecycle exit for ${event.id} without a session file dropped: ${named.length} records between lifecycle start and exit`); return undefined; }
+			const [only] = named;
+			bus.exited(event.id, event.sessionFile ? sessionKey(event.sessionFile, ctx.cwd) : only ? describe(only).sessionId : `${lead.id}:${event.id}`);
 			// The record the lifecycle event names, found by its session file: after the lead's /new it is not in the live session's store.
-			const held = event.sessionFile ? bus.records.at(sessionKey(event.sessionFile, ctx.cwd)) : undefined;
+			const held = event.sessionFile ? bus.records.at(sessionKey(event.sessionFile, ctx.cwd)) : only;
 			return lead.delegates.apply({ type: "exited", id: event.id, outcome: OUTCOME[event.status]!, ...(held && describe(held).id === event.id ? { record: held } : {}) });
 		}
 		return undefined;

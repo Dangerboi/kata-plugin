@@ -300,6 +300,16 @@ test("a record that ends with nothing to resume while the lead is away is in the
   await until(() => existsSync(fileOf(first)), false);
 }, 60_000);
 
+test("a record restored on resume in a new process, which saw no lifecycle start, takes the live lead's report by id", async () => {
+  const { app, first } = await leftBehind("restored-report");
+  await app.event("session_shutdown");
+  const resumed = await resumeAnew(app, first);
+  const record = busRecords.of(first).get("Parser")!;
+  expect(record).toBeDefined();
+  await resumed.emit("task:subagent:event", { id: "Parser", event: { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "Restored report." }] } } });
+  await eventually(async () => (record as any).report, "Restored report.");
+}, 60_000);
+
 test("two sessions left before either switch has finished each keep their point", async () => {
   left.reset();
   try {
@@ -315,7 +325,7 @@ test("two sessions left before either switch has finished each keep their point"
   } finally { left.reset(); }
 }, 60_000);
 
-test("a session that is still live after its switch (cancelled, or a resume of itself) is not copied at each core entry, and is left again by the next switch", () => {
+test("a session that is still live after its switch (a resume of the session itself) is not copied at each core entry, and is left again by the next switch", () => {
   left.reset();
   try {
     let live = "A";
