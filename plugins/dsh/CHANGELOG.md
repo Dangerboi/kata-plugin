@@ -4,6 +4,8 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-15
+
 ### Added
 
 #### Development
@@ -192,7 +194,8 @@ First release, contributed by @salmonumbrella ([#205](https://github.com/Dangerb
 
 - The plugin is typechecked against the `@deepseek-ai` packages at exactly dsh 0.2.3-alpha.4, the dsh it was tested on; its built `lib/kata.js` imports none of them.
 
-[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/dsh-v0.4.0...HEAD
+[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/dsh-v0.5.0...HEAD
+[0.5.0]: https://github.com/Dangerboi/kata-plugin/compare/dsh-v0.4.0...dsh-v0.5.0
 [0.4.0]: https://github.com/Dangerboi/kata-plugin/compare/dsh-v0.3.0...dsh-v0.4.0
 [0.3.0]: https://github.com/Dangerboi/kata-plugin/compare/dsh-v0.2.0...dsh-v0.3.0
 [0.2.0]: https://github.com/Dangerboi/kata-plugin/compare/dsh-v0.1.0...dsh-v0.2.0

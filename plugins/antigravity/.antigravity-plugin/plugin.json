@@ -1,6 +1,6 @@
 {
   "name": "kata-antigravity",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Kata tracking for Antigravity CLI task artifacts and subagents",
   "author": { "name": "Dangerboi" },
   "logo": "assets/logo.svg",
