@@ -6,7 +6,7 @@
 
 #### Delegates
 
-- A subagent that names no plan item now has its final report posted on the plan parent by its own Stop, when the lead's session binds within the Stop's wait; if that bind fails or runs out of the wait, the report waits for the lead's next event, as before.
+- A subagent that names no plan item now has its final report posted on the plan parent by its own Stop, when the lead's session binds within the Stop's wait; if that bind fails or runs out of the wait, a detached process of at most 30 seconds takes the conversation's lock, binds the lead and posts the report, so it no longer waits for a lead event that may never come (agy sends none at the end of a conversation). A lead event that arrives meanwhile waits for the lock, and the report is posted once. With Kata down throughout, the report waits for the lead's next event, as before.
 
 ## [0.5.0] - 2026-12-15
 

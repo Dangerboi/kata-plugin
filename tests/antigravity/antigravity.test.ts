@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as fsp from "node:fs/promises";
 import path from "node:path";
-import { handle, type HookEvent } from "../../plugins/antigravity/src/hook";
+import { drain, handle, type HookEvent } from "../../plugins/antigravity/src/hook";
 import { EVIDENCE, MESSAGE, realKata, until } from "../support/kata-fixture";
 import { kataWrapper } from "../support/kata-wrapper";
 import { internalFailure } from "../support/kata-errors";
@@ -37,8 +37,8 @@ function conversation(root?: string, omitRoot = false) {
   writeFileSync(transcriptPath, JSON.stringify({ source: "MODEL", type: "PLANNER_RESPONSE", content: "Finished." }) + "\n");
   const base = { artifactDirectoryPath: brain, conversationId: id, cwd, ...(omitRoot ? {} : { rootConversationId: root ?? id }), workspacePaths: [cwd], modelName: "gemini-4-hydrogen-high", transcriptPath };
   // The hook's budget for this conversation's events (undefined: the hook's own), and what runs when one of its events finds the lead's spawn still unbound.
-  const limit: { budgetMs?: number; spawnPending?: () => void } = {};
-  const event = (hookEventName: string, extra: HookEvent = {}) => handle({ ...base, hookEventName, ...extra }, { budgetMs: limit.budgetMs, now: clock, spawnPending: limit.spawnPending });
+  const limit: { budgetMs?: number; spawnPending?: () => void; spawnDrain?: (root: string, cwd: string) => void } = {};
+  const event = (hookEventName: string, extra: HookEvent = {}) => handle({ ...base, hookEventName, ...extra }, { budgetMs: limit.budgetMs, now: clock, spawnPending: limit.spawnPending, spawnDrain: limit.spawnDrain ?? (() => undefined) });
   const tool = (name: string, args: HookEvent, id = `call_${++sequence}`) => ({
     pre: () => event("PreToolUse", { stepIdx: 2, toolCall: { args, id, name } }),
     post: (result: string, error = "") => event("PostToolUse", { error, result, stepIdx: 2, toolCall: { args, id, name } }),
@@ -802,4 +802,55 @@ test("a tracked child's Stop does not bind the lead's session; an untracked chil
   await withKata(watch.path, () => untracked.event("Stop", stop()));
   const otherParent = (await parentOf(other.id))!;
   expect(watch.kataCalls().filter(call => call.startsWith(`show ${otherParent}`)).length).toBeGreaterThan(0);
+});
+
+/** An untracked child whose Stop finds the lead's bind refused: its exit is saved, its report waits, and `drains` lists the detached drains it asked for. */
+async function stoppedDown(text = "alpha printed") {
+  const { lead, child } = await reported(text);
+  const drains: [string, string][] = [];
+  child.limit.spawnDrain = (root, dir) => { drains.push([root, dir]); };
+  const down = wrapKata("stop-down");
+  down.refuse("show *", internalFailure("show failed"));
+  await withKata(down.path, () => child.event("Stop", stop()));
+  const parent = (await parentOf(lead.id))!;
+  expect((await commentsOf(parent)).join("\n")).not.toContain(text);
+  return { lead, child, drains, parent };
+}
+const occurrences = (text: string, part: string) => text.split(part).length - 1;
+
+test("a child's Stop that could not bind the lead hands the report to a detached drain, which posts it", async () => {
+  const { lead, drains, parent } = await stoppedDown();
+  expect(drains).toEqual([[lead.id, cwd]]);
+  await drain(lead.id, cwd);
+  expect(occurrences((await commentsOf(parent)).join("\n"), "alpha printed")).toBe(1);
+  expect(existsSync(lockOf(lead))).toBe(false);
+});
+
+test("a detached drain and the lead's own event together post the report once", async () => {
+  const { lead, parent } = await stoppedDown();
+  await Promise.all([drain(lead.id, cwd), firstTurn(lead)]);
+  await drain(lead.id, cwd);
+  expect(occurrences((await commentsOf(parent)).join("\n"), "alpha printed")).toBe(1);
+});
+
+test("a detached drain that finds Kata down leaves the report saved for the lead's next event", async () => {
+  const { lead, parent } = await stoppedDown();
+  const down = wrapKata("drain-down");
+  down.refuse("show *", internalFailure("show failed"));
+  await withKata(down.path, () => drain(lead.id, cwd));
+  expect((await commentsOf(parent)).join("\n")).not.toContain("alpha printed");
+  expect(existsSync(lockOf(lead))).toBe(false);
+  await firstTurn(lead);
+  expect(occurrences((await commentsOf(parent)).join("\n"), "alpha printed")).toBe(1);
+});
+
+test("a child's Stop whose report posted, or a drain with nothing owed, starts no bind", async () => {
+  const { lead, child } = await reported("alpha printed");
+  const drains: string[] = [];
+  child.limit.spawnDrain = root => { drains.push(root); };
+  await child.event("Stop", stop());
+  expect(drains).toEqual([]);
+  const watch = wrapKata("drain-idle");
+  await withKata(watch.path, () => drain(lead.id, cwd));
+  expect(watch.kataCalls()).toEqual([]);
 });

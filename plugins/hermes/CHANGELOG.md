@@ -7,6 +7,7 @@
 #### Delegates
 
 - A subagent that names no plan item and stops after the sidecar restarted now has its final report posted on the plan parent by its own stop, when the lead's session binds within the stop's wait; if that bind fails or runs out of the wait, the report waits for the lead's next event, as before. Children that stop one after another bind the lead once.
+- An untracked subagent's report waiting for the lead's plan parent is now posted when the lead's session ends (the end binds the lead, bounded, before it settles), and a subagent that stops after its lead's session ended has its exit recorded and its report posted the same way; the session stays ended. Before, such a report waited for a lead event that might never come.
 
 ## [0.3.0] - 2026-12-15
 

@@ -926,3 +926,42 @@ test("untracked children stopping at once on a restarted sidecar bind the lead's
 	for (const i of [0, 1, 2]) expect(text).toContain(`report ${i} printed`);
 	await s.drain();
 });
+
+test("a lead's session end binds the lead and posts the report an untracked child left waiting", async () => {
+	const short = await issue("Hermes end parent");
+	// The lead's parent is its KATA_REF; the sidecar that sees its end has no such variable.
+	process.env.KATA_REF = `${PROJECT}#${short}`;
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	delete process.env.KATA_REF;
+	let session = "";
+	await l.delegate({ action: "list", goal: "Count the files." }, async () => { session = (await l.child(0)).session; });
+	await s.drain();
+	const flaky = loggingKata();
+	const after = sidecar({ options: { executable: flaky.path } }, s.dataDir);
+	flaky.refuse("show *", internalFailure("show failed"));
+	await after.send("subagent_stop", fixture("delegate-joined", "subagent_stop", 0, { parent_session_id: l.id, child_session_id: session, child_status: "completed", child_summary: "alpha printed" }));
+	flaky.refuse(undefined);
+	expect((await show(short)).comments.map((c: any) => c.body).join("\n")).not.toContain("alpha printed");
+	await after.send("on_session_finalize", fixture("write", "on_session_finalize", 0, { session_id: l.id }));
+	await after.drain();
+	const text = (await show(short)).comments.map((c: any) => c.body).join("\n");
+	expect(text.split("alpha printed").length - 1).toBe(1);
+}, 40_000);
+
+test("a child that stops after its lead's session ended has its exit recorded and its report posted; the root stays ended", async () => {
+	const short = await issue("Hermes late parent");
+	process.env.KATA_REF = `${PROJECT}#${short}`;
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	delete process.env.KATA_REF;
+	const parent = { short_id: short };
+	let session = "";
+	await l.delegate({ action: "list", goal: "Count the files." }, async () => { session = (await l.child(0)).session; });
+	await l.finalize();
+	await s.send("subagent_stop", fixture("delegate-joined", "subagent_stop", 0, { parent_session_id: l.id, child_session_id: session, child_status: "completed", child_summary: "alpha printed" }));
+	await s.drain();
+	expect((await show(parent.short_id)).comments.map((c: any) => c.body).join("\n")).toContain("alpha printed");
+	const saved = JSON.parse(readFileSync(path.join(s.dataDir, `${l.id}.json`), "utf8"));
+	expect(saved.ended).toBe(true);
+}, 40_000);
