@@ -44,7 +44,9 @@ export function ends(job: EndingJob, record: StoredDelegate, live: string | unde
 	// A record outside the lifecycle set (restored on resume, or exited with the exit's end missed) is of the run that exited: its job was registered before the exit stamp, so the stamps judge only a record between its start and exit.
 	const startedAt = inLifecycleKeys.get(id)?.get(sessionId), exitedAt = startedAt === undefined ? undefined : exitedKeys.get(id)?.get(sessionId);
 	// A follow-up that lost the race to an IRC wake has its `started` re-sent after the wake's exit, so its restored job was registered before that exit; a job already running at the start (registered by then, ending at or after it) is of the run that start opened.
-	const runningAtStart = startedAt !== undefined && typeof job.startTime === "number" && job.startTime <= startedAt && typeof job.endTime === "number" && job.endTime >= startedAt;
+	// A job registered before the record's first start is the first run's (omp registers a first run's job before its start), so only a later-registered one can be the follow-up's.
+	const firstAt = firstStartKeys.get(id)?.get(sessionId);
+	const runningAtStart = startedAt !== undefined && typeof job.startTime === "number" && job.startTime <= startedAt && typeof job.endTime === "number" && job.endTime >= startedAt && (firstAt === undefined || job.startTime > firstAt);
 	if (exitedAt !== undefined && typeof job.startTime === "number" && job.startTime < exitedAt && !runningAtStart) return false;
 	if (startedAt !== undefined && typeof job.endTime === "number" && job.endTime < startedAt) return false;
 	return true;
@@ -58,7 +60,12 @@ const liveSince = new Map<string, number>();
 const cancelSeen = new Map<string, number>();
 // Per delegate id, the session keys of the records between a lifecycle `started` and the lifecycle exit, each with the time of its latest start.
 const inLifecycleKeys = new Map<string, Map<string, number>>();
+// Per delegate id, the time each record first had a lifecycle start; kept across exits.
+const firstStartKeys = new Map<string, Map<string, number>>();
 export function started(id: string, key: string) {
+	const firsts = firstStartKeys.get(id) ?? new Map<string, number>();
+	if (!firsts.has(key)) firsts.set(key, Date.now());
+	firstStartKeys.set(id, firsts);
 	if (!inLifecycleKeys.has(id)) unplacedExits.delete(id);
 	const keys = inLifecycleKeys.get(id) ?? new Map<string, number>(); keys.set(key, Date.now()); inLifecycleKeys.set(id, keys);
 }
@@ -98,6 +105,9 @@ const dropRecord = (key: string, record: StoredDelegate) => {
 	const stamps = exitedKeys.get(record.id);
 	stamps?.delete(key);
 	if (!stamps?.size) exitedKeys.delete(record.id);
+	const firsts = firstStartKeys.get(record.id);
+	firsts?.delete(key);
+	if (!firsts?.size) firstStartKeys.delete(record.id);
 };
 // The refs and learned projects each lead session works, read by the ref guard of a delegate on a worker thread (see askRefs).
 const leadRefs = new Map<string, () => Known | undefined>();
@@ -146,7 +156,7 @@ export const records = {
 };
 
 /** Forgets every record and lead: a process that starts with none. */
-export function resetBus() { liveSession = undefined; recordsBySession.clear(); inLifecycleKeys.clear(); unplacedExits.clear(); exitedKeys.clear(); leads.clear(); leadRefs.clear(); shutDown.clear(); for (const reset of resets) reset(); }
+export function resetBus() { liveSession = undefined; recordsBySession.clear(); inLifecycleKeys.clear(); firstStartKeys.clear(); unplacedExits.clear(); exitedKeys.clear(); leads.clear(); leadRefs.clear(); shutDown.clear(); for (const reset of resets) reset(); }
 const resets = new Set<() => void>();
 /** Registers state kept beside the bus that a fresh process starts without. */
 export const onReset = (reset: () => void) => { resets.add(reset); };

@@ -1242,11 +1242,16 @@ test("an async job end that predates a record's latest lifecycle start does not 
   const app = host({ snapshot: () => ({ running: [], recent }) });
   await app.event("session_start");
   await app.init(["Implement gizmo"]);
+  const beforeSpawn = Date.now();
   const { sessionFile, record } = await spawnAs(app, "Parser-revived", "revived-job");
   await app.emit("task:subagent:lifecycle", { id: "Parser-revived", status: "completed", sessionFile });
   await app.emit("task:subagent:lifecycle", { id: "Parser-revived", status: "started", sessionFile, index: 0 });
   const job = { id: "Parser-revived", agentId: "Parser-revived", type: "task", status: "completed" };
   recent = [{ ...job, startTime: Date.now() - 120_000, endTime: Date.now() - 60_000 }];
+  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  expect(records.inLifecycle("Parser-revived")).toEqual([record]);
+  // A stale run's end is set after the revival started, but its job was registered before the lifecycle exit, and before the record's first start.
+  recent = [{ ...job, startTime: beforeSpawn, endTime: Date.now() + 60_000 }];
   await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
   expect(records.inLifecycle("Parser-revived")).toEqual([record]);
   // The revival's own job registers after its start.
@@ -1261,12 +1266,14 @@ test("a follow-up that lost the race to an IRC wake is ended by its job when its
   await app.event("session_start");
   await app.init(["Implement gizmo"]);
   const { sessionFile, record } = await spawnAs(app, "Parser-wake-race", "wake-race-a");
+  await new Promise(resolve => setTimeout(resolve, 5));
+  const registeredAt = Date.now();
   // The wake settles the id, then omp re-sends the follow-up's start; the follow-up's job was registered before the wake's exit.
   await app.emit("task:subagent:lifecycle", { id: "Parser-wake-race", status: "completed", sessionFile });
   await new Promise(resolve => setTimeout(resolve, 10));
   await app.emit("task:subagent:lifecycle", { id: "Parser-wake-race", status: "started", sessionFile, index: 0 });
   expect(records.inLifecycle("Parser-wake-race")).toEqual([record]);
-  recent = [{ id: "Parser-wake-race", agentId: "Parser-wake-race", type: "task", status: "completed", startTime: Date.now() - 1000, endTime: Date.now() + 60_000 }];
+  recent = [{ id: "Parser-wake-race", agentId: "Parser-wake-race", type: "task", status: "completed", startTime: registeredAt, endTime: Date.now() + 60_000 }];
   await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
   expect(records.inLifecycle("Parser-wake-race")).toEqual([]);
 }, 30_000);
@@ -1277,11 +1284,13 @@ test("the wake's own job, ended before the follow-up's re-sent start, does not e
   await app.event("session_start");
   await app.init(["Implement gizmo"]);
   const { sessionFile, record } = await spawnAs(app, "Parser-wake-own", "wake-own-a");
+  await new Promise(resolve => setTimeout(resolve, 5));
+  const registeredAt = Date.now();
   await app.emit("task:subagent:lifecycle", { id: "Parser-wake-own", status: "completed", sessionFile });
   const endTime = Date.now();
   await new Promise(resolve => setTimeout(resolve, 10));
   await app.emit("task:subagent:lifecycle", { id: "Parser-wake-own", status: "started", sessionFile, index: 0 });
-  recent = [{ id: "Parser-wake-own", agentId: "Parser-wake-own", type: "task", status: "completed", startTime: Date.now() - 1000, endTime }];
+  recent = [{ id: "Parser-wake-own", agentId: "Parser-wake-own", type: "task", status: "completed", startTime: registeredAt, endTime }];
   await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
   expect(records.inLifecycle("Parser-wake-own")).toEqual([record]);
 }, 30_000);
