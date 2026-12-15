@@ -1,5 +1,5 @@
 // Generated from core/delegates.ts; edit there.
-import { describe, FINAL, idles, isUntracked, kept, nameOf, refOf, resumable, type StoredDelegate, type DelegateOutcome, type DelegateRecord, type DelegateState, type Refused, type Restore, type SavedDelegate } from "./delegate-record";
+import { describe, FINAL, idles, isUntracked, kept, nameOf, refOf, resumable, savedForm, type StoredDelegate, type DelegateOutcome, type DelegateRecord, type DelegateState, type Refused, type Restore, type SavedDelegate } from "./delegate-record";
 import type { HeldCloses, HeldMark } from "./held-close";
 import { closedTaskStatus, delegateKeys, digest, hasLabel, heldBySession, META, NEEDS_REVIEW, reviewLabelArgs, sessionParentKeys, swept, tasksOf, teammateOf, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
 import { isReport, REPORT_HEADING, taskMarker, namesHandle, asksLeaveOpen, refusesLeaveOpen, ATTENTION_VALUES, handBackAttention, handBackNotice, isHandBackAttention, isHandBackNotice, exitNoteBody } from "./delegate-text";
@@ -54,8 +54,8 @@ export type DelegateEvent =
 	// A later one (a follow-up, a revival, a resumed child) goes on with the record there is: its issue when that is still open
 	// (a closed one is never reopened and only takes the run's report as a comment), or the plan parent its report went on.
 	| { type: "started"; id: string; sessionId: string; archiveId?: string; leadSessionId: string; leadTeammate: string; leadInbox?: string; teammate: string; text: string; context?: string;
-		name?: string; description?: string; parentAgentId?: string; isTeammate?: boolean; dir?: string; parent?: string; workspace?: string; parentLabel?: string; call?: string; index?: number; run?: string; runAgent?: number; workflowName?: string; itemPhase?: string; untracked?: boolean; refused?: Refused }
-	// Every event but `started` may carry the delegate's `record`, which a host that holds it passes so the event lands on that record
+		name?: string; description?: string; parentAgentId?: string; isTeammate?: boolean; dir?: string; parent?: string; workspace?: string; parentLabel?: string; call?: string; index?: number; run?: string; runAgent?: number; workflowName?: string; itemPhase?: string; untracked?: boolean; refused?: Refused; record?: StoredDelegate }
+	// Every event may carry the delegate's `record`, which a host that holds it passes so the event lands on that record
 	// whichever lead session is current; without it the record is the live lead session's, found by `id`. A held record is written
 	// through the host's `put` (see `recordStore`), so a host whose `put` keys by id passes only its live session's records.
 	// The id AgentsView lists the delegate's own session under became known, or changed.
@@ -1434,11 +1434,11 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	}
 
 	function apply(event: DelegateEvent | NextUse, job = NO_JOB): Promise<void> {
-		const held = event.type === "started" ? undefined : event.record as DelegateRecord | undefined;
+		const held = event.record as DelegateRecord | undefined;
 		const known = held ?? env.store.get(event.id);
 		const woken = known && waking.get(known);
 		if (woken) return woken.then(() => apply(event, job));
-		if (event.type === "started") return open(job, event);
+		if (event.type === "started") { const { record: _held, ...start } = event; return open(job, start, held); }
 		const r = note(job, event, known);
 		if (!r || event.type === "ranTool" || event.type === "reported") return Promise.resolve();
 		if (event.type === "archived") return env.serial(queued => writeArchive(queued, r), job).catch(env.debug);
@@ -1649,13 +1649,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		cleanupPending: () => unfinished().some(r => !!r.exited),
 		pendingIds: () => unfinished().filter(r => !!r.exited).map(r => r.id),
 		owes: () => unfinished().some(r => r.binding || r.reportedOn),
-		saved: () => env.store.records().flatMap(({ text: _text, ...r }): SavedDelegate[] => {
-			// An untracked line not told yet outlives a record with nothing to resume.
-			const owesLine = (!!r.unnamed && !r.unnamed.told) || (!!r.failure && !r.failure.told && !r.ranTool);
-			if (!FINAL.has(r.state)) return r.binding || r.reportedOn || owesLine ? [r] : [];
-			const { report: _report, restore: _restore, error: _error, ...ended } = r;
-			return resumable(r) || owesLine ? [ended] : [];
-		}),
+		saved: () => env.store.records().flatMap(savedForm),
 		restore(records, within, live) {
 			const back = (r: SavedDelegate): DelegateRecord => ({ ...r, text: "", exited: live?.has(r.id) ? r.exited : r.exited ?? "aborted", ...(!live?.has(r.id) && r.exited === undefined ? { lostExit: true as const } : {}) });
 			const lost = records.filter(r => !env.store.get(r.id));

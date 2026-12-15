@@ -5083,6 +5083,13 @@ function createSessionInbox(e) {
 var FINAL = new Set(["handed-back", "settled", "recorded"]);
 var isUntracked = (r) => r?.state === "untracked" || r?.state === "recorded";
 var resumable = (r) => !!(r.ref && r.binding || r.reportedOn || r.blockedOn);
+var savedForm = ({ text: _text, ...r }) => {
+  const owesLine = !!r.unnamed && !r.unnamed.told || !!r.failure && !r.failure.told && !r.ranTool;
+  if (!FINAL.has(r.state))
+    return r.binding || r.reportedOn || owesLine ? [r] : [];
+  const { report: _report, restore: _restore, error: _error, ...ended } = r;
+  return resumable(r) || owesLine ? [ended] : [];
+};
 var nameOf = (r) => r.name || r.id;
 var idles = (r) => !!r.isTeammate || !!r.waiting;
 var kept = (r) => !!r.isTeammate || !!r.idled;
@@ -6458,13 +6465,15 @@ ${newer}` : cut(r.held);
     }
   }
   function apply(event, job = NO_JOB) {
-    const held = event.type === "started" ? undefined : event.record;
+    const held = event.record;
     const known = held ?? env.store.get(event.id);
     const woken = known && waking.get(known);
     if (woken)
       return woken.then(() => apply(event, job));
-    if (event.type === "started")
-      return open(job, event);
+    if (event.type === "started") {
+      const { record: _held, ...start } = event;
+      return open(job, start, held);
+    }
     const r = note(job, event, known);
     if (!r || event.type === "ranTool" || event.type === "reported")
       return Promise.resolve();
@@ -6756,13 +6765,7 @@ ${newer}` : cut(r.held);
     cleanupPending: () => unfinished().some((r) => !!r.exited),
     pendingIds: () => unfinished().filter((r) => !!r.exited).map((r) => r.id),
     owes: () => unfinished().some((r) => r.binding || r.reportedOn),
-    saved: () => env.store.records().flatMap(({ text: _text, ...r }) => {
-      const owesLine = !!r.unnamed && !r.unnamed.told || !!r.failure && !r.failure.told && !r.ranTool;
-      if (!FINAL.has(r.state))
-        return r.binding || r.reportedOn || owesLine ? [r] : [];
-      const { report: _report, restore: _restore, error: _error, ...ended } = r;
-      return resumable(r) || owesLine ? [ended] : [];
-    }),
+    saved: () => env.store.records().flatMap(savedForm),
     restore(records, within, live) {
       const back = (r) => ({ ...r, text: "", exited: live?.has(r.id) ? r.exited : r.exited ?? "aborted", ...!live?.has(r.id) && r.exited === undefined ? { lostExit: true } : {} });
       const lost = records.filter((r) => !env.store.get(r.id));
@@ -7929,6 +7932,12 @@ function savedSnapshot(entries, namespace, session, accept = () => true) {
     if (entry?.type === "custom" && entry.customType === snapshotEntry(namespace) && data?.version === SNAPSHOT_VERSION && (session === undefined || data.sessionId === session) && accept(data))
       return data;
   }
+}
+function withLeftBehind(saved, left) {
+  if (!left)
+    return saved;
+  const replaced = new Set([...left.records.map((r) => r.id), ...left.done]);
+  return [...saved.filter((r) => !replaced.has(r.id)), ...left.records];
 }
 var parentEntry = (namespace) => entryName(namespace, "parent");
 function savedParent(branch, namespace, owner, from) {
@@ -10849,7 +10858,7 @@ ${task.content}` : task.ref || task.content;
     state.ownSessions = id && main(ctx) ? [...new Set([id, ...source ? [source] : [], ...saved.lineage])] : [];
     settlement.restore(snapshot && !source ? snapshot : undefined);
     if (isNew && !source && id && main(ctx)) {
-      const restored = savedDelegates(branch, namespace, id, snapshot);
+      const restored = withLeftBehind(savedDelegates(branch, namespace, id, snapshot), host.leftBehind?.(id, branch));
       delegates.restore(restored, job, live);
       if (restored.length)
         verdicts.arm();
