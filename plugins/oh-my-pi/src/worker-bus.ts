@@ -35,7 +35,7 @@ export function ends(job: EndingJob, record: StoredDelegate, live: string | unde
 	const { id, sessionId, leadSessionId } = describe(record);
 	if (typeof job.sessionId === "string" && job.sessionId !== leadSessionId) return false;
 	if (job.status === "cancelled") {
-		const key = `${job.id}@${job.startTime}`;
+		const key = `${String(job.id)}@${String(job.startTime)}`;
 		if (!cancelSeen.has(key)) cancelSeen.set(key, Date.now());
 		const cancelledAt = Math.min(cancelSeen.get(key)!, typeof job.endTime === "number" ? job.endTime : Infinity), liveAt = liveSince.get(leadSessionId ?? "");
 		if (leadSessionId === live && liveAt !== undefined && cancelledAt < liveAt) return false;
