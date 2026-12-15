@@ -121,29 +121,12 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		for (const [call, { jobs }] of taskCalls) {
 			if (jobs && !running.some(job => jobs.has(job.id) || jobs.has(job.agentId))) over(call);
 		}
-		// Record ids a several-records branch already ended in this pass: omp gives a second job of one agent a suffixed id, so the job id alone does not tell a row's records were handled.
-		const handled = new Set<string>();
 		for (const job of snapshot.recent ?? []) {
 			const outcome = job.type === "task" ? OUTCOME[job.status] : undefined;
 			if (!outcome) continue;
 			// A record of another lead session (the lead moved on with the delegate still running) is exited through its own lifecycle events: no job row ends it (see `bus.ends`), so only the live lead's records are matched.
-			// Only when exactly one record between its lifecycle start and exit has the id: with several, the job cannot say whose it is.
-			const matching = records.filter(record => describe(record).leadSessionId === live && (record.id === job.id || record.id === job.agentId)), named = matching.filter(record => !handled.has(record.id));
-			if (matching.length && !named.length) continue;
-			if (named.length > 1) {
-				// With several, one job cannot say whose it is; as many distinct ended jobs of the id as records leave none of them running, whichever job was whose.
-				const mine = (snapshot.recent ?? []).filter((j: any) => j.type === "task" && OUTCOME[j.status] && (j.id === job.id || j.agentId === job.agentId || j.id === job.agentId || j.agentId === job.id));
-				const ended = mine.filter((j: any) => named.every(record => bus.ends(j, record, live)));
-				if (ended.length < named.length || running.some(r => r.id === job.id || named.some(record => r.agentId === record.id))) { debug(`async job end for ${job.id} held: ${ended.length} ended jobs for ${named.length} records between lifecycle start and exit`); continue; }
-				for (const record of named) handled.add(record.id);
-				const outcomes = ended.map((j: any) => OUTCOME[j.status]!), shared = outcomes.every((o: DelegateOutcome) => o === outcomes[0]) ? outcomes[0]! : "ended";
-				for (const record of named) {
-					bus.exited(record.id, describe(record).sessionId);
-					void core.delegates.apply({ type: "exited", id: record.id, outcome: shared, record });
-				}
-				continue;
-			}
-			const [record] = named;
+			const matching = records.filter(record => describe(record).leadSessionId === live && (record.id === job.id || record.id === job.agentId));
+			const [record] = matching;
 			if (record) {
 				if (!bus.ends(job, record, live)) continue;
 				if (running.some(r => r.id === job.id || r.agentId === record.id)) continue;
