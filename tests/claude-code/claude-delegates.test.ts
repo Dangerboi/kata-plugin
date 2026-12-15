@@ -1861,6 +1861,9 @@ test("the lead's Stop names a subagent waiting on its background command once, a
 	const first = (await h.stop()).block ?? "";
 	expect(first).toContain("`parser`");
 	expect(first).toContain("SendMessage");
+	// Only the waiting subagent is named: the finished one (`Lexer`, `agent-hint-done`) is in no line of the hint.
+	expect(first.match(/Subagent `/g)).toHaveLength(1);
+	expect(first).not.toContain("Lexer");
 	expect(first).not.toContain("agent-hint-done");
 	// The same wait is told once: a second Stop, and a repeated turn end of the same wait, add nothing.
 	expect((await h.stop()).block ?? "").not.toContain("SendMessage");
@@ -1871,6 +1874,87 @@ test("the lead's Stop names a subagent waiting on its background command once, a
 	await h.agentCall("agent-hint-bg", "Bash", { command: "sleep 20", run_in_background: true }, backgroundStarted("bg2"));
 	await h.agentTurn("agent-hint-bg", "Started another.");
 	expect((await h.stop()).block ?? "").toContain("`parser`");
+});
+
+const waitOn = async (h: ClaudeHost, id: string, answer = backgroundStarted("bg1")) => {
+	await h.agentCall(id, "Bash", { command: "sleep 15", run_in_background: true }, answer);
+	await h.agentTurn(id, "Started sleep 15 in the background.");
+};
+const hintLines = (block: string | undefined) => (block ?? "").split("\n").filter(line => line.startsWith("Subagent `"));
+
+test("a subagent spawned with a description and no name is told to the lead by its agent id, not the description", async () => {
+	const h = await started();
+	await h.spawn({ prompt: "Implement lexer module", description: "Lexer" }, "agent-hint-unnamed");
+	await waitOn(h, "agent-hint-unnamed");
+	const block = (await h.stop()).block ?? "";
+	expect(block).toContain('SendMessage (to: "agent-hint-unnamed")');
+	expect(block).not.toContain("Lexer");
+});
+
+test("two subagents waiting on background commands are both named in one Stop", async () => {
+	const h = await started();
+	await h.spawn({ prompt: "Implement parser module", description: "Parser", name: "parser" }, "agent-hint-two-a");
+	await h.spawn({ prompt: "Implement lexer module", description: "Lexer" }, "agent-hint-two-b");
+	await waitOn(h, "agent-hint-two-a");
+	await waitOn(h, "agent-hint-two-b");
+	const lines = hintLines((await h.stop()).block);
+	expect(lines).toHaveLength(2);
+	expect(lines.join("\n")).toContain('(to: "parser")');
+	expect(lines.join("\n")).toContain('(to: "agent-hint-two-b")');
+});
+
+for (const [route, flag] of [["wakes the subagent when it ends", "backgroundWakesOwner"], ["ends with the subagent's final response", "backgroundEndsWithFinalResponse"]] as const) {
+	test(`a background command the engine ${route} gets no hint, and one the engine neither wakes nor ends still does`, async () => {
+		const h = await started();
+		await h.spawn({ prompt: "Implement parser module", description: "Parser", name: "parser" }, `agent-hint-${flag}`);
+		const marked = (e: any) => { const out = backgroundStarted("bg1")(e); return { ...out, result: { ...out.result, [flag]: true } }; };
+		await waitOn(h, `agent-hint-${flag}`, marked);
+		expect(hintLines((await h.stop()).block)).toHaveLength(0);
+		// A second command of the same run that nothing wakes is the wait the lead has to end.
+		await h.turnStart(`agent-hint-${flag}`);
+		await h.agentCall(`agent-hint-${flag}`, "Bash", { command: "sleep 15", run_in_background: true }, marked);
+		await waitOn(h, `agent-hint-${flag}`, backgroundStarted("bg2"));
+		expect(hintLines((await h.stop()).block)).toHaveLength(1);
+	});
+}
+
+test("the hint still blocks the Stop once when the lead has no reminder to carry", async () => {
+	const h = await started();
+	await h.spawn({ prompt: "Implement parser module", description: "Parser", name: "parser" }, "agent-hint-bare");
+	await waitOn(h, "agent-hint-bare");
+	// A subagent still running holds the reminder back, so the Stop carries the hint alone.
+	const quiet = { stop_hook_active: false, last_assistant_message: "Done for now.", background_tasks: [{ type: "subagent", status: "running" }] };
+	expect(((await h.fire("classic.Stop", quiet)).block ?? "").startsWith("Subagent `parser`")).toBe(true);
+	expect((await h.fire("classic.Stop", quiet)).block).toBeUndefined();
+});
+
+test("a Kata failure while the Stop builds its reminder does not hold the hint back, and the hint is told again until a Stop carries it", async () => {
+	let down = false;
+	const h = await started({ before: () => { if (down) throw new Error("Kata went away"); return undefined; } });
+	await h.spawn({ prompt: "Implement parser module", description: "Parser", name: "parser" }, "agent-hint-down");
+	await waitOn(h, "agent-hint-down");
+	down = true;
+	expect(hintLines((await h.stop()).block)).toHaveLength(1);
+	expect(hintLines((await h.stop()).block)).toHaveLength(0);
+});
+
+test("a wait of the session a /clear leaves is not told to the new session", async () => {
+	const h = await started();
+	await h.spawn({ prompt: "Implement parser module", description: "Parser", name: "parser" }, "agent-hint-old");
+	await waitOn(h, "agent-hint-old");
+	await h.end("clear");
+	h.state.session = crypto.randomUUID();
+	expect(hintLines((await h.stop()).block)).toHaveLength(0);
+});
+
+test("a nested subagent and a Workflow agent waiting on a background command are not named: the lead did not spawn them", async () => {
+	const h = await started();
+	await h.spawn({ prompt: "Implement parser module", description: "Parser", name: "parser" }, "agent-hint-parent");
+	await h.spawn({ prompt: "Implement lexer module", description: "Lexer", name: "lexer", parentAgentId: "agent-hint-parent" }, "agent-hint-nested");
+	await h.spawn({ tool_use_id: "toolu_hint_wf", workflow: { runId: "wf_hint", agentIndex: 1 }, prompt: "Implement parser module", description: "" }, "agent-hint-wf");
+	await waitOn(h, "agent-hint-nested");
+	await waitOn(h, "agent-hint-wf");
+	expect(hintLines((await h.stop()).block)).toHaveLength(0);
 });
 
 test("a subagent that stopped its background command before the lead's Stop is not named", async () => {

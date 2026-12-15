@@ -51,6 +51,7 @@ async function create($: EngineInterface): Promise<Runtime> {
 		deciding: new Map(),
 		backgrounded: new Map(),
 		messageHint: new Map(),
+		addressOf: new Map(),
 		failures: new Map(),
 		busy: false,
 		todoGone: createTodoGone($, debug, planWrites),
@@ -71,6 +72,9 @@ async function create($: EngineInterface): Promise<Runtime> {
 					const before = rt.bound;
 					rt.bound = ctx.held;
 					if (before) void before.writer.end(owed).catch(rt.debug);
+					// The waits of the session left are no waits of this one.
+					rt.backgrounded.clear();
+					rt.messageHint.clear();
 				},
 				// Before the core's first switch the records are those of the session the events belong to.
 				delegateStore: recordStore(
