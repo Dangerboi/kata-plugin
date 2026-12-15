@@ -148,9 +148,9 @@ test("a polite acquire waits out a fresh waiter marker of a live process", async
   try {
     plant(store, dir, process.pid, Date.now());
     const began = Date.now();
-    // Only the marker is in the way: the lock itself is free. The wait ends inside the marker's 250 ms.
-    await expect(store.acquire("s", 150, { polite: true })).rejects.toBeInstanceOf(LockTimeout);
-    expect(Date.now() - began).toBeGreaterThanOrEqual(140);
+    // Only the marker is in the way: the lock itself is free. The wait ends well inside the marker's 250 ms freshness window (a loaded machine may start the scan late).
+    await expect(store.acquire("s", 60, { polite: true })).rejects.toBeInstanceOf(LockTimeout);
+    expect(Date.now() - began).toBeGreaterThanOrEqual(50);
     expect(existsSync(store.lockOf("s"))).toBe(false);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -167,15 +167,41 @@ test("a polite acquire takes the lock past a stale marker, and deletes one that 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("a polite acquire neither deletes nor honours the marker of a live process that reads empty or from the future", async () => {
+test("a polite acquire does not honour the marker of a live process that stamps the future, and deletes one that reads empty", async () => {
   const dir = folder(), store = fileStore(dir);
   try {
     const empty = plant(store, dir, process.pid, 0, "empty");
     writeFileSync(empty, "");
     const future = plant(store, dir, process.pid, Date.now() + 60_000, "future");
     await (await store.acquire("s", 1_000, { polite: true })).release();
-    expect(existsSync(empty)).toBe(true);
+    expect(existsSync(empty)).toBe(false);
     expect(existsSync(future)).toBe(true);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a waiter's marker is replaced whole: a reader racing its rewrites never finds it missing or empty, and no temporary file is left", async () => {
+  const dir = folder(), store = fileStore(dir);
+  try {
+    const first = await store.acquire("s", 1_000);
+    // A second holder that cannot get the lock rewrites its marker every 25 ms until the lock frees.
+    const waiting = store.acquire("s", 5_000);
+    const marker = () => waiterMarkers(dir)[0];
+    for (let i = 0; i < 100 && !marker(); i++) await new Promise(resolve => setTimeout(resolve, 10));
+    expect(marker()).toBeDefined();
+    const file = path.join(dir, marker()!);
+    let empty = 0;
+    const end = Date.now() + 1_000;
+    while (Date.now() < end) {
+      let text = "";
+      try { text = readFileSync(file, "utf8"); } catch { /* a replacement never leaves the path missing */ empty++; }
+      if (text === "") empty++;
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    expect(empty).toBe(0);
+    await first.release();
+    await (await waiting).release();
+    expect(readdirSync(dir).filter(name => name.endsWith(".tmp"))).toEqual([]);
+    expect(waiterMarkers(dir)).toEqual([]);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

@@ -62,9 +62,18 @@ async function reap(lock: string): Promise<void> {
 const WAITER_FRESH_MS = 250;
 const markerPrefix = (lock: string) => `${path.basename(lock)}.waiter-`;
 
-// Whether a waiter polled within `WAITER_FRESH_MS`. The time is read from the marker's content, not its mtime (a file system may round that to seconds). A marker of a dead process or older than any
-// hook runs is deleted; one that cannot be read or removed counts as gone. A marker whose process is alive is deleted only when its stamp parses and is older than that (an empty or half-written
-// one, read mid-write, is neither deleted nor fresh); a stamp in the future (the clock stepped back) is not fresh.
+// Whether a waiter polled within `WAITER_FRESH_MS`. The time is read from the marker's content, not its mtime (a file system may round that to seconds). A marker is only ever replaced whole
+// (see `announce`), so a read never sees it empty or half-written. A marker of a dead process, or one of a live process older than any hook runs, is deleted; one that cannot be read or removed
+// counts as gone. A stamp in the future (the clock stepped back) is not fresh.
+// Writes the marker whole: a temporary file the marker scan does not match, renamed over the marker, so the marker path never holds a partial stamp.
+async function announce(lock: string, marker: string): Promise<void> {
+	const temporary = path.join(path.dirname(lock), `.${path.basename(lock)}.w-${unique()}.tmp`);
+	try {
+		await writeFile(temporary, String(Date.now()));
+		await rename(temporary, marker);
+	} catch { await rm(temporary, { force: true }).catch(() => undefined); }
+}
+
 async function waiterFresh(lock: string): Promise<boolean> {
 	const names = (await readdir(path.dirname(lock)).catch(() => [] as string[])).filter(name => name.startsWith(markerPrefix(lock)));
 	let fresh = false;
@@ -72,10 +81,9 @@ async function waiterFresh(lock: string): Promise<boolean> {
 		const file = path.join(path.dirname(lock), name);
 		const pid = Number(name.slice(markerPrefix(lock).length).split("-")[0]);
 		const stamp = Number(await readFile(file, "utf8").catch(() => ""));
-		const valid = Number.isFinite(stamp) && stamp > 0;
 		const age = Date.now() - stamp;
-		if (!processAlive(pid) || (valid && age > LIMITS.fileLockMaxAgeMs)) { await rm(file, { force: true }).catch(() => undefined); continue; }
-		if (valid && age >= 0 && age <= WAITER_FRESH_MS) fresh = true;
+		if (!processAlive(pid) || age > LIMITS.fileLockMaxAgeMs) { await rm(file, { force: true }).catch(() => undefined); continue; }
+		if (age >= 0 && age <= WAITER_FRESH_MS) fresh = true;
 	}
 	return fresh;
 }
@@ -110,7 +118,7 @@ async function takeLock(lock: string, id: string, waitMs: number, polite: boolea
 				await rm(staging, { recursive: true, force: true }).catch(() => undefined);
 				if (!CONTENDED.has((error as NodeJS.ErrnoException).code ?? "")) throw error;
 			}
-			if (marker) { announced = true; await writeFile(marker, String(Date.now())).catch(() => undefined); }
+			if (marker) { announced = true; await announce(lock, marker); }
 			if (!polite) await reap(lock);
 			if (Date.now() >= deadline) throw new LockTimeout(id);
 			await sleep(Math.min(25, deadline - Date.now()));
