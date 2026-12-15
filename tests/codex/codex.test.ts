@@ -1626,11 +1626,13 @@ test("a SubagentStop saves the child's exit within its budget when Kata is too s
     f.env.KATA_CODEX_DELEGATES = "off";
     expect(f.spawn("call-a", "other_ab12").status).toBe(0);
     expect(f.start("child-a", "/root/other_ab12").status).toBe(0);
+    // The stop's wait for the bind ends 2.5 s before the hook's budget; the hook must be back within the budget itself, not a fixed figure beside Codex's 8 s.
+    f.env.KATA_CODEX_HOOK_BUDGET_MS = String(BUDGET_MS);
     // Every `kata show` hangs: the bind's read of the plan parent never answers.
     writeFileSync(path.join(f.root, "slow-show"), "");
     const started = Date.now();
     expect(f.run(E.subStop({ agent_id: "child-a", last_assistant_message: "alpha printed" })).status).toBe(0);
-    expect(Date.now() - started).toBeLessThan(7400);
+    expect(Date.now() - started).toBeLessThan(BUDGET_MS);
     rmSync(path.join(f.root, "slow-show"));
     const saved = f.state();
     // The exit and its report are saved.

@@ -895,19 +895,34 @@ test("a stop whose lead bind failed leaves the lead's own start to its next even
 }, 40_000);
 
 test("an untracked child's stop on a sidecar that did not restart runs no bind of the lead's session", async () => {
-	const watch = loggingKata();
-	const s = sidecar({ options: { executable: watch.path } }), l = lead(s);
+	let binds = 0;
+	const s = sidecar({ onStopBind: () => { binds++; } }), l = lead(s);
 	await l.prompt();
 	await l.todo(plan(["1", "Solo step"]));
 	const [parent] = await sessionParents("hermes", l.id);
 	let session = "";
 	await l.delegate({ action: "list", goal: "Count the files." }, async () => { session = (await l.child(0)).session; });
 	await s.drain();
-	const before = watch.kataCalls().length;
 	await s.send("subagent_stop", fixture("delegate-joined", "subagent_stop", 0, { parent_session_id: l.id, child_session_id: session, child_status: "completed", child_summary: "alpha printed" }));
 	await s.drain();
-	const calls = watch.kataCalls().slice(before);
-	// A bind of the lead reads who the caller is and the projects; posting the report does neither.
-	expect(calls.filter(call => call.startsWith("whoami") || call.startsWith("projects list"))).toEqual([]);
+	expect(binds).toBe(0);
 	expect((await show(parent.short_id)).comments.map((c: any) => c.body).join("\n")).toContain("alpha printed");
+});
+
+test("untracked children stopping at once on a restarted sidecar bind the lead's session once; each report lands", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Solo step"]));
+	const [parent] = await sessionParents("hermes", l.id);
+	const sessions: string[] = [];
+	await l.delegate({ action: "list", goal: "Count the files." }, async () => { for (const index of [0, 1, 2]) sessions.push((await l.child(index)).session); });
+	await s.drain();
+	let binds = 0;
+	const after = sidecar({ onStopBind: () => { binds++; } }, s.dataDir);
+	await Promise.all(sessions.map((session, i) => after.send("subagent_stop", fixture("delegate-joined", "subagent_stop", 0, { parent_session_id: l.id, child_session_id: session, child_status: "completed", child_summary: `report ${i} printed` }))));
+	await after.drain();
+	expect(binds).toBe(1);
+	const text = (await show(parent.short_id)).comments.map((c: any) => c.body).join("\n");
+	for (const i of [0, 1, 2]) expect(text).toContain(`report ${i} printed`);
+	await s.drain();
 });

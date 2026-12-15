@@ -28,7 +28,8 @@ type Surface = "local" | "gateway" | "cron" | "kanban";
 // `waitMs`: how long the shim waits for this request's answer; an answer ready later is dropped, so it is not given.
 export type Extra = { cwd: string; surface: Surface; oneshot?: boolean; waitMs?: number };
 // `kataHooks`: Kata's own hermes hooks Hermes runs (installed and approved); `hookCwd`: the folder they run in, Hermes's own.
-export type Init = { pid: number; dataDir: string; options: Record<string, unknown>; kataHooks: KataHooks; hookCwd?: string };
+// `onStopBind`: called each time a child's stop starts a bind of the lead's session (a test counts them).
+export type Init = { pid: number; dataDir: string; options: Record<string, unknown>; kataHooks: KataHooks; hookCwd?: string; onStopBind?: () => void };
 type KataHooks = { contract: boolean; attention: boolean };
 const NO_HOOKS: KataHooks = { contract: false, attention: false };
 type Data = Record<string, unknown>;
@@ -38,7 +39,7 @@ type Data = Record<string, unknown>;
 type Saved = FileState & { surface: Surface; compacted: boolean; ended: boolean; lists: Record<string, HermesList> };
 // One per session id while it has events, so all share one queue. An ended root leaves memory once nothing waits behind its end; loaded again, it has no core until the resuming prompt builds one in `files` (a halted core cannot run again).
 // `cwd`: the lead's latest event's folder, where an end Hermes gives no folder for (the drain at exit) runs. `oneshot`: a finite run, so its exit ends the session. `stored`: false after a failed write.
-type Root = { id: string; files: FileCore; core: KataCore; started: Set<string>; queue: Promise<unknown>; saved: Saved; cwd: string; oneshot: boolean; stored: boolean; hooks: KataHooks };
+type Root = { id: string; files: FileCore; core: KataCore; started: Set<string>; stopBound: boolean; queue: Promise<unknown>; saved: Saved; cwd: string; oneshot: boolean; stored: boolean; hooks: KataHooks };
 // `surface`: a child's lead's, as its start found it: a child's own events report its own context (no kanban card, no cron id).
 // `at`: when it was written, for a route whose root left no file to age by (a session its surface setting leaves untracked).
 type Route = { root: string; child?: string; surface?: Surface; at?: number };
@@ -198,7 +199,7 @@ export function createSidecar(init: Init) {
 			host: { detached: (file, args, options) => spawnDetached(file, args, options, debug) },
 			options: { pluginVersion: PLUGIN_VERSION, mirror: true, wording: WORDING, closeParent: "shutdown" },
 		});
-		Object.assign(root, { files, core: files.root, started: new Set() });
+		Object.assign(root, { files, core: files.root, started: new Set(), stopBound: false });
 	}
 
 	const ctxOf = (root: Root, cwd: string, child?: string): HostContext => root.files.contextOf({ cwd, id: child ?? root.id, ...(child ? { delegate: child } : {}) });
@@ -473,10 +474,15 @@ export function createSidecar(init: Init) {
 			// A sidecar restarted since the lead's last event (its root not started yet) has not seen the lead's context: an untracked child's report that needs the plan parent finds none, so its exit is recorded first, as on a stop that finds no parent (the report waits), and then the lead's session binds, whose drain posts the report once the plan is read. A bind that fails leaves the report waiting for the lead's next event, which binds again (this start is not the lead's own); one that runs past the wait goes on in the sidecar and posts the report when it ends. No settle is applied after it.
 			const binds = root.core.delegates.reportsOnParent(id, summary, exit.outcome === "failed");
 			await root.core.delegates.exit(id, exit);
-			if (binds && !root.started.has(root.id)) {
+			// `stopBound`: an earlier child's stop already bound the lead's session in this core, so the plan was read and the replay drained (read in the queue, so a second child stopping at once waits for the first's bind and skips its own). A bind that fails or runs past the wait leaves it unset, so the next child's stop tries again. It is not `started`: the lead's own first event still starts its session.
+			if (binds && !root.started.has(root.id) && !root.stopBound) {
 				// Only a root the lead has not started in this sidecar, and not through `begin`: a bind that fails here must not use up the lead's own start, which its next event still makes.
 				root.hooks = await hooksRead;
-				await root.core.session.start(ctxOf(root, extra.cwd), { wait: LIMITS.fileStartWaitHermesMs, attention: attentionOf(root, extra.cwd) }).catch(debug);
+				init.onStopBind?.();
+				const core = root.core;
+				const lead = await core.session.start(ctxOf(root, extra.cwd), { wait: LIMITS.fileStartWaitHermesMs, attention: attentionOf(root, extra.cwd) }).catch(debug);
+				// A core built again meanwhile (the session ended and resumed) is not the one this bind served.
+				if (lead?.parent && root.core === core) root.stopBound = true;
 			}
 		});
 	}
