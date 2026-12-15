@@ -289,7 +289,7 @@ test("a file that cannot be read for a reason other than its version is neither 
 test("a record that ends with nothing to resume while the lead is away is in the file as done, and the resumed session does not get it back from its snapshot", async () => {
   // The session's snapshot holds the delegate as running; while the lead is away it ends with nothing to resume (no issue to go on with), so its saved form is empty.
   const { app, first } = await leftBehind("nothing-left");
-  const record = busRecords.of(first).get("Parser") as unknown as Record<string, unknown>;
+  const record = busRecords.of(first).get("Parser")!;
   Object.assign(record, { state: "settled", exited: "completed", ref: undefined, planRef: undefined, binding: undefined });
   busRecords.put(record);
   expect(read(first)).toMatchObject({ records: [], done: ["Parser"] });
