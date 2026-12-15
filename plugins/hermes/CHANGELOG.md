@@ -11,7 +11,7 @@
 
 #### Session
 
-- A session whose bind fails no longer saves an empty plan over its last saved one: nothing is saved until the saved plan and parent are back, and a Kata that cannot be reached for the pin or the read of the plan parent leaves the session running on its saved parent and tasks, with only that step run again (never the restore); an answer such as not found keeps its earlier handling. A subagent's report that needs the lead's plan parent waits until the lead's bind has finished (unless it posts on the session's own open automatic parent), so a second report after a failed bind no longer makes a second plan parent. A retry that Kata answers with anything but an outage ends the held step and the next call binds afresh.
+- A session whose bind fails no longer saves an empty plan over its saved one: an unreachable Kata leaves the lead on its saved parent and tasks with only the Kata step retried, and a subagent's report waits for the lead's bind instead of making a second plan parent.
 
 ## [0.3.0] - 2026-12-15
 
