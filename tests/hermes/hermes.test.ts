@@ -831,3 +831,40 @@ test("a tracked child's stop on a restarted sidecar does not bind the lead's ses
 	expect(watch.kataCalls().filter(call => call.includes(parent.short_id) && call.startsWith("show"))).toEqual([]);
 	await after.drain();
 });
+
+test("a lead's bind saves what its replay drain did: a plan made while Kata was down is saved as replayed", async () => {
+	const down = kataWrapper(mkdtempSync(path.join(scratch, "down-")), { target: process.env.KATA_TEST_EXECUTABLE! });
+	const s = sidecar({ options: { executable: down.path } }), l = lead(s);
+	down.kataDown();
+	await l.prompt();
+	await l.todo(plan(["1", "Offline step"]));
+	await s.drain();
+	const planOf = (saved: Sidecar) => (lastSnapshot(saved, l.id) as any)?.data.plan;
+	expect(planOf(s).local).toBe(true);
+	down.kataDown(false);
+	// A restarted sidecar's first event binds the session and replays the local plan into Kata.
+	const after = sidecar({ options: { executable: down.path } }, s.dataDir);
+	await (after.send("pre_llm_call", fixture("todo", "pre_llm_call", 0, { session_id: l.id, task_id: l.id })));
+	await after.drain();
+	const replayed = planOf(after);
+	expect(replayed.local).toBeFalsy();
+	expect(replayed.parent).toBeTruthy();
+}, 30_000);
+
+test("a failed untracked child with no summary on a restarted sidecar still gets its failure posted on the plan parent", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Solo step"]));
+	const [parent] = await sessionParents("hermes", l.id);
+	let session = "";
+	await l.delegate({ action: "list", goal: "Count the files." }, async () => {
+		const child = await l.child(0);
+		session = child.session;
+		await child.shell("echo counted");
+	});
+	await s.drain();
+	const after = restarted(s);
+	await after.send("subagent_stop", fixture("delegate-joined", "subagent_stop", 0, { parent_session_id: l.id, child_session_id: session, child_status: "error", child_summary: "" }));
+	await after.drain();
+	expect((await show(parent.short_id)).comments.map((c: any) => c.body).join("\n")).toContain("Failed:");
+});

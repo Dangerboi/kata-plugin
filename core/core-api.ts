@@ -83,8 +83,8 @@ export interface SessionApi {
 	address(): string | undefined;
 	// Resolves once a derive in flight has ended: a child about to be started names the lead's address then.
 	inboxReady(): Promise<void>;
-	// Whether the lead's session finished binding in this core: a `start` that ran out of its wait leaves it still binding (or failed), and the plan parent unknown.
-	bound(): boolean;
+	// Whether a bind that `start` began is still queued or running: a `start` that ran out of its wait leaves it so, and the plan parent unknown.
+	binding(): boolean;
 	stopInbox(): void;
 	tree(ctx: HostContext): Promise<Lead>;
 	// The model no longer holds what it was told (a compaction): the inbox section carries the delivered requests again.

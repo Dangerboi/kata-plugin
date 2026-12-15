@@ -360,13 +360,13 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	});
 	const snapshotNow = (records = delegates.saved()): Snapshot => encodeSnapshot({ sessionId: currentId ?? "", ownSessions: state.ownSessions, plan: state.plan, named: state.named, deletedParent: state.deletedParent, planned: mem.planned,
 		settlement: settlement.snapshot(), delegates: records.filter(r => !FINAL.has(r.state)), lead: mem.lead.saved(), verdicts: mem.verdictCursor, native: savedNative(state.native) });
+	// `bindJobs`: binds started by a session start and not yet finished (queued, running or draining); `rebuilding`: a bind is rebuilding the state; `draining`: it has, and is replaying what waited (its saves are the state's).
+	let bindJobs = 0, rebuilding = false, draining = false;
 	function persist(job: Job): boolean {
 		mem.planned ||= state.plan.tasks.some(t => !runMade(t));
 		// A task gained ends the stretch the parent's "stays open" line was said for, whoever gained it (a /todo command included).
 		if (planOpen()) mem.namedParentTold = false;
 		if (!currentId || !isLeadCall(job)) return false;
-		// A bind in flight (or one that failed) holds the plan as the new session starts it, empty: a snapshot of that would replace the last good one.
-		if (!state.bound) return false;
 		const records = delegates.saved();
 		// A finished record that changed goes in its own entry ahead of the snapshot, so the snapshot stays the last entry a mirror pass lands.
 		// A record that runs again keeps its entry while it is saved: the snapshot after it holds the newer record.
@@ -385,6 +385,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			host.appendEntry(finishedEntry(namespace, id), encodeFinished(currentId, id));
 			state.finished.delete(id);
 		}
+		// A bind in flight holds the plan as the new session starts it, empty: a snapshot of that would replace the last good one. One that failed does not hold saves back.
+		if (rebuilding || (bindJobs > 0 && !state.bound && !draining)) return false;
 		const data = snapshotNow(records);
 		const encoded = JSON.stringify(data);
 		if (encoded === state.lastSnapshot) return false;
@@ -744,7 +746,11 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	const forkSource = (ctx: HostContext): string | undefined => forkSourceOf(ctx.sessionManager?.getHeader?.()?.parentSession);
 
 	type BindOptions = { replay?: boolean; initRef?: string; live?: ReadonlySet<string> };
-	async function bind(job: Job, ctx: HostContext, { replay = true, initRef, live }: BindOptions = {}) {
+	async function bind(job: Job, ctx: HostContext, options: BindOptions = {}) {
+		rebuilding = true;
+		try { await bindSession(job, ctx, options); } finally { rebuilding = false; draining = false; }
+	}
+	async function bindSession(job: Job, ctx: HostContext, { replay = true, initRef, live }: BindOptions = {}) {
 		let assigned: DelegateAssignment | undefined;
 		if (!main(ctx)) { assigned = delegates.assignment(ctx); if (!assigned) return; }
 		const priorEnded = mem.endedParent;
@@ -797,7 +803,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		if (source && !snapshot) stored = stored && { ...stored, sessionId: parentOwner };
 		if (state.plan.local && !requested) stored = undefined;
 		const choice = await decidePlanParent({ ...sources, stored, session: () => probedSession(job, ctx, state.plan.local) });
-		if (choice.provenance === "down") { await drain(job); state.bound = true; refresh(ctx); return; }
+		if (choice.provenance === "down") { rebuilding = false; draining = true; await drain(job); state.bound = true; refresh(ctx); return; }
 		const savedChoice = choice.saved;
 		if (choice.parent) {
 			const workspace = choice.workspace;
@@ -836,6 +842,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				}
 			}
 		}
+		rebuilding = false; draining = true;
 		if (replay) await drain(job);
 		state.bound = true; state.planRead = true;
 		refresh(ctx);
@@ -2491,7 +2498,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				}
 				see(ctx);
 				const explicit = configuredRef(), id = sid(ctx);
-				const switching = box.begin(ctx, id, { prefetch: () => prefetch(ctx), bind: () => serial(job => enterSession(job, ctx, begin)) });
+				const switching = box.begin(ctx, id, { prefetch: () => prefetch(ctx), bind: () => { bindJobs++; return serial(job => enterSession(job, ctx, begin)).finally(() => { bindJobs--; }); } });
 				// OMP snapshots the bash environment after this handler returns.
 				await bounded(switching, explicit && attention.enabled && !attention.hookOwnsRef && id ? LIMITS.attentionStartMs : begin.wait);
 				return lead();
@@ -2512,7 +2519,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			async branch(ctx) { const lead = await rebind(ctx); if (main(ctx)) box.rejoin(ctx); return lead; },
 			address: () => box.sessionAddress(),
 			inboxReady: () => box.ready(),
-			bound: () => state.bound,
+			binding: () => bindJobs > 0,
 			stopInbox: () => box.stop(),
 			// A move within the session may leave the messages a live request was delivered in behind.
 			tree: ctx => { box.forgetTold(); return rebind(ctx); },

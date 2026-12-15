@@ -6658,13 +6658,13 @@ ${newer}` : cut(r.held);
     cleanupPending: () => unfinished().some((r) => !!r.exited),
     pendingIds: () => unfinished().filter((r) => !!r.exited).map((r) => r.id),
     owes: () => unfinished().some((r) => r.binding || r.reportedOn),
-    reportsOnParent(id, report) {
+    reportsOnParent(id, report, failed) {
       const r = env.store.get(id);
       if (!r || FINAL.has(r.state) || r.refused || r.state !== "untracked" && refOf(r))
         return false;
       if (r.reportedOn || r.blockedOn || r.parent && r.workspace)
         return false;
-      return !!(report?.trim() || r.report || r.held || r.failure && r.ranTool);
+      return !!(report?.trim() || r.report || r.held || (failed || r.failure) && r.ranTool);
     },
     saved: () => env.store.records().flatMap(savedForm),
     restore(records, within, live) {
@@ -10258,13 +10258,12 @@ function buildCore(host, given, newSession, signals, ledger, leadCore) {
     verdicts: mem.verdictCursor,
     native: savedNative(state.native)
   });
+  let bindJobs = 0, rebuilding = false, draining = false;
   function persist(job) {
     mem.planned ||= state.plan.tasks.some((t) => !runMade(t));
     if (planOpen())
       mem.namedParentTold = false;
     if (!currentId || !isLeadCall(job))
-      return false;
-    if (!state.bound)
       return false;
     const records = delegates.saved();
     const kept = new Set;
@@ -10284,6 +10283,8 @@ function buildCore(host, given, newSession, signals, ledger, leadCore) {
       host.appendEntry(finishedEntry(namespace, id), encodeFinished(currentId, id));
       state.finished.delete(id);
     }
+    if (rebuilding || bindJobs > 0 && !state.bound && !draining)
+      return false;
     const data = snapshotNow(records);
     const encoded = JSON.stringify(data);
     if (encoded === state.lastSnapshot)
@@ -10713,7 +10714,16 @@ ${task.content}` : task.ref || task.content;
       return automaticParentOf(job, id, ctx.cwd);
   }
   const forkSource = (ctx) => forkSourceOf(ctx.sessionManager?.getHeader?.()?.parentSession);
-  async function bind(job, ctx, { replay = true, initRef, live } = {}) {
+  async function bind(job, ctx, options = {}) {
+    rebuilding = true;
+    try {
+      await bindSession(job, ctx, options);
+    } finally {
+      rebuilding = false;
+      draining = false;
+    }
+  }
+  async function bindSession(job, ctx, { replay = true, initRef, live } = {}) {
     let assigned;
     if (!main(ctx)) {
       assigned = delegates.assignment(ctx);
@@ -10781,6 +10791,8 @@ ${task.content}` : task.ref || task.content;
       stored = undefined;
     const choice = await decidePlanParent({ ...sources, stored, session: () => probedSession(job, ctx, state.plan.local) });
     if (choice.provenance === "down") {
+      rebuilding = false;
+      draining = true;
       await drain(job);
       state.bound = true;
       refresh(ctx);
@@ -10822,6 +10834,8 @@ ${task.content}` : task.ref || task.content;
         }
       }
     }
+    rebuilding = false;
+    draining = true;
     if (replay)
       await drain(job);
     state.bound = true;
@@ -12771,7 +12785,12 @@ ${planText}` : planText;
         }
         see(ctx);
         const explicit = configuredRef(), id = sessionIdOf(ctx);
-        const switching = box.begin(ctx, id, { prefetch: () => prefetch(ctx), bind: () => serial((job) => enterSession(job, ctx, begin)) });
+        const switching = box.begin(ctx, id, { prefetch: () => prefetch(ctx), bind: () => {
+          bindJobs++;
+          return serial((job) => enterSession(job, ctx, begin)).finally(() => {
+            bindJobs--;
+          });
+        } });
         await bounded(switching, explicit && attention.enabled && !attention.hookOwnsRef && id ? LIMITS.attentionStartMs : begin.wait);
         return lead();
       },
@@ -12796,7 +12815,7 @@ ${planText}` : planText;
       },
       address: () => box.sessionAddress(),
       inboxReady: () => box.ready(),
-      bound: () => state.bound,
+      binding: () => bindJobs > 0,
       stopInbox: () => box.stop(),
       tree: (ctx) => {
         box.forgetTold();
@@ -13745,7 +13764,7 @@ async function onStop(run, event) {
       if (binds)
         await root.session.start(files.contextOf({ cwd: cwdOf(event), id: rootId }), { wait: LIMITS.fileStartWaitAntigravityMs }).catch(files.debug);
       root.delegates.apply({ type: "exited", id: child, outcome: "ended" });
-      if (binds && !root.session.bound())
+      if (binds && root.session.binding())
         run.abandon = true;
     }
     return {};

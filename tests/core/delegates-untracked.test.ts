@@ -554,3 +554,14 @@ test("an item whose ticket is the plan parent is never offered as the item an un
   expect(lines).toHaveLength(1);
   expectGeneric(lines[0]);
 });
+
+test("a lead whose bind failed still saves what its delegates settle after it", async () => {
+  const a = lead();
+  // The host's branch cannot be read once: the bind fails for good.
+  let reads = 0;
+  const broken = { ...a.ctx, sessionManager: { ...a.ctx.sessionManager, getBranch: () => { if (reads++ === 0) throw new Error("branch unreadable"); return a.entries; } } };
+  await a.core.session.start(broken, { wait: 5_000 }).catch(() => undefined);
+  await a.scout("phi-scout", "Nothing unusual.");
+  await a.core.tools.idle(10_000);
+  expect(a.entries.map(e => e.customType)).toContain("io.kata.omp.finished.phi-scout");
+});

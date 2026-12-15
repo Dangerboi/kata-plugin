@@ -290,9 +290,9 @@ async function onStop(run: Run, event: HookEvent): Promise<HookResult> {
 			// Only a report that needs the plan parent binds the lead's session first (this process's root core has seen no context of the lead's, so it knows none), as the lead's own event would; a record that already knows where its report goes does not.
 			const binds = root.delegates.reportsOnParent(child);
 			if (binds) await root.session.start(files.contextOf({ cwd: cwdOf(event), id: rootId }), { wait: LIMITS.fileStartWaitAntigravityMs }).catch(files.debug);
-			// The exit is recorded as it is applied, and what settles it (the report's post, behind the bind) is waited for within the hook's budget, by the idle wait that ends the event. A bind that has not finished by now would hold the lock for all of it: the exit is saved, and the lead's next event settles it and retries the report.
+			// The exit is recorded as it is applied, and what settles it (the report's post, behind the bind) is waited for within the hook's budget, by the idle wait that ends the event. A bind still in flight would hold the lock for all of it: the exit is saved, and the lead's next event settles it and retries the report.
 			void root.delegates.apply({ type: "exited", id: child, outcome: "ended" });
-			if (binds && !root.session.bound()) run.abandon = true;
+			if (binds && root.session.binding()) run.abandon = true;
 		}
 		return {};
 	}
