@@ -35,7 +35,7 @@ const mcpPrefix = (tool: string): string | undefined => kataTool(tool)?.prefix;
 // `noExtended`: servers that refused a `teammate` on a write besides create, comment and notify (a `kata mcp` older than the CLI the plugin probes), with when
 // they last refused it; their create, comment and notify still carry it. A refusal holds for `LIMITS.mcpRefusalMs`, then the next such write carries it again,
 // so a server restarted on a newer Kata is noticed: no call carries the field while the refusal holds, so nothing else could show the upgrade. A server still
-// old fails that write once and is learned again. A refusal time ahead of the clock (the clock was set back) counts as expired, so it cannot hold longer.
+// old fails the writes sent before its new refusal is learned. A refusal time ahead of the clock (the clock was set back) counts as expired, so it cannot hold longer.
 type McpServers = { kata: Set<string>; foreign: Set<string>; noExtended: Map<string, number> };
 const mcpServers = (): McpServers => ({ kata: new Set(), foreign: new Set(), noExtended: new Map() });
 
