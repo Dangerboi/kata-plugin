@@ -1527,6 +1527,33 @@ test("a job started after the resume and cancelled ends its record as aborted", 
   expect(one.record).toBeDefined();
 }, 30_000);
 
+const attempts: [string, object][] = [
+  ["a /new", { type: "session_before_switch", reason: "new" }],
+  ["a resume of another session file", { type: "session_before_switch", reason: "resume", targetSessionFile: "/tmp/kata-other-session.jsonl" }],
+  ["an entry branch", { type: "session_before_branch", entryId: "e1" }],
+];
+for (const [label, attempt] of attempts) {
+  test(`${label} that fails after omp cancelled the jobs does not end a record by a job that started before the attempt; a job started after it still does`, async () => {
+    let recent: any[] = [];
+    const app = host({ snapshot: () => ({ running: [], recent }) });
+    await app.event("session_start");
+    await app.init(["Implement gizmo"]);
+    const sleep = () => new Promise(resolve => setTimeout(resolve, 5));
+    const before = await spawnAs(app, "Parser-failed-switch", "failed-switch");
+    const startedBefore = Date.now();
+    await sleep();
+    await app.event((attempt as any).type, attempt);
+    await sleep();
+    await app.event("before_agent_start", { type: "before_agent_start", prompt: "go", systemPrompt: "" });
+    recent = [{ id: "Parser-failed-switch", agentId: "Parser-failed-switch", type: "task", status: "cancelled", startTime: startedBefore }];
+    await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+    expect(records.inLifecycle("Parser-failed-switch")).toEqual([before.record]);
+    recent = [{ ...recent[0], startTime: Date.now() }];
+    await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+    await eventually(async () => records.inLifecycle("Parser-failed-switch").length, 0);
+  }, 30_000);
+}
+
 test("a subagent instance ends the live lead's record by a cancelled job without an end time, as the lead's own instance does", async () => {
   let recent: any[] = [];
   const app = host();
