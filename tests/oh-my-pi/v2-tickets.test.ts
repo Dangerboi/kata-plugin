@@ -1306,6 +1306,43 @@ test("a job no longer running ends the live lead's record by its status, cancell
   await eventually(async () => records.inLifecycle("Parser-cancel-old").length, 0);
 }, 30_000);
 
+test("a job cancelled before the lead's session became live again does not end its still-running record; the record's own completed job does", async () => {
+  let recent: any[] = [];
+  const app = host({ snapshot: () => ({ running: [], recent }) });
+  await app.event("session_start");
+  await app.init(["Implement gizmo"]);
+  const first = app.sid!, sleep = () => new Promise(resolve => setTimeout(resolve, 5));
+  const one = await spawnAs(app, "Parser-cancel-resume", "cancel-resume");
+  await app.switchSession(`${first}-cancel-resume`);
+  recent = [{ id: "Parser-cancel-resume", agentId: "Parser-cancel-resume", type: "task", status: "cancelled", startTime: Date.now() - 1000 }];
+  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  await sleep();
+  await app.switchSession(first, { resume: true });
+  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  expect(records.inLifecycle("Parser-cancel-resume")).toEqual([one.record]);
+  expect(describeRecord(one.record).ended).toBeFalsy();
+  recent = [{ id: "Parser-cancel-resume", agentId: "Parser-cancel-resume", type: "task", status: "completed", startTime: Date.now() - 1000, endTime: Date.now() }];
+  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  await eventually(async () => records.inLifecycle("Parser-cancel-resume").length, 0);
+}, 30_000);
+
+test("a job cancelled while the lead's session is live, after a resume, still ends its record", async () => {
+  let recent: any[] = [];
+  const app = host({ snapshot: () => ({ running: [], recent }) });
+  await app.event("session_start");
+  await app.init(["Implement gizmo"]);
+  const first = app.sid!, sleep = () => new Promise(resolve => setTimeout(resolve, 5));
+  await app.switchSession(`${first}-cancel-after`);
+  await sleep();
+  await app.switchSession(first, { resume: true });
+  await sleep();
+  const one = await spawnAs(app, "Parser-cancel-after", "cancel-after");
+  recent = [{ id: "Parser-cancel-after", agentId: "Parser-cancel-after", type: "task", status: "cancelled", startTime: Date.now() - 1000 }];
+  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  await eventually(async () => records.inLifecycle("Parser-cancel-after").length, 0);
+  expect(one.record).toBeDefined();
+}, 30_000);
+
 test("a subagent instance ends the live lead's record by a cancelled job without an end time, as the lead's own instance does", async () => {
   let recent: any[] = [];
   const app = host();

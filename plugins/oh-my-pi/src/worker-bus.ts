@@ -15,7 +15,7 @@ export const onWorker = !isMainThread;
 const recordsBySession = new Map<string, StoredDelegate>();
 const leads = new Map<string, DelegateEvents>();
 /** The async-job fields `ends` reads. omp's snapshot row has no session field (19.6.1); `sessionId` is read when a host supplies one. */
-export type EndingJob = { startTime?: unknown; endTime?: unknown; status?: unknown; sessionId?: unknown };
+export type EndingJob = { id?: unknown; startTime?: unknown; endTime?: unknown; status?: unknown; sessionId?: unknown };
 
 /**
  * Whether an async-job snapshot row ends a record: the one rule `syncJobs` applies on every path.
@@ -24,6 +24,8 @@ export type EndingJob = { startTime?: unknown; endTime?: unknown; status?: unkno
  * - it is not of another session: a job that names a `sessionId` other than the record's lead session never ends it, as a completed job of one session may share an id with a record of an older one;
  * - the record is the live lead's own, or the job has ended (a numeric `endTime`, not `cancelled`). For the live lead's records a job no longer running ends them by status (cancelled included, no end time needed).
  *   Another lead session's record needs the stricter test, as omp cancels the old session's jobs at `/new` and a cancelled wake job settles, with an end time, at the cancel while the turn goes on;
+ * - it was not cancelled before the record's lead session became live (again): omp cancels a session's jobs at `/new` and keeps cancelled jobs listed, so after a resume the old cancel is not the end of a subagent still running.
+ *   A cancelled snapshot row has no end time until the job settles (`AsyncJobManager.cancel` sets only `status`), so the cancel is dated by the earlier of its end time and the first time `ends` saw it cancelled;
  * - it is of the record's current run. omp's lifecycle frames carry no job id, so timestamps (ms, main thread) are the evidence: the job was registered at or after the record's last lifecycle exit
  *   (omp registers a first run's job and a restored revival's before the run starts, a wake revival's after; a job registered before the exit is of the run that exited), and, when it has an `endTime`,
  *   it ended at or after the record's latest lifecycle start (one that ended before it is of an earlier run). The stamps are read from the bus by the record's id and session key, and judge only a record in the lifecycle set; any other record passes this test.
@@ -32,6 +34,12 @@ export type EndingJob = { startTime?: unknown; endTime?: unknown; status?: unkno
 export function ends(job: EndingJob, record: StoredDelegate, live: string | undefined): boolean {
 	const { id, sessionId, leadSessionId } = describe(record);
 	if (typeof job.sessionId === "string" && job.sessionId !== leadSessionId) return false;
+	if (job.status === "cancelled") {
+		const key = `${job.id}@${job.startTime}`;
+		if (!cancelSeen.has(key)) cancelSeen.set(key, Date.now());
+		const cancelledAt = Math.min(cancelSeen.get(key)!, typeof job.endTime === "number" ? job.endTime : Infinity), liveAt = liveSince.get(leadSessionId ?? "");
+		if (leadSessionId === live && liveAt !== undefined && cancelledAt < liveAt) return false;
+	}
 	if (leadSessionId !== live && !(typeof job.endTime === "number" && job.status !== "cancelled")) return false;
 	// A record outside the lifecycle set (restored on resume, or exited with the exit's end missed) is of the run that exited: its job was registered before the exit stamp, so the stamps judge only a record between its start and exit.
 	const startedAt = inLifecycleKeys.get(id)?.get(sessionId), exitedAt = startedAt === undefined ? undefined : exitedKeys.get(id)?.get(sessionId);
@@ -42,7 +50,10 @@ export function ends(job: EndingJob, record: StoredDelegate, live: string | unde
 /** The lead session omp has live, published by the lead's main instance (`publishLive`) so subagent instances on the thread decide a job's end as the lead does. */
 let liveSession: string | undefined;
 export const liveLead = (): string | undefined => liveSession;
-export const publishLive = (id: string | undefined) => { liveSession = id; };
+export const publishLive = (id: string | undefined) => { if (id !== undefined && id !== liveSession) liveSince.set(id, Date.now()); liveSession = id; };
+// When each lead session last became live, and when `ends` first saw each job (by id and start time) cancelled.
+const liveSince = new Map<string, number>();
+const cancelSeen = new Map<string, number>();
 // Per delegate id, the session keys of the records between a lifecycle `started` and the lifecycle exit, each with the time of its latest start.
 const inLifecycleKeys = new Map<string, Map<string, number>>();
 export function started(id: string, key: string) { const keys = inLifecycleKeys.get(id) ?? new Map<string, number>(); keys.set(key, Date.now()); inLifecycleKeys.set(id, keys); }
