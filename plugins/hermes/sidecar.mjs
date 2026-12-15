@@ -13116,6 +13116,8 @@ ${planText}` : planText;
         see(ctx);
         if (call.startsChild && main(ctx))
           await serial(async (job) => {
+            if (currentId !== sessionIdOf(ctx))
+              await enter(job, ctx);
             await parentReady(job, ctx);
             if (state.settled)
               await ensureParent(job, { delegated: true, claimed: true }, ctx);
