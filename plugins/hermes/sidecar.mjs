@@ -13598,7 +13598,7 @@ var WORDING = {
 };
 
 // core/version.ts
-var PLUGIN_VERSION = "0.2.0";
+var PLUGIN_VERSION = "0.3.0";
 
 // src/todo.ts
 var STATUSES = new Set(["pending", "in_progress", "completed", "cancelled"]);

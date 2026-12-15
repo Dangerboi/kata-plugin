@@ -1,6 +1,6 @@
 {
   "name": "kata-codex",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Kata-backed plans and subagents for Codex",
   "hooks": "./hooks/hooks.json"
 }

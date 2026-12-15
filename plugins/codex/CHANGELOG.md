@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-15
+
 ### Changed
 
 #### Delegates
@@ -177,7 +179,8 @@ First release, contributed by @salmonumbrella ([#204](https://github.com/Dangerb
 
 - Run the hook tests from payloads recorded from Codex 0.174.0, and check every hook output against Codex's generated output schemas.
 
-[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/codex-v0.4.0...HEAD
+[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/codex-v0.5.0...HEAD
+[0.5.0]: https://github.com/Dangerboi/kata-plugin/compare/codex-v0.4.0...codex-v0.5.0
 [0.4.0]: https://github.com/Dangerboi/kata-plugin/compare/codex-v0.3.0...codex-v0.4.0
 [0.3.0]: https://github.com/Dangerboi/kata-plugin/compare/codex-v0.2.0...codex-v0.3.0
 [0.2.0]: https://github.com/Dangerboi/kata-plugin/compare/codex-v0.1.0...codex-v0.2.0
