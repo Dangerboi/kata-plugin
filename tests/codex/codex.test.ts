@@ -1606,3 +1606,15 @@ test("the lead is told what it is owed once, in its next prompt, and in a blocki
   expect(contextOf(f.run(E.prompt({ prompt: "Once more" })).stdout)).not.toContain("added plan item");
 });
 
+
+test("an untracked child's final report lands on the plan parent from its own SubagentStop", { timeout: 20000 }, () => {
+  const f = planFixture("report-lead");
+  try {
+    f.env.KATA_CODEX_DELEGATES = "off";
+    expect(f.spawn("call-a", "other_ab12").status).toBe(0);
+    expect(f.start("child-a", "/root/other_ab12").status).toBe(0);
+    const before = f.log().length;
+    expect(f.run(E.subStop({ agent_id: "child-a", last_assistant_message: "alpha printed" })).status).toBe(0);
+    expect(f.log().slice(before).join("\n")).toMatch(/comment demo#par1[^]*alpha printed/);
+  } finally { f.close(); }
+});

@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+#### Delegates
+
+- A subagent that names no plan item now has its final report posted on the plan parent by its own stop, instead of failing with "no plan parent for its report yet" and waiting for the lead's next event to retry it.
+
 ## [0.5.0] - 2026-12-15
 
 ### Changed
