@@ -1075,7 +1075,7 @@ test("a record omp aborted at the lead's session switch takes no part in matchin
   expect(describeRecord(one.record)).toMatchObject({ ended: true, settled: false });
   const two = await spawn("aborted-twin-b");
   expect(records.inLifecycle("Parser-aborted-twin")).toEqual([two.record]);
-  recent = [{ id: "Parser-aborted-twin", agentId: "Parser-aborted-twin", type: "task", status: "completed" }];
+  recent = [{ id: "Parser-aborted-twin", agentId: "Parser-aborted-twin", type: "task", status: "completed", endTime: Date.now() }];
   await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
   await eventually(async () => describeRecord(two.record).ended, true);
 }, 30_000);
@@ -1134,7 +1134,7 @@ test("a record restored on resume, which saw no lifecycle start, gets the exit i
   const record = records.at(sessionKey(`${scratch}/restored-job.jsonl`, cwd))!;
   bus.exited("Scout", describeRecord(record).sessionId);
   expect(records.inLifecycle("Scout")).toEqual([]);
-  recent = [{ id: "Scout", agentId: "Scout", type: "task", status: "completed" }];
+  recent = [{ id: "Scout", agentId: "Scout", type: "task", status: "completed", endTime: Date.now() }];
   await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
   await eventually(async () => describeRecord(record).ended, true);
 }, 30_000);
@@ -1216,6 +1216,88 @@ test("a job omp cancelled at the lead's switch, with no end time yet, leaves the
   expect(records.inLifecycle("Parser-cancelled-switch")).toEqual([record]);
   await app.emit("task:subagent:event", { id: "Parser-cancelled-switch", event: text("Parsed before the cancel landed.") });
   await eventually(async () => (record as any).report, "Parsed before the cancel landed.");
+}, 30_000);
+
+test("a revival whose first run's exit was missed stays in the lifecycle set when only an older run's job is in recent", async () => {
+  let recent: any[] = [];
+  const app = host({ snapshot: () => ({ running: [], recent }) });
+  await app.event("session_start");
+  await app.init(["Implement gizmo"]);
+  const { sessionFile, record } = await spawnAs(app, "Parser-missed-exit", "missed-exit");
+  await new Promise(resolve => setTimeout(resolve, 5));
+  await app.emit("task:subagent:lifecycle", { id: "Parser-missed-exit", status: "started", sessionFile, index: 0 });
+  expect(records.exitedAt("Parser-missed-exit", describeRecord(record).sessionId)).toBeUndefined();
+  recent = [{ id: "Parser-missed-exit", agentId: "Parser-missed-exit", type: "task", status: "completed", startTime: Date.now() - 120_000, endTime: Date.now() - 60_000 }];
+  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  expect(records.inLifecycle("Parser-missed-exit")).toEqual([record]);
+}, 30_000);
+
+test("after the exit stamp is dropped with its record and the session resumed, an older run's job still does not exit the revival", async () => {
+  let recent: any[] = [];
+  const app = host({ snapshot: () => ({ running: [], recent }) });
+  await app.event("session_start");
+  await app.init(["Implement gizmo"]);
+  const { sessionFile, record } = await spawnAs(app, "Parser-dropped-stamp", "dropped-stamp");
+  const key = describeRecord(record).sessionId;
+  await app.emit("task:subagent:lifecycle", { id: "Parser-dropped-stamp", status: "completed", sessionFile });
+  expect(records.exitedAt("Parser-dropped-stamp", key)).toBeDefined();
+  bus.releaseLead(describeRecord(record).leadSessionId);
+  expect(records.at(key)).toBeUndefined();
+  expect(records.exitedAt("Parser-dropped-stamp", key)).toBeUndefined();
+  await new Promise(resolve => setTimeout(resolve, 5));
+  await app.emit("task:subagent:lifecycle", { id: "Parser-dropped-stamp", status: "started", sessionFile, index: 0 });
+  const revived = records.at(key)!;
+  expect(records.inLifecycle("Parser-dropped-stamp")).toEqual([revived]);
+  recent = [{ id: "Parser-dropped-stamp", agentId: "Parser-dropped-stamp", type: "task", status: "completed", startTime: Date.now() - 120_000, endTime: Date.now() - 60_000 }];
+  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  expect(records.inLifecycle("Parser-dropped-stamp")).toEqual([revived]);
+}, 30_000);
+
+test("an exit without a record under its key stamps nothing", async () => {
+  const app = host();
+  await app.event("session_start");
+  bus.exited("Nobody-stamped", "no-such-key");
+  expect(records.exitedAt("Nobody-stamped", "no-such-key")).toBeUndefined();
+});
+
+test("a cancelled job with no end time ends no record, the live lead's or an old session's, until its end time appears", async () => {
+  let recent: any[] = [];
+  const app = host({ snapshot: () => ({ running: [], recent }) });
+  await app.event("session_start");
+  await app.init(["Implement gizmo"]);
+  const live = await spawnAs(app, "Parser-cancel-live", "cancel-live");
+  const job = (id: string) => ({ id, agentId: id, type: "task", status: "cancelled", startTime: Date.now() - 1000 });
+  recent = [job("Parser-cancel-live")];
+  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  expect(records.inLifecycle("Parser-cancel-live")).toEqual([live.record]);
+  recent = [{ ...job("Parser-cancel-live"), endTime: Date.now() }];
+  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  expect(records.inLifecycle("Parser-cancel-live")).toEqual([]);
+  // A record the lead's own fallback finds (no lifecycle start): the same rule.
+  const restored = await spawnAs(app, "Parser-cancel-restored", "cancel-restored");
+  bus.exited("Parser-cancel-restored", describeRecord(restored.record).sessionId);
+  recent = [job("Parser-cancel-restored")];
+  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  expect(describeRecord(restored.record).ended).toBe(false);
+  recent = [{ ...job("Parser-cancel-restored"), endTime: Date.now() }];
+  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  await eventually(async () => describeRecord(restored.record).ended, true);
+}, 30_000);
+
+test("a revival's own job, registered after the exit, ends it even when its end time is the run's", async () => {
+  let recent: any[] = [];
+  const app = host({ snapshot: () => ({ running: [], recent }) });
+  await app.event("session_start");
+  await app.init(["Implement gizmo"]);
+  const { sessionFile, record } = await spawnAs(app, "Parser-own-job", "own-job");
+  await app.emit("task:subagent:lifecycle", { id: "Parser-own-job", status: "completed", sessionFile });
+  await new Promise(resolve => setTimeout(resolve, 5));
+  await app.emit("task:subagent:lifecycle", { id: "Parser-own-job", status: "started", sessionFile, index: 0 });
+  await new Promise(resolve => setTimeout(resolve, 5));
+  recent = [{ id: "Parser-own-job", agentId: "Parser-own-job", type: "task", status: "completed", startTime: Date.now(), endTime: Date.now() }];
+  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  expect(records.inLifecycle("Parser-own-job")).toEqual([]);
+  expect(record).toBeDefined();
 }, 30_000);
 
 const closeChild = (ticket: string) => childRef(`v2test#${ticket}`, "Add the ignore file").then(ref => closeRef(ref, "child done"));

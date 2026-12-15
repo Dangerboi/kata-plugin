@@ -14,15 +14,30 @@ export const onWorker = !isMainThread;
 
 const recordsBySession = new Map<string, StoredDelegate>();
 const leads = new Map<string, DelegateEvents>();
+/**
+ * Whether an async-job snapshot ends a record's current run. omp's lifecycle frames carry no job id, so timestamps (ms, main thread) are the evidence. All must hold:
+ * the job has ended (a numeric `endTime`: a cancelled job has none until its run returns); it was registered at or after the record's last lifecycle exit (omp registers
+ * a first run's job and a restored revival's before the run starts, a wake revival's after; a job registered before the exit is of the run that exited); and it ended at or
+ * after the record's latest lifecycle start (one that ended before it is of an earlier run).
+ */
+export function endsCurrentRun(job: { startTime?: unknown; endTime?: unknown }, startedAt?: number, exitedAt?: number): boolean {
+	if (typeof job.endTime !== "number") return false;
+	if (exitedAt !== undefined && typeof job.startTime === "number" && job.startTime < exitedAt) return false;
+	if (startedAt !== undefined && job.endTime < startedAt) return false;
+	return true;
+}
 // Per delegate id, the session keys of the records between a lifecycle `started` and the lifecycle exit, each with the time of its latest start.
 const inLifecycleKeys = new Map<string, Map<string, number>>();
 export function started(id: string, key: string) { const keys = inLifecycleKeys.get(id) ?? new Map<string, number>(); keys.set(key, Date.now()); inLifecycleKeys.set(id, keys); }
 // Per delegate id, the time each record last had a lifecycle exit. omp registers a run's async job before the run's lifecycle exit, so a job that started before this time is of an earlier run.
 const exitedKeys = new Map<string, Map<string, number>>();
 export function exited(id: string, key: string) {
-	const stamps = exitedKeys.get(id) ?? new Map<string, number>();
-	stamps.set(key, Date.now());
-	exitedKeys.set(id, stamps);
+	// Only a key with a record is stamped: `dropRecord` cleans the stamps of real records, so another key's would stay.
+	if (recordsBySession.has(key)) {
+		const stamps = exitedKeys.get(id) ?? new Map<string, number>();
+		stamps.set(key, Date.now());
+		exitedKeys.set(id, stamps);
+	}
 	const keys = inLifecycleKeys.get(id);
 	if (!keys) return;
 	keys.delete(key);
@@ -61,6 +76,8 @@ export const records = {
 		if (named && describe(named).id === id) return [named];
 		return [...(inLifecycleKeys.get(id)?.keys() ?? [])].flatMap(held => { const record = recordsBySession.get(held); return record ? [record] : []; });
 	},
+	/** When the record under `key` last had a lifecycle start, while it is between a start and its exit. */
+	startedAt: (id: string, key: string) => inLifecycleKeys.get(id)?.get(key),
 	/** When the record under `key` last had a lifecycle exit, if it has had one. */
 	exitedAt: (id: string, key: string) => exitedKeys.get(id)?.get(key),
 	/** Every record of every lead session between a lifecycle `started` and its exit. */
