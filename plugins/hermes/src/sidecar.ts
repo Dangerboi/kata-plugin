@@ -470,16 +470,10 @@ export function createSidecar(init: Init) {
 			const exit: { outcome: "completed" | "aborted" | "failed"; report: string; reason?: string } = status === "completed" ? { outcome: "completed", report: summary }
 				: status === "interrupted" ? { outcome: "aborted", report: summary }
 				: { outcome: "failed", report: summary, reason: `the child ended with status ${status}` };
-			// A sidecar restarted since the lead's last event has not seen the lead's context: an untracked child's report needs the plan parent that the lead's bind finds, so only such a report waits for it.
+			// A sidecar restarted since the lead's last event has not seen the lead's context: an untracked child's report that needs the plan parent finds none, so its exit is recorded first, as on a stop that finds no parent (the report waits), and then the lead's session binds, whose drain posts the report once the plan is read. A bind that fails or runs out of the wait leaves the report waiting for the lead's next event; no settle is applied after it.
 			const binds = root.core.delegates.reportsOnParent(id, summary, exit.outcome === "failed");
-			if (binds) await begin(root, extra.cwd);
-			// A bind still in flight leaves the settle queued behind it, which this queue does not wait for (the sidecar goes on running and posts the report when the bind ends): the exit is recorded now.
-			if (binds && root.core.session.binding()) {
-				if (summary.trim()) void root.core.delegates.apply({ type: "reported", id, text: summary });
-				void root.core.delegates.apply({ type: "exited", id, outcome: exit.outcome, ...exit.reason ? { reason: exit.reason } : {} });
-				return;
-			}
 			await root.core.delegates.exit(id, exit);
+			if (binds) await begin(root, extra.cwd);
 		});
 	}
 

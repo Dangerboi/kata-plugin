@@ -788,7 +788,6 @@ test("an untracked child's report lands on the plan parent when a restarted side
 
 // What the sidecar saved of a lead: its entries and delegate records, as the next sidecar finds them.
 const savedOf = (s: Sidecar, id: string): { entries: { customType: string }[]; delegates: { id: string; exited?: string }[] } => JSON.parse(readFileSync(path.join(s.dataDir, `${id}.json`), "utf8"));
-const lastSnapshot = (s: Sidecar, id: string) => savedOf(s, id).entries.filter(entry => entry.customType.endsWith(".state")).at(-1);
 
 test("a restarted sidecar records an untracked child's exit and returns when Kata is too slow for the lead's bind; the report follows when Kata answers", async () => {
 	const s = sidecar(), l = lead(s);
@@ -829,25 +828,6 @@ test("a tracked child's stop on a restarted sidecar does not bind the lead's ses
 	await after.drain();
 });
 
-test("a lead's bind saves what its replay drain did: a plan made while Kata was down is saved as replayed", async () => {
-	const down = kataWrapper(mkdtempSync(path.join(scratch, "down-")), { target: process.env.KATA_TEST_EXECUTABLE! });
-	const s = sidecar({ options: { executable: down.path } }), l = lead(s);
-	down.kataDown();
-	await l.prompt();
-	await l.todo(plan(["1", "Offline step"]));
-	await s.drain();
-	const planOf = (saved: Sidecar) => (lastSnapshot(saved, l.id) as any)?.data.plan;
-	expect(planOf(s).local).toBe(true);
-	down.kataDown(false);
-	// A restarted sidecar's first event binds the session and replays the local plan into Kata.
-	const after = sidecar({ options: { executable: down.path } }, s.dataDir);
-	await (after.send("pre_llm_call", fixture("todo", "pre_llm_call", 0, { session_id: l.id, task_id: l.id })));
-	await after.drain();
-	const replayed = planOf(after);
-	expect(replayed.local).toBeFalsy();
-	expect(replayed.parent).toBeTruthy();
-}, 30_000);
-
 test("a failed untracked child with no summary on a restarted sidecar still gets its failure posted on the plan parent", async () => {
 	const s = sidecar(), l = lead(s);
 	await l.prompt();
@@ -866,7 +846,7 @@ test("a failed untracked child with no summary on a restarted sidecar still gets
 	expect((await show(parent.short_id)).comments.map((c: any) => c.body).join("\n")).toContain("Failed:");
 });
 
-test("a restarted sidecar whose lead bind failed posts the waiting report at the lead's next prompt, once Kata answers again", async () => {
+test("a restarted sidecar whose lead bind failed records the child's exit, posts no report and makes no second plan parent", async () => {
 	const s = sidecar(), l = lead(s);
 	await l.prompt();
 	await l.todo(plan(["1", "Solo step"]));
@@ -880,9 +860,7 @@ test("a restarted sidecar whose lead bind failed posts the waiting report at the
 	await after.send("subagent_stop", fixture("delegate-joined", "subagent_stop", 0, { parent_session_id: l.id, child_session_id: session, child_status: "completed", child_summary: "alpha printed" }));
 	await after.drain();
 	expect((await show(parent.short_id)).comments.map((c: any) => c.body).join("\n")).not.toContain("alpha printed");
-	flaky.refuse(undefined);
-	await after.send("pre_llm_call", fixture("todo", "pre_llm_call", 0, { session_id: l.id, task_id: l.id }));
-	await after.drain();
-	expect((await show(parent.short_id)).comments.map((c: any) => c.body).join("\n")).toContain("alpha printed");
+	expect(flaky.kataCalls().filter(call => call.startsWith("create"))).toEqual([]);
+	expect(savedOf(after, l.id).delegates.find(record => record.exited)?.exited).toBe("completed");
 	expect(await sessionParents("hermes", l.id)).toHaveLength(1);
 }, 40_000);

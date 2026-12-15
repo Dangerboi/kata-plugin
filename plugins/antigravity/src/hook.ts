@@ -140,8 +140,7 @@ function decided(state: State, event: HookEvent, child?: string): State {
 type Claim = { who?: "work" | "late"; now: () => number; spawnPending?: () => void };
 export type HandleOptions = { budgetMs?: number; now?: () => number; spawnPending?: () => void };
 
-// `abandon`: the event leaves work queued on the root core that it does not wait for (a bind that ran past its wait): the exit it recorded is saved, and the rest ends with the process.
-type Run = { core: KataCore; root: KataCore; ctx: HostContext; state: State; files: FileCore; rootId: string; child?: string; abandon?: boolean };
+type Run = { core: KataCore; root: KataCore; ctx: HostContext; state: State; files: FileCore; rootId: string; child?: string };
 
 // Waits, outside the lock, for the lead's PostToolUse to bind this child: through its root's state, or every root's pending spawns when its events name no root.
 async function awaitSpawn(event: HookEvent, id: string, { now, spawnPending }: Claim): Promise<void> {
@@ -182,15 +181,14 @@ async function withCore<T>(event: HookEvent, deadline: number, claim: Claim, fn:
 			const [hook] = await Promise.all([root.session.agentHook(ctx, NAMESPACE).catch(file.debug), root.session.startupNotice(ctx, { hook: NAMESPACE }).catch(file.debug)]);
 			if (hook && hook.kind !== "unknown") state.hookRead = now;
 		}
-		const run: Run = { core, root, ctx, state, files: file, rootId, child };
-		try { return await fn(run); }
+		try { return await fn({ core, root, ctx, state, files: file, rootId, child }); }
 		finally {
 			// Claimed before any await: past the budget the answer is already agy's, and what this event did is not saved.
 			const lost = claim.who === "late";
 			if (!lost) {
 				claim.who = "work";
 				// The process ends with the event, so the work the core queued for it finishes first, within the budget.
-				if (!run.abandon) await Promise.all([...new Set([root, core])].map(each => each.tools.idle(Math.max(0, deadline - 1_000 - claim.now())))).catch(() => undefined);
+				await Promise.all([...new Set([root, core])].map(each => each.tools.idle(Math.max(0, deadline - 1_000 - claim.now())))).catch(() => undefined);
 				await file.log.flush();
 				await lock.save(() => file.capture());
 			}
@@ -282,17 +280,14 @@ async function preInvocation({ core, root, ctx, files, state, child }: Run, even
 	return message ? { injectSteps: [{ systemMessage: { systemMessage: message } }] } : {};
 }
 
-async function onStop(run: Run, event: HookEvent): Promise<HookResult> {
-	const { core, root, ctx, state, files, rootId, child } = run;
+async function onStop({ core, root, ctx, state, files, rootId, child }: Run, event: HookEvent): Promise<HookResult> {
 	if (child) {
 		// A child idle with its own subagents still running (`fullyIdle: false`) has not ended.
 		if (event.fullyIdle !== false) {
-			// Only a report that needs the plan parent binds the lead's session first (this process's root core has seen no context of the lead's, so it knows none), as the lead's own event would; a record that already knows where its report goes does not.
+			// This process's root core has seen no context of the lead's, so an untracked child's report that needs the plan parent finds none: its exit is recorded first, as on a stop that finds no parent (the report waits), and then the lead's session binds, whose drain posts the report once the plan is read. A bind that fails or runs out of the wait leaves the report waiting for the lead's next event, and no settle is applied after it.
 			const binds = root.delegates.reportsOnParent(child);
+			await root.delegates.apply({ type: "exited", id: child, outcome: "ended" });
 			if (binds) await root.session.start(files.contextOf({ cwd: cwdOf(event), id: rootId }), { wait: LIMITS.fileStartWaitAntigravityMs }).catch(files.debug);
-			// The exit is recorded as it is applied, and what settles it (the report's post, behind the bind) is waited for within the hook's budget, by the idle wait that ends the event. A bind still in flight would hold the lock for all of it: the exit is saved, and the lead's next event settles it and retries the report.
-			void root.delegates.apply({ type: "exited", id: child, outcome: "ended" });
-			if (binds && root.session.binding()) run.abandon = true;
 		}
 		return {};
 	}

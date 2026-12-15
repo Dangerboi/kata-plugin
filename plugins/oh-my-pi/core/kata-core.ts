@@ -345,8 +345,6 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			async recordParent(job) {
 				// A local plan replays into its own parent first; a parent made now would orphan its tasks.
 				if (state.plan.local || !currentCtx || !main(currentCtx)) return undefined;
-				// A lead whose bind has not completed has no plan to find a parent in: a parent already known is used, none is made, and the report waits for the next bind.
-				if (!state.bound) return state.plan.parent ? { parent: state.plan.parent, workspace: state.plan.workspace } : undefined;
 				if (!state.plan.parent) await ensureParent(job, { delegated: true, claimed: true }, currentCtx);
 				return state.plan.parent && !state.plan.local ? { parent: state.plan.parent, workspace: state.plan.workspace } : undefined;
 			},
@@ -362,8 +360,6 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	});
 	const snapshotNow = (records = delegates.saved()): Snapshot => encodeSnapshot({ sessionId: currentId ?? "", ownSessions: state.ownSessions, plan: state.plan, named: state.named, deletedParent: state.deletedParent, planned: mem.planned,
 		settlement: settlement.snapshot(), delegates: records.filter(r => !FINAL.has(r.state)), lead: mem.lead.saved(), verdicts: mem.verdictCursor, native: savedNative(state.native) });
-	// Binds started by a session start and not yet finished (queued or running): what `binding()` tells the adapters.
-	let bindJobs = 0;
 	function persist(job: Job): boolean {
 		mem.planned ||= state.plan.tasks.some(t => !runMade(t));
 		// A task gained ends the stretch the parent's "stays open" line was said for, whoever gained it (a /todo command included).
@@ -838,11 +834,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				}
 			}
 		}
-		// Bound before the drain: the report an untracked delegate left waiting settles in it, and its plan parent is read from this plan; a drain that fails leaves the bind failed.
-		// The plan counts as read only after the drain: a local plan's replay empties it and re-creates its items one by one.
-		state.bound = true;
-		if (replay) await drain(job).catch(error => { state.bound = false; throw error; });
-		state.planRead = true;
+		if (replay) await drain(job);
+		state.bound = true; state.planRead = true;
 		refresh(ctx);
 		// Only a bind that starts a session looks at parked PRs (a resume, a fork or a new session); /tree and a branch switch do not.
 		if (isNew && main(ctx) && options.parkedSweep && id) {
@@ -2496,7 +2489,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				}
 				see(ctx);
 				const explicit = configuredRef(), id = sid(ctx);
-				const switching = box.begin(ctx, id, { prefetch: () => prefetch(ctx), bind: () => { bindJobs++; return serial(job => enterSession(job, ctx, begin)).finally(() => { bindJobs--; }); } });
+				const switching = box.begin(ctx, id, { prefetch: () => prefetch(ctx), bind: () => serial(job => enterSession(job, ctx, begin)) });
 				// OMP snapshots the bash environment after this handler returns.
 				await bounded(switching, explicit && attention.enabled && !attention.hookOwnsRef && id ? LIMITS.attentionStartMs : begin.wait);
 				return lead();
@@ -2517,7 +2510,6 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			async branch(ctx) { const lead = await rebind(ctx); if (main(ctx)) box.rejoin(ctx); return lead; },
 			address: () => box.sessionAddress(),
 			inboxReady: () => box.ready(),
-			binding: () => bindJobs > 0,
 			stopInbox: () => box.stop(),
 			// A move within the session may leave the messages a live request was delivered in behind.
 			tree: ctx => { box.forgetTold(); return rebind(ctx); },
@@ -2570,7 +2562,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				let fresh: boolean | undefined;
 				const read = prompt.plan !== false && !options.mirror ? reloadPlan(ctx, "delegated")?.then(ok => { fresh = ok; }) : undefined;
 				await bounded(Promise.all([
-					main(ctx) ? serial(job => currentId !== sid(ctx) || !state.bound ? enter(job, ctx) : Promise.resolve()) : undefined,
+					main(ctx) && currentId !== sid(ctx) ? serial(job => enter(job, ctx)) : undefined,
 					turnReads?.done,
 					read,
 				]), main(ctx) ? LIMITS.boundMs : LIMITS.delegatePromptMs);

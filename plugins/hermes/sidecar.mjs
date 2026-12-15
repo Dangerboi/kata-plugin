@@ -6127,7 +6127,7 @@ ${r.report}`;
       return reportOn(job, r, r.reportedOn.ref, r.reportedOn.workspace, "after a follow-up", exited, true);
     const where = r.reportedOn ? { parent: r.reportedOn.ref, workspace: r.reportedOn.workspace } : r.blockedOn ? { parent: r.blockedOn.ref, workspace: r.blockedOn.workspace } : r.parent && r.workspace ? { parent: r.parent, workspace: r.workspace } : await env.plan.recordParent(job);
     if (!where)
-      throw new Error(`Subagent ${nameOf(r)} has no plan parent for its report yet.`);
+      throw new Error(`Subagent ${nameOf(r)}'s report waits for the lead's plan parent.`);
     r.reportedOn = { ref: where.parent, workspace: where.workspace };
     save(job, r);
     await describeRun(job, r, where);
@@ -10345,8 +10345,6 @@ function buildCore(host, given, newSession, signals, ledger, leadCore) {
       async recordParent(job) {
         if (state.plan.local || !currentCtx || !main(currentCtx))
           return;
-        if (!state.bound)
-          return state.plan.parent ? { parent: state.plan.parent, workspace: state.plan.workspace } : undefined;
         if (!state.plan.parent)
           await ensureParent(job, { delegated: true, claimed: true }, currentCtx);
         return state.plan.parent && !state.plan.local ? { parent: state.plan.parent, workspace: state.plan.workspace } : undefined;
@@ -10374,7 +10372,6 @@ function buildCore(host, given, newSession, signals, ledger, leadCore) {
     verdicts: mem.verdictCursor,
     native: savedNative(state.native)
   });
-  let bindJobs = 0;
   function persist(job) {
     mem.planned ||= state.plan.tasks.some((t) => !runMade(t));
     if (planOpen())
@@ -10937,12 +10934,9 @@ ${task.content}` : task.ref || task.content;
         }
       }
     }
-    state.bound = true;
     if (replay)
-      await drain(job).catch((error) => {
-        state.bound = false;
-        throw error;
-      });
+      await drain(job);
+    state.bound = true;
     state.planRead = true;
     refresh(ctx);
     if (isNew && main(ctx) && options.parkedSweep && id) {
@@ -12889,12 +12883,7 @@ ${planText}` : planText;
         }
         see(ctx);
         const explicit = configuredRef(), id = sessionIdOf(ctx);
-        const switching = box.begin(ctx, id, { prefetch: () => prefetch(ctx), bind: () => {
-          bindJobs++;
-          return serial((job) => enterSession(job, ctx, begin)).finally(() => {
-            bindJobs--;
-          });
-        } });
+        const switching = box.begin(ctx, id, { prefetch: () => prefetch(ctx), bind: () => serial((job) => enterSession(job, ctx, begin)) });
         await bounded(switching, explicit && attention.enabled && !attention.hookOwnsRef && id ? LIMITS.attentionStartMs : begin.wait);
         return lead();
       },
@@ -12919,7 +12908,6 @@ ${planText}` : planText;
       },
       address: () => box.sessionAddress(),
       inboxReady: () => box.ready(),
-      binding: () => bindJobs > 0,
       stopInbox: () => box.stop(),
       tree: (ctx) => {
         box.forgetTold();
@@ -12974,7 +12962,7 @@ ${planText}` : planText;
           fresh = ok;
         }) : undefined;
         await bounded(Promise.all([
-          main(ctx) ? serial((job) => currentId !== sessionIdOf(ctx) || !state.bound ? enter(job, ctx) : Promise.resolve()) : undefined,
+          main(ctx) && currentId !== sessionIdOf(ctx) ? serial((job) => enter(job, ctx)) : undefined,
           turnReads?.done,
           read
         ]), main(ctx) ? LIMITS.boundMs : LIMITS.delegatePromptMs);
@@ -14276,15 +14264,9 @@ ${JSON.stringify(changed)}`);
       const status = str2(data.child_status);
       const exit = status === "completed" ? { outcome: "completed", report: summary } : status === "interrupted" ? { outcome: "aborted", report: summary } : { outcome: "failed", report: summary, reason: `the child ended with status ${status}` };
       const binds = root.core.delegates.reportsOnParent(id, summary, exit.outcome === "failed");
+      await root.core.delegates.exit(id, exit);
       if (binds)
         await begin(root, extra.cwd);
-      if (binds && root.core.session.binding()) {
-        if (summary.trim())
-          root.core.delegates.apply({ type: "reported", id, text: summary });
-        root.core.delegates.apply({ type: "exited", id, outcome: exit.outcome, ...exit.reason ? { reason: exit.reason } : {} });
-        return;
-      }
-      await root.core.delegates.exit(id, exit);
     });
   }
   async function command(data, extra) {

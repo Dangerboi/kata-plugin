@@ -6013,7 +6013,7 @@ ${r.report}`;
       return reportOn(job, r, r.reportedOn.ref, r.reportedOn.workspace, "after a follow-up", exited, true);
     const where = r.reportedOn ? { parent: r.reportedOn.ref, workspace: r.reportedOn.workspace } : r.blockedOn ? { parent: r.blockedOn.ref, workspace: r.blockedOn.workspace } : r.parent && r.workspace ? { parent: r.parent, workspace: r.workspace } : await env.plan.recordParent(job);
     if (!where)
-      throw new Error(`Subagent ${nameOf(r)} has no plan parent for its report yet.`);
+      throw new Error(`Subagent ${nameOf(r)}'s report waits for the lead's plan parent.`);
     r.reportedOn = { ref: where.parent, workspace: where.workspace };
     save(job, r);
     await describeRun(job, r, where);
@@ -10231,8 +10231,6 @@ function buildCore(host, given, newSession, signals, ledger, leadCore) {
       async recordParent(job) {
         if (state.plan.local || !currentCtx || !main(currentCtx))
           return;
-        if (!state.bound)
-          return state.plan.parent ? { parent: state.plan.parent, workspace: state.plan.workspace } : undefined;
         if (!state.plan.parent)
           await ensureParent(job, { delegated: true, claimed: true }, currentCtx);
         return state.plan.parent && !state.plan.local ? { parent: state.plan.parent, workspace: state.plan.workspace } : undefined;
@@ -10260,7 +10258,6 @@ function buildCore(host, given, newSession, signals, ledger, leadCore) {
     verdicts: mem.verdictCursor,
     native: savedNative(state.native)
   });
-  let bindJobs = 0;
   function persist(job) {
     mem.planned ||= state.plan.tasks.some((t) => !runMade(t));
     if (planOpen())
@@ -10823,12 +10820,9 @@ ${task.content}` : task.ref || task.content;
         }
       }
     }
-    state.bound = true;
     if (replay)
-      await drain(job).catch((error) => {
-        state.bound = false;
-        throw error;
-      });
+      await drain(job);
+    state.bound = true;
     state.planRead = true;
     refresh(ctx);
     if (isNew && main(ctx) && options.parkedSweep && id) {
@@ -12775,12 +12769,7 @@ ${planText}` : planText;
         }
         see(ctx);
         const explicit = configuredRef(), id = sessionIdOf(ctx);
-        const switching = box.begin(ctx, id, { prefetch: () => prefetch(ctx), bind: () => {
-          bindJobs++;
-          return serial((job) => enterSession(job, ctx, begin)).finally(() => {
-            bindJobs--;
-          });
-        } });
+        const switching = box.begin(ctx, id, { prefetch: () => prefetch(ctx), bind: () => serial((job) => enterSession(job, ctx, begin)) });
         await bounded(switching, explicit && attention.enabled && !attention.hookOwnsRef && id ? LIMITS.attentionStartMs : begin.wait);
         return lead();
       },
@@ -12805,7 +12794,6 @@ ${planText}` : planText;
       },
       address: () => box.sessionAddress(),
       inboxReady: () => box.ready(),
-      binding: () => bindJobs > 0,
       stopInbox: () => box.stop(),
       tree: (ctx) => {
         box.forgetTold();
@@ -12860,7 +12848,7 @@ ${planText}` : planText;
           fresh = ok;
         }) : undefined;
         await bounded(Promise.all([
-          main(ctx) ? serial((job) => currentId !== sessionIdOf(ctx) || !state.bound ? enter(job, ctx) : Promise.resolve()) : undefined,
+          main(ctx) && currentId !== sessionIdOf(ctx) ? serial((job) => enter(job, ctx)) : undefined,
           turnReads?.done,
           read
         ]), main(ctx) ? LIMITS.boundMs : LIMITS.delegatePromptMs);
@@ -13630,17 +13618,15 @@ async function withCore(event, deadline, claim, fn) {
       if (hook && hook.kind !== "unknown")
         state.hookRead = now;
     }
-    const run = { core, root, ctx, state, files: file, rootId, child };
     try {
-      return await fn(run);
+      return await fn({ core, root, ctx, state, files: file, rootId, child });
     } finally {
       const lost = claim.who === "late";
       if (!lost) {
         claim.who = "work";
-        if (!run.abandon)
-          await Promise.all([...new Set([root, core])].map((each) => each.tools.idle(Math.max(0, deadline - 1000 - claim.now())))).catch(() => {
-            return;
-          });
+        await Promise.all([...new Set([root, core])].map((each) => each.tools.idle(Math.max(0, deadline - 1000 - claim.now())))).catch(() => {
+          return;
+        });
         await file.log.flush();
         await lock.save(() => file.capture());
       }
@@ -13746,16 +13732,13 @@ async function preInvocation({ core, root, ctx, files, state, child }, event) {
   sent.mark();
   return message ? { injectSteps: [{ systemMessage: { systemMessage: message } }] } : {};
 }
-async function onStop(run, event) {
-  const { core, root, ctx, state, files, rootId, child } = run;
+async function onStop({ core, root, ctx, state, files, rootId, child }, event) {
   if (child) {
     if (event.fullyIdle !== false) {
       const binds = root.delegates.reportsOnParent(child);
+      await root.delegates.apply({ type: "exited", id: child, outcome: "ended" });
       if (binds)
         await root.session.start(files.contextOf({ cwd: cwdOf(event), id: rootId }), { wait: LIMITS.fileStartWaitAntigravityMs }).catch(files.debug);
-      root.delegates.apply({ type: "exited", id: child, outcome: "ended" });
-      if (binds && root.session.binding())
-        run.abandon = true;
     }
     return {};
   }

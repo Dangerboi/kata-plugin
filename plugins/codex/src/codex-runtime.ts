@@ -129,11 +129,15 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
     const fast = name === "PostToolUse" && (tool === "Bash" || tool === "apply_patch" || !!mcpVerb(tool)) && !bindsOrCloses(event);
     const persist = (entries?: SavedEntry[]) => lock.save(() => captured(entries));
     atDeadline.save = persist;
-    // A child's start is decided against the lead's plan, and the stop of an untracked child with a report and no parent to post it on needs the lead's plan parent, so both enter the lead's session first. Any other stop does not wait for it.
-    if (agent && (name === "SubagentStart" || name === "SubagentStop" && root.delegates.reportsOnParent(agent, String(event.last_assistant_message ?? "")))) await root.session.start(file.contextOf({ cwd, id }), { wait: LIMITS.fileStartWaitCodexMs }).catch(file.debug);
+    // A child's start is decided against the lead's plan, so its SubagentStart enters the lead's session first.
+    const leadCtx = () => file.contextOf({ cwd, id });
+    if (agent && name === "SubagentStart") await root.session.start(leadCtx(), { wait: LIMITS.fileStartWaitCodexMs }).catch(file.debug);
+    // The stop of an untracked child whose report needs the lead's plan parent records its exit first, as a stop that finds no parent does (the report waits), and then starts the lead's bind: the bind's drain posts the report once the plan is read. A bind that fails or runs out of the wait leaves the report waiting for the lead's next event.
+    const bindsAfter = !!agent && name === "SubagentStop" && root.delegates.reportsOnParent(agent, String(event.last_assistant_message ?? ""));
     await core.session.start(ctx, { wait: name === "SessionEnd" || fast ? 0 : LIMITS.fileStartWaitCodexMs }).catch(file.debug);
     if (!fast && name !== "SessionEnd") await root.session.inboxReady();
     const result = await fn(core, ctx, state, persist, root);
+    if (bindsAfter) await root.session.start(leadCtx(), { wait: LIMITS.fileStartWaitCodexMs }).catch(file.debug);
     if (!agent && name !== "SessionEnd") {
       const owed = file.owed.due();
       owed.mark();
