@@ -1,5 +1,5 @@
 // Generated from core/delegates.ts; edit there.
-import { describe, FINAL, idles, isUntracked, kept, nameOf, refOf, resumable, savedForm, type StoredDelegate, type DelegateOutcome, type DelegateRecord, type DelegateState, type Refused, type Restore, type SavedDelegate } from "./delegate-record";
+import { describe, FINAL, idles, isUntracked, kept, nameOf, refOf, resumable, savedForm, unposted, type StoredDelegate, type DelegateOutcome, type DelegateRecord, type DelegateState, type Refused, type Restore, type SavedDelegate } from "./delegate-record";
 import type { HeldCloses, HeldMark } from "./held-close";
 import { closedTaskStatus, delegateKeys, digest, hasLabel, heldBySession, META, NEEDS_REVIEW, reviewLabelArgs, sessionParentKeys, swept, tasksOf, teammateOf, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
 import { isReport, REPORT_HEADING, taskMarker, namesHandle, asksLeaveOpen, refusesLeaveOpen, ATTENTION_VALUES, handBackAttention, handBackNotice, isHandBackAttention, isHandBackNotice, exitNoteBody } from "./delegate-text";
@@ -295,6 +295,8 @@ export interface Delegates {
 	// The ids of those delegates: a turn end that waits for them stops once a pass leaves the same ones.
 	pendingIds(): string[];
 	owes(): boolean;
+	// Whether the report this exit brings (`report`, or the one the record holds; `failed`: the exit about to be set is a failure, whose report is its reason) is an untracked run's that still needs the lead's plan parent to be posted: no record of where it goes (a parent it reported on, a blocked item, a bound parent) and nothing refusing it.
+	reportsOnParent(id: string, report?: string, failed?: boolean): boolean;
 	// The records the lead saves: the unfinished ones with something written to Kata (in its snapshot), and the finished ones a later
 	// run can resume (each in its own entry; see resumable). Either kind is also kept while the lead is still owed its line.
 	saved(): SavedDelegate[];
@@ -1142,7 +1144,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	async function recordRun(job: Job, r: DelegateRecord, exited: DelegateOutcome) {
 		if (r.reportedOn && r.followUp) return reportOn(job, r, r.reportedOn.ref, r.reportedOn.workspace, "after a follow-up", exited, true);
 		const where = r.reportedOn ? { parent: r.reportedOn.ref, workspace: r.reportedOn.workspace } : r.blockedOn ? { parent: r.blockedOn.ref, workspace: r.blockedOn.workspace } : r.parent && r.workspace ? { parent: r.parent, workspace: r.workspace } : await env.plan.recordParent(job);
-		if (!where) throw new Error(`Subagent ${nameOf(r)} has no plan parent for its report yet.`);
+		if (!where) throw new Error(`Subagent ${nameOf(r)}'s report waits for the lead's plan parent.`);
 		r.reportedOn = { ref: where.parent, workspace: where.workspace };
 		save(job, r);
 		await describeRun(job, r, where);
@@ -1648,7 +1650,13 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		running: () => env.store.records().some(r => !r.exited),
 		cleanupPending: () => unfinished().some(r => !!r.exited),
 		pendingIds: () => unfinished().filter(r => !!r.exited).map(r => r.id),
-		owes: () => unfinished().some(r => r.binding || r.reportedOn),
+		owes: () => unfinished().some(r => r.binding || r.reportedOn || unposted(r)),
+		reportsOnParent(id, report, failed) {
+			const r = env.store.get(id);
+			if (!r || FINAL.has(r.state) || r.refused || (r.state !== "untracked" && refOf(r))) return false;
+			if (r.reportedOn || r.blockedOn || (r.parent && r.workspace)) return false;
+			return !!(report?.trim() || r.report || r.held || ((failed || r.failure) && r.ranTool));
+		},
 		saved: () => env.store.records().flatMap(savedForm),
 		restore(records, within, live) {
 			const back = (r: SavedDelegate): DelegateRecord => ({ ...r, text: "", exited: live?.has(r.id) ? r.exited : r.exited ?? "aborted", ...(!live?.has(r.id) && r.exited === undefined ? { lostExit: true as const } : {}) });

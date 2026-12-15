@@ -17,7 +17,8 @@ import type { NativePhase, NativeRename } from "./native-mirror";
 import type { TicketCompletion } from "./autocomplete";
 import type { Ledger } from "./session-ledger";
 
-export type Lead = { parent?: string; workspace: string; label?: string };
+// `settled`: the lead's Kata step (the bind) is over, so no later call retries it. False until the bind has asked Kata, and while a Kata that could not be reached for the plan parent leaves the step pending (`parentReady` still owes it); a hub outage on the plan parent keeps the step pending, and the step ends as down (settled) only when no parent is stored or given and the probe fails on any outage.
+export type Lead = { parent?: string; workspace: string; label?: string; settled?: boolean; restoring?: boolean };
 // Why a session shuts down. `end`: the session is over, so its lead's work in Kata is left as it stands. `reload`: the same session goes on (pi's reload) and keeps its tasks.
 // `fork`: a fork replaces this session in a new instance (pi's /fork into a saved session); `leave` is given the tasks this session leaves for it, before the bounded work, and the host hands them to the fork's `session.start` as `source`.
 // `delegate` (of `end`): the session is a delegate's own: its audit runs on the shorter delegate budget, then `settle` (the host's report and exit of the delegate) runs inside that budget.
@@ -132,7 +133,8 @@ export interface ToolsApi {
 
 export interface TodoApi {
 	// `quiet`: for a call whose result no one reads (a host binding a session at its start): it leaves the lead's owed lines for a result that is shown.
-	apply(ctx: HostContext, op: string, params: Record<string, unknown>, options?: { within?: Job; quiet?: boolean }): Promise<TodoResult>;
+	// `force`: the model's own todo view retries a held Kata step at once, inside a hub outage's backoff; a host's own reads leave it.
+	apply(ctx: HostContext, op: string, params: Record<string, unknown>, options?: { within?: Job; quiet?: boolean; force?: boolean }): Promise<TodoResult>;
 	// Queues a one-time line for the lead's next todo result, as the core does for its own features: nothing for a delegate or another session.
 	tell(ctx: HostContext, key: string, line: string): void;
 	section(): string;
@@ -145,7 +147,8 @@ export interface TodoApi {
 	mirror(ctx: HostContext, phases: NativePhase[], options?: { renames?: readonly NativeRename[] }): Promise<boolean>;
 	mirrorFailed(ctx: HostContext, phases: NativePhase[]): void;
 	result(ctx: HostContext, phases: NativePhase[], options?: { applies?: boolean; plan?: boolean; read?: string }): Promise<{ notice?: string; plan?: string }>;
-	view(ctx: HostContext): Promise<string>;
+	// `force`: the model's own view of the plan retries a held Kata step at once, inside a hub outage's backoff; a host's per-prompt read leaves it.
+	view(ctx: HostContext, options?: { force?: boolean }): Promise<string>;
 	// The web page of the plan item with this ref as the daemon last printed it, for a terminal link drawn now. Never saved: the address changes between runs.
 	urlOf(ref: string): string | undefined;
 	// The text that refuses a change of the host's list that Kata's rules forbid, or undefined: for a lead and for a delegate (see `createNativeMirror`).
@@ -188,8 +191,8 @@ export interface RunEngine {
 }
 
 // What a host asks of the delegates: the lifecycle events and spawn checks it reports, and the answers about an agent it needs for its own calls. The rest of `Delegates` is the engine's own.
-export type HostDelegates = Pick<Delegates, "start" | "apply" | "exit" | "resume" | "check" | "reserve" | "release" | "releaseAll" | "used" | "retryAssignment" | "woken" | "agent" | "agentOf" | "teammateOf" | "assignment" | "offersTodo"
-	| "untrackedAtSpawn" | "toldAtSpawn" | "noteLeftTicket" | "pending" | "restorePending" | "replay" | "spawnText">;
+export type HostDelegates = Pick<Delegates, "start" | "apply" | "exit" | "reportsOnParent" | "resume" | "check" | "reserve" | "release" | "releaseAll" | "used" | "retryAssignment" | "woken" | "agent" | "agentOf" | "teammateOf" | "assignment" | "offersTodo"
+	| "cleanupPending" | "untrackedAtSpawn" | "toldAtSpawn" | "noteLeftTicket" | "pending" | "restorePending" | "replay" | "spawnText">;
 
 export interface KataCore {
 	shell: HostShell;

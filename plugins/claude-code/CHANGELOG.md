@@ -4,6 +4,21 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ## [Unreleased]
 
+## [3.10.0] - 2026-12-15
+
+### Fixed
+
+#### Plans
+
+- A session that starts while Kata is unreachable no longer saves an empty plan over its saved one: the lead keeps its saved plan parent and tasks while the plugin retries reading that parent from Kata, and a subagent's report waits for that read instead of making a second plan parent.
+- While Kata's hub is unreachable, the plugin retries reading the held plan parent after 15 seconds, doubling up to 5 minutes, instead of on every call; a `todo` view, `/todo` and `/kata status` retry at once, and `/kata status` shows the plan parent as held.
+
+#### Delegates
+
+- A child started while the lead is unbound now binds the lead first, so it can get the lead's stored plan parent instead of none.
+- A subagent that ran untracked and exited with its report not yet posted (the lead had no plan parent at that moment) is kept when the session ends, so a resumed session posts the report instead of losing it.
+- A background command that Claude Code ends with the subagent's final response (a synchronous subagent's) no longer holds the subagent's issue: with nothing else outstanding, its turn end is an exit, with its report and, if it left its issue open, the hand-back. Any other background command still holds it.
+
 ## [3.9.0] - 2026-12-15
 
 ### Changed
@@ -925,7 +940,8 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 - `bun run validate:claude` and `bun run test:claude` run `claude plugin validate` and `claude plugin test`, and `bun run smoke:claude` runs a real headless `claude -p` on haiku against a throwaway Kata store. The smoke run needs a Claude Code login and is paid; none of them runs in CI.
 
-[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.9.0...HEAD
+[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.10.0...HEAD
+[3.10.0]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.9.0...claude-code-v3.10.0
 [3.9.0]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.8.0...claude-code-v3.9.0
 [3.8.0]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.7.0...claude-code-v3.8.0
 [3.7.0]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.6.0...claude-code-v3.7.0
