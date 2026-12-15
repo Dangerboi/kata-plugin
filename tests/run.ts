@@ -117,7 +117,10 @@ function leftoverProcesses(): string[] {
     });
   }
   if (!Bun.which("ps")) return [];
-  return Bun.spawnSync(["ps", "-Ao", "pid=,args="]).stdout.toString().split("\n").map(line => line.trim()).filter(line => line.includes(root)).map(line => `${line} (test file unknown)`);
+  return Bun.spawnSync(["ps", "-Ao", "pid=,args="]).stdout.toString().split("\n").map(line => line.trim()).filter(line => line.includes(root)).map(line => {
+    const [pid, ...command] = line.split(" ");
+    return describeLeftover(pid, command.join(" "));
+  });
 }
 
 // A root whose runner is gone: killed before it could stop its daemons. A marker written before
@@ -277,7 +280,7 @@ try {
   for (const until = Date.now() + 5000; leftovers.length && !signalled && Date.now() < until; leftovers = leftoverProcesses()) await Bun.sleep(100);
   for (const line of leftovers) { try { process.kill(Number(line.split(" ")[0]), "SIGKILL"); } catch { /* already gone */ } }
   if (leftovers.length && !signalled) {
-    console.error(`${leftovers.length} process(es) outlived their run; stopped now (the file named is the one running when the process started):\n${leftovers.join("\n")}`);
+    console.error(`${leftovers.length} process(es) outlived their run; stopped now (the file named is the one running when the process started; a list means it started during one of them):\n${leftovers.join("\n")}`);
     process.exitCode ||= 1;
   }
   if (signalled) process.exitCode = signalled;

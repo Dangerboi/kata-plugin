@@ -6,6 +6,10 @@ test("a leftover is named with the file its environment says it started during",
   expect(describeLeftover(42, "kata daemon", ["KATA_TEST_ROOT=/r"])).toBe("42 kata daemon");
 });
 
+test("a leftover tagged with several files says it started during one of them", () => {
+  expect(describeLeftover(42, "kata daemon", ["KATA_TEST_FILE=./a.test.ts ./b.test.ts"])).toBe("42 kata daemon (started during one of: ./a.test.ts ./b.test.ts)");
+});
+
 test("a leftover found without an environment says its file is unknown", () => {
   expect(describeLeftover(7, "kata events", undefined)).toBe("7 kata events (test file unknown)");
 });

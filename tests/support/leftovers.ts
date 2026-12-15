@@ -15,7 +15,8 @@ export function fileTag(command: string[]): string | undefined {
 export function describeLeftover(pid: number | string, commandLine: string, vars?: string[]): string {
   if (!vars) return `${pid} ${commandLine} (test file unknown)`;
   const file = vars.find(entry => entry.startsWith(`${FILE_VAR}=`))?.slice(FILE_VAR.length + 1);
-  return `${pid} ${commandLine}${file ? ` (started during ${file})` : ""}`;
+  // A command with several test files tags the process with all of them; which one it started during is not known.
+  return `${pid} ${commandLine}${file ? ` (started during ${file.includes(" ") ? "one of: " : ""}${file})` : ""}`;
 }
 
 /** Whether a process environment belongs to the run whose throwaway root is `root`. */

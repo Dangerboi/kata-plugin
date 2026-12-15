@@ -15,6 +15,7 @@ import { records } from "../../plugins/oh-my-pi/src/worker-bus";
 import { sessionKey } from "../../plugins/oh-my-pi/src/session-file";
 import { describe as describeRecord } from "../../plugins/oh-my-pi/core/delegate-record";
 import { testKataMeets } from "../support/kata-version";
+import { stopWorker } from "./omp-worker-stop";
 
 // Behaviour that only the other hosts' todo tool still has (done with evidence, block, replace, held ticket closes) is in tests/pi/pi-tickets.test.ts.
 const { binary, env, scratch, cwd, kata, show, labelsOf, childRef, issue, host, down, message, total, commentsOf, sessionParents, closesOf, reopenings, ran } = v2Fixture();
@@ -890,7 +891,7 @@ test("a delegate on a worker thread that marks a foreign ticket done has the lea
     const message = await finished;
     expect(message.done).toContain("Leave closing it to the lead");
     expect(message.again).not.toContain("stays open");
-  } finally { void worker.terminate(); }
+  } finally { await stopWorker(worker); }
   await eventually(async () => resultText(await app.call({ op: "start", task: `v2test#${a}: write the widget parser` })).includes(`subagent Parser marked ticket v2test#${b}`), true);
   expect((await show(b)).issue.status).toBe("open");
 }, 30_000);
@@ -908,7 +909,7 @@ test("a ticket a worker-thread delegate left lands on its own record after the l
   const worker = new Worker(new URL("./omp-worker-delegate.ts", import.meta.url), { workerData: { binary, env, cwd, sessionFile, id: "Parser", parentId: app.ctx.agent.id, doneItem: `v2test#${b}: parse the extras` } } as any);
   const { promise: finished, resolve } = Promise.withResolvers<any>();
   worker.once("message", resolve);
-  try { await finished; } finally { void worker.terminate(); }
+  try { await finished; } finally { await stopWorker(worker); }
   await eventually(async () => describeRecord(record).left.map(left => left.ref), [`v2test#${b}`]);
 }, 30_000);
 
@@ -935,7 +936,7 @@ test("a worker-thread delegate's tool use after the lead moved to another sessio
   const worker = new Worker(new URL("./omp-worker-delegate.ts", import.meta.url), { workerData: { binary, env, cwd, sessionFile, id: "Parser", parentId: app.ctx.agent.id } } as any);
   const { promise: ran, resolve: toolRan } = Promise.withResolvers<unknown>();
   worker.once("message", toolRan);
-  try { await reported; await ran; } finally { void worker.terminate(); channel.close(); }
+  try { await reported; await ran; } finally { channel.close(); await stopWorker(worker); }
   // The main thread answers the worker's message on its own turn.
   await new Promise(resolve => setTimeout(resolve, 100));
   await app.switchSession(first, { resume: true });

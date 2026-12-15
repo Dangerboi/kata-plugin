@@ -39,6 +39,20 @@ test("end stops the daemon again when a call started and finished during the sto
   fake.stops()[1].finish(); await ended;
 });
 
+test("end without a stop waits for calls in flight, launches no daemon stop, then refuses new calls", async () => {
+  const fake = fakeLaunch(), run = store(fake.launch);
+  const inFlight = run(["list"]);
+  let drained = false;
+  const ended = run.end({ stop: false }).then(() => { drained = true; });
+  await settle();
+  expect(drained).toBe(false);
+  fake.named("list")[0].finish(); await inFlight; await ended;
+  expect(fake.stops()).toHaveLength(0);
+  const refused = await run(["close", "abc#1"]);
+  expect(refused.code).toBe(1);
+  expect(fake.calls).toHaveLength(1);
+});
+
 test("calls after end are refused without a process, and the refusal names the call", async () => {
   const fake = fakeLaunch(), run = store(fake.launch);
   const ended = run.end();

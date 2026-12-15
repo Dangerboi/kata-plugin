@@ -14,6 +14,7 @@ import { touches } from "./omp-host";
 import { ompCore } from "../support/core-host";
 import { parentEntry } from "../../core/saved-state";
 import { REWRITTEN_NOTE } from "../../plugins/oh-my-pi/core/wording";
+import { stopWorker } from "./omp-worker-stop";
 
 const exec = promisify(execFile);
 const { binary, scratch, cwd, outside, env, run, kata, show, events, issue, unique, host, down, hostTimers, throttledClose, ran, closeSessions, closesOf, sessionParents, message } = v2Fixture();
@@ -336,11 +337,8 @@ test("a delegate on a worker thread that runs a tool before its assignment reach
     await emitted;
   } finally {
     held.release();
-    const { promise: ended, resolve: workerEnded } = Promise.withResolvers<void>();
-    worker.addEventListener("message", event => { if (event.data === "ended") workerEnded(); });
-    worker.postMessage("end");
-    await ended;
-    worker.terminate(); channel.close(); up.close();
+    channel.close(); up.close();
+    await stopWorker(worker);
   }
   await app.emit("task:subagent:lifecycle", { id, status: "completed", sessionFile });
   await app.done("Lead keeps working"); await app.event("session_stop");
@@ -614,7 +612,7 @@ test("worker guard receives projects learned by its lead from list output", asyn
   try {
     const answer = await new Promise<any>((resolve, reject) => { worker.addEventListener("message", event => resolve(event.data), { once: true }); worker.addEventListener("error", reject, { once: true }); });
     expect(answer.result).toMatchObject({ block: true });
-  } finally { await worker.terminate(); }
+  } finally { await stopWorker(worker); }
 }, 20_000);
 
 test("an omp list item added after a resume on a closed automatic parent goes under a new open parent, and the closed one stays closed", async () => {

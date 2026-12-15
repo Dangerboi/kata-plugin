@@ -46,17 +46,20 @@ export function isolatedKata(binary: string, env: NodeJS.ProcessEnv, cwd: string
   };
   const run = (args: string[], workspace = cwd, timeout = EXEC_TIMEOUT, extraEnv: NodeJS.ProcessEnv = {}, input?: string): Promise<KataResult> =>
     closed ? Promise.resolve({ stdout: "", stderr: `the test file ended; this store runs no more Kata calls (refused: kata ${args.join(" ")})`, code: 1, killed: false }) : exec(args, workspace, timeout, extraEnv, input);
-  /** Waits for the running calls, stops the daemon, and repeats while a call began during the stop; then refuses new calls. */
-  const end = async () => {
+  /**
+   * Waits for the running calls, stops the daemon, and repeats while a call began during the stop; then refuses new calls.
+   * `stop: false` only drains: for a store whose daemon another owner stops (a worker thread sharing its lead's home).
+   */
+  const end = async ({ stop = true }: { stop?: boolean } = {}) => {
     for (let again = true; again;) {
       while (running.size) await Promise.all(running);
+      if (!stop) break;
       const before = started;
       await exec(["daemon", "stop"], cwd, EXEC_TIMEOUT, {});
       // A call that began and ended during the stop is gone from `running`, and may have started a daemon again.
       again = started > before + 1;
     }
     closed = true;
-    while (running.size) await Promise.all(running);
   };
   return Object.assign(run, { end });
 }
