@@ -346,8 +346,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				// A local plan replays into its own parent first; a parent made now would orphan its tasks.
 				if (state.plan.local || !currentCtx || !main(currentCtx)) return undefined;
 				// The lead's plan parent is known once its bind has asked Kata: until then, or while Kata refuses that, the report waits and no second parent is made.
-				if (!state.settled && state.pending) await retryKata(job, currentCtx);
-				if (!state.settled) return undefined;
+				// The one exception is the session's own open automatic parent, which the report posts on as it did before the bind.
+				await parentReady(job, currentCtx);
+				if (!state.settled) return unsettledParent(job, currentCtx);
 				if (!state.plan.parent) await ensureParent(job, { delegated: true, claimed: true }, currentCtx);
 				return state.plan.parent && !state.plan.local ? { parent: state.plan.parent, workspace: state.plan.workspace } : undefined;
 			},
@@ -361,7 +362,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		clock: now,
 		httpTimeout: () => setting("KATA_HTTP_TIMEOUT"),
 	});
-	const snapshotNow = (records = delegates.saved()): Snapshot => encodeSnapshot({ sessionId: currentId ?? "", ownSessions: state.ownSessions, plan: state.held && !state.plan.parent && !state.plan.local ? state.held : state.plan, named: state.named, deletedParent: state.deletedParent, planned: mem.planned,
+	const snapshotNow = (records = delegates.saved()): Snapshot => encodeSnapshot({ sessionId: currentId ?? "", ownSessions: state.ownSessions, plan: state.held && !state.settled && !state.plan.local ? state.held : state.plan, named: state.named, deletedParent: state.deletedParent, planned: mem.planned,
 		settlement: settlement.snapshot(), delegates: records.filter(r => !FINAL.has(r.state)), lead: mem.lead.saved(), verdicts: mem.verdictCursor, native: savedNative(state.native) });
 	function persist(job: Job): boolean {
 		mem.planned ||= state.plan.tasks.some(t => !runMade(t));
@@ -746,11 +747,36 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 
 	const forkSource = (ctx: HostContext): string | undefined => forkSourceOf(ctx.sessionManager?.getHeader?.()?.parentSession);
 
-	// Runs the Kata step a failed bind left (see `bind`) once Kata answers again, without the restore. Every caller runs in the serial queue, so two never run it at once.
-	async function retryKata(job: Job, ctx: HostContext): Promise<void> {
+	// Runs the Kata step a failed bind left (see `bind`) once Kata answers again, without the restore. Every caller runs in the serial queue; `retrying` keeps one that the step itself reaches from starting it again.
+	// A Kata that is unreachable again keeps the step pending. Any other failure is the step's final answer: the bind starts over (`restored` false, so no save until it restored) and the next bind uses its caller's own ref.
+	let retrying = false;
+	async function retryKata(job: Job, ctx: HostContext): Promise<boolean> {
 		const pending = state.pending;
-		if (!pending || !await probe(job, ctx.cwd) || state.pending !== pending) return;
-		await pending.run(job);
+		if (!pending || retrying || currentId !== sid(ctx)) return false;
+		retrying = true;
+		try {
+			if (!await probe(job, ctx.cwd) || state.pending !== pending) return false;
+			await pending.run(job);
+		} catch (error) {
+			debug(error);
+			if (isUnusable(error)) {
+				wentDown(error);
+				if (state.held) state.plan = { ...state.held, tasks: withNamed(state.held.tasks) };
+			} else { state.pending = undefined; state.bound = false; state.restored = false; return true; }
+		} finally { retrying = false; }
+		return false;
+	}
+
+	// Every consumer of the plan parent that is not a todo call (a report, a child start, a shutdown) passes here first: the step a refused bind left runs again, and a bind it ended starts over.
+	async function parentReady(job: Job, ctx: HostContext): Promise<void> {
+		if (await retryKata(job, ctx) && main(ctx)) await enter(job, ctx, { replay: false }).catch(debug);
+	}
+
+	// While the lead's bind has not settled, a report may still post on the session's own open automatic parent, which the bind would find as well; an explicit or stored parent waits for the bind.
+	async function unsettledParent(job: Job, ctx: HostContext): Promise<Pick<Binding, "parent" | "workspace"> | undefined> {
+		if (explicitParent(parentSources(ctx, state.requestedRef)) || (state.held && !state.held.auto)) return undefined;
+		const found = await probedSession(job, ctx).catch(error => { debug(error); return undefined; });
+		return found && found !== "down" && (!state.held || state.held.parent === found.parent) ? { parent: found.parent, workspace: found.workspace } : undefined;
 	}
 
 	type BindOptions = { replay?: boolean; initRef?: string; live?: ReadonlySet<string> };
@@ -829,11 +855,10 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 					const held: Plan = { parent: choice.parent, workspace, sessionId: savedChoice?.auto && typeof savedChoice.sessionId === "string" ? savedChoice.sessionId : id, auto: !isExplicitParent(choice) && savedChoice?.auto === true, label: savedChoice?.label, tasks: kept };
 					state.held = held;
 					state.plan = { ...held, tasks: withNamed(kept) };
-					state.scope = "down"; state.outage = messageOf(refused.error); state.outageKind = outageKindOf(refused.error);
-					debug(refused.error);
-					state.pending = kataStep;
-					// A retry's own drain would wait on this step: only the bind's first run drains.
+					wentDown(refused.error);
+					// The bind's own drain runs before the step is pending, so no report it settles can start a retry inside it.
 					if (replay && !retrying) await drain(job);
+					state.pending = kataStep;
 					state.bound = true;
 					refresh(ctx);
 					return;
@@ -871,7 +896,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				}
 			}
 			state.held = undefined; state.pending = undefined; state.settled = true;
-			if (replay) await drain(job);
+			// A retry started inside a drain (a report settling) leaves the rest to that drain.
+			if (replay && !draining) await drain(job);
 			state.bound = true; state.planRead = true;
 			refresh(ctx);
 			// Only a bind that starts a session looks at parked PRs (a resume, a fork or a new session); /tree and a branch switch do not.
@@ -1668,7 +1694,13 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	}
 
 	async function drain(job: Job) { return sweep(job, options.closeParent !== "shutdown"); }
+	let draining = false;
 	async function sweep(job: Job, closeParents: boolean | (() => boolean), ending = false) {
+		const outer = draining;
+		draining = true;
+		try { await sweepOnce(job, closeParents, ending); } finally { draining = outer; }
+	}
+	async function sweepOnce(job: Job, closeParents: boolean | (() => boolean), ending: boolean) {
 		// A deleted automatic parent takes its plan tasks' pending closes with it: the load forgets it before they run.
 		if (state.plan.parent && state.plan.auto && settlement.hasPlanCloses(state.plan.parent)) await load(job, state.plan.workspace).catch(debug);
 		await delegates.settle(job);
@@ -1777,8 +1809,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		options.entersEarly && main(ctx) && currentId !== sid(ctx) ? enterSession(job, ctx, {}, opts) : bind(job, ctx, opts);
 
 	async function enterPlan(job: Job, ctx: HostContext, opts: BindOptions = {}): Promise<void> {
+		if (state.bound && currentId === sid(ctx)) await retryKata(job, ctx);
 		if (!state.bound || currentId !== sid(ctx)) await enter(job, ctx, opts);
-		else if (state.pending) await retryKata(job, ctx);
 		currentCtx = ctx;
 		nativeMirror.nativeFromBranch(ctx);
 		currentId ||= sid(ctx);
@@ -2456,6 +2488,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			await serial(async job => {
 				// A host without detached ends runs them before the audit, which a short shutdown may cut off.
 				await attention.release()(job);
+				if (main(ctx)) await parentReady(job, ctx);
 				const ends = main(ctx) && reason.kind === "end";
 				let ending: Leaving | undefined;
 				if (ends) ending = await endLead(job, async () => {
@@ -2586,6 +2619,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			// `resumable: false` (a session that can never come back, such as a deleted one) keeps only what is owed.
 			async end(ctx, { resumable = true } = {}) {
 				await shutdown(ctx);
+				// A bind that never restored the saved snapshot leaves it unread, not empty: what it holds is kept.
+				if (resumable && main(ctx) && currentId !== undefined && !state.restored) return true;
 				return resumable ? holdsWork(snapshotNow(), owing()) : owing();
 			},
 			shutdown,
@@ -2630,7 +2665,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			},
 			async call(ctx, call = {}) {
 				see(ctx);
-				if (call.startsChild && main(ctx)) await serial(async job => { await ensureParent(job, { delegated: true, claimed: true }, ctx); });
+				if (call.startsChild && main(ctx)) await serial(async job => { await parentReady(job, ctx); await ensureParent(job, { delegated: true, claimed: true }, ctx); });
 				return lead();
 			},
 			async result(ctx, event) {

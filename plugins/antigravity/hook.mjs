@@ -10236,10 +10236,9 @@ function buildCore(host, given, newSession, signals, ledger, leadCore) {
       async recordParent(job) {
         if (state.plan.local || !currentCtx || !main(currentCtx))
           return;
-        if (!state.settled && state.pending)
-          await retryKata(job, currentCtx);
+        await parentReady(job, currentCtx);
         if (!state.settled)
-          return;
+          return unsettledParent(job, currentCtx);
         if (!state.plan.parent)
           await ensureParent(job, { delegated: true, claimed: true }, currentCtx);
         return state.plan.parent && !state.plan.local ? { parent: state.plan.parent, workspace: state.plan.workspace } : undefined;
@@ -10257,7 +10256,7 @@ function buildCore(host, given, newSession, signals, ledger, leadCore) {
   const snapshotNow = (records = delegates.saved()) => encodeSnapshot({
     sessionId: currentId ?? "",
     ownSessions: state.ownSessions,
-    plan: state.held && !state.plan.parent && !state.plan.local ? state.held : state.plan,
+    plan: state.held && !state.settled && !state.plan.local ? state.held : state.plan,
     named: state.named,
     deletedParent: state.deletedParent,
     planned: mem.planned,
@@ -10722,11 +10721,45 @@ ${task.content}` : task.ref || task.content;
       return automaticParentOf(job, id, ctx.cwd);
   }
   const forkSource = (ctx) => forkSourceOf(ctx.sessionManager?.getHeader?.()?.parentSession);
+  let retrying = false;
   async function retryKata(job, ctx) {
     const pending = state.pending;
-    if (!pending || !await probe(job, ctx.cwd) || state.pending !== pending)
+    if (!pending || retrying || currentId !== sessionIdOf(ctx))
+      return false;
+    retrying = true;
+    try {
+      if (!await probe(job, ctx.cwd) || state.pending !== pending)
+        return false;
+      await pending.run(job);
+    } catch (error) {
+      debug(error);
+      if (isUnusable(error)) {
+        wentDown(error);
+        if (state.held)
+          state.plan = { ...state.held, tasks: withNamed(state.held.tasks) };
+      } else {
+        state.pending = undefined;
+        state.bound = false;
+        state.restored = false;
+        return true;
+      }
+    } finally {
+      retrying = false;
+    }
+    return false;
+  }
+  async function parentReady(job, ctx) {
+    if (await retryKata(job, ctx) && main(ctx))
+      await enter(job, ctx, { replay: false }).catch(debug);
+  }
+  async function unsettledParent(job, ctx) {
+    if (explicitParent(parentSources(ctx, state.requestedRef)) || state.held && !state.held.auto)
       return;
-    await pending.run(job);
+    const found = await probedSession(job, ctx).catch((error) => {
+      debug(error);
+      return;
+    });
+    return found && found !== "down" && (!state.held || state.held.parent === found.parent) ? { parent: found.parent, workspace: found.workspace } : undefined;
   }
   async function bind(job, ctx, { replay = true, initRef, live } = {}) {
     let assigned;
@@ -10828,13 +10861,10 @@ ${task.content}` : task.ref || task.content;
           const held = { parent: choice.parent, workspace, sessionId: savedChoice?.auto && typeof savedChoice.sessionId === "string" ? savedChoice.sessionId : id, auto: !isExplicitParent(choice) && savedChoice?.auto === true, label: savedChoice?.label, tasks: kept };
           state.held = held;
           state.plan = { ...held, tasks: withNamed(kept) };
-          state.scope = "down";
-          state.outage = messageOf(refused.error);
-          state.outageKind = outageKindOf(refused.error);
-          debug(refused.error);
-          state.pending = kataStep;
+          wentDown(refused.error);
           if (replay && !retrying)
             await drain(job);
+          state.pending = kataStep;
           state.bound = true;
           refresh(ctx);
           return;
@@ -10874,7 +10904,7 @@ ${task.content}` : task.ref || task.content;
       state.held = undefined;
       state.pending = undefined;
       state.settled = true;
-      if (replay)
+      if (replay && !draining)
         await drain(job);
       state.bound = true;
       state.planRead = true;
@@ -11801,7 +11831,17 @@ ${task.content}` : task.ref || task.content;
   async function drain(job) {
     return sweep(job, options.closeParent !== "shutdown");
   }
+  let draining = false;
   async function sweep(job, closeParents, ending = false) {
+    const outer = draining;
+    draining = true;
+    try {
+      await sweepOnce(job, closeParents, ending);
+    } finally {
+      draining = outer;
+    }
+  }
+  async function sweepOnce(job, closeParents, ending) {
     if (state.plan.parent && state.plan.auto && settlement.hasPlanCloses(state.plan.parent))
       await load(job, state.plan.workspace).catch(debug);
     await delegates.settle(job);
@@ -11909,10 +11949,10 @@ ${task.content}` : task.ref || task.content;
   }
   const enter = (job, ctx, opts = {}) => options.entersEarly && main(ctx) && currentId !== sessionIdOf(ctx) ? enterSession(job, ctx, {}, opts) : bind(job, ctx, opts);
   async function enterPlan(job, ctx, opts = {}) {
+    if (state.bound && currentId === sessionIdOf(ctx))
+      await retryKata(job, ctx);
     if (!state.bound || currentId !== sessionIdOf(ctx))
       await enter(job, ctx, opts);
-    else if (state.pending)
-      await retryKata(job, ctx);
     currentCtx = ctx;
     nativeMirror.nativeFromBranch(ctx);
     currentId ||= sessionIdOf(ctx);
@@ -12677,6 +12717,8 @@ ${planText}` : planText;
     await bounded((async () => {
       await serial(async (job) => {
         await attention.release()(job);
+        if (main(ctx))
+          await parentReady(job, ctx);
         const ends = main(ctx) && reason.kind === "end";
         let ending;
         if (ends)
@@ -12891,6 +12933,8 @@ ${planText}` : planText;
       },
       async end(ctx, { resumable = true } = {}) {
         await shutdown(ctx);
+        if (resumable && main(ctx) && currentId !== undefined && !state.restored)
+          return true;
         return resumable ? holdsWork(snapshotNow(), owing()) : owing();
       },
       shutdown,
@@ -12936,6 +12980,7 @@ ${planText}` : planText;
         see(ctx);
         if (call.startsChild && main(ctx))
           await serial(async (job) => {
+            await parentReady(job, ctx);
             await ensureParent(job, { delegated: true, claimed: true }, ctx);
           });
         return lead();
@@ -13637,6 +13682,8 @@ function guardCall(event) {
 var str2 = (value) => typeof value === "string" ? value : undefined;
 var DRAIN_MS = 30000;
 var DRAIN_LOCK_MS = 1e4;
+var DRAIN_HOLD_MS = 1e4;
+var DRAIN_PAUSE_MS = 500;
 var SPAWN_TTL = 3000;
 var store = () => fileStore(dataRoot("kata-antigravity"));
 var childRootName = (id) => `child-${createHash("sha256").update(id).digest("hex")}.root`;
@@ -13876,12 +13923,19 @@ var dispatch = (event, deadline, claim) => {
 };
 async function drain(rootId, cwd, { now = Date.now } = {}) {
   const deadline = now() + DRAIN_MS;
-  const claim = { now, lockWaitMs: DRAIN_LOCK_MS, startWait: (root) => root.delegates.cleanupPending() ? Math.max(0, deadline - claim.now() - 2000) : null };
-  await withCore({ hookEventName: "Drain", conversationId: rootId, rootConversationId: rootId, cwd }, deadline, claim, async () => {
-    return;
-  }).catch(() => {
-    return;
-  });
+  for (;; ) {
+    const began = now(), until = Math.min(deadline, began + DRAIN_HOLD_MS);
+    const bind = { wait: null };
+    const claim = { now, lockWaitMs: DRAIN_LOCK_MS, startWait: (root) => bind.wait = root.delegates.cleanupPending() ? Math.max(0, until - claim.now() - 2000) : null };
+    await withCore({ hookEventName: "Drain", conversationId: rootId, rootConversationId: rootId, cwd }, until, claim, async () => {
+      return;
+    }).catch(() => {
+      return;
+    });
+    if (bind.wait === null || now() - began < bind.wait || deadline - now() < DRAIN_PAUSE_MS + 4000)
+      return;
+    await new Promise((resolve) => setTimeout(resolve, DRAIN_PAUSE_MS));
+  }
 }
 async function handle(event, { budgetMs = HOOK_BUDGET_MS, now = Date.now, spawnPending, spawnDrain = detachedDrain } = {}) {
   const claim = { now, spawnPending };
