@@ -59,26 +59,63 @@ async function reap(lock: string): Promise<void> {
 	if (gone !== undefined) await evict(lock, gone);
 }
 
+// A waiter that found the lock held announces itself with a marker beside it holding the time of its last poll; a polite acquire steps aside while one is that fresh.
+const WAITER_FRESH_MS = 250;
+const markerPrefix = (lock: string) => `${path.basename(lock)}.waiter-`;
+
+// Whether a waiter polled within `WAITER_FRESH_MS`. The time is read from the marker's content, not its mtime (a file system may round that to seconds). A marker of a dead process or older than any
+// hook runs is deleted; one that cannot be read or removed counts as gone.
+async function waiterFresh(lock: string): Promise<boolean> {
+	const names = (await readdir(path.dirname(lock)).catch(() => [] as string[])).filter(name => name.startsWith(markerPrefix(lock)));
+	let fresh = false;
+	for (const name of names) {
+		const file = path.join(path.dirname(lock), name);
+		const pid = Number(name.slice(markerPrefix(lock).length).split("-")[0]);
+		const stamp = Number(await readFile(file, "utf8").catch(() => ""));
+		const age = Date.now() - stamp;
+		if (!processAlive(pid) || age > LIMITS.fileLockMaxAgeMs) { await rm(file, { force: true }).catch(() => undefined); continue; }
+		if (Number.isFinite(stamp) && stamp > 0 && age <= WAITER_FRESH_MS) fresh = true;
+	}
+	return fresh;
+}
+
 // The lock is a folder that holds its owner from the moment it exists: it is made aside, with the owner inside, and renamed into place, which
 // fails while another holder's folder is there. Any other failure (a full disk, a folder this user cannot write) is the real error, at once.
-async function takeLock(lock: string, id: string, waitMs: number): Promise<string> {
+// A waiter that was refused once writes a marker beside the lock each poll and removes it when it stops waiting. A polite acquire (a background holder) clears a dead owner's lock and takes the lock
+// only while no waiter's marker is fresh, so it never takes it from a waiter that is polling.
+async function takeLock(lock: string, id: string, waitMs: number, polite: boolean): Promise<string> {
 	await mkdir(path.dirname(lock), { recursive: true });
 	const token = `${process.pid}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
 	const deadline = Date.now() + waitMs;
-	for (;;) {
-		const staging = `${lock}.${unique()}.new`;
-		await mkdir(staging);
-		try {
-			await writeFile(path.join(staging, "owner"), token);
-			await rename(staging, lock);
-			return token;
-		} catch (error) {
-			await rm(staging, { recursive: true, force: true }).catch(() => undefined);
-			if (!CONTENDED.has((error as NodeJS.ErrnoException).code ?? "")) throw error;
+	const marker = polite ? undefined : `${lock}.waiter-${unique()}`;
+	let announced = false;
+	try {
+		for (;;) {
+			if (polite) {
+				await reap(lock);
+				if (await waiterFresh(lock)) {
+					if (Date.now() >= deadline) throw new LockTimeout(id);
+					await sleep(Math.min(25, deadline - Date.now()));
+					continue;
+				}
+			}
+			const staging = `${lock}.${unique()}.new`;
+			await mkdir(staging);
+			try {
+				await writeFile(path.join(staging, "owner"), token);
+				await rename(staging, lock);
+				return token;
+			} catch (error) {
+				await rm(staging, { recursive: true, force: true }).catch(() => undefined);
+				if (!CONTENDED.has((error as NodeJS.ErrnoException).code ?? "")) throw error;
+			}
+			if (marker) { announced = true; await writeFile(marker, String(Date.now())).catch(() => undefined); }
+			if (!polite) await reap(lock);
+			if (Date.now() >= deadline) throw new LockTimeout(id);
+			await sleep(Math.min(25, deadline - Date.now()));
 		}
-		await reap(lock);
-		if (Date.now() >= deadline) throw new LockTimeout(id);
-		await sleep(Math.min(25, deadline - Date.now()));
+	} finally {
+		if (announced) await rm(marker!, { force: true }).catch(() => undefined);
 	}
 }
 
@@ -96,15 +133,16 @@ export interface Lock {
 	freeze(): void;
 }
 
+export interface AcquireOptions { polite?: boolean }
+
 export interface FileStore {
 	readonly dir: string;
 	fileOf(id: string): string;
 	lockOf(id: string): string;
-	// Clears the session's lock when its owner is dead or it is older than any hook runs (even with a live owner); a younger lock with a live owner is left alone.
-	reapLock(id: string): Promise<void>;
-	acquire(id: string, waitMs: number): Promise<Lock>;
+	// `polite`: for a background holder; the lock is taken only while no other waiter has polled for it in the last 250 ms.
+	acquire(id: string, waitMs: number, options?: AcquireOptions): Promise<Lock>;
 	// Runs `run` holding the lock, and gives it up after. A lock that cannot be removed must not fail an answer the work already gave: the next holder reaps it.
-	locked<T>(id: string, waitMs: number, run: (lock: Lock) => Promise<T>): Promise<T>;
+	locked<T>(id: string, waitMs: number, run: (lock: Lock) => Promise<T>, options?: AcquireOptions): Promise<T>;
 	// The saved state: undefined when there is none. A file that cannot be read is an error, never a new session (the next save would overwrite it); one that is not a
 	// JSON object is moved aside (`moved` names it) and the session starts again, unless `aside` is false: a read that must change nothing finds none.
 	load<T extends object>(id: string, options?: { aside?: boolean }): Promise<{ value?: T; moved?: string }>;
@@ -155,8 +193,8 @@ export function fileStore(dir: string): FileStore {
 		await writeFile(temporary, text);
 		await rename(temporary, target).catch(async error => { await rm(temporary, { force: true }).catch(() => undefined); throw error; });
 	};
-	async function acquire(id: string, waitMs: number): Promise<Lock> {
-		const lock = lockOf(id), token = await takeLock(lock, id, waitMs);
+	async function acquire(id: string, waitMs: number, options: AcquireOptions = {}): Promise<Lock> {
+		const lock = lockOf(id), token = await takeLock(lock, id, waitMs, !!options.polite);
 		let released = false, writes: Promise<unknown> = Promise.resolve();
 		const queued = <T>(job: () => Promise<T>): Promise<T> => { const run = writes.then(job, job); writes = run.catch(() => undefined); return run; };
 		const give = async () => {
@@ -182,9 +220,9 @@ export function fileStore(dir: string): FileStore {
 		};
 	}
 	return {
-		dir, fileOf, lockOf, acquire, reapLock: id => reap(lockOf(id)),
-		async locked(id, waitMs, run) {
-			const lock = await acquire(id, waitMs);
+		dir, fileOf, lockOf, acquire,
+		async locked(id, waitMs, run, options) {
+			const lock = await acquire(id, waitMs, options);
 			try { return await run(lock); } finally { await lock.release(); }
 		},
 		async load<T extends object>(id: string, options: { aside?: boolean } = {}) {

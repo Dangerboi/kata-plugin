@@ -31,6 +31,8 @@ export type SessionState = {
 	settled: boolean;
 	// Set while Kata refused or failed the bind's step; the lead runs on `held` meanwhile.
 	pending?: PendingKata;
+	// Set while the held step failed on a hub outage: the earliest time `retryKata` runs it again unforced, and the delay that set it (doubled by the next such failure, up to a cap).
+	hubOutage?: { retryAfter: number; delay: number };
 	boundAgent?: string;
 	sessionTeammate?: string;
 	assignedRef?: string;
@@ -63,7 +65,7 @@ export type SessionState = {
 };
 
 export const newState = (workspace: string): SessionState => ({
-	bound: false, planRead: false, restored: false, held: undefined, settled: false, pending: undefined, boundAgent: undefined, sessionTeammate: undefined, assignedRef: undefined, assignedBinding: undefined, assignedTitle: undefined, requestedRef: undefined,
+	bound: false, planRead: false, restored: false, held: undefined, settled: false, pending: undefined, hubOutage: undefined, boundAgent: undefined, sessionTeammate: undefined, assignedRef: undefined, assignedBinding: undefined, assignedTitle: undefined, requestedRef: undefined,
 	plan: { tasks: [], workspace }, named: [], stamp: 0, aliases: new Set(), deletedParent: undefined, scope: "unknown", refusal: undefined, outage: "", outageKind: undefined,
 	lastSnapshot: undefined, finished: new Map(), ownSessions: [], tidied: new Set(), native: nativeMemory(undefined),
 });

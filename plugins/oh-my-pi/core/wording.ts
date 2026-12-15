@@ -541,6 +541,8 @@ export const newItemDoneLine = (content: string, list: string) => `"${content}" 
 
 // A federated spoke's hub that does not answer while the local daemon does: the todo tool does not retry, so it says to call again. The mirror's own lines name the hub and keep their retry wording.
 export const HUB_UNREACHABLE = "Kata's hub is unreachable, so the call may not have gone through. Call it again once the hub answers.";
+// The held plan parent while the hub does not answer; the step is retried on its own backoff.
+export const heldHubOutageLine = (parent: string | undefined) => `plan parent${parent ? ` ${parent}` : ""} held; Kata's hub is unreachable, retrying`;
 export const goLocalNotice = (outage: string | undefined, tool: string) => `Kata is unreachable${outage ? ` (${outage})` : ""}. ${tool} keeps a local plan and replays it into Kata when Kata returns.`;
 export const adoptedParentClose = (parent: string) => `This session adopted ${parent} as its plan parent.`;
 export const takeoverComment = (to: string, from: string, kind: string) => `Taken over by session ${to} from session ${from}, ${kind}.`;

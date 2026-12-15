@@ -751,26 +751,35 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	// Runs the Kata step a failed bind left (see `bind`) once Kata answers again, without the restore. Every caller runs in the serial queue; `retrying` keeps one that the step itself reaches from starting it again.
 	// A Kata that is unreachable again keeps the step pending. Any other failure is the step's final answer: the bind starts over (`restored` false, so no save until it restored) and the next bind uses its caller's own ref.
 	let retrying = false;
-	async function retryKata(job: Job, ctx: HostContext): Promise<boolean> {
+	// A hub outage backs the step's retry off (see `holdAgainst`); `force` (a view, the status command) retries at once.
+	async function retryKata(job: Job, ctx: HostContext, force = false): Promise<boolean> {
 		const pending = state.pending;
 		if (!pending || retrying || currentId !== sid(ctx)) return false;
+		if (!force && state.hubOutage && now() < state.hubOutage.retryAfter) return false;
 		retrying = true;
 		try {
 			if (!await probe(job, ctx.cwd) || state.pending !== pending) return false;
 			await pending.run(job);
+			if (state.pending !== pending) state.hubOutage = undefined;
 		} catch (error) {
 			debug(error);
 			if (isUnusable(error)) {
 				wentDown(error);
 				if (state.held) state.plan = { ...state.held, tasks: withNamed(state.held.tasks) };
-			} else { state.pending = undefined; state.bound = false; state.restored = false; return true; }
+			} else { state.pending = undefined; state.hubOutage = undefined; state.bound = false; state.restored = false; return true; }
 		} finally { retrying = false; }
 		return false;
 	}
+	// The held step failed with `error`: a hub outage waits 15 s before the next unforced retry, then twice as long each time it fails again, to 5 min; any other failure keeps no wait.
+	function holdAgainst(error: unknown) {
+		if (!isHubOutage(error)) { state.hubOutage = undefined; return; }
+		const delay = state.hubOutage ? Math.min(state.hubOutage.delay * 2, LIMITS.hubRetryMaxMs) : LIMITS.hubRetryMs;
+		state.hubOutage = { retryAfter: now() + delay, delay };
+	}
 
 	// Every consumer of the plan parent that is not a todo call (a report, a child start, a shutdown) passes here first: the step a refused bind left runs again, and a bind it ended starts over.
-	async function parentReady(job: Job, ctx: HostContext): Promise<void> {
-		if (await retryKata(job, ctx) && main(ctx)) await enter(job, ctx, { replay: false }).catch(debug);
+	async function parentReady(job: Job, ctx: HostContext, force = false): Promise<void> {
+		if (await retryKata(job, ctx, force) && main(ctx)) await enter(job, ctx, { replay: false }).catch(debug);
 	}
 
 	// While the lead's bind has not settled, a report may still post on the session's own open automatic parent, which the bind would find as well; an explicit or stored parent waits for the bind.
@@ -863,6 +872,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 					state.held = held;
 					state.plan = { ...held, tasks: withNamed(kept) };
 					wentDown(refused.error);
+					holdAgainst(refused.error);
 					// The bind's own drain runs before the step is pending, so no report it settles can start a retry inside it.
 					if (replay && !retrying) await drain(job);
 					state.pending = kataStep;
@@ -948,7 +958,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	let stepping = false;
 	function releaseStep() {
 		if (stepping) return;
-		state.pending = undefined; state.held = undefined; state.settled = true;
+		state.pending = undefined; state.hubOutage = undefined; state.held = undefined; state.settled = true;
 	}
 
 	function setParent(binding: Binding) {
@@ -1824,8 +1834,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	const enter = (job: Job, ctx: HostContext, opts: BindOptions = {}): Promise<void> =>
 		options.entersEarly && main(ctx) && currentId !== sid(ctx) ? enterSession(job, ctx, {}, opts) : bind(job, ctx, opts);
 
-	async function enterPlan(job: Job, ctx: HostContext, opts: BindOptions = {}): Promise<void> {
-		if (state.bound && currentId === sid(ctx)) await retryKata(job, ctx);
+	async function enterPlan(job: Job, ctx: HostContext, opts: BindOptions = {}, force = false): Promise<void> {
+		if (state.bound && currentId === sid(ctx)) await retryKata(job, ctx, force);
 		if (!state.bound || currentId !== sid(ctx)) await enter(job, ctx, opts);
 		currentCtx = ctx;
 		nativeMirror.nativeFromBranch(ctx);
@@ -1840,7 +1850,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			if (params.op === "append" && itemTicket(items[0])) throw new Error(BODY_TICKET_ITEM);
 			if (params.op !== "init" && params.op !== "append") throw new Error(bodyNotForOpLine(params.op));
 		}
-		await enterPlan(job, ctx, { replay: params.op === "view", initRef: params.ref ?? (!state.bound ? state.requestedRef : undefined) });
+		await enterPlan(job, ctx, { replay: params.op === "view", initRef: params.ref ?? (!state.bound ? state.requestedRef : undefined) }, params.op === "view");
 		if (state.plan.local) {
 			try { await replayLocal(job, ctx); }
 			catch (error) { if (params.op !== "view") throw new Error(replayFailedLine(messageOf(error)), { cause: error }); }
@@ -2527,6 +2537,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	}
 
 	const sessionView = createSessionView({ state, touched: () => touched, currentId: () => currentId, platform, kata, attention, attentionRead: () => attentionRead, inbox: box, debug, probe, askKata, wentDown, actor,
+		retryHeld: ctx => state.hubOutage && main(ctx) ? serial(job => parentReady(job, ctx, true)).catch(debug) : Promise.resolve(),
 		actorConfirmed: id => issues.confirmed(id), candidate, workspaceProject, teammate: ownTeammate, configuredRef, refGuardOn, executable: options.executable,
 		executableSetting: options.executableSetting, debugFile: options.debugFile, get liveInbox() { return host.liveInbox; }, pluginVersion: options.pluginVersion, settingsReport: options.settingsReport });
 	const { agentHooks, agentHook, startupProblem } = sessionView;

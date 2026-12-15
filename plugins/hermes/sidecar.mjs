@@ -23,6 +23,8 @@ var LIMITS = {
   fileStartWaitHermesMs: 2000,
   shutdownMs: 1e4,
   cleanupMs: 15000,
+  hubRetryMs: 15000,
+  hubRetryMaxMs: 300000,
   switchAuditStartMs: 2000,
   switchAuditMs: 25000,
   delegateShutdownMs: 3000,
@@ -935,6 +937,7 @@ var ticketNotWritableLine = (content, why) => `"${content}": ${why}. Leave the i
 var listedTwiceLine = (content, list) => `"${content}" is listed more than once in ${list}. Give each task its own title.`;
 var newItemDoneLine = (content, list) => `"${content}" is not in ${list} yet: add it as pending first, then close its issue with kata close before marking it done.`;
 var HUB_UNREACHABLE = "Kata's hub is unreachable, so the call may not have gone through. Call it again once the hub answers.";
+var heldHubOutageLine = (parent) => `plan parent${parent ? ` ${parent}` : ""} held; Kata's hub is unreachable, retrying`;
 var goLocalNotice = (outage, tool) => `Kata is unreachable${outage ? ` (${outage})` : ""}. ${tool} keeps a local plan and replays it into Kata when Kata returns.`;
 var adoptedParentClose = (parent) => `This session adopted ${parent} as its plan parent.`;
 var takeoverComment = (to, from, kind) => `Taken over by session ${to} from session ${from}, ${kind}.`;
@@ -3374,6 +3377,7 @@ function statusText(view) {
   if (refusedFix)
     fixes.push(refusedFix);
   const where = view.scope === "down" ? `${view.workspace} (Kata unavailable${view.outage ? `: ${firstLine(view.outage)}` : ""})${down ? ` — ${down}` : ""}` : view.scope === "unbound" ? `${view.workspace} (not a Kata workspace — plans go to ${view.project ?? "the default project"})` : `${view.workspace}${view.project ? ` (project ${view.project})` : ""}`;
+  const held = view.hubOutage ? ` — ${heldHubOutageLine(view.hubOutage.parent)}` : "";
   const supplied = view.hook && view.hookHarness ? hookText(view.hook, view.hookHarness) : undefined;
   const delivery = view.inbox.delivery === "kata" && supplied ? supplied : DELIVERY[view.inbox.delivery ?? "per prompt"];
   const inbox = view.inbox.address ? `${view.inbox.address} · ${delivery}${view.inbox.derived ? ` · this session's own address${derivedHint(view.inbox.address, view.teammate)}` : teammateHint(view.inbox.address, view.teammate)}` : `none — ${view.inbox.unconfirmed !== undefined ? `no session address: ${view.inbox.unconfirmed ? `Kata names the actor from ${view.inbox.unconfirmed}, not its daemon` : "Kata did not say where the actor comes from"}` : noInbox(view.inbox.none)}`;
@@ -3389,7 +3393,7 @@ function statusText(view) {
     return source ? ` (${source === "option" ? "option" : source.slice(4)})` : "";
   };
   const rows = [
-    ["workspace", where],
+    ["workspace", where + held],
     ["actor", view.actor === undefined ? `unknown${view.actorError ? ` (${firstLine(view.actorError)})` : ""}` : view.actorLocal ? `${view.actor} (not confirmed by Kata yet)` : view.actor],
     ["teammate", view.teammate || "none"],
     ["inbox", inbox],
@@ -3499,6 +3503,7 @@ function createSessionView(e) {
   }
   async function sessionView(ctx, opts = {}) {
     await pingKata(ctx.cwd);
+    await e.retryHeld(ctx);
     const parent = state.plan.parent, down = state.scope === "down";
     const identity = down ? { error: state.outage } : await actor(NO_JOB, ctx.cwd).then((who) => ({ who, error: undefined }), (error) => ({ who: undefined, error: messageOf(error) }));
     const read = down || opts.nativeInbox ? undefined : await sessionInbox(ctx);
@@ -3531,6 +3536,7 @@ function createSessionView(e) {
       scope: state.scope,
       outage: state.outage,
       outageKind,
+      ...state.hubOutage ? { hubOutage: { parent: state.plan.parent } } : {},
       project: parent ? projectOf(parent) : e.candidate(ctx.cwd).project ?? await e.workspaceProject(ctx.cwd),
       actor: identity.who,
       actorError: identity.error,
@@ -8973,6 +8979,7 @@ var newState = (workspace) => ({
   held: undefined,
   settled: false,
   pending: undefined,
+  hubOutage: undefined,
   boundAgent: undefined,
   sessionTeammate: undefined,
   assignedRef: undefined,
@@ -10838,15 +10845,19 @@ ${task.content}` : task.ref || task.content;
   }
   const forkSource = (ctx) => forkSourceOf(ctx.sessionManager?.getHeader?.()?.parentSession);
   let retrying = false;
-  async function retryKata(job, ctx) {
+  async function retryKata(job, ctx, force = false) {
     const pending = state.pending;
     if (!pending || retrying || currentId !== sessionIdOf(ctx))
+      return false;
+    if (!force && state.hubOutage && now() < state.hubOutage.retryAfter)
       return false;
     retrying = true;
     try {
       if (!await probe(job, ctx.cwd) || state.pending !== pending)
         return false;
       await pending.run(job);
+      if (state.pending !== pending)
+        state.hubOutage = undefined;
     } catch (error) {
       debug(error);
       if (isUnusable(error)) {
@@ -10855,6 +10866,7 @@ ${task.content}` : task.ref || task.content;
           state.plan = { ...state.held, tasks: withNamed(state.held.tasks) };
       } else {
         state.pending = undefined;
+        state.hubOutage = undefined;
         state.bound = false;
         state.restored = false;
         return true;
@@ -10864,8 +10876,16 @@ ${task.content}` : task.ref || task.content;
     }
     return false;
   }
-  async function parentReady(job, ctx) {
-    if (await retryKata(job, ctx) && main(ctx))
+  function holdAgainst(error) {
+    if (!isHubOutage(error)) {
+      state.hubOutage = undefined;
+      return;
+    }
+    const delay = state.hubOutage ? Math.min(state.hubOutage.delay * 2, LIMITS.hubRetryMaxMs) : LIMITS.hubRetryMs;
+    state.hubOutage = { retryAfter: now() + delay, delay };
+  }
+  async function parentReady(job, ctx, force = false) {
+    if (await retryKata(job, ctx, force) && main(ctx))
       await enter(job, ctx, { replay: false }).catch(debug);
   }
   async function unsettledParent(job, ctx) {
@@ -10988,6 +11008,7 @@ ${task.content}` : task.ref || task.content;
           state.held = held;
           state.plan = { ...held, tasks: withNamed(kept) };
           wentDown(refused.error);
+          holdAgainst(refused.error);
           if (replay && !retrying)
             await drain(job);
           state.pending = kataStep;
@@ -11076,6 +11097,7 @@ ${task.content}` : task.ref || task.content;
     if (stepping)
       return;
     state.pending = undefined;
+    state.hubOutage = undefined;
     state.held = undefined;
     state.settled = true;
   }
@@ -12084,9 +12106,9 @@ ${task.content}` : task.ref || task.content;
     }
   }
   const enter = (job, ctx, opts = {}) => options.entersEarly && main(ctx) && currentId !== sessionIdOf(ctx) ? enterSession(job, ctx, {}, opts) : bind(job, ctx, opts);
-  async function enterPlan(job, ctx, opts = {}) {
+  async function enterPlan(job, ctx, opts = {}, force = false) {
     if (state.bound && currentId === sessionIdOf(ctx))
-      await retryKata(job, ctx);
+      await retryKata(job, ctx, force);
     if (!state.bound || currentId !== sessionIdOf(ctx))
       await enter(job, ctx, opts);
     currentCtx = ctx;
@@ -12105,7 +12127,7 @@ ${task.content}` : task.ref || task.content;
       if (params.op !== "init" && params.op !== "append")
         throw new Error(bodyNotForOpLine(params.op));
     }
-    await enterPlan(job, ctx, { replay: params.op === "view", initRef: params.ref ?? (!state.bound ? state.requestedRef : undefined) });
+    await enterPlan(job, ctx, { replay: params.op === "view", initRef: params.ref ?? (!state.bound ? state.requestedRef : undefined) }, params.op === "view");
     if (state.plan.local) {
       try {
         await replayLocal(job, ctx);
@@ -12896,6 +12918,7 @@ ${planText}` : planText;
     askKata,
     wentDown,
     actor,
+    retryHeld: (ctx) => state.hubOutage && main(ctx) ? serial((job) => parentReady(job, ctx, true)).catch(debug) : Promise.resolve(),
     actorConfirmed: (id) => issues.confirmed(id),
     candidate,
     workspaceProject,
@@ -13412,28 +13435,74 @@ async function reap(lock) {
   if (gone !== undefined)
     await evict(lock, gone);
 }
-async function takeLock(lock, id, waitMs) {
+var WAITER_FRESH_MS = 250;
+var markerPrefix = (lock) => `${path2.basename(lock)}.waiter-`;
+async function waiterFresh(lock) {
+  const names = (await readdir(path2.dirname(lock)).catch(() => [])).filter((name) => name.startsWith(markerPrefix(lock)));
+  let fresh = false;
+  for (const name of names) {
+    const file = path2.join(path2.dirname(lock), name);
+    const pid = Number(name.slice(markerPrefix(lock).length).split("-")[0]);
+    const stamp = Number(await readFile2(file, "utf8").catch(() => ""));
+    const age = Date.now() - stamp;
+    if (!processAlive(pid) || age > LIMITS.fileLockMaxAgeMs) {
+      await rm(file, { force: true }).catch(() => {
+        return;
+      });
+      continue;
+    }
+    if (Number.isFinite(stamp) && stamp > 0 && age <= WAITER_FRESH_MS)
+      fresh = true;
+  }
+  return fresh;
+}
+async function takeLock(lock, id, waitMs, polite) {
   await mkdir(path2.dirname(lock), { recursive: true });
   const token = `${process.pid}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
   const deadline = Date.now() + waitMs;
-  for (;; ) {
-    const staging = `${lock}.${unique()}.new`;
-    await mkdir(staging);
-    try {
-      await writeFile(path2.join(staging, "owner"), token);
-      await rename(staging, lock);
-      return token;
-    } catch (error) {
-      await rm(staging, { recursive: true, force: true }).catch(() => {
+  const marker = polite ? undefined : `${lock}.waiter-${unique()}`;
+  let announced = false;
+  try {
+    for (;; ) {
+      if (polite) {
+        await reap(lock);
+        if (await waiterFresh(lock)) {
+          if (Date.now() >= deadline)
+            throw new LockTimeout(id);
+          await sleep(Math.min(25, deadline - Date.now()));
+          continue;
+        }
+      }
+      const staging = `${lock}.${unique()}.new`;
+      await mkdir(staging);
+      try {
+        await writeFile(path2.join(staging, "owner"), token);
+        await rename(staging, lock);
+        return token;
+      } catch (error) {
+        await rm(staging, { recursive: true, force: true }).catch(() => {
+          return;
+        });
+        if (!CONTENDED.has(error.code ?? ""))
+          throw error;
+      }
+      if (marker) {
+        announced = true;
+        await writeFile(marker, String(Date.now())).catch(() => {
+          return;
+        });
+      }
+      if (!polite)
+        await reap(lock);
+      if (Date.now() >= deadline)
+        throw new LockTimeout(id);
+      await sleep(Math.min(25, deadline - Date.now()));
+    }
+  } finally {
+    if (announced)
+      await rm(marker, { force: true }).catch(() => {
         return;
       });
-      if (!CONTENDED.has(error.code ?? ""))
-        throw error;
-    }
-    await reap(lock);
-    if (Date.now() >= deadline)
-      throw new LockTimeout(id);
-    await sleep(Math.min(25, deadline - Date.now()));
   }
 }
 var STATE_VERSION = 1;
@@ -13483,8 +13552,8 @@ function fileStore(dir) {
       throw error;
     });
   };
-  async function acquire(id, waitMs) {
-    const lock = lockOf(id), token = await takeLock(lock, id, waitMs);
+  async function acquire(id, waitMs, options = {}) {
+    const lock = lockOf(id), token = await takeLock(lock, id, waitMs, !!options.polite);
     let released = false, writes = Promise.resolve();
     const queued = (job) => {
       const run = writes.then(job, job);
@@ -13539,9 +13608,8 @@ function fileStore(dir) {
     fileOf,
     lockOf,
     acquire,
-    reapLock: (id) => reap(lockOf(id)),
-    async locked(id, waitMs, run) {
-      const lock = await acquire(id, waitMs);
+    async locked(id, waitMs, run, options) {
+      const lock = await acquire(id, waitMs, options);
       try {
         return await run(lock);
       } finally {
