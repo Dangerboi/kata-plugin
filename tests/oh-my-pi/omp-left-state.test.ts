@@ -205,7 +205,7 @@ test("a file left from before the session saved again is ignored when the sessio
 
 test("a change made to a record in the middle of the switch is written when the session switch has run", async () => {
   const sessionFile = `${scratch}/flush.jsonl`;
-  const { app, first } = await leftBehind("flush", false, app => app.emit("task:subagent:lifecycle", { id: "Parser", status: "completed", sessionFile }));
+  const { first } = await leftBehind("flush", false, app => app.emit("task:subagent:lifecycle", { id: "Parser", status: "completed", sessionFile }));
   expect(read(first).records.length + read(first).done.length).toBeGreaterThan(0);
 }, 60_000);
 
