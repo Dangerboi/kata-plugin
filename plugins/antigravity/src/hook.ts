@@ -359,6 +359,8 @@ async function drainAttempts(rootId: string, cwd: string, now: () => number, dea
 		await new Promise(resolve => setTimeout(resolve, DRAIN_PAUSE_MS));
 		if (deadline - now() < 4_000) return;
 		const lock = store().lockOf(rootId);
+		// A lock its dead owner left (a hook that answered late and exited, or was killed) is cleared here: nothing else would, and every look would find it held.
+		await store().reapLock(rootId).catch(() => undefined);
 		if (existsSync(lock)) continue;
 		await new Promise(resolve => setTimeout(resolve, DRAIN_YIELD_MS));
 		if (existsSync(lock)) continue;

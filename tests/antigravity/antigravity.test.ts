@@ -895,27 +895,44 @@ test("the session lock is free for a lead event's poll between one drain's last 
   for (const gap of gaps) expect(gap).toBeGreaterThanOrEqual(300);
 }, 120_000);
 
-test("a lead-like waiter, not a drain trying for the lock, takes it when a third party lets go", async () => {
+test("a lock its owner died holding does not keep a drain from posting the report", async () => {
+  const { lead, parent } = await stoppedDown();
+  const owner = Bun.spawn(["sleep", "300"]);
+  try {
+    const lock = lockOf(lead);
+    mkdirSync(lock, { recursive: true });
+    writeFileSync(path.join(lock, "owner"), `${owner.pid}:${Date.now()}:dead`);
+    owner.kill("SIGKILL");
+    await owner.exited;
+    await drain(lead.id, cwd);
+  } finally { owner.kill("SIGKILL"); await owner.exited; }
+  expect(occurrences((await commentsOf(parent)).join("\n"), "alpha printed")).toBe(1);
+  expect(existsSync(lockOf(lead))).toBe(false);
+}, 60_000);
+
+test("a waiter polling more often than the drain's yield takes the lock a third party lets go just before the drain looks", async () => {
   const files = fileStore(data);
-  // The race is a coin toss for a drain that polls like an event, so it is run in several rounds.
-  for (let round = 0; round < 8; round++) {
+  // The drain's first look comes about DRAIN_PAUSE_MS after it starts; the release lands a little before it, at a different offset each round.
+  for (const lead_ms of [5, 15, 25, 35, 45, 55]) {
     const { lead } = await stoppedDown();
-    const hold = hung(`drain-race-${round}`, "show");
+    const hold = hung(`drain-race-${lead_ms}`, "show");
     let third: Awaited<ReturnType<typeof files.acquire>> | undefined, waiter: Awaited<ReturnType<typeof files.acquire>> | undefined;
     let run: Promise<void> | undefined;
     try {
       third = await files.acquire(lead.id, 1_000);
+      const started = Date.now();
       run = withKata(hold.path, () => drain(lead.id, cwd));
-      // The drain's first pause passes with the lock held.
-      // The waiter's poll and the drain's keep a fixed offset once started: a random start varies who is first after the release.
-      await new Promise(resolve => setTimeout(resolve, 1_200 + Math.random() * 25));
-      const began = Date.now();
-      const waiting = files.acquire(lead.id, 16_000);
-      await new Promise(resolve => setTimeout(resolve, 200));
+      // A waiter polling every 60 ms: under the drain's yield, over what a drain's single try leaves it once the drain holds the lock.
+      const waiting = (async () => {
+        for (const stop = Date.now() + 2_500; Date.now() < stop;) {
+          try { return await files.acquire(lead.id, 0); } catch { await new Promise(resolve => setTimeout(resolve, 60)); }
+        }
+        return undefined;
+      })();
+      await new Promise(resolve => setTimeout(resolve, Math.max(0, started + 500 - lead_ms - Date.now())));
       await third.release();
-      waiter = await Promise.race([waiting, new Promise<undefined>(resolve => setTimeout(resolve, 3_000))]);
+      waiter = await waiting;
       expect(waiter).toBeDefined();
-      expect(Date.now() - began).toBeLessThan(3_000);
     } finally {
       hold.releaseCalls();
       await third?.release();
