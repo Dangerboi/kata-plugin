@@ -894,6 +894,38 @@ test("a stop whose lead bind failed leaves the lead's own start to its next even
 	expect(text.split("beta printed").length - 1).toBe(1);
 }, 40_000);
 
+test("a second untracked child's stop after a failed bind on an explicit plan parent waits: no second parent, and both reports post on it once the lead binds", async () => {
+	const parentRef = `${PROJECT}#${await issue("Hermes explicit parent")}`;
+	process.env.KATA_REF = parentRef;
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Solo step"]));
+	const sessions: string[] = [];
+	await l.delegate({ action: "list", goal: "Count the files." }, async () => { sessions.push((await l.child(0)).session); });
+	await l.delegate({ action: "list", goal: "Count them again." }, async () => { sessions.push((await l.child(0)).session); });
+	await s.drain();
+	// The parent was the lead's own choice, not the restarted sidecar's configuration: it is the saved one.
+	delete process.env.KATA_REF;
+	const flaky = loggingKata();
+	const after = sidecar({ options: { executable: flaky.path } }, s.dataDir);
+	const stop = (session: string, summary: string) => after.send("subagent_stop", fixture("delegate-joined", "subagent_stop", 0, { parent_session_id: l.id, child_session_id: session, child_status: "completed", child_summary: summary }));
+	flaky.refuse("show *", internalFailure("show failed"));
+	await stop(sessions[0], "alpha printed");
+	await stop(sessions[1], "beta printed");
+	await after.drain();
+	expect(flaky.kataCalls().filter(call => call.startsWith("create"))).toEqual([]);
+	expect(await sessionParents("hermes", l.id)).toHaveLength(0);
+	expect((await show(parentRef)).comments.map((c: any) => c.body).join("\n")).not.toContain("alpha printed");
+	flaky.refuse(undefined);
+	await after.send("pre_llm_call", fixture("todo", "pre_llm_call", 0, { session_id: l.id, task_id: l.id }));
+	await after.drain();
+	expect(flaky.kataCalls().filter(call => call.startsWith("create"))).toEqual([]);
+	expect(await sessionParents("hermes", l.id)).toHaveLength(0);
+	const text = (await show(parentRef)).comments.map((c: any) => c.body).join("\n");
+	expect(text.split("alpha printed").length - 1).toBe(1);
+	expect(text.split("beta printed").length - 1).toBe(1);
+}, 40_000);
+
 test("an untracked child's stop on a sidecar that did not restart runs no bind of the lead's session", async () => {
 	let binds = 0;
 	const s = sidecar({ onStopBind: () => { binds++; } }), l = lead(s);

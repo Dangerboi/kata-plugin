@@ -14,7 +14,7 @@ import { createKata, isHubOutage, isKataCode, isUnusable, KataError, NO_JOB, out
 import { closeEnv, debugTo, messageOf, switchValue, waitAtMost, type CoreEnvName, type Exec, type OwnerGuard, type PathOps, type Platform, type Timers } from "./platform";
 import { executableSettingOf, HOST_FACTS, settingByName, varsOf, type HostFacts, type HostSettings, leadArchiveId } from "./settings";
 import { canonicalPath } from "./canonical-path";
-import { ChildrenHeld, ClosePending, newCall, newMemory, newShell, newState, type Asked, type Call, type ClaimNote, type Memory } from "./engine-state";
+import { ChildrenHeld, ClosePending, newCall, newMemory, newShell, newState, type Asked, type Call, type ClaimNote, type Memory, type PendingKata } from "./engine-state";
 import { createIssueGuard, OwnershipRefused } from "./issue-guard";
 import { sweepParked, type ParkedSweepDeps } from "./parked-prs";
 import { branchSnapshot, decodeSnapshot, onBranch, encodeFinished, encodeSnapshot, finishedEntry, finishedWritten, holdsWork, parentEntry, savedDelegates, savedParent, snapshotEntry, withLeftBehind, type LeftBehind, type ParentEntry, type Snapshot } from "./saved-state";
@@ -25,7 +25,7 @@ import { delegateCommand } from "./delegate-context";
 import { kataShell } from "./shell";
 import { createShellRoute } from "./shell-route";
 import { quote, quoteIfNeeded } from "./shell-lex";
-import { attachmentEvidence, delegateKeys, citedClose, closedTaskStatus, successorOf, type Successor, digest, docbankSelector, closeReasonOf, doneCloseArgs, evidenceValue, hasLabel, heldBySession, hasAutoParentMark, isAutomaticParent, itemTicket, META, nextRevision, parkedPr, PLAN_LABEL, proofMessage, proofProblem, SESSION_KEY, sessionParentKeys, shownEvidence, slug, tasksOf, teammateOf, textOf, TITLE_MAX, webUrl, NAMELESS_PLAN_TITLE, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Task } from "./model";
+import { attachmentEvidence, delegateKeys, citedClose, closedTaskStatus, successorOf, type Successor, digest, docbankSelector, closeReasonOf, doneCloseArgs, evidenceValue, hasLabel, heldBySession, hasAutoParentMark, isAutomaticParent, itemTicket, META, nextRevision, parkedPr, PLAN_LABEL, proofMessage, proofProblem, SESSION_KEY, sessionParentKeys, shownEvidence, slug, tasksOf, teammateOf, textOf, TITLE_MAX, webUrl, NAMELESS_PLAN_TITLE, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
 import { OPEN, WORKING, type Status } from "./status";
 import { FULL_ID_REF, hasRef, projectOf, qualify, QUALIFIED_REF_ONLY, qualifiedRef, qualifiedRefs, SHORT_ID_ONLY, sameRef } from "./refs";
 import { afterLanded, createNativeMirror, savedNative, UnresolvedItem, type Unresolved } from "./native-mirror";
@@ -344,6 +344,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			async recordParent(job) {
 				// A local plan replays into its own parent first; a parent made now would orphan its tasks.
 				if (state.plan.local || !currentCtx || !main(currentCtx)) return undefined;
+				// The lead's plan parent is known once its bind has asked Kata: until then, or while Kata refuses that, the report waits and no second parent is made.
+				if (!state.settled && state.pending) await retryKata(job, currentCtx);
+				if (!state.settled) return undefined;
 				if (!state.plan.parent) await ensureParent(job, { delegated: true, claimed: true }, currentCtx);
 				return state.plan.parent && !state.plan.local ? { parent: state.plan.parent, workspace: state.plan.workspace } : undefined;
 			},
@@ -357,7 +360,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		clock: now,
 		httpTimeout: () => setting("KATA_HTTP_TIMEOUT"),
 	});
-	const snapshotNow = (records = delegates.saved()): Snapshot => encodeSnapshot({ sessionId: currentId ?? "", ownSessions: state.ownSessions, plan: state.plan, named: state.named, deletedParent: state.deletedParent, planned: mem.planned,
+	const snapshotNow = (records = delegates.saved()): Snapshot => encodeSnapshot({ sessionId: currentId ?? "", ownSessions: state.ownSessions, plan: state.held && !state.plan.parent && !state.plan.local ? state.held : state.plan, named: state.named, deletedParent: state.deletedParent, planned: mem.planned,
 		settlement: settlement.snapshot(), delegates: records.filter(r => !FINAL.has(r.state)), lead: mem.lead.saved(), verdicts: mem.verdictCursor, native: savedNative(state.native) });
 	function persist(job: Job): boolean {
 		mem.planned ||= state.plan.tasks.some(t => !runMade(t));
@@ -382,6 +385,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			host.appendEntry(finishedEntry(namespace, id), encodeFinished(currentId, id));
 			state.finished.delete(id);
 		}
+		// Until a bind has restored the saved snapshot, what the state holds is not the session's: the last good snapshot stays.
+		if (!state.restored) return false;
 		const data = snapshotNow(records);
 		const encoded = JSON.stringify(data);
 		if (encoded === state.lastSnapshot) return false;
@@ -740,6 +745,16 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 
 	const forkSource = (ctx: HostContext): string | undefined => forkSourceOf(ctx.sessionManager?.getHeader?.()?.parentSession);
 
+	// Runs the Kata step a failed bind left (see `bind`) once Kata answers again, without the restore. Callers that arrive while it runs wait for it.
+	function retryKata(job: Job, ctx: HostContext): Promise<void> {
+		const pending = state.pending;
+		if (!pending) return Promise.resolve();
+		return pending.running ??= (async () => {
+			if (!await probe(job, ctx.cwd) || state.pending !== pending) return;
+			await pending.run(job);
+		})().finally(() => { pending.running = undefined; });
+	}
+
 	type BindOptions = { replay?: boolean; initRef?: string; live?: ReadonlySet<string> };
 	async function bind(job: Job, ctx: HostContext, { replay = true, initRef, live }: BindOptions = {}) {
 		let assigned: DelegateAssignment | undefined;
@@ -793,54 +808,81 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		let stored = savedParent(branch, namespace, parentOwner, saved.parent);
 		if (source && !snapshot) stored = stored && { ...stored, sessionId: parentOwner };
 		if (state.plan.local && !requested) stored = undefined;
-		const choice = await decidePlanParent({ ...sources, stored, session: () => probedSession(job, ctx, state.plan.local) });
-		if (choice.provenance === "down") { await drain(job); state.bound = true; refresh(ctx); return; }
-		const savedChoice = choice.saved;
-		if (choice.parent) {
-			const workspace = choice.workspace;
-			const shown = await kata.pin(job, choice.parent, workspace)
-				.then(async qualified => ({ qualified, issue: (await kata.show(job, qualified, workspace)).issue }))
-				.catch(error => orForgotten(error, choice.parent!, !isExplicitParent(choice) && savedChoice?.auto === true));
-			if (shown) {
-				const { qualified, issue } = shown;
-				const owner = savedChoice?.auto && typeof savedChoice.sessionId === "string" && savedChoice.sessionId !== id ? savedChoice.sessionId : id;
-				const auto = !isExplicitParent(choice) && isAutomaticParent(namespace, issue, owner, savedChoice?.auto);
-				// A session that starts on a closed automatic parent leaves it closed, and a rebind (`/tree`) does wherever it moves to; one the session made since and closed is its own to reopen.
-				// A fork is ended on it only when its source was, in this process.
-				const leftClosed = priorEnded === qualified, inProcessFork = !!source && previous !== undefined;
-				if (auto && issue.status === "closed" && (inProcessFork ? leftClosed : isNew || leftClosed)) {
-					mem.endedParent = qualified;
-					// A new start begins again as a deleted parent's plan does: its next plan is its first, unless a parent bound below or a ticket item says otherwise.
-					if (isNew && !inProcessFork) mem.planned = false;
-					settlement.dropAutoParent(qualified);
-					if (parentOwner && await probe(job, ctx.cwd)) {
-						// The session's own open parent made since is bound; a fork looks under its own id, then its source's. A rebind or an in-process fork also binds
-						// a closed one made since, which its next plan task reopens as in a running session; a new start never binds a closed parent.
-						const owners = [...new Set([id, parentOwner].filter((x): x is string => !!x))];
-						let own: Binding | undefined;
-						for (const who of owners) {
-							own ??= await automaticParentOf(job, who, ctx.cwd);
-							if (!isNew || inProcessFork) own ??= await closedParentOf(job, who, ctx.cwd, Date.parse(issue.created_at));
+		// The saved snapshot and parent are back: from here a save keeps them, whatever the Kata step below does.
+		state.held = stored && !state.plan.local ? { ...stored, tasks: saved.parent?.parent === stored.parent ? saved.parent.tasks : [] } as Plan : undefined;
+		state.restored = true;
+		// The step that asks Kata. A Kata that refuses or fails the pin or the read of the plan parent counts as down: the lead runs on the restored parent and tasks, and
+		// this step alone is run again (`retryKata`), never the restore above.
+		const kataStep: PendingKata = { run: step };
+		async function step(job: Job): Promise<void> {
+			const retrying = state.pending === kataStep;
+			if (retrying) state.plan = { tasks: withNamed([]), workspace: state.plan.workspace };
+			const choice = await decidePlanParent({ ...sources, stored, session: () => probedSession(job, ctx, state.plan.local) });
+			if (choice.provenance === "down") { state.held = undefined; state.settled = true; await drain(job); state.bound = true; refresh(ctx); return; }
+			const savedChoice = choice.saved;
+			if (choice.parent) {
+				const workspace = choice.workspace;
+				let refused: { error: unknown } | undefined;
+				const shown = await kata.pin(job, choice.parent, workspace)
+					.then(async qualified => ({ qualified, issue: (await kata.show(job, qualified, workspace)).issue }))
+					.catch(error => { try { orForgotten(error, choice.parent!, !isExplicitParent(choice) && savedChoice?.auto === true); } catch { refused = { error }; } });
+				if (refused) {
+					const kept = state.held?.parent === choice.parent ? state.held.tasks : [];
+					const held: Plan = { parent: choice.parent, workspace, sessionId: savedChoice?.auto && typeof savedChoice.sessionId === "string" ? savedChoice.sessionId : id, auto: !isExplicitParent(choice) && savedChoice?.auto === true, label: savedChoice?.label, tasks: kept };
+					state.held = held;
+					state.plan = { ...held, tasks: withNamed(kept) };
+					state.scope = "down"; state.outage = messageOf(refused.error); state.outageKind = outageKindOf(refused.error);
+					debug(refused.error);
+					state.pending = kataStep;
+					// A retry's own drain would wait on this step: only the bind's first run drains.
+					if (replay && !retrying) await drain(job);
+					state.bound = true;
+					refresh(ctx);
+					return;
+				}
+				if (shown) {
+					const { qualified, issue } = shown;
+					const owner = savedChoice?.auto && typeof savedChoice.sessionId === "string" && savedChoice.sessionId !== id ? savedChoice.sessionId : id;
+					const auto = !isExplicitParent(choice) && isAutomaticParent(namespace, issue, owner, savedChoice?.auto);
+					// A session that starts on a closed automatic parent leaves it closed, and a rebind (`/tree`) does wherever it moves to; one the session made since and closed is its own to reopen.
+					// A fork is ended on it only when its source was, in this process.
+					const leftClosed = priorEnded === qualified, inProcessFork = !!source && previous !== undefined;
+					if (auto && issue.status === "closed" && (inProcessFork ? leftClosed : isNew || leftClosed)) {
+						mem.endedParent = qualified;
+						// A new start begins again as a deleted parent's plan does: its next plan is its first, unless a parent bound below or a ticket item says otherwise.
+						if (isNew && !inProcessFork) mem.planned = false;
+						settlement.dropAutoParent(qualified);
+						if (parentOwner && await probe(job, ctx.cwd)) {
+							// The session's own open parent made since is bound; a fork looks under its own id, then its source's. A rebind or an in-process fork also binds
+							// a closed one made since, which its next plan task reopens as in a running session; a new start never binds a closed parent.
+							const owners = [...new Set([id, parentOwner].filter((x): x is string => !!x))];
+							let own: Binding | undefined;
+							for (const who of owners) {
+								own ??= await automaticParentOf(job, who, ctx.cwd);
+								if (!isNew || inProcessFork) own ??= await closedParentOf(job, who, ctx.cwd, Date.parse(issue.created_at));
+							}
+							if (own) { setParent(own); await load(job, own.workspace); }
 						}
-						if (own) { setParent(own); await load(job, own.workspace); }
+						markPlanRead();
+					} else {
+						setParent({ parent: qualified, workspace, sessionId: owner, auto, label: savedChoice?.label });
+						// An explicit parent loses its claim expiry for the session. A failed drop leaves the claim to Kata's sweep: bind logs that and goes on.
+						if (isExplicitParent(choice)) await dropExpiry(job, qualified, workspace, issue).catch(logFailure("Kata claim expiry not dropped"));
+						await load(job, workspace);
 					}
-					markPlanRead();
-				} else {
-					setParent({ parent: qualified, workspace, sessionId: owner, auto, label: savedChoice?.label });
-					// An explicit parent loses its claim expiry for the session. A failed drop leaves the claim to Kata's sweep: bind logs that and goes on.
-					if (isExplicitParent(choice)) await dropExpiry(job, qualified, workspace, issue).catch(logFailure("Kata claim expiry not dropped"));
-					await load(job, workspace);
 				}
 			}
+			state.held = undefined; state.pending = undefined; state.settled = true;
+			if (replay) await drain(job);
+			state.bound = true; state.planRead = true;
+			refresh(ctx);
+			// Only a bind that starts a session looks at parked PRs (a resume, a fork or a new session); /tree and a branch switch do not.
+			if (isNew && main(ctx) && options.parkedSweep && id) {
+				const sweep: Promise<void> = sweepParked(parkedDeps, id).catch(debug).finally(() => { sweeping.delete(sweep); });
+				sweeping.add(sweep);
+			}
 		}
-		if (replay) await drain(job);
-		state.bound = true; state.planRead = true;
-		refresh(ctx);
-		// Only a bind that starts a session looks at parked PRs (a resume, a fork or a new session); /tree and a branch switch do not.
-		if (isNew && main(ctx) && options.parkedSweep && id) {
-			const sweep: Promise<void> = sweepParked(parkedDeps, id).catch(debug).finally(() => { sweeping.delete(sweep); });
-			sweeping.add(sweep);
-		}
+		await step(job);
 	}
 
 	// The session starts' sweeps still running, for `tools.idle`.
@@ -1738,6 +1780,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 
 	async function enterPlan(job: Job, ctx: HostContext, opts: BindOptions = {}): Promise<void> {
 		if (!state.bound || currentId !== sid(ctx)) await enter(job, ctx, opts);
+		else if (state.pending) await retryKata(job, ctx);
 		currentCtx = ctx;
 		nativeMirror.nativeFromBranch(ctx);
 		currentId ||= sid(ctx);

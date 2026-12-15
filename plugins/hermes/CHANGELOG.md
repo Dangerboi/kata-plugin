@@ -9,6 +9,10 @@
 - A subagent that names no plan item and stops after the sidecar restarted now has its final report posted on the plan parent by its own stop, when the lead's session binds within the stop's wait; if that bind fails or runs out of the wait, the report waits for the lead's next event, as before. Children that stop one after another bind the lead once.
 - An untracked subagent's report waiting for the lead's plan parent is now posted when the lead's session ends (the end binds the lead, bounded, before it settles), and a subagent that stops after its lead's session ended has its exit recorded and its report posted the same way; the session stays ended. Before, such a report waited for a lead event that might never come.
 
+#### Session
+
+- A session whose bind fails no longer saves an empty plan over its last saved one: nothing is saved until the saved plan and parent are back, and a Kata that refuses or fails the read of the plan parent leaves the session running on its saved parent and tasks, with only that step run again once Kata answers (never the restore). A subagent's report that needs the lead's plan parent waits until the lead's bind has finished, so a second report after a failed bind no longer makes a second plan parent.
+
 ## [0.3.0] - 2026-12-15
 
 ### Changed

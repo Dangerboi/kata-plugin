@@ -16,6 +16,10 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 - A `/new` or resume that another extension cancels, or that omp rejects, no longer leaves the session marked as being left: its Kata entries stop copying and scanning the session branch each time from the next turn on (an entry written before it, such as a background delegate finishing while idle, still copies it).
 - Two subagents without a session file that share an id no longer stay unfinished until shutdown: their exits, or ended async jobs, are held until as many have come as subagents are running with that id, then all end (`ended` if the outcomes differ). A held exit is dropped when one of them revives or ends another way.
 
+#### Session
+
+- A session whose bind fails no longer saves an empty plan over its last saved one: nothing is saved until the saved plan and parent are back, and a Kata that refuses or fails the read of the plan parent leaves the session running on its saved parent and tasks, with only that step run again once Kata answers (never the restore). A subagent's report that needs the lead's plan parent waits until the lead's bind has finished, so a second report after a failed bind no longer makes a second plan parent.
+
 ## [6.1.0] - 2026-12-15
 
 ### Changed

@@ -10,6 +10,10 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 - A subagent that ran untracked and exited with its report not yet posted (the lead had no plan parent at that moment) is kept when the session ends, so a resumed session posts the report instead of losing it.
 
+#### Session
+
+- A session whose bind fails no longer saves an empty plan over its last saved one: nothing is saved until the saved plan and parent are back, and a Kata that refuses or fails the read of the plan parent leaves the session running on its saved parent and tasks, with only that step run again once Kata answers (never the restore). A subagent's report that needs the lead's plan parent waits until the lead's bind has finished, so a second report after a failed bind no longer makes a second plan parent.
+
 ## [3.0.0] - 2026-12-15
 
 ### Changed
