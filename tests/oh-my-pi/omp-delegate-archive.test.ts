@@ -147,8 +147,8 @@ test("an event for an id that two running delegates hold is applied to neither",
   header(first, "delegate-header-twin-a");
   header(second, "delegate-header-twin-b");
   await app.emit("task:subagent:event", { id, event: { type: "tool_execution_start", toolName: "read", args: {} } });
-  await eventually(async () => readFileSync(log, "utf8").includes(`subagent event for ${id} dropped: 2 running records`), true);
-  delete process.env.KATA_OMP_DEBUG;
+  try { await eventually(async () => readFileSync(log, "utf8").includes(`subagent event for ${id} dropped: 2 records between lifecycle start and exit`), true); }
+  finally { delete process.env.KATA_OMP_DEBUG; }
   expect((await one()).metadata[OMP_KEYS.archive]).toBeUndefined();
   expect((await two()).metadata[OMP_KEYS.archive]).toBeUndefined();
   // The event names its session: that record is the one.

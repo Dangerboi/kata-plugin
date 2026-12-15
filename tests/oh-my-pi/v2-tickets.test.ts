@@ -10,6 +10,7 @@ import { execKata } from "../../core/node-host";
 import { federationOffline, revisionConflict } from "../support/kata-errors";
 import { OMP_KEYS } from "../support/host-keys";
 import { metaWrite, touches } from "./omp-host";
+import * as bus from "../../plugins/oh-my-pi/src/worker-bus";
 import { records } from "../../plugins/oh-my-pi/src/worker-bus";
 import { sessionKey } from "../../plugins/oh-my-pi/src/session-file";
 import { describe as describeRecord } from "../../plugins/oh-my-pi/core/delegate-record";
@@ -976,7 +977,7 @@ test("a lifecycle start for a session file another lead session's record holds g
   await app.emit("task:subagent:lifecycle", { id, status: "started", sessionFile, index: 0 });
   expect(records.at(sessionKey(sessionFile, cwd))).toBe(record);
   expect(describeRecord(record).leadSessionId).toBe(first);
-  expect(records.running(id).length).toBe(1);
+  expect(records.inLifecycle(id).length).toBe(1);
 }, 30_000);
 
 test("an async job that finished while the lead was in another session exits that session's delegate", async () => {
@@ -995,12 +996,12 @@ test("an async job that finished while the lead was in another session exits tha
   await eventually(async () => describeRecord(record).ended, true);
 }, 30_000);
 
-test("the lookup of a running record prefers the one the event's session file holds, and skips exited ones", async () => {
+test("the lookup of a running record prefers the one the event's session file holds, and skips exited ones, and a restored record the lifecycle never started", async () => {
   const { record, sessionFile, id } = await leftBehind("moved-lookup", "Parser-moved-lookup");
   const key = sessionKey(sessionFile, cwd);
-  expect(records.running(id, key)).toEqual([record]);
-  expect(records.running("Nobody", key)).toEqual([]);
-  expect(records.running(id)).toEqual([record]);
+  expect(records.inLifecycle(id, key)).toEqual([record]);
+  expect(records.inLifecycle("Nobody", key)).toEqual([]);
+  expect(records.inLifecycle(id)).toEqual([record]);
 });
 
 test("a report between a revival's start and its wake reaches the live session's own record", async () => {
@@ -1030,7 +1031,7 @@ test("a start for a finished record of an earlier session is the live lead's to 
   expect(describeRecord(records.at(key)!).leadSessionId).not.toBe(first);
 }, 30_000);
 
-test("an async job end applies to another session's record only when exactly one unfinished record has the job's id", async () => {
+test("an async job end applies to another session's record only when exactly one record between its lifecycle start and exit has the job's id", async () => {
   let recent: any[] = [];
   const log = path.join(mkdtempSync(path.join(os.tmpdir(), "omp-debug-")), "debug.log");
   process.env.KATA_OMP_DEBUG = log;
@@ -1044,15 +1045,16 @@ test("an async job end applies to another session's record only when exactly one
     await app.emit("task:subagent:lifecycle", { id: "Parser-twin-job", status: "started", sessionFile, parentToolCallId: name, index: 0 });
     return records.at(sessionKey(sessionFile, cwd))!;
   };
-  const one = await spawn("twin-job-a");
-  await app.switchSession(`${app.sid}-twin-job`);
-  const two = await spawn("twin-job-b");
-  recent = [{ id: "Parser-twin-job", agentId: "Parser-twin-job", type: "task", status: "completed" }];
-  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
-  await eventually(async () => /async job end for Parser-twin-job dropped: 2 running records/.test(existsSync(log) ? readFileSync(log, "utf8") : ""), true);
-  expect(describeRecord(one).ended).toBe(false);
-  expect(describeRecord(two).ended).toBe(false);
-  delete process.env.KATA_OMP_DEBUG;
+  try {
+    const one = await spawn("twin-job-a");
+    await app.switchSession(`${app.sid}-twin-job`);
+    const two = await spawn("twin-job-b");
+    recent = [{ id: "Parser-twin-job", agentId: "Parser-twin-job", type: "task", status: "completed" }];
+    await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+    await eventually(async () => /async job end for Parser-twin-job dropped: 2 records between lifecycle start and exit/.test(existsSync(log) ? readFileSync(log, "utf8") : ""), true);
+    expect(describeRecord(one).ended).toBe(false);
+    expect(describeRecord(two).ended).toBe(false);
+  } finally { delete process.env.KATA_OMP_DEBUG; }
 }, 30_000);
 
 test("a record omp aborted at the lead's session switch takes no part in matching a later delegate with the same id", async () => {
@@ -1072,10 +1074,82 @@ test("a record omp aborted at the lead's session switch takes no part in matchin
   await app.emit("task:subagent:lifecycle", { id: "Parser-aborted-twin", status: "aborted", sessionFile: one.sessionFile });
   expect(describeRecord(one.record)).toMatchObject({ ended: true, settled: false });
   const two = await spawn("aborted-twin-b");
-  expect(records.running("Parser-aborted-twin")).toEqual([two.record]);
+  expect(records.inLifecycle("Parser-aborted-twin")).toEqual([two.record]);
   recent = [{ id: "Parser-aborted-twin", agentId: "Parser-aborted-twin", type: "task", status: "completed" }];
   await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
   await eventually(async () => describeRecord(two.record).ended, true);
+}, 30_000);
+
+const text = (value: string) => ({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: value }] } });
+
+test("a report without a session file, while the lead's queue still holds an old session's subagent's wake, reaches that subagent's record", async () => {
+  let armed = false;
+  const held = holdKata(() => armed);
+  const app = host({ before: held.before });
+  try {
+    await app.event("session_start");
+    const a = await issue("Ticket A");
+    await app.call({ op: "init", items: [`v2test#${a}: write the widget parser`] });
+    const sessionFile = `${scratch}/revival-gap.jsonl`;
+    await app.event("tool_call", { toolName: "task", toolCallId: "revival-gap", input: { name: "Parser", task: `Work v2test#${a} and report back.` } });
+    await app.emit("task:subagent:lifecycle", { id: "Parser-revival-gap", status: "started", sessionFile, parentToolCallId: "revival-gap", index: 0 });
+    const record = records.at(sessionKey(sessionFile, cwd))!;
+    await app.switchSession(`${app.sid}-revival-gap`);
+    await app.emit("task:subagent:lifecycle", { id: "Parser-revival-gap", status: "completed", sessionFile });
+    armed = true;
+    void app.emit("task:subagent:lifecycle", { id: "Parser-revival-gap", status: "started", sessionFile, index: 0 });
+    await app.emit("task:subagent:event", { id: "Parser-revival-gap", event: text("Parsed after the revival.") });
+    held.release();
+    await eventually(async () => (record as any).report, "Parsed after the revival.");
+  } finally { held.release(); }
+}, 30_000);
+
+test("the aborted twin of a running delegate with the same id takes none of its events", async () => {
+  const app = host({ snapshot: () => ({ running: [], recent: [] }) });
+  await app.event("session_start");
+  const a = await issue("Ticket A");
+  await app.call({ op: "init", items: [`v2test#${a}: write the widget parser`] });
+  const spawn = async (name: string) => {
+    const sessionFile = `${scratch}/${name}.jsonl`;
+    await app.event("tool_call", { toolName: "task", toolCallId: name, input: { name: "Parser", task: `Work v2test#${a} and report back.` } });
+    await app.emit("task:subagent:lifecycle", { id: "Parser-twin-report", status: "started", sessionFile, parentToolCallId: name, index: 0 });
+    return { sessionFile, record: records.at(sessionKey(sessionFile, cwd))! };
+  };
+  const one = await spawn("twin-report-a");
+  await app.switchSession(`${app.sid}-twin-report`);
+  await app.emit("task:subagent:lifecycle", { id: "Parser-twin-report", status: "aborted", sessionFile: one.sessionFile });
+  const two = await spawn("twin-report-b");
+  await app.emit("task:subagent:event", { id: "Parser-twin-report", event: text("Twin B's report.") });
+  expect((two.record as any).report).toBe("Twin B's report.");
+  expect((one.record as any).report).toBeUndefined();
+}, 30_000);
+
+test("a record restored on resume, which saw no lifecycle start, takes the live lead's report by id", async () => {
+  const app = host(); await app.event("session_start");
+  const ref = await app.init(["Implement gizmo"]);
+  await app.event("tool_call", { toolName: "task", toolCallId: "restored", input: { tasks: [{ name: "Scout", agent: "scout", task: "Survey the repository layout and report the top-level directories." }] } });
+  await app.emit("task:subagent:lifecycle", { id: "Scout", agent: "scout", sessionFile: `${scratch}/restored.jsonl`, parentToolCallId: "restored", index: 0, status: "started" });
+  const record = records.at(sessionKey(`${scratch}/restored.jsonl`, cwd))!;
+  bus.exited("Scout", describeRecord(record).sessionId);
+  expect(records.inLifecycle("Scout")).toEqual([]);
+  await app.emit("task:subagent:event", { id: "Scout", event: text("Restored report.") });
+  expect((record as any).report).toBe("Restored report.");
+  expect(ref).toBeDefined();
+}, 30_000);
+
+test("a record restored on resume, which saw no lifecycle start, gets the exit its async job's end reports", async () => {
+  let recent: any[] = [];
+  const app = host({ snapshot: () => ({ running: [], recent }) });
+  await app.event("session_start");
+  await app.init(["Implement gizmo"]);
+  await app.event("tool_call", { toolName: "task", toolCallId: "restored-job", input: { tasks: [{ name: "Scout", agent: "scout", task: "Survey the repository layout and report the top-level directories." }] } });
+  await app.emit("task:subagent:lifecycle", { id: "Scout", agent: "scout", sessionFile: `${scratch}/restored-job.jsonl`, parentToolCallId: "restored-job", index: 0, status: "started" });
+  const record = records.at(sessionKey(`${scratch}/restored-job.jsonl`, cwd))!;
+  bus.exited("Scout", describeRecord(record).sessionId);
+  expect(records.inLifecycle("Scout")).toEqual([]);
+  recent = [{ id: "Scout", agentId: "Scout", type: "task", status: "completed" }];
+  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  await eventually(async () => describeRecord(record).ended, true);
 }, 30_000);
 
 const closeChild = (ticket: string) => childRef(`v2test#${ticket}`, "Add the ignore file").then(ref => closeRef(ref, "child done"));

@@ -14,6 +14,16 @@ export const onWorker = !isMainThread;
 
 const recordsBySession = new Map<string, StoredDelegate>();
 const leads = new Map<string, DelegateEvents>();
+// Per delegate id, the session keys of the records between a lifecycle `started` and the lifecycle exit.
+const inLifecycleKeys = new Map<string, Set<string>>();
+export function started(id: string, key: string) { const keys = inLifecycleKeys.get(id) ?? new Set<string>(); keys.add(key); inLifecycleKeys.set(id, keys); }
+export function exited(id: string, key: string) {
+	const keys = inLifecycleKeys.get(id);
+	if (!keys) return;
+	keys.delete(key);
+	if (!keys.size) inLifecycleKeys.delete(id);
+}
+const dropRecord = (key: string, record: StoredDelegate) => { recordsBySession.delete(key); exited(record.id, key); };
 // The refs and learned projects each lead session works, read by the ref guard of a delegate on a worker thread (see askRefs).
 const leadRefs = new Map<string, () => Known | undefined>();
 
@@ -34,14 +44,14 @@ export const observePuts = (hook: ((record: StoredDelegate) => void) | undefined
 export const records = {
 	of: (leadSession: string | undefined) => new Map([...recordsBySession.values()].filter(record => describe(record).leadSessionId === leadSession).map(record => [record.id, record])),
 	at: (key: string) => recordsBySession.get(key),
-	/** Every record of every lead session that has not ended. */
-	unfinished: () => [...recordsBySession.values()].filter(record => !describe(record).ended),
-	/** The records with this id that have not ended, across all lead sessions: an ended record, one omp aborted at a session switch included, takes no event or exit. The record held under `key` (an event's session file) is the one when it has the id. */
-	running(id: string, key?: string): StoredDelegate[] {
+	/** The records with this id between a lifecycle `started` and its lifecycle exit, across all lead sessions. Updated synchronously by `started` and `exited`, so a revival counts before the lead's queue has run its wake; a record's own `exited` flag lags that and is not read. The record held under `key` (an event's session file) is the one when it has the id. */
+	inLifecycle(id: string, key?: string): StoredDelegate[] {
 		const named = key ? recordsBySession.get(key) : undefined;
 		if (named && describe(named).id === id) return [named];
-		return [...recordsBySession.values()].filter(record => { const d = describe(record); return d.id === id && !d.ended; });
+		return [...(inLifecycleKeys.get(id) ?? [])].flatMap(held => { const record = recordsBySession.get(held); return record ? [record] : []; });
 	},
+	/** Every record of every lead session between a lifecycle `started` and its exit. */
+	allInLifecycle: () => [...inLifecycleKeys.values()].flatMap(keys => [...keys].flatMap(held => { const record = recordsBySession.get(held); return record ? [record] : []; })),
 	put(record: StoredDelegate) {
 		const { sessionId } = describe(record);
 		recordsBySession.set(sessionId, record);
@@ -55,7 +65,7 @@ export const records = {
 };
 
 /** Forgets every record and lead: a process that starts with none. */
-export function resetBus() { recordsBySession.clear(); leads.clear(); leadRefs.clear(); shutDown.clear(); for (const reset of resets) reset(); }
+export function resetBus() { recordsBySession.clear(); inLifecycleKeys.clear(); leads.clear(); leadRefs.clear(); shutDown.clear(); for (const reset of resets) reset(); }
 const resets = new Set<() => void>();
 /** Registers state kept beside the bus that a fresh process starts without. */
 export const onReset = (reset: () => void) => { resets.add(reset); };
@@ -77,7 +87,7 @@ export function releaseLead(id: string) {
 	for (const [key, record] of recordsBySession) {
 		const { leadSessionId, settled } = describe(record);
 		if (leadSessionId !== id) continue;
-		if (settled) recordsBySession.delete(key); else kept = true;
+		if (settled) dropRecord(key, record); else kept = true;
 	}
 	if (!kept) { leads.delete(id); leadRefs.delete(id); shutDown.delete(id); } else shutDown.add(id);
 }
@@ -88,7 +98,7 @@ export function releaseOthers(current: string) {
 	for (const [key, record] of recordsBySession) {
 		const { leadSessionId, settled } = describe(record);
 		if (leadSessionId === current) continue;
-		if (settled) { recordsBySession.delete(key); purged.add(leadSessionId); } else held.add(leadSessionId);
+		if (settled) { dropRecord(key, record); purged.add(leadSessionId); } else held.add(leadSessionId);
 	}
 	for (const id of purged) if (!held.has(id) && shutDown.has(id)) { leads.delete(id); leadRefs.delete(id); shutDown.delete(id); }
 }

@@ -114,7 +114,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	async function syncJobs(ctx: any) {
 		const snapshot = ctx?.getAsyncJobSnapshot?.();
 		if (!snapshot) return;
-		const running: any[] = snapshot.running ?? [], records = bus.records.unfinished();
+		const running: any[] = snapshot.running ?? [], records = bus.records.allInLifecycle().filter(record => main(ctx) || describe(record).leadSessionId === leadOf(ctx)?.id);
 		for (const [call, { jobs }] of taskCalls) {
 			if (jobs && !running.some(job => jobs.has(job.id) || jobs.has(job.agentId))) over(call);
 		}
@@ -122,12 +122,20 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			const outcome = job.type === "task" ? OUTCOME[job.status] : undefined;
 			if (!outcome) continue;
 			// A record of another lead session (the lead moved on with the delegate still running) is exited through its own record.
-			// Only when exactly one record that has not ended has the id: with several, the job cannot say whose it is.
+			// Only when exactly one record between its lifecycle start and exit has the id: with several, the job cannot say whose it is.
 			const named = records.filter(record => record.id === job.id || record.id === job.agentId);
-			if (named.length > 1) { debug(`async job end for ${job.id} dropped: ${named.length} running records`); continue; }
+			if (named.length > 1) { debug(`async job end for ${job.id} dropped: ${named.length} records between lifecycle start and exit`); continue; }
 			const [record] = named;
-			if (!record || running.some(r => r.id === job.id || r.agentId === record.id)) continue;
-			void core.delegates.apply({ type: "exited", id: record.id, outcome, record });
+			if (record) {
+				if (running.some(r => r.id === job.id || r.agentId === record.id)) continue;
+				bus.exited(record.id, describe(record).sessionId);
+				void core.delegates.apply({ type: "exited", id: record.id, outcome, record });
+				continue;
+			}
+			// No record between its lifecycle start and exit (none seen in this process, e.g. records restored on resume): the live lead's own unfinished record with the id, as before.
+			const own = [...bus.records.of(leadOf(ctx)?.id).values()].find(r => !describe(r).ended && (r.id === job.id || r.id === job.agentId));
+			if (!own || running.some(r => r.id === job.id || r.agentId === own.id)) continue;
+			void core.delegates.apply({ type: "exited", id: own.id, outcome });
 		}
 	}
 	// Every handler runs `enter` first, so `seen`, `leadSession()` and the lead's records are right when it reads them.
@@ -303,6 +311,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			const held = event.sessionFile ? bus.records.at(sessionId) : undefined;
 			const owner = held && describe(held).id === event.id && describe(held).leadSessionId !== lead.id && !describe(held).settled ? held : undefined;
 			bus.releaseOthers(lead.id);
+			bus.started(event.id, sessionId);
 			return lead.delegates.start({
 				id: event.id, sessionId, archiveId: archiveOf(sessionId), leadSessionId: owner ? describe(owner).leadSessionId : lead.id, ...(owner ? { record: owner } : {}),
 				text: spawnText({ prompt: taskCalls.get(event.parentToolCallId)?.texts[index], description: event.description }), context: taskCalls.get(event.parentToolCallId)?.context,
@@ -311,6 +320,8 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			});
 		} else if (OUTCOME[event.status]) {
 			noteArchive(lead, event.id, event.sessionFile);
+			const [only, ...rest] = bus.records.inLifecycle(event.id);
+			bus.exited(event.id, event.sessionFile ? sessionKey(event.sessionFile, ctx.cwd) : only && !rest.length ? describe(only).sessionId : `${lead.id}:${event.id}`);
 			// The record the lifecycle event names, found by its session file: after the lead's /new it is not in the live session's store.
 			const held = event.sessionFile ? bus.records.at(sessionKey(event.sessionFile, ctx.cwd)) : undefined;
 			return lead.delegates.apply({ type: "exited", id: event.id, outcome: OUTCOME[event.status]!, ...(held && describe(held).id === event.id ? { record: held } : {}) });
@@ -420,11 +431,11 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 
 	// The id AgentsView lists a delegate's session under: its header's id, known once the session file has one.
 	const archiveOf = (file?: string) => { const id = childSession(file)?.id; return id ? archiveId(NAMESPACE, id) : undefined; };
-	// The record a subagent event is for, whichever lead session is live: the one its session file names when omp gives one, else the one record with the id that has not ended. Several: no record. None: the live lead's own record with the id, which a revived delegate keeps `exited` on until the lead's queue wakes it.
+	// The record a subagent event is for, whichever lead session is live: the one its session file names when omp gives one, else the one record with the id between its lifecycle start and exit. Several: no record. None (no lifecycle start seen, e.g. records restored on resume): the live lead's own record with the id.
 	function runningRecord(id: string, file?: unknown) {
-		const found = bus.records.running(id, typeof file === "string" && file ? sessionKey(file, seen?.cwd) : undefined);
+		const found = bus.records.inLifecycle(id, typeof file === "string" && file ? sessionKey(file, seen?.cwd) : undefined);
 		if (found.length === 0) return seen ? bus.records.of(leadOf(seen)?.id).get(id) : undefined;
-		if (found.length > 1) debug(`subagent event for ${id} dropped: ${found.length} running records`);
+		if (found.length > 1) debug(`subagent event for ${id} dropped: ${found.length} records between lifecycle start and exit`);
 		return found.length === 1 ? found[0] : undefined;
 	}
 	// A delegate whose session header was unreadable at its start tells its lead's core the id once it is; it is looked at until the id is known or can never be (no session file), so the work stays small.
