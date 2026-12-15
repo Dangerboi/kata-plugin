@@ -25,8 +25,8 @@ const KEY = process.env.DEEPSEEK_API_KEY;
 if (!KEY) { console.error("smoke:dsh needs DEEPSEEK_API_KEY (a DeepSeek API key) in the environment."); process.exit(2); }
 
 const PLUGIN = path.join(ROOT, "plugins/dsh");
-const built = spawnSync("bun", ["run", "build"], { cwd: PLUGIN, encoding: "utf8" });
-if (built.status !== 0) { console.error(`smoke:dsh could not build plugins/dsh (bun run build):\n${built.stdout}${built.stderr}`.trim()); process.exit(2); }
+const built = spawnSync(process.execPath, ["run", "build"], { cwd: PLUGIN, encoding: "utf8" });
+if (built.status !== 0) { console.error(`smoke:dsh could not build plugins/dsh (bun run build):\n${built.error ?? ""}${built.stdout ?? ""}${built.stderr ?? ""}`.trim()); process.exit(2); }
 
 const PROJECT = "dshsmoke";
 const AUTHOR = "dsh-smoke";
@@ -58,7 +58,7 @@ function parallelCalls(events: Event[], tool: string): number {
 
 await runSmoke(async () => {
 	const scratch = scratchRoot("kata-dsh-smoke-");
-	const { dir, work: cwd, home: user, kataHome, env: base } = sandbox(path.join(scratch, "run"), { env: cleanEnv(FOREIGN_AGENT_ENV), isolatedHome: true, closeTranscript: false });
+	const { dir, work: cwd, home: user, kataHome, env: base } = sandbox(path.join(scratch, "run"), { env: cleanEnv(new RegExp(`${FOREIGN_AGENT_ENV.source}|^(PNPM_.*|npm_config_.*|NPM_CONFIG_.*|BUN_INSTALL.*|COREPACK_HOME)$`)), isolatedHome: true, closeTranscript: false });
 	const dshHome = path.join(dir, "dsh-home"), debugFile = path.join(dir, "debug.log");
 	const env: NodeJS.ProcessEnv = { ...base, DSH_HOME: dshHome, KATA_AUTHOR: AUTHOR, KATA_DSH_DEBUG: debugFile, DEEPSEEK_API_KEY: KEY };
 	const store = kataProject(env, cwd, PROJECT, user);

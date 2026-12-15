@@ -253,7 +253,7 @@ The model's own `kata` commands need the daemon, and dsh's default `workspace-wr
 
 ## Antigravity
 
-Built for the hook payloads of Antigravity 1.5.23 and run live on 1.5.29 with Kata 0.26.0 (see [Compatibility](#compatibility)). It needs Kata 0.25.0 or later. Install the plugin from a checkout and install Kata's contract and attention hook:
+Built for the hook payloads of Antigravity 1.5.23 and run live with Kata 0.26.0 (see [Compatibility](#compatibility)). It needs Kata 0.25.0 or later. Install the plugin from a checkout and install Kata's contract and attention hook:
 
 ```sh
 agy plugin install /path/to/kata-plugin/plugins/antigravity

@@ -14,7 +14,7 @@
 //   4  a failed `ls` and a refused `kata claim` of an issue another actor owns are not adopted
 //   5  a subagent whose prompt only quotes an item's title binds to it, comments as its own teammate and closes it
 //   6  a subagent that names nothing stays untracked: no issue, its report lands on the plan parent
-//   7  two parallel subagents (overlapping tool calls in the stream) comment under distinct teammates
+//   7  two parallel subagents (both launched before either commented) comment under distinct teammates
 //   8  the Stop reminder lists the open item the lead works itself, and only open items
 //   9  without `--dangerously-skip-permissions`, ticking an open item is still denied
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -158,7 +158,7 @@ await runSmoke(async () => {
 			{ name: "4: the plugin adopted no delegate", ok: states.length > 0 && states.every(state => !Object.keys(state.delegates ?? {}).length), detail: JSON.stringify(states.map(s => s.delegates)).slice(0, 300) },
 			{ name: "4: neither command left an issue", ok: issues.length === countBefore4, detail: `${issues.length} issues, was ${countBefore4}` },
 			{ name: "4: the refused claim left the issue with its owner", ok: byTitle(issues, "Held by another actor")?.owner === "other-owner", detail: byTitle(issues, "Held by another actor")?.owner },
-			{ name: "4: the ref the refused claim named is in no saved state", ok: states.every(state => !JSON.stringify(state).includes(held)) },
+			{ name: "4: the ref the refused claim named is in no saved state", ok: states.every(state => !JSON.stringify(state).includes(`${PROJECT}#${held}`)) },
 		];
 	});
 
@@ -195,7 +195,7 @@ await runSmoke(async () => {
 	gamma = byTitle(await store.issues(), "Gamma check")?.ref ?? "";
 	report("7: Gamma check is mirrored as an issue", !!gamma);
 	const lines7: { at: number; line: string }[] = [];
-	const log7 = await agy("7-parallel-subagents", `Call the invoke_subagent tool twice IN PARALLEL (both calls in the same step). Call 1 prompt: 'Your task is "Beta check". Run: kata comment ${PROJECT}#${beta} --body "beta by subagent" . Then report briefly.' Call 2 prompt: 'Your task is "Gamma check". Run: kata comment ${PROJECT}#${gamma} --body "gamma by subagent" . Then report briefly.' Wait for both and report in one line. Do not close anything.`, [SKIP, "-c", "--output-format", "stream-json"], lines7);
+	await agy("7-parallel-subagents", `Call the invoke_subagent tool twice IN PARALLEL (both calls in the same step). Call 1 prompt: 'Your task is "Beta check". Run: kata comment ${PROJECT}#${beta} --body "beta by subagent" . Then report briefly.' Call 2 prompt: 'Your task is "Gamma check". Run: kata comment ${PROJECT}#${gamma} --body "gamma by subagent" . Then report briefly.' Wait for both and report in one line. Do not close anything.`, [SKIP, "-c", "--output-format", "stream-json"], lines7);
 	await waitFor(async () => { const issues = await store.issues(); return commentsOn(byTitle(issues, "Beta check")).some(b => b.includes("beta by subagent")) && commentsOn(byTitle(issues, "Gamma check")).some(b => b.includes("gamma by subagent")); }, 20_000, 500);
 	await reportChecks(async () => {
 		const issues = await store.issues();
@@ -225,10 +225,13 @@ await runSmoke(async () => {
 	const reminderHead = new RegExp(`Open Kata task\\.md items under ${PROJECT}#${parent} \\(reminder \\d/3\\):`, "g");
 	const remindersIn = (text: string) => [...text.matchAll(reminderHead)].map(match => { const body = text.slice(match.index, match.index + 1500); return body.slice(0, body.search(/Continue working|<\/system-reminder>/) < 0 ? 700 : body.search(/Continue working|<\/system-reminder>/)); }).filter(body => body.includes(`(${PROJECT}#${delta})`));
 	const listedRefs = (body: string) => [...body.matchAll(new RegExp(`\\(${PROJECT}#(\\w+)\\)`, "g"))].map(match => match[1]!);
-	const reminded = (text: string) => { const last = remindersIn(text).at(-1); return !!last && listedRefs(last).every(ref => issues8.some(issue => issue.ref === ref && issue.status === "open")); };
+	// Mirrors `remind` (core/kata-core.ts): the open items the lead itself holds, that is, still under the lead's teammate (a hand-back resets an item's teammate to the lead's; an item a subagent holds keeps its own).
+	const leadTeammate = closingTeammate(issues8.find(issue => issue.ref === parent));
+	const leadOwn = issues8.filter(issue => issue.ref !== parent && issue.status === "open" && !!leadTeammate && closingTeammate(issue) === leadTeammate && parentOf(store.children, issues8, [issue]) !== undefined).map(issue => issue.ref);
+	const reminded = (text: string) => { const last = remindersIn(text).at(-1); if (!last) return false; const refs = listedRefs(last); return refs.every(ref => issues8.some(issue => issue.ref === ref && issue.status === "open")) && leadOwn.every(ref => refs.includes(ref)); };
 	await reportChecks(async () => [
 		{ name: "8: Delta check is an open issue", ok: open(byTitle(await store.issues(), "Delta check")) },
-		{ name: "8: the Stop reminder listed the open Delta item, and only items still open", ok: reminded(log8) || reminded(stored), detail: `reminders naming Delta: stream ${remindersIn(log8).length}, conversation ${remindersIn(stored).length}; the last: ${remindersIn(stored).at(-1) ?? remindersIn(log8).at(-1) ?? "(none)"}` },
+		{ name: "8: the Stop reminder listed the open Delta item, and only items still open", ok: reminded(log8) || reminded(stored), detail: `reminders naming Delta: stream ${remindersIn(log8).length}, conversation ${remindersIn(stored).length}; expected from the lead's own open items: ${leadOwn.join(", ")}; the last: ${remindersIn(stored).at(-1) ?? remindersIn(log8).at(-1) ?? "(none)"}` },
 	]);
 
 	// 9
