@@ -771,9 +771,8 @@ async function reported(text: string) {
 }
 
 test("a child's Stop saves its exit and answers within its budget when Kata is too slow for the lead's bind", async () => {
-  const { lead, child } = await reported("alpha printed");
-  const parent = (await parentOf(lead.id))!;
-  // Every `kata show` hangs: the bind's read of the plan parent never answers.
+	const { lead, child } = await reported("alpha printed");
+	// Every `kata show` hangs: the bind's read of the plan parent never answers.
   const hold = hung("stop-bind", "show");
   child.limit.budgetMs = 6_000;
   const started = Date.now();
