@@ -100,6 +100,8 @@ export const LIMITS = {
 	ticketStaleMs: 30_000,
 	ticketRetryMs: 5000,
 	ticketListMs: 5000,
+	// How long a Kata MCP server that refused `teammate` on a claim, close or other issue write is left alone for those writes before one carries it again.
+	mcpRefusalMs: 10 * 60_000,
 	// A daemon that is still starting makes the label run wait up to 30 s.
 	agentsviewLabelMs: 5000,
 	parkedPrSweepMs: 60_000,
@@ -118,6 +120,8 @@ export const LIMITS = {
 	// Claude Code's mod: the todo cards it keeps in `$.state`, newest last.
 	cardsKept: 40,
 	retimeMs: 5000,
+	// Kata's own budget for `kata claim` is 15 s, and it resolves the ref (a daemon round trip) under the request budget before that starts, so Kata may still be answering when 18 s end. The wait only bounds how long a slow hub holds the lead's settle queue; a re-time cut off before Kata answers is retried by the next settle, which re-reads first.
+	claimMs: 18_000,
 	retimeMinS: 60,
 	retimeMaxS: 24 * 60 * 60,
 } as const;
@@ -134,3 +138,6 @@ export function goDurationMs(raw: string | undefined): number | undefined {
 }
 
 export const kataWait = (limit: number, httpTimeout: string | undefined): number => Math.max(limit, Math.min(goDurationMs(httpTimeout) ?? 0, LIMITS.httpWaitCapMs));
+
+/** The wait for a `kata claim`: Kata's budget is any `KATA_HTTP_TIMEOUT` that is set (else 15 s), and it resolves the ref under the request budget before that starts, so Kata may still be answering when the wait ends; the wait only bounds how long a slow hub holds the lead's settle queue, and is the larger of `claimMs` (18 s) and that value + 3 s (not capped at `httpWaitCapMs`). */
+export const claimWait = (httpTimeout: string | undefined): number => Math.max(LIMITS.claimMs, (goDurationMs(httpTimeout) ?? 0) + 3000);

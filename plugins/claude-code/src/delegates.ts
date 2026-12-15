@@ -399,7 +399,7 @@ async function delegateCall($: EngineInterface, e: Parameters<Hook<"tool.call">>
 	if (mcpCall && "input" in mcpCall) {
 		// Only `teammate` is added: `tool`, `tool_use_id` and `agentId` are the engine's, and a rewrite of any is refused.
 		const { tool, tool_use_id, agentId, ...input } = mcpCall.input;
-		const exact = `Kata subagents create, comment and notify under their own teammate. Call ${tool} again exactly like this: ${JSON.stringify(input)}`;
+		const exact = `Kata subagents write their issues (create, comment, notify and, on Kata 0.27.0 and later, claim, close and the other issue writes) under their own teammate. Call ${tool} again exactly like this: ${JSON.stringify(input)}`;
 		return runChanged(next, mcpCall.input as typeof e, exact, record !== undefined && session.autoMode.has(record.id));
 	}
 	if (e.tool !== "Bash" || !("command" in e) || typeof e.command !== "string") return next(e);

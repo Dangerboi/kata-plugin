@@ -10,8 +10,8 @@ import { messageOf } from "./platform";
 export type Outage = "notRun" | "unreachable";
 type KataFault = Outage | "below" | "unproven";
 /** `setting`: the host's name for its executable setting. */
-export function fixFor(fault: KataFault, setting: string): string {
-	return fault === "notRun" ? `Install Kata ${MINIMUM_VERSION} or later, or set ${setting} to its path.`
+export function fixFor(fault: KataFault, setting: string, minimum: string = MINIMUM_VERSION): string {
+	return fault === "notRun" ? `Install Kata ${minimum} or later, or set ${setting} to its path.`
 		: fault === "unreachable" ? "Run kata doctor to see why."
 		: fault === "below" ? FIX_UPGRADE : FIX_INSTALL;
 }
@@ -32,7 +32,7 @@ export type SessionView = {
 	// Kata's hook writes attention for the host's ref (`KATA_REF`) and the plugin for every other ref.
 	attentionSplit?: boolean;
 	// `kata`: what the compatibility check learned (absent: Kata never answered it); `host`: the host's own name and version, where it exposes one.
-	versions: { plugin?: string; kata?: { version?: string; meets?: boolean }; host?: string; hostBelow?: string };
+	versions: { plugin?: string; kata?: { version?: string; meets?: boolean; minimum?: string }; /** The oldest Kata this host accepts, when it is newer than the shared minimum. */ minimum?: string; host?: string; hostBelow?: string };
 };
 // What a host tells `/kata status` of itself. `attention`: show who writes session attention (a host whose attention follows Kata's status); `harness`: the harness Kata's agent hook is read for when the plugin leaves the contract
 // (or the inbox) to it; `adapterLoaded`: the host knows Kata's adapter is loaded for the folder, whatever the offline status says.
@@ -90,10 +90,10 @@ function teammateHint(address: string | undefined, teammate: string): string {
 const others = (n: number) => `${n} request${n === 1 ? "" : "s"} from another actor not shown`;
 const DELIVERY = { live: "live", "per prompt": "per prompt", failed: "last read failed", kata: "kata supplies it" } as const;
 
-function versionsText({ plugin, kata, host, hostBelow }: SessionView["versions"]): string {
+function versionsText({ plugin, kata, minimum = MINIMUM_VERSION, host, hostBelow }: SessionView["versions"]): string {
 	const release = !kata ? "unknown"
 		: kata.version === undefined ? "unproven (reports no version)"
-		: kata.meets === false ? `${kata.version.replace(/^v/, "")} (below ${MINIMUM_VERSION})`
+		: kata.meets === false ? `${kata.version.replace(/^v/, "")} (below ${minimum})`
 		: kata.meets === undefined ? `${kata.version} (unproven)`
 		: kata.version.replace(/^v/, "");
 	return [...plugin ? [`plugin ${plugin}`] : [], `kata ${release}`, ...host ? [hostBelow ? `${host} (below ${hostBelow})` : host] : []].join(" · ");
@@ -103,19 +103,19 @@ const refusedFault = (kata: SessionView["versions"]["kata"]): KataFault | undefi
 
 /** The notice a host shows once at session start when Kata cannot serve the session. */
 export type StartupProblem =
-	| { kind: Outage; detail: string }
-	| { kind: "below" | "unproven"; version?: string }
+	| { kind: Outage; detail: string; minimum?: string }
+	| { kind: "below" | "unproven"; version?: string; minimum?: string }
 	| { kind: "hook"; hook: AgentHook; harness: string };
 /** A view's Kata facts as a startup problem, in the one order of startup problems: an outage first, then a version below the minimum or not a release. */
-export function startupProblemOf(outage: { kind?: Outage; detail: string }, kata: SessionView["versions"]["kata"]): StartupProblem | undefined {
-	if (outage.kind) return { kind: outage.kind, detail: outage.detail };
-	if (kata?.meets === false) return { kind: "below", version: kata.version };
-	return kata && kata.meets === undefined && kata.version !== undefined ? { kind: "unproven", version: kata.version } : undefined;
+export function startupProblemOf(outage: { kind?: Outage; detail: string }, kata: SessionView["versions"]["kata"], minimum?: string): StartupProblem | undefined {
+	if (outage.kind) return { kind: outage.kind, detail: outage.detail, minimum };
+	if (kata?.meets === false) return { kind: "below", version: kata.version, minimum };
+	return kata && kata.meets === undefined && kata.version !== undefined ? { kind: "unproven", version: kata.version, minimum } : undefined;
 }
 /** A failed Kata call as a startup problem, with the release Kata last reported; undefined for an error that says nothing of Kata's availability. */
-export function startupProblemOfError(error: unknown, kata: SessionView["versions"]["kata"]): StartupProblem | undefined {
-	if (isUnusable(error)) return { kind: outageKindOf(error), detail: messageOf(error) };
-	return isKataCode(error, "unsupported_version") ? { kind: kata?.meets === false ? "below" : "unproven", version: kata?.version } : undefined;
+export function startupProblemOfError(error: unknown, kata: SessionView["versions"]["kata"], minimum?: string): StartupProblem | undefined {
+	if (isUnusable(error)) return { kind: outageKindOf(error), detail: messageOf(error), minimum };
+	return isKataCode(error, "unsupported_version") ? { kind: kata?.meets === false ? "below" : "unproven", version: kata?.version, minimum } : undefined;
 }
 export const STATUS_POINTER = "/kata status for more.";
 const hookNotice = ({ hook, harness }: Extract<StartupProblem, { kind: "hook" }>) => {
@@ -125,9 +125,9 @@ const hookNotice = ({ hook, harness }: Extract<StartupProblem, { kind: "hook" }>
 /** The notice without its pointer to the status command, for a host that points to its own. */
 export function startupProblemText(problem: StartupProblem, setting: string): string {
 	return problem.kind === "notRun" || problem.kind === "unreachable"
-		? `${problem.kind === "notRun" ? "Kata cannot be started" : "Kata is unreachable"} (${firstLine(problem.detail)}). ${fixFor(problem.kind, setting)}`
-		: problem.kind === "below" ? `Kata ${problem.version ? `${problem.version.replace(/^v/, "")} is` : "is"} below the minimum ${MINIMUM_VERSION}. ${fixFor("below", setting)}`
-		: problem.kind === "unproven" ? `Kata ${problem.version ?? "(no version)"} does not prove its release (minimum ${MINIMUM_VERSION}). ${fixFor("unproven", setting)}`
+		? `${problem.kind === "notRun" ? "Kata cannot be started" : "Kata is unreachable"} (${firstLine(problem.detail)}). ${fixFor(problem.kind, setting, problem.minimum)}`
+		: problem.kind === "below" ? `Kata ${problem.version ? `${problem.version.replace(/^v/, "")} is` : "is"} below the minimum ${problem.minimum ?? MINIMUM_VERSION}. ${fixFor("below", setting)}`
+		: problem.kind === "unproven" ? `Kata ${problem.version ?? "(no version)"} does not prove its release (minimum ${problem.minimum ?? MINIMUM_VERSION}). ${fixFor("unproven", setting)}`
 		: hookNotice(problem as Extract<StartupProblem, { kind: "hook" }>);
 }
 export const startupText = (problem: StartupProblem, setting: string): string => `${startupProblemText(problem, setting)} ${STATUS_POINTER}`;
@@ -135,7 +135,7 @@ export const startupText = (problem: StartupProblem, setting: string): string =>
 export function statusText(view: SessionView): string {
 	const setting = view.settings.executableSetting;
 	const fixes: string[] = [];
-	const down = view.scope === "down" && view.outageKind ? fixFor(view.outageKind, setting) : undefined;
+	const down = view.scope === "down" && view.outageKind ? fixFor(view.outageKind, setting, view.versions.minimum) : undefined;
 	if (down) fixes.push(down);
 	const hookFixText = view.hook && view.hookHarness ? hookFix(view.hook, view.hookHarness) : undefined;
 	if (hookFixText) fixes.push(hookFixText.charAt(0).toUpperCase() + hookFixText.slice(1) + ".");

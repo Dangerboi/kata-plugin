@@ -1,7 +1,7 @@
 // Generated from core/shell.ts; edit there.
 import { closeEnv, KATA_STORE_ENV, type Platform } from "./platform";
 import type { Binding } from "./model";
-import { mcpVerb, type McpVerb } from "./mcp";
+import { mcpTakesTeammate, mcpVerb, schemaDeclaresTeammate, SINCE_VERBS, type McpVerb } from "./mcp";
 import { projectOf, QUALIFIED_REF_ONLY, SHORT_ID_ONLY } from "./refs";
 import { ASSIGNMENT, assignedName, commandContext, commandSegments, loneCommand, provenSegments, quote, RESERVED, type ShellWord } from "./shell-lex";
 
@@ -12,7 +12,7 @@ type Edit = { start: number; end: number; value: string };
 export type Where = { cwd: string; projectAt: (folder: string[]) => string | undefined; workspaceProject?: string; resolve: (folder: string[]) => string; within: (dir: string, base: string) => boolean };
 type Transcript = { env: Pick<Platform["env"], "get">; agent: string; id: string | undefined };
 
-export const VALUE_OPTIONS = new Set(["--body", "--body-file", "--message", "-m", "--comment", "--evidence", "--test", "--commit", "--pr", "--reviewed", "--reason", "--idempotency-key", "--parent", "--related", "--blocked-by", "--blocks", "--meta", "--owner", "--label", "--priority", "--if-match", "--if-value", "--if-from", "--workspace", "--project", "--teammate", "--as", "--for", "--format", "--daemon", "--title", "--ttl", "--since", "--kind", "--thread", "--until", "--reply", "--refute", "--supersede", "--re", "--to", "--repeat", "--timezone", "--confirm", "--expect-owner", "--docbank", "--duplicate-of", "--superseded-by", "--refs-from", "--poll-interval", "--timeout", "--connector", "--external", "--use", "--adopt", "--version", "--remove-parent", "--remove-related", "--remove-blocked-by", "--remove-blocks", "--issue", "-o", "--output"]);
+export const VALUE_OPTIONS = new Set(["--body", "--confirmed", "--refuted", "--file", "--follow-up", "--body-file", "--message", "-m", "--comment", "--evidence", "--test", "--commit", "--pr", "--reviewed", "--reason", "--idempotency-key", "--parent", "--related", "--blocked-by", "--blocks", "--meta", "--owner", "--label", "--priority", "--if-match", "--if-value", "--if-from", "--workspace", "--project", "--teammate", "--as", "--for", "--format", "--daemon", "--title", "--ttl", "--since", "--kind", "--thread", "--until", "--reply", "--refute", "--supersede", "--re", "--to", "--repeat", "--timezone", "--confirm", "--expect-owner", "--docbank", "--duplicate-of", "--superseded-by", "--refs-from", "--poll-interval", "--timeout", "--connector", "--external", "--use", "--adopt", "--version", "--remove-parent", "--remove-related", "--remove-blocked-by", "--remove-blocks", "--issue", "-o", "--output"]);
 export function shellOptions(words: ShellWord[]) {
 	const options = new Map<string, ShellWord[]>(), occurrences = new Map<string, ShellWord[][]>(), args: string[] = [];
 	for (let i = 0; i < words.length; i++) {
@@ -277,12 +277,13 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 		return found;
 	}
 
-	// Exactly one `--teammate` on a delegate's omp bash-form `mcp__kata_create`, `comment` or `notify` (the builtin takes the field as a flag); the other verbs write nothing.
-	function mcpDelegate(command: string, teammate: string): string {
+	// Exactly one `--teammate` on a delegate's omp bash-form `mcp__kata_create`, `comment` or `notify`, and on the other issue writes when `version` (the Kata release) takes it there and `schema` (the listed input schema of the same tool; undefined when the host lists none) declares `teammate` (the builtin takes the field as a flag); the reads carry none.
+	function mcpDelegate(command: string, teammate: string, version?: string, schema?: (tool: string) => unknown): string {
 		const edits: Edit[] = [];
 		for (const { words, context } of provenSegments(command)) {
 			const word = words[context.index], verb = builtinVerb(words, context.index);
-			if (verb !== "create" && verb !== "comment" && verb !== "notify") continue;
+			if (!mcpTakesTeammate(verb, version)) continue;
+			if (verb && SINCE_VERBS.includes(verb) && !schemaDeclaresTeammate(schema?.(word.value))) continue;
 			const pin = teammateEdits(command, shellOptions(words.slice(context.index + 1)), teammate);
 			edits.push(...pin.edits);
 			if (pin.flag) edits.push({ start: word.end, end: word.end, value: pin.flag });

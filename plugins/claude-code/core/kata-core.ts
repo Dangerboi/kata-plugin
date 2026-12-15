@@ -11,14 +11,14 @@ import { createDelegates, type Delegates, type DelegateAssignment, type Delegate
 import { FINAL } from "./delegate-record";
 import { createHeldCloses, LEAD, type HeldClose, openChildren } from "./held-close";
 import { createSettlement, MAX_FAILURES, type PendingClose, type TaskClose } from "./settlement";
-import { createKata, isKataCode, isUnusable, KataError, NO_JOB, outageKindOf, outageOf, reasonOf, type Job } from "./kata-cli";
+import { createKata, isHubOutage, isKataCode, isUnusable, KataError, NO_JOB, outageKindOf, outageOf, reasonOf, type Job } from "./kata-cli";
 import { closeEnv, debugTo, messageOf, switchValue, waitAtMost, type CoreEnvName, type Exec, type OwnerGuard, type PathOps, type Platform, type Timers } from "./platform";
 import { executableSettingOf, HOST_FACTS, settingByName, varsOf, type HostFacts, type HostSettings, leadArchiveId } from "./settings";
 import { canonicalPath } from "./canonical-path";
 import { ChildrenHeld, ClosePending, newCall, newMemory, newShell, newState, type Asked, type Call, type ClaimNote, type Memory } from "./engine-state";
 import { createIssueGuard, OwnershipRefused } from "./issue-guard";
 import { sweepParked, type ParkedSweepDeps } from "./parked-prs";
-import { branchSnapshot, decodeSnapshot, onBranch, encodeFinished, encodeSnapshot, finishedEntry, finishedWritten, holdsWork, parentEntry, savedDelegates, savedParent, snapshotEntry, type ParentEntry, type Snapshot } from "./saved-state";
+import { branchSnapshot, decodeSnapshot, onBranch, encodeFinished, encodeSnapshot, finishedEntry, finishedWritten, holdsWork, parentEntry, savedDelegates, savedParent, snapshotEntry, withLeftBehind, type LeftBehind, type ParentEntry, type Snapshot } from "./saved-state";
 import { PLAN_COMMANDS, TODO_COMMANDS, TODO_OPS, todoInputProblem } from "./todo-tool";
 import { createTicketCompletion } from "./autocomplete";
 import { createMcpRoute } from "./mcp";
@@ -26,7 +26,7 @@ import { delegateCommand } from "./delegate-context";
 import { kataShell } from "./shell";
 import { createShellRoute } from "./shell-route";
 import { quote, quoteIfNeeded } from "./shell-lex";
-import { attachmentEvidence, delegateKeys, citedClose, closedTaskStatus, digest, docbankSelector, closeReasonOf, doneCloseArgs, evidenceValue, hasLabel, heldBySession, hasAutoParentMark, isAutomaticParent, itemTicket, META, nextRevision, parkedPr, PLAN_LABEL, proofMessage, proofProblem, SESSION_KEY, sessionParentKeys, shownEvidence, slug, tasksOf, teammateOf, textOf, TITLE_MAX, webUrl, NAMELESS_PLAN_TITLE, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Task } from "./model";
+import { attachmentEvidence, delegateKeys, citedClose, closedTaskStatus, successorOf, type Successor, digest, docbankSelector, closeReasonOf, doneCloseArgs, evidenceValue, hasLabel, heldBySession, hasAutoParentMark, isAutomaticParent, itemTicket, META, nextRevision, parkedPr, PLAN_LABEL, proofMessage, proofProblem, SESSION_KEY, sessionParentKeys, shownEvidence, slug, tasksOf, teammateOf, textOf, TITLE_MAX, webUrl, NAMELESS_PLAN_TITLE, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Task } from "./model";
 import { OPEN, WORKING, type Status } from "./status";
 import { FULL_ID_REF, hasRef, projectOf, qualify, QUALIFIED_REF_ONLY, qualifiedRef, qualifiedRefs, SHORT_ID_ONLY, sameRef } from "./refs";
 import { afterLanded, createNativeMirror, savedNative, UnresolvedItem, type Unresolved } from "./native-mirror";
@@ -34,8 +34,8 @@ import { createAttention, type ParentStart } from "./attention";
 import { createLabels } from "./agentsview";
 import { LIMITS } from "./limits";
 import { expandHome } from "./kata-toml";
-import { delegatedMark, delegatedMessage, leftPlan, listedName, nativePlanText, ownership, phasesOf, reminderText, render, todoSectionText, withRef, RULES, TODO_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, unboundClaimLine, itemRow, reminderRefs, citedLine, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, parentDeletedLine, changedBeforeRestartLine, EMPTY_DOCBANK, docbankRaceLine, ticketClosedLine, itemNotCreatedLine, unresolvableRefLine, ticketBlockedByChildrenLine, ticketRetriesLine, severalActiveLine, NAME_THE_TASK, initDelegatedLine, leavesOutHeldLine, leavesOutOpenLine, BODY_NO_AUTO_PARENT, BODY_WITH_REF, BODY_SEVERAL_ITEMS, BODY_TICKET_ITEM, replayFailedLine, initTakeoverLine, BLANK_NAMES, WORKSPACE_TICKETS_ONLY, workspaceLeavesOpenLine, refConflictLine, noPlanYetLine, ambiguousLocalLine, IDENTITY_CHANGED, mergedHeldLine, mergedDelayedLine, mergedTicketOpenLine, mergedClosedLine, ticketDropCitedLine, assignedIssueLine, gaveUpLine, dropRefusedLine, doneHeldLine, type ClaimWhy, type ToolWording, type TodoNotice, INBOX_EMPTY, COMPLETED_WHILE_DOWN, linkedKeptNote, replacedByPlanMessage, mergedCloseMessage, retireFailedMessage, ticketItemDoneComment, adoptedParentClose, APPEND_NEEDS_ITEMS, blockedFirstLine, bodyNotForOpLine, commandDoneMessage, commandDropMessage, commandFailedLine, commandRmMessage, commandUnavailableLine, goLocalNotice, INIT_NEEDS_LIST, lineNotKeptLine, noPhaseLine, noTaskLine, PIN_REF_MAIN_ONLY, PIN_REF_NEEDS_REF, PIN_WORKSPACE_MAIN_ONLY, PIN_WORKSPACE_NEEDS_FOLDER, pinRefAlreadyLine, pinRefDoneLine, pinRefExplicitLine, pinRefFixedLine, pinRefKeptLine, pinWorkspaceAlreadyLine, pinWorkspaceDoneLine, pinWorkspaceStaysLine, requireProofLine, sentBackLine, TAKEOVER_NEEDS_SESSION, TAKEOVER_NEEDS_TASK, takeoverComment, ticketOutsidePlanLine, wontfixMessage } from "./wording";
-import { BLOCKED_IN_LOCAL_PLAN, blockedInPlanReason, replayFailedReason, replayFlagComment, taskDoneComment, taskTail as taskTailText, waitingOnReviewReason } from "./wording";
+import { delegatedMark, delegatedMessage, leftPlan, listedName, nativePlanText, ownership, phasesOf, reminderText, render, todoSectionText, withRef, RULES, TODO_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, unboundClaimLine, itemRow, reminderRefs, citedLine, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, parentDeletedLine, changedBeforeRestartLine, EMPTY_DOCBANK, docbankRaceLine, ticketClosedLine, closedAs, itemNotCreatedLine, unresolvableRefLine, ticketBlockedByChildrenLine, ticketRetriesLine, severalActiveLine, NAME_THE_TASK, initDelegatedLine, leavesOutHeldLine, leavesOutOpenLine, BODY_NO_AUTO_PARENT, BODY_WITH_REF, BODY_SEVERAL_ITEMS, BODY_TICKET_ITEM, replayFailedLine, initTakeoverLine, BLANK_NAMES, WORKSPACE_TICKETS_ONLY, workspaceLeavesOpenLine, refConflictLine, noPlanYetLine, ambiguousLocalLine, IDENTITY_CHANGED, mergedHeldLine, mergedDelayedLine, mergedTicketOpenLine, mergedClosedLine, ticketDropCitedLine, assignedIssueLine, gaveUpLine, dropRefusedLine, doneHeldLine, type ClaimWhy, type ToolWording, type TodoNotice, INBOX_EMPTY, COMPLETED_WHILE_DOWN, linkedKeptNote, replacedByPlanMessage, mergedCloseMessage, retireFailedMessage, ticketItemDoneComment, adoptedParentClose, APPEND_NEEDS_ITEMS, blockedFirstLine, bodyNotForOpLine, commandDoneMessage, commandDropMessage, commandFailedLine, commandRmMessage, commandUnavailableLine, goLocalNotice, INIT_NEEDS_LIST, lineNotKeptLine, noPhaseLine, noTaskLine, PIN_REF_MAIN_ONLY, PIN_REF_NEEDS_REF, PIN_WORKSPACE_MAIN_ONLY, PIN_WORKSPACE_NEEDS_FOLDER, pinRefAlreadyLine, pinRefDoneLine, pinRefExplicitLine, pinRefFixedLine, pinRefKeptLine, pinWorkspaceAlreadyLine, pinWorkspaceDoneLine, pinWorkspaceStaysLine, requireProofLine, sentBackLine, TAKEOVER_NEEDS_SESSION, TAKEOVER_NEEDS_TASK, takeoverComment, ticketOutsidePlanLine, wontfixMessage } from "./wording";
+import { BLOCKED_IN_LOCAL_PLAN, HUB_UNREACHABLE, blockedInPlanReason, replayFailedReason, replayFlagComment, taskDoneComment, taskTail as taskTailText, waitingOnReviewReason } from "./wording";
 import { createPlanOps, givenBody, itemKey, needsParent, TICKET, type Candidate, type Created, type PlanOps, type PlanParams } from "./plan-ops";
 import { forkSourceOf, sessionIdOf as sid, type HostContext } from "./host-types";
 import { type AgentHook } from "./agent-hook";
@@ -61,6 +61,9 @@ interface CoreHost {
 	// session before it: the host moves what it keeps per session (its saved record, its delegate records) at that point, not
 	// before. A bind of the session the core already holds (/tree, a branch switch) does not call it.
 	switched?(ctx: any): void;
+	// A resumed main session's delegate records the host kept outside the session's entries while another session was live (omp's delegates keep running after `/new`).
+	// Called by a bind that resumes `sessionId`, with its `branch`; they replace the entries' records by id.
+	leftBehind?(sessionId: string, branch: readonly unknown[]): LeftBehind | undefined;
 	getSessionName?(): string | undefined;
 	// Whether the context is the main session's. Default: a context with an `agent` is a delegate's (the convention of `hostContext`).
 	isMain?(ctx: any): boolean;
@@ -101,6 +104,8 @@ interface CoreOptions {
 	sessionInbox?(): boolean;
 	// The plugin's version, for the versions row of `/kata status`.
 	pluginVersion?: string;
+	// The oldest Kata this host works with, when newer than `MINIMUM_VERSION` (OpenCode: its hook keeps the contract and the lead's inbox off a delegate from Kata 0.27.0).
+	minimumKata?: string;
 }
 
 function resolved(given: CoreOptions) {
@@ -248,7 +253,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		const pair = closeEnv(platform.env, args, namespace, options.noTranscript ? undefined : transcriptOf(run.ctx));
 		return host.exec(file, args, pair ? { ...run, env: { ...pair, ...run.env } } : run);
 	};
-	const kata = createKata({ path, exec, executable: options.executable, teammate: () => state.sessionTeammate, ctx: () => currentCtx, session: () => currentId, debug, abandoned: options.abandoned });
+	const kata = createKata({ path, exec, executable: options.executable, teammate: () => state.sessionTeammate, ctx: () => currentCtx, session: () => currentId, debug, abandoned: options.abandoned, minimum: options.minimumKata });
 	// What the engine's helper modules ask of the delegates before they exist.
 	const late: Pick<Delegates, "assignment" | "agentOf" | "refs" | "roster" | "finding"> = {
 		assignment: ctx => delegates.assignment(ctx), agentOf: ctx => delegates.agentOf(ctx), refs: (purpose, ctx) => delegates.refs(purpose, ctx),
@@ -631,7 +636,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		return done;
 	}
 	function wentDown(error: unknown) {
-		state.scope = "down"; state.outage = messageOf(error); state.outageKind = outageKindOf(error); debug(error);
+		// A hub that does not answer leaves the scope as it is: the local daemon answers, so nothing turns session-local.
+		if (!isHubOutage(error)) { state.scope = "down"; state.outage = messageOf(error); state.outageKind = outageKindOf(error); }
+		debug(error);
 	}
 
 	function candidate(cwd: string): { project?: string; label?: string; register?: boolean } {
@@ -775,7 +782,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		state.ownSessions = id && main(ctx) ? [...new Set([id, ...(source ? [source] : []), ...saved.lineage])] : [];
 		settlement.restore(snapshot && !source ? snapshot : undefined);
 		// Delegate records are in memory only: a resumed lead takes back the ones it saved (its snapshot and its finished entries). A fork leaves them to the source.
-		if (isNew && !source && id && main(ctx)) { const restored = savedDelegates(branch, namespace, id, snapshot); delegates.restore(restored, job, live); if (restored.length) verdicts.arm(); }
+		if (isNew && !source && id && main(ctx)) { const restored = withLeftBehind(savedDelegates(branch, namespace, id, snapshot), host.leftBehind?.(id, branch)); delegates.restore(restored, job, live); if (restored.length) verdicts.arm(); }
 		if (!source && saved.localPlan && !requested) state.plan = { ...saved.localPlan, workspace: state.plan.workspace };
 		state.named = saved.named;
 		state.stamp = Math.max(0, ...state.named.map(t => t.at || 0));
@@ -1222,7 +1229,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		} else {
 			const shown: KataIssue = (await kata.show(job, ticket, cwd)).issue;
 			if (shown.status !== "open") {
-				if (to !== "pending") throw new Error(ticketClosedLine(ticket, task.content));
+				if (to !== "pending") throw new Error(ticketClosedLine(ticket, task.content, successorOf(shown)));
 			} else if (to !== "completed") {
 				await mark(job, ticket, task, from, to as "in_progress" | "pending" | "blocked", change, cwd, await owned(job, ticket, cwd, { mayClaim: true, who: TICKET }));
 			} else {
@@ -1257,7 +1264,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			if (!ref || !isNew(item)) continue;
 			let ticket = checked.get(ref);
 			if (!ticket) {
-				const skip = (why: Unresolved["why"], message: string, at = ref, cause?: unknown) => { unresolved.push({ item: { content: item.content, ref: at, why }, message: itemNotCreatedLine(item.content, message), cause }); };
+				const skip = (why: Unresolved["why"], message: string, at = ref, cause?: unknown, successor?: Successor) => { unresolved.push({ item: { content: item.content, ref: at, why, ...(successor && { successor }) }, message: itemNotCreatedLine(item.content, message), cause }); };
 				let shown: KataIssue;
 				try { shown = (await kata.show(job, ref, cwd)).issue; }
 				catch (error) {
@@ -1268,7 +1275,11 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				}
 				ticket = await kata.qualify(job, shown, cwd, ref);
 				// A ticket this session's own delegate was assigned and has closed joins the plan as completed: the next read of the ticket completes the item.
-				if (shown.status !== "open" && !delegates.tookRef(ticket)) { skip("closed", `names ${ref}, which is already closed; the plugin never reopens a ticket.`); continue; }
+				if (shown.status !== "open" && !delegates.tookRef(ticket)) {
+					const successor = successorOf(shown);
+					skip("closed", successor ? `names ${ref}, which is already closed as ${closedAs(successor)}${successor.open ? "" : ", which is closed too"}; the plugin never reopens a ticket.${successor.open ? ` Name ${successor.ref} as the ticket instead.` : ""}` : `names ${ref}, which is already closed; the plugin never reopens a ticket.`, ref, undefined, successor);
+					continue;
+				}
 				// A ticket this session's own delegate holds joins the plan as it would have had the plan held it first: the delegate keeps it.
 				if (shown.status === "open" && !delegates.liveHolder(ticket)) {
 					try { await owned(job, ticket, cwd, { mayClaim: "check", who: TICKET }); }
@@ -2062,7 +2073,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				const planText = render(state.plan, wording, delegation);
 				// A drop or rm that closed or deferred a task as wontfix before it failed says what else a close can cite.
 				const option = quiet || (params.op !== "drop" && params.op !== "rm") ? "" : call.wontfixClosed > 0 ? WONTFIX_OPTION : call.wontfixDeferred > 0 ? WONTFIX_DEFERRED_OPTION : "";
-				const notice = [deletionNotice(), messageOf(err), option].filter(Boolean).join("\n\n");
+				const notice = [deletionNotice(), messageOf(err), isHubOutage(err) ? HUB_UNREACHABLE : "", option].filter(Boolean).join("\n\n");
 				return { ...withNotice(notice, planText), ...(err instanceof ClosePending ? { pending: true as const } : { failed: "error" as const }), ...(outageOf(err) ? { outage: true as const } : {}) };
 			} finally {
 				persist(job);
@@ -2438,12 +2449,13 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		owedNotices, nativePlanSection, namedParentDue, namedParentNotices, claimWhy, saveSoon,
 	});
 
+	const mcp = createMcpRoute(delegates, { release: () => kata.release() });
 	const route = createShellRoute({ shell, platform, namespace, transcript: transcriptOf, noTranscript: options.noTranscript, delegates: () => delegates,
-		actor: (cwd, ref) => actor(NO_JOB, cwd, ref), localActor: issues.localActor, derivedAddress: () => box.derivedFor() });
+		actor: (cwd, ref) => actor(NO_JOB, cwd, ref), localActor: issues.localActor, derivedAddress: () => box.derivedFor(), kataVersion: mcp.version });
 
 	return {
 		shell: { variableCommand: shell.variableCommand, route },
-		mcp: createMcpRoute(delegates),
+		mcp,
 		session: {
 			refreshPlan: (ctx: HostContext) => reloadPlan(ctx, "always") ?? Promise.resolve(false),
 			view: sessionView.view,

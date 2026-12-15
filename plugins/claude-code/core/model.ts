@@ -51,7 +51,16 @@ export type KataIssue = {
 	uid: string; short_id: string; qualified_id?: string; project_id: number; title: string;
 	status: "open" | "closed"; closed_reason?: string; closed_at?: string; created_at: string;
 	body?: string; web_url?: string; revision: number; owner?: string; assignment_expires_on?: string | null; blocked_by?: { qualified_id?: string; short_id?: string; status?: string }[] | null; labels?: (string | { label: string })[]; metadata?: Record<string, unknown>;
+	// Kata 0.27 names the issue a duplicate or superseded close points to; it is left out without one, for an issue-scoped token and on an older daemon.
+	successor?: { uid: string; short_id: string; qualified_id: string; title: string; status: string };
 };
+// The issue that replaced a ticket closed as a duplicate or as superseded, when Kata names it; any other close, or none named, has no successor.
+export type Successor = { ref: string; reason: "duplicate" | "superseded"; open: boolean };
+export function successorOf(issue: KataIssue): Successor | undefined {
+	const reason = issue.closed_reason;
+	const ref = issue.successor?.qualified_id;
+	return issue.status === "closed" && ref && (reason === "duplicate" || reason === "superseded") ? { ref, reason, open: issue.successor?.status === "open" } : undefined;
+}
 // Kata prints `web_url` only when its web UI is served. Self-contained checks only: the value reaches a terminal's hyperlink.
 export function webUrl(value: unknown): string | undefined {
 	return typeof value === "string" && /^https?:\/\/[^\s\u0000-\u001f\u007f-\u009f]+$/i.test(value) ? value : undefined;

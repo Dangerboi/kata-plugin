@@ -6,7 +6,7 @@ import { ClosePending } from "./engine-state";
 import { sessionIdOf, type HostContext } from "./host-types";
 import { OwnershipRefused, type IssueGuard } from "./issue-guard";
 import { itemKey, needsParent, TICKET, type PlanOps } from "./plan-ops";
-import { isKataCode, outageOf, reasonOf, type Job, type Kata } from "./kata-cli";
+import { isHubOutage, isKataCode, outageOf, reasonOf, type Job, type Kata } from "./kata-cli";
 import { LIMITS } from "./limits";
 import { digest, itemTicket, META, sessionParentKeys, type KataIssue, type Task } from "./model";
 import { messageOf, type Timers } from "./platform";
@@ -236,10 +236,10 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 			if (outage ? wasDown : memory().notices.has(key)) continue;
 			memory().notices.add(key);
 			debug(f.error);
-			const why = messageOf(f.error), again = !!f.again;
-			uiOf(ctx)?.notify?.(f.status ? mirrorStatusFailedLine(why, again)
-				: f.landed === "start" ? mirrorStartFailedLine(f.task!.content, why, again)
-				: mirrorLabelFailedLine(f.task!.content, why, again), "warning");
+			const why = messageOf(f.error), again = !!f.again, hub = isHubOutage(f.error);
+			uiOf(ctx)?.notify?.(f.status ? mirrorStatusFailedLine(why, again, hub)
+				: f.landed === "start" ? mirrorStartFailedLine(f.task!.content, why, again, hub)
+				: mirrorLabelFailedLine(f.task!.content, why, again, hub), "warning");
 		}
 		const failures = all.filter(f => !f.status && !f.landed);
 		const groups = new Map<string, MirrorFailure[]>();
@@ -253,7 +253,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 			debug(error);
 			if (group === OUTAGE) {
 				memory().notices.add(OUTAGE);
-				uiOf(ctx)?.notify?.(mirrorOutageLine(message, listName), "warning");
+				uiOf(ctx)?.notify?.(mirrorOutageLine(message, listName, isHubOutage(error)), "warning");
 				continue;
 			}
 			for (const f of members) memory().notices.add(shownKey(f));
