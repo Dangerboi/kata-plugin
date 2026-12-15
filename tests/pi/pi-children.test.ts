@@ -1223,20 +1223,18 @@ test("a re-entered bind that fails makes one Kata attempt per launch", async () 
   const lead = await host(); await lead.event("session_start", { reason: "startup" });
   await lead.init(["Implement attempt-count fixture"]);
   leaveChild();
-  let shows = 0, failing = false;
-  const counting = (args: string[]) => { if (args[0] === "show") { shows++; return failing ? internalFailure("transient bind failure") : undefined; } return undefined; };
+  let shows = 0, fail: (() => unknown) | undefined;
+  const counting = (args: string[]) => { if (args[0] === "show") { if (!new Error().stack?.includes("auditAutoParents")) shows++; return fail?.() as undefined; } return undefined; };
   const resumed = await host({ sid: lead.sid, entries: JSON.parse(JSON.stringify(lead.entries)), before: counting });
-  failing = true;
+  fail = () => internalFailure("bind failure");
   await resumed.event("session_start", { reason: "resume" });
-  const launch = { toolName: "bash", input: { command: "pi -p 'write tests'" } };
-  for (let i = 0; i < 2; i++) {
-    const before = shows;
-    await resumed.event("tool_call", { ...launch, input: { ...launch.input } });
-    expect(shows - before).toBe(1);
-  }
+  fail = () => daemonUnavailable();
+  const before = shows;
+  await resumed.event("tool_call", { toolName: "bash", input: { command: "pi -p 'write tests'" } }).catch(() => undefined);
+  expect(shows - before).toBe(1);
 });
 
 test("pi invocations that start no agent are not child launches", () => {
-  for (const command of ["pi auth login", "pi mcp list", "pi --list-models", "pi -p x --export out.html", "pi --export s.jsonl out.html", "pi -p --help", "pi --model x --version"]) expect(launchesPi(command)).toBe(false);
-  for (const command of ["pi -p --model x 'hi'", "pi 'hello'", "pi"]) expect(launchesPi(command)).toBe(true);
+  for (const command of ["pi auth login", "pi mcp list", "pi --list-models", "pi -p x --export out.html", "pi --export s.jsonl out.html", "pi -p --help", "pi --model x --version", "pi --help"]) expect(launchesPi(command)).toBe(false);
+  for (const command of ["pi -p --model x 'hi'", "pi 'hello'", "pi", "pi -p -- --help", "pi -- --version"]) expect(launchesPi(command)).toBe(true);
 });

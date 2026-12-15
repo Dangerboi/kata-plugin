@@ -104,14 +104,15 @@ function inheritsModel(argv: string[]): { model: boolean; thinking: boolean } {
 // A command that runs pi (by name or path) in command position, behind any prefix the shell lexer skips (`env`, `nohup`, `timeout 5`, assignments),
 // or inside a quoted script (`bash -c "pi -p ..."`), may launch a child that needs the lead's parent. Arguments such as `grep pi` or `which pi` do not.
 // Subcommands and flags of pi that start no agent.
-const NOT_A_RUN = new Set(["--version", "-v", "--help", "-h", "install", "remove", "uninstall", "update", "list", "config", "auth", "mcp"]);
-// Flags pi scans for among all its arguments, wherever they stand; each ends in an action that starts no agent.
+const NOT_A_RUN = new Set(["install", "remove", "uninstall", "update", "list", "config", "auth", "mcp"]);
+// Flags pi scans for among all its arguments up to `--` (everything after it is the prompt); each ends in an action that starts no agent.
 const NO_AGENT_FLAGS = new Set(["--version", "-v", "--help", "-h", "--list-models", "--export"]);
 const SHELL = /^(?:ba|z|da|k)?sh$/, SCRIPT_FLAG = /^-[a-z]*c$/;
+const flagArgs = <T extends { value: string }>(args: T[]): T[] => { const end = args.findIndex(word => word.value === "--"); return end < 0 ? args : args.slice(0, end); };
 export function launchesPi(command: string, nested = 0): boolean {
 	return provenSegments(command).some(({ words, context }) => {
 		const program = words[context.index]?.value.split("/").at(-1);
-		if (program === "pi") return !NOT_A_RUN.has(words[context.index + 1]?.value ?? "") && !words.slice(context.index + 1).some(word => NO_AGENT_FLAGS.has(word.value) || word.value.startsWith("--export=") || word.value.startsWith("--list-models="));
+		if (program === "pi") return !NOT_A_RUN.has(words[context.index + 1]?.value ?? "") && !flagArgs(words.slice(context.index + 1)).some(word => NO_AGENT_FLAGS.has(word.value) || word.value.startsWith("--export=") || word.value.startsWith("--list-models="));
 		const flag = program && SHELL.test(program) && nested < 2 ? words.findIndex((word, i) => i > context.index && SCRIPT_FLAG.test(word.value)) : -1;
 		const script = flag > 0 ? words[flag + 1]?.value : undefined;
 		return !!script && launchesPi(script, nested + 1);
