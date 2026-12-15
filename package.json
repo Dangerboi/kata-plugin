@@ -22,6 +22,8 @@
     "smoke:omp": "bun scripts/smoke-omp.ts",
     "smoke:opencode": "bun scripts/smoke-opencode.ts",
     "smoke:hermes": "bun scripts/smoke-hermes.ts",
+    "smoke:dsh": "bun scripts/smoke-dsh.ts",
+    "smoke:antigravity": "bun scripts/smoke-antigravity.ts",
     "smoke:claude": "bun scripts/smoke-claude.ts",
     "smoke:claude-failed": "bun scripts/smoke-claude.ts --case claude-failed",
     "smoke:omp-attention": "bun scripts/smoke-omp-attention.ts",

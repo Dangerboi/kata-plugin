@@ -1,7 +1,7 @@
 ---
 type: Guide
 title: Developing kata-plugin
-description: How to work on kata-plugin, covering isolated test runs, the wording budget and required-rules checks, the source layout and vendored core, smoke tests against real omp, OpenCode, Hermes and Claude Code, frontmatter for docs and skills, the changelog and releases.
+description: How to work on kata-plugin, covering isolated test runs, the wording budget and required-rules checks, the source layout and vendored core, smoke tests against real omp, OpenCode, Hermes, dsh, Antigravity and Claude Code, docs frontmatter, the changelog and releases.
 generated: { by: omp/claude-opus-5-5, at: "2026-12-12T04:40:00Z" }
 ---
 
@@ -208,6 +208,42 @@ bun run smoke:hermes --verbose   # also print Hermes's output, the sidecar's deb
 ```
 
 The tests feed the plugin hook payloads recorded from that release (`tests/hermes/fixtures/<version>/`, described in its `README.md`). After moving `HERMES_VERSION`, record them again with `bun scripts/hermes-capture.ts [scenario...]`: each scenario runs Hermes once with the recording plugin in `scripts/hermes-capture/` and writes `<scenario>.jsonl`, one hook call per line.
+
+## Smoke tests against a real dsh and a real Antigravity
+
+`bun run smoke:dsh` and `bun run smoke:antigravity` replace the two live runs a release used to rebuild by hand. Each runs the working tree's plugin in the host's headless mode with a real model, in a scratch folder with its own `KATA_HOME`, and checks the Kata records the scenarios should leave. Both run locally only: they call a real model, so they are slow and count against your account, and neither is in CI or in `.agents/gate.json`. Wrap a run in `flock /tmp/kata-plugin-smoke.lock` when other smoke runs share the machine.
+
+`smoke:dsh` needs `dsh` and `kata` on `PATH` and `DEEPSEEK_API_KEY`; without the key it exits with a message before it starts anything. It adds `plugins/dsh` to a `headless` profile under a scratch `DSH_HOME` (`dsh plugin --profile headless add`), then runs one `dsh --profile headless --json` task per scenario, all against one Kata project and Git folder:
+
+- `plan`: a `todo_write` of two items makes two issues under one plan parent; a second `todo_write` that marks an open item `completed` is refused with that item's `kata close` command and leaves both items open; a failing shell command (`ls` of a missing folder) exits 2 and leaves no issue.
+- `subs`: after a failing `false`, a `todo_write` of three items and one subagent, two more run in parallel; each item closes done, once, with evidence, under its own subagent's teammate, and the last `todo_write` reports `3/3 done` with three findings.
+- `inbox`: a `kata notify` sent to the session's inbox while the lead is inside its first of three `sleep 15` shell calls (`KATA_INBOX_POLL_SECONDS=0`) is in the lead's final answer.
+- `status`: the task prompt `/kata status`. A headless run hands that text to the model as an ordinary prompt, so the check is that the answer names the project or a ref in the store.
+
+```sh
+DEEPSEEK_API_KEY=… bun run smoke:dsh                   # every scenario
+DEEPSEEK_API_KEY=… bun run smoke:dsh --scenario subs   # one scenario
+DEEPSEEK_API_KEY=… bun run smoke:dsh --verbose         # also print dsh's output
+```
+
+`smoke:antigravity` needs `agy` signed in and `kata` on `PATH`. It copies agy's login files (`~/.gemini/config`, `~/.gemini/antigravity-cli/cache` and `~/.config/antigravity/credential-user-scope`) into a scratch `HOME`, validates and installs `plugins/antigravity` there, runs `kata agent-hook install antigravity`, and then runs nine `agy -p` scenarios in order against one workspace. Every scenario after the first continues the second's conversation with `-c`; no later scenario can run alone.
+
+1. A shell command and a file write run with the plugin loaded.
+2. A `task.md` with two checklist items becomes two issues under one plan parent.
+3. Ticking both items in one edit is denied by the pre-tool hook, `task.md` is unchanged and both issues stay open.
+4. A failing `ls` and a refused `kata claim` are not adopted: the saved state holds no delegate and no issue appears.
+5. A subagent whose prompt quotes an item's title comments on that item and closes it done, under a teammate of its own.
+6. A subagent that names nothing makes no issue; its report is a comment on the plan parent.
+7. Two parallel subagents work two items under distinct teammates.
+8. The Stop reminder lists the open items, in agy's output stream or its conversation file.
+9. Without `--dangerously-skip-permissions`, ticking an open item is still denied.
+
+```sh
+bun run smoke:antigravity             # all nine
+bun run smoke:antigravity --verbose   # also print agy's output
+```
+
+The run ends by printing the errors the plugin's debug file caught (`KATA_ANTIGRAVITY_DEBUG`): they do not fail the run, since the plugin survives them. A model that answers differently can fail a check without a plugin bug (agy's subagent may close an item it was told only to comment on), so read the failing scenario's output before calling it a regression.
 
 ## Smoke test against a real Claude Code
 
