@@ -10,7 +10,8 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 #### Delegates
 
-- A pi lead whose bind to its stored plan parent has not settled refuses its first agent launch of the session ("retry the launch") and binds again first, so the retried launch gets the stored parent instead of an automatic one.
+- `pi auth`, `pi mcp`, and a pi command with `--list-models`, `--export`, `--help` or `--version` anywhere among its arguments no longer count as child launches.
+- A pi lead with a stored plan parent, or whose saved state could not be read, whose bind has not settled refuses its first agent launch of the session ("retry the launch") and binds again first, so the retried launch gets the stored parent instead of an automatic one.
 - A subagent that ran untracked and exited with its report not yet posted (the lead had no plan parent at that moment) is kept when the session ends, so a resumed session posts the report instead of losing it.
 
 #### Session

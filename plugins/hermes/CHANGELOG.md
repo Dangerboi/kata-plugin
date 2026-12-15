@@ -8,6 +8,7 @@
 
 #### Delegates
 
+- A child started while the lead is unbound now binds the lead first, so it can get the lead's stored plan parent instead of none.
 - A subagent that names no plan item and stops after the sidecar restarted now has its final report posted on the plan parent by its own stop, when the lead's session binds within the stop's wait; if that bind fails, the report waits for the lead's next event, and if it runs out of the wait, it goes on in the sidecar and posts the report when it ends. A later stop skips the bind once an earlier one settled (the lead's Kata step finished); after one that failed or ran past the wait, it binds again.
 - An untracked subagent's report waiting for the lead's plan parent is now posted when the lead's session ends (the end binds the lead, bounded, before it settles), and a subagent that stops after its lead's session ended has its exit recorded and its report posted the same way; the session stays ended. A stop that arrives while the lead's end is queued or running is handled the same way, and one queued behind the prompt that resumes the session runs on the live session without ending it again. Before, such a report waited for a lead event that might never come.
 
