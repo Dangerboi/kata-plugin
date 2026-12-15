@@ -17,7 +17,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { ownComment } from "../core/delegates";
-import { REPORT_HEADING } from "../core/delegate-text";
+import { isReport, REPORT_HEADING } from "../core/delegate-text";
 import { todoNoticeLine } from "../core/wording";
 import {
 	closeCount,
@@ -69,11 +69,12 @@ const livePrompt = [
 	"7. Answer DONE. Do nothing else."
 ].join("\n");
 
-// The plugin's report for the subagent's ended turn, posted while the subagent waited; a subagent that waited inside its turn never gets one before its close.
-const reportBeforeClose = (issue: Issue | undefined) => {
+// Something posted on the item before its close: the plugin's report for the ended turn, or the subagent's own comment (the plugin posts no report when it commented
+// before the turn ended). A subagent that waited inside its turn posts nothing before the close.
+const postedBeforeClose = (issue: Issue | undefined) => {
 	const events = issue?.events ?? [];
 	const closed = events.findIndex(e => e.type === "issue.closed");
-	return events.slice(0, closed < 0 ? 0 : closed).some(e => e.type === "issue.commented" && String(e.payload?.body ?? "").startsWith("Report from subagent"));
+	return events.slice(0, closed < 0 ? 0 : closed).some(e => e.type === "issue.commented" && (isReport(String(e.payload?.body ?? "")) || ownComment(e.payload, closingTeammate(issue))));
 };
 
 const afterClose = (issue: Issue | undefined) => {
@@ -126,7 +127,7 @@ function liveChecks(issues: Issue[], exit: Exit, { sessionId }: Run): Check[] {
 			ok:
 				build?.status === "closed" &&
 				closeCount(build) === 1 &&
-				reportBeforeClose(build) &&
+				postedBeforeClose(build) &&
 				eventsOf(build, "issue.commented").some(e => ownComment(e.payload, closingTeammate(build))) &&
 				!labelled(build) &&
 				!commentsOn(build).some(body => body.includes("without closing")) &&
