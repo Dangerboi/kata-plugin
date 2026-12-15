@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { delegatesFixture } from "./delegates-fixture";
 import { daemonUnavailable, federationOffline } from "../support/kata-errors";
 import { snapshotEntry } from "../../core/saved-state";
+import { LIMITS } from "../../core/limits";
 import { statusText } from "../../core/session-status";
 
 // A lead's bind restores the saved snapshot and parent before it asks Kata anything; a bind that fails keeps the last good snapshot.
@@ -396,6 +397,20 @@ test("the backoff doubles with each failed retry", async () => {
   fault.skew = 16_000 + 20_000;
   expect(await showsOf(b, shows)).toBe(inside);
   fault.skew = 16_000 + 31_000;
+  expect(await showsOf(b, shows)).toBeGreaterThan(inside);
+});
+
+test("the backoff stops doubling at the five-minute cap", async () => {
+  const { b, shows } = await heldDuringHubOutage();
+  const inside = await showsOf(b, shows);
+  let skew = 0;
+  for (const delay of [15_000, 30_000, 60_000, 120_000, 240_000]) {
+    fault.skew = skew += delay;
+    expect(await showsOf(b, shows)).toBeGreaterThan(inside);
+  }
+  fault.skew = skew += LIMITS.hubRetryMaxMs - 1_000;
+  expect(await showsOf(b, shows)).toBe(inside);
+  fault.skew = skew += 1_000;
   expect(await showsOf(b, shows)).toBeGreaterThan(inside);
 });
 
