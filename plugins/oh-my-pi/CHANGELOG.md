@@ -27,6 +27,8 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 - A subagent's tool use, its retry of a failed assignment and its exit now land on its own record after the lead's `/new` or switch to another session, and take effect when the lead returns to that session. A subagent that ran a tool and later failed is no longer rolled back as one that did nothing.
 - If omp quits before the lead returns to that session, its subagent records are kept in `left/<session id>.json` in the plugin's data folder and taken back when the session resumes, in this or a later omp, so a subagent that ran a tool and failed is handed back for review. The file is ignored when the session has saved since, and removed at its first save after the resume or after 30 days.
 - After the lead's `/new` or switch to another session, a subagent's report, archive id, later turns and missed async-job end land on its own record. An event whose id two sessions' running subagents share is dropped rather than applied to the wrong one.
+- A cancelled subagent now settles when its lifecycle exit arrives (its run returns), not at the cancel, so a turn that goes on after the cancel is no longer cut off.
+- A revived subagent is no longer ended early by its earlier run's completed job, which omp keeps listed for up to 5 minutes.
 - A delegate rollback's claim re-time waits the larger of 18 s and `KATA_HTTP_TIMEOUT` + 3 s (Kata's own 15 s claim budget, or that value, plus 3 s for its ref resolve and the process), up from 5 s. The wait is bounded so a slow hub does not hold the lead's settle queue longer; Kata may still be answering when it ends, and a re-time cut off before Kata answers is retried by the next settle, which re-reads first.
 
 ## [6.0.0] - 2026-12-12

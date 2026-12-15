@@ -1218,6 +1218,21 @@ test("a job omp cancelled at the lead's switch, with no end time yet, leaves the
   await eventually(async () => (record as any).report, "Parsed before the cancel landed.");
 }, 30_000);
 
+test("a cancelled job with an end time does not end a record in the lifecycle set; its lifecycle exit does", async () => {
+  let recent: any[] = [];
+  const app = host({ snapshot: () => ({ running: [], recent }) });
+  await app.event("session_start");
+  await app.init(["Implement gizmo"]);
+  const { sessionFile, record } = await spawnAs(app, "Parser-cancel-ended", "cancel-ended");
+  await app.switchSession(`${app.sid}-cancel-ended`);
+  await app.emit("task:subagent:lifecycle", { id: "Parser-cancel-ended", status: "started", sessionFile, index: 0 });
+  recent = [{ id: "Parser-cancel-ended", agentId: "Parser-cancel-ended", type: "task", status: "cancelled", startTime: Date.now(), endTime: Date.now() }];
+  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  expect(records.inLifecycle("Parser-cancel-ended")).toEqual([record]);
+  await app.emit("task:subagent:lifecycle", { id: "Parser-cancel-ended", status: "cancelled", sessionFile });
+  await eventually(async () => records.inLifecycle("Parser-cancel-ended").length, 0);
+}, 30_000);
+
 test("a revival whose first run's exit was missed stays in the lifecycle set when only an older run's job is in recent", async () => {
   let recent: any[] = [];
   const app = host({ snapshot: () => ({ running: [], recent }) });
@@ -1260,7 +1275,7 @@ test("an exit without a record under its key stamps nothing", async () => {
   expect(records.exitedAt("Nobody-stamped", "no-such-key")).toBeUndefined();
 });
 
-test("a cancelled job with no end time ends no record, the live lead's or an old session's, until its end time appears", async () => {
+test("a cancelled job with no end time ends no record, the live lead's or an old session's, until its end time appears (a record outside the lifecycle set) or its lifecycle exit", async () => {
   let recent: any[] = [];
   const app = host({ snapshot: () => ({ running: [], recent }) });
   await app.event("session_start");
@@ -1272,7 +1287,7 @@ test("a cancelled job with no end time ends no record, the live lead's or an old
   expect(records.inLifecycle("Parser-cancel-live")).toEqual([live.record]);
   recent = [{ ...job("Parser-cancel-live"), endTime: Date.now() }];
   await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
-  expect(records.inLifecycle("Parser-cancel-live")).toEqual([]);
+  expect(records.inLifecycle("Parser-cancel-live")).toEqual([live.record]);
   // A record the lead's own fallback finds (no lifecycle start): the same rule.
   const restored = await spawnAs(app, "Parser-cancel-restored", "cancel-restored");
   bus.exited("Parser-cancel-restored", describeRecord(restored.record).sessionId);

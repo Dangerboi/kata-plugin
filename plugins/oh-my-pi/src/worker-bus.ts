@@ -16,9 +16,10 @@ const recordsBySession = new Map<string, StoredDelegate>();
 const leads = new Map<string, DelegateEvents>();
 /**
  * Whether an async-job snapshot ends a record's current run. omp's lifecycle frames carry no job id, so timestamps (ms, main thread) are the evidence. All must hold:
- * the job has ended (a numeric `endTime`: a cancelled job has none until its run returns); it was registered at or after the record's last lifecycle exit (omp registers
+ * the job has ended (a numeric `endTime`); it was registered at or after the record's last lifecycle exit (omp registers
  * a first run's job and a restored revival's before the run starts, a wake revival's after; a job registered before the exit is of the run that exited); and it ended at or
- * after the record's latest lifecycle start (one that ended before it is of an earlier run).
+ * after the record's latest lifecycle start (one that ended before it is of an earlier run). omp stamps a cancelled job's end time at the cancel while its turn goes on,
+ * so the caller does not let a cancelled job end a record in the lifecycle set; the lifecycle exit does.
  */
 export function endsCurrentRun(job: { startTime?: unknown; endTime?: unknown }, startedAt?: number, exitedAt?: number): boolean {
 	if (typeof job.endTime !== "number") return false;

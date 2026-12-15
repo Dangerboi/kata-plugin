@@ -111,8 +111,8 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	};
 
 	// Delegates whose end the lifecycle events missed: the async-job snapshot says they finished. Read in memory before every session or tool event.
-	// A job ends a record only when `endsCurrentRun` says it is of the record's current run, the same for a record of any lead session: it has an end time
-	// (omp cancels the old session's jobs at /new without one until their runs return), was registered at or after the record's last lifecycle exit, and ended at or after its latest start.
+	// A job ends a record only when `endsCurrentRun` says it is of the record's current run, the same for a record of any lead session: it has an end time,
+	// was registered at or after the record's last lifecycle exit, and ended at or after its latest start. A cancelled job never ends a record in the lifecycle set: omp stamps its end time at the cancel while the turn goes on, and the lifecycle exit ends the record.
 	async function syncJobs(ctx: any) {
 		const snapshot = ctx?.getAsyncJobSnapshot?.();
 		if (!snapshot) return;
@@ -131,6 +131,8 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			// The same rule for every record, whichever lead session holds it (see `endsCurrentRun`).
 			if (record && !bus.endsCurrentRun(job, bus.records.startedAt(record.id, describe(record).sessionId), bus.records.exitedAt(record.id, describe(record).sessionId))) continue;
 			if (record) {
+				// omp gives a cancelled job its end time at once while the turn goes on: the record's lifecycle exit ends it.
+				if (job.status === "cancelled") continue;
 				if (running.some(r => r.id === job.id || r.agentId === record.id)) continue;
 				bus.exited(record.id, describe(record).sessionId);
 				void core.delegates.apply({ type: "exited", id: record.id, outcome, record });
