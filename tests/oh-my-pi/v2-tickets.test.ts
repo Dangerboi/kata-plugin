@@ -1225,16 +1225,81 @@ test("the job ends of two subagents sharing an id leave both records once both j
   await app.switchSession(`${app.sid}-jobs`);
   await app.init(["Implement another gizmo"]);
   const two = await spawnAs(app, "Parser-jobs", "jobs-b");
-  const job = { id: "Parser-jobs", agentId: "Parser-jobs", type: "task", status: "completed" };
+  // omp gives a second job of one agent a suffixed id.
+  const job = { id: "Parser-jobs", agentId: "Parser-jobs", type: "task", status: "completed" }, second = { ...job, id: "Parser-jobs-2" };
   recent = [{ ...job, endTime: Date.now() }];
   await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
   await new Promise(resolve => setTimeout(resolve, 200));
   expect(describeRecord(one.record).ended).toBe(false);
   expect(describeRecord(two.record).ended).toBe(false);
-  recent = [{ ...job, endTime: Date.now() }, { ...job, status: "failed", endTime: Date.now() }];
+  recent = [{ ...job, endTime: Date.now() }, { ...second, status: "failed", endTime: Date.now() }];
   await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
   await eventually(async () => describeRecord(one.record).ended && describeRecord(two.record).ended, true);
   expect(records.inLifecycle("Parser-jobs")).toEqual([]);
+}, 30_000);
+
+test("the job ends of several subagents sharing an id end each record once, not again for the id's second job row", async () => {
+  const app = host({ snapshot: () => ({ running: [], recent }) });
+  let recent: any[] = [];
+  await app.event("session_start");
+  await app.init(["Implement gizmo"]);
+  const one = await spawnAs(app, "Parser-twice", "twice-a");
+  await app.switchSession(`${app.sid}-twice`);
+  await app.init(["Implement another gizmo"]);
+  const two = await spawnAs(app, "Parser-twice", "twice-b");
+  // Teammates idle after a completed exit, and an exit applied to one already exited is queued behind it.
+  for (const r of [one.record, two.record] as any[]) { r.isTeammate = true; r.state = "assigned"; }
+  const job = { id: "Parser-twice", agentId: "Parser-twice", type: "task", status: "completed" };
+  recent = [{ ...job, endTime: Date.now() }, { ...job, id: "Parser-twice-2", endTime: Date.now() }];
+  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  await eventually(async () => records.inLifecycle("Parser-twice").length === 0, true);
+  await new Promise(resolve => setTimeout(resolve, 200));
+  expect((one.record as any).queuedExit).toBeUndefined();
+  expect((two.record as any).queuedExit).toBeUndefined();
+}, 30_000);
+
+const startLess = (app: ReturnType<typeof host>, id: string) => app.emit("task:subagent:lifecycle", { id, status: "started", index: 0 });
+
+test("a revived file-less subagent's exit does not end the other one still running with its id", async () => {
+  const app = host();
+  await app.event("session_start");
+  await app.init(["Implement gizmo"]);
+  await startLess(app, "Parser-revive");
+  const one = records.inLifecycle("Parser-revive")[0]!;
+  await app.switchSession(`${app.sid}-revive`);
+  await app.init(["Implement another gizmo"]);
+  await startLess(app, "Parser-revive");
+  expect(records.inLifecycle("Parser-revive")).toHaveLength(2);
+  const two = records.inLifecycle("Parser-revive").find(r => r !== one)!;
+  await app.emit("task:subagent:lifecycle", { id: "Parser-revive", status: "completed" });
+  // A follow-up or wake of one of them: its start has no file, so it is the record already in the set.
+  await startLess(app, "Parser-revive");
+  expect(records.inLifecycle("Parser-revive")).toHaveLength(2);
+  await app.emit("task:subagent:lifecycle", { id: "Parser-revive", status: "completed" });
+  await new Promise(resolve => setTimeout(resolve, 200));
+  expect(describeRecord(one).ended).toBe(false);
+  expect(describeRecord(two).ended).toBe(false);
+  expect(records.inLifecycle("Parser-revive")).toHaveLength(2);
+}, 30_000);
+
+test("a held file-less exit is dropped when its record ends another way, so it does not end a third still running", async () => {
+  const app = host();
+  await app.event("session_start");
+  await app.init(["Implement gizmo"]);
+  const found: any[] = [];
+  for (const n of [1, 2, 3]) {
+    if (n > 1) { await app.switchSession(`${app.sid}-held${n}`); await app.init([`Implement gizmo ${n}`]); }
+    await startLess(app, "Parser-held");
+    found.push(records.inLifecycle("Parser-held").find(r => !found.includes(r))!);
+  }
+  await app.emit("task:subagent:lifecycle", { id: "Parser-held", status: "completed" });
+  // The first record ends by another path (a job end): the held exit may have been its own.
+  bus.exited("Parser-held", describeRecord(found[0]).sessionId);
+  await app.emit("task:subagent:lifecycle", { id: "Parser-held", status: "completed" });
+  await new Promise(resolve => setTimeout(resolve, 200));
+  expect(describeRecord(found[1]).ended).toBe(false);
+  expect(describeRecord(found[2]).ended).toBe(false);
+  expect(records.inLifecycle("Parser-held")).toHaveLength(2);
 }, 30_000);
 
 test("an async job end that predates a record's latest lifecycle start does not exit the revived record", async () => {

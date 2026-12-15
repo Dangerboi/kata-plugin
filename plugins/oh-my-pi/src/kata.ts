@@ -119,20 +119,21 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		for (const [call, { jobs }] of taskCalls) {
 			if (jobs && !running.some(job => jobs.has(job.id) || jobs.has(job.agentId))) over(call);
 		}
-		const jobsHandled = new Set<string>();
+		// Record ids a several-records branch already ended in this pass: omp gives a second job of one agent a suffixed id, so the job id alone does not tell a row's records were handled.
+		const handled = new Set<string>();
 		for (const job of snapshot.recent ?? []) {
 			const outcome = job.type === "task" ? OUTCOME[job.status] : undefined;
 			if (!outcome) continue;
 			// A record of another lead session (the lead moved on with the delegate still running) is exited through its own record.
 			// Only when exactly one record between its lifecycle start and exit has the id: with several, the job cannot say whose it is.
-			const named = records.filter(record => record.id === job.id || record.id === job.agentId);
+			const matching = records.filter(record => record.id === job.id || record.id === job.agentId), named = matching.filter(record => !handled.has(record.id));
+			if (matching.length && !named.length) continue;
 			if (named.length > 1) {
 				// With several, one job cannot say whose it is; as many distinct ended jobs of the id as records leave none of them running, whichever job was whose.
-				if (jobsHandled.has(job.id)) continue;
 				const mine = (snapshot.recent ?? []).filter((j: any) => j.type === "task" && OUTCOME[j.status] && (j.id === job.id || j.agentId === job.agentId || j.id === job.agentId || j.agentId === job.id));
 				const ended = mine.filter((j: any) => named.every(record => bus.ends(j, record, live)));
 				if (ended.length < named.length || running.some(r => r.id === job.id || named.some(record => r.agentId === record.id))) { debug(`async job end for ${job.id} held: ${ended.length} ended jobs for ${named.length} records between lifecycle start and exit`); continue; }
-				jobsHandled.add(job.id);
+				for (const record of named) handled.add(record.id);
 				const outcomes = ended.map((j: any) => OUTCOME[j.status]!), shared = outcomes.every((o: DelegateOutcome) => o === outcomes[0]) ? outcomes[0]! : "ended";
 				for (const record of named) {
 					bus.exited(record.id, describe(record).sessionId);
@@ -314,12 +315,12 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	};
 
 	// Exits of one id that came without a session file are placed on no record until every record still between its start and exit has one (see `settleUnplacedExits`).
-	function settleUnplaced(id: string): Promise<void> | undefined {
+	function settleUnplaced(id: string, delegates: bus.DelegateEvents): Promise<void> | undefined {
 		const settled = bus.settleUnplacedExits(id);
 		if (!settled) return undefined;
 		return Promise.all(settled.records.map(record => {
 			bus.exited(id, describe(record).sessionId);
-			return core.delegates.apply({ type: "exited", id, outcome: settled.outcome, record });
+			return delegates.apply({ type: "exited", id, outcome: settled.outcome, record });
 		})).then(() => undefined);
 	}
 
@@ -351,15 +352,15 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			if (named.length > 1) {
 				debug(`lifecycle exit for ${event.id} without a session file held: ${named.length} records between lifecycle start and exit`);
 				bus.noteUnplacedExit(event.id, OUTCOME[event.status]!);
-				return settleUnplaced(event.id);
+				return settleUnplaced(event.id, lead.delegates);
 			}
 			const [only] = named;
-			bus.exited(event.id, event.sessionFile ? sessionKey(event.sessionFile, ctx.cwd) : only ? describe(only).sessionId : `${lead.id}:${event.id}`);
+			bus.exited(event.id, event.sessionFile ? sessionKey(event.sessionFile, ctx.cwd) : only ? describe(only).sessionId : `${lead.id}:${event.id}`, { keepHeld: true });
 			// The record the lifecycle event names, found by its session file: after the lead's /new it is not in the live session's store.
 			const held = event.sessionFile ? bus.records.at(sessionKey(event.sessionFile, ctx.cwd)) : only;
 			const exit = lead.delegates.apply({ type: "exited", id: event.id, outcome: OUTCOME[event.status]!, ...(held && describe(held).id === event.id ? { record: held } : {}) });
 			// This exit may have left only records whose exits were already counted.
-			return Promise.all([exit, settleUnplaced(event.id)]).then(() => undefined);
+			return Promise.all([exit, settleUnplaced(event.id, lead.delegates)]).then(() => undefined);
 		}
 		return undefined;
 	});

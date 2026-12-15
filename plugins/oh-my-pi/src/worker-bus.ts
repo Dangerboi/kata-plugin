@@ -66,7 +66,8 @@ export function started(id: string, key: string) {
 	const firsts = firstStartKeys.get(id) ?? new Map<string, number>();
 	if (!firsts.has(key)) firsts.set(key, Date.now());
 	firstStartKeys.set(id, firsts);
-	if (!inLifecycleKeys.has(id)) unplacedExits.delete(id);
+	// Held exits were counted against the runs known before this start; a start (a first run, or a revival of a record already in the set) changes that count, so none is kept: a lost hold leaves records unended for the job path, a kept one could end a running record.
+	unplacedExits.delete(id);
 	const keys = inLifecycleKeys.get(id) ?? new Map<string, number>(); keys.set(key, Date.now()); inLifecycleKeys.set(id, keys);
 }
 // Per delegate id, the outcomes of lifecycle exits that came without a session file while several records with the id were between their start and exit: each belongs to one of those records, none can be told which.
@@ -87,7 +88,9 @@ export function settleUnplacedExits(id: string): { records: StoredDelegate[]; ou
 }
 // Per delegate id, the time each record last had a lifecycle exit. omp registers a run's async job before the run's lifecycle exit, so a job that started before this time is of an earlier run.
 const exitedKeys = new Map<string, Map<string, number>>();
-export function exited(id: string, key: string) {
+/** `keepHeld` is for the lifecycle exit itself, whose held file-less siblings still count; any other end of a record (job paths, records dropped) drops the held exits, one of which may have been that record's. */
+export function exited(id: string, key: string, { keepHeld = false }: { keepHeld?: boolean } = {}) {
+	if (!keepHeld) unplacedExits.delete(id);
 	// Only a key with a record is stamped: `dropRecord` cleans the stamps of real records, so another key's would stay.
 	if (recordsBySession.has(key)) {
 		const stamps = exitedKeys.get(id) ?? new Map<string, number>();
