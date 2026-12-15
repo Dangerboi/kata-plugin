@@ -55,7 +55,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	};
 	// The context of the latest event: the lifecycle bus carries none. A sub identity that reaches a main-session handler (omp's advisor) never replaces the main one.
 	let seen: any;
-	const see = (ctx: any) => { if (main(ctx) || !seen || !main(seen)) seen = ctx; if (main(ctx)) left.attach(leadSession, debug); };
+	const see = (ctx: any) => { if (main(ctx) || !seen || !main(seen)) seen = ctx; if (main(ctx)) { bus.publishLive(sessionId(ctx)); left.attach(leadSession, debug); } };
 	const leadSession = () => seen && main(seen) ? sessionId(seen) : undefined;
 	bus.joinBus(debug);
 	bus.observePuts(left.put);
@@ -111,13 +111,11 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	};
 
 	// Delegates whose end the lifecycle events missed: the async-job snapshot says they finished. Read in memory before every session or tool event.
-	// Which job ends a record depends on whose it is. The live lead's own records (the session omp has live, as the lead's main instance sees it; a same-thread subagent instance sees none and applies the stricter rule below): a job no longer running ends the record by its status,
-	// cancelled included, and without an end time. Another lead session's records: only a job with a numeric end time that is not `cancelled`, as omp cancels the old session's jobs at `/new` (a wake job settles, with an end time, at the cancel)
-	// while the turn goes on; its lifecycle exit or the session's resume settles it. Either way the job must be of the record's current run (`endsCurrentRun`: registered at or after its last lifecycle exit; ended at or after its latest start when it has an end time).
+	// `bus.ends` holds the rule for every path below (see there); the live session is the one the lead's main instance published, so a same-thread subagent instance decides as the lead does.
 	async function syncJobs(ctx: any) {
 		const snapshot = ctx?.getAsyncJobSnapshot?.();
 		if (!snapshot) return;
-		const live = leadSession(), running: any[] = snapshot.running ?? [], records = bus.records.allInLifecycle().filter(record => main(ctx) || describe(record).leadSessionId === leadOf(ctx)?.id);
+		const live = bus.liveLead(), running: any[] = snapshot.running ?? [], records = bus.records.allInLifecycle().filter(record => main(ctx) || describe(record).leadSessionId === leadOf(ctx)?.id);
 		for (const [call, { jobs }] of taskCalls) {
 			if (jobs && !running.some(job => jobs.has(job.id) || jobs.has(job.agentId))) over(call);
 		}
@@ -130,9 +128,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			if (named.length > 1) { debug(`async job end for ${job.id} dropped: ${named.length} records between lifecycle start and exit`); continue; }
 			const [record] = named;
 			if (record) {
-				const { sessionId, leadSessionId } = describe(record);
-				if (leadSessionId !== live && !bus.hasEnded(job)) continue;
-				if (!bus.endsCurrentRun(job, bus.records.startedAt(record.id, sessionId), bus.records.exitedAt(record.id, sessionId))) continue;
+				if (!bus.ends(job, record, live)) continue;
 				if (running.some(r => r.id === job.id || r.agentId === record.id)) continue;
 				bus.exited(record.id, describe(record).sessionId);
 				void core.delegates.apply({ type: "exited", id: record.id, outcome, record });
@@ -140,7 +136,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			}
 			// No record between its lifecycle start and exit (none seen in this process, e.g. records restored on resume): the live lead's own unfinished record with the id, as before.
 			const own = [...bus.records.of(leadOf(ctx)?.id).values()].find(r => !describe(r).ended && (r.id === job.id || r.id === job.agentId));
-			if (!own || (leadOf(ctx)?.id !== live && !bus.hasEnded(job)) || !bus.endsCurrentRun(job) || running.some(r => r.id === job.id || r.agentId === own.id)) continue;
+			if (!own || !bus.ends(job, own, live) || running.some(r => r.id === job.id || r.agentId === own.id)) continue;
 			void core.delegates.apply({ type: "exited", id: own.id, outcome });
 		}
 	}

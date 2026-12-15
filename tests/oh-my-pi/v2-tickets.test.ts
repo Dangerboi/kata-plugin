@@ -1306,6 +1306,34 @@ test("a job no longer running ends the live lead's record by its status, cancell
   await eventually(async () => records.inLifecycle("Parser-cancel-old").length, 0);
 }, 30_000);
 
+test("a subagent instance ends the live lead's record by a cancelled job without an end time, as the lead's own instance does", async () => {
+  let recent: any[] = [];
+  const app = host();
+  await app.event("session_start");
+  await app.init(["Implement gizmo"]);
+  const { sessionFile, record } = await spawnAs(app, "Parser-sub-instance", "sub-instance");
+  const sub = host({ sessionFile, agent: { kind: "sub", id: "Parser-sub-instance", parentId: app.ctx.agent.id }, snapshot: () => ({ running: [], recent }) });
+  recent = [{ id: "Parser-sub-instance", agentId: "Parser-sub-instance", type: "task", status: "cancelled", startTime: Date.now() - 1000 }];
+  await sub.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  await eventually(async () => records.inLifecycle("Parser-sub-instance").length, 0);
+  expect(record).toBeDefined();
+}, 30_000);
+
+test("a completed job of another session with the record's id does not end the record; one of the record's session does", async () => {
+  let recent: any[] = [];
+  const app = host({ snapshot: () => ({ running: [], recent }) });
+  await app.event("session_start");
+  await app.init(["Implement gizmo"]);
+  const { record } = await spawnAs(app, "Parser-other-session", "other-session");
+  const job = { id: "Parser-other-session", agentId: "Parser-other-session", type: "task", status: "completed", startTime: Date.now() - 1000, endTime: Date.now() };
+  recent = [{ ...job, sessionId: "an-older-session" }];
+  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  expect(records.inLifecycle("Parser-other-session")).toEqual([record]);
+  recent = [{ ...job, sessionId: describeRecord(record).leadSessionId }];
+  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  await eventually(async () => records.inLifecycle("Parser-other-session").length, 0);
+}, 30_000);
+
 test("a revival's own job, registered after the exit, ends it even when its end time is the run's", async () => {
   let recent: any[] = [];
   const app = host({ snapshot: () => ({ running: [], recent }) });
