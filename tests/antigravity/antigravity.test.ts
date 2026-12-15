@@ -5,7 +5,7 @@ import * as fsp from "node:fs/promises";
 import path from "node:path";
 import { fileStore } from "../../core/file-session";
 import { drain, handle, type HookEvent } from "../../plugins/antigravity/src/hook";
-import { EVIDENCE, MESSAGE, realKata, until } from "../support/kata-fixture";
+import { EVIDENCE, MESSAGE, poll, realKata, until } from "../support/kata-fixture";
 import { kataWrapper } from "../support/kata-wrapper";
 import { internalFailure } from "../support/kata-errors";
 import { delegateKeys } from "../../core/model";
@@ -912,27 +912,39 @@ test("a lock its owner died holding does not keep a drain from posting the repor
 
 test("a waiting lead event takes the lock a third party lets go just before the drain looks", async () => {
   const files = fileStore(data);
-  // The drain's first look comes about DRAIN_PAUSE_MS after it starts; the release lands a little before it, at a different offset each round.
-  for (const lead_ms of [5, 15, 25, 35, 45, 55]) {
+  // One round: the waiter has announced (its marker is there) before the third party lets go, a little before the drain's first look, which comes about DRAIN_PAUSE_MS after it starts.
+  // Returns the longest stall of this process's event loop: a waiter's marker only keeps a drain off while the waiter polled within 250 ms, so a round in which the process itself stood still
+  // that long (a loaded machine) says nothing about the waiter, and is run again.
+  const round = async (lead_ms: number) => {
     const { lead } = await stoppedDown();
     const hold = hung(`drain-race-${lead_ms}`, "show");
+    const markerStart = `${path.basename(lockOf(lead))}.waiter-`;
     let third: Awaited<ReturnType<typeof files.acquire>> | undefined, waiter: Awaited<ReturnType<typeof files.acquire>> | undefined;
-    let run: Promise<void> | undefined;
+    let run: Promise<void> | undefined, last = Date.now(), stall = 0;
+    const watch = setInterval(() => { const at = Date.now(); stall = Math.max(stall, at - last - 5); last = at; }, 5);
     try {
       third = await files.acquire(lead.id, 1_000);
       const started = Date.now();
       run = withKata(hold.path, () => drain(lead.id, cwd));
       const waiting = files.acquire(lead.id, 2_500);
+      waiting.catch(() => undefined);
+      expect(await poll(async () => (await fsp.readdir(data)).some(name => name.startsWith(markerStart)), Boolean, 1_000)).toBe(true);
       await new Promise(resolve => setTimeout(resolve, Math.max(0, started + 500 - lead_ms - Date.now())));
       await third.release();
-      waiter = await waiting;
-      expect(waiter).toBeDefined();
+      waiter = await waiting.catch(error => { if (stall < 150) throw error; return undefined; });
     } finally {
+      clearInterval(watch);
       hold.releaseCalls();
       await third?.release();
       await waiter?.release();
       await run?.catch(() => undefined);
     }
+    return { stall, took: !!waiter };
+  };
+  for (const lead_ms of [5, 15, 25, 35, 45, 55]) {
+    let result = await round(lead_ms);
+    for (let again = 0; !result.took && again < 3; again++) result = await round(lead_ms);
+    expect(result.took).toBe(true);
   }
 }, 120_000);
 
