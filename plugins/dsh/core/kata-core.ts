@@ -751,12 +751,16 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	// Runs the Kata step a failed bind left (see `bind`) once Kata answers again, without the restore. Every caller runs in the serial queue; `retrying` keeps one that the step itself reaches from starting it again.
 	// A Kata that is unreachable again keeps the step pending. Any other failure is the step's final answer: the bind starts over (`restored` false, so no save until it restored) and the next bind uses its caller's own ref.
 	let retrying = false;
-	// A hub outage backs the step's retry off (see `holdAgainst`); `force` (a view, the status command) retries at once.
+	// Set while a retry the caller forced inside the backoff window runs: its failure keeps the wait it found.
+	let forcedRetry = false;
+	// A hub outage backs the step's retry off (see `holdAgainst`); `force` (the model's own todo view, the user's /todo and /kata status) retries at once.
 	async function retryKata(job: Job, ctx: HostContext, force = false): Promise<boolean> {
 		const pending = state.pending;
 		if (!pending || retrying || currentId !== sid(ctx)) return false;
-		if (!force && state.hubOutage && now() < state.hubOutage.retryAfter) return false;
+		const inWindow = !!state.hubOutage && now() < state.hubOutage.retryAfter;
+		if (!force && inWindow) return false;
 		retrying = true;
+		forcedRetry = force && inWindow;
 		try {
 			if (!await probe(job, ctx.cwd) || state.pending !== pending) return false;
 			await pending.run(job);
@@ -765,14 +769,16 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			debug(error);
 			if (isUnusable(error)) {
 				wentDown(error);
+				holdAgainst(error);
 				if (state.held) state.plan = { ...state.held, tasks: withNamed(state.held.tasks) };
 			} else { state.pending = undefined; state.hubOutage = undefined; state.bound = false; state.restored = false; return true; }
-		} finally { retrying = false; }
+		} finally { retrying = false; forcedRetry = false; }
 		return false;
 	}
 	// The held step failed with `error`: a hub outage waits 15 s before the next unforced retry, then twice as long each time it fails again, to 5 min; any other failure keeps no wait.
 	function holdAgainst(error: unknown) {
 		if (!isHubOutage(error)) { state.hubOutage = undefined; return; }
+		if (forcedRetry && state.hubOutage) return;
 		const delay = state.hubOutage ? Math.min(state.hubOutage.delay * 2, LIMITS.hubRetryMaxMs) : LIMITS.hubRetryMs;
 		state.hubOutage = { retryAfter: now() + delay, delay };
 	}
@@ -1842,7 +1848,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		currentId ||= sid(ctx);
 	}
 
-	async function apply(job: Job, params: PlanParams, ctx: HostContext, call: Call = newCall()): Promise<string> {
+	async function apply(job: Job, params: PlanParams, ctx: HostContext, call: Call = newCall(), force = false): Promise<string> {
 		if (givenBody(params.body) !== undefined) {
 			const items: string[] = params.items?.length ? params.items : params.task ? [params.task] : [];
 			if (params.op === "init" && params.ref) throw new Error(BODY_WITH_REF);
@@ -1850,7 +1856,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			if (params.op === "append" && itemTicket(items[0])) throw new Error(BODY_TICKET_ITEM);
 			if (params.op !== "init" && params.op !== "append") throw new Error(bodyNotForOpLine(params.op));
 		}
-		await enterPlan(job, ctx, { replay: params.op === "view", initRef: params.ref ?? (!state.bound ? state.requestedRef : undefined) }, params.op === "view");
+		await enterPlan(job, ctx, { replay: params.op === "view", initRef: params.ref ?? (!state.bound ? state.requestedRef : undefined) }, force);
 		if (state.plan.local) {
 			try { await replayLocal(job, ctx); }
 			catch (error) { if (params.op !== "view") throw new Error(replayFailedLine(messageOf(error)), { cause: error }); }
@@ -2143,7 +2149,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	const entryRefusal = (ctx: HostContext): "identity" | "unassigned" | undefined =>
 		state.boundAgent && state.boundAgent !== agentKey(ctx) ? "identity" : unassigned(ctx) ? "unassigned" : undefined;
 	// `quiet`: a /todo of the user, or a call whose result no one reads: it neither says the lead's owed lines nor uses them up.
-	function todoCall(params: PlanParams, ctx: HostContext, within: Job, { quiet = false }: { quiet?: boolean } = {}): Promise<TodoOutcome> {
+	function todoCall(params: PlanParams, ctx: HostContext, within: Job, { quiet = false, force = false }: { quiet?: boolean; force?: boolean } = {}): Promise<TodoOutcome> {
 		return serial(async (job): Promise<TodoOutcome> => {
 			const call = newCall();
 			const refusal = entryRefusal(ctx);
@@ -2153,7 +2159,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			}
 			try {
 				if (refusal === "unassigned") throw new Error(delegates.unassigned(ctx));
-				const planText = await apply(job, params, ctx, call);
+				const planText = await apply(job, params, ctx, call, force);
 				// A view carries the owed one-time lines like any result (a lead that only views its plan still hears of a delegate); a quiet call (the user's /todo) is not shown, and neither says nor uses them up.
 				// The parent's own lines (`namedParentNotices`) stay with the results that change the plan.
 				const notices = params.op === "view" || quiet ? [] : await namedParentNotices(job, ctx);
@@ -2211,10 +2217,10 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	}
 
 	// One `todo` call of the tool: the input is checked against the tool's schema first, whatever the host did.
-	async function execute(params: unknown, ctx: HostContext, within: Job, quiet = false): Promise<TodoResult> {
+	async function execute(params: unknown, ctx: HostContext, within: Job, quiet = false, force = false): Promise<TodoResult> {
 		const shape = todoInputProblem(params);
 		if (shape) return { text: shape, body: shape, told: [], notice: shape, failed: "error" };
-		const outcome = await todoCall(params as PlanParams, ctx, within, { quiet });
+		const outcome = await todoCall(params as PlanParams, ctx, within, { quiet, force });
 		return outcome.failed === "identity" ? outcome : { ...outcome, view: view() };
 	}
 
@@ -2310,7 +2316,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		};
 		if (sub !== "" && !(TODO_COMMANDS as readonly string[]).includes(sub)) return { text: commandUnavailableLine(sub, TODO_COMMANDS), changed: false };
 		const params = supported[sub as keyof typeof supported];
-		const { text, notice, failed, pending } = await todoCall(params, ctx, NO_JOB, { quiet: true });
+		const { text, notice, failed, pending } = await todoCall(params, ctx, NO_JOB, { quiet: true, force: true });
 		return { text: failed || pending ? notice : text, changed: !failed && !pending && sub !== "" };
 	}
 
@@ -2721,7 +2727,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			refs: ctx => ({ refs: [...knownRefs(ctx)], projects: [...touched.learnedProjects] }),
 		},
 		todo: {
-			apply: (ctx, op, params, { within = NO_JOB, quiet = false } = {}) => execute({ ...params, op }, ctx, within, quiet),
+			apply: (ctx, op, params, { within = NO_JOB, quiet = false, force = false } = {}) => execute({ ...params, op }, ctx, within, quiet, force),
 			tell: (ctx, key, line) => tellLead(key, line, ctx),
 			section: todoSection,
 			seen: content => {

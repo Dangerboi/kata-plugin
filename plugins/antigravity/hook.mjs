@@ -3420,7 +3420,7 @@ function createSessionView(e) {
       scope: state.scope,
       outage: state.outage,
       outageKind,
-      ...state.hubOutage ? { hubOutage: { parent: state.plan.parent } } : {},
+      ...state.hubOutage && currentId() === sessionIdOf(ctx) ? { hubOutage: { parent: state.plan.parent } } : {},
       project: parent ? projectOf(parent) : e.candidate(ctx.cwd).project ?? await e.workspaceProject(ctx.cwd),
       actor: identity.who,
       actorError: identity.error,
@@ -10729,13 +10729,16 @@ ${task.content}` : task.ref || task.content;
   }
   const forkSource = (ctx) => forkSourceOf(ctx.sessionManager?.getHeader?.()?.parentSession);
   let retrying = false;
+  let forcedRetry = false;
   async function retryKata(job, ctx, force = false) {
     const pending = state.pending;
     if (!pending || retrying || currentId !== sessionIdOf(ctx))
       return false;
-    if (!force && state.hubOutage && now() < state.hubOutage.retryAfter)
+    const inWindow = !!state.hubOutage && now() < state.hubOutage.retryAfter;
+    if (!force && inWindow)
       return false;
     retrying = true;
+    forcedRetry = force && inWindow;
     try {
       if (!await probe(job, ctx.cwd) || state.pending !== pending)
         return false;
@@ -10746,6 +10749,7 @@ ${task.content}` : task.ref || task.content;
       debug(error);
       if (isUnusable(error)) {
         wentDown(error);
+        holdAgainst(error);
         if (state.held)
           state.plan = { ...state.held, tasks: withNamed(state.held.tasks) };
       } else {
@@ -10757,6 +10761,7 @@ ${task.content}` : task.ref || task.content;
       }
     } finally {
       retrying = false;
+      forcedRetry = false;
     }
     return false;
   }
@@ -10765,6 +10770,8 @@ ${task.content}` : task.ref || task.content;
       state.hubOutage = undefined;
       return;
     }
+    if (forcedRetry && state.hubOutage)
+      return;
     const delay = state.hubOutage ? Math.min(state.hubOutage.delay * 2, LIMITS.hubRetryMaxMs) : LIMITS.hubRetryMs;
     state.hubOutage = { retryAfter: now() + delay, delay };
   }
@@ -11999,7 +12006,7 @@ ${task.content}` : task.ref || task.content;
     nativeMirror.nativeFromBranch(ctx);
     currentId ||= sessionIdOf(ctx);
   }
-  async function apply(job, params, ctx, call = newCall()) {
+  async function apply(job, params, ctx, call = newCall(), force = false) {
     if (givenBody(params.body) !== undefined) {
       const items = params.items?.length ? params.items : params.task ? [params.task] : [];
       if (params.op === "init" && params.ref)
@@ -12011,7 +12018,7 @@ ${task.content}` : task.ref || task.content;
       if (params.op !== "init" && params.op !== "append")
         throw new Error(bodyNotForOpLine(params.op));
     }
-    await enterPlan(job, ctx, { replay: params.op === "view", initRef: params.ref ?? (!state.bound ? state.requestedRef : undefined) }, params.op === "view");
+    await enterPlan(job, ctx, { replay: params.op === "view", initRef: params.ref ?? (!state.bound ? state.requestedRef : undefined) }, force);
     if (state.plan.local) {
       try {
         await replayLocal(job, ctx);
@@ -12352,7 +12359,7 @@ ${planText}` : planText;
   }
   const unassigned = (ctx) => !main(ctx) && !delegates.assignment(ctx);
   const entryRefusal = (ctx) => state.boundAgent && state.boundAgent !== agentKey(ctx) ? "identity" : unassigned(ctx) ? "unassigned" : undefined;
-  function todoCall(params, ctx, within, { quiet = false } = {}) {
+  function todoCall(params, ctx, within, { quiet = false, force = false } = {}) {
     return serial(async (job) => {
       const call = newCall();
       const refusal = entryRefusal(ctx);
@@ -12363,7 +12370,7 @@ ${planText}` : planText;
       try {
         if (refusal === "unassigned")
           throw new Error(delegates.unassigned(ctx));
-        const planText = await apply(job, params, ctx, call);
+        const planText = await apply(job, params, ctx, call, force);
         const notices = params.op === "view" || quiet ? [] : await namedParentNotices(job, ctx);
         const { delegate, lead } = quiet ? { delegate: [], lead: [] } : await owedNotices(ctx);
         const owed = delegate.map(noticeLine), queued = lead;
@@ -12414,11 +12421,11 @@ ${planText}` : planText;
       return;
     return nativePlanText(state.plan, wording, delegation);
   }
-  async function execute(params, ctx, within, quiet = false) {
+  async function execute(params, ctx, within, quiet = false, force = false) {
     const shape = todoInputProblem(params);
     if (shape)
       return { text: shape, body: shape, told: [], notice: shape, failed: "error" };
-    const outcome = await todoCall(params, ctx, within, { quiet });
+    const outcome = await todoCall(params, ctx, within, { quiet, force });
     return outcome.failed === "identity" ? outcome : { ...outcome, view: view() };
   }
   function claimWhy(note) {
@@ -12518,7 +12525,7 @@ ${planText}` : planText;
     if (sub !== "" && !TODO_COMMANDS.includes(sub))
       return { text: commandUnavailableLine(sub, TODO_COMMANDS), changed: false };
     const params = supported[sub];
-    const { text, notice, failed, pending } = await todoCall(params, ctx, NO_JOB, { quiet: true });
+    const { text, notice, failed, pending } = await todoCall(params, ctx, NO_JOB, { quiet: true, force: true });
     return { text: failed || pending ? notice : text, changed: !failed && !pending && sub !== "" };
   }
   async function observeToolResult(event, ctx) {
@@ -12702,7 +12709,7 @@ ${planText}` : planText;
     await adopt(job, ref, ctx, workspace);
     return await startParentAttention(job) === "started";
   };
-  const lead = () => ({ parent: state.plan.parent, workspace: state.plan.workspace, label: state.plan.label, settled: state.settled });
+  const lead = () => ({ parent: state.plan.parent, workspace: state.plan.workspace, label: state.plan.label, settled: state.settled, restoring: !state.restored || !!state.held });
   const see = (ctx) => {
     if (main(ctx) || !currentCtx || !main(currentCtx))
       currentCtx = ctx;
@@ -13023,8 +13030,12 @@ ${planText}` : planText;
         see(ctx);
         if (call.startsChild && main(ctx))
           await serial(async (job) => {
-            if (currentId === undefined)
-              await enter(job, ctx);
+            if (currentId === undefined || currentId === sessionIdOf(ctx) && !state.bound)
+              await enter(job, ctx).catch((error) => {
+                if (currentId === undefined)
+                  throw error;
+                debug(error);
+              });
             await parentReady(job, ctx);
             if (state.settled)
               await ensureParent(job, { delegated: true, claimed: true }, ctx);
@@ -13062,7 +13073,7 @@ ${planText}` : planText;
       refs: (ctx) => ({ refs: [...knownRefs(ctx)], projects: [...touched.learnedProjects] })
     },
     todo: {
-      apply: (ctx, op, params, { within = NO_JOB, quiet = false } = {}) => execute({ ...params, op }, ctx, within, quiet),
+      apply: (ctx, op, params, { within = NO_JOB, quiet = false, force = false } = {}) => execute({ ...params, op }, ctx, within, quiet, force),
       tell: (ctx, key, line) => tellLead(key, line, ctx),
       section: todoSection,
       seen: (content) => {
