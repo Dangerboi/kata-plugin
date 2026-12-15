@@ -21,6 +21,8 @@ afterEach(() => {
   for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
   rmSync(data, { recursive: true, force: true });
 });
+/** `eventually` for a read that is not async. */
+const until = <T>(read: () => T, expected: Awaited<T>) => eventually(async () => read(), expected);
 const folder = () => path.join(data, "left");
 const fileOf = (session: string) => path.join(folder(), `${session}.json`);
 const read = (session: string) => JSON.parse(readFileSync(fileOf(session), "utf8"));
@@ -61,7 +63,7 @@ test("a delegate that ran a tool and failed after the lead moved to another sess
   const resumed = await resumeAnew(app, first);
   await resumed.call({ op: "append", items: ["Another step"] });
   await eventually(async () => (await labelsOf(a)).includes("needs-review"), true);
-  await eventually(() => existsSync(fileOf(first)), false);
+  await until(() => existsSync(fileOf(first)), false);
 }, 60_000);
 
 test("a delegate's tool use after the lead moved to another session is in the file, before any exit", async () => {
@@ -77,7 +79,7 @@ test("the same process resumes the first session: its records stay as they are i
   await eventually(() => existsSync(fileOf(first)) && read(first).records[0]?.exited, "completed");
   await app.switchSession(first, { resume: true });
   await app.call({ op: "append", items: ["Another step"] });
-  await eventually(() => existsSync(fileOf(first)), false);
+  await until(() => existsSync(fileOf(first)), false);
 }, 60_000);
 
 test("a file written against a session that has since changed is ignored and deleted", async () => {
@@ -89,7 +91,7 @@ test("a file written against a session that has since changed is ignored and del
   await app.event("session_shutdown");
   const resumed = await resumeAnew(app, first);
   await resumed.call({ op: "append", items: ["Another step"] });
-  await eventually(() => existsSync(fileOf(first)), false);
+  await until(() => existsSync(fileOf(first)), false);
   expect(await labelsOf(a)).not.toContain("needs-review");
 }, 60_000);
 
@@ -113,7 +115,7 @@ test("a folder that cannot be written is logged, and the delegate's record still
   writeFileSync(path.join(data, "blocked"), "");
   const { app, sessionFile, first } = await leftBehind("unwritable");
   await app.emit("task:subagent:lifecycle", { id: "Parser", status: "completed", sessionFile });
-  await eventually(() => existsSync(log) && /ENOTDIR|EEXIST|not a directory/i.test(readFileSync(log, "utf8")), true);
+  await until(() => existsSync(log) && /ENOTDIR|EEXIST|not a directory/i.test(readFileSync(log, "utf8")), true);
   expect(existsSync(path.join(data, "blocked", "left", `${first}.json`))).toBe(false);
 }, 60_000);
 
@@ -133,8 +135,8 @@ test("two sessions the lead left each have a file of their own", async () => {
   }
   await app.emit("task:subagent:lifecycle", { id: "Parser-one", status: "completed", sessionFile: files[0] });
   await app.emit("task:subagent:lifecycle", { id: "Parser-two", status: "failed", sessionFile: files[1] });
-  await eventually(() => firsts.every(id => existsSync(fileOf(id))), true);
-  await eventually(() => [read(firsts[0]!).records[0]?.exited, read(firsts[1]!).records[0]?.exited].join(), "completed,failed");
+  await until(() => firsts.every(id => existsSync(fileOf(id))), true);
+  await until(() => [read(firsts[0]!).records[0]?.exited, read(firsts[1]!).records[0]?.exited].join(), "completed,failed");
   expect(read(firsts[0]!).records.map((r: any) => r.id)).toEqual(["Parser-one"]);
   expect(read(firsts[1]!).records.map((r: any) => r.id)).toEqual(["Parser-two"]);
 }, 60_000);
