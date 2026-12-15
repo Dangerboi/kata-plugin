@@ -2,7 +2,7 @@
 // omp loads a separate copy on worker threads, so the records stay on the main thread; a worker's copy asks it over the channel (omp's event bus does not cross threads) and keeps the answer in its own map.
 
 import { BroadcastChannel, isMainThread, threadId } from "node:worker_threads";
-import { describe, type StoredDelegate } from "../core/delegate-record";
+import { describe, type DelegateOutcome, type StoredDelegate } from "../core/delegate-record";
 import { LIMITS } from "../core/limits";
 import type { Known } from "../core/ref-learning";
 import type { HostDelegates } from "../core/core-api";
@@ -58,7 +58,26 @@ const liveSince = new Map<string, number>();
 const cancelSeen = new Map<string, number>();
 // Per delegate id, the session keys of the records between a lifecycle `started` and the lifecycle exit, each with the time of its latest start.
 const inLifecycleKeys = new Map<string, Map<string, number>>();
-export function started(id: string, key: string) { const keys = inLifecycleKeys.get(id) ?? new Map<string, number>(); keys.set(key, Date.now()); inLifecycleKeys.set(id, keys); }
+export function started(id: string, key: string) {
+	if (!inLifecycleKeys.has(id)) unplacedExits.delete(id);
+	const keys = inLifecycleKeys.get(id) ?? new Map<string, number>(); keys.set(key, Date.now()); inLifecycleKeys.set(id, keys);
+}
+// Per delegate id, the outcomes of lifecycle exits that came without a session file while several records with the id were between their start and exit: each belongs to one of those records, none can be told which.
+const unplacedExits = new Map<string, DelegateOutcome[]>();
+export const noteUnplacedExit = (id: string, outcome: DelegateOutcome) => { unplacedExits.set(id, [...(unplacedExits.get(id) ?? []), outcome]); };
+/**
+ * The records whose lifecycle exit has come though no exit could be placed on one of them: once as many exits without a session file were seen as records with the id are still between start and exit
+ * (each run has exactly one exit, and an exit with a file removes its own record from the set), every one of them has exited, and nothing is guessed about whose exit was whose.
+ * With fewer exits than records the still-running ones cannot be told from the finished, so none is returned. The outcome is the exits' shared one, else `ended`. The exits are forgotten once returned.
+ */
+export function settleUnplacedExits(id: string): { records: StoredDelegate[]; outcome: DelegateOutcome } | undefined {
+	const outcomes = unplacedExits.get(id), records = recordsInLifecycle(id);
+	if (!outcomes) return undefined;
+	if (!records.length) { unplacedExits.delete(id); return undefined; }
+	if (outcomes.length < records.length) return undefined;
+	unplacedExits.delete(id);
+	return { records, outcome: outcomes.every(o => o === outcomes[0]) ? outcomes[0]! : "ended" };
+}
 // Per delegate id, the time each record last had a lifecycle exit. omp registers a run's async job before the run's lifecycle exit, so a job that started before this time is of an earlier run.
 const exitedKeys = new Map<string, Map<string, number>>();
 export function exited(id: string, key: string) {
@@ -97,6 +116,8 @@ channel.unref();
 let onPut: ((record: StoredDelegate) => void) | undefined;
 export const observePuts = (hook: ((record: StoredDelegate) => void) | undefined) => { onPut = hook; };
 
+const recordsInLifecycle = (id: string): StoredDelegate[] => [...(inLifecycleKeys.get(id)?.keys() ?? [])].flatMap(held => { const record = recordsBySession.get(held); return record ? [record] : []; });
+
 export const records = {
 	of: (leadSession: string | undefined) => new Map([...recordsBySession.values()].filter(record => describe(record).leadSessionId === leadSession).map(record => [record.id, record])),
 	at: (key: string) => recordsBySession.get(key),
@@ -104,7 +125,7 @@ export const records = {
 	inLifecycle(id: string, key?: string): StoredDelegate[] {
 		const named = key ? recordsBySession.get(key) : undefined;
 		if (named && describe(named).id === id) return [named];
-		return [...(inLifecycleKeys.get(id)?.keys() ?? [])].flatMap(held => { const record = recordsBySession.get(held); return record ? [record] : []; });
+		return recordsInLifecycle(id);
 	},
 	/** When the record under `key` last had a lifecycle start, while it is between a start and its exit. */
 	startedAt: (id: string, key: string) => inLifecycleKeys.get(id)?.get(key),
@@ -125,7 +146,7 @@ export const records = {
 };
 
 /** Forgets every record and lead: a process that starts with none. */
-export function resetBus() { liveSession = undefined; recordsBySession.clear(); inLifecycleKeys.clear(); exitedKeys.clear(); leads.clear(); leadRefs.clear(); shutDown.clear(); for (const reset of resets) reset(); }
+export function resetBus() { liveSession = undefined; recordsBySession.clear(); inLifecycleKeys.clear(); unplacedExits.clear(); exitedKeys.clear(); leads.clear(); leadRefs.clear(); shutDown.clear(); for (const reset of resets) reset(); }
 const resets = new Set<() => void>();
 /** Registers state kept beside the bus that a fresh process starts without. */
 export const onReset = (reset: () => void) => { resets.add(reset); };

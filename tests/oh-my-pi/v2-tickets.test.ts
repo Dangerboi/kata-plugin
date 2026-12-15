@@ -1051,7 +1051,7 @@ test("an async job end applies to another session's record only when exactly one
     const two = await spawn("twin-job-b");
     recent = [{ id: "Parser-twin-job", agentId: "Parser-twin-job", type: "task", status: "completed" }];
     await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
-    await eventually(async () => /async job end for Parser-twin-job dropped: 2 records between lifecycle start and exit/.test(existsSync(log) ? readFileSync(log, "utf8") : ""), true);
+    await eventually(async () => /async job end for Parser-twin-job held: 0 ended jobs for 2 records between lifecycle start and exit/.test(existsSync(log) ? readFileSync(log, "utf8") : ""), true);
     expect(describeRecord(one).ended).toBe(false);
     expect(describeRecord(two).ended).toBe(false);
   } finally { delete process.env.KATA_OMP_DEBUG; }
@@ -1163,7 +1163,7 @@ test("an exit without a session file lands on the one record in the lifecycle se
   expect(records.inLifecycle("Parser-nofile")).toEqual([]);
 }, 30_000);
 
-test("an exit without a session file, with several records in the lifecycle set, is applied to none and removes none", async () => {
+test("an exit without a session file, with several records in the lifecycle set, is applied to none and removes none while the others may still run", async () => {
   const log = path.join(mkdtempSync(path.join(os.tmpdir(), "omp-debug-")), "debug.log");
   process.env.KATA_OMP_DEBUG = log;
   const app = host();
@@ -1175,11 +1175,66 @@ test("an exit without a session file, with several records in the lifecycle set,
     await app.init(["Implement another gizmo"]);
     const two = await spawnAs(app, "Parser-several", "several-b");
     await app.emit("task:subagent:lifecycle", { id: "Parser-several", status: "completed" });
-    await eventually(async () => /lifecycle exit for Parser-several without a session file dropped: 2 records/.test(existsSync(log) ? readFileSync(log, "utf8") : ""), true);
+    await eventually(async () => /lifecycle exit for Parser-several without a session file held: 2 records/.test(existsSync(log) ? readFileSync(log, "utf8") : ""), true);
     expect(describeRecord(one.record).ended).toBe(false);
     expect(describeRecord(two.record).ended).toBe(false);
     expect(records.inLifecycle("Parser-several")).toHaveLength(2);
   } finally { delete process.env.KATA_OMP_DEBUG; }
+}, 30_000);
+
+test("two subagents without a session file that share an id both leave the lifecycle set once both have exited", async () => {
+  const app = host();
+  await app.event("session_start");
+  await app.init(["Implement gizmo"]);
+  const one = await spawnAs(app, "Parser-pair", "pair-a");
+  await app.switchSession(`${app.sid}-pair`);
+  await app.init(["Implement another gizmo"]);
+  const two = await spawnAs(app, "Parser-pair", "pair-b");
+  await app.emit("task:subagent:lifecycle", { id: "Parser-pair", status: "completed" });
+  expect(records.inLifecycle("Parser-pair")).toHaveLength(2);
+  await app.emit("task:subagent:lifecycle", { id: "Parser-pair", status: "completed" });
+  await eventually(async () => describeRecord(one.record).ended && describeRecord(two.record).ended, true);
+  expect(records.inLifecycle("Parser-pair")).toEqual([]);
+}, 30_000);
+
+test("a file-less exit never ends the still-running one of two subagents sharing an id, even after the other has an exit with its file", async () => {
+  const app = host();
+  await app.event("session_start");
+  await app.init(["Implement gizmo"]);
+  const one = await spawnAs(app, "Parser-pending", "pending-a");
+  await app.switchSession(`${app.sid}-pending`);
+  await app.init(["Implement another gizmo"]);
+  const two = await spawnAs(app, "Parser-pending", "pending-b");
+  await app.emit("task:subagent:lifecycle", { id: "Parser-pending", status: "completed" });
+  await new Promise(resolve => setTimeout(resolve, 200));
+  expect(describeRecord(one.record).ended).toBe(false);
+  expect(describeRecord(two.record).ended).toBe(false);
+  expect(records.inLifecycle("Parser-pending")).toHaveLength(2);
+  // One record's own exit, with its file: the earlier file-less exit can only have been the other's.
+  await app.emit("task:subagent:lifecycle", { id: "Parser-pending", status: "completed", sessionFile: one.sessionFile });
+  await eventually(async () => describeRecord(one.record).ended && describeRecord(two.record).ended, true);
+  expect(records.inLifecycle("Parser-pending")).toEqual([]);
+}, 30_000);
+
+test("the job ends of two subagents sharing an id leave both records once both jobs ended, and neither when only one has", async () => {
+  let recent: any[] = [];
+  const app = host({ snapshot: () => ({ running: [], recent }) });
+  await app.event("session_start");
+  await app.init(["Implement gizmo"]);
+  const one = await spawnAs(app, "Parser-jobs", "jobs-a");
+  await app.switchSession(`${app.sid}-jobs`);
+  await app.init(["Implement another gizmo"]);
+  const two = await spawnAs(app, "Parser-jobs", "jobs-b");
+  const job = { id: "Parser-jobs", agentId: "Parser-jobs", type: "task", status: "completed" };
+  recent = [{ ...job, endTime: Date.now() }];
+  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  await new Promise(resolve => setTimeout(resolve, 200));
+  expect(describeRecord(one.record).ended).toBe(false);
+  expect(describeRecord(two.record).ended).toBe(false);
+  recent = [{ ...job, endTime: Date.now() }, { ...job, status: "failed", endTime: Date.now() }];
+  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  await eventually(async () => describeRecord(one.record).ended && describeRecord(two.record).ended, true);
+  expect(records.inLifecycle("Parser-jobs")).toEqual([]);
 }, 30_000);
 
 test("an async job end that predates a record's latest lifecycle start does not exit the revived record", async () => {

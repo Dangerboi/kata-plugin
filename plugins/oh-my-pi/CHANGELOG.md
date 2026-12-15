@@ -12,6 +12,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 - A delegate whose follow-up lost the race to an IRC wake on the same subagent is now ended by its async job even when its own exit was missed: before, the job, registered before the wake's exit, was taken for the wake's and the delegate stayed started until shutdown. The wake's own job, ended before the follow-up started, still does not end it.
 - A subagent's session now ends a delegate whose async job finished the same way the lead's own session does: a job that is no longer running ends a delegate of the live session even when it was cancelled or has no end time (before, only a job with an end time that was not cancelled did), and a job that names a session other than the delegate's lead session never ends it (omp 19.6.1 puts no session on its job rows yet).
 - A `/new` or resume that another extension cancels, or that omp rejects, no longer leaves the session marked as being left: its later Kata entries stop copying and scanning the session branch each time.
+- Two subagents without a session file that share an id no longer stay unfinished until shutdown: their lifecycle exits, or their ended async jobs, are held until as many have come as subagents are still running with that id, then all of them end (with the shared outcome, `ended` when the exits differ). While fewer have come, none ends, so the one still running is never ended by the other's exit.
 
 ## [6.1.0] - 2026-12-15
 
