@@ -13949,6 +13949,18 @@ var dispatch = (event, deadline, claim) => {
   }
 };
 async function drain(rootId, cwd, { now = Date.now } = {}) {
+  const turn = await store().acquire(`drain-${rootId}`, DRAIN_MS).catch(() => {
+    return;
+  });
+  if (!turn)
+    return;
+  try {
+    await drainAttempts(rootId, cwd, now);
+  } finally {
+    await turn.release();
+  }
+}
+async function drainAttempts(rootId, cwd, now) {
   const deadline = now() + DRAIN_MS;
   for (;; ) {
     const began = now(), until = Math.min(deadline, began + DRAIN_HOLD_MS);
