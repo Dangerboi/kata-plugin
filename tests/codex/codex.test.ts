@@ -1630,7 +1630,7 @@ test("a SubagentStop saves the child's exit within its budget when Kata is too s
     writeFileSync(path.join(f.root, "slow-show"), "");
     const started = Date.now();
     expect(f.run(E.subStop({ agent_id: "child-a", last_assistant_message: "alpha printed" })).status).toBe(0);
-    expect(Date.now() - started).toBeLessThan(8000);
+    expect(Date.now() - started).toBeLessThan(7400);
     rmSync(path.join(f.root, "slow-show"));
     const saved = f.state();
     // The exit and its report are saved.

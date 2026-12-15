@@ -890,6 +890,24 @@ test("a stop whose lead bind failed leaves the lead's own start to its next even
 	expect(flaky.kataCalls().filter(call => call.startsWith("create"))).toEqual([]);
 	expect(await sessionParents("hermes", l.id)).toHaveLength(1);
 	const text = (await show(parent.short_id)).comments.map((c: any) => c.body).join("\n");
-	expect(text).toContain("alpha printed");
-	expect(text).toContain("beta printed");
+	expect(text.split("alpha printed").length - 1).toBe(1);
+	expect(text.split("beta printed").length - 1).toBe(1);
 }, 40_000);
+
+test("an untracked child's stop on a sidecar that did not restart runs no bind of the lead's session", async () => {
+	const watch = loggingKata();
+	const s = sidecar({ options: { executable: watch.path } }), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Solo step"]));
+	const [parent] = await sessionParents("hermes", l.id);
+	let session = "";
+	await l.delegate({ action: "list", goal: "Count the files." }, async () => { session = (await l.child(0)).session; });
+	await s.drain();
+	const before = watch.kataCalls().length;
+	await s.send("subagent_stop", fixture("delegate-joined", "subagent_stop", 0, { parent_session_id: l.id, child_session_id: session, child_status: "completed", child_summary: "alpha printed" }));
+	await s.drain();
+	const calls = watch.kataCalls().slice(before);
+	// A bind of the lead reads who the caller is and the projects; posting the report does neither.
+	expect(calls.filter(call => call.startsWith("whoami") || call.startsWith("projects list"))).toEqual([]);
+	expect((await show(parent.short_id)).comments.map((c: any) => c.body).join("\n")).toContain("alpha printed");
+});
