@@ -741,3 +741,19 @@ test("Stop respects the last assistant question and settles when the transcript 
   rmSync(c.transcriptPath);
   expect(await c.event("Stop", stop())).toEqual({});
 }));
+
+test("an untracked child's final report lands on the plan parent from its own Stop, with no retry from the lead's next event", async () => {
+  const debugFile = path.join(data, "debug.log");
+  process.env.KATA_ANTIGRAVITY_DEBUG = debugFile;
+  try {
+    const lead = await planned("- [ ] Count files\n");
+    const parent = (await parentOf(lead.id))!;
+    const child = conversation(lead.id);
+    await (await spawning(lead, "Run: echo alpha", "Alpha Runner")).bind(child);
+    await child.event("SessionStart");
+    await child.tool("send_message", { Message: "alpha printed", Recipient: lead.id }).post(`Message sent to "${lead.id}".`);
+    await child.event("Stop", stop());
+    expect((await commentsOf(parent)).join("\n")).toContain("alpha printed");
+    expect(existsSync(debugFile) ? readFileSync(debugFile, "utf8") : "").not.toContain("no plan parent");
+  } finally { delete process.env.KATA_ANTIGRAVITY_DEBUG; }
+});

@@ -280,10 +280,14 @@ async function preInvocation({ core, root, ctx, files, state, child }: Run, even
 	return message ? { injectSteps: [{ systemMessage: { systemMessage: message } }] } : {};
 }
 
-async function onStop({ core, root, ctx, state, child }: Run, event: HookEvent): Promise<HookResult> {
+async function onStop({ core, root, ctx, state, files, rootId, child }: Run, event: HookEvent): Promise<HookResult> {
 	if (child) {
 		// A child idle with its own subagents still running (`fullyIdle: false`) has not ended.
-		if (event.fullyIdle !== false) await root.delegates.apply({ type: "exited", id: child, outcome: "ended" });
+		if (event.fullyIdle !== false) {
+			// This process's root core has only seen the child's context, so it knows no plan parent for an untracked child's report: it binds the lead's session first, as the lead's own event would.
+			await root.session.start(files.contextOf({ cwd: cwdOf(event), id: rootId }), { wait: LIMITS.fileStartWaitAntigravityMs }).catch(files.debug);
+			await root.delegates.apply({ type: "exited", id: child, outcome: "ended" });
+		}
 		return {};
 	}
 	// A turn that still has running subagents (`fullyIdle: false`), was cancelled or continues on its own gets no reminder.
