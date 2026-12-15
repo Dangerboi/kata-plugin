@@ -6,7 +6,7 @@
 
 #### Delegates
 
-- A child's Kata MCP claim, close and other issue writes now go under its teammate on Kata 0.27.0 and later; on an older Kata they run as written; a server that refuses the field on them (a `kata mcp` older than the CLI) is left alone for those writes for the session, and keeps it on create, comment and notify.
+- A child's Kata MCP claim, close and other issue writes now go under its teammate on Kata 0.27.0 and later; on an older Kata they run as written; a server that refuses the field on them (a `kata mcp` older than the CLI) is left alone for those writes for 10 minutes, then tried again, so a server restarted on a newer Kata gets it back; its create, comment and notify keep it throughout.
 
 ### Fixed
 

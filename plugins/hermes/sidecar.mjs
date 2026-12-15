@@ -80,6 +80,7 @@ var LIMITS = {
   ticketSearchMs: 400,
   ticketStaleMs: 30000,
   ticketRetryMs: 5000,
+  mcpRefusalMs: 10 * 60000,
   ticketListMs: 5000,
   agentsviewLabelMs: 5000,
   parkedPrSweepMs: 60000,
@@ -1394,7 +1395,7 @@ function kataTool(tool) {
 }
 var mcpVerb = (tool) => kataTool(tool)?.verb;
 var mcpPrefix = (tool) => kataTool(tool)?.prefix;
-var mcpServers = () => ({ kata: new Set, foreign: new Set, noExtended: new Set });
+var mcpServers = () => ({ kata: new Set, foreign: new Set, noExtended: new Map });
 var failed = (source) => !!source.isError || isRecord(source.result) && source.result.isError === true;
 var delivered = (source) => source.structuredContent !== undefined || source.result !== undefined || source.details !== undefined || !!textOfContent(source.content).trim();
 var REFUSES_TEAMMATE = /teammate/i;
@@ -1405,11 +1406,11 @@ function refusesTeammate(source) {
 `);
   return REFUSES_TEAMMATE.test(text) && UNEXPECTED.test(text);
 }
-function mcpLearn(servers, tool, source) {
+function mcpLearn(servers, tool, source, now) {
   const found = kataTool(tool);
   if (found && SINCE_VERBS.includes(found.verb)) {
     if (failed(source) && refusesTeammate(source))
-      servers.noExtended.add(found.prefix);
+      servers.noExtended.set(found.prefix, now);
     return;
   }
   if (!found || found.verb !== "create" && found.verb !== "comment" || servers.kata.has(found.prefix))
@@ -1453,7 +1454,8 @@ function mcpCarriesTeammate(tool, input, evidence = {}) {
   const required = verb === "notify" ? ["ref"] : fits;
   if (!verb || !fits || !required || !isRecord(input) || !fits.every((field) => typeof input[field] === "string"))
     return false;
-  if (SINCE_VERBS.includes(verb) && (!evidence.since || evidence.servers?.noExtended.has(mcpPrefix(tool))))
+  const refusedAt = evidence.servers?.noExtended.get(mcpPrefix(tool));
+  if (SINCE_VERBS.includes(verb) && (!evidence.since || refusedAt !== undefined && (evidence.now ?? 0) - refusedAt < LIMITS.mcpRefusalMs))
     return false;
   if (verb === "notify" && (input.clear === true || !(typeof input.to === "string" || input.broadcast === true)))
     return false;
@@ -1471,15 +1473,16 @@ function createMcpRoute(delegates, options = {}) {
   let remembered;
   const version = () => options.release?.()?.version ?? remembered;
   const since = () => releaseTakesTeammate(version());
+  const now = options.now ?? Date.now;
   return {
     known,
     version,
     remember(value) {
       remembered = value;
     },
-    learn: (tool, source) => mcpLearn(known, tool, source),
+    learn: (tool, source) => mcpLearn(known, tool, source, now()),
     route(ctx, tool, input, caller = {}) {
-      const evidence = { servers: known, since: since() };
+      const evidence = { servers: known, since: since(), now: now() };
       if (!isRecord(input) || !mcpCarriesTeammate(tool, input, evidence))
         return;
       if (caller.schema) {

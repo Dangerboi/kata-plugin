@@ -2,10 +2,11 @@ import { expect, test } from "bun:test";
 import { createMcpRoute, mcpBlocks, mcpOutcome, mcpVerb } from "../../core/mcp";
 import { kataShell } from "../../core/shell";
 import { ownCloses } from "../../core/workflow-runs";
+import { LIMITS } from "../../core/limits";
 
 const shell = kataShell({ basename: file => file.split("/").pop()!, executable: "kata", vars: [] });
 
-const route = (teammate: string, version?: string) => createMcpRoute({ agent: () => ({ teammate }), assignment: () => undefined, teammateOf: () => teammate } as any, { release: () => version === undefined ? undefined : { version } });
+const route = (teammate: string, version?: string, now?: () => number) => createMcpRoute({ agent: () => ({ teammate }), assignment: () => undefined, teammateOf: () => teammate } as any, { release: () => version === undefined ? undefined : { version }, now });
 // What a host's `mcp.route` makes of a delegate's call: the input to use, or undefined when the call goes as it is. `schema`: what the host lists for the tool.
 const mcpDelegateInput = (tool: string, input: Record<string, unknown>, teammate: string, evidence: { schema?: unknown; version?: string } = {}) => {
 	const routed = route(teammate, evidence.version).route({}, tool, input, { delegate: "agent", ...evidence.schema !== undefined ? { schema: () => evidence.schema } : {} });
@@ -150,8 +151,9 @@ test("a refusal of a teammate on an issue write teaches nothing, so Kata's own c
 	expect(route("ana").known.foreign.size).toBe(0);
 });
 
-test("a server that refuses a teammate on an extended write is left alone for those writes only, and only that server", () => {
-	const mcp = route("ana", "0.27.0");
+test("a server that refuses a teammate on an extended write is left alone for those writes only, and only that server, until the refusal expires", () => {
+	let clock = 1_000_000;
+	const mcp = route("ana", "0.27.0", () => clock);
 	const carries = (tool: string, input: Record<string, unknown>) => { const routed = mcp.route({}, tool, input, { delegate: "agent" }); return !!routed && "input" in routed; };
 	const close = { ref: "8nch", reason: "done", message: "m", evidence: [] };
 	expect(carries("mcp__old__kata_close", close)).toBe(true);
@@ -167,6 +169,16 @@ test("a server that refuses a teammate on an extended write is left alone for th
 	expect(carries("mcp__old__kata_notify", notified)).toBe(true);
 	expect(mcp.known.foreign.size).toBe(0);
 	expect(carries("mcp__kata__kata_close", close)).toBe(true);
+	// A server restarted on a newer Kata is tried again once the refusal is old; a server that refuses again is left alone for another window.
+	clock += LIMITS.mcpRefusalMs - 1;
+	expect(carries("mcp__old__kata_close", close)).toBe(false);
+	clock += 1;
+	expect(carries("mcp__old__kata_close", close)).toBe(true);
+	expect(carries("mcp__old__kata_claim", { ref: "8nch" })).toBe(true);
+	mcp.learn("mcp__old__kata_claim", { isError: true, content: [{ type: "text", text: 'validating "arguments": unexpected additional properties ["teammate"]' }] });
+	expect(carries("mcp__old__kata_close", close)).toBe(false);
+	clock += LIMITS.mcpRefusalMs;
+	expect(carries("mcp__old__kata_close", close)).toBe(true);
 });
 
 test("the route's version is the probe's, else the one a host put back", () => {

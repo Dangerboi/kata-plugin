@@ -9,7 +9,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 #### Delegates
 
 - A reply or verdict notice names its author as `actor/teammate` and, when Kata 0.27 reports that the reply was written as a different teammate, adds ` (as <teammate>)`, so the lead can tell which delegate or verifier replied. Without that report, the text is unchanged.
-- A subagent's Kata MCP claim, close and other issue writes (`kata_edit`, `kata_set_label`, `kata_assign` and the rest) now go under its teammate on Kata 0.27.0 and later; on an older Kata they run as written; a server that refuses the field on them (a `kata mcp` older than the CLI) is left alone for those writes for the session, and keeps it on create, comment and notify.
+- A subagent's Kata MCP claim, close and other issue writes (`kata_edit`, `kata_set_label`, `kata_assign` and the rest) now go under its teammate on Kata 0.27.0 and later; on an older Kata they run as written; a server that refuses the field on them (a `kata mcp` older than the CLI) is left alone for those writes for 10 minutes, then tried again, so a server restarted on a newer Kata gets it back; its create, comment and notify keep it throughout.
 
 #### Plans
 

@@ -2,6 +2,7 @@ import { isRecord } from "./status";
 import type { Delegates } from "./delegates";
 import { projectOf, QUALIFIED_REF_ONLY } from "./refs";
 import { meetsMinimum } from "./kata-cli";
+import { LIMITS } from "./limits";
 
 // Kata's MCP tools as a host reports them: the tool name ends in `kata_<verb>` whatever the server is called (Claude Code and pi
 // `mcp__<server>__kata_<verb>`, OpenCode `<server>_kata_<verb>`, omp `mcp__kata_<verb>`), and the result has the shape Kata gives
@@ -31,9 +32,11 @@ export const mcpVerb = (tool: string): McpVerb | undefined => kataTool(tool)?.ve
 const mcpPrefix = (tool: string): string | undefined => kataTool(tool)?.prefix;
 
 // A `kata_notify` is judged by what `kata_create` and `kata_comment` showed, never teaches.
-// `noExtended`: servers that refused a `teammate` on a write besides create, comment and notify (a `kata mcp` older than the CLI the plugin probes); their create, comment and notify still carry it.
-type McpServers = { kata: Set<string>; foreign: Set<string>; noExtended: Set<string> };
-const mcpServers = (): McpServers => ({ kata: new Set(), foreign: new Set(), noExtended: new Set() });
+// `noExtended`: servers that refused a `teammate` on a write besides create, comment and notify (a `kata mcp` older than the CLI the plugin probes), with when
+// they last refused it; their create, comment and notify still carry it. A refusal holds for `LIMITS.mcpRefusalMs`, then the next such write carries it again,
+// so a server restarted on a newer Kata is noticed: no call carries the field while the refusal holds, so nothing else could show the upgrade.
+type McpServers = { kata: Set<string>; foreign: Set<string>; noExtended: Map<string, number> };
+const mcpServers = (): McpServers => ({ kata: new Set(), foreign: new Set(), noExtended: new Map() });
 
 const failed = (source: McpSource): boolean => !!source.isError || (isRecord(source.result) && source.result.isError === true);
 const delivered = (source: McpSource): boolean => source.structuredContent !== undefined || source.result !== undefined || source.details !== undefined || !!textOfContent(source.content).trim();
@@ -47,9 +50,9 @@ function refusesTeammate(source: McpSource): boolean {
 
 // Only `kata_create` and `kata_comment` teach: Kata always answers them with an issue and a project or comment, while other verbs may answer with nothing
 // (an empty `kata_next` is `{}`). A failed call teaches only when its error says `teammate` is an unexpected property: Kata declares it, so another server said so.
-function mcpLearn(servers: McpServers, tool: string, source: McpSource): void {
+function mcpLearn(servers: McpServers, tool: string, source: McpSource, now: number): void {
 	const found = kataTool(tool);
-	if (found && SINCE_VERBS.includes(found.verb)) { if (failed(source) && refusesTeammate(source)) servers.noExtended.add(found.prefix); return; }
+	if (found && SINCE_VERBS.includes(found.verb)) { if (failed(source) && refusesTeammate(source)) servers.noExtended.set(found.prefix, now); return; }
 	if (!found || (found.verb !== "create" && found.verb !== "comment") || servers.kata.has(found.prefix)) return;
 	if (failed(source)) { if (refusesTeammate(source)) servers.foreign.add(found.prefix); return; }
 	if (!delivered(source)) return;
@@ -58,7 +61,7 @@ function mcpLearn(servers: McpServers, tool: string, source: McpSource): void {
 }
 
 // Kata's create and comment require the call's fields and declare `teammate`; a tool whose schema does not is another server's look-alike.
-type McpEvidence = { schema?: unknown; servers?: McpServers; since?: boolean };
+type McpEvidence = { schema?: unknown; servers?: McpServers; since?: boolean; now?: number };
 
 // The string fields a call of each verb that takes a teammate has: all of them are Kata's required fields (`close`'s `evidence` list is required too, but not a string).
 const FITS: Partial<Record<McpVerb, string[]>> = {
@@ -78,7 +81,8 @@ function mcpCarriesTeammate(tool: string, input: unknown, evidence: McpEvidence 
 	// Kata's notify schema requires only `ref`.
 	const required = verb === "notify" ? ["ref"] : fits;
 	if (!verb || !fits || !required || !isRecord(input) || !fits.every(field => typeof input[field] === "string")) return false;
-	if (SINCE_VERBS.includes(verb) && (!evidence.since || evidence.servers?.noExtended.has(mcpPrefix(tool)!))) return false;
+	const refusedAt = evidence.servers?.noExtended.get(mcpPrefix(tool)!);
+	if (SINCE_VERBS.includes(verb) && (!evidence.since || (refusedAt !== undefined && (evidence.now ?? 0) - refusedAt < LIMITS.mcpRefusalMs))) return false;
 	// A notify that carries is a send: to an address or a broadcast, never a clear (Kata's clear reads no `teammate`).
 	if (verb === "notify" && (input.clear === true || !(typeof input.to === "string" || input.broadcast === true))) return false;
 	if (evidence.servers?.foreign.size && evidence.servers.foreign.has(mcpPrefix(tool)!)) return false;
@@ -99,20 +103,21 @@ export const CHILD_UNBOUND = "Kata child binding is unavailable; retry after par
 // the one derived for an agent the lead does not track); a lead's carries the lead's configured teammate when it names none. Undefined: the call goes as it is. A tool is
 // Kata's by what its result showed (`learn`) and, for a host that lists its tools, by its input schema; a look-alike server's call is never given a teammate.
 // `release`: what the plugin's Kata probe last learned of the release; the other writes carry a teammate only when it is 0.27.0 or later (unknown: they do not).
-type McpRelease = { release?(): { version?: string } | undefined };
+type McpRelease = { release?(): { version?: string } | undefined; now?(): number };
 export function createMcpRoute(delegates: Pick<Delegates, "agent" | "assignment" | "teammateOf">, options: McpRelease = {}) {
 	const known = mcpServers();
 	// A host that runs a process per event (Codex) keeps the version beside the learned servers and puts it back here.
 	let remembered: string | undefined;
 	const version = (): string | undefined => options.release?.()?.version ?? remembered;
 	const since = (): boolean => releaseTakesTeammate(version());
+	const now = options.now ?? Date.now;
 	return {
 		known,
 		version,
 		remember(value: string | undefined) { remembered = value; },
-		learn: (tool: string, source: McpSource) => mcpLearn(known, tool, source),
+		learn: (tool: string, source: McpSource) => mcpLearn(known, tool, source, now()),
 		route(ctx: unknown, tool: string, input: unknown, caller: McpCaller = {}): McpRouted | undefined {
-			const evidence = { servers: known, since: since() };
+			const evidence = { servers: known, since: since(), now: now() };
 			if (!isRecord(input) || !mcpCarriesTeammate(tool, input, evidence)) return undefined;
 			if (caller.schema) {
 				const schema = caller.schema();
