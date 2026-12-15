@@ -114,6 +114,8 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 
 	// Delegates whose end the lifecycle events missed: the async-job snapshot says they finished. Read in memory before every session or tool event.
 	// `bus.ends` holds the rule for every path below (see there); the live session is the one the lead's main instance published, so a same-thread subagent instance decides as the lead does.
+	// A reused job id is a new job: the row is told apart by its start time.
+	const rowKey = (job: any) => `${job.id}@${job.startTime}`;
 	async function syncJobs(ctx: any) {
 		const snapshot = ctx?.getAsyncJobSnapshot?.();
 		if (!snapshot) return;
@@ -165,10 +167,10 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			const lead = leadOf(ctx)?.id;
 			if (owners && (lead === undefined || !owners.has(lead))) continue;
 			// `ended` stays false for an idle teammate, so the row id is remembered per record: a row that stays listed exits it once, not on every later sync.
-			const own = bus.records.allOf(lead).find(r => !describe(r).ended && !handled.has(r.id) && (r.id === job.id || r.id === job.agentId) && !bus.rowExited(describe(r).sessionId, String(job.id)));
+			const own = bus.records.allOf(lead).find(r => !describe(r).ended && !handled.has(r.id) && (r.id === job.id || r.id === job.agentId) && !bus.rowExited(describe(r).sessionId, rowKey(job)));
 			if (!own || !bus.ends(job, own, live) || running.some(r => holds(r, job, own))) continue;
 			handled.add(own.id);
-			bus.noteRowExit(describe(own).sessionId, String(job.id));
+			bus.noteRowExit(describe(own).sessionId, rowKey(job));
 			void core.delegates.apply({ type: "exited", id: own.id, outcome });
 		}
 		if (main(ctx)) { bus.pruneLive(); }
@@ -521,9 +523,9 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		// A call that ran its spawns inside it is over at its result, and so is one that failed (it spawned nothing). An async
 		// call's background jobs may start their spawns after this result: it stays until they stop running.
 		const call = event.toolName === "task" ? taskCalls.get(event.toolCallId) : undefined;
-		const started = event.toolName === "task" && !event.isError && event.details?.async
+		const started = event.toolName === "task" && event.details?.async
 			? new Set<string>([event.details.async.jobId, ...Array.isArray(event.details.async.jobIds) ? event.details.async.jobIds : []].filter((id): id is string => typeof id === "string")) : undefined;
-		// The evidence of whose job a row is: this session's task call returned these job ids (never the progress ids, which are agent names; see `jobOwners`). Read from the result, not from `call`: a session's first call can have lost its `taskCalls` entry to the lead change its subagent's start makes.
+		// A mixed call (one spawn failed inline, `isError`) still returns the async ids of the jobs it started. The evidence of whose job a row is: this session's task call returned these job ids (never the progress ids, which are agent names; see `jobOwners`). Read from the result, not from `call`: a session's first call can have lost its `taskCalls` entry to the lead change its subagent's start makes.
 		if (started) bus.noteJobs(leadOf(ctx)?.id, started);
 		if (call && started) {
 			call.jobs = started;

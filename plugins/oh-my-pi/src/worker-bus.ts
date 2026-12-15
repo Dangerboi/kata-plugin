@@ -30,13 +30,15 @@ export const MAX_JOB_IDS = 256;
 export function noteJobs(lead: string | undefined, ids: ReadonlySet<string>) {
 	if (lead === undefined || !ids.size) return;
 	const held = startedJobs.get(lead) ?? new Set<string>();
+	// omp hands an id to a new job only once the earlier job holding it is evicted, so the earlier row can never be listed again: the id is this session's alone from here.
+	for (const [other, theirs] of startedJobs) if (other !== lead) for (const id of ids) theirs.delete(id);
 	for (const id of ids) { held.delete(id); held.add(id); }
 	for (const id of held) { if (held.size <= MAX_JOB_IDS) break; held.delete(id); }
 	startedJobs.set(lead, held);
 }
 /**
  * The lead sessions whose own task calls returned this row's job id, or `undefined` when none did (a job from before the plugin loaded or a process restart, one of a kind the adapter never saw, or an id dropped by the bound): the row is then judged by `ends` alone.
- * The row's own id only, never its agent id: another session's agent of the same name is a different job. Two sessions can return the same id: both are then owners.
+ * The row's own id only, never its agent id: another session's agent of the same name is a different job. An id omp reuses for a later job belongs to the session that recorded it last (`noteJobs`).
  */
 export function jobOwners(job: EndingJob): Set<string> | undefined {
 	if (typeof job.id !== "string") return undefined;
@@ -44,7 +46,7 @@ export function jobOwners(job: EndingJob): Set<string> | undefined {
 	for (const [lead, ids] of startedJobs) if (ids.has(job.id)) found.add(lead);
 	return found.size ? found : undefined;
 }
-// Per record (its session key), the job-row ids that already took an exit from it through the fallback lookup, so a row that stays listed exits a record at most once. Cleared with the record.
+// Per record (its session key), the job rows (job id and start time: omp reuses an id for a later job) that already took an exit from it through the fallback lookup, so a row that stays listed exits a record at most once. Cleared with the record.
 const rowExits = new Map<string, Set<string>>();
 /** At most this many row ids are held per record, the oldest dropped first: a record meets as many distinct rows as it has runs, and omp lists few settled rows. */
 const MAX_ROW_EXITS = 16;
@@ -207,7 +209,7 @@ export const records = {
 };
 
 /** Forgets every record and lead: a process that starts with none. */
-export function resetBus() { liveSession = undefined; lastLive = undefined; liveSince.clear(); startedJobs.clear(); recordsBySession.clear(); inLifecycleKeys.clear(); firstStartKeys.clear(); unplacedExits.clear(); exitedKeys.clear(); leads.clear(); leadRefs.clear(); shutDown.clear(); for (const reset of resets) reset(); }
+export function resetBus() { liveSession = undefined; lastLive = undefined; liveSince.clear(); startedJobs.clear(); rowExits.clear(); recordsBySession.clear(); inLifecycleKeys.clear(); firstStartKeys.clear(); unplacedExits.clear(); exitedKeys.clear(); leads.clear(); leadRefs.clear(); shutDown.clear(); for (const reset of resets) reset(); }
 const resets = new Set<() => void>();
 /** Registers state kept beside the bus that a fresh process starts without. */
 export const onReset = (reset: () => void) => { resets.add(reset); };
