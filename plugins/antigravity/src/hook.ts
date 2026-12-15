@@ -355,12 +355,12 @@ export async function drain(rootId: string, cwd: string, { now = Date.now }: { n
 
 async function drainAttempts(rootId: string, cwd: string, now: () => number, deadline: number): Promise<void> {
 	for (;;) {
-		// The previous holder of the session lock (the drain before this one, or this drain's last attempt) let it go just before: a lead event polling for it gets the pause to take it.
+		// The pause before every attempt, the first included, gives a lead event polling for the session lock a stretch in which to take it.
 		await new Promise(resolve => setTimeout(resolve, DRAIN_PAUSE_MS));
 		if (deadline - now() < 4_000) return;
 		const began = now(), until = Math.min(deadline, began + DRAIN_HOLD_MS);
 		const bind: { wait: number | null } = { wait: null };
-		const claim: Claim = { now, lockWaitMs: Math.max(0, Math.min(DRAIN_LOCK_WAIT_MS, deadline - began)), polite: true, startWait: root => bind.wait = root.delegates.cleanupPending() ? Math.max(0, until - claim.now() - 2_000) : null };
+		const claim: Claim = { now, lockWaitMs: DRAIN_LOCK_WAIT_MS, polite: true, startWait: root => bind.wait = root.delegates.cleanupPending() ? Math.max(0, until - claim.now() - 2_000) : null };
 		await withCore({ hookEventName: "Drain", conversationId: rootId, rootConversationId: rootId, cwd }, until, claim, async () => undefined).catch(() => undefined);
 		// The lock was not taken within its wait: another try in a pause.
 		if (!claim.locked) continue;

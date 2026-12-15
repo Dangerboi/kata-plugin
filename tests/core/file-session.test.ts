@@ -167,6 +167,18 @@ test("a polite acquire takes the lock past a stale marker, and deletes one that 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("a polite acquire neither deletes nor honours the marker of a live process that reads empty or from the future", async () => {
+  const dir = folder(), store = fileStore(dir);
+  try {
+    const empty = plant(store, dir, process.pid, 0, "empty");
+    writeFileSync(empty, "");
+    const future = plant(store, dir, process.pid, Date.now() + 60_000, "future");
+    await (await store.acquire("s", 1_000, { polite: true })).release();
+    expect(existsSync(empty)).toBe(true);
+    expect(existsSync(future)).toBe(true);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("a waiter that found the lock held leaves no marker behind, after it acquires or after it times out, and an uncontended acquire writes none", async () => {
   const dir = folder(), store = fileStore(dir);
   try {

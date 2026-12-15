@@ -13444,14 +13444,15 @@ async function waiterFresh(lock) {
     const file = path2.join(path2.dirname(lock), name);
     const pid = Number(name.slice(markerPrefix(lock).length).split("-")[0]);
     const stamp = Number(await readFile2(file, "utf8").catch(() => ""));
+    const valid = Number.isFinite(stamp) && stamp > 0;
     const age = Date.now() - stamp;
-    if (!processAlive(pid) || age > LIMITS.fileLockMaxAgeMs) {
+    if (!processAlive(pid) || valid && age > LIMITS.fileLockMaxAgeMs) {
       await rm(file, { force: true }).catch(() => {
         return;
       });
       continue;
     }
-    if (Number.isFinite(stamp) && stamp > 0 && age <= WAITER_FRESH_MS)
+    if (valid && age >= 0 && age <= WAITER_FRESH_MS)
       fresh = true;
   }
   return fresh;
