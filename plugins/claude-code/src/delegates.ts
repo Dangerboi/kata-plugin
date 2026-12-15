@@ -367,11 +367,11 @@ function backgroundId(result: { result?: unknown; text?: unknown }, flagged: boo
 }
 // Whether a background command of a subagent is killed at the agent's final response (Claude Code 2.1.337: a synchronous subagent's): the Bash result sets `backgroundEndsWithFinalResponse: true`,
 // or says "terminated when you give your final response" (the probe saw the text, a reviewer read the field in the binary; either counts). Any other command holds, so a result that says neither does too.
-export function endsWithFinalResponse(result: { result?: unknown; text?: unknown }): boolean {
+// The text is read only on a call that asked for the background (`flagged`), as `backgroundId` does: on an unflagged call it is the command's own output.
+export function endsWithFinalResponse(result: { result?: unknown; text?: unknown }, flagged: boolean): boolean {
 	const out = result.result;
 	if (out && typeof out === "object" && (out as { backgroundEndsWithFinalResponse?: unknown }).backgroundEndsWithFinalResponse === true) return true;
-	const texts = [result.text, out, out && typeof out === "object" ? (out as { stdout?: unknown }).stdout : undefined];
-	return texts.some(t => typeof t === "string" && /terminated when you give your final response/i.test(t));
+	return flagged && [result.text, out].some(t => typeof t === "string" && /terminated when you give your final response/i.test(t));
 }
 function noteBackground(rt: Runtime, e: Parameters<Hook<"tool.call">>[1], result: { deny?: string; isError?: boolean; result?: unknown; text?: unknown }) {
 	const agentId = e.agentId;
@@ -381,8 +381,8 @@ function noteBackground(rt: Runtime, e: Parameters<Hook<"tool.call">>[1], result
 	const flagged = e.run_in_background === true || e.run_in_background === "true";
 	const started = e.tool === "Bash" ? backgroundId(result, flagged) : undefined;
 	if (e.tool === "Bash" && (flagged || started !== undefined)) {
-		// A command that ends with the agent's final response holds nothing: that turn end is an exit.
-		if (endsWithFinalResponse(result)) return;
+		// A command that ends with the agent's final response holds nothing: the turn end is decided as if it had not run.
+		if (endsWithFinalResponse(result, flagged)) return;
 		const commands = rt.backgrounded.get(agentId) ?? new Set<string>();
 		commands.add(started ?? e.tool_use_id);
 		rt.backgrounded.set(agentId, commands);

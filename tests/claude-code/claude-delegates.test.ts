@@ -1869,12 +1869,19 @@ const bareStarted = (id: string) => (e: any) => {
 test("a background command ends with the final response by the flag or by the text, and holds when neither says", () => {
 	const ends = "It is terminated when you give your final response.";
 	const other = ["You will be notified when it completes.", "Command running in background with ID: b."];
-	for (const flag of [true, false, undefined]) {
+	for (const flag of [true, undefined]) {
 		for (const text of [ends, ...other]) {
 			const result = { result: flag === undefined ? { backgroundTaskId: "b" } : { backgroundTaskId: "b", backgroundEndsWithFinalResponse: flag }, text };
-			expect(endsWithFinalResponse(result), `${flag} ${text}`).toBe(flag === true || text === ends);
+			expect(endsWithFinalResponse(result, true), `${flag} ${text}`).toBe(flag === true || text === ends);
 		}
 	}
+});
+
+test("an unflagged call's output that prints the phrase does not end with the final response", () => {
+	const ends = "It is terminated when you give your final response.";
+	expect(endsWithFinalResponse({ result: { backgroundTaskId: "b", stdout: ends }, text: ends }, false)).toBe(false);
+	expect(endsWithFinalResponse({ result: { backgroundTaskId: "b", stdout: ends } }, true)).toBe(false);
+	expect(endsWithFinalResponse({ result: { backgroundTaskId: "b", backgroundEndsWithFinalResponse: true } }, false)).toBe(true);
 });
 
 for (const [how, answer] of [["flag", endsWithTurn], ["text", endsByText]] as const) {
