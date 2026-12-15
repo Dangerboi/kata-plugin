@@ -273,7 +273,7 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 		parameters: Type.Unsafe<any>(TODO_SCHEMA),
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			if (childParent() && current) await core.delegates.retryAssignment(current.id, { wake: false });
-			const result = await core.todo.apply(ctx, params.op, params);
+			const result = await core.todo.apply(ctx, params.op, params, { force: params.op === "view" });
 			if (role.kind !== "child") {
 				const plan = result.view;
 				if (plan?.workspace) lead = { parent: plan.parent, workspace: plan.workspace, label: plan.label };

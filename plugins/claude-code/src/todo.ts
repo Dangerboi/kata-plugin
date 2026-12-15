@@ -51,7 +51,7 @@ export async function onTodoCall($: EngineInterface, e: Record<string, unknown> 
 	try {
 		const { rt, ctx } = await enter($);
 		const held = await sentOf($);
-		const out = await rt.core.todo.apply(ctx, op, params);
+		const out = await rt.core.todo.apply(ctx, op, params, { force: op === "view" });
 		const { text } = out, isError = out.failed !== undefined;
 		await rt.core.tools.result(ctx, { isError });
 		// The result is the whole plan, the text the next prompt's plan section would carry: the model holds it now, unless the

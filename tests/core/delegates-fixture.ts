@@ -53,7 +53,7 @@ export function delegatesFixture() {
       if (result.failed) throw new Error(result.text);
       return planParent(result);
     };
-    const view = () => core.todo.apply(ctx, "view", {});
+    const view = () => core.todo.apply(ctx, "view", {}, { force: true });
     const delegate = (name: string) => {
       const own = agent(), delegateCtx = { cwd, agent: { kind: "sub", id: name }, sessionManager: { getSessionId: () => name } };
       return {

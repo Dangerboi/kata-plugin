@@ -2,10 +2,6 @@
 
 ## [Unreleased]
 
-### Fixed
-
-- A hub outage no longer re-runs the held plan parent's Kata step on every call: the retry backs off from 15 seconds to 5 minutes (a todo view or `/kata status` retries at once), and the status shows the held plan while the hub is unreachable.
-
 #### Delegates
 
 - The detached drain now takes the conversation's lock only while no lead event is waiting for it (waiting events announce themselves), instead of relying on a 75 ms timing rule, so a heavily loaded machine no longer lets it overtake a waiting event.

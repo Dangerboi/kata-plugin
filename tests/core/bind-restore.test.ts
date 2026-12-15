@@ -432,3 +432,53 @@ test("the status view shows the held step's hub outage while the scope stays as 
   expect(up.hubOutage).toBeUndefined();
   expect(statusText(up)).not.toContain("hub is unreachable");
 });
+
+test("a read the host makes for itself, not the model's view, leaves the held step inside the backoff window", async () => {
+  const { b, shows } = await heldDuringHubOutage();
+  const before = shows();
+  await b.core.todo.apply(b.ctx, "view", {}, { quiet: true }).catch(() => {});
+  const internal = shows() - before;
+  const mid = shows();
+  await b.view().catch(() => {});
+  expect(shows() - mid).toBeGreaterThan(internal);
+});
+
+test("a retry forced inside the backoff window that fails again keeps the wait it found", async () => {
+  const { b, shows } = await heldDuringHubOutage();
+  const inside = await showsOf(b, shows);
+  await b.view().catch(() => {});
+  fault.skew = 16_000;
+  expect(await showsOf(b, shows)).toBeGreaterThan(inside);
+});
+
+test("a shutdown inside the backoff window leaves the held step alone", async () => {
+  const { b, shows } = await heldDuringHubOutage();
+  const before = shows();
+  await b.core.session.shutdown(b.ctx);
+  const within = shows() - before;
+  const mid = shows();
+  fault.skew = 16_000;
+  await b.core.session.shutdown(b.ctx);
+  expect(shows() - mid).toBeGreaterThan(within);
+});
+
+test("a held step that ends because the plan took another parent no longer shows the hub outage", async () => {
+  const other = await ticketRef("Other epic");
+  const a = lead(); const parent = await a.plan(["First"]);
+  const b = lead({ entries: a.entries, id: a.id });
+  fault.refuse = args => args[0] === "show" && args.includes(parent) ? federationOffline() : undefined;
+  await b.view().catch(() => {});
+  expect((await b.core.session.view(b.ctx)).hubOutage).toBeDefined();
+  fault.refuse = undefined;
+  const result = await b.core.todo.apply(b.ctx, "init", { ref: other, items: ["Next"] });
+  expect(result.failed, result.text).toBeFalsy();
+  fault.refuse = args => args[0] === "show" && args.includes(parent) ? federationOffline() : undefined;
+  expect((await b.core.session.view(b.ctx)).hubOutage).toBeUndefined();
+});
+
+test("the status of another session does not show the held step's hub outage", async () => {
+  const { b } = await heldDuringHubOutage();
+  const other = lead();
+  await other.view();
+  expect((await b.core.session.view(other.ctx)).hubOutage).toBeUndefined();
+});

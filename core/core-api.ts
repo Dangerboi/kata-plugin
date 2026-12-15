@@ -132,7 +132,8 @@ export interface ToolsApi {
 
 export interface TodoApi {
 	// `quiet`: for a call whose result no one reads (a host binding a session at its start): it leaves the lead's owed lines for a result that is shown.
-	apply(ctx: HostContext, op: string, params: Record<string, unknown>, options?: { within?: Job; quiet?: boolean }): Promise<TodoResult>;
+	// `force`: the model's own todo view retries a held Kata step at once, inside a hub outage's backoff; a host's own reads leave it.
+	apply(ctx: HostContext, op: string, params: Record<string, unknown>, options?: { within?: Job; quiet?: boolean; force?: boolean }): Promise<TodoResult>;
 	// Queues a one-time line for the lead's next todo result, as the core does for its own features: nothing for a delegate or another session.
 	tell(ctx: HostContext, key: string, line: string): void;
 	section(): string;
