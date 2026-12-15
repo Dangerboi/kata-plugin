@@ -867,6 +867,28 @@ test("a detached drain whose bind hangs lets go of the session lock well before 
   expect(freed!).toBeLessThan(12_000);
 }, 60_000);
 
+test("two detached drains of one session leave the session lock free between attempts, so a lead event polling for it gets a turn", async () => {
+  const { lead } = await stoppedDown();
+  const hold = hung("drain-two", "show");
+  let gap = 0, freeSince: number | undefined, seen = false;
+  const runs: Promise<void>[] = [];
+  try {
+    runs.push(withKata(hold.path, () => drain(lead.id, cwd)));
+    // The second child's Stop comes a few seconds after the first's, so its wait for the lock outlasts the first drain's hold.
+    await Bun.sleep(3_000);
+    runs.push(withKata(hold.path, () => drain(lead.id, cwd)));
+    // Past the first hold (about 10 s), the lock is free for the drain's pause (500 ms): a waiter polling every 25 ms takes it then, which a second drain waiting on the lock would deny it.
+    await until(() => {
+      const held = existsSync(lockOf(lead));
+      if (held) { seen = true; freeSince = undefined; }
+      else if (seen) { freeSince ??= Date.now(); gap = Math.max(gap, Date.now() - freeSince); }
+      return gap >= 300;
+    }, 25_000);
+  } finally { hold.releaseCalls(); }
+  await Promise.all(runs);
+  expect(gap).toBeGreaterThanOrEqual(300);
+}, 90_000);
+
 test("a drain attempt whose bind outruns its wait starts no Kata call once it let go of the session lock, and one already running finishes alone", async () => {
   const { lead } = await stoppedDown();
   const hold = hung("drain-outrun", "show");

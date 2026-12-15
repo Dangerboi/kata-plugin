@@ -342,7 +342,14 @@ const dispatch = (event: HookEvent, deadline: number, claim: Claim): Promise<Hoo
 // Binds the lead's session and posts the reports its untracked children left waiting, then ends; the lead's own events take the session lock between its steps.
 // Bounded by `DRAIN_MS` whatever Kata does; it starts no bind when nothing is owed. Each hold of the lock is one attempt of at most `DRAIN_HOLD_MS`, released before the next, so a lead event
 // waiting `LOCK_WAIT_MS` always gets its turn; a bind that ran its whole wait is tried again in the next attempt, one that failed sooner is left for the lead's next event.
+// Drains of one session run one after the other (the later one waits on `drainLock`): two of them waiting on the session lock would hand it to each other with no pause, and a lead event polling for it could lose every round.
 export async function drain(rootId: string, cwd: string, { now = Date.now }: { now?: () => number } = {}): Promise<void> {
+	const turn = await store().acquire(`drain-${rootId}`, DRAIN_MS).catch(() => undefined);
+	if (!turn) return;
+	try { await drainAttempts(rootId, cwd, now); } finally { await turn.release(); }
+}
+
+async function drainAttempts(rootId: string, cwd: string, now: () => number): Promise<void> {
 	const deadline = now() + DRAIN_MS;
 	for (;;) {
 		const began = now(), until = Math.min(deadline, began + DRAIN_HOLD_MS);
