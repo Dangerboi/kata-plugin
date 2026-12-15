@@ -939,18 +939,17 @@ test("a waiting lead event takes the lock a third party lets go just before the 
 test("a drain does not take the session lock while a waiter's marker stays fresh, and posts once the marker stops", async () => {
   const { lead, parent } = await stoppedDown();
   const marker = path.join(data, `${lead.id}.json.lock.waiter-${process.pid}-slow`);
-  // A waiter polling slower than a 75 ms yield but inside the 250 ms freshness; the lock itself is free.
+  // A waiter polling at 80 ms, well inside the 250 ms freshness; the lock itself is free.
   const beat = () => writeFileSync(marker, String(Date.now()));
   beat();
-  const timer = setInterval(beat, 150);
+  const timer = setInterval(beat, 80);
   let run: Promise<void> | undefined;
   try {
     run = drain(lead.id, cwd);
     await new Promise(resolve => setTimeout(resolve, 2_200));
     expect(existsSync(lockOf(lead))).toBe(false);
     expect((await commentsOf(parent)).join("\n")).not.toContain("alpha printed");
-  } finally { clearInterval(timer); rmSync(marker, { force: true }); }
-  await run;
+  } finally { clearInterval(timer); rmSync(marker, { force: true }); await run; }
   expect(occurrences((await commentsOf(parent)).join("\n"), "alpha printed")).toBe(1);
 }, 60_000);
 

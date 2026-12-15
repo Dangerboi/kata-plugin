@@ -13329,14 +13329,15 @@ async function waiterFresh(lock) {
     const file = path2.join(path2.dirname(lock), name);
     const pid = Number(name.slice(markerPrefix(lock).length).split("-")[0]);
     const stamp = Number(await readFile2(file, "utf8").catch(() => ""));
+    const valid = Number.isFinite(stamp) && stamp > 0;
     const age = Date.now() - stamp;
-    if (!processAlive(pid) || age > LIMITS.fileLockMaxAgeMs) {
+    if (!processAlive(pid) || valid && age > LIMITS.fileLockMaxAgeMs) {
       await rm(file, { force: true }).catch(() => {
         return;
       });
       continue;
     }
-    if (Number.isFinite(stamp) && stamp > 0 && age <= WAITER_FRESH_MS)
+    if (valid && age >= 0 && age <= WAITER_FRESH_MS)
       fresh = true;
   }
   return fresh;
@@ -14038,7 +14039,7 @@ async function drainAttempts(rootId, cwd, now, deadline) {
       return;
     const began = now(), until = Math.min(deadline, began + DRAIN_HOLD_MS);
     const bind = { wait: null };
-    const claim = { now, lockWaitMs: Math.max(0, Math.min(DRAIN_LOCK_WAIT_MS, deadline - began)), polite: true, startWait: (root) => bind.wait = root.delegates.cleanupPending() ? Math.max(0, until - claim.now() - 2000) : null };
+    const claim = { now, lockWaitMs: DRAIN_LOCK_WAIT_MS, polite: true, startWait: (root) => bind.wait = root.delegates.cleanupPending() ? Math.max(0, until - claim.now() - 2000) : null };
     await withCore({ hookEventName: "Drain", conversationId: rootId, rootConversationId: rootId, cwd }, until, claim, async () => {
       return;
     }).catch(() => {
