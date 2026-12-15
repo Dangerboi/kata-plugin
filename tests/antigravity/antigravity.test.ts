@@ -867,7 +867,7 @@ test("a detached drain whose bind hangs lets go of the session lock well before 
   expect(freed!).toBeLessThan(12_000);
 }, 60_000);
 
-test("a drain attempt whose bind outruns its wait leaves no Kata call running once it let go of the session lock", async () => {
+test("a drain attempt whose bind outruns its wait starts no Kata call once it let go of the session lock, and one already running finishes alone", async () => {
   const { lead } = await stoppedDown();
   const hold = hung("drain-outrun", "show");
   let run: Promise<void> | undefined;
@@ -877,9 +877,15 @@ test("a drain attempt whose bind outruns its wait leaves no Kata call running on
     await until(() => { const held = existsSync(lockOf(lead)); if (held) seen = true; return seen && !held; }, 20_000);
     const calls = hold.kataCalls().length;
     hold.releaseCalls();
-    // The pause before the next attempt is 500 ms: whatever the old attempt still did, it did in this gap.
-    await new Promise(resolve => setTimeout(resolve, 350));
-    expect(hold.kataCalls().length).toBe(calls);
+    // The held call finishes while the lock is free; the next attempt takes the lock again after a 500 ms pause. What the old attempt did after its call finished, it did before that: the log is read in between.
+    let between = -1;
+    const resumed = await until(() => {
+      const held = existsSync(lockOf(lead));
+      if (!held && hold.landedCalls().length) between = hold.kataCalls().length;
+      return held && between >= 0;
+    }, 20_000);
+    expect(resumed).toBe(true);
+    expect(between).toBe(calls);
   } finally { hold.releaseCalls(); }
   await run;
 }, 60_000);

@@ -172,7 +172,7 @@ async function withCore<T>(event: HookEvent, deadline: number, claim: Claim, fn:
 	const rootId = rootOf(event), child = id !== rootId ? id : undefined;
 	return store().locked(rootId, claim.lockWaitMs ?? LOCK_WAIT_MS, async lock => {
 		const state = decided(await load(rootId), event, child);
-		// What the core still has running when the event is done (a bind that outran its wait, a queued drain) must not reach Kata once the lock is let go: the next attempt or a lead event holds it then, and what this core did would be neither saved nor ordered with theirs.
+		// Once the lock is let go, what the core still has running (a bind that outran its wait, a queued drain) starts no new Kata call: the next attempt or a lead event holds it then, and what this core did would be neither saved nor ordered with theirs. A `kata` process already started is not stopped and may finish after the next holder took the lock.
 		let released = false;
 		const file = fileCore({
 			state,

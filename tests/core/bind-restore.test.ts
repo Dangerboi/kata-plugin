@@ -120,6 +120,24 @@ test("a retry that fails with an answer other than an outage ends the pending st
   expect((await b.view()).view?.parent).toBe(other);
 });
 
+test("an automatic parent deleted while the bind step is pending ends that step: neither the snapshot nor the next retry brings it back", async () => {
+  const a = lead(); const parent = await a.plan(["First"]);
+  const b = lead({ entries: a.entries, id: a.id });
+  refuseShow();
+  await b.view().catch(() => {});
+  expect(lastPlan(b.entries)).toMatchObject({ parent });
+  await deleteIssue(parent);
+  // The retry of the step is refused once more; the todo call's own read of the parent then finds it gone.
+  let refused = 0;
+  fault.refuse = args => args[0] === "show" && refused++ === 0 ? daemonUnavailable() : undefined;
+  await b.core.todo.apply(b.ctx, "append", { items: ["Second"] }).catch(() => {});
+  fault.refuse = undefined;
+  // Saved before any retry runs: the deleted parent is not the snapshot's plan.
+  expect(lastPlan(b.entries)?.parent).toBeUndefined();
+  expect((await b.view()).view?.parent).toBeUndefined();
+  expect(lastPlan(b.entries)?.parent).toBeUndefined();
+});
+
 // A resumed lead whose automatic parent holds only an untracked report and closed when its session ended.
 async function closedLead() {
   const a = lead(); await a.view();
