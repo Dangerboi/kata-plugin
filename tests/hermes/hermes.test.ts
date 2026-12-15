@@ -772,3 +772,16 @@ test("a child's route survives a sidecar that dies right after the child started
 	await next.drain();
 	await s.drain();
 });
+
+test("an untracked child's report lands on the plan parent when a restarted sidecar takes its stop", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Solo step"]));
+	const [parent] = await sessionParents("hermes", l.id);
+	await l.delegate({ action: "list", goal: "Count the files." }, async () => {
+		const child = await l.child(0);
+		const after = restarted(s);
+		await after.send("subagent_stop", fixture("delegate-joined", "subagent_stop", 0, { parent_session_id: l.id, child_session_id: child.session, child_status: "completed", child_summary: "alpha printed" }));
+	});
+	expect((await show(parent.short_id)).comments.map((c: any) => c.body).join("\n")).toContain("alpha printed");
+});

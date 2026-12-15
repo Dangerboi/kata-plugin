@@ -465,6 +465,8 @@ export function createSidecar(init: Init) {
 		const root = rootOf(route.root, extra), id = route.child;
 		return queued(root, async () => {
 			if (!root.files.records.has(id)) return;
+			// A sidecar restarted since the lead's last event has not seen the lead's context: an untracked child's report needs the plan parent it binds.
+			await begin(root, extra.cwd);
 			const summary = str(data.child_summary);
 			const status = str(data.child_status);
 			await root.core.delegates.exit(id, status === "completed" ? { outcome: "completed", report: summary }
