@@ -209,6 +209,13 @@ function startHook(env: NodeJS.ProcessEnv, event: Record<string, unknown>): Runn
   return { child, done };
 }
 
+// A hook that answered within its budget leaves the fake's slow `kata show` polling; releasing the flag ends it, and waiting for it keeps it from outliving the file.
+function settleAndRemove(root: string) {
+  rmSync(path.join(root, "slow-show"), { force: true });
+  for (let i = 0; i < 50 && spawnSync("pgrep", ["-f", root]).status === 0; i++) spawnSync("sleep", ["0.1"]);
+  rmSync(root, { recursive: true, force: true });
+}
+
 // A lead session whose plan has two open items, demo#ab12 and demo#cd34, under demo#par1.
 function planFixture(session: string, seed = true, titles = ["Count the files", "Write the docs"]) {
   const root = mkdtempSync(path.join(os.tmpdir(), "kata-codex-plan-"));
@@ -219,7 +226,7 @@ function planFixture(session: string, seed = true, titles = ["Count the files", 
   writeFileSync(fake, `#!/bin/sh
 echo "$@" >> "${root}/log"
 [ ! -f "${root}/fail-show" ] || [ "$1" != show ] || { echo 'error: boom' >&2; exit 1; }
-[ ! -f "${root}/slow-show" ] || [ "$1" != show ] || sleep 8
+[ ! -f "${root}/slow-show" ] || [ "$1" != show ] || { n=0; while [ -f "${root}/slow-show" ] && [ $n -lt 80 ]; do sleep 0.1; n=$((n+1)); done; }
 [ ! -f "${root}/brief-show" ] || [ "$1" != show ] || sleep 0.7
 # demo#zz99 does not exist.
 [ "$1 $2" = "show demo#zz99" ] && { echo 'error: issue demo#zz99 not found' >&2; exit 4; }
@@ -264,7 +271,7 @@ esac
   // What the fake Kata was asked, and the teammate an item's assignment set.
   const log = () => readFileSync(path.join(root, "log"), "utf8").split("\n").filter(Boolean);
   const teammate = (id: string) => readFileSync(path.join(root, `teammate-${id}`), "utf8");
-  return { root, env, run, idle, due, spawn, start, stateFile, state, log, teammate, close: () => rmSync(root, { recursive: true, force: true }) };
+  return { root, env, run, idle, due, spawn, start, stateFile, state, log, teammate, close: () => settleAndRemove(root) };
 }
 
 test("Codex binds two same-type children by rollout agent_path and records their exit", { timeout: 20000 }, () => {
