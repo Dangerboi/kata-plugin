@@ -4,6 +4,12 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ## [Unreleased]
 
+### Fixed
+
+#### Delegates
+
+- The limits page no longer says a subagent gets another turn when its own background command finishes: Claude Code does not wake it, and only a message from the lead (`SendMessage`) gives it one.
+
 ## [3.9.0] - 2026-12-15
 
 ### Changed
