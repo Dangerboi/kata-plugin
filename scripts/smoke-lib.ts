@@ -12,7 +12,7 @@ export const ROOT = path.resolve(import.meta.dirname, "..");
 
 export const flag = (name: string) => process.argv.includes(name);
 export const option = (name: string) => flag(name) ? process.argv[process.argv.indexOf(name) + 1] : undefined;
-/** The scenarios `--scenario <name>` picks, all of them without it. An unknown name ends the process. */
+/** The scenarios `--scenario <name>` picks, all of them without it. An unknown name ends the process: call it before `runSmoke`, which would skip its teardown. */
 export function pickScenarios<S extends { name: string }>(all: S[]): S[] {
 	const picked = option("--scenario");
 	if (!picked) return all;
@@ -102,7 +102,7 @@ export function linkClaudeCredentials(home: string, { realHome = os.homedir(), p
 }
 
 type Listed = { uid: string; short_id: string; title: string; status: string; owner?: string; metadata?: Record<string, unknown> };
-type Logged = { issue_uid: string; type: string; payload: unknown };
+type Logged = { issue_uid: string; type: string; payload: unknown; created_at?: string };
 /**
  * A daemon follows the search-by-meaning choice recorded in the HOME it starts in (~/.kenn/embeddings) and then embeds every
  * issue, so one started under the developer's real HOME costs seconds per scenario: a run that keeps the real HOME passes
@@ -134,7 +134,7 @@ export function kataProject(env: NodeJS.ProcessEnv, cwd: string, name: string, d
 			const events: Logged[] = JSON.parse(kata(["events", "--project", name, "--after", "0", "--limit", "10000", "--json"])).events;
 			return listed.map(i => ({
 				ref: i.short_id, title: i.title, status: i.status, owner: i.owner, metadata: i.metadata ?? {},
-				events: events.filter(e => e.issue_uid === i.uid).map(e => ({ type: e.type, payload: e.payload })),
+				events: events.filter(e => e.issue_uid === i.uid).map(e => ({ type: e.type, payload: e.payload, at: e.created_at })),
 			}));
 		},
 		stopDaemon: defer(() => void spawnSync("kata", ["daemon", "stop"], { env, cwd, stdio: "ignore", timeout: 15_000 })),

@@ -474,6 +474,8 @@ async function runShared() {
 }
 
 SCENARIOS.push({ name: SHARED, run: runShared });
+// A mistyped `--scenario` ends here, before runSmoke starts a scratch daemon.
+const picked = pickScenarios(SCENARIOS);
 await runSmoke(async () => {
-	for (const scenario of pickScenarios(SCENARIOS)) await attempt(() => "run" in scenario ? scenario.run() : run(scenario));
+	for (const scenario of picked) await attempt(() => "run" in scenario ? scenario.run() : run(scenario));
 });

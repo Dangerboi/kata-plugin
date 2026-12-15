@@ -8,7 +8,7 @@ export type Issue = {
 	ref: string; title: string; status: string; owner?: string;
 	/** Kata stores JSON values: most are strings, `omp.auto_parent` is a boolean. */
 	metadata: Record<string, unknown>;
-	events: { type: string; payload: any }[];
+	events: { type: string; payload: any; /** Kata's `created_at`. */ at?: string }[];
 };
 export type Check = { name: string; ok: boolean; detail?: string };
 
