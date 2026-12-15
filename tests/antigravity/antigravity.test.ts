@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import * as fsp from "node:fs/promises";
 import path from "node:path";
 import { fileStore } from "../../core/file-session";
@@ -940,7 +940,7 @@ test("a drain does not take the session lock while a waiter's marker stays fresh
   const { lead, parent } = await stoppedDown();
   const marker = path.join(data, `${lead.id}.json.lock.waiter-${process.pid}-slow`);
   // A waiter polling at 80 ms, well inside the 250 ms freshness; the lock itself is free.
-  const beat = () => writeFileSync(marker, String(Date.now()));
+  const beat = () => { const temporary = path.join(data, `.beat-${process.pid}.tmp`); writeFileSync(temporary, String(Date.now())); renameSync(temporary, marker); };
   beat();
   const timer = setInterval(beat, 80);
   let run: Promise<void> | undefined;

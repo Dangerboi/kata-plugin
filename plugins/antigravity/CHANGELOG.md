@@ -9,6 +9,7 @@
 - A child started while the lead is unbound now binds the lead first, so it can get the lead's stored plan parent instead of none.
 - The detached drain now takes the conversation's lock only while no lead event is waiting for it (waiting events announce themselves), instead of relying on a 75 ms timing rule: the drain steps aside while an event waiting for the lock keeps polling (within 250 ms), apart from the moment before a waiter's first try fails.
 - A subagent that names no plan item now has its final report posted on the plan parent by its own Stop, when the lead's session binds within the Stop's wait; if that bind fails or runs out of the wait, a detached process of at most 30 seconds takes the conversation's lock, binds the lead and posts the report, so it no longer waits for a lead event that may never come (agy sends none at the end of a conversation). The process holds the conversation's lock for at most 10 seconds at a time and lets go of it between its attempts, so a lead event that arrives meanwhile gets the lock within its 16-second wait, and the report is posted once. With Kata down throughout, the report waits for the lead's next event, as before.
+- A waiting lead event's marker is now replaced whole (a temporary file renamed over it), so the drain can no longer read it empty mid-rewrite and take the lock from a polling waiter.
 
 #### Session
 
