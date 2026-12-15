@@ -8,7 +8,7 @@ export type Issue = {
 	ref: string; title: string; status: string; owner?: string;
 	/** Kata stores JSON values: most are strings, `omp.auto_parent` is a boolean. */
 	metadata: Record<string, unknown>;
-	events: { type: string; payload: any; /** Kata's `created_at`. */ at?: string }[];
+	events: { type: string; payload: any; /** Kata's `created_at`. */ at?: string; actor?: string; teammate?: string | null }[];
 };
 export type Check = { name: string; ok: boolean; detail?: string };
 
@@ -25,9 +25,9 @@ export const closeEvidence = (i?: Issue): { type?: string; command?: string }[] 
 export const closingTeammate = (i?: Issue) => {
 	let teammate = "";
 	for (const e of i?.events ?? []) {
-		if (e.type === "issue.closed") return e.payload?.attributed_teammate || teammate;
+		if (e.type === "issue.closed") return e.payload?.attributed_teammate || e.teammate || teammate;
 		if (e.type === "issue.created") teammate = e.payload?.metadata?.teammate ?? "";
-		else if (e.payload?.attributed_teammate) teammate = e.payload.attributed_teammate;
+		else if (e.payload?.attributed_teammate || e.teammate) teammate = e.payload?.attributed_teammate || e.teammate!;
 		else if (e.payload?.diff?.teammate) teammate = e.payload.diff.teammate.to ?? "";
 	}
 	return teammate;
@@ -51,3 +51,13 @@ export function parseRefusal(text: string): { content: string; status: string; [
 
 /** True when a shell result reports exit status `code`: dsh prints `EXIT_STATUS=2`; other hosts say `exit status 2` or `exit code: 2`. */
 export const exitedWith = (result: string | undefined, code: number) => new RegExp(`(exit[ _](status|code)|EXIT_STATUS)[:= ]*${code}\\b`, "i").test(result ?? "");
+
+/** Evidence for a teammate check: each event up to the close as `type:actor/attributed_teammate/teammate/diff.teammate/metadata.teammate`. */
+export function teammateTrail(i?: Issue): string {
+	const out: string[] = [];
+	for (const e of i?.events ?? []) {
+		out.push(`${e.type.replace("issue.", "")}:${[e.actor, e.payload?.attributed_teammate, e.teammate, e.payload?.diff?.teammate?.to, e.payload?.metadata?.teammate].map(v => v ?? "").join("/")}`);
+		if (e.type === "issue.closed") break;
+	}
+	return out.join(" ");
+}

@@ -18,7 +18,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { closeCount, closeEvent, closeEvidence, closingTeammate, exitedWith, waitFor, type Issue } from "./smoke-checks";
+import { closeCount, closeEvent, closeEvidence, closingTeammate, exitedWith, teammateTrail, waitFor, type Issue } from "./smoke-checks";
 import { cleanEnv, FOREIGN_AGENT_ENV, flag, kataProject, lastLines, out, pickScenarios, report, reportChecks, ROOT, runSmoke, runToEnd, sandbox, scratchRoot, startChild, type Child } from "./smoke-lib";
 
 const KEY = process.env.DEEPSEEK_API_KEY;
@@ -126,7 +126,7 @@ await runSmoke(async () => {
 						{ name: "subs: the three items are issues under one plan parent", ok: !!plan && items.every(Boolean), detail: issues.map(i => i.title).join(", ") },
 						{ name: "subs: the failing `false` exited 1 and left no issue", ok: exitedWith(shellResult, 1) && issues.length === before + 4, detail: `${shellResult} / ${issues.length} issues, was ${before}, plus a plan parent and three items` },
 						{ name: "subs: each item closed done, once, with evidence", ok: items.every(item => item?.status === "closed" && closeCount(item) === 1 && (closeEvent(item)?.reason ?? "done") === "done" && closeEvidence(item).length > 0) },
-						{ name: "subs: each close is under its own subagent's teammate", ok: teammates.every(Boolean) && new Set(teammates).size === 3, detail: teammates.join(", ") },
+						{ name: "subs: each close is under its own subagent's teammate", ok: teammates.every(Boolean) && new Set(teammates).size === 3, detail: items.map(teammateTrail).join(" | ") },
 						{ name: "subs: the second and third subagent ran in parallel", ok: parallelCalls(events, "subagent") >= 2, detail: `${calls(events, "subagent").length} subagent calls` },
 						{ name: "subs: the final todo_write reports all three done with each finding", ok: !!last && /3\/3 done/.test(last) && (last.match(/its finding is/g) ?? []).length === 3, detail: last },
 					];
