@@ -4,6 +4,7 @@
 //  - `Memory`: what the session itself remembers across its binds (a `/tree`, a branch switch); a different main session starts it afresh.
 //  - `ShellMemory`: the refs the lead's shell touched. A rebind keeps it, and so does a fork of the session in the same process.
 import { createLeadNotices, type LeadNotices } from "./lead-notices";
+import type { Job } from "./kata-cli";
 import type { Binding, Plan, Task } from "./model";
 import { nativeMemory, type NativeMemory } from "./native-mirror";
 import { createSeen, type Seen } from "./seen";
@@ -15,10 +16,21 @@ import type { TodoNotice } from "./wording";
 // plan had a parent it keeps, or the issue could not be adopted (`reason`). `failed`: the command failed, so it is kept for a delegate's adoption only and never told.
 export type ClaimNote = { ref: string; workspace?: string; proven: boolean; failed?: true; hadPlan: boolean; outcome?: "kept" | "refused"; reason?: string };
 
+// The Kata step of a bind that Kata refused (see `bind`): run again by `retryKata`.
+export type PendingKata = { run: (job: Job) => Promise<void> };
+
 export type SessionState = {
 	// Whether the last bind ended; `planRead`: whether that bind read the plan from Kata (false while it runs and when it ended with Kata unreachable).
 	bound: boolean;
 	planRead: boolean;
+	// Whether the bind restored the saved snapshot and parent: until it did, a save writes no snapshot.
+	restored: boolean;
+	// The restored plan (parent and tasks) while the bind's Kata step has not set it, so a save in that time keeps it.
+	held?: Plan;
+	// Whether the bind's Kata step finished: the plan parent is the one the lead's plan holds. A report on the plan parent waits for it.
+	settled: boolean;
+	// Set while Kata refused or failed the bind's step; the lead runs on `held` meanwhile.
+	pending?: PendingKata;
 	boundAgent?: string;
 	sessionTeammate?: string;
 	assignedRef?: string;
@@ -51,7 +63,7 @@ export type SessionState = {
 };
 
 export const newState = (workspace: string): SessionState => ({
-	bound: false, planRead: false, boundAgent: undefined, sessionTeammate: undefined, assignedRef: undefined, assignedBinding: undefined, assignedTitle: undefined, requestedRef: undefined,
+	bound: false, planRead: false, restored: false, held: undefined, settled: false, pending: undefined, boundAgent: undefined, sessionTeammate: undefined, assignedRef: undefined, assignedBinding: undefined, assignedTitle: undefined, requestedRef: undefined,
 	plan: { tasks: [], workspace }, named: [], stamp: 0, aliases: new Set(), deletedParent: undefined, scope: "unknown", refusal: undefined, outage: "", outageKind: undefined,
 	lastSnapshot: undefined, finished: new Map(), ownSessions: [], tidied: new Set(), native: nativeMemory(undefined),
 });
