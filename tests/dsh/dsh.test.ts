@@ -505,6 +505,11 @@ async function leftBehind(count: { resumable?: number; owing?: number }) {
 		await host.start(dsh);
 		const ids = Array.from({ length: n }, () => `session-${unique()}`);
 		await Promise.all(ids.map(async id => { await host.createLead(id); await work(host, id); }));
+		// The sweep reads leads in storage order, the order of each lead's first save; setting up in parallel makes that the order Kata
+		// answered in, so the lists returned follow it (callers index them).
+		const order = [...storage.get("kata_dsh/leads")!.keys()];
+		const place = (id: string) => { const at = order.indexOf(id); if (at < 0) throw new Error(`lead ${id} was never saved`); return at; };
+		ids.sort((a, b) => place(a) - place(b));
 		return { host, ids };
 	};
 	const resumable = await ended(count.resumable ?? 0, async (host, id) => { await host.callTool(id, "todo_write", todos(["Still open", "pending"])); });
