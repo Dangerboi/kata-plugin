@@ -90,6 +90,6 @@ test("an explicit parent Kata reports as not found fails the call and is not hel
   expect(result.failed).toBeTruthy();
   expect(result.text).toContain("not found");
   // An answer from a working Kata is not an outage: the missing parent is not held as the plan's, so a later save cannot write it back.
-  expect(result.view.parent).toBeUndefined();
-  expect((await b.view()).view.parent).toBeUndefined();
+  expect(result.view?.parent).toBeUndefined();
+  expect((await b.view()).view?.parent).toBeUndefined();
 });

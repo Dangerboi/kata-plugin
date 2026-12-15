@@ -1991,7 +1991,7 @@ test("a session that ends with an untracked subagent's report still unposted kee
 	const resumed = host({ store, session });
 	await resumed.start();
 	await resumed.todo({ op: "view" });
-	await eventually(async () => expect(await planReports(resumed, session)).toEqual(["Report from subagent Scout:\n\nPlain make, no generated files."]));
+	await eventually(() => planReports(resumed, session), ["Report from subagent Scout:\n\nPlain make, no generated files."]);
 	await resumed.todo({ op: "view" });
 	expect(await planReports(resumed, session)).toHaveLength(1);
 }, 30_000);
