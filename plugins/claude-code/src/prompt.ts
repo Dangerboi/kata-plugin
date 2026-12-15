@@ -1,6 +1,5 @@
 import type { Hook } from "claude-code";
 import { PROMPT_SECTIONS, tagged } from "../core/wording";
-import { waitingHint } from "./delegates";
 import { enter, runtime } from "./lead";
 import { LEAD_RECIPIENT, type Unsent } from "../core/session-ledger";
 import { forget, remember, sentOf, type Held } from "./sent";
@@ -66,23 +65,18 @@ export const onCompact: Hook<"session.compact"> = async ($, e, next) => {
 // Code where a managed-settings guard loads, as every classic hook is; the turn's settle above still runs there.
 export const onStop: Hook<"classic.Stop"> = async ($, e, next) => {
 	if (e.agent_id === undefined) {
-		let rt = runtime(), reminder: string | undefined;
 		try {
-			const entered = await enter($);
-			rt = entered.rt;
-			const { ctx } = entered;
+			const { rt, ctx } = await enter($);
 			const tasks = Array.isArray(e.background_tasks) ? e.background_tasks : undefined;
 			// No Workflow in flight any more: the tasks waiting on one are the lead's again.
 			if (tasks && !tasks.some(t => t.type === "workflow")) rt.workflow.waitsEnded(ctx);
 			// A Workflow, a subagent or a shell that is running or pending holds the reminder back. A monitor can outlive every piece of work, so it alone does not.
 			const busy = (tasks ?? []).some(t => (t.type === "workflow" || t.type === "subagent" || t.type === "shell") && (t.status === "running" || t.status === "pending"));
-			reminder = await rt.core.session.stop(ctx, [{ role: "assistant", content: e.last_assistant_message ?? "" }], { signal: next.signal, plain: true, waiting: busy });
+			const reminder = await rt.core.session.stop(ctx, [{ role: "assistant", content: e.last_assistant_message ?? "" }], { signal: next.signal, plain: true, waiting: busy });
+			if (reminder) return { block: reminder };
 		} catch (error) {
 			runtime()?.debug(error);
 		}
-		// The hint needs nothing from Kata, so a failed reminder does not hold it back.
-		const hint = rt && waitingHint(rt);
-		if (reminder || hint) return { block: [reminder, hint].filter(Boolean).join("\n\n") };
 	}
 	return next(e);
 };

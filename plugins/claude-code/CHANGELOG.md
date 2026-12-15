@@ -4,11 +4,11 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ## [Unreleased]
 
-### Changed
+### Fixed
 
 #### Delegates
 
-- When a subagent the lead spawned ends its turn waiting on a command it started in the background that nothing wakes (the Bash result sets neither `backgroundWakesOwner` nor `backgroundEndsWithFinalResponse`), the lead's next Stop is blocked once with a note naming the subagent as `SendMessage` takes it (the name given in the spawn call, else its agent id) and saying to message it once the command is done. Each wait is told once, a /clear or /resume drops the waits of the session it leaves, and the note comes even when Kata does not answer. Nested subagents and Workflow agents get none.
+- A subagent whose background command ends with its final response (a synchronous subagent's: the Bash result sets `backgroundEndsWithFinalResponse`, or says it is terminated when the agent gives its final response) no longer holds its issue at its turn end: that turn end is an exit, with the report and the hand-back of any subagent that ended without closing. A command that survives (an async subagent's, which Claude Code wakes when it ends) still holds it.
 
 ## [3.9.0] - 2026-12-15
 

@@ -224,8 +224,6 @@ async function spawned($: EngineInterface, { rt, ctx }: Entered, e: Spawn, next:
 	const { resolve } = rt.platform.path, listed = row?.cwd ?? e.cwd;
 	const dir = listed && resolve(rt.platform.cwd(), listed) === resolve(rt.platform.cwd()) ? undefined : listed;
 	await waitFor($, rt, rt.core.delegates.start({ ...host, sessionId: agentId, ...e.isTeammate ? { archiveId: undefined } : {}, dir }), await within(spend, RETURN_MS));
-	// Only an agent the lead spawned itself is one it can message: a nested agent or a Workflow's is not, and a resumed run keeps the name it was first given.
-	if (!untracked && !e.workflow && !e.isTeammate && (e.name || !rt.addressOf.has(agentId))) rt.addressOf.set(agentId, e.name || agentId);
 	// A remote agent has no loop here, so nothing ends it or settles its task: the call said so (`isolation`), or the engine's list, which
 	// answered, has no row for the agent just spawned (an agent type that sets `isolation: remote` itself; the list never shows a Workflow's agents, so those are left to the call's `isolation`).
 	if (remote || (rows && !row && result.agentId && !e.isTeammate && !e.workflow)) await abandon($, rt, id, await spend(RETURN_MS));
@@ -291,10 +289,7 @@ export async function delegateTurn($: EngineInterface, e: TurnEnd) {
 		// A subagent whose loop holds it for background work is no exit (a teammate's rule, which always idles): its next turn takes the issue up again, so the report is posted and the issue kept.
 		// Whether it is held is read after the engine finalized the turn.
 		if (outcome !== "completed" || rt.core.delegates.agent(record.id)?.isTeammate) await waitFor($, rt, rt.core.delegates.exit(record.id, { outcome, report, turn: true, reason, synthetic: !answer && !!report }), EVENT_MS);
-		else if (rt.backgrounded.get(e.agentId)?.size) {
-			if (needsMessage(rt, e.agentId) && !rt.messageHint.has(e.agentId)) rt.messageHint.set(e.agentId, "owed");
-			await waitFor($, rt, rt.core.delegates.exit(record.id, { outcome, report, turn: true, waiting: true }), EVENT_MS);
-		}
+		else if (rt.backgrounded.get(e.agentId)?.size) await waitFor($, rt, rt.core.delegates.exit(record.id, { outcome, report, turn: true, waiting: true }), EVENT_MS);
 		else {
 			if (report) await waitFor($, rt, reported(rt, record.id, report), EVENT_MS);
 			decideLater($, rt, e.agentId, record.id);
@@ -302,26 +297,6 @@ export async function delegateTurn($: EngineInterface, e: TurnEnd) {
 	} catch (error) {
 		runtime()?.debug(error);
 	}
-}
-
-// Whether a command of the agent is one only the lead's message wakes the agent for (see `Runtime.backgrounded`).
-function needsMessage(rt: Runtime, agentId: string): boolean {
-	for (const needs of rt.backgrounded.get(agentId)?.values() ?? []) if (needs) return true;
-	return false;
-}
-
-// Claude Code wakes a subagent whose background command ended only where the Bash result says so (`backgroundWakesOwner`; with `backgroundEndsWithFinalResponse` the command is gone with the turn),
-// so the lead's Stop names each subagent it spawned that is held on any other command, once per wait.  The Stop that asks for it always returns it in its block, so the entries are marked given as the text is built.
-// The agent is named as `SendMessage` takes it: the name the lead gave it in the spawn call, else its agent id.
-export function waitingHint(rt: Runtime): string | undefined {
-	const lines: string[] = [];
-	for (const [agentId, state] of rt.messageHint) {
-		const name = rt.addressOf.get(agentId);
-		if (state !== "owed" || name === undefined || !needsMessage(rt, agentId)) continue;
-		rt.messageHint.set(agentId, "given");
-		lines.push(`Subagent \`${name}\` ended its turn waiting on a command it started in the background, and Claude Code does not wake it when the command ends. Once the command is done, send it a message with SendMessage (to: "${name}") so it takes another turn and finishes its work; until then its issue stays open.`);
-	}
-	return lines.length ? lines.join("\n") : undefined;
 }
 
 // A teammate woken by a message takes its handed-back issue up again.
@@ -332,7 +307,6 @@ export async function delegateWoken($: EngineInterface, agentId: string) {
 		runtime()?.failures.delete(agentId);
 		// The run it waited for goes on: a new background command starts the wait again.
 		runtime()?.backgrounded.delete(agentId);
-		runtime()?.messageHint.delete(agentId);
 		const found = await find($, agentId);
 		if (found?.record) await waitFor($, found.rt, found.rt.core.delegates.woken(found.record.id), EVENT_MS);
 	} catch (error) {
@@ -391,6 +365,17 @@ function backgroundId(result: { result?: unknown; text?: unknown }, flagged: boo
 	if (out && typeof out === "object" && typeof (out as { backgroundTaskId?: unknown }).backgroundTaskId === "string") return (out as { backgroundTaskId: string }).backgroundTaskId;
 	if (flagged) for (const text of [result.text, out]) if (typeof text === "string") return BACKGROUND_ID.exec(text)?.[1];
 }
+// Where a background command of a subagent stands when the subagent's turn ends (Claude Code 2.1.337, probed): a synchronous subagent's command is killed at its final response, and the Bash result
+// says so (`backgroundEndsWithFinalResponse: true`, else the text "terminated when you give your final response"); an async subagent's command survives and Claude Code wakes the agent
+// itself when it ends (text "You will be notified when it completes"). A result that says neither is `unknown`.
+export function backgroundRoute(result: { result?: unknown; text?: unknown }): "ends" | "survives" | "unknown" {
+	const out = result.result;
+	if (out && typeof out === "object" && (out as { backgroundEndsWithFinalResponse?: unknown }).backgroundEndsWithFinalResponse === true) return "ends";
+	const texts = [result.text, out, out && typeof out === "object" ? (out as { stdout?: unknown }).stdout : undefined].filter(t => typeof t === "string") as string[];
+	if (texts.some(t => /terminated when you give your final response/i.test(t))) return "ends";
+	if (texts.some(t => /You will be notified when it completes/i.test(t))) return "survives";
+	return "unknown";
+}
 function noteBackground(rt: Runtime, e: Parameters<Hook<"tool.call">>[1], result: { deny?: string; isError?: boolean; result?: unknown; text?: unknown }) {
 	const agentId = e.agentId;
 	if (agentId === undefined || result.deny !== undefined || result.isError) return;
@@ -399,10 +384,10 @@ function noteBackground(rt: Runtime, e: Parameters<Hook<"tool.call">>[1], result
 	const flagged = e.run_in_background === true || e.run_in_background === "true";
 	const started = e.tool === "Bash" ? backgroundId(result, flagged) : undefined;
 	if (e.tool === "Bash" && (flagged || started !== undefined)) {
-		const commands = rt.backgrounded.get(agentId) ?? new Map<string, boolean>();
-		// Neither route the engine marks on the result (woken with the owner, ended with the final response) leaves the lead's message as the only wake.
-		const route = result.result as { backgroundWakesOwner?: unknown; backgroundEndsWithFinalResponse?: unknown } | undefined;
-		commands.set(started ?? e.tool_use_id, !route?.backgroundWakesOwner && !route?.backgroundEndsWithFinalResponse);
+		// A command that ends with the agent's final response holds nothing: that turn end is an exit.
+		if (backgroundRoute(result) === "ends") return;
+		const commands = rt.backgrounded.get(agentId) ?? new Set<string>();
+		commands.add(started ?? e.tool_use_id);
 		rt.backgrounded.set(agentId, commands);
 	} else if (e.tool === "TaskStop" || e.tool === "KillShell") {
 		const stopped = e.task_id ?? e.shell_id;
