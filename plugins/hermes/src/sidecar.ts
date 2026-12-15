@@ -475,8 +475,7 @@ export function createSidecar(init: Init) {
 		const core = root.core;
 		const lead = await core.session.start(ctxOf(root, cwd), { wait: LIMITS.fileStartWaitHermesMs, attention: attentionOf(root, cwd) }).catch(debug);
 		// A core built again meanwhile (the session ended and resumed) is not the one this bind served.
-		// A down bind gives the core's held parent back too, so the plan parent alone does not say it settled: only a bind that left nothing owed did.
-		if (lead?.parent && root.core === core && !core.delegates.cleanupPending()) root.stopBound = true;
+		if (lead?.settled && root.core === core) root.stopBound = true;
 	}
 
 	function childStop(data: Data, extra: Extra) {
