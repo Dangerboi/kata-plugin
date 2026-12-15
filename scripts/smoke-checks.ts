@@ -21,11 +21,13 @@ export const commentsOn = (i?: Issue) => eventsOf(i, "issue.commented").map(e =>
 export const labelled = (i?: Issue) => !!i?.events.some(e => /label/.test(e.type) && JSON.stringify(e.payload).includes("needs-review"));
 export const closeEvent = (i?: Issue) => eventsOf(i, "issue.closed")[0]?.payload;
 export const closeEvidence = (i?: Issue): { type?: string; command?: string }[] => closeEvent(i)?.evidence ?? [];
+/** Kata 0.27 records a teammate's action as payload.attributed_teammate (older Kata: metadata.teammate on creation, diff.teammate on edits). */
 export const closingTeammate = (i?: Issue) => {
 	let teammate = "";
 	for (const e of i?.events ?? []) {
-		if (e.type === "issue.closed") return teammate;
+		if (e.type === "issue.closed") return e.payload?.attributed_teammate || teammate;
 		if (e.type === "issue.created") teammate = e.payload?.metadata?.teammate ?? "";
+		else if (e.payload?.attributed_teammate) teammate = e.payload.attributed_teammate;
 		else if (e.payload?.diff?.teammate) teammate = e.payload.diff.teammate.to ?? "";
 	}
 	return teammate;
@@ -46,3 +48,6 @@ export function parseRefusal(text: string): { content: string; status: string; [
 	try { message = JSON.parse(text).error.message; } catch {}
 	return JSON.parse(message.slice(message.lastIndexOf('{"todos"'))).todos;
 }
+
+/** True when a shell result reports exit status `code`: dsh prints `EXIT_STATUS=2`; other hosts say `exit status 2` or `exit code: 2`. */
+export const exitedWith = (result: string | undefined, code: number) => new RegExp(`(exit[ _](status|code)|EXIT_STATUS)[:= ]*${code}\\b`, "i").test(result ?? "");
