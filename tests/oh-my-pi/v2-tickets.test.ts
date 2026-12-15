@@ -1486,6 +1486,30 @@ test("a job started before the resume and cancelled by the switch never ends its
   await eventually(async () => records.inLifecycle("Parser-cancel-resume").length, 0);
 }, 30_000);
 
+test("a job registered while a resume waits for the leaving session's audit, then cancelled once the session is live, ends its record as aborted", shortened(LIMITS, "shutdownMs", 200, async () => {
+  let recent: any[] = [], stalled = false;
+  const hold = holdKata(() => stalled);
+  const app = host({ snapshot: () => ({ running: [], recent }), before: hold.before });
+  await app.event("session_start");
+  await app.init(["Implement gizmo"]);
+  const first = app.sid!, sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+  const one = await spawnAs(app, "Parser-audit-wait", "audit-wait");
+  await app.switchSession(`${first}-audit-wait`);
+  await app.init(["Implement widget"]);
+  await app.settled();
+  stalled = true;
+  const back = app.switchSession(first, { resume: true });
+  await sleep(600);
+  const startTime = Date.now();
+  await sleep(20);
+  stalled = false; hold.release();
+  await back;
+  recent = [{ id: "Parser-audit-wait", agentId: "Parser-audit-wait", type: "task", status: "cancelled", startTime }];
+  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  await eventually(async () => records.inLifecycle("Parser-audit-wait").length, 0);
+  expect(one.record).toBeDefined();
+}), 30_000);
+
 test("a job started after the resume and cancelled ends its record as aborted", async () => {
   let recent: any[] = [];
   const app = host({ snapshot: () => ({ running: [], recent }) });

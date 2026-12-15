@@ -576,7 +576,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	let leaving: Promise<void> | undefined;
 	// Registered without `on`: its `enter` would move the latest context to the new session before the wait.
 	pi.on("session_switch", async (_event: any, ctx: any) => {
-		if (main(ctx)) { switching = false; asides.contextLost(); }
+		if (main(ctx)) { switching = false; bus.publishLive(sessionId(ctx)); asides.contextLost(); }
 		const audit = leaving;
 		if (audit) { await waitAtMost(audit, LIMITS.switchAuditMs, debug, nodePlatform); if (leaving === audit) leaving = undefined; }
 		await enter(ctx);
@@ -605,7 +605,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	// The lead's own writes to the session it leaves are done here; omp then aborts its subagents, whose changes can still write core entries until the switch has retargeted the session.
 	// The sidecar's point is fixed by `left.switched`, after that.
 	on("session_before_switch", async (event, ctx) => {
-		// omp cancels the leaving session's jobs next and emits `session_switch` after this returns; `see` publishes the session again at the next main event if the switch does not happen.
+		// omp cancels the leaving session's jobs next and emits `session_switch` after this returns; `see` publishes the session again at the next turn (`before_agent_start` clears `switching`) if the switch does not happen.
 		if (main(ctx)) { switching = true; bus.publishLive(undefined); }
 		try { await leave(event, ctx); }
 		finally { if (main(ctx)) left.leave(sessionId(ctx), ctx.sessionManager?.getBranch?.()); }
