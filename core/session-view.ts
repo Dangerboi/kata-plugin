@@ -23,6 +23,8 @@ interface SessionViewEngine {
 	probe(job: Job, cwd: string): Promise<boolean>;
 	askKata(job: Job, cwd: string): Promise<Asked>;
 	wentDown(error: unknown): void;
+	// Runs the held Kata step again at once (see `retryKata`).
+	retryHeld(ctx: HostContext): Promise<unknown>;
 	actor(job: Job, cwd: string, ref?: string): Promise<string>;
 	actorConfirmed(session: string | undefined): string | undefined;
 	candidate(cwd: string): { project?: string };
@@ -83,6 +85,7 @@ export function createSessionView(e: SessionViewEngine) {
 
 	async function sessionView(ctx: HostContext, opts: ViewOptions = {}): Promise<SessionView> {
 		await pingKata(ctx.cwd);
+		await e.retryHeld(ctx);
 		// Read once, before the awaits: the actor and the project describe the same plan.
 		const parent = state.plan.parent, down = state.scope === "down";
 		const identity: { who?: string; error?: string } = down ? { error: state.outage } : await actor(NO_JOB, ctx.cwd).then(who => ({ who, error: undefined }), error => ({ who: undefined, error: messageOf(error) }));
@@ -100,7 +103,7 @@ export function createSessionView(e: SessionViewEngine) {
 		const release = kata.release();
 		const outageKind = state.scope === "down" ? state.outageKind : undefined;
 		return { hook, problem: startupProblemOf({ kind: outageKind, detail: state.outage }, release, kata.minimum), attention: opts.attention ? attention.enabled && !attention.hookOwnsRef ? "plugin" : attentionHook : undefined, attentionSplit: opts.attention && attention.enabled && attention.hookOwnsRef, hookHarness: opts.harness, versions: { plugin: e.pluginVersion, kata: release, minimum: kata.minimum, host: opts.host, ...opts.hostBelow ? { hostBelow: opts.hostBelow } : {} },
-			workspace: path.resolve(ctx.cwd), scope: state.scope, outage: state.outage, outageKind, project: parent ? projectOf(parent) : e.candidate(ctx.cwd).project ?? await e.workspaceProject(ctx.cwd),
+			workspace: path.resolve(ctx.cwd), scope: state.scope, outage: state.outage, outageKind, ...state.hubOutage ? { hubOutage: { parent: state.plan.parent } } : {}, project: parent ? projectOf(parent) : e.candidate(ctx.cwd).project ?? await e.workspaceProject(ctx.cwd),
 			actor: identity.who, actorError: identity.error, actorLocal: identity.who !== undefined && e.actorConfirmed(currentId()) !== identity.who, teammate: e.teammate(), inbox, refs: candidateRefs(), counts: read?.counts,
 			contract: opts.context === false ? "off" : contract ? new TextEncoder().encode(contract).length : "not-fetched",
 			contractError: opts.context === false || contract ? undefined : contractError, contractSource: opts.context === false ? undefined : contractSource,

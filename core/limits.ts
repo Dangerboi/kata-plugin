@@ -24,6 +24,9 @@ export const LIMITS = {
 	shutdownMs: 10_000,
 	// OpenCode puts no limit of its own on a plugin's cleanup.
 	cleanupMs: 15_000,
+	// The held Kata step of a bind retries after a hub outage no sooner than this, doubling at each failure up to the cap.
+	hubRetryMs: 15_000,
+	hubRetryMaxMs: 300_000,
 	switchAuditStartMs: 2000,
 	// omp stops waiting for a handler after 30 s.
 	switchAuditMs: 25_000,

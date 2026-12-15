@@ -2,6 +2,7 @@ import { hookFix, hookText, type AgentHook } from "./agent-hook";
 import type { InboxCounts } from "./inbox";
 import { FIX_INSTALL, FIX_UPGRADE, isKataCode, isUnusable, MINIMUM_VERSION, outageKindOf } from "./kata-cli";
 import { messageOf } from "./platform";
+import { heldHubOutageLine } from "./wording";
 
 // Nothing here runs Kata.
 
@@ -17,6 +18,8 @@ export function fixFor(fault: KataFault, setting: string, minimum: string = MINI
 
 export type SessionView = {
 	workspace: string; scope: string; outage: string; outageKind?: Outage; project?: string;
+	// The held Kata step failed on a hub outage and is retried on a backoff; `parent` is the plan parent it holds.
+	hubOutage?: { parent?: string };
 	actor?: string; actorError?: string; actorLocal?: boolean; teammate: string;
 	inbox: { address?: string; derived?: true; none?: "unset" | "personal"; /** The switch is on but Kata names the actor from this source, not its daemon: no address was derived. */ unconfirmed?: string; delivery?: "live" | "per prompt" | "failed" | "kata"; code?: string };
 	refs: string[]; contract: "off" | "not-fetched" | number; contractError?: string; contractSource?: string; counts?: InboxCounts;
@@ -144,6 +147,7 @@ export function statusText(view: SessionView): string {
 	const where = view.scope === "down" ? `${view.workspace} (Kata unavailable${view.outage ? `: ${firstLine(view.outage)}` : ""})${down ? ` — ${down}` : ""}`
 		: view.scope === "unbound" ? `${view.workspace} (not a Kata workspace — plans go to ${view.project ?? "the default project"})`
 		: `${view.workspace}${view.project ? ` (project ${view.project})` : ""}`;
+	const held = view.hubOutage ? ` — ${heldHubOutageLine(view.hubOutage.parent)}` : "";
 	const supplied = view.hook && view.hookHarness ? hookText(view.hook, view.hookHarness) : undefined;
 	const delivery = view.inbox.delivery === "kata" && supplied ? supplied : DELIVERY[view.inbox.delivery ?? "per prompt"];
 	const inbox = view.inbox.address ? `${view.inbox.address} · ${delivery}${view.inbox.derived ? ` · this session's own address${derivedHint(view.inbox.address, view.teammate)}` : teammateHint(view.inbox.address, view.teammate)}` : `none — ${view.inbox.unconfirmed !== undefined ? `no session address: ${view.inbox.unconfirmed ? `Kata names the actor from ${view.inbox.unconfirmed}, not its daemon` : "Kata did not say where the actor comes from"}` : noInbox(view.inbox.none)}`;
@@ -163,7 +167,7 @@ export function statusText(view: SessionView): string {
 	const s = view.settings;
 	const viaOf = (key: string) => { const source = s.sources?.[key]; return source ? ` (${source === "option" ? "option" : source.slice(4)})` : ""; };
 	const rows: [string, string][] = [
-		["workspace", where],
+		["workspace", where + held],
 		["actor", view.actor === undefined ? `unknown${view.actorError ? ` (${firstLine(view.actorError)})` : ""}`
 			: view.actorLocal ? `${view.actor} (not confirmed by Kata yet)` : view.actor],
 		["teammate", view.teammate || "none"],

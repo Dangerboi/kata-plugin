@@ -6,6 +6,8 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 ### Fixed
 
+- A hub outage no longer re-runs the held plan parent's Kata step on every call: the retry backs off from 15 seconds to 5 minutes (a todo view or `/kata status` retries at once), and the status shows the held plan while the hub is unreachable.
+
 #### Delegates
 
 - A subagent that ran untracked and exited with its report not yet posted (the lead had no plan parent at that moment) is now saved with the lead, so a resumed session posts the report instead of losing it.

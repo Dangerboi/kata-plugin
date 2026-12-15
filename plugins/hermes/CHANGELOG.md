@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- A hub outage no longer re-runs the held plan parent's Kata step on every call: the retry backs off from 15 seconds to 5 minutes (a todo view or `/kata status` retries at once), and the status shows the held plan while the hub is unreachable.
+
 #### Delegates
 
 - A subagent that names no plan item and stops after the sidecar restarted now has its final report posted on the plan parent by its own stop, when the lead's session binds within the stop's wait; if that bind fails, the report waits for the lead's next event, and if it runs out of the wait, it goes on in the sidecar and posts the report when it ends. A later stop skips the bind once an earlier one settled (the lead's Kata step finished); after one that failed or ran past the wait, it binds again.
