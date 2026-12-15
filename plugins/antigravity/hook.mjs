@@ -13724,10 +13724,12 @@ async function preInvocation({ core, root, ctx, files, state, child }, event) {
   sent.mark();
   return message ? { injectSteps: [{ systemMessage: { systemMessage: message } }] } : {};
 }
-async function onStop({ core, root, ctx, state, child }, event) {
+async function onStop({ core, root, ctx, state, files, rootId, child }, event) {
   if (child) {
-    if (event.fullyIdle !== false)
+    if (event.fullyIdle !== false) {
+      await root.session.start(files.contextOf({ cwd: cwdOf(event), id: rootId }), { wait: LIMITS.fileStartWaitAntigravityMs }).catch(files.debug);
       await root.delegates.apply({ type: "exited", id: child, outcome: "ended" });
+    }
     return {};
   }
   const ended = event.fullyIdle !== false && !event.continuationActive && String(event.terminationReason ?? "").toUpperCase() !== "USER_CANCELED";
