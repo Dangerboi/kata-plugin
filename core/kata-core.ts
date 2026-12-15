@@ -766,6 +766,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			else if (found && state.hubOutage) state.hubOutage = found;
 		} catch (error) {
 			debug(error);
+			if (state.pending !== pending) state.hubOutage = undefined;
 			if (isUnusable(error)) {
 				wentDown(error);
 				if (state.pending === pending) {

@@ -167,6 +167,16 @@ test("a polite acquire takes the lock past a stale marker, and deletes one that 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("a marker that cannot be read is neither fresh nor deleted while its process is alive", async () => {
+  const dir = folder(), store = fileStore(dir);
+  try {
+    const unreadable = path.join(dir, `${path.basename(store.lockOf("s"))}.waiter-${process.pid}-dir`);
+    mkdirSync(unreadable);
+    await (await store.acquire("s", 1_000, { polite: true })).release();
+    expect(existsSync(unreadable)).toBe(true);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("a polite acquire does not honour the marker of a live process that stamps the future, and deletes one that reads empty", async () => {
   const dir = folder(), store = fileStore(dir);
   try {

@@ -63,8 +63,7 @@ const WAITER_FRESH_MS = 250;
 const markerPrefix = (lock: string) => `${path.basename(lock)}.waiter-`;
 
 // Whether a waiter polled within `WAITER_FRESH_MS`. The time is read from the marker's content, not its mtime (a file system may round that to seconds). A marker is only ever replaced whole
-// (see `announce`), so a read never sees it empty or half-written. A marker of a dead process, or one of a live process older than any hook runs, is deleted; one that cannot be read or removed
-// counts as gone. A stamp in the future (the clock stepped back) is not fresh.
+// (see `announce`), so a read never sees it empty or half-written. A marker of a dead process, or one of a live process older than any hook runs, is deleted; one that cannot be read is skipped (neither fresh nor deleted). A stamp in the future (the clock stepped back) is not fresh.
 // Writes the marker whole: a temporary file the marker scan does not match, renamed over the marker, so the marker path never holds a partial stamp.
 async function announce(lock: string, marker: string): Promise<void> {
 	const temporary = path.join(path.dirname(lock), `.${path.basename(lock)}.w-${unique()}.tmp`);
@@ -80,8 +79,9 @@ async function waiterFresh(lock: string): Promise<boolean> {
 	for (const name of names) {
 		const file = path.join(path.dirname(lock), name);
 		const pid = Number(name.slice(markerPrefix(lock).length).split("-")[0]);
-		const stamp = Number(await readFile(file, "utf8").catch(() => ""));
-		const age = Date.now() - stamp;
+		const text = await readFile(file, "utf8").catch(() => undefined);
+		if (text === undefined) continue;
+		const age = Date.now() - Number(text);
 		if (!processAlive(pid) || age > LIMITS.fileLockMaxAgeMs) { await rm(file, { force: true }).catch(() => undefined); continue; }
 		if (age >= 0 && age <= WAITER_FRESH_MS) fresh = true;
 	}
