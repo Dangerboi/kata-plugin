@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { existsSync, realpathSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { hostSettings } from "../core/settings";
 import { LIMITS } from "../core/limits";
 import type { KataCore } from "../core/core-api";
@@ -122,8 +122,8 @@ const DRAIN_MS = 30_000;
 // One attempt of the drain holds the session lock for at most this long (its bind wait, then the work it queued), well under a lead event's `LOCK_WAIT_MS`, and the lock is free for `DRAIN_PAUSE_MS` before the next.
 const DRAIN_HOLD_MS = 10_000;
 const DRAIN_PAUSE_MS = 500;
-// The drain takes a free session lock only after it has seen it free this long: a lead event polls every 25 ms, so one that waits has taken it by then.
-const DRAIN_YIELD_MS = 75;
+// A drain attempt waits this long at most for the session lock, which it takes politely: never while a lead event is polling for it.
+const DRAIN_LOCK_WAIT_MS = 1_000;
 
 // A child waits this long for the lead's PostToolUse to bind it.
 const SPAWN_TTL = 3_000;
@@ -147,7 +147,7 @@ function decided(state: State, event: HookEvent, child?: string): State {
 
 // Who answers the event: the work or the budget's timer; the first to set it wins. `now` is the event's clock; `spawnPending` is told each time a child's wait finds the lead's spawn still unbound.
 // `startWait`: how long the event waits for the session's bind (null: no bind); `drain`: set by a child's Stop that left a report waiting, which the hook then hands to a detached drain.
-type Claim = { who?: "work" | "late"; now: () => number; spawnPending?: () => void; startWait?: (root: KataCore) => number | null; lockWaitMs?: number; locked?: true; drain?: { rootId: string; cwd: string } };
+type Claim = { who?: "work" | "late"; now: () => number; spawnPending?: () => void; startWait?: (root: KataCore) => number | null; lockWaitMs?: number; polite?: true; locked?: true; drain?: { rootId: string; cwd: string } };
 // `spawnDrain`: starts the detached drain (a process of this hook's own); tests replace it.
 export type HandleOptions = { budgetMs?: number; now?: () => number; spawnPending?: () => void; spawnDrain?: (rootId: string, cwd: string) => void };
 
@@ -212,7 +212,7 @@ async function withCore<T>(event: HookEvent, deadline: number, claim: Claim, fn:
 			released = true;
 			root.session.halt();
 		}
-	});
+	}, { polite: !!claim.polite });
 }
 
 async function preToolUse({ core, root, ctx, state, child }: Run, event: HookEvent): Promise<HookResult> {
@@ -345,7 +345,7 @@ const dispatch = (event: HookEvent, deadline: number, claim: Claim): Promise<Hoo
 // waiting `LOCK_WAIT_MS` always gets its turn; a bind that ran its whole wait is tried again in the next attempt, one that failed sooner is left for the lead's next event.
 // Drains of one session run one after the other (a later one waits on the lock `drain-<root>`): two of them waiting on the session lock would hand it to each other with no pause, and a lead event polling for it could lose every round.
 // A drain's one deadline starts when it is called; it covers its wait for that lock and its attempts (no wait of the drain outlasts it), and the detached process's exit is set from the same start. Each attempt, the first of a drain included, follows a pause with the session lock free.
-// The drain never competes with an event for the session lock: each pause it looks for the lock free, sees it still free `DRAIN_YIELD_MS` later (an event polling for it has taken it by then) and tries once, with no wait.
+// The drain never competes with an event for the session lock: each attempt takes it politely (`polite` acquire), which clears a dead owner's lock and steps aside while a lead event is polling for it, for at most `DRAIN_LOCK_WAIT_MS`.
 export async function drain(rootId: string, cwd: string, { now = Date.now }: { now?: () => number } = {}): Promise<void> {
 	const deadline = now() + DRAIN_MS;
 	const turn = await store().acquire(`drain-${rootId}`, Math.max(0, deadline - now())).catch(() => undefined);
@@ -358,17 +358,11 @@ async function drainAttempts(rootId: string, cwd: string, now: () => number, dea
 		// The previous holder of the session lock (the drain before this one, or this drain's last attempt) let it go just before: a lead event polling for it gets the pause to take it.
 		await new Promise(resolve => setTimeout(resolve, DRAIN_PAUSE_MS));
 		if (deadline - now() < 4_000) return;
-		const lock = store().lockOf(rootId);
-		// A lock its dead owner left (a hook that answered late and exited, or was killed) is cleared here: nothing else would, and every look would find it held.
-		await store().reapLock(rootId).catch(() => undefined);
-		if (existsSync(lock)) continue;
-		await new Promise(resolve => setTimeout(resolve, DRAIN_YIELD_MS));
-		if (existsSync(lock)) continue;
 		const began = now(), until = Math.min(deadline, began + DRAIN_HOLD_MS);
 		const bind: { wait: number | null } = { wait: null };
-		const claim: Claim = { now, lockWaitMs: 0, startWait: root => bind.wait = root.delegates.cleanupPending() ? Math.max(0, until - claim.now() - 2_000) : null };
+		const claim: Claim = { now, lockWaitMs: Math.max(0, Math.min(DRAIN_LOCK_WAIT_MS, deadline - began)), polite: true, startWait: root => bind.wait = root.delegates.cleanupPending() ? Math.max(0, until - claim.now() - 2_000) : null };
 		await withCore({ hookEventName: "Drain", conversationId: rootId, rootConversationId: rootId, cwd }, until, claim, async () => undefined).catch(() => undefined);
-		// A lock taken meanwhile: another try in a pause.
+		// The lock was not taken within its wait: another try in a pause.
 		if (!claim.locked) continue;
 		// Another attempt only for a bind that ran out its wait, with time for one.
 		if (bind.wait === null || now() - began < bind.wait) return;

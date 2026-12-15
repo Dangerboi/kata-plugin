@@ -910,7 +910,7 @@ test("a lock its owner died holding does not keep a drain from posting the repor
   expect(existsSync(lockOf(lead))).toBe(false);
 }, 60_000);
 
-test("a waiter polling more often than the drain's yield takes the lock a third party lets go just before the drain looks", async () => {
+test("a waiting lead event takes the lock a third party lets go just before the drain looks", async () => {
   const files = fileStore(data);
   // The drain's first look comes about DRAIN_PAUSE_MS after it starts; the release lands a little before it, at a different offset each round.
   for (const lead_ms of [5, 15, 25, 35, 45, 55]) {
@@ -922,13 +922,7 @@ test("a waiter polling more often than the drain's yield takes the lock a third 
       third = await files.acquire(lead.id, 1_000);
       const started = Date.now();
       run = withKata(hold.path, () => drain(lead.id, cwd));
-      // A waiter polling every 60 ms: under the drain's yield, over what a drain's single try leaves it once the drain holds the lock.
-      const waiting = (async () => {
-        for (const stop = Date.now() + 2_500; Date.now() < stop;) {
-          try { return await files.acquire(lead.id, 0); } catch { await new Promise(resolve => setTimeout(resolve, 60)); }
-        }
-        return undefined;
-      })();
+      const waiting = files.acquire(lead.id, 2_500);
       await new Promise(resolve => setTimeout(resolve, Math.max(0, started + 500 - lead_ms - Date.now())));
       await third.release();
       waiter = await waiting;
@@ -941,6 +935,24 @@ test("a waiter polling more often than the drain's yield takes the lock a third 
     }
   }
 }, 120_000);
+
+test("a drain does not take the session lock while a waiter's marker stays fresh, and posts once the marker stops", async () => {
+  const { lead, parent } = await stoppedDown();
+  const marker = path.join(data, `${lead.id}.json.lock.waiter-${process.pid}-slow`);
+  // A waiter polling slower than a 75 ms yield but inside the 250 ms freshness; the lock itself is free.
+  const beat = () => writeFileSync(marker, String(Date.now()));
+  beat();
+  const timer = setInterval(beat, 150);
+  let run: Promise<void> | undefined;
+  try {
+    run = drain(lead.id, cwd);
+    await new Promise(resolve => setTimeout(resolve, 2_200));
+    expect(existsSync(lockOf(lead))).toBe(false);
+    expect((await commentsOf(parent)).join("\n")).not.toContain("alpha printed");
+  } finally { clearInterval(timer); rmSync(marker, { force: true }); }
+  await run;
+  expect(occurrences((await commentsOf(parent)).join("\n"), "alpha printed")).toBe(1);
+}, 60_000);
 
 test("a drain attempt whose bind outruns its wait starts no Kata call once it let go of the session lock, and one already running finishes alone", async () => {
   const { lead } = await stoppedDown();

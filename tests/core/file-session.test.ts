@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createOwed, fileStore, LockTimeout, SESSION_KEEP_DAYS } from "../../core/file-session";
+import { LIMITS } from "../../core/limits";
 import { assertIsolated } from "../support/isolation";
 
 assertIsolated();
@@ -132,5 +133,70 @@ test("pruneSessions removes what the keep days outdated and spares the current s
     writeFileSync(path.join(dir, "fresh.json"), "{}");
     expect((await store.pruneSessions("a")).sort()).toEqual(["b.json", "b.json.lock"]);
     expect(readdirSync(dir).sort()).toEqual(["a.json", "a.json.corrupt-1", "a.json.lock", "fresh.json"]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+const waiterMarkers = (dir: string) => readdirSync(dir).filter(name => name.includes(".lock.waiter-"));
+const plant = (store: ReturnType<typeof fileStore>, dir: string, pid: number, stamp: number, tag = "planted") => {
+  const file = path.join(dir, `${path.basename(store.lockOf("s"))}.waiter-${pid}-${tag}`);
+  writeFileSync(file, String(stamp));
+  return file;
+};
+
+test("a polite acquire waits out a fresh waiter marker of a live process", async () => {
+  const dir = folder(), store = fileStore(dir);
+  try {
+    plant(store, dir, process.pid, Date.now());
+    const began = Date.now();
+    // Only the marker is in the way: the lock itself is free. The wait ends inside the marker's 250 ms.
+    await expect(store.acquire("s", 150, { polite: true })).rejects.toBeInstanceOf(LockTimeout);
+    expect(Date.now() - began).toBeGreaterThanOrEqual(140);
+    expect(existsSync(store.lockOf("s"))).toBe(false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a polite acquire takes the lock past a stale marker, and deletes one that is over-age or whose process is dead", async () => {
+  const dir = folder(), store = fileStore(dir);
+  try {
+    const aged = plant(store, dir, process.pid, Date.now() - LIMITS.fileLockMaxAgeMs - 1_000), dead = plant(store, dir, 2147483646, Date.now());
+    const stale = plant(store, dir, process.pid, Date.now() - 5_000, "stale");
+    await (await store.acquire("s", 1_000, { polite: true })).release();
+    expect(existsSync(aged)).toBe(false);
+    expect(existsSync(stale)).toBe(true);
+    expect(existsSync(dead)).toBe(false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a waiter that found the lock held leaves no marker behind, after it acquires or after it times out, and an uncontended acquire writes none", async () => {
+  const dir = folder(), store = fileStore(dir);
+  try {
+    const first = await store.acquire("s", 1_000);
+    expect(waiterMarkers(dir)).toEqual([]);
+    const waiting = store.acquire("s", 5_000);
+    await new Promise(resolve => setTimeout(resolve, 150));
+    expect(waiterMarkers(dir)).toHaveLength(1);
+    await first.release();
+    await (await waiting).release();
+    expect(waiterMarkers(dir)).toEqual([]);
+    holdLock(store, "s", `${process.pid}:${Date.now()}:live`);
+    await expect(store.acquire("s", 150)).rejects.toBeInstanceOf(LockTimeout);
+    expect(waiterMarkers(dir)).toEqual([]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a polite acquire waits for a polling waiter and the waiter wins the lock", async () => {
+  const dir = folder(), store = fileStore(dir);
+  try {
+    const first = await store.acquire("s", 1_000);
+    const waiting = store.acquire("s", 5_000), polite = store.acquire("s", 5_000, { polite: true });
+    await new Promise(resolve => setTimeout(resolve, 150));
+    await first.release();
+    const winner = await waiting;
+    let took = false;
+    polite.then(lock => { took = true; return lock.release(); }, () => undefined);
+    await new Promise(resolve => setTimeout(resolve, 200));
+    expect(took).toBe(false);
+    await winner.release();
+    await polite;
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
