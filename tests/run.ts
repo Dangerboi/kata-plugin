@@ -103,14 +103,19 @@ async function stopDaemons(dir: string): Promise<number> {
   return stores.size;
 }
 
-// Each as "<pid> <command line>".
+// The test file whose run a process started under inherits KATA_TEST_FILE from, so a leftover can be named.
+const FILE_VAR = "KATA_TEST_FILE";
+
+// Each as "<pid> <command line>", followed by " (left by <test file>)" when the process's environment names its file.
 function leftoverProcesses(): string[] {
   if (existsSync("/proc/self/environ")) {
     const mark = `KATA_TEST_ROOT=${root}`;
     return readdirSync("/proc").filter(pid => /^\d+$/.test(pid) && Number(pid) !== process.pid).flatMap(pid => {
       try {
-        if (!readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(mark)) return [];
-        return [`${pid} ${readFileSync(`/proc/${pid}/cmdline`, "utf8").replaceAll("\0", " ").trim()}`];
+        const vars = readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
+        if (!vars.includes(mark)) return [];
+        const file = vars.find(entry => entry.startsWith(`${FILE_VAR}=`))?.slice(FILE_VAR.length + 1);
+        return [`${pid} ${readFileSync(`/proc/${pid}/cmdline`, "utf8").replaceAll("\0", " ").trim()}${file ? ` (left by ${file})` : ""}`];
       } catch { return []; }
     });
   }
@@ -150,7 +155,8 @@ for (const [signal, status] of [["SIGINT", 130], ["SIGTERM", 143]] as const) {
 
 async function runOne(command: string[]): Promise<number> {
   if (signalled) return signalled;
-  const child = Bun.spawn(command, { env, stdout: "inherit", stderr: "inherit" });
+  const files = command.filter(arg => arg.endsWith(".test.ts"));
+  const child = Bun.spawn(command, { env: files.length === 1 ? { ...env, [FILE_VAR]: files[0] } : env, stdout: "inherit", stderr: "inherit" });
   children.add(child);
   const code = await child.exited;
   children.delete(child);
@@ -192,7 +198,7 @@ async function runPool(files: string[], bunTest: string[]): Promise<number> {
     assertIsolated(workerEnv);
     for (let file = queue.shift(); file && !signalled; file = queue.shift()) {
       const t0 = Date.now();
-      const child = Bun.spawn([...bunTest, file], { env: workerEnv, stdout: "pipe", stderr: "pipe" });
+      const child = Bun.spawn([...bunTest, file], { env: { ...workerEnv, [FILE_VAR]: file }, stdout: "pipe", stderr: "pipe" });
       children.add(child);
       const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
       children.delete(child);
