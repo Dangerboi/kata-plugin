@@ -350,6 +350,23 @@ test("a session that is still live after its switch (a resume of the session its
   } finally { left.reset(); }
 }, 60_000);
 
+test("a switch cancelled in session_before_switch leaves nothing leaving: the next turn of the session ends it, and core entries stop copying the branch", () => {
+  left.reset();
+  try {
+    left.attach(() => "A", () => undefined);
+    let reads = 0;
+    const branch = () => { reads++; return []; };
+    left.leave("A", []);
+    left.stayed("A");
+    left.wrote("A", branch);
+    expect(reads).toBe(0);
+    // A switch that goes through after it is still fixed.
+    left.leave("A", []);
+    left.wrote("A", branch);
+    expect(reads).toBe(1);
+  } finally { left.reset(); }
+}, 60_000);
+
 test("a data folder whose path says 'newer plugin' is not taken for a file a newer plugin wrote", async () => {
   const log = path.join(data, "debug.log");
   process.env.KATA_OMP_DEBUG = log;

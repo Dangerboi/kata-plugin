@@ -55,7 +55,9 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	};
 	// The context of the latest event: the lifecycle bus carries none. A sub identity that reaches a main-session handler (omp's advisor) never replaces the main one.
 	let seen: any;
-	const see = (ctx: any) => { if (main(ctx) || !seen || !main(seen)) seen = ctx; if (main(ctx)) left.attach(leadSession, debug); };
+	// Set from `session_before_switch` until the switch lands (`session_switch`) or is known not to have (the main session's next turn): omp emits the former before it aborts the leaving session, whose own events must not publish it again.
+	let switching = false;
+	const see = (ctx: any) => { if (main(ctx) || !seen || !main(seen)) seen = ctx; if (main(ctx)) { if (!switching) bus.publishLive(sessionId(ctx)); left.attach(leadSession, debug); } };
 	const leadSession = () => seen && main(seen) ? sessionId(seen) : undefined;
 	bus.joinBus(debug);
 	bus.observePuts(left.put);
@@ -111,28 +113,39 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	};
 
 	// Delegates whose end the lifecycle events missed: the async-job snapshot says they finished. Read in memory before every session or tool event.
-	// Which job ends a record depends on whose it is. The live lead's own records (the session omp has live, as the lead's main instance sees it; a same-thread subagent instance sees none and applies the stricter rule below): a job no longer running ends the record by its status,
-	// cancelled included, and without an end time. Another lead session's records: only a job with a numeric end time that is not `cancelled`, as omp cancels the old session's jobs at `/new` (a wake job settles, with an end time, at the cancel)
-	// while the turn goes on; its lifecycle exit or the session's resume settles it. Either way the job must be of the record's current run (`endsCurrentRun`: registered at or after its last lifecycle exit; ended at or after its latest start when it has an end time).
+	// `bus.ends` holds the rule for every path below (see there); the live session is the one the lead's main instance published, so a same-thread subagent instance decides as the lead does.
 	async function syncJobs(ctx: any) {
 		const snapshot = ctx?.getAsyncJobSnapshot?.();
 		if (!snapshot) return;
-		const live = leadSession(), running: any[] = snapshot.running ?? [], records = bus.records.allInLifecycle().filter(record => main(ctx) || describe(record).leadSessionId === leadOf(ctx)?.id);
+		const live = bus.liveLead(), running: any[] = snapshot.running ?? [], records = bus.records.allInLifecycle().filter(record => main(ctx) || describe(record).leadSessionId === leadOf(ctx)?.id);
 		for (const [call, { jobs }] of taskCalls) {
 			if (jobs && !running.some(job => jobs.has(job.id) || jobs.has(job.agentId))) over(call);
 		}
+		// Record ids a several-records branch already ended in this pass: omp gives a second job of one agent a suffixed id, so the job id alone does not tell a row's records were handled.
+		const handled = new Set<string>();
 		for (const job of snapshot.recent ?? []) {
 			const outcome = job.type === "task" ? OUTCOME[job.status] : undefined;
 			if (!outcome) continue;
 			// A record of another lead session (the lead moved on with the delegate still running) is exited through its own record.
 			// Only when exactly one record between its lifecycle start and exit has the id: with several, the job cannot say whose it is.
-			const named = records.filter(record => record.id === job.id || record.id === job.agentId);
-			if (named.length > 1) { debug(`async job end for ${job.id} dropped: ${named.length} records between lifecycle start and exit`); continue; }
+			const matching = records.filter(record => record.id === job.id || record.id === job.agentId), named = matching.filter(record => !handled.has(record.id));
+			if (matching.length && !named.length) continue;
+			if (named.length > 1) {
+				// With several, one job cannot say whose it is; as many distinct ended jobs of the id as records leave none of them running, whichever job was whose.
+				const mine = (snapshot.recent ?? []).filter((j: any) => j.type === "task" && OUTCOME[j.status] && (j.id === job.id || j.agentId === job.agentId || j.id === job.agentId || j.agentId === job.id));
+				const ended = mine.filter((j: any) => named.every(record => bus.ends(j, record, live)));
+				if (ended.length < named.length || running.some(r => r.id === job.id || named.some(record => r.agentId === record.id))) { debug(`async job end for ${job.id} held: ${ended.length} ended jobs for ${named.length} records between lifecycle start and exit`); continue; }
+				for (const record of named) handled.add(record.id);
+				const outcomes = ended.map((j: any) => OUTCOME[j.status]!), shared = outcomes.every((o: DelegateOutcome) => o === outcomes[0]) ? outcomes[0]! : "ended";
+				for (const record of named) {
+					bus.exited(record.id, describe(record).sessionId);
+					void core.delegates.apply({ type: "exited", id: record.id, outcome: shared, record });
+				}
+				continue;
+			}
 			const [record] = named;
 			if (record) {
-				const { sessionId, leadSessionId } = describe(record);
-				if (leadSessionId !== live && !bus.hasEnded(job)) continue;
-				if (!bus.endsCurrentRun(job, bus.records.startedAt(record.id, sessionId), bus.records.exitedAt(record.id, sessionId))) continue;
+				if (!bus.ends(job, record, live)) continue;
 				if (running.some(r => r.id === job.id || r.agentId === record.id)) continue;
 				bus.exited(record.id, describe(record).sessionId);
 				void core.delegates.apply({ type: "exited", id: record.id, outcome, record });
@@ -140,9 +153,10 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			}
 			// No record between its lifecycle start and exit (none seen in this process, e.g. records restored on resume): the live lead's own unfinished record with the id, as before.
 			const own = [...bus.records.of(leadOf(ctx)?.id).values()].find(r => !describe(r).ended && (r.id === job.id || r.id === job.agentId));
-			if (!own || (leadOf(ctx)?.id !== live && !bus.hasEnded(job)) || !bus.endsCurrentRun(job) || running.some(r => r.id === job.id || r.agentId === own.id)) continue;
+			if (!own || !bus.ends(job, own, live) || running.some(r => r.id === job.id || r.agentId === own.id)) continue;
 			void core.delegates.apply({ type: "exited", id: own.id, outcome });
 		}
+		if (main(ctx)) bus.pruneLive();
 	}
 	// Every handler runs `enter` first, so `seen`, `leadSession()` and the lead's records are right when it reads them.
 	const enter = async (ctx: any) => { see(ctx); await syncJobs(ctx); };
@@ -303,6 +317,16 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		return { id: leadSessionId, delegates: bus.leadDelegates(leadSessionId) };
 	};
 
+	// Exits of one id that came without a session file are placed on no record until every record still between its start and exit has one (see `settleUnplacedExits`).
+	function settleUnplaced(id: string, delegates: bus.DelegateEvents): Promise<void> | undefined {
+		const settled = bus.settleUnplacedExits(id);
+		if (!settled) return undefined;
+		return Promise.all(settled.records.map(record => {
+			bus.exited(id, describe(record).sessionId);
+			return delegates.apply({ type: "exited", id, outcome: settled.outcome, record });
+		})).then(() => undefined);
+	}
+
 	// The handler settles once the lifecycle event's own work has: a start when the delegate's assignment has been written, an exit once the live session's drain ended. An exit of another lead session's delegate is recorded on its own record at once; the handler does not wait for it, and its settle happens once that session is live. omp's bus does not wait for the handler.
 	pi.events?.on("task:subagent:lifecycle", (event: any): Promise<void> | undefined => {
 		const ctx = seen;
@@ -326,14 +350,20 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			});
 		} else if (OUTCOME[event.status]) {
 			noteArchive(lead, event.id, event.sessionFile);
-			// Without a session file the record is the one in the lifecycle set with the id; with several the event cannot say whose it is, so none is exited.
+			// Without a session file the record is the one in the lifecycle set with the id; with several the event cannot say whose it is, so none is exited yet: the exit is counted, and once as many exits came as records are left, all of them have exited.
 			const named = event.sessionFile ? [] : bus.records.inLifecycle(event.id);
-			if (named.length > 1) { debug(`lifecycle exit for ${event.id} without a session file dropped: ${named.length} records between lifecycle start and exit`); return undefined; }
+			if (named.length > 1) {
+				debug(`lifecycle exit for ${event.id} without a session file held: ${named.length} records between lifecycle start and exit`);
+				bus.noteUnplacedExit(event.id, OUTCOME[event.status]!);
+				return settleUnplaced(event.id, lead.delegates);
+			}
 			const [only] = named;
-			bus.exited(event.id, event.sessionFile ? sessionKey(event.sessionFile, ctx.cwd) : only ? describe(only).sessionId : `${lead.id}:${event.id}`);
+			bus.exited(event.id, event.sessionFile ? sessionKey(event.sessionFile, ctx.cwd) : only ? describe(only).sessionId : `${lead.id}:${event.id}`, { keepHeld: true });
 			// The record the lifecycle event names, found by its session file: after the lead's /new it is not in the live session's store.
 			const held = event.sessionFile ? bus.records.at(sessionKey(event.sessionFile, ctx.cwd)) : only;
-			return lead.delegates.apply({ type: "exited", id: event.id, outcome: OUTCOME[event.status]!, ...(held && describe(held).id === event.id ? { record: held } : {}) });
+			const exit = lead.delegates.apply({ type: "exited", id: event.id, outcome: OUTCOME[event.status]!, ...(held && describe(held).id === event.id ? { record: held } : {}) });
+			// This exit may have left only records whose exits were already counted.
+			return Promise.all([exit, settleUnplaced(event.id, lead.delegates)]).then(() => undefined);
 		}
 		return undefined;
 	});
@@ -515,7 +545,9 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	// omp discards the result of a revive and nothing needs the work.
 	pi.on("before_agent_start", async (event: any, ctx: any) => {
 		if (event.reason === "revive") return;
+		if (main(ctx)) switching = false;
 		await enter(ctx);
+		if (main(ctx)) left.stayed(sessionId(ctx));
 		const prepare = async () => {
 			const { sections } = await core.session.beforePrompt(ctx, { after: !main(ctx) ? nextUseOf(ctx) : undefined });
 			const backend = await kataBackend();
@@ -544,7 +576,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	let leaving: Promise<void> | undefined;
 	// Registered without `on`: its `enter` would move the latest context to the new session before the wait.
 	pi.on("session_switch", async (_event: any, ctx: any) => {
-		if (main(ctx)) asides.contextLost();
+		if (main(ctx)) { switching = false; bus.publishLive(sessionId(ctx)); asides.contextLost(); }
 		const audit = leaving;
 		if (audit) { await waitAtMost(audit, LIMITS.switchAuditMs, debug, nodePlatform); if (leaving === audit) leaving = undefined; }
 		await enter(ctx);
@@ -573,6 +605,8 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	// The lead's own writes to the session it leaves are done here; omp then aborts its subagents, whose changes can still write core entries until the switch has retargeted the session.
 	// The sidecar's point is fixed by `left.switched`, after that.
 	on("session_before_switch", async (event, ctx) => {
+		// omp cancels the leaving session's jobs next and emits `session_switch` after this returns; `see` publishes the session again at the next turn (`before_agent_start` clears `switching`) if the switch does not happen.
+		if (main(ctx)) { switching = true; bus.publishLive(undefined); }
 		try { await leave(event, ctx); }
 		finally { if (main(ctx)) left.leave(sessionId(ctx), ctx.sessionManager?.getBranch?.()); }
 	});
@@ -588,6 +622,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	// The transcript pair is left for the next session_start to overwrite: clearing after a slow cleanup could delete the pair of an instance omp already started in this process.
 	// A main session's shutdown runs the job sync beside the core's shutdown, which omp gives only a short budget: it is registered without `on`, which would run the sync first.
 	pi.on("session_shutdown", async (_event: any, ctx: any) => {
+		// A quit during a `/new` still under way keeps `switching` set, so the session stays unpublished and the stricter rule holds; a cancelled switch then a quit with no turn leaves a delegate whose exit was missed unfinished.
 		see(ctx);
 		if (main(ctx)) asides.contextLost();
 		if (!main(ctx)) {
