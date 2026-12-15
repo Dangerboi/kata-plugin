@@ -31,7 +31,8 @@ const bases = new Map<string, string | null>();
 // The id of the latest core entry written for each session: omp aborts a leaving session's subagents after `session_before_switch`, and what they settle still writes
 // core entries into its file until the lead is on the other session, so the point is only known then.
 const lastCore = new Map<string, string | null>();
-let leaving: string | undefined;
+// The sessions the lead is leaving, from `session_before_switch` until `switched`; one slot would let a second switch drop the first's.
+const leaving = new Set<string>();
 // The sessions whose file exists (written, or merged at a resume): the next core entry of the session removes it.
 const held = new Set<string>();
 let live: () => string | undefined = () => undefined;
@@ -39,9 +40,13 @@ let debug: (error: unknown) => void = () => undefined;
 
 const isRecord = (value: unknown): value is SavedDelegate => !!value && typeof value === "object" && typeof (value as { id?: unknown }).id === "string";
 
-// A file a newer plugin wrote is not this one's to overwrite or delete (the same rule as the other file hosts'): reading it fails.
+// A file a newer plugin wrote is not this one's to overwrite or delete (the same rule as the other file hosts'): reading it throws that plugin's version error.
+// Any other failure to read it is not an answer: it is thrown to the caller, which logs it.
 const newer = (files: ReturnType<typeof store>, session: string): boolean => {
-	try { files.loadSync(session, { aside: false }); return false; } catch { return true; }
+	try { files.loadSync(session, { aside: false }); return false; } catch (error) {
+		if (error instanceof Error && /newer plugin/.test(error.message)) return true;
+		throw error;
+	}
 };
 const remove = (session: string) => {
 	const files = store();
@@ -71,11 +76,11 @@ export const left = {
 	leave(session: string | undefined, branch: readonly unknown[] | undefined) {
 		if (!session) return;
 		lastCore.set(session, baseOf(branch));
-		leaving = session;
+		leaving.add(session);
 	},
-	/** A core entry was appended to `session`, whose branch is now `branch`. */
-	wrote(session: string | undefined, branch: readonly unknown[] | undefined) {
-		if (session) lastCore.set(session, baseOf(branch));
+	/** A core entry was appended to `session`; `branch` reads its branch (copied, so only asked for a session being left). */
+	wrote(session: string | undefined, branch: () => readonly unknown[] | undefined) {
+		if (session && leaving.has(session)) lastCore.set(session, baseOf(branch()));
 	},
 	/** A record changed (main thread only). It is kept when its lead session is one the lead has left. */
 	put(record: StoredDelegate) {
@@ -84,9 +89,11 @@ export const left = {
 	},
 	/** The lead is now another session: the one it left cannot get another core entry, so its point is fixed, and what changed while the switch was running is written. */
 	switched() {
-		const session = leaving;
-		leaving = undefined;
-		if (session && live() !== session && lastCore.has(session)) bases.set(session, lastCore.get(session)!);
+		for (const session of [...leaving]) {
+			if (live() === session) continue;
+			leaving.delete(session);
+			if (lastCore.has(session)) bases.set(session, lastCore.get(session)!);
+		}
 		for (const other of bases.keys()) if (live() !== other && bus.records.of(other).size) write(other);
 	},
 	/** A resumed session's records from its file, when the file was written against the session as it is now; otherwise the file is deleted. */
@@ -110,6 +117,6 @@ export const left = {
 		void store().pruneSessions(current ?? "").catch(error => debug(error));
 	},
 	/** A process that starts with nothing noted. */
-	reset() { bases.clear(); lastCore.clear(); held.clear(); leaving = undefined; live = () => undefined; debug = () => undefined; },
+	reset() { bases.clear(); lastCore.clear(); held.clear(); leaving.clear(); live = () => undefined; debug = () => undefined; },
 };
 bus.onReset(left.reset);

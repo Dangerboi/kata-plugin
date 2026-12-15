@@ -87,7 +87,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			if (isCoreEntry(NAMESPACE, type) && live && session !== live) { debug(`skipped ${type} for ${session}: live session is ${live}`); return; }
 			pi.appendEntry(type, data);
 			// A core entry of the session: its sidecar's point moves on, and what the sidecar held is in the session's own state now.
-			if (isCoreEntry(NAMESPACE, type)) { left.wrote(session, seen?.sessionManager?.getBranch?.()); left.saved(session); }
+			if (isCoreEntry(NAMESPACE, type)) { left.wrote(session, () => seen?.sessionManager?.getBranch?.()); left.saved(session); }
 		},
 		leftBehind: left.recall,
 		getSessionName: () => pi.getSessionName?.(),

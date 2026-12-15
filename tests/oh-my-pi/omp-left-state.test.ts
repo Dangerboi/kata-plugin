@@ -7,6 +7,8 @@ import { eventually } from "../support/kata-fixture";
 import { v2Fixture } from "./v2-fixture";
 import { records as busRecords, resetBus } from "../../plugins/oh-my-pi/src/worker-bus";
 import { entrySession } from "../../core/saved-state";
+import { left } from "../../plugins/oh-my-pi/src/left-state";
+import type { StoredDelegate } from "../../core/delegate-record";
 
 // The delegates of a lead session omp has left keep running; what they do is kept in a file of its own until that session is resumed.
 const { binary, env, scratch, cwd, labelsOf, issue, host } = v2Fixture();
@@ -114,8 +116,10 @@ test("a folder that cannot be written is logged, and the delegate's record still
   process.env.PLUGIN_DATA = path.join(data, "blocked");
   writeFileSync(path.join(data, "blocked"), "");
   const { app, sessionFile, first } = await leftBehind("unwritable");
+  // Only what is logged after the delegate's event counts: the switch itself may have logged the same failure.
+  const before = existsSync(log) ? readFileSync(log, "utf8").length : 0;
   await app.emit("task:subagent:lifecycle", { id: "Parser", status: "completed", sessionFile });
-  await until(() => existsSync(log) && /ENOTDIR|EEXIST|not a directory/i.test(readFileSync(log, "utf8")), true);
+  await until(() => existsSync(log) && /ENOTDIR|EEXIST|not a directory/i.test(readFileSync(log, "utf8").slice(before)), true);
   expect(existsSync(path.join(data, "blocked", "left", `${first}.json`))).toBe(false);
   expect([...busRecords.of(first).values()].map((r: any) => r.exited)).toEqual(["completed"]);
 }, 60_000);
@@ -265,6 +269,49 @@ test("an id the file says ended while the lead was away is not restored from the
   writeFileSync(fileOf(first), JSON.stringify({ version: 1, sessionId: first, base, records: [], done: ["Parser"] }));
   await resumeAnew(app, first);
   expect([...busRecords.of(first).keys()]).toEqual([]);
+}, 60_000);
+
+test("a file that cannot be read for a reason other than its version is neither taken for a newer plugin's nor silently skipped", async () => {
+  const log = path.join(data, "debug.log");
+  process.env.KATA_OMP_DEBUG = log;
+  const { app, sessionFile, first } = await leftBehind("unreadable");
+  await app.emit("task:subagent:lifecycle", { id: "Parser", status: "completed", sessionFile });
+  await until(() => existsSync(fileOf(first)), true);
+  // A directory where the file was: reading it fails with EISDIR, which says nothing about its version.
+  rmSync(fileOf(first));
+  mkdirSync(fileOf(first));
+  const before = existsSync(log) ? readFileSync(log, "utf8").length : 0;
+  await child(app, sessionFile).event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  await until(() => existsSync(log) && /EISDIR/i.test(readFileSync(log, "utf8").slice(before)), true);
+  expect(readFileSync(log, "utf8").slice(before)).not.toMatch(/newer plugin/);
+}, 60_000);
+
+test("a record that ends with nothing to resume while the lead is away is in the file as done, and the resumed session does not get it back from its snapshot", async () => {
+  // The session's snapshot holds the delegate as running; while the lead is away it ends with nothing to resume (no issue to go on with), so its saved form is empty.
+  const { app, first } = await leftBehind("nothing-left");
+  const record = busRecords.of(first).get("Parser") as unknown as Record<string, unknown>;
+  Object.assign(record, { state: "settled", exited: "completed", ref: undefined, planRef: undefined, binding: undefined });
+  busRecords.put(record);
+  expect(read(first)).toMatchObject({ records: [], done: ["Parser"] });
+  await app.event("session_shutdown");
+  const resumed = await resumeAnew(app, first);
+  expect([...busRecords.of(first).keys()]).toEqual([]);
+  await resumed.call({ op: "append", items: ["Another step"] });
+  await until(() => existsSync(fileOf(first)), false);
+}, 60_000);
+
+test("two sessions left before either switch has finished each keep their point", async () => {
+  left.reset();
+  left.attach(() => "C", () => undefined);
+  left.leave("A", undefined);
+  left.leave("B", undefined);
+  left.switched();
+  // Only the lead session is read from a record here.
+  left.put({ id: "x", leadSessionId: "A" } as unknown as StoredDelegate);
+  left.put({ id: "y", leadSessionId: "B" } as unknown as StoredDelegate);
+  expect(existsSync(fileOf("A"))).toBe(true);
+  expect(existsSync(fileOf("B"))).toBe(true);
+  left.reset();
 }, 60_000);
 
 test("the file goes with the session's first save even when the snapshot lacks an id the file held", async () => {
