@@ -5,6 +5,7 @@ import path from "node:path";
 import { eventually, fakeAgentsview, realKata, unique } from "../support/kata-fixture";
 import { OMP_KEYS } from "../support/host-keys";
 import { ompHost } from "./omp-host";
+import { withDelegateWorker } from "./omp-worker-stop";
 
 // An omp delegate's issue carries the id its session has in AgentsView: the id in its session file's header, once that is readable.
 const store = realKata({ prefix: "omp-delegate-archive", author: "v2-builder", project: "omparchive", adopt: true });
@@ -106,13 +107,12 @@ test("a delegate on a worker thread has its archive id written by the lead's cor
   await app.event("session_start");
   const parent = await app.init(["Implement the worker widget", "Lead step"]);
   await app.emit("task:subagent:lifecycle", { id, agent: "task", status: "started", sessionFile, description: "Implement the worker widget" });
-  const worker = new Worker(new URL("./omp-worker-delegate.ts", import.meta.url), { workerData: { binary, env, cwd, sessionFile, id, parentId: app.ctx.agent.id } } as any);
-  try {
-    await new Promise<unknown>((resolve, reject) => { worker.addEventListener("message", resolve, { once: true }); worker.addEventListener("error", reject, { once: true }); });
+  await withDelegateWorker({ binary, env, cwd, sessionFile, id, parentId: app.ctx.agent.id }, async worker => {
+    await worker.message;
     const task = async () => (await show(parent)).children.find((c: any) => c.title === "Implement the worker widget");
     await eventually(async () => (await task())?.metadata?.[OMP_KEYS.archive], "omp:delegate-header-worker");
     expect((await task()).metadata[OMP_KEYS.session]).toBe(app.sid);
-  } finally { await worker.terminate(); }
+  });
 }, 20_000);
 
 test("an archive id for a delegate left running by the lead's /new is written on that delegate's issue", async () => {

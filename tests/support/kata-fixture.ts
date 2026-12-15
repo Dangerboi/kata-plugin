@@ -24,19 +24,56 @@ export function memoryDelegateStore(): DelegateStore & { drop(id: string): void 
 
 // One Kata call may take this long; the runner's per-test timeout is longer.
 export const EXEC_TIMEOUT = 5000;
-export function isolatedKata(binary: string, env: NodeJS.ProcessEnv, cwd: string) {
-  return (args: string[], workspace = cwd, timeout = EXEC_TIMEOUT, extraEnv: NodeJS.ProcessEnv = {}, input?: string) => {
+type KataResult = { stdout: string; stderr: string; code: any; killed: boolean };
+/**
+ * Runs `kata` calls against one store. `end()` finishes the store: it stops the store's daemon once no call made through
+ * the returned `run` is running (a host's fire-and-forget call included, which would start a daemon again if it ran after
+ * the stop), and every call made through `run` after it is refused without starting a process, because a `kata` run
+ * against a home with no daemon starts one nothing stops. It covers only calls through `run`: a host adopted into the
+ * process that spawns `kata` from PATH itself is not tracked. `launch` replaces the process start, for tests of this wrapper.
+ */
+export type KataLaunch = (args: string[], options: { env: NodeJS.ProcessEnv; cwd: string; timeout: number; input?: string }) => Promise<KataResult>;
+export function isolatedKata(binary: string, env: NodeJS.ProcessEnv, cwd: string, launch: KataLaunch = launchKata(binary)) {
+  const running = new Set<Promise<KataResult>>();
+  let closed = false, started = 0;
+  const exec = (args: string[], workspace: string, timeout: number, extraEnv: NodeJS.ProcessEnv, input?: string) => {
     assertIsolated(env);
-    return new Promise<{ stdout: string; stderr: string; code: any; killed: boolean }>(resolve => {
-      const child = execFile(binary, args, { env: { ...env, ...extraEnv }, cwd: workspace, timeout }, (error: any, stdout, stderr) => {
-        if (!error) return resolve({ stdout, stderr, code: 0, killed: false });
-        resolve({ stdout: error.stdout || stdout || "", stderr: error.stderr || stderr || error.message, code: error.code || 1, killed: !!error.killed });
-      });
-      // Kata reads a body from stdin: close it, or the call waits for the timeout.
-      child.stdin?.on("error", () => {});
-      child.stdin?.end(input);
-    });
+    started++;
+    const call = launch(args, { env: { ...env, ...extraEnv }, cwd: workspace, timeout, input });
+    running.add(call);
+    void call.finally(() => running.delete(call));
+    return call;
   };
+  const run = (args: string[], workspace = cwd, timeout = EXEC_TIMEOUT, extraEnv: NodeJS.ProcessEnv = {}, input?: string): Promise<KataResult> =>
+    closed ? Promise.resolve({ stdout: "", stderr: `the test file ended; this store runs no more Kata calls (refused: kata ${args.join(" ")})`, code: 1, killed: false }) : exec(args, workspace, timeout, extraEnv, input);
+  /**
+   * Waits for the running calls, stops the daemon, and repeats while a call began during the stop; then refuses new calls.
+   * `stop: false` only drains: for a store whose daemon another owner stops (a worker thread sharing its lead's home).
+   */
+  const end = async ({ stop = true }: { stop?: boolean } = {}) => {
+    for (let again = true; again;) {
+      while (running.size) await Promise.all(running);
+      if (!stop) break;
+      const before = started;
+      await exec(["daemon", "stop"], cwd, EXEC_TIMEOUT, {});
+      // A call that began and ended during the stop is gone from `running`, and may have started a daemon again.
+      again = started > before + 1;
+    }
+    closed = true;
+  };
+  return Object.assign(run, { end });
+}
+
+function launchKata(binary: string): KataLaunch {
+  return (args, { env, cwd, timeout, input }) => new Promise<KataResult>(resolve => {
+    const child = execFile(binary, args, { env, cwd, timeout }, (error: any, stdout, stderr) => {
+      if (!error) return resolve({ stdout, stderr, code: 0, killed: false });
+      resolve({ stdout: error.stdout || stdout || "", stderr: error.stderr || stderr || error.message, code: error.code || 1, killed: !!error.killed });
+    });
+    // Kata reads a body from stdin: close it, or the call waits for the timeout.
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(input);
+  });
 }
 
 /** Whether this Kata's `notify --help` names `flag`; `--if-from` and `--no-replace` arrived after 0.24.0, as did the MCP `kata_notify` tool. */
@@ -190,7 +227,9 @@ export function realKata(options: RealKataOptions) {
       restore = () => {};
     };
   });
-  afterAll(async () => { stopMcpServers(); await store.run(["daemon", "stop"]); restore(); resetAll(); });
+  // A call through `store.run` that a host still runs when the file ends (its background work) starts a daemon again when
+  // it lands after the stop; `end` stops the daemon only once no such call is running. Adopted hosts that spawn kata from PATH are not tracked.
+  afterAll(async () => { stopMcpServers(); await store.run.end(); restore(); resetAll(); });
   return store;
 }
 
