@@ -49,14 +49,14 @@ export function isolatedKata(binary: string, env: NodeJS.ProcessEnv, cwd: string
   /** Waits for the running calls, stops the daemon, and repeats while a call began during the stop; then refuses new calls. */
   const end = async () => {
     for (let again = true; again;) {
-      while (running.size) await Promise.all([...running]);
+      while (running.size) await Promise.all(running);
       const before = started;
       await exec(["daemon", "stop"], cwd, EXEC_TIMEOUT, {});
       // A call that began and ended during the stop is gone from `running`, and may have started a daemon again.
       again = started > before + 1;
     }
     closed = true;
-    while (running.size) await Promise.all([...running]);
+    while (running.size) await Promise.all(running);
   };
   return Object.assign(run, { end });
 }
