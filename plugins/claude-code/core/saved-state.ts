@@ -87,7 +87,7 @@ export function savedSnapshot(entries: readonly unknown[] | undefined, namespace
 // which a fork's is its source, not the session that wrote it.
 export const isCoreEntry = (namespace: string, type: string): boolean => type === snapshotEntry(namespace) || isFinishedEntry(namespace, type);
 export const entrySession = (data: unknown): string | undefined => isRecord(data) && typeof data.sessionId === "string" ? data.sessionId : undefined;
-// What a host kept for a session while another was live (see `CoreHost.leftBehind`): records that replace the saved ones by id, and the ids that ended there and are saved no more.
+// What a host kept for a session while another was live (see `CoreHost.leftBehind`): records that replace the saved ones by id, and `done`, the ids of the records that changed there and have nothing left to save (a settled record with nothing to resume): they are dropped from the saved ones.
 export type LeftBehind = { records: readonly SavedDelegate[]; done: readonly string[] };
 export function withLeftBehind(saved: SavedDelegate[], left: LeftBehind | undefined): SavedDelegate[] {
 	if (!left) return saved;
