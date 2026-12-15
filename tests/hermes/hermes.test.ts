@@ -865,3 +865,24 @@ test("a failed untracked child with no summary on a restarted sidecar still gets
 	await after.drain();
 	expect((await show(parent.short_id)).comments.map((c: any) => c.body).join("\n")).toContain("Failed:");
 });
+
+test("a restarted sidecar whose lead bind failed posts the waiting report at the lead's next prompt, once Kata answers again", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Solo step"]));
+	const [parent] = await sessionParents("hermes", l.id);
+	let session = "";
+	await l.delegate({ action: "list", goal: "Count the files." }, async () => { session = (await l.child(0)).session; });
+	await s.drain();
+	const flaky = loggingKata();
+	const after = sidecar({ options: { executable: flaky.path } }, s.dataDir);
+	flaky.refuse("show *", internalFailure("show failed"));
+	await after.send("subagent_stop", fixture("delegate-joined", "subagent_stop", 0, { parent_session_id: l.id, child_session_id: session, child_status: "completed", child_summary: "alpha printed" }));
+	await after.drain();
+	expect((await show(parent.short_id)).comments.map((c: any) => c.body).join("\n")).not.toContain("alpha printed");
+	flaky.refuse(undefined);
+	await after.send("pre_llm_call", fixture("todo", "pre_llm_call", 0, { session_id: l.id, task_id: l.id }));
+	await after.drain();
+	expect((await show(parent.short_id)).comments.map((c: any) => c.body).join("\n")).toContain("alpha printed");
+	expect(await sessionParents("hermes", l.id)).toHaveLength(1);
+}, 40_000);

@@ -16,7 +16,7 @@ import type { TodoNotice } from "./wording";
 export type ClaimNote = { ref: string; workspace?: string; proven: boolean; failed?: true; hadPlan: boolean; outcome?: "kept" | "refused"; reason?: string };
 
 export type SessionState = {
-	// Whether the last bind ended; `planRead`: whether that bind read the plan from Kata (false while it runs and when it ended with Kata unreachable).
+	// Whether the last bind got as far as its replay drain (a drain that fails clears it again); `planRead`: whether that bind read the plan from Kata and its drain ended (false while it runs and when it ended with Kata unreachable).
 	bound: boolean;
 	planRead: boolean;
 	boundAgent?: string;

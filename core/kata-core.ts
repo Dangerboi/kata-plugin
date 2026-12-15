@@ -343,8 +343,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			},
 			async recordParent(job) {
 				// A local plan replays into its own parent first; a parent made now would orphan its tasks.
-				// A lead whose bind has not completed has no plan to find a parent in: the report waits for the next bind, which retries it.
-				if (!state.bound || state.plan.local || !currentCtx || !main(currentCtx)) return undefined;
+				if (state.plan.local || !currentCtx || !main(currentCtx)) return undefined;
+				// A lead whose bind has not completed has no plan to find a parent in: a parent already known is used, none is made, and the report waits for the next bind.
+				if (!state.bound) return state.plan.parent ? { parent: state.plan.parent, workspace: state.plan.workspace } : undefined;
 				if (!state.plan.parent) await ensureParent(job, { delegated: true, claimed: true }, currentCtx);
 				return state.plan.parent && !state.plan.local ? { parent: state.plan.parent, workspace: state.plan.workspace } : undefined;
 			},
@@ -837,8 +838,10 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			}
 		}
 		// Bound before the drain: the report an untracked delegate left waiting settles in it, and its plan parent is read from this plan; a drain that fails leaves the bind failed.
-		state.bound = true; state.planRead = true;
-		if (replay) await drain(job).catch(error => { state.bound = false; state.planRead = false; throw error; });
+		// The plan counts as read only after the drain: a local plan's replay empties it and re-creates its items one by one.
+		state.bound = true;
+		if (replay) await drain(job).catch(error => { state.bound = false; throw error; });
+		state.planRead = true;
 		refresh(ctx);
 		// Only a bind that starts a session looks at parked PRs (a resume, a fork or a new session); /tree and a branch switch do not.
 		if (isNew && main(ctx) && options.parkedSweep && id) {
@@ -2566,7 +2569,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				let fresh: boolean | undefined;
 				const read = prompt.plan !== false && !options.mirror ? reloadPlan(ctx, "delegated")?.then(ok => { fresh = ok; }) : undefined;
 				await bounded(Promise.all([
-					main(ctx) && currentId !== sid(ctx) ? serial(job => enter(job, ctx)) : undefined,
+					main(ctx) ? serial(job => currentId !== sid(ctx) || !state.bound ? enter(job, ctx) : Promise.resolve()) : undefined,
 					turnReads?.done,
 					read,
 				]), main(ctx) ? LIMITS.boundMs : LIMITS.delegatePromptMs);

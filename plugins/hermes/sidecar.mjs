@@ -10343,8 +10343,10 @@ function buildCore(host, given, newSession, signals, ledger, leadCore) {
         return { ref: created.ref };
       },
       async recordParent(job) {
-        if (!state.bound || state.plan.local || !currentCtx || !main(currentCtx))
+        if (state.plan.local || !currentCtx || !main(currentCtx))
           return;
+        if (!state.bound)
+          return state.plan.parent ? { parent: state.plan.parent, workspace: state.plan.workspace } : undefined;
         if (!state.plan.parent)
           await ensureParent(job, { delegated: true, claimed: true }, currentCtx);
         return state.plan.parent && !state.plan.local ? { parent: state.plan.parent, workspace: state.plan.workspace } : undefined;
@@ -10936,13 +10938,12 @@ ${task.content}` : task.ref || task.content;
       }
     }
     state.bound = true;
-    state.planRead = true;
     if (replay)
       await drain(job).catch((error) => {
         state.bound = false;
-        state.planRead = false;
         throw error;
       });
+    state.planRead = true;
     refresh(ctx);
     if (isNew && main(ctx) && options.parkedSweep && id) {
       const sweep = sweepParked(parkedDeps, id).catch(debug).finally(() => {
@@ -12973,7 +12974,7 @@ ${planText}` : planText;
           fresh = ok;
         }) : undefined;
         await bounded(Promise.all([
-          main(ctx) && currentId !== sessionIdOf(ctx) ? serial((job) => enter(job, ctx)) : undefined,
+          main(ctx) ? serial((job) => currentId !== sessionIdOf(ctx) || !state.bound ? enter(job, ctx) : Promise.resolve()) : undefined,
           turnReads?.done,
           read
         ]), main(ctx) ? LIMITS.boundMs : LIMITS.delegatePromptMs);
