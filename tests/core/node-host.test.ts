@@ -28,8 +28,14 @@ for (const runtime of ["node", "bun"] as const) test(`an events follower does no
   const started = appears(dir, marker);
   // The follower is not this process's child, so no event tells of its end; it holds a connection to this server, which closes when the follower dies.
   const server = net.createServer();
-  const connected = Promise.withResolvers<net.Socket>();
-  server.once("connection", socket => connected.resolve(socket));
+  // Both listeners are attached when the follower connects: the host may exit and take the follower along before this test resumes from `started`, and a close missed that way is never reported again.
+  const connected = Promise.withResolvers<void>();
+  const closed = Promise.withResolvers<void>();
+  server.once("connection", socket => {
+    socket.on("error", () => {});
+    socket.once("close", () => closed.resolve());
+    connected.resolve();
+  });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   const port = (server.address() as net.AddressInfo).port;
   let host: ReturnType<typeof spawn> | undefined;
@@ -47,10 +53,9 @@ for (const runtime of ["node", "bun"] as const) test(`an events follower does no
     exited = new Promise<number | null>((resolve, reject) => { host!.once("error", reject); host!.once("exit", resolve); });
     // The host exits only after the follower has started (the marker), then must not wait for it, and takes it along.
     await started.found;
-    const follower = await connected.promise;
-    const closed = new Promise<void>(resolve => follower.once("close", () => resolve()));
+    await connected.promise;
     expect(await exited).toBe(0);
-    await closed;
+    await closed.promise;
   } finally {
     started.stop();
     server.close();
