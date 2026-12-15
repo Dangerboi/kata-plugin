@@ -92,10 +92,17 @@ test("a replace held past the bound leaves the result without the plan and the n
   // The stall rule: the wait that ran out spares the next result its own.
   // Kata's own close runs first, so the window times only the call that must not wait again.
   await app.close("Plan two");
-  const nextCall = app.call({ op: "done", task: "Plan two" });
-  expect(await finishes(nextCall, LIMITS.todoApplyMs / 2)).toBe(true);
-  const next = await nextCall;
+  // The clock starts after `apply` returns (beforeCommit runs there): `apply` does its own Kata I/O under a bound the stall does not shorten, so only what follows it shows the rule.
+  // Without the stall rule the span is about the whole bound; with it, in-process work only.
+  let committedAt = 0;
+  app.beforeCommit = () => { committedAt = performance.now(); };
+  const next = await app.call({ op: "done", task: "Plan two" });
+  const waited = performance.now() - committedAt;
+  expect(committedAt).toBeGreaterThan(0);
+  expect(next.isError).toBeFalsy();
+  expect(waited).toBeLessThan(LIMITS.todoApplyMs / 2);
   expect(textOf(next)).not.toContain(PLAN);
+  app.beforeCommit = undefined;
   release(); await app.settled();
   expect((await prompt(app)).message.content).toContain("Current plan");
   await app.event("session_shutdown");
