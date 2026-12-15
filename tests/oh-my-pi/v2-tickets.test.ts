@@ -1000,6 +1000,55 @@ test("the lookup of a running record prefers the one the event's session file ho
   expect(records.running(id)).toEqual([record]);
 });
 
+test("a report between a revival's start and its wake reaches the live session's own record", async () => {
+  const app = host(); await app.event("session_start");
+  const ref = await app.init(["Implement gadget"]);
+  await app.event("tool_call", { toolName: "task", toolCallId: "wake-gap", input: { tasks: [{ name: "Scout", agent: "scout", task: "Survey the repository layout and report the top-level directories." }] } });
+  const lifecycle = { id: "Scout", agent: "scout", sessionFile: `${scratch}/wake-gap.jsonl`, parentToolCallId: "wake-gap", index: 0 };
+  const report = (text: string) => ({ id: "Scout", event: { type: "message_end", message: { role: "assistant", content: [{ type: "text", text }] } } });
+  await app.emit("task:subagent:lifecycle", { ...lifecycle, status: "started" });
+  await app.emit("task:subagent:event", report("Top level: core, docs, plugins."));
+  await app.emit("task:subagent:lifecycle", { ...lifecycle, status: "completed" });
+  void app.emit("task:subagent:lifecycle", { ...lifecycle, status: "started" });
+  await app.emit("task:subagent:event", report("Also scripts and tests."));
+  await app.emit("task:subagent:lifecycle", { ...lifecycle, status: "completed" });
+  await eventually(async () => (await show(ref)).comments?.filter((c: any) => c.body.includes("Also scripts and tests.")).length ?? 0, 1);
+}, 30_000);
+
+test("a start for a finished record of an earlier session is the live lead's to start", async () => {
+  const { app, record, sessionFile, first, id } = await leftBehind("moved-finished-start", "Parser-moved-finished-start");
+  const key = sessionKey(sessionFile, cwd);
+  await app.emit("task:subagent:lifecycle", { id, status: "completed", sessionFile });
+  await app.switchSession(first, { resume: true });
+  await app.call({ op: "append", items: ["Another step"] });
+  await eventually(async () => describeRecord(record).settled, true);
+  await app.switchSession(`${first}-again`);
+  await app.emit("task:subagent:lifecycle", { id, status: "started", sessionFile, index: 0 });
+  expect(describeRecord(records.at(key)!).leadSessionId).not.toBe(first);
+}, 30_000);
+
+test("an async job end applies to another session's record only when exactly one unfinished record has the job's id", async () => {
+  let recent: any[] = [];
+  const app = host({ snapshot: () => ({ running: [], recent }) });
+  await app.event("session_start");
+  const a = await issue("Ticket A");
+  await app.call({ op: "init", items: [`v2test#${a}: write the widget parser`] });
+  const spawn = async (name: string) => {
+    const sessionFile = `${scratch}/${name}.jsonl`;
+    await app.event("tool_call", { toolName: "task", toolCallId: name, input: { name: "Parser", task: `Work v2test#${a} and report back.` } });
+    await app.emit("task:subagent:lifecycle", { id: "Parser-twin-job", status: "started", sessionFile, parentToolCallId: name, index: 0 });
+    return records.at(sessionKey(sessionFile, cwd))!;
+  };
+  const one = await spawn("twin-job-a");
+  await app.switchSession(`${app.sid}-twin-job`);
+  const two = await spawn("twin-job-b");
+  recent = [{ id: "Parser-twin-job", agentId: "Parser-twin-job", type: "task", status: "completed" }];
+  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  await new Promise(resolve => setTimeout(resolve, 500));
+  expect(describeRecord(one).ended).toBe(false);
+  expect(describeRecord(two).ended).toBe(false);
+}, 30_000);
+
 const closeChild = (ticket: string) => childRef(`v2test#${ticket}`, "Add the ignore file").then(ref => closeRef(ref, "child done"));
 
 test("a plan-parent ticket whose item was done is marked completed when its last plain child closes in a fork", async () => {

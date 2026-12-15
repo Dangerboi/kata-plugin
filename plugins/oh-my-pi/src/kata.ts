@@ -122,11 +122,12 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			const outcome = job.type === "task" ? OUTCOME[job.status] : undefined;
 			if (!outcome) continue;
 			// A record of another lead session (the lead moved on with the delegate still running) is exited through its own record.
-			for (const record of records) {
-				if (record.id !== job.id && record.id !== job.agentId) continue;
-				if (describe(record).ended || running.some(r => r.id === job.id || r.agentId === record.id)) continue;
-				void core.delegates.apply({ type: "exited", id: record.id, outcome, record });
-			}
+			// Only when exactly one unfinished record has the id: with several, the job cannot say whose it is.
+			const named = records.filter(record => record.id === job.id || record.id === job.agentId);
+			if (named.length > 1) { debug(`async job end for ${job.id} dropped: ${named.length} unfinished records`); continue; }
+			const [record] = named;
+			if (!record || describe(record).ended || running.some(r => r.id === job.id || r.agentId === record.id)) continue;
+			void core.delegates.apply({ type: "exited", id: record.id, outcome, record });
 		}
 	}
 	// Every handler runs `enter` first, so `seen`, `leadSession()` and the lead's records are right when it reads them.
@@ -298,9 +299,9 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			forLead(lead.id);
 			const index = event.index ?? 0;
 			const sessionId = event.sessionFile ? sessionKey(event.sessionFile, ctx.cwd) : `${lead.id}:${event.id}`;
-			// A start for a session file another lead session's record holds goes on that record, not a new one of this session's.
+			// A start for a session file another lead session's record holds goes on that record while it is unfinished, not a new one of this session's; a finished one has nothing to resume, and the live lead starts it.
 			const held = event.sessionFile ? bus.records.at(sessionId) : undefined;
-			const owner = held && describe(held).id === event.id && describe(held).leadSessionId !== lead.id ? held : undefined;
+			const owner = held && describe(held).id === event.id && describe(held).leadSessionId !== lead.id && !describe(held).settled ? held : undefined;
 			bus.releaseOthers(lead.id);
 			return lead.delegates.start({
 				id: event.id, sessionId, archiveId: archiveOf(sessionId), leadSessionId: owner ? describe(owner).leadSessionId : lead.id, ...(owner ? { record: owner } : {}),
@@ -419,17 +420,18 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 
 	// The id AgentsView lists a delegate's session under: its header's id, known once the session file has one.
 	const archiveOf = (file?: string) => { const id = childSession(file)?.id; return id ? archiveId(NAMESPACE, id) : undefined; };
-	// The record a subagent event is for, whichever lead session is live: the one its session file names when omp gives one, else the one record with the id that has not exited. None or several: no record.
-	function runningRecord(id: string, file?: unknown, quiet = false) {
+	// The record a subagent event is for, whichever lead session is live: the one its session file names when omp gives one, else the one record with the id that is not settled. Several: no record. None: the live lead's own record with the id, which a revived delegate keeps `exited` on until the lead's queue wakes it.
+	function runningRecord(id: string, file?: unknown) {
 		const found = bus.records.running(id, typeof file === "string" && file ? sessionKey(file, seen?.cwd) : undefined);
-		if (found.length > 1 || (found.length === 0 && !quiet)) debug(`subagent event for ${id} dropped: ${found.length} running records`);
+		if (found.length === 0) return seen ? bus.records.of(leadOf(seen)?.id).get(id) : undefined;
+		if (found.length > 1) debug(`subagent event for ${id} dropped: ${found.length} running records`);
 		return found.length === 1 ? found[0] : undefined;
 	}
 	// A delegate whose session header was unreadable at its start tells its lead's core the id once it is; it is looked at until the id is known or can never be (no session file), so the work stays small.
 	// Keyed by the lead's session too: a later session in this process may reuse a delegate id.
 	const archiveSettled = new Set<string>();
 	function noteArchive(lead: { id: string; delegates?: bus.DelegateEvents }, id: string, file?: string) {
-		const record = runningRecord(id, file, true);
+		const record = runningRecord(id, file);
 		if (!record || !lead.delegates) return;
 		const { sessionId, leadSessionId } = describe(record);
 		const settled = `${leadSessionId}:${id}`;
