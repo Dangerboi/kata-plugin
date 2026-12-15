@@ -99,7 +99,7 @@ export interface FileStore {
 	readonly dir: string;
 	fileOf(id: string): string;
 	lockOf(id: string): string;
-	// Clears the session's lock when its owner is dead or it is older than any hook runs; a lock still held is left alone.
+	// Clears the session's lock when its owner is dead or it is older than any hook runs (even with a live owner); a younger lock with a live owner is left alone.
 	reapLock(id: string): Promise<void>;
 	acquire(id: string, waitMs: number): Promise<Lock>;
 	// Runs `run` holding the lock, and gives it up after. A lock that cannot be removed must not fail an answer the work already gave: the next holder reaps it.
