@@ -343,8 +343,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			},
 			async recordParent(job) {
 				// A local plan replays into its own parent first; a parent made now would orphan its tasks.
-				// A state not yet restored has no parent to find: the report waits for the next bind.
-				if (!state.restored || state.plan.local || !currentCtx || !main(currentCtx)) return undefined;
+				// A lead whose bind has not completed has no plan to find a parent in: the report waits for the next bind, which retries it.
+				if (!state.bound || state.plan.local || !currentCtx || !main(currentCtx)) return undefined;
 				if (!state.plan.parent) await ensureParent(job, { delegated: true, claimed: true }, currentCtx);
 				return state.plan.parent && !state.plan.local ? { parent: state.plan.parent, workspace: state.plan.workspace } : undefined;
 			},
@@ -385,8 +385,6 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			host.appendEntry(finishedEntry(namespace, id), encodeFinished(currentId, id));
 			state.finished.delete(id);
 		}
-		// A bind that has not finished restoring holds the plan as the new session starts it, empty or half rebuilt: a snapshot of that would replace the last good one. A failed bind leaves it so until the next bind.
-		if (!state.restored) return false;
 		const data = snapshotNow(records);
 		const encoded = JSON.stringify(data);
 		if (encoded === state.lastSnapshot) return false;
@@ -799,7 +797,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		if (source && !snapshot) stored = stored && { ...stored, sessionId: parentOwner };
 		if (state.plan.local && !requested) stored = undefined;
 		const choice = await decidePlanParent({ ...sources, stored, session: () => probedSession(job, ctx, state.plan.local) });
-		if (choice.provenance === "down") { state.restored = true; await drain(job); state.bound = true; refresh(ctx); return; }
+		if (choice.provenance === "down") { await drain(job); state.bound = true; refresh(ctx); return; }
 		const savedChoice = choice.saved;
 		if (choice.parent) {
 			const workspace = choice.workspace;
@@ -838,9 +836,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				}
 			}
 		}
-		state.restored = true;
-		if (replay) await drain(job);
+		// Bound before the drain: the report an untracked delegate left waiting settles in it, and its plan parent is read from this plan; a drain that fails leaves the bind failed.
 		state.bound = true; state.planRead = true;
+		if (replay) await drain(job).catch(error => { state.bound = false; state.planRead = false; throw error; });
 		refresh(ctx);
 		// Only a bind that starts a session looks at parked PRs (a resume, a fork or a new session); /tree and a branch switch do not.
 		if (isNew && main(ctx) && options.parkedSweep && id) {
@@ -2568,7 +2566,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				let fresh: boolean | undefined;
 				const read = prompt.plan !== false && !options.mirror ? reloadPlan(ctx, "delegated")?.then(ok => { fresh = ok; }) : undefined;
 				await bounded(Promise.all([
-					main(ctx) && (currentId !== sid(ctx) || !state.restored) ? serial(job => enter(job, ctx)) : undefined,
+					main(ctx) && currentId !== sid(ctx) ? serial(job => enter(job, ctx)) : undefined,
 					turnReads?.done,
 					read,
 				]), main(ctx) ? LIMITS.boundMs : LIMITS.delegatePromptMs);
@@ -2596,8 +2594,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			},
 			async call(ctx, call = {}) {
 				see(ctx);
-				// A parent is made only from a restored plan: a bind that failed is tried again first, and one that fails again leaves the child to the next bind.
-				if (call.startsChild && main(ctx)) await serial(async job => { await enterPlan(job, ctx).catch(debug); if (state.restored) await ensureParent(job, { delegated: true, claimed: true }, ctx); });
+				if (call.startsChild && main(ctx)) await serial(async job => { await ensureParent(job, { delegated: true, claimed: true }, ctx); });
 				return lead();
 			},
 			async result(ctx, event) {

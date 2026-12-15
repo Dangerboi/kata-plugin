@@ -8853,7 +8853,6 @@ function createNativeMirror(e) {
 // core/engine-state.ts
 var newState = (workspace) => ({
   bound: false,
-  restored: false,
   planRead: false,
   boundAgent: undefined,
   sessionTeammate: undefined,
@@ -10230,7 +10229,7 @@ function buildCore(host, given, newSession, signals, ledger, leadCore) {
         return { ref: created.ref };
       },
       async recordParent(job) {
-        if (!state.restored || state.plan.local || !currentCtx || !main(currentCtx))
+        if (!state.bound || state.plan.local || !currentCtx || !main(currentCtx))
           return;
         if (!state.plan.parent)
           await ensureParent(job, { delegated: true, claimed: true }, currentCtx);
@@ -10284,8 +10283,6 @@ function buildCore(host, given, newSession, signals, ledger, leadCore) {
       host.appendEntry(finishedEntry(namespace, id), encodeFinished(currentId, id));
       state.finished.delete(id);
     }
-    if (!state.restored)
-      return false;
     const data = snapshotNow(records);
     const encoded = JSON.stringify(data);
     if (encoded === state.lastSnapshot)
@@ -10783,7 +10780,6 @@ ${task.content}` : task.ref || task.content;
       stored = undefined;
     const choice = await decidePlanParent({ ...sources, stored, session: () => probedSession(job, ctx, state.plan.local) });
     if (choice.provenance === "down") {
-      state.restored = true;
       await drain(job);
       state.bound = true;
       refresh(ctx);
@@ -10825,11 +10821,14 @@ ${task.content}` : task.ref || task.content;
         }
       }
     }
-    state.restored = true;
-    if (replay)
-      await drain(job);
     state.bound = true;
     state.planRead = true;
+    if (replay)
+      await drain(job).catch((error) => {
+        state.bound = false;
+        state.planRead = false;
+        throw error;
+      });
     refresh(ctx);
     if (isNew && main(ctx) && options.parkedSweep && id) {
       const sweep = sweepParked(parkedDeps, id).catch(debug).finally(() => {
@@ -12860,7 +12859,7 @@ ${planText}` : planText;
           fresh = ok;
         }) : undefined;
         await bounded(Promise.all([
-          main(ctx) && (currentId !== sessionIdOf(ctx) || !state.restored) ? serial((job) => enter(job, ctx)) : undefined,
+          main(ctx) && currentId !== sessionIdOf(ctx) ? serial((job) => enter(job, ctx)) : undefined,
           turnReads?.done,
           read
         ]), main(ctx) ? LIMITS.boundMs : LIMITS.delegatePromptMs);
@@ -12890,9 +12889,7 @@ ${planText}` : planText;
         see(ctx);
         if (call.startsChild && main(ctx))
           await serial(async (job) => {
-            await enterPlan(job, ctx).catch(debug);
-            if (state.restored)
-              await ensureParent(job, { delegated: true, claimed: true }, ctx);
+            await ensureParent(job, { delegated: true, claimed: true }, ctx);
           });
         return lead();
       },

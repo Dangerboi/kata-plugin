@@ -18,8 +18,6 @@ export type ClaimNote = { ref: string; workspace?: string; proven: boolean; fail
 export type SessionState = {
 	// Whether the last bind ended; `planRead`: whether that bind read the plan from Kata (false while it runs and when it ended with Kata unreachable).
 	bound: boolean;
-	// A bind has finished restoring this state from its snapshot: until then the plan is empty (or half rebuilt), so nothing is saved from it and no plan parent is made for it.
-	restored: boolean;
 	planRead: boolean;
 	boundAgent?: string;
 	sessionTeammate?: string;
@@ -53,7 +51,7 @@ export type SessionState = {
 };
 
 export const newState = (workspace: string): SessionState => ({
-	bound: false, restored: false, planRead: false, boundAgent: undefined, sessionTeammate: undefined, assignedRef: undefined, assignedBinding: undefined, assignedTitle: undefined, requestedRef: undefined,
+	bound: false, planRead: false, boundAgent: undefined, sessionTeammate: undefined, assignedRef: undefined, assignedBinding: undefined, assignedTitle: undefined, requestedRef: undefined,
 	plan: { tasks: [], workspace }, named: [], stamp: 0, aliases: new Set(), deletedParent: undefined, scope: "unknown", refusal: undefined, outage: "", outageKind: undefined,
 	lastSnapshot: undefined, finished: new Map(), ownSessions: [], tidied: new Set(), native: nativeMemory(undefined),
 });

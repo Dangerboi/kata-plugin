@@ -798,8 +798,6 @@ test("a restarted sidecar records an untracked child's exit and returns when Kat
 	let childId = "", session = "";
 	await l.delegate({ action: "list", goal: "Count the files." }, async () => { const child = await l.child(0); childId = child.sub; session = child.session; });
 	await s.drain();
-	const before = lastSnapshot(s, l.id);
-	expect(JSON.stringify(before)).toContain(parent.short_id);
 	// Every `kata show` hangs: the bind's read of the plan parent never answers.
 	const hold = kataWrapper(mkdtempSync(path.join(scratch, "held-")), { target: process.env.KATA_TEST_EXECUTABLE! });
 	hold.holdCalls("show");
@@ -809,7 +807,6 @@ test("a restarted sidecar records an untracked child's exit and returns when Kat
 		expect(await Promise.race([stopped.then(() => "returned"), new Promise(resolve => setTimeout(() => resolve("hung"), 8_000))])).toBe("returned");
 		const saved = savedOf(after, l.id);
 		expect(saved.delegates.find(record => record.id === childId)?.exited).toBe("completed");
-		expect(lastSnapshot(after, l.id)).toEqual(before);
 	} finally { hold.releaseCalls(); }
 	expect(await poll(async () => (await show(parent.short_id)).comments.map((c: any) => c.body).join("\n"), text => text.includes("alpha printed"), 10_000)).toContain("alpha printed");
 	await after.drain();

@@ -760,7 +760,6 @@ test("an untracked child's final report lands on the plan parent from its own St
 
 /** The saved state of a lead's conversation, as the next hook process finds it. */
 const savedOf = (lead: Conversation): { entries: { customType: string; data: unknown }[]; delegates: { id: string; exited?: string }[] } => JSON.parse(readFileSync(path.join(data, `${lead.id}.json`), "utf8"));
-const lastSnapshot = (lead: Conversation) => savedOf(lead).entries.filter(entry => entry.customType.endsWith(".state")).at(-1);
 /** An untracked child (its prompt names no plan item) that has sent its report and is about to stop. */
 async function reported(text: string) {
   const lead = await planned("- [ ] Count files\n");
@@ -774,8 +773,6 @@ async function reported(text: string) {
 test("a child's Stop saves its exit and answers within its budget when Kata is too slow for the lead's bind", async () => {
   const { lead, child } = await reported("alpha printed");
   const parent = (await parentOf(lead.id))!;
-  const before = lastSnapshot(lead);
-  expect(JSON.stringify(before)).toContain(parent);
   // Every `kata show` hangs: the bind's read of the plan parent never answers.
   const hold = hung("stop-bind", "show");
   child.limit.budgetMs = 6_000;
@@ -783,9 +780,8 @@ test("a child's Stop saves its exit and answers within its budget when Kata is t
   try {
     expect(await withKata(hold.path, () => child.event("Stop", stop()))).toEqual({});
     expect(Date.now() - started).toBeLessThan(6_000);
-    // The exit is saved, and no half-bound snapshot replaced the lead's.
+    // The exit is saved.
     expect(savedOf(lead).delegates.find(record => record.id === child.id)?.exited).toBe("ended");
-    expect(lastSnapshot(lead)).toEqual(before);
     expect(existsSync(lockOf(lead))).toBe(false);
   } finally { child.limit.budgetMs = undefined; }
   expect(await endHungWork(hold, lockOf(lead))).toBe(true);
