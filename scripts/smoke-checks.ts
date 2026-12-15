@@ -23,22 +23,23 @@ export const commentsOn = (i?: Issue) => eventsOf(i, "issue.commented").map(e =>
 export const labelled = (i?: Issue) => !!i?.events.some(e => /label/.test(e.type) && JSON.stringify(e.payload).includes("needs-review"));
 export const closeEvent = (i?: Issue) => eventsOf(i, "issue.closed")[0]?.payload;
 export const closeEvidence = (i?: Issue): { type?: string; command?: string }[] => closeEvent(i)?.evidence ?? [];
-/**
- * Kata 0.27+ stamps a teammate's events with `attributed_teammate` and omits the key without one (`Issue.attributed`): a closed issue's
- * teammate is then the close event's own. Older Kata, and an open issue, use creation (metadata.teammate) or an edit (diff.teammate): the
- * last one before the close, or the latest.
- */
-export const closingTeammate = (i?: Issue) => {
-	const events = i?.events ?? [];
-	const closed = events.find(e => e.type === "issue.closed");
-	if (i?.attributed && closed) return closed.attributed_teammate ?? "";
+/** The teammate an issue was bound to: set on creation (metadata.teammate) or by an edit (diff.teammate), the last one before the close, or the latest. */
+export const boundTeammate = (i?: Issue) => {
 	let teammate = "";
-	for (const e of events) {
+	for (const e of i?.events ?? []) {
 		if (e.type === "issue.closed") return teammate;
 		if (e.type === "issue.created") teammate = e.payload?.metadata?.teammate ?? "";
 		else if (e.payload?.diff?.teammate) teammate = e.payload.diff.teammate.to ?? "";
 	}
 	return teammate;
+};
+/**
+ * The teammate a closed issue was closed under. Kata 0.27+ stamps a teammate's events with `attributed_teammate` and omits the key
+ * without one (`Issue.attributed`): the close event's own. Older Kata, and an open issue: the bound teammate.
+ */
+export const closingTeammate = (i?: Issue) => {
+	const closed = i?.events.find(e => e.type === "issue.closed");
+	return i?.attributed && closed ? closed.attributed_teammate ?? "" : boundTeammate(i);
 };
 export const closeTranscript = (i?: Issue): { agent?: string; session_id?: string } | undefined => closeEvent(i)?.transcript;
 

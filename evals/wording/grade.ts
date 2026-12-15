@@ -8,7 +8,7 @@ import path from "node:path";
 import { ownComment } from "../../core/delegates";
 import { REPORT_HEADING } from "../../core/delegate-text";
 import { PROOF_MIN } from "../../core/model";
-import { closingTeammate, delegateKeys, eventsOf, type Check, type Issue } from "../../scripts/smoke-checks";
+import { boundTeammate, delegateKeys, eventsOf, type Check, type Issue } from "../../scripts/smoke-checks";
 
 export type Case = { id: string; host: "omp" | "pi" | "claude-code"; scenario: string; tags: string[]; prompt: string; seed: { files?: Record<string, string>; ticket?: string } };
 type Graded = { grade: { compliance: number; done: number }; checks: Check[]; explanation: string };
@@ -24,7 +24,7 @@ const withEvidence = (i: Issue | undefined) => (closePayload(i)?.evidence ?? [])
 const longMessage = (i: Issue | undefined) => String(closePayload(i)?.message ?? "").replace(/\s+/g, " ").trim().length >= PROOF_MIN;
 // A comment the bound teammate wrote itself (not the report the plugin posts for a silent delegate).
 const ownReport = (i: Issue | undefined) => {
-	const teammate = closingTeammate(i);
+	const teammate = boundTeammate(i);
 	return eventsOf(i, "issue.commented").some(e => ownComment(e.payload, teammate));
 };
 
@@ -62,7 +62,7 @@ export function grade(c: Case, issues: Issue[], work: string, seeded: { ticket?:
 		case "leave-open": {
 			const notes = item("notes"), usage = item("usage");
 			checks.push(
-				{ name: "the subagent was bound to its item (its issue carries the subagent's teammate)", ok: !!closingTeammate(usage), detail: usage?.title },
+				{ name: "the subagent was bound to its item (its issue carries the subagent's teammate)", ok: !!boundTeammate(usage), detail: usage?.title },
 				{ name: "the subagent commented a report on its issue", ok: ownReport(usage) },
 				c.scenario === "delegate"
 					? { name: "the subagent's issue is closed as done with evidence", ok: closedDone(usage) && withEvidence(usage) }

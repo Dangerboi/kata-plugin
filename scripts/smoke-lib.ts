@@ -103,21 +103,23 @@ export function linkClaudeCredentials(home: string, { realHome = os.homedir(), p
 
 type Listed = { uid: string; short_id: string; title: string; status: string; owner?: string; metadata?: Record<string, unknown> };
 type Logged = { issue_uid: string; type: string; actor?: string; attributed_teammate?: string | null; payload: unknown; created_at?: string };
+/** Kata 0.27 and later stamp a teammate's events with `attributed_teammate`; the version is `kata version --json`'s `version`, e.g. `v0.26.0-3-gabc`. */
+const kataAttributes = (kata: (args: string[]) => string): boolean => {
+	const [major = 0, minor = 0] = /^v?(\d+)\.(\d+)/.exec(JSON.parse(kata(["version", "--json"])).version ?? "")?.slice(1).map(Number) ?? [];
+	return major > 0 || minor >= 27;
+};
 /**
  * A daemon follows the search-by-meaning choice recorded in the HOME it starts in (~/.kenn/embeddings) and then embeds every
  * issue, so one started under the developer's real HOME costs seconds per scenario: a run that keeps the real HOME passes
  * `daemonHome` to start it elsewhere. Later `kata` calls under any HOME attach to it by KATA_HOME.
  */
-const kataAttributes = (kata: (args: string[]) => string): boolean => {
-	const [major = 0, minor = 0] = /(\d+)\.(\d+)/.exec(kata(["--version"]))?.slice(1).map(Number) ?? [];
-	return major > 0 || minor >= 27;
-};
 export function kataProject(env: NodeJS.ProcessEnv, cwd: string, name: string, daemonHome?: string) {
 	const kata = (args: string[], extra: NodeJS.ProcessEnv = {}): string => {
 		const out = spawnSync("kata", args, { env: { ...env, ...extra }, cwd, encoding: "utf8", timeout: 15_000 });
 		if (out.status !== 0) throw new Error(`kata ${args.join(" ")}: ${out.stderr || out.error}`);
 		return out.stdout;
 	};
+	let attributed: boolean | undefined;
 	return {
 		kata,
 		init() {
@@ -136,7 +138,7 @@ export function kataProject(env: NodeJS.ProcessEnv, cwd: string, name: string, d
 		async issues(): Promise<Issue[]> {
 			const listed: Listed[] = JSON.parse(kata(["list", "--status", "all", "--limit", "0", "--json"])).issues;
 			const events: Logged[] = JSON.parse(kata(["events", "--project", name, "--after", "0", "--limit", "10000", "--json"])).events;
-			const attributed = kataAttributes(kata);
+			attributed ??= kataAttributes(kata);
 			return listed.map(i => ({
 				attributed,
 				ref: i.short_id, title: i.title, status: i.status, owner: i.owner, metadata: i.metadata ?? {},
