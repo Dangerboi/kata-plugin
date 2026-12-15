@@ -913,8 +913,11 @@ test("a lock its owner died holding does not keep a drain from posting the repor
 test("a waiting lead event takes the lock a third party lets go just before the drain looks", async () => {
   const files = fileStore(data);
   // One round: the waiter has announced (its marker is there) before the third party lets go, a little before the drain's first look, which comes about DRAIN_PAUSE_MS after it starts.
-  // Returns the longest stall of this process's event loop: a waiter's marker only keeps a drain off while the waiter polled within 250 ms, so a round in which the process itself stood still
-  // that long (a loaded machine) says nothing about the waiter, and is run again.
+  // Returns the longest stall of this process's event loop from the waiter's marker appearing to the end of the round (the drain's lock attempt included): a waiter's marker only keeps a drain
+  // off while the waiter polled within WAITER_FRESH_MS, so a round in which the process stood still that long in that window (a loaded machine) says nothing about the waiter, and is run again.
+  // Stalls before the marker appeared cannot stale it and do not excuse a round.
+  // Mirrors WAITER_FRESH_MS (250, core/file-session.ts) minus the waiter's poll interval.
+  const STALE_STALL_MS = 225;
   const round = async (lead_ms: number) => {
     const { lead } = await stoppedDown();
     const hold = hung(`drain-race-${lead_ms}`, "show");
@@ -929,9 +932,11 @@ test("a waiting lead event takes the lock a third party lets go just before the 
       const waiting = files.acquire(lead.id, 2_500);
       waiting.catch(() => undefined);
       expect(await poll(async () => (await fsp.readdir(data)).some(name => name.startsWith(markerStart)), Boolean, 1_000)).toBe(true);
+      stall = 0;
+      last = Date.now();
       await new Promise(resolve => setTimeout(resolve, Math.max(0, started + 500 - lead_ms - Date.now())));
       await third.release();
-      waiter = await waiting.catch(error => { if (stall < 150) throw error; return undefined; });
+      waiter = await waiting.catch(error => { if (stall < STALE_STALL_MS) throw error; return undefined; });
     } finally {
       clearInterval(watch);
       hold.releaseCalls();

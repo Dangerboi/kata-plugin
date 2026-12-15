@@ -4,6 +4,12 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+#### Development
+
+- `bun run smoke:dsh` runs the working tree's plugin in a real headless dsh on a DeepSeek model against a throwaway Kata store and checks what its plan, subagent, inbox and start-line scenarios leave. It needs `DEEPSEEK_API_KEY`, is paid and does not run in CI.
+
 ### Fixed
 
 #### Plans

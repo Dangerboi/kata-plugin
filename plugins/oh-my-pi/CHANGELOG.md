@@ -8,15 +8,15 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Plans
 
-- A hub outage no longer re-runs the held plan parent's Kata step on every call: the retry backs off from 15 seconds to 5 minutes (a todo view or `/kata status` retries at once), and the status shows the held plan while the hub is unreachable.
-- A session whose bind fails no longer saves an empty plan over its saved one: an unreachable Kata leaves the lead on its saved parent and tasks with only the Kata step retried, and a subagent's report waits for the lead's bind instead of making a second plan parent.
+- While Kata's hub is unreachable, the plugin retries reading the held plan parent after 15 seconds, doubling up to 5 minutes, instead of on every call; a todo view, `/todo` and `/kata status` retry at once, and `/kata status` shows the plan parent as held.
+- A session that starts while Kata is unreachable no longer saves an empty plan over its saved one: the lead keeps its saved plan parent and tasks while the plugin retries reading that parent from Kata, and a subagent's report waits for that read instead of making a second plan parent.
 
 #### Delegates
 
 - A subagent that ran untracked and exited with its report not yet posted (the lead had no plan parent at that moment) is now saved with the lead, so a resumed session posts the report instead of losing it.
 - A finished async job now ends only subagents of the session whose task call started it (told apart by job id and start time), so it no longer ends an older session's subagent of the same name. Jobs not tied to a task call (wakes, revivals, workpool, agent runs, or from before a restart) end subagents as before.
 - A subagent restored on resume is ended once by its async job rows: a settled row that stays listed no longer ends an idle teammate again on every later sync, and two rows naming the subagent no longer exit it twice.
-- The jobs omp cancels when you leave a session (`/new`, resume, an entry fork or branch, `/btw`) no longer end its still-running subagents as aborted, whether or not the switch goes through, and whether the lead or a subagent's session reads the job; a job cancelled after the session became live again still ends its subagent.
+- The jobs omp cancels when you leave a session (`/new`, resume, an entry fork or branch, `/btw`) no longer end its still-running subagents as aborted, even when the switch does not go through or a subagent's session reads the job. A job that started after the session became live again and is then cancelled still ends its subagent.
 - A delegate whose follow-up lost the race to an IRC wake is now ended by its async job even when its own exit was missed. The wake's own job does not end it, nor does a first run's job that settles after a revival has started.
 - A subagent's session now ends a delegate whose async job finished the same way the lead's own session does: a job that is no longer running ends a delegate of the live session even when it was cancelled or has no end time (before, only a job with an end time that was not cancelled did).
 - A `/new` or resume that another extension cancels, or that omp rejects, no longer leaves the session marked as being left: its Kata entries stop copying and scanning the session branch each time from the next turn on (an entry written before it, such as a background delegate finishing while idle, still copies it).
