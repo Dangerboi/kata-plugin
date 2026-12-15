@@ -364,11 +364,20 @@ const heldDuringHubOutage = async () => {
   return { b, shows: () => shows, restore: () => { offline = false; } };
 };
 
+// The shows one unforced todo call makes; the call's own reads are the same every time, so a retry of the held step shows as more.
+const showsOf = async (b: ReturnType<typeof lead>, shows: () => number) => {
+  const before = shows();
+  await b.core.todo.apply(b.ctx, "start", { task: "First" }).catch(() => {});
+  return shows() - before;
+};
+
 test("a held step that failed on a hub outage is not retried by later calls inside the backoff window", async () => {
   const { b, shows } = await heldDuringHubOutage();
-  const before = shows();
-  for (let i = 0; i < 3; i++) await b.core.todo.apply(b.ctx, "start", { task: "First" }).catch(() => {});
-  expect(shows()).toBe(before);
+  const first = await showsOf(b, shows);
+  expect(await showsOf(b, shows)).toBe(first);
+  expect(await showsOf(b, shows)).toBe(first);
+  fault.skew = 16_000;
+  expect(await showsOf(b, shows)).toBeGreaterThan(first);
 });
 
 test("a held step is retried by an unforced call once the clock passes the backoff", async () => {
@@ -379,17 +388,15 @@ test("a held step is retried by an unforced call once the clock passes the backo
   expect(shows()).toBeGreaterThan(before);
 });
 
-test("the backoff doubles with each failed retry and stops at five minutes", async () => {
+test("the backoff doubles with each failed retry", async () => {
   const { b, shows } = await heldDuringHubOutage();
+  const inside = await showsOf(b, shows);
   fault.skew = 16_000;
-  await b.core.todo.apply(b.ctx, "start", { task: "First" }).catch(() => {});
-  const afterSecond = shows();
+  expect(await showsOf(b, shows)).toBeGreaterThan(inside);
   fault.skew = 16_000 + 20_000;
-  await b.core.todo.apply(b.ctx, "start", { task: "First" }).catch(() => {});
-  expect(shows()).toBe(afterSecond);
+  expect(await showsOf(b, shows)).toBe(inside);
   fault.skew = 16_000 + 31_000;
-  await b.core.todo.apply(b.ctx, "start", { task: "First" }).catch(() => {});
-  expect(shows()).toBeGreaterThan(afterSecond);
+  expect(await showsOf(b, shows)).toBeGreaterThan(inside);
 });
 
 test("a todo view retries the held step at once, inside the backoff window", async () => {
