@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createOwed, fileStore, LockTimeout, SESSION_KEEP_DAYS } from "../../core/file-session";
+import { LIMITS } from "../../core/limits";
 import { assertIsolated } from "../support/isolation";
 
 assertIsolated();
@@ -136,8 +137,8 @@ test("pruneSessions removes what the keep days outdated and spares the current s
 });
 
 const waiterMarkers = (dir: string) => readdirSync(dir).filter(name => name.includes(".lock.waiter-"));
-const plant = (store: ReturnType<typeof fileStore>, dir: string, pid: number, stamp: number) => {
-  const file = path.join(dir, `${path.basename(store.lockOf("s"))}.waiter-${pid}-planted`);
+const plant = (store: ReturnType<typeof fileStore>, dir: string, pid: number, stamp: number, tag = "planted") => {
+  const file = path.join(dir, `${path.basename(store.lockOf("s"))}.waiter-${pid}-${tag}`);
   writeFileSync(file, String(stamp));
   return file;
 };
@@ -147,19 +148,21 @@ test("a polite acquire waits out a fresh waiter marker of a live process", async
   try {
     plant(store, dir, process.pid, Date.now());
     const began = Date.now();
-    // Only the marker is in the way: the lock itself is free.
-    await expect(store.acquire("s", 300, { polite: true })).rejects.toBeInstanceOf(LockTimeout);
-    expect(Date.now() - began).toBeGreaterThanOrEqual(250);
+    // Only the marker is in the way: the lock itself is free. The wait ends inside the marker's 250 ms.
+    await expect(store.acquire("s", 150, { polite: true })).rejects.toBeInstanceOf(LockTimeout);
+    expect(Date.now() - began).toBeGreaterThanOrEqual(140);
     expect(existsSync(store.lockOf("s"))).toBe(false);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("a polite acquire takes the lock past a marker that is old or whose process is dead, and deletes it", async () => {
+test("a polite acquire takes the lock past a stale marker, and deletes one that is over-age or whose process is dead", async () => {
   const dir = folder(), store = fileStore(dir);
   try {
-    const old = plant(store, dir, process.pid, Date.now() - 5_000), dead = plant(store, dir, 2147483646, Date.now());
+    const aged = plant(store, dir, process.pid, Date.now() - LIMITS.fileLockMaxAgeMs - 1_000), dead = plant(store, dir, 2147483646, Date.now());
+    const stale = plant(store, dir, process.pid, Date.now() - 5_000, "stale");
     await (await store.acquire("s", 1_000, { polite: true })).release();
-    expect(existsSync(old)).toBe(false);
+    expect(existsSync(aged)).toBe(false);
+    expect(existsSync(stale)).toBe(true);
     expect(existsSync(dead)).toBe(false);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
