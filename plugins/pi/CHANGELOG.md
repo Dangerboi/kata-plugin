@@ -10,8 +10,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 #### Delegates
 
-- A pi lead whose bind to its stored plan parent has not settled refuses its first child launch of the session ("retry the launch"), so the child no longer gets a parent of its own that the lead's real parent then orphans.
-
+- A pi lead whose bind to its stored plan parent has not settled refuses its first child launch of the session ("retry the launch") and binds again before the retry, so the retried child is handed the stored parent instead of an automatic one. A fresh lead with nothing stored, a lead with `KATA_REF` set and a `pi --version`, `pi install` or similar command that starts no agent are not refused.
 - A subagent that ran untracked and exited with its report not yet posted (the lead had no plan parent at that moment) is kept when the session ends, so a resumed session posts the report instead of losing it.
 
 #### Session

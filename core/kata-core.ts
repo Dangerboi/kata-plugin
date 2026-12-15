@@ -2474,7 +2474,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	const startParentAttention = async (job: Job): Promise<ParentStart> => configuredRef() || !state.plan.parent || state.plan.auto ? "skipped" : attention.startParent(job, state.plan.parent, state.plan.workspace);
 	const adoptParent = async (job: Job, ref: string, ctx: HostContext, workspace?: string) => { await adopt(job, ref, ctx, workspace); return await startParentAttention(job) === "started"; };
 
-	const lead = (): Lead => ({ parent: state.plan.parent, workspace: state.plan.workspace, label: state.plan.label, settled: state.settled });
+	// `restoring`: a parent was stored for this session (or the restore never finished), so a bind that did not settle may still find one.
+	const lead = (): Lead => ({ parent: state.plan.parent, workspace: state.plan.workspace, label: state.plan.label, settled: state.settled, restoring: !state.restored || !!state.held });
 	// The lead stays attached to the main context: a sub identity can reach a main-session handler (omp's advisor).
 	const see = (ctx: HostContext) => { if (main(ctx) || !currentCtx || !main(currentCtx)) currentCtx = ctx; };
 	const rebind = async (ctx: HostContext): Promise<Lead> => {
@@ -2697,8 +2698,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			},
 			async call(ctx, call = {}) {
 				see(ctx);
-				// A core that has entered no session binds first (a fresh one has nothing to restore); a call carrying another session's context never switches it. A bind that has not settled makes no parent for the child (as `recordParent`); the parent the bind finds is bound when it settles.
-				if (call.startsChild && main(ctx)) await serial(async job => { if (currentId === undefined) await enter(job, ctx); await parentReady(job, ctx); if (state.settled) await ensureParent(job, { delegated: true, claimed: true }, ctx); });
+				// A core that has entered no session, or whose bind of this session did not complete, binds first (a fresh one has nothing to restore); a call carrying another session's context never switches it. A bind that has not settled makes no parent for the child (as `recordParent`); the parent the bind finds is bound when it settles.
+				if (call.startsChild && main(ctx)) await serial(async job => { if (currentId === undefined || (currentId === sid(ctx) && !state.bound)) await enter(job, ctx).catch(error => { if (currentId === undefined) throw error; debug(error); }); await parentReady(job, ctx); if (state.settled) await ensureParent(job, { delegated: true, claimed: true }, ctx); });
 				return lead();
 			},
 			async result(ctx, event) {

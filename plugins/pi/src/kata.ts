@@ -103,11 +103,13 @@ function inheritsModel(argv: string[]): { model: boolean; thinking: boolean } {
 
 // A command that runs pi (by name or path) in command position, behind any prefix the shell lexer skips (`env`, `nohup`, `timeout 5`, assignments),
 // or inside a quoted script (`bash -c "pi -p ..."`), may launch a child that needs the lead's parent. Arguments such as `grep pi` or `which pi` do not.
+// Subcommands and flags of pi that start no agent.
+const NOT_A_RUN = new Set(["--version", "-v", "--help", "-h", "install", "remove", "uninstall", "update", "list", "config"]);
 const SHELL = /^(?:ba|z|da|k)?sh$/, SCRIPT_FLAG = /^-[a-z]*c$/;
 export function launchesPi(command: string, nested = 0): boolean {
 	return provenSegments(command).some(({ words, context }) => {
 		const program = words[context.index]?.value.split("/").at(-1);
-		if (program === "pi") return true;
+		if (program === "pi") return !NOT_A_RUN.has(words[context.index + 1]?.value ?? "");
 		const flag = program && SHELL.test(program) && nested < 2 ? words.findIndex((word, i) => i > context.index && SCRIPT_FLAG.test(word.value)) : -1;
 		const script = flag > 0 ? words[flag + 1]?.value : undefined;
 		return !!script && launchesPi(script, nested + 1);
@@ -326,8 +328,8 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 		const startsChild = role.kind !== "child" && ((bash && launchesPi(event.input.command as string)) || launches);
 		const next = await core.tools.call(ctx, { startsChild });
 		follow(next, ctx);
-		// A lead whose bind has not settled and has no parent would hand its child a parent made on the spot, which the stored parent then orphans: the first launch of a session is refused so a retry meets the bound parent.
-		if (startsChild && next.settled === false && !next.parent && !unboundRefused.has(ctx.sessionManager.getSessionId())) {
+		// A lead whose bind has not settled, has no parent and had one stored (and no explicit KATA_REF) would hand its child a parent made on the spot, which the stored parent then orphans: the first launch of a session is refused so a retry meets the bound parent.
+		if (startsChild && next.settled === false && !next.parent && next.restoring && !explicit && !unboundRefused.has(ctx.sessionManager.getSessionId())) {
 			unboundRefused.add(ctx.sessionManager.getSessionId());
 			return { block: true, reason: UNBOUND_LEAD };
 		}
