@@ -2680,8 +2680,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			},
 			async call(ctx, call = {}) {
 				see(ctx);
-				// A bind that has not settled makes no parent for the child (as `recordParent`); the parent the bind finds is bound when it settles.
-				if (call.startsChild && main(ctx)) await serial(async job => { await parentReady(job, ctx); if (state.settled) await ensureParent(job, { delegated: true, claimed: true }, ctx); });
+				// A session this core has not entered binds first (a fresh one has nothing to restore). A bind that has not settled makes no parent for the child (as `recordParent`); the parent the bind finds is bound when it settles.
+				if (call.startsChild && main(ctx)) await serial(async job => { if (currentId !== sid(ctx)) await enter(job, ctx); await parentReady(job, ctx); if (state.settled) await ensureParent(job, { delegated: true, claimed: true }, ctx); });
 				return lead();
 			},
 			async result(ctx, event) {
