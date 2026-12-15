@@ -235,7 +235,7 @@ async function spawned($: EngineInterface, { rt, ctx }: Entered, e: Spawn, next:
 	return result;
 }
 
-// A turn end with a background `Bash` command outstanding is a wait at once (`Runtime.backgrounded`). Any other is decided after the engine finalized the task:
+// A turn end with a background `Bash` command outstanding is a wait at once (`Runtime.backgrounded`), except a command that ends with the final response, which is never kept (`endsWithFinalResponse`). Any other is decided after the engine finalized the task:
 // `turn.complete` is raised while the agent still reads `running`, and `waiting` (held on background work of its own) shows only a moment later.
 function decideLater($: EngineInterface, rt: Runtime, agentId: string, id: string): void {
 	rt.deciding.get(agentId)?.cancel();
@@ -365,6 +365,14 @@ function backgroundId(result: { result?: unknown; text?: unknown }, flagged: boo
 	if (out && typeof out === "object" && typeof (out as { backgroundTaskId?: unknown }).backgroundTaskId === "string") return (out as { backgroundTaskId: string }).backgroundTaskId;
 	if (flagged) for (const text of [result.text, out]) if (typeof text === "string") return BACKGROUND_ID.exec(text)?.[1];
 }
+// Whether a background command of a subagent is killed at the agent's final response (Claude Code 2.1.337: a synchronous subagent's): the Bash result sets `backgroundEndsWithFinalResponse: true`,
+// or says "terminated when you give your final response" (the probe saw the text, a reviewer read the field in the binary; either counts). Any other command holds, so a result that says neither does too.
+// The text is read only on a call that asked for the background (`flagged`), as `backgroundId` does: on an unflagged call it is the command's own output.
+export function endsWithFinalResponse(result: { result?: unknown; text?: unknown }, flagged: boolean): boolean {
+	const out = result.result;
+	if (out && typeof out === "object" && (out as { backgroundEndsWithFinalResponse?: unknown }).backgroundEndsWithFinalResponse === true) return true;
+	return flagged && [result.text, out].some(t => typeof t === "string" && /terminated when you give your final response/i.test(t));
+}
 function noteBackground(rt: Runtime, e: Parameters<Hook<"tool.call">>[1], result: { deny?: string; isError?: boolean; result?: unknown; text?: unknown }) {
 	const agentId = e.agentId;
 	if (agentId === undefined || result.deny !== undefined || result.isError) return;
@@ -373,6 +381,8 @@ function noteBackground(rt: Runtime, e: Parameters<Hook<"tool.call">>[1], result
 	const flagged = e.run_in_background === true || e.run_in_background === "true";
 	const started = e.tool === "Bash" ? backgroundId(result, flagged) : undefined;
 	if (e.tool === "Bash" && (flagged || started !== undefined)) {
+		// A command that ends with the agent's final response holds nothing: the turn end is decided as if it had not run.
+		if (endsWithFinalResponse(result, flagged)) return;
 		const commands = rt.backgrounded.get(agentId) ?? new Set<string>();
 		commands.add(started ?? e.tool_use_id);
 		rt.backgrounded.set(agentId, commands);

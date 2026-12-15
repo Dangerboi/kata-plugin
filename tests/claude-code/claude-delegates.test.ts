@@ -3,6 +3,7 @@ import { claudeKata, entering, KEYS, pausedClock, PROJECT, savedSessions, SESSIO
 import { assignmentOf, EVIDENCE, eventually, fakeAgentsview, holdKata, holdNext, MESSAGE, notifyHas } from "../support/kata-fixture";
 import { expectRules } from "../support/rules";
 import { backgroundOf } from "../../plugins/claude-code/src/host";
+import { endsWithFinalResponse } from "../../plugins/claude-code/src/delegates";
 import { quote } from "../../core/shell-lex";
 import { kataMcp } from "../support/mcp-fixture";
 import { slotAddress } from "../../core/inbox";
@@ -1851,6 +1852,79 @@ test("a subagent that ends its turn with a background Bash command running is wa
 	expect(issue.status).toBe("closed");
 });
 
+const endsWithTurn = (id: string) => (e: any) => {
+	const out = backgroundStarted(id)(e);
+	return { ...out, result: { ...out.result, backgroundEndsWithFinalResponse: true } };
+};
+// The text a synchronous subagent's Bash result carries (the Claude Code 2.1.337 probe saw it; a reviewer read the structured field in that binary): the code accepts either.
+const endsByText = (id: string) => (e: any) => {
+	const out = backgroundStarted(id)(e);
+	return { ...out, result: { ...out.result }, text: `Command running in background with ID: ${id}. It is terminated when you give your final response and no notification can follow that.` };
+};
+const bareStarted = (id: string) => (e: any) => {
+	const out = backgroundStarted(id)(e);
+	return { ...out, text: `Command running in background with ID: ${id}.` };
+};
+
+test("a background command ends with the final response by the flag or by the text, and holds when neither says", () => {
+	const ends = "It is terminated when you give your final response.";
+	const other = ["You will be notified when it completes.", "Command running in background with ID: b."];
+	for (const flag of [true, undefined]) {
+		for (const text of [ends, ...other]) {
+			const result = { result: flag === undefined ? { backgroundTaskId: "b" } : { backgroundTaskId: "b", backgroundEndsWithFinalResponse: flag }, text };
+			expect(endsWithFinalResponse(result, true), `${flag} ${text}`).toBe(flag === true || text === ends);
+		}
+	}
+});
+
+test("an unflagged call's output that prints the phrase does not end with the final response", () => {
+	const ends = "It is terminated when you give your final response.";
+	expect(endsWithFinalResponse({ result: { backgroundTaskId: "b", stdout: ends }, text: ends }, false)).toBe(false);
+	expect(endsWithFinalResponse({ result: { backgroundTaskId: "b", stdout: ends } }, true)).toBe(false);
+	expect(endsWithFinalResponse({ result: { backgroundTaskId: "b", backgroundEndsWithFinalResponse: true } }, false)).toBe(true);
+});
+
+for (const [how, answer] of [["flag", endsWithTurn], ["text", endsByText]] as const) {
+	test(`a synchronous subagent whose background command ends with its final response (${how}) exits at its turn end: its issue goes back with the report`, async () => {
+		const h = await started();
+		const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, `agent-ends-${how}`);
+		const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
+		await h.agentCall(`agent-ends-${how}`, "Bash", { command: "sleep 15", run_in_background: true }, answer("bg1"));
+		h.agents.length = 0;
+		await h.agentTurn(`agent-ends-${how}`, "Started sleep 15 in the background.");
+		expect((await show(ref)).issue.metadata.teammate).not.toBe(teammate);
+		expect(await labelsOf(ref)).toContain("needs-review");
+		expect((await commentsOf(ref)).join("\n")).toContain("without closing");
+	});
+}
+
+for (const [id, answer] of [["agent-holds-async", backgroundStarted("bg1")], ["agent-holds-unknown", bareStarted("bg2")]] as const) {
+	test(`a subagent whose background command ${id.endsWith("async") ? "survives" : "has a route the result does not tell"} holds its issue at its turn end`, async () => {
+		const h = await started();
+		const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, id);
+		const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
+		await h.agentCall(id, "Bash", { command: "sleep 15", run_in_background: true }, answer);
+		h.agents.length = 0;
+		await h.agentTurn(id, "Started sleep 15 in the background.");
+		expect((await show(ref)).issue.metadata.teammate).toBe(teammate);
+		expect(await labelsOf(ref)).not.toContain("needs-review");
+	});
+}
+
+test("a held subagent that Claude Code wakes when its command ended closes its issue itself", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-woken");
+	const { ref, close } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-woken", "Bash", { command: "sleep 15", run_in_background: true }, backgroundStarted("bg1"));
+	h.agents.length = 0;
+	await h.agentTurn("agent-woken", "Started sleep 15 in the background.");
+	await h.turnStart("agent-woken");
+	const closed = await sh(`${close} --message ${quote(MESSAGE)} --evidence ${quote(EVIDENCE[0])}`);
+	expect(closed.code, closed.stderr).toBe(0);
+	await h.agentTurn("agent-woken", "The sleep ended, I closed the issue.");
+	expect((await show(ref)).issue.status).toBe("closed");
+	expect(await labelsOf(ref)).not.toContain("needs-review");
+});
 // The engine reads `run_in_background` loosely (a model may send "true"), and a foreground call can be moved to the background (timeout, Ctrl+B, a queued message): the
 // result's own `backgroundTaskId` is what says the command runs, whatever the input looked like.
 for (const [name, input] of [

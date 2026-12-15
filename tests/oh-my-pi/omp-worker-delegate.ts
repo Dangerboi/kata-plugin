@@ -6,6 +6,9 @@ import { ompHost } from "./omp-host";
 
 const { binary, env, cwd, sessionFile, id, parentId, guardCommand, doneItem } = workerData as { binary: string; env: NodeJS.ProcessEnv; cwd: string; sessionFile: string; id: string; parentId: string; guardCommand?: string; doneItem?: string };
 const run = isolatedKata(binary, env, cwd);
+// The test asks the worker to drain its store before it terminates it: its calls finish and later ones are refused. The
+// daemon is the lead's: the lead's own store stops it.
+parentPort!.on("message", message => { if (message === "end") void run.end({ stop: false }).then(() => parentPort!.postMessage("ended")); });
 const child = ompHost({ cwd, sessionFile, agent: { kind: "sub", id, parentId }, run: (args, opts) => run(args, opts.cwd, opts.timeout, undefined, opts.input) });
 // omp's agent loop keeps a real worker alive; the adapter's own channel is unref'd, so hold one open while the tool call waits.
 const alive = new BroadcastChannel("omp-worker-delegate:alive");
