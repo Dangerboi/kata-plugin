@@ -334,7 +334,14 @@ test("a delegate on a worker thread that runs a tool before its assignment reach
     await reported;
     await ran;
     await emitted;
-  } finally { held.release(); worker.terminate(); channel.close(); up.close(); }
+  } finally {
+    held.release();
+    const { promise: ended, resolve: workerEnded } = Promise.withResolvers<void>();
+    worker.addEventListener("message", event => { if (event.data === "ended") workerEnded(); });
+    worker.postMessage("end");
+    await ended;
+    await worker.terminate(); channel.close(); up.close();
+  }
   await app.emit("task:subagent:lifecycle", { id, status: "completed", sessionFile });
   await app.done("Lead keeps working"); await app.event("session_stop");
   const child = (await show(parent)).children.find((c: any) => c.title === "Worker delegated work");

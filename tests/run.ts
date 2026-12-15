@@ -4,6 +4,7 @@ import path from "node:path";
 import { assertIsolated, assertUnchanged, ROOT_MARKER, ROOT_PREFIX, snapshot, TEST_DEFAULTS, throwawayHome } from "./support/isolation";
 import { selectAffected } from "./support/affected";
 import { testArguments } from "./support/run-args";
+import { describeLeftover, FILE_VAR, fileTag, inRoot } from "./support/leftovers";
 import { SCRUBBED_ENV } from "../scripts/scrubbed-env";
 
 // The adapter suites load the vendored copies in plugins/*, not core/: refuse to test a stale copy.
@@ -103,24 +104,20 @@ async function stopDaemons(dir: string): Promise<number> {
   return stores.size;
 }
 
-// The test file whose run a process started under inherits KATA_TEST_FILE from, so a leftover can be named.
-const FILE_VAR = "KATA_TEST_FILE";
-
-// Each as "<pid> <command line>", followed by " (left by <test file>)" when the process's environment names its file.
+// Each as "<pid> <command line>", followed by " (started during <test file>)" when the process's environment names its file,
+// or " (test file unknown)" when only a `ps` listing was available.
 function leftoverProcesses(): string[] {
   if (existsSync("/proc/self/environ")) {
-    const mark = `KATA_TEST_ROOT=${root}`;
     return readdirSync("/proc").filter(pid => /^\d+$/.test(pid) && Number(pid) !== process.pid).flatMap(pid => {
       try {
         const vars = readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
-        if (!vars.includes(mark)) return [];
-        const file = vars.find(entry => entry.startsWith(`${FILE_VAR}=`))?.slice(FILE_VAR.length + 1);
-        return [`${pid} ${readFileSync(`/proc/${pid}/cmdline`, "utf8").replaceAll("\0", " ").trim()}${file ? ` (left by ${file})` : ""}`];
+        if (!inRoot(vars, root)) return [];
+        return [describeLeftover(pid, readFileSync(`/proc/${pid}/cmdline`, "utf8").replaceAll("\0", " ").trim(), vars)];
       } catch { return []; }
     });
   }
   if (!Bun.which("ps")) return [];
-  return Bun.spawnSync(["ps", "-Ao", "pid=,args="]).stdout.toString().split("\n").map(line => line.trim()).filter(line => line.includes(root));
+  return Bun.spawnSync(["ps", "-Ao", "pid=,args="]).stdout.toString().split("\n").map(line => line.trim()).filter(line => line.includes(root)).map(line => `${line} (test file unknown)`);
 }
 
 // A root whose runner is gone: killed before it could stop its daemons. A marker written before
@@ -155,8 +152,8 @@ for (const [signal, status] of [["SIGINT", 130], ["SIGTERM", 143]] as const) {
 
 async function runOne(command: string[]): Promise<number> {
   if (signalled) return signalled;
-  const files = command.filter(arg => arg.endsWith(".test.ts"));
-  const child = Bun.spawn(command, { env: files.length === 1 ? { ...env, [FILE_VAR]: files[0] } : env, stdout: "inherit", stderr: "inherit" });
+  const tag = fileTag(command);
+  const child = Bun.spawn(command, { env: tag ? { ...env, [FILE_VAR]: tag } : env, stdout: "inherit", stderr: "inherit" });
   children.add(child);
   const code = await child.exited;
   children.delete(child);
@@ -280,7 +277,7 @@ try {
   for (const until = Date.now() + 5000; leftovers.length && !signalled && Date.now() < until; leftovers = leftoverProcesses()) await Bun.sleep(100);
   for (const line of leftovers) { try { process.kill(Number(line.split(" ")[0]), "SIGKILL"); } catch { /* already gone */ } }
   if (leftovers.length && !signalled) {
-    console.error(`${leftovers.length} process(es) outlived their test file; stopped now:\n${leftovers.join("\n")}`);
+    console.error(`${leftovers.length} process(es) outlived their run; stopped now (the file named is the one running when the process started):\n${leftovers.join("\n")}`);
     process.exitCode ||= 1;
   }
   if (signalled) process.exitCode = signalled;
