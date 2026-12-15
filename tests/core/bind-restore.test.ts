@@ -421,6 +421,15 @@ test("a todo view retries the held step at once, inside the backoff window", asy
   expect(shows()).toBeGreaterThan(before);
 });
 
+test("omp's native view retries the held step at once only when forced, and the host's own view leaves it", async () => {
+  const { b, shows } = await heldDuringHubOutage();
+  const before = shows();
+  await b.core.todo.view(b.ctx).catch(() => {});
+  expect(shows()).toBe(before);
+  await b.core.todo.view(b.ctx, { force: true }).catch(() => {});
+  expect(shows()).toBeGreaterThan(before);
+});
+
 test("the status view shows the held step's hub outage while the scope stays as it is, and shows none once a retry succeeds", async () => {
   const { b, restore } = await heldDuringHubOutage();
   const down = await b.core.session.view(b.ctx);

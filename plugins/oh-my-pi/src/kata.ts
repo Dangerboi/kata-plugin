@@ -562,7 +562,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			if (planText) replay.planShown(ctx, planText, event.toolCallId);
 		} else if (viewed && main(ctx) && await kataBackend() === BACKEND_ID) {
 			// A view takes no mirror pass or plan: it carries the owed one-time lines (a finding, an untracked delegate, a queued line) and uses them up.
-			kataText = await core.todo.view(viewed) || undefined;
+			kataText = await core.todo.view(viewed, { force: true }) || undefined;
 		}
 		const rewrittenBy = rewrittenCalls.get(event.toolCallId);
 		rewrittenCalls.delete(event.toolCallId);

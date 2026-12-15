@@ -146,7 +146,8 @@ export interface TodoApi {
 	mirror(ctx: HostContext, phases: NativePhase[], options?: { renames?: readonly NativeRename[] }): Promise<boolean>;
 	mirrorFailed(ctx: HostContext, phases: NativePhase[]): void;
 	result(ctx: HostContext, phases: NativePhase[], options?: { applies?: boolean; plan?: boolean; read?: string }): Promise<{ notice?: string; plan?: string }>;
-	view(ctx: HostContext): Promise<string>;
+	// `force`: the model's own view of the plan retries a held Kata step at once, inside a hub outage's backoff; a host's per-prompt read leaves it.
+	view(ctx: HostContext, options?: { force?: boolean }): Promise<string>;
 	// The web page of the plan item with this ref as the daemon last printed it, for a terminal link drawn now. Never saved: the address changes between runs.
 	urlOf(ref: string): string | undefined;
 	// The text that refuses a change of the host's list that Kata's rules forbid, or undefined: for a lead and for a delegate (see `createNativeMirror`).
