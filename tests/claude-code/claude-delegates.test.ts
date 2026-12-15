@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { claudeKata, entering, KEYS, pausedClock, PROJECT, savedSessions, SESSION_KEYS, type ClaudeHost } from "./claude-fixture";
 import { assignmentOf, EVIDENCE, eventually, fakeAgentsview, holdKata, holdNext, MESSAGE, notifyHas } from "../support/kata-fixture";
+import { runtime } from "../../plugins/claude-code/src/lead";
 import { expectRules } from "../support/rules";
 import { backgroundOf } from "../../plugins/claude-code/src/host";
 import { quote } from "../../core/shell-lex";
@@ -1928,12 +1929,12 @@ test("the hint still blocks the Stop once when the lead has no reminder to carry
 	expect((await h.fire("classic.Stop", quiet)).block).toBeUndefined();
 });
 
-test("a Kata failure while the Stop builds its reminder does not hold the hint back, and the hint is told again until a Stop carries it", async () => {
-	let down = false;
-	const h = await started({ before: () => { if (down) throw new Error("Kata went away"); return undefined; } });
+test("a Stop whose reminder cannot be built (the core's stop rejects) still carries the hint, once", async () => {
+	const h = await started();
 	await h.spawn({ prompt: "Implement parser module", description: "Parser", name: "parser" }, "agent-hint-down");
 	await waitOn(h, "agent-hint-down");
-	down = true;
+	const session = runtime()!.core.session;
+	session.stop = async () => { throw new Error("Kata went away"); };
 	expect(hintLines((await h.stop()).block)).toHaveLength(1);
 	expect(hintLines((await h.stop()).block)).toHaveLength(0);
 });

@@ -82,10 +82,7 @@ export const onStop: Hook<"classic.Stop"> = async ($, e, next) => {
 		}
 		// The hint needs nothing from Kata, so a failed reminder does not hold it back.
 		const hint = rt && waitingHint(rt);
-		if (reminder || hint) {
-			hint?.told();
-			return { block: [reminder, hint?.text].filter(Boolean).join("\n\n") };
-		}
+		if (reminder || hint) return { block: [reminder, hint].filter(Boolean).join("\n\n") };
 	}
 	return next(e);
 };

@@ -311,17 +311,17 @@ function needsMessage(rt: Runtime, agentId: string): boolean {
 }
 
 // Claude Code wakes a subagent whose background command ended only where the Bash result says so (`backgroundWakesOwner`; with `backgroundEndsWithFinalResponse` the command is gone with the turn),
-// so the lead's Stop names each subagent it spawned that is held on any other command, once per wait. `told` marks the entries given: call it when the Stop block that carries the text is returned.
+// so the lead's Stop names each subagent it spawned that is held on any other command, once per wait.  The Stop that asks for it always returns it in its block, so the entries are marked given as the text is built.
 // The agent is named as `SendMessage` takes it: the name the lead gave it in the spawn call, else its agent id.
-export function waitingHint(rt: Runtime): { text: string; told(): void } | undefined {
-	const lines: string[] = [], given: string[] = [];
+export function waitingHint(rt: Runtime): string | undefined {
+	const lines: string[] = [];
 	for (const [agentId, state] of rt.messageHint) {
 		const name = rt.addressOf.get(agentId);
 		if (state !== "owed" || name === undefined || !needsMessage(rt, agentId)) continue;
-		given.push(agentId);
+		rt.messageHint.set(agentId, "given");
 		lines.push(`Subagent \`${name}\` ended its turn waiting on a command it started in the background, and Claude Code does not wake it when the command ends. Once the command is done, send it a message with SendMessage (to: "${name}") so it takes another turn and finishes its work; until then its issue stays open.`);
 	}
-	return lines.length ? { text: lines.join("\n"), told: () => { for (const id of given) rt.messageHint.set(id, "given"); } } : undefined;
+	return lines.length ? lines.join("\n") : undefined;
 }
 
 // A teammate woken by a message takes its handed-back issue up again.
