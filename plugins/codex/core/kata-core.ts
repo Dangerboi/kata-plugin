@@ -2569,7 +2569,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				let fresh: boolean | undefined;
 				const read = prompt.plan !== false && !options.mirror ? reloadPlan(ctx, "delegated")?.then(ok => { fresh = ok; }) : undefined;
 				await bounded(Promise.all([
-					main(ctx) && currentId !== sid(ctx) ? serial(job => enter(job, ctx)) : undefined,
+					main(ctx) && (currentId !== sid(ctx) || !state.restored) ? serial(job => enter(job, ctx)) : undefined,
 					turnReads?.done,
 					read,
 				]), main(ctx) ? LIMITS.boundMs : LIMITS.delegatePromptMs);
@@ -2597,7 +2597,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			},
 			async call(ctx, call = {}) {
 				see(ctx);
-				if (call.startsChild && main(ctx)) await serial(async job => { await ensureParent(job, { delegated: true, claimed: true }, ctx); });
+				// A parent is made only from a restored plan: a bind that failed is tried again first, and one that fails again leaves the child to the next bind.
+				if (call.startsChild && main(ctx)) await serial(async job => { await enterPlan(job, ctx).catch(debug); if (state.restored) await ensureParent(job, { delegated: true, claimed: true }, ctx); });
 				return lead();
 			},
 			async result(ctx, event) {

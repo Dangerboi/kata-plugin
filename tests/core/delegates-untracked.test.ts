@@ -581,3 +581,47 @@ test("a bind that fails after it reset the state leaves the saved snapshot as it
   await b.core.tools.idle(10_000);
   expect(lastSnapshot(b.entries)).toEqual(before);
 });
+
+test("a lead whose bind failed binds again at its next prompt, and the report that waited lands with a new snapshot", async () => {
+  const a = lead(); const parent = await a.plan(["Build the omega widget"]);
+  const b = lead({ entries: a.entries, id: a.id });
+  fault.failing = args => args[0] === "show";
+  await b.core.session.start(b.ctx, { wait: 5_000 }).catch(() => undefined);
+  fault.failing = undefined;
+  const before = lastSnapshot(b.entries);
+  await b.core.session.beforePrompt(b.ctx);
+  await b.scout("x-scout", "The layout is flat.");
+  await b.core.tools.idle(10_000);
+  expect(texts(await reportsOf(parent))).toEqual(["The layout is flat."]);
+  expect(lastSnapshot(b.entries)).not.toEqual(before);
+});
+
+test("a spawn made after a failed bind makes no second plan parent", async () => {
+  const explicit = await ticketRef("Spawn epic");
+  const a = lead();
+  const init = await a.core.todo.apply(a.ctx, "init", { ref: explicit, items: ["Spawn step"] });
+  expect(init.failed).toBeFalsy();
+  const b = lead({ entries: a.entries, id: a.id });
+  fault.failing = args => args[0] === "show";
+  await b.core.session.start(b.ctx, { wait: 5_000 }).catch(() => undefined);
+  await b.core.tools.call(b.ctx, { startsChild: true }).catch(() => undefined);
+  expect(await sessionParents("omp", a.id, true)).toEqual([]);
+  fault.failing = undefined;
+  await b.core.tools.call(b.ctx, { startsChild: true });
+  expect(await sessionParents("omp", a.id, true)).toEqual([]);
+});
+
+test("a tracked delegate that settles after a failed bind still writes its finished entry", async () => {
+  const a = lead(); const parent = await a.plan(["Build the lambda widget", "Lead step"]);
+  const ref = await childRef(parent, "Build the lambda widget");
+  await a.delegates.apply(a.started("lambda", "Build the lambda widget"));
+  await a.delegates.apply({ type: "ranTool", id: "lambda" });
+  const b = lead({ entries: a.entries, id: a.id });
+  fault.failing = args => args[0] === "show" && args[1] === parent;
+  await b.core.session.start(b.ctx, { wait: 5_000 }).catch(() => undefined);
+  fault.failing = undefined;
+  await b.delegates.apply({ type: "exited", id: "lambda", outcome: "completed" });
+  await b.core.tools.idle(10_000);
+  expect(ref).toBeDefined();
+  expect(b.entries.map(e => e.customType)).toContain("io.kata.omp.finished.lambda");
+});

@@ -12974,7 +12974,7 @@ ${planText}` : planText;
           fresh = ok;
         }) : undefined;
         await bounded(Promise.all([
-          main(ctx) && currentId !== sessionIdOf(ctx) ? serial((job) => enter(job, ctx)) : undefined,
+          main(ctx) && (currentId !== sessionIdOf(ctx) || !state.restored) ? serial((job) => enter(job, ctx)) : undefined,
           turnReads?.done,
           read
         ]), main(ctx) ? LIMITS.boundMs : LIMITS.delegatePromptMs);
@@ -13004,7 +13004,9 @@ ${planText}` : planText;
         see(ctx);
         if (call.startsChild && main(ctx))
           await serial(async (job) => {
-            await ensureParent(job, { delegated: true, claimed: true }, ctx);
+            await enterPlan(job, ctx).catch(debug);
+            if (state.restored)
+              await ensureParent(job, { delegated: true, claimed: true }, ctx);
           });
         return lead();
       },
