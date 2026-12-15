@@ -78,6 +78,11 @@ export const left = {
 		lastCore.set(session, baseOf(branch));
 		leaving.add(session);
 	},
+	/** The lead starts a turn in `session`: omp emits nothing for a switch that was cancelled (`session_before_switch` returned `cancel`) or rejected after it (cwd or model checks), and it runs no turn while a switch is in flight, so a session still live here was not left. */
+	stayed(session: string | undefined) {
+		if (!session || live() !== session || !leaving.delete(session)) return;
+		lastCore.delete(session);
+	},
 	/** A core entry was appended to `session`; `branch` reads its branch (copied, so only asked for a session being left). */
 	wrote(session: string | undefined, branch: () => readonly unknown[] | undefined) {
 		if (session && leaving.has(session)) lastCore.set(session, baseOf(branch()));

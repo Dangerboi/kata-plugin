@@ -28,8 +28,14 @@ for (const runtime of ["node", "bun"] as const) test(`an events follower does no
   const started = appears(dir, marker);
   // The follower is not this process's child, so no event tells of its end; it holds a connection to this server, which closes when the follower dies.
   const server = net.createServer();
-  const connected = Promise.withResolvers<net.Socket>();
-  server.once("connection", socket => connected.resolve(socket));
+  // Both listeners are attached when the follower connects: the host may exit and take the follower along before this test resumes from `started`, and a close missed that way is never reported again.
+  const connected = Promise.withResolvers<void>();
+  const closed = Promise.withResolvers<void>();
+  server.once("connection", socket => {
+    socket.on("error", () => {});
+    socket.once("close", () => closed.resolve());
+    connected.resolve();
+  });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   const port = (server.address() as net.AddressInfo).port;
   let host: ReturnType<typeof spawn> | undefined;
@@ -45,12 +51,17 @@ for (const runtime of ["node", "bun"] as const) test(`an events follower does no
       const wait = setInterval(() => { if (existsSync(${JSON.stringify(marker)})) clearInterval(wait); }, 10);`);
     host = spawn(executable, [hostFile], { detached: true, stdio: "ignore" });
     exited = new Promise<number | null>((resolve, reject) => { host!.once("error", reject); host!.once("exit", resolve); });
+    exited.catch(() => {});
+    // An exit before the marker means the follower can never write it or connect, so each wait below fails at once instead of waiting out the test's timeout; an exit after the marker is the expected one.
+    const orExit = (name: string, wait: Promise<void>) => Promise.race([wait, exited!.then(
+      code => { if (existsSync(marker)) return new Promise<never>(() => {}); throw new Error(`the host exited (${code}) before ${name}`); },
+      error => { throw new Error(`the host failed before ${name}: ${error.message}`); },
+    )]);
     // The host exits only after the follower has started (the marker), then must not wait for it, and takes it along.
-    await started.found;
-    const follower = await connected.promise;
-    const closed = new Promise<void>(resolve => follower.once("close", () => resolve()));
+    await orExit("the follower wrote its marker", started.found);
+    await orExit("the follower connected", connected.promise);
     expect(await exited).toBe(0);
-    await closed;
+    await closed.promise;
   } finally {
     started.stop();
     server.close();

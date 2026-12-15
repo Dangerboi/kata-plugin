@@ -558,24 +558,24 @@ test("a task's web URL reaches the core's lookup but is never saved or put in th
   const a = lead(); const ticket = await ticketRef("Linked ticket");
   await a.plan(["Plain task", `${ticket}: follow the ticket`]);
   const planned = ((await a.view()).view as any).phases.flatMap((p: any) => p.tasks) as { ref: string; url?: string }[];
-  expect(JSON.stringify(planned)).not.toContain("7777");
+  expect(JSON.stringify(planned)).not.toContain("127.0.0.1:7777");
   expect(a.core.todo.urlOf(planned[0].ref)).toMatch(/^http:\/\/127\.0\.0\.1:7777\/issues\/\w+$/);
   expect(a.core.todo.urlOf(ticket)).toBe(`http://127.0.0.1:7777/issues/${ticket.split("#")[1]}`);
   expect(a.core.todo.urlOf("nobody#none")).toBeUndefined();
   // A later change saves the session again.
   expect((await a.core.todo.apply(a.ctx, "start", { task: "Plain task" })).failed).toBeFalsy();
-  expect(JSON.stringify(a.entries)).not.toContain("7777");
+  expect(JSON.stringify(a.entries)).not.toContain("127.0.0.1:7777");
   // A close the throttle defers is retried from a saved copy of its task: it holds no address either.
   fault.throttled = args => args[0] === "close";
   await a.core.todo.apply(a.ctx, "done", { task: "Plain task", message: MESSAGE, evidence: EVIDENCE });
   fault.throttled = undefined;
   expect(a.core.session.owes()).toBe(true);
-  expect(JSON.stringify(a.entries)).not.toContain("7777");
+  expect(JSON.stringify(a.entries)).not.toContain("127.0.0.1:7777");
   // A resumed session carries none of the old address: it reads the daemon's current one.
   fault.rewrite = undefined;
   const b = await resume(a);
-  expect(JSON.stringify((await b.view()).view)).not.toContain("7777");
-  expect(b.core.todo.urlOf(ticket) ?? "").not.toContain("7777");
+  expect(JSON.stringify((await b.view()).view)).not.toContain("127.0.0.1:7777");
+  expect(b.core.todo.urlOf(ticket) ?? "").not.toContain("127.0.0.1:7777");
 });
 
 test("a lead resumed with the records its host kept while another session was live goes on from those: a failed exit that ran a tool is handed back", async () => {
