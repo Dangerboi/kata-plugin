@@ -14,8 +14,40 @@ export const onWorker = !isMainThread;
 
 const recordsBySession = new Map<string, StoredDelegate>();
 const leads = new Map<string, DelegateEvents>();
-/** The async-job fields `ends` reads. */
-export type EndingJob = { id?: unknown; startTime?: unknown; endTime?: unknown; status?: unknown };
+/** The async-job fields `ends` and `jobOwners` read. */
+export type EndingJob = { id?: unknown; agentId?: unknown; startTime?: unknown; endTime?: unknown; status?: unknown };
+
+// Per lead session, one id set per async task call the adapter saw that session's model make: the job id its result named and the spawn ids it listed.
+// Kept here, beside the records, because every instance on the thread (the lead's and its subagents') reads it when it syncs the job rows, and a row has no session of its own.
+// A group lives while omp still lists one of its ids as a job row (running or settled): the row is then still to be judged, and omp's own eviction bounds the set. `pruneJobs` drops the rest.
+const startedJobs = new Map<string, Set<string>[]>();
+export function noteJobs(lead: string | undefined, ids: ReadonlySet<string>) {
+	if (lead === undefined || !ids.size) return;
+	startedJobs.set(lead, [...startedJobs.get(lead) ?? [], new Set(ids)]);
+}
+/** How many task calls' id groups are held, over all lead sessions. */
+export const jobGroups = () => [...startedJobs.values()].reduce((sum, groups) => sum + groups.length, 0);
+/**
+ * The lead sessions whose own task calls started this row's job, or `undefined` when none did (a job from before the plugin loaded or a process restart, or one of a kind the adapter never saw).
+ * The row's own id decides; the agent id only when no call named the row's id. Two sessions can name the same id: both are then owners.
+ */
+export function jobOwners(job: EndingJob): Set<string> | undefined {
+	const by = (key: unknown) => {
+		if (typeof key !== "string") return undefined;
+		const found = new Set<string>();
+		for (const [lead, groups] of startedJobs) if (groups.some(group => group.has(key))) found.add(lead);
+		return found.size ? found : undefined;
+	};
+	return by(job.id) ?? by(job.agentId);
+}
+/** Drops the groups none of whose ids omp still lists as a job row: their rows are evicted, so nothing is left to judge. */
+export function pruneJobs(rows: readonly EndingJob[]) {
+	const listed = new Set<unknown>(rows.flatMap(row => [row.id, row.agentId]));
+	for (const [lead, groups] of startedJobs) {
+		const kept = groups.filter(group => [...group].some(id => listed.has(id)));
+		if (kept.length) startedJobs.set(lead, kept); else startedJobs.delete(lead);
+	}
+}
 
 /**
  * Whether an async-job snapshot row ends a record: the one rule `syncJobs` applies on every path.
@@ -23,7 +55,7 @@ export type EndingJob = { id?: unknown; startTime?: unknown; endTime?: unknown; 
  * A job ends the record only when all hold:
  * - the record is the live lead's own, or the job has ended (a numeric `endTime`, not `cancelled`). For the live lead's records a job no longer running ends them by status (cancelled included, no end time needed).
  *   Another lead session's record needs the stricter test, as omp cancels the old session's jobs at `/new`, resume, an entry fork or branch and `/btw` and a cancelled wake job settles, with an end time, at the cancel while the turn goes on.
- *   `syncJobs` applies the collision rule before this one: a completed or failed row whose id matches a record of the live lead is the live lead's (omp evicts a leaving session's settled rows at `/new`, resume, entry fork or branch and `/btw`, but not at a plain `/fork`), and ends no other lead's record;
+ *   `syncJobs` applies the evidence rule before this one: a completed or failed row whose id a lead session's own task call returned (`jobOwners`) is that session's, and ends no other lead's record. A row with an unknown id is judged by this rule alone;
  * - it is not a cancelled job that started before the record's lead session became live (again): omp cancels every job a session owns when it switches to another session (`/new` or resume) and keeps them listed, so such a cancel is the switch's, not the end of a subagent still running after a resume.
  *   A job that started after the session became live and was cancelled ends the record as aborted. No date is stored: the job's own `startTime` against `liveSince` decides;
  * - it is of the record's current run. omp's lifecycle frames carry no job id, so timestamps (ms, main thread) are the evidence: the job was registered at or after the record's last lifecycle exit
@@ -137,6 +169,9 @@ export const observePuts = (hook: ((record: StoredDelegate) => void) | undefined
 const recordsInLifecycle = (id: string): StoredDelegate[] => [...(inLifecycleKeys.get(id)?.keys() ?? [])].flatMap(held => { const record = recordsBySession.get(held); return record ? [record] : []; });
 
 export const records = {
+	/** The lead's records in a list: unlike `of`, two records with one id both stay. */
+	allOf: (leadSession: string | undefined) => [...recordsBySession.values()].filter(record => describe(record).leadSessionId === leadSession),
+	/** The lead's records by id; the last put of an id wins, so no decision about a single record may rest on it. */
 	of: (leadSession: string | undefined) => new Map([...recordsBySession.values()].filter(record => describe(record).leadSessionId === leadSession).map(record => [record.id, record])),
 	at: (key: string) => recordsBySession.get(key),
 	/** The records with this id between a lifecycle `started` and its lifecycle exit, across all lead sessions. Updated synchronously by `started` and `exited`, so a revival counts before the lead's queue has run its wake; a record's own `exited` flag lags that and is not read. The record held under `key` (an event's session file) is the one when it has the id. */
@@ -164,7 +199,7 @@ export const records = {
 };
 
 /** Forgets every record and lead: a process that starts with none. */
-export function resetBus() { liveSession = undefined; lastLive = undefined; liveSince.clear(); recordsBySession.clear(); inLifecycleKeys.clear(); firstStartKeys.clear(); unplacedExits.clear(); exitedKeys.clear(); leads.clear(); leadRefs.clear(); shutDown.clear(); for (const reset of resets) reset(); }
+export function resetBus() { liveSession = undefined; lastLive = undefined; liveSince.clear(); startedJobs.clear(); recordsBySession.clear(); inLifecycleKeys.clear(); firstStartKeys.clear(); unplacedExits.clear(); exitedKeys.clear(); leads.clear(); leadRefs.clear(); shutDown.clear(); for (const reset of resets) reset(); }
 const resets = new Set<() => void>();
 /** Registers state kept beside the bus that a fresh process starts without. */
 export const onReset = (reset: () => void) => { resets.add(reset); };

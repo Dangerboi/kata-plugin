@@ -1031,9 +1031,20 @@ test("a start for a finished record of an earlier session is the live lead's to 
   expect(describeRecord(records.at(key)!).leadSessionId).not.toBe(first);
 }, 30_000);
 
+// The async-job rows the host's snapshot lists, and the task call's tool result that tells the adapter which job id a session's call started.
+const jobBoard = () => ({ running: [] as any[], recent: [] as any[] });
+const launched = async (app: ReturnType<typeof host>, rows: ReturnType<typeof jobBoard>, call: string, jobId: string, agentId: string) => {
+  rows.running.push({ id: jobId, agentId, type: "task", status: "running" });
+  await app.event("tool_result", { toolName: "task", toolCallId: call, isError: false, input: {}, content: [], details: { async: { state: "running", jobId, type: "task" }, progress: [{ id: agentId }] } });
+};
+const settleJob = (rows: ReturnType<typeof jobBoard>, jobId: string, agentId: string, status = "completed") => {
+  rows.running = rows.running.filter(row => row.id !== jobId);
+  rows.recent.push({ id: jobId, agentId, type: "task", status, endTime: Date.now() });
+};
+
 test("a completed job of the live session does not end another session's still-running record that shares its id", async () => {
-  let recent: any[] = [];
-  const app = host({ snapshot: () => ({ running: [], recent }) });
+  const rows = jobBoard();
+  const app = host({ snapshot: () => rows });
   await app.event("session_start");
   const a = await issue("Ticket A");
   await app.call({ op: "init", items: [`v2test#${a}: write the widget parser`] });
@@ -1041,16 +1052,112 @@ test("a completed job of the live session does not end another session's still-r
     const sessionFile = `${scratch}/${name}.jsonl`;
     await app.event("tool_call", { toolName: "task", toolCallId: name, input: { name: "Parser", task: `Work v2test#${a} and report back.` } });
     await app.emit("task:subagent:lifecycle", { id: "Parser-twin-job", status: "started", sessionFile, parentToolCallId: name, index: 0 });
+    // The older session's job keeps another agent id, so its running row does not hold the live twin's end (a running job of the record's agent does).
+    await launched(app, rows, name, `job-${name}`, name.endsWith("-a") ? "agent-twin-job-a" : "Parser-twin-job");
     return records.at(sessionKey(sessionFile, cwd))!;
   };
   const one = await spawn("twin-job-a");
   await app.switchSession(`${app.sid}-twin-job`);
   const two = await spawn("twin-job-b");
-  recent = [{ id: "Parser-twin-job", agentId: "Parser-twin-job", type: "task", status: "completed", endTime: Date.now() }];
+  settleJob(rows, "job-twin-job-b", "Parser-twin-job");
   await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
   await eventually(async () => describeRecord(two).ended, true);
   expect(describeRecord(one).ended).toBe(false);
   expect(records.inLifecycle("Parser-twin-job")).toEqual([one]);
+}, 30_000);
+
+test("a completed row of the live session's subagent whose own exit came first does not end another session's running twin", async () => {
+  const rows = jobBoard();
+  const app = host({ snapshot: () => rows });
+  await app.event("session_start");
+  await app.init(["Implement gizmo"]);
+  const one = await spawnAs(app, "Parser-exit-first", "exit-first-a");
+  await launched(app, rows, "exit-first-a", "job-exit-first-a", "agent-exit-first-a");
+  await app.switchSession(`${app.sid}-exit-first`);
+  await app.init(["Implement another gizmo"]);
+  const two = await spawnAs(app, "Parser-exit-first", "exit-first-b");
+  await launched(app, rows, "exit-first-b", "job-exit-first-b", "Parser-exit-first");
+  // omp delivers B's exit before B's completed row: no record of the live lead is running when the row arrives.
+  await app.emit("task:subagent:lifecycle", { id: "Parser-exit-first", status: "completed", sessionFile: two.sessionFile });
+  await eventually(async () => describeRecord(two.record).ended, true);
+  settleJob(rows, "job-exit-first-b", "Parser-exit-first");
+  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  await new Promise(resolve => setTimeout(resolve, 200));
+  expect(describeRecord(one.record).ended).toBe(false);
+  expect(records.inLifecycle("Parser-exit-first")).toEqual([one.record]);
+}, 30_000);
+
+test("a revived old session's subagent is ended by its own job row although the live session's running twin used the same id", async () => {
+  const rows = jobBoard();
+  const app = host({ snapshot: () => rows });
+  await app.event("session_start");
+  await app.init(["Implement gizmo"]);
+  const one = await spawnAs(app, "Parser-own-row", "own-row-a");
+  await launched(app, rows, "own-row-a", "job-own-row-a", "Parser-own-row");
+  await app.switchSession(`${app.sid}-own-row`);
+  await app.init(["Implement another gizmo"]);
+  const two = await spawnAs(app, "Parser-own-row", "own-row-b");
+  await launched(app, rows, "own-row-b", "job-own-row-b", "agent-own-row-b");
+  settleJob(rows, "job-own-row-a", "Parser-own-row");
+  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  await eventually(async () => describeRecord(one.record).ended, true);
+  expect(describeRecord(two.record).ended).toBe(false);
+  expect(records.inLifecycle("Parser-own-row")).toEqual([two.record]);
+}, 30_000);
+
+test("a row whose id no task call of this process returned ends an old session's record, as it did before the ids were tracked", async () => {
+  const rows = jobBoard();
+  const app = host({ snapshot: () => rows });
+  await app.event("session_start");
+  await app.init(["Implement gizmo"]);
+  const one = await spawnAs(app, "Parser-unknown", "unknown-a");
+  await app.switchSession(`${app.sid}-unknown`);
+  await app.init(["Implement another gizmo"]);
+  // The live session's own job is known; the row of the old session's subagent is from before the plugin loaded.
+  const two = await spawnAs(app, "Parser-unknown-b", "unknown-b");
+  await launched(app, rows, "unknown-b", "job-unknown-b", "Parser-unknown-b");
+  settleJob(rows, "job-from-before", "Parser-unknown");
+  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  await eventually(async () => describeRecord(one.record).ended, true);
+  expect(describeRecord(two.record).ended).toBe(false);
+}, 30_000);
+
+test("two rows naming one restored teammate record of the live session apply its exit once", async () => {
+  const rows = jobBoard();
+  const app = host({ snapshot: () => rows });
+  await app.event("session_start");
+  await app.init(["Implement gizmo"]);
+  const one = await spawnAs(app, "Parser-fallback", "fallback-a");
+  // The record left the lifecycle set without an exit (restored on resume): only the fallback lookup finds it.
+  bus.exited("Parser-fallback", describeRecord(one.record).sessionId);
+  (one.record as any).isTeammate = true; (one.record as any).state = "assigned";
+  // A second apply to an exited idle teammate is queued behind the first: count what is queued.
+  const queued: unknown[] = [];
+  let held: unknown;
+  Object.defineProperty(one.record, "queuedExit", { configurable: true, get: () => held, set: value => { if (value) queued.push(value); held = value; } });
+  settleJob(rows, "job-fallback-1", "Parser-fallback");
+  settleJob(rows, "job-fallback-2", "Parser-fallback");
+  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  await eventually(async () => (one.record as any).exited !== undefined || (one.record as any).idled === true, true);
+  await new Promise(resolve => setTimeout(resolve, 300));
+  expect(queued).toEqual([]);
+}, 30_000);
+
+test("a lead's started job ids are dropped once omp no longer lists any of the call's jobs", async () => {
+  const rows = jobBoard();
+  const app = host({ snapshot: () => rows });
+  await app.event("session_start");
+  await app.init(["Implement gizmo"]);
+  const before = bus.jobGroups();
+  await spawnAs(app, "Parser-bound", "bound-a");
+  await launched(app, rows, "bound-a", "job-bound-a", "Parser-bound");
+  expect(bus.jobGroups()).toBe(before + 1);
+  settleJob(rows, "job-bound-a", "Parser-bound");
+  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  expect(bus.jobGroups()).toBe(before + 1);
+  rows.recent = [];
+  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  expect(bus.jobGroups()).toBe(before);
 }, 30_000);
 
 test("a record omp aborted at the lead's session switch takes no part in matching a later delegate with the same id", async () => {
@@ -1240,23 +1347,31 @@ test("a completed job ends neither of two old sessions' records sharing its id u
   expect(records.inLifecycle("Parser-jobs")).toEqual([]);
 }, 30_000);
 
-test("a completed row ends a revived old session's record when the live lead's record with its id has finished", async () => {
-  let recent: any[] = [];
-  const app = host({ snapshot: () => ({ running: [], recent }) });
+test("a completed row of the live lead's finished twin does not end a revived old session's record with its id", async () => {
+  const rows = jobBoard();
+  const app = host({ snapshot: () => rows });
   await app.event("session_start");
   await app.init(["Implement gizmo"]);
   const one = await spawnAs(app, "Reviewer-owned", "owned-a");
+  await launched(app, rows, "owned-a", "job-owned-a", "agent-owned-a");
   // A's Reviewer left the lifecycle set without a settled exit, so the switch keeps its record.
   bus.exited("Reviewer-owned", describeRecord(one.record).sessionId);
   await app.switchSession(`${app.sid}-owned`);
   await app.init(["Implement another gizmo"]);
   const two = await spawnAs(app, "Reviewer-owned", "owned-b");
+  await launched(app, rows, "owned-b", "job-owned-b", "Reviewer-owned");
   await app.emit("task:subagent:lifecycle", { id: "Reviewer-owned", status: "completed", sessionFile: two.sessionFile });
   await eventually(async () => describeRecord(two.record).ended, true);
   // A's Reviewer is revived; its lifecycle exit is missed.
   bus.started("Reviewer-owned", describeRecord(one.record).sessionId);
   expect(records.inLifecycle("Reviewer-owned", describeRecord(one.record).sessionId)[0]).toBe(one.record);
-  recent = [{ id: "Reviewer-owned", agentId: "Reviewer-owned", type: "task", status: "completed", endTime: Date.now() }];
+  // Only the live twin's job settled: its row is the live session's, whatever record is running.
+  settleJob(rows, "job-owned-b", "Reviewer-owned");
+  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  await new Promise(resolve => setTimeout(resolve, 200));
+  expect(records.inLifecycle("Reviewer-owned")).toEqual([one.record]);
+  // The revived record's own job settles: that row ends it.
+  settleJob(rows, "job-owned-a", "Reviewer-owned");
   await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
   await eventually(async () => records.inLifecycle("Reviewer-owned").length, 0);
 }, 30_000);
@@ -1662,14 +1777,16 @@ test("after a plain fork, the old session's delegate that missed its exit is end
 }, 30_000);
 
 test("after a plain fork, a completed job row of the fork's own delegate ends the fork's record and leaves the old session's record with the same id", async () => {
-  let recent: any[] = [];
-  const app = host({ snapshot: () => ({ running: [], recent }) });
+  const rows = jobBoard();
+  const app = host({ snapshot: () => rows });
   await app.event("session_start");
   await app.init(["Implement gizmo"]);
   const one = await spawnAs(app, "Parser-forked-twin", "forked-twin-a");
+  await launched(app, rows, "forked-twin-a", "job-forked-twin-a", "agent-forked-twin-a");
   await app.switchSession(`${app.sid}-forked-twin`, { fork: true });
   const two = await spawnAs(app, "Parser-forked-twin", "forked-twin-b");
-  recent = [{ id: "Parser-forked-twin", agentId: "Parser-forked-twin", type: "task", status: "completed", endTime: Date.now() }];
+  await launched(app, rows, "forked-twin-b", "job-forked-twin-b", "Parser-forked-twin");
+  settleJob(rows, "job-forked-twin-b", "Parser-forked-twin");
   await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
   await eventually(async () => describeRecord(two.record).ended, true);
   expect(describeRecord(one.record).ended).toBe(false);

@@ -123,16 +123,14 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		}
 		// Record ids already ended in this pass: omp gives a second job of one agent a suffixed id, so the job id alone does not tell a row's records were handled.
 		const handled = new Set<string>();
-		// Only a live-lead record still running (between a lifecycle start and exit, or unfinished) can own a row: a finished or resume-restored one is of an earlier run.
-		const liveRecords = live === undefined ? undefined : new Map([...bus.records.of(live)].filter(([, record]) => !describe(record).ended || bus.records.startedAt(record.id, describe(record).sessionId) !== undefined));
 		for (const job of snapshot.recent ?? []) {
 			const outcome = job.type === "task" ? OUTCOME[job.status] : undefined;
 			if (!outcome) continue;
-			// A completed or failed row whose id matches a running record of the live lead is the live lead's (omp drops the leaving session's settled rows at a switch, an entry fork or branch and `/btw`): it ends no other lead's record.
-			// Any other row may end another lead's record, as `bus.ends` allows; a cancelled row is never the collision's, `bus.ends` judges it by the live-since time.
-			const owned = job.status !== "cancelled" && !!liveRecords && (liveRecords.has(job.id) || liveRecords.has(job.agentId));
+			// A completed or failed row whose id a lead session's own task call returned is that session's: it ends no other lead's record. A row nobody started to the adapter's knowledge (before the plugin loaded, after a restart, another kind of job) may end any lead's record, as `bus.ends` allows.
+			// A cancelled row is never judged by who started it: the cancels omp issues at a switch are every owner's, so `bus.ends` judges it by the live-since time.
+			const owners = job.status === "cancelled" ? undefined : bus.jobOwners(job);
 			// Only when exactly one record between its lifecycle start and exit has the id: with several, the job cannot say whose it is.
-			const matching = records.filter(record => (record.id === job.id || record.id === job.agentId) && (!owned || describe(record).leadSessionId === live)), named = matching.filter(record => !handled.has(record.id));
+			const matching = records.filter(record => (record.id === job.id || record.id === job.agentId) && (!owners || owners.has(describe(record).leadSessionId))), named = matching.filter(record => !handled.has(record.id));
 			if (matching.length && !named.length) continue;
 			if (named.length > 1) {
 				// With several, one job cannot say whose it is; as many distinct ended jobs of the id as records leave none of them running, whichever job was whose.
@@ -156,12 +154,15 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 				void core.delegates.apply({ type: "exited", id: record.id, outcome, record });
 				continue;
 			}
-			// No record between its lifecycle start and exit (none seen in this process, e.g. records restored on resume): the live lead's own unfinished record with the id, as before.
-			const own = [...bus.records.of(leadOf(ctx)?.id).values()].find(r => !describe(r).ended && (r.id === job.id || r.id === job.agentId));
+			// No record between its lifecycle start and exit (none seen in this process, e.g. records restored on resume): the live lead's own unfinished record with the id, as before, unless the row is another session's.
+			const lead = leadOf(ctx)?.id;
+			if (owners && (lead === undefined || !owners.has(lead))) continue;
+			const own = bus.records.allOf(lead).find(r => !describe(r).ended && !handled.has(r.id) && (r.id === job.id || r.id === job.agentId));
 			if (!own || !bus.ends(job, own, live) || running.some(r => r.id === job.id || r.agentId === own.id)) continue;
+			handled.add(own.id);
 			void core.delegates.apply({ type: "exited", id: own.id, outcome });
 		}
-		if (main(ctx)) bus.pruneLive();
+		if (main(ctx)) { bus.pruneLive(); bus.pruneJobs([...running, ...snapshot.recent ?? []]); }
 	}
 	// Every handler runs `enter` first, so `seen`, `leadSession()` and the lead's records are right when it reads them.
 	const enter = async (ctx: any) => { see(ctx); await syncJobs(ctx); };
@@ -506,8 +507,12 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		// A call that ran its spawns inside it is over at its result, and so is one that failed (it spawned nothing). An async
 		// call's background jobs may start their spawns after this result: it stays until they stop running.
 		const call = event.toolName === "task" ? taskCalls.get(event.toolCallId) : undefined;
-		if (call && !event.isError && event.details?.async) {
-			call.jobs = new Set([event.details.async.jobId, ...(event.details.progress ?? []).map((spawn: any) => spawn?.id)].filter((id): id is string => typeof id === "string"));
+		const started = event.toolName === "task" && !event.isError && event.details?.async
+			? new Set<string>([event.details.async.jobId, ...(event.details.progress ?? []).map((spawn: any) => spawn?.id)].filter((id): id is string => typeof id === "string")) : undefined;
+		// The evidence of whose job a row is: this session's task call started these ids (see `jobOwners`). Read from the result, not from `call`: a session's first call can have lost its `taskCalls` entry to the lead change its subagent's start makes.
+		if (started) bus.noteJobs(leadOf(ctx)?.id, started);
+		if (call && started) {
+			call.jobs = started;
 			await syncJobs(ctx);
 		} else if (call) over(event.toolCallId);
 		await core.tools.result(ctx, toolResultOf(event));
