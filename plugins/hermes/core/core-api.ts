@@ -17,7 +17,8 @@ import type { NativePhase, NativeRename } from "./native-mirror";
 import type { TicketCompletion } from "./autocomplete";
 import type { Ledger } from "./session-ledger";
 
-export type Lead = { parent?: string; workspace: string; label?: string };
+// `settled`: the lead's Kata step (the bind) is over, so no later call retries it; false while Kata was unreachable and `parentReady` still owes it.
+export type Lead = { parent?: string; workspace: string; label?: string; settled?: boolean };
 // Why a session shuts down. `end`: the session is over, so its lead's work in Kata is left as it stands. `reload`: the same session goes on (pi's reload) and keeps its tasks.
 // `fork`: a fork replaces this session in a new instance (pi's /fork into a saved session); `leave` is given the tasks this session leaves for it, before the bounded work, and the host hands them to the fork's `session.start` as `source`.
 // `delegate` (of `end`): the session is a delegate's own: its audit runs on the shorter delegate budget, then `settle` (the host's report and exit of the delegate) runs inside that budget.

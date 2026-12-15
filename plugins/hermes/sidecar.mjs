@@ -12774,7 +12774,7 @@ ${planText}` : planText;
     await adopt(job, ref, ctx, workspace);
     return await startParentAttention(job) === "started";
   };
-  const lead = () => ({ parent: state.plan.parent, workspace: state.plan.workspace, label: state.plan.label });
+  const lead = () => ({ parent: state.plan.parent, workspace: state.plan.workspace, label: state.plan.label, settled: state.settled });
   const see = (ctx) => {
     if (main(ctx) || !currentCtx || !main(currentCtx))
       currentCtx = ctx;
@@ -14368,7 +14368,7 @@ ${JSON.stringify(changed)}`);
     init.onStopBind?.();
     const core = root.core;
     const lead = await core.session.start(ctxOf(root, cwd), { wait: LIMITS.fileStartWaitHermesMs, attention: attentionOf(root, cwd) }).catch(debug);
-    if (lead?.parent && root.core === core && !core.delegates.cleanupPending())
+    if (lead?.settled && root.core === core)
       root.stopBound = true;
   }
   function childStop(data, extra) {

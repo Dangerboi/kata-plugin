@@ -12660,7 +12660,7 @@ ${planText}` : planText;
     await adopt(job, ref, ctx, workspace);
     return await startParentAttention(job) === "started";
   };
-  const lead = () => ({ parent: state.plan.parent, workspace: state.plan.workspace, label: state.plan.label });
+  const lead = () => ({ parent: state.plan.parent, workspace: state.plan.workspace, label: state.plan.label, settled: state.settled });
   const see = (ctx) => {
     if (main(ctx) || !currentCtx || !main(currentCtx))
       currentCtx = ctx;
