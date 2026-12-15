@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { daemonWhoami, eventually, fakeAgentsview, later } from "../support/kata-fixture";
-import { daemonUnavailable, siblingThrottle } from "../support/kata-errors";
+import { daemonUnavailable, internalFailure, siblingThrottle } from "../support/kata-errors";
 import { LIMITS } from "../../plugins/pi/core/limits";
 import { launchesPi } from "../../plugins/pi/src/kata";
 import { piFixture } from "./pi-fixture";
@@ -573,6 +573,22 @@ test("a pi child started before the resumed lead plans makes a new automatic par
   expect((await show(ref)).issue.status).toBe("open");
   expect((await show(old)).issue.status).toBe("closed");
   expect((await sessionParents("pi", lead.sid, true)).map((p: any) => p.qualified_id).sort()).toEqual([old, ref].sort());
+});
+
+test("a resumed lead whose bind Kata refused has its first child launch refused and the second let through, with no automatic parent made", async () => {
+  const lead = await host(); await lead.event("session_start", { reason: "startup" });
+  const stored = await lead.init(["Implement refused-bind fixture"]);
+  leaveChild();
+  const failing = (args: string[]) => args[0] === "show" ? internalFailure("transient bind failure") : undefined;
+  const resumed = await host({ sid: lead.sid, entries: JSON.parse(JSON.stringify(lead.entries)), before: failing });
+  await resumed.event("session_start", { reason: "resume" });
+  const launch = { toolName: "bash", input: { command: "pi -p 'write tests'" } };
+  const first = await resumed.event("tool_call", { ...launch, input: { ...launch.input } });
+  expect(first.block).toBe(true);
+  expect(first.reason).toContain("retry the launch");
+  expect((await sessionParents("pi", lead.sid, true)).map((p: any) => p.qualified_id)).toEqual([stored]);
+  const second = await resumed.event("tool_call", { ...launch, input: { ...launch.input } });
+  expect(second?.block).toBeUndefined();
 });
 
 test("a resumed assigned child shows the sub-plan it made under its issue in its first prompt", async () => {
