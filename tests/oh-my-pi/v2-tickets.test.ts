@@ -1512,19 +1512,64 @@ test("a subagent instance ends the live lead's record by a cancelled job without
   expect(record).toBeDefined();
 }, 30_000);
 
-test("a completed job of another session with the record's id does not end the record; one of the record's session does", async () => {
+test("a subagent instance does not end the leaving session's record by the job omp cancelled at the switch while the lead's audit is awaited; a switch that does not happen publishes the session again", async () => {
+  let recent: any[] = [];
+  const app = host();
+  await app.event("session_start");
+  await app.init(["Implement gizmo"]);
+  const { sessionFile, record } = await spawnAs(app, "Parser-switch-window", "switch-window");
+  const sub = host({ sessionFile, agent: { kind: "sub", id: "Parser-switch-window", parentId: app.ctx.agent.id }, snapshot: () => ({ running: [], recent }) });
+  await app.event("session_before_switch", { type: "session_before_switch", reason: "new" });
+  recent = [{ id: "Parser-switch-window", agentId: "Parser-switch-window", type: "task", status: "cancelled", startTime: Date.now() - 1000 }];
+  await sub.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  expect(records.inLifecycle("Parser-switch-window")).toEqual([record]);
+  await app.event("before_agent_start", { type: "before_agent_start", prompt: "go", systemPrompt: "" });
+  await sub.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  await eventually(async () => records.inLifecycle("Parser-switch-window").length, 0);
+}, 30_000);
+
+const tick = () => new Promise(resolve => setTimeout(resolve, 4));
+const bareRecord: any = { id: "J", sessionId: "k", leadSessionId: "lead" };
+
+test("resetBus forgets when a cancel was first seen and when a session became live", async () => {
+  const job = { id: "J", startTime: 1, status: "cancelled" };
+  bus.resetBus();
+  bus.noteCancelled([job]);
+  await tick();
+  bus.publishLive("lead");
+  expect(bus.ends(job, bareRecord, "lead")).toBe(false);
+  bus.resetBus();
+  bus.publishLive(undefined);
+  expect(bus.ends(job, bareRecord, "lead")).toBe(true);
+  bus.resetBus();
+});
+
+test("pruning the cancel dates keeps a listed cancelled job's and drops an unlisted one's", async () => {
+  const job = { id: "J", startTime: 1, status: "cancelled" };
+  bus.resetBus();
+  bus.noteCancelled([job]);
+  await tick();
+  bus.publishLive("lead");
+  bus.pruneSeen([job]);
+  expect(bus.ends(job, bareRecord, "lead")).toBe(false);
+  bus.pruneSeen([]);
+  expect(bus.ends(job, bareRecord, "lead")).toBe(true);
+  bus.resetBus();
+});
+
+test("a job omp cancelled at the lead's switch does not end a record outside the lifecycle set when the lead resumes that session", async () => {
   let recent: any[] = [];
   const app = host({ snapshot: () => ({ running: [], recent }) });
   await app.event("session_start");
   await app.init(["Implement gizmo"]);
-  const { record } = await spawnAs(app, "Parser-other-session", "other-session");
-  const job = { id: "Parser-other-session", agentId: "Parser-other-session", type: "task", status: "completed", startTime: Date.now() - 1000, endTime: Date.now() };
-  recent = [{ ...job, sessionId: "an-older-session" }];
+  const first = app.sid!, sleep = () => new Promise(resolve => setTimeout(resolve, 5));
+  const one = await spawnAs(app, "Parser-cancel-outside", "cancel-outside");
+  bus.exited("Parser-cancel-outside", describeRecord(one.record).sessionId);
+  await app.switchSession(`${first}-cancel-outside`, { afterLeave: () => { recent = [{ id: "Parser-cancel-outside", agentId: "Parser-cancel-outside", type: "task", status: "cancelled", startTime: Date.now() - 1000 }]; } });
+  await sleep();
+  await app.switchSession(first, { resume: true });
   await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
-  expect(records.inLifecycle("Parser-other-session")).toEqual([record]);
-  recent = [{ ...job, sessionId: describeRecord(record).leadSessionId }];
-  await app.event("tool_call", { toolName: "read", input: { path: "README.md" } });
-  await eventually(async () => records.inLifecycle("Parser-other-session").length, 0);
+  expect(describeRecord(one.record).ended).toBeFalsy();
 }, 30_000);
 
 test("a revival's own job, registered after the exit, ends it even when its end time is the run's", async () => {

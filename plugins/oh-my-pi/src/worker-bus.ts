@@ -14,14 +14,13 @@ export const onWorker = !isMainThread;
 
 const recordsBySession = new Map<string, StoredDelegate>();
 const leads = new Map<string, DelegateEvents>();
-/** The async-job fields `ends` reads. omp's snapshot row has no session field (19.6.1); `sessionId` is read when a host supplies one. */
-export type EndingJob = { id?: unknown; startTime?: unknown; endTime?: unknown; status?: unknown; sessionId?: unknown };
+/** The async-job fields `ends` reads. */
+export type EndingJob = { id?: unknown; startTime?: unknown; endTime?: unknown; status?: unknown };
 
 /**
  * Whether an async-job snapshot row ends a record: the one rule `syncJobs` applies on every path.
  * `live` is the lead session omp has live (`liveLead()`; the lead's main instance publishes it, so a subagent instance on the thread passes the same value).
  * A job ends the record only when all hold:
- * - it is not of another session: a job that names a `sessionId` other than the record's lead session never ends it, as a completed job of one session may share an id with a record of an older one;
  * - the record is the live lead's own, or the job has ended (a numeric `endTime`, not `cancelled`). For the live lead's records a job no longer running ends them by status (cancelled included, no end time needed).
  *   Another lead session's record needs the stricter test, as omp cancels the old session's jobs at `/new` and a cancelled wake job settles, with an end time, at the cancel while the turn goes on;
  * - it was not cancelled before the record's lead session became live (again): omp cancels a session's jobs at `/new` and keeps cancelled jobs listed, so after a resume the old cancel is not the end of a subagent still running.
@@ -33,9 +32,8 @@ export type EndingJob = { id?: unknown; startTime?: unknown; endTime?: unknown; 
  */
 export function ends(job: EndingJob, record: StoredDelegate, live: string | undefined): boolean {
 	const { id, sessionId, leadSessionId } = describe(record);
-	if (typeof job.sessionId === "string" && job.sessionId !== leadSessionId) return false;
 	if (job.status === "cancelled") {
-		const key = `${String(job.id)}@${String(job.startTime)}`;
+		const key = cancelKey(job);
 		if (!cancelSeen.has(key)) cancelSeen.set(key, Date.now());
 		const cancelledAt = Math.min(cancelSeen.get(key)!, typeof job.endTime === "number" ? job.endTime : Infinity), liveAt = liveSince.get(leadSessionId ?? "");
 		if (leadSessionId === live && liveAt !== undefined && cancelledAt < liveAt) return false;
@@ -54,7 +52,21 @@ export function ends(job: EndingJob, record: StoredDelegate, live: string | unde
 /** The lead session omp has live, published by the lead's main instance (`publishLive`) so subagent instances on the thread decide a job's end as the lead does. */
 let liveSession: string | undefined;
 export const liveLead = (): string | undefined => liveSession;
-export const publishLive = (id: string | undefined) => { if (id !== undefined && id !== liveSession) liveSince.set(id, Date.now()); liveSession = id; };
+/** `undefined` while a switch is under way (omp has cancelled the old session's jobs, the new session is not yet published): the stricter rule for every lead's records applies. Publishing the session cleared again does not date it afresh. */
+export const publishLive = (id: string | undefined) => { if (id !== undefined && id !== lastLive) { liveSince.set(id, Date.now()); lastLive = id; } liveSession = id; };
+let lastLive: string | undefined;
+const cancelKey = (job: EndingJob) => `${String(job.id)}@${String(job.startTime)}`;
+/** Dates the cancelled jobs of a snapshot as first seen now: the lead's switch calls it when omp has just cancelled the leaving session's jobs, so a cancel is never first seen after the session returns. */
+export function noteCancelled(rows: readonly EndingJob[] | undefined) {
+	for (const job of rows ?? []) if (job.status === "cancelled" && !cancelSeen.has(cancelKey(job))) cancelSeen.set(cancelKey(job), Date.now());
+}
+/** Forgets the cancels of jobs the snapshot no longer lists, and the live-since time of a session that is neither live nor has a record. Called after a pass over the snapshot. */
+export function pruneSeen(rows: readonly EndingJob[] | undefined) {
+	const listed = new Set((rows ?? []).filter(job => job.status === "cancelled").map(cancelKey));
+	for (const key of cancelSeen.keys()) if (!listed.has(key)) cancelSeen.delete(key);
+	const held = new Set([...recordsBySession.values()].map(record => describe(record).leadSessionId));
+	for (const session of liveSince.keys()) if (session !== liveSession && !held.has(session)) liveSince.delete(session);
+}
 // When each lead session last became live, and when `ends` first saw each job (by id and start time) cancelled.
 const liveSince = new Map<string, number>();
 const cancelSeen = new Map<string, number>();
@@ -159,7 +171,7 @@ export const records = {
 };
 
 /** Forgets every record and lead: a process that starts with none. */
-export function resetBus() { liveSession = undefined; recordsBySession.clear(); inLifecycleKeys.clear(); firstStartKeys.clear(); unplacedExits.clear(); exitedKeys.clear(); leads.clear(); leadRefs.clear(); shutDown.clear(); for (const reset of resets) reset(); }
+export function resetBus() { liveSession = undefined; lastLive = undefined; liveSince.clear(); cancelSeen.clear(); recordsBySession.clear(); inLifecycleKeys.clear(); firstStartKeys.clear(); unplacedExits.clear(); exitedKeys.clear(); leads.clear(); leadRefs.clear(); shutDown.clear(); for (const reset of resets) reset(); }
 const resets = new Set<() => void>();
 /** Registers state kept beside the bus that a fresh process starts without. */
 export const onReset = (reset: () => void) => { resets.add(reset); };
