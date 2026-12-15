@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as fsp from "node:fs/promises";
 import path from "node:path";
+import { fileStore } from "../../core/file-session";
 import { drain, handle, type HookEvent } from "../../plugins/antigravity/src/hook";
 import { EVIDENCE, MESSAGE, realKata, until } from "../support/kata-fixture";
 import { kataWrapper } from "../support/kata-wrapper";
@@ -889,8 +890,39 @@ test("the session lock is free for a lead event's poll between one drain's last 
     }, 60_000);
   } finally { hold.releaseCalls(); }
   await Promise.all(runs);
-  // The last gap is the boundary between the drains: a lead event waits 16 s, and the holds either side take up to 10 s each.
-  expect(gaps[2] ?? 0).toBeGreaterThanOrEqual(300);
+  // Every gap, the boundary between the drains included: a lead event waits 16 s, and the holds either side take up to 10 s each.
+  expect(gaps).toHaveLength(3);
+  for (const gap of gaps) expect(gap).toBeGreaterThanOrEqual(300);
+}, 120_000);
+
+test("a lead-like waiter, not a drain trying for the lock, takes it when a third party lets go", async () => {
+  const files = fileStore(data);
+  // The race is a coin toss for a drain that polls like an event, so it is run in several rounds.
+  for (let round = 0; round < 8; round++) {
+    const { lead } = await stoppedDown();
+    const hold = hung(`drain-race-${round}`, "show");
+    let third: Awaited<ReturnType<typeof files.acquire>> | undefined, waiter: Awaited<ReturnType<typeof files.acquire>> | undefined;
+    let run: Promise<void> | undefined;
+    try {
+      third = await files.acquire(lead.id, 1_000);
+      run = withKata(hold.path, () => drain(lead.id, cwd));
+      // The drain's first pause passes with the lock held.
+      // The waiter's poll and the drain's keep a fixed offset once started: a random start varies who is first after the release.
+      await new Promise(resolve => setTimeout(resolve, 1_200 + Math.random() * 25));
+      const began = Date.now();
+      const waiting = files.acquire(lead.id, 16_000);
+      await new Promise(resolve => setTimeout(resolve, 200));
+      await third.release();
+      waiter = await Promise.race([waiting, new Promise<undefined>(resolve => setTimeout(resolve, 3_000))]);
+      expect(waiter).toBeDefined();
+      expect(Date.now() - began).toBeLessThan(3_000);
+    } finally {
+      hold.releaseCalls();
+      await third?.release();
+      await waiter?.release();
+      await run?.catch(() => undefined);
+    }
+  }
 }, 120_000);
 
 test("a drain attempt whose bind outruns its wait starts no Kata call once it let go of the session lock, and one already running finishes alone", async () => {
