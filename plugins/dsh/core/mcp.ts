@@ -35,7 +35,8 @@ const mcpPrefix = (tool: string): string | undefined => kataTool(tool)?.prefix;
 // A `kata_notify` is judged by what `kata_create` and `kata_comment` showed, never teaches.
 // `noExtended`: servers that refused a `teammate` on a write besides create, comment and notify (a `kata mcp` older than the CLI the plugin probes), with when
 // they last refused it; their create, comment and notify still carry it. A refusal holds for `LIMITS.mcpRefusalMs`, then the next such write carries it again,
-// so a server restarted on a newer Kata is noticed: no call carries the field while the refusal holds, so nothing else could show the upgrade.
+// so a server restarted on a newer Kata is noticed: no call carries the field while the refusal holds, so nothing else could show the upgrade. A server still
+// old fails that write once and is learned again. A refusal time ahead of the clock (the clock was set back) counts as expired, so it cannot hold longer.
 type McpServers = { kata: Set<string>; foreign: Set<string>; noExtended: Map<string, number> };
 const mcpServers = (): McpServers => ({ kata: new Set(), foreign: new Set(), noExtended: new Map() });
 
@@ -83,7 +84,8 @@ function mcpCarriesTeammate(tool: string, input: unknown, evidence: McpEvidence 
 	const required = verb === "notify" ? ["ref"] : fits;
 	if (!verb || !fits || !required || !isRecord(input) || !fits.every(field => typeof input[field] === "string")) return false;
 	const refusedAt = evidence.servers?.noExtended.get(mcpPrefix(tool)!);
-	if (SINCE_VERBS.includes(verb) && (!evidence.since || (refusedAt !== undefined && (evidence.now ?? 0) - refusedAt < LIMITS.mcpRefusalMs))) return false;
+	const refusedFor = refusedAt === undefined ? undefined : (evidence.now ?? 0) - refusedAt;
+	if (SINCE_VERBS.includes(verb) && (!evidence.since || (refusedFor !== undefined && refusedFor >= 0 && refusedFor < LIMITS.mcpRefusalMs))) return false;
 	// A notify that carries is a send: to an address or a broadcast, never a clear (Kata's clear reads no `teammate`).
 	if (verb === "notify" && (input.clear === true || !(typeof input.to === "string" || input.broadcast === true))) return false;
 	if (evidence.servers?.foreign.size && evidence.servers.foreign.has(mcpPrefix(tool)!)) return false;

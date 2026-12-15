@@ -257,11 +257,12 @@ esac
     if (agentPath) writeFileSync(transcript, `${rolloutLine(agentPath)}\n`);
     return run(E.subStart({ transcript_path: transcript, agent_id: agentId, agent_type: "default" }));
   };
-  const state = () => JSON.parse(readFileSync(path.join(root, "session", `${session}.json`), "utf8"));
+  const stateFile = path.join(root, "session", `${session}.json`);
+  const state = () => JSON.parse(readFileSync(stateFile, "utf8"));
   // What the fake Kata was asked, and the teammate an item's assignment set.
   const log = () => readFileSync(path.join(root, "log"), "utf8").split("\n").filter(Boolean);
   const teammate = (id: string) => readFileSync(path.join(root, `teammate-${id}`), "utf8");
-  return { root, env, run, idle, due, spawn, start, state, log, teammate, close: () => rmSync(root, { recursive: true, force: true }) };
+  return { root, env, run, idle, due, spawn, start, stateFile, state, log, teammate, close: () => rmSync(root, { recursive: true, force: true }) };
 }
 
 test("Codex binds two same-type children by rollout agent_path and records their exit", { timeout: 20000 }, () => {
@@ -893,7 +894,7 @@ test("a delegate's Kata MCP close, claim and other writes go under its teammate 
   } finally { f.close(); }
 });
 
-test("a server that refuses a teammate on close is left alone for the extended writes across hook processes, and keeps it on create", { timeout: 40000 }, () => {
+test("a server that refuses a teammate on close is left alone for the extended writes across hook processes until the refusal expires, and keeps it on create", { timeout: 40000 }, () => {
   const f = planFixture("mcp-noextended-lead");
   try {
     writeFileSync(path.join(f.root, "version"), "0.27.0\n");
@@ -904,10 +905,16 @@ test("a server that refuses a teammate on close is left alone for the extended w
     const refusal = { content: [{ type: "text", text: 'validating "arguments": unexpected additional properties ["teammate"]' }], isError: true };
     expect(f.run(E.bashPost({ tool_name: "mcp__old__kata_close", tool_input: close, tool_response: refusal })).status).toBe(0);
     expect(f.state().mcp.noExtended).toEqual({ mcp__old__: expect.any(Number) });
+    const refusedAt = f.state().mcp.noExtended.mcp__old__;
     expect(f.run(mcpCall("mcp__old__kata_close", close, { agent_id: "child-a" })).stdout).toBe("");
     expect(f.run(mcpCall("mcp__old__kata_claim", { ref: "demo#ab12" }, { agent_id: "child-a" })).stdout).toBe("");
     expect(JSON.parse(f.run(mcpCall("mcp__old__kata_create", { title: "New", idempotency_key: "k-4" }, { agent_id: "child-a" })).stdout).hookSpecificOutput.updatedInput.teammate).toBe(f.teammate("ab12"));
     expect(JSON.parse(f.run(mcpCall("mcp__kata__kata_close", close, { agent_id: "child-a" })).stdout).hookSpecificOutput.updatedInput.teammate).toBe(f.teammate("ab12"));
+    // The refusal time each hook process saves is the one it restored, so the window runs from the refusal, and one older than the window lets the next close carry the teammate again.
+    const saved = f.state();
+    expect(saved.mcp.noExtended.mcp__old__).toBe(refusedAt);
+    writeFileSync(f.stateFile, JSON.stringify({ ...saved, mcp: { ...saved.mcp, noExtended: { mcp__old__: Date.now() - LIMITS.mcpRefusalMs - 1 } } }));
+    expect(JSON.parse(f.run(mcpCall("mcp__old__kata_close", close, { agent_id: "child-a" })).stdout).hookSpecificOutput.updatedInput.teammate).toBe(f.teammate("ab12"));
   } finally { f.close(); }
 });
 

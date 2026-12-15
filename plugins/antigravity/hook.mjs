@@ -1684,7 +1684,8 @@ function mcpCarriesTeammate(tool, input, evidence = {}) {
   if (!verb || !fits || !required || !isRecord(input) || !fits.every((field) => typeof input[field] === "string"))
     return false;
   const refusedAt = evidence.servers?.noExtended.get(mcpPrefix(tool));
-  if (SINCE_VERBS.includes(verb) && (!evidence.since || refusedAt !== undefined && (evidence.now ?? 0) - refusedAt < LIMITS.mcpRefusalMs))
+  const refusedFor = refusedAt === undefined ? undefined : (evidence.now ?? 0) - refusedAt;
+  if (SINCE_VERBS.includes(verb) && (!evidence.since || refusedFor !== undefined && refusedFor >= 0 && refusedFor < LIMITS.mcpRefusalMs))
     return false;
   if (verb === "notify" && (input.clear === true || !(typeof input.to === "string" || input.broadcast === true)))
     return false;
