@@ -176,8 +176,9 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	}
 	// Every handler runs `enter` first, so `seen`, `leadSession()` and the lead's records are right when it reads them.
 	const enter = async (ctx: any) => { see(ctx); await syncJobs(ctx); };
-	const on = (name: string, handler: (event: any, ctx: any) => unknown) => {
-		pi.on(name, async (event: any, ctx: any) => { await enter(ctx); return handler(event, ctx); });
+	// `before` runs after `see` and ahead of the leading job sync, for what that sync must already know.
+	const on = (name: string, handler: (event: any, ctx: any) => unknown, before?: (event: any, ctx: any) => void) => {
+		pi.on(name, async (event: any, ctx: any) => { see(ctx); before?.(event, ctx); await syncJobs(ctx); return handler(event, ctx); });
 	};
 
 	// omp's context and session manager are class instances with private fields, so the view is a plain object (never Object.create or a spread): a method only works called on the original.
@@ -514,6 +515,23 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		void lead.delegates.apply({ type: "archived", id, archiveId: archive, record });
 	}
 
+	// A mixed call (one spawn failed inline, `isError`) still returns the async ids of the jobs it started. The evidence of whose job a row is: this session's task call returned these job ids (never the progress ids, which are agent names; see `jobOwners`). Read from the result, not from `call`: a session's first call can have lost its `taskCalls` entry to the lead change its subagent's start makes.
+	// The identity (id and start time) is the row omp registered: omp registers a job before its call returns, so the snapshot lists it (running, or among the newest settled). An id it does not list was never registered (a mixed call's `asyncSpawns[0].agentId` when every async spawn failed to register) and is not recorded.
+	// Run before the result's leading sync: a job that settled while the call ran would otherwise be judged a job nobody started.
+	const asyncJobIds = (event: any) => event.toolName === "task" && event.details?.async
+		? new Set<string>([event.details.async.jobId, ...Array.isArray(event.details.async.jobIds) ? event.details.async.jobIds : []].filter((id): id is string => typeof id === "string")) : undefined;
+	const noteTaskJobs = (event: any, ctx: any) => {
+		const started = asyncJobIds(event);
+		if (!started) return;
+		// A row another session already recorded is not this call's: a job registered by this call is new to everyone, so a returned id that only matches such a row was never registered by it.
+		const snapshot = ctx?.getAsyncJobSnapshot?.(), lead = leadOf(ctx)?.id, rows: any[] = [...snapshot?.running ?? [], ...snapshot?.recent ?? []].filter(job => { const owners = bus.jobOwners(job); return !owners || (lead !== undefined && owners.has(lead)); }), keys = new Set<string>();
+		for (const id of started) {
+			const row = rows.find(job => job.id === id);
+			if (row) keys.add(bus.jobKey(row));
+		}
+		bus.noteJobs(lead, keys);
+	};
+
 	on("tool_result", async (event, ctx) => {
 		// A todo call's list gets the Kata lines of what its mirror did. The context is read before the first await, as `captureContext` says.
 		const isTodoList = event.toolName === TODO && !event.isError && event.details?.op !== "view" && Array.isArray(event.details?.phases);
@@ -522,19 +540,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		// A call that ran its spawns inside it is over at its result, and so is one that failed (it spawned nothing). An async
 		// call's background jobs may start their spawns after this result: it stays until they stop running.
 		const call = event.toolName === "task" ? taskCalls.get(event.toolCallId) : undefined;
-		const started = event.toolName === "task" && event.details?.async
-			? new Set<string>([event.details.async.jobId, ...Array.isArray(event.details.async.jobIds) ? event.details.async.jobIds : []].filter((id): id is string => typeof id === "string")) : undefined;
-		// A mixed call (one spawn failed inline, `isError`) still returns the async ids of the jobs it started. The evidence of whose job a row is: this session's task call returned these job ids (never the progress ids, which are agent names; see `jobOwners`). Read from the result, not from `call`: a session's first call can have lost its `taskCalls` entry to the lead change its subagent's start makes.
-		// The identity (id and start time) is the row omp registered: omp registers a job before its call returns, so the snapshot lists it (running, or among the newest settled). An id it does not list was never registered (a mixed call's `asyncSpawns[0].agentId` when every async spawn failed to register) and is not recorded. The newest row of an id is the one just registered.
-		if (started) {
-			// A row another session already recorded is not this call's: a job registered by this call is new to everyone, so a returned id that only matches such a row was never registered by it.
-			const snapshot = ctx?.getAsyncJobSnapshot?.(), lead = leadOf(ctx)?.id, rows: any[] = [...snapshot?.running ?? [], ...snapshot?.recent ?? []].filter(job => { const owners = bus.jobOwners(job); return !owners || (lead !== undefined && owners.has(lead)); }), keys = new Set<string>();
-			for (const id of started) {
-				const row = rows.filter(job => job.id === id).sort((x, y) => (y.startTime ?? 0) - (x.startTime ?? 0))[0];
-				if (row) keys.add(bus.jobKey(row));
-			}
-			bus.noteJobs(leadOf(ctx)?.id, keys);
-		}
+		const started = asyncJobIds(event);
 		if (call && started) {
 			call.jobs = started;
 			await syncJobs(ctx);
@@ -571,7 +577,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			return { content: [...content, { type: "text", text: notice }] };
 		}
 		if (content !== event.content) return { content };
-	});
+	}, noteTaskJobs);
 	// omp's own todo tracker does the reminding; the mirror keeps Kata in step with it.
 	on("session_stop", (event, ctx) => core.session.settle(ctx, event.signal));
 

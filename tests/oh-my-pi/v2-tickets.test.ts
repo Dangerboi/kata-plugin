@@ -1520,6 +1520,29 @@ test("a mixed task call, one spawn failed inline, records the job ids of the job
   await eventually(async () => describeRecord(one.record).ended, true);
 }, 30_000);
 
+test("a mixed task call whose job settled while its spawn ran does not end another session's revived record with the id", async () => {
+  const rows = jobBoard();
+  const app = host({ snapshot: () => rows });
+  await app.event("session_start");
+  await app.init(["Implement gizmo"]);
+  const one = await spawnAs(app, "Parser-mset", "mset-a");
+  await launched(app, rows, "mset-a", "Parser-mset", "Parser-mset");
+  // A's job settles and is evicted by the switch; A's record left the lifecycle set without a settled exit.
+  rows.running = [];
+  bus.exited("Parser-mset", describeRecord(one.record).sessionId);
+  await app.switchSession(`${app.sid}-mset`);
+  await app.init(["Implement another gizmo"]);
+  const two = await spawnAs(app, "Parser-mset", "mset-b");
+  // A's record is revived; B's call registered a job under the freed id and it settled before the result arrived.
+  await app.emit("task:subagent:lifecycle", { id: "Parser-mset", status: "completed", sessionFile: two.sessionFile });
+  await eventually(async () => describeRecord(two.record).ended, true);
+  bus.started("Parser-mset", describeRecord(one.record).sessionId);
+  rows.recent.push({ id: "Parser-mset", agentId: "Parser-mset", type: "task", status: "completed", startTime: nextStart(), endTime: Date.now() + 60_000 });
+  await app.event("tool_result", { toolName: "task", toolCallId: "mset-b", isError: true, input: {}, content: [], details: { async: { state: "running", jobId: "Parser-mset", type: "task" }, progress: [{ id: "Parser-mset" }] } });
+  await new Promise(resolve => setTimeout(resolve, 200));
+  expect(describeRecord(one.record).ended).toBe(false);
+}, 30_000);
+
 test("a task call that started several jobs records every id of jobIds", async () => {
   const rows = jobBoard();
   const app = host({ snapshot: () => rows });
