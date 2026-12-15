@@ -575,11 +575,12 @@ test("a pi child started before the resumed lead plans makes a new automatic par
   expect((await sessionParents("pi", lead.sid, true)).map((p: any) => p.qualified_id).sort()).toEqual([old, ref].sort());
 });
 
-test("a resumed lead whose bind Kata refused has its first child launch refused and the second let through, with no automatic parent made", async () => {
+test("a resumed lead whose bind Kata refused has its first child launch refused and the retry bound to the stored parent, with no automatic parent made", async () => {
   const lead = await host(); await lead.event("session_start", { reason: "startup" });
   const stored = await lead.init(["Implement refused-bind fixture"]);
   leaveChild();
-  const failing = (args: string[]) => args[0] === "show" ? internalFailure("transient bind failure") : undefined;
+  let failures = 2;
+  const failing = (args: string[]) => args[0] === "show" && failures-- > 0 ? internalFailure("transient bind failure") : undefined;
   const resumed = await host({ sid: lead.sid, entries: JSON.parse(JSON.stringify(lead.entries)), before: failing });
   await resumed.event("session_start", { reason: "resume" });
   const launch = { toolName: "bash", input: { command: "pi -p 'write tests'" } };
@@ -589,6 +590,31 @@ test("a resumed lead whose bind Kata refused has its first child launch refused 
   expect((await sessionParents("pi", lead.sid, true)).map((p: any) => p.qualified_id)).toEqual([stored]);
   const second = await resumed.event("tool_call", { ...launch, input: { ...launch.input } });
   expect(second?.block).toBeUndefined();
+  expect(JSON.parse(process.env.KATA_PI_PARENT!).ref).toBe(stored);
+  expect((await sessionParents("pi", lead.sid, true)).map((p: any) => p.qualified_id)).toEqual([stored]);
+});
+
+test("a resumed lead whose Kata keeps failing is refused once and then launches", async () => {
+  const lead = await host(); await lead.event("session_start", { reason: "startup" });
+  await lead.init(["Implement failing-bind fixture"]);
+  leaveChild();
+  const failing = (args: string[]) => args[0] === "show" ? internalFailure("transient bind failure") : undefined;
+  const resumed = await host({ sid: lead.sid, entries: JSON.parse(JSON.stringify(lead.entries)), before: failing });
+  await resumed.event("session_start", { reason: "resume" });
+  const launch = { toolName: "bash", input: { command: "pi -p 'write tests'" } };
+  expect((await resumed.event("tool_call", { ...launch, input: { ...launch.input } })).block).toBe(true);
+  expect((await resumed.event("tool_call", { ...launch, input: { ...launch.input } }))?.block).toBeUndefined();
+});
+
+test("a fresh lead whose automatic-parent lookup fails, and a launch that starts no agent, are not refused", async () => {
+  const failing = (args: string[]) => args[0] === "list" ? internalFailure("transient list failure") : undefined;
+  const fresh = await host({ before: failing });
+  await fresh.event("session_start", { reason: "startup" });
+  const launch = await fresh.event("tool_call", { toolName: "bash", input: { command: "pi -p 'write tests'" } });
+  expect(launch?.block).toBeUndefined();
+  expect(launchesPi("pi --version")).toBe(false);
+  expect(launchesPi("pi install npm:foo")).toBe(false);
+  expect(launchesPi("pi -p 'x'")).toBe(true);
 });
 
 test("a resumed assigned child shows the sub-plan it made under its issue in its first prompt", async () => {
