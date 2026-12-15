@@ -13949,20 +13949,23 @@ var dispatch = (event, deadline, claim) => {
   }
 };
 async function drain(rootId, cwd, { now = Date.now } = {}) {
+  const deadline = now() + DRAIN_MS;
   const turn = await store().acquire(`drain-${rootId}`, DRAIN_MS).catch(() => {
     return;
   });
   if (!turn)
     return;
   try {
-    await drainAttempts(rootId, cwd, now);
+    await drainAttempts(rootId, cwd, now, deadline);
   } finally {
     await turn.release();
   }
 }
-async function drainAttempts(rootId, cwd, now) {
-  const deadline = now() + DRAIN_MS;
+async function drainAttempts(rootId, cwd, now, deadline) {
   for (;; ) {
+    await new Promise((resolve) => setTimeout(resolve, DRAIN_PAUSE_MS));
+    if (deadline - now() < 4000)
+      return;
     const began = now(), until = Math.min(deadline, began + DRAIN_HOLD_MS);
     const bind = { wait: null };
     const claim = { now, lockWaitMs: DRAIN_LOCK_MS, startWait: (root) => bind.wait = root.delegates.cleanupPending() ? Math.max(0, until - claim.now() - 2000) : null };
@@ -13971,9 +13974,8 @@ async function drainAttempts(rootId, cwd, now) {
     }).catch(() => {
       return;
     });
-    if (bind.wait === null || now() - began < bind.wait || deadline - now() < DRAIN_PAUSE_MS + 4000)
+    if (bind.wait === null || now() - began < bind.wait)
       return;
-    await new Promise((resolve) => setTimeout(resolve, DRAIN_PAUSE_MS));
   }
 }
 async function handle(event, { budgetMs = HOOK_BUDGET_MS, now = Date.now, spawnPending, spawnDrain = detachedDrain } = {}) {
