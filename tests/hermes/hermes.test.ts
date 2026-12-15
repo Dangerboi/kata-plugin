@@ -5,7 +5,7 @@ import path from "node:path";
 import { createSidecar, type Extra, type Init } from "../../plugins/hermes/src/sidecar";
 import { fixture, hermesTodo, type TodoItem } from "./hermes-fixtures";
 import { EVIDENCE, MESSAGE, poll, realKata, unique } from "../support/kata-fixture";
-import { internalFailure } from "../support/kata-errors";
+import { daemonUnavailable, internalFailure } from "../support/kata-errors";
 import { kataWrapper } from "../support/kata-wrapper";
 import { LIMITS } from "../../plugins/hermes/core/limits";
 import { testKataMeets } from "../support/kata-version";
@@ -909,7 +909,7 @@ test("a second untracked child's stop after a failed bind on an explicit plan pa
 	const flaky = loggingKata();
 	const after = sidecar({ options: { executable: flaky.path } }, s.dataDir);
 	const stop = (session: string, summary: string) => after.send("subagent_stop", fixture("delegate-joined", "subagent_stop", 0, { parent_session_id: l.id, child_session_id: session, child_status: "completed", child_summary: summary }));
-	flaky.refuse("show *", internalFailure("show failed"));
+	flaky.refuse("show *", daemonUnavailable());
 	await stop(sessions[0], "alpha printed");
 	await stop(sessions[1], "beta printed");
 	await after.drain();

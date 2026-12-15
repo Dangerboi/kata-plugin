@@ -15,8 +15,8 @@ import type { TodoNotice } from "./wording";
 // plan had a parent it keeps, or the issue could not be adopted (`reason`). `failed`: the command failed, so it is kept for a delegate's adoption only and never told.
 export type ClaimNote = { ref: string; workspace?: string; proven: boolean; failed?: true; hadPlan: boolean; outcome?: "kept" | "refused"; reason?: string };
 
-// The Kata step of a bind that Kata refused (see `bind`): run again by `retryKata`, once at a time.
-export type PendingKata = { run: (job: Job) => Promise<void>; running?: Promise<void> };
+// The Kata step of a bind that Kata refused (see `bind`): run again by `retryKata`.
+export type PendingKata = { run: (job: Job) => Promise<void> };
 
 export type SessionState = {
 	// Whether the last bind ended; `planRead`: whether that bind read the plan from Kata (false while it runs and when it ended with Kata unreachable).

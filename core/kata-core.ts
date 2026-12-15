@@ -745,14 +745,11 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 
 	const forkSource = (ctx: HostContext): string | undefined => forkSourceOf(ctx.sessionManager?.getHeader?.()?.parentSession);
 
-	// Runs the Kata step a failed bind left (see `bind`) once Kata answers again, without the restore. Callers that arrive while it runs wait for it.
-	function retryKata(job: Job, ctx: HostContext): Promise<void> {
+	// Runs the Kata step a failed bind left (see `bind`) once Kata answers again, without the restore. Every caller runs in the serial queue, so two never run it at once.
+	async function retryKata(job: Job, ctx: HostContext): Promise<void> {
 		const pending = state.pending;
-		if (!pending) return Promise.resolve();
-		return pending.running ??= (async () => {
-			if (!await probe(job, ctx.cwd) || state.pending !== pending) return;
-			await pending.run(job);
-		})().finally(() => { pending.running = undefined; });
+		if (!pending || !await probe(job, ctx.cwd) || state.pending !== pending) return;
+		await pending.run(job);
 	}
 
 	type BindOptions = { replay?: boolean; initRef?: string; live?: ReadonlySet<string> };
@@ -811,7 +808,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		// The saved snapshot and parent are back: from here a save keeps them, whatever the Kata step below does.
 		state.held = stored && !state.plan.local ? { ...stored, tasks: saved.parent?.parent === stored.parent ? saved.parent.tasks : [] } as Plan : undefined;
 		state.restored = true;
-		// The step that asks Kata. A Kata that refuses or fails the pin or the read of the plan parent counts as down: the lead runs on the restored parent and tasks, and
+		// The step that asks Kata. A Kata that cannot be reached for the pin or the read of the plan parent counts as down (an answer such as not found is handled as `orForgotten` does): the lead runs on the restored parent and tasks, and
 		// this step alone is run again (`retryKata`), never the restore above.
 		const kataStep: PendingKata = { run: step };
 		async function step(job: Job): Promise<void> {
@@ -825,7 +822,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				let refused: { error: unknown } | undefined;
 				const shown = await kata.pin(job, choice.parent, workspace)
 					.then(async qualified => ({ qualified, issue: (await kata.show(job, qualified, workspace)).issue }))
-					.catch(error => { try { orForgotten(error, choice.parent!, !isExplicitParent(choice) && savedChoice?.auto === true); } catch { refused = { error }; } });
+					.catch(error => { try { orForgotten(error, choice.parent!, !isExplicitParent(choice) && savedChoice?.auto === true); } catch (thrown) { if (!isUnusable(thrown)) throw thrown; refused = { error: thrown }; } });
 				if (refused) {
 					const kept = state.held?.parent === choice.parent ? state.held.tasks : [];
 					const held: Plan = { parent: choice.parent, workspace, sessionId: savedChoice?.auto && typeof savedChoice.sessionId === "string" ? savedChoice.sessionId : id, auto: !isExplicitParent(choice) && savedChoice?.auto === true, label: savedChoice?.label, tasks: kept };

@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test";
 import { delegatesFixture } from "./delegates-fixture";
-import { internalFailure } from "../support/kata-errors";
+import { daemonUnavailable } from "../support/kata-errors";
 import { snapshotEntry } from "../../core/saved-state";
 
 // A lead's bind restores the saved snapshot and parent before it asks Kata anything; a bind that fails keeps the last good snapshot.
-const { show, fault, lead } = delegatesFixture();
+const { show, fault, lead, deleteIssue, PROJECT } = delegatesFixture();
 const snapshots = (entries: any[]) => entries.filter(e => e.customType === snapshotEntry("omp"));
 const lastPlan = (entries: any[]) => snapshots(entries).at(-1).data.plan;
-const refuseShow = () => { fault.refuse = args => args[0] === "show" ? internalFailure("show refused") : undefined; };
+const refuseShow = () => { fault.refuse = args => args[0] === "show" ? daemonUnavailable() : undefined; };
 
 test("a bind that fails before it restored the snapshot writes none, so the next bind finds the last good one", async () => {
   const a = lead(); const parent = await a.plan(["First", "Second"]);
@@ -21,7 +21,7 @@ test("a bind that fails before it restored the snapshot writes none, so the next
   expect(lastPlan(b.entries).tasks.map((t: any) => t.content)).toEqual(["First", "Second"]);
 });
 
-test("a Kata that refuses the plan parent counts as down: the lead keeps the restored parent and tasks, and a save keeps them", async () => {
+test("a Kata that cannot be reached for the plan parent counts as down: the lead keeps the restored parent and tasks, and a save keeps them", async () => {
   const a = lead(); const parent = await a.plan(["First", "Second"]);
   const b = lead({ entries: a.entries, id: a.id });
   refuseShow();
@@ -71,4 +71,25 @@ test("when Kata answers again the step that failed runs once, without a new bind
   expect(shows).toHaveLength(2);
   expect((await b.view()).failed).toBeFalsy();
   expect((await show(parent)).children).toHaveLength(2);
+});
+
+test("a stored automatic parent Kata reports as not found is forgotten, and the lead binds without it", async () => {
+  const a = lead(); const parent = await a.plan(["First"]);
+  await deleteIssue(parent);
+  const b = lead({ entries: a.entries, id: a.id });
+  const view = await b.view();
+  expect(view.failed).toBeFalsy();
+  expect(view.text).not.toContain("First");
+  expect(lastPlan(b.entries)?.parent).toBeUndefined();
+});
+
+test("an explicit parent Kata reports as not found fails the call and is not held as an outage", async () => {
+  const a = lead(); await a.plan(["First"]);
+  const b = lead({ entries: a.entries, id: a.id });
+  const result = await b.core.todo.apply(b.ctx, "view", { ref: `${PROJECT}#zzzz` });
+  expect(result.failed).toBeTruthy();
+  expect(result.text).toContain("not found");
+  // An answer from a working Kata is not an outage: the missing parent is not held as the plan's, so a later save cannot write it back.
+  expect(result.view.parent).toBeUndefined();
+  expect((await b.view()).view.parent).toBeUndefined();
 });
