@@ -6,17 +6,16 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 ### Fixed
 
+#### Plans
+
 - A hub outage no longer re-runs the held plan parent's Kata step on every call: the retry backs off from 15 seconds to 5 minutes (a todo view or `/kata status` retries at once), and the status shows the held plan while the hub is unreachable.
+- A session whose bind fails no longer saves an empty plan over its saved one: an unreachable Kata leaves the lead on its saved parent and tasks with only the Kata step retried, and a subagent's report waits for the lead's bind instead of making a second plan parent.
 
 #### Delegates
 
-- `pi auth`, `pi mcp`, and a pi command with `--list-models`, `--export`, `--help` or `--version` anywhere among its arguments no longer count as child launches.
+- A pi command that starts no agent no longer counts as a child launch: `pi install`, `remove`, `uninstall`, `update`, `list`, `config`, `auth` and `mcp`, and a pi command with `--version`, `-v`, `--help`, `-h`, `--list-models` or `--export` among its arguments before any `--`.
 - A pi lead whose bind has not settled and that either has a stored plan parent or could not read its saved state refuses its first agent launch of the session ("retry the launch") and binds again first, so the retried launch gets the stored parent instead of an automatic one.
 - A subagent that ran untracked and exited with its report not yet posted (the lead had no plan parent at that moment) is kept when the session ends, so a resumed session posts the report instead of losing it.
-
-#### Session
-
-- A session whose bind fails no longer saves an empty plan over its saved one: an unreachable Kata leaves the lead on its saved parent and tasks with only the Kata step retried, and a subagent's report waits for the lead's bind instead of making a second plan parent.
 
 ## [4.1.0] - 2026-12-15
 

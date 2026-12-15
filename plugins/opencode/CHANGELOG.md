@@ -6,15 +6,14 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 ### Fixed
 
-- A hub outage no longer re-runs the held plan parent's Kata step on every call: the retry backs off from 15 seconds to 5 minutes (`/kata status` retries at once), and the status shows the held plan while the hub is unreachable.
+#### Plans
+
+- A session that starts while Kata is unreachable no longer saves an empty plan over its saved one: the lead keeps its saved plan parent and tasks while the plugin retries reading that parent from Kata, and a subagent's report waits for that read instead of making a second plan parent.
+- While Kata's hub is unreachable, the plugin retries reading the held plan parent after 15 seconds, doubling up to 5 minutes, instead of on every call; `/kata status` retries at once and shows the plan parent as held.
 
 #### Delegates
 
 - A subagent that ran untracked and exited with its report not yet posted (the lead had no plan parent at that moment) is kept when the session ends, so a resumed session posts the report instead of losing it.
-
-#### Session
-
-- A session whose bind fails no longer saves an empty plan over its saved one: an unreachable Kata leaves the lead on its saved parent and tasks with only the Kata step retried, and a subagent's report waits for the lead's bind instead of making a second plan parent.
 
 ## [3.0.0] - 2026-12-15
 

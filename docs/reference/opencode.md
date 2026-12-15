@@ -109,7 +109,7 @@ A `subagent` call with `sessionID` is a follow-up: it stays on the delegate's re
 
 A bound delegate's `todowrite` plans under its assigned issue: new items become children of that issue, and its closes follow [closing rules](closing-rules.md). It cannot take over the lead's plan.
 
-After a restart, the delegates of a lead come back with the lead's saved state: the unfinished ones resume, and the ones that ended with an issue, or with a report on the plan parent, are kept too, so a follow-up still reaches its issue. An untracked delegate that left no report is not saved: a follow-up to it after a restart is not tracked.
+After a restart, the delegates of a lead come back with the lead's saved state: the unfinished ones resume, and the ones that ended with an issue, or with a report on the plan parent, are kept too, so a follow-up still reaches its issue. An untracked delegate whose report is not posted yet (it exited while the lead's plan parent was not read from Kata) is saved with its report, which the resumed lead posts on the plan parent. An untracked delegate that left no report is not saved: a follow-up to it after a restart is not tracked.
 
 ## Shell
 

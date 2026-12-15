@@ -4,17 +4,18 @@
 
 ### Fixed
 
-- A hub outage no longer re-runs the held plan parent's Kata step on every call: the retry backs off from 15 seconds to 5 minutes (`/kata status` retries at once), and the status shows the held plan while the hub is unreachable.
+#### Plans
+
+- A hub outage no longer re-runs the held plan parent's Kata step on every call: the retry backs off from 15 seconds to 5 minutes (`/kata status` retries at once), and `/kata status` says the plan parent is held while the hub is unreachable.
+- A session whose bind fails no longer saves an empty plan over its saved one: an unreachable Kata leaves the lead on its saved parent and tasks with only the Kata step retried, and a subagent's report waits for the lead's bind instead of making a second plan parent.
 
 #### Delegates
 
 - A child started while the lead is unbound now binds the lead first, so it can get the lead's stored plan parent instead of none.
-- A subagent that names no plan item and stops after the sidecar restarted now has its final report posted on the plan parent by its own stop, when the lead's session binds within the stop's wait; if that bind fails, the report waits for the lead's next event, and if it runs out of the wait, it goes on in the sidecar and posts the report when it ends. A later stop skips the bind once an earlier one settled (the lead's Kata step finished); after one that failed or ran past the wait, it binds again.
-- An untracked subagent's report waiting for the lead's plan parent is now posted when the lead's session ends (the end binds the lead, bounded, before it settles), and a subagent that stops after its lead's session ended has its exit recorded and its report posted the same way; the session stays ended. A stop that arrives while the lead's end is queued or running is handled the same way, and one queued behind the prompt that resumes the session runs on the live session without ending it again. Before, such a report waited for a lead event that might never come.
-
-#### Session
-
-- A session whose bind fails no longer saves an empty plan over its saved one: an unreachable Kata leaves the lead on its saved parent and tasks with only the Kata step retried, and a subagent's report waits for the lead's bind instead of making a second plan parent.
+- A subagent that names no plan item and stops after the sidecar restarted now has its final report posted on the plan parent by its own stop, when the lead's session binds within the stop's wait.
+  - A bind that fails leaves the report for the lead's next event; one that runs past the wait goes on in the sidecar and posts the report when it ends.
+- An untracked subagent's report still waiting for the lead's plan parent is now posted when the lead's session ends, where it waited for a lead event that might never come.
+  - A subagent that stops while or after its lead's session ends has its exit recorded and its report posted the same way; the session stays ended. Before, its stop was dropped.
 
 ## [0.3.0] - 2026-12-15
 

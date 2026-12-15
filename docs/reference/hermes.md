@@ -111,7 +111,7 @@ A kanban worker without `KATA_REF` plans nothing: its `todo_list` and `delegate_
 - A lead's `delegate_task` spawn is matched against the plan, task by task (the `goal` with its `context`): a task that quotes an item's content or names its ref works that item. A spawn of an item another session holds is refused with the reason.
 - `subagent_start` binds each child (`sa-<index>-…`) to its task's item. A child whose task names no item runs untracked, with Kata's untracked-delegate assignment.
 - A child's prompt carries its assignment and its inbox. Its `kata` commands in `terminal` and its Kata MCP calls run under its own teammate, and its own `todo_list` is checked against its assignment.
-- `subagent_stop` posts the child's summary as its report and ends its record: `completed` as completed, `interrupted` as aborted, any other status as failed.
+- `subagent_stop` posts the child's summary as its report and ends its record: `completed` as completed, `interrupted` as aborted, any other status as failed. An untracked child's report goes on the lead's plan parent; when the sidecar has not seen the lead since it started, or the lead's session has ended, the stop binds the lead's session first (an ended session stays ended). A bind that fails leaves the report for the lead's next event, and the lead's session end posts a report still waiting.
 - A child's own subagents run untracked.
 
 ## Shell, writes and Kata MCP
@@ -126,7 +126,7 @@ With Kata 0.25.0 or later, whose `hermes` harness reports both attention capabil
 
 ## /kata
 
-In the lead session: `/kata` (or `/kata status`) shows the session's Kata actor, inbox, refs and contract, who writes attention, and where each setting came from; `/kata inbox` shows the inbox; `/kata refresh` reads the plan from Kata again. A subagent gets a line saying the command runs in the main session only.
+In the lead session: `/kata` (or `/kata status`) shows the session's Kata actor, inbox, refs and contract, who writes attention, and where each setting came from; while Kata's hub does not answer for the plan parent, it retries at once and its workspace line ends `plan parent <ref> held; Kata's hub is unreachable, retrying` (other calls retry after 15 seconds, doubling to 5 minutes); `/kata inbox` shows the inbox; `/kata refresh` reads the plan from Kata again. A subagent gets a line saying the command runs in the main session only.
 
 ## Limits
 

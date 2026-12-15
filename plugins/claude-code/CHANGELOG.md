@@ -6,17 +6,16 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ### Fixed
 
-- A hub outage no longer re-runs the held plan parent's Kata step on every call: the retry backs off from 15 seconds to 5 minutes (a todo view or `/kata status` retries at once), and the status shows the held plan while the hub is unreachable.
+#### Plans
+
+- A session whose bind fails no longer saves an empty plan over its saved one: an unreachable Kata leaves the lead on its saved parent and tasks with only the Kata step retried, and a subagent's report waits for the lead's bind instead of making a second plan parent.
+- A hub outage no longer re-runs the held plan parent's Kata step on every call: the retry backs off from 15 seconds to 5 minutes (a `todo` view, `/todo` or `/kata status` retries at once), and `/kata status` shows the held plan parent while the hub is unreachable.
 
 #### Delegates
 
 - A child started while the lead is unbound now binds the lead first, so it can get the lead's stored plan parent instead of none.
 - A subagent that ran untracked and exited with its report not yet posted (the lead had no plan parent at that moment) is kept when the session ends, so a resumed session posts the report instead of losing it.
-- A subagent whose background command ends with its final response (a synchronous subagent's: the Bash result sets `backgroundEndsWithFinalResponse`, or says it is terminated when the agent gives its final response) no longer holds its issue at its turn end: the turn end is decided as if that command had not run, so with nothing else outstanding it is an exit, with the report and the hand-back of any subagent that ended without closing. The text counts only on a call that asked for the background; the field counts on any call. Any other background command still holds it.
-
-#### Session
-
-- A session whose bind fails no longer saves an empty plan over its saved one: an unreachable Kata leaves the lead on its saved parent and tasks with only the Kata step retried, and a subagent's report waits for the lead's bind instead of making a second plan parent.
+- A background command that Claude Code ends with the subagent's final response (a synchronous subagent's) no longer holds the subagent's issue: with nothing else outstanding, its turn end is an exit, with its report and, if it left its issue open, the hand-back. Any other background command still holds it.
 
 ## [3.9.0] - 2026-12-15
 
