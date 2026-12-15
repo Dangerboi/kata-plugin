@@ -15,18 +15,19 @@ export const onWorker = !isMainThread;
 const recordsBySession = new Map<string, StoredDelegate>();
 const leads = new Map<string, DelegateEvents>();
 /**
- * Whether an async-job snapshot ends a record's current run. omp's lifecycle frames carry no job id, so timestamps (ms, main thread) are the evidence. All must hold:
- * the job has ended (a numeric `endTime`); it was registered at or after the record's last lifecycle exit (omp registers
- * a first run's job and a restored revival's before the run starts, a wake revival's after; a job registered before the exit is of the run that exited); and it ended at or
- * after the record's latest lifecycle start (one that ended before it is of an earlier run). omp stamps a cancelled job's end time at the cancel while its turn goes on,
- * so the caller does not let a cancelled job end a record in the lifecycle set; the lifecycle exit does.
+ * Whether an async-job snapshot is of a record's current run. omp's lifecycle frames carry no job id, so timestamps (ms, main thread) are the evidence:
+ * the job was registered at or after the record's last lifecycle exit (omp registers a first run's job and a restored revival's before the run starts, a wake revival's after;
+ * a job registered before the exit is of the run that exited), and, when it has an `endTime`, it ended at or after the record's latest lifecycle start (one that ended before it is of an earlier run).
+ * It does not say the job has ended: a record of another lead session also needs `hasEnded` (a numeric `endTime`, not `cancelled`), as omp stamps a cancelled job's end time at the cancel
+ * (`/new` included) while the turn goes on.
  */
 export function endsCurrentRun(job: { startTime?: unknown; endTime?: unknown }, startedAt?: number, exitedAt?: number): boolean {
-	if (typeof job.endTime !== "number") return false;
 	if (exitedAt !== undefined && typeof job.startTime === "number" && job.startTime < exitedAt) return false;
-	if (startedAt !== undefined && job.endTime < startedAt) return false;
+	if (startedAt !== undefined && typeof job.endTime === "number" && job.endTime < startedAt) return false;
 	return true;
 }
+/** A job that ends another lead session's record: it has a numeric end time and was not cancelled. */
+export const hasEnded = (job: { endTime?: unknown; status?: unknown }): boolean => typeof job.endTime === "number" && job.status !== "cancelled";
 // Per delegate id, the session keys of the records between a lifecycle `started` and the lifecycle exit, each with the time of its latest start.
 const inLifecycleKeys = new Map<string, Map<string, number>>();
 export function started(id: string, key: string) { const keys = inLifecycleKeys.get(id) ?? new Map<string, number>(); keys.set(key, Date.now()); inLifecycleKeys.set(id, keys); }
