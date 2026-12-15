@@ -504,7 +504,7 @@ async function leftBehind(count: { resumable?: number; owing?: number }) {
 		hosts.push(host);
 		await host.start(dsh);
 		const ids = Array.from({ length: n }, () => `session-${unique()}`);
-		for (const id of ids) { await host.createLead(id); await work(host, id); }
+		await Promise.all(ids.map(async id => { await host.createLead(id); await work(host, id); }));
 		return { host, ids };
 	};
 	const resumable = await ended(count.resumable ?? 0, async (host, id) => { await host.callTool(id, "todo_write", todos(["Still open", "pending"])); });
