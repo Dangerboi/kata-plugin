@@ -8,6 +8,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Delegates
 
+- A completed or failed async job of the session you are in no longer ends a subagent of another session that has the same id: omp drops the old session's settled jobs at every switch, so such a job can only be the live session's, and an old session's subagent is ended by its own events.
 - Resuming an old session no longer ends its still-running subagents as aborted because of the jobs omp cancelled when you left it: a cancelled job that started before the session became live again is skipped, while one that started after it and was cancelled still ends the delegate.
 - A delegate whose follow-up lost the race to an IRC wake is now ended by its async job even when its own exit was missed. The wake's own job does not end it, nor does a first run's job that settles after a revival has started.
 - A subagent's session now ends a delegate whose async job finished the same way the lead's own session does: a job that is no longer running ends a delegate of the live session even when it was cancelled or has no end time (before, only a job with an end time that was not cancelled did).

@@ -126,9 +126,9 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		for (const job of snapshot.recent ?? []) {
 			const outcome = job.type === "task" ? OUTCOME[job.status] : undefined;
 			if (!outcome) continue;
-			// A record of another lead session (the lead moved on with the delegate still running) is exited through its own record.
+			// A record of another lead session (the lead moved on with the delegate still running) is exited through its own lifecycle events: no job row ends it (see `bus.ends`), so only the live lead's records are matched.
 			// Only when exactly one record between its lifecycle start and exit has the id: with several, the job cannot say whose it is.
-			const matching = records.filter(record => record.id === job.id || record.id === job.agentId), named = matching.filter(record => !handled.has(record.id));
+			const matching = records.filter(record => describe(record).leadSessionId === live && (record.id === job.id || record.id === job.agentId)), named = matching.filter(record => !handled.has(record.id));
 			if (matching.length && !named.length) continue;
 			if (named.length > 1) {
 				// With several, one job cannot say whose it is; as many distinct ended jobs of the id as records leave none of them running, whichever job was whose.

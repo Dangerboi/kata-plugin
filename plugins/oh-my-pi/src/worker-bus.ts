@@ -21,8 +21,8 @@ export type EndingJob = { id?: unknown; startTime?: unknown; endTime?: unknown; 
  * Whether an async-job snapshot row ends a record: the one rule `syncJobs` applies on every path.
  * `live` is the lead session omp has live (`liveLead()`; the lead's main instance publishes it, so a subagent instance on the thread passes the same value).
  * A job ends the record only when all hold:
- * - the record is the live lead's own, or the job has ended (a numeric `endTime`, not `cancelled`). For the live lead's records a job no longer running ends them by status (cancelled included, no end time needed).
- *   Another lead session's record needs the stricter test, as omp cancels the old session's jobs at `/new` and a cancelled wake job settles, with an end time, at the cancel while the turn goes on;
+ * - the record is the live lead's own: a job no longer running ends it by status (cancelled included, no end time needed). omp evicts the leaving session's completed and failed rows at every switch, so a settled row that is not cancelled
+ *   is the live session's and ends no other lead's record, and an old session's cancelled rows are the switch's; another lead session's record is ended through its own lifecycle events;
  * - it is not a cancelled job that started before the record's lead session became live (again): omp cancels every job a session owns when it switches to another session (`/new` or resume) and keeps them listed, so such a cancel is the switch's, not the end of a subagent still running after a resume.
  *   A job that started after the session became live and was cancelled ends the record as aborted. No date is stored: the job's own `startTime` against `liveSince` decides;
  * - it is of the record's current run. omp's lifecycle frames carry no job id, so timestamps (ms, main thread) are the evidence: the job was registered at or after the record's last lifecycle exit
@@ -36,7 +36,8 @@ export function ends(job: EndingJob, record: StoredDelegate, live: string | unde
 		const liveAt = liveSince.get(leadSessionId ?? "");
 		if (liveAt !== undefined && job.startTime < liveAt) return false;
 	}
-	if (leadSessionId !== live && !(typeof job.endTime === "number" && job.status !== "cancelled")) return false;
+	// omp evicts the leaving session's completed and failed rows at every switch, so a settled row that is not cancelled belongs to the live session: it ends no other lead's record, whatever its id.
+	if (leadSessionId !== live) return false;
 	// A record outside the lifecycle set (restored on resume, or exited with the exit's end missed) is of the run that exited: its job was registered before the exit stamp, so the stamps judge only a record between its start and exit.
 	const startedAt = inLifecycleKeys.get(id)?.get(sessionId), exitedAt = startedAt === undefined ? undefined : exitedKeys.get(id)?.get(sessionId);
 	// A follow-up that lost the race to an IRC wake has its `started` re-sent after the wake's exit, so its restored job was registered before that exit; a job already running at the start (registered by then, ending at or after it) is of the run that start opened.
