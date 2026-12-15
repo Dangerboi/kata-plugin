@@ -14,7 +14,7 @@ function expectFinding(lines: string[], name: string, ref: string, comment: { ha
   expect(lines[0]).toEndWith(`${ref}:${comment.handle!.replace(/^c:/, "")}`);
 }
 
-const { kata, show, commentsOf, sessionParents, closesOf, labels, fault, lead, childRef, ticketRef, resume, closeByDelegate, reportsOf, requestsFor } = delegatesFixture();
+const { kata, show, commentsOf, sessionParents, closesOf, labels, fault, lead, childRef, ticketRef, resume, closeByDelegate, reportsOf, requestsFor, savedDelegates } = delegatesFixture();
 
 test("an untracked delegate that exits with a report leaves it as a comment on the plan parent, under its teammate, and makes no issue", async () => {
   const a = lead(); const parent = await a.plan(["Build the rho widget"]);
@@ -553,4 +553,21 @@ test("an item whose ticket is the plan parent is never offered as the item an un
   const lines = await untrackedLines(a, "Lead step");
   expect(lines).toHaveLength(1);
   expectGeneric(lines[0]);
+});
+
+test("an untracked delegate that exited with its report unposted is saved and owed until the report posts, once, on the resumed session", async () => {
+  const a = lead(); await a.view();
+  fault.failing = args => args[0] === "create";
+  await a.scout("phi-scout", "The layout is flat.");
+  fault.failing = undefined;
+  expect(await sessionParents("omp", a.id, true)).toEqual([]);
+  expect(a.core.session.owes()).toBe(true);
+  expect(savedDelegates(a.entries)).toMatchObject([{ id: "phi-scout", state: "untracked", exited: "completed", report: "The layout is flat." }]);
+  const b = await resume(a);
+  await b.view();
+  const [parent] = await sessionParents("omp", a.id, true);
+  expect(texts(await reportsOf(parent.qualified_id))).toEqual(["The layout is flat."]);
+  expect(b.core.session.owes()).toBe(false);
+  await b.core.session.stop(b.ctx, []);
+  expect((await reportsOf(parent.qualified_id)).map(c => c.body)).toHaveLength(1);
 });

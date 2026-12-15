@@ -1972,3 +1972,26 @@ test("a spawn with no name has the id-based teammate and no identity keys, and a
 	expect(teammate).toMatch(/^[a-z0-9][a-z0-9._-]*-[0-9a-f]{6}$/);
 	expect((await show(bareRef)).issue.metadata[KEYS.name]).toBeUndefined();
 });
+
+test("a session that ends with an untracked subagent's report still unposted keeps its saved record, and the resumed session posts the report once", async () => {
+	const store = new Map<string, unknown>();
+	const saved = savedSessions(store);
+	let down = false;
+	const h = host({ store, before: async (argv: string[]) => down && argv.includes("create") ? { exitCode: 1, stdout: "", stderr: "kata is busy", isStdoutTruncated: false, isStderrTruncated: false } : undefined });
+	await h.start();
+	const session = h.state.session;
+	down = true;
+	await h.spawn({ prompt: "Survey the unrelated build system", description: "Scout" }, "agent-unposted");
+	await h.agentTurn("agent-unposted", "Plain make, no generated files.");
+	expect(await sessionParents("claude", session, true)).toEqual([]);
+	await h.end();
+	expect(saved.has(session)).toBe(true);
+	expect(saved.snapshot(session).delegates).toMatchObject([{ sessionId: "agent-unposted", state: "untracked", report: "Plain make, no generated files." }]);
+	down = false;
+	const resumed = host({ store, session });
+	await resumed.start();
+	await resumed.todo({ op: "view" });
+	await eventually(async () => expect(await planReports(resumed, session)).toEqual(["Report from subagent Scout:\n\nPlain make, no generated files."]));
+	await resumed.todo({ op: "view" });
+	expect(await planReports(resumed, session)).toHaveLength(1);
+}, 30_000);
