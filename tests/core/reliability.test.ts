@@ -310,7 +310,7 @@ test("authenticated daemon actor can create and complete a plan despite local ac
     const taskId = JSON.parse((await authRun(["show", parent, "--json"])).stdout).children[0].short_id;
     const child = JSON.parse((await authRun(["show", `${parent.split("#")[0]}#${taskId}`, "--json"])).stdout).issue;
     expect(child.status).toBe("closed"); expect(child.owner).toBe("token-actor");
-  } finally { await authRun(["daemon", "stop"]); }
+  } finally { await authRun.end(); }
 });
 
 // The agent's own `kata claim` of another issue makes that issue the plan parent only of the session's first plan. The result is read through a view: adoption runs in the session queue.

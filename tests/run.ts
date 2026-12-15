@@ -4,6 +4,7 @@ import path from "node:path";
 import { assertIsolated, assertUnchanged, ROOT_MARKER, ROOT_PREFIX, snapshot, TEST_DEFAULTS, throwawayHome } from "./support/isolation";
 import { selectAffected } from "./support/affected";
 import { testArguments } from "./support/run-args";
+import { describeLeftover, FILE_VAR, fileTag, inRoot } from "./support/leftovers";
 import { SCRUBBED_ENV } from "../scripts/scrubbed-env";
 
 // The adapter suites load the vendored copies in plugins/*, not core/: refuse to test a stale copy.
@@ -103,19 +104,23 @@ async function stopDaemons(dir: string): Promise<number> {
   return stores.size;
 }
 
-// Each as "<pid> <command line>".
+// Each as "<pid> <command line>", followed by " (started during <test file>)" when the process's environment names its file,
+// or " (test file unknown)" when only a `ps` listing was available.
 function leftoverProcesses(): string[] {
   if (existsSync("/proc/self/environ")) {
-    const mark = `KATA_TEST_ROOT=${root}`;
     return readdirSync("/proc").filter(pid => /^\d+$/.test(pid) && Number(pid) !== process.pid).flatMap(pid => {
       try {
-        if (!readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(mark)) return [];
-        return [`${pid} ${readFileSync(`/proc/${pid}/cmdline`, "utf8").replaceAll("\0", " ").trim()}`];
+        const vars = readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
+        if (!inRoot(vars, root)) return [];
+        return [describeLeftover(pid, readFileSync(`/proc/${pid}/cmdline`, "utf8").replaceAll("\0", " ").trim(), vars)];
       } catch { return []; }
     });
   }
   if (!Bun.which("ps")) return [];
-  return Bun.spawnSync(["ps", "-Ao", "pid=,args="]).stdout.toString().split("\n").map(line => line.trim()).filter(line => line.includes(root));
+  return Bun.spawnSync(["ps", "-Ao", "pid=,args="]).stdout.toString().split("\n").map(line => line.trim()).filter(line => line.includes(root)).map(line => {
+    const [pid, ...command] = line.split(" ");
+    return describeLeftover(pid, command.join(" "));
+  });
 }
 
 // A root whose runner is gone: killed before it could stop its daemons. A marker written before
@@ -150,7 +155,8 @@ for (const [signal, status] of [["SIGINT", 130], ["SIGTERM", 143]] as const) {
 
 async function runOne(command: string[]): Promise<number> {
   if (signalled) return signalled;
-  const child = Bun.spawn(command, { env, stdout: "inherit", stderr: "inherit" });
+  const tag = fileTag(command);
+  const child = Bun.spawn(command, { env: tag ? { ...env, [FILE_VAR]: tag } : env, stdout: "inherit", stderr: "inherit" });
   children.add(child);
   const code = await child.exited;
   children.delete(child);
@@ -192,7 +198,7 @@ async function runPool(files: string[], bunTest: string[]): Promise<number> {
     assertIsolated(workerEnv);
     for (let file = queue.shift(); file && !signalled; file = queue.shift()) {
       const t0 = Date.now();
-      const child = Bun.spawn([...bunTest, file], { env: workerEnv, stdout: "pipe", stderr: "pipe" });
+      const child = Bun.spawn([...bunTest, file], { env: { ...workerEnv, [FILE_VAR]: file }, stdout: "pipe", stderr: "pipe" });
       children.add(child);
       const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
       children.delete(child);
@@ -274,7 +280,7 @@ try {
   for (const until = Date.now() + 5000; leftovers.length && !signalled && Date.now() < until; leftovers = leftoverProcesses()) await Bun.sleep(100);
   for (const line of leftovers) { try { process.kill(Number(line.split(" ")[0]), "SIGKILL"); } catch { /* already gone */ } }
   if (leftovers.length && !signalled) {
-    console.error(`${leftovers.length} process(es) outlived their test file; stopped now:\n${leftovers.join("\n")}`);
+    console.error(`${leftovers.length} process(es) outlived their run; stopped now (the file named is the one running when the process started; a list means it started during one of them):\n${leftovers.join("\n")}`);
     process.exitCode ||= 1;
   }
   if (signalled) process.exitCode = signalled;
