@@ -6013,7 +6013,7 @@ ${r.report}`;
       return reportOn(job, r, r.reportedOn.ref, r.reportedOn.workspace, "after a follow-up", exited, true);
     const where = r.reportedOn ? { parent: r.reportedOn.ref, workspace: r.reportedOn.workspace } : r.blockedOn ? { parent: r.blockedOn.ref, workspace: r.blockedOn.workspace } : r.parent && r.workspace ? { parent: r.parent, workspace: r.workspace } : await env.plan.recordParent(job);
     if (!where)
-      throw new Error(`Subagent ${nameOf(r)} has no plan parent for its report yet.`);
+      throw new Error(`Subagent ${nameOf(r)}'s report waits for the lead's plan parent.`);
     r.reportedOn = { ref: where.parent, workspace: where.workspace };
     save(job, r);
     await describeRun(job, r, where);
@@ -6658,6 +6658,14 @@ ${newer}` : cut(r.held);
     cleanupPending: () => unfinished().some((r) => !!r.exited),
     pendingIds: () => unfinished().filter((r) => !!r.exited).map((r) => r.id),
     owes: () => unfinished().some((r) => r.binding || r.reportedOn),
+    reportsOnParent(id, report, failed) {
+      const r = env.store.get(id);
+      if (!r || FINAL.has(r.state) || r.refused || r.state !== "untracked" && refOf(r))
+        return false;
+      if (r.reportedOn || r.blockedOn || r.parent && r.workspace)
+        return false;
+      return !!(report?.trim() || r.report || r.held || (failed || r.failure) && r.ranTool);
+    },
     saved: () => env.store.records().flatMap(savedForm),
     restore(records, within, live) {
       const back = (r) => ({ ...r, text: "", exited: live?.has(r.id) ? r.exited : r.exited ?? "aborted", ...!live?.has(r.id) && r.exited === undefined ? { lostExit: true } : {} });
@@ -13724,10 +13732,14 @@ async function preInvocation({ core, root, ctx, files, state, child }, event) {
   sent.mark();
   return message ? { injectSteps: [{ systemMessage: { systemMessage: message } }] } : {};
 }
-async function onStop({ core, root, ctx, state, child }, event) {
+async function onStop({ core, root, ctx, state, files, rootId, child }, event) {
   if (child) {
-    if (event.fullyIdle !== false)
+    if (event.fullyIdle !== false) {
+      const binds = root.delegates.reportsOnParent(child);
       await root.delegates.apply({ type: "exited", id: child, outcome: "ended" });
+      if (binds)
+        await root.session.start(files.contextOf({ cwd: cwdOf(event), id: rootId }), { wait: LIMITS.fileStartWaitAntigravityMs }).catch(files.debug);
+    }
     return {};
   }
   const ended = event.fullyIdle !== false && !event.continuationActive && String(event.terminationReason ?? "").toUpperCase() !== "USER_CANCELED";

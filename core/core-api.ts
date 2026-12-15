@@ -187,7 +187,7 @@ export interface RunEngine {
 }
 
 // What a host asks of the delegates: the lifecycle events and spawn checks it reports, and the answers about an agent it needs for its own calls. The rest of `Delegates` is the engine's own.
-export type HostDelegates = Pick<Delegates, "start" | "apply" | "exit" | "resume" | "check" | "reserve" | "release" | "releaseAll" | "used" | "retryAssignment" | "woken" | "agent" | "agentOf" | "teammateOf" | "assignment" | "offersTodo"
+export type HostDelegates = Pick<Delegates, "start" | "apply" | "exit" | "reportsOnParent" | "resume" | "check" | "reserve" | "release" | "releaseAll" | "used" | "retryAssignment" | "woken" | "agent" | "agentOf" | "teammateOf" | "assignment" | "offersTodo"
 	| "untrackedAtSpawn" | "toldAtSpawn" | "noteLeftTicket" | "pending" | "restorePending" | "replay" | "spawnText">;
 
 export interface KataCore {

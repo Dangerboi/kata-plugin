@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+#### Delegates
+
+- A subagent that names no plan item and stops after the sidecar restarted now has its final report posted on the plan parent by its own stop.
+
 ## [0.3.0] - 2026-12-15
 
 ### Changed

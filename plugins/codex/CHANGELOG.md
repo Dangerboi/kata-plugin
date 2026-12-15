@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+#### Delegates
+
+- A subagent that names no plan item now has its final report posted on the plan parent by its own stop, when the lead's session binds within the stop's wait; if that bind fails or runs out of the wait, the report waits for the lead's next event, as before.
+
 ## [0.5.0] - 2026-12-15
 
 ### Changed

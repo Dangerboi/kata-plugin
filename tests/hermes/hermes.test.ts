@@ -772,3 +772,142 @@ test("a child's route survives a sidecar that dies right after the child started
 	await next.drain();
 	await s.drain();
 });
+
+test("an untracked child's report lands on the plan parent when a restarted sidecar takes its stop", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Solo step"]));
+	const [parent] = await sessionParents("hermes", l.id);
+	await l.delegate({ action: "list", goal: "Count the files." }, async () => {
+		const child = await l.child(0);
+		const after = restarted(s);
+		await after.send("subagent_stop", fixture("delegate-joined", "subagent_stop", 0, { parent_session_id: l.id, child_session_id: child.session, child_status: "completed", child_summary: "alpha printed" }));
+	});
+	expect((await show(parent.short_id)).comments.map((c: any) => c.body).join("\n")).toContain("alpha printed");
+});
+
+// What the sidecar saved of a lead: its entries and delegate records, as the next sidecar finds them.
+const savedOf = (s: Sidecar, id: string): { entries: { customType: string }[]; delegates: { id: string; exited?: string }[] } => JSON.parse(readFileSync(path.join(s.dataDir, `${id}.json`), "utf8"));
+
+test("a restarted sidecar records an untracked child's exit and returns when Kata is too slow for the lead's bind; the report follows when Kata answers", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Solo step"]));
+	const [parent] = await sessionParents("hermes", l.id);
+	let childId = "", session = "";
+	await l.delegate({ action: "list", goal: "Count the files." }, async () => { const child = await l.child(0); childId = child.sub; session = child.session; });
+	await s.drain();
+	// Every `kata show` hangs: the bind's read of the plan parent never answers.
+	const hold = kataWrapper(mkdtempSync(path.join(scratch, "held-")), { target: process.env.KATA_TEST_EXECUTABLE! });
+	hold.holdCalls("show");
+	const after = sidecar({ options: { executable: hold.path } }, s.dataDir);
+	try {
+		const stopped = after.send("subagent_stop", fixture("delegate-joined", "subagent_stop", 0, { parent_session_id: l.id, child_session_id: session, child_status: "completed", child_summary: "alpha printed" }));
+		expect(await Promise.race([stopped.then(() => "returned"), new Promise(resolve => setTimeout(() => resolve("hung"), 8_000))])).toBe("returned");
+		const saved = savedOf(after, l.id);
+		expect(saved.delegates.find(record => record.id === childId)?.exited).toBe("completed");
+	} finally { hold.releaseCalls(); }
+	expect(await poll(async () => (await show(parent.short_id)).comments.map((c: any) => c.body).join("\n"), text => text.includes("alpha printed"), 10_000)).toContain("alpha printed");
+	await after.drain();
+	await s.drain();
+}, 40_000);
+
+test("a tracked child's stop on a restarted sidecar does not bind the lead's session", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Solo step"]));
+	const [parent] = await sessionParents("hermes", l.id);
+	let session = "";
+	await l.delegate({ goal: 'Work on "Solo step".' }, async () => { session = (await l.child(0)).session; });
+	await s.drain();
+	const watch = loggingKata();
+	const after = sidecar({ options: { executable: watch.path } }, s.dataDir);
+	await after.send("subagent_stop", fixture("delegate-joined", "subagent_stop", 0, { parent_session_id: l.id, child_session_id: session, child_status: "completed", child_summary: "done" }));
+	expect(watch.kataCalls().length).toBeGreaterThan(0);
+	expect(watch.kataCalls().filter(call => call.includes(parent.short_id) && call.startsWith("show"))).toEqual([]);
+	await after.drain();
+});
+
+test("a failed untracked child with no summary on a restarted sidecar still gets its failure posted on the plan parent", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Solo step"]));
+	const [parent] = await sessionParents("hermes", l.id);
+	let session = "";
+	await l.delegate({ action: "list", goal: "Count the files." }, async () => {
+		const child = await l.child(0);
+		session = child.session;
+		await child.shell("echo counted");
+	});
+	await s.drain();
+	const after = restarted(s);
+	await after.send("subagent_stop", fixture("delegate-joined", "subagent_stop", 0, { parent_session_id: l.id, child_session_id: session, child_status: "error", child_summary: "" }));
+	await after.drain();
+	expect((await show(parent.short_id)).comments.map((c: any) => c.body).join("\n")).toContain("Failed:");
+});
+
+test("a restarted sidecar whose lead bind failed records the child's exit, posts no report and makes no second plan parent", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Solo step"]));
+	const [parent] = await sessionParents("hermes", l.id);
+	let session = "";
+	await l.delegate({ action: "list", goal: "Count the files." }, async () => { session = (await l.child(0)).session; });
+	await s.drain();
+	const flaky = loggingKata();
+	const after = sidecar({ options: { executable: flaky.path } }, s.dataDir);
+	flaky.refuse("show *", internalFailure("show failed"));
+	await after.send("subagent_stop", fixture("delegate-joined", "subagent_stop", 0, { parent_session_id: l.id, child_session_id: session, child_status: "completed", child_summary: "alpha printed" }));
+	await after.drain();
+	expect((await show(parent.short_id)).comments.map((c: any) => c.body).join("\n")).not.toContain("alpha printed");
+	expect(flaky.kataCalls().filter(call => call.startsWith("create"))).toEqual([]);
+	expect(savedOf(after, l.id).delegates.find(record => record.exited)?.exited).toBe("completed");
+	expect(await sessionParents("hermes", l.id)).toHaveLength(1);
+}, 40_000);
+
+test("a stop whose lead bind failed leaves the lead's own start to its next event, which binds and posts the waiting reports once", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Solo step"]));
+	const [parent] = await sessionParents("hermes", l.id);
+	const sessions: string[] = [];
+	await l.delegate({ action: "list", goal: "Count the files." }, async () => { sessions.push((await l.child(0)).session); });
+	await l.delegate({ action: "list", goal: "Count them again." }, async () => { sessions.push((await l.child(0)).session); });
+	await s.drain();
+	const flaky = loggingKata();
+	const after = sidecar({ options: { executable: flaky.path } }, s.dataDir);
+	const stop = (session: string, summary: string) => after.send("subagent_stop", fixture("delegate-joined", "subagent_stop", 0, { parent_session_id: l.id, child_session_id: session, child_status: "completed", child_summary: summary }));
+	flaky.refuse("show *", internalFailure("show failed"));
+	await stop(sessions[0], "alpha printed");
+	flaky.refuse(undefined);
+	const bound = flaky.kataCalls().length;
+	await after.send("pre_llm_call", fixture("todo", "pre_llm_call", 0, { session_id: l.id, task_id: l.id }));
+	await after.drain();
+	// The lead's own event still made its start: it read the plan parent.
+	expect(flaky.kataCalls().slice(bound).filter(call => call.startsWith(`show ${PROJECT}#${parent.short_id}`)).length).toBeGreaterThan(0);
+	await stop(sessions[1], "beta printed");
+	await after.drain();
+	expect(flaky.kataCalls().filter(call => call.startsWith("create"))).toEqual([]);
+	expect(await sessionParents("hermes", l.id)).toHaveLength(1);
+	const text = (await show(parent.short_id)).comments.map((c: any) => c.body).join("\n");
+	expect(text.split("alpha printed").length - 1).toBe(1);
+	expect(text.split("beta printed").length - 1).toBe(1);
+}, 40_000);
+
+test("an untracked child's stop on a sidecar that did not restart runs no bind of the lead's session", async () => {
+	const watch = loggingKata();
+	const s = sidecar({ options: { executable: watch.path } }), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Solo step"]));
+	const [parent] = await sessionParents("hermes", l.id);
+	let session = "";
+	await l.delegate({ action: "list", goal: "Count the files." }, async () => { session = (await l.child(0)).session; });
+	await s.drain();
+	const before = watch.kataCalls().length;
+	await s.send("subagent_stop", fixture("delegate-joined", "subagent_stop", 0, { parent_session_id: l.id, child_session_id: session, child_status: "completed", child_summary: "alpha printed" }));
+	await s.drain();
+	const calls = watch.kataCalls().slice(before);
+	// A bind of the lead reads who the caller is and the projects; posting the report does neither.
+	expect(calls.filter(call => call.startsWith("whoami") || call.startsWith("projects list"))).toEqual([]);
+	expect((await show(parent.short_id)).comments.map((c: any) => c.body).join("\n")).toContain("alpha printed");
+});

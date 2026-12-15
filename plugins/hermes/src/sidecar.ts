@@ -467,9 +467,17 @@ export function createSidecar(init: Init) {
 			if (!root.files.records.has(id)) return;
 			const summary = str(data.child_summary);
 			const status = str(data.child_status);
-			await root.core.delegates.exit(id, status === "completed" ? { outcome: "completed", report: summary }
+			const exit: { outcome: "completed" | "aborted" | "failed"; report: string; reason?: string } = status === "completed" ? { outcome: "completed", report: summary }
 				: status === "interrupted" ? { outcome: "aborted", report: summary }
-				: { outcome: "failed", report: summary, reason: `the child ended with status ${status}` });
+				: { outcome: "failed", report: summary, reason: `the child ended with status ${status}` };
+			// A sidecar restarted since the lead's last event (its root not started yet) has not seen the lead's context: an untracked child's report that needs the plan parent finds none, so its exit is recorded first, as on a stop that finds no parent (the report waits), and then the lead's session binds, whose drain posts the report once the plan is read. A bind that fails leaves the report waiting for the lead's next event, which binds again (this start is not the lead's own); one that runs past the wait goes on in the sidecar and posts the report when it ends. No settle is applied after it.
+			const binds = root.core.delegates.reportsOnParent(id, summary, exit.outcome === "failed");
+			await root.core.delegates.exit(id, exit);
+			if (binds && !root.started.has(root.id)) {
+				// Only a root the lead has not started in this sidecar, and not through `begin`: a bind that fails here must not use up the lead's own start, which its next event still makes.
+				root.hooks = await hooksRead;
+				await root.core.session.start(ctxOf(root, extra.cwd), { wait: LIMITS.fileStartWaitHermesMs, attention: attentionOf(root, extra.cwd) }).catch(debug);
+			}
 		});
 	}
 

@@ -130,10 +130,18 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
     const persist = (entries?: SavedEntry[]) => lock.save(() => captured(entries));
     atDeadline.save = persist;
     // A child's start is decided against the lead's plan, so its SubagentStart enters the lead's session first.
-    if (agent && name === "SubagentStart") await root.session.start(file.contextOf({ cwd, id }), { wait: LIMITS.fileStartWaitCodexMs }).catch(file.debug);
+    const leadCtx = () => file.contextOf({ cwd, id });
+    if (agent && name === "SubagentStart") await root.session.start(leadCtx(), { wait: LIMITS.fileStartWaitCodexMs }).catch(file.debug);
+    // The stop of an untracked child whose report needs the lead's plan parent records its exit first, as a stop that finds no parent does (the report waits), and then starts the lead's bind: the bind's drain posts the report once the plan is read. A bind that fails or runs out of the wait leaves the report waiting for the lead's next event.
+    const bindsAfter = !!agent && name === "SubagentStop" && root.delegates.reportsOnParent(agent, String(event.last_assistant_message ?? ""));
     await core.session.start(ctx, { wait: name === "SessionEnd" || fast ? 0 : LIMITS.fileStartWaitCodexMs }).catch(file.debug);
     if (!fast && name !== "SessionEnd") await root.session.inboxReady();
     const result = await fn(core, ctx, state, persist, root);
+    if (bindsAfter) {
+      await root.session.start(leadCtx(), { wait: LIMITS.fileStartWaitCodexMs }).catch(file.debug);
+      // The bind usually needs longer than that wait: the hook waits for it, and the drain it ends with, within its own deadline.
+      await root.tools.idle(hookLeft(name, 2_500)).catch(file.debug);
+    }
     if (!agent && name !== "SessionEnd") {
       const owed = file.owed.due();
       owed.mark();
