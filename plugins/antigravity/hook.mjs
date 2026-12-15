@@ -10537,6 +10537,8 @@ ${task.content}` : task.ref || task.content;
     state.deletedParent = parent;
   }
   function restartPlan(tasks = [], local = false) {
+    if (state.held && !state.settled)
+      releaseStep();
     state.plan = { tasks, ...local ? { local: true } : {}, workspace: state.plan.workspace };
   }
   function deletionNotice(started = false) {
@@ -10753,6 +10755,8 @@ ${task.content}` : task.ref || task.content;
       await enter(job, ctx, { replay: false }).catch(debug);
   }
   async function unsettledParent(job, ctx) {
+    if (!state.restored)
+      return;
     if (explicitParent(parentSources(ctx, state.requestedRef)) || state.held && !state.held.auto)
       return;
     const found = await probedSession(job, ctx).catch((error) => {
@@ -10831,6 +10835,14 @@ ${task.content}` : task.ref || task.content;
     state.restored = true;
     const kataStep = { run: step };
     async function step(job) {
+      stepping = true;
+      try {
+        await stepBody(job);
+      } finally {
+        stepping = false;
+      }
+    }
+    async function stepBody(job) {
       const retrying = state.pending === kataStep;
       if (retrying)
         state.plan = { tasks: withNamed([]), workspace: state.plan.workspace };
@@ -10945,7 +10957,17 @@ ${task.content}` : task.ref || task.content;
     }
     tellLead(key, task.ticket && mem.ticketClosed.get(task.ticket) !== true ? mergedTicketOpenLine(url, named, task.ticket) : mergedClosedLine(url, named));
   }
+  let stepping = false;
+  function releaseStep() {
+    if (stepping)
+      return;
+    state.pending = undefined;
+    state.held = undefined;
+    state.settled = true;
+  }
   function setParent(binding) {
+    if (state.held && !state.settled && state.held.parent !== binding.parent)
+      releaseStep();
     labelLead(binding.parent);
     state.scope = "bound";
     markPlanRead();
@@ -12981,7 +13003,8 @@ ${planText}` : planText;
         if (call.startsChild && main(ctx))
           await serial(async (job) => {
             await parentReady(job, ctx);
-            await ensureParent(job, { delegated: true, claimed: true }, ctx);
+            if (state.settled)
+              await ensureParent(job, { delegated: true, claimed: true }, ctx);
           });
         return lead();
       },
@@ -13720,8 +13743,10 @@ async function withCore(event, deadline, claim, fn) {
   const rootId = rootOf(event), child = id !== rootId ? id : undefined;
   return store().locked(rootId, claim.lockWaitMs ?? LOCK_WAIT_MS, async (lock) => {
     const state = decided(await load(rootId), event, child);
+    let released = false;
     const file = fileCore({
       state,
+      host: { exec: (...args) => released ? Promise.reject(new Error("the session lock was released")) : execKata(...args) },
       save: async (entries) => {
         state.entries = entries;
       },
@@ -13759,6 +13784,8 @@ async function withCore(event, deadline, claim, fn) {
         await file.log.flush();
         await lock.save(() => file.capture());
       }
+      released = true;
+      root.session.halt();
     }
   });
 }
