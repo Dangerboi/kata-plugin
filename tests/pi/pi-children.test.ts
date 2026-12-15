@@ -1215,7 +1215,7 @@ test("a child whose start Kata could not check keeps todo", async () => {
 });
 
 test("a fresh core whose bind throws still rejects a child launch", async () => {
-  const fresh = await host({ before: (args: string[]) => internalFailure("bind failure") });
+  const fresh = await host({ before: () => internalFailure("bind failure") });
   await expect(fresh.event("tool_call", { toolName: "bash", input: { command: "pi -p 'write tests'" } })).rejects.toThrow();
 });
 
