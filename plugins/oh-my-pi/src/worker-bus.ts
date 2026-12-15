@@ -54,6 +54,8 @@ export const liveLead = (): string | undefined => liveSession;
 /** `undefined` while a switch is under way (omp has cancelled the old session's jobs, the new session is not yet published): the stricter rule for every lead's records applies. Publishing the session again after it was cleared does not move its live-since time. */
 export const publishLive = (id: string | undefined) => { if (id !== undefined && id !== lastLive) { liveSince.set(id, Date.now()); lastLive = id; } liveSession = id; };
 let lastLive: string | undefined;
+/** A switch or branch that cancels the session's jobs begins: the jobs omp cancels next, whether or not the switch completes, are the attempt's, so a cancelled job that started before now is skipped by `ends`. Only a session omp has live is stamped. */
+export const markLeaving = (id: string | undefined) => { if (id !== undefined) liveSince.set(id, Date.now()); };
 /** Forgets the live-since time of a session that is neither live, nor the last one published (a switch may be about to republish it), nor the lead of a record. */
 export function pruneLive() {
 	const held = new Set([...recordsBySession.values()].map(record => describe(record).leadSessionId));

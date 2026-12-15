@@ -602,11 +602,20 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		leaving = audit;
 		await waitAtMost(audit, LIMITS.shutdownMs, debug, nodePlatform);
 	};
+	// Whether a switch cancels the session's jobs: `/new`, a resume of another session file; not a fork, nor a resume of the session's own file.
+	const cancelsJobs = (event: any, ctx: any) => {
+		if (event.reason === "new") return true;
+		if (event.reason !== "resume") return false;
+		const current = ctx.sessionManager?.getSessionFile?.();
+		return !(current && typeof event.targetSessionFile === "string" && path.resolve(event.targetSessionFile) === path.resolve(current));
+	};
+	// An entry fork or branch cancels the jobs too, and emits this event instead of the switch events; a failed one stamps like a failed switch.
+	on("session_before_branch", (_event, ctx) => { if (main(ctx)) bus.markLeaving(sessionId(ctx)); });
 	// The lead's own writes to the session it leaves are done here; omp then aborts its subagents, whose changes can still write core entries until the switch has retargeted the session.
 	// The sidecar's point is fixed by `left.switched`, after that.
 	on("session_before_switch", async (event, ctx) => {
 		// omp cancels the leaving session's jobs next and emits `session_switch` after this returns; `see` publishes the session again at the next turn (`before_agent_start` clears `switching`) if the switch does not happen.
-		if (main(ctx)) { switching = true; bus.publishLive(undefined); }
+		if (main(ctx)) { switching = true; bus.publishLive(undefined); if (cancelsJobs(event, ctx)) bus.markLeaving(sessionId(ctx)); }
 		try { await leave(event, ctx); }
 		finally { if (main(ctx)) left.leave(sessionId(ctx), ctx.sessionManager?.getBranch?.()); }
 	});
