@@ -8,7 +8,7 @@ import { records as busRecords, resetBus } from "../../plugins/oh-my-pi/src/work
 import { entrySession } from "../../core/saved-state";
 import { left } from "../../plugins/oh-my-pi/src/left-state";
 import type { StoredDelegate } from "../../core/delegate-record";
-import { startDelegateWorker } from "./omp-worker-stop";
+import { withDelegateWorker } from "./omp-worker-stop";
 
 // The delegates of a lead session omp has left keep running; what they do is kept in a file of its own until that session is resumed.
 const { binary, env, scratch, cwd, labelsOf, issue, host } = v2Fixture();
@@ -160,8 +160,8 @@ test("a lead that forked the session keeps the file under the session it left, a
 
 test("a worker-thread delegate's tool use after the lead moved is written by the main thread", async () => {
   const { app, sessionFile, first } = await leftBehind("worker");
-  const worker = startDelegateWorker({ binary, env, cwd, sessionFile, id: "Parser", parentId: app.ctx.agent.id });
-  try { await eventually(() => existsSync(fileOf(first)) && read(first).records[0]?.ranTool, true); } finally { await worker.stop(); }
+  await withDelegateWorker({ binary, env, cwd, sessionFile, id: "Parser", parentId: app.ctx.agent.id }, () =>
+    eventually(() => existsSync(fileOf(first)) && read(first).records[0]?.ranTool, true));
 }, 60_000);
 
 test("a subagent that ran a tool and never exited is handed back when the first session is resumed in a new process", async () => {

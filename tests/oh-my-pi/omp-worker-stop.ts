@@ -1,16 +1,14 @@
 import { Worker } from "node:worker_threads";
 
-/** How long `stop()` waits for the worker's 'ended' reply before giving up; a backstop, since a worker that errors or exits is seen at once. */
-export const WORKER_ENDED_TIMEOUT_MS = 5000;
-
 export type StartedWorker = {
   /** The worker's first message other than 'ended'; rejects with the worker's error if it dies before sending one. */
   message: Promise<any>;
   /** Settles once the worker has exited, however it got there. */
   gone: Promise<void>;
   /**
-   * Ends the worker. One that already errored rethrows its own error at once; one that exited cleanly after ending its
-   * store resolves. Otherwise it is asked to drain its Kata calls and waited for, and terminated either way.
+   * Ends the worker. One that already errored or exited rethrows its error at once. Otherwise it is asked to drain its
+   * Kata calls and waited for with no time limit (a call may legitimately run for minutes; a worker that errors or exits
+   * is seen at once and the test's own timeout covers a silent one), and terminated either way.
    */
   stop(): Promise<void>;
 };
@@ -38,8 +36,7 @@ export function startWorker(file: URL, workerData?: unknown): StartedWorker {
     async stop() {
       try {
         if (stopped()) return outcome();
-        let timer: Timer | undefined;
-        const settled = new Promise<void>((resolve, reject) => {
+        await new Promise<void>((resolve, reject) => {
           const check = () => {
             if (ended) resolve();
             else if (stopped()) { try { outcome(); } catch (e) { reject(e); } }
@@ -47,16 +44,32 @@ export function startWorker(file: URL, workerData?: unknown): StartedWorker {
             waiting.delete(check);
           };
           waiting.add(check);
-          timer = setTimeout(() => { waiting.delete(check); reject(new Error(`the worker did not end its store within ${WORKER_ENDED_TIMEOUT_MS} ms`)); }, WORKER_ENDED_TIMEOUT_MS);
           worker.postMessage("end");
         });
-        try { await settled; } finally { clearTimeout(timer); }
       } finally { await worker.terminate(); }
     },
   };
 }
 
-/** Starts a delegate worker (`omp-worker-delegate.ts`): its own copy of the omp adapter on a worker thread. */
-export function startDelegateWorker(workerData: Record<string, unknown>): StartedWorker {
-  return startWorker(new URL("./omp-worker-delegate.ts", import.meta.url), workerData);
+
+/**
+ * Runs `body` with a started worker and stops it afterwards. When the body fails its error is rethrown, with a failure of
+ * `stop()` attached as its `cause`; a failure of `stop()` surfaces only when the body passed.
+ */
+export async function withWorker<T>(file: URL, workerData: unknown, body: (worker: StartedWorker) => Promise<T>): Promise<T> {
+  const worker = startWorker(file, workerData);
+  let result: T;
+  try { result = await body(worker); } catch (bodyError) {
+    try { await worker.stop(); } catch (stopError) {
+      if (bodyError instanceof Error && bodyError.cause === undefined) bodyError.cause = stopError;
+    }
+    throw bodyError;
+  }
+  await worker.stop();
+  return result;
+}
+
+/** `withWorker` for a delegate worker (`omp-worker-delegate.ts`): its own copy of the omp adapter on a worker thread. */
+export function withDelegateWorker<T>(workerData: Record<string, unknown>, body: (worker: StartedWorker) => Promise<T>): Promise<T> {
+  return withWorker(new URL("./omp-worker-delegate.ts", import.meta.url), workerData, body);
 }

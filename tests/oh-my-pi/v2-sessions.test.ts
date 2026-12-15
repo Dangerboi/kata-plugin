@@ -14,7 +14,7 @@ import { touches } from "./omp-host";
 import { ompCore } from "../support/core-host";
 import { parentEntry } from "../../core/saved-state";
 import { REWRITTEN_NOTE } from "../../plugins/oh-my-pi/core/wording";
-import { startDelegateWorker } from "./omp-worker-stop";
+import { withDelegateWorker } from "./omp-worker-stop";
 
 const exec = promisify(execFile);
 const { binary, scratch, cwd, outside, env, run, kata, show, events, issue, unique, host, down, hostTimers, throttledClose, ran, closeSessions, closesOf, sessionParents, message } = v2Fixture();
@@ -326,17 +326,21 @@ test("a delegate on a worker thread that runs a tool before its assignment reach
   const emitted = app.emit("task:subagent:lifecycle", { id, agent: "task", status: "started", sessionFile, description: "Worker delegated work" });
   const { promise: started, resolve: workerUp } = Promise.withResolvers<void>();
   up.onmessage = event => { if (event.data === id) workerUp(); };
-  const worker = startDelegateWorker({ binary, env, cwd, sessionFile, id, parentId: app.ctx.agent.id });
   try {
-    await started;
-    held.release();
-    await reported;
-    await worker.message;
-    await emitted;
+    await withDelegateWorker({ binary, env, cwd, sessionFile, id, parentId: app.ctx.agent.id }, async worker => {
+      try {
+        await started;
+        held.release();
+        await reported;
+        await worker.message;
+        await emitted;
+      } finally {
+        held.release();
+        channel.close(); up.close();
+      }
+    });
   } finally {
     held.release();
-    channel.close(); up.close();
-    await worker.stop();
   }
   await app.emit("task:subagent:lifecycle", { id, status: "completed", sessionFile });
   await app.done("Lead keeps working"); await app.event("session_stop");
@@ -606,11 +610,10 @@ test("worker guard receives projects learned by its lead from list output", asyn
   await app.event("tool_result", { toolName: "bash", input: { command: "kata list --all" }, content: [{ type: "text", text: "otherproject#d7x2" }] });
   const sessionFile = `${scratch}/r6-worker-${crypto.randomUUID()}.jsonl`, id = `r6-worker-${crypto.randomUUID()}`;
   await app.emit("task:subagent:lifecycle", { id, agent: "task", status: "started", sessionFile, description: "Worker project propagation" });
-  const worker = startDelegateWorker({ binary, env, cwd, sessionFile, id, parentId: app.ctx.agent.id, guardCommand: 'git commit -m "otherproject#z7x2"' });
-  try {
+  await withDelegateWorker({ binary, env, cwd, sessionFile, id, parentId: app.ctx.agent.id, guardCommand: 'git commit -m "otherproject#z7x2"' }, async worker => {
     const answer = await worker.message;
     expect(answer.result).toMatchObject({ block: true });
-  } finally { await worker.stop(); }
+  });
 }, 20_000);
 
 test("an omp list item added after a resume on a closed automatic parent goes under a new open parent, and the closed one stays closed", async () => {
