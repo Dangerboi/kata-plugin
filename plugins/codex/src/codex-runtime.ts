@@ -137,7 +137,11 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
     await core.session.start(ctx, { wait: name === "SessionEnd" || fast ? 0 : LIMITS.fileStartWaitCodexMs }).catch(file.debug);
     if (!fast && name !== "SessionEnd") await root.session.inboxReady();
     const result = await fn(core, ctx, state, persist, root);
-    if (bindsAfter) await root.session.start(leadCtx(), { wait: LIMITS.fileStartWaitCodexMs }).catch(file.debug);
+    if (bindsAfter) {
+      await root.session.start(leadCtx(), { wait: LIMITS.fileStartWaitCodexMs }).catch(file.debug);
+      // The bind usually needs longer than that wait: the hook waits for it, and the drain it ends with, within its own deadline.
+      await root.tools.idle(hookLeft(name, 2_500)).catch(file.debug);
+    }
     if (!agent && name !== "SessionEnd") {
       const owed = file.owed.due();
       owed.mark();

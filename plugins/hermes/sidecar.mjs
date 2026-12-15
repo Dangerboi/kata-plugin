@@ -14265,8 +14265,10 @@ ${JSON.stringify(changed)}`);
       const exit = status === "completed" ? { outcome: "completed", report: summary } : status === "interrupted" ? { outcome: "aborted", report: summary } : { outcome: "failed", report: summary, reason: `the child ended with status ${status}` };
       const binds = root.core.delegates.reportsOnParent(id, summary, exit.outcome === "failed");
       await root.core.delegates.exit(id, exit);
-      if (binds)
-        await begin(root, extra.cwd);
+      if (binds) {
+        root.hooks = await hooksRead;
+        await root.core.session.start(ctxOf(root, extra.cwd), { wait: LIMITS.fileStartWaitHermesMs, attention: attentionOf(root, extra.cwd) }).catch(debug);
+      }
     });
   }
   async function command(data, extra) {

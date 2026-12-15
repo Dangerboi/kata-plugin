@@ -864,3 +864,32 @@ test("a restarted sidecar whose lead bind failed records the child's exit, posts
 	expect(savedOf(after, l.id).delegates.find(record => record.exited)?.exited).toBe("completed");
 	expect(await sessionParents("hermes", l.id)).toHaveLength(1);
 }, 40_000);
+
+test("a stop whose lead bind failed leaves the lead's own start to its next event, which binds and posts the waiting reports once", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Solo step"]));
+	const [parent] = await sessionParents("hermes", l.id);
+	const sessions: string[] = [];
+	await l.delegate({ action: "list", goal: "Count the files." }, async () => { sessions.push((await l.child(0)).session); });
+	await l.delegate({ action: "list", goal: "Count them again." }, async () => { sessions.push((await l.child(0)).session); });
+	await s.drain();
+	const flaky = loggingKata();
+	const after = sidecar({ options: { executable: flaky.path } }, s.dataDir);
+	const stop = (session: string, summary: string) => after.send("subagent_stop", fixture("delegate-joined", "subagent_stop", 0, { parent_session_id: l.id, child_session_id: session, child_status: "completed", child_summary: summary }));
+	flaky.refuse("show *", internalFailure("show failed"));
+	await stop(sessions[0], "alpha printed");
+	flaky.refuse(undefined);
+	const bound = flaky.kataCalls().length;
+	await after.send("pre_llm_call", fixture("todo", "pre_llm_call", 0, { session_id: l.id, task_id: l.id }));
+	await after.drain();
+	// The lead's own event still made its start: it read the plan parent.
+	expect(flaky.kataCalls().slice(bound).filter(call => call.startsWith(`show ${PROJECT}#${parent.short_id}`)).length).toBeGreaterThan(0);
+	await stop(sessions[1], "beta printed");
+	await after.drain();
+	expect(flaky.kataCalls().filter(call => call.startsWith("create"))).toEqual([]);
+	expect(await sessionParents("hermes", l.id)).toHaveLength(1);
+	const text = (await show(parent.short_id)).comments.map((c: any) => c.body).join("\n");
+	expect(text).toContain("alpha printed");
+	expect(text).toContain("beta printed");
+}, 40_000);
