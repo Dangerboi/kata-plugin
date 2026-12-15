@@ -78,11 +78,16 @@ test("a result whose replace arrives after the result began waits for it and sti
 test("a replace held past the bound leaves the result without the plan and the next prompt sends it; later results do not wait again", quick(async () => {
   const app = host(); await app.event("session_start"); await app.contractReady;
   await app.init(["Plan one", "Plan two"]);
+  // init waits for its own mirror pass; a pass slower than the bound under load sets the stall, and the held call would then return at once.
+  // Moving the clock past the stall window makes the held call wait whatever init took.
+  advance(LIMITS.todoApplyMs);
   const release = app.holdReplace();
+  const startedAt = performance.now();
   const heldCall = app.call({ op: "start", task: "Plan two" });
-  // The probe is short against the bound, so only a stall of the whole bound's length could let the bound run out first.
-  expect(await finishes(heldCall, 200)).toBe(false);
+  expect(await finishes(heldCall, 400)).toBe(false);
   const held = await heldCall;
+  // The probe proves only its own window: the call must have waited about the whole bound.
+  expect(performance.now() - startedAt).toBeGreaterThanOrEqual(LIMITS.todoApplyMs * 0.8);
   expect(textOf(held)).not.toContain(PLAN);
   // The stall rule: the wait that ran out spares the next result its own.
   const nextCall = app.done("Plan two");
@@ -92,7 +97,7 @@ test("a replace held past the bound leaves the result without the plan and the n
   release(); await app.settled();
   expect((await prompt(app)).message.content).toContain("Current plan");
   await app.event("session_shutdown");
-}, 4000), 30_000);
+}), 30_000);
 
 test("two todo calls in a row each carry the plan once their list applied, and the prompt after them sends none", async () => {
   const app = host({ queuedReplace: true }); await app.event("session_start"); await app.contractReady;
