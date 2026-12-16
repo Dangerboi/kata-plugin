@@ -147,25 +147,29 @@ test.skipIf(!attentionOnly)("a real Kata's hook installed without the contract r
 	expect(await pi.read("pi")).toEqual({ kind: "attention", scope: "project" });
 });
 
-// A status as Kata 0.27.0 prints it for a hook a 0.26.0 install wrote: the entries are there, `configured` no longer counts them.
-const entriesStatus = (entries: { kind: string; event: string; matcher: string }[], configured: Record<string, boolean>) => JSON.stringify({
-	harnesses: [{ harness: "codex", capabilities: { attention_start: true, attention_end: true }, configured, user: { entries } }]
-});
-const staleEntries = [
-	{ kind: "contract", event: "SessionStart", matcher: "startup|resume|clear|compact" },
-	{ kind: "start", event: "SessionStart", matcher: "startup|resume|clear" },
-	{ kind: "end", event: "Stop", matcher: "" }
-];
+// Statuses as Kata 0.27.0 prints them (`kata agent-hook status codex --json`) for a hook a 0.26.0 install wrote: the entries are there, `configured` no longer counts them.
+// Kata prints an entry's kind as "contract" or "attention" only.
+const entry = (kind: string, event: string, matcher: string) => ({ event, group_index: 0, handler_index: 0, matcher, command: `kata agent-hook ${kind} codex`, executable: "/bin/kata", executable_exists: true, kind });
+const staleEntries = [entry("attention", "SessionEnd", ""), entry("contract", "SessionStart", "startup|resume|clear|compact"), entry("attention", "SessionStart", "startup|resume|clear")];
+const capabilities = { name: "codex", contract: true, attention_start: true, attention_end: true, project_scope: true };
+const userStatus = (entries: unknown[], configured: Record<string, boolean>) => JSON.stringify({ harnesses: [{ scope: "user", capabilities, configured, harness: "codex", user: { config_path: "/h/.codex/hooks.json", present: false, entries } }] });
+const projectStatus = (entries: unknown[], configured: Record<string, boolean>) => JSON.stringify({ harnesses: [{ scope: "project", capabilities, configured, harness: "codex", config: { config_path: "/w/.codex/hooks.json", present: false, entries } }] });
+const none = { contract: false, attention_start: false, attention_end: false };
 
 test("a Codex hook written before Kata 0.27.0 reads as outdated, not as attention only", async () => {
-	const hooks = await readAgentHooks(async () => entriesStatus(staleEntries, { contract: false, attention_start: false, attention_end: true }), "codex");
+	const hooks = await readAgentHooks(async () => userStatus(staleEntries, { contract: false, attention_start: false, attention_end: true }), "codex");
 	expect(hooks.contract).toEqual({ kind: "outdated", scope: "user" });
 	expect(hooks.attention).toEqual({ kind: "outdated", scope: "user" });
 	expect(hookText(hooks.contract, "codex")).toBe("kata hook (user), outdated — run kata agent-hook install codex");
 });
 
+test("a project-scope Codex hook Kata no longer counts reads as outdated at project scope", async () => {
+	const hooks = await readAgentHooks(async args => args.includes("project") ? projectStatus(staleEntries, { contract: false, attention_start: false, attention_end: true }) : userStatus([], none), "codex");
+	expect(hooks.contract).toEqual({ kind: "outdated", scope: "project" });
+});
+
 test("a Codex hook with attention entries and no contract entry still reads as attention only", async () => {
-	const hooks = await readAgentHooks(async () => entriesStatus(staleEntries.slice(1), { contract: false, attention_start: true, attention_end: true }), "codex");
+	const hooks = await readAgentHooks(async () => userStatus([staleEntries[0], entry("attention", "SessionStart", "startup|resume|clear|fork")], { contract: false, attention_start: true, attention_end: true }), "codex");
 	expect(hooks.contract).toEqual({ kind: "attention", scope: "user" });
 	expect(hooks.attention).toEqual({ kind: "hook", scope: "user" });
 });

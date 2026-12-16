@@ -4,13 +4,6 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 ## [Unreleased]
 
-### Fixed
-
-#### Status
-
-- A Kata hook installed before Kata 0.27.0 reads as `kata hook (user), outdated — run kata agent-hook install <host>` instead of "attention only", and the startup notice says it predates 0.27.0 and does not run on forked sessions instead of saying the model gets no contract. Thanks to @salmonumbrella ([#434](https://github.com/Dangerboi/kata-plugin/issues/434)).
-- The launch check offers to install Kata's hook when the installed one is outdated.
-
 ## [3.1.0] - 2026-12-15
 
 ### Fixed

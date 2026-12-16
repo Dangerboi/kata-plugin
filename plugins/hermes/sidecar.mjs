@@ -3272,8 +3272,8 @@ async function hooksOf(read, harness, status) {
     };
   }
   const userContract = own.configured?.contract === true, userAttention = own.configured?.attention_start === true || own.configured?.attention_end === true;
-  const stale = (h, kind, on) => h?.configured?.[on] !== true && entriesOf(h).some((e) => e?.kind === kind);
-  const userStale = stale(own, "contract", "contract"), userAttentionStale = reads && stale(own, "start", "attention_start");
+  const stale = (h, kind, on) => h?.configured?.[on] !== true && entriesOf(h).some((e) => on === "attention_start" ? e?.kind === "attention" && e?.event === "SessionStart" : e?.kind === kind);
+  const userStale = stale(own, "contract", "contract"), userAttentionStale = reads && stale(own, "attention", "attention_start");
   if (userContract && (!reads || userAttention) && !userAttentionStale)
     return { contract: { kind: "hook", scope: "user" }, ...reads ? { attention: { kind: "hook", scope: "user" } } : {} };
   const project = await readStatus(read, harness, ["--scope", "project"]);
@@ -3363,7 +3363,7 @@ var STATUS_POINTER = "/kata status for more.";
 var hookNotice = ({ hook, harness }) => {
   const fix = hookFix(hook, harness) ?? `run kata agent-hook install ${harness}`;
   if (hook.kind === "outdated")
-    return `Kata's hook for ${harness} predates Kata 0.27.0 and does not run on forked sessions. ${fix.charAt(0).toUpperCase()}${fix.slice(1)}.`;
+    return `Kata reports its ${harness} hook as out of date (one installed before Kata 0.27.0 skips forked sessions). ${fix.charAt(0).toUpperCase()}${fix.slice(1)}.`;
   return `Kata's contract hook is not set up for ${harness}, so the model gets no Kata contract. ${fix.charAt(0).toUpperCase()}${fix.slice(1)}.`;
 };
 function startupProblemText(problem, setting) {

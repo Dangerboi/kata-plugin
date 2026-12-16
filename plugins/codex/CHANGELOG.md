@@ -8,7 +8,7 @@
 
 #### Status
 
-- A Kata hook installed before Kata 0.27.0 reads as `kata hook (user), outdated — run kata agent-hook install <host>` instead of "attention only", and the startup notice says it predates 0.27.0 and does not run on forked sessions instead of saying the model gets no contract. Thanks to @salmonumbrella ([#434](https://github.com/Dangerboi/kata-plugin/issues/434)).
+- A Codex hook installed before Kata 0.27.0, whose matchers miss forked sessions, reads as `kata hook (user), outdated — run kata agent-hook install codex` for both the contract and the attention hook, where it read as "attention only" with the contract and as installed with attention; the startup notice says Kata reports the hook as out of date instead of saying the model gets no contract. Thanks to @salmonumbrella ([#434](https://github.com/Dangerboi/kata-plugin/issues/434)).
 
 ## [0.6.0] - 2026-12-15
 

@@ -7,7 +7,7 @@ export type AgentHook =
 	| { kind: "hook"; scope: "user" | "project" }
 	// Kata's hook is installed without the contract (`kata agent-hook install <harness> --contract=false`): it writes session attention only.
 	| { kind: "attention"; scope: "user" | "project" }
-	// Kata's hook for a contract or attention-start entry is there but no longer counts as configured: written by a Kata before 0.27.0, whose matcher misses forked sessions.
+	// Kata's hook for a contract or attention-start entry is there but no longer counts as configured: which Kata reports as out of date (one written before Kata 0.27.0 skips forked sessions).
 	| { kind: "outdated"; scope: "user" | "project" }
 	// A host that has its own adapter loaded for the folder, whatever the offline status says.
 	| { kind: "loaded" }
@@ -54,8 +54,9 @@ async function hooksOf(read: (args: string[]) => Promise<string>, harness: strin
 		};
 	}
 	const userContract = own.configured?.contract === true, userAttention = own.configured?.attention_start === true || own.configured?.attention_end === true;
-	const stale = (h: any, kind: string, on: string) => h?.configured?.[on] !== true && entriesOf(h).some((e: any) => e?.kind === kind);
-	const userStale = stale(own, "contract", "contract"), userAttentionStale = reads && stale(own, "start", "attention_start");
+	// Kata prints an entry's kind as "contract" or "attention" only: the start direction is the attention entry on SessionStart.
+	const stale = (h: any, kind: string, on: string) => h?.configured?.[on] !== true && entriesOf(h).some((e: any) => on === "attention_start" ? e?.kind === "attention" && e?.event === "SessionStart" : e?.kind === kind);
+	const userStale = stale(own, "contract", "contract"), userAttentionStale = reads && stale(own, "attention", "attention_start");
 	if (userContract && (!reads || userAttention) && !userAttentionStale) return { contract: { kind: "hook", scope: "user" }, ...(reads ? { attention: { kind: "hook", scope: "user" } as AgentHook } : {}) };
 	const project = await readStatus(read, harness, ["--scope", "project"]);
 	const projectOwn = "unknown" in project ? undefined : project.json.harnesses.find((h: any) => h?.harness === harness), row = projectOwn?.configured;
