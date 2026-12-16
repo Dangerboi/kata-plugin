@@ -51,6 +51,12 @@ describe("changelog area headings", () => {
 		expect(checkRoot(repo("## [Unreleased]\n\n```md\n## Unreleased\n```\n"), ["host"])).toEqual([]);
 	});
 
+	test("a fence closes only on the same character and at least as many of it; an unclosed one is an error", () => {
+		expect(checkRoot(repo("## [Unreleased]\n\n````md\n```\n## Unreleased\n````\n"), ["host"])).toEqual([]);
+		expect(checkRoot(repo("## [Unreleased]\n\n~~~\n```\n## Unreleased\n~~~\n"), ["host"])).toEqual([]);
+		expect(checkRoot(repo("## [Unreleased]\n\n```md\n#### Nope\n"), ["host"])).toEqual([expect.stringMatching(/CHANGELOG\.md:3: .*never closed/)]);
+	});
+
 	test("a plugin without a changelog fails", () => {
 		expect(checkRoot(repo("## [Unreleased]\n"), ["host", "gone"])).toEqual([expect.stringMatching(/plugins\/gone\/CHANGELOG\.md:1: missing/)]);
 	});

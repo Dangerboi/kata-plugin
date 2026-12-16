@@ -36,12 +36,17 @@ export function checkChangelog(file: string, text: string, areas: string[]): str
 	const errors: string[] = [];
 	let inUnreleased = false;
 	let found = false;
-	let fence = false;
+	let fence: { char: string; length: number; line: number } | undefined;
 	let last = -1;
 	text.split("\n").forEach((line, index) => {
 		const at = `${file}:${index + 1}`;
-		if (/^\s*(```|~~~)/.test(line)) fence = !fence;
-		if (fence) return;
+		const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+		if (fence) {
+			// CommonMark: a fence closes on the same character, at least as long as the opening one, with nothing after it.
+			if (marker && marker[1][0] === fence.char && marker[1].length >= fence.length && !marker[2].trim()) fence = undefined;
+			return;
+		}
+		if (marker && !(marker[1][0] === "`" && marker[2].includes("`"))) { fence = { char: marker[1][0], length: marker[1].length, line: index + 1 }; return; }
 		if (line.startsWith("## ")) {
 			inUnreleased = line.startsWith("## [Unreleased]");
 			if (/^## \[?Unreleased/i.test(line)) {
@@ -60,6 +65,7 @@ export function checkChangelog(file: string, text: string, areas: string[]): str
 			else last = position;
 		}
 	});
+	if (fence) errors.push(`${file}:${fence.line}: this code fence is never closed`);
 	if (!found) errors.push(`${file}:1: no "## [Unreleased]" section`);
 	return errors;
 }

@@ -224,10 +224,14 @@ async function runPool(files: string[], bunTest: string[]): Promise<number> {
 // signalled; an interrupted run reports nothing, as at the end of the run.
 async function leftBy(file: string, home: string): Promise<string[]> {
   if (signalled) return [];
-  await stopDaemons(home, root);
-  const tagged = (pid: number) => { try { return readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(`${FILE_VAR}=${file}`); } catch { return false; } };
-  await stopDaemons(root, root, tagged);
   let left = leftoverProcesses(file);
+  // Clean files cost nothing: the stores are scanned only once a tagged process is still alive.
+  if (left.length) {
+    await stopDaemons(home, root);
+    const tagged = (pid: number) => { try { return readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(`${FILE_VAR}=${file}`); } catch { return false; } };
+    await stopDaemons(root, root, tagged);
+    left = leftoverProcesses(file);
+  }
   for (const until = Date.now() + EXIT_GRACE_MS; left.length && !signalled && Date.now() < until; left = leftoverProcesses(file)) await Bun.sleep(100);
   for (const line of left) { try { process.kill(Number(line.split(" ")[0]), "SIGKILL"); } catch { /* already gone */ } }
   return signalled ? [] : left;
