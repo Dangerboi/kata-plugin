@@ -8343,6 +8343,8 @@ function createNativeMirror(e) {
     const notices = memory().todoNotices.splice(0);
     if ((state.plan.parent || state.plan.tasks.length) && !state.plan.local)
       for (const [key, note] of memory().claimNotes) {
+        if (note.undecided)
+          continue;
         memory().claimNotes.delete(key);
         if (note.failed)
           continue;
@@ -11817,7 +11819,7 @@ ${task.content}` : task.ref || task.content;
     if (configuredRef() || hasPlanned() || state.plan.local)
       return false;
     for (const note of [...mem.claimNotes.values()].reverse()) {
-      if (!note.workspace || note.outcome)
+      if (!note.workspace || note.outcome || note.undecided)
         continue;
       try {
         await owned(job, note.ref, note.workspace);
@@ -12466,6 +12468,8 @@ ${planText}` : planText;
       return "fixed";
     if (note.hadPlan || note.outcome === "kept")
       return "kept";
+    if (note.undecided)
+      return "pending";
     if (!note.proven)
       return "unread";
     if (!note.workspace)
@@ -12578,12 +12582,24 @@ ${planText}` : planText;
           const workspace = callFolder(found);
           const refused = [4, 5].includes(exit) || DENIED_CLAIM.test(text);
           const note = unknown && !mem.claimNotes.has(ref) ? { ref, workspace, proven: false, failed: true, hadPlan: hasPlanned() } : undefined;
-          if (note)
+          if (note) {
             mem.claimNotes.set(ref, note);
+            if (mem.hintedClaims.size)
+              note.undecided = true;
+          }
           if (refused && !workspace && QUALIFIED_REF_ONLY.test(ref))
             mem.hintedClaims.delete(ref);
-          else if (workspace && mem.hintedClaims.size)
-            serial((job) => hintedClaim(job, ref, workspace, refused ? "refused" : "unproven", note ?? mem.claimNotes.get(ref))).catch(debug);
+          else if (workspace && mem.hintedClaims.size) {
+            const queuedFor = currentId;
+            serial(async (job) => {
+              if (queuedFor !== currentId)
+                return;
+              await hintedClaim(job, ref, workspace, refused ? "refused" : "unproven", note ?? mem.claimNotes.get(ref));
+            }).catch(debug).finally(() => {
+              if (note)
+                delete note.undecided;
+            });
+          }
         }
       return;
     }
@@ -12642,6 +12658,8 @@ ${planText}` : planText;
         continue;
       const target = ref;
       const queuedFor = currentId;
+      if (note && hintCheck && (!QUALIFIED_REF_ONLY.test(ref) || mem.hintedClaims.has(ref)))
+        note.undecided = true;
       await bounded(serial(async (job) => {
         if (queuedFor !== currentId)
           return;
@@ -12685,31 +12703,29 @@ ${planText}` : planText;
         }
         if (claiming && !applied && state.plan.parent)
           await recoverClaim(job, state.plan.parent, state.plan.workspace, await owned(job, state.plan.parent, state.plan.workspace));
+      }).finally(() => {
+        if (note)
+          delete note.undecided;
       }));
     }
   }
   async function hintedClaim(job, ref, workspace, how, note) {
-    const bound = currentId, memory = mem;
-    if (!memory.hintedClaims.size)
-      return;
     try {
+      if (!mem.hintedClaims.size)
+        return;
       const shown = (await kata.show(kata.fresh(job), ref, workspace)).issue;
       const key = await kata.qualify(job, shown, workspace, ref);
-      if (!memory.hintedClaims.has(key))
+      if (!mem.hintedClaims.has(key))
         return;
       if (how === "refused") {
-        memory.hintedClaims.delete(key);
+        mem.hintedClaims.delete(key);
         return;
       }
       if (how === "proven")
-        memory.hintedClaims.delete(key);
-      if (bound !== currentId)
-        return;
+        mem.hintedClaims.delete(key);
       if (shown.status !== "open" || shown.owner !== await actor(job, workspace, key))
         return;
       const teammate = ownTeammate();
-      if (bound !== currentId)
-        return;
       if (teammate && !teammateOf(shown))
         await work(job, key, META.teammate, teammate, workspace, shown);
       if (note)
@@ -12717,7 +12733,14 @@ ${planText}` : planText;
       return "kept";
     } catch (error) {
       debug(error);
-      return;
+      if (how === "refused" || !(mem.hintedClaims.has(ref) || !QUALIFIED_REF_ONLY.test(ref) && mem.hintedClaims.size))
+        return;
+      if (note)
+        note.outcome = "kept";
+      return "kept";
+    } finally {
+      if (note)
+        delete note.undecided;
     }
   }
   async function settleTurn(ctx, signal) {

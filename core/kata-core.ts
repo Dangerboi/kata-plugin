@@ -1641,7 +1641,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	async function adoptClaimed(job: Job, ctx: HostContext): Promise<boolean> {
 		if (configuredRef() || hasPlanned() || state.plan.local) return false;
 		for (const note of [...mem.claimNotes.values()].reverse()) {
-			if (!note.workspace || note.outcome) continue;
+			if (!note.workspace || note.outcome || note.undecided) continue;
 			try {
 				await owned(job, note.ref, note.workspace);
 				await adoptParent(job, note.ref, ctx, note.workspace);
@@ -2233,6 +2233,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	function claimWhy(note: ClaimNote): ClaimWhy {
 		if (configuredRef()) return "fixed";
 		if (note.hadPlan || note.outcome === "kept") return "kept";
+		// `hintedClaim` has not decided yet whether this is the lead's own hinted work: no advice to bind it, no adoption.
+		if (note.undecided) return "pending";
 		if (!note.proven) return "unread";
 		if (!note.workspace) return "folder";
 		return note.outcome ?? "pending";
@@ -2345,9 +2347,15 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				// for `hintedClaim` to mark kept (never adopted as the parent) when the issue shows it is the session's own.
 				const refused = [4, 5].includes(exit) || DENIED_CLAIM.test(text);
 				const note: ClaimNote | undefined = unknown && !mem.claimNotes.has(ref) ? { ref, workspace, proven: false, failed: true, hadPlan: hasPlanned() } : undefined;
-				if (note) mem.claimNotes.set(ref, note);
+				if (note) { mem.claimNotes.set(ref, note); if (mem.hintedClaims.size) note.undecided = true; }
 				if (refused && !workspace && QUALIFIED_REF_ONLY.test(ref)) mem.hintedClaims.delete(ref);
-				else if (workspace && mem.hintedClaims.size) void serial(job => hintedClaim(job, ref, workspace, refused ? "refused" : "unproven", note ?? mem.claimNotes.get(ref))).catch(debug);
+				else if (workspace && mem.hintedClaims.size) {
+					const queuedFor = currentId;
+					void serial(async job => {
+						if (queuedFor !== currentId) return;
+						await hintedClaim(job, ref, workspace, refused ? "refused" : "unproven", note ?? mem.claimNotes.get(ref));
+					}).catch(debug).finally(() => { if (note) delete note.undecided; });
+				}
 			}
 			return;
 		}
@@ -2400,6 +2408,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			if (!workspace || !names || (!found.proven && !hintCheck)) continue;
 			const target = ref;
 			const queuedFor = currentId;
+			// Until the job below decides it, a claim whose ref a refusal may have hinted is neither adoptable nor told to the model as unbound (hooks read the note right after this one returns).
+			if (note && hintCheck && (!QUALIFIED_REF_ONLY.test(ref) || mem.hintedClaims.has(ref))) note.undecided = true;
 			await bounded(serial(async job => {
 				if (queuedFor !== currentId) return;
 				// The lead's claim of the ticket a refusal hinted is its own work, never a plan parent. Decided here, queued ahead of `adoptClaimed`, with the qualified ref read from the issue.
@@ -2439,7 +2449,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				} catch (error) { if (note) { note.outcome = "refused"; note.reason = reasonOf(error); } throw error; }
 				// Without an attention start, nothing else recovers the parent's expired claim.
 				if (claiming && !applied && state.plan.parent) await recoverClaim(job, state.plan.parent, state.plan.workspace, await owned(job, state.plan.parent, state.plan.workspace));
-			}));
+			}).finally(() => { if (note) delete note.undecided; }));
 		}
 	}
 
@@ -2449,22 +2459,28 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	// "proven": the command applied it, so the hint is spent. "refused": Kata refused it, so the ref is ordinary again. "unproven" (a piped claim, an exit code that may still have applied it)
 	// leaves the hint alone. Returns "kept" when the claim is the session's hinted work.
 	async function hintedClaim(job: Job, ref: string, workspace: string, how: "proven" | "refused" | "unproven", note?: ClaimNote): Promise<"kept" | undefined> {
-		const bound = currentId, memory = mem;
-		if (!memory.hintedClaims.size) return undefined;
+		// Callers queue this for the session that ran the claim and only the serial queue changes `currentId` or `mem`, so neither moves while it runs.
 		try {
+			if (!mem.hintedClaims.size) return undefined;
 			const shown = (await kata.show(kata.fresh(job), ref, workspace)).issue;
 			const key = await kata.qualify(job, shown, workspace, ref);
-			if (!memory.hintedClaims.has(key)) return undefined;
-			if (how === "refused") { memory.hintedClaims.delete(key); return undefined; }
-			if (how === "proven") memory.hintedClaims.delete(key);
-			if (bound !== currentId) return undefined;
+			if (!mem.hintedClaims.has(key)) return undefined;
+			if (how === "refused") { mem.hintedClaims.delete(key); return undefined; }
+			if (how === "proven") mem.hintedClaims.delete(key);
 			if (shown.status !== "open" || shown.owner !== await actor(job, workspace, key)) return undefined;
 			const teammate = ownTeammate();
-			if (bound !== currentId) return undefined;
 			if (teammate && !teammateOf(shown)) await work(job, key, META.teammate, teammate, workspace, shown);
 			if (note) note.outcome = "kept";
 			return "kept";
-		} catch (error) { debug(error); return undefined; }
+		} catch (error) {
+			debug(error);
+			// The issue could not be read: the ref stays hinted, and a claim that may have applied is held as the lead's own (never adopted as the parent) until a later claim decides it.
+			if (how === "refused" || !(mem.hintedClaims.has(ref) || (!QUALIFIED_REF_ONLY.test(ref) && mem.hintedClaims.size))) return undefined;
+			if (note) note.outcome = "kept";
+			return "kept";
+		} finally {
+			if (note) delete note.undecided;
+		}
 	}
 
 	// The end of a lead's turn: reloads the plan and runs the settlement pass, waiting up to `LIMITS.turnSettleMs` while exited

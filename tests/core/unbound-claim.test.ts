@@ -253,6 +253,41 @@ test("a piped hinted claim is kept too, and leaves the ref hinted for the claim 
   expect(await sessionParents("omp", a.id, true)).toEqual([]);
 });
 
+test("a piped hinted claim is neither told as unbound nor adoptable in the window before the claim's job decides it", async () => {
+  if (!needsClaim) return;
+  const a = await attended();
+  const ref = await hinted(a, "Hinted and undecided");
+  await claimAsLead(ref);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  fault.holding = args => (args[0] === "show" ? gate : Promise.resolve());
+  const limits = LIMITS as { boundMs: number }, previous = limits.boundMs;
+  limits.boundMs = 1;
+  try { await claimResult(a, `kata claim ${ref} | tail -1`); } finally { limits.boundMs = previous; }
+  // The job has not read the issue: nothing says bind it.
+  expect(a.core.tools.unboundClaim(a.ctx)).toBeUndefined();
+  release();
+  await a.view();
+  expect(a.core.tools.unboundClaim(a.ctx)).toBeUndefined();
+  expect((await show(ref)).issue.metadata?.teammate).toBe(LEAD);
+  expect(await sessionParents("omp", a.id, true)).toEqual([]);
+});
+
+test("a hinted claim whose issue cannot be read stays hinted and is held, never adopted as the plan parent", async () => {
+  if (!needsClaim) return;
+  const a = await attended();
+  const ref = await hinted(a, "Hinted and unreadable");
+  await claimAsLead(ref);
+  fault.failing = args => args[0] === "show";
+  try { await claimResult(a, `kata claim ${ref} | tail -1`); await a.view(); } finally { fault.failing = undefined; }
+  await a.scout("held-scout", "Nothing to adopt.");
+  expect(await reportsOf(ref)).toEqual([]);
+  expect(a.core.tools.unboundClaim(a.ctx)).toBeUndefined();
+  // Still hinted: the claim that now reads the issue is kept as the lead's own work.
+  await claimResult(a, `kata claim ${ref}`);
+  expect((await show(ref)).issue.metadata?.teammate).toBe(LEAD);
+});
+
 test("a lead with a teammate that owns a ticket Kata's claim left without one is told the meta command, whether or not the plugin saw the claim", async () => {
   if (!needsClaim) return;
   const a = await attended();
