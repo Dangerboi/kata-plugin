@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { claudeKata, KEYS, PROJECT, type ClaudeHost } from "./claude-fixture";
 import { assignmentOf, eventually, EVIDENCE, holdKata, MESSAGE } from "../support/kata-fixture";
+import { testKataMeets } from "../support/kata-version";
 
 // The Workflow tool on the Claude mod, against a real Kata: a hand-made `$` stands in for the engine.
 const fixture = claudeKata("claude-workflow");
@@ -637,7 +638,8 @@ for (const docbank of [["--docbank", "/reports/parser.pdf"], ["--docbank=/report
 	});
 }
 
-test("a held close Kata then refuses for another reason (a file Kata cannot read) is surfaced once with Kata's message, and the item stays open", async () => {
+// `--file` evidence exists from Kata 0.27.0.
+test.skipIf(!testKataMeets("0.27.0"))("a held close Kata then refuses for another reason (a file Kata cannot read) is surfaced once with Kata's message, and the item stays open", async () => {
 	const h = await started();
 	const { holder, item, child } = await sharedItem(h, "wf_be");
 	const held = await shell(h, holder, `kata close ${item} --done --message "${MESSAGE}" --file "nosuch:a.md"`);
