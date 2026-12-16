@@ -141,8 +141,8 @@ export const newCall = (): Call => ({ tickets: [], wontfixClosed: 0, wontfixDefe
 export class ClosePending extends Error {}
 // Kata's confirmation_required refusal of a close. Its message is the neutral line a retry or a sweep shows; the surface that knows who asked (a todo call) words it for them from `ref`.
 export class ConfirmationRequired extends KataError {
-	// `note`: what a failed close kept, appended to the line whoever it is worded for.
-	constructor(readonly ref: string, info: KataError["info"], readonly note = "") { super(confirmationRequiredNeutralLine(ref) + note, info); }
+	// `note`: what a failed close kept, appended to the line whoever it is worded for, after its closing full stop (the note opens with its own).
+	constructor(readonly ref: string, info: KataError["info"], readonly note = "") { super((note ? confirmationRequiredNeutralLine(ref).replace(/\.+$/, "") : confirmationRequiredNeutralLine(ref)) + note, info); }
 }
 // A done held because the item's open children are agents' child issues: `closeParked` tells it apart from Kata's throttle.
 export class ChildrenHeld extends ClosePending {}

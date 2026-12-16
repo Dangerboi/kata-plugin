@@ -1217,7 +1217,7 @@ var mergedTicketOpenLine = (url, named, ticket) => `Kata: PR ${url} is merged; t
 var mergedClosedLine = (url, named) => `Kata: PR ${url} is merged; the plugin closed ${named} as done.`;
 var ticketDropCitedLine = (ticket, cited, by) => `A ticket item's drop or rm only comments on its ticket, so it cannot close ${ticket} as ${cited.reason}. Close the ticket yourself with \`kata close ${ticket} ${cited.flag} ${by} --message '<reason>'\`; nothing changed.`;
 var assignedIssueLine = (target, ref, command, quoted) => `"${target}" is your assigned issue ${ref}, not a task in your todo list: the tasks you plan are its sub-tasks. Finish it with Kata: ${command} close ${quoted} --done --message '<${PROOF_MIN}+ characters>' --evidence '<kind>:<value>'. If you cannot finish it, ${command} meta set ${quoted} work.attention needs-human (or stuck), and say why in a comment.`;
-var gaveUpLine = (ref, attempts, code, why) => `The plugin gave up closing ${ref} after ${attempts} failed attempts (Kata error code: ${code ?? "none, not a Kata error"}): ${why}. Review it and close it yourself.`;
+var gaveUpLine = (ref, attempts, code, why) => `The plugin gave up closing ${ref} after ${attempts} failed attempts (Kata error code: ${code ?? "none, not a Kata error"}): ${why.replace(/\.+$/, "")}. Review it and close it yourself.`;
 var dropRefusedLine = (content, ref, open, held) => `"${content}" cannot be dropped yet: Kata closes ${ref} only after its children${open.length ? `, and ${open.join(", ")} ${open.length === 1 ? "is" : "are"} still open` : ""}. Close ${open.length === 1 ? "it" : "them"} first.${held ? " Its held done stays; block the item to cancel it." : ""}`;
 var doneHeldLine = (content, ref, open) => `Done for "${content}" is held: ${open.join(", ")} ${open.length === 1 ? "is a child issue" : "are child issues"} of Workflow agents that shared it, and Kata closes ${ref} only after its children. It stays open; the plugin closes it with this evidence once ${open.length === 1 ? "that child closes" : "they close"}, unless you block the item first (Kata refuses a drop while its children are open).`;
 var heldRefusalLine = (t, wording) => `"${t.content}": ${heldMessage(t.ref, t.holder)}. Do not work around it. ${RULES.takeover(wording.takeOverFirst, "")}`;
@@ -6829,13 +6829,6 @@ function proofArgs(items) {
     }
     if (OWN_REASON_EVIDENCE.has(item.type))
       continue;
-    if (item.type === "file") {
-      const { source, path } = item.file ?? {};
-      if (typeof source !== "string" || !source.trim() || typeof path !== "string" || !path.trim())
-        throw new Error("Malformed Kata evidence");
-      values.add(evidenceValue("file", `${source}:${path}`));
-      continue;
-    }
     const value = item[EVIDENCE.find((spec) => spec.kind === item.type)?.field ?? ""];
     if (typeof value === "string" && value.trim())
       values.add(evidenceValue(item.type, value));
@@ -7049,6 +7042,7 @@ function createSettlement(deps) {
         const audits = new Map;
         const hidden = [];
         const unknown = new Set;
+        const files = new Set;
         let changed = false;
         for (const child of proven) {
           let project = child.qualified_id ? projectOf(child.qualified_id) : undefined;
@@ -7096,6 +7090,15 @@ function createSettlement(deps) {
               evidence.push({ type: "external", account: `confirmed evidence ${typeof item.comment === "string" ? `${item.comment} ` : ""}on ${qualifiedRef(child, parent)}` });
               continue;
             }
+            if (item.type === "file") {
+              const { source, path, sha256 } = item.file ?? {};
+              if (typeof source !== "string" || !source.trim() || typeof path !== "string" || !path.trim())
+                throw new Error("Malformed Kata evidence");
+              const account = `file ${source}:${path}${typeof sha256 === "string" && sha256 ? ` (sha256 ${sha256})` : ""} on ${qualifiedRef(child, parent)}`;
+              evidence.push({ type: "external", account });
+              files.add(account);
+              continue;
+            }
             if (item.type !== "attachment" || typeof item.attachment_id !== "string") {
               evidence.push(item);
               continue;
@@ -7135,6 +7138,8 @@ function createSettlement(deps) {
           basis = "Every child was an audit that found nothing to change; their reviewed paths are carried over.";
           if (hidden.length)
             basis += ` The close events of ${hidden.join(", ")} are hidden by a purge in the project, so their reviewed paths are not carried over.`;
+          if (files.size)
+            basis += ` Kata takes no external evidence with this reason, so the cited files are named here: ${[...files].join("; ")}.`;
           if (unknown.size)
             basis += ` The plugin does not know the evidence type of ${[...unknown].join(", ")}, so it is not carried over.`;
         } else {
@@ -8951,7 +8956,7 @@ class ConfirmationRequired extends KataError {
   ref;
   note;
   constructor(ref, info, note = "") {
-    super(confirmationRequiredNeutralLine(ref) + note, info);
+    super((note ? confirmationRequiredNeutralLine(ref).replace(/\.+$/, "") : confirmationRequiredNeutralLine(ref)) + note, info);
     this.ref = ref;
     this.note = note;
   }
@@ -12438,7 +12443,7 @@ ${planText}` : planText;
           await load(job, state.plan.workspace).catch(debug);
         const planText = render(state.plan, wording, delegation);
         const option = quiet || params.op !== "drop" && params.op !== "rm" ? "" : call.wontfixClosed > 0 ? WONTFIX_OPTION : call.wontfixDeferred > 0 ? WONTFIX_DEFERRED_OPTION : "";
-        const said = err instanceof ConfirmationRequired ? (user ? confirmationRequiredUserLine : confirmationRequiredLine)(err.ref) + err.note : messageOf(err);
+        const said = err instanceof ConfirmationRequired ? user ? confirmationRequiredUserLine(err.ref) : (err.note ? confirmationRequiredLine(err.ref).replace(/\.+$/, "") : confirmationRequiredLine(err.ref)) + err.note : messageOf(err);
         const notice = [deletionNotice(), said, isHubOutage(err) ? HUB_UNREACHABLE : "", option].filter(Boolean).join(`
 
 `);

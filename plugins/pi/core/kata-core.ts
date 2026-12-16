@@ -2184,7 +2184,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				// A drop or rm that closed or deferred a task as wontfix before it failed says what else a close can cite.
 				const option = quiet || (params.op !== "drop" && params.op !== "rm") ? "" : call.wontfixClosed > 0 ? WONTFIX_OPTION : call.wontfixDeferred > 0 ? WONTFIX_DEFERRED_OPTION : "";
 				// A refused close is told to whoever asked: the model cites confirmed evidence in todo, the user's /todo done is a kata close of their own.
-				const said = err instanceof ConfirmationRequired ? (user ? confirmationRequiredUserLine : confirmationRequiredLine)(err.ref) + err.note : messageOf(err);
+				// The user line suggests a `kata close` that cites no attachment, so the note that a retry reuses linked ones is the model's alone.
+				const said = err instanceof ConfirmationRequired ? (user ? confirmationRequiredUserLine(err.ref) : (err.note ? confirmationRequiredLine(err.ref).replace(/\.+$/, "") : confirmationRequiredLine(err.ref)) + err.note) : messageOf(err);
 				const notice = [deletionNotice(), said, isHubOutage(err) ? HUB_UNREACHABLE : "", option].filter(Boolean).join("\n\n");
 				return { ...withNotice(notice, planText), ...(err instanceof ClosePending ? { pending: true as const } : { failed: "error" as const }), ...(outageOf(err) ? { outage: true as const } : {}) };
 			} finally {

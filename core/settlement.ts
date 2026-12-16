@@ -112,13 +112,6 @@ function proofArgs(items: any[]): string[] {
 			continue;
 		}
 		if (OWN_REASON_EVIDENCE.has(item.type)) continue;
-		// A cited file belongs to a configured source, not to the child issue, so the parent cites the same file; Kata freezes its provenance again at the parent's close.
-		if (item.type === "file") {
-			const { source, path } = item.file ?? {};
-			if (typeof source !== "string" || !source.trim() || typeof path !== "string" || !path.trim()) throw new Error("Malformed Kata evidence");
-			values.add(evidenceValue("file", `${source}:${path}`));
-			continue;
-		}
 		const value = item[EVIDENCE.find(spec => spec.kind === item.type)?.field ?? ""];
 		if (typeof value === "string" && value.trim()) values.add(evidenceValue(item.type, value));
 		else if (item.type === "reviewed-paths" && Array.isArray(item.paths) && item.paths.length) for (const file of item.paths) { if (typeof file !== "string" || !file.trim()) throw new Error("Malformed Kata evidence"); values.add(evidenceValue("reviewed-paths", file)); }
@@ -278,6 +271,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 				const hidden: string[] = [];
 				// Evidence of a type the plugin does not know, as `<type> evidence on <child-ref>`: cited as external evidence, or named where Kata takes none.
 				const unknown = new Set<string>();
+				const files = new Set<string>();
 				let changed = false;
 				for (const child of proven) {
 					let project = child.qualified_id ? projectOf(child.qualified_id) : undefined;
@@ -321,6 +315,15 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 							evidence.push({ type: "external", account: `confirmed evidence ${typeof item.comment === "string" ? `${item.comment} ` : ""}on ${qualifiedRef(child, parent)}` });
 							continue;
 						}
+						// Kata re-reads a cited file at the parent's close and refuses the close when it is gone, renamed, too large or over the per-close file cap, so the parent names the file, with the hash the child's close froze, and never cites it as `file:`.
+						if (item.type === "file") {
+							const { source, path, sha256 } = item.file ?? {};
+							if (typeof source !== "string" || !source.trim() || typeof path !== "string" || !path.trim()) throw new Error("Malformed Kata evidence");
+							const account = `file ${source}:${path}${typeof sha256 === "string" && sha256 ? ` (sha256 ${sha256})` : ""} on ${qualifiedRef(child, parent)}`;
+							evidence.push({ type: "external", account });
+							files.add(account);
+							continue;
+						}
 						if (item.type !== "attachment" || typeof item.attachment_id !== "string") { evidence.push(item); continue; }
 						const descriptor = item.attachment;
 						if (child.project_id === initial.issue.project_id && descriptor && typeof descriptor === "object") {
@@ -345,10 +348,11 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 					verdict = ["--wontfix"];
 					basis = `The plan moved to ${movedTo(namespace, initial.issue)} in another project, and this parent held no completed work, so it is closed as wontfix, not as done.`;
 				} else if (proven.length && proven.every(c => c.closed_reason === "audit-no-change")) {
-					// Kata takes only no-change-audit, reviewed-paths and file evidence with this reason: a hidden child, or evidence of an unknown type, is named, not cited.
+					// Kata takes only no-change-audit and reviewed-paths evidence with this reason: a hidden child, a cited file, or evidence of an unknown type, is named, not cited.
 					verdict = ["--audit-no-change", "--evidence", evidenceValue("no-change-audit", "every child issue was closed as an audit that found nothing to change"), ...proofArgs(evidence.filter(e => e.type !== "external"))];
 					basis = "Every child was an audit that found nothing to change; their reviewed paths are carried over.";
 					if (hidden.length) basis += ` The close events of ${hidden.join(", ")} are hidden by a purge in the project, so their reviewed paths are not carried over.`;
+					if (files.size) basis += ` Kata takes no external evidence with this reason, so the cited files are named here: ${[...files].join("; ")}.`;
 					if (unknown.size) basis += ` The plugin does not know the evidence type of ${[...unknown].join(", ")}, so it is not carried over.`;
 				} else {
 					const proof = proofArgs(evidence);

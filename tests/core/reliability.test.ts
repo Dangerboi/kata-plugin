@@ -909,6 +909,7 @@ test("who a refused close is worded for is whoever asked, never a call that came
   expect(gaveUp).toContain("without confirmation");
   expect(gaveUp).not.toContain("mark it done again");
   expect(gaveUp).not.toContain("kata close");
+  expect(gaveUp).not.toContain("..");
   const model = await a.call({ ...done, task: "Closed by the model" });
   expect(model.text).toContain("confirmed:c:<claim>");
   expect(model.text).not.toContain("kata close");
@@ -930,9 +931,9 @@ test("a closed child's confirmed evidence is cited on the automatic parent as an
   expect(values.some(v => v.startsWith("confirmed:"))).toBe(false);
 });
 
-// A cited file names a configured source, not the child issue: the parent cites the same file, whatever reason it closes under.
-const fileEvidence = { type: "file", file: { source: "docs", path: "a.md", origin: "o", size: 1 } };
-test("a closed child's file evidence is cited on the automatic parent as the same file, not as an unknown type", async () => {
+// Kata re-reads a cited file at the parent's close and refuses it when the file is gone, so the parent names the file as external evidence and never cites `file:`.
+const fileEvidence = { type: "file", file: { source: "docs", path: "a.md", origin: "o", size: 1, sha256: "ab12" } };
+test("a closed child's file evidence is cited on the automatic parent as external evidence naming the file and its hash, and the parent closes", async () => {
   const a = app({ before: async (args: string[]) => {
     if (args[0] !== "events") return;
     const out = await run(args); const data = JSON.parse(out.stdout);
@@ -944,11 +945,13 @@ test("a closed child's file evidence is cited on the automatic parent as the sam
   await a.call({ op: "list" });
   const close = a.calls.filter(args => args[0] === "close" && args[1] === p).at(-1)!;
   const values = close.flatMap((arg, i) => close[i - 1] === "--evidence" ? [arg] : []);
-  expect(values).toContain("file:docs:a.md");
+  expect(values.some(v => v.startsWith("file:"))).toBe(false);
+  expect(values.some(v => v.startsWith("external:file docs:a.md (sha256 ab12) on "))).toBe(true);
   expect(values.some(v => v.startsWith("external:file evidence"))).toBe(false);
+  expect((await show(p)).issue.status).toBe("closed");
 });
 
-test("an automatic parent of audits cites a child's file evidence as the same file and does not call the type unknown", async () => {
+test("an automatic parent of audits names a child's file evidence in its close message, cites no file, and does not call the type unknown", async () => {
   let childRef = "";
   const a = app({ before: async (args: string[]) => {
     // The child closes as an audit that found nothing, as a delegate's own close would.
@@ -965,8 +968,10 @@ test("an automatic parent of audits cites a child's file evidence as the same fi
   const close = a.calls.filter(args => args[0] === "close" && args[1] === p).at(-1)!;
   const values = close.flatMap((arg, i) => close[i - 1] === "--evidence" ? [arg] : []);
   expect(close).toContain("--audit-no-change");
-  expect(values).toContain("file:docs:a.md");
+  expect(values.some(v => v.startsWith("file:") || v.startsWith("external:"))).toBe(false);
+  expect(close.join(" ")).toContain("file docs:a.md (sha256 ab12) on ");
   expect(close.join(" ")).not.toContain("does not know the evidence type");
+  expect((await show(p)).issue.status).toBe("closed");
 });
 
 test("the comment on a parent held by an evidence-free child is posted once across later audit passes, and names who closed it", async () => {
