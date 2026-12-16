@@ -88,16 +88,16 @@ const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catc
 
 // Fixture daemons are detached, so they outlive the tests. Stops the daemon of every store under `dir`
 // whose runtime record names a running process. Returns how many it stopped.
-async function stopDaemons(dir: string): Promise<number> {
+async function stopDaemons(dir: string, testRoot = dir): Promise<number> {
   const stores = new Set<string>();
   let entries: string[];
   try { entries = readdirSync(dir, { recursive: true }) as string[]; } catch { return 0; }
   for (const relative of entries) {
-    const record = /[/\\]runtime[/\\][^/\\]+[/\\]daemon\.(\d+)\.json$/.exec(relative);
+    const record = /(?:^|[/\\])runtime[/\\][^/\\]+[/\\]daemon\.(\d+)\.json$/.exec(relative);
     if (record && alive(Number(record[1]))) stores.add(path.dirname(path.dirname(path.dirname(path.join(dir, relative)))));
   }
   for (const home of stores) {
-    const cleanupEnv = { ...env, KATA_TEST_ROOT: dir, KATA_HOME: home };
+    const cleanupEnv = { ...env, KATA_TEST_ROOT: testRoot, KATA_HOME: home };
     assertIsolated(cleanupEnv);
     await Bun.spawn([binary, "daemon", "stop"], { env: cleanupEnv, stdout: "ignore", stderr: "ignore" }).exited;
   }
@@ -221,7 +221,7 @@ async function runPool(files: string[], bunTest: string[]): Promise<number> {
 // signalled; an interrupted run reports nothing, as at the end of the run.
 async function leftBy(file: string, home: string): Promise<string[]> {
   if (signalled) return [];
-  await stopDaemons(home);
+  await stopDaemons(home, root);
   let left = leftoverProcesses(file);
   for (const until = Date.now() + 2000; left.length && !signalled && Date.now() < until; left = leftoverProcesses(file)) await Bun.sleep(100);
   for (const line of left) { try { process.kill(Number(line.split(" ")[0]), "SIGKILL"); } catch { /* already gone */ } }
