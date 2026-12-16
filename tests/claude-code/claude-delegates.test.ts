@@ -1376,6 +1376,8 @@ test("a tracked delegate whose folder is in another project tells the lead once 
 		expect(lines[0]).toContain(`Kata: Parser works in ${other}, in project elsewhere, and its issue `);
 		expect(lines[0]).toContain(`kata create --project elsewhere --parent ${parent.qualified_id}`);
 		expect(lines[0]).toContain("409 federated_read_only");
+		expect(lines[0]).toContain("link_server_mismatch");
+		expect(lines[0]).toContain("relay_link_unsupported");
 		expect(lines[0]).toContain("elsewhere#<id>: <action>");
 		expect(folderLines((await h.todo({ op: "view" })).result)).toHaveLength(0);
 	} finally { rmSync(other, { recursive: true, force: true }); }

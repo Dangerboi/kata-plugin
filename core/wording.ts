@@ -291,7 +291,7 @@ export const workFolderLine = (project: string, folder: string, planProject: str
 
 // The lead's line when a tracked delegate works in a folder of another project than its issue's: once per plan parent and project. The plugin changes nothing.
 export const delegateFolderLine = (name: string, folder: string, project: string, ref: string, parent: string) =>
-	`Kata: ${name} works in ${folder}, in project ${project}, and its issue ${ref} is in ${projectOf(ref)}. To track it in ${project}, run \`kata create --project ${project} --parent ${parent} --body "Part of plan ${parent}: <what it is for>" "<title>"\` (without --parent if Kata refuses the link with 409 federated_read_only, naming the plan in the body), plan it as a ticket item \`${project}#<id>: <action>\` and delegate that.`;
+	`Kata: ${name} works in ${folder}, in project ${project}, and its issue ${ref} is in ${projectOf(ref)}. To track it in ${project}, run \`kata create --project ${project} --parent ${parent} --body "Part of plan ${parent}: <what it is for>" "<title>"\` (without --parent if Kata refuses the link, 409 federated_read_only, link_server_mismatch or relay_link_unsupported, naming the plan in the body), plan it as a ticket item \`${project}#<id>: <action>\` and delegate that.`;
 
 // Plan items made in one call whose text cites a ticket: each got its own issue, related to the cited one.
 export const citedLine = (items: readonly { item: string; cited: string; ref: string }[]) =>
