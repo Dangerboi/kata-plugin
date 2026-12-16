@@ -84,17 +84,19 @@ Object.assign(env, TEST_DEFAULTS);
 assertIsolated(env);
 console.log(`Isolated test root: ${root}`);
 
+// A stopped daemon may take this long to exit (`kata daemon stop` returns once its runtime record is gone, before its teardown ends).
+const EXIT_GRACE_MS = 5000;
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (error: any) { return error.code === "EPERM"; } };
 
 // Fixture daemons are detached, so they outlive the tests. Stops the daemon of every store under `dir`
 // whose runtime record names a running process. Returns how many it stopped.
-async function stopDaemons(dir: string, testRoot = dir): Promise<number> {
+async function stopDaemons(dir: string, testRoot = dir, only?: (pid: number) => boolean): Promise<number> {
   const stores = new Set<string>();
   let entries: string[];
   try { entries = readdirSync(dir, { recursive: true }) as string[]; } catch { return 0; }
   for (const relative of entries) {
     const record = /(?:^|[/\\])runtime[/\\][^/\\]+[/\\]daemon\.(\d+)\.json$/.exec(relative);
-    if (record && alive(Number(record[1]))) stores.add(path.dirname(path.dirname(path.dirname(path.join(dir, relative)))));
+    if (record && alive(Number(record[1])) && (!only || only(Number(record[1])))) stores.add(path.dirname(path.dirname(path.dirname(path.join(dir, relative)))));
   }
   for (const home of stores) {
     const cleanupEnv = { ...env, KATA_TEST_ROOT: testRoot, KATA_HOME: home };
@@ -217,13 +219,16 @@ async function runPool(files: string[], bunTest: string[]): Promise<number> {
 }
 
 // A file's own processes still alive once it ended are its leftovers: they carry its tag, whatever other files run beside it,
-// so a file still running is never judged. A process just stopped gets up to 2 s to exit. Returns them as described, already
+// so a file still running is never judged. Daemons in the worker's home, and in any store under the root whose daemon carries the
+// file's tag, are stopped cleanly first; a process just stopped gets EXIT_GRACE_MS to exit. Returns them as described, already
 // signalled; an interrupted run reports nothing, as at the end of the run.
 async function leftBy(file: string, home: string): Promise<string[]> {
   if (signalled) return [];
   await stopDaemons(home, root);
+  const tagged = (pid: number) => { try { return readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(`${FILE_VAR}=${file}`); } catch { return false; } };
+  await stopDaemons(root, root, tagged);
   let left = leftoverProcesses(file);
-  for (const until = Date.now() + 2000; left.length && !signalled && Date.now() < until; left = leftoverProcesses(file)) await Bun.sleep(100);
+  for (const until = Date.now() + EXIT_GRACE_MS; left.length && !signalled && Date.now() < until; left = leftoverProcesses(file)) await Bun.sleep(100);
   for (const line of left) { try { process.kill(Number(line.split(" ")[0]), "SIGKILL"); } catch { /* already gone */ } }
   return signalled ? [] : left;
 }
@@ -291,9 +296,9 @@ try {
   // (macOS) only a process whose arguments name a path under the root is found.
   let leftovers = leftoverProcesses();
   // `kata daemon stop` returns once the daemon removed its runtime record, before its teardown ends: a stopped daemon
-  // gets 5 s to exit before it counts as left over. An interrupted run stops what is left at once, and reports nothing:
+  // gets EXIT_GRACE_MS to exit before it counts as left over. An interrupted run stops what is left at once, and reports nothing:
   // the tests it cut short could not stop their processes.
-  for (const until = Date.now() + 5000; leftovers.length && !signalled && Date.now() < until; leftovers = leftoverProcesses()) await Bun.sleep(100);
+  for (const until = Date.now() + EXIT_GRACE_MS; leftovers.length && !signalled && Date.now() < until; leftovers = leftoverProcesses()) await Bun.sleep(100);
   for (const line of leftovers) { try { process.kill(Number(line.split(" ")[0]), "SIGKILL"); } catch { /* already gone */ } }
   if (leftovers.length && !signalled) {
     console.error(`${leftovers.length} process(es) outlived their run; stopped now (the file named is the one running when the process started; a list means it started during one of them):\n${leftovers.join("\n")}`);

@@ -1,9 +1,11 @@
 import { expect, test } from "bun:test";
+import { existsSync } from "node:fs";
 
 const LEAVES = "./tests/tooling/fixtures/leftover/leaves-sleep.test.ts";
 const LONG = "./tests/tooling/fixtures/leftover/runs-long.test.ts";
 
-test("the runner fails a file that left a process running when it ended, while another file is still running, and names only that file", async () => {
+// The per-file check reads process environments from /proc.
+test.skipIf(!existsSync("/proc/self/environ"))("the runner fails a file that left a process running when it ended, while another file is still running, and names only that file", async () => {
   const binary = process.env.KATA_TEST_EXECUTABLE;
   if (!binary) throw new Error("KATA_TEST_EXECUTABLE is not set; run this file through tests/run.ts");
   const run = Bun.spawn([process.execPath, "tests/run.ts", LEAVES, LONG], {
