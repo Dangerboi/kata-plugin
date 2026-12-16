@@ -359,6 +359,14 @@ test("Kata's MCP done close is the kata close that repeats it, and any other clo
 	for (const [tool, changed] of [["mcp__kata__kata_close", { dry_run: true }], ["mcp__kata__kata_close", { reason: "wontfix" }], ["mcp__kata__kata_close", { evidence: [{ type: "novel", x: "y" }] }], ["mcp__kata__kata_comment", {}]] as const) expect(doneClose(tool, { ...input, ...changed }), `${tool} ${JSON.stringify(changed)}`).toBeUndefined();
 });
 
+test("an MCP done close citing a file or a confirmed claim is the kata close that repeats it; a refuted claim, or a file or claim missing its parts, leaves it unheld", () => {
+	const input = { ref: "demo#8nch", reason: "done", message: "Fixed it, tests pass." };
+	const args = (evidence: string[]) => ["close", "demo#8nch", "--reason", "done", "--message", "Fixed it, tests pass.", ...evidence.flatMap(e => ["--evidence", e])];
+	expect(doneClose("mcp__kata__kata_close", { ...input, evidence: [{ type: "file", file: { source: "docs", path: "restore.md" } }] })).toEqual({ ref: "demo#8nch", args: args(["file:docs:restore.md"]) });
+	expect(doneClose("mcp__kata__kata_close", { ...input, evidence: [{ type: "confirmed", comment: "c:the runbook restores" }, { type: "test", command: "bun test" }] })).toEqual({ ref: "demo#8nch", args: args(["confirmed:c:the runbook restores", "test:bun test"]) });
+	for (const evidence of [{ type: "refuted", comment: "c:wrong" }, { type: "file", file: { source: "docs" } }, { type: "file", file: { path: "a.md" } }, { type: "file" }, { type: "confirmed" }, { type: "confirmed", comment: "" }]) expect(doneClose("mcp__kata__kata_close", { ...input, evidence: [evidence] }), JSON.stringify(evidence)).toBeUndefined();
+});
+
 test("mcp.route attributes a delegate's call by its agent view, then its assignment, then the derived teammate, refuses an unbound child and gives the lead its configured teammate only when the call names none", () => {
 	const created = { title: "T", idempotency_key: "k" };
 	const make = (agent?: string, assignment?: string) => createMcpRoute({ agent: () => agent ? { teammate: agent } : undefined, assignment: () => assignment ? { teammate: assignment } : undefined, teammateOf: (_id: string, lead?: string) => `derived-${lead}` } as any);

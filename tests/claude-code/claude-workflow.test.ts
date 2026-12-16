@@ -490,6 +490,16 @@ test("an agent's Kata MCP close with the children open is denied before it runs,
 	expect((await show(item)).issue.closed_reason).toBe("done");
 });
 
+test("an agent's Kata MCP close citing a file or a confirmed claim is held with the children open, and one citing a refuted claim is not", async () => {
+	for (const [run, evidence, held] of [["wf_mf", { type: "file", file: { source: "docs", path: "restore.md" } }, true], ["wf_mq", { type: "confirmed", comment: "c:the parser works" }, true], ["wf_mr", { type: "refuted", comment: "c:the parser works" }, false]] as const) {
+		const h = await started();
+		const { holder, item } = await sharedItem(h, run);
+		const closed = await h.agentCall(holder, "mcp__kata__kata_close", { ref: item, reason: "done", message: MESSAGE, evidence: [evidence] });
+		if (held) expect(closed.deny).toContain(`Your close of ${item} is held`);
+		else expect(closed.deny ?? "").not.toContain("is held");
+	}
+});
+
 test("a resume of the agent whose close is held keeps the hold, and its second exit raises no flag", async () => {
 	const h = await started();
 	const { holder, item, child } = await sharedItem(h, "wf_rs");
