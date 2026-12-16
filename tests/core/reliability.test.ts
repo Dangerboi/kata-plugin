@@ -895,6 +895,25 @@ test("a plain task close Kata refuses for lack of confirmation tells the model t
   expect(said.text).not.toContain("todo done");
 });
 
+test("who a refused close is worded for is whoever asked, never a call that came before: a retry's give-up carries neither the model's nor the user's instruction", async () => {
+  const refused = { code: 5, stdout: "", stderr: `${JSON.stringify({ error: { kind: "conflict", code: "confirmation_required", message: "verify.required=true requires confirmed evidence", exit_code: 5 } })}\n` };
+  let mode: "throttle" | "refuse" = "throttle";
+  const a = app({ before: (args: string[]) => args[0] === "close" ? mode === "throttle" ? siblingThrottle() : refused : undefined });
+  const p = await init(a, ["Deferred by the user", "Closed by the model"]);
+  const deferred = await child(p, "Deferred by the user");
+  expect((await a.core.todo.command(a.ctx, "done Deferred by the user")).text).toContain(retryNote);
+  mode = "refuse";
+  await a.call({ op: "view" });
+  for (let i = 0; i < 4; i++) await later(() => a.call({ op: "view" }));
+  const gaveUp = (await show(deferred)).comments.map((c: any) => c.body).find((body: string) => body.includes("gave up closing"));
+  expect(gaveUp).toContain("without confirmation");
+  expect(gaveUp).not.toContain("mark it done again");
+  expect(gaveUp).not.toContain("kata close");
+  const model = await a.call({ ...done, task: "Closed by the model" });
+  expect(model.text).toContain("confirmed:c:<claim>");
+  expect(model.text).not.toContain("kata close");
+});
+
 test("a closed child's confirmed evidence is cited on the automatic parent as an external account, never as a confirmed handle", async () => {
   const a = app({ before: async (args: string[]) => {
     if (args[0] !== "events") return;
@@ -909,6 +928,45 @@ test("a closed child's confirmed evidence is cited on the automatic parent as an
   const values = close.flatMap((arg, i) => close[i - 1] === "--evidence" ? [arg] : []);
   expect(values.some(v => /^external:confirmed evidence 01CLAIMCOMMENTUID on /.test(v))).toBe(true);
   expect(values.some(v => v.startsWith("confirmed:"))).toBe(false);
+});
+
+// A cited file names a configured source, not the child issue: the parent cites the same file, whatever reason it closes under.
+const fileEvidence = { type: "file", file: { source: "docs", path: "a.md", origin: "o", size: 1 } };
+test("a closed child's file evidence is cited on the automatic parent as the same file, not as an unknown type", async () => {
+  const a = app({ before: async (args: string[]) => {
+    if (args[0] !== "events") return;
+    const out = await run(args); const data = JSON.parse(out.stdout);
+    for (const event of data.events) if (event.type === "issue.closed") event.payload.evidence.push(fileEvidence);
+    return { ...out, stdout: JSON.stringify(data) };
+  } });
+  const p = await init(a, ["Cited a file"]);
+  await a.call({ ...done, task: "Cited a file" });
+  await a.call({ op: "list" });
+  const close = a.calls.filter(args => args[0] === "close" && args[1] === p).at(-1)!;
+  const values = close.flatMap((arg, i) => close[i - 1] === "--evidence" ? [arg] : []);
+  expect(values).toContain("file:docs:a.md");
+  expect(values.some(v => v.startsWith("external:file evidence"))).toBe(false);
+});
+
+test("an automatic parent of audits cites a child's file evidence as the same file and does not call the type unknown", async () => {
+  let childRef = "";
+  const a = app({ before: async (args: string[]) => {
+    // The child closes as an audit that found nothing, as a delegate's own close would.
+    if (args[0] === "close" && args[1] === childRef) return run(["close", childRef, "--audit-no-change", "--message", "Audited the current implementation and verified no additional changes were required.", "--reviewed", "README.md", "--evidence", "no-change-audit:Existing behavior already satisfies the specification", "--json"]);
+    if (args[0] !== "events") return;
+    const out = await run(args); const data = JSON.parse(out.stdout);
+    for (const event of data.events) if (event.type === "issue.closed") event.payload.evidence.push(fileEvidence);
+    return { ...out, stdout: JSON.stringify(data) };
+  } });
+  const p = await init(a, ["Audited a file"]);
+  childRef = await child(p, "Audited a file");
+  await a.call({ ...done, task: "Audited a file" });
+  await a.call({ op: "list" });
+  const close = a.calls.filter(args => args[0] === "close" && args[1] === p).at(-1)!;
+  const values = close.flatMap((arg, i) => close[i - 1] === "--evidence" ? [arg] : []);
+  expect(close).toContain("--audit-no-change");
+  expect(values).toContain("file:docs:a.md");
+  expect(close.join(" ")).not.toContain("does not know the evidence type");
 });
 
 test("the comment on a parent held by an evidence-free child is posted once across later audit passes, and names who closed it", async () => {

@@ -496,6 +496,8 @@ export const itemNotCreatedLine = (content: string, why: string) => `Todo item "
 export const unresolvableRefLine = (ref: string, why: string) => `names ${ref}, which Kata cannot resolve: ${why}.`;
 export const ticketBlockedByChildrenLine = (ticket: string, open: number) => `Every todo item for ${ticket} is done, but ${open} open ${open > 1 ? "children block" : "child blocks"} closing it, so it stays open.`;
 export const confirmationRequiredLine = (ref: string) => `Kata will not close ${ref} without confirmation: post a claim comment on it, have another teammate or author confirm it, then mark it done again with evidence confirmed:c:<claim>.`;
+// What a retry or a sweep shows, which neither the model nor the user asked for just now: no instruction aimed at one surface's tool.
+export const confirmationRequiredNeutralLine = (ref: string) => `Kata will not close ${ref} without confirmation: it needs a claim comment on it that another teammate or author has confirmed, cited as confirmed:c:<claim> evidence on the close.`;
 // The user's `/todo done` cites only the user, so the way on is the user's own close.
 export const confirmationRequiredUserLine = (ref: string) => `Kata will not close ${ref} without confirmation: have another teammate or author confirm a claim comment on it, then run ${closeStart(ref)} '<what changed>' --confirmed c:<claim>`;
 export const ticketRetriesLine = (why: string, open: number) => `${why} It closes once ${open > 1 ? "they are" : "that child is"} closed; the plugin retries when ${open > 1 ? "they close" : "it closes"} during this session.`;

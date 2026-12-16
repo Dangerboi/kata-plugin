@@ -185,7 +185,9 @@ export const CLOSE_EVIDENCE: Record<string, ReadonlySet<string>> = {
 	"done": new Set(["commit", "pr", "test", "reviewed-paths", "external", "confirmed", "attachment", "file"]),
 	"audit-no-change": new Set(["no-change-audit", "reviewed-paths", "file"]),
 };
-export const FLAG_EVIDENCE: Record<string, string> = { "--commit": "commit", "--pr": "pr", "--test": "test", "--reviewed": "reviewed-paths", "--confirmed": "confirmed", "--refuted": "refuted", "--file": "file", "--docbank": "attachment", "--duplicate-of": "duplicate-of", "--superseded-by": "superseded-by" };
+// The evidence flags of a `kata close` that are not among the model's `EVIDENCE` flags, with the type each cites.
+const OTHER_FLAG_EVIDENCE: Record<string, string> = { "--confirmed": "confirmed", "--refuted": "refuted", "--file": "file", "--docbank": "attachment", "--duplicate-of": "duplicate-of", "--superseded-by": "superseded-by" };
+export const EVIDENCE_BY_FLAG: Record<string, string> = { ...Object.fromEntries(EVIDENCE.flatMap(spec => spec.flag ? [[spec.flag, spec.kind]] : [])), ...OTHER_FLAG_EVIDENCE };
 export const evidenceValue = (kind: string, value: string) => `${kind}:${value}`;
 // Each value once: two selectors naming one file link to one attachment, which a close cites once.
 export const evidenceArgs = (values: Iterable<string>) => [...new Set(values)].flatMap(value => ["--evidence", value]);

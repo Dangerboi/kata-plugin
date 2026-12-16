@@ -788,6 +788,8 @@ var CLOSE_EVIDENCE = {
   done: new Set(["commit", "pr", "test", "reviewed-paths", "external", "confirmed", "attachment", "file"]),
   "audit-no-change": new Set(["no-change-audit", "reviewed-paths", "file"])
 };
+var OTHER_FLAG_EVIDENCE = { "--confirmed": "confirmed", "--refuted": "refuted", "--file": "file", "--docbank": "attachment", "--duplicate-of": "duplicate-of", "--superseded-by": "superseded-by" };
+var EVIDENCE_BY_FLAG = { ...Object.fromEntries(EVIDENCE.flatMap((spec) => spec.flag ? [[spec.flag, spec.kind]] : [])), ...OTHER_FLAG_EVIDENCE };
 var evidenceValue = (kind, value) => `${kind}:${value}`;
 var evidenceArgs = (values) => [...new Set(values)].flatMap((value) => ["--evidence", value]);
 var DOCBANK = "docbank:";
@@ -1174,6 +1176,7 @@ var itemNotCreatedLine = (content, why) => `Todo item "${content}" ${why} Nothin
 var unresolvableRefLine = (ref, why) => `names ${ref}, which Kata cannot resolve: ${why}.`;
 var ticketBlockedByChildrenLine = (ticket, open) => `Every todo item for ${ticket} is done, but ${open} open ${open > 1 ? "children block" : "child blocks"} closing it, so it stays open.`;
 var confirmationRequiredLine = (ref) => `Kata will not close ${ref} without confirmation: post a claim comment on it, have another teammate or author confirm it, then mark it done again with evidence confirmed:c:<claim>.`;
+var confirmationRequiredNeutralLine = (ref) => `Kata will not close ${ref} without confirmation: it needs a claim comment on it that another teammate or author has confirmed, cited as confirmed:c:<claim> evidence on the close.`;
 var confirmationRequiredUserLine = (ref) => `Kata will not close ${ref} without confirmation: have another teammate or author confirm a claim comment on it, then run ${closeStart(ref)} '<what changed>' --confirmed c:<claim>`;
 var ticketRetriesLine = (why, open) => `${why} It closes once ${open > 1 ? "they are" : "that child is"} closed; the plugin retries when ${open > 1 ? "they close" : "it closes"} during this session.`;
 var severalActiveLine = (contents) => `Several tasks are in progress (${contents.map((c) => `"${c}"`).join(", ")}); name the task.`;
@@ -6799,7 +6802,7 @@ function createHeldCloses(deps) {
 // core/settlement.ts
 var MAX_FAILURES = 3;
 var OWN_REASON_EVIDENCE = new Set(["duplicate-of", "superseded-by", "no-change-audit"]);
-var KNOWN_EVIDENCE = new Set(["attachment", ...EVIDENCE.map((spec) => spec.kind)]);
+var KNOWN_EVIDENCE = new Set(["attachment", "file", ...EVIDENCE.map((spec) => spec.kind)]);
 var provenWork = (children) => children.filter((c) => !NO_PROOF_REASONS.has(c.closed_reason ?? ""));
 var movedTo = (namespace, issue) => {
   const value = issue.metadata?.[sessionParentKeys(namespace).moved];
@@ -6826,6 +6829,13 @@ function proofArgs(items) {
     }
     if (OWN_REASON_EVIDENCE.has(item.type))
       continue;
+    if (item.type === "file") {
+      const { source, path } = item.file ?? {};
+      if (typeof source !== "string" || !source.trim() || typeof path !== "string" || !path.trim())
+        throw new Error("Malformed Kata evidence");
+      values.add(evidenceValue("file", `${source}:${path}`));
+      continue;
+    }
     const value = item[EVIDENCE.find((spec) => spec.kind === item.type)?.field ?? ""];
     if (typeof value === "string" && value.trim())
       values.add(evidenceValue(item.type, value));
@@ -8935,6 +8945,16 @@ var newShell = () => ({ claimed: new Set, learned: new Set, learnedProjects: new
 var newCall = () => ({ tickets: [], wontfixClosed: 0, wontfixDeferred: 0 });
 
 class ClosePending extends Error {
+}
+
+class ConfirmationRequired extends KataError {
+  ref;
+  note;
+  constructor(ref, info, note = "") {
+    super(confirmationRequiredNeutralLine(ref) + note, info);
+    this.ref = ref;
+    this.note = note;
+  }
 }
 
 class ChildrenHeld extends ClosePending {
@@ -11370,6 +11390,8 @@ ${task.content}` : task.ref || task.content;
     const list = [...ids];
     if (error instanceof ClosePending)
       return error;
+    if (error instanceof ConfirmationRequired)
+      return list.length ? new ConfirmationRequired(error.ref, error.info, error.note + linkedKeptNote(list.map(attachmentEvidence), issue)) : error;
     const code = error instanceof KataError ? error.code : undefined, base = messageOf(error);
     const text = `${base}${code && !base.includes(code) ? ` (Kata error code: ${code})` : ""}${list.length ? linkedKeptNote(list.map(attachmentEvidence), issue) : ""}`;
     return text === base ? error : error instanceof KataError ? new KataError(text, error.info) : new Error(text, { cause: error });
@@ -11524,7 +11546,7 @@ ${task.content}` : task.ref || task.content;
       await closeWith(job, ticket, decision, request);
     } catch (error) {
       if (isKataCode(error, "confirmation_required") && error instanceof KataError)
-        throw new KataError(confirmationLine(ticket), error.info);
+        throw new ConfirmationRequired(ticket, error.info);
       if (!isKataCode(error, "parent_has_open_children"))
         throw error;
       const shown = await kata.show(job, ticket, cwd);
@@ -11850,7 +11872,7 @@ ${task.content}` : task.ref || task.content;
       mem.closes++;
     } catch (error) {
       if (isKataCode(error, "confirmation_required") && error instanceof KataError)
-        throw new KataError(confirmationLine(task.ref), error.info);
+        throw new ConfirmationRequired(task.ref, error.info);
       if (isKataCode(error, "parent_has_open_children")) {
         if (to === "completed" && !task.ticket)
           await holdForChildren(job, args, task, cwd);
@@ -12392,11 +12414,8 @@ ${planText}` : planText;
   }
   const unassigned = (ctx) => !main(ctx) && !delegates.assignment(ctx);
   const entryRefusal = (ctx) => state.boundAgent && state.boundAgent !== agentKey(ctx) ? "identity" : unassigned(ctx) ? "unassigned" : undefined;
-  let byUser = false;
-  const confirmationLine = (ref) => byUser ? confirmationRequiredUserLine(ref) : confirmationRequiredLine(ref);
   function todoCall(params, ctx, within, { quiet = false, force = false, user = false } = {}) {
     return serial(async (job) => {
-      byUser = user;
       const call = newCall();
       const refusal = entryRefusal(ctx);
       if (refusal === "identity") {
@@ -12419,7 +12438,8 @@ ${planText}` : planText;
           await load(job, state.plan.workspace).catch(debug);
         const planText = render(state.plan, wording, delegation);
         const option = quiet || params.op !== "drop" && params.op !== "rm" ? "" : call.wontfixClosed > 0 ? WONTFIX_OPTION : call.wontfixDeferred > 0 ? WONTFIX_DEFERRED_OPTION : "";
-        const notice = [deletionNotice(), messageOf(err), isHubOutage(err) ? HUB_UNREACHABLE : "", option].filter(Boolean).join(`
+        const said = err instanceof ConfirmationRequired ? (user ? confirmationRequiredUserLine : confirmationRequiredLine)(err.ref) + err.note : messageOf(err);
+        const notice = [deletionNotice(), said, isHubOutage(err) ? HUB_UNREACHABLE : "", option].filter(Boolean).join(`
 
 `);
         return { ...withNotice(notice, planText), ...err instanceof ClosePending ? { pending: true } : { failed: "error" }, ...outageOf(err) ? { outage: true } : {} };

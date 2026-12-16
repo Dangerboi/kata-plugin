@@ -6,7 +6,7 @@ import type { RunEngine } from "./core-api";
 import { openChildren } from "./held-close";
 import { LIMITS } from "./limits";
 import { isKataCode, NO_JOB, type Job } from "./kata-cli";
-import { CLOSE_EVIDENCE, delegateKeys, doneCloseArgs, FLAG_EVIDENCE, EVIDENCE, evidenceValue, evidenceArgs, META, TITLE_MAX, type KataIssue, type KataShow } from "./model";
+import { CLOSE_EVIDENCE, delegateKeys, doneCloseArgs, EVIDENCE_BY_FLAG, EVIDENCE, evidenceValue, evidenceArgs, META, TITLE_MAX, type KataIssue, type KataShow } from "./model";
 import { mcpVerb } from "./mcp";
 import { shellOptions, UNHELD_OPTIONS, VALUE_OPTIONS, type KataShell } from "./shell";
 import { loneCommand } from "./shell-lex";
@@ -67,7 +67,7 @@ function shellDoneCloses(shell: Pick<KataShell, "commands">, written: string, cw
 			if (!word.startsWith("-") || word === "--") { if (word !== "--" && positional++ >= 2) args.push(word); continue; }
 			const pair = VALUE_OPTIONS.has(flag) && !word.includes("=");
 			// Kata refuses evidence its reason does not take, so a close citing it is no close the plugin can repeat.
-			const cited = flag === "--evidence" ? (word.includes("=") ? word.slice(word.indexOf("=") + 1) : invocation.words[i + 1]?.value ?? "").split(":")[0] : FLAG_EVIDENCE[flag];
+			const cited = flag === "--evidence" ? (word.includes("=") ? word.slice(word.indexOf("=") + 1) : invocation.words[i + 1]?.value ?? "").split(":")[0] : EVIDENCE_BY_FLAG[flag];
 			if (cited && !accepted.has(cited)) return [];
 			if (!UNHELD_OPTIONS.has(flag)) { args.push(word); if (pair && invocation.words[i + 1]) args.push(invocation.words[i + 1].value); }
 			if (pair) i++;
