@@ -360,14 +360,14 @@ async function pageAssigned(a: Lead, title: string, teammate?: string) {
 }
 const needsClaim = testKataMeets("0.27.0");
 
-test("a ticket item whose ticket another name owns tells a lead with a teammate to claim it, then to set its teammate; following both lets the item start", async () => {
+test("a ticket item whose ticket another name owns tells a lead with a teammate to claim it and set its teammate in one command; following it lets the item start", async () => {
   const a = lead();
   await a.plan(["Own step"]);
   const { ref, task } = await pageAssigned(a, "Assigned on its page");
   const refused = await call(a, "start", { task });
   expect(refused.failed).toBeTruthy();
   if (!needsClaim) return expect(refused.text).not.toContain("kata claim");
-  expect(refused.text).toContain(`It is owned by someone-else. If it was assigned to you on its Kata page (a local Kata only), run \`kata claim ${ref}\`, then \`kata meta set ${ref} teammate lead-mate\`, first.`);
+  expect(refused.text).toContain(`It is owned by someone-else. If it was assigned to you on its Kata page (a local Kata only), run \`kata claim ${ref} && kata meta set ${ref} teammate lead-mate\` first.`);
   // --force stands in for the handover Kata's page makes.
   await kata(["claim", ref, "--force", "--json"]);
   await kata(["meta", "set", ref, "teammate", "lead-mate", "--json"]);
@@ -400,6 +400,7 @@ test("the claim hint also covers a ticket carrying this session's teammate under
   expect(refusedMine.failed).toBeTruthy();
   expect(refusedTheirs.failed).toBeTruthy();
   expect(refusedMine.text.includes("kata claim")).toBe(needsClaim);
+  if (needsClaim) { expect(refusedMine.text).toContain(`run \`kata claim ${mine.ref}\` first.`); expect(refusedMine.text).not.toContain("kata meta set"); expect(refusedMine.text).not.toContain("do not work around it"); }
   expect(refusedTheirs.text).not.toContain("kata claim");
   fault.rewrite = (args, out) => args[0] === "version" ? { ...out, stdout: out.stdout.replace(/"version":\s*"[^"]*"/, '"version":"0.26.0"') } : out;
   try {

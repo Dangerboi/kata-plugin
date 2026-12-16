@@ -112,6 +112,18 @@ test("check's refusal of a ticket another name owns says how to claim it; a clos
   await expectRejection(a.delegates.check([`Work ${closed}`], undefined, undefined), /cannot be delegated(?!.*kata claim)/s);
 });
 
+test("a delegate's todo refusal of a ticket another name owns carries no claim hint", async () => {
+  const a = lead(); await a.plan(["Build the sigma widget"]);
+  await a.delegates.apply(a.started("sigma", "Build the sigma widget"));
+  const foreign = `${PROJECT}#${await issue("Owned by someone else")}`;
+  await kata(["claim", foreign, "--as", "someone-else", "--json"]);
+  const result = await a.delegate("sigma").todo("append", { items: [`${foreign}: sigma step`] });
+  const text = JSON.stringify(result);
+  expect(text).toContain(foreign);
+  expect(text).toContain("belongs to teammate (none), not mate-sigma");
+  expect(text).not.toContain("kata claim");
+});
+
 test("check refuses to delegate a ticket that other open plan items name, and allows it once it is the last one", async () => {
   const a = lead();
   const ref = await ticketRef("Shared ticket");
