@@ -808,6 +808,7 @@ test("done on a ticket's earlier item is not checked against the ticket's holder
   const refused = await app.call({ op: "done", task: second });
   expect(refused.isError).toBe(true);
   expect(resultText(refused)).toContain("Leave the item open");
+  if (testKataMeets("0.27.0")) expect(resultText(refused)).toContain(`kata claim v2test#${a}`);
 });
 
 test("a delegate's close-first rule covers the ticket it was assigned, not another ticket of its plan", async () => {

@@ -1364,7 +1364,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			if (!ref || !isNew(item)) continue;
 			let ticket = checked.get(ref);
 			if (!ticket) {
-				const skip = (why: Unresolved["why"], message: string, at = ref, cause?: unknown, successor?: Successor) => { unresolved.push({ item: { content: item.content, ref: at, why, ...(successor && { successor }) }, message: itemNotCreatedLine(item.content, message), cause }); };
+				const skip = (why: Unresolved["why"], message: string, at = ref, cause?: unknown, successor?: Successor, hint?: string) => { unresolved.push({ item: { content: item.content, ref: at, why, ...(successor && { successor }), ...(hint && { hint }) }, message: itemNotCreatedLine(item.content, message), cause }); };
 				let shown: KataIssue;
 				try { shown = (await kata.show(job, ref, cwd)).issue; }
 				catch (error) {
@@ -1387,7 +1387,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 						const message = `cannot work ${ticket}: ${messageOf(error)}`;
 						// Only the check's own refusal says another owner holds it: a Kata error or an outage says nothing of the owner.
 						if (error instanceof KataError || outageOf(error)) throw new Error(itemNotCreatedLine(item.content, message), { cause: error });
-						skip("held", message, ticket, error);
+						skip("held", message, ticket, error, undefined, error instanceof OwnershipRefused ? error.advice : undefined);
 						continue;
 					}
 				}

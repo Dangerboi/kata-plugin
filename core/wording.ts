@@ -220,7 +220,7 @@ export type TodoNotice =
 	| { kind: "failed"; ref: string; content: string; ticket: boolean; reason: string }
 	| { kind: "auto-parent"; ref: string; closed: boolean }
 	// A ticket item the mirror left out of Kata: `why` it was not tracked.
-	| { kind: "unresolved"; ref: string; content: string; why: "missing" | "closed" | "held"; successor?: Successor }
+	| { kind: "unresolved"; ref: string; content: string; why: "missing" | "closed" | "held"; successor?: Successor; hint?: string }
 	// A parent the plugin did not make. `claim`: whether the host's agent is told to claim it (`feedsClaims`).
 	| { kind: "parent-unowned"; ref: string; claim: boolean }
 	| { kind: "parent-open"; ref: string }
@@ -310,7 +310,7 @@ export function todoNoticeLine(n: TodoNotice, advice: ToolAdvice = TODO_ADVICE):
 	switch (n.kind) {
 		case "auto-parent": return n.closed ? `Kata: the plan has no open task left. Parent ${n.ref} is automatic and the plugin has closed it.` : `Kata: the plan has no open task left. Parent ${n.ref} is automatic: the plugin closes it itself once delegated work settles, so ignore Kata's parent_ready hint to close it.`;
 		case "lead": return n.line;
-		case "unresolved": return `Kata: item "${n.content.replace(/\s+/g, " ").trim()}" is not tracked: ${n.why === "missing" ? `${n.ref} was not found (kata show)` : n.why === "closed" ? (n.successor ? `${n.ref} is already closed as ${closedAs(n.successor)}${n.successor.open ? `; name ${n.successor.ref} as the ticket instead` : `, which is closed too, and the plugin never reopens a ticket`}` : `${n.ref} is already closed, and the plugin never reopens a ticket`) : `${n.ref} is held by another actor, teammate or session`}. ${advice.unresolved}`;
+		case "unresolved": return `Kata: item "${n.content.replace(/\s+/g, " ").trim()}" is not tracked: ${n.why === "missing" ? `${n.ref} was not found (kata show)` : n.why === "closed" ? (n.successor ? `${n.ref} is already closed as ${closedAs(n.successor)}${n.successor.open ? `; name ${n.successor.ref} as the ticket instead` : `, which is closed too, and the plugin never reopens a ticket`}` : `${n.ref} is already closed, and the plugin never reopens a ticket`) : `${n.ref} is held by another actor, teammate or session${n.hint ? `. ${n.hint.replace(/\.+$/, "")}` : ""}`}. ${advice.unresolved}`;
 		case "finding": return `Kata: ${n.name} ${n.outcome === "failed" ? "failed" : n.outcome === "aborted" ? "was aborted on" : "finished"} ${n.ref}; its finding is ${n.handle}`;
 		case "delegate-failed": return `Kata: ${n.name} failed before it ran a tool or answered, and left no comment: ${escapeMarkup(n.reason)}`;
 		case "untracked": {
@@ -469,7 +469,8 @@ export const ownership = {
 	teammate: (ref: string, assigned: string | undefined, own: string | undefined) => `Kata issue ${ref} belongs to teammate ${assigned || "(none)"}, not ${own || "(none)"}`,
 	lost: (ref: string, actor: string) => `Kata issue ${ref} is no longer owned by ${actor}`,
 	notOwned: (ref: string, actor: string, teammate: string | undefined) => `Kata issue ${ref} is not owned by actor ${actor} and teammate ${teammate || "(none)"}`,
-	claimHint: (ref: string) => `If it was assigned to you on its Kata page, run \`kata claim ${ref}\` first.`,
+	// Kata's claim writes no teammate, so a session that has one also sets it, as the plugin's own claim does.
+	claimHint: (ref: string, owner: string, teammate?: { key: string; value: string }) => `It is owned by ${owner}. If it was assigned to you on its Kata page, run \`kata claim ${ref}\`${teammate ? `, then \`kata meta set ${ref} ${teammate.key} ${teammate.value}\`,` : ""} first.`,
 	noRevision: (ref: string) => `Kata issue ${ref} has no valid metadata revision`,
 	expiryChanged: (ref: string) => `Kata issue ${ref} changed while its claim expiry was being dropped`,
 	claimChanged: (ref: string) => `Kata issue ${ref} changed while its claim was held`,

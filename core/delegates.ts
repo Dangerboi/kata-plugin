@@ -471,8 +471,6 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		return { tasks: unparked(plan.tasks), parent: plan.parent, workspace: plan.workspace, label: plan.label, auto: plan.auto, local: !!plan.local, former: env.plan.parentAliases() };
 	}
 
-	// A message that ends in a period would double it where the caller adds one.
-	const sentence = (message: string) => message.replace(/\.$/, "");
 	// Throws the Refusal that makes the spawn untracked. A ticket keeps the actor and teammate rule alone, and must be the lead's to delegate.
 	async function reserve(job: Job, found: Reservation, which: string, workspace: string, leadTeammate: string | undefined, text: string): Promise<void> {
 		if (!found.ticket) return;
@@ -484,9 +482,9 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			if (isKataCode(error, "issue_not_found")) {
 				throw new Refusal(taskPosition(text, found.ref!)
 					? `${which} marks ${found.ref} as its task, but Kata has no such issue (${messageOf(error)}). Fix the ref; if ${found.ref} is only cited (a GitHub ref, say), do not mark it as the task.`
-					: `${which} names ${found.ref}, which cannot be delegated: ${sentence(messageOf(error))}. If ${found.ref} is only cited, mark the work with "task: <ref>" or quote a plan item's title; the other refs are then context.`, undefined, found.ref);
+					: `${which} names ${found.ref}, which cannot be delegated: ${messageOf(error).replace(/\.+$/, "")}. If ${found.ref} is only cited, mark the work with "task: <ref>" or quote a plan item's title; the other refs are then context.`, undefined, found.ref);
 			}
-			throw new Refusal(`${which} names ${found.ref}, which cannot be delegated: ${sentence(messageOf(error))}. If ${found.ref} is only cited, mark the work with "task: <ref>" or quote a plan item's title; the other refs are then context.`); }
+			throw new Refusal(`${which} names ${found.ref}, which cannot be delegated: ${messageOf(error).replace(/\.+$/, "")}. If ${found.ref} is only cited, mark the work with "task: <ref>" or quote a plan item's title; the other refs are then context.`); }
 		found.title ??= ticket.title;
 	}
 

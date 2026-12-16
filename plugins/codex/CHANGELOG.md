@@ -8,7 +8,7 @@
 
 #### Delegates
 
-- Refusing to delegate or plan a ticket another name owns now says to run `kata claim <ref>` first if it was assigned to you on its Kata page, which Kata 0.27.0 accepts. Thanks to @salmonumbrella ([#438](https://github.com/Dangerboi/kata-plugin/issues/438)).
+- On Kata 0.27.0 and later, refusing to delegate or plan a ticket another name owns now names the owner and says that, if it was assigned to you on its Kata page, `kata claim <ref>` (and, for a session with a teammate, `kata meta set <ref> teammate <teammate>`) lets you take it. Thanks to @salmonumbrella ([#438](https://github.com/Dangerboi/kata-plugin/issues/438)).
 
 ## [0.6.0] - 2026-12-15
 

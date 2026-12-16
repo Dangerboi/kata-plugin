@@ -1,3 +1,4 @@
+import { testKataMeets } from "../support/kata-version";
 import { expect, test } from "bun:test";
 import type { TodoResult } from "../../core/core-api";
 import { sessionParentKeys } from "../../core/model";
@@ -9,7 +10,7 @@ import { delegatesFixture } from "./delegates-fixture";
 
 // Who holds a plan task when several lead sessions of one actor share a plan parent: a started task is its session's, another session's call on it is refused, and only a takeover moves it.
 // A graceful end, a switch and a fork's end release or hand on the tasks; a crash releases nothing.
-const { lead, show, kata, run, cwd, fault, childRef, closesOf, resume, PROJECT, ticketRef } = delegatesFixture();
+const { lead, show, kata, run, cwd, env, fault, childRef, closesOf, resume, PROJECT, ticketRef } = delegatesFixture();
 const SESSION = "todo.session";
 const PARENT_SESSION = sessionParentKeys("omp").session;
 
@@ -349,20 +350,63 @@ test("a takeover whose parent step fails leaves the tasks with their holder, and
   expect((await meta(parent))[PARENT_SESSION]).toBe(next.id);
 });
 
-test("starting a ticket item whose ticket another name owns says how to claim it; a ticket of another teammate does not", async () => {
+// A ticket item whose ticket another name then owns, as when it was assigned on Kata's page.
+async function pageAssigned(a: Lead, title: string, teammate?: string) {
+  const ref = await ticketRef(title);
+  await ok(a, "append", { items: [`${ref}: ${title} step`] });
+  await kata(["claim", ref, "--as", "someone-else", "--json"]);
+  if (teammate) await kata(["meta", "set", ref, "teammate", teammate, "--json"]);
+  return { ref, task: `${title} step` };
+}
+const needsClaim = testKataMeets("0.27.0");
+
+test("a ticket item whose ticket another name owns tells a lead with a teammate to claim it and set its teammate; following that, the item starts", async () => {
   const a = lead();
   await a.plan(["Own step"]);
-  const foreign = await ticketRef("Assigned on its page");
-  await ok(a, "append", { items: [`${foreign}: review the change`] });
-  await kata(["claim", foreign, "--as", "someone-else", "--json"]);
-  const refused = await call(a, "start", { task: "review the change" });
+  const { ref, task } = await pageAssigned(a, "Assigned on its page");
+  const refused = await call(a, "start", { task });
   expect(refused.failed).toBeTruthy();
-  expect(refused.text).toContain(`kata claim ${foreign}`);
-  const mate = await ticketRef("Another teammate's");
-  await ok(a, "append", { items: [`${mate}: audit the change`] });
-  await kata(["claim", mate, "--as", "someone-else", "--json"]);
-  await kata(["meta", "set", mate, "teammate", "other-mate", "--json"]);
-  const mismatch = await call(a, "start", { task: "audit the change" });
-  expect(mismatch.failed).toBeTruthy();
-  expect(mismatch.text).not.toContain("kata claim");
+  if (!needsClaim) return expect(refused.text).not.toContain("kata claim");
+  expect(refused.text).toContain(`It is owned by someone-else. If it was assigned to you on its Kata page, run \`kata claim ${ref}\`, then \`kata meta set ${ref} teammate lead-mate\`, first.`);
+  await kata(["claim", ref, "--force", "--json"]);
+  await kata(["meta", "set", ref, "teammate", "lead-mate", "--json"]);
+  await ok(a, "start", { task });
+});
+
+test("a ticket item whose ticket another name owns tells a lead without a teammate to claim it, and following that starts the item", async () => {
+  const saved = process.env.KATA_TEAMMATE;
+  delete process.env.KATA_TEAMMATE; delete env.KATA_TEAMMATE;
+  try {
+    const a = lead();
+    await a.plan(["Own step"]);
+    const { ref, task } = await pageAssigned(a, "Assigned to a lead without a teammate");
+    const refused = await call(a, "start", { task });
+    expect(refused.failed).toBeTruthy();
+    if (!needsClaim) return expect(refused.text).not.toContain("kata claim");
+    expect(refused.text).toContain(`run \`kata claim ${ref}\` first.`);
+    expect(refused.text).not.toContain("kata meta set");
+    await kata(["claim", ref, "--force", "--json"]);
+    await ok(a, "start", { task });
+  } finally { process.env.KATA_TEAMMATE = saved; env.KATA_TEAMMATE = saved; }
+});
+
+test("the claim hint also covers a ticket carrying this session's teammate under another owner; another teammate's ticket and an older Kata get none", async () => {
+  const a = lead();
+  await a.plan(["Own step"]);
+  const mine = await pageAssigned(a, "Reassigned on its page", "lead-mate");
+  const theirs = await pageAssigned(a, "Another teammate's", "other-mate");
+  const refusedMine = await call(a, "start", { task: mine.task }), refusedTheirs = await call(a, "start", { task: theirs.task });
+  expect(refusedMine.failed).toBeTruthy();
+  expect(refusedTheirs.failed).toBeTruthy();
+  expect(refusedMine.text.includes("kata claim")).toBe(needsClaim);
+  expect(refusedTheirs.text).not.toContain("kata claim");
+  fault.rewrite = (args, out) => args[0] === "version" ? { ...out, stdout: out.stdout.replace(/"version":\s*"[^"]*"/, '"version":"0.26.0"') } : out;
+  try {
+    const old = lead();
+    await old.plan(["Old step"]);
+    const held = await pageAssigned(old, "Seen by an older Kata");
+    const refusedOld = await call(old, "start", { task: held.task });
+    expect(refusedOld.failed).toBeTruthy();
+    expect(refusedOld.text).not.toContain("kata claim");
+  } finally { delete fault.rewrite; }
 });
