@@ -14,7 +14,7 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 
 #### Plans
 
-- An automatic parent cites a child's `confirmed` evidence (a claim another teammate or author confirmed on an issue that sets `verify.required`) as an `external` account naming the claim and the child, since Kata takes a confirmed citation only on the claim's own issue, where it passed the citation on and Kata refused the parent's close. Thanks to @salmonumbrella ([#435](https://github.com/Dangerboi/kata-plugin/issues/435)).
+- An automatic parent's `external` account for a child's `confirmed` evidence (a claim another teammate or author confirmed on an issue that sets `verify.required`) now names the claim's comment as well as the child; Kata takes a confirmed citation only on the claim's own issue, so the parent cannot cite it directly. Thanks to @salmonumbrella ([#435](https://github.com/Dangerboi/kata-plugin/issues/435)).
 - An automatic parent held open because a child was closed done without evidence (as Kata 0.27.0's web page and Board allow) now gets one comment naming that child and who closed it, so the `needs-review` label explains itself. Thanks to @salmonumbrella ([#441](https://github.com/Dangerboi/kata-plugin/issues/441)).
 - An automatic parent cites a child's Kata 0.27.0 `file` evidence as an external account naming the file and the hash the child recorded (an audit parent names it in its close message), where it called it evidence of an unknown type.
 
