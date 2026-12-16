@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### Changed
+
+#### Plans
+
+- A Kata refusal the plugin passes on now ends with Kata's hint, where it showed only the message.
+
+### Fixed
+
+#### Plans
+
+- A ticket item on an issue that sets `verify.required` can be closed through the plan tool: Kata's refusal now says to post a claim, have another teammate or author confirm it and cite `confirmed:c:<claim>`, and the retry that cites it reaches the close instead of stopping at its done comment with `idempotency_mismatch`. The automatic parent cites a child's confirmed claim as an `external` account, since Kata takes a confirmed citation only on the claim's own issue. Thanks to @salmonumbrella ([#435](https://github.com/Dangerboi/kata-plugin/issues/435)).
+- An automatic parent held open because a child was closed done without evidence (as Kata 0.27.0's web page and Board allow) now gets one comment naming that child and who closed it, so the `needs-review` label explains itself. Thanks to @salmonumbrella ([#441](https://github.com/Dangerboi/kata-plugin/issues/441)).
+
 ## [0.4.0] - 2026-12-15
 
 ### Fixed

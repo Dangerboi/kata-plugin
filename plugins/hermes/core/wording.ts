@@ -495,6 +495,7 @@ export const ticketClosedLine = (ticket: string, content: string, successor?: Su
 export const itemNotCreatedLine = (content: string, why: string) => `Todo item "${content}" ${why} Nothing was created.`;
 export const unresolvableRefLine = (ref: string, why: string) => `names ${ref}, which Kata cannot resolve: ${why}.`;
 export const ticketBlockedByChildrenLine = (ticket: string, open: number) => `Every todo item for ${ticket} is done, but ${open} open ${open > 1 ? "children block" : "child blocks"} closing it, so it stays open.`;
+export const confirmationRequiredLine = (ref: string) => `Kata will not close ${ref} without confirmation: post a claim comment on it, have another teammate or author confirm it, then done again with evidence confirmed:c:<claim>.`;
 export const ticketRetriesLine = (why: string, open: number) => `${why} It closes once ${open > 1 ? "they are" : "that child is"} closed; the plugin retries when ${open > 1 ? "they close" : "it closes"} during this session.`;
 export const severalActiveLine = (contents: string[]) => `Several tasks are in progress (${contents.map(c => `"${c}"`).join(", ")}); name the task.`;
 export const NAME_THE_TASK = "Name the task (verbatim content or Kata ref).";

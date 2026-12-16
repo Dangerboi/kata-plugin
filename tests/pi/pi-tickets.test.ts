@@ -399,7 +399,7 @@ test("a ticket close Kata refuses for lack of confirmation says what to do; the 
   const refused = { code: 5, stdout: "", stderr: `${JSON.stringify({ error: { kind: "conflict", code: "confirmation_required", message: "verify.required=true requires confirmed evidence", hint: "Post a claim comment first.", exit_code: 5 } })}\n` };
   const app = await start({ before: (args: string[], opts: any) => {
     if (args[0] === "close" && closes++ === 0) return refused;
-    if (args[0] === "close") { retried = args; return run(args.filter((a, i) => a !== "--evidence" && args[i - 1] !== "--evidence"), opts.cwd, opts.timeout, undefined, opts.input); }
+    if (args[0] === "close") { retried = args; return run(args.filter((a, i) => !(a.startsWith("confirmed:") && args[i - 1] === "--evidence") && !(a === "--evidence" && args[i + 1]?.startsWith("confirmed:"))), opts.cwd, opts.timeout, undefined, opts.input); }
     return undefined;
   } });
   const ticket = await claimed(app, "Needs confirmation");

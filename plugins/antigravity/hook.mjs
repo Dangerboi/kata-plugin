@@ -779,6 +779,7 @@ var EVIDENCE = [
   { kind: "pr", field: "url", flag: "--pr", hint: "<url>", note: "a merged PR only" },
   { kind: "reviewed-paths", field: "paths", flag: "--reviewed", hint: "<path>" },
   { kind: "external", field: "account", hint: "<where the work was done>" },
+  { kind: "confirmed", field: "comment", hint: "c:<claim>", note: "for verify.required" },
   { kind: "no-change-audit", field: "rationale" },
   { kind: "duplicate-of", field: "issue_ref" },
   { kind: "superseded-by", field: "issue_ref" }
@@ -1168,6 +1169,7 @@ var ticketClosedLine = (ticket, content, successor) => successor?.open ? `Kata t
 var itemNotCreatedLine = (content, why) => `Todo item "${content}" ${why} Nothing was created.`;
 var unresolvableRefLine = (ref, why) => `names ${ref}, which Kata cannot resolve: ${why}.`;
 var ticketBlockedByChildrenLine = (ticket, open) => `Every todo item for ${ticket} is done, but ${open} open ${open > 1 ? "children block" : "child blocks"} closing it, so it stays open.`;
+var confirmationRequiredLine = (ref) => `Kata will not close ${ref} without confirmation: post a claim comment on it, have another teammate or author confirm it, then done again with evidence confirmed:c:<claim>.`;
 var ticketRetriesLine = (why, open) => `${why} It closes once ${open > 1 ? "they are" : "that child is"} closed; the plugin retries when ${open > 1 ? "they close" : "it closes"} during this session.`;
 var severalActiveLine = (contents) => `Several tasks are in progress (${contents.map((c) => `"${c}"`).join(", ")}); name the task.`;
 var NAME_THE_TASK = "Name the task (verbatim content or Kata ref).";
@@ -1508,7 +1510,8 @@ function createKata(env) {
       const notRun = !result.killed && !envelope && (!detail || /^spawn .*\b(ENOENT|EACCES|ENOTDIR)\b/.test(detail));
       if (envelope?.code === "project_not_initialized")
         registered = undefined;
-      throw new KataError(`kata ${args[0]} ${result.killed ? `timed out after ${timeout}ms` : notRun ? "could not run" : "failed"}${detail ? `: ${detail}` : ""}`, { exit: result.code, code: envelope?.code, data: envelope?.data && typeof envelope.data === "object" ? envelope.data : undefined, killed: result.killed, notRun, detail: detail || undefined });
+      const hint = typeof envelope?.hint === "string" && envelope.hint.trim() ? envelope.hint.trim() : undefined;
+      throw new KataError(`kata ${args[0]} ${result.killed ? `timed out after ${timeout}ms` : notRun ? "could not run" : "failed"}${detail ? `: ${detail}` : ""}${hint ? ` (${hint})` : ""}`, { exit: result.code, code: envelope?.code, hint, data: envelope?.data && typeof envelope.data === "object" ? envelope.data : undefined, killed: result.killed, notRun, detail: detail || undefined });
     }
     return result.stdout;
   }
@@ -7056,13 +7059,27 @@ function createSettlement(deps) {
             hidden.push(ref);
             continue;
           }
-          if (event?.event_id !== row.event_id || event.type !== "issue.closed" || event.issue_uid !== child.uid || Date.parse(event.payload?.closed_at) !== Date.parse(child.closed_at ?? "") || !Array.isArray(event.payload?.evidence) || !event.payload.evidence.length)
+          const matches = event?.event_id === row.event_id && event.type === "issue.closed" && event.issue_uid === child.uid && Date.parse(event.payload?.closed_at) === Date.parse(child.closed_at ?? "");
+          if (!matches || !Array.isArray(event.payload?.evidence) || !event.payload.evidence.length) {
+            if (matches && row.reason === "done" && (event.payload.evidence === undefined || event.payload.evidence === null || Array.isArray(event.payload.evidence) && !event.payload.evidence.length)) {
+              const ref = qualifiedRef(child, parent), actor = String(event.actor || row.actor || "unknown");
+              try {
+                await kata.run(job, ["comment", parent, "--idempotency-key", `${namespace}-child-no-evidence:${digest(parent, child.uid, String(row.event_id))}`, "--body", `${namespace.toUpperCase()}: this automatic parent stays open because ${ref} was closed done by ${actor} with no evidence, so there is none to carry over. Reopen ${ref} and close it again with evidence, or close this parent by hand.`], workspace);
+              } catch (error) {
+                debug(error);
+              }
+            }
             throw new Error("Kata current child evidence unavailable");
+          }
           for (const item of event.payload.evidence) {
             if (typeof item?.type === "string" && item.type.trim() && !KNOWN_EVIDENCE.has(item.type)) {
               const account = `${item.type} evidence on ${qualifiedRef(child, parent)}`;
               evidence.push({ type: "external", account });
               unknown.add(account);
+              continue;
+            }
+            if (item.type === "confirmed") {
+              evidence.push({ type: "external", account: `confirmed evidence ${typeof item.comment === "string" ? item.comment : ""} on ${qualifiedRef(child, parent)}`.replace(/\s+/g, " ") });
               continue;
             }
             if (item.type !== "attachment" || typeof item.attachment_id !== "string") {
@@ -7559,7 +7576,11 @@ function createPlanOps(d) {
   const keys = sessionParentKeys(namespace);
   const flagKey = (task) => `${namespace}-done:${digest(task.ticket, task.phase, task.content, String(task.at ?? 0))}`;
   const noteKey = (task, verb) => `${namespace}-item:${digest(d.currentId() ?? "", task.ticket, task.phase, task.content, String(task.at ?? 0))}:${verb}`;
-  const note = (job, task, verb, body, cwd) => kata.run(job, ["comment", task.ticket, "--idempotency-key", noteKey(task, verb), "--body", body], cwd);
+  const note = (job, task, verb, body, cwd) => kata.run(job, ["comment", task.ticket, "--idempotency-key", noteKey(task, verb), "--body", body], cwd).catch((error) => {
+    if (verb === "done" && isKataCode(error, "idempotency_mismatch"))
+      return "";
+    throw error;
+  });
   function unflag(task) {
     const flag = flagKey(task), mem = memory();
     mem.flagged.delete(`${flag}:true`);
@@ -11498,6 +11519,8 @@ ${task.content}` : task.ref || task.content;
     try {
       await closeWith(job, ticket, decision, request);
     } catch (error) {
+      if (isKataCode(error, "confirmation_required") && error instanceof KataError)
+        throw new KataError(confirmationRequiredLine(ticket), error.info);
       if (!isKataCode(error, "parent_has_open_children"))
         throw error;
       const shown = await kata.show(job, ticket, cwd);
@@ -11822,6 +11845,8 @@ ${task.content}` : task.ref || task.content;
       await settlement.close(job, args, cwd);
       mem.closes++;
     } catch (error) {
+      if (isKataCode(error, "confirmation_required") && error instanceof KataError)
+        throw new KataError(confirmationRequiredLine(task.ref), error.info);
       if (isKataCode(error, "parent_has_open_children")) {
         if (to === "completed" && !task.ticket)
           await holdForChildren(job, args, task, cwd);

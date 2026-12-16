@@ -30,6 +30,19 @@ function mcpDoneClose(tool: string, input: unknown): DoneClose | undefined {
 	if (input.reason !== "done" && input.reason !== "audit-no-change") return undefined;
 	const args = ["close", input.ref, "--reason", input.reason, "--message", input.message], values: string[] = [];
 	for (const item of Array.isArray(input.evidence) ? input.evidence : []) {
+		// A cited file (`source` and `path`) and a confirmed claim (`comment`) have their own shape; a refuted claim is not a done close's evidence, which Kata refuses.
+		if (isRecord(item) && item.type === "file") {
+			const file = item.file;
+			if (!isRecord(file) || typeof file.source !== "string" || !file.source || typeof file.path !== "string" || !file.path) return undefined;
+			values.push(evidenceValue("file", `${file.source}:${file.path}`));
+			continue;
+		}
+		if (isRecord(item) && item.type === "confirmed") {
+			if (typeof item.comment !== "string" || !item.comment) return undefined;
+			values.push(evidenceValue("confirmed", item.comment));
+			continue;
+		}
+		if (isRecord(item) && item.type === "refuted") return undefined;
 		const field = isRecord(item) && typeof item.type === "string" ? EVIDENCE_FIELDS.get(item.type) : undefined, value = field && isRecord(item) ? item[field] : undefined;
 		const list = Array.isArray(value) ? value : [value];
 		if (!field || !list.length || list.some(one => typeof one !== "string" || !one)) return undefined;
