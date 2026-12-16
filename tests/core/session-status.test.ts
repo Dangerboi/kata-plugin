@@ -132,7 +132,7 @@ test("a startup notice names the problem, its fix and the status pointer, and ne
 		[{ kind: "unproven", version: "dev" }, ["Kata dev does not prove its release", "Install a versioned release"]],
 		[{ kind: "hook", hook: { kind: "none" }, harness: "claude" }, ["not set up for claude", "Run kata agent-hook install claude"]],
 		[{ kind: "hook", hook: { kind: "attention", scope: "user" }, harness: "claude" }, ["Turn on the plugin's contract option, or run kata agent-hook install claude"]],
-		[{ kind: "hook", hook: { kind: "outdated", scope: "user" }, harness: "codex" }, ["out of date", "before Kata 0.27.0 skips forked sessions", "Run kata agent-hook install codex"]],
+		[{ kind: "hook", hook: { kind: "outdated", scope: "user" }, harness: "codex" }, ["no longer counts its codex hook as configured", "before Kata 0.27.0 skips forked sessions", "Run kata agent-hook install codex"]],
 	] as const) {
 		const text = startupText(problem as StartupProblem, setting);
 		for (const part of parts) expect(text).toContain(part);

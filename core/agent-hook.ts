@@ -6,7 +6,7 @@ export type AgentHook =
 	| { kind: "hook"; scope: "user" | "project" }
 	// Kata's hook is installed without the contract (`kata agent-hook install <harness> --contract=false`): it writes session attention only.
 	| { kind: "attention"; scope: "user" | "project" }
-	// Kata's hook for a contract or attention-start entry is there but no longer counts as configured: which Kata reports as out of date (one written before Kata 0.27.0 skips forked sessions).
+	// Kata's hook has a contract or attention-start entry that Kata no longer counts as configured (one written before Kata 0.27.0 skips forked sessions).
 	| { kind: "outdated"; scope: "user" | "project" }
 	// A host that has its own adapter loaded for the folder, whatever the offline status says.
 	| { kind: "loaded" }
@@ -22,8 +22,8 @@ export type AgentHooks = { contract: AgentHook; attention?: AgentHook; writes?: 
 /**
  * Reads Kata's agent-hook status for `harness` through `read` (which runs the Kata command with `--json` in the session's folder).
  * User scope is `harnesses[].configured.contract`. Project scope is the workspace's Claude settings for `claude`, and for any other
- * harness a second read with `--scope project`. A hook installed without the contract (attention only) is `attention` at the scope
- * that has it, the contract at either scope winning. Where the status keeps attention in the workspace's entries (`workspace-entries`, Claude) the same read answers it: a hook when either direction
+ * harness a second read with `--scope project`. One order serves both rows: a working hook at either scope (user first), then a failed project read (`unknown`), then an entry Kata no longer counts (`outdated`).
+ * The contract row then reads a hook installed without the contract (attention only) by that order, so a working attention hook outranks a stale one. Where the status keeps attention in the workspace's entries (`workspace-entries`, Claude) the same read answers it: a hook when either direction
  * (`attention_start`, `attention_end`) is configured at user scope or the project settings hold an attention entry, so a half-installed one never gets a second writer.
  * Where it keeps it in the status rows (`status-rows`, Codex) attention reads the same way: either direction at user scope, else a project-scope row with either.
  * A failed read or an output without the harness is `unknown`, never `none`.
@@ -56,17 +56,17 @@ async function hooksOf(read: (args: string[]) => Promise<string>, harness: strin
 	if (user.contract === "hook" && (!reads || user.attention === "hook")) return { contract: { kind: "hook", scope: "user" }, ...(reads ? { attention: { kind: "hook", scope: "user" } as AgentHook } : {}) };
 	const project = await readStatus(read, harness, ["--scope", "project"]);
 	const proj = "unknown" in project ? undefined : scopeOf(project.json.harnesses.find((h: any) => h?.harness === harness));
-	// One precedence for both rows: a working hook in either scope (user first) wins over an outdated one in the other, then outdated, then (contract row) attention only.
-	const pick = (states: [HookState | undefined, "user" | "project"][], want: HookState, kind: "hook" | "outdated" | "attention"): AgentHook | undefined => {
+	// One precedence for every row: a working hook in either scope (user first) wins over an outdated one in the other, then outdated; the contract row then falls back to attention only by the same order.
+	const pick = (states: [HookState | undefined, "user" | "project"][], want: "hook" | "outdated", kind: AgentHook["kind"] = want): AgentHook | undefined => {
 		const at = states.find(([st]) => st === want);
-		return at ? { kind, scope: at[1] } : undefined;
+		return at ? { kind, scope: at[1] } as AgentHook : undefined;
 	};
 	const contractStates: [HookState | undefined, "user" | "project"][] = [[user.contract, "user"], [proj?.contract, "project"]];
 	const attentionStates: [HookState | undefined, "user" | "project"][] = [[user.attention, "user"], [proj?.attention, "project"]];
-	const contract: AgentHook = pick(contractStates, "hook", "hook") ?? ("unknown" in project ? project.unknown : undefined) ?? pick(contractStates, "outdated", "outdated")
-		?? (user.attention !== "none" ? { kind: "attention", scope: "user" } : proj && proj.attention !== "none" ? { kind: "attention", scope: "project" } : { kind: "none" });
+	const contract: AgentHook = pick(contractStates, "hook") ?? ("unknown" in project ? project.unknown : undefined) ?? pick(contractStates, "outdated")
+		?? pick(attentionStates, "hook", "attention") ?? pick(attentionStates, "outdated", "attention") ?? { kind: "none" };
 	if (!reads) return { contract };
-	const attention: AgentHook = pick(attentionStates, "hook", "hook") ?? ("unknown" in project ? project.unknown : undefined) ?? pick(attentionStates, "outdated", "outdated") ?? { kind: "none" };
+	const attention: AgentHook = pick(attentionStates, "hook") ?? ("unknown" in project ? project.unknown : undefined) ?? pick(attentionStates, "outdated") ?? { kind: "none" };
 	return { contract, attention };
 }
 

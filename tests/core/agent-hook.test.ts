@@ -179,6 +179,28 @@ test("a working hook in one scope wins over an outdated one in the other, on bot
 	expect(await read(userStatus(good, all), projectStatus(staleEntries, { contract: false, attention_start: false, attention_end: true }))).toMatchObject({ contract: { kind: "hook", scope: "user" }, attention: { kind: "hook", scope: "user" } });
 });
 
+test("a 0.26.0 --contract=false install (stale start, no contract entry) reads as attention only on the contract row and outdated on the attention row", async () => {
+	const stale = [staleEntries[0], staleEntries[2]];
+	const hooks = await readAgentHooks(async args => args.includes("project") ? projectStatus([], none) : userStatus(stale, { contract: false, attention_start: false, attention_end: true }), "codex");
+	expect(hooks.contract).toEqual({ kind: "attention", scope: "user" });
+	expect(hooks.attention).toEqual({ kind: "outdated", scope: "user" });
+});
+
+test("a user contract hook with a stale start entry still reads its attention row as outdated", async () => {
+	const hooks = await readAgentHooks(async args => args.includes("project") ? projectStatus([], none) : userStatus(staleEntries, { contract: true, attention_start: false, attention_end: true }), "codex");
+	expect(hooks.contract).toEqual({ kind: "hook", scope: "user" });
+	expect(hooks.attention).toEqual({ kind: "outdated", scope: "user" });
+});
+
+test("a working project attention-only hook beats a stale user one on both rows", async () => {
+	const goodAttention = [staleEntries[0], entry("attention", "SessionStart", "startup|resume|clear|fork")];
+	const hooks = await readAgentHooks(async args => args.includes("project")
+		? projectStatus(goodAttention, { contract: false, attention_start: true, attention_end: true })
+		: userStatus([staleEntries[0], staleEntries[2]], { contract: false, attention_start: false, attention_end: true }), "codex");
+	expect(hooks.contract).toEqual({ kind: "attention", scope: "project" });
+	expect(hooks.attention).toEqual({ kind: "hook", scope: "project" });
+});
+
 test("an attention entry on SessionEnd alone is not an outdated start hook", async () => {
 	const hooks = await readAgentHooks(async () => userStatus([entry("attention", "SessionEnd", "")], { contract: false, attention_start: false, attention_end: false }), "codex");
 	expect(hooks.attention).toEqual({ kind: "none" });

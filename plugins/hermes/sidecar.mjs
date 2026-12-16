@@ -3276,16 +3276,16 @@ async function hooksOf(read, harness, status) {
     return { contract: { kind: "hook", scope: "user" }, ...reads ? { attention: { kind: "hook", scope: "user" } } : {} };
   const project = await readStatus(read, harness, ["--scope", "project"]);
   const proj = "unknown" in project ? undefined : scopeOf(project.json.harnesses.find((h) => h?.harness === harness));
-  const pick = (states, want, kind) => {
+  const pick = (states, want, kind = want) => {
     const at = states.find(([st]) => st === want);
     return at ? { kind, scope: at[1] } : undefined;
   };
   const contractStates = [[user.contract, "user"], [proj?.contract, "project"]];
   const attentionStates = [[user.attention, "user"], [proj?.attention, "project"]];
-  const contract = pick(contractStates, "hook", "hook") ?? ("unknown" in project ? project.unknown : undefined) ?? pick(contractStates, "outdated", "outdated") ?? (user.attention !== "none" ? { kind: "attention", scope: "user" } : proj && proj.attention !== "none" ? { kind: "attention", scope: "project" } : { kind: "none" });
+  const contract = pick(contractStates, "hook") ?? ("unknown" in project ? project.unknown : undefined) ?? pick(contractStates, "outdated") ?? pick(attentionStates, "hook", "attention") ?? pick(attentionStates, "outdated", "attention") ?? { kind: "none" };
   if (!reads)
     return { contract };
-  const attention = pick(attentionStates, "hook", "hook") ?? ("unknown" in project ? project.unknown : undefined) ?? pick(attentionStates, "outdated", "outdated") ?? { kind: "none" };
+  const attention = pick(attentionStates, "hook") ?? ("unknown" in project ? project.unknown : undefined) ?? pick(attentionStates, "outdated") ?? { kind: "none" };
   return { contract, attention };
 }
 function scopeOf(h) {
@@ -3377,7 +3377,7 @@ var STATUS_POINTER = "/kata status for more.";
 var hookNotice = ({ hook, harness }) => {
   const fix = hookFix(hook, harness) ?? `run kata agent-hook install ${harness}`;
   if (hook.kind === "outdated")
-    return `Kata reports its ${harness} hook as out of date (one installed before Kata 0.27.0 skips forked sessions). ${fix.charAt(0).toUpperCase()}${fix.slice(1)}.`;
+    return `Kata no longer counts its ${harness} hook as configured (one installed before Kata 0.27.0 skips forked sessions). ${fix.charAt(0).toUpperCase()}${fix.slice(1)}.`;
   return `Kata's contract hook is not set up for ${harness}, so the model gets no Kata contract. ${fix.charAt(0).toUpperCase()}${fix.slice(1)}.`;
 };
 function startupProblemText(problem, setting) {
