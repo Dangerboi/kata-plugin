@@ -96,6 +96,20 @@ test("check refuses a task naming two plan items, an already delegated task, and
   await expectRejection(a.delegates.check([`Work ${PROJECT}#${foreign}`], undefined, undefined), /cannot be delegated/);
 });
 
+test("check's refusal of a ticket another name owns says how to claim it; a closed ticket and another teammate's do not", async () => {
+  const a = lead(); await a.plan(["Build the chi widget"]);
+  const foreign = `${PROJECT}#${await issue("Assigned on its page")}`;
+  await kata(["claim", foreign, "--as", "someone-else", "--json"]);
+  await expectRejection(a.delegates.check([`Work ${foreign}`], undefined, undefined), /cannot be delegated.*kata claim /);
+  const mate = `${PROJECT}#${await issue("Another teammate's")}`;
+  await kata(["claim", mate, "--json"]);
+  await kata(["meta", "set", mate, "teammate", "other-mate", "--json"]);
+  await expectRejection(a.delegates.check([`Work ${mate}`], undefined, undefined), /cannot be delegated(?!.*kata claim)/s);
+  const closed = `${PROJECT}#${await issue("Closed ticket")}`;
+  await kata(["close", closed, "--wontfix", "--message", MESSAGE, "--json"]);
+  await expectRejection(a.delegates.check([`Work ${closed}`], undefined, undefined), /cannot be delegated(?!.*kata claim)/s);
+});
+
 test("check refuses to delegate a ticket that other open plan items name, and allows it once it is the last one", async () => {
   const a = lead();
   const ref = await ticketRef("Shared ticket");

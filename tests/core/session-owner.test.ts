@@ -9,7 +9,7 @@ import { delegatesFixture } from "./delegates-fixture";
 
 // Who holds a plan task when several lead sessions of one actor share a plan parent: a started task is its session's, another session's call on it is refused, and only a takeover moves it.
 // A graceful end, a switch and a fork's end release or hand on the tasks; a crash releases nothing.
-const { lead, show, kata, run, cwd, fault, childRef, closesOf, resume, PROJECT } = delegatesFixture();
+const { lead, show, kata, run, cwd, fault, childRef, closesOf, resume, PROJECT, ticketRef } = delegatesFixture();
 const SESSION = "todo.session";
 const PARENT_SESSION = sessionParentKeys("omp").session;
 
@@ -347,4 +347,22 @@ test("a takeover whose parent step fails leaves the tasks with their holder, and
   await ok(next, "start", { task: "Left by the crash", takeover: true });
   expect((await meta(ref))[SESSION]).toBe(next.id);
   expect((await meta(parent))[PARENT_SESSION]).toBe(next.id);
+});
+
+test("starting a ticket item whose ticket another name owns says how to claim it; a ticket of another teammate does not", async () => {
+  const a = lead();
+  await a.plan(["Own step"]);
+  const foreign = await ticketRef("Assigned on its page");
+  await kata(["claim", foreign, "--as", "someone-else", "--json"]);
+  await ok(a, "append", { items: [`${foreign}: review the change`] });
+  const refused = await call(a, "start", { task: "review the change" });
+  expect(refused.failed).toBeTruthy();
+  expect(refused.text).toContain(`kata claim ${foreign}`);
+  const mate = await ticketRef("Another teammate's");
+  await ok(a, "append", { items: [`${mate}: audit the change`] });
+  await kata(["claim", mate, "--json"]);
+  await kata(["meta", "set", mate, "teammate", "other-mate", "--json"]);
+  const mismatch = await call(a, "start", { task: "audit the change" });
+  expect(mismatch.failed).toBeTruthy();
+  expect(mismatch.text).not.toContain("kata claim");
 });

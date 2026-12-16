@@ -144,9 +144,11 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 			if (teammate && !teammateOf(issue)) issue = await work(job, ref, META.teammate, teammate, cwd, issue);
 		}
 		const unclaimed = mayClaim === "check" && !issue.owner;
-		if ((issue.status !== "open" && !(allowClosed && issue.status === "closed")) || (!unclaimed && (issue.owner !== currentActor || teammateOf(issue) !== teammate)) ||
-			(!who?.delegate && lead && delegates.heldBy(issue.metadata))) {
-			throw new OwnershipRefused(ownership.notOwned(ref, currentActor, teammate));
+		const heldNow = !who?.delegate && lead && delegates.heldBy(issue.metadata);
+		if ((issue.status !== "open" && !(allowClosed && issue.status === "closed")) || (!unclaimed && (issue.owner !== currentActor || teammateOf(issue) !== teammate)) || heldNow) {
+			// Only another owner's name on an open, undelegated ticket can be a page assignment the lead never claimed.
+			const otherOwner = issue.status === "open" && !!issue.owner && issue.owner !== currentActor && !heldNow;
+			throw new OwnershipRefused(ownership.notOwned(ref, currentActor, teammate), otherOwner ? ownership.claimHint(ref) : "");
 		}
 		if (!Number.isInteger(issue.revision) || issue.revision < 0) throw new OwnershipRefused(ownership.noRevision(ref));
 		if (mayClaim === true) issue = await keepClaim(job, ref, cwd, issue, claimedNow);
