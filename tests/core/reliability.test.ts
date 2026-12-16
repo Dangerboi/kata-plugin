@@ -880,14 +880,19 @@ test("/todo ref makes an issue the plan parent on a host that does not mirror it
   expect(planParent((await a.call({ op: "view" })))).toBe(p);
 });
 
-test("a plain task close Kata refuses for lack of confirmation names both ways to cite a confirmed claim", async () => {
-  const refused = { code: 5, stdout: "", stderr: `${JSON.stringify({ error: { kind: "conflict", code: "confirmation_required", message: "verify.required=true requires confirmed evidence", hint: "Post a claim comment first.", exit_code: 5 } })}\n` };
+test("a plain task close Kata refuses for lack of confirmation tells the model to cite confirmed evidence in todo done, and the user's /todo done a kata close of their own", async () => {
+  const refused = { code: 5, stdout: "", stderr: `${JSON.stringify({ error: { kind: "conflict", code: "confirmation_required", message: "verify.required=true requires confirmed evidence", exit_code: 5 } })}\n` };
   const a = app({ before: (args: string[]) => args[0] === "close" ? refused : undefined });
-  await init(a, ["Needs confirming"]);
+  await init(a, ["Needs confirming", "Needs confirming too"]);
   const result = await a.call({ ...done, task: "Needs confirming" });
   expect(result.failed).toBeDefined();
   expect(result.text).toContain("confirmed:c:<claim>");
-  expect(result.text).toContain("--confirmed c:<claim>");
+  expect(result.text).not.toContain("kata close");
+  const said = await a.core.todo.command(a.ctx, "done Needs confirming too");
+  expect(said.text).toContain("kata close");
+  expect(said.text).toContain("--message");
+  expect(said.text).toContain("--confirmed c:<claim>");
+  expect(said.text).not.toContain("todo done");
 });
 
 test("a closed child's confirmed evidence is cited on the automatic parent as an external account, never as a confirmed handle", async () => {

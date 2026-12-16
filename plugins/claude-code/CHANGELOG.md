@@ -4,12 +4,6 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ## [Unreleased]
 
-### Changed
-
-#### Plans
-
-- A close Kata refuses for a reason the plugin does not explain itself now shows Kata's hint after its message.
-
 ### Fixed
 
 #### Plans
@@ -19,7 +13,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Workflow
 
-- A Workflow agent's Kata MCP done close that cites Kata 0.27.0's `file` or `confirmed` evidence is held while sibling children are open, and runs with that citation once they close; it went to Kata as written and was refused. Thanks to @salmonumbrella ([#437](https://github.com/Dangerboi/kata-plugin/issues/437)).
+- A Workflow agent's Kata MCP close that cites Kata 0.27.0's `file` evidence, or `confirmed` on a done close, is held while sibling children are open, and runs with that citation once they close; it went to Kata as written and was refused. A close citing evidence Kata refuses for its reason is left unheld on both the MCP and the shell path. Thanks to @salmonumbrella ([#437](https://github.com/Dangerboi/kata-plugin/issues/437)).
 
 ## [3.10.0] - 2026-12-15
 

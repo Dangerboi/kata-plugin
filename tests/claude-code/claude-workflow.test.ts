@@ -637,10 +637,10 @@ for (const docbank of [["--docbank", "/reports/parser.pdf"], ["--docbank=/report
 	});
 }
 
-test("a held close Kata then refuses for another reason (a bad evidence form) is surfaced once with Kata's message, and the item stays open", async () => {
+test("a held close Kata then refuses for another reason (a file Kata cannot read) is surfaced once with Kata's message, and the item stays open", async () => {
 	const h = await started();
 	const { holder, item, child } = await sharedItem(h, "wf_be");
-	const held = await shell(h, holder, `kata close ${item} --done --message "${MESSAGE}" --evidence "not-typed"`);
+	const held = await shell(h, holder, `kata close ${item} --done --message "${MESSAGE}" --file "nosuch:a.md"`);
 	expect(held.deny).toContain(`Your close of ${item} is held`);
 	await finishAndHandBack(h, holder, item);
 	await closeDone(child);

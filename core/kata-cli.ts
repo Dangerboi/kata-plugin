@@ -13,7 +13,6 @@ export class KataError extends Error {
 		data?: Record<string, unknown>; // the envelope's structured data, e.g. {alias} or {project} on project_not_initialized
 		killed?: boolean;
 		notRun?: boolean; // Kata never ran: missing executable
-		hint?: string; // the envelope's hint: what Kata suggests doing about the failure
 		detail?: string; // what Kata (or its output) said of the failure, without the plugin's own words around it
 	}) { super(message); }
 	get code() { return this.info.code; }
@@ -23,8 +22,6 @@ export class KataError extends Error {
 class KataAbandoned extends KataError {
 	constructor() { super("kata call not started: the host's cleanup deadline has passed", { exit: -1, code: "abandoned", notRun: true }); }
 }
-// A refusal of the model's own close, with Kata's hint after its message: the hint names Kata's flags, which only a close the model wrote can use.
-export const withHint = (error: unknown): unknown => error instanceof KataError && error.info.hint && !error.message.includes(error.info.hint) ? new KataError(`${error.message} (${error.info.hint})`, error.info) : error;
 export const isUnusable = (error: unknown) => error instanceof KataError && error.unusable;
 export const isKataCode = (error: unknown, code: string) => error instanceof KataError && error.code === code;
 export const kataErrorOf = (error: unknown): KataError | undefined => error instanceof KataError ? error : error instanceof Error && error.cause !== undefined ? kataErrorOf(error.cause) : undefined;
@@ -175,8 +172,7 @@ export function createKata(env: {
 			const notRun = !result.killed && !envelope && (!detail || /^spawn .*\b(ENOENT|EACCES|ENOTDIR)\b/.test(detail));
 			// A renamed project's old name no longer resolves: drop the cached list so the next lookup reloads it.
 			if (envelope?.code === "project_not_initialized") registered = undefined;
-			const hint = typeof envelope?.hint === "string" && envelope.hint.trim() ? envelope.hint.trim() : undefined;
-			throw new KataError(`kata ${args[0]} ${result.killed ? `timed out after ${timeout}ms` : notRun ? "could not run" : "failed"}${detail ? `: ${detail}` : ""}`, { exit: result.code, code: envelope?.code, hint, data: envelope?.data && typeof envelope.data === "object" ? envelope.data : undefined, killed: result.killed, notRun, detail: detail || undefined });
+			throw new KataError(`kata ${args[0]} ${result.killed ? `timed out after ${timeout}ms` : notRun ? "could not run" : "failed"}${detail ? `: ${detail}` : ""}`, { exit: result.code, code: envelope?.code, data: envelope?.data && typeof envelope.data === "object" ? envelope.data : undefined, killed: result.killed, notRun, detail: detail || undefined });
 		}
 		return result.stdout;
 	}

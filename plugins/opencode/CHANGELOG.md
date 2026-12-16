@@ -4,12 +4,6 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 ## [Unreleased]
 
-### Changed
-
-#### Plans
-
-- A close Kata refuses for a reason the plugin does not explain itself now shows Kata's hint after its message.
-
 ### Fixed
 
 #### Plans
