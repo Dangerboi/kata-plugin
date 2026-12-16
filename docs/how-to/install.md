@@ -204,7 +204,7 @@ Enable Codex's native plan tool with `[tools.update_plan] enabled = true`, then 
 
 Install Kata's hook without `--contract=false`: on Kata 0.26.0 or later that option installs attention only, which leaves Codex with no contract, and the status script shows `attention only (user) — run kata agent-hook install codex`.
 
-To update, refresh the marketplace, install the plugin again, and rerun Kata's hook installer (Kata 0.26.0 changed the SessionEnd timeout to 3 s, so rerun it after upgrading Kata too):
+To update, refresh the marketplace, install the plugin again, and rerun Kata's hook installer (Kata 0.26.0 changed the SessionEnd timeout to 3 s, and Kata 0.27.0 changed the hook's matchers to cover forked sessions, so rerun it after upgrading Kata too; the status script shows an older hook as `outdated`):
 
 ```sh
 codex plugin marketplace upgrade kata-plugin

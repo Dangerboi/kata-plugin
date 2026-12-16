@@ -6,6 +6,8 @@ export type AgentHook =
 	| { kind: "hook"; scope: "user" | "project" }
 	// Kata's hook is installed without the contract (`kata agent-hook install <harness> --contract=false`): it writes session attention only.
 	| { kind: "attention"; scope: "user" | "project" }
+	// Kata's hook has a contract or attention-start entry that Kata no longer counts as configured (one written before Kata 0.27.0 skips forked sessions).
+	| { kind: "outdated"; scope: "user" | "project" }
 	// A host that has its own adapter loaded for the folder, whatever the offline status says.
 	| { kind: "loaded" }
 	| { kind: "none" }
@@ -20,10 +22,10 @@ export type AgentHooks = { contract: AgentHook; attention?: AgentHook; writes?: 
 /**
  * Reads Kata's agent-hook status for `harness` through `read` (which runs the Kata command with `--json` in the session's folder).
  * User scope is `harnesses[].configured.contract`. Project scope is the workspace's Claude settings for `claude`, and for any other
- * harness a second read with `--scope project`. A hook installed without the contract (attention only) is `attention` at the scope
- * that has it, the contract at either scope winning. Where the status keeps attention in the workspace's entries (`workspace-entries`, Claude) the same read answers it: a hook when either direction
+ * harness a second read with `--scope project`. One order serves both rows: a working hook at either scope (user first), then a failed project read (`unknown`), then an entry Kata no longer counts (`outdated`).
+ * The contract row then reads a hook installed without the contract (attention only) by that order, so a working attention hook outranks a stale one. Where the status keeps attention in the workspace's entries (`workspace-entries`, Claude) the same read answers it: a hook when either direction
  * (`attention_start`, `attention_end`) is configured at user scope or the project settings hold an attention entry, so a half-installed one never gets a second writer.
- * Where it keeps it in the status rows (`status-rows`, Codex) attention reads the same way: either direction at user scope, else a project-scope row with either.
+ * Where it keeps it in the status rows (`status-rows`, Codex) attention at a scope is outdated when its start entry no longer counts, else a hook when either direction is configured; the scopes then follow the order above.
  * A failed read or an output without the harness is `unknown`, never `none`.
  */
 export async function readAgentHooks(read: (args: string[]) => Promise<string>, harness: string): Promise<AgentHooks> {
@@ -50,16 +52,39 @@ async function hooksOf(read: (args: string[]) => Promise<string>, harness: strin
 			attention: attends(user) ? { kind: "hook", scope: "user" } : project("attention") ? { kind: "hook", scope: "project" } : { kind: "none" }
 		};
 	}
-	const userContract = own.configured?.contract === true, userAttention = own.configured?.attention_start === true || own.configured?.attention_end === true;
-	if (userContract && (!reads || userAttention)) return { contract: { kind: "hook", scope: "user" }, ...(reads ? { attention: { kind: "hook", scope: "user" } as AgentHook } : {}) };
+	const user = scopeOf(own);
+	if (user.contract === "hook" && (!reads || user.attention === "hook")) return { contract: { kind: "hook", scope: "user" }, ...(reads ? { attention: { kind: "hook", scope: "user" } as AgentHook } : {}) };
 	const project = await readStatus(read, harness, ["--scope", "project"]);
-	const row = "unknown" in project ? undefined : project.json.harnesses.find((h: any) => h?.harness === harness)?.configured;
-	const contract: AgentHook = userContract ? { kind: "hook", scope: "user" } : "unknown" in project ? project.unknown : row?.contract === true ? { kind: "hook", scope: "project" }
-		: userAttention ? { kind: "attention", scope: "user" } : attends(row) ? { kind: "attention", scope: "project" } : { kind: "none" };
+	const proj = "unknown" in project ? undefined : scopeOf(project.json.harnesses.find((h: any) => h?.harness === harness));
+	// One precedence for every row: a working hook in either scope (user first) wins over an outdated one in the other, then outdated; the contract row then falls back to attention only by the same order.
+	const pick = (states: [HookState | undefined, "user" | "project"][], want: "hook" | "outdated", kind: AgentHook["kind"] = want): AgentHook | undefined => {
+		const at = states.find(([st]) => st === want);
+		return at ? { kind, scope: at[1] } as AgentHook : undefined;
+	};
+	const contractStates: [HookState | undefined, "user" | "project"][] = [[user.contract, "user"], [proj?.contract, "project"]];
+	const attentionStates: [HookState | undefined, "user" | "project"][] = [[user.attention, "user"], [proj?.attention, "project"]];
+	const contract: AgentHook = pick(contractStates, "hook") ?? ("unknown" in project ? project.unknown : undefined) ?? pick(contractStates, "outdated")
+		?? pick(attentionStates, "hook", "attention") ?? pick(attentionStates, "outdated", "attention") ?? { kind: "none" };
 	if (!reads) return { contract };
-	const attention: AgentHook = userAttention ? { kind: "hook", scope: "user" } : "unknown" in project ? project.unknown : attends(row) ? { kind: "hook", scope: "project" } : { kind: "none" };
+	const attention: AgentHook = pick(attentionStates, "hook") ?? ("unknown" in project ? project.unknown : undefined) ?? pick(attentionStates, "outdated") ?? { kind: "none" };
 	return { contract, attention };
 }
+
+type HookState = "hook" | "outdated" | "none";
+/** What one scope's status row says of Kata's hook. Kata prints an entry's kind as "contract" or "attention" only, so the start direction is the attention entry on SessionStart.
+ * An entry Kata no longer counts as configured is `outdated`; the SessionEnd direction is not checked. */
+function scopeOf(h: any): { contract: HookState; attention: HookState } {
+	const configured = h?.configured, entries = entriesOf(h);
+	const has = (test: (e: any) => boolean) => entries.some(test);
+	const attends = configured?.attention_start === true || configured?.attention_end === true;
+	const startStale = configured?.attention_start !== true && has(e => e?.kind === "attention" && e?.event === "SessionStart");
+	return {
+		contract: configured?.contract === true ? "hook" : has(e => e?.kind === "contract") ? "outdated" : "none",
+		attention: startStale ? "outdated" : attends ? "hook" : "none"
+	};
+}
+
+const entriesOf = (h: any): any[] => Array.isArray(h?.user?.entries) ? h.user.entries : Array.isArray(h?.config?.entries) ? h.config.entries : [];
 
 export const readAgentHook = async (read: (args: string[]) => Promise<string>, harness: string): Promise<AgentHook> => (await readAgentHooks(read, harness)).contract;
 
@@ -73,12 +98,13 @@ async function readStatus(read: (args: string[]) => Promise<string>, harness: st
 export function hookFix(hook: AgentHook, harness: string): string | undefined {
 	const install = `kata agent-hook install ${harness}`;
 	if (hook.kind === "attention") return settingByName("contract")?.hosts[harness as HostId]?.option ? `turn on the plugin's contract option, or run ${install}` : `run ${install}`;
-	return hook.kind === "none" ? `run ${install}` : undefined;
+	return hook.kind === "none" || hook.kind === "outdated" ? `run ${install}` : undefined;
 }
 
 // The fix is `kata agent-hook install`, never `kata agent setup`, which keeps a recorded `contract = false` and so would not add the contract.
 export function hookText(hook: AgentHook, harness: string): string {
 	const fix = hookFix(hook, harness);
 	if (hook.kind === "attention") return `attention only (${hook.scope}) — ${fix}`;
+	if (hook.kind === "outdated") return `kata hook (${hook.scope}), outdated — ${fix}`;
 	return hook.kind === "hook" ? `kata hook (${hook.scope})` : hook.kind === "loaded" ? "kata adapter (loaded)" : hook.kind === "none" ? `none — ${fix}` : `unknown — ${hook.reason}`;
 }

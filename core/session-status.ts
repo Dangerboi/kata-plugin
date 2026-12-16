@@ -122,6 +122,7 @@ export function startupProblemOfError(error: unknown, kata: SessionView["version
 export const STATUS_POINTER = "/kata status for more.";
 const hookNotice = ({ hook, harness }: Extract<StartupProblem, { kind: "hook" }>) => {
 	const fix = hookFix(hook, harness) ?? `run kata agent-hook install ${harness}`;
+	if (hook.kind === "outdated") return `Kata no longer counts its ${harness} hook as configured (one installed before Kata 0.27.0 skips forked sessions). ${fix.charAt(0).toUpperCase()}${fix.slice(1)}.`;
 	return `Kata's contract hook is not set up for ${harness}, so the model gets no Kata contract. ${fix.charAt(0).toUpperCase()}${fix.slice(1)}.`;
 };
 /** The notice without its pointer to the status command, for a host that points to its own. */

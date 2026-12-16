@@ -22,6 +22,10 @@
 
 - The line for a delegate that works in another project's folder says to create the issue without `--parent` also when Kata 0.27.0 refuses the link with `link_server_mismatch` or `relay_link_unsupported`, where it named only `federated_read_only`. Thanks to @salmonumbrella ([#436](https://github.com/Dangerboi/kata-plugin/issues/436)).
 
+#### Status
+
+- A Codex hook installed before Kata 0.27.0, whose matchers miss forked sessions, reads as `kata hook (user), outdated — run kata agent-hook install codex` (or `(project)`) for both the contract and the attention hook, where it read as "attention only" with the contract and as installed with attention; the startup notice says Kata no longer counts the hook as configured instead of saying the model gets no contract. Thanks to @salmonumbrella ([#434](https://github.com/Dangerboi/kata-plugin/issues/434)).
+
 ## [0.6.0] - 2026-12-15
 
 ### Fixed
