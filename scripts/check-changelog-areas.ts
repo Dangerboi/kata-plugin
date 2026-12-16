@@ -1,8 +1,9 @@
 /// <reference types="bun" />
 // `bun run check:changelog`: the `####` area headings under each plugin changelog's `## [Unreleased]` types are on the list docs/development.md ("Changelog", Area) gives, in that order. Released sections are not checked.
 
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { PLUGINS } from "./plugins";
 
 const AREA_MARK = "- **Area:**";
 const ORDER_MARK = "in this order: ";
@@ -30,15 +31,23 @@ export function parseAreas(doc: string): string[] {
 	return names;
 }
 
-/** `file:line: message` for each area heading of the Unreleased section that is unlisted or out of order. */
+/** `file:line: message` for each area heading of the Unreleased section that is unlisted, repeated or out of order, or a missing Unreleased section. */
 export function checkChangelog(file: string, text: string, areas: string[]): string[] {
 	const errors: string[] = [];
 	let inUnreleased = false;
+	let found = false;
+	let fence = false;
 	let last = -1;
 	text.split("\n").forEach((line, index) => {
 		const at = `${file}:${index + 1}`;
+		if (/^\s*(```|~~~)/.test(line)) fence = !fence;
+		if (fence) return;
 		if (line.startsWith("## ")) {
-			inUnreleased = /^## \[Unreleased\]/i.test(line);
+			inUnreleased = line.startsWith("## [Unreleased]");
+			if (/^## \[?Unreleased/i.test(line)) {
+				if (inUnreleased) found = true;
+				else errors.push(`${at}: write the heading as "## [Unreleased]"`);
+			}
 			last = -1;
 		} else if (inUnreleased && line.startsWith("### ")) {
 			last = -1;
@@ -46,20 +55,23 @@ export function checkChangelog(file: string, text: string, areas: string[]): str
 			const name = line.slice(5).trim();
 			const position = areas.indexOf(name);
 			if (position < 0) errors.push(`${at}: "#### ${name}" is not on the area list in docs/development.md`);
+			else if (position === last) errors.push(`${at}: "#### ${name}" appears twice under one type`);
 			else if (position < last) errors.push(`${at}: "#### ${name}" comes after "#### ${areas[last]}"; the list order is ${areas.join(", ")}`);
 			else last = position;
 		}
 	});
+	if (!found) errors.push(`${file}:1: no "## [Unreleased]" section`);
 	return errors;
 }
 
-/** Every plugin changelog under `root`, checked against the list in `root`'s docs/development.md. */
-export function checkRoot(root: string): string[] {
+/** Every plugin's changelog under `root`, checked against the list in `root`'s docs/development.md. */
+export function checkRoot(root: string, folders: string[] = Object.values(PLUGINS).map((plugin) => plugin.folder)): string[] {
 	const areas = parseAreas(readFileSync(join(root, "docs/development.md"), "utf8"));
 	const errors: string[] = [];
-	for (const folder of readdirSync(join(root, "plugins")).sort()) {
+	for (const folder of folders) {
 		const file = join("plugins", folder, "CHANGELOG.md");
 		if (existsSync(join(root, file))) errors.push(...checkChangelog(file, readFileSync(join(root, file), "utf8"), areas));
+		else errors.push(`${file}:1: missing changelog`);
 	}
 	return errors;
 }

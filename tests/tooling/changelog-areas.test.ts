@@ -24,17 +24,35 @@ afterEach(() => {
 describe("changelog area headings", () => {
 	test("a heading that is not on the list fails with its line", () => {
 		const root = repo("# Changelog\n\n## [Unreleased]\n\n### Added\n\n#### Plans\n\n- a\n\n#### Session\n\n- b\n");
-		expect(checkRoot(root)).toEqual([expect.stringMatching(/^plugins\/host\/CHANGELOG\.md:11: .*Session/)]);
+		expect(checkRoot(root, ["host"])).toEqual([expect.stringMatching(/^plugins\/host\/CHANGELOG\.md:11: .*Session/)]);
 	});
 
 	test("a listed heading out of order fails, and the order restarts under each type", () => {
 		const root = repo("## [Unreleased]\n\n### Added\n\n#### Delegates\n\n#### Plans\n\n### Fixed\n\n#### Plans\n\n#### Delegates\n");
-		expect(checkRoot(root)).toEqual([expect.stringMatching(/CHANGELOG\.md:7: .*Plans.*after.*Delegates/)]);
+		expect(checkRoot(root, ["host"])).toEqual([expect.stringMatching(/CHANGELOG\.md:7: .*Plans.*after.*Delegates/)]);
 	});
 
 	test("a released section may hold old headings", () => {
 		const root = repo("## [Unreleased]\n\n### Added\n\n#### Plans\n\n## [1.0.0] - 2026-01-01\n\n### Added\n\n#### Session\n\n#### Hooks\n");
-		expect(checkRoot(root)).toEqual([]);
+		expect(checkRoot(root, ["host"])).toEqual([]);
+	});
+
+	test("a repeated heading under one type fails", () => {
+		const root = repo("## [Unreleased]\n\n### Added\n\n#### Plans\n\n#### Plans\n");
+		expect(checkRoot(root, ["host"])).toEqual([expect.stringMatching(/CHANGELOG\.md:7: .*twice/)]);
+	});
+
+	test("a missing or unbracketed Unreleased section fails, and fenced headings are ignored", () => {
+		expect(checkRoot(repo("## [1.0.0] - 2026-01-01\n"), ["host"])).toEqual([expect.stringMatching(/no "## \[Unreleased\]"/)]);
+		expect(checkRoot(repo("## Unreleased\n\n### Added\n\n#### Plans\n"), ["host"])).toEqual([
+			expect.stringMatching(/CHANGELOG\.md:1: write the heading/),
+			expect.stringMatching(/no "## \[Unreleased\]"/),
+		]);
+		expect(checkRoot(repo("## [Unreleased]\n\n```md\n## Unreleased\n```\n"), ["host"])).toEqual([]);
+	});
+
+	test("a plugin without a changelog fails", () => {
+		expect(checkRoot(repo("## [Unreleased]\n"), ["host", "gone"])).toEqual([expect.stringMatching(/plugins\/gone\/CHANGELOG\.md:1: missing/)]);
 	});
 
 	test("an Area bullet that cannot be parsed throws", () => {
