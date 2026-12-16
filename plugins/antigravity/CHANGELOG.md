@@ -13,6 +13,7 @@
 #### Delegates
 
 - The line for a delegate that works in another project's folder says to create the issue without `--parent` also when Kata 0.27.0 refuses the link with `link_server_mismatch` or `relay_link_unsupported`, where it named only `federated_read_only`. Thanks to @salmonumbrella ([#436](https://github.com/Dangerboi/kata-plugin/issues/436)).
+- On Kata 0.27.0 and later, refusing to delegate or plan a ticket another name owns now names the owner and says that, if it was assigned to you on its Kata page (a local Kata only), `kata claim <ref>` lets you take it. The plugin keeps that claim as the lead's (it writes the session's teammate when the ticket has none, as its own claims do) instead of taking the ticket as the plan parent, and a lead with a teammate that owns such a ticket without one is told the `kata meta set <ref> teammate <teammate>` that fixes it. Thanks to @salmonumbrella ([#438](https://github.com/Dangerboi/kata-plugin/issues/438)).
 
 ## [0.6.0] - 2026-12-15
 
