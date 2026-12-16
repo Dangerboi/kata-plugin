@@ -1,5 +1,5 @@
 import { isKataCode, isUnusable, KataError, type Job, type Kata } from "./kata-cli";
-import { EVIDENCE, evidenceArgs, evidenceValue, isAutomaticParent, NO_PROOF_REASONS, reviewLabelArgs, sessionParentKeys, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Task } from "./model";
+import { digest, EVIDENCE, evidenceArgs, evidenceValue, isAutomaticParent, NO_PROOF_REASONS, reviewLabelArgs, sessionParentKeys, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Task } from "./model";
 import { type Status } from "./status";
 import { openChildren, type HeldClose, type HeldCloses } from "./held-close";
 import { isReport } from "./delegate-text";
@@ -290,7 +290,16 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 						hidden.push(ref);
 						continue;
 					}
-					if (event?.event_id !== row.event_id || event.type !== "issue.closed" || event.issue_uid !== child.uid || Date.parse(event.payload?.closed_at) !== Date.parse(child.closed_at ?? "") || !Array.isArray(event.payload?.evidence) || !event.payload.evidence.length) throw new Error("Kata current child evidence unavailable");
+					const matches = event?.event_id === row.event_id && event.type === "issue.closed" && event.issue_uid === child.uid && Date.parse(event.payload?.closed_at) === Date.parse(child.closed_at ?? "");
+					if (!matches || !Array.isArray(event.payload?.evidence) || !event.payload.evidence.length) {
+						// A done close with no evidence (Kata's web page and TUI take none) holds the parent: say which child and who closed it, once per close event.
+						if (matches && row.reason === "done" && (event.payload.evidence === undefined || event.payload.evidence === null || (Array.isArray(event.payload.evidence) && !event.payload.evidence.length))) {
+							const ref = qualifiedRef(child, parent), actor = String(event.actor || row.actor || "unknown");
+							try { await kata.run(job, ["comment", parent, "--idempotency-key", `${namespace}-child-no-evidence:${digest(parent, child.uid, String(row.event_id))}`, "--body", `${namespace.toUpperCase()}: this automatic parent stays open because ${ref} was closed done by ${actor} with no evidence, so there is none to carry over. Reopen ${ref} and close it again with evidence, or close this parent by hand.`], workspace); }
+							catch (error) { debug(error); }
+						}
+						throw new Error("Kata current child evidence unavailable");
+					}
 					// Kata accepts attachment:<id> only when the closed issue carries attachment.<id>: copy the child's frozen descriptor
 					// (origin included) to the parent; across projects, or with no descriptor, cite the document by name instead.
 					for (const item of event.payload.evidence) {

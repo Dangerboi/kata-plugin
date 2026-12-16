@@ -63,6 +63,23 @@ test("ambiguous recovered local identities are rejected without replacing tasks"
   expect(tasksOf(await b.call({ op: "view" }))).toHaveLength(2);
 });
 
+test("a done child closed without evidence holds the parent with one comment naming it, even across audit passes", async () => {
+  const a = app({ before: async (args: string[]) => {
+    if (args[0] !== "events") return;
+    const out = await run(args); const data = JSON.parse(out.stdout);
+    delete data.events[0].payload.evidence;
+    return { ...out, stdout: JSON.stringify(data) };
+  } });
+  const p = await init(a, ["Closed elsewhere"]);
+  await a.call({ ...done, task: "Closed elsewhere" });
+  await a.call({ op: "list" });
+  const parent = await show(p);
+  expect(parent.issue.status).toBe("open");
+  expect(parent.labels.some((label: any) => label.label === "needs-review")).toBe(true);
+  const notes = parent.comments.filter((c: any) => /closed done by .* with no evidence/.test(c.body));
+  expect(notes.length).toBe(1);
+  expect(notes[0].body).toContain(parent.children[0].qualified_id ?? parent.children[0].short_id);
+});
 for (const op of ["done", "drop", "rm"]) test(`${op} preserves foreign ownership and all issue state`, async () => {
   const a = app(); const ref = await child(await init(a), "First");
   await kata(["claim", ref, "--as", "actor-b", "--force", "--json"]);
