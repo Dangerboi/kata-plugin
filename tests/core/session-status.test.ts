@@ -115,6 +115,10 @@ test("the footer's first fix is the hook row's when the contract is left to a Ka
 	expect(statusText(view({ contract: "off", hook: { kind: "hook", scope: "user" }, hookHarness: "claude" })).split("\n").at(-1)).toBe("More: kata doctor");
 });
 
+test("an outdated hook's startup notice does not say the model has no contract", () => {
+	expect(startupText({ kind: "hook", hook: { kind: "outdated", scope: "user" }, harness: "codex" }, "X")).not.toContain("no Kata contract");
+});
+
 test("a startup notice for a v-prefixed Kata version drops the v, as the status row does", () => {
 	expect(startupText({ kind: "below", version: "v0.23.0" }, "X")).toStartWith("Kata 0.23.0 is below the minimum");
 });
@@ -128,6 +132,7 @@ test("a startup notice names the problem, its fix and the status pointer, and ne
 		[{ kind: "unproven", version: "dev" }, ["Kata dev does not prove its release", "Install a versioned release"]],
 		[{ kind: "hook", hook: { kind: "none" }, harness: "claude" }, ["not set up for claude", "Run kata agent-hook install claude"]],
 		[{ kind: "hook", hook: { kind: "attention", scope: "user" }, harness: "claude" }, ["Turn on the plugin's contract option, or run kata agent-hook install claude"]],
+		[{ kind: "hook", hook: { kind: "outdated", scope: "user" }, harness: "codex" }, ["no longer counts its codex hook as configured", "before Kata 0.27.0 skips forked sessions", "Run kata agent-hook install codex"]],
 	] as const) {
 		const text = startupText(problem as StartupProblem, setting);
 		for (const part of parts) expect(text).toContain(part);
