@@ -1,2 +1,2 @@
 // Generated from core/ (scripts/vendor-core.ts): the version of plugin.json; edit that.
-export const PLUGIN_VERSION = "0.6.0";
+export const PLUGIN_VERSION = "0.7.0";
