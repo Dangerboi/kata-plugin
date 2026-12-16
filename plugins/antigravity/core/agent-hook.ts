@@ -26,7 +26,7 @@ export type AgentHooks = { contract: AgentHook; attention?: AgentHook; writes?: 
  * harness a second read with `--scope project`. One order serves both rows: a working hook at either scope (user first), then a failed project read (`unknown`), then an entry Kata no longer counts (`outdated`).
  * The contract row then reads a hook installed without the contract (attention only) by that order, so a working attention hook outranks a stale one. Where the status keeps attention in the workspace's entries (`workspace-entries`, Claude) the same read answers it: a hook when either direction
  * (`attention_start`, `attention_end`) is configured at user scope or the project settings hold an attention entry, so a half-installed one never gets a second writer.
- * Where it keeps it in the status rows (`status-rows`, Codex) attention reads the same way: either direction at user scope, else a project-scope row with either.
+ * Where it keeps it in the status rows (`status-rows`, Codex) attention at a scope is outdated when its start entry no longer counts, else a hook when either direction is configured; the scopes then follow the order above.
  * A failed read or an output without the harness is `unknown`, never `none`.
  */
 export async function readAgentHooks(read: (args: string[]) => Promise<string>, harness: string): Promise<AgentHooks> {
