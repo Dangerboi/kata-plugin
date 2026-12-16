@@ -253,6 +253,45 @@ test("a piped hinted claim is kept too, and leaves the ref hinted for the claim 
   expect(await sessionParents("omp", a.id, true)).toEqual([]);
 });
 
+test("a piped hinted claim the session owns drops the expiry and starts attention, as a proven one does, and still makes no plan parent", async () => {
+  if (!needsClaim) return;
+  const a = await attended();
+  const ref = await hinted(a, "Hinted, piped and owned");
+  await claimAsLead(ref);
+  await kata(["claim", ref, "--ttl", "1h", "--json"], undefined, NO_MATE);
+  await claimResult(a, `kata claim ${ref} | tail -1`);
+  await a.view();
+  const after = await show(ref);
+  expect(after.issue.assignment_expires_on).toBeFalsy();
+  expect(after.issue.metadata?.["work.attention"]).toBe("ok");
+  expect(a.core.tools.unboundClaim(a.ctx)).toBeUndefined();
+  expect(await sessionParents("omp", a.id, true)).toEqual([]);
+});
+
+test("a proven hinted claim whose teammate write fails is still kept: never adopted as the plan parent, never told as unbound", async () => {
+  if (!needsClaim) return;
+  const a = await attended();
+  const ref = await hinted(a, "Hinted and the write fails");
+  await claimAsLead(ref);
+  fault.failing = args => args[0] === "meta";
+  try { await claimResult(a, `kata claim ${ref}`); await a.view(); } finally { fault.failing = undefined; }
+  expect(a.core.tools.unboundClaim(a.ctx)).toBeUndefined();
+  await a.scout("write-scout", "Nothing to adopt.");
+  expect(await reportsOf(ref)).toEqual([]);
+  expect((await sessionParents("omp", a.id, true)).length).toBe(1);
+});
+
+test("a later failed claim of a ref whose hint is spent is an ordinary claim: the old note's kept outcome does not hold for it", async () => {
+  if (!needsClaim) return;
+  const a = await attended();
+  const ref = await hinted(a, "Hinted, proven, then claimed again");
+  await claimAsLead(ref);
+  await claimResult(a, `kata claim ${ref}`);
+  await claimResult(a, `kata claim ${ref}`, 7);
+  await a.scout("again-scout", "One folder.");
+  expect((await reportsOf(ref)).map(c => c.body)).toHaveLength(1);
+});
+
 test("a piped hinted claim is neither told as unbound nor adoptable in the window before the claim's job decides it", async () => {
   if (!needsClaim) return;
   const a = await attended();

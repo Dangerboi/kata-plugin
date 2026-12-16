@@ -12718,23 +12718,28 @@ ${planText}` : planText;
           const unknown = [1, 7, 8].includes(exit) && !DENIED_CLAIM.test(text);
           const workspace = callFolder(found);
           const refused = [4, 5].includes(exit) || DENIED_CLAIM.test(text);
-          const note = unknown && !mem.claimNotes.has(ref) ? { ref, workspace, proven: false, failed: true, hadPlan: hasPlanned() } : undefined;
-          if (note) {
+          const prior = unknown ? mem.claimNotes.get(ref) : undefined;
+          const note = unknown && !prior ? { ref, workspace, proven: false, failed: true, hadPlan: hasPlanned() } : undefined;
+          if (note)
             mem.claimNotes.set(ref, note);
-            if (mem.hintedClaims.size)
-              note.undecided = true;
+          if (prior) {
+            delete prior.outcome;
+            delete prior.reason;
           }
+          const current = note ?? prior;
           if (refused && !workspace && QUALIFIED_REF_ONLY.test(ref))
             mem.hintedClaims.delete(ref);
           else if (workspace && mem.hintedClaims.size) {
             const queuedFor = currentId;
+            if (current)
+              current.undecided = true;
             serial(async (job) => {
               if (queuedFor !== currentId)
                 return;
-              await hintedClaim(job, ref, workspace, refused ? "refused" : "unproven", note ?? mem.claimNotes.get(ref));
+              await hintedClaim(job, ref, workspace, refused ? "refused" : "unproven", current);
             }).catch(debug).finally(() => {
-              if (note)
-                delete note.undecided;
+              if (current)
+                delete current.undecided;
             });
           }
         }
@@ -12800,8 +12805,9 @@ ${planText}` : planText;
       await bounded(serial(async (job) => {
         if (queuedFor !== currentId)
           return;
-        const keepHinted = hintCheck && await hintedClaim(job, target, workspace, found.proven ? "proven" : denied ? "refused" : "unproven", note) === "kept";
-        if (!found.proven)
+        const hintedResult = hintCheck ? await hintedClaim(job, target, workspace, found.proven ? "proven" : denied ? "refused" : "unproven", note) : undefined;
+        const keepHinted = !!hintedResult;
+        if (!found.proven && hintedResult !== "owned")
           return;
         const planned = inPlan(target);
         const configuredParent = !!configuredRef() && namesPlanParent(state.plan.parent, state.aliases, target);
@@ -12847,35 +12853,34 @@ ${planText}` : planText;
     }
   }
   async function hintedClaim(job, ref, workspace, how, note) {
+    let key = ref, hinted, owned = false;
     try {
       if (!mem.hintedClaims.size)
         return;
       const shown = (await kata.show(kata.fresh(job), ref, workspace)).issue;
-      const key = await kata.qualify(job, shown, workspace, ref);
-      if (!mem.hintedClaims.has(key))
+      key = await kata.qualify(job, shown, workspace, ref);
+      hinted = mem.hintedClaims.has(key);
+      if (!hinted || how === "refused")
         return;
-      if (how === "refused") {
-        mem.hintedClaims.delete(key);
-        return;
-      }
-      if (how === "proven")
-        mem.hintedClaims.delete(key);
       if (shown.status !== "open" || shown.owner !== await actor(job, workspace, key))
         return;
+      owned = true;
       const teammate = ownTeammate();
       if (teammate && !teammateOf(shown))
         await work(job, key, META.teammate, teammate, workspace, shown);
       if (note)
         note.outcome = "kept";
-      return "kept";
+      return "owned";
     } catch (error) {
       debug(error);
-      if (how === "refused" || !(mem.hintedClaims.has(ref) || !QUALIFIED_REF_ONLY.test(ref) && mem.hintedClaims.size))
+      if (how === "refused" || !(hinted ?? (mem.hintedClaims.has(ref) || !QUALIFIED_REF_ONLY.test(ref) && mem.hintedClaims.size > 0)))
         return;
       if (note)
         note.outcome = "kept";
-      return "kept";
+      return owned ? "owned" : "kept";
     } finally {
+      if (hinted && how !== "unproven")
+        mem.hintedClaims.delete(key);
       if (note)
         delete note.undecided;
     }
