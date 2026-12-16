@@ -12,6 +12,12 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 
 ### Fixed
 
+#### Plans
+
+- A ticket item or task on an issue that sets `verify.required` can be closed through the plan tool: Kata's refusal now says to post a claim, have another teammate or author confirm it and cite `confirmed:c:<claim>`, and the retry that cites it reaches the close instead of stopping at its done comment with `idempotency_mismatch`. The automatic parent cites a child's confirmed claim as an `external` account, since Kata takes a confirmed citation only on the claim's own issue. Thanks to @salmonumbrella ([#435](https://github.com/Dangerboi/kata-plugin/issues/435)).
+- An automatic parent held open because a child was closed done without evidence (as Kata 0.27.0's web page and Board allow) now gets one comment naming that child and who closed it, so the `needs-review` label explains itself. Thanks to @salmonumbrella ([#441](https://github.com/Dangerboi/kata-plugin/issues/441)).
+- An automatic parent cites a child's Kata 0.27.0 `file` evidence as an external account naming the file and the hash the child recorded (an audit parent names it in its close message), where it called it evidence of an unknown type.
+
 #### Delegates
 
 - The line for a delegate that works in another project's folder says to create the issue without `--parent` also when Kata 0.27.0 refuses the link with `link_server_mismatch` or `relay_link_unsupported`, where it named only `federated_read_only`. Thanks to @salmonumbrella ([#436](https://github.com/Dangerboi/kata-plugin/issues/436)).

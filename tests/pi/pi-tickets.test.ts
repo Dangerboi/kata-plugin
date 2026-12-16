@@ -393,3 +393,36 @@ test("a block that parks a task on its PR leaves the next plain task pending, an
   const done = await app.call({ op: "done", task: "Plain follow-up", message, evidence });
   expect(done.content[0].text).toMatch(/\[\/\] Last one/);
 });
+
+test("a ticket close Kata refuses for lack of confirmation says what to do; the retry with confirmed evidence closes though its done note answers idempotency_mismatch", async () => {
+  let closes = 0, retried: string[] = [];
+  const refused = { code: 5, stdout: "", stderr: `${JSON.stringify({ error: { kind: "conflict", code: "confirmation_required", message: "verify.required=true requires confirmed evidence", hint: "Post a claim comment first.", exit_code: 5 } })}\n` };
+  const app = await start({ before: (args: string[], opts: any) => {
+    if (args[0] === "close" && closes++ === 0) return refused;
+    if (args[0] === "close") { retried = args; return run(args.filter((a, i) => !(a.startsWith("confirmed:") && args[i - 1] === "--evidence") && !(a === "--evidence" && args[i + 1]?.startsWith("confirmed:"))), opts.cwd, opts.timeout, undefined, opts.input); }
+    return undefined;
+  } });
+  const ticket = await claimed(app, "Needs confirmation");
+  await app.call({ op: "init", items: [`pitest#${ticket}: only step`] });
+  const first = await app.call({ op: "done", task: `pitest#${ticket}: only step`, message, evidence: ["test:first proof"] });
+  expect(first.isError).toBe(true);
+  expect(first.content[0].text).toContain("confirmed:c:<claim>");
+  expect((await show(ticket)).issue.status).toBe("open");
+  // The retry's done note differs from the first (other evidence) but reuses its key.
+  const at = (await commentsOf(ticket)).length;
+  const second = await app.call({ op: "done", task: `pitest#${ticket}: only step`, message, evidence: ["test:first proof", "confirmed:c:abc"] });
+  expect(second.isError, second.content[0].text).toBeUndefined();
+  expect(retried).toContain("confirmed:c:abc");
+  expect((await show(ticket)).issue.status).toBe("closed");
+  expect((await commentsOf(ticket)).length).toBe(at);
+});
+
+test("a ticket close Kata refuses under a code the plugin does not map shows Kata's message as it is", async () => {
+  const refused = { code: 2, stdout: "", stderr: `${JSON.stringify({ error: { kind: "validation", code: "validation", message: "close rejected", exit_code: 2 } })}\n` };
+  const app = await start({ before: (args: string[]) => args[0] === "close" ? refused : undefined });
+  const ticket = await claimed(app, "Refused close");
+  await app.call({ op: "init", items: [`pitest#${ticket}: only step`] });
+  const result = await app.call({ op: "done", task: `pitest#${ticket}: only step`, message, evidence });
+  expect(result.isError).toBe(true);
+  expect(result.content[0].text).toContain("close rejected");
+});

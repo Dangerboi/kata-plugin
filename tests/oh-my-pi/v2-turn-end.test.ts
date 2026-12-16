@@ -312,7 +312,7 @@ function unknownEvidenceHost() {
     const out = await run(args, opts.cwd);
     const page = JSON.parse(out.stdout);
     const event = page.events?.[0];
-    if (event?.type === "issue.closed" && event.issue_uid === state.child) event.payload.evidence.push({ type: "confirmed", comment: "c:abc123" }, { type: "confirmed", comment: "c:def456" });
+    if (event?.type === "issue.closed" && event.issue_uid === state.child) event.payload.evidence.push({ type: "novel", comment: "c:abc123" }, { type: "novel", comment: "c:def456" });
     return { ...out, stdout: JSON.stringify(page) };
   } });
   return { app, state };
@@ -327,7 +327,7 @@ test("auto parent cites a child's evidence of a type the plugin does not know as
   await app.event("session_stop", { messages: [] });
   await eventually(async () => (await show(parent)).issue.status, "closed");
   const [close] = await closesOf(parent);
-  expect(close.payload.evidence).toContainEqual({ type: "external", account: `confirmed evidence on v2test#${kid.short_id}` });
+  expect(close.payload.evidence).toContainEqual({ type: "external", account: `novel evidence on v2test#${kid.short_id}` });
   expect(close.payload.evidence).toContainEqual({ type: "test", command: "bun test fixture" });
   expect((await show(parent)).labels.some((l: any) => l.label === "needs-review")).toBe(false);
 });
@@ -344,7 +344,7 @@ test("an auto parent of audits names a child's evidence of an unknown type in it
   const [close] = await closesOf(parent);
   expect(close.payload.reason).toBe("audit-no-change");
   expect(close.payload.evidence.some((e: any) => e.type === "external")).toBe(false);
-  expect(close.payload.message).toContain(`The plugin does not know the evidence type of confirmed evidence on v2test#${kid.short_id}, so it is not carried over.`);
+  expect(close.payload.message).toContain(`The plugin does not know the evidence type of novel evidence on v2test#${kid.short_id}, so it is not carried over.`);
 });
 
 test("advisor tool calls cannot steal the main session's spawn coordinator", async () => {

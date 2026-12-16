@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { claudeKata, KEYS, PROJECT, type ClaudeHost } from "./claude-fixture";
 import { assignmentOf, eventually, EVIDENCE, holdKata, MESSAGE } from "../support/kata-fixture";
+import { testKataMeets } from "../support/kata-version";
 
 // The Workflow tool on the Claude mod, against a real Kata: a hand-made `$` stands in for the engine.
 const fixture = claudeKata("claude-workflow");
@@ -490,6 +491,31 @@ test("an agent's Kata MCP close with the children open is denied before it runs,
 	expect((await show(item)).issue.closed_reason).toBe("done");
 });
 
+test("an agent's Kata MCP close citing a file or a confirmed claim is held with the children open, and one citing a refuted claim is not", async () => {
+	for (const [run, evidence, held] of [["wf_mf", { type: "file", file: { source: "docs", path: "restore.md" } }, true], ["wf_mq", { type: "confirmed", comment: "c:the parser works" }, true], ["wf_mr", { type: "refuted", comment: "c:the parser works" }, false]] as const) {
+		const h = await started();
+		const { holder, item } = await sharedItem(h, run);
+		const closed = await h.agentCall(holder, "mcp__kata__kata_close", { ref: item, reason: "done", message: MESSAGE, evidence: [evidence] });
+		if (held) expect(closed.deny).toContain(`Your close of ${item} is held`);
+		else expect(closed.deny ?? "").not.toContain("is held");
+	}
+});
+
+test("a held MCP close citing a file runs with that file in its evidence once the children close", async () => {
+	const closes: string[][] = [];
+	const h = host({ before: async argv => argv.includes("close") && argv.includes("file:docs:restore.md") ? (closes.push([...argv]), { exitCode: 0, stdout: "", stderr: "", isStdoutTruncated: false, isStderrTruncated: false }) : undefined });
+	await h.start();
+	await h.todo({ op: "init", items: ["Implement parser module", "Document the parser output"] });
+	const { holder, item, child } = await sharedItem(h, "wf_mfl");
+	const closed = await h.agentCall(holder, "mcp__kata__kata_close", { ref: item, reason: "done", message: MESSAGE, evidence: [{ type: "file", file: { source: "docs", path: "restore.md" } }] });
+	expect(closed.deny).toContain(`Your close of ${item} is held`);
+	await finishAndHandBack(h, holder, item);
+	await closeDone(child);
+	await h.todo({ op: "view" });
+	await eventually(async () => closes.length, 1);
+	expect(closes[0]).toEqual(expect.arrayContaining(["close", item, "--evidence", "file:docs:restore.md"]));
+});
+
 test("a resume of the agent whose close is held keeps the hold, and its second exit raises no flag", async () => {
 	const h = await started();
 	const { holder, item, child } = await sharedItem(h, "wf_rs");
@@ -612,10 +638,11 @@ for (const docbank of [["--docbank", "/reports/parser.pdf"], ["--docbank=/report
 	});
 }
 
-test("a held close Kata then refuses for another reason (a bad evidence form) is surfaced once with Kata's message, and the item stays open", async () => {
+// `--file` evidence exists from Kata 0.27.0.
+test.skipIf(!testKataMeets("0.27.0"))("a held close Kata then refuses for another reason (a file Kata cannot read) is surfaced once with Kata's message, and the item stays open", async () => {
 	const h = await started();
 	const { holder, item, child } = await sharedItem(h, "wf_be");
-	const held = await shell(h, holder, `kata close ${item} --done --message "${MESSAGE}" --evidence "not-typed"`);
+	const held = await shell(h, holder, `kata close ${item} --done --message "${MESSAGE}" --file "nosuch:a.md"`);
 	expect(held.deny).toContain(`Your close of ${item} is held`);
 	await finishAndHandBack(h, holder, item);
 	await closeDone(child);

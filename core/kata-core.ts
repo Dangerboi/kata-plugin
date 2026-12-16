@@ -14,7 +14,7 @@ import { createKata, isHubOutage, isKataCode, isUnusable, KataError, NO_JOB, out
 import { closeEnv, debugTo, messageOf, switchValue, waitAtMost, type CoreEnvName, type Exec, type OwnerGuard, type PathOps, type Platform, type Timers } from "./platform";
 import { executableSettingOf, HOST_FACTS, settingByName, varsOf, type HostFacts, type HostSettings, leadArchiveId } from "./settings";
 import { canonicalPath } from "./canonical-path";
-import { ChildrenHeld, ClosePending, newCall, newMemory, newShell, newState, type Asked, type Call, type ClaimNote, type Memory, type PendingKata } from "./engine-state";
+import { ChildrenHeld, ClosePending, ConfirmationRequired, newCall, newMemory, newShell, newState, type Asked, type Call, type ClaimNote, type Memory, type PendingKata } from "./engine-state";
 import { createIssueGuard, OwnershipRefused } from "./issue-guard";
 import { sweepParked, type ParkedSweepDeps } from "./parked-prs";
 import { branchSnapshot, decodeSnapshot, onBranch, encodeFinished, encodeSnapshot, finishedEntry, finishedWritten, holdsWork, parentEntry, savedDelegates, savedParent, snapshotEntry, withLeftBehind, type LeftBehind, type ParentEntry, type Snapshot } from "./saved-state";
@@ -33,7 +33,7 @@ import { createAttention, type ParentStart } from "./attention";
 import { createLabels } from "./agentsview";
 import { LIMITS } from "./limits";
 import { expandHome } from "./kata-toml";
-import { delegatedMark, delegatedMessage, leftPlan, listedName, nativePlanText, ownership, phasesOf, reminderText, render, todoSectionText, withRef, RULES, TODO_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, unboundClaimLine, itemRow, reminderRefs, citedLine, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, parentDeletedLine, changedBeforeRestartLine, EMPTY_DOCBANK, docbankRaceLine, ticketClosedLine, closedAs, itemNotCreatedLine, unresolvableRefLine, ticketBlockedByChildrenLine, ticketRetriesLine, severalActiveLine, NAME_THE_TASK, initDelegatedLine, leavesOutHeldLine, leavesOutOpenLine, BODY_NO_AUTO_PARENT, BODY_WITH_REF, BODY_SEVERAL_ITEMS, BODY_TICKET_ITEM, replayFailedLine, initTakeoverLine, BLANK_NAMES, WORKSPACE_TICKETS_ONLY, workspaceLeavesOpenLine, refConflictLine, noPlanYetLine, ambiguousLocalLine, IDENTITY_CHANGED, mergedHeldLine, mergedDelayedLine, mergedTicketOpenLine, mergedClosedLine, ticketDropCitedLine, assignedIssueLine, gaveUpLine, dropRefusedLine, doneHeldLine, type ClaimWhy, type ToolWording, type TodoNotice, INBOX_EMPTY, COMPLETED_WHILE_DOWN, linkedKeptNote, replacedByPlanMessage, mergedCloseMessage, retireFailedMessage, ticketItemDoneComment, adoptedParentClose, APPEND_NEEDS_ITEMS, blockedFirstLine, bodyNotForOpLine, commandDoneMessage, commandDropMessage, commandFailedLine, commandRmMessage, commandUnavailableLine, goLocalNotice, INIT_NEEDS_LIST, lineNotKeptLine, noPhaseLine, noTaskLine, PIN_REF_MAIN_ONLY, PIN_REF_NEEDS_REF, PIN_WORKSPACE_MAIN_ONLY, PIN_WORKSPACE_NEEDS_FOLDER, pinRefAlreadyLine, pinRefDoneLine, pinRefExplicitLine, pinRefFixedLine, pinRefKeptLine, pinWorkspaceAlreadyLine, pinWorkspaceDoneLine, pinWorkspaceStaysLine, requireProofLine, sentBackLine, TAKEOVER_NEEDS_SESSION, TAKEOVER_NEEDS_TASK, takeoverComment, ticketOutsidePlanLine, wontfixMessage } from "./wording";
+import { delegatedMark, delegatedMessage, leftPlan, listedName, nativePlanText, ownership, phasesOf, reminderText, render, todoSectionText, withRef, RULES, TODO_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, unboundClaimLine, itemRow, reminderRefs, citedLine, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, parentDeletedLine, changedBeforeRestartLine, EMPTY_DOCBANK, docbankRaceLine, ticketClosedLine, closedAs, itemNotCreatedLine, unresolvableRefLine, ticketBlockedByChildrenLine, confirmationRequiredLine, confirmationRequiredUserLine, ticketRetriesLine, severalActiveLine, NAME_THE_TASK, initDelegatedLine, leavesOutHeldLine, leavesOutOpenLine, BODY_NO_AUTO_PARENT, BODY_WITH_REF, BODY_SEVERAL_ITEMS, BODY_TICKET_ITEM, replayFailedLine, initTakeoverLine, BLANK_NAMES, WORKSPACE_TICKETS_ONLY, workspaceLeavesOpenLine, refConflictLine, noPlanYetLine, ambiguousLocalLine, IDENTITY_CHANGED, mergedHeldLine, mergedDelayedLine, mergedTicketOpenLine, mergedClosedLine, ticketDropCitedLine, assignedIssueLine, gaveUpLine, dropRefusedLine, doneHeldLine, type ClaimWhy, type ToolWording, type TodoNotice, INBOX_EMPTY, COMPLETED_WHILE_DOWN, linkedKeptNote, replacedByPlanMessage, mergedCloseMessage, retireFailedMessage, ticketItemDoneComment, adoptedParentClose, APPEND_NEEDS_ITEMS, blockedFirstLine, bodyNotForOpLine, commandDoneMessage, commandDropMessage, commandFailedLine, commandRmMessage, commandUnavailableLine, goLocalNotice, INIT_NEEDS_LIST, lineNotKeptLine, noPhaseLine, noTaskLine, PIN_REF_MAIN_ONLY, PIN_REF_NEEDS_REF, PIN_WORKSPACE_MAIN_ONLY, PIN_WORKSPACE_NEEDS_FOLDER, pinRefAlreadyLine, pinRefDoneLine, pinRefExplicitLine, pinRefFixedLine, pinRefKeptLine, pinWorkspaceAlreadyLine, pinWorkspaceDoneLine, pinWorkspaceStaysLine, requireProofLine, sentBackLine, TAKEOVER_NEEDS_SESSION, TAKEOVER_NEEDS_TASK, takeoverComment, ticketOutsidePlanLine, wontfixMessage } from "./wording";
 import { BLOCKED_IN_LOCAL_PLAN, HUB_UNREACHABLE, blockedInPlanReason, replayFailedReason, replayFlagComment, taskDoneComment, taskTail as taskTailText, waitingOnReviewReason } from "./wording";
 import { createPlanOps, givenBody, itemKey, needsParent, TICKET, type Candidate, type Created, type PlanOps, type PlanParams } from "./plan-ops";
 import { forkSourceOf, sessionIdOf as sid, type HostContext } from "./host-types";
@@ -1268,6 +1268,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	function withLinked(error: unknown, ids: Iterable<string>, issue: string): unknown {
 		const list = [...ids];
 		if (error instanceof ClosePending) return error;
+		if (error instanceof ConfirmationRequired) return list.length ? new ConfirmationRequired(error.ref, error.info, error.note + linkedKeptNote(list.map(attachmentEvidence), issue)) : error;
 		const code = error instanceof KataError ? error.code : undefined, base = messageOf(error);
 		const text = `${base}${code && !base.includes(code) ? ` (Kata error code: ${code})` : ""}${list.length ? linkedKeptNote(list.map(attachmentEvidence), issue) : ""}`;
 		return text === base ? error : error instanceof KataError ? new KataError(text, error.info) : new Error(text, { cause: error });
@@ -1404,6 +1405,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		const request: PendingClose = { key: noteKey(task, "close"), message: `${proofMessage({ message: change.message, evidence: shownEvidence(change) })} ${taskTail(task)}`, evidence: change.evidence!, ...(asked && isLeadCall(job) ? { label: true as const } : {}), cwd };
 		try { await closeWith(job, ticket, decision, request); }
 		catch (error) {
+			if (isKataCode(error, "confirmation_required") && error instanceof KataError) throw new ConfirmationRequired(ticket, error.info);
 			if (!isKataCode(error, "parent_has_open_children")) throw error;
 			const shown: KataShow = await kata.show(job, ticket, cwd);
 			const open = openChildren(shown, ticket);
@@ -1668,6 +1670,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	async function closeTask(job: Job, args: string[], task: Task, to: Status, change: Change, cwd: string) {
 		try { await settlement.close(job, args, cwd); mem.closes++; }
 		catch (error) {
+			if (isKataCode(error, "confirmation_required") && error instanceof KataError) throw new ConfirmationRequired(task.ref, error.info);
 			if (isKataCode(error, "parent_has_open_children")) {
 				if (to === "completed" && !task.ticket) await holdForChildren(job, args, task, cwd);
 				// Kata closes no item before its children, whatever the reason: a drop is refused too, and a close held for the item stays.
@@ -2151,7 +2154,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	const entryRefusal = (ctx: HostContext): "identity" | "unassigned" | undefined =>
 		state.boundAgent && state.boundAgent !== agentKey(ctx) ? "identity" : unassigned(ctx) ? "unassigned" : undefined;
 	// `quiet`: a /todo of the user, or a call whose result no one reads: it neither says the lead's owed lines nor uses them up.
-	function todoCall(params: PlanParams, ctx: HostContext, within: Job, { quiet = false, force = false }: { quiet?: boolean; force?: boolean } = {}): Promise<TodoOutcome> {
+	function todoCall(params: PlanParams, ctx: HostContext, within: Job, { quiet = false, force = false, user = false }: { quiet?: boolean; force?: boolean; user?: boolean } = {}): Promise<TodoOutcome> {
 		return serial(async (job): Promise<TodoOutcome> => {
 			const call = newCall();
 			const refusal = entryRefusal(ctx);
@@ -2179,7 +2182,10 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				const planText = render(state.plan, wording, delegation);
 				// A drop or rm that closed or deferred a task as wontfix before it failed says what else a close can cite.
 				const option = quiet || (params.op !== "drop" && params.op !== "rm") ? "" : call.wontfixClosed > 0 ? WONTFIX_OPTION : call.wontfixDeferred > 0 ? WONTFIX_DEFERRED_OPTION : "";
-				const notice = [deletionNotice(), messageOf(err), isHubOutage(err) ? HUB_UNREACHABLE : "", option].filter(Boolean).join("\n\n");
+				// A refused close is told to whoever asked: the model cites confirmed evidence in todo, the user's /todo done is a kata close of their own.
+				// The user line suggests a `kata close` that cites no attachment, so the note that a retry reuses linked ones is the model's alone.
+				const said = err instanceof ConfirmationRequired ? (user ? confirmationRequiredUserLine(err.ref) : (err.note ? confirmationRequiredLine(err.ref).replace(/\.+$/, "") : confirmationRequiredLine(err.ref)) + err.note) : messageOf(err);
+				const notice = [deletionNotice(), said, isHubOutage(err) ? HUB_UNREACHABLE : "", option].filter(Boolean).join("\n\n");
 				return { ...withNotice(notice, planText), ...(err instanceof ClosePending ? { pending: true as const } : { failed: "error" as const }), ...(outageOf(err) ? { outage: true as const } : {}) };
 			} finally {
 				persist(job);
@@ -2320,7 +2326,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		};
 		if (sub !== "" && !(TODO_COMMANDS as readonly string[]).includes(sub)) return { text: commandUnavailableLine(sub, TODO_COMMANDS), changed: false };
 		const params = supported[sub as keyof typeof supported];
-		const { text, notice, failed, pending } = await todoCall(params, ctx, NO_JOB, { quiet: true, force: true });
+		const { text, notice, failed, pending } = await todoCall(params, ctx, NO_JOB, { quiet: true, force: true, user: true });
 		return { text: failed || pending ? notice : text, changed: !failed && !pending && sub !== "" };
 	}
 

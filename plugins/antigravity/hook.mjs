@@ -779,10 +779,17 @@ var EVIDENCE = [
   { kind: "pr", field: "url", flag: "--pr", hint: "<url>", note: "a merged PR only" },
   { kind: "reviewed-paths", field: "paths", flag: "--reviewed", hint: "<path>" },
   { kind: "external", field: "account", hint: "<where the work was done>" },
+  { kind: "confirmed", field: "comment", hint: "c:<claim>", note: "for verify.required" },
   { kind: "no-change-audit", field: "rationale" },
   { kind: "duplicate-of", field: "issue_ref" },
   { kind: "superseded-by", field: "issue_ref" }
 ];
+var CLOSE_EVIDENCE = {
+  done: new Set(["commit", "pr", "test", "reviewed-paths", "external", "confirmed", "attachment", "file"]),
+  "audit-no-change": new Set(["no-change-audit", "reviewed-paths", "file"])
+};
+var OTHER_FLAG_EVIDENCE = { "--confirmed": "confirmed", "--refuted": "refuted", "--file": "file", "--docbank": "attachment", "--duplicate-of": "duplicate-of", "--superseded-by": "superseded-by" };
+var EVIDENCE_BY_FLAG = { ...Object.fromEntries(EVIDENCE.flatMap((spec) => spec.flag ? [[spec.flag, spec.kind]] : [])), ...OTHER_FLAG_EVIDENCE };
 var evidenceValue = (kind, value) => `${kind}:${value}`;
 var evidenceArgs = (values) => [...new Set(values)].flatMap((value) => ["--evidence", value]);
 var DOCBANK = "docbank:";
@@ -1169,6 +1176,9 @@ var ticketClosedLine = (ticket, content, successor) => successor?.open ? `Kata t
 var itemNotCreatedLine = (content, why) => `Todo item "${content}" ${why} Nothing was created.`;
 var unresolvableRefLine = (ref, why) => `names ${ref}, which Kata cannot resolve: ${why}.`;
 var ticketBlockedByChildrenLine = (ticket, open) => `Every todo item for ${ticket} is done, but ${open} open ${open > 1 ? "children block" : "child blocks"} closing it, so it stays open.`;
+var confirmationRequiredLine = (ref) => `Kata will not close ${ref} without confirmation: post a claim comment on it, have another teammate or author confirm it, then mark it done again with evidence confirmed:c:<claim>.`;
+var confirmationRequiredNeutralLine = (ref) => `Kata will not close ${ref} without confirmation: it needs a claim comment on it that another teammate or author has confirmed, cited as confirmed:c:<claim> evidence on the close.`;
+var confirmationRequiredUserLine = (ref) => `Kata will not close ${ref} without confirmation: have another teammate or author confirm a claim comment on it, then run ${closeStart(ref)} '<what changed>' --confirmed c:<claim>`;
 var ticketRetriesLine = (why, open) => `${why} It closes once ${open > 1 ? "they are" : "that child is"} closed; the plugin retries when ${open > 1 ? "they close" : "it closes"} during this session.`;
 var severalActiveLine = (contents) => `Several tasks are in progress (${contents.map((c) => `"${c}"`).join(", ")}); name the task.`;
 var NAME_THE_TASK = "Name the task (verbatim content or Kata ref).";
@@ -1208,7 +1218,7 @@ var mergedTicketOpenLine = (url, named, ticket) => `Kata: PR ${url} is merged; t
 var mergedClosedLine = (url, named) => `Kata: PR ${url} is merged; the plugin closed ${named} as done.`;
 var ticketDropCitedLine = (ticket, cited, by) => `A ticket item's drop or rm only comments on its ticket, so it cannot close ${ticket} as ${cited.reason}. Close the ticket yourself with \`kata close ${ticket} ${cited.flag} ${by} --message '<reason>'\`; nothing changed.`;
 var assignedIssueLine = (target, ref, command, quoted) => `"${target}" is your assigned issue ${ref}, not a task in your todo list: the tasks you plan are its sub-tasks. Finish it with Kata: ${command} close ${quoted} --done --message '<${PROOF_MIN}+ characters>' --evidence '<kind>:<value>'. If you cannot finish it, ${command} meta set ${quoted} work.attention needs-human (or stuck), and say why in a comment.`;
-var gaveUpLine = (ref, attempts, code, why) => `The plugin gave up closing ${ref} after ${attempts} failed attempts (Kata error code: ${code ?? "none, not a Kata error"}): ${why}. Review it and close it yourself.`;
+var gaveUpLine = (ref, attempts, code, why) => `The plugin gave up closing ${ref} after ${attempts} failed attempts (Kata error code: ${code ?? "none, not a Kata error"}): ${why.replace(/\.+$/, "")}. Review it and close it yourself.`;
 var dropRefusedLine = (content, ref, open, held) => `"${content}" cannot be dropped yet: Kata closes ${ref} only after its children${open.length ? `, and ${open.join(", ")} ${open.length === 1 ? "is" : "are"} still open` : ""}. Close ${open.length === 1 ? "it" : "them"} first.${held ? " Its held done stays; block the item to cancel it." : ""}`;
 var doneHeldLine = (content, ref, open) => `Done for "${content}" is held: ${open.join(", ")} ${open.length === 1 ? "is a child issue" : "are child issues"} of Workflow agents that shared it, and Kata closes ${ref} only after its children. It stays open; the plugin closes it with this evidence once ${open.length === 1 ? "that child closes" : "they close"}, unless you block the item first (Kata refuses a drop while its children are open).`;
 var heldRefusalLine = (t, wording) => `"${t.content}": ${heldMessage(t.ref, t.holder)}. Do not work around it. ${RULES.takeover(wording.takeOverFirst, "")}`;
@@ -1304,7 +1314,7 @@ ${proof}
 Evidence: ${evidence.join(", ")}`;
 var COMPLETED_WHILE_DOWN = "Completed while Kata was unreachable; add evidence and close it.";
 var replacedByPlanMessage = (moved) => moved ? `replaced by a new todo plan in ${moved.project} (${moved.parent})` : "replaced by a new todo plan";
-var linkedKeptNote = (attachments, issue) => `. The task stays open; ${attachments.join(", ")} ${attachments.length === 1 ? "is" : "are"} already linked to ${issue}, and the same docbank: evidence on a retry reuses ${attachments.length === 1 ? "it" : "them"}`;
+var linkedKeptNote = (attachments, issue) => `. The task stays open; ${attachments.join(", ")} ${attachments.length === 1 ? "is" : "are"} already linked to ${issue}, and the same docbank: evidence on a retry reuses ${attachments.length === 1 ? "it" : "them"}.`;
 var refGuardRefusal = (kind, found) => `Refused: this ${kind} call puts ${found.join(", ")} into the repository, where Kata refs do not resolve. Describe the behaviour instead and retry.`;
 var INBOX_EMPTY = "Kata inbox: empty now; the earlier requests need no action.";
 var waitingOnReviewReason = (pr, reason) => `Waiting on review of ${pr}${reason ? `: ${reason}` : ""}`;
@@ -6814,7 +6824,7 @@ function createHeldCloses(deps) {
 // core/settlement.ts
 var MAX_FAILURES = 3;
 var OWN_REASON_EVIDENCE = new Set(["duplicate-of", "superseded-by", "no-change-audit"]);
-var KNOWN_EVIDENCE = new Set(["attachment", ...EVIDENCE.map((spec) => spec.kind)]);
+var KNOWN_EVIDENCE = new Set(["attachment", "file", ...EVIDENCE.map((spec) => spec.kind)]);
 var provenWork = (children) => children.filter((c) => !NO_PROOF_REASONS.has(c.closed_reason ?? ""));
 var movedTo = (namespace, issue) => {
   const value = issue.metadata?.[sessionParentKeys(namespace).moved];
@@ -7054,6 +7064,7 @@ function createSettlement(deps) {
         const audits = new Map;
         const hidden = [];
         const unknown = new Set;
+        const files = new Set;
         let changed = false;
         for (const child of proven) {
           let project = child.qualified_id ? projectOf(child.qualified_id) : undefined;
@@ -7078,13 +7089,36 @@ function createSettlement(deps) {
             hidden.push(ref);
             continue;
           }
-          if (event?.event_id !== row.event_id || event.type !== "issue.closed" || event.issue_uid !== child.uid || Date.parse(event.payload?.closed_at) !== Date.parse(child.closed_at ?? "") || !Array.isArray(event.payload?.evidence) || !event.payload.evidence.length)
+          const matches = event?.event_id === row.event_id && event.type === "issue.closed" && event.issue_uid === child.uid && Date.parse(event.payload?.closed_at) === Date.parse(child.closed_at ?? "");
+          if (!matches || !Array.isArray(event.payload?.evidence) || !event.payload.evidence.length) {
+            if (matches && row.reason === "done" && (event.payload.evidence === undefined || event.payload.evidence === null || Array.isArray(event.payload.evidence) && !event.payload.evidence.length)) {
+              const ref = qualifiedRef(child, parent), actor = String(event.actor || row.actor || "unknown");
+              try {
+                await kata.run(job, ["comment", parent, "--idempotency-key", `${namespace}-child-no-evidence:${digest(initial.issue.uid, child.uid, String(row.event_id))}`, "--body", `${namespace.toUpperCase()}: this automatic parent stays open because ${ref} was closed done by ${actor} with no evidence, so there is none to carry over. Reopen ${ref} and close it again with evidence, or close this parent by hand.`], workspace);
+              } catch (error) {
+                debug(error);
+              }
+            }
             throw new Error("Kata current child evidence unavailable");
+          }
           for (const item of event.payload.evidence) {
             if (typeof item?.type === "string" && item.type.trim() && !KNOWN_EVIDENCE.has(item.type)) {
               const account = `${item.type} evidence on ${qualifiedRef(child, parent)}`;
               evidence.push({ type: "external", account });
               unknown.add(account);
+              continue;
+            }
+            if (item.type === "confirmed") {
+              evidence.push({ type: "external", account: `confirmed evidence ${typeof item.comment === "string" ? `${item.comment} ` : ""}on ${qualifiedRef(child, parent)}` });
+              continue;
+            }
+            if (item.type === "file") {
+              const { source, path, sha256 } = item.file ?? {};
+              if (typeof source !== "string" || !source.trim() || typeof path !== "string" || !path.trim())
+                throw new Error("Malformed Kata evidence");
+              const account = `file ${source}:${path}${typeof sha256 === "string" && sha256 ? ` (sha256 ${sha256})` : ""} on ${qualifiedRef(child, parent)}`;
+              evidence.push({ type: "external", account });
+              files.add(account);
               continue;
             }
             if (item.type !== "attachment" || typeof item.attachment_id !== "string") {
@@ -7126,6 +7160,8 @@ function createSettlement(deps) {
           basis = "Every child was an audit that found nothing to change; their reviewed paths are carried over.";
           if (hidden.length)
             basis += ` The close events of ${hidden.join(", ")} are hidden by a purge in the project, so their reviewed paths are not carried over.`;
+          if (files.size)
+            basis += ` Kata takes no external evidence with this reason, so the cited files are named here: ${[...files].join("; ")}.`;
           if (unknown.size)
             basis += ` The plugin does not know the evidence type of ${[...unknown].join(", ")}, so it is not carried over.`;
         } else {
@@ -7586,7 +7622,11 @@ function createPlanOps(d) {
   const keys = sessionParentKeys(namespace);
   const flagKey = (task) => `${namespace}-done:${digest(task.ticket, task.phase, task.content, String(task.at ?? 0))}`;
   const noteKey = (task, verb) => `${namespace}-item:${digest(d.currentId() ?? "", task.ticket, task.phase, task.content, String(task.at ?? 0))}:${verb}`;
-  const note = (job, task, verb, body, cwd) => kata.run(job, ["comment", task.ticket, "--idempotency-key", noteKey(task, verb), "--body", body], cwd);
+  const note = (job, task, verb, body, cwd) => kata.run(job, ["comment", task.ticket, "--idempotency-key", noteKey(task, verb), "--body", body], cwd).catch((error) => {
+    if (verb === "done" && isKataCode(error, "idempotency_mismatch"))
+      return "";
+    throw error;
+  });
   function unflag(task) {
     const flag = flagKey(task), mem = memory();
     mem.flagged.delete(`${flag}:true`);
@@ -8937,6 +8977,16 @@ var newShell = () => ({ claimed: new Set, learned: new Set, learnedProjects: new
 var newCall = () => ({ tickets: [], wontfixClosed: 0, wontfixDeferred: 0 });
 
 class ClosePending extends Error {
+}
+
+class ConfirmationRequired extends KataError {
+  ref;
+  note;
+  constructor(ref, info, note = "") {
+    super((note ? confirmationRequiredNeutralLine(ref).replace(/\.+$/, "") : confirmationRequiredNeutralLine(ref)) + note, info);
+    this.ref = ref;
+    this.note = note;
+  }
 }
 
 class ChildrenHeld extends ClosePending {
@@ -11372,6 +11422,8 @@ ${task.content}` : task.ref || task.content;
     const list = [...ids];
     if (error instanceof ClosePending)
       return error;
+    if (error instanceof ConfirmationRequired)
+      return list.length ? new ConfirmationRequired(error.ref, error.info, error.note + linkedKeptNote(list.map(attachmentEvidence), issue)) : error;
     const code = error instanceof KataError ? error.code : undefined, base = messageOf(error);
     const text = `${base}${code && !base.includes(code) ? ` (Kata error code: ${code})` : ""}${list.length ? linkedKeptNote(list.map(attachmentEvidence), issue) : ""}`;
     return text === base ? error : error instanceof KataError ? new KataError(text, error.info) : new Error(text, { cause: error });
@@ -11525,6 +11577,8 @@ ${task.content}` : task.ref || task.content;
     try {
       await closeWith(job, ticket, decision, request);
     } catch (error) {
+      if (isKataCode(error, "confirmation_required") && error instanceof KataError)
+        throw new ConfirmationRequired(ticket, error.info);
       if (!isKataCode(error, "parent_has_open_children"))
         throw error;
       const shown = await kata.show(job, ticket, cwd);
@@ -11849,6 +11903,8 @@ ${task.content}` : task.ref || task.content;
       await settlement.close(job, args, cwd);
       mem.closes++;
     } catch (error) {
+      if (isKataCode(error, "confirmation_required") && error instanceof KataError)
+        throw new ConfirmationRequired(task.ref, error.info);
       if (isKataCode(error, "parent_has_open_children")) {
         if (to === "completed" && !task.ticket)
           await holdForChildren(job, args, task, cwd);
@@ -12390,7 +12446,7 @@ ${planText}` : planText;
   }
   const unassigned = (ctx) => !main(ctx) && !delegates.assignment(ctx);
   const entryRefusal = (ctx) => state.boundAgent && state.boundAgent !== agentKey(ctx) ? "identity" : unassigned(ctx) ? "unassigned" : undefined;
-  function todoCall(params, ctx, within, { quiet = false, force = false } = {}) {
+  function todoCall(params, ctx, within, { quiet = false, force = false, user = false } = {}) {
     return serial(async (job) => {
       const call = newCall();
       const refusal = entryRefusal(ctx);
@@ -12414,7 +12470,8 @@ ${planText}` : planText;
           await load(job, state.plan.workspace).catch(debug);
         const planText = render(state.plan, wording, delegation);
         const option = quiet || params.op !== "drop" && params.op !== "rm" ? "" : call.wontfixClosed > 0 ? WONTFIX_OPTION : call.wontfixDeferred > 0 ? WONTFIX_DEFERRED_OPTION : "";
-        const notice = [deletionNotice(), messageOf(err), isHubOutage(err) ? HUB_UNREACHABLE : "", option].filter(Boolean).join(`
+        const said = err instanceof ConfirmationRequired ? user ? confirmationRequiredUserLine(err.ref) : (err.note ? confirmationRequiredLine(err.ref).replace(/\.+$/, "") : confirmationRequiredLine(err.ref)) + err.note : messageOf(err);
+        const notice = [deletionNotice(), said, isHubOutage(err) ? HUB_UNREACHABLE : "", option].filter(Boolean).join(`
 
 `);
         return { ...withNotice(notice, planText), ...err instanceof ClosePending ? { pending: true } : { failed: "error" }, ...outageOf(err) ? { outage: true } : {} };
@@ -12558,7 +12615,7 @@ ${planText}` : planText;
     if (sub !== "" && !TODO_COMMANDS.includes(sub))
       return { text: commandUnavailableLine(sub, TODO_COMMANDS), changed: false };
     const params = supported[sub];
-    const { text, notice, failed, pending } = await todoCall(params, ctx, NO_JOB, { quiet: true, force: true });
+    const { text, notice, failed, pending } = await todoCall(params, ctx, NO_JOB, { quiet: true, force: true, user: true });
     return { text: failed || pending ? notice : text, changed: !failed && !pending && sub !== "" };
   }
   async function observeToolResult(event, ctx) {

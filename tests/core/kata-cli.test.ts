@@ -82,3 +82,4 @@ test("only a close carries the transcript environment: the switch is passed only
   expect(closeEnv(host("false"), ["close", "ab12"], "omp", "child")).toMatchObject({ KATA_TRANSCRIPT_SESSION_ID: "child", KATA_CLOSE_TRANSCRIPT_ENABLED: "false" });
   expect(closeEnv(env, ["close", "ab12"], "omp", undefined)).toEqual({ KATA_CLOSE_TRANSCRIPT_ENABLED: "false" });
 });
+

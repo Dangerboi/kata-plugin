@@ -174,10 +174,19 @@ export const EVIDENCE: readonly EvidenceSpec[] = [
 	{ kind: "pr", field: "url", flag: "--pr", hint: "<url>", note: "a merged PR only" },
 	{ kind: "reviewed-paths", field: "paths", flag: "--reviewed", hint: "<path>" },
 	{ kind: "external", field: "account", hint: "<where the work was done>" },
+	{ kind: "confirmed", field: "comment", hint: "c:<claim>", note: "for verify.required" },
 	{ kind: "no-change-audit", field: "rationale" },
 	{ kind: "duplicate-of", field: "issue_ref" },
 	{ kind: "superseded-by", field: "issue_ref" },
 ];
+// The evidence types Kata v0.27.0 accepts with each reason the plugin holds a close for (close_validation.go `onlyAllow`), and the type a `kata close` evidence flag cites.
+export const CLOSE_EVIDENCE: Record<string, ReadonlySet<string>> = {
+	"done": new Set(["commit", "pr", "test", "reviewed-paths", "external", "confirmed", "attachment", "file"]),
+	"audit-no-change": new Set(["no-change-audit", "reviewed-paths", "file"]),
+};
+// The evidence flags of a `kata close` that are not among the model's `EVIDENCE` flags, with the type each cites.
+const OTHER_FLAG_EVIDENCE: Record<string, string> = { "--confirmed": "confirmed", "--refuted": "refuted", "--file": "file", "--docbank": "attachment", "--duplicate-of": "duplicate-of", "--superseded-by": "superseded-by" };
+export const EVIDENCE_BY_FLAG: Record<string, string> = { ...Object.fromEntries(EVIDENCE.flatMap(spec => spec.flag ? [[spec.flag, spec.kind]] : [])), ...OTHER_FLAG_EVIDENCE };
 export const evidenceValue = (kind: string, value: string) => `${kind}:${value}`;
 // Each value once: two selectors naming one file link to one attachment, which a close cites once.
 export const evidenceArgs = (values: Iterable<string>) => [...new Set(values)].flatMap(value => ["--evidence", value]);

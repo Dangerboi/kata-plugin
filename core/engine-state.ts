@@ -3,12 +3,12 @@
 //  - `Memory`: what the session itself remembers across its binds (a `/tree`, a branch switch); a different main session starts it afresh.
 //  - `ShellMemory`: the refs the lead's shell touched. A rebind keeps it, and so does a fork of the session in the same process.
 import { createLeadNotices, type LeadNotices } from "./lead-notices";
-import type { Job } from "./kata-cli";
+import { KataError, type Job } from "./kata-cli";
 import type { Binding, Plan, Task } from "./model";
 import { nativeMemory, type NativeMemory } from "./native-mirror";
 import { createSeen, type Seen } from "./seen";
 import type { Outage } from "./session-status";
-import type { TodoNotice } from "./wording";
+import { confirmationRequiredNeutralLine, type TodoNotice } from "./wording";
 
 // A shell `kata claim` the lead ran: `workspace` is the folder it resolved in (undefined when unknown), `proven` whether the plugin read it as able to set
 // the parent, `hadPlan` whether the plan had already had a task or ticket item when it ran, and `outcome` what its adoption found once it ran: the
@@ -139,6 +139,11 @@ export const newCall = (): Call => ({ tickets: [], wontfixClosed: 0, wontfixDefe
 
 // A close Kata deferred (its throttle) or the plugin holds: the call that made it is no failure, and the plugin closes the item later.
 export class ClosePending extends Error {}
+// Kata's confirmation_required refusal of a close. Its message is the neutral line a retry or a sweep shows; the surface that knows who asked (a todo call) words it for them from `ref`.
+export class ConfirmationRequired extends KataError {
+	// `note`: what a failed close kept, appended to the line whoever it is worded for, after its closing full stop (the note opens with its own).
+	constructor(readonly ref: string, info: KataError["info"], readonly note = "") { super((note ? confirmationRequiredNeutralLine(ref).replace(/\.+$/, "") : confirmationRequiredNeutralLine(ref)) + note, info); }
+}
 // A done held because the item's open children are agents' child issues: `closeParked` tells it apart from Kata's throttle.
 export class ChildrenHeld extends ClosePending {}
 

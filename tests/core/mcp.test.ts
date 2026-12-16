@@ -347,6 +347,13 @@ test("a delegate's done close is held as written: every flag stays, and a dry ru
 		.toEqual([{ ref: "8nch", args: ["close", "8nch", "--done", "-m", "Fixed it, tests pass.", "--comment", "c", "--test", "bun test", "--commit", "abc123", "--docbank", "node1"] }]);
 	expect(closes("kata close --message=m --reason done 8nch")).toEqual([{ ref: "8nch", args: ["close", "8nch", "--message=m", "--reason", "done"] }]);
 	expect(closes("kata close 8nch --audit-no-change -m m")[0]?.args).toEqual(["close", "8nch", "--audit-no-change", "-m", "m"]);
+	expect(closes("kata close 8nch --audit-no-change -m m --evidence 'no-change-audit:read it' --file docs:a.md --reviewed a.ts")).toHaveLength(1);
+	expect(closes("kata close 8nch --reason done --confirmed c:ok --file docs:a.md")).toHaveLength(1);
+	for (const command of ["kata close 8nch --audit-no-change -m m --confirmed c:ok", "kata close 8nch --audit-no-change -m m --test 'bun test'", "kata close 8nch --done -m m --refuted c:no", "kata close 8nch --done -m m --evidence=no-change-audit:x"]) expect(closes(command), command).toEqual([]);
+	// A cited file or Docbank node is held or refused by the reason's table, whichever way the flag is written.
+	expect(closes("kata close x --reason audit-no-change -m m --evidence no-change-audit:r --file d:a.md")).toHaveLength(1);
+	expect(closes("kata close x --reason audit-no-change -m m --evidence no-change-audit:r --file=d:a.md")).toHaveLength(1);
+	expect(closes("kata close x --reason audit-no-change -m m --evidence no-change-audit:r --docbank node1")).toEqual([]);
 	for (const command of ["kata close 8nch --done -m m --dry", "kata close 8nch --done --dry=true", "bun test && kata close 8nch --done -m m", "kata close 8nch --done -m m; echo ok", "kata close 8nch --done -m m | tee out", "kata close 8nch --wontfix -m m", "kata close 8nch --reason wontfix", "kata comment 8nch --body b"]) expect(closes(command), command).toEqual([]);
 	expect(closes("kata close 8nch --done --dry=false")).toHaveLength(1);
 	expect(closes("kata close 8nch --done -m m 2>&1")).toEqual([{ ref: "8nch", args: ["close", "8nch", "--done", "-m", "m"] }]);
@@ -357,6 +364,18 @@ test("Kata's MCP done close is the kata close that repeats it, and any other clo
 	const input = { ref: "demo#8nch", reason: "done", message: "Fixed it, tests pass.", evidence: [{ type: "test", command: "bun test" }, { type: "commit", sha: "abc123" }, { type: "reviewed-paths", paths: ["a.ts", "b.ts"] }] };
 	expect(doneClose("mcp__kata__kata_close", input)).toEqual({ ref: "demo#8nch", args: ["close", "demo#8nch", "--reason", "done", "--message", "Fixed it, tests pass.", "--evidence", "test:bun test", "--evidence", "commit:abc123", "--evidence", "reviewed-paths:a.ts", "--evidence", "reviewed-paths:b.ts"] });
 	for (const [tool, changed] of [["mcp__kata__kata_close", { dry_run: true }], ["mcp__kata__kata_close", { reason: "wontfix" }], ["mcp__kata__kata_close", { evidence: [{ type: "novel", x: "y" }] }], ["mcp__kata__kata_comment", {}]] as const) expect(doneClose(tool, { ...input, ...changed }), `${tool} ${JSON.stringify(changed)}`).toBeUndefined();
+});
+
+test("an MCP done close citing a file or a confirmed claim is the kata close that repeats it; a refuted claim, or a file or claim missing its parts, leaves it unheld", () => {
+	const input = { ref: "demo#8nch", reason: "done", message: "Fixed it, tests pass." };
+	const args = (evidence: string[]) => ["close", "demo#8nch", "--reason", "done", "--message", "Fixed it, tests pass.", ...evidence.flatMap(e => ["--evidence", e])];
+	expect(doneClose("mcp__kata__kata_close", { ...input, evidence: [{ type: "file", file: { source: "docs", path: "restore.md" } }] })).toEqual({ ref: "demo#8nch", args: args(["file:docs:restore.md"]) });
+	expect(doneClose("mcp__kata__kata_close", { ...input, evidence: [{ type: "confirmed", comment: "c:the runbook restores" }, { type: "test", command: "bun test" }] })).toEqual({ ref: "demo#8nch", args: args(["confirmed:c:the runbook restores", "test:bun test"]) });
+	const audit = { ...input, reason: "audit-no-change" }, rationale = { type: "no-change-audit", rationale: "read it, nothing to change" };
+	expect(doneClose("mcp__kata__kata_close", { ...audit, evidence: [rationale, { type: "file", file: { source: "docs", path: "a.md" } }] })?.args).toEqual(["close", "demo#8nch", "--reason", "audit-no-change", "--message", "Fixed it, tests pass.", "--evidence", "no-change-audit:read it, nothing to change", "--evidence", "file:docs:a.md"]);
+	for (const evidence of [[rationale, { type: "confirmed", comment: "c:ok" }], [rationale, { type: "test", command: "bun test" }]]) expect(doneClose("mcp__kata__kata_close", { ...audit, evidence }), JSON.stringify(evidence)).toBeUndefined();
+	expect(doneClose("mcp__kata__kata_close", { ...input, evidence: [rationale] }), "no-change-audit is no done evidence").toBeUndefined();
+	for (const evidence of [{ type: "refuted", comment: "c:wrong" }, { type: "file", file: { source: "docs" } }, { type: "file", file: { path: "a.md" } }, { type: "file" }, { type: "confirmed" }, { type: "confirmed", comment: "" }]) expect(doneClose("mcp__kata__kata_close", { ...input, evidence: [evidence] }), JSON.stringify(evidence)).toBeUndefined();
 });
 
 test("mcp.route attributes a delegate's call by its agent view, then its assignment, then the derived teammate, refuses an unbound child and gives the lead its configured teammate only when the call names none", () => {

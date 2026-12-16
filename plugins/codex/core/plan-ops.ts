@@ -7,7 +7,7 @@ import type { Call, Memory, SessionState } from "./engine-state";
 import { ClosePending } from "./engine-state";
 import { sessionIdOf, type HostContext } from "./host-types";
 import type { IssueGuard } from "./issue-guard";
-import { isUnusable, type Job, type Kata } from "./kata-cli";
+import { isKataCode, isUnusable, type Job, type Kata } from "./kata-cli";
 import { findKataToml, projectOfToml } from "./kata-toml";
 import { digest, itemTicket, META, NAMELESS_PLAN_TITLE, NO_PROOF_REASONS, sessionParentKeys, TITLE_MAX, type Binding, type Change, type KataIssue, type Task, type Who } from "./model";
 import { messageOf, type PathOps, type Platform } from "./platform";
@@ -108,7 +108,10 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 
 	const flagKey = (task: Task) => `${namespace}-done:${digest(task.ticket!, task.phase, task.content, String(task.at ?? 0))}`;
 	const noteKey = (task: Task, verb: string) => `${namespace}-item:${digest(d.currentId() ?? "", task.ticket!, task.phase, task.content, String(task.at ?? 0))}:${verb}`;
-	const note = (job: Job, task: Task, verb: string, body: string, cwd: string) => kata.run(job, ["comment", task.ticket!, "--idempotency-key", noteKey(task, verb), "--body", body], cwd);
+	// The done note has one key per item, and its body carries the evidence: a retry after a refused close with other evidence answers `idempotency_mismatch`.
+	// The item is already noted then, and the retry goes on to the close.
+	const note = (job: Job, task: Task, verb: string, body: string, cwd: string) => kata.run(job, ["comment", task.ticket!, "--idempotency-key", noteKey(task, verb), "--body", body], cwd)
+		.catch(error => { if (verb === "done" && isKataCode(error, "idempotency_mismatch")) return ""; throw error; });
 	// An item that starts or pauses again is done afresh the next time: its done and notice keys are cleared, so the second done takes the whole path
 	// (its comment keeps its key: the same item's second done comment would repeat the first).
 	function unflag(task: Task): void {
