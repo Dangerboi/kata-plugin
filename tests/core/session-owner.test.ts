@@ -374,6 +374,28 @@ test("a ticket item whose ticket another name owns tells a lead with a teammate 
   await ok(a, "start", { task });
 });
 
+test("the one hinted command, read through the shell hook as one result, leaves no ownership refusal, drops the claim's expiry and lets the item start", async () => {
+  const a = lead();
+  await a.plan(["Own step"]);
+  const { ref, task } = await pageAssigned(a, "Hooked claim");
+  // The page's claim carries an expiry; the session's own claim must lose it.
+  await kata(["claim", ref, "--as", "someone-else", "--ttl", "1h", "--force", "--json"]);
+  expect((await show(ref)).issue.assignment_expires_on).toBeTruthy();
+  await kata(["claim", ref, "--force", "--ttl", "1h", "--json"]);
+  await kata(["meta", "set", ref, "teammate", "lead-mate", "--json"]);
+  expect((await show(ref)).issue.assignment_expires_on).toBeTruthy();
+  await a.core.tools.result(a.ctx, { shell: { command: `kata claim ${ref} --force && kata meta set ${ref} teammate lead-mate` }, details: { exitCode: 0 } });
+  await a.core.tools.idle?.(5000);
+  expect((await show(ref)).issue.assignment_expires_on ?? null).toBeNull();
+  await ok(a, "start", { task });
+  // The claim alone leaves the ticket without this session's teammate, and its item refused.
+  const half = await pageAssigned(a, "Claim alone");
+  await kata(["claim", half.ref, "--force", "--json"]);
+  await a.core.tools.result(a.ctx, { shell: { command: `kata claim ${half.ref} --force` }, details: { exitCode: 0 } });
+  await a.core.tools.idle?.(5000);
+  expect((await call(a, "start", { task: half.task })).failed).toBeTruthy();
+});
+
 test("a ticket item whose ticket another name owns tells a lead without a teammate to claim it, and following that starts the item", async () => {
   const saved = process.env.KATA_TEAMMATE;
   delete process.env.KATA_TEAMMATE; delete env.KATA_TEAMMATE;
