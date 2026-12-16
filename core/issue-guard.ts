@@ -143,8 +143,13 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 		const assignedTeammate = teammateOf(issue);
 		// Another owner's name on an open ticket that has no teammate, or this session's, can be a page assignment the lead never claimed. Kata claims it from 0.27.0.
 		const pageAssigned = (i: KataIssue) => i.status === "open" && !!i.owner && i.owner !== currentActor && (!teammateOf(i) || teammateOf(i) === teammate) && lead && !who?.delegate && releaseTakesTeammate(kata.release()?.version);
-		const refuse = async (why: string, i: KataIssue, advise: boolean) => new OwnershipRefused(why, advise ? ownership.claimHint(ref, i.owner!) : "", advise ? await kata.pin(job, ref, cwd).catch(() => undefined) : undefined);
-		if (assignedTeammate !== teammate && (issue.owner || assignedTeammate)) throw await refuse(ownership.teammate(ref, assignedTeammate, teammate), issue, pageAssigned(issue));
+		const refuse = async (why: string, i: KataIssue, advise: boolean) => new OwnershipRefused(why, advise ? ownership.claimHint(ref, i.owner!) : "", advise ? await kata.qualify(job, i, cwd, ref).catch(() => undefined) : undefined);
+		if (assignedTeammate !== teammate && (issue.owner || assignedTeammate)) {
+			// The lead's own claim of an open ticket (Kata writes no teammate): the state alone says what is missing, whether or not the plugin saw the claim.
+			const unmarked = lead && !who?.delegate && !!teammate && !assignedTeammate && issue.status === "open" && issue.owner === currentActor;
+			if (unmarked) throw new OwnershipRefused(ownership.teammate(ref, assignedTeammate, teammate), ownership.teammateMissing(ref, teammate));
+			throw await refuse(ownership.teammate(ref, assignedTeammate, teammate), issue, pageAssigned(issue));
+		}
 		const claimedNow = !issue.owner && mayClaim === true;
 		if (claimedNow) {
 			await kata.run(job, ["claim", ref, "--if-unowned"], cwd);

@@ -138,8 +138,9 @@ export const newShell = (): ShellMemory => ({ claimed: new Set(), learned: new S
 
 // What one todo call tallies as it runs, for its result: the tickets it plans as items (an item citing one is no cite), and the plan tasks it closed or
 // deferred as wontfix (a drop or rm that did, says what else a close can cite).
-export type Call = { tickets: string[]; wontfixClosed: number; wontfixDeferred: number };
-export const newCall = (): Call => ({ tickets: [], wontfixClosed: 0, wontfixDeferred: 0 });
+// `quiet`: the call is the user's /todo or has no reader: what it refuses is not told to the model.
+export type Call = { tickets: string[]; wontfixClosed: number; wontfixDeferred: number; quiet?: boolean };
+export const newCall = (quiet = false): Call => ({ tickets: [], wontfixClosed: 0, wontfixDeferred: 0, quiet });
 
 // A close Kata deferred (its throttle) or the plugin holds: the call that made it is no failure, and the plugin closes the item later.
 export class ClosePending extends Error {}

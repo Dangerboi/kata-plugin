@@ -360,7 +360,7 @@ async function pageAssigned(a: Lead, title: string, teammate?: string) {
 }
 const needsClaim = testKataMeets("0.27.0");
 
-test("a ticket item whose ticket another name owns tells a lead with a teammate to claim it; the claim and the teammate the lead sets after it let the item start", async () => {
+test("a ticket item whose ticket another name owns tells a lead with a teammate to claim it, then to set its teammate; following both lets the item start", async () => {
   const a = lead();
   await a.plan(["Own step"]);
   const { ref, task } = await pageAssigned(a, "Assigned on its page");
@@ -369,6 +369,9 @@ test("a ticket item whose ticket another name owns tells a lead with a teammate 
   if (!needsClaim) return expect(refused.text).not.toContain("kata claim");
   expect(refused.text).toContain(`It is owned by someone-else. If it was assigned to you on its Kata page (a local Kata only), run \`kata claim ${ref}\` first.`);
   await kata(["claim", ref, "--force", "--json"]);
+  const unmarked = await call(a, "start", { task });
+  expect(unmarked.failed).toBeTruthy();
+  expect(unmarked.text).toContain(`kata meta set ${ref} teammate lead-mate`);
   await kata(["meta", "set", ref, "teammate", "lead-mate", "--json"]);
   await ok(a, "start", { task });
 });

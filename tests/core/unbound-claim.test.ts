@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { LIMITS } from "../../core/limits";
 import { delegatesFixture } from "./delegates-fixture";
 import { expectRejection } from "../support/kata-fixture";
 import { testKataMeets } from "../support/kata-version";
@@ -217,4 +218,74 @@ test("a claim of a ticket no refusal hinted is still adopted as the plan parent 
   await claim(ref);
   await claimResult(a, `kata claim ${ref}`);
   expect((await a.view()).text).toContain(ref);
+});
+
+test("a hinted claim is kept and not adopted when Kata is slower than the bound the hook waits", async () => {
+  if (!needsClaim) return;
+  const a = await attended();
+  const ref = await hinted(a, "Hinted under a tiny bound");
+  await claimAsLead(ref);
+  const limits = LIMITS as { boundMs: number }, previous = limits.boundMs;
+  limits.boundMs = 1;
+  try { await claimResult(a, `kata claim ${ref}`); } finally { limits.boundMs = previous; }
+  // The view queues behind the claim's job, so what it shows is what the job decided.
+  expect((await a.view()).text).not.toContain(`Kata parent ${ref}`);
+  expect(a.core.tools.unboundClaim(a.ctx)).toBeUndefined();
+  expect((await show(ref)).issue.metadata?.teammate).toBe(LEAD);
+  expect(await sessionParents("omp", a.id, true)).toEqual([]);
+});
+
+test("a piped hinted claim is kept too, and leaves the ref hinted for the claim that proves it", async () => {
+  if (!needsClaim) return;
+  const a = await attended();
+  const ref = await hinted(a, "Hinted and piped");
+  await claimAsLead(ref);
+  await claimResult(a, `kata claim ${ref} | tail -1`);
+  await a.view();
+  expect(a.core.tools.unboundClaim(a.ctx)).toBeUndefined();
+  expect((await show(ref)).issue.metadata?.teammate).toBe(LEAD);
+  // Still hinted: the proven claim is kept (attention starts, no parent), not adopted.
+  await kata(["meta", "unset", ref, "teammate", "--json"]);
+  await claimResult(a, `kata claim ${ref}`);
+  const after = await show(ref);
+  expect(after.issue.metadata?.teammate).toBe(LEAD);
+  expect(after.issue.metadata?.["work.attention"]).toBe("ok");
+  expect(await sessionParents("omp", a.id, true)).toEqual([]);
+});
+
+test("a lead with a teammate that owns a ticket Kata's claim left without one is told the meta command, whether or not the plugin saw the claim", async () => {
+  if (!needsClaim) return;
+  const a = await attended();
+  const ref = await pageAssigned("Claimed outside the hook");
+  await claimAsLead(ref);
+  await expectRejection(spawnNaming(a, ref), new RegExp(`kata meta set ${ref} teammate ${LEAD}`));
+  await kata(["meta", "set", ref, "teammate", LEAD, "--json"]);
+  expect(await spawnNaming(a, ref)).toMatchObject([{ ref, ticket: true }]);
+});
+
+test("a lead without a teammate is told no meta command for a ticket it owns", async () => {
+  if (!needsClaim) return;
+  await withoutTeammate(async () => {
+    const a = await attended();
+    const ref = await pageTicket("Owned by a lead without a teammate");
+    await claimAsLead(ref);
+    expect(await spawnNaming(a, ref)).toMatchObject([{ ref, ticket: true }]);
+  });
+});
+
+test("a refusal only the user sees (the native mirror's failure line) does not make a later claim a hinted one", async () => {
+  if (!needsClaim) return;
+  const a = await attended();
+  await a.plan(["Own step"]);
+  const ref = await pageTicket("Refused to the user only");
+  const item = `${ref}: Mirror step`;
+  expect((await a.core.todo.apply(a.ctx, "append", { items: [item] })).failed).toBeFalsy();
+  await kata(["claim", ref, "--as", "someone-else", "--json"], undefined, NO_MATE);
+  const phases = (status: "pending" | "in_progress") => [{ name: "Tasks", tasks: [{ content: item, status }] }];
+  await a.core.todo.mirror(a.ctx, phases("pending"));
+  await a.core.todo.mirror(a.ctx, phases("in_progress"));
+  await claimAsLead(ref);
+  await claimResult(a, `kata claim ${ref}`);
+  // A hinted claim writes the session's teammate; this one was never hinted.
+  expect((await show(ref)).issue.metadata?.teammate).toBeUndefined();
 });

@@ -262,11 +262,10 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		}
 	}
 
-	// A failure is shown to the lead, so a claim its refusal advises is recorded (see `IssueGuard.told`).
-	const statusFailure = (error: unknown): MirrorFailure => { told(error); return { error, outage: false, status: true }; };
+	// These failures are shown to the user alone (`report`), so a claim a refusal advises is not recorded as told (see `IssueGuard.told`).
+	const statusFailure = (error: unknown): MirrorFailure => ({ error, outage: false, status: true });
 
 	function failureOf(error: unknown, task?: MirrorFailure["task"], removed?: MirrorFailure["removed"]): MirrorFailure {
-		told(error instanceof AfterLanded ? error.cause : error);
 		if (error instanceof AfterLanded) {
 			const again = outageOf(error) || state.plan.local;
 			return { error: error.cause, outage: false, task, removed, ...error.step === "status" ? { status: true as const } : { landed: error.step }, ...(again ? { again: true as const } : {}) };
