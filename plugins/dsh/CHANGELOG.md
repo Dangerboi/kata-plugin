@@ -8,7 +8,7 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 
 #### Delegates
 
-- On Kata 0.27.0 and later, refusing to delegate or plan a ticket another name owns now names the owner and says that, if it was assigned to you on its Kata page (a local Kata only), `kata claim <ref>` (and, for a session with a teammate, `kata meta set <ref> teammate <teammate>`) lets you take it; a claim the plugin sees after that hint is kept as the lead's claim, not taken as the plan parent. Thanks to @salmonumbrella ([#438](https://github.com/Dangerboi/kata-plugin/issues/438)).
+- On Kata 0.27.0 and later, refusing to delegate or plan a ticket another name owns now names the owner and says that, if it was assigned to you on its Kata page (a local Kata only), `kata claim <ref>` lets you take it. The plugin keeps that claim as the lead's (it writes the session's teammate when the ticket has none, as its own claims do) instead of taking the ticket as the plan parent. Thanks to @salmonumbrella ([#438](https://github.com/Dangerboi/kata-plugin/issues/438)).
 
 ## [0.5.0] - 2026-12-15
 

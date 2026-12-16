@@ -469,8 +469,8 @@ export const ownership = {
 	teammate: (ref: string, assigned: string | undefined, own: string | undefined) => `Kata issue ${ref} belongs to teammate ${assigned || "(none)"}, not ${own || "(none)"}`,
 	lost: (ref: string, actor: string) => `Kata issue ${ref} is no longer owned by ${actor}`,
 	notOwned: (ref: string, actor: string, teammate: string | undefined) => `Kata issue ${ref} is not owned by actor ${actor} and teammate ${teammate || "(none)"}`,
-	// Kata's claim writes no teammate, so a session that has one also sets it, as the plugin's own claim does.
-	claimHint: (ref: string, owner: string, teammate?: { key: string; value: string }) => `It is owned by ${owner}. If it was assigned to you on its Kata page (a local Kata only), run \`kata claim ${ref}\`${teammate ? `, then \`kata meta set ${ref} ${teammate.key} ${teammate.value}\`,` : ""} first.`,
+	// Kata's claim writes no teammate: the plugin sets the session's, as its own claim does, when it sees the lead's claim.
+	claimHint: (ref: string, owner: string) => `It is owned by ${owner}. If it was assigned to you on its Kata page (a local Kata only), run \`kata claim ${ref}\` first.`,
 	noRevision: (ref: string) => `Kata issue ${ref} has no valid metadata revision`,
 	expiryChanged: (ref: string) => `Kata issue ${ref} changed while its claim expiry was being dropped`,
 	claimChanged: (ref: string) => `Kata issue ${ref} changed while its claim was held`,

@@ -165,7 +165,7 @@ interface NativeMirrorEngine {
 	leads(task: Task): boolean;
 	delegatedTask(task: Task): boolean;
 	// The reads and writes of an issue that Kata's ownership rules guard.
-	issues: Pick<IssueGuard, "owned" | "work" | "markReview" | "flagForReview">;
+	issues: Pick<IssueGuard, "owned" | "work" | "markReview" | "flagForReview" | "told">;
 	plan: PlanOps;
 	unassigned(ctx: HostContext): boolean;
 	entryRefusal(ctx: HostContext): "identity" | "unassigned" | undefined;
@@ -184,7 +184,7 @@ const tipOf = (branch: readonly any[]): string | undefined => branch[branch.leng
 export function createNativeMirror(e: NativeMirrorEngine) {
 	const { state, memory, currentId, currentCtx, namespace, wording, listName, advice, kata, debug, main, serial, bounded, now, persist, uiOf, wentDown, isLeadCall, delegates,
 		leads, delegatedTask, unassigned, entryRefusal, forkSource, owedNotices, nativePlanSection, namedParentDue, namedParentNotices, claimWhy, saveSoon, issues, plan } = e;
-	const { owned, work, markReview, flagForReview } = issues;
+	const { owned, work, markReview, flagForReview, told } = issues;
 	const { clearAttention, settleTicket, note, noteKey, flagKey, unflag, inPlan, apply, transition, load, enterPlan, replayLocal, reopenParent, markAutomaticParent, ensureParent, parentSources, localTask } = plan;
 	const parentKeys = sessionParentKeys(namespace);
 	const noticeLine = (n: TodoNotice) => todoNoticeLine(n, advice);
@@ -261,9 +261,11 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		}
 	}
 
-	const statusFailure = (error: unknown): MirrorFailure => ({ error, outage: false, status: true });
+	// A failure is shown to the lead, so a claim its refusal advises is recorded (see `IssueGuard.told`).
+	const statusFailure = (error: unknown): MirrorFailure => { told(error); return { error, outage: false, status: true }; };
 
 	function failureOf(error: unknown, task?: MirrorFailure["task"], removed?: MirrorFailure["removed"]): MirrorFailure {
+		told(error instanceof AfterLanded ? error.cause : error);
 		if (error instanceof AfterLanded) {
 			const again = outageOf(error) || state.plan.local;
 			return { error: error.cause, outage: false, task, removed, ...error.step === "status" ? { status: true as const } : { landed: error.step }, ...(again ? { again: true as const } : {}) };
@@ -879,6 +881,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 				try { await owned(kata.fresh(job), ticket, cwd, { mayClaim: "check", who: TICKET }); }
 				catch (error) {
 					if (outageOf(error)) { debug(error); continue; }
+					told(error);
 					lines.push(ticketNotWritableLine(item.content, error instanceof OwnershipRefused ? `${error.why}${error.advice ? `. ${error.advice.replace(/\.+$/, "")}` : ""}` : messageOf(error), error instanceof OwnershipRefused && !!error.advice));
 				}
 			}

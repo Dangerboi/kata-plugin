@@ -4,7 +4,7 @@ import { expectRejection } from "../support/kata-fixture";
 import { testKataMeets } from "../support/kata-version";
 
 // A shell claim the plugin does not read as binding: a delegate adopts the issue instead of opening a parent, and the lead is told it did not bind.
-const { kata, env, show, sessionParents, lead, LEAD, ticketRef, reportsOf } = delegatesFixture();
+const { kata, env, fault, show, sessionParents, lead, LEAD, ticketRef, reportsOf } = delegatesFixture();
 // A claim by the lead's actor, with the teammate mark the plugin's own writes give an issue it holds.
 const claim = async (ref: string) => { await kata(["claim", ref, "--json"]); await kata(["meta", "set", ref, "teammate", LEAD, "--json"]); };
 
@@ -85,37 +85,130 @@ test("a bare claim that binds, and a failed one, tell the lead nothing", async (
 });
 
 // A ticket assigned on Kata's page: another name owns it, so a spawn naming it is refused with the way to claim it.
-const pageAssigned = async (title: string) => { const ref = await ticketRef(title); await kata(["claim", ref, "--as", "someone-else", "--json"]); return ref; };
+// A ticket made on Kata's page carries no teammate, and Kata's own claim writes none: the fixture's KATA_TEAMMATE is taken off the ticket and the claims run without it.
+const NO_MATE = { KATA_TEAMMATE: "" };
+const pageTicket = async (title: string) => { const ref = await ticketRef(title); await kata(["meta", "unset", ref, "teammate", "--json"]); return ref; };
+const pageAssigned = async (title: string) => { const ref = await pageTicket(title); await kata(["claim", ref, "--as", "someone-else", "--json"], undefined, NO_MATE); return ref; };
+const claimAsLead = (ref: string) => kata(["claim", ref, "--force", "--json"], undefined, NO_MATE);
 const spawnNaming = (a: ReturnType<typeof lead>, ref: string) => a.delegates.check([`Work ${ref}`], undefined, undefined);
+// The lead is told to claim `ref`; Kata's claim of it (what the lead then runs) is applied here without the hook.
+const hinted = async (a: ReturnType<typeof lead>, title: string) => { const ref = await pageAssigned(title); await expectRejection(spawnNaming(a, ref), /kata claim/); return ref; };
+const withoutTeammate = async (run: () => Promise<void>) => {
+  const saved = process.env.KATA_TEAMMATE;
+  delete process.env.KATA_TEAMMATE; delete env.KATA_TEAMMATE;
+  try { await run(); } finally { process.env.KATA_TEAMMATE = saved; env.KATA_TEAMMATE = saved; }
+};
+const needsClaim = testKataMeets("0.27.0");
+// A lead with attention on: the session is started, as a host does.
+const attended = async () => { const a = lead(); await a.core.session.start(a.ctx); await a.view(); return a; };
 
-test("a lead with a teammate that claims a ticket it was told to claim, then sets its teammate, gets no plan parent and no not-the-parent notice, and the spawn is delegated", async () => {
-  const a = lead(); await a.view();
-  const ref = await pageAssigned("Handed over with a teammate");
-  if (testKataMeets("0.27.0")) await expectRejection(spawnNaming(a, ref), /kata claim/);
-  else return;
-  await kata(["claim", ref, "--force", "--json"]);
+test("a lead with a teammate that claims a hinted ticket in one call: the teammate is written, the expiry dropped, attention started, and no plan parent made", async () => {
+  if (!needsClaim) return;
+  const a = await attended();
+  const ref = await hinted(a, "Handed over with a teammate");
+  await claimAsLead(ref);
+  await kata(["claim", ref, "--ttl", "1h", "--json"], undefined, NO_MATE);
+  expect((await show(ref)).issue.metadata?.teammate).toBeUndefined();
+  expect((await show(ref)).issue.assignment_expires_on).toBeTruthy();
   await claimResult(a, `kata claim ${ref}`);
-  await kata(["meta", "set", ref, "teammate", LEAD, "--json"]);
+  const after = await show(ref);
+  expect(after.issue.metadata?.teammate).toBe(LEAD);
+  expect(after.issue.assignment_expires_on).toBeFalsy();
+  expect(after.issue.metadata?.["work.attention"]).toBe("ok");
   expect(a.core.tools.unboundClaim(a.ctx)).toBeUndefined();
   expect(await sessionParents("omp", a.id, true)).toEqual([]);
   expect((await a.view()).text).not.toContain(`Kata parent ${ref}`);
   expect(await spawnNaming(a, ref)).toMatchObject([{ ref, ticket: true }]);
 });
 
-test("a lead without a teammate that claims a ticket it was told to claim gets no plan parent, and the spawn is delegated", async () => {
-  if (!testKataMeets("0.27.0")) return;
-  const saved = process.env.KATA_TEAMMATE;
-  delete process.env.KATA_TEAMMATE; delete env.KATA_TEAMMATE;
-  try {
-    const a = lead(); await a.view();
-    const ref = await pageAssigned("Handed over with no teammate");
-    await expectRejection(spawnNaming(a, ref), /kata claim/);
-    await kata(["claim", ref, "--force", "--json"]);
+test("a lead without a teammate that claims a hinted ticket gets the same, minus the teammate write", async () => {
+  if (!needsClaim) return;
+  await withoutTeammate(async () => {
+    const a = await attended();
+    const ref = await hinted(a, "Handed over with no teammate");
+    await claimAsLead(ref);
     await claimResult(a, `kata claim ${ref}`);
-    expect(a.core.tools.unboundClaim(a.ctx)).toBeUndefined();
-    expect((await a.view()).text).not.toContain(`Kata parent ${ref}`);
+    const after = await show(ref);
+    expect(after.issue.metadata?.teammate).toBeUndefined();
+    expect(after.issue.assignment_expires_on).toBeFalsy();
+    expect(after.issue.metadata?.["work.attention"]).toBe("ok");
+    expect(await sessionParents("omp", a.id, true)).toEqual([]);
     expect(await spawnNaming(a, ref)).toMatchObject([{ ref, ticket: true }]);
-  } finally { process.env.KATA_TEAMMATE = saved; env.KATA_TEAMMATE = saved; }
+  });
+});
+
+test("a hinted ticket the claim did not give this session (another name still owns it) is written nothing and gets no attention", async () => {
+  if (!needsClaim) return;
+  const a = await attended();
+  const ref = await hinted(a, "Still owned by someone else");
+  await claimResult(a, `kata claim ${ref}`);
+  const after = await show(ref);
+  expect(after.issue.owner).toBe("someone-else");
+  expect(after.issue.metadata?.teammate).toBeUndefined();
+  expect(after.issue.metadata?.["work.attention"]).toBeUndefined();
+});
+
+test("a hinted planned ticket item is claimed as a planned ticket is: its teammate is written, no attention starts, and the plan keeps its parent", async () => {
+  if (!needsClaim) return;
+  const a = await attended();
+  const parent = await a.plan(["Own step"]);
+  const ref = await pageTicket("Planned and handed over");
+  expect((await a.core.todo.apply(a.ctx, "append", { items: [`${ref}: Handed step`] })).failed).toBeFalsy();
+  await kata(["claim", ref, "--as", "someone-else", "--json"], undefined, NO_MATE);
+  const refused = await a.core.todo.apply(a.ctx, "start", { task: "Handed step" });
+  expect(refused.failed).toBeTruthy();
+  expect(refused.text).toContain(`kata claim ${ref}`);
+  await claimAsLead(ref);
+  await claimResult(a, `kata claim ${ref}`);
+  const after = await show(ref);
+  expect(after.issue.metadata?.teammate).toBe(LEAD);
+  expect(after.issue.metadata?.["work.attention"]).toBeUndefined();
+  expect((await a.view()).text).toContain(parent);
+  expect((await a.core.todo.apply(a.ctx, "start", { task: "Handed step" })).failed).toBeFalsy();
+});
+
+test("a hinted claim that exited non-zero after Kata applied it is not adopted as the plan parent later", async () => {
+  if (!needsClaim) return;
+  const a = await attended();
+  const ref = await hinted(a, "Claimed then timed out");
+  await claimAsLead(ref);
+  await kata(["meta", "set", ref, "teammate", LEAD, "--json"]);
+  await claimResult(a, `kata claim ${ref}`, 7);
+  await a.scout("hinted-scout", "Two folders.");
+  expect(await reportsOf(ref)).toEqual([]);
+  expect((await sessionParents("omp", a.id, true)).length).toBe(1);
+});
+
+test("a hinted claim Kata refuses is an ordinary ref again: a later claim of it for a first plan is adopted", async () => {
+  if (!needsClaim) return;
+  const a = await attended();
+  const ref = await hinted(a, "Hinted then refused");
+  await claimResult(a, `kata claim ${ref} --if-unowned`, 5, "ERR claim already_claimed");
+  await claimAsLead(ref);
+  await kata(["meta", "set", ref, "teammate", LEAD, "--json"]);
+  await claimResult(a, `kata claim ${ref}`);
+  expect((await a.view()).text).toContain(ref);
+});
+
+test("a bare id that Kata resolves to another project's ticket is not a hinted claim, though the hinted ticket's short id is the same", async () => {
+  if (!needsClaim) return;
+  const other = `other${Date.now()}`;
+  await kata(["projects", "create", other, "--json"]);
+  const otherId = (await kata(["projects", "list", "--json"])).projects.find((p: { name: string }) => p.name === other).id;
+  const a = await attended();
+  const ref = await hinted(a, "Hinted in this project");
+  const short = ref.split("#")[1]!;
+  // The folder's `kata show <short>` answers with the other project's ticket of that short id.
+  fault.rewrite = (args, out) => {
+    if (args[0] !== "show" || !args.includes(short)) return out;
+    const shown = JSON.parse(out.stdout);
+    shown.issue.project_id = otherId;
+    return { ...out, stdout: JSON.stringify(shown) };
+  };
+  try {
+    await claimResult(a, `kata claim ${short} | tail -1`);
+    expect(a.core.tools.unboundClaim(a.ctx)).toContain(short);
+  } finally { delete fault.rewrite; }
 });
 
 test("a claim of a ticket no refusal hinted is still adopted as the plan parent when the plan has none", async () => {

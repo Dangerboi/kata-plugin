@@ -90,7 +90,8 @@ export type Memory = {
 	// Issues the lead's shell `kata claim` named that may not be the plan parent, until a todo result says so.
 	claimNotes: Map<string, ClaimNote>;
 	toldClaims: Set<string>;
-	// Tickets a refusal told the lead to `kata claim` (assigned on Kata's page): that claim is the ticket's own work, never a plan parent.
+	// Qualified refs of tickets a refusal shown to the lead told it to `kata claim` (assigned on Kata's page): that claim is the ticket's own work, kept as a plan item's or a first-plan's claim is,
+	// never adopted as the plan parent. Cleared when the claim is seen or Kata refuses it.
 	hintedClaims: Set<string>;
 	// The session has planned: its plan has held a task or ticket item (open, closed or since removed). Saved in the snapshot, so a resume or a fork keeps it.
 	planned: boolean;
