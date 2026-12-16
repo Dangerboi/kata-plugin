@@ -166,6 +166,22 @@ test("a Codex hook written before Kata 0.27.0 reads as outdated, not as attentio
 test("a project-scope Codex hook Kata no longer counts reads as outdated at project scope", async () => {
 	const hooks = await readAgentHooks(async args => args.includes("project") ? projectStatus(staleEntries, { contract: false, attention_start: false, attention_end: true }) : userStatus([], none), "codex");
 	expect(hooks.contract).toEqual({ kind: "outdated", scope: "project" });
+	expect(hooks.attention).toEqual({ kind: "outdated", scope: "project" });
+});
+
+test("a working hook in one scope wins over an outdated one in the other, on both rows", async () => {
+	const good = [entry("attention", "SessionEnd", ""), entry("contract", "SessionStart", "startup|resume|clear|compact|fork"), entry("attention", "SessionStart", "startup|resume|clear|fork")];
+	const all = { contract: true, attention_start: true, attention_end: true };
+	const read = (userSide: string, projectSide: string) => readAgentHooks(async args => args.includes("project") ? projectSide : userSide, "codex");
+	const staleUser = userStatus(staleEntries, { contract: false, attention_start: false, attention_end: true });
+	const goodProject = projectStatus(good, all);
+	expect(await read(staleUser, goodProject)).toMatchObject({ contract: { kind: "hook", scope: "project" }, attention: { kind: "hook", scope: "project" } });
+	expect(await read(userStatus(good, all), projectStatus(staleEntries, { contract: false, attention_start: false, attention_end: true }))).toMatchObject({ contract: { kind: "hook", scope: "user" }, attention: { kind: "hook", scope: "user" } });
+});
+
+test("an attention entry on SessionEnd alone is not an outdated start hook", async () => {
+	const hooks = await readAgentHooks(async () => userStatus([entry("attention", "SessionEnd", "")], { contract: false, attention_start: false, attention_end: false }), "codex");
+	expect(hooks.attention).toEqual({ kind: "none" });
 });
 
 test("a Codex hook with attention entries and no contract entry still reads as attention only", async () => {

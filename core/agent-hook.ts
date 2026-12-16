@@ -52,19 +52,36 @@ async function hooksOf(read: (args: string[]) => Promise<string>, harness: strin
 			attention: attends(user) ? { kind: "hook", scope: "user" } : project("attention") ? { kind: "hook", scope: "project" } : { kind: "none" }
 		};
 	}
-	const userContract = own.configured?.contract === true, userAttention = own.configured?.attention_start === true || own.configured?.attention_end === true;
-	// Kata prints an entry's kind as "contract" or "attention" only: the start direction is the attention entry on SessionStart.
-	const stale = (h: any, kind: string, on: string) => h?.configured?.[on] !== true && entriesOf(h).some((e: any) => on === "attention_start" ? e?.kind === "attention" && e?.event === "SessionStart" : e?.kind === kind);
-	const userStale = stale(own, "contract", "contract"), userAttentionStale = reads && stale(own, "attention", "attention_start");
-	if (userContract && (!reads || userAttention) && !userAttentionStale) return { contract: { kind: "hook", scope: "user" }, ...(reads ? { attention: { kind: "hook", scope: "user" } as AgentHook } : {}) };
+	const user = scopeOf(own);
+	if (user.contract === "hook" && (!reads || user.attention === "hook")) return { contract: { kind: "hook", scope: "user" }, ...(reads ? { attention: { kind: "hook", scope: "user" } as AgentHook } : {}) };
 	const project = await readStatus(read, harness, ["--scope", "project"]);
-	const projectOwn = "unknown" in project ? undefined : project.json.harnesses.find((h: any) => h?.harness === harness), row = projectOwn?.configured;
-	const contract: AgentHook = userContract ? { kind: "hook", scope: "user" } : "unknown" in project ? project.unknown : row?.contract === true ? { kind: "hook", scope: "project" }
-		: userStale ? { kind: "outdated", scope: "user" } : stale(projectOwn, "contract", "contract") ? { kind: "outdated", scope: "project" }
-		: userAttention ? { kind: "attention", scope: "user" } : attends(row) ? { kind: "attention", scope: "project" } : { kind: "none" };
+	const proj = "unknown" in project ? undefined : scopeOf(project.json.harnesses.find((h: any) => h?.harness === harness));
+	// One precedence for both rows: a working hook in either scope (user first) wins over an outdated one in the other, then outdated, then (contract row) attention only.
+	const pick = (states: [HookState | undefined, "user" | "project"][], want: HookState, kind: "hook" | "outdated" | "attention"): AgentHook | undefined => {
+		const at = states.find(([st]) => st === want);
+		return at ? { kind, scope: at[1] } : undefined;
+	};
+	const contractStates: [HookState | undefined, "user" | "project"][] = [[user.contract, "user"], [proj?.contract, "project"]];
+	const attentionStates: [HookState | undefined, "user" | "project"][] = [[user.attention, "user"], [proj?.attention, "project"]];
+	const contract: AgentHook = pick(contractStates, "hook", "hook") ?? ("unknown" in project ? project.unknown : undefined) ?? pick(contractStates, "outdated", "outdated")
+		?? (user.attention !== "none" ? { kind: "attention", scope: "user" } : proj && proj.attention !== "none" ? { kind: "attention", scope: "project" } : { kind: "none" });
 	if (!reads) return { contract };
-	const attention: AgentHook = userAttentionStale ? { kind: "outdated", scope: "user" } : userAttention ? { kind: "hook", scope: "user" } : "unknown" in project ? project.unknown : attends(row) ? { kind: "hook", scope: "project" } : { kind: "none" };
+	const attention: AgentHook = pick(attentionStates, "hook", "hook") ?? ("unknown" in project ? project.unknown : undefined) ?? pick(attentionStates, "outdated", "outdated") ?? { kind: "none" };
 	return { contract, attention };
+}
+
+type HookState = "hook" | "outdated" | "none";
+/** What one scope's status row says of Kata's hook. Kata prints an entry's kind as "contract" or "attention" only, so the start direction is the attention entry on SessionStart.
+ * An entry Kata no longer counts as configured is `outdated`; the SessionEnd direction is not checked. */
+function scopeOf(h: any): { contract: HookState; attention: HookState } {
+	const configured = h?.configured, entries = entriesOf(h);
+	const has = (test: (e: any) => boolean) => entries.some(test);
+	const attends = configured?.attention_start === true || configured?.attention_end === true;
+	const startStale = configured?.attention_start !== true && has(e => e?.kind === "attention" && e?.event === "SessionStart");
+	return {
+		contract: configured?.contract === true ? "hook" : has(e => e?.kind === "contract") ? "outdated" : "none",
+		attention: startStale ? "outdated" : attends ? "hook" : "none"
+	};
 }
 
 const entriesOf = (h: any): any[] => Array.isArray(h?.user?.entries) ? h.user.entries : Array.isArray(h?.config?.entries) ? h.config.entries : [];

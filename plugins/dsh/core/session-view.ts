@@ -68,7 +68,7 @@ export function createSessionView(e: SessionViewEngine) {
 	const agentHooks = (ctx: HostContext, harness: string) => readAgentHooks(args => kata.run(NO_JOB, args, ctx.cwd, { timeout: LIMITS.agentHookMs }), harness);
 	const agentHook = async (ctx: HostContext, harness: string) => (await agentHooks(ctx, harness)).contract;
 
-	// A loaded adapter the host knows of settles a read that is not Kata's own hook (`none`, `unknown`, `attention`).
+	// A loaded adapter the host knows of settles a read that is not Kata's own hook (`none`, `unknown`, `attention`, `outdated`).
 	const settle = (hook: AgentHook, adapterLoaded?: boolean): AgentHook => adapterLoaded && hook.kind !== "hook" ? { kind: "loaded" } : hook;
 	async function suppliedBy(ctx: HostContext, harness: string, adapterLoaded?: boolean): Promise<AgentHook> {
 		return settle(await agentHook(ctx, harness), adapterLoaded);
