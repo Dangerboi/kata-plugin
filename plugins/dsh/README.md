@@ -12,7 +12,7 @@ dsh plugin --profile <profile> add @dangerboi/kata-dsh
 
 To run a checkout instead: `git clone https://github.com/Dangerboi/kata-plugin`, `cd kata-plugin/plugins/dsh && bun run build`, then `dsh plugin --profile <profile> add <absolute path to kata-plugin/plugins/dsh>`.
 
-Requires dsh 0.2.3-alpha.3 or later within 0.2, and Kata 0.24.0 or later (Kata starts its daemon on first use). Tested with dsh 0.2.3-alpha.4 and Kata 0.26.0. No Kata hook step: the plugin supplies Kata's contract, inbox and session attention. Check it with `/kata status`.
+Requires dsh 0.2.3-alpha.3 or later within 0.2, and Kata 0.24.0 or later (Kata starts its daemon on first use). Tested with dsh 0.2.3-alpha.4 and Kata 0.27.0. No Kata hook step: the plugin supplies Kata's contract, inbox and session attention. Check it with `/kata status`.
 
 - `todo_write` plans into Kata. A list that disagrees with the Kata plan is refused, nothing changes, and the refusal names the Kata command to run instead. dsh items carry no evidence, so close an item's issue in the shell with `kata close <ref> --done --message '<what changed and how it was verified>' --test '<command>'` (or `--commit`, `--reviewed`, or `--pr` for a merged PR only), then send it `completed`.
 - An item named `<project>#<short_id>: <action>` works and logs on that existing ticket.

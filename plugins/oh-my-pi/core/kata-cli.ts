@@ -37,7 +37,7 @@ const MINIMUM = [0, 24, 0];
 export const MINIMUM_VERSION = MINIMUM.join(".");
 // The one fix each refusal of an unusable release names; `/kata status` and the startup notice repeat it.
 export const FIX_UPGRADE = "Upgrade Kata and retry.";
-export const FIX_INSTALL = "Install a versioned release (Homebrew, release archive or kata update), or build from a tagged clone with make install.";
+export const FIX_INSTALL = "Install a versioned release (Homebrew, release archive or kata update), or check out a release tag in a clone and run make install.";
 
 // `make install` reports git describe (`v0.24.0-4-gabc1234`, `-dirty`): a build after a tag has that tag's release.
 // A prerelease precedes its release, so 0.24.0-rc.1 is too old and 0.25.0-rc.1 is not.
