@@ -1026,7 +1026,7 @@ ${proof}
 Evidence: ${evidence.join(", ")}`;
 var COMPLETED_WHILE_DOWN = "Completed while Kata was unreachable; add evidence and close it.";
 var replacedByPlanMessage = (moved) => moved ? `replaced by a new todo plan in ${moved.project} (${moved.parent})` : "replaced by a new todo plan";
-var linkedKeptNote = (attachments, issue) => `. The task stays open; ${attachments.join(", ")} ${attachments.length === 1 ? "is" : "are"} already linked to ${issue}, and the same docbank: evidence on a retry reuses ${attachments.length === 1 ? "it" : "them"}`;
+var linkedKeptNote = (attachments, issue) => `. The task stays open; ${attachments.join(", ")} ${attachments.length === 1 ? "is" : "are"} already linked to ${issue}, and the same docbank: evidence on a retry reuses ${attachments.length === 1 ? "it" : "them"}.`;
 var refGuardRefusal = (kind, found) => `Refused: this ${kind} call puts ${found.join(", ")} into the repository, where Kata refs do not resolve. Describe the behaviour instead and retry.`;
 var INBOX_EMPTY = "Kata inbox: empty now; the earlier requests need no action.";
 var waitingOnReviewReason = (pr, reason) => `Waiting on review of ${pr}${reason ? `: ${reason}` : ""}`;

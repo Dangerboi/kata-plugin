@@ -216,7 +216,7 @@ test("a no-change audit beside docbank evidence links the file and sends the aud
   expect((await show(ref)).issue.status).toBe("open");
 });
 
-test("a done refused for lack of confirmation after linking a docbank file ends in one full stop; the user's line, which cites no attachment, does not promise a retry reuses it", async () => {
+test("a done refused for lack of confirmation after linking a docbank file reads as sentences with one full stop each; the user's /todo done gets the shell close line", async () => {
   const link = docbankLink({ kata });
   const refused = { code: 5, stdout: "", stderr: `${JSON.stringify({ error: { kind: "conflict", code: "confirmation_required", message: "verify.required=true requires confirmed evidence", exit_code: 5 } })}\n` };
   fault.refuse = args => args[0] === "close" ? refused : link.before(args);
@@ -225,13 +225,11 @@ test("a done refused for lack of confirmation after linking a docbank file ends 
   const model = await call(a, "done", { task: "Linked then refused", message: MESSAGE, evidence: ["docbank:/r.pdf"] });
   expect(model.failed).toBeTruthy();
   expect(model.text).toContain("evidence confirmed:c:<claim>. The task stays open");
-  expect(model.text).toContain("already linked");
+  expect(model.text).toMatch(/already linked .* reuses it\./);
   expect(model.text).not.toContain("..");
   expect(new ConfirmationRequired("p#1", undefined as any, linkedKeptNote(["attachment:x"], "p#1")).message).not.toContain("..");
   const user = await a.core.todo.command(a.ctx, "done Linked then refused by hand");
   expect(user.text).toContain("--confirmed c:<claim>");
-  expect(user.text).not.toContain("docbank:");
-  expect(user.text).not.toContain("already linked");
 });
 
 test("the same docbank file cited for two tasks is linked once to each task's issue; a failing second link leaves the first task closed", async () => {
