@@ -424,3 +424,8 @@ test("the Hermes release and the tested Kata are the same in the pin, the manife
   expect(readFileSync(path.join(root, "plugins/hermes/plugin.yaml"), "utf8").match(/^requires_hermes: ">=([^"]+)"$/m)?.[1]).toBe(row.minimumHost);
   expect(readFileSync(path.join(root, ".github/workflows/hermes.yml"), "utf8").match(/^\s+kata-version: "([^"]+)"$/m)?.[1]).toBe(row.testedKata);
 });
+
+test("the dsh README names the tested dsh and Kata of the compatibility table", () => {
+  const row = compatibilityRow("dsh");
+  expect(readFileSync(path.join(root, "plugins/dsh/README.md"), "utf8")).toContain(`Tested with dsh ${row.testedHost} and Kata ${row.testedKata}.`);
+});
