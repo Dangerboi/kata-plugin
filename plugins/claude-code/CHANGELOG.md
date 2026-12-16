@@ -4,6 +4,31 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ## [Unreleased]
 
+## [3.11.0] - 2026-12-16
+
+### Changed
+
+#### Requirements
+
+- The fix named for a refused Kata build says to check out a release tag before `make install`: Kata 0.27.0 treats a build past a tag as a development build. Thanks to @salmonumbrella ([#440](https://github.com/Dangerboi/kata-plugin/issues/440)).
+
+### Fixed
+
+#### Plans
+
+- A ticket item or task on an issue that sets `verify.required` can be closed through `todo`: Kata's refusal now says to post a claim, have another teammate or author confirm it and cite `confirmed:c:<claim>`, and the retry that cites it reaches the close instead of stopping at its done comment with `idempotency_mismatch`. The automatic parent cites a child's confirmed claim as an `external` account, since Kata takes a confirmed citation only on the claim's own issue. Thanks to @salmonumbrella ([#435](https://github.com/Dangerboi/kata-plugin/issues/435)).
+- An automatic parent held open because a child was closed done without evidence (as Kata 0.27.0's web page and Board allow) now gets one comment naming that child and who closed it, so the `needs-review` label explains itself. Thanks to @salmonumbrella ([#441](https://github.com/Dangerboi/kata-plugin/issues/441)).
+- An automatic parent cites a child's Kata 0.27.0 `file` evidence as an external account naming the file and the hash the child recorded (an audit parent names it in its close message), where it called it evidence of an unknown type.
+
+#### Workflow
+
+- A Workflow agent's Kata MCP close that cites Kata 0.27.0's `file` evidence, or `confirmed` on a done close, is held while sibling children are open, and runs with that citation once they close; it went to Kata as written and was refused. A close citing evidence Kata refuses for its reason is left unheld on both the MCP and the shell path. Thanks to @salmonumbrella ([#437](https://github.com/Dangerboi/kata-plugin/issues/437)).
+
+#### Delegates
+
+- The line for a delegate that works in another project's folder says to create the issue without `--parent` also when Kata 0.27.0 refuses the link with `link_server_mismatch` or `relay_link_unsupported`, where it named only `federated_read_only`. Thanks to @salmonumbrella ([#436](https://github.com/Dangerboi/kata-plugin/issues/436)).
+- On Kata 0.27.0 and later, refusing to delegate or plan a ticket another name owns now names the owner and says that, if it was assigned to you on its Kata page (a local Kata only), `kata claim <ref>` (for a session with a teammate, `kata claim <ref> && kata meta set <ref> teammate <teammate>`) lets you take it. Thanks to @salmonumbrella ([#438](https://github.com/Dangerboi/kata-plugin/issues/438)).
+
 ## [3.10.0] - 2026-12-15
 
 ### Fixed
@@ -940,7 +965,8 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 - `bun run validate:claude` and `bun run test:claude` run `claude plugin validate` and `claude plugin test`, and `bun run smoke:claude` runs a real headless `claude -p` on haiku against a throwaway Kata store. The smoke run needs a Claude Code login and is paid; none of them runs in CI.
 
-[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.10.0...HEAD
+[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.11.0...HEAD
+[3.11.0]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.10.0...claude-code-v3.11.0
 [3.10.0]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.9.0...claude-code-v3.10.0
 [3.9.0]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.8.0...claude-code-v3.9.0
 [3.8.0]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.7.0...claude-code-v3.8.0

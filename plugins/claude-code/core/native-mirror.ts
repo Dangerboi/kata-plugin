@@ -880,7 +880,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 				try { await owned(kata.fresh(job), ticket, cwd, { mayClaim: "check", who: TICKET }); }
 				catch (error) {
 					if (outageOf(error)) { debug(error); continue; }
-					lines.push(ticketNotWritableLine(item.content, error instanceof OwnershipRefused ? error.why : messageOf(error)));
+					lines.push(ticketNotWritableLine(item.content, error instanceof OwnershipRefused ? `${error.why}${error.advice ? `. ${error.advice.replace(/\.+$/, "")}` : ""}` : messageOf(error), error instanceof OwnershipRefused && !!error.advice));
 				}
 			}
 			if (closes.length) lines.push(...closes, advice.doneAgain);
