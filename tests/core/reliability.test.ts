@@ -879,3 +879,46 @@ test("/todo ref makes an issue the plan parent on a host that does not mirror it
   expect(said).toEqual({ text: `${p} is now this plan's parent.`, changed: false });
   expect(planParent((await a.call({ op: "view" })))).toBe(p);
 });
+
+test("a plain task close Kata refuses for lack of confirmation names both ways to cite a confirmed claim", async () => {
+  const refused = { code: 5, stdout: "", stderr: `${JSON.stringify({ error: { kind: "conflict", code: "confirmation_required", message: "verify.required=true requires confirmed evidence", hint: "Post a claim comment first.", exit_code: 5 } })}\n` };
+  const a = app({ before: (args: string[]) => args[0] === "close" ? refused : undefined });
+  await init(a, ["Needs confirming"]);
+  const result = await a.call({ ...done, task: "Needs confirming" });
+  expect(result.failed).toBeDefined();
+  expect(result.text).toContain("confirmed:c:<claim>");
+  expect(result.text).toContain("--confirmed c:<claim>");
+});
+
+test("a closed child's confirmed evidence is cited on the automatic parent as an external account, never as a confirmed handle", async () => {
+  const a = app({ before: async (args: string[]) => {
+    if (args[0] !== "events") return;
+    const out = await run(args); const data = JSON.parse(out.stdout);
+    for (const event of data.events) if (event.type === "issue.closed") event.payload.evidence = [{ type: "confirmed", comment: "01CLAIMCOMMENTUID" }];
+    return { ...out, stdout: JSON.stringify(data) };
+  } });
+  const p = await init(a, ["Confirmed elsewhere"]);
+  await a.call({ ...done, task: "Confirmed elsewhere" });
+  await a.call({ op: "list" });
+  const close = a.calls.filter(args => args[0] === "close" && args[1] === p).at(-1)!;
+  const values = close.flatMap((arg, i) => close[i - 1] === "--evidence" ? [arg] : []);
+  expect(values.some(v => /^external:confirmed evidence 01CLAIMCOMMENTUID on /.test(v))).toBe(true);
+  expect(values.some(v => v.startsWith("confirmed:"))).toBe(false);
+});
+
+test("the comment on a parent held by an evidence-free child is posted once across later audit passes, and names who closed it", async () => {
+  const a = app({ before: async (args: string[]) => {
+    if (args[0] !== "events") return;
+    const out = await run(args); const data = JSON.parse(out.stdout);
+    delete data.events[0].payload.evidence;
+    return { ...out, stdout: JSON.stringify(data) };
+  } });
+  const p = await init(a, ["Closed elsewhere"]);
+  await a.call({ ...done, task: "Closed elsewhere" });
+  await a.call({ op: "list" });
+  await text(["meta", "set", p, "touched", "yes"]);
+  await a.call({ op: "list" });
+  const notes = (await show(p)).comments.filter((c: any) => /with no evidence/.test(c.body));
+  expect(notes.length).toBe(1);
+  expect(notes[0].body).toContain("actor-a");
+});

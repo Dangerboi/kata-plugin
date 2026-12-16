@@ -1169,7 +1169,7 @@ var ticketClosedLine = (ticket, content, successor) => successor?.open ? `Kata t
 var itemNotCreatedLine = (content, why) => `Todo item "${content}" ${why} Nothing was created.`;
 var unresolvableRefLine = (ref, why) => `names ${ref}, which Kata cannot resolve: ${why}.`;
 var ticketBlockedByChildrenLine = (ticket, open) => `Every todo item for ${ticket} is done, but ${open} open ${open > 1 ? "children block" : "child blocks"} closing it, so it stays open.`;
-var confirmationRequiredLine = (ref) => `Kata will not close ${ref} without confirmation: post a claim comment on it, have another teammate or author confirm it, then done again with evidence confirmed:c:<claim>.`;
+var confirmationRequiredLine = (ref) => `Kata will not close ${ref} without confirmation: post a claim comment on it, have another teammate or author confirm it, then close it citing confirmed:c:<claim> (todo done evidence, or kata close ${ref} --done --confirmed c:<claim>).`;
 var ticketRetriesLine = (why, open) => `${why} It closes once ${open > 1 ? "they are" : "that child is"} closed; the plugin retries when ${open > 1 ? "they close" : "it closes"} during this session.`;
 var severalActiveLine = (contents) => `Several tasks are in progress (${contents.map((c) => `"${c}"`).join(", ")}); name the task.`;
 var NAME_THE_TASK = "Name the task (verbatim content or Kata ref).";
@@ -1406,6 +1406,7 @@ class KataAbandoned extends KataError {
     super("kata call not started: the host's cleanup deadline has passed", { exit: -1, code: "abandoned", notRun: true });
   }
 }
+var withHint = (error) => error instanceof KataError && error.info.hint && !error.message.includes(error.info.hint) ? new KataError(`${error.message} (${error.info.hint})`, error.info) : error;
 var isUnusable = (error) => error instanceof KataError && error.unusable;
 var isKataCode = (error, code) => error instanceof KataError && error.code === code;
 var kataErrorOf = (error) => error instanceof KataError ? error : error instanceof Error && error.cause !== undefined ? kataErrorOf(error.cause) : undefined;
@@ -1511,7 +1512,7 @@ function createKata(env) {
       if (envelope?.code === "project_not_initialized")
         registered = undefined;
       const hint = typeof envelope?.hint === "string" && envelope.hint.trim() ? envelope.hint.trim() : undefined;
-      throw new KataError(`kata ${args[0]} ${result.killed ? `timed out after ${timeout}ms` : notRun ? "could not run" : "failed"}${detail ? `: ${detail}` : ""}${hint ? ` (${hint})` : ""}`, { exit: result.code, code: envelope?.code, hint, data: envelope?.data && typeof envelope.data === "object" ? envelope.data : undefined, killed: result.killed, notRun, detail: detail || undefined });
+      throw new KataError(`kata ${args[0]} ${result.killed ? `timed out after ${timeout}ms` : notRun ? "could not run" : "failed"}${detail ? `: ${detail}` : ""}`, { exit: result.code, code: envelope?.code, hint, data: envelope?.data && typeof envelope.data === "object" ? envelope.data : undefined, killed: result.killed, notRun, detail: detail || undefined });
     }
     return result.stdout;
   }
@@ -7064,7 +7065,7 @@ function createSettlement(deps) {
             if (matches && row.reason === "done" && (event.payload.evidence === undefined || event.payload.evidence === null || Array.isArray(event.payload.evidence) && !event.payload.evidence.length)) {
               const ref = qualifiedRef(child, parent), actor = String(event.actor || row.actor || "unknown");
               try {
-                await kata.run(job, ["comment", parent, "--idempotency-key", `${namespace}-child-no-evidence:${digest(parent, child.uid, String(row.event_id))}`, "--body", `${namespace.toUpperCase()}: this automatic parent stays open because ${ref} was closed done by ${actor} with no evidence, so there is none to carry over. Reopen ${ref} and close it again with evidence, or close this parent by hand.`], workspace);
+                await kata.run(job, ["comment", parent, "--idempotency-key", `${namespace}-child-no-evidence:${digest(initial.issue.uid, child.uid, String(row.event_id))}`, "--body", `${namespace.toUpperCase()}: this automatic parent stays open because ${ref} was closed done by ${actor} with no evidence, so there is none to carry over. Reopen ${ref} and close it again with evidence, or close this parent by hand.`], workspace);
               } catch (error) {
                 debug(error);
               }
@@ -7079,7 +7080,7 @@ function createSettlement(deps) {
               continue;
             }
             if (item.type === "confirmed") {
-              evidence.push({ type: "external", account: `confirmed evidence ${typeof item.comment === "string" ? item.comment : ""} on ${qualifiedRef(child, parent)}`.replace(/\s+/g, " ") });
+              evidence.push({ type: "external", account: `confirmed evidence ${typeof item.comment === "string" ? `${item.comment} ` : ""}on ${qualifiedRef(child, parent)}` });
               continue;
             }
             if (item.type !== "attachment" || typeof item.attachment_id !== "string") {
@@ -11522,7 +11523,7 @@ ${task.content}` : task.ref || task.content;
       if (isKataCode(error, "confirmation_required") && error instanceof KataError)
         throw new KataError(confirmationRequiredLine(ticket), error.info);
       if (!isKataCode(error, "parent_has_open_children"))
-        throw error;
+        throw withHint(error);
       const shown = await kata.show(job, ticket, cwd);
       const open = openChildren(shown, ticket);
       const ours = open.every((ref) => state.plan.tasks.some((t) => (t.ticket ?? t.ref) === ref) || (options.workflow?.isChild(ref) ?? false));
@@ -11854,7 +11855,7 @@ ${task.content}` : task.ref || task.content;
           throw await dropRefused(job, task, cwd, error);
       }
       if (!isKataCode(error, "sibling_throttle"))
-        throw error;
+        throw withHint(error);
       const text = settlement.pendTaskClose(task, to, change, cwd, task.ticket ? undefined : state.plan.parent);
       if (to === "completed")
         mem.deferredDone.set(task.ref, mem.stopOps);

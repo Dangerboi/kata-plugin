@@ -295,7 +295,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 						// A done close with no evidence (Kata's web page and TUI take none) holds the parent: say which child and who closed it, once per close event.
 						if (matches && row.reason === "done" && (event.payload.evidence === undefined || event.payload.evidence === null || (Array.isArray(event.payload.evidence) && !event.payload.evidence.length))) {
 							const ref = qualifiedRef(child, parent), actor = String(event.actor || row.actor || "unknown");
-							try { await kata.run(job, ["comment", parent, "--idempotency-key", `${namespace}-child-no-evidence:${digest(parent, child.uid, String(row.event_id))}`, "--body", `${namespace.toUpperCase()}: this automatic parent stays open because ${ref} was closed done by ${actor} with no evidence, so there is none to carry over. Reopen ${ref} and close it again with evidence, or close this parent by hand.`], workspace); }
+							try { await kata.run(job, ["comment", parent, "--idempotency-key", `${namespace}-child-no-evidence:${digest(initial.issue.uid, child.uid, String(row.event_id))}`, "--body", `${namespace.toUpperCase()}: this automatic parent stays open because ${ref} was closed done by ${actor} with no evidence, so there is none to carry over. Reopen ${ref} and close it again with evidence, or close this parent by hand.`], workspace); }
 							catch (error) { debug(error); }
 						}
 						throw new Error("Kata current child evidence unavailable");
@@ -309,9 +309,9 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 							unknown.add(account);
 							continue;
 						}
-						// A confirmed handle names a claim comment on the child; Kata refuses it on any other issue, so the parent cites it by name.
+						// A confirmed item names a claim comment on the child (Kata records the comment's id); Kata refuses it on any other issue, so the parent cites it by name.
 						if (item.type === "confirmed") {
-							evidence.push({ type: "external", account: `confirmed evidence ${typeof item.comment === "string" ? item.comment : ""} on ${qualifiedRef(child, parent)}`.replace(/\s+/g, " ") });
+							evidence.push({ type: "external", account: `confirmed evidence ${typeof item.comment === "string" ? `${item.comment} ` : ""}on ${qualifiedRef(child, parent)}` });
 							continue;
 						}
 						if (item.type !== "attachment" || typeof item.attachment_id !== "string") { evidence.push(item); continue; }

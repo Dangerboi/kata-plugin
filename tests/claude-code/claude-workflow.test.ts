@@ -500,6 +500,21 @@ test("an agent's Kata MCP close citing a file or a confirmed claim is held with 
 	}
 });
 
+test("a held MCP close citing a file runs with that file in its evidence once the children close", async () => {
+	const closes: string[][] = [];
+	const h = host({ before: async argv => argv.includes("close") && argv.includes("file:docs:restore.md") ? (closes.push([...argv]), { exitCode: 0, stdout: "", stderr: "", isStdoutTruncated: false, isStderrTruncated: false }) : undefined });
+	await h.start();
+	await h.todo({ op: "init", items: ["Implement parser module", "Document the parser output"] });
+	const { holder, item, child } = await sharedItem(h, "wf_mfl");
+	const closed = await h.agentCall(holder, "mcp__kata__kata_close", { ref: item, reason: "done", message: MESSAGE, evidence: [{ type: "file", file: { source: "docs", path: "restore.md" } }] });
+	expect(closed.deny).toContain(`Your close of ${item} is held`);
+	await finishAndHandBack(h, holder, item);
+	await closeDone(child);
+	await h.todo({ op: "view" });
+	await eventually(async () => closes.length, 1);
+	expect(closes[0]).toEqual(expect.arrayContaining(["close", item, "--evidence", "file:docs:restore.md"]));
+});
+
 test("a resume of the agent whose close is held keeps the hold, and its second exit raises no flag", async () => {
 	const h = await started();
 	const { holder, item, child } = await sharedItem(h, "wf_rs");

@@ -11,7 +11,7 @@ import { createDelegates, type Delegates, type DelegateAssignment, type Delegate
 import { FINAL } from "./delegate-record";
 import { createHeldCloses, LEAD, type HeldClose, openChildren } from "./held-close";
 import { createSettlement, MAX_FAILURES, type PendingClose, type TaskClose } from "./settlement";
-import { createKata, isHubOutage, isKataCode, isUnusable, KataError, NO_JOB, outageKindOf, outageOf, reasonOf, type Job } from "./kata-cli";
+import { createKata, withHint, isHubOutage, isKataCode, isUnusable, KataError, NO_JOB, outageKindOf, outageOf, reasonOf, type Job } from "./kata-cli";
 import { closeEnv, debugTo, messageOf, switchValue, waitAtMost, type CoreEnvName, type Exec, type OwnerGuard, type PathOps, type Platform, type Timers } from "./platform";
 import { executableSettingOf, HOST_FACTS, settingByName, varsOf, type HostFacts, type HostSettings, leadArchiveId } from "./settings";
 import { canonicalPath } from "./canonical-path";
@@ -1406,7 +1406,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		try { await closeWith(job, ticket, decision, request); }
 		catch (error) {
 			if (isKataCode(error, "confirmation_required") && error instanceof KataError) throw new KataError(confirmationRequiredLine(ticket), error.info);
-			if (!isKataCode(error, "parent_has_open_children")) throw error;
+			if (!isKataCode(error, "parent_has_open_children")) throw withHint(error);
 			const shown: KataShow = await kata.show(job, ticket, cwd);
 			const open = openChildren(shown, ticket);
 			const ours = open.every(ref => state.plan.tasks.some(t => (t.ticket ?? t.ref) === ref) || (options.workflow?.isChild(ref) ?? false));
@@ -1676,7 +1676,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				// Kata closes no item before its children, whatever the reason: a drop is refused too, and a close held for the item stays.
 				else if (to === "abandoned" && error instanceof KataError) throw await dropRefused(job, task, cwd, error);
 			}
-			if (!isKataCode(error, "sibling_throttle")) throw error;
+			if (!isKataCode(error, "sibling_throttle")) throw withHint(error);
 			const text = settlement.pendTaskClose(task, to, change, cwd, task.ticket ? undefined : state.plan.parent);
 			if (to === "completed") mem.deferredDone.set(task.ref, mem.stopOps);
 			persist(job);

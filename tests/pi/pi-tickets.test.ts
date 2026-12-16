@@ -416,3 +416,13 @@ test("a ticket close Kata refuses for lack of confirmation says what to do; the 
   expect((await show(ticket)).issue.status).toBe("closed");
   expect((await commentsOf(ticket)).length).toBe(at);
 });
+
+test("a ticket close Kata refuses under a code the plugin does not map shows Kata's hint", async () => {
+  const refused = { code: 2, stdout: "", stderr: `${JSON.stringify({ error: { kind: "validation", code: "validation", message: "close rejected", hint: "Pass the other flag.", exit_code: 2 } })}\n` };
+  const app = await start({ before: (args: string[]) => args[0] === "close" ? refused : undefined });
+  const ticket = await claimed(app, "Refused close");
+  await app.call({ op: "init", items: [`pitest#${ticket}: only step`] });
+  const result = await app.call({ op: "done", task: `pitest#${ticket}: only step`, message, evidence });
+  expect(result.isError).toBe(true);
+  expect(result.content[0].text).toContain("close rejected (Pass the other flag.)");
+});

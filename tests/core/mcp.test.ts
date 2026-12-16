@@ -364,6 +364,7 @@ test("an MCP done close citing a file or a confirmed claim is the kata close tha
 	const args = (evidence: string[]) => ["close", "demo#8nch", "--reason", "done", "--message", "Fixed it, tests pass.", ...evidence.flatMap(e => ["--evidence", e])];
 	expect(doneClose("mcp__kata__kata_close", { ...input, evidence: [{ type: "file", file: { source: "docs", path: "restore.md" } }] })).toEqual({ ref: "demo#8nch", args: args(["file:docs:restore.md"]) });
 	expect(doneClose("mcp__kata__kata_close", { ...input, evidence: [{ type: "confirmed", comment: "c:the runbook restores" }, { type: "test", command: "bun test" }] })).toEqual({ ref: "demo#8nch", args: args(["confirmed:c:the runbook restores", "test:bun test"]) });
+	for (const evidence of [{ type: "file", file: { source: "docs", path: "a.md" } }, { type: "confirmed", comment: "c:ok" }]) expect(doneClose("mcp__kata__kata_close", { ...input, reason: "audit-no-change", evidence: [evidence] }), JSON.stringify(evidence)).toBeUndefined();
 	for (const evidence of [{ type: "refuted", comment: "c:wrong" }, { type: "file", file: { source: "docs" } }, { type: "file", file: { path: "a.md" } }, { type: "file" }, { type: "confirmed" }, { type: "confirmed", comment: "" }]) expect(doneClose("mcp__kata__kata_close", { ...input, evidence: [evidence] }), JSON.stringify(evidence)).toBeUndefined();
 });
 

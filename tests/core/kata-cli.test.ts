@@ -82,3 +82,12 @@ test("only a close carries the transcript environment: the switch is passed only
   expect(closeEnv(host("false"), ["close", "ab12"], "omp", "child")).toMatchObject({ KATA_TRANSCRIPT_SESSION_ID: "child", KATA_CLOSE_TRANSCRIPT_ENABLED: "false" });
   expect(closeEnv(env, ["close", "ab12"], "omp", undefined)).toEqual({ KATA_CLOSE_TRANSCRIPT_ENABLED: "false" });
 });
+
+test("a refusal keeps Kata's hint on the error but not in its message, which other callers show the model as it is", async () => {
+  const stderr = JSON.stringify({ error: { kind: "not_found", code: "project_not_initialized", message: "project nope is not registered", hint: "run kata projects create -- nope", exit_code: 4 } });
+  const exec: Exec = async (_file, args) => args[0] === "version" ? { code: 0, stdout: JSON.stringify({ kata_api_version: 1, version: MINIMUM_VERSION }) } : { code: 4, stdout: "", stderr };
+  const kata = createKata({ path: nodePlatform.path, exec, executable: "/fixture/kata", teammate: () => undefined, ctx: () => "latest", session: () => "session", debug() {} });
+  const error: any = await kata.run(NO_JOB, ["show", "p#a"], "/w").catch(e => e);
+  expect(error.message).not.toContain("kata projects create");
+  expect(error.info.hint).toBe("run kata projects create -- nope");
+});

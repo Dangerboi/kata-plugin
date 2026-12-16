@@ -29,16 +29,13 @@ function mcpDoneClose(tool: string, input: unknown): DoneClose | undefined {
 	if (input.reason !== "done" && input.reason !== "audit-no-change") return undefined;
 	const args = ["close", input.ref, "--reason", input.reason, "--message", input.message], values: string[] = [];
 	for (const item of Array.isArray(input.evidence) ? input.evidence : []) {
-		// A cited file (`source` and `path`) and a confirmed claim (`comment`) have their own shape; a refuted claim is not a done close's evidence, which Kata refuses.
+		// Kata takes a file or a confirmed claim only with reason done, so an audit-no-change close citing one is no close the plugin can repeat.
+		if (input.reason === "audit-no-change" && isRecord(item) && (item.type === "file" || item.type === "confirmed")) return undefined;
+		// A cited file (`source` and `path`) has its own shape; a refuted claim is not a done close's evidence, which Kata refuses.
 		if (isRecord(item) && item.type === "file") {
 			const file = item.file;
 			if (!isRecord(file) || typeof file.source !== "string" || !file.source || typeof file.path !== "string" || !file.path) return undefined;
 			values.push(evidenceValue("file", `${file.source}:${file.path}`));
-			continue;
-		}
-		if (isRecord(item) && item.type === "confirmed") {
-			if (typeof item.comment !== "string" || !item.comment) return undefined;
-			values.push(evidenceValue("confirmed", item.comment));
 			continue;
 		}
 		if (isRecord(item) && item.type === "refuted") return undefined;
