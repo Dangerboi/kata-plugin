@@ -470,6 +470,7 @@ export const ownership = {
 	teammate: (ref: string, assigned: string | undefined, own: string | undefined) => `Kata issue ${ref} belongs to teammate ${assigned || "(none)"}, not ${own || "(none)"}`,
 	lost: (ref: string, actor: string) => `Kata issue ${ref} is no longer owned by ${actor}`,
 	notOwned: (ref: string, actor: string, teammate: string | undefined) => `Kata issue ${ref} is not owned by actor ${actor} and teammate ${teammate || "(none)"}`,
+	claimHint: (ref: string) => `If it was assigned to you on its Kata page, run \`kata claim ${ref}\` first.`,
 	noRevision: (ref: string) => `Kata issue ${ref} has no valid metadata revision`,
 	expiryChanged: (ref: string) => `Kata issue ${ref} changed while its claim expiry was being dropped`,
 	claimChanged: (ref: string) => `Kata issue ${ref} changed while its claim was held`,

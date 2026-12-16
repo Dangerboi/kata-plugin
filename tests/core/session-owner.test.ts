@@ -353,14 +353,14 @@ test("starting a ticket item whose ticket another name owns says how to claim it
   const a = lead();
   await a.plan(["Own step"]);
   const foreign = await ticketRef("Assigned on its page");
-  await kata(["claim", foreign, "--as", "someone-else", "--json"]);
   await ok(a, "append", { items: [`${foreign}: review the change`] });
+  await kata(["claim", foreign, "--as", "someone-else", "--json"]);
   const refused = await call(a, "start", { task: "review the change" });
   expect(refused.failed).toBeTruthy();
   expect(refused.text).toContain(`kata claim ${foreign}`);
   const mate = await ticketRef("Another teammate's");
   await ok(a, "append", { items: [`${mate}: audit the change`] });
-  await kata(["claim", mate, "--json"]);
+  await kata(["claim", mate, "--as", "someone-else", "--json"]);
   await kata(["meta", "set", mate, "teammate", "other-mate", "--json"]);
   const mismatch = await call(a, "start", { task: "audit the change" });
   expect(mismatch.failed).toBeTruthy();

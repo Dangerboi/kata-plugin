@@ -136,7 +136,9 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 		const teammate = who?.teammate ?? session.teammate;
 		if (issue.status !== "open" && !(allowClosed && issue.status === "closed")) throw new OwnershipRefused(ownership.closed(ref));
 		const assignedTeammate = teammateOf(issue);
-		if (assignedTeammate !== teammate && (issue.owner || assignedTeammate)) throw new OwnershipRefused(ownership.teammate(ref, assignedTeammate, teammate));
+		// Another owner's name with no teammate of its own, on an open ticket, can be a page assignment the lead never claimed.
+		const pageAssigned = (i: KataIssue) => i.status === "open" && !!i.owner && i.owner !== currentActor && !teammateOf(i);
+		if (assignedTeammate !== teammate && (issue.owner || assignedTeammate)) throw new OwnershipRefused(ownership.teammate(ref, assignedTeammate, teammate), pageAssigned(issue) ? ownership.claimHint(ref) : "");
 		const claimedNow = !issue.owner && mayClaim === true;
 		if (claimedNow) {
 			await kata.run(job, ["claim", ref, "--if-unowned"], cwd);
@@ -145,9 +147,9 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 			if (teammate && !teammateOf(issue)) issue = await work(job, ref, META.teammate, teammate, cwd, issue);
 		}
 		const unclaimed = mayClaim === "check" && !issue.owner;
-		if ((issue.status !== "open" && !(allowClosed && issue.status === "closed")) || (!unclaimed && (issue.owner !== currentActor || teammateOf(issue) !== teammate)) ||
-			(!who?.delegate && lead && delegates.heldBy(issue.metadata))) {
-			throw new OwnershipRefused(ownership.notOwned(ref, currentActor, teammate));
+		const heldNow = !who?.delegate && lead && delegates.heldBy(issue.metadata);
+		if ((issue.status !== "open" && !(allowClosed && issue.status === "closed")) || (!unclaimed && (issue.owner !== currentActor || teammateOf(issue) !== teammate)) || heldNow) {
+			throw new OwnershipRefused(ownership.notOwned(ref, currentActor, teammate), pageAssigned(issue) && !heldNow ? ownership.claimHint(ref) : "");
 		}
 		if (!Number.isInteger(issue.revision) || issue.revision < 0) throw new OwnershipRefused(ownership.noRevision(ref));
 		if (mayClaim === true) issue = await keepClaim(job, ref, cwd, issue, claimedNow);

@@ -1148,6 +1148,7 @@ var ownership = {
   teammate: (ref, assigned, own) => `Kata issue ${ref} belongs to teammate ${assigned || "(none)"}, not ${own || "(none)"}`,
   lost: (ref, actor) => `Kata issue ${ref} is no longer owned by ${actor}`,
   notOwned: (ref, actor, teammate) => `Kata issue ${ref} is not owned by actor ${actor} and teammate ${teammate || "(none)"}`,
+  claimHint: (ref) => `If it was assigned to you on its Kata page, run \`kata claim ${ref}\` first.`,
   noRevision: (ref) => `Kata issue ${ref} has no valid metadata revision`,
   expiryChanged: (ref) => `Kata issue ${ref} changed while its claim expiry was being dropped`,
   claimChanged: (ref) => `Kata issue ${ref} changed while its claim was held`,
@@ -5264,6 +5265,7 @@ function createDelegates(env) {
     const plan = env.plan.current();
     return { tasks: unparked(plan.tasks), parent: plan.parent, workspace: plan.workspace, label: plan.label, auto: plan.auto, local: !!plan.local, former: env.plan.parentAliases() };
   }
+  const sentence = (message) => message.replace(/\.$/, "");
   async function reserve(job, found, which, workspace, leadTeammate, text) {
     if (!found.ticket)
       return;
@@ -5274,9 +5276,9 @@ function createDelegates(env) {
       if (isUnusable(error))
         throw error;
       if (isKataCode(error, "issue_not_found")) {
-        throw new Refusal(taskPosition(text, found.ref) ? `${which} marks ${found.ref} as its task, but Kata has no such issue (${messageOf(error)}). Fix the ref; if ${found.ref} is only cited (a GitHub ref, say), do not mark it as the task.` : `${which} names ${found.ref}, which cannot be delegated: ${messageOf(error)}. If ${found.ref} is only cited, mark the work with "task: <ref>" or quote a plan item's title; the other refs are then context.`, undefined, found.ref);
+        throw new Refusal(taskPosition(text, found.ref) ? `${which} marks ${found.ref} as its task, but Kata has no such issue (${messageOf(error)}). Fix the ref; if ${found.ref} is only cited (a GitHub ref, say), do not mark it as the task.` : `${which} names ${found.ref}, which cannot be delegated: ${sentence(messageOf(error))}. If ${found.ref} is only cited, mark the work with "task: <ref>" or quote a plan item's title; the other refs are then context.`, undefined, found.ref);
       }
-      throw new Refusal(`${which} names ${found.ref}, which cannot be delegated: ${messageOf(error)}. If ${found.ref} is only cited, mark the work with "task: <ref>" or quote a plan item's title; the other refs are then context.`);
+      throw new Refusal(`${which} names ${found.ref}, which cannot be delegated: ${sentence(messageOf(error))}. If ${found.ref} is only cited, mark the work with "task: <ref>" or quote a plan item's title; the other refs are then context.`);
     }
     found.title ??= ticket.title;
   }
@@ -7469,8 +7471,9 @@ function createIssueGuard(deps) {
     if (issue.status !== "open" && !(allowClosed && issue.status === "closed"))
       throw new OwnershipRefused(ownership.closed(ref));
     const assignedTeammate = teammateOf(issue);
+    const pageAssigned = (i) => i.status === "open" && !!i.owner && i.owner !== currentActor && !teammateOf(i);
     if (assignedTeammate !== teammate && (issue.owner || assignedTeammate))
-      throw new OwnershipRefused(ownership.teammate(ref, assignedTeammate, teammate));
+      throw new OwnershipRefused(ownership.teammate(ref, assignedTeammate, teammate), pageAssigned(issue) ? ownership.claimHint(ref) : "");
     const claimedNow = !issue.owner && mayClaim === true;
     if (claimedNow) {
       await kata.run(job, ["claim", ref, "--if-unowned"], cwd);
@@ -7481,8 +7484,9 @@ function createIssueGuard(deps) {
         issue = await work(job, ref, META.teammate, teammate, cwd, issue);
     }
     const unclaimed = mayClaim === "check" && !issue.owner;
-    if (issue.status !== "open" && !(allowClosed && issue.status === "closed") || !unclaimed && (issue.owner !== currentActor || teammateOf(issue) !== teammate) || !who?.delegate && lead && delegates.heldBy(issue.metadata)) {
-      throw new OwnershipRefused(ownership.notOwned(ref, currentActor, teammate));
+    const heldNow = !who?.delegate && lead && delegates.heldBy(issue.metadata);
+    if (issue.status !== "open" && !(allowClosed && issue.status === "closed") || !unclaimed && (issue.owner !== currentActor || teammateOf(issue) !== teammate) || heldNow) {
+      throw new OwnershipRefused(ownership.notOwned(ref, currentActor, teammate), pageAssigned(issue) && !heldNow ? ownership.claimHint(ref) : "");
     }
     if (!Number.isInteger(issue.revision) || issue.revision < 0)
       throw new OwnershipRefused(ownership.noRevision(ref));

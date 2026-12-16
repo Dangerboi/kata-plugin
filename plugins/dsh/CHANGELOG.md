@@ -4,6 +4,12 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+#### Delegates
+
+- Refusing to delegate or plan a ticket another name owns now says to run `kata claim <ref>` first if it was assigned to you on its Kata page, which Kata 0.27.0 accepts. Thanks to @salmonumbrella ([#438](https://github.com/Dangerboi/kata-plugin/issues/438)).
+
 ## [0.5.0] - 2026-12-15
 
 ### Added
