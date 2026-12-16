@@ -807,7 +807,7 @@ test("done on a ticket's earlier item is not checked against the ticket's holder
   expect(early.isError, resultText(early)).toBeUndefined();
   const refused = await app.call({ op: "done", task: second });
   expect(refused.isError).toBe(true);
-  expect(resultText(refused)).toContain("Leave the item open");
+  expect(resultText(refused)).toMatch(/[Ll]eave the item open/);
   if (testKataMeets("0.27.0")) expect(resultText(refused)).toContain(`kata claim v2test#${a}`);
 });
 

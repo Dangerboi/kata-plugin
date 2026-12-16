@@ -30,6 +30,8 @@ interface IssueGuardDeps {
 	session(): GuardSession;
 	isLead(job: Job): boolean;
 	retryTakeover: string;
+	// A refusal told the lead to claim `ref` itself: its next `kata claim` of it is that ticket's own work.
+	claimHinted(ref: string): void;
 	delegates(): {
 		heldBy(metadata: KataIssue["metadata"]): boolean;
 		holds(ref: string): boolean;
@@ -137,8 +139,8 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 		if (issue.status !== "open" && !(allowClosed && issue.status === "closed")) throw new OwnershipRefused(ownership.closed(ref));
 		const assignedTeammate = teammateOf(issue);
 		// Another owner's name on an open ticket that has no teammate, or this session's, can be a page assignment the lead never claimed. Kata claims it from 0.27.0.
-		const pageAssigned = (i: KataIssue) => i.status === "open" && !!i.owner && i.owner !== currentActor && (!teammateOf(i) || teammateOf(i) === teammate) && releaseTakesTeammate(kata.release()?.version);
-		const hint = (i: KataIssue) => ownership.claimHint(ref, i.owner!, teammate ? { key: META.teammate, value: teammate } : undefined);
+		const pageAssigned = (i: KataIssue) => i.status === "open" && !!i.owner && i.owner !== currentActor && (!teammateOf(i) || teammateOf(i) === teammate) && lead && !who?.delegate && releaseTakesTeammate(kata.release()?.version);
+		const hint = (i: KataIssue) => (deps.claimHinted(ref), ownership.claimHint(ref, i.owner!, teammate ? { key: META.teammate, value: teammate } : undefined));
 		if (assignedTeammate !== teammate && (issue.owner || assignedTeammate)) throw new OwnershipRefused(ownership.teammate(ref, assignedTeammate, teammate), pageAssigned(issue) ? hint(issue) : "");
 		const claimedNow = !issue.owner && mayClaim === true;
 		if (claimedNow) {

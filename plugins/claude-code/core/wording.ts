@@ -471,7 +471,7 @@ export const ownership = {
 	lost: (ref: string, actor: string) => `Kata issue ${ref} is no longer owned by ${actor}`,
 	notOwned: (ref: string, actor: string, teammate: string | undefined) => `Kata issue ${ref} is not owned by actor ${actor} and teammate ${teammate || "(none)"}`,
 	// Kata's claim writes no teammate, so a session that has one also sets it, as the plugin's own claim does.
-	claimHint: (ref: string, owner: string, teammate?: { key: string; value: string }) => `It is owned by ${owner}. If it was assigned to you on its Kata page, run \`kata claim ${ref}\`${teammate ? `, then \`kata meta set ${ref} ${teammate.key} ${teammate.value}\`,` : ""} first.`,
+	claimHint: (ref: string, owner: string, teammate?: { key: string; value: string }) => `It is owned by ${owner}. If it was assigned to you on its Kata page (a local Kata only), run \`kata claim ${ref}\`${teammate ? `, then \`kata meta set ${ref} ${teammate.key} ${teammate.value}\`,` : ""} first.`,
 	noRevision: (ref: string) => `Kata issue ${ref} has no valid metadata revision`,
 	expiryChanged: (ref: string) => `Kata issue ${ref} changed while its claim expiry was being dropped`,
 	claimChanged: (ref: string) => `Kata issue ${ref} changed while its claim was held`,
@@ -537,7 +537,7 @@ export const delegatedDoneLine = (content: string, ref: string) => `"${content}"
 export const closeFirstLine = (content: string, ref: string) => `"${content}" is open in Kata as ${ref}. Close it first: ${closeCommand(ref)}.`;
 export const delegatedTicketLine = (content: string, ticket: string) => `"${content}" works ticket ${ticket}, which is delegated: its subagent holds it. Leave it, or wait for the subagent to finish.`;
 export const closeTicketFirstLine = (content: string, ticket: string) => `"${content}" is the last open item of ticket ${ticket}, which is open in Kata. Close the ticket first: ${closeCommand(ticket)}.`;
-export const ticketNotWritableLine = (content: string, why: string) => `"${content}": ${why}. Leave the item open or drop it from your list, or ask the user to free the ticket; do not work around it.`;
+export const ticketNotWritableLine = (content: string, why: string, claimable = false) => `"${content}": ${why}. ${claimable ? "Otherwise leave" : "Leave"} the item open or drop it from your list, or ask the user to free the ticket; do not work around it.`;
 export const listedTwiceLine = (content: string, list: string) => `"${content}" is listed more than once in ${list}. Give each task its own title.`;
 export const newItemDoneLine = (content: string, list: string) => `"${content}" is not in ${list} yet: add it as pending first, then close its issue with kata close before marking it done.`;
 

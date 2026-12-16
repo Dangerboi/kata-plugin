@@ -367,7 +367,7 @@ test("a ticket item whose ticket another name owns tells a lead with a teammate 
   const refused = await call(a, "start", { task });
   expect(refused.failed).toBeTruthy();
   if (!needsClaim) return expect(refused.text).not.toContain("kata claim");
-  expect(refused.text).toContain(`It is owned by someone-else. If it was assigned to you on its Kata page, run \`kata claim ${ref}\`, then \`kata meta set ${ref} teammate lead-mate\`, first.`);
+  expect(refused.text).toContain(`It is owned by someone-else. If it was assigned to you on its Kata page (a local Kata only), run \`kata claim ${ref}\`, then \`kata meta set ${ref} teammate lead-mate\`, first.`);
   await kata(["claim", ref, "--force", "--json"]);
   await kata(["meta", "set", ref, "teammate", "lead-mate", "--json"]);
   await ok(a, "start", { task });

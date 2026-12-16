@@ -90,6 +90,8 @@ export type Memory = {
 	// Issues the lead's shell `kata claim` named that may not be the plan parent, until a todo result says so.
 	claimNotes: Map<string, ClaimNote>;
 	toldClaims: Set<string>;
+	// Tickets a refusal told the lead to `kata claim` (assigned on Kata's page): that claim is the ticket's own work, never a plan parent.
+	hintedClaims: Set<string>;
 	// The session has planned: its plan has held a task or ticket item (open, closed or since removed). Saved in the snapshot, so a resume or a fork keeps it.
 	planned: boolean;
 	// The lead notice channel (see `./lead-notices`): lines queued for the lead's next todo result, and the keys already told. Saved in the snapshot.
@@ -116,7 +118,7 @@ export type Memory = {
 };
 
 export const newMemory = (): Memory => ({
-	notices: new Set(), todoNotices: [], toldWaiting: new Set(), toldUnresolved: new Set(), autoParentTold: false, namedParentTold: false, claimNotes: new Map(), toldClaims: new Set(),
+	notices: new Set(), todoNotices: [], toldWaiting: new Set(), toldUnresolved: new Set(), autoParentTold: false, namedParentTold: false, claimNotes: new Map(), toldClaims: new Set(), hintedClaims: new Set(),
 	planned: false, lead: createLeadNotices(), cited: new Map(), flagged: new Set(), toldDone: new Set(), ticketClosed: new Map(), callDone: new Set(),
 	linkedFiles: new Map(), closes: 0, stopOps: 0, deferredDone: new Map(),
 });

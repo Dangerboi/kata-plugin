@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
 import { delegatesFixture } from "./delegates-fixture";
+import { expectRejection } from "../support/kata-fixture";
+import { testKataMeets } from "../support/kata-version";
 
 // A shell claim the plugin does not read as binding: a delegate adopts the issue instead of opening a parent, and the lead is told it did not bind.
-const { kata, show, sessionParents, lead, LEAD, ticketRef, reportsOf } = delegatesFixture();
+const { kata, env, show, sessionParents, lead, LEAD, ticketRef, reportsOf } = delegatesFixture();
 // A claim by the lead's actor, with the teammate mark the plugin's own writes give an issue it holds.
 const claim = async (ref: string) => { await kata(["claim", ref, "--json"]); await kata(["meta", "set", ref, "teammate", LEAD, "--json"]); };
 
@@ -80,4 +82,46 @@ test("a bare claim that binds, and a failed one, tell the lead nothing", async (
   await claimResult(a, `kata claim ${ref}`);
   await claimResult(a, `kata claim ${failed}`, 5);
   expect(a.core.tools.unboundClaim(a.ctx)).toBeUndefined();
+});
+
+// A ticket assigned on Kata's page: another name owns it, so a spawn naming it is refused with the way to claim it.
+const pageAssigned = async (title: string) => { const ref = await ticketRef(title); await kata(["claim", ref, "--as", "someone-else", "--json"]); return ref; };
+const spawnNaming = (a: ReturnType<typeof lead>, ref: string) => a.delegates.check([`Work ${ref}`], undefined, undefined);
+
+test("a lead with a teammate that claims a ticket it was told to claim, then sets its teammate, gets no plan parent and no not-the-parent notice, and the spawn is delegated", async () => {
+  const a = lead(); await a.view();
+  const ref = await pageAssigned("Handed over with a teammate");
+  if (testKataMeets("0.27.0")) await expectRejection(spawnNaming(a, ref), /kata claim/);
+  else return;
+  await kata(["claim", ref, "--force", "--json"]);
+  await claimResult(a, `kata claim ${ref}`);
+  await kata(["meta", "set", ref, "teammate", LEAD, "--json"]);
+  expect(a.core.tools.unboundClaim(a.ctx)).toBeUndefined();
+  expect(await sessionParents("omp", a.id, true)).toEqual([]);
+  expect((await a.view()).text).not.toContain(`Kata parent ${ref}`);
+  expect(await spawnNaming(a, ref)).toMatchObject([{ ref, ticket: true }]);
+});
+
+test("a lead without a teammate that claims a ticket it was told to claim gets no plan parent, and the spawn is delegated", async () => {
+  if (!testKataMeets("0.27.0")) return;
+  const saved = process.env.KATA_TEAMMATE;
+  delete process.env.KATA_TEAMMATE; delete env.KATA_TEAMMATE;
+  try {
+    const a = lead(); await a.view();
+    const ref = await pageAssigned("Handed over with no teammate");
+    await expectRejection(spawnNaming(a, ref), /kata claim/);
+    await kata(["claim", ref, "--force", "--json"]);
+    await claimResult(a, `kata claim ${ref}`);
+    expect(a.core.tools.unboundClaim(a.ctx)).toBeUndefined();
+    expect((await a.view()).text).not.toContain(`Kata parent ${ref}`);
+    expect(await spawnNaming(a, ref)).toMatchObject([{ ref, ticket: true }]);
+  } finally { process.env.KATA_TEAMMATE = saved; env.KATA_TEAMMATE = saved; }
+});
+
+test("a claim of a ticket no refusal hinted is still adopted as the plan parent when the plan has none", async () => {
+  const a = lead(); await a.view();
+  const ref = await ticketRef("Claimed without a hint");
+  await claim(ref);
+  await claimResult(a, `kata claim ${ref}`);
+  expect((await a.view()).text).toContain(ref);
 });

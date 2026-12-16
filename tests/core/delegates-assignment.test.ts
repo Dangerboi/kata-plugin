@@ -1,5 +1,6 @@
 import { LIMITS } from "../../core/limits";
 import { expect, test } from "bun:test";
+import { testKataMeets } from "../support/kata-version";
 import { describe } from "../../core/delegate-record";
 import { TEAMMATE, teammateFor } from "../../core/delegates";
 import { TODO_WORDING } from "../../core/wording";
@@ -100,7 +101,7 @@ test("check's refusal of a ticket another name owns says how to claim it; a clos
   const a = lead(); await a.plan(["Build the chi widget"]);
   const foreign = `${PROJECT}#${await issue("Assigned on its page")}`;
   await kata(["claim", foreign, "--as", "someone-else", "--json"]);
-  await expectRejection(a.delegates.check([`Work ${foreign}`], undefined, undefined), /cannot be delegated.*kata claim [^\n]*first\. If /s);
+  if (testKataMeets("0.27.0")) await expectRejection(a.delegates.check([`Work ${foreign}`], undefined, undefined), /cannot be delegated.*kata claim [^\n]*first\. If /s);
   await expectRejection(a.delegates.check([`Work ${foreign}`], undefined, undefined), /^(?!.*\.\.)/s);
   const mate = `${PROJECT}#${await issue("Another teammate's")}`;
   await kata(["claim", mate, "--as", "someone-else", "--json"]);
@@ -234,6 +235,8 @@ test("a delegate that starts unchecked on a ticket another teammate owns is untr
   await kata(["claim", foreign, "--as", "someone-else", "--json"]);
   await a.delegates.apply(a.started("tau", `Work ${PROJECT}#${foreign}`));
   expect(await a.delegate("tau").assignment()).toContain("no Kata issue");
+  // A delegate never claims tickets or sets its own teammate.
+  expect(await a.delegate("tau").assignment()).not.toContain("kata claim");
 });
 
 test("start fills the lead's teammate and the delegate's own, salted by the lead's session", async () => {

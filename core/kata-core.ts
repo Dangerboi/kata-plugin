@@ -258,7 +258,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		assignment: ctx => delegates.assignment(ctx), agentOf: ctx => delegates.agentOf(ctx), refs: (purpose, ctx) => delegates.refs(purpose, ctx),
 		roster: lead => delegates.roster(lead), finding: uid => delegates.finding(uid),
 	};
-	const issues = createIssueGuard({ kata, exec, path, debug, now, setting, retryTakeover: wording.retryTakeover,
+	const issues = createIssueGuard({ kata, exec, path, debug, now, setting, retryTakeover: wording.retryTakeover, claimHinted: ref => mem.hintedClaims.add(ref),
 		session: () => ({ id: currentId, down: state.scope === "down", parent: state.plan.parent, ownSessions: state.ownSessions, teammate: ownTeammate() }),
 		isLead: isLeadCall, delegates: () => delegates });
 	const { actor, whoami, work, owned, dropExpiry, recoverClaim, clearExpiryFlag, markReview, flagForReview } = issues;
@@ -2368,7 +2368,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			const ref = qualify(found.target, found.project);
 			const names = QUALIFIED_REF_ONLY.test(ref) || SHORT_ID_ONLY.test(ref);
 			// A piped claim's visible output may show Kata refused it: no note then, since the issue is another session's or missing.
-			const note: ClaimNote | undefined = claiming && names && !namesPlanParent(state.plan.parent, state.aliases, ref) && (found.proven || !DENIED_CLAIM.test(textOf(event.content))) ? { ref, workspace, proven: found.proven, hadPlan: hasPlanned() } : undefined;
+			const hinted = claiming && hintedClaim(ref);
+			const note: ClaimNote | undefined = claiming && names && !hinted && !namesPlanParent(state.plan.parent, state.aliases, ref) && (found.proven || !DENIED_CLAIM.test(textOf(event.content))) ? { ref, workspace, proven: found.proven, hadPlan: hasPlanned() } : undefined;
 			if (note) mem.claimNotes.set(ref, note);
 			// A word the shell expands (`$ref`, a glob) names nothing yet; only the shape of a ref counts. A bare id is recorded at once (with the
 			// plan's project when the workspace is its own) and replaced by the ref Kata resolves it to, in the background: the hook never waits.
@@ -2383,6 +2384,18 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			const queuedFor = currentId;
 			await bounded(serial(async job => {
 				if (queuedFor !== currentId) return;
+				// A ticket a refusal told the lead to claim: the claim is its own work, so it is kept as the hasPlanned branch keeps one, never adopted as the parent.
+				// `owned` is not asked: the teammate the lead sets after the claim is not on the ticket yet, and the check would refuse it.
+				if (claiming && hinted) {
+					const qualified = await kata.pin(job, target, workspace);
+					mem.hintedClaims.delete(qualified); mem.hintedClaims.delete(target);
+					try {
+						const shown = (await kata.show(job, qualified, workspace)).issue;
+						await dropExpiry(job, qualified, workspace, shown);
+						if (await attention.startParent(job, qualified, workspace) !== "started") await recoverClaim(job, qualified, workspace, (await kata.show(job, qualified, workspace)).issue);
+					} catch (error) { debug(error); }
+					return;
+				}
 				const planned = inPlan(target);
 				const configuredParent = !!configuredRef() && namesPlanParent(state.plan.parent, state.aliases, target);
 				// A claim of a planned ticket or of the configured parent may bring a TTL back, as a renewal does; the claim also recovers
@@ -2419,6 +2432,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			}));
 		}
 	}
+
+	// Whether a refusal told the lead to claim `ref` (qualified, or the bare id of one).
+	const hintedClaim = (ref: string) => mem.hintedClaims.has(ref) || (SHORT_ID_ONLY.test(ref) && [...mem.hintedClaims].some(r => r.endsWith(`#${ref}`)));
 
 	// The end of a lead's turn: reloads the plan and runs the settlement pass, waiting up to `LIMITS.turnSettleMs` while exited
 	// delegates are still being handed back. False when the wait ended first (a busy queue, an abort) or `ctx` is no lead's.
