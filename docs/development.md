@@ -305,6 +305,8 @@ metadata:
 
 `bun run check:docs` checks every Markdown file git tracks against these rules, including that a title does not repeat its page's H1. It also checks that the `## Settings` table of each host reference page (every plugin of `scripts/plugins.ts`) has one row per setting `settingsOf(host)` lists, with the registry's scope, default, variables and order (the Effect column is free text). The `typecheck and vendored copies` job runs it on every pull request.
 
+`bun run check:changelog` reads the area list above from this bullet and checks that the `####` headings under each plugin changelog's `## [Unreleased]` types are on it, in its order (released sections are not checked; it fails when the bullet no longer parses). The same CI job runs it.
+
 ## Changelog
 
 Each plugin keeps a `CHANGELOG.md` in its folder (`plugins/pi`, `plugins/oh-my-pi`, `plugins/opencode`, `plugins/claude-code`, `plugins/codex`, `plugins/dsh`, `plugins/antigravity`, `plugins/hermes`) that follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Its release sections are that plugin's release notes, and its package ships it. The root `CHANGELOG.md` only links the plugin changelogs.

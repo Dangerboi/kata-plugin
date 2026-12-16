@@ -103,3 +103,7 @@ jobs:
       # Every Markdown page carries the frontmatter docs/development.md ("Docs and skills") asks for.
       - name: Docs frontmatter
         run: bun run check:docs
+
+      # The #### area headings of each Unreleased changelog section are on docs/development.md's list, in its order.
+      - name: Changelog areas
+        run: bun run check:changelog
