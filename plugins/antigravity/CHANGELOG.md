@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Changed
+
+#### Requirements
+
+- The fix named for a refused Kata build says to check out a release tag before `make install`: Kata 0.27.0 treats a build past a tag as a development build. Thanks to @salmonumbrella ([#440](https://github.com/Dangerboi/kata-plugin/issues/440)).
+
+### Fixed
+
+#### Delegates
+
+- The line for a delegate that works in another project's folder says to create the issue without `--parent` also when Kata 0.27.0 refuses the link with `link_server_mismatch` or `relay_link_unsupported`, where it named only `federated_read_only`. Thanks to @salmonumbrella ([#436](https://github.com/Dangerboi/kata-plugin/issues/436)).
+
 ## [0.6.0] - 2026-12-15
 
 ### Added
