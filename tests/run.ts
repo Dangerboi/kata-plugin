@@ -106,12 +106,14 @@ async function stopDaemons(dir: string): Promise<number> {
 
 // Each as "<pid> <command line>", followed by " (started during <test file>)" when the process's environment names its file,
 // or " (test file unknown)" when only a `ps` listing was available.
-function leftoverProcesses(): string[] {
+// With `file`, only the processes tagged with exactly that file (found through /proc only: a `ps` listing carries no tags).
+function leftoverProcesses(file?: string): string[] {
+  if (file !== undefined && !existsSync("/proc/self/environ")) return [];
   if (existsSync("/proc/self/environ")) {
     return readdirSync("/proc").filter(pid => /^\d+$/.test(pid) && Number(pid) !== process.pid).flatMap(pid => {
       try {
         const vars = readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
-        if (!inRoot(vars, root)) return [];
+        if (!inRoot(vars, root) || (file !== undefined && !vars.includes(`${FILE_VAR}=${file}`))) return [];
         return [describeLeftover(pid, readFileSync(`/proc/${pid}/cmdline`, "utf8").replaceAll("\0", " ").trim(), vars)];
       } catch { return []; }
     });
@@ -203,13 +205,27 @@ async function runPool(files: string[], bunTest: string[]): Promise<number> {
       const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
       children.delete(child);
       process.stdout.write(`\n=== ${file} (${code === 0 ? "pass" : `FAIL, exit ${code}`}, ${((Date.now() - t0) / 1000).toFixed(1)} s) ===\n${out}${err}`);
-      if (code === 0) passed++; else { failed++; failures.push(file); }
+      const left = await leftBy(file, home);
+      if (left.length) console.error(`${file} left ${left.length} process(es) running after it ended; stopped now:\n${left.join("\n")}`);
+      if (code === 0 && !left.length) passed++; else { failed++; failures.push(file); }
     }
   };
   await Promise.all(Array.from({ length: Math.min(poolSize(), queue.length) }, (_, n) => worker(n)));
   console.log(`\n${files.length} test files: ${passed} passed, ${failed} failed${signalled ? ", interrupted" : ""}, ${((Date.now() - started) / 1000).toFixed(1)} s with ${poolSize()} workers.`);
   for (const file of failures) console.log(`  FAILED ${file}`);
   return failed ? 1 : 0;
+}
+
+// A file's own processes still alive once it ended are its leftovers: they carry its tag, whatever other files run beside it,
+// so a file still running is never judged. A process just stopped gets up to 2 s to exit. Returns them as described, already
+// signalled; an interrupted run reports nothing, as at the end of the run.
+async function leftBy(file: string, home: string): Promise<string[]> {
+  if (signalled) return [];
+  await stopDaemons(home);
+  let left = leftoverProcesses(file);
+  for (const until = Date.now() + 2000; left.length && !signalled && Date.now() < until; left = leftoverProcesses(file)) await Bun.sleep(100);
+  for (const line of left) { try { process.kill(Number(line.split(" ")[0]), "SIGKILL"); } catch { /* already gone */ } }
+  return signalled ? [] : left;
 }
 
 const before = snapshot();
