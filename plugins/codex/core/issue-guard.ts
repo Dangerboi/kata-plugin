@@ -10,8 +10,7 @@ import { projectOf } from "./refs";
 import { ownership } from "./wording";
 
 export class OwnershipRefused extends Error {
-	// `hinted`: the qualified ref the advice tells the lead to claim.
-	constructor(readonly why: string, readonly advice = "", readonly hinted?: string) { super(`${why}; no work metadata was written.${advice ? ` ${advice}` : ""}`); }
+	constructor(readonly why: string, readonly advice = "") { super(`${why}; no work metadata was written.${advice ? ` ${advice}` : ""}`); }
 }
 
 interface GuardSession {
@@ -32,8 +31,6 @@ interface IssueGuardDeps {
 	session(): GuardSession;
 	isLead(job: Job): boolean;
 	retryTakeover: string;
-	// A refusal the lead was shown told it to claim the qualified `ref` itself: its next `kata claim` of it is that ticket's own work.
-	claimHinted(ref: string): void;
 	delegates(): {
 		heldBy(metadata: KataIssue["metadata"]): boolean;
 		holds(ref: string): boolean;
@@ -55,8 +52,6 @@ export interface IssueGuard {
 	markReview(job: Job, task: Reviewed, on: boolean, cwd: string, revision?: number): Promise<void>;
 	flagForReview(job: Job, task: Reviewed, key: string, body: string, cwd: string, labelFailure?: (error: unknown) => never): Promise<void>;
 	localActor(): string | undefined;
-	// Records the claim an `OwnershipRefused` advises, once the refusal is on its way to the lead (not for a check whose error is only logged).
-	told(error: unknown): void;
 	confirmed(session: string | undefined): string | undefined;
 }
 
@@ -144,13 +139,8 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 		const assignedTeammate = teammateOf(issue);
 		// Another owner's name on an open ticket that has no teammate, or this session's, can be a page assignment the lead never claimed. Kata claims it from 0.27.0.
 		const pageAssigned = (i: KataIssue) => i.status === "open" && !!i.owner && i.owner !== currentActor && (!teammateOf(i) || teammateOf(i) === teammate) && lead && !who?.delegate && releaseTakesTeammate(kata.release()?.version);
-		const refuse = async (why: string, i: KataIssue, advise: boolean) => new OwnershipRefused(why, advise ? ownership.claimHint(ref, i.owner!) : "", advise ? await kata.qualify(job, i, cwd, ref).catch(() => undefined) : undefined);
-		if (assignedTeammate !== teammate && (issue.owner || assignedTeammate)) {
-			// The lead's own claim of an open ticket (Kata writes no teammate): the state alone says what is missing, whether or not the plugin saw the claim.
-			const unmarked = lead && !who?.delegate && !!teammate && !assignedTeammate && issue.status === "open" && issue.owner === currentActor;
-			if (unmarked) throw new OwnershipRefused(ownership.teammate(ref, assignedTeammate, teammate), ownership.teammateMissing(ref, teammate));
-			throw await refuse(ownership.teammate(ref, assignedTeammate, teammate), issue, pageAssigned(issue));
-		}
+		const hint = (i: KataIssue) => ownership.claimHint(ref, i.owner!, teammate ? { key: META.teammate, value: teammate } : undefined);
+		if (assignedTeammate !== teammate && (issue.owner || assignedTeammate)) throw new OwnershipRefused(ownership.teammate(ref, assignedTeammate, teammate), pageAssigned(issue) ? hint(issue) : "");
 		const claimedNow = !issue.owner && mayClaim === true;
 		if (claimedNow) {
 			await kata.run(job, ["claim", ref, "--if-unowned"], cwd);
@@ -161,7 +151,7 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 		const unclaimed = mayClaim === "check" && !issue.owner;
 		const heldNow = !who?.delegate && lead && delegates.heldBy(issue.metadata);
 		if ((issue.status !== "open" && !(allowClosed && issue.status === "closed")) || (!unclaimed && (issue.owner !== currentActor || teammateOf(issue) !== teammate)) || heldNow) {
-			throw await refuse(ownership.notOwned(ref, currentActor, teammate), issue, pageAssigned(issue) && !heldNow);
+			throw new OwnershipRefused(ownership.notOwned(ref, currentActor, teammate), pageAssigned(issue) && !heldNow ? hint(issue) : "");
 		}
 		if (!Number.isInteger(issue.revision) || issue.revision < 0) throw new OwnershipRefused(ownership.noRevision(ref));
 		if (mayClaim === true) issue = await keepClaim(job, ref, cwd, issue, claimedNow);
@@ -219,7 +209,6 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 
 	return {
 		actor, whoami, work, markReview, flagForReview, owned, dropExpiry, recoverClaim, clearExpiryFlag, localActor,
-		told: error => { if (error instanceof OwnershipRefused && error.hinted) deps.claimHinted(error.hinted); },
 		confirmed: id => confirmed.get(id),
 	};
 }

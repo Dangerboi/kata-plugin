@@ -166,7 +166,7 @@ interface NativeMirrorEngine {
 	leads(task: Task): boolean;
 	delegatedTask(task: Task): boolean;
 	// The reads and writes of an issue that Kata's ownership rules guard.
-	issues: Pick<IssueGuard, "owned" | "work" | "markReview" | "flagForReview" | "told">;
+	issues: Pick<IssueGuard, "owned" | "work" | "markReview" | "flagForReview">;
 	plan: PlanOps;
 	unassigned(ctx: HostContext): boolean;
 	entryRefusal(ctx: HostContext): "identity" | "unassigned" | undefined;
@@ -185,7 +185,7 @@ const tipOf = (branch: readonly any[]): string | undefined => branch[branch.leng
 export function createNativeMirror(e: NativeMirrorEngine) {
 	const { state, memory, currentId, currentCtx, namespace, wording, listName, advice, kata, debug, main, serial, bounded, now, persist, uiOf, wentDown, isLeadCall, delegates,
 		leads, delegatedTask, unassigned, entryRefusal, forkSource, owedNotices, nativePlanSection, namedParentDue, namedParentNotices, claimWhy, saveSoon, issues, plan } = e;
-	const { owned, work, markReview, flagForReview, told } = issues;
+	const { owned, work, markReview, flagForReview } = issues;
 	const { clearAttention, settleTicket, note, noteKey, flagKey, unflag, inPlan, apply, transition, load, enterPlan, replayLocal, reopenParent, markAutomaticParent, ensureParent, parentSources, localTask } = plan;
 	const parentKeys = sessionParentKeys(namespace);
 	const noticeLine = (n: TodoNotice) => todoNoticeLine(n, advice);
@@ -262,7 +262,6 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		}
 	}
 
-	// These failures are shown to the user alone (`report`), so a claim a refusal advises is not recorded as told (see `IssueGuard.told`).
 	const statusFailure = (error: unknown): MirrorFailure => ({ error, outage: false, status: true });
 
 	function failureOf(error: unknown, task?: MirrorFailure["task"], removed?: MirrorFailure["removed"]): MirrorFailure {
@@ -511,8 +510,6 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		}
 		const notices = memory().todoNotices.splice(0);
 		if ((state.plan.parent || state.plan.tasks.length) && !state.plan.local) for (const [key, note] of memory().claimNotes) {
-			// A claim `hintedClaim` has not decided yet stays noted: told once it is, never as unbound.
-			if (note.undecided) continue;
 			memory().claimNotes.delete(key);
 			if (note.failed) continue;
 			// An item this call's list names is the claim worked as an item: nothing to advise, even before the mirror has appended it.
@@ -883,7 +880,6 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 				try { await owned(kata.fresh(job), ticket, cwd, { mayClaim: "check", who: TICKET }); }
 				catch (error) {
 					if (outageOf(error)) { debug(error); continue; }
-					told(error);
 					lines.push(ticketNotWritableLine(item.content, error instanceof OwnershipRefused ? `${error.why}${error.advice ? `. ${error.advice.replace(/\.+$/, "")}` : ""}` : messageOf(error), error instanceof OwnershipRefused && !!error.advice));
 				}
 			}

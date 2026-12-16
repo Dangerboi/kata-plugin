@@ -259,10 +259,10 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		assignment: ctx => delegates.assignment(ctx), agentOf: ctx => delegates.agentOf(ctx), refs: (purpose, ctx) => delegates.refs(purpose, ctx),
 		roster: lead => delegates.roster(lead), finding: uid => delegates.finding(uid),
 	};
-	const issues = createIssueGuard({ kata, exec, path, debug, now, setting, retryTakeover: wording.retryTakeover, claimHinted: ref => { mem.hintedClaims.add(ref); },
+	const issues = createIssueGuard({ kata, exec, path, debug, now, setting, retryTakeover: wording.retryTakeover,
 		session: () => ({ id: currentId, down: state.scope === "down", parent: state.plan.parent, ownSessions: state.ownSessions, teammate: ownTeammate() }),
 		isLead: isLeadCall, delegates: () => delegates });
-	const { actor, whoami, work, owned, dropExpiry, recoverClaim, clearExpiryFlag, markReview, flagForReview, told } = issues;
+	const { actor, whoami, work, owned, dropExpiry, recoverClaim, clearExpiryFlag, markReview, flagForReview } = issues;
 	const shell = kataShell({ basename: file => path.basename(file), executable: options.executable, vars: options.executableVars });
 	const learning = createRefLearning({ state, touched: () => touched, currentId: () => currentId, platform, shell, records: options.recordRuns, wording, delegates: late,
 		configuredRef, refGuardOn, home, main, bounded, debug, tellLead: (key, line) => tellLead(key, line) });
@@ -304,7 +304,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		namespace, host: options.delegateHost ?? {}, wording, store: host.delegateStore, persist, retryLater: () => settlement.schedule(), kata, shell, serial, sessionId: () => currentId, cwd: workingDir, teammate: ownTeammate,
 		...(options.workflow ? { workflow: options.workflow } : {}), leadCore,
 		isLead: ctx => main(ctx as HostContext) && sid(ctx as HostContext) === currentId,
-		guard: { actor, owned, told, work, clearExpiryFlag, close: (job, args, cwd) => settlement.close(job, args, cwd) },
+		guard: { actor, owned, work, clearExpiryFlag, close: (job, args, cwd) => settlement.close(job, args, cwd) },
 		notices: {
 			tell: (key, line, lead, keep = false) => { if (!lead || lead === currentId) tellLead(key, line, undefined, { keep }); },
 			once: key => mem.lead.once(key),
@@ -1357,7 +1357,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	}
 
 	// Every failing item is named (UnresolvedItem) and fails the whole call; a Kata error that says nothing of the ticket (an outage, a refused read) fails at once.
-	async function resolveNamed(job: Job, call: Call, items: { phase: string; content: string }[], cwd: string, isNew: (item: { phase: string; content: string }) => boolean): Promise<Map<string, string>> {
+	async function resolveNamed(job: Job, items: { phase: string; content: string }[], cwd: string, isNew: (item: { phase: string; content: string }) => boolean): Promise<Map<string, string>> {
 		const tickets = new Map<string, string>(), checked = new Map<string, string>(), unresolved: { item: Unresolved; message: string; cause?: unknown }[] = [];
 		for (const item of items) {
 			const ref = itemTicket(item.content)?.ref;
@@ -1387,8 +1387,6 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 						const message = `cannot work ${ticket}: ${messageOf(error)}`;
 						// Only the check's own refusal says another owner holds it: a Kata error or an outage says nothing of the owner.
 						if (error instanceof KataError || outageOf(error)) throw new Error(itemNotCreatedLine(item.content, message), { cause: error });
-						// The skip's text is the call's result: the model reads it, a user's /todo does not.
-						if (!call.quiet) told(error);
 						skip("held", message, ticket, error, undefined, error instanceof OwnershipRefused ? error.advice : undefined);
 						continue;
 					}
@@ -1642,7 +1640,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	async function adoptClaimed(job: Job, ctx: HostContext): Promise<boolean> {
 		if (configuredRef() || hasPlanned() || state.plan.local) return false;
 		for (const note of [...mem.claimNotes.values()].reverse()) {
-			if (!note.workspace || note.outcome || note.undecided) continue;
+			if (!note.workspace || note.outcome) continue;
 			try {
 				await owned(job, note.ref, note.workspace);
 				await adoptParent(job, note.ref, ctx, note.workspace);
@@ -1883,7 +1881,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			if (desired.length === 0) throw new Error(INIT_NEEDS_LIST);
 			if (desired.some(d => !d.content.trim() || !d.phase.trim())) throw new Error(BLANK_NAMES);
 			const wanted = new Set(desired.map(itemKey));
-			const resolved = await resolveNamed(job, call, desired, state.plan.workspace, d => !state.named.some(t => itemKey(t) === itemKey(d)));
+			const resolved = await resolveNamed(job, desired, state.plan.workspace, d => !state.named.some(t => itemKey(t) === itemKey(d)));
 			call.tickets = [...resolved.values()];
 			if (state.plan.parent && state.plan.auto) await load(job, state.plan.workspace);
 			// `workspace` naming another project's folder: a new automatic parent is made there, and the plan's open tasks are closed as replaced where they are.
@@ -1960,7 +1958,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				if (items.length === 0) throw new Error(APPEND_NEEDS_ITEMS);
 				if (items.some(content => !content.trim()) || (params.phase !== undefined && !params.phase.trim())) throw new Error(BLANK_NAMES);
 				const phase = params.phase || defaultPhase();
-				const resolved = await resolveNamed(job, call, items.map(content => ({ phase, content })), cwd, d => !state.named.some(t => itemKey(t) === itemKey(d) && OPEN.has(t.status)));
+				const resolved = await resolveNamed(job, items.map(content => ({ phase, content })), cwd, d => !state.named.some(t => itemKey(t) === itemKey(d) && OPEN.has(t.status)));
 				call.tickets = [...resolved.values()];
 				const creates = needsParent(items);
 				if (creates && !state.plan.parent && !state.plan.local) {
@@ -2156,7 +2154,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	// `quiet`: a /todo of the user, or a call whose result no one reads: it neither says the lead's owed lines nor uses them up.
 	function todoCall(params: PlanParams, ctx: HostContext, within: Job, { quiet = false, force = false }: { quiet?: boolean; force?: boolean } = {}): Promise<TodoOutcome> {
 		return serial(async (job): Promise<TodoOutcome> => {
-			const call = newCall(quiet);
+			const call = newCall();
 			const refusal = entryRefusal(ctx);
 			if (refusal === "identity") {
 				const text = IDENTITY_CHANGED;
@@ -2174,8 +2172,6 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				const option = !quiet && (params.op === "drop" || params.op === "rm") && call.wontfixClosed > 0 ? [WONTFIX_OPTION] : [];
 				return withNotice(deletionNotice(params.op === "init"), planText, [...option, ...owed, ...notices.map(noticeLine), ...queued]);
 			} catch (err) {
-				// The refusal's text, with its advice, is the lead's result; a user's /todo shows it to the user alone.
-				if (!quiet) told(err);
 				// A failed initial binding has no authoritative plan to render yet; a deleted parent's notice is one.
 				if (!state.bound || !state.plan.parent && !state.plan.local && !state.named.length && !state.deletedParent) state.plan.error = messageOf(err);
 				// Kata may have applied part of a batch. A failed reload marks the
@@ -2234,8 +2230,6 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	function claimWhy(note: ClaimNote): ClaimWhy {
 		if (configuredRef()) return "fixed";
 		if (note.hadPlan || note.outcome === "kept") return "kept";
-		// `hintedClaim` has not decided yet whether this is the lead's own hinted work: no advice to bind it, no adoption.
-		if (note.undecided) return "pending";
 		if (!note.proven) return "unread";
 		if (!note.workspace) return "folder";
 		return note.outcome ?? "pending";
@@ -2339,30 +2333,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			// A claim whose outcome is unknown (exit 1, 7 or 8: a timeout or a daemon error after Kata may have applied it) may still own the issue: it is kept for a delegate to adopt, and tells the lead
 			// nothing. Any other failure (exit 4 or 5: refused, already claimed, even by this actor's other session) or an unreadable exit code keeps nothing.
 			const text = textOf(event.content), exit = event.details?.exitCode;
-			if (invocation && exit != null) for (const found of shell.call(invocation.command, invocation.cwd).calls) {
+			if (invocation && exit != null && [1, 7, 8].includes(exit) && !DENIED_CLAIM.test(text)) for (const found of shell.call(invocation.command, invocation.cwd).calls) {
 				const ref = found.target && !found.as && found.kind === "claim" ? qualify(found.target, found.project) : undefined;
-				if (!ref || !(QUALIFIED_REF_ONLY.test(ref) || SHORT_ID_ONLY.test(ref))) continue;
-				const unknown = [1, 7, 8].includes(exit) && !DENIED_CLAIM.test(text);
-				const workspace = callFolder(found);
-				// A claim Kata refused makes a hinted ref an ordinary one again. One whose outcome is unknown may have been applied: its ref stays hinted, and the note is kept
-				// for `hintedClaim` to mark kept (never adopted as the parent) when the issue shows it is the session's own.
-				const refused = [4, 5].includes(exit) || DENIED_CLAIM.test(text);
-				const prior = unknown ? mem.claimNotes.get(ref) : undefined;
-				const note: ClaimNote | undefined = unknown && !prior ? { ref, workspace, proven: false, failed: true, hadPlan: hasPlanned() } : undefined;
-				if (note) mem.claimNotes.set(ref, note);
-				// A new claim of a ref with an old note: what the old claim decided (kept, refused) does not hold for it.
-				if (prior) { delete prior.outcome; delete prior.reason; }
-				const current = note ?? prior;
-				if (refused && !workspace && QUALIFIED_REF_ONLY.test(ref)) mem.hintedClaims.delete(ref);
-				else if (workspace && mem.hintedClaims.size) {
-					const queuedFor = currentId;
-					// The mark is set only where the job that clears it is queued.
-					if (current) current.undecided = true;
-					void serial(async job => {
-						if (queuedFor !== currentId) return;
-						await hintedClaim(job, ref, workspace, refused ? "refused" : "unproven", current);
-					}).catch(debug).finally(() => { if (current) delete current.undecided; });
-				}
+				if (ref && (QUALIFIED_REF_ONLY.test(ref) || SHORT_ID_ONLY.test(ref)) && !mem.claimNotes.has(ref)) mem.claimNotes.set(ref, { ref, workspace: callFolder(found), proven: false, failed: true, hadPlan: hasPlanned() });
 			}
 			return;
 		}
@@ -2395,10 +2368,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			const workspace = callFolder(found);
 			const ref = qualify(found.target, found.project);
 			const names = QUALIFIED_REF_ONLY.test(ref) || SHORT_ID_ONLY.test(ref);
-			// A claim notes its ref; a piped claim's visible output may show Kata refused it: no note then, since the issue is another session's or missing.
-			// A ticket a refusal told the lead to claim is decided inside the serial job below, where its qualified ref is known without a bound: the note is marked kept there.
-			const denied = !found.proven && DENIED_CLAIM.test(textOf(event.content));
-			const note: ClaimNote | undefined = claiming && names && !namesPlanParent(state.plan.parent, state.aliases, ref) && !denied ? { ref, workspace, proven: found.proven, hadPlan: hasPlanned() } : undefined;
+			// A piped claim's visible output may show Kata refused it: no note then, since the issue is another session's or missing.
+			const note: ClaimNote | undefined = claiming && names && !namesPlanParent(state.plan.parent, state.aliases, ref) && (found.proven || !DENIED_CLAIM.test(textOf(event.content))) ? { ref, workspace, proven: found.proven, hadPlan: hasPlanned() } : undefined;
 			if (note) mem.claimNotes.set(ref, note);
 			// A word the shell expands (`$ref`, a glob) names nothing yet; only the shape of a ref counts. A bare id is recorded at once (with the
 			// plan's project when the workspace is its own) and replaced by the ref Kata resolves it to, in the background: the hook never waits.
@@ -2408,22 +2379,11 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				touched.claimed.add(qualify(bare, state.plan.parent && state.plan.workspace === workspace ? projectOf(state.plan.parent) : undefined));
 				void serial(job => kata.pin(job, bare, workspace)).then(pinned => { if (currentId === session) { touched.claimed.delete(bare); touched.claimed.add(pinned); if (note) note.ref = pinned; } }).catch(debug);
 			}
-			// A claim naming a hinted ref with no folder to read it in is decided by its ref alone.
-			if (claiming && names && !workspace && QUALIFIED_REF_ONLY.test(ref) && mem.hintedClaims.has(ref) && (found.proven || denied)) mem.hintedClaims.delete(ref);
-			// An unproven (piped) claim needs the job only when a refusal hinted something: the issue says whether it applied.
-			const hintCheck = claiming && !!workspace && names && mem.hintedClaims.size > 0;
-			if (!workspace || !names || (!found.proven && !hintCheck)) continue;
+			if (!workspace || !found.proven || !names) continue;
 			const target = ref;
 			const queuedFor = currentId;
-			// Until the job below decides it, a claim whose ref a refusal may have hinted is neither adoptable nor told to the model as unbound (hooks read the note right after this one returns).
-			if (note && hintCheck && (!QUALIFIED_REF_ONLY.test(ref) || mem.hintedClaims.has(ref))) note.undecided = true;
 			await bounded(serial(async job => {
 				if (queuedFor !== currentId) return;
-				// The lead's claim of the ticket a refusal hinted is its own work, never a plan parent. Decided here, queued ahead of `adoptClaimed`, with the qualified ref read from the issue.
-				const hintedResult = hintCheck ? await hintedClaim(job, target, workspace, found.proven ? "proven" : denied ? "refused" : "unproven", note) : undefined;
-				const keepHinted = !!hintedResult;
-				// A piped or unproven claim goes no further unless the job's read showed the session's actor as the hinted ticket's owner: the claim applied, and is as the proven one.
-				if (!found.proven && hintedResult !== "owned") return;
 				const planned = inPlan(target);
 				const configuredParent = !!configuredRef() && namesPlanParent(state.plan.parent, state.aliases, target);
 				// A claim of a planned ticket or of the configured parent may bring a TTL back, as a renewal does; the claim also recovers
@@ -2437,8 +2397,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				}
 				// A claim sets the parent only of the session's first plan: once the plan has had a task or ticket item, it keeps its parent (or lack of one), whatever it is.
 				// A parent the plugin made for a subagent's run or a launch holds no plan, so it is replaced (an empty automatic one is retired).
-				// A hinted claim replaces only the adoption: it is kept as the first plan's claim after a plan has planned is kept.
-				if ((hasPlanned() || keepHinted) && !(state.plan.parent && namesPlanParent(state.plan.parent, state.aliases, target))) {
+				if (hasPlanned() && !(state.plan.parent && namesPlanParent(state.plan.parent, state.aliases, target))) {
 					if (note) note.outcome = "kept";
 					// The claim is still the session's work: owned first (a refusal stops here, and nothing is written), then its expiry dropped and attention started,
 					// which `recoverClaim` replaces only when the start did not apply, as in `adopt`. Attention is recorded in `attended`, so the session's end ends it
@@ -2458,42 +2417,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				} catch (error) { if (note) { note.outcome = "refused"; note.reason = reasonOf(error); } throw error; }
 				// Without an attention start, nothing else recovers the parent's expired claim.
 				if (claiming && !applied && state.plan.parent) await recoverClaim(job, state.plan.parent, state.plan.workspace, await owned(job, state.plan.parent, state.plan.workspace));
-			}).finally(() => { if (note) delete note.undecided; }));
-		}
-	}
-
-	// A claim of `ref` the lead's shell made, checked in a serial job (queued before anything that adopts a claim) against the refs a refusal told the lead to claim. `ref` is qualified
-	// from the issue read here, so no bound is needed and a slow Kata delays the job, not the claim's handling. A hinted claim is the ticket's own work: when the issue shows it open and
-	// the session's own, the session's teammate is written (Kata's claim writes none, and the owner check needs it) and the note is marked kept, so no adoption takes it as the plan parent.
-	// "proven": the command applied it, so the hint is spent. "refused": Kata refused it, so the ref is ordinary again. "unproven" (a piped claim, an exit code that may still have applied it)
-	// leaves the hint alone. Returns "owned" when the read showed the session's actor as the open issue's owner, "kept" when the claim is held as hinted work without that being read.
-	async function hintedClaim(job: Job, ref: string, workspace: string, how: "proven" | "refused" | "unproven", note?: ClaimNote): Promise<"owned" | "kept" | undefined> {
-		// Callers queue this for the session that ran the claim and only the serial queue changes `currentId` or `mem`, so neither moves while it runs.
-		// Decided once, as soon as the ref is read: `hinted` is what the catch reads, and the hint stays in the set (every read and write below sees it) until the verdict is returned.
-		let key = ref, hinted: boolean | undefined, owned = false;
-		try {
-			if (!mem.hintedClaims.size) return undefined;
-			const shown = (await kata.show(kata.fresh(job), ref, workspace)).issue;
-			key = await kata.qualify(job, shown, workspace, ref);
-			hinted = mem.hintedClaims.has(key);
-			if (!hinted || how === "refused") return undefined;
-			if (shown.status !== "open" || shown.owner !== await actor(job, workspace, key)) return undefined;
-			owned = true;
-			const teammate = ownTeammate();
-			if (teammate && !teammateOf(shown)) await work(job, key, META.teammate, teammate, workspace, shown);
-			if (note) note.outcome = "kept";
-			return "owned";
-		} catch (error) {
-			debug(error);
-			// A claim that may have applied is held as the lead's own (never adopted as the parent), whether the issue could not be read, the owner could not be told, or a write lost a revision race.
-			// Before the ref is qualified, the set is asked about the ref as written.
-			if (how === "refused" || !(hinted ?? (mem.hintedClaims.has(ref) || (!QUALIFIED_REF_ONLY.test(ref) && mem.hintedClaims.size > 0)))) return undefined;
-			if (note) note.outcome = "kept";
-			return owned ? "owned" : "kept";
-		} finally {
-			// The verdict is returned: a proven claim spends its hint, a refused one makes the ref ordinary. An unproven one leaves it for the claim that proves it.
-			if (hinted && how !== "unproven") mem.hintedClaims.delete(key);
-			if (note) delete note.undecided;
+			}));
 		}
 	}
 

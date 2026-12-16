@@ -14,7 +14,7 @@ import type { TodoNotice } from "./wording";
 // A shell `kata claim` the lead ran: `workspace` is the folder it resolved in (undefined when unknown), `proven` whether the plugin read it as able to set
 // the parent, `hadPlan` whether the plan had already had a task or ticket item when it ran, and `outcome` what its adoption found once it ran: the
 // plan had a parent it keeps, or the issue could not be adopted (`reason`). `failed`: the command failed, so it is kept for a delegate's adoption only and never told.
-export type ClaimNote = { ref: string; workspace?: string; proven: boolean; failed?: true; hadPlan: boolean; outcome?: "kept" | "refused"; reason?: string; undecided?: true };
+export type ClaimNote = { ref: string; workspace?: string; proven: boolean; failed?: true; hadPlan: boolean; outcome?: "kept" | "refused"; reason?: string };
 
 // The Kata step of a bind that Kata refused (see `bind`): run again by `retryKata`.
 export type PendingKata = { run: (job: Job) => Promise<void> };
@@ -90,9 +90,6 @@ export type Memory = {
 	// Issues the lead's shell `kata claim` named that may not be the plan parent, until a todo result says so.
 	claimNotes: Map<string, ClaimNote>;
 	toldClaims: Set<string>;
-	// Qualified refs of tickets a refusal shown to the lead told it to `kata claim` (assigned on Kata's page): that claim is the ticket's own work, kept as a plan item's or a first-plan's claim is,
-	// never adopted as the plan parent. Cleared when the claim is seen or Kata refuses it.
-	hintedClaims: Set<string>;
 	// The session has planned: its plan has held a task or ticket item (open, closed or since removed). Saved in the snapshot, so a resume or a fork keeps it.
 	planned: boolean;
 	// The lead notice channel (see `./lead-notices`): lines queued for the lead's next todo result, and the keys already told. Saved in the snapshot.
@@ -119,7 +116,7 @@ export type Memory = {
 };
 
 export const newMemory = (): Memory => ({
-	notices: new Set(), todoNotices: [], toldWaiting: new Set(), toldUnresolved: new Set(), autoParentTold: false, namedParentTold: false, claimNotes: new Map(), toldClaims: new Set(), hintedClaims: new Set(),
+	notices: new Set(), todoNotices: [], toldWaiting: new Set(), toldUnresolved: new Set(), autoParentTold: false, namedParentTold: false, claimNotes: new Map(), toldClaims: new Set(),
 	planned: false, lead: createLeadNotices(), cited: new Map(), flagged: new Set(), toldDone: new Set(), ticketClosed: new Map(), callDone: new Set(),
 	linkedFiles: new Map(), closes: 0, stopOps: 0, deferredDone: new Map(),
 });
@@ -138,9 +135,8 @@ export const newShell = (): ShellMemory => ({ claimed: new Set(), learned: new S
 
 // What one todo call tallies as it runs, for its result: the tickets it plans as items (an item citing one is no cite), and the plan tasks it closed or
 // deferred as wontfix (a drop or rm that did, says what else a close can cite).
-// `quiet`: the call is the user's /todo or has no reader: what it refuses is not told to the model.
-export type Call = { tickets: string[]; wontfixClosed: number; wontfixDeferred: number; quiet?: boolean };
-export const newCall = (quiet = false): Call => ({ tickets: [], wontfixClosed: 0, wontfixDeferred: 0, quiet });
+export type Call = { tickets: string[]; wontfixClosed: number; wontfixDeferred: number };
+export const newCall = (): Call => ({ tickets: [], wontfixClosed: 0, wontfixDeferred: 0 });
 
 // A close Kata deferred (its throttle) or the plugin holds: the call that made it is no failure, and the plugin closes the item later.
 export class ClosePending extends Error {}

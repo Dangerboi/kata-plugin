@@ -25,5 +25,3 @@ A delegate's task binds the plan item or ticket it names by its exact title in q
 A delegate whose task names a blocked plan item or ticket item is not bound to it: the item stays as it is, and the delegate's report is posted on the item's issue. Unblock the item first to bind a delegate to it.
 
 A claim binds only the session's first plan, and `KATA_REF` takes precedence. Which shell shapes bind, what a claim does to attention and expiry, and what happens without an explicit parent: see [Claim detection](../reference/oh-my-pi.md#claim-detection).
-
-The exception is a ticket another name owned that the plugin's refusal told the lead to claim (Kata 0.27.0 page assignment): the lead's `kata claim` of it is kept as the lead's own work, not taken as the plan parent. For a hinted claim the plugin writes the lead's teammate itself; the `kata meta set <ref> teammate <t>` advice is for a lead with a teammate that owns a ticket with none that the plugin did not see claimed after a hint. A claim that did not prove itself (piped, or its outcome unknown) is kept the same way, with its expiry dropped and attention started only when Kata shows the lead as the owner.

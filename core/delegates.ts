@@ -124,8 +124,6 @@ interface NoticePort {
 interface GuardPort {
 	actor(job: Job, cwd: string, ref?: string): Promise<string>;
 	owned(job: Job, ref: string, cwd: string, options?: OwnedOptions): Promise<KataIssue>;
-	// Records the claim a refusal on its way to the lead advises.
-	told(error: unknown): void;
 	work(job: Job, ref: string, key: string, value: string | boolean | undefined, cwd: string, expected: KataIssue): Promise<KataIssue>;
 	clearExpiryFlag(job: Job, ref: string, cwd: string, issue: KataIssue): Promise<KataIssue>;
 	// Runs a `kata close` argv through the settlement: a ref its throttle refused is probed with `--dry` first and backs off.
@@ -481,8 +479,6 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		catch (error) {
 			// An unusable Kata says nothing about the ticket: it is not a refusal, so the delegate is retried on its next use.
 			if (isUnusable(error)) throw error;
-			// The refusal below carries the error's text, advice included, to the lead.
-			env.guard.told(error);
 			if (isKataCode(error, "issue_not_found")) {
 				throw new Refusal(taskPosition(text, found.ref!)
 					? `${which} marks ${found.ref} as its task, but Kata has no such issue (${messageOf(error)}). Fix the ref; if ${found.ref} is only cited (a GitHub ref, say), do not mark it as the task.`
