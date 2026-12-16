@@ -43,7 +43,7 @@ export function launchChecker(settings: HostSettings, debug: (error: unknown) =>
 			const hook = await readAgentHook(read(directory), NAMESPACE);
 			// A hook that writes attention only leaves the model without the contract, as a missing one does.
 			if (hook.kind === "unknown") return { hook: "unknown" };
-			return hook.kind === "none" || hook.kind === "attention" ? { problem: "hook", hook: hook.kind, text: withoutPointer({ kind: "hook", hook, harness: NAMESPACE }) } : {};
+			return hook.kind === "none" || hook.kind === "attention" || hook.kind === "outdated" ? { problem: "hook", hook: hook.kind, text: withoutPointer({ kind: "hook", hook, harness: NAMESPACE }) } : {};
 		},
 		async installHook(directory: string): Promise<InstallAnswer> {
 			try {

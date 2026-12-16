@@ -4,7 +4,7 @@
 const object = (properties: Record<string, unknown>, required: string[]) => ({ type: "object", properties, required, additionalProperties: false }) as const;
 
 const LAUNCH_PROBLEMS = ["run", "version", "daemon", "hook"] as const;
-const HOOK_STATES = ["none", "attention", "unknown"] as const;
+const HOOK_STATES = ["none", "attention", "outdated", "unknown"] as const;
 type LaunchProblem = (typeof LAUNCH_PROBLEMS)[number];
 type HookState = (typeof HOOK_STATES)[number];
 
