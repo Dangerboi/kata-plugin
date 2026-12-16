@@ -174,6 +174,7 @@ export const EVIDENCE: readonly EvidenceSpec[] = [
 	{ kind: "pr", field: "url", flag: "--pr", hint: "<url>", note: "a merged PR only" },
 	{ kind: "reviewed-paths", field: "paths", flag: "--reviewed", hint: "<path>" },
 	{ kind: "external", field: "account", hint: "<where the work was done>" },
+	{ kind: "confirmed", field: "comment", hint: "c:<claim>", note: "a claim comment another teammate or author confirmed; needed when the issue sets verify.required" },
 	{ kind: "no-change-audit", field: "rationale" },
 	{ kind: "duplicate-of", field: "issue_ref" },
 	{ kind: "superseded-by", field: "issue_ref" },

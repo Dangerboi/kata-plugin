@@ -300,6 +300,11 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 							unknown.add(account);
 							continue;
 						}
+						// A confirmed handle names a claim comment on the child; Kata refuses it on any other issue, so the parent cites it by name.
+						if (item.type === "confirmed") {
+							evidence.push({ type: "external", account: `confirmed evidence ${typeof item.comment === "string" ? item.comment : ""} on ${qualifiedRef(child, parent)}`.replace(/\s+/g, " ") });
+							continue;
+						}
 						if (item.type !== "attachment" || typeof item.attachment_id !== "string") { evidence.push(item); continue; }
 						const descriptor = item.attachment;
 						if (child.project_id === initial.issue.project_id && descriptor && typeof descriptor === "object") {
