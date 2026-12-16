@@ -2577,7 +2577,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				const id = sid(ctx) ?? "";
 				const [problem, hooks] = await Promise.all([startupProblem(ctx.cwd), opts.hook ? agentHooks(ctx, opts.hook) : undefined]);
 				if (opts.live && !opts.live()) return undefined;
-				const found: StartupProblem | undefined = problem ?? (opts.hook && hooks && (hooks.contract.kind === "none" || hooks.contract.kind === "attention") ? { kind: "hook", hook: hooks.contract, harness: opts.hook } : undefined);
+				const found: StartupProblem | undefined = problem ?? (opts.hook && hooks && (["none", "attention", "outdated"].includes(hooks.contract.kind)) ? { kind: "hook", hook: hooks.contract, harness: opts.hook } : undefined);
 				if (!found) return undefined;
 				const text = startupText(found, options.executableSetting);
 				const outage = found.kind === "notRun" || found.kind === "unreachable";

@@ -3272,16 +3272,19 @@ async function hooksOf(read, harness, status) {
     };
   }
   const userContract = own.configured?.contract === true, userAttention = own.configured?.attention_start === true || own.configured?.attention_end === true;
-  if (userContract && (!reads || userAttention))
+  const stale = (h, kind, on) => h?.configured?.[on] !== true && entriesOf(h).some((e) => e?.kind === kind);
+  const userStale = stale(own, "contract", "contract"), userAttentionStale = reads && stale(own, "start", "attention_start");
+  if (userContract && (!reads || userAttention) && !userAttentionStale)
     return { contract: { kind: "hook", scope: "user" }, ...reads ? { attention: { kind: "hook", scope: "user" } } : {} };
   const project = await readStatus(read, harness, ["--scope", "project"]);
-  const row = "unknown" in project ? undefined : project.json.harnesses.find((h) => h?.harness === harness)?.configured;
-  const contract = userContract ? { kind: "hook", scope: "user" } : ("unknown" in project) ? project.unknown : row?.contract === true ? { kind: "hook", scope: "project" } : userAttention ? { kind: "attention", scope: "user" } : attends(row) ? { kind: "attention", scope: "project" } : { kind: "none" };
+  const projectOwn = "unknown" in project ? undefined : project.json.harnesses.find((h) => h?.harness === harness), row = projectOwn?.configured;
+  const contract = userContract ? { kind: "hook", scope: "user" } : ("unknown" in project) ? project.unknown : row?.contract === true ? { kind: "hook", scope: "project" } : userStale ? { kind: "outdated", scope: "user" } : stale(projectOwn, "contract", "contract") ? { kind: "outdated", scope: "project" } : userAttention ? { kind: "attention", scope: "user" } : attends(row) ? { kind: "attention", scope: "project" } : { kind: "none" };
   if (!reads)
     return { contract };
-  const attention = userAttention ? { kind: "hook", scope: "user" } : ("unknown" in project) ? project.unknown : attends(row) ? { kind: "hook", scope: "project" } : { kind: "none" };
+  const attention = userAttentionStale ? { kind: "outdated", scope: "user" } : userAttention ? { kind: "hook", scope: "user" } : ("unknown" in project) ? project.unknown : attends(row) ? { kind: "hook", scope: "project" } : { kind: "none" };
   return { contract, attention };
 }
+var entriesOf = (h) => Array.isArray(h?.user?.entries) ? h.user.entries : Array.isArray(h?.config?.entries) ? h.config.entries : [];
 async function readStatus(read, harness, extra = []) {
   let json;
   try {
@@ -3295,12 +3298,14 @@ function hookFix(hook, harness) {
   const install = `kata agent-hook install ${harness}`;
   if (hook.kind === "attention")
     return settingByName("contract")?.hosts[harness]?.option ? `turn on the plugin's contract option, or run ${install}` : `run ${install}`;
-  return hook.kind === "none" ? `run ${install}` : undefined;
+  return hook.kind === "none" || hook.kind === "outdated" ? `run ${install}` : undefined;
 }
 function hookText(hook, harness) {
   const fix = hookFix(hook, harness);
   if (hook.kind === "attention")
     return `attention only (${hook.scope}) — ${fix}`;
+  if (hook.kind === "outdated")
+    return `kata hook (${hook.scope}), outdated — ${fix}`;
   return hook.kind === "hook" ? `kata hook (${hook.scope})` : hook.kind === "loaded" ? "kata adapter (loaded)" : hook.kind === "none" ? `none — ${fix}` : `unknown — ${hook.reason}`;
 }
 
@@ -3357,6 +3362,8 @@ function startupProblemOfError(error, kata, minimum) {
 var STATUS_POINTER = "/kata status for more.";
 var hookNotice = ({ hook, harness }) => {
   const fix = hookFix(hook, harness) ?? `run kata agent-hook install ${harness}`;
+  if (hook.kind === "outdated")
+    return `Kata's hook for ${harness} predates Kata 0.27.0 and does not run on forked sessions. ${fix.charAt(0).toUpperCase()}${fix.slice(1)}.`;
   return `Kata's contract hook is not set up for ${harness}, so the model gets no Kata contract. ${fix.charAt(0).toUpperCase()}${fix.slice(1)}.`;
 };
 function startupProblemText(problem, setting) {
@@ -13012,7 +13019,7 @@ ${planText}` : planText;
         const [problem, hooks] = await Promise.all([startupProblem(ctx.cwd), opts.hook ? agentHooks(ctx, opts.hook) : undefined]);
         if (opts.live && !opts.live())
           return;
-        const found = problem ?? (opts.hook && hooks && (hooks.contract.kind === "none" || hooks.contract.kind === "attention") ? { kind: "hook", hook: hooks.contract, harness: opts.hook } : undefined);
+        const found = problem ?? (opts.hook && hooks && ["none", "attention", "outdated"].includes(hooks.contract.kind) ? { kind: "hook", hook: hooks.contract, harness: opts.hook } : undefined);
         if (!found)
           return;
         const text = startupText(found, options.executableSetting);

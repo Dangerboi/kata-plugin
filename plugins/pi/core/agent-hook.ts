@@ -7,6 +7,8 @@ export type AgentHook =
 	| { kind: "hook"; scope: "user" | "project" }
 	// Kata's hook is installed without the contract (`kata agent-hook install <harness> --contract=false`): it writes session attention only.
 	| { kind: "attention"; scope: "user" | "project" }
+	// Kata's hook for a contract or attention-start entry is there but no longer counts as configured: written by a Kata before 0.27.0, whose matcher misses forked sessions.
+	| { kind: "outdated"; scope: "user" | "project" }
 	// A host that has its own adapter loaded for the folder, whatever the offline status says.
 	| { kind: "loaded" }
 	| { kind: "none" }
@@ -52,15 +54,20 @@ async function hooksOf(read: (args: string[]) => Promise<string>, harness: strin
 		};
 	}
 	const userContract = own.configured?.contract === true, userAttention = own.configured?.attention_start === true || own.configured?.attention_end === true;
-	if (userContract && (!reads || userAttention)) return { contract: { kind: "hook", scope: "user" }, ...(reads ? { attention: { kind: "hook", scope: "user" } as AgentHook } : {}) };
+	const stale = (h: any, kind: string, on: string) => h?.configured?.[on] !== true && entriesOf(h).some((e: any) => e?.kind === kind);
+	const userStale = stale(own, "contract", "contract"), userAttentionStale = reads && stale(own, "start", "attention_start");
+	if (userContract && (!reads || userAttention) && !userAttentionStale) return { contract: { kind: "hook", scope: "user" }, ...(reads ? { attention: { kind: "hook", scope: "user" } as AgentHook } : {}) };
 	const project = await readStatus(read, harness, ["--scope", "project"]);
-	const row = "unknown" in project ? undefined : project.json.harnesses.find((h: any) => h?.harness === harness)?.configured;
+	const projectOwn = "unknown" in project ? undefined : project.json.harnesses.find((h: any) => h?.harness === harness), row = projectOwn?.configured;
 	const contract: AgentHook = userContract ? { kind: "hook", scope: "user" } : "unknown" in project ? project.unknown : row?.contract === true ? { kind: "hook", scope: "project" }
+		: userStale ? { kind: "outdated", scope: "user" } : stale(projectOwn, "contract", "contract") ? { kind: "outdated", scope: "project" }
 		: userAttention ? { kind: "attention", scope: "user" } : attends(row) ? { kind: "attention", scope: "project" } : { kind: "none" };
 	if (!reads) return { contract };
-	const attention: AgentHook = userAttention ? { kind: "hook", scope: "user" } : "unknown" in project ? project.unknown : attends(row) ? { kind: "hook", scope: "project" } : { kind: "none" };
+	const attention: AgentHook = userAttentionStale ? { kind: "outdated", scope: "user" } : userAttention ? { kind: "hook", scope: "user" } : "unknown" in project ? project.unknown : attends(row) ? { kind: "hook", scope: "project" } : { kind: "none" };
 	return { contract, attention };
 }
+
+const entriesOf = (h: any): any[] => Array.isArray(h?.user?.entries) ? h.user.entries : Array.isArray(h?.config?.entries) ? h.config.entries : [];
 
 export const readAgentHook = async (read: (args: string[]) => Promise<string>, harness: string): Promise<AgentHook> => (await readAgentHooks(read, harness)).contract;
 
@@ -74,12 +81,13 @@ async function readStatus(read: (args: string[]) => Promise<string>, harness: st
 export function hookFix(hook: AgentHook, harness: string): string | undefined {
 	const install = `kata agent-hook install ${harness}`;
 	if (hook.kind === "attention") return settingByName("contract")?.hosts[harness as HostId]?.option ? `turn on the plugin's contract option, or run ${install}` : `run ${install}`;
-	return hook.kind === "none" ? `run ${install}` : undefined;
+	return hook.kind === "none" || hook.kind === "outdated" ? `run ${install}` : undefined;
 }
 
 // The fix is `kata agent-hook install`, never `kata agent setup`, which keeps a recorded `contract = false` and so would not add the contract.
 export function hookText(hook: AgentHook, harness: string): string {
 	const fix = hookFix(hook, harness);
 	if (hook.kind === "attention") return `attention only (${hook.scope}) — ${fix}`;
+	if (hook.kind === "outdated") return `kata hook (${hook.scope}), outdated — ${fix}`;
 	return hook.kind === "hook" ? `kata hook (${hook.scope})` : hook.kind === "loaded" ? "kata adapter (loaded)" : hook.kind === "none" ? `none — ${fix}` : `unknown — ${hook.reason}`;
 }
