@@ -13,6 +13,7 @@ import type { GuardCall } from "../core/ref-guard";
 import type { NativePhase, NativeStatus } from "../core/native-mirror";
 import { execKata, spawnDetached } from "../core/node-host";
 import { WORDING } from "./host-wording";
+import { supplierOf, unclearText, type Supplier } from "../core/agent-hook";
 
 // Antigravity (agy) runs this file once per hook event, as its own process: it loads the root conversation's saved state, runs the core, and saves again.
 
@@ -115,7 +116,8 @@ const str = (value: unknown): string | undefined => typeof value === "string" ? 
 
 // Per-root extras: the task.md list as last mirrored (a write's gate compares with it; the shell may have changed the file), whether the lead's last Stop ended its turn,
 // when the last event ran, and when Kata's contract hook status was last read conclusively (cleared after `RESUME_GAP_MS`) and last tried.
-type State = FileState & { mirrored?: NativePhase[]; turnEnded?: true; seen?: number; hookRead?: number; hookTried?: number };
+// `supply`: with KATA_ANTIGRAVITY_CONTRACT on, who supplies the contract and KATA_REF's session attention, as the lead conversation's SessionStart decided from Kata's hook status.
+type State = FileState & { mirrored?: NativePhase[]; turnEnded?: true; seen?: number; hookRead?: number; hookTried?: number; supply?: { contract: Supplier; attention: Supplier } };
 
 // A child's Stop that gave up waiting for the lead's bind leaves a detached drain, which binds the lead and posts the report within this long.
 const DRAIN_MS = 30_000;
@@ -195,7 +197,8 @@ async function withCore<T>(event: HookEvent, deadline: number, claim: Claim, fn:
 		if (!drain) state.seen = now;
 		if (!drain && !child && state.hookRead === undefined && (state.hookTried === undefined || now - state.hookTried > HOOK_RETRY_MS)) {
 			state.hookTried = now;
-			const [hook] = await Promise.all([root.session.agentHook(ctx, NAMESPACE).catch(file.debug), root.session.startupNotice(ctx, { hook: NAMESPACE }).catch(file.debug)]);
+			// With the switch on, the plugin supplies a missing contract, so a missing hook is no problem to report.
+			const [hook] = await Promise.all([root.session.agentHook(ctx, NAMESPACE).catch(file.debug), root.session.startupNotice(ctx, { hook: settings.on("contract") ? undefined : NAMESPACE }).catch(file.debug)]);
 			if (hook && hook.kind !== "unknown") state.hookRead = now;
 		}
 		try { return await fn({ core, root, ctx, state, files: file, rootId, claim, child }); }
@@ -286,10 +289,13 @@ async function preInvocation({ core, root, ctx, files, state, child }: Run, even
 	if (child) await root.delegates.woken(child);
 	// agy sends no event for the person's prompt: the first invocation after a turn ended with no reminder owed is theirs, so the reminder count starts again.
 	if (!child && state.turnEnded) { state.turnEnded = undefined; root.session.input(); }
-	const { sections } = await core.session.beforePrompt(ctx, { contract: false, inbox: true });
+	// The contract the lead's SessionStart could not carry yet (a slow first read) comes with the first invocation; the ledger sends it once per conversation.
+	const contract = !child && state.supply?.contract === "plugin";
+	const { sections } = await core.session.beforePrompt(ctx, { contract, inbox: true });
 	const notice = child ? "" : await core.todo.view(ctx);
 	const owed = child ? { messages: [], mark: () => undefined } : files.owed.due();
 	const sent = root.session.ledger.unsent(String(event.conversationId), [
+		{ name: "contract", text: contract ? sections.contract : undefined },
 		{ name: "assignment", text: sections.assignment }, { name: "inbox", text: sections.inbox }, { name: "rules", text: child ? undefined : sections.todoRules },
 		{ name: "plan", text: sections.plan, cleared: PLAN_CLEARED }, { name: "notice", text: notice },
 	]);
@@ -297,6 +303,24 @@ async function preInvocation({ core, root, ctx, files, state, child }: Run, even
 	owed.mark();
 	sent.mark();
 	return message ? { injectSteps: [{ systemMessage: { systemMessage: message } }] } : {};
+}
+
+// A fresh conversation (a `--conversation` resume fires no SessionStart). With KATA_ANTIGRAVITY_CONTRACT on, the lead's start decides from Kata's hook status who supplies the contract and the
+// session attention of KATA_REF: the plugin supplies what Kata's hook does not, and nothing where Kata's answer is unclear (said at the first plan step). The plugin only starts attention, as
+// Kata's hook does: the Kata launcher's EXIT trap ends it. A child conversation gets neither.
+async function sessionStart({ root, ctx, state, files, rootId, child }: Run, event: HookEvent): Promise<HookResult> {
+	await store().pruneSessions(rootId).catch(files.debug);
+	if (child) return {};
+	if (!settings.on("contract")) { state.supply = undefined; return {}; }
+	const hooks = await root.session.agentHooks(ctx, NAMESPACE);
+	const supply = state.supply = { contract: supplierOf(hooks.contract, "contract"), attention: supplierOf(hooks.attention, "attention") };
+	for (const feature of ["contract", "attention"] as const) if (supply[feature] === "unclear") files.owed.owe(unclearText(hooks[feature], feature, NAMESPACE), undefined, true);
+	if (supply.attention === "plugin") await root.session.nativeAttention(ctx, "start", { harness: NAMESPACE, session: rootId, launcher: `${NAMESPACE}-${rootId}` });
+	if (supply.contract !== "plugin") return {};
+	const { sections } = await root.session.beforePrompt(ctx, { contract: true, inbox: false, plan: false });
+	const sent = root.session.ledger.unsent(String(event.conversationId), [{ name: "contract", text: sections.contract }]);
+	sent.mark();
+	return sent.text ? { injectSteps: [{ systemMessage: { systemMessage: sent.text } }] } : {};
 }
 
 async function onStop({ core, root, ctx, state, files, rootId, claim, child }: Run, event: HookEvent): Promise<HookResult> {
@@ -331,7 +355,7 @@ async function onStop({ core, root, ctx, state, files, rootId, claim, child }: R
 
 const dispatch = (event: HookEvent, deadline: number, claim: Claim): Promise<HookResult> => {
 	switch (event.hookEventName) {
-		case "SessionStart": return withCore(event, deadline, claim, async ({ files, rootId }) => { await store().pruneSessions(rootId).catch(files.debug); return {}; });
+		case "SessionStart": return withCore(event, deadline, claim, run => sessionStart(run, event));
 		case "PreInvocation": return withCore(event, deadline, claim, run => preInvocation(run, event));
 		case "PreToolUse": return withCore(event, deadline, claim, run => preToolUse(run, event));
 		case "PostToolUse": return withCore(event, deadline, claim, async run => { await postToolUse(run, event); return {}; });

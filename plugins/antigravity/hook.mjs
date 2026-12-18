@@ -179,6 +179,7 @@ var EITHER_OFF = "the option's default says nothing, so either source turning it
 var STORED_ONLY = "omp stores only what the user set, so a variable set at launch beats it (tern-kata's KATA_OMP_LIVE_INBOX=0, #97)";
 var JSON_TRUE = "a JSON true is the default and says nothing, so either source turning it off wins";
 var HERMES_VARIABLE = "a KATA_* variable set for one launch overrides the profile's plugins.entries.kata.settings (#364)";
+var OPT_IN = "Kata's own hook supplies the contract there unless the user opts in to the plugin supplying what that hook does not (#449)";
 var hermesSwitch = (name, variable) => ({ name, kind: "switch", scope: "host", default: true, hosts: { hermes: { option: name, vars: [variable], order: "variable", reason: HERMES_VARIABLE } } });
 var SETTINGS = [
   { name: "ref", env: "KATA_REF", kind: "text", scope: "shared", default: "", hosts: everyHost({ opencode: { option: "ref" }, dsh: { option: "ref" } }) },
@@ -232,8 +233,12 @@ var SETTINGS = [
   { name: "workflowItems", kind: "switch", scope: "host", default: true, hosts: { claude: { option: "workflowItems", vars: ["KATA_CLAUDE_WORKFLOW_ITEMS"], order: "either-off", reason: EITHER_OFF } } },
   { name: "contract", kind: "switch", scope: "host", default: true, hosts: {
     claude: { option: "contract", default: false, reason: "Kata's hook owns the contract there (#152)" },
-    dsh: { option: "contract", reason: "dsh has no hook installer; the plugin supplies the contract" }
+    dsh: { option: "contract", reason: "dsh has no hook installer; the plugin supplies the contract" },
+    codex: { vars: ["KATA_CODEX_CONTRACT"], default: false, reason: OPT_IN },
+    opencode: { option: "contract", vars: ["KATA_OPENCODE_CONTRACT"], default: false, reason: OPT_IN },
+    antigravity: { vars: ["KATA_ANTIGRAVITY_CONTRACT"], default: false, reason: OPT_IN }
   } },
+  { name: "attention", kind: "switch", scope: "host", default: false, hosts: { pi: { vars: ["KATA_PI_ATTENTION"] } } },
   { name: "delegates", kind: "switch", scope: "host", default: true, hosts: { codex: { vars: ["KATA_CODEX_DELEGATES"], reason: "Codex encrypts a spawn's message, so a spawn naming no item cannot be matched" } } },
   hermesSwitch("tracking", "KATA_HERMES_TRACKING"),
   { name: "node", kind: "text", scope: "host", default: "", hosts: { hermes: { option: "node" } } },
@@ -348,7 +353,7 @@ var HOST_FACTS = {
   pi: { inboxPrefix: "pi", archive: { delegate: "pi:", lead: "pi:" } },
   dsh: { inboxPrefix: "dsh", attentionHarness: "pi", noTranscript: true },
   codex: { inboxPrefix: "codex", agentHook: { attention: "status-rows" } },
-  antigravity: {},
+  antigravity: { agentHook: { attention: "status-rows" } },
   hermes: { inboxPrefix: "hermes" }
 };
 var factsOf = (harness) => HOST_FACTS[harness];
@@ -3319,9 +3324,22 @@ async function readStatus(read, harness, extra = []) {
 }
 function hookFix(hook, harness) {
   const install = `kata agent-hook install ${harness}`;
-  if (hook.kind === "attention")
-    return settingByName("contract")?.hosts[harness]?.option ? `turn on the plugin's contract option, or run ${install}` : `run ${install}`;
+  if (hook.kind === "attention") {
+    const own = settingByName("contract")?.hosts[harness];
+    return own?.option ? `turn on the plugin's contract option, or run ${install}` : own?.vars?.[0] ? `set ${own.vars[0]}=on, or run ${install}` : `run ${install}`;
+  }
   return hook.kind === "none" || hook.kind === "outdated" ? `run ${install}` : undefined;
+}
+function supplierOf(hook, feature) {
+  if (!hook)
+    return "unclear";
+  if (hook.kind === "hook" || hook.kind === "loaded")
+    return "kata";
+  return hook.kind === "none" || feature === "contract" && hook.kind === "attention" ? "plugin" : "unclear";
+}
+function unclearText(hook, feature, harness) {
+  const what = feature === "contract" ? "the Kata contract" : "session attention";
+  return `Kata: it is unclear whether Kata's ${harness} hook supplies ${what} (${hook ? hookText(hook, harness) : "unknown"}), so this plugin supplies none.`;
 }
 function hookText(hook, harness) {
   const fix = hookFix(hook, harness);
@@ -3446,6 +3464,7 @@ function createSessionView(e) {
       problem: startupProblemOf({ kind: outageKind, detail: state.outage }, release, kata.minimum),
       attention: opts.attention ? attention.enabled && !attention.hookOwnsRef ? "plugin" : attentionHook : undefined,
       attentionSplit: opts.attention && attention.enabled && attention.hookOwnsRef,
+      ...opts.attentionRow ? { attentionRow: opts.attentionRow } : {},
       hookHarness: opts.harness,
       versions: { plugin: e.pluginVersion, kata: release, minimum: kata.minimum, host: opts.host, ...opts.hostBelow ? { hostBelow: opts.hostBelow } : {} },
       workspace: path.resolve(ctx.cwd),
@@ -12999,6 +13018,20 @@ ${planText}` : planText;
       inbox: sessionView.inbox,
       agentHook,
       agentHooks,
+      async nativeAttention(ctx, mode, call) {
+        const ref = configuredRef()?.trim();
+        if (!ref)
+          return "skipped";
+        const inherited = !!platform.env.get("KATA_SESSION_ID")?.trim();
+        const args = ["agent-hook", "attention-native", call.harness, mode, "--session", call.session, ...call.hostPid && call.hostPid > 0 ? ["--host-pid", String(call.hostPid)] : [], "--ref", ref];
+        try {
+          await kata.run(NO_JOB, args, ctx.cwd, { timeout: kataWait(mode === "start" ? LIMITS.attentionStartHookMs : LIMITS.attentionEndHookMs, setting("KATA_HTTP_TIMEOUT")), ...call.launcher && !inherited ? { env: { KATA_SESSION_ID: call.launcher } } : {} });
+          return "done";
+        } catch (error) {
+          logFailure("Kata attention skipped")(error);
+          return "failed";
+        }
+      },
       async start(ctx, begin = {}) {
         if (!main(ctx)) {
           if (begin.child !== undefined && !await probe(NO_JOB, begin.child))
@@ -13955,7 +13988,7 @@ async function withCore(event, deadline, claim, fn) {
       state.seen = now;
     if (!drain && !child && state.hookRead === undefined && (state.hookTried === undefined || now - state.hookTried > HOOK_RETRY_MS)) {
       state.hookTried = now;
-      const [hook] = await Promise.all([root.session.agentHook(ctx, NAMESPACE).catch(file.debug), root.session.startupNotice(ctx, { hook: NAMESPACE }).catch(file.debug)]);
+      const [hook] = await Promise.all([root.session.agentHook(ctx, NAMESPACE).catch(file.debug), root.session.startupNotice(ctx, { hook: settings.on("contract") ? undefined : NAMESPACE }).catch(file.debug)]);
       if (hook && hook.kind !== "unknown")
         state.hookRead = now;
     }
@@ -14056,12 +14089,14 @@ async function preInvocation({ core, root, ctx, files, state, child }, event) {
     state.turnEnded = undefined;
     root.session.input();
   }
-  const { sections } = await core.session.beforePrompt(ctx, { contract: false, inbox: true });
+  const contract = !child && state.supply?.contract === "plugin";
+  const { sections } = await core.session.beforePrompt(ctx, { contract, inbox: true });
   const notice = child ? "" : await core.todo.view(ctx);
   const owed = child ? { messages: [], mark: () => {
     return;
   } } : files.owed.due();
   const sent = root.session.ledger.unsent(String(event.conversationId), [
+    { name: "contract", text: contract ? sections.contract : undefined },
     { name: "assignment", text: sections.assignment },
     { name: "inbox", text: sections.inbox },
     { name: "rules", text: child ? undefined : sections.todoRules },
@@ -14074,6 +14109,28 @@ async function preInvocation({ core, root, ctx, files, state, child }, event) {
   owed.mark();
   sent.mark();
   return message ? { injectSteps: [{ systemMessage: { systemMessage: message } }] } : {};
+}
+async function sessionStart({ root, ctx, state, files, rootId, child }, event) {
+  await store().pruneSessions(rootId).catch(files.debug);
+  if (child)
+    return {};
+  if (!settings.on("contract")) {
+    state.supply = undefined;
+    return {};
+  }
+  const hooks = await root.session.agentHooks(ctx, NAMESPACE);
+  const supply = state.supply = { contract: supplierOf(hooks.contract, "contract"), attention: supplierOf(hooks.attention, "attention") };
+  for (const feature of ["contract", "attention"])
+    if (supply[feature] === "unclear")
+      files.owed.owe(unclearText(hooks[feature], feature, NAMESPACE), undefined, true);
+  if (supply.attention === "plugin")
+    await root.session.nativeAttention(ctx, "start", { harness: NAMESPACE, session: rootId, launcher: `${NAMESPACE}-${rootId}` });
+  if (supply.contract !== "plugin")
+    return {};
+  const { sections } = await root.session.beforePrompt(ctx, { contract: true, inbox: false, plan: false });
+  const sent = root.session.ledger.unsent(String(event.conversationId), [{ name: "contract", text: sections.contract }]);
+  sent.mark();
+  return sent.text ? { injectSteps: [{ systemMessage: { systemMessage: sent.text } }] } : {};
 }
 async function onStop({ core, root, ctx, state, files, rootId, claim, child }, event) {
   if (child) {
@@ -14116,10 +14173,7 @@ async function onStop({ core, root, ctx, state, files, rootId, claim, child }, e
 var dispatch = (event, deadline, claim) => {
   switch (event.hookEventName) {
     case "SessionStart":
-      return withCore(event, deadline, claim, async ({ files, rootId }) => {
-        await store().pruneSessions(rootId).catch(files.debug);
-        return {};
-      });
+      return withCore(event, deadline, claim, (run) => sessionStart(run, event));
     case "PreInvocation":
       return withCore(event, deadline, claim, (run) => preInvocation(run, event));
     case "PreToolUse":

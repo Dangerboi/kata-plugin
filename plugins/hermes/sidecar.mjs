@@ -3031,6 +3031,7 @@ var EITHER_OFF = "the option's default says nothing, so either source turning it
 var STORED_ONLY = "omp stores only what the user set, so a variable set at launch beats it (tern-kata's KATA_OMP_LIVE_INBOX=0, #97)";
 var JSON_TRUE = "a JSON true is the default and says nothing, so either source turning it off wins";
 var HERMES_VARIABLE = "a KATA_* variable set for one launch overrides the profile's plugins.entries.kata.settings (#364)";
+var OPT_IN = "Kata's own hook supplies the contract there unless the user opts in to the plugin supplying what that hook does not (#449)";
 var hermesSwitch = (name, variable) => ({ name, kind: "switch", scope: "host", default: true, hosts: { hermes: { option: name, vars: [variable], order: "variable", reason: HERMES_VARIABLE } } });
 var SETTINGS = [
   { name: "ref", env: "KATA_REF", kind: "text", scope: "shared", default: "", hosts: everyHost({ opencode: { option: "ref" }, dsh: { option: "ref" } }) },
@@ -3084,8 +3085,12 @@ var SETTINGS = [
   { name: "workflowItems", kind: "switch", scope: "host", default: true, hosts: { claude: { option: "workflowItems", vars: ["KATA_CLAUDE_WORKFLOW_ITEMS"], order: "either-off", reason: EITHER_OFF } } },
   { name: "contract", kind: "switch", scope: "host", default: true, hosts: {
     claude: { option: "contract", default: false, reason: "Kata's hook owns the contract there (#152)" },
-    dsh: { option: "contract", reason: "dsh has no hook installer; the plugin supplies the contract" }
+    dsh: { option: "contract", reason: "dsh has no hook installer; the plugin supplies the contract" },
+    codex: { vars: ["KATA_CODEX_CONTRACT"], default: false, reason: OPT_IN },
+    opencode: { option: "contract", vars: ["KATA_OPENCODE_CONTRACT"], default: false, reason: OPT_IN },
+    antigravity: { vars: ["KATA_ANTIGRAVITY_CONTRACT"], default: false, reason: OPT_IN }
   } },
+  { name: "attention", kind: "switch", scope: "host", default: false, hosts: { pi: { vars: ["KATA_PI_ATTENTION"] } } },
   { name: "delegates", kind: "switch", scope: "host", default: true, hosts: { codex: { vars: ["KATA_CODEX_DELEGATES"], reason: "Codex encrypts a spawn's message, so a spawn naming no item cannot be matched" } } },
   hermesSwitch("tracking", "KATA_HERMES_TRACKING"),
   { name: "node", kind: "text", scope: "host", default: "", hosts: { hermes: { option: "node" } } },
@@ -3200,7 +3205,7 @@ var HOST_FACTS = {
   pi: { inboxPrefix: "pi", archive: { delegate: "pi:", lead: "pi:" } },
   dsh: { inboxPrefix: "dsh", attentionHarness: "pi", noTranscript: true },
   codex: { inboxPrefix: "codex", agentHook: { attention: "status-rows" } },
-  antigravity: {},
+  antigravity: { agentHook: { attention: "status-rows" } },
   hermes: { inboxPrefix: "hermes" }
 };
 var factsOf = (harness) => HOST_FACTS[harness];
@@ -3321,8 +3326,10 @@ async function readStatus(read, harness, extra = []) {
 }
 function hookFix(hook, harness) {
   const install = `kata agent-hook install ${harness}`;
-  if (hook.kind === "attention")
-    return settingByName("contract")?.hosts[harness]?.option ? `turn on the plugin's contract option, or run ${install}` : `run ${install}`;
+  if (hook.kind === "attention") {
+    const own = settingByName("contract")?.hosts[harness];
+    return own?.option ? `turn on the plugin's contract option, or run ${install}` : own?.vars?.[0] ? `set ${own.vars[0]}=on, or run ${install}` : `run ${install}`;
+  }
   return hook.kind === "none" || hook.kind === "outdated" ? `run ${install}` : undefined;
 }
 function hookText(hook, harness) {
@@ -3417,7 +3424,7 @@ function statusText(view) {
   const requests = !view.inbox.address ? "none" : view.inbox.delivery === "kata" ? supplies(view.hook) || !supplied ? "Kata supplies the inbox, without this plugin's actor filter" : supplied : view.inbox.delivery === "failed" ? `read failed${view.inbox.code ? `: ${view.inbox.code}` : ""}` : !counts ? "not read yet" : !counts.trusted && !counts.foreign ? "none" : [`${counts.trusted} trusted`, ...counts.foreign ? [others(counts.foreign)] : []].join(" · ");
   const from = view.contractSource ? ` from ${view.contractSource}` : "";
   const contract = view.contract === "off" ? supplied ?? "off — kata agent-hook supplies it" : view.contract === "not-fetched" ? view.contractError ? `unavailable${from} — ${firstLine(view.contractError)}` : "not fetched yet" : `${view.contract} bytes${from}`;
-  const attention = view.attentionSplit ? "kata hook (KATA_REF); plugin (other refs)" : view.attention === "plugin" ? "plugin" : view.attention && view.hookHarness ? hookText(view.attention, view.hookHarness) + (view.attention.kind === "unknown" ? "; the plugin writes none" : "") : undefined;
+  const attention = view.attentionRow ?? (view.attentionSplit ? "kata hook (KATA_REF); plugin (other refs)" : view.attention === "plugin" ? "plugin" : view.attention && view.hookHarness ? hookText(view.attention, view.hookHarness) + (view.attention.kind === "unknown" ? "; the plugin writes none" : "") : undefined);
   const on = (flag) => flag ? "on" : "off";
   const s = view.settings;
   const viaOf = (key) => {
@@ -3562,6 +3569,7 @@ function createSessionView(e) {
       problem: startupProblemOf({ kind: outageKind, detail: state.outage }, release, kata.minimum),
       attention: opts.attention ? attention.enabled && !attention.hookOwnsRef ? "plugin" : attentionHook : undefined,
       attentionSplit: opts.attention && attention.enabled && attention.hookOwnsRef,
+      ...opts.attentionRow ? { attentionRow: opts.attentionRow } : {},
       hookHarness: opts.harness,
       versions: { plugin: e.pluginVersion, kata: release, minimum: kata.minimum, host: opts.host, ...opts.hostBelow ? { hostBelow: opts.hostBelow } : {} },
       workspace: path.resolve(ctx.cwd),
@@ -13115,6 +13123,20 @@ ${planText}` : planText;
       inbox: sessionView.inbox,
       agentHook,
       agentHooks,
+      async nativeAttention(ctx, mode, call) {
+        const ref = configuredRef()?.trim();
+        if (!ref)
+          return "skipped";
+        const inherited = !!platform.env.get("KATA_SESSION_ID")?.trim();
+        const args = ["agent-hook", "attention-native", call.harness, mode, "--session", call.session, ...call.hostPid && call.hostPid > 0 ? ["--host-pid", String(call.hostPid)] : [], "--ref", ref];
+        try {
+          await kata.run(NO_JOB, args, ctx.cwd, { timeout: kataWait(mode === "start" ? LIMITS.attentionStartHookMs : LIMITS.attentionEndHookMs, setting("KATA_HTTP_TIMEOUT")), ...call.launcher && !inherited ? { env: { KATA_SESSION_ID: call.launcher } } : {} });
+          return "done";
+        } catch (error) {
+          logFailure("Kata attention skipped")(error);
+          return "failed";
+        }
+      },
       async start(ctx, begin = {}) {
         if (!main(ctx)) {
           if (begin.child !== undefined && !await probe(NO_JOB, begin.child))
