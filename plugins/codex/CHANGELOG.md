@@ -4,6 +4,21 @@
 
 ## [Unreleased]
 
+### Added
+
+#### Settings
+
+- `KATA_CODEX_CONTRACT`, off by default, has the plugin supply the Kata contract and the session attention of `KATA_REF` wherever Kata's Codex hook does not, so the hook becomes optional. Thanks to @salmonumbrella ([#449](https://github.com/Dangerboi/kata-plugin/issues/449)).
+  - The lead's SessionStart reads `kata agent-hook status codex` and decides each feature on its own: Kata's hook keeps what it supplies, the plugin supplies what it does not (the contract also next to a hook installed with `--contract=false`), and where Kata's answer is unknown or the hook is outdated nobody does and SessionStart's message says so.
+  - The contract goes with the lead's SessionStart context and again after a compaction, resume or clear; attention starts at the lead's SessionStart and ends at its SessionEnd. A subagent gets neither.
+  - The status script, run with the variable set, shows `contract`, `attention` and `inbox` rows naming who supplies each.
+
+### Changed
+
+#### Status
+
+- A Kata hook installed with `--contract=false` reads `attention only (user) — set KATA_CODEX_CONTRACT=on, or run kata agent-hook install codex` (or `(project)`), on the status script's `contract hook` row and in the startup line.
+
 ## [0.7.0] - 2026-12-16
 
 ### Changed

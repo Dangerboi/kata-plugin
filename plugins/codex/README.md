@@ -10,6 +10,8 @@ codex plugin add kata-codex@kata-plugin
 kata agent-hook install codex
 ```
 
+Kata's hook supplies the contract and session attention. With `KATA_CODEX_CONTRACT=on` in the environment Codex starts its hooks with, the plugin supplies whichever of them that hook does not (see [Use with Kata agent hooks](../../docs/how-to/use-with-kata-agent-hooks.md#codex)).
+
 Hook state is stored below `PLUGIN_DATA/session/<session_id>.json`, so a
 resume continues with the same plan and pending settlement work. The command
 hooks require Bun 1.4 or later. Codex starts each hook through `src/run.sh`, which tries each Bun in turn (the PATH Codex gives hooks, then `$BUN_INSTALL/bin`, `~/.bun/bin`, `/opt/homebrew/bin` and `/usr/local/bin`) and runs the first that is 1.4 or later, so an old Bun on the PATH does not hide a newer one in an install folder. Without a usable Bun, SessionStart tells you so, and Bash, `apply_patch` and `update_plan` calls and a subagent's Kata MCP writes are denied until Bun is installed (the Kata guards cannot run without it).

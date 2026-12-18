@@ -4,6 +4,15 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 ## [Unreleased]
 
+### Added
+
+#### Settings
+
+- `KATA_PI_ATTENTION`, off by default, has the plugin write session attention wherever no loaded Kata pi adapter does, so the contract, the inbox and attention all work without Kata's hook. Thanks to @salmonumbrella ([#449](https://github.com/Dangerboi/kata-plugin/issues/449)).
+  - With no adapter attending the folder, the plugin attends `KATA_REF` from session start to shutdown and the tickets it claims, names with `/todo ref` or restores as a parent, as on omp; with one, the adapter keeps `KATA_REF` and the plugin attends only the other tickets.
+  - An adapter loaded from any file counts. A registry the plugin cannot read leaves attention to nobody, with a warning.
+  - `/kata status` shows an `attention` line naming who writes it.
+
 ## [4.3.0] - 2026-12-16
 
 ### Changed

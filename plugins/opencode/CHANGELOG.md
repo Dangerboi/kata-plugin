@@ -4,6 +4,27 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 ## [Unreleased]
 
+### Added
+
+#### Settings
+
+- The `contract` option (or `KATA_OPENCODE_CONTRACT`), off by default, has the plugin supply the Kata contract, the lead's inbox and the start of session attention wherever no loaded Kata adapter does, so Kata's hook becomes optional. Thanks to @salmonumbrella ([#449](https://github.com/Dangerboi/kata-plugin/issues/449)).
+  - The lead's system prompt gets `<kata_contract>` and `<kata_inbox>` where no loaded adapter supplies the contract, an adapter installed with `--contract=false` included. A subagent gets neither.
+  - The attention of `ref` (`KATA_REF`) starts at the lead's first prompt, once per lead session in each server process, with the owner Kata's adapter uses; the Kata launcher's `EXIT` trap ends it, never the plugin.
+  - A registry of loaded adapters the plugin cannot read leaves both to nobody, and the TUI's launch check says so. `/kata status` shows who supplies the contract, the inbox and attention.
+
+### Changed
+
+#### Status
+
+- A Kata hook installed with `--contract=false` reads `attention only (user) — turn on the plugin's contract option, or run kata agent-hook install opencode` (or `(project)`).
+
+### Fixed
+
+#### Install and update
+
+- A Kata adapter that OpenCode loads from another file, such as one a skills manager installed under its own name, now counts as Kata's: the TUI no longer offers to install the hook, and `/kata status` shows `kata adapter (loaded)`. Thanks to @salmonumbrella ([#449](https://github.com/Dangerboi/kata-plugin/issues/449)).
+
 ## [3.2.0] - 2026-12-16
 
 ### Changed

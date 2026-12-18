@@ -21,7 +21,7 @@ Every hook starts through `src/run.sh`, which tries each Bun in turn (the PATH C
 
 ## Settings
 
-The plugin has no settings file. Its variables must be in the environment Codex starts its hooks with; a change takes effect at the next hook, and a session that is already running keeps reading what it started with only where noted. Codex has no `/kata status`: a `KATA_CODEX_DELEGATES` or `KATA_REF_GUARD` value the plugin cannot read counts as on. Both read `off`, `0`, `false` or `no` as off.
+The plugin has no settings file. Its variables must be in the environment Codex starts its hooks with; a change takes effect at the next hook, and a session that is already running keeps reading what it started with only where noted. Codex has no `/kata status`: a `KATA_CODEX_DELEGATES` or `KATA_REF_GUARD` value the plugin cannot read counts as on. Both read `off`, `0`, `false` or `no` as off. `KATA_CODEX_CONTRACT` reads `1`, `true`, `on` or `yes` as on, and any other value as off.
 
 | Setting | Scope | Default | Variable | Order | Effect |
 | --- | --- | --- | --- | --- | --- |
@@ -38,12 +38,13 @@ The plugin has no settings file. Its variables must be in the environment Codex 
 |  | host | `kata` | `KATA_CODEX_EXECUTABLE` | — | The Kata executable the hooks and `status.ts` run. |
 |  | host | none | `KATA_CODEX_DEBUG` | — | A file the plugin appends the errors it survives to, one line each; `off`, `0`, `false` or `no` is no file. Without it those errors are dropped. |
 |  | host | on | `KATA_CODEX_DELEGATES` | — | `off` leaves a spawn whose `task_name` names no plan item untracked ([Delegates](#delegates)). |
+|  | host | off | `KATA_CODEX_CONTRACT` | — | On, the plugin supplies the contract and the session attention of `KATA_REF` where Kata's hook does not ([Kata's hook](#katas-hook)). Off, both are left to Kata's hook. |
 
 These are not settings of the plugin: variables it reads from the environment, or reads and ignores:
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `KATA_CONTRACT_SOURCE` | none | Has no effect here: the plugin never shows a contract (Kata's hook supplies it), so it reads no contract source. |
+| `KATA_CONTRACT_SOURCE` | none | A file whose text replaces the contract the plugin supplies; it has no effect while Kata's hook supplies the contract, which is always the case with `KATA_CODEX_CONTRACT` off. |
 | `KATA_CODEX_HOOK_BUDGET_MS` | none | Milliseconds a hook plans to run, when that is less than its default (8 s; 2.5 s for SessionEnd). Never raises the budget, and Codex's own timeouts are unchanged; it exists so a test can reach a hook's deadline quickly. Below about 4000 the hook's fixed reserves leave it no time to work. |
 | `PLUGIN_DATA` | set by Codex | Where session state is written. When unset, `$XDG_STATE_HOME/kata-codex`, else `~/.local/state/kata-codex`. |
 | `XDG_STATE_HOME` | `~/.local/state` | Base of the fallback state folder above. |
@@ -74,7 +75,19 @@ A subagent's Kata MCP write is refused, like its `Bash`, when the hook itself fa
 
 An allow from a hook does not lift Codex's sandbox: a rewritten command still runs inside it.
 
-Codex's native `kata agent-hook install codex` hook supplies the contract and session attention. The plugin adds plan, delegate and inbox context, never the contract: `kata agent-hook install codex --contract=false` (Kata 0.26.0 or later) installs attention only and leaves Codex with no contract. When `KATA_INBOX_USER` is unset and Kata confirms the actor, the shared core derives a session inbox; the plugin passes that address to bare `kata inbox` commands and delegates. An explicit `KATA_INBOX_USER` takes precedence.
+When `KATA_INBOX_USER` is unset and Kata confirms the actor, the shared core derives a session inbox; the plugin passes that address to bare `kata inbox` commands and delegates. An explicit `KATA_INBOX_USER` takes precedence.
+
+## Kata's hook
+
+Codex's native `kata agent-hook install codex` hook supplies the contract and session attention. The plugin adds plan, delegate and inbox context. With `KATA_CODEX_CONTRACT` off it never adds the contract: `kata agent-hook install codex --contract=false` (Kata 0.26.0 or later) installs attention only and leaves Codex with no contract.
+
+With `KATA_CODEX_CONTRACT` on, the lead's SessionStart reads `kata agent-hook status codex` and decides each feature on its own ([the rule](../how-to/use-with-kata-agent-hooks.md#plugin-opt-in-for-what-katas-hook-leaves-out)):
+
+- **Contract.** Where Kata's hook supplies none, or supplies attention only, the plugin sends the contract with the lead's SessionStart context, and again after a compaction or a SessionStart whose `source` is `resume` or `clear`.
+- **Attention.** Where Kata's hook supplies none, the plugin starts the attention of `KATA_REF` at each lead SessionStart and ends it at the lead's SessionEnd, with `kata agent-hook attention-native codex start|end --session <session_id>`. The generation is an inherited `KATA_SESSION_ID`, else `codex-<session_id>`, so the start and the end, two hook processes, have one owner. Without `KATA_REF` nothing is called.
+- **Unclear.** Where Kata could not report the hook, or reports it `outdated`, the plugin supplies nothing for that feature and the SessionStart `systemMessage` says so.
+
+A subagent gets neither the contract nor an attention call. The switch also drops the startup line about a missing contract hook. A Kata hook that Codex loads from a file `kata agent-hook status codex` does not report is invisible to the plugin, so with the switch on the session gets that feature twice ([limits](../explanation/limits.md#codex)).
 
 ## Time and the session lock
 
@@ -82,7 +95,7 @@ Codex gives a hook 10 s (SessionEnd 3 s). Each hook plans for 8 s (SessionEnd 2.
 
 ## Warnings
 
-Kata's warnings for the user (Kata unreachable with the plan kept locally, a todo change Kata did not take or refused, `KATA_INBOX_USER` naming a personal inbox) are kept in the session's state file and said once, in the `systemMessage` of the lead's next hook. Codex's output schemas take a `systemMessage` on every event that takes output. A delegate's hooks never carry the lead's warnings. A session that starts while Kata cannot be run, is below the minimum version, is unreachable, or has no contract hook installed says so once, in the SessionStart `systemMessage`.
+Kata's warnings for the user (Kata unreachable with the plan kept locally, a todo change Kata did not take or refused, `KATA_INBOX_USER` naming a personal inbox) are kept in the session's state file and said once, in the `systemMessage` of the lead's next hook. Codex's output schemas take a `systemMessage` on every event that takes output. A delegate's hooks never carry the lead's warnings. A session that starts while Kata cannot be run, is below the minimum version, is unreachable, or has no contract hook installed (with `KATA_CODEX_CONTRACT` off) says so once, in the SessionStart `systemMessage`.
 
 ## Status
 
@@ -99,7 +112,8 @@ It prints one row per check, with the fix beside a failing one:
 | `kata-codex` | The plugin version. |
 | `bun` | The running Bun, against 1.4. |
 | `kata` | The Kata version, against the minimum the plugin needs. |
-| `contract hook`, `attention hook` | Whether Kata's hook supplies each (`kata hook (user)` or `(project)`), `attention only (user)` or `(project)` with `— run kata agent-hook install codex` on the contract row when Kata's hook was installed with `--contract=false`, `kata hook (user), outdated` or `kata hook (project), outdated`, each followed by `— run kata agent-hook install codex`, when Kata no longer counts the hook's entries as configured (ones written before Kata 0.27.0 skip forked sessions), or `none — run kata agent-hook install codex`. |
+| `contract hook`, `attention hook` | With `KATA_CODEX_CONTRACT` off: whether Kata's hook supplies each (`kata hook (user)` or `(project)`), `attention only (user)` or `(project)` with `— set KATA_CODEX_CONTRACT=on, or run kata agent-hook install codex` on the contract row when Kata's hook was installed with `--contract=false`, `kata hook (user), outdated` or `kata hook (project), outdated`, each followed by `— run kata agent-hook install codex`, when Kata no longer counts the hook's entries as configured (ones written before Kata 0.27.0 skip forked sessions), or `none — run kata agent-hook install codex`. |
+| `contract`, `attention`, `inbox` | With `KATA_CODEX_CONTRACT` on, in place of the two rows above: who supplies each. `plugin`; Kata's hook as above (`kata hook (user)`, say); or, where Kata's answer is unclear, that answer followed by `; the plugin supplies none` (`unknown — the plugin supplies none` when Kata gave none). The inbox is always `plugin`. The script reads the switch from its own environment, so set it there too. |
 | `update_plan` | `yes`, `no` with the line to set, or `unknown` when a `config.toml` can't be read or a profile may set it, each with the file that decided it (the user's `config.toml` when nothing sets it). It reads the user's `config.toml` and, for each folder, from the repository root down to the current one, whose `.codex` layer Codex trusts, each `.codex/config.toml`. Codex decides trust per layer by exact paths only: the first of the layer's own folder, the project root and, in a linked worktree, the main repository's root that the user config has a `[projects."<path>"]` entry for decides (`trust_level = "trusted"` loads the layer, anything else skips it), so a trusted parent folder does not trust a project (a `.git` folder without a `HEAD` is no project root, and a linked worktree is proven to belong to its main repository, whose `.git` may be a folder or a `gitdir:` file, before its trust counts; links are refused). Trust from a `-c` override, from system or managed configuration layers, and a changed `project_root_markers` are not read, so the status may then say `no` or `unknown`; the nearest layer that sets `enabled` wins (a project's `false` beats the user's `true`), and a `-c` on the command line is not seen. |
 | `state` | The data folder in use and how many session files it holds. |
 | `warnings`, `local plan` | The newest session of the current folder: its undelivered warnings, and whether its plan is local and waits to replay into Kata. |
