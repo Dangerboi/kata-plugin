@@ -790,7 +790,7 @@ test("with the contract option on and no Kata adapter loaded, the lead gets the 
 	});
 });
 
-test("with KATA_OPENCODE_CONTRACT=on, a start Kata could not take is tried again at the next prompt, on KATA_REF and not the ref option", async () => {
+test("with KATA_OPENCODE_CONTRACT=on, a start Kata could not take is tried again at the person's next message, not at every request, on KATA_REF and not the ref option", async () => {
 	await withHome(false, async () => {
 		const ref = await newRef("Retried OpenCode attention");
 		await withEnv({ KATA_REF: ref, KATA_OPENCODE_CONTRACT: "on" }, async () => {
@@ -801,6 +801,12 @@ test("with KATA_OPENCODE_CONTRACT=on, a start Kata could not take is tried again
 			await host.idle();
 			const whileDown = attentionCalls(id).length;
 			kataDown(false);
+			// A request within the turn (the model's own step) tries nothing, though Kata is back.
+			host.addAssistantText(id, "working");
+			await host.context(id);
+			await host.idle();
+			expect(attentionCalls(id)).toHaveLength(whileDown);
+			host.addMessage(id, { type: "user", text: "again" });
 			expect(hasContract((await host.context(id)).system)).toBe(true);
 			await host.idle();
 			const starts = attentionCalls(id);

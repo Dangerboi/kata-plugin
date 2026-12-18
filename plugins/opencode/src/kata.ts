@@ -84,13 +84,13 @@ export default {
 			const held = holdsPlan(event.messages, WORDING.tool);
 			const sessionCtx = lead.contextOf(lead.id);
 			// With the `contract` option on, the plugin supplies what no loaded Kata adapter supplies here: the contract with the lead's inbox, and the start of KATA_REF's attention, once per
-			// session in this process, as Kata's adapter starts it: on the server's KATA_REF, the one the Kata launcher ends, and again at a later prompt when the start failed. A registry
-			// it cannot read leaves both to nobody (the launch check says so).
+			// session in this process, at a request that starts the person's turn as Kata's adapter starts it at a prompt: on the server's KATA_REF, the one the Kata launcher ends, and
+			// again at the person's next message when the start failed. A registry it cannot read leaves both to nobody (the launch check says so).
 			const supplies = settings.on("contract") ? supplierOf(adapterHook(sessionCtx.cwd, "contract"), "contract") === "plugin" : false;
-			if (settings.on("contract") && !attending.has(lead.id) && supplierOf(adapterHook(sessionCtx.cwd, "attention"), "attention") === "plugin") {
+			if (settings.on("contract") && event.messages.at(-1)?.role === "user" && !attending.has(lead.id) && supplierOf(adapterHook(sessionCtx.cwd, "attention"), "attention") === "plugin") {
+				// Awaited, as Kata's adapter awaits it in its prompt hook; marked first, so a request of the same session that runs meanwhile does not start it twice.
 				attending.add(lead.id);
-				void lead.core.session.nativeAttention(sessionCtx, "start", { harness: NAMESPACE, session: lead.id, hostPid: process.pid, ref: process.env.KATA_REF ?? "" })
-					.then(started => { if (started === "failed") attending.delete(lead.id); });
+				if (await lead.core.session.nativeAttention(sessionCtx, "start", { harness: NAMESPACE, session: lead.id, hostPid: process.pid, ref: process.env.KATA_REF ?? "" }) === "failed") attending.delete(lead.id);
 			}
 			const { sections } = await lead.core.session.beforePrompt(sessionCtx, { contract: supplies, inbox: supplies, plan: !held });
 			if (supplies && sections.contract) event.system.push({ type: "text", text: tagged("contract", sections.contract) });

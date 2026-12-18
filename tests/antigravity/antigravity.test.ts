@@ -667,6 +667,14 @@ test("with KATA_ANTIGRAVITY_CONTRACT on, Kata's attention-only hook keeps attent
     expect(first).not.toContain("it is unclear");
   }));
   expect(attentionCalls(installed)).toEqual([]);
+  // An entry Kata no longer counts (written before Kata 0.27.0) is as unclear as an unreadable status.
+  const stale = conversation();
+  const outdated = hookKata("supply-outdated", JSON.stringify({ harnesses: [{ harness: "antigravity", configured: { contract: false, attention_start: false, attention_end: false }, user: { entries: [{ kind: "contract", event: "SessionStart" }, { kind: "attention", event: "SessionStart" }] } }] }));
+  await withSwitch(ref, () => withKata(outdated.path, async () => {
+    expect(injected(await stale.event("SessionStart"))).not.toContain(CONTRACT);
+    expect(injected(await firstTurn(stale))).toContain("it is unclear whether Kata's antigravity hook supplies the Kata contract");
+  }));
+  expect(attentionCalls(outdated)).toEqual([]);
 });
 
 test("with KATA_ANTIGRAVITY_CONTRACT on, a contract that failed at SessionStart is still due, and the switch turned off stops it", async () => {
