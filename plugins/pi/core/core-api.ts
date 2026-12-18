@@ -1,6 +1,6 @@
 // Generated from core/core-api.ts; edit there.
 // What a host sees of the engine: the plan, the prompt, the lead and the answers of one `todo` call, and the `KataCore` a host drives them through.
-import type { AttentionDecision } from "./attention";
+import type { AttentionDecision, NativeAttention } from "./attention";
 import type { AgentHook, AgentHooks } from "./agent-hook";
 import type { Delegates } from "./delegates";
 import type { HostContext } from "./host-types";
@@ -75,6 +75,9 @@ export interface SessionApi {
 	agentHook(ctx: HostContext, harness: string): Promise<AgentHook>;
 	// The same read, for a host that also decides session attention from it: `contract` as `agentHook` gives it, `attention` for `claude`.
 	agentHooks(ctx: HostContext, harness: string): Promise<AgentHooks>;
+	// One session-attention call for the configured ref (`KATA_REF`), made the way Kata's own hook makes it (`kata agent-hook attention-native <harness> <mode>`), for a host whose plugin writes
+	// that attention in place of Kata's hook outside the core's attention (see `NativeAttention`). "skipped": no ref is configured; "failed": the call failed or timed out, which is logged.
+	nativeAttention(ctx: HostContext, mode: "start" | "end", call: NativeAttention): Promise<"done" | "skipped" | "failed">;
 	start(ctx: HostContext, begin?: StartOptions): Promise<Lead | undefined>;
 	// The lead's session is about to be left for another one and the host emits no shutdown for it (omp's `session_before_switch` of a `/new` or `/resume`): its automatic parents get the audit of a session's end,
 	// while the context, settings and records the Kata calls read are still its own. A host that can cancel the switch has the session go on with a parent the audit closed.

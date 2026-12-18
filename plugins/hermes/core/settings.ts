@@ -48,6 +48,7 @@ const EITHER_OFF = "the option's default says nothing, so either source turning 
 const STORED_ONLY = "omp stores only what the user set, so a variable set at launch beats it (tern-kata's KATA_OMP_LIVE_INBOX=0, #97)";
 const JSON_TRUE = "a JSON true is the default and says nothing, so either source turning it off wins";
 const HERMES_VARIABLE = "a KATA_* variable set for one launch overrides the profile's plugins.entries.kata.settings (#364)";
+const OPT_IN = "Kata's own hook supplies the contract there unless the user opts in to the plugin supplying what that hook does not (#449)";
 const hermesSwitch = (name: string, variable: string): Setting => ({ name, kind: "switch", scope: "host", default: true, hosts: { hermes: { option: name, vars: [variable], order: "variable", reason: HERMES_VARIABLE } } });
 
 export const SETTINGS: readonly Setting[] = [
@@ -97,7 +98,12 @@ export const SETTINGS: readonly Setting[] = [
 	{ name: "workflowItems", kind: "switch", scope: "host", default: true, hosts: { claude: { option: "workflowItems", vars: ["KATA_CLAUDE_WORKFLOW_ITEMS"], order: "either-off", reason: EITHER_OFF } } },
 	{ name: "contract", kind: "switch", scope: "host", default: true, hosts: {
 		claude: { option: "contract", default: false, reason: "Kata's hook owns the contract there (#152)" },
-		dsh: { option: "contract", reason: "dsh has no hook installer; the plugin supplies the contract" } } },
+		dsh: { option: "contract", reason: "dsh has no hook installer; the plugin supplies the contract" },
+		codex: { vars: ["KATA_CODEX_CONTRACT"], default: false, reason: OPT_IN },
+		opencode: { option: "contract", vars: ["KATA_OPENCODE_CONTRACT"], default: false, reason: OPT_IN },
+		antigravity: { vars: ["KATA_ANTIGRAVITY_CONTRACT"], default: false, reason: OPT_IN } } },
+	// Pi's plugin already supplies the contract and inbox when no Kata adapter does; the switch adds the session attention Kata's adapter would write.
+	{ name: "attention", kind: "switch", scope: "host", default: false, hosts: { pi: { vars: ["KATA_PI_ATTENTION"] } } },
 	{ name: "delegates", kind: "switch", scope: "host", default: true, hosts: { codex: { vars: ["KATA_CODEX_DELEGATES"], reason: "Codex encrypts a spawn's message, so a spawn naming no item cannot be matched" } } },
 	// Hermes: the profile's whole tracking, read by the Python shim before any sidecar starts, and the Node that runs the sidecar.
 	hermesSwitch("tracking", "KATA_HERMES_TRACKING"),
@@ -212,7 +218,7 @@ export const HOST_FACTS = {
 	pi: { inboxPrefix: "pi", archive: { delegate: "pi:", lead: "pi:" } },
 	dsh: { inboxPrefix: "dsh", attentionHarness: "pi", noTranscript: true },
 	codex: { inboxPrefix: "codex", agentHook: { attention: "status-rows" } },
-	antigravity: {},
+	antigravity: { agentHook: { attention: "status-rows" } },
 	hermes: { inboxPrefix: "hermes" },
 } as const satisfies Record<HostId, HostFacts>;
 /** The facts of a harness name, which is a host id for every host Kata's agent hook knows; undefined for any other name. */

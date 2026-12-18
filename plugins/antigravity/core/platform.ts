@@ -12,7 +12,7 @@ export interface PathOps {
 export type Timers = Pick<Platform, "setTimer" | "clearTimer">;
 
 // Every environment variable the core reads or sets (see `setting` in kata-core.ts); a host asks its own environment for exactly these.
-export const CORE_ENV = ["KATA_REF", "KATA_TEAMMATE", "KATA_AUTHOR", "USER", "KATA_DEFAULT_PROJECT", "KATA_INBOX_USER", "KATA_INBOX_POLL_SECONDS", "KATA_HOME", "KATA_ATTENTION_HOST", "KATA_CLOSE_TRANSCRIPT_ENABLED", "KATA_REF_GUARD", "KATA_CONTRACT_SOURCE", "KATA_AGENTSVIEW_LABELS", "KATA_HTTP_TIMEOUT"] as const;
+export const CORE_ENV = ["KATA_REF", "KATA_TEAMMATE", "KATA_AUTHOR", "USER", "KATA_DEFAULT_PROJECT", "KATA_INBOX_USER", "KATA_INBOX_POLL_SECONDS", "KATA_HOME", "KATA_ATTENTION_HOST", "KATA_CLOSE_TRANSCRIPT_ENABLED", "KATA_REF_GUARD", "KATA_CONTRACT_SOURCE", "KATA_AGENTSVIEW_LABELS", "KATA_HTTP_TIMEOUT", "KATA_SESSION_ID"] as const;
 export type CoreEnvName = (typeof CORE_ENV)[number];
 
 // The variables Kata picks its store and daemon by. `KATA_DSN` (and the legacy `KATA_DB`) override the store even when `KATA_HOME` is set.

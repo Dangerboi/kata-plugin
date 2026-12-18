@@ -7,6 +7,7 @@ import type { NativePhase } from "../core/native-mirror";
 import type { Ledger } from "../core/session-ledger";
 import { ID_CHAR } from "../core/refs";
 import { hostSettings } from "../core/settings";
+import type { Supplier } from "../core/agent-hook";
 import { WORDING } from "./host-wording";
 import { mcpVerb } from "../core/mcp";
 
@@ -15,7 +16,10 @@ export type CodexState = FileState & {
   // The MCP servers (tool-name prefixes) whose `kata_create` and `kata_comment` answered like Kata's, and those that answered like another server's.
   mcp?: { kata: string[]; foreign: string[]; noExtended?: Record<string, number>; version?: string };
   notices?: { updatePlan?: boolean };
+  // With KATA_CODEX_CONTRACT on: who supplies the contract and the session attention of `KATA_REF`, as the lead's last SessionStart decided from Kata's hook status.
+  supply?: { contract: Supplier; attention: Supplier };
 };
+
 export type CodexEvent = Record<string, any> & { session_id?: string; cwd?: string; hook_event_name?: string; tool_name?: string; tool_input?: any; tool_response?: any };
 
 // Codex's `task_name` takes lowercase letters, digits and underscores only, so the lead writes a plan item's ref

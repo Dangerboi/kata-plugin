@@ -98,8 +98,32 @@ async function readStatus(read: (args: string[]) => Promise<string>, harness: st
 
 export function hookFix(hook: AgentHook, harness: string): string | undefined {
 	const install = `kata agent-hook install ${harness}`;
-	if (hook.kind === "attention") return settingByName("contract")?.hosts[harness as HostId]?.option ? `turn on the plugin's contract option, or run ${install}` : `run ${install}`;
+	if (hook.kind === "attention") {
+		const own = settingByName("contract")?.hosts[harness as HostId];
+		return own?.option ? `turn on the plugin's contract option, or run ${install}` : own?.vars?.[0] ? `set ${own.vars[0]}=on, or run ${install}` : `run ${install}`;
+	}
 	return hook.kind === "none" || hook.kind === "outdated" ? `run ${install}` : undefined;
+}
+
+// Who supplies one feature on a host whose opt-in switch lets the plugin supply what Kata's own hook or adapter does not: Kata's (`hook`, `loaded`), the plugin's (Kata's supplies none; for the
+// contract, also a hook installed for attention only), or nobody's when Kata's answer is unclear (`unknown`, `outdated`): the plugin then supplies nothing and says so.
+export type Supplier = "kata" | "plugin" | "unclear";
+export function supplierOf(hook: AgentHook | undefined, feature: "contract" | "attention"): Supplier {
+	if (!hook) return "unclear";
+	if (hook.kind === "hook" || hook.kind === "loaded") return "kata";
+	return hook.kind === "none" || (feature === "contract" && hook.kind === "attention") ? "plugin" : "unclear";
+}
+// The status row of a feature under the opt-in switch.
+export function supplierText(hook: AgentHook | undefined, feature: "contract" | "attention", harness: string): string {
+	const by = supplierOf(hook, feature);
+	if (by === "plugin") return "plugin";
+	if (!hook) return "unknown — the plugin supplies none";
+	return by === "kata" ? hookText(hook, harness) : `${hookText(hook, harness)}; the plugin supplies none`;
+}
+// The warning a session gets once when the switch is on and Kata's answer for a feature is unclear.
+export function unclearText(hook: AgentHook | undefined, feature: "contract" | "attention", harness: string): string {
+	const what = feature === "contract" ? "the Kata contract" : "session attention";
+	return `Kata: it is unclear whether Kata's ${harness} hook supplies ${what} (${hook ? hookText(hook, harness) : "unknown"}), so this plugin supplies none.`;
 }
 
 // The fix is `kata agent-hook install`, never `kata agent setup`, which keeps a recorded `contract = false` and so would not add the contract.

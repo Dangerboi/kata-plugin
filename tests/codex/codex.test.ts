@@ -235,6 +235,10 @@ case "$1 $2" in
 ${item("ab12", titles[0])}
 ${item("cd34", titles[1])}
   inbox*) [ ! -f "${root}/fail-inbox" ] || exit 1; [ ! -f "${root}/request" ] || cat "${root}/request" ;;
+  # Kata's hook status, when the test wrote one; the attention calls with the generation they ran under; the contract.
+  "agent-hook status") if [ -f "${root}/hook-status" ]; then cat "${root}/hook-status"; else printf '%s\\n' '{}'; fi ;;
+  "agent-hook attention-native") echo "KATA_SESSION_ID=$KATA_SESSION_ID $*" >> "${root}/attention" ;;
+  "agent-contract-hook --source") printf '%s\\n' '{"hookSpecificOutput":{"additionalContext":"<kata_contract>Fake contract</kata_contract>"}}' ;;
   create*) [ ! -f "${root}/fail-create" ] || { echo "boom" >&2; exit 1; }; printf '%s\\n' '{}' ;;
   projects*) printf '%s\\n' '{"projects":[{"name":"demo"}]}' ;;
   version*) [ ! -f "${root}/fail-version" ] || exit 1; printf '{"kata_api_version":1,"version":"%s"}\\n' "$(cat "${root}/version" 2>/dev/null || echo 0.24.0)" ;;
@@ -617,12 +621,97 @@ test("status with everything set shows the resolved state directory and the last
   } finally { f.close(); }
 });
 
-test("status reads Kata's hook installed without the contract as attention only, with the install that adds the contract", () => {
+test("status reads Kata's hook installed without the contract as attention only, with the switch or the install that adds the contract", () => {
   const f = statusFixture({ contract: false });
   try {
     const out = f.status();
-    expect(out).toMatch(/^contract hook +attention only \(user\) — run kata agent-hook install codex$/m);
+    expect(out).toMatch(/^contract hook +attention only \(user\) — set KATA_CODEX_CONTRACT=on, or run kata agent-hook install codex$/m);
     expect(out).toMatch(/^attention hook +kata hook \(user\)$/m);
+    // With the switch on, the rows name who supplies each feature.
+    const on = f.status([], { KATA_CODEX_CONTRACT: "on" });
+    expect(on).toMatch(/^contract +plugin$/m);
+    expect(on).toMatch(/^attention +kata hook \(user\)$/m);
+    expect(on).toMatch(/^inbox +plugin$/m);
+  } finally { f.close(); }
+});
+
+// Kata's hook status as `kata agent-hook status codex --json` prints it, with the entries configured at user scope.
+const hookStatus = (contract: boolean, attention: boolean) => JSON.stringify({ harnesses: [{ harness: "codex", configured: { contract, attention_start: attention, attention_end: attention } }] });
+const attentionCalls = (root: string) => existsSync(path.join(root, "attention")) ? readFileSync(path.join(root, "attention"), "utf8").split("\n").filter(Boolean) : [];
+
+test("With KATA_CODEX_CONTRACT on and no Kata hook, the lead gets the contract once per context and KATA_REF's attention starts and ends under one generation", () => {
+  const f = planFixture("supply-lead", false);
+  try {
+    writeFileSync(path.join(f.root, "hook-status"), hookStatus(false, false));
+    Object.assign(f.env, { KATA_CODEX_CONTRACT: "on", KATA_REF: "demo#par1" });
+    delete f.env.KATA_SESSION_ID;
+    const start = f.run(E.start());
+    expect(start.status).toBe(0);
+    expect(contextOf(start.stdout)).toContain("Fake contract");
+    expect(JSON.parse(start.stdout).systemMessage ?? "").not.toContain("hook");
+    expect(contextOf(f.idle(E.prompt({ prompt: "Continue" })).stdout)).not.toContain("Fake contract");
+    // A child never gets the lead's contract, and its own start and end write no attention.
+    expect(contextOf(f.start("child-a").stdout)).not.toContain("Fake contract");
+    expect(f.run(E.end({ agent_id: "child-a" })).status).toBe(0);
+    // A compaction leaves the model without it: the next prompt carries it again.
+    f.run(E.compact());
+    expect(contextOf(f.idle(E.prompt({ prompt: "Go on" })).stdout)).toContain("Fake contract");
+    expect(f.run(E.end()).status).toBe(0);
+    const calls = attentionCalls(f.root);
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toStartWith("KATA_SESSION_ID=codex-supply-lead agent-hook attention-native codex start --session supply-lead --ref demo#par1");
+    expect(calls[1]).toStartWith("KATA_SESSION_ID=codex-supply-lead agent-hook attention-native codex end --session supply-lead --ref demo#par1");
+  } finally { f.close(); }
+});
+
+test("With KATA_CODEX_CONTRACT on, an inherited KATA_SESSION_ID is the attention generation, and no KATA_REF writes no attention", () => {
+  const f = planFixture("inherit-lead", false);
+  try {
+    writeFileSync(path.join(f.root, "hook-status"), hookStatus(false, false));
+    Object.assign(f.env, { KATA_CODEX_CONTRACT: "on", KATA_REF: "demo#par1", KATA_SESSION_ID: "launcher-7" });
+    f.run(E.start());
+    f.run(E.end());
+    expect(attentionCalls(f.root).map(call => call.split(" ").slice(0, 4).join(" "))).toEqual(["KATA_SESSION_ID=launcher-7 agent-hook attention-native codex", "KATA_SESSION_ID=launcher-7 agent-hook attention-native codex"]);
+    rmSync(path.join(f.root, "attention"));
+    delete f.env.KATA_REF;
+    f.run(E.start({ session_id: "inherit-other" }));
+    f.run(E.end({ session_id: "inherit-other" }));
+    expect(attentionCalls(f.root)).toEqual([]);
+  } finally { f.close(); }
+});
+
+test("With KATA_CODEX_CONTRACT on, each feature Kata's hook supplies stays Kata's, and an unclear answer is told and supplied by nobody", () => {
+  const cases = [
+    { name: "attention only", status: hookStatus(false, true), contract: true, attention: false, warned: false },
+    { name: "full hook", status: hookStatus(true, true), contract: false, attention: false, warned: false },
+    { name: "unreadable status", status: "not json", contract: false, attention: false, warned: true },
+  ];
+  for (const each of cases) {
+    const f = planFixture(`split-${each.name.replace(/ /g, "-")}`, false);
+    try {
+      writeFileSync(path.join(f.root, "hook-status"), each.status);
+      Object.assign(f.env, { KATA_CODEX_CONTRACT: "on", KATA_REF: "demo#par1" });
+      const start = f.run(E.start());
+      expect(contextOf(start.stdout).includes("Fake contract"), each.name).toBe(each.contract);
+      const warning = start.stdout ? String(JSON.parse(start.stdout).systemMessage ?? "") : "";
+      expect(warning.includes("it is unclear whether Kata's codex hook supplies the Kata contract"), each.name).toBe(each.warned);
+      expect(warning.includes("it is unclear whether Kata's codex hook supplies session attention"), each.name).toBe(each.warned);
+      f.run(E.end());
+      expect(attentionCalls(f.root).length > 0, each.name).toBe(each.attention);
+    } finally { f.close(); }
+  }
+});
+
+test("With KATA_CODEX_CONTRACT off, the plugin supplies no contract and writes no attention whatever Kata's hook status says", () => {
+  const f = planFixture("switch-off", false);
+  try {
+    writeFileSync(path.join(f.root, "hook-status"), hookStatus(false, false));
+    f.env.KATA_REF = "demo#par1";
+    const start = f.run(E.start());
+    expect(contextOf(start.stdout)).not.toContain("Fake contract");
+    expect(JSON.parse(start.stdout).systemMessage).toContain("Kata's contract hook is not set up for codex");
+    f.run(E.end());
+    expect(attentionCalls(f.root)).toEqual([]);
   } finally { f.close(); }
 });
 

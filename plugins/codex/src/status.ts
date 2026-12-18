@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
-import { hookText, readAgentHooks, type AgentHook } from "../core/agent-hook";
+import { hookText, readAgentHooks, supplierText, type AgentHook } from "../core/agent-hook";
 import { createOwed } from "../core/file-session";
 import { MINIMUM_VERSION, meetsMinimum } from "../core/kata-cli";
 import { savedSnapshot } from "../core/saved-state";
@@ -76,8 +76,10 @@ export async function status(args: string[] = []): Promise<string> {
     `kata-codex ${PLUGIN_VERSION}`,
     row("bun", bun ? (bunOk(bun) ? bun : `${bun} — Bun 1.4 or later is required: install it from https://bun.sh`) : "not running under Bun — run this with Bun 1.4 or later"),
     await kataRow(),
-    hookRow("contract hook", hooks.contract),
-    hookRow("attention hook", hooks.attention),
+    // With KATA_CODEX_CONTRACT on, the rows name who supplies each feature; the inbox is always the plugin's.
+    ...settings.on("contract")
+      ? [row("contract", supplierText(hooks.contract, "contract", settings.host)), row("attention", supplierText(hooks.attention, "attention", settings.host)), row("inbox", "plugin")]
+      : [hookRow("contract hook", hooks.contract), hookRow("attention hook", hooks.attention)],
     row("update_plan", plan.enabled === "yes" ? `yes (${plan.file})` : plan.enabled === "no" ? `no — set [tools.update_plan] enabled = true in ${plan.file} and restart Codex` : `unknown — ${plan.file} can't be read, or a profile or -c may set it`),
     row("state", `${root} (${(await sessionStore(root).sessions()).length} session files)`),
     ...await sessionRows(root),
