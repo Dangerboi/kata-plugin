@@ -168,7 +168,7 @@ test.skipIf(!attentionOnly)("a hook that writes attention only is offered the fu
 			const tui = tuiOn(host, { confirm: true });
 			await tui.idle();
 			expect(tui.confirms).toHaveLength(1);
-			expect(tui.confirms[0].message).toContain("Run kata agent-hook install opencode");
+			expect(tui.confirms[0].message).toContain("Turn on the plugin's contract option, or run kata agent-hook install opencode");
 			expect(kataCalls().filter(line => line.startsWith("agent-hook install opencode"))).toHaveLength(1);
 		});
 	} finally {
@@ -260,6 +260,38 @@ test("an installed hook and a working Kata show no dialog at launch", async () =
 		expect(tui.confirms).toEqual([]);
 		expect(tui.alerts).toEqual([]);
 		expect(host.posted).toEqual([]);
+	});
+});
+
+// Kata's OpenCode adapter as it registers itself in the server when OpenCode loads it, from whatever file; "broken": a registry the plugin cannot read.
+function registered(state: "loaded" | "broken", body: () => Promise<void>) {
+	const key = Symbol.for("kata.opencode.native.plugins.v1"), global = globalThis as Record<symbol, unknown>;
+	const before = global[key];
+	global[key] = state === "broken" ? { adapters: {} } : { adapters: new Map([["user::", { options: { scope: "user", workspace: "" }, key: "user::", route: "", enabled: { contract: true, attention: true } }]]) };
+	return body().finally(() => { if (before === undefined) delete global[key]; else global[key] = before; });
+}
+
+test("a Kata adapter loaded from a file the offline status cannot see is no missing hook at launch", async () => {
+	await withHome(false, () => registered("loaded", async () => {
+		const tui = tuiOn(await startHost(), { confirm: true });
+		await tui.idle();
+		expect(tui.confirms).toEqual([]);
+		expect(tui.alerts).toEqual([]);
+	}));
+});
+
+test("with the contract option on, a missing hook is not offered at launch, and an unreadable adapter registry is named", async () => {
+	await withHome(false, async () => {
+		const plain = tuiOn(await startHost({ contract: true }), { confirm: true });
+		await plain.idle();
+		expect(plain.confirms).toEqual([]);
+		expect(plain.alerts).toEqual([]);
+		await registered("broken", async () => {
+			const unclear = tuiOn(await startHost({ contract: true }), { confirm: true });
+			await unclear.idle();
+			expect(unclear.confirms).toEqual([]);
+			expect(unclear.alerts.map(alert => alert.message)).toEqual(["Kata: it is unclear whether Kata's opencode hook supplies the Kata contract (unknown — Kata's OpenCode adapter registry is unreadable), so this plugin supplies none. /kata:status for more."]);
+		});
 	});
 });
 

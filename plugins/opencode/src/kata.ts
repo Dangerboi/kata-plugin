@@ -16,9 +16,12 @@ import { install as installSubagents } from "./subagents";
 import { install as installTodowrite } from "./todowrite";
 import { KATA_RPC } from "./tui-rpc";
 import { WORDING } from "./host-wording";
+import { adapterHook } from "./native-adapter";
+import { supplierOf, supplierText } from "../core/agent-hook";
+import { tagged } from "../core/wording";
 
 // Kata plans for OpenCode: `todowrite` backed by Kata, one core per lead session, state saved in `ctx.storage`.
-// The Kata contract and inbox reach the agent through `kata agent-hook install opencode`, not through this plugin.
+// The Kata contract and inbox reach the agent through `kata agent-hook install opencode`, or, with the `contract` option on, through this plugin wherever Kata's adapter does not supply them.
 
 const MODULES: Module[] = [
 	installWriteGuard,
@@ -57,6 +60,8 @@ export default {
 		const settings = hostSettings(NAMESPACE, { options: ctx.options, variable: name => process.env[name] });
 		const registry = createSeam(ctx, settings);
 		const { seam } = registry;
+		// The lead sessions whose attention the plugin started in this process (see the context hook).
+		const attending = new Set<string>();
 		const hostVersion: string | undefined = typeof ctx.app?.version === "string" ? ctx.app.version : undefined;
 		const hostBelow = hostVersion !== undefined && meetsMinimum(hostVersion, OPENCODE_MINIMUM) === false ? OPENCODE_MINIMUM : undefined;
 		if (hostBelow) seam.debug(`kata-opencode needs OpenCode ${OPENCODE_MINIMUM} or later; this is ${hostVersion}. The plugin still loads.`);
@@ -77,7 +82,17 @@ export default {
 			// A request whose window ends with the person's message starts a turn of theirs.
 			if (event.messages.at(-1)?.role === "user") lead.core.session.input();
 			const held = holdsPlan(event.messages, WORDING.tool);
-			const { sections } = await lead.core.session.beforePrompt(lead.contextOf(lead.id), { contract: false, inbox: false, plan: !held });
+			const sessionCtx = lead.contextOf(lead.id);
+			// With the `contract` option on, the plugin supplies what no loaded Kata adapter supplies here: the contract with the lead's inbox, and the start of KATA_REF's attention, once per
+			// session in this process, as Kata's adapter starts it (the Kata launcher ends it). A registry it cannot read leaves both to nobody (the launch check says so).
+			const supplies = settings.on("contract") ? supplierOf(adapterHook(sessionCtx.cwd, "contract"), "contract") === "plugin" : false;
+			if (settings.on("contract") && !attending.has(lead.id) && supplierOf(adapterHook(sessionCtx.cwd, "attention"), "attention") === "plugin") {
+				attending.add(lead.id);
+				void lead.core.session.nativeAttention(sessionCtx, "start", { harness: NAMESPACE, session: lead.id, hostPid: process.pid });
+			}
+			const { sections } = await lead.core.session.beforePrompt(sessionCtx, { contract: supplies, inbox: supplies, plan: !held });
+			if (supplies && sections.contract) event.system.push({ type: "text", text: tagged("contract", sections.contract) });
+			if (supplies && sections.inbox) event.system.push({ type: "text", text: tagged("inbox", sections.inbox) });
 			if (sections.todo && !held) event.system.push({ type: "text", text: sections.todo });
 		});
 		const onLead = (types: readonly HostEventType[], act: (lead: Lead, type: string) => Promise<unknown>) => seam.events(types, async (event, role) => {
@@ -93,8 +108,12 @@ export default {
 			const role = await seam.roleOf(sessionID);
 			if (role.kind !== "lead") return { text: MAIN_ONLY, failed: false };
 			await role.lead.ready();
-			// OpenCode runs this plugin with `context: false`: Kata's hook supplies the contract and the inbox.
-			return kataCommand(role.lead.core.session, role.lead.contextOf(role.lead.id), args, { context: false, nativeInbox: true, harness: NAMESPACE, host: hostVersion ? `opencode ${hostVersion}` : undefined, hostBelow });
+			// Kata's adapter supplies the contract and the inbox, unless the `contract` option has the plugin supply what no loaded adapter does. A loaded adapter counts whatever file it came from.
+			const sessionCtx = role.lead.contextOf(role.lead.id);
+			const contract = adapterHook(sessionCtx.cwd, "contract");
+			const own = settings.on("contract") && supplierOf(contract, "contract") === "plugin";
+			const attentionRow = settings.on("contract") ? `${supplierText(adapterHook(sessionCtx.cwd, "attention"), "attention", NAMESPACE)}; the Kata launcher ends it` : undefined;
+			return kataCommand(role.lead.core.session, sessionCtx, args, { context: own, nativeInbox: !own, harness: NAMESPACE, adapterLoaded: contract.kind === "loaded", attentionRow, host: hostVersion ? `opencode ${hostVersion}` : undefined, hostBelow });
 		}), seam.debug).text;
 
 		// /kata answers as a synthetic message of the session, the one way a plugin command reaches the person; `resume: false` keeps it from waking the model, which reads it with the next prompt.

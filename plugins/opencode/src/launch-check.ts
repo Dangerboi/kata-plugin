@@ -1,4 +1,5 @@
-import { readAgentHook } from "../core/agent-hook";
+import { readAgentHook, unclearText } from "../core/agent-hook";
+import { adapterHook, adapterSupplies } from "./native-adapter";
 import { createKata, isKataCode, NO_JOB } from "../core/kata-cli";
 import { OPENCODE_KATA_MINIMUM } from "./minimum";
 import { LIMITS } from "../core/limits";
@@ -40,6 +41,11 @@ export function launchChecker(settings: HostSettings, debug: (error: unknown) =>
 				// A folder with no Kata project is not a launch problem, and neither is any other failure of this probe.
 				if (!isKataCode(error, "project_not_initialized")) debug(error);
 			}
+			// Kata's adapter loaded in this server, from whatever file, supplies the contract whatever the offline status says. With the `contract` option on the plugin supplies what it does not,
+			// so only a registry it cannot read is a problem.
+			const loaded = adapterSupplies(directory, "contract");
+			if (loaded === true) return {};
+			if (settings.on("contract")) return loaded === "unknown" ? { problem: "unclear", text: unclearText(adapterHook(directory, "contract"), "contract", NAMESPACE) } : {};
 			const hook = await readAgentHook(read(directory), NAMESPACE);
 			// A hook that writes attention only leaves the model without the contract, as a missing one does.
 			if (hook.kind === "unknown") return { hook: "unknown" };
