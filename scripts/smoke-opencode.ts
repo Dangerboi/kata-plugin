@@ -35,7 +35,11 @@ type PlainScenario = {
 	laterSteps?: { prompt: string; compactFirst?: true }[];
 	/** Installs Kata's own OpenCode hook (`kata agent-hook install opencode`, user scope, under the run's synthetic HOME and XDG folders) before OpenCode starts. */
 	nativeHook?: true;
-	check?(store: Store): Promise<Check[]>;
+	/** The plugin's options in opencode.json. */
+	options?: Record<string, unknown>;
+	/** An issue created before OpenCode starts, set as KATA_REF; the check gets its ref. */
+	refTitle?: string;
+	check?(store: Store, ref?: string): Promise<Check[]>;
 };
 
 const SCENARIOS: Scenario[] = [];
@@ -164,6 +168,31 @@ SCENARIOS.push({
 			{ name: "Kata's hook gave the lead its contract", ok: lead[0]?.system.includes("<kata_contract>") === true, detail: lead[0]?.system.slice(0, 600) },
 			{ name: "the child's system prompt carries neither Kata's contract nor its inbox", ok: child.length > 0 && child.every(r => !r.system.includes("<kata_contract>") && !r.system.includes("<kata_inbox>")), detail: child[0]?.system.slice(0, 600) },
 			{ name: "the child still carries its assignment", ok: !!parseAssignment(child[0]?.system ?? ""), detail: child[0]?.system.slice(-600) },
+		];
+	},
+});
+SCENARIOS.push({
+	name: "delegate-plugin-contract",
+	options: { contract: true },
+	refTitle: "Smoke lead attended by the plugin",
+	prompt: "[smoke:pc-lead] Plan the parser work and hand the first item to a subagent.",
+	scripts: {
+		"[smoke:pc-lead]": [
+			planOf(DELEGATE_PLAN),
+			[{ tool: "subagent", args: { agent: "general", description: "Build parser", prompt: `[smoke:pc-child] Work on "${DELEGATE_PLAN[0]}" and report back.` } }],
+			["lead done"],
+			["the report arrived"],
+		],
+		"[smoke:pc-child]": delegateChild("PC-REPORT parser built, not closed."),
+	},
+	async check(store, ref) {
+		const lead = store.requests().filter(r => r.agent === "[smoke:pc-lead]");
+		const child = store.requests().filter(r => r.agent === "[smoke:pc-child]");
+		const attended = (await store.issues()).find(i => i.ref === ref);
+		return [
+			{ name: "with no Kata hook, the plugin gave every lead request the contract", ok: lead.length > 0 && lead.every(r => r.system.includes("<kata_contract>")), detail: lead[0]?.system.slice(0, 600) },
+			{ name: "the child's system prompt carries neither the contract nor the lead's inbox", ok: child.length > 0 && child.every(r => !r.system.includes("<kata_contract>") && !r.system.includes("<kata_inbox>")), detail: child[0]?.system.slice(0, 600) },
+			{ name: "the plugin started KATA_REF's attention, and nothing ended it", ok: attended?.metadata["work.attention"] === "ok", detail: JSON.stringify(attended?.metadata) },
 		];
 	},
 });
@@ -354,7 +383,9 @@ async function run(scenario: PlainScenario) {
 	const project = kataProject(env, work, PROJECT);
 	try {
 		project.init();
-		writeConfig(work, provider.url);
+		writeConfig(work, provider.url, scenario.options);
+		const ref = scenario.refTitle ? project.create(scenario.refTitle) : undefined;
+		if (ref) env.KATA_REF = `${PROJECT}#${ref}`;
 		if (scenario.nativeHook) {
 			const installed = spawnSync("kata", ["agent-hook", "install", "opencode"], { env, cwd: work, encoding: "utf8" });
 			report("Kata's OpenCode hook installed", installed.status === 0, `exit ${installed.status}\n${installed.stdout}${installed.stderr}`);
@@ -375,7 +406,7 @@ async function run(scenario: PlainScenario) {
 		}
 		report("the provider saw a request", provider.requests.length > 0, "no model request reached the scripted provider");
 		const store: Store = { requests: () => provider.requests, events: () => events, children: project.children, issues: project.issues };
-		await reportChecks(() => scenario.check?.(store) ?? []);
+		await reportChecks(() => scenario.check?.(store, ref) ?? []);
 	} finally {
 		project.stopDaemon();
 		stopProvider();
