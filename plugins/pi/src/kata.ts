@@ -26,6 +26,8 @@ import { delegateKeys, isSessionAddress, lastText, textOf } from "../core/model"
 import { isRecord } from "../core/status";
 import { provenSegments, quote } from "../core/shell-lex";
 import { completions, kataCommand, MAIN_ONLY } from "../core/session-status";
+import { unclearText, type AgentHook } from "../core/agent-hook";
+import type { AttentionDecision } from "../core/attention";
 
 const NAMESPACE: HostId = "pi";
 const TODO = TODO_WORDING.tool;
@@ -39,13 +41,15 @@ const forkSources = ((globalThis as Record<symbol, unknown>)[Symbol.for("kata.pi
 // pi's settings are variables only (the executable and the debug file also take omp's names), read live: tests and users change the environment while pi runs.
 const settings = hostSettings(NAMESPACE, { variable: variable => process.env[variable] });
 
-// Match the native adapter's capability/scope selection, including a project
-// root boundary. Recheck at prompt time: either factory can load first.
-function nativeContractActive(cwd: string): boolean {
-	const registry = (globalThis as any)[Symbol.for("kata.pi.native.v1")];
-	for (const adapter of registry?.adapters?.values?.() ?? []) {
+// Match the native adapter's capability/scope selection, including a project root boundary. The registry is the adapter's own, whatever file it was loaded from.
+// Recheck at prompt time: either factory can load first. "unknown": a registry this plugin cannot read, which says nothing of what the adapter supplies.
+function nativeActive(cwd: string, capability: "contract" | "attention"): boolean | "unknown" {
+	const registry = (globalThis as Record<symbol, any>)[Symbol.for("kata.pi.native.v1")];
+	if (registry === undefined) return false;
+	if (typeof registry?.adapters?.values !== "function") return "unknown";
+	for (const adapter of registry.adapters.values()) {
 		const options = adapter?.options;
-		if (!options?.contract) continue;
+		if (!options?.[capability]) continue;
 		if (options.scope === "user") return true;
 		if (options.scope !== "project" || typeof options.workspace !== "string") continue;
 		const relative = path.relative(options.workspace, path.resolve(cwd));
@@ -141,7 +145,19 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 	let role: Role = initial ? { kind: "child", parent: initial } : { kind: "main" };
 	const childParent = () => role.kind === "child" ? role.parent : undefined;
 	// Kata's native adapter may supply the contract and the inbox here; a child never defers to it.
-	const nativeSupplies = (cwd: string) => role.kind !== "child" && nativeContractActive(cwd);
+	const nativeSupplies = (cwd: string) => role.kind !== "child" && nativeActive(cwd, "contract") === true;
+	// With KATA_PI_ATTENTION on, a main session's attention is the plugin's unless Kata's adapter attends the folder; then the adapter keeps KATA_REF and the plugin attends the refs the
+	// adapter never does (claims, /todo ref, a restored parent). A registry it cannot read leaves attention to nobody, and the session is told.
+	const attentionFor = (ctx: ExtensionContext): Promise<AttentionDecision> | undefined => {
+		if (!settings.on("attention") || role.kind === "child") return undefined;
+		const active = nativeActive(ctx.cwd, "attention");
+		if (active === "unknown") {
+			const read: AgentHook = { kind: "unknown", reason: "Kata's pi adapter registry is unreadable" };
+			if (ctx.hasUI) ctx.ui.notify(unclearText(read, "attention", NAMESPACE), "warning");
+			return Promise.resolve({ read });
+		}
+		return Promise.resolve(active ? { harness: NAMESPACE, hookOwnsRef: true, read: { kind: "loaded" } } : { harness: NAMESPACE, read: { kind: "none" } });
+	};
 	const explicit = initial ? undefined : process.env.KATA_REF;
 	// An inherited lead ref is not the child's assigned issue. Keep this binding
 	// isolation separate from the native adapter's session-attention ownership.
@@ -308,7 +324,7 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 			if (role.kind === "child") return { text: MAIN_ONLY, failed: false };
 			// Kata's native pi adapter, when active here, supplies the contract and the inbox (unfiltered).
 			const native = nativeSupplies(ctx.cwd);
-			return kataCommand(core.session, ctx, args, { context: !native, nativeInbox: native, harness: NAMESPACE, adapterLoaded: native, host: piVersion ? `pi ${piVersion}` : undefined });
+			return kataCommand(core.session, ctx, args, { context: !native, nativeInbox: native, harness: NAMESPACE, adapterLoaded: native, attention: settings.on("attention"), host: piVersion ? `pi ${piVersion}` : undefined });
 		},
 	});
 	pi.on("input", async (event) => {
@@ -452,12 +468,12 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 			// A child replaces the session its lead exported.
 			transcript: () => exportTranscript(instanceEnv, NAMESPACE, ctx.sessionManager.getSessionId()),
 			async start() {
-				const first = await core.session.start(ctx, { child: started && !started.ref ? started.workspace : undefined, forked, source });
+				const first = await core.session.start(ctx, { child: started && !started.ref ? started.workspace : undefined, forked, source, attention: attentionFor(ctx) });
 				if (first) return first;
 				// Kata does not answer from the child's workspace: this is a main session now, but KATA_INBOX_USER is still the lead's address; dropping it keeps this process off the lead's inbox. Its own children set theirs when they join.
 				role = { kind: "fell-back" };
 				instanceEnv.set("KATA_INBOX_USER", undefined);
-				return await core.session.start(ctx, { forked, source }) as Lead;
+				return await core.session.start(ctx, { forked, source, attention: attentionFor(ctx) }) as Lead;
 			},
 			// One notice per process, from the startup of an interactive main session.
 			startup: () => role.kind === "main" && ctx.hasUI && event?.reason === "startup",
