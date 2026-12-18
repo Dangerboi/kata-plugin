@@ -3424,7 +3424,7 @@ function statusText(view) {
   const requests = !view.inbox.address ? "none" : view.inbox.delivery === "kata" ? supplies(view.hook) || !supplied ? "Kata supplies the inbox, without this plugin's actor filter" : supplied : view.inbox.delivery === "failed" ? `read failed${view.inbox.code ? `: ${view.inbox.code}` : ""}` : !counts ? "not read yet" : !counts.trusted && !counts.foreign ? "none" : [`${counts.trusted} trusted`, ...counts.foreign ? [others(counts.foreign)] : []].join(" · ");
   const from = view.contractSource ? ` from ${view.contractSource}` : "";
   const contract = view.contract === "off" ? supplied ?? "off — kata agent-hook supplies it" : view.contract === "not-fetched" ? view.contractError ? `unavailable${from} — ${firstLine(view.contractError)}` : "not fetched yet" : `${view.contract} bytes${from}`;
-  const attention = view.attentionRow ?? (view.attentionSplit ? "kata hook (KATA_REF); plugin (other refs)" : view.attention === "plugin" ? "plugin" : view.attention && view.hookHarness ? hookText(view.attention, view.hookHarness) + (view.attention.kind === "unknown" ? "; the plugin writes none" : "") : undefined);
+  const attention = view.attentionRow ?? (view.attentionSplit ? `${view.attention !== "plugin" && view.attention?.kind === "loaded" ? "kata adapter" : "kata hook"} (KATA_REF); plugin (other refs)` : view.attention === "plugin" ? "plugin" : view.attention && view.hookHarness ? hookText(view.attention, view.hookHarness) + (view.attention.kind === "unknown" ? "; the plugin writes none" : "") : undefined);
   const on = (flag) => flag ? "on" : "off";
   const s = view.settings;
   const viaOf = (key) => {
@@ -3554,13 +3554,13 @@ function createSessionView(e) {
       inbox.code = read.code;
     }
     const { contract, error: contractError } = box.contractOf(ctx), contractSource = box.contractSource();
-    let hook, attentionHook = e.attentionRead();
-    if (opts.harness && opts.attention && !attentionHook) {
+    let hook = opts.hook, attentionHook = e.attentionRead();
+    if (!hook && opts.harness && opts.attention && !attentionHook) {
       const read = await agentHooks(ctx, opts.harness);
       attentionHook = read.attention;
       if (opts.context === false || opts.nativeInbox)
         hook = settle(read.contract, opts.adapterLoaded);
-    } else if (opts.harness && (opts.context === false || opts.nativeInbox))
+    } else if (!hook && opts.harness && (opts.context === false || opts.nativeInbox))
       hook = await suppliedBy(ctx, opts.harness, opts.adapterLoaded);
     const release = kata.release();
     const outageKind = state.scope === "down" ? state.outageKind : undefined;
@@ -13124,7 +13124,7 @@ ${planText}` : planText;
       agentHook,
       agentHooks,
       async nativeAttention(ctx, mode, call) {
-        const ref = configuredRef()?.trim();
+        const ref = (call.ref ?? configuredRef())?.trim();
         if (!ref)
           return "skipped";
         const inherited = !!platform.env.get("KATA_SESSION_ID")?.trim();

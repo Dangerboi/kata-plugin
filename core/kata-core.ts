@@ -2598,7 +2598,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			agentHook,
 			agentHooks,
 			async nativeAttention(ctx, mode, call) {
-				const ref = configuredRef()?.trim();
+				const ref = (call.ref ?? configuredRef())?.trim();
 				if (!ref) return "skipped";
 				const inherited = !!platform.env.get("KATA_SESSION_ID")?.trim();
 				const args = ["agent-hook", "attention-native", call.harness, mode, "--session", call.session, ...call.hostPid && call.hostPid > 0 ? ["--host-pid", String(call.hostPid)] : [], "--ref", ref];

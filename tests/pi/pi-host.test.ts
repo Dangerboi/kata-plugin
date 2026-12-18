@@ -716,9 +716,35 @@ test("with KATA_PI_ATTENTION on, Kata's loaded adapter keeps KATA_REF's attentio
   globalRegistry[nativeKey] = { adapters: new Map(), active: new Map() };
   const nativeCwd = realpathSync(cwd);
   const app = await host({ nativeOrder: "native-first", cwd: nativeCwd }); await app.event("session_start", { reason: "startup" });
+  await app.commands.get("kata").handler("status", app.ctx);
+  expect(String(app.notices.at(-1)?.[0])).toMatch(/^attention +kata adapter \(KATA_REF\); plugin \(other refs\)$/m);
   await app.event("session_shutdown", { reason: "quit" });
   expect(attentionCalls(app)).toEqual([["start", `pitest#${ref}`], ["end", `pitest#${ref}`]]);
   expect(pluginAttention(app)).toEqual([]);
+}));
+
+test("with KATA_PI_ATTENTION on and Kata's adapter loaded, the plugin attends a parent named with /todo ref, which the adapter never does", () => withAttentionSwitch(async () => {
+  const ticket = await issue("Pi ticket named by /todo ref");
+  await kata(["claim", ticket, "--json"]);
+  delete process.env.KATA_REF;
+  globalRegistry[nativeKey] = { adapters: new Map(), active: new Map() };
+  const app = await host({ nativeOrder: "native-first", cwd: realpathSync(cwd) }); await app.event("session_start", { reason: "startup" });
+  await app.command(`ref pitest#${ticket}`);
+  await app.event("session_shutdown", { reason: "quit" });
+  expect(pluginAttention(app).filter(([, ref]: string[]) => ref.endsWith(ticket))).toEqual([["start", `pitest#${ticket}`], ["end", `pitest#${ticket}`]]);
+}));
+
+test("with KATA_PI_ATTENTION on, a child session writes no attention", () => withAttentionSwitch(async () => {
+  const ref = await issue("Pi lead whose child stays off attention");
+  await kata(["claim", ref, "--json"]);
+  process.env.KATA_REF = `pitest#${ref}`;
+  const lead = await host(); await lead.event("session_start", { reason: "startup" });
+  asChild();
+  const child = await host(); await child.event("session_start", { reason: "startup" });
+  await child.event("session_shutdown", { reason: "quit" });
+  expect(pluginAttention(child)).toEqual([]);
+  delete process.env.KATA_PI_PARENT;
+  await lead.event("session_shutdown", { reason: "quit" });
 }));
 
 test("with KATA_PI_ATTENTION on, a registry the plugin cannot read is told and leaves attention to nobody", () => withAttentionSwitch(async () => {

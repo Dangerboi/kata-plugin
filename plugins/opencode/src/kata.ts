@@ -84,11 +84,13 @@ export default {
 			const held = holdsPlan(event.messages, WORDING.tool);
 			const sessionCtx = lead.contextOf(lead.id);
 			// With the `contract` option on, the plugin supplies what no loaded Kata adapter supplies here: the contract with the lead's inbox, and the start of KATA_REF's attention, once per
-			// session in this process, as Kata's adapter starts it (the Kata launcher ends it). A registry it cannot read leaves both to nobody (the launch check says so).
+			// session in this process, as Kata's adapter starts it: on the server's KATA_REF, the one the Kata launcher ends, and again at a later prompt when the start failed. A registry
+			// it cannot read leaves both to nobody (the launch check says so).
 			const supplies = settings.on("contract") ? supplierOf(adapterHook(sessionCtx.cwd, "contract"), "contract") === "plugin" : false;
 			if (settings.on("contract") && !attending.has(lead.id) && supplierOf(adapterHook(sessionCtx.cwd, "attention"), "attention") === "plugin") {
 				attending.add(lead.id);
-				void lead.core.session.nativeAttention(sessionCtx, "start", { harness: NAMESPACE, session: lead.id, hostPid: process.pid });
+				void lead.core.session.nativeAttention(sessionCtx, "start", { harness: NAMESPACE, session: lead.id, hostPid: process.pid, ref: process.env.KATA_REF ?? "" })
+					.then(started => { if (started === "failed") attending.delete(lead.id); });
 			}
 			const { sections } = await lead.core.session.beforePrompt(sessionCtx, { contract: supplies, inbox: supplies, plan: !held });
 			if (supplies && sections.contract) event.system.push({ type: "text", text: tagged("contract", sections.contract) });
@@ -113,7 +115,9 @@ export default {
 			const contract = adapterHook(sessionCtx.cwd, "contract");
 			const own = settings.on("contract") && supplierOf(contract, "contract") === "plugin";
 			const attentionRow = settings.on("contract") ? `${supplierText(adapterHook(sessionCtx.cwd, "attention"), "attention", NAMESPACE)}; the Kata launcher ends it` : undefined;
-			return kataCommand(role.lead.core.session, sessionCtx, args, { context: own, nativeInbox: !own, harness: NAMESPACE, adapterLoaded: contract.kind === "loaded", attentionRow, host: hostVersion ? `opencode ${hostVersion}` : undefined, hostBelow });
+			// With the option on, a registry it cannot read is the answer, not Kata's offline status, which would name a fix the option already made.
+			const hook = settings.on("contract") && contract.kind === "unknown" ? contract : undefined;
+			return kataCommand(role.lead.core.session, sessionCtx, args, { context: own, nativeInbox: !own, harness: NAMESPACE, adapterLoaded: contract.kind === "loaded", attentionRow, hook, host: hostVersion ? `opencode ${hostVersion}` : undefined, hostBelow });
 		}), seam.debug).text;
 
 		// /kata answers as a synthetic message of the session, the one way a plugin command reaches the person; `resume: false` keeps it from waking the model, which reads it with the next prompt.

@@ -94,12 +94,13 @@ export function createSessionView(e: SessionViewEngine) {
 		if (inbox.address && opts.nativeInbox) inbox.delivery = "kata";
 		if (read?.failed !== undefined) { inbox.delivery = "failed"; inbox.code = read.code; }
 		const { contract, error: contractError } = box.contractOf(ctx), contractSource = box.contractSource();
-		let hook: AgentHook | undefined, attentionHook: AgentHook | undefined = e.attentionRead();
-		if (opts.harness && opts.attention && !attentionHook) {
+		// A host's own answer for the contract (`opts.hook`) stands; otherwise Kata's offline status is read.
+		let hook: AgentHook | undefined = opts.hook, attentionHook: AgentHook | undefined = e.attentionRead();
+		if (!hook && opts.harness && opts.attention && !attentionHook) {
 			const read: AgentHooks = await agentHooks(ctx, opts.harness);
 			attentionHook = read.attention;
 			if (opts.context === false || opts.nativeInbox) hook = settle(read.contract, opts.adapterLoaded);
-		} else if (opts.harness && (opts.context === false || opts.nativeInbox)) hook = await suppliedBy(ctx, opts.harness, opts.adapterLoaded);
+		} else if (!hook && opts.harness && (opts.context === false || opts.nativeInbox)) hook = await suppliedBy(ctx, opts.harness, opts.adapterLoaded);
 		const release = kata.release();
 		const outageKind = state.scope === "down" ? state.outageKind : undefined;
 		return { hook, problem: startupProblemOf({ kind: outageKind, detail: state.outage }, release, kata.minimum), attention: opts.attention ? attention.enabled && !attention.hookOwnsRef ? "plugin" : attentionHook : undefined, attentionSplit: opts.attention && attention.enabled && attention.hookOwnsRef, ...opts.attentionRow ? { attentionRow: opts.attentionRow } : {}, hookHarness: opts.harness, versions: { plugin: e.pluginVersion, kata: release, minimum: kata.minimum, host: opts.host, ...opts.hostBelow ? { hostBelow: opts.hostBelow } : {} },

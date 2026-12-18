@@ -41,7 +41,8 @@ type Session = { id: string; harness?: string; hookOwnsRef: boolean; cwd: string
 // One `attention-native` call for a host that writes the configured ref's attention from its own events, as Kata's hook would, rather than through `createAttention`. Kata keys the attention
 // owner on the harness, a launch generation and `session`: `hostPid` names the host process for a plugin that runs inside it (Kata then reads its start time, as its in-process adapters do);
 // `launcher` is the generation of a host whose hooks are processes of their own, so a start and an end in two processes agree. An inherited `KATA_SESSION_ID` (a Kata launcher's) wins over both.
-export type NativeAttention = { harness: string; session: string; hostPid?: number; launcher?: string };
+// `ref`: the issue, for a host whose configured ref may differ from the `KATA_REF` Kata's hook and launcher read (OpenCode's `ref` option); absent: the configured ref.
+export type NativeAttention = { harness: string; session: string; hostPid?: number; launcher?: string; ref?: string };
 
 const HOST_MARKER = "KATA_ATTENTION_HOST";
 

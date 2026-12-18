@@ -289,13 +289,14 @@ async function preInvocation({ core, root, ctx, files, state, child }: Run, even
 	if (child) await root.delegates.woken(child);
 	// agy sends no event for the person's prompt: the first invocation after a turn ended with no reminder owed is theirs, so the reminder count starts again.
 	if (!child && state.turnEnded) { state.turnEnded = undefined; root.session.input(); }
-	// The contract the lead's SessionStart could not carry yet (a slow first read) comes with the first invocation; the ledger sends it once per conversation.
-	const contract = !child && state.supply?.contract === "plugin";
+	// The contract the lead's SessionStart could not carry yet (a slow first read) comes with the first invocation; the ledger sends it once per conversation, so Kata is asked for it only
+	// while it is due. A failure stub is told under its own name, so the contract itself is still due after it.
+	const contract = !child && settings.on("contract") && state.supply?.contract === "plugin" && !root.session.ledger.holds(String(event.conversationId), "contract");
 	const { sections } = await core.session.beforePrompt(ctx, { contract, inbox: true });
 	const notice = child ? "" : await core.todo.view(ctx);
 	const owed = child ? { messages: [], mark: () => undefined } : files.owed.due();
 	const sent = root.session.ledger.unsent(String(event.conversationId), [
-		{ name: "contract", text: contract ? sections.contract : undefined },
+		{ name: sections.contractStub ? "contractStub" : "contract", text: contract ? sections.contract : undefined },
 		{ name: "assignment", text: sections.assignment }, { name: "inbox", text: sections.inbox }, { name: "rules", text: child ? undefined : sections.todoRules },
 		{ name: "plan", text: sections.plan, cleared: PLAN_CLEARED }, { name: "notice", text: notice },
 	]);
@@ -318,7 +319,7 @@ async function sessionStart({ root, ctx, state, files, rootId, child }: Run, eve
 	if (supply.attention === "plugin") await root.session.nativeAttention(ctx, "start", { harness: NAMESPACE, session: rootId, launcher: `${NAMESPACE}-${rootId}` });
 	if (supply.contract !== "plugin") return {};
 	const { sections } = await root.session.beforePrompt(ctx, { contract: true, inbox: false, plan: false });
-	const sent = root.session.ledger.unsent(String(event.conversationId), [{ name: "contract", text: sections.contract }]);
+	const sent = root.session.ledger.unsent(String(event.conversationId), [{ name: sections.contractStub ? "contractStub" : "contract", text: sections.contract }]);
 	sent.mark();
 	return sent.text ? { injectSteps: [{ systemMessage: { systemMessage: sent.text } }] } : {};
 }

@@ -3449,13 +3449,13 @@ function createSessionView(e) {
       inbox.code = read.code;
     }
     const { contract, error: contractError } = box.contractOf(ctx), contractSource = box.contractSource();
-    let hook, attentionHook = e.attentionRead();
-    if (opts.harness && opts.attention && !attentionHook) {
+    let hook = opts.hook, attentionHook = e.attentionRead();
+    if (!hook && opts.harness && opts.attention && !attentionHook) {
       const read = await agentHooks(ctx, opts.harness);
       attentionHook = read.attention;
       if (opts.context === false || opts.nativeInbox)
         hook = settle(read.contract, opts.adapterLoaded);
-    } else if (opts.harness && (opts.context === false || opts.nativeInbox))
+    } else if (!hook && opts.harness && (opts.context === false || opts.nativeInbox))
       hook = await suppliedBy(ctx, opts.harness, opts.adapterLoaded);
     const release = kata.release();
     const outageKind = state.scope === "down" ? state.outageKind : undefined;
@@ -13019,7 +13019,7 @@ ${planText}` : planText;
       agentHook,
       agentHooks,
       async nativeAttention(ctx, mode, call) {
-        const ref = configuredRef()?.trim();
+        const ref = (call.ref ?? configuredRef())?.trim();
         if (!ref)
           return "skipped";
         const inherited = !!platform.env.get("KATA_SESSION_ID")?.trim();
@@ -14089,14 +14089,14 @@ async function preInvocation({ core, root, ctx, files, state, child }, event) {
     state.turnEnded = undefined;
     root.session.input();
   }
-  const contract = !child && state.supply?.contract === "plugin";
+  const contract = !child && settings.on("contract") && state.supply?.contract === "plugin" && !root.session.ledger.holds(String(event.conversationId), "contract");
   const { sections } = await core.session.beforePrompt(ctx, { contract, inbox: true });
   const notice = child ? "" : await core.todo.view(ctx);
   const owed = child ? { messages: [], mark: () => {
     return;
   } } : files.owed.due();
   const sent = root.session.ledger.unsent(String(event.conversationId), [
-    { name: "contract", text: contract ? sections.contract : undefined },
+    { name: sections.contractStub ? "contractStub" : "contract", text: contract ? sections.contract : undefined },
     { name: "assignment", text: sections.assignment },
     { name: "inbox", text: sections.inbox },
     { name: "rules", text: child ? undefined : sections.todoRules },
@@ -14128,7 +14128,7 @@ async function sessionStart({ root, ctx, state, files, rootId, child }, event) {
   if (supply.contract !== "plugin")
     return {};
   const { sections } = await root.session.beforePrompt(ctx, { contract: true, inbox: false, plan: false });
-  const sent = root.session.ledger.unsent(String(event.conversationId), [{ name: "contract", text: sections.contract }]);
+  const sent = root.session.ledger.unsent(String(event.conversationId), [{ name: sections.contractStub ? "contractStub" : "contract", text: sections.contract }]);
   sent.mark();
   return sent.text ? { injectSteps: [{ systemMessage: { systemMessage: sent.text } }] } : {};
 }

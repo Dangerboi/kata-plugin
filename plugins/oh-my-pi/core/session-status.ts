@@ -42,7 +42,8 @@ export type SessionView = {
 // What a host tells `/kata status` of itself. `attention`: show who writes session attention (a host whose attention follows Kata's status); `harness`: the harness Kata's agent hook is read for when the plugin leaves the contract
 // (or the inbox) to it; `adapterLoaded`: the host knows Kata's adapter is loaded for the folder, whatever the offline status says.
 // `attentionRow`: the attention row's text from a host that writes session attention outside the core's attention (OpenCode's opt-in start).
-export type ViewOptions = { attention?: boolean; context?: boolean; nativeInbox?: boolean; harness?: string; adapterLoaded?: boolean; host?: string; hostBelow?: string; attentionRow?: string };
+// `hook`: what supplies the contract, from a host that knows better than Kata's offline status (OpenCode's adapter registry, when it cannot be read).
+export type ViewOptions = { attention?: boolean; context?: boolean; nativeInbox?: boolean; harness?: string; adapterLoaded?: boolean; host?: string; hostBelow?: string; attentionRow?: string; hook?: AgentHook };
 // `native`: the host leaves the inbox to Kata; `unsupplied`: Kata's hook was read and does not supply it, or the read failed (`unknown`); `text` is what it said.
 export type InboxView = { address?: string; none?: "unset" | "personal"; text?: string; counts?: InboxCounts; failed?: string; code?: string; native?: true; unsupplied?: { kind: "none" | "unknown"; text: string } };
 
@@ -167,7 +168,7 @@ export function statusText(view: SessionView): string {
 	const contract = view.contract === "off" ? supplied ?? "off — kata agent-hook supplies it"
 		: view.contract === "not-fetched" ? view.contractError ? `unavailable${from} — ${firstLine(view.contractError)}` : "not fetched yet"
 		: `${view.contract} bytes${from}`;
-	const attention = view.attentionRow ?? (view.attentionSplit ? "kata hook (KATA_REF); plugin (other refs)" : view.attention === "plugin" ? "plugin" : view.attention && view.hookHarness ? hookText(view.attention, view.hookHarness) + (view.attention.kind === "unknown" ? "; the plugin writes none" : "") : undefined);
+	const attention = view.attentionRow ?? (view.attentionSplit ? `${view.attention !== "plugin" && view.attention?.kind === "loaded" ? "kata adapter" : "kata hook"} (KATA_REF); plugin (other refs)` : view.attention === "plugin" ? "plugin" : view.attention && view.hookHarness ? hookText(view.attention, view.hookHarness) + (view.attention.kind === "unknown" ? "; the plugin writes none" : "") : undefined);
 	const on = (flag: boolean) => flag ? "on" : "off";
 	const s = view.settings;
 	const viaOf = (key: string) => { const source = s.sources?.[key]; return source ? ` (${source === "option" ? "option" : source.slice(4)})` : ""; };

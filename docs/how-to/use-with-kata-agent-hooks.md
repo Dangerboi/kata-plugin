@@ -32,16 +32,16 @@ On Codex, pi, OpenCode and Antigravity a switch, off by default, has the plugin 
 | --- | --- | --- | --- |
 | Codex | `KATA_CODEX_CONTRACT` | The contract, and the session attention of `KATA_REF` (start and end) | `kata agent-hook status codex`, read at the lead's SessionStart |
 | Antigravity | `KATA_ANTIGRAVITY_CONTRACT` | The contract, and the start of `KATA_REF`'s session attention | `kata agent-hook status antigravity`, read at the lead's SessionStart of a new conversation |
-| OpenCode | The `contract` option, or `KATA_OPENCODE_CONTRACT` | The contract and the lead's inbox, and the start of session attention for `ref` (`KATA_REF`) | The Kata adapter loaded in the OpenCode server, read at each prompt |
+| OpenCode | The `contract` option, or `KATA_OPENCODE_CONTRACT` | The contract and the lead's inbox, and the start of `KATA_REF`'s session attention | The Kata adapter loaded in the OpenCode server, read at each prompt |
 | pi | `KATA_PI_ATTENTION` | Session attention (the plugin already supplies the contract and inbox where no adapter does) | The Kata adapter loaded in pi, read when the session starts |
 
 The plugin decides each feature on its own:
 
 - Kata's hook or adapter supplies it: it stays Kata's.
 - Kata's supplies none (no hook; for the contract, also a hook installed with `--contract=false`): the plugin supplies it.
-- Kata's answer is unclear (Kata could not report its status, the hook entry is outdated, or on pi and OpenCode the adapter registry cannot be read): nobody supplies it, and the plugin warns once.
+- Kata's answer is unclear (Kata could not report its status, the hook entry is outdated, or on pi and OpenCode the adapter registry cannot be read): nobody supplies it, and the plugin says so where the host shows it (each host's section below).
 
-With the switch off nothing changes, except that pi and OpenCode count a Kata adapter loaded from any file, such as one a skills manager installed under another name. The plugin installs no hook and edits none. A delegate never gets the lead's contract or inbox from the plugin and never starts or ends the lead's attention. Each host's section below says what its status shows.
+With the switch off nothing changes, except that OpenCode now counts a Kata adapter loaded from any file (pi already did for the contract), such as one a skills manager installed under another name. The plugin installs no hook and edits none. A delegate never gets the lead's contract or inbox from the plugin and never starts or ends the lead's attention. Each host's section below says what its status shows.
 
 On Codex and Antigravity the plugin knows only the hooks Kata's status reports. A Kata hook loaded from a file that status does not see is invisible to it, so with the switch on the plugin supplies that feature as well and the session gets it twice. Remove that hook, or leave the switch off.
 
@@ -101,7 +101,7 @@ Run it once for the contract, the inbox and session attention. OpenCode needs Ka
 
 The plugin learns whether Kata's adapter is loaded from the OpenCode server's own process (`Symbol.for("kata.opencode.native.plugins.v1")`), at each prompt and `/kata status`, so an adapter loaded from any file counts, the option on or off. With one loaded for the folder, the TUI makes no install offer and `/kata status` shows `kata adapter (loaded)`.
 
-With the `contract` option on (`"contract": true` in the plugin's options, or `KATA_OPENCODE_CONTRACT=on` in the server's environment), the plugin supplies what no loaded Kata adapter supplies for the folder. The lead's context gets the contract (`<kata_contract>`) and the lead's inbox (`<kata_inbox>`). The attention of the configured ref (`ref` or `KATA_REF`) starts at the lead's first prompt, once per lead session in each server process, with `--host-pid` (the owner Kata's adapter uses). The plugin never ends it; the launcher's `EXIT` trap does. An adapter that is installed but not loaded (OpenCode not restarted since) does not count. A registry the plugin cannot read leaves both to nobody, and the TUI's launch check says so in a dialog. `/kata status` then shows the contract's size, the plugin's inbox and `plugin; the Kata launcher ends it` on its attention line, or the adapter where it supplies them.
+With the `contract` option on (`"contract": true` in the plugin's options, or `KATA_OPENCODE_CONTRACT=on` in the server's environment), the plugin supplies what no loaded Kata adapter supplies for the folder. The lead's context gets the contract (`<kata_contract>`) and the lead's inbox (`<kata_inbox>`). The attention of the server's `KATA_REF` (the issue the Kata launcher ends; the `ref` option names the plan parent only) starts at the lead's first prompt, once per lead session in each server process, and again at a later prompt when Kata could not take it, with `--host-pid` (the owner Kata's adapter uses). The plugin never ends it; the launcher's `EXIT` trap does. An adapter that is installed but not loaded (OpenCode not restarted since) does not count. A registry the plugin cannot read leaves both to nobody, and the TUI's launch check says so in a dialog. `/kata status` then shows the contract's size, the plugin's inbox and `plugin; the Kata launcher ends it` on its attention line, or the adapter where it supplies them.
 
 `--contract=false` (Kata 0.26.0 or later) installs attention only. With the option off OpenCode then gets neither the contract nor the inbox, and `/kata status` shows `attention only (user) — turn on the plugin's contract option, or run kata agent-hook install opencode` (or `(project)`) on its contract and requests lines. With the option on the plugin supplies both and Kata's adapter keeps attention.
 

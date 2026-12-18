@@ -77,9 +77,11 @@ const resetRecipient = (_state: CodexState, ledger: Ledger) => ledger.forget(rec
 // What a prompt carries for this recipient, and the mark that it was sent (the inbox poll, the told sections): the caller sets it in the step that sets the answer, after every wait, so a
 // hook cut off before that leaves everything still due.
 type Pending = { text: string; mark: () => void };
-// `contract`: the plugin supplies the lead's contract (see `decideSupply`); the ledger sends it once, and again after the lead's context was reset.
+// `contract`: the plugin supplies the lead's contract (see `decideSupply`); the ledger sends it once, and again after the lead's context was reset, so Kata is asked for it only while it is due.
+// A failure stub is told under its own name, so the contract itself is still due after it.
 async function promptContext(core: any, ctx: any, ledger: Ledger, contract = false): Promise<Pending> {
-  const { sections } = await core.session.beforePrompt(ctx, { contract: contract && !agentId });
+  contract &&= !agentId && !ledger.holds(recipient, "contract");
+  const { sections } = await core.session.beforePrompt(ctx, { contract });
   const inbox = sections.inbox || "";
   const polled = () => ledger.polled(recipient, inbox || undefined);
   // A subagent gets its assignment and inbox only: the plan and its update_plan rules are the lead's, and the hook refuses a subagent's update_plan.
@@ -87,7 +89,7 @@ async function promptContext(core: any, ctx: any, ledger: Ledger, contract = fal
     const sent = ledger.unsent(recipient, [{ name: "assignment", text: sections.assignment }, { text: inbox }]);
     return { text: sent.text, mark: () => { sent.mark(); polled(); } };
   }
-  const sent = ledger.unsent(recipient, [...contract ? [{ name: "contract", text: sections.contract }] : [], { name: "assignment", text: sections.assignment }, { text: inbox }, { name: "rules", text: sections.todoRules }, { name: "plan", text: sections.plan, cleared: PLAN_CLEARED }]);
+  const sent = ledger.unsent(recipient, [...contract ? [{ name: sections.contractStub ? "contractStub" : "contract", text: sections.contract }] : [], { name: "assignment", text: sections.assignment }, { text: inbox }, { name: "rules", text: sections.todoRules }, { name: "plan", text: sections.plan, cleared: PLAN_CLEARED }]);
   return { text: [sent.text, sections.todo].filter(Boolean).join("\n\n"), mark: () => { sent.mark(); polled(); } };
 }
 
@@ -121,7 +123,9 @@ async function decideSupply(root: KataCore, ctx: HostContext, state: CodexState)
   const hooks = await root.session.agentHooks(ctx, settings.host);
   const supply = state.supply = { contract: supplierOf(hooks.contract, "contract"), attention: supplierOf(hooks.attention, "attention") };
   for (const feature of ["contract", "attention"] as const) if (supply[feature] === "unclear") outgoing.warnings.push(unclearText(hooks[feature], feature, settings.host));
-  if (supply.attention === "plugin") await root.session.nativeAttention(ctx, "start", attentionCall());
+  if (supply.attention !== "plugin") return;
+  state.attended = true;
+  await root.session.nativeAttention(ctx, "start", attentionCall());
 }
 
 async function run() {
@@ -291,7 +295,7 @@ async function run() {
         await decideSupply(root, ctx, state);
       }
       const notice = name === "SessionStart" ? await updatePlanNotice(state) : { text: "", mark: () => undefined };
-      const prompt = await promptContext(core, ctx, root.session.ledger, state.supply?.contract === "plugin");
+      const prompt = await promptContext(core, ctx, root.session.ledger, settings.on("contract") && state.supply?.contract === "plugin");
       // The one-time lines the lead is owed (a delegate's finding, one that failed or ran untracked): told with the answer, never in a delegate's hooks.
       const owed = await owedLines(core, ctx, save);
       prompt.mark();
@@ -334,9 +338,11 @@ async function run() {
 
   if (name === "SessionEnd") {
     await withCore(event, async (core, ctx, state, _save, root) => {
-      if (!agentId && state.supply?.attention === "plugin") await root.session.nativeAttention(ctx, "end", attentionCall());
+      // The attention the plugin started ends beside the session's own end, so a slow Kata does not take that end's share of the budget.
+      const attended = !agentId && state.attended;
+      if (attended) state.attended = undefined;
       root.delegates.releaseAll();
-      await core.session.end(ctx, { resumable: true });
+      await Promise.all([attended ? root.session.nativeAttention(ctx, "end", attentionCall()) : undefined, core.session.end(ctx, { resumable: true })]);
     });
   }
 }

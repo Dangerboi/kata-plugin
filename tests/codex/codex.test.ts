@@ -237,7 +237,7 @@ ${item("cd34", titles[1])}
   inbox*) [ ! -f "${root}/fail-inbox" ] || exit 1; [ ! -f "${root}/request" ] || cat "${root}/request" ;;
   # Kata's hook status, when the test wrote one; the attention calls with the generation they ran under; the contract.
   "agent-hook status") if [ -f "${root}/hook-status" ]; then cat "${root}/hook-status"; else printf '%s\\n' '{}'; fi ;;
-  "agent-hook attention-native") echo "KATA_SESSION_ID=$KATA_SESSION_ID $*" >> "${root}/attention" ;;
+  "agent-hook attention-native") echo "KATA_SESSION_ID=$KATA_SESSION_ID $*" >> "${root}/attention"; [ ! -f "${root}/fail-attention" ] || { echo 'error: daemon unavailable' >&2; exit 1; } ;;
   "agent-contract-hook --source") printf '%s\\n' '{"hookSpecificOutput":{"additionalContext":"<kata_contract>Fake contract</kata_contract>"}}' ;;
   create*) [ ! -f "${root}/fail-create" ] || { echo "boom" >&2; exit 1; }; printf '%s\\n' '{}' ;;
   projects*) printf '%s\\n' '{"projects":[{"name":"demo"}]}' ;;
@@ -664,6 +664,43 @@ test("With KATA_CODEX_CONTRACT on and no Kata hook, the lead gets the contract o
   } finally { f.close(); }
 });
 
+test("With KATA_CODEX_CONTRACT on, Kata is asked for the contract only while the lead's context lacks it, and the switch turned off stops it", () => {
+  const f = planFixture("contract-due", false);
+  try {
+    writeFileSync(path.join(f.root, "hook-status"), hookStatus(false, false));
+    f.env.KATA_CODEX_CONTRACT = "on";
+    const fetches = () => f.log().filter(line => line.startsWith("agent-contract-hook")).length;
+    expect(contextOf(f.run(E.start()).stdout)).toContain("Fake contract");
+    const fetched = fetches();
+    for (const prompt of ["one", "two", "three"]) expect(contextOf(f.idle(E.prompt({ prompt })).stdout)).not.toContain("Fake contract");
+    expect(fetches()).toBe(fetched);
+    // Turned off after the start decided: a reset context gets no contract from the plugin.
+    f.run(E.compact());
+    f.env.KATA_CODEX_CONTRACT = "off";
+    expect(contextOf(f.idle(E.prompt({ prompt: "after" })).stdout)).not.toContain("Fake contract");
+    expect(fetches()).toBe(fetched);
+  } finally { f.close(); }
+});
+
+test("With KATA_CODEX_CONTRACT on, the attention the plugin started is ended at SessionEnd whatever a later SessionStart decided, and a failed start still gets its end", () => {
+  const f = planFixture("attended-lead", false);
+  try {
+    Object.assign(f.env, { KATA_CODEX_CONTRACT: "on", KATA_REF: "demo#par1" });
+    writeFileSync(path.join(f.root, "hook-status"), hookStatus(false, false));
+    // The first start fails (Kata down); a resume starts again, as Kata's own hook would.
+    writeFileSync(path.join(f.root, "fail-attention"), "");
+    f.run(E.start());
+    rmSync(path.join(f.root, "fail-attention"));
+    f.run(E.resume());
+    // A later resume reads an unclear status: it is told, starts nothing, and does not cancel the end.
+    writeFileSync(path.join(f.root, "hook-status"), "not json");
+    const unclear = f.run(E.resume());
+    expect(JSON.parse(unclear.stdout).systemMessage).toContain("it is unclear whether Kata's codex hook supplies session attention");
+    f.run(E.end());
+    expect(attentionCalls(f.root).map(call => call.split(" ")[4])).toEqual(["start", "start", "end"]);
+  } finally { f.close(); }
+});
+
 test("With KATA_CODEX_CONTRACT on, an inherited KATA_SESSION_ID is the attention generation, and no KATA_REF writes no attention", () => {
   const f = planFixture("inherit-lead", false);
   try {
@@ -681,10 +718,13 @@ test("With KATA_CODEX_CONTRACT on, an inherited KATA_SESSION_ID is the attention
 });
 
 test("With KATA_CODEX_CONTRACT on, each feature Kata's hook supplies stays Kata's, and an unclear answer is told and supplied by nobody", () => {
+  // An entry Kata no longer counts (written before Kata 0.27.0) is outdated for both features.
+  const outdated = JSON.stringify({ harnesses: [{ harness: "codex", configured: { contract: false, attention_start: false, attention_end: true }, user: { entries: [{ kind: "contract", event: "SessionStart" }, { kind: "attention", event: "SessionStart" }] } }] });
   const cases = [
     { name: "attention only", status: hookStatus(false, true), contract: true, attention: false, warned: false },
     { name: "full hook", status: hookStatus(true, true), contract: false, attention: false, warned: false },
     { name: "unreadable status", status: "not json", contract: false, attention: false, warned: true },
+    { name: "outdated hook", status: outdated, contract: false, attention: false, warned: true },
   ];
   for (const each of cases) {
     const f = planFixture(`split-${each.name.replace(/ /g, "-")}`, false);
