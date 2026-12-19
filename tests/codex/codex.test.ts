@@ -2363,8 +2363,8 @@ test("Codex's rules say that a regular step waiting only on review or merge gets
   const f = planFixture("pr-rules");
   try {
     const rules = contextOf(f.run(E.start()).stdout);
-    expect(rules).toMatch(/run `kata meta set <ref> work\.pr_url <url>` yourself\. For a regular step where only review or merge remains, do that first, then send the step completed; the issue stays open until the PR merges/);
-    expect(rules).not.toContain("leave the step and its issue open");
+    expect(rules).toContain("is open in Kata, except a regular step with work.pr_url set, below");
+    expect(rules).toContain("leave the step and its issue open; run `kata meta set <ref> work.pr_url <url>` yourself. Only a regular step where just review or merge remains is the exception: after work.pr_url is set, send it completed; its issue stays open until the PR merges");
   } finally { f.close(); }
 });
 
@@ -2380,6 +2380,7 @@ test("a regular Codex step with its PR URL saved and sent completed is waiting: 
   expect(before.reason).toContain("PR URL saved; if only review or merge remains, send the step completed");
   const done = f.send(["completed"]);
   expect(done.pre.stdout).not.toContain("deny");
+  expect(contextOf(done.post!.stdout)).toContain("waiting on merge of https://github.com/acme/demo/pull/7");
   f.run(POLLED);
   expect(f.stop().stdout).toBe("");
   f.run(E.prompt({ prompt: "What did the hook do?" }));
@@ -2413,7 +2414,7 @@ test("a regular Codex step without a PR URL is refused completed until its issue
   const ref = f.refOf("Write the notes");
   const refused = f.send(["completed"]);
   expect(refused.pre.stdout).toContain(`Close it first`);
-  expect(refused.pre.stdout).toContain("only review or merge remains, first run `kata meta set <ref> work.pr_url <url>`");
+  expect(refused.pre.stdout).toContain(`only review or merge remains, first run \`kata meta set ${ref} work.pr_url <url>\``);
   expect((await f.show(ref)).status).toBe("open");
 });
 

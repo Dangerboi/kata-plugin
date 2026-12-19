@@ -60,7 +60,7 @@ export interface ToolAdvice {
 	reminderStop: string;
 	// A host whose list marks a step done with the issue left open: what a regular step may do once its PR awaits review or merge.
 	// The close-first refusal says it, and the stop reminder says it on a step that has a PR URL but is not waiting yet.
-	prException?: string;
+	prException?(ref: string): string;
 	// The reminder's hint on a regular step that has a PR URL but is not completed yet.
 	prUrlSaved?: string;
 	// What the reminder calls the open items, as in "Open Kata <tasks> under <parent>".
@@ -372,6 +372,8 @@ interface ListWords {
 	// How the agent leaves an item and its issue open while the PR is unmerged, and what more a lead is told of the PR.
 	hold: string;
 	holdNote?(lead: boolean): string;
+	// What follows "refused while the item is open in Kata" in the close rule: the exception to it.
+	closeNote?(lead: boolean): string;
 	// How an item is dropped: the command that closes its issue as wontfix, and what happens to the item.
 	drop: string;
 	// A clause the host adds after "A subagent closes the item you delegated to it".
@@ -395,7 +397,7 @@ export function listRules(w: ListWords, lead: boolean): string {
 		: `works the same for the ticket you were assigned: its last open item needs the ticket closed first. For another ticket, mark the item ${w.done} once its work is done here; that does not close the ticket: leave closing it to the lead, and say so in your report.`);
 	return [
 		w.intro?.(lead) ?? `Your ${w.list} is mirrored into Kata: each ${w.item} is a Kata issue under one parent issue.`,
-		`- Close before ${w.done}: run ${closeCommand("<ref>")}, then ${w.tick} (refused while the ${w.item} is open in Kata).${delegate ? ` A subagent closes the ${w.item} you delegated to it${w.delegateNote ?? ""}.` : ""} An item for a ticket starts with \`<project>#<id>: <action>\` (a bare id is plain text) and ${ticket}`,
+		`- Close before ${w.done}: run ${closeCommand("<ref>")}, then ${w.tick} (refused while the ${w.item} is open in Kata${w.closeNote?.(lead) ?? ""}).${delegate ? ` A subagent closes the ${w.item} you delegated to it${w.delegateNote ?? ""}.` : ""} An item for a ticket starts with \`<project>#<id>: <action>\` (a bare id is plain text) and ${ticket}`,
 		`- ${RULES.openPr(w.hold)}${w.holdNote?.(lead) ?? ""}`,
 		`- ${w.drop}`,
 		`- ${RULES.contract(`a ${w.item}`, "The plugin creates and claims the issues of your list", "`kata create` or `kata claim`", false)}`,
