@@ -8872,13 +8872,17 @@ function createNativeMirror(e) {
     finishRecord(phases, failed);
     return failures;
   }
-  const sameParent = (recorded, parent) => shortIdOf(recorded) === shortIdOf(parent);
+  const planUid = () => state.parentUid && state.parentUid.ref === state.plan.parent ? state.parentUid.uid : undefined;
+  const sameParent = (record, parent) => sameRef(record.parent, parent) || namesPlanParent(parent, state.aliases, record.parent) || !!record.parentUid && record.parentUid === planUid();
   function bindRecord() {
     if (!interrupted || !state.plan.parent)
       return;
-    if (interrupted.parent && !sameParent(interrupted.parent, state.plan.parent))
+    if (interrupted.parent && !sameParent(interrupted, state.plan.parent))
       interrupted = { ...interrupted, landed: {}, tried: {}, told: undefined };
     interrupted.parent = state.plan.parent;
+    const uid = planUid();
+    if (uid)
+      interrupted.parentUid = uid;
   }
   function finishRecord(phases, failed) {
     if (!interrupted)
@@ -9146,7 +9150,7 @@ function createNativeMirror(e) {
   }
   const recovery = {
     begin(list) {
-      interrupted = { list: structuredClone(list), landed: { ...interrupted?.landed }, tried: { ...interrupted?.tried }, ...interrupted?.parent ? { parent: interrupted.parent } : {}, ...interrupted?.told ? { told: interrupted.told } : {} };
+      interrupted = { list: structuredClone(list), landed: { ...interrupted?.landed }, tried: { ...interrupted?.tried }, ...interrupted?.parent ? { parent: interrupted.parent } : {}, ...interrupted?.parentUid ? { parentUid: interrupted.parentUid } : {}, ...interrupted?.told ? { told: interrupted.told } : {} };
     },
     load(saved) {
       interrupted = saved ? structuredClone(saved) : undefined;
@@ -9168,9 +9172,14 @@ function createNativeMirror(e) {
       const parent = state.plan.parent;
       if (interrupted.parent && !parent)
         return none;
-      if (interrupted.parent && parent && !sameParent(interrupted.parent, parent)) {
-        interrupted = undefined;
-        return none;
+      if (interrupted.parent && parent && !sameParent(interrupted, parent)) {
+        if (!planUid())
+          await bounded(serial((job) => load(job, state.plan.workspace)), wait).catch(debug);
+        if (!interrupted || !state.plan.parent || !sameParent(interrupted, state.plan.parent)) {
+          if (planUid())
+            interrupted = undefined;
+          return none;
+        }
       }
       if (await bounded(mirror(ctx, interrupted.list), wait) === undefined)
         return none;
@@ -9232,7 +9241,8 @@ var newState = (workspace) => ({
   finished: new Map,
   ownSessions: [],
   tidied: new Set,
-  native: nativeMemory(undefined)
+  native: nativeMemory(undefined),
+  parentUid: undefined
 });
 var newMemory = () => ({
   notices: new Set,
@@ -10895,6 +10905,7 @@ ${task.content}` : task.ref || task.content;
     try {
       const shown = await showParent(job, ref, cwd);
       await rehome(job, shown, ref, cwd);
+      state.parentUid = shown.issue.uid ? { ref: state.plan.parent, uid: shown.issue.uid } : undefined;
       const children = shown.children ?? [];
       loaded = children;
       const done = new Set;

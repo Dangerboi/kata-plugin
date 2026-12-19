@@ -579,6 +579,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		try {
 			const shown = await showParent(job, ref, cwd);
 			await rehome(job, shown, ref, cwd);
+			state.parentUid = shown.issue.uid ? { ref: state.plan.parent!, uid: shown.issue.uid } : undefined;
 			const children = shown.children ?? [];
 			loaded = children;
 			const done = new Set<string>();

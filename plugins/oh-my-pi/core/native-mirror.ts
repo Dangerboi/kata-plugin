@@ -13,7 +13,7 @@ import { messageOf, type Timers } from "./platform";
 import { OPEN, WORKING } from "./status";
 import { groupsOf, representative } from "./plan-copies";
 import { decidePlanParent, namesPlanParent } from "./plan-parent";
-import { hasRef, projectOf, qualify, QUALIFIED_REF_ONLY, sameRef, shortIdOf } from "./refs";
+import { hasRef, projectOf, qualify, QUALIFIED_REF_ONLY, sameRef } from "./refs";
 import { branchSnapshot, finishedWritten, onBranch, snapshotEntry, type Snapshot } from "./saved-state";
 import { autoParentCloses } from "./settlement";
 import type { Delegates } from "./delegates";
@@ -126,7 +126,7 @@ export const nativeMemory = (saved: SavedNative | undefined, leaf?: string): Nat
 // The accepted list of an update the host's hook may not have finished mirroring, kept beside the saved snapshot (a hook cut off at its deadline puts the snapshot's entries back as they were):
 // `landed`: what each step the passes have done left in Kata, by content; `tried`: the issues a pass was creating (one may exist that no pass recorded); `done`: the last pass over `list` took every
 // step (the host clears the record once that pass is saved); `told`: the missing steps the lead was last told of.
-export type InterruptedUpdate = { parent?: string; list: NativePhase[]; landed: Record<string, NativeStatus>; tried: Record<string, NativeStatus>; told?: string };
+export type InterruptedUpdate = { parent?: string; parentUid?: string; list: NativePhase[]; landed: Record<string, NativeStatus>; tried: Record<string, NativeStatus>; told?: string };
 
 // The ops Kata's rules check on a list change; any other op the host names (an append) is not refused.
 const CHECKED_OPS: ReadonlySet<string> = new Set(["init", "rm", "start", "done", "drop"]);
@@ -768,12 +768,17 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 	}
 
 	// The record belongs to one plan parent: another parent's landed steps say nothing of this one's issues.
-	// The record's parent is the plan's: the same issue: a ref from before a `kata move`, which keeps the issue's short id in whichever project holds it. The plan's own alias set is not read: a plan bound after the move has none.
-	const sameParent = (recorded: string, parent: string) => shortIdOf(recorded) === shortIdOf(parent);
+	// The record's parent is the plan's: the same ref, a ref from before a `kata move` (the plan's alias set has it), or the same issue uid. A ref names an issue only within its project, and a
+	// move can change the short id, so the short ids alone say nothing. The plan's alias set is empty when it was bound after the move; the uid, read with the plan, survives that.
+	// A record with no uid, or a plan whose uid is not read yet, is compared by ref and aliases only.
+	const planUid = () => state.parentUid && state.parentUid.ref === state.plan.parent ? state.parentUid.uid : undefined;
+	const sameParent = (record: InterruptedUpdate, parent: string) => sameRef(record.parent!, parent) || namesPlanParent(parent, state.aliases, record.parent!) || (!!record.parentUid && record.parentUid === planUid());
 	function bindRecord() {
 		if (!interrupted || !state.plan.parent) return;
-		if (interrupted.parent && !sameParent(interrupted.parent, state.plan.parent)) interrupted = { ...interrupted, landed: {}, tried: {}, told: undefined };
+		if (interrupted.parent && !sameParent(interrupted, state.plan.parent)) interrupted = { ...interrupted, landed: {}, tried: {}, told: undefined };
 		interrupted.parent = state.plan.parent;
+		const uid = planUid();
+		if (uid) interrupted.parentUid = uid;
 	}
 	// A pass over the recorded list that left no step to retry has done the whole update.
 	function finishRecord(phases: NativePhase[], failed: ReadonlySet<string>) {
@@ -1039,7 +1044,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 	// took every step, or for a set of steps already told. `settle` clears a record whose last pass took every step: the host calls it once what that pass did is saved.
 	const recovery = {
 		begin(list: NativePhase[]) {
-			interrupted = { list: structuredClone(list), landed: { ...interrupted?.landed }, tried: { ...interrupted?.tried }, ...(interrupted?.parent ? { parent: interrupted.parent } : {}), ...(interrupted?.told ? { told: interrupted.told } : {}) };
+			interrupted = { list: structuredClone(list), landed: { ...interrupted?.landed }, tried: { ...interrupted?.tried }, ...(interrupted?.parent ? { parent: interrupted.parent } : {}), ...(interrupted?.parentUid ? { parentUid: interrupted.parentUid } : {}), ...(interrupted?.told ? { told: interrupted.told } : {}) };
 		},
 		load(saved: InterruptedUpdate | undefined) { interrupted = saved ? structuredClone(saved) : undefined; },
 		saved: (): InterruptedUpdate | undefined => interrupted ? structuredClone(interrupted) : undefined,
@@ -1054,7 +1059,11 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 			if (!interrupted || !main(ctx) || out()) return none;
 			const parent = state.plan.parent;
 			if (interrupted.parent && !parent) return none;
-			if (interrupted.parent && parent && !sameParent(interrupted.parent, parent)) { interrupted = undefined; return none; }
+			if (interrupted.parent && parent && !sameParent(interrupted, parent)) {
+				// The plan's issue may not be read yet (its uid, or a move's new ref): read it before deciding the record is another plan's.
+				if (!planUid()) await bounded(serial(job => load(job, state.plan.workspace)), wait).catch(debug);
+				if (!interrupted || !state.plan.parent || !sameParent(interrupted, state.plan.parent)) { if (planUid()) interrupted = undefined; return none; }
+			}
 			// A replay still running when the wait ends has not made every step: nothing is said of the steps it is making.
 			if (await bounded(mirror(ctx, interrupted.list), wait) === undefined) return none;
 			const record = interrupted;

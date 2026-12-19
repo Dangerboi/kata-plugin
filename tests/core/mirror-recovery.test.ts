@@ -141,4 +141,21 @@ test("a record survives a move of the plan parent inside the interrupted window:
   // Neither made again nor reopened.
   const made = (await kata(["list", "--all", "--status", "all", "--json"])).issues.filter((issue: any) => issue.title === a);
   expect(made.map((issue: any) => issue.status)).toEqual(["closed"]);
+  // A session that binds after the move has the moved parent saved and no alias for the old ref: the record's uid still names the plan.
+  const third = open(rolledBack.filter(entry => !String(entry.customType).endsWith("state")));
+  third.core.todo.recovery.load(record);
+  await mirrored(third.core, third.ctx, { [a]: "pending", [other]: "pending" });
+  expect((await kata(["list", "--all", "--status", "all", "--json"])).issues.filter((issue: any) => issue.title === a).map((issue: any) => issue.status)).toEqual(["closed"]);
+});
+
+test("a record for another project's parent with the same short id is not the plan's: its landed steps do not stop this plan from making them", async () => {
+  const { core, ctx } = session();
+  const [y, x] = [title("Parse"), title("Docs")];
+  await mirrored(core, ctx, { [y]: "pending" });
+  const own = core.todo.recovery.saved()!;
+  const short = own.parent!.split("#")[1];
+  core.todo.recovery.load({ parent: `elsewhere#${short}`, parentUid: "01ELSEWHEREELSEWHEREELSE", list: list({ [x]: "pending" }), landed: { [x]: "pending" }, tried: { [x]: "pending" } });
+  await mirrored(core, ctx, { [y]: "pending", [x]: "pending" });
+  expect(await issueOf(x)).toBeDefined();
+  expect(core.todo.recovery.saved()!.parent).toBe(own.parent);
 });

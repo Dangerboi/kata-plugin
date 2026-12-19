@@ -63,12 +63,14 @@ export type SessionState = {
 	// Tickets of the plan's items that need no more reads this session: seen closed and tidied, or seen open once none of their items is open. A new item for the ticket removes it.
 	tidied: Set<string>;
 	native: NativeMemory;
+	// The plan parent's issue uid as the last read of it gave it, with the ref it was read under: a ref names an issue only within its project, the uid names it everywhere.
+	parentUid?: { ref: string; uid: string };
 };
 
 export const newState = (workspace: string): SessionState => ({
 	bound: false, planRead: false, restored: false, held: undefined, settled: false, pending: undefined, hubOutage: undefined, boundAgent: undefined, sessionTeammate: undefined, assignedRef: undefined, assignedBinding: undefined, assignedTitle: undefined, requestedRef: undefined,
 	plan: { tasks: [], workspace }, named: [], stamp: 0, aliases: new Set(), deletedParent: undefined, scope: "unknown", refusal: undefined, outage: "", outageKind: undefined,
-	lastSnapshot: undefined, finished: new Map(), ownSessions: [], tidied: new Set(), native: nativeMemory(undefined),
+	lastSnapshot: undefined, finished: new Map(), ownSessions: [], tidied: new Set(), native: nativeMemory(undefined), parentUid: undefined,
 });
 
 export type Memory = {
