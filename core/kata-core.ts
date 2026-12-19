@@ -174,7 +174,7 @@ const DENIED_CLAIM = /already_claimed|not_found/;
 const CLAIM_ERROR = /^\s*ERR claim\b/m;
 // Kata's own answer to a claim that took, by issue: the agent form (`OK claim <id> ...`), the plain form (`<id> assigned to <actor>`, or `<id> already assigned to <actor> (no-op)` for an actor that already holds it) and `--json` (the issue's ids).
 // `ERR claim` lines name no issue, so each ref is judged by its own success line.
-// Kata prints a bare short id even for a qualified claim, so one command's claims are judged together: a bare line proves a claim only when no other claim in the command has its short id, a qualified line (`--json`) proves its own claim unless a bare twin could be the same line's. A twin is another claim with the same short id; the same ref run twice from one folder is the same issue, not a twin.
+// Kata prints a bare short id even for a qualified claim, so one command's claims are judged together: a bare line proves a claim only when no other claim in the command has its short id, a qualified line (`--json`) proves its own claim unless a bare twin could be the same line's, or a qualified twin is the issue the line names. A twin is another claim with the same short id; the same ref run twice from one folder is the same issue, not a twin.
 type ClaimCall = { ref: string; folder: string | undefined };
 const claimLanded = (text: string, claim: ClaimCall, others: readonly ClaimCall[] = []): boolean => {
 	const twins = others.filter(other => shortIdOf(other.ref) === shortIdOf(claim.ref) && !(other.ref === claim.ref && other.folder === claim.folder));
@@ -185,7 +185,7 @@ const claimLanded = (text: string, claim: ClaimCall, others: readonly ClaimCall[
 			try { const issue = JSON.parse(line)?.issue; named = typeof issue?.qualified_id === "string" ? issue.qualified_id : typeof issue?.short_id === "string" ? issue.short_id : undefined; } catch { /* not JSON */ }
 		}
 		if (!named || !sameRef(named, claim.ref)) return false;
-		if (isQualifiedRef(named)) return isQualifiedRef(claim.ref) || !twins.some(other => !isQualifiedRef(other.ref));
+		if (isQualifiedRef(named)) return isQualifiedRef(claim.ref) || !twins.some(other => !isQualifiedRef(other.ref) || other.ref === named);
 		return twins.length === 0;
 	});
 };
@@ -2276,7 +2276,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		if (note.hadPlan || note.outcome === "kept") return "kept";
 		if (!note.proven) return "unread";
 		if (!note.workspace) return "folder";
-		return note.outcome ?? "pending";
+		return note.outcome ?? (note.reason ? "refused" : "pending");
 	}
 
 	// The owed one-time lines a main session's `view` of its plan carries (omp's native `todo` view): the finding, untracked and queued lead lines, with no mirror pass or plan wait.
@@ -2434,10 +2434,15 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				if (queuedFor !== currentId) return;
 				let target = ref;
 				if (pinning) {
-					const pinned = await kata.pin(job, ref, workspace!).catch(error => { debug(error); return undefined; });
+					let pinError: unknown;
+					const pinned = await kata.pin(job, ref, workspace!).catch(error => { debug(error); pinError = error; return undefined; });
 					if (queuedFor !== currentId) return;
 					if (note) delete note.qualifying;
-					if (!pinned) return;
+					if (!pinned) {
+						// Kata did not answer: the claim stays unadopted, and the note says why, for the line that tells it and for the next spawn's `adoptClaimed`.
+						if (adopts && note) note.reason = reasonOf(pinError);
+						return;
+					}
 					touched.claimed.delete(placeholder);
 					touched.claimed.add(pinned);
 					target = pinned;
@@ -2483,7 +2488,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				// Without an attention start, nothing else recovers the parent's expired claim.
 				if (claiming && !applied && state.plan.parent) await recoverClaim(job, state.plan.parent, state.plan.workspace, await owned(job, state.plan.parent, state.plan.workspace));
 			});
-			if (adopts) await bounded(step); else void step.catch(debug);
+			// A claim that adopts waits as it always did; one that only needs its ref qualified waits the pin bound, so a quick pin tells its warning with the claim's own result.
+			if (adopts) await bounded(step); else await bounded(step.catch(debug), LIMITS.pinWaitMs);
 		}
 	}
 

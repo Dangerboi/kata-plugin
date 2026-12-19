@@ -10104,7 +10104,7 @@ var claimLanded = (text, claim, others = []) => {
     if (!named || !sameRef(named, claim.ref))
       return false;
     if (isQualifiedRef(named))
-      return isQualifiedRef(claim.ref) || !twins.some((other) => !isQualifiedRef(other.ref));
+      return isQualifiedRef(claim.ref) || !twins.some((other) => !isQualifiedRef(other.ref) || other.ref === named);
     return twins.length === 0;
   });
 };
@@ -12609,7 +12609,7 @@ ${planText}` : planText;
       return "unread";
     if (!note.workspace)
       return "folder";
-    return note.outcome ?? "pending";
+    return note.outcome ?? (note.reason ? "refused" : "pending");
   }
   const viewNotice = async (ctx, { force = false } = {}) => {
     if (!main(ctx))
@@ -12769,16 +12769,21 @@ ${planText}` : planText;
           return;
         let target = ref;
         if (pinning) {
+          let pinError;
           const pinned = await kata.pin(job, ref, workspace).catch((error) => {
             debug(error);
+            pinError = error;
             return;
           });
           if (queuedFor !== currentId)
             return;
           if (note)
             delete note.qualifying;
-          if (!pinned)
+          if (!pinned) {
+            if (adopts && note)
+              note.reason = reasonOf(pinError);
             return;
+          }
           touched.claimed.delete(placeholder);
           touched.claimed.add(pinned);
           target = pinned;
@@ -12834,7 +12839,7 @@ ${planText}` : planText;
       if (adopts)
         await bounded(step);
       else
-        step.catch(debug);
+        await bounded(step.catch(debug), LIMITS.pinWaitMs);
     }
   }
   async function settleTurn(ctx, signal) {

@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { delegatesFixture } from "./delegates-fixture";
+import { daemonUnavailable } from "../support/kata-errors";
 
 // A shell claim the plugin does not read as binding: a delegate adopts the issue instead of opening a parent, and the lead is told it did not bind.
 const { kata, show, fault, sessionParents, lead, LEAD, ticketRef, reportsOf } = delegatesFixture();
@@ -96,14 +97,12 @@ test("a bare claim that binds, and a failed one, tell the lead nothing", async (
   expect(a.core.tools.unboundClaim(a.ctx)).toBeUndefined();
 });
 
-test("a piped claim of a bare id is told once, under the ref its pin resolves, never before; another project's claim of the same id is still told", async () => {
+test("a piped claim of a bare id is told once, with the claim's own result, under the ref its quick pin resolves; another project's claim of the same id is still told", async () => {
   const a = lead(); await a.view();
   const ref = await ticketRef("Told before the pin");
   await claim(ref);
   const short = ref.split("#").pop()!;
   await claimResult(a, `kata claim ${short} | tail -1`);
-  expect(a.core.tools.unboundClaim(a.ctx)).toBeUndefined();
-  await a.core.tools.idle(5000);
   expect(a.core.tools.unboundClaim(a.ctx)).toContain(ref);
   await claimResult(a, "git status");
   expect(a.core.tools.unboundClaim(a.ctx)).toBeUndefined();
@@ -209,8 +208,19 @@ test("a bare claim whose pin is still running is told by nothing under the bare 
     expect(a.core.tools.unboundClaim(a.ctx)).toBeUndefined();
   } finally { fault.holding = undefined; release(); }
   await a.core.tools.idle(5000);
+  await claimResult(a, "git status");
   expect(a.core.tools.unboundClaim(a.ctx)).toContain(ref);
   expect(a.core.tools.unboundClaim(a.ctx)).toBeUndefined();
+});
+
+test("a proven bare claim whose pin fails on a Kata outage is told as one the plugin could not adopt", async () => {
+  const a = lead(); await a.view();
+  const ref = await ticketRef("Pin outage");
+  await claim(ref);
+  fault.refuse = args => args[0] === "show" ? daemonUnavailable() : undefined;
+  await claimResult(a, `kata claim ${ref.split("#")[1]}`);
+  fault.refuse = undefined;
+  expect(a.core.tools.unboundClaim(a.ctx)).toContain("could not adopt");
 });
 
 test("bare claims of one short id from two folders keep two notes: the one that pins elsewhere does not replace the other", async () => {

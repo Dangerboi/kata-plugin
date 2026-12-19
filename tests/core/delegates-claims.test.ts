@@ -569,3 +569,12 @@ test("the same claim run twice from one folder is one issue: its success line pr
   await textOnly(a, `kata claim ${short} --ttl 3h --agent; kata claim ${short} --ttl 3h --agent`, `OK claim ${short}\n`);
   expect((await show(ref)).issue.assignment_expires_on).toBeFalsy();
 });
+
+test("a qualified twin's success line does not prove a refused bare claim of the same short id", async () => {
+  const a = lead(); const { ref, expires } = await leadClaim(a, "Build the qualified twin refused widget");
+  const assigns = spyAssigns();
+  const short = shortOf(ref);
+  await textOnly(a, `kata claim ${ref} --json; kata claim ${short} --json`, `${JSON.stringify({ kata_api_version: 1, issue: { short_id: short, qualified_id: ref, status: "open" } })}\nERR claim conflict: issue is already assigned to someone-else\n`);
+  expect(assigns.filter(args => args[1] !== ref)).toEqual([]);
+  expect(Date.parse((await show(ref)).issue.assignment_expires_on)).toBe(expires);
+});
