@@ -13,7 +13,7 @@ const TODO_OPS = /\btodo (?:done|drop|rm|append|init|start)\b|\/todo\b|\bblock (
 
 test("a host with a list of its own is never told to call the todo tool's ops, in any advice line or reminder", () => {
   for (const [name, wording] of HOSTS) {
-    for (const [field, text] of Object.entries(wording.advice)) expect(text, `${name} ${field}`).not.toMatch(TODO_OPS);
+    for (const [field, text] of Object.entries(wording.advice)) expect(typeof text === "function" ? text("p#1") : text, `${name} ${field}`).not.toMatch(TODO_OPS);
     expect(wording.todoRules(true), name).not.toMatch(TODO_OPS);
     const open = [{ ref: "p#2", content: "Fix todo drop handling", phase: "Tasks", status: "pending" as const }];
     for (const plain of [false, true]) {
