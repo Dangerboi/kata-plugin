@@ -114,3 +114,31 @@ test("the order of a list is recorded while Kata is out of reach", async () => {
   await core.todo.mirror(ctx, list({ [b]: "pending", [a]: "pending" }));
   expect((await core.todo.listed(ctx))?.list[0]?.tasks.map(t => t.content)).toEqual([b, a]);
 });
+
+test("a record survives a move of the plan parent inside the interrupted window: its landed steps still stop a step from being made again", async () => {
+  const id = `mirrec-${unique()}`, entries: any[] = [];
+  const exec: Exec = async (_file, args, opts) => { return run(args, opts.cwd, opts.timeout, undefined, opts.input); };
+  const open = (from: any[]) => { const core = ompCore({ entries: from, executable: binary, exec }); return { core, ctx: { cwd, sessionManager: { getSessionId: () => id, getBranch: () => from } } }; };
+  const [a, other] = [title("Parse"), title("Docs")];
+  const first = open(entries);
+  await mirrored(first.core, first.ctx, { [a]: "pending", [other]: "pending" });
+  const record = first.core.todo.recovery.saved()!;
+  expect(record.landed[a]).toBe("pending");
+  // The deadline put the entries back: the parent is still bound, the mirror's memory of the pass is gone.
+  const rolledBack = entries.filter(entry => !String(entry.customType).endsWith("state"));
+  const parent = record.parent!, target = `moved${unique()}`;
+  await kata(["projects", "create", target, "--json"]);
+  await kata(["move", parent, target, "--json"]);
+  // `kata move` makes the step's issue anew in the target project; that one is closed while the record is waiting.
+  const copy = (await kata(["list", "--all", "--status", "open", "--json"])).issues.find((issue: any) => issue.title === a && String(issue.qualified_id ?? "").startsWith(`${target}#`));
+  await text(["claim", `${target}#${copy.short_id}`]);
+  await text(["close", `${target}#${copy.short_id}`, "--done", "--message", "Closed by the test while the interrupted update's record waits.", "--test", "true"]);
+  const second = open(rolledBack);
+  second.core.todo.recovery.load(record);
+  // The session reads its plan again before the list arrives, which follows the parent to its new project.
+  await second.core.todo.apply(second.ctx, "view", {});
+  await mirrored(second.core, second.ctx, { [a]: "pending", [other]: "pending" });
+  // Neither made again nor reopened.
+  const made = (await kata(["list", "--all", "--status", "all", "--json"])).issues.filter((issue: any) => issue.title === a);
+  expect(made.map((issue: any) => issue.status)).toEqual(["closed"]);
+});

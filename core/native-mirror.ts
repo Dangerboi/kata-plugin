@@ -12,7 +12,7 @@ import { messageOf, type Timers } from "./platform";
 import { OPEN, WORKING } from "./status";
 import { groupsOf, representative } from "./plan-copies";
 import { decidePlanParent, namesPlanParent } from "./plan-parent";
-import { hasRef, projectOf, qualify, QUALIFIED_REF_ONLY, sameRef } from "./refs";
+import { hasRef, projectOf, qualify, QUALIFIED_REF_ONLY, sameRef, shortIdOf } from "./refs";
 import { branchSnapshot, finishedWritten, onBranch, snapshotEntry, type Snapshot } from "./saved-state";
 import { autoParentCloses } from "./settlement";
 import type { Delegates } from "./delegates";
@@ -767,9 +767,11 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 	}
 
 	// The record belongs to one plan parent: another parent's landed steps say nothing of this one's issues.
+	// The record's parent is the plan's: the same issue: a ref from before a `kata move`, which keeps the issue's short id in whichever project holds it. The plan's own alias set is not read: a plan bound after the move has none.
+	const sameParent = (recorded: string, parent: string) => shortIdOf(recorded) === shortIdOf(parent);
 	function bindRecord() {
 		if (!interrupted || !state.plan.parent) return;
-		if (interrupted.parent && !sameRef(interrupted.parent, state.plan.parent)) interrupted = { ...interrupted, landed: {}, tried: {}, told: undefined };
+		if (interrupted.parent && !sameParent(interrupted.parent, state.plan.parent)) interrupted = { ...interrupted, landed: {}, tried: {}, told: undefined };
 		interrupted.parent = state.plan.parent;
 	}
 	// A pass over the recorded list that left no step to retry has done the whole update.
@@ -1051,7 +1053,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 			if (!interrupted || !main(ctx) || out()) return none;
 			const parent = state.plan.parent;
 			if (interrupted.parent && !parent) return none;
-			if (interrupted.parent && parent && !sameRef(interrupted.parent, parent)) { interrupted = undefined; return none; }
+			if (interrupted.parent && parent && !sameParent(interrupted.parent, parent)) { interrupted = undefined; return none; }
 			// A replay still running when the wait ends has not made every step: nothing is said of the steps it is making.
 			if (await bounded(mirror(ctx, interrupted.list), wait) === undefined) return none;
 			const record = interrupted;

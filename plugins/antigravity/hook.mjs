@@ -8767,10 +8767,11 @@ function createNativeMirror(e) {
     finishRecord(phases, failed);
     return failures;
   }
+  const sameParent = (recorded, parent) => shortIdOf(recorded) === shortIdOf(parent);
   function bindRecord() {
     if (!interrupted || !state.plan.parent)
       return;
-    if (interrupted.parent && !sameRef(interrupted.parent, state.plan.parent))
+    if (interrupted.parent && !sameParent(interrupted.parent, state.plan.parent))
       interrupted = { ...interrupted, landed: {}, tried: {}, told: undefined };
     interrupted.parent = state.plan.parent;
   }
@@ -9062,7 +9063,7 @@ function createNativeMirror(e) {
       const parent = state.plan.parent;
       if (interrupted.parent && !parent)
         return none;
-      if (interrupted.parent && parent && !sameRef(interrupted.parent, parent)) {
+      if (interrupted.parent && parent && !sameParent(interrupted.parent, parent)) {
         interrupted = undefined;
         return none;
       }
