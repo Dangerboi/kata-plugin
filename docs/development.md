@@ -2,7 +2,7 @@
 type: Guide
 title: Developing kata-plugin
 description: How to work on kata-plugin, covering isolated test runs, the wording budget and required-rules checks, the source layout and vendored core, smoke tests against real omp, OpenCode, Hermes, dsh, Antigravity and Claude Code, docs frontmatter, the changelog and releases.
-generated: { by: omp/claude-opus-5-5, at: "2026-12-12T04:40:00Z" }
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T18:51:38Z" }
 ---
 
 # Development
@@ -270,7 +270,7 @@ bun run test:claude                  # claude plugin test, free
 
 ## Docs and skills
 
-Every Markdown page starts with [OKF v0.3](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md) frontmatter, so a tool or an agent can tell what a page is without opening it. A new page gets these four keys, in this order:
+Documentation pages use the [OKF v0.3](https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81af/SPEC.md) profile, so a tool or an agent can tell what a page is without opening it. A new page gets these four keys, in this order:
 
 ```yaml
 ---
@@ -304,6 +304,17 @@ metadata:
 `metadata.status` is `draft`, `stable` or `deprecated`, and is always written. A change to any file in the skill's folder sets `metadata.generated` again.
 
 `bun run check:docs` checks every Markdown file git tracks against these rules, including that a title does not repeat its page's H1. It also checks that the `## Settings` table of each host reference page (every plugin of `scripts/plugins.ts`) has one row per setting `settingsOf(host)` lists, with the registry's scope, default, variables and order (the Effect column is free text). The `typecheck and vendored copies` job runs it on every pull request.
+
+These are this repository's rules, and are stricter than the [Kenn documentation profile](https://github.com/kenn-io/kit/blob/main/docs/adopting-docs.md): for example, this repo requires exactly four page keys, in order, and a quoted UTC timestamp. Keep following the rules above even when a broader profile accepts other forms.
+
+With Kit's `kennlint` installed, maintainers can also check the Kenn profile and whether meaningful edits have a later `generated.at`. Use the pull request's base commit for the second command and ensure the base is available in the local Git history:
+
+```sh
+kennlint frontmatter
+kennlint frontmatter -changed <base-commit>
+```
+
+These are optional local checks; `bun run check:docs` remains the repository's CI check and also covers skills and settings tables.
 
 ## Changelog
 
