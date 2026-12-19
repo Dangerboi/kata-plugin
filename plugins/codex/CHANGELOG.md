@@ -17,7 +17,7 @@
 
 #### Delegates
 
-- The lead is told to set `task_name` only when its spawn tool has one; otherwise it keeps the issue and the child's report comes back to it. The README and the Codex reference explain both cases and the `multi_agent_v2` switch (`--enable multi_agent_v2`, or `[features] multi_agent_v2 = true`) that gives the spawn tool a `task_name`. Thanks to @salmonumbrella ([#472](https://github.com/Dangerboi/kata-plugin/issues/472)).
+- The lead is told to set `task_name` only when its spawn tool has one; otherwise it keeps the issue and the delegate's report is posted on the plan parent. The README and the Codex reference explain both cases and the `multi_agent_v2` switch (`--enable multi_agent_v2`, or `[features] multi_agent_v2 = true`) that gives the spawn tool a `task_name`. Thanks to @salmonumbrella ([#472](https://github.com/Dangerboi/kata-plugin/issues/472)).
 
 #### Status
 
@@ -32,7 +32,7 @@
 
 #### Status
 
-- The status script keeps showing the folder's newest readable session, its undelivered warnings and its local plan, when another session file is corrupt or disappears during the scan. An `unreadable` row names each session file it could not read, without quoting it. Thanks to @salmonumbrella ([#465](https://github.com/Dangerboi/kata-plugin/issues/465)).
+- The status script keeps showing the folder's newest readable session, its undelivered warnings and its local plan, when another session file is corrupt. An `unreadable` row names each session file it could not read, without quoting it; a file that disappears during the scan is skipped without a word. Thanks to @salmonumbrella ([#465](https://github.com/Dangerboi/kata-plugin/issues/465)).
 
 ## [0.7.0] - 2026-12-16
 

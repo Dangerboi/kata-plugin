@@ -578,6 +578,8 @@ test("the config reading of update_plan follows the table, dotted, inline and pr
     // A quote inside the string, an escaped delimiter and a comment's quotes do not end or start it early.
     expect(await reading('x = """\\"""\n[tools.update_plan]\nenabled = false\n"""\ntools.update_plan.enabled = true\n')).toBe("yes");
     expect(await reading('# """\n[tools.update_plan]\nenabled = true\n')).toBe("yes");
+    expect(await reading('x = """a"""\n[tools.update_plan]\nenabled = true\n')).toBe("yes");
+    expect(await reading("x = '''a'''\n[tools.update_plan]\nenabled = true\n")).toBe("yes");
     rmSync(path.join(dir, "config.toml"));
     mkdirSync(path.join(dir, "config.toml"));
     expect(await updatePlanEnabled({ CODEX_HOME: dir })).toEqual({ enabled: "unknown", file: path.join(dir, "config.toml") });
@@ -869,11 +871,14 @@ test("status keeps the newest readable session of the folder when other session 
     expect(f.status()).not.toMatch(/^unreadable/m);
 
     set("corrupt.json", "{ secret-token", 1);
+    // A file that vanished during the scan is not a problem; one that exists but cannot be read is.
     symlinkSync(path.join(dir, "gone"), path.join(dir, "vanished.json"));
+    mkdirSync(path.join(dir, "folder.json"));
     const out = f.status();
     expect(out).toMatch(/^warnings +1 undelivered: Newer match\.$/m);
     expect(out).toMatch(/^local plan +waiting to replay into Kata$/m);
-    expect(out).toMatch(/^unreadable +2 session files could not be read: corrupt\.json, vanished\.json$/m);
+    expect(out).toMatch(/^unreadable +2 session files could not be read: corrupt\.json, folder\.json$/m);
+    expect(out).not.toContain("vanished");
     expect(out).not.toContain("secret-token");
     expect(readFileSync(path.join(dir, "corrupt.json"), "utf8")).toBe("{ secret-token");
   } finally { f.close(); }
@@ -1423,7 +1428,7 @@ const spacedPlugin = (f: { root: string; env: NodeJS.ProcessEnv }, why: string) 
   const message: string = JSON.parse(run.stdout).systemMessage;
   expect(message).not.toContain("/kata status");
   expect(message).toContain(why);
-  expect(message).toEndWith(`For more, run sh '${plugin}/src/run.sh' status`);
+  expect(message).toEndWith(`For more, run sh '${realpathSync(plugin)}/src/run.sh' status`);
   const status = spawnSync("sh", ["-c", message.slice(message.indexOf("For more, run ") + "For more, run ".length)], { cwd: f.root, encoding: "utf8", env: { ...process.env, CODEX_HOME: CONFIGURED_HOME, PLUGIN_DATA: path.join(f.root, "status-data"), KATA_CODEX_EXECUTABLE: f.env.KATA_CODEX_EXECUTABLE } });
   expect(status.stdout).toContain(`kata-codex ${PLUGIN_VERSION}`);
 };
@@ -1739,11 +1744,6 @@ test("Codex's project trust is exact: a trusted parent does not trust a project,
     // Git writes the physical main path into the worktree's pointer (a tmp folder can be an alias, as /tmp is on macOS), so the entry names the physical path.
     writeFileSync(user, trusting(realpathSync(main)));
     expect(await updatePlanEnabled(env, tree)).toEqual({ enabled: "yes", file: treeLayer });
-    // An alias spelling of the main checkout is a different key: it trusts nothing, as in Codex's exact-path lookup.
-    const alias = path.join(dir, "main-alias");
-    symlinkSync(main, alias);
-    writeFileSync(user, trusting(alias));
-    expect(await updatePlanEnabled(env, tree)).toEqual({ enabled: "no", file: user });
     // A worktree of a repository whose git folder lives apart (`--separate-git-dir`, its `.git` a file): the main checkout's file is read to find it.
     const apart = path.join(dir, "apart"), apartTree = path.join(dir, "apart-tree");
     mkdirSync(apart);
@@ -1780,7 +1780,7 @@ test("Codex's project trust is exact: a trusted parent does not trust a project,
     mkdirSync(linked);
     symlinkSync(path.join(tree, ".git"), path.join(linked, ".git"));
     layer(linked, on);
-    writeFileSync(user, trusting(main));
+    writeFileSync(user, trusting(realpathSync(main)));
     expect((await updatePlanEnabled(env, linked)).enabled).toBe("no");
     // A checkout that only claims to be a worktree of it is not.
     const fake = path.join(dir, "fake");
@@ -1788,6 +1788,29 @@ test("Codex's project trust is exact: a trusted parent does not trust a project,
     writeFileSync(path.join(fake, ".git"), `gitdir: ${path.join(main, ".git")}\n`);
     layer(fake, on);
     expect((await updatePlanEnabled(env, fake)).enabled).toBe("no");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("the plugin's own exact-path match: an alias spelling of the main checkout trusts nothing (this pins the plugin, not Codex)", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "kata-codex-trust-alias-"));
+  try {
+    const env = { CODEX_HOME: path.join(dir, "home") };
+    mkdirSync(env.CODEX_HOME);
+    const user = path.join(env.CODEX_HOME, "config.toml");
+    const main = path.join(dir, "main"), tree = path.join(dir, "tree");
+    mkdirSync(main);
+    const git = (...args: string[]) => expect(spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: main, encoding: "utf8" }).status).toBe(0);
+    git("init", "-q");
+    git("commit", "-q", "--allow-empty", "-m", "x");
+    git("worktree", "add", "-q", tree);
+    mkdirSync(path.join(tree, ".codex"));
+    writeFileSync(path.join(tree, ".codex", "config.toml"), "[tools.update_plan]\nenabled = true\n");
+    const alias = path.join(dir, "main-alias");
+    symlinkSync(main, alias);
+    writeFileSync(user, trusting(alias));
+    expect(await updatePlanEnabled(env, tree)).toEqual({ enabled: "no", file: user });
+    writeFileSync(user, trusting(realpathSync(main)));
+    expect((await updatePlanEnabled(env, tree)).enabled).toBe("yes");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

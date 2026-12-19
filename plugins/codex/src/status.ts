@@ -39,7 +39,8 @@ async function resolveDataRoot(args: string[]): Promise<string> {
 }
 
 // The newest readable saved session of this folder: its undelivered warnings, and whether its plan is local and waits to replay into Kata.
-// A file that can't be statted, read or parsed is skipped and named, never quoted.
+// A file that can't be read or parsed is skipped and named, never quoted; one that vanished during the scan is skipped without a word.
+const gone = (error: unknown) => (error as NodeJS.ErrnoException)?.code === "ENOENT";
 async function sessionRows(root: string): Promise<string[]> {
   const folder = path.join(root, "session");
   let names: string[];
@@ -47,12 +48,12 @@ async function sessionRows(root: string): Promise<string[]> {
   const broken: string[] = [];
   const stamped = (await Promise.all(names.map(async name => {
     const file = path.join(folder, name);
-    try { return { name, file, at: (await stat(file)).mtimeMs }; } catch { broken.push(name); return undefined; }
+    try { return { name, file, at: (await stat(file)).mtimeMs }; } catch (error) { if (!gone(error)) broken.push(name); return undefined; }
   }))).filter(found => found !== undefined);
   const rows: string[] = [];
   for (const { name, file } of stamped.sort((a, b) => b.at - a.at)) {
     let state: { entries?: readonly unknown[]; owed?: readonly Owed[] };
-    try { state = JSON.parse(await readFile(file, "utf8")); } catch { broken.push(name); continue; }
+    try { state = JSON.parse(await readFile(file, "utf8")); } catch (error) { if (!gone(error)) broken.push(name); continue; }
     let plan: NonNullable<ReturnType<typeof savedSnapshot>>["plan"] | undefined;
     let waiting: string[];
     try {

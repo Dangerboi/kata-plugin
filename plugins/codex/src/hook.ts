@@ -12,7 +12,7 @@ import { supplierOf, unclearText } from "../core/agent-hook";
 import type { KataCore } from "../core/core-api";
 import type { HostContext } from "../core/host-types";
 
-// Codex 0.174.0's spawn tool, with default features and with multi_agent_v2.
+// Codex 0.174.0's spawn tool under multi_agent_v2, which gives it this name and its `task_name`; without that switch the tool is `spawn_agent`, which the hook matcher does not match.
 const SPAWN = "collaborationspawn_agent";
 
 const input = await new Promise<string>(resolve => {
