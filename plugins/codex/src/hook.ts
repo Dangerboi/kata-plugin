@@ -222,7 +222,7 @@ async function run() {
     await withCore(event, async (_core, _ctx, _state, _save, _root, stopped) => {
       const outcome = await stopped(agentId, turnId, String(event.last_assistant_message || "").trim(), typeof event.agent_transcript_path === "string" && event.agent_transcript_path ? event.agent_transcript_path : undefined);
       // A late report with nowhere to go yet is kept for the session's next hook; this hook ends as any other, saving what it applied.
-      if (outcome !== "applied" && await keepStop()) notes.push(`kata-codex: the ${name} hook's report is kept for the session's next hook.\n`);
+      if (outcome !== "applied" && await keepStop(outcome)) notes.push(`kata-codex: the ${name} hook's report is kept for the session's next hook.\n`);
     });
     return;
   }
@@ -411,8 +411,8 @@ async function run() {
 // With untracked spawns off a name that cannot be an item reserves nothing; input that could not be read might name one.
 const reservesSpawn = () => tool === SPAWN && !agentId && (unreadable || (typeof inputOf.task_name === "string" && !!inputOf.task_name && (trackFreeSpawns() || mayNameItem(inputOf.task_name))));
 // What a SubagentStop that did not get to apply its report leaves for the session's next hook.
-const keepStop = (): Promise<boolean> => name === "SubagentStop" && !!agentId
-  ? spillStop(rootId, { agent: agentId, text: String(event.last_assistant_message || "").trim(), ...turnId ? { turn: turnId } : {}, ...typeof event.agent_transcript_path === "string" && event.agent_transcript_path ? { rollout: event.agent_transcript_path } : {} }).then(() => true, () => false)
+const keepStop = (outcome?: "waiting" | "failed"): Promise<boolean> => name === "SubagentStop" && !!agentId
+  ? spillStop(rootId, { agent: agentId, text: String(event.last_assistant_message || "").trim(), ...turnId ? { turn: turnId } : {}, ...typeof event.agent_transcript_path === "string" && event.agent_transcript_path ? { rollout: event.agent_transcript_path } : {} }, outcome).then(() => true, () => false)
   : Promise.resolve(false);
 const guarded = () => (GUARDED_TOOLS as readonly string[]).includes(tool) || reservesSpawn() || (!!agentId && (MCP_WRITES as readonly string[]).includes(mcpVerb(tool) ?? ""));
 

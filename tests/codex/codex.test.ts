@@ -2071,6 +2071,31 @@ test("a kept stop whose post keeps failing is dropped after 5 failed tries with 
   } finally { f.close(); }
 });
 
+test("a live late stop whose post failed is kept as one failed try, and the same stop kept again keeps its first time and tries", { timeout: 60000 }, () => {
+  const f = planFixture("late-count-lead");
+  try {
+    f.env.KATA_CODEX_DELEGATES = "off";
+    f.spawn("call-a", "other_ab12");
+    f.start("child-a", "/root/other_ab12", "turn-1");
+    f.start("child-a", "/root/other_ab12", "turn-2");
+    f.run(stopOf("child-a", "turn-2", "second turn report"));
+    const dir = spillDir(f, "late-count-lead");
+    const kept = () => JSON.parse(readFileSync(path.join(dir, readdirSync(dir)[0]), "utf8"));
+    writeFileSync(path.join(f.root, "fail-comment"), "");
+    f.run(stopOf("child-a", "turn-1", "first turn report"));
+    const first = kept();
+    expect(first.attempts).toBe(1);
+    Bun.sleepSync(20);
+    f.run(stopOf("child-a", "turn-1", "first turn report"));
+    // The hook takes the kept one in first (one failed try), then its own stop fails again (another).
+    expect(kept()).toMatchObject({ at: first.at, attempts: 3 });
+    // Once Kata takes the comment the kept stop is posted and its file goes.
+    rmSync(path.join(f.root, "fail-comment"));
+    f.run(stopOf("child-a", "turn-1", "first turn report"));
+    expect(readdirSync(dir)).toHaveLength(0);
+  } finally { f.close(); }
+});
+
 test("a late stop of turn 1 after turn 2 finished on a tracked child comments on its item and leaves the record as it was", { timeout: 60000 }, () => {
   const f = planFixture("late-tracked-lead");
   try {

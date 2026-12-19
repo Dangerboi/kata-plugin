@@ -114,9 +114,15 @@ export async function lastHook(root = dataRoot()): Promise<{ event: string; at: 
 export type MissedStop = { agent: string; rollout?: string; turn?: string; text: string; at?: number; attempts?: number };
 const MISSED_TRIES = 5, MISSED_MS = 24 * 3_600_000;
 const missedDir = (session: string) => path.join(sessionStore().dir, `${safeId(session)}.missed`);
-export async function spillStop(session: string, stop: MissedStop): Promise<void> {
+// The one counting rule: a try that failed adds one, a wait for the plan parent adds none, and the first-kept time never moves.
+export const tried = (prior: Pick<MissedStop, "at" | "attempts">, outcome?: "waiting" | "failed"): { at: number; attempts: number } => ({ at: prior.at ?? Date.now(), attempts: (prior.attempts ?? 0) + (outcome === "failed" ? 1 : 0) });
+// A stop kept again keeps what its file already holds (when it was first kept, its tries) and adds `outcome`'s.
+export async function spillStop(session: string, stop: MissedStop, outcome?: "waiting" | "failed"): Promise<void> {
   const key = stop.turn ? safeId(stop.turn) : createHash("sha1").update(stop.text).digest("hex").slice(0, 12);
-  await sessionStore().write(path.join(`${safeId(session)}.missed`, `${safeId(stop.agent)}-${key}.json`), JSON.stringify({ ...stop, at: stop.at ?? Date.now() }));
+  const name = path.join(`${safeId(session)}.missed`, `${safeId(stop.agent)}-${key}.json`);
+  let prior: MissedStop = stop;
+  try { const kept = JSON.parse(await readFile(path.join(sessionStore().dir, name), "utf8")); if (kept && typeof kept === "object") prior = { ...stop, ...Number.isFinite(kept.at) ? { at: kept.at } : {}, ...Number.isInteger(kept.attempts) ? { attempts: kept.attempts } : {} }; } catch { /* no file yet */ }
+  await sessionStore().write(name, JSON.stringify({ ...stop, ...tried(prior, outcome) }));
 }
 // The spilled stops, oldest name first. Only finished `.json` files count: a `.tmp` is a write in progress.
 async function missedStops(session: string): Promise<{ stop: MissedStop; file: string }[]> {
@@ -291,7 +297,7 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
     for (const { stop, file: spill } of pending) {
       const outcome = await stopped(stop.agent, stop.turn, stop.text, stop.rollout).catch((error): StopResult => { file.debug(error); return "failed"; });
       if (outcome !== "applied") {
-        const tries = (stop.attempts ?? 0) + (outcome === "failed" ? 1 : 0), first = stop.at ?? Date.now();
+        const { at: first, attempts: tries } = tried(stop, outcome);
         if (!agent && (tries >= MISSED_TRIES || Date.now() - first >= MISSED_MS)) {
           const who = root.delegates.agent(stop.agent)?.name ?? stop.agent;
           const message = `kata-codex: dropped the kept report of subagent ${who} after ${tries >= MISSED_TRIES ? `${tries} failed tries` : "24 hours"}; it was never posted.`;
@@ -299,7 +305,7 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
           outgoing.warnings.push(message);
         } else {
           retry.add(spill);
-          if (tries !== (stop.attempts ?? 0) || stop.at === undefined) await spillStop(id, { ...stop, at: first, attempts: tries }).catch(file.debug);
+          if (outcome === "failed" || stop.at === undefined) await spillStop(id, stop, outcome).catch(file.debug);
         }
         continue;
       }
