@@ -725,6 +725,25 @@ test("With KATA_CODEX_CONTRACT on, the attention the plugin started is ended at 
   } finally { f.close(); }
 });
 
+test("With KATA_CODEX_CONTRACT on, a session resumed in another project's folder with a short KATA_REF starts and ends its attention on the qualified parent it kept", () => {
+  const f = planFixture("kept-lead");
+  const other = mkdtempSync(path.join(os.tmpdir(), "kata-codex-other-"));
+  try {
+    writeFileSync(path.join(other, ".kata.toml"), 'version = 1\n[project]\nname = "elsewhere"\n');
+    writeFileSync(path.join(f.root, "hook-status"), hookStatus(false, false));
+    Object.assign(f.env, { KATA_CODEX_CONTRACT: "on", KATA_REF: "par1" });
+    delete f.env.KATA_SESSION_ID;
+    f.run(E.start());
+    f.run(E.end());
+    rmSync(path.join(f.root, "attention"));
+    const there = (event: Record<string, unknown>) => hook(f.root, f.env, { ...event, session_id: "kept-lead", cwd: other });
+    there(E.start());
+    there(E.end());
+    const refs = attentionCalls(f.root).map(call => call.match(/--ref (\S+)/)![1]);
+    expect(refs).toEqual(["demo#par1", "demo#par1"]);
+  } finally { f.close(); rmSync(other, { recursive: true, force: true }); }
+});
+
 test("With KATA_CODEX_CONTRACT on, an inherited KATA_SESSION_ID is the attention generation, and no KATA_REF writes no attention", () => {
   const f = planFixture("inherit-lead", false);
   try {

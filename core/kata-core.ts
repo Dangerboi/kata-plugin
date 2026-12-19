@@ -821,13 +821,15 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		let assigned: DelegateAssignment | undefined;
 		if (!main(ctx)) { assigned = delegates.assignment(ctx); if (!assigned) return; }
 		const priorEnded = mem.endedParent;
+		// Read before the state is reset: a reader outside the queue must never see the empty plan across an await.
+		const short = configuredRef();
+		const cwdProject = short && !isQualifiedRef(short) ? await workspaceProject(ctx.cwd).catch(() => undefined) : undefined;
 		Object.assign(state, newState(path.resolve(ctx.cwd)));
+		state.cwdProject = cwdProject;
 		state.boundAgent = agentKey(ctx);
 		state.sessionTeammate = assigned?.teammate;
 		state.assignedRef = assigned?.ref;
 		state.assignedBinding = assigned?.binding;
-		const short = configuredRef();
-		if (short && !isQualifiedRef(short)) state.cwdProject = await workspaceProject(ctx.cwd).catch(() => undefined);
 		const sources = parentSources(ctx, initRef, assigned);
 		const requested = explicitParent(sources)?.parent;
 		state.requestedRef = requested;
@@ -1628,6 +1630,13 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	});
 	const { noteKey, note, unflag, inPlan, localTask, clearAttention, settleTicket, parentSources, createAutomaticParent, markAutomaticParent, ensureParent, planFolder, movePlan } = ownPlanOps;
 	// The ref a Kata call from the session's folder names for KATA_REF: the qualified parent a short one was kept on (see `explicitParent`), else KATA_REF itself.
+	// Whether a claimed ref names the plan parent. A bare id names it by its short id, except where a short KATA_REF was kept on a qualified parent from another project's folder: there the bare id counts only when Kata resolves it, in the claim's folder, to the parent itself.
+	async function namesParentIn(ctx: HostContext, ref: string, folder: string | undefined): Promise<boolean> {
+		if (!namesPlanParent(state.plan.parent, state.aliases, ref)) return false;
+		if (isQualifiedRef(ref) || !explicitParent(parentSources(ctx))?.keptShort) return true;
+		const pinned = folder ? await kata.pin(NO_JOB, ref, folder).catch(() => undefined) : undefined;
+		return pinned !== undefined && namesPlanParent(state.plan.parent, state.aliases, pinned);
+	}
 	const attendedRef = (ctx: HostContext) => { const explicit = configuredRef(); return explicit ? explicitParent(parentSources(ctx))?.parent ?? explicit : undefined; };
 	const plan: PlanOps = { ...ownPlanOps, apply, transition, load, enterPlan, replayLocal, reopenParent };
 
@@ -2410,7 +2419,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			// A host that reports `details.exitCode` proves a claim only by 0 (Codex reports none: null); its text must then hold Kata's success line for the ref. A refusal in the text stops every host unless the ref has its own success line (one command may claim several).
 			const text = textOf(event.content);
 			if (claiming && !claimLanded(text, ref, calls.flatMap(c => c !== found && c.kind === "claim" && c.target && !c.as ? [qualify(c.target, c.project)] : [])) && (CLAIM_ERROR.test(text) || (event.details && "exitCode" in event.details && event.details.exitCode !== 0))) continue;
-			const note: ClaimNote | undefined = claiming && names && !namesPlanParent(state.plan.parent, state.aliases, ref) && (found.proven || !DENIED_CLAIM.test(text)) ? { ref, workspace, proven: found.proven, hadPlan: hasPlanned() } : undefined;
+			const namesParent = names && await namesParentIn(ctx, ref, workspace);
+			const note: ClaimNote | undefined = claiming && names && !namesParent && (found.proven || !DENIED_CLAIM.test(text)) ? { ref, workspace, proven: found.proven, hadPlan: hasPlanned() } : undefined;
 			if (note) mem.claimNotes.set(ref, note);
 			// A word the shell expands (`$ref`, a glob) names nothing yet; only the shape of a ref counts. A bare id is recorded at once (with the
 			// plan's project when the workspace is its own) and replaced by the ref Kata resolves it to, in the background: the hook never waits.
@@ -2426,7 +2436,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			await bounded(serial(async job => {
 				if (queuedFor !== currentId) return;
 				const planned = inPlan(target);
-				const configuredParent = !!configuredRef() && namesPlanParent(state.plan.parent, state.aliases, target);
+				const configuredParent = !!configuredRef() && namesParent;
 				// A claim of a planned ticket or of the configured parent may bring a TTL back, as a renewal does; the claim also recovers
 				// an expired one, since no attention start follows. Any other claim adopts its issue below.
 				if (planned || configuredRef()) {
@@ -2438,7 +2448,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				}
 				// A claim sets the parent only of the session's first plan: once the plan has had a task or ticket item, it keeps its parent (or lack of one), whatever it is.
 				// A parent the plugin made for a subagent's run or a launch holds no plan, so it is replaced (an empty automatic one is retired).
-				if (hasPlanned() && !(state.plan.parent && namesPlanParent(state.plan.parent, state.aliases, target))) {
+				if (hasPlanned() && !(state.plan.parent && namesParent)) {
 					if (note) note.outcome = "kept";
 					// The claim is still the session's work: owned first (a refusal stops here, and nothing is written), then its expiry dropped and attention started,
 					// which `recoverClaim` replaces only when the start did not apply, as in `adopt`. Attention is recorded in `attended`, so the session's end ends it
@@ -2633,6 +2643,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			inbox: sessionView.inbox,
 			agentHook,
 			agentHooks,
+			attendedRef,
 			async nativeAttention(ctx, mode, call) {
 				const ref = (call.ref ?? attendedRef(ctx))?.trim();
 				if (!ref) return "skipped";

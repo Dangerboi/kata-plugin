@@ -19,7 +19,8 @@ export type CodexState = FileState & {
   // With KATA_CODEX_CONTRACT on: who supplies the contract and the session attention of `KATA_REF`, as the lead's last SessionStart decided from Kata's hook status.
   supply?: { contract: Supplier; attention: Supplier };
   // The plugin started `KATA_REF`'s attention (recorded before the start, which may write and still time out): the lead's SessionEnd ends it, whatever a later SessionStart decided.
-  attended?: true;
+  // The ref the plugin started attention on, so the end names the same one whatever the end's bind has restored by then.
+  attended?: string;
 };
 
 export type CodexEvent = Record<string, any> & { session_id?: string; cwd?: string; hook_event_name?: string; tool_name?: string; tool_input?: any; tool_response?: any };

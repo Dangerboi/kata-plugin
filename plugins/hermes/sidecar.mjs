@@ -11034,16 +11034,16 @@ ${task.content}` : task.ref || task.content;
         return;
     }
     const priorEnded = mem.endedParent;
+    const short = configuredRef();
+    const cwdProject = short && !isQualifiedRef(short) ? await workspaceProject(ctx.cwd).catch(() => {
+      return;
+    }) : undefined;
     Object.assign(state, newState(path.resolve(ctx.cwd)));
+    state.cwdProject = cwdProject;
     state.boundAgent = agentKey(ctx);
     state.sessionTeammate = assigned?.teammate;
     state.assignedRef = assigned?.ref;
     state.assignedBinding = assigned?.binding;
-    const short = configuredRef();
-    if (short && !isQualifiedRef(short))
-      state.cwdProject = await workspaceProject(ctx.cwd).catch(() => {
-        return;
-      });
     const sources = parentSources(ctx, initRef, assigned);
     const requested = explicitParent(sources)?.parent;
     state.requestedRef = requested;
@@ -11981,6 +11981,16 @@ ${task.content}` : task.ref || task.content;
     load
   });
   const { noteKey, note, unflag, inPlan, localTask, clearAttention, settleTicket, parentSources, createAutomaticParent, markAutomaticParent, ensureParent, planFolder, movePlan } = ownPlanOps;
+  async function namesParentIn(ctx, ref, folder) {
+    if (!namesPlanParent(state.plan.parent, state.aliases, ref))
+      return false;
+    if (isQualifiedRef(ref) || !explicitParent(parentSources(ctx))?.keptShort)
+      return true;
+    const pinned = folder ? await kata.pin(NO_JOB, ref, folder).catch(() => {
+      return;
+    }) : undefined;
+    return pinned !== undefined && namesPlanParent(state.plan.parent, state.aliases, pinned);
+  }
   const attendedRef = (ctx) => {
     const explicit = configuredRef();
     return explicit ? explicitParent(parentSources(ctx))?.parent ?? explicit : undefined;
@@ -12842,7 +12852,8 @@ ${planText}` : planText;
       const text = textOf(event.content);
       if (claiming && !claimLanded(text, ref, calls.flatMap((c) => c !== found && c.kind === "claim" && c.target && !c.as ? [qualify(c.target, c.project)] : [])) && (CLAIM_ERROR.test(text) || event.details && ("exitCode" in event.details) && event.details.exitCode !== 0))
         continue;
-      const note = claiming && names && !namesPlanParent(state.plan.parent, state.aliases, ref) && (found.proven || !DENIED_CLAIM.test(text)) ? { ref, workspace, proven: found.proven, hadPlan: hasPlanned() } : undefined;
+      const namesParent = names && await namesParentIn(ctx, ref, workspace);
+      const note = claiming && names && !namesParent && (found.proven || !DENIED_CLAIM.test(text)) ? { ref, workspace, proven: found.proven, hadPlan: hasPlanned() } : undefined;
       if (note)
         mem.claimNotes.set(ref, note);
       if (claiming && QUALIFIED_REF_ONLY.test(ref))
@@ -12872,7 +12883,7 @@ ${planText}` : planText;
         if (queuedFor !== currentId)
           return;
         const planned = inPlan(target);
-        const configuredParent = !!configuredRef() && namesPlanParent(state.plan.parent, state.aliases, target);
+        const configuredParent = !!configuredRef() && namesParent;
         if (planned || configuredRef()) {
           if (claiming && (planned || configuredParent)) {
             await dropExpiry(job, target, workspace);
@@ -12880,7 +12891,7 @@ ${planText}` : planText;
           }
           return;
         }
-        if (hasPlanned() && !(state.plan.parent && namesPlanParent(state.plan.parent, state.aliases, target))) {
+        if (hasPlanned() && !(state.plan.parent && namesParent)) {
           if (note)
             note.outcome = "kept";
           try {
@@ -13184,6 +13195,7 @@ ${planText}` : planText;
       inbox: sessionView.inbox,
       agentHook,
       agentHooks,
+      attendedRef,
       async nativeAttention(ctx, mode, call) {
         const ref = (call.ref ?? attendedRef(ctx))?.trim();
         if (!ref)

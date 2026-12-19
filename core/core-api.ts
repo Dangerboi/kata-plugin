@@ -77,6 +77,8 @@ export interface SessionApi {
 	agentHooks(ctx: HostContext, harness: string): Promise<AgentHooks>;
 	// One session-attention call for the configured ref (`KATA_REF`), made the way Kata's own hook makes it (`kata agent-hook attention-native <harness> <mode>`), for a host whose plugin writes
 	// that attention in place of Kata's hook outside the core's attention (see `NativeAttention`). "skipped": no ref is configured; "failed": the call failed or timed out, which is logged.
+	// The ref the session's attention goes to from its folder: the qualified parent a short `KATA_REF` was kept on, else `KATA_REF`; none when none is configured.
+	attendedRef(ctx: HostContext): string | undefined;
 	nativeAttention(ctx: HostContext, mode: "start" | "end", call: NativeAttention): Promise<"done" | "skipped" | "failed">;
 	start(ctx: HostContext, begin?: StartOptions): Promise<Lead | undefined>;
 	// The lead's session is about to be left for another one and the host emits no shutdown for it (omp's `session_before_switch` of a `/new` or `/resume`): its automatic parents get the audit of a session's end,

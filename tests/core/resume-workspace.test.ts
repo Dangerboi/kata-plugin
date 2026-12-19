@@ -114,3 +114,22 @@ test("a resume in a subfolder or another worktree of the same project keeps KATA
     expect(added.text).not.toContain("Set KATA_REF=");
   }
 });
+
+test("a bare claim in the new workspace that Kata resolves to that project's own issue is not the plan parent: its expiry is left alone", async () => {
+  const parent = await ticketRef("Epic claimed by short id");
+  const short = shortIdOf(parent);
+  process.env.KATA_REF = short;
+  const a = lead(); await a.plan(["One"]);
+  const other = await otherRepo();
+  const mine = (await kata(["create", "Issue in B", "--project", other.project, "--json"], other.folder)).issue;
+  await kata(["claim", `${other.project}#${mine.short_id}`, "--ttl", "1h", "--json"], other.folder);
+  const shown = await kata(["show", `${other.project}#${mine.short_id}`, "--json"], other.folder);
+  const b = await resumeIn(a, other.folder);
+  // The short id of the plan parent names B's issue too, as a collision would.
+  fault.rewrite = (args, out) => args[0] === "show" && args[1] === short && args.includes(other.folder) ? { code: 0, stdout: JSON.stringify(shown), stderr: "" } : out;
+  const asked: string[][] = [];
+  fault.refuse = (args, opts) => { if (opts.cwd === other.folder) asked.push(args); return undefined; };
+  await b.core.tools.result(b.ctx, { shell: { command: `kata claim ${short} --ttl 1h`, cwd: other.folder }, content: `claimed ${short}`, isError: false, details: { exitCode: 0 } });
+  // Only the read that resolves the bare id: no ownership read or write on the issue it names.
+  expect(asked.filter(args => args[0] !== "show" && args.includes(short))).toEqual([]);
+});

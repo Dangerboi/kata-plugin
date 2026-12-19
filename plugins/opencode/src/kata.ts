@@ -52,6 +52,9 @@ const pause = (ms: number, signal: AbortSignal) => new Promise<void>(resolve => 
 // The oldest OpenCode the plugin is tested against; an older one still loads it.
 const OPENCODE_MINIMUM = "2.2.7";
 
+// The server's KATA_REF, or the qualified parent the core kept for a short one (the `ref` option is a different setting and never replaces it).
+const keptRef = (attended: string | undefined, env = ""): string => attended && !env.includes("#") && attended.endsWith(`#${env}`) ? attended : env;
+
 export default {
 	id: "kata",
 	async setup(ctx: HostContext) {
@@ -84,13 +87,13 @@ export default {
 			const held = holdsPlan(event.messages, WORDING.tool);
 			const sessionCtx = lead.contextOf(lead.id);
 			// With the `contract` option on, the plugin supplies what no loaded Kata adapter supplies here: the contract with the lead's inbox, and the start of KATA_REF's attention, once per
-			// session in this process, at a request that starts the person's turn as Kata's adapter starts it at a prompt: on the server's KATA_REF, the one the Kata launcher ends, and
+			// session in this process, at a request that starts the person's turn as Kata's adapter starts it at a prompt: on the server's KATA_REF (the qualified parent a short one was kept on, which is the issue the Kata launcher resolves it to in its own folder and ends), and
 			// again at the person's next message when the start failed. A registry it cannot read leaves both to nobody (the launch check says so).
 			const supplies = settings.on("contract") ? supplierOf(adapterHook(sessionCtx.cwd, "contract"), "contract") === "plugin" : false;
 			if (settings.on("contract") && event.messages.at(-1)?.role === "user" && !attending.has(lead.id) && supplierOf(adapterHook(sessionCtx.cwd, "attention"), "attention") === "plugin") {
 				// Awaited, as Kata's adapter awaits it in its prompt hook; marked first, so a request of the same session that runs meanwhile does not start it twice.
 				attending.add(lead.id);
-				if (await lead.core.session.nativeAttention(sessionCtx, "start", { harness: NAMESPACE, session: lead.id, hostPid: process.pid, ref: process.env.KATA_REF ?? "" }) === "failed") attending.delete(lead.id);
+				if (await lead.core.session.nativeAttention(sessionCtx, "start", { harness: NAMESPACE, session: lead.id, hostPid: process.pid, ref: keptRef(lead.core.session.attendedRef(sessionCtx), process.env.KATA_REF) }) === "failed") attending.delete(lead.id);
 			}
 			const { sections } = await lead.core.session.beforePrompt(sessionCtx, { contract: supplies, inbox: supplies, plan: !held });
 			if (supplies && sections.contract) event.system.push({ type: "text", text: tagged("contract", sections.contract) });

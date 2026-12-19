@@ -128,8 +128,10 @@ async function decideSupply(root: KataCore, ctx: HostContext, state: CodexState)
   const supply = state.supply = { contract: supplierOf(hooks.contract, "contract"), attention: supplierOf(hooks.attention, "attention") };
   for (const feature of ["contract", "attention"] as const) if (supply[feature] === "unclear") outgoing.warnings.push(unclearText(hooks[feature], feature, settings.host));
   if (supply.attention !== "plugin") return;
-  state.attended = true;
-  await root.session.nativeAttention(ctx, "start", attentionCall());
+  const ref = root.session.attendedRef(ctx);
+  if (!ref) return;
+  state.attended = ref;
+  await root.session.nativeAttention(ctx, "start", { ...attentionCall(), ref });
 }
 
 async function run() {
@@ -350,7 +352,7 @@ async function run() {
       const attended = !agentId && state.attended;
       if (attended) state.attended = undefined;
       root.delegates.releaseAll();
-      await Promise.all([attended ? root.session.nativeAttention(ctx, "end", attentionCall()) : undefined, core.session.end(ctx, { resumable: true })]);
+      await Promise.all([attended ? root.session.nativeAttention(ctx, "end", { ...attentionCall(), ref: attended }) : undefined, core.session.end(ctx, { resumable: true })]);
     });
   }
 }
