@@ -447,11 +447,11 @@ var commentHandle = (issue, uid, handle) => `${issue}:${handle ? handleSuffix(ha
 
 // core/plan-parent.ts
 var isExplicitParent = (choice) => choice.provenance === "assigned" || choice.provenance === "explicit" || choice.provenance === "init";
-function explicitParent({ path, cwd, assigned, explicit, initRef, stored }) {
+function explicitParent({ path, cwd, project, assigned, explicit, initRef, stored }) {
   const here = path.resolve(cwd);
   if (assigned?.ref)
     return { parent: assigned.ref, provenance: "assigned", workspace: assigned.workspace || here, overridden: initRef };
-  if (explicit && !isQualifiedRef(explicit) && stored?.workspace && isQualifiedRef(stored.parent) && shortIdOf(stored.parent) === explicit && path.resolve(stored.workspace) !== here)
+  if (explicit && !isQualifiedRef(explicit) && stored?.workspace && isQualifiedRef(stored.parent) && shortIdOf(stored.parent) === explicit && path.resolve(stored.workspace) !== here && projectOf(stored.parent) !== project)
     return { parent: stored.parent, provenance: "explicit", workspace: stored.workspace, overridden: initRef, keptShort: explicit };
   if (explicit)
     return { parent: explicit, provenance: "explicit", workspace: here, overridden: initRef };
@@ -7677,7 +7677,7 @@ function createPlanOps(d) {
     await work(job, ticket, META.status, "pending", cwd, keepAttention ? decision : await clearAttention(job, ticket, cwd, decision));
   }
   function parentSources(ctx, initRef, assigned = { ref: state.assignedRef, workspace: state.plan.workspace }) {
-    return { path, cwd: ctx.cwd, assigned, explicit: d.configuredRef(), initRef, stored: state.plan.parent ? { parent: state.plan.parent, workspace: state.plan.workspace } : undefined };
+    return { path, cwd: ctx.cwd, project: state.cwdProject, assigned, explicit: d.configuredRef(), initRef, stored: state.plan.parent ? { parent: state.plan.parent, workspace: state.plan.workspace } : undefined };
   }
   async function createAutomaticParent(job, sessionId, title, where, workspace, teammate, body, delegated = false, scope) {
     const args = [
@@ -10924,6 +10924,11 @@ ${task.content}` : task.ref || task.content;
     state.sessionTeammate = assigned?.teammate;
     state.assignedRef = assigned?.ref;
     state.assignedBinding = assigned?.binding;
+    const short = configuredRef();
+    if (short && !isQualifiedRef(short))
+      state.cwdProject = await workspaceProject(ctx.cwd).catch(() => {
+        return;
+      });
     const sources = parentSources(ctx, initRef, assigned);
     const requested = explicitParent(sources)?.parent;
     state.requestedRef = requested;
@@ -11861,6 +11866,10 @@ ${task.content}` : task.ref || task.content;
     load
   });
   const { noteKey, note, unflag, inPlan, localTask, clearAttention, settleTicket, parentSources, createAutomaticParent, markAutomaticParent, ensureParent, planFolder, movePlan } = ownPlanOps;
+  const attendedRef = (ctx) => {
+    const explicit = configuredRef();
+    return explicit ? explicitParent(parentSources(ctx))?.parent ?? explicit : undefined;
+  };
   const plan = { ...ownPlanOps, apply, transition, load, enterPlan, replayLocal, reopenParent };
   async function describeParent(job, where, delegate) {
     const line = delegateEntry(delegate), label = delegateLabel(delegate);
@@ -12599,7 +12608,7 @@ ${planText}` : planText;
         await enterPlan(job, ctx, { replay: false });
         const pinned = await kata.pin(job, ref, path.resolve(ctx.cwd));
         touched.claimed.add(pinned);
-        const explicit = configuredRef();
+        const explicit = attendedRef(ctx);
         if (explicit && await kata.pin(job, explicit, path.resolve(ctx.cwd)) !== pinned)
           return pinRefFixedLine(explicit, ref);
         const names = !!state.plan.parent && namesPlanParent(state.plan.parent, state.aliases, pinned);
@@ -13059,7 +13068,7 @@ ${planText}` : planText;
       agentHook,
       agentHooks,
       async nativeAttention(ctx, mode, call) {
-        const ref = (call.ref ?? configuredRef())?.trim();
+        const ref = (call.ref ?? attendedRef(ctx))?.trim();
         if (!ref)
           return "skipped";
         const inherited = !!platform.env.get("KATA_SESSION_ID")?.trim();

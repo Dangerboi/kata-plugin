@@ -4,7 +4,7 @@
 // Reachability of Kata (the core's `scope`) and the local plan stay outside.
 import type { PathOps } from "./platform";
 import type { Binding } from "./model";
-import { isQualifiedRef, shortIdOf } from "./refs";
+import { isQualifiedRef, projectOf, shortIdOf } from "./refs";
 
 // A plan parent remembered from an earlier bind: the session's saved state, the
 // fork source's, or an automatic parent found in Kata by session id.
@@ -14,6 +14,7 @@ export type SavedParent = Omit<Binding, "workspace"> & { workspace?: string };
 export type ParentSources = {
 	path: Pick<PathOps, "resolve">;
 	cwd: string;
+	project?: string; // the Kata project the cwd resolves to, when known
 	assigned?: { ref?: string; workspace?: string }; // a delegate's assignment
 	explicit?: string; // KATA_REF
 	initRef?: string;
@@ -38,11 +39,11 @@ type PlanParent = {
 
 export const isExplicitParent = (choice: PlanParent) => choice.provenance === "assigned" || choice.provenance === "explicit" || choice.provenance === "init";
 
-export function explicitParent({ path, cwd, assigned, explicit, initRef, stored }: ParentSources): PlanParent | undefined {
+export function explicitParent({ path, cwd, project, assigned, explicit, initRef, stored }: ParentSources): PlanParent | undefined {
 	const here = path.resolve(cwd);
 	if (assigned?.ref) return { parent: assigned.ref, provenance: "assigned", workspace: assigned.workspace || here, overridden: initRef };
-	// A short KATA_REF that still names the stored qualified parent is the same ref the user set, bound in its own workspace: another project's issue of that short id is not it.
-	if (explicit && !isQualifiedRef(explicit) && stored?.workspace && isQualifiedRef(stored.parent) && shortIdOf(stored.parent) === explicit && path.resolve(stored.workspace) !== here)
+	// A short KATA_REF that still names the stored qualified parent is the same ref the user set, bound in its own workspace: another project's issue of that short id is not it. A folder of the same project (a subfolder, a second worktree) resolves the short id as before.
+	if (explicit && !isQualifiedRef(explicit) && stored?.workspace && isQualifiedRef(stored.parent) && shortIdOf(stored.parent) === explicit && path.resolve(stored.workspace) !== here && projectOf(stored.parent) !== project)
 		return { parent: stored.parent, provenance: "explicit", workspace: stored.workspace, overridden: initRef, keptShort: explicit };
 	if (explicit) return { parent: explicit, provenance: "explicit", workspace: here, overridden: initRef };
 	if (initRef) return { parent: initRef, provenance: "init", workspace: here };

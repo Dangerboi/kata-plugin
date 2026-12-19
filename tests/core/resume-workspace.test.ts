@@ -81,3 +81,36 @@ test("a resume in another workspace with a different short KATA_REF resolves it 
   expect(await titles(target)).toContain("Two");
   expect(await titles(parent)).toEqual(["One"]);
 });
+
+test("a resume in another workspace sends the kept qualified parent for attention and a pin, never the short KATA_REF", async () => {
+  const parent = await ticketRef("Epic attended across folders");
+  const short = shortIdOf(parent);
+  process.env.KATA_REF = short;
+  const a = lead(); await a.plan(["One"]);
+  const other = await otherRepo();
+  const asked: string[][] = [];
+  fault.refuse = (args, opts) => { if (opts.cwd === other.folder) asked.push(args); return undefined; };
+  const b = await resumeIn(a, other.folder);
+  await b.core.session.nativeAttention(b.ctx, "start", { harness: "codex", session: b.id, launcher: `codex-${b.id}` });
+  await b.core.todo.command(b.ctx, `ref ${parent}`);
+  const attention = asked.filter(args => args[0] === "agent-hook");
+  expect(attention).toHaveLength(1);
+  expect(attention[0].slice(attention[0].indexOf("--ref"), attention[0].indexOf("--ref") + 2)).toEqual(["--ref", parent]);
+  expect(asked.filter(args => args.includes(short))).toEqual([]);
+});
+
+test("a resume in a subfolder or another worktree of the same project keeps KATA_REF as given and says nothing of a kept parent", async () => {
+  const parent = await ticketRef("Epic in one project");
+  process.env.KATA_REF = shortIdOf(parent);
+  const a = lead(); await a.plan(["One"]);
+  const sub = path.join(scratch, `sub-${unique()}`);
+  mkdirSync(sub);
+  await Bun.write(path.join(sub, ".kata.toml"), await Bun.file(path.join(a.ctx.cwd, ".kata.toml")).text());
+  const inner = path.join(a.ctx.cwd, "inner");
+  mkdirSync(inner);
+  for (const folder of [sub, inner]) {
+    const b = await resumeIn(a, folder);
+    const added = await b.core.todo.apply(b.ctx, "append", { items: [`From ${path.basename(folder)}`] });
+    expect(added.text).not.toContain("Set KATA_REF=");
+  }
+});

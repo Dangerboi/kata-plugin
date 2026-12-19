@@ -28,7 +28,7 @@ import { createShellRoute } from "./shell-route";
 import { quote, quoteIfNeeded } from "./shell-lex";
 import { attachmentEvidence, delegateKeys, citedClose, closedTaskStatus, successorOf, type Successor, digest, docbankSelector, closeReasonOf, doneCloseArgs, evidenceValue, hasLabel, heldBySession, hasAutoParentMark, isAutomaticParent, itemTicket, META, nextRevision, parkedPr, PLAN_LABEL, proofMessage, proofProblem, SESSION_KEY, sessionParentKeys, shownEvidence, slug, tasksOf, teammateOf, textOf, TITLE_MAX, webUrl, NAMELESS_PLAN_TITLE, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
 import { OPEN, WORKING, type Status } from "./status";
-import { FULL_ID_REF, hasRef, projectOf, qualify, QUALIFIED_REF_ONLY, qualifiedRef, qualifiedRefs, SHORT_ID_ONLY, sameRef } from "./refs";
+import { FULL_ID_REF, hasRef, isQualifiedRef, projectOf, qualify, QUALIFIED_REF_ONLY, qualifiedRef, qualifiedRefs, SHORT_ID_ONLY, sameRef } from "./refs";
 import { afterLanded, createNativeMirror, savedNative, UnresolvedItem, type Unresolved } from "./native-mirror";
 import { createAttention, type ParentStart } from "./attention";
 import { createLabels } from "./agentsview";
@@ -824,6 +824,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		state.sessionTeammate = assigned?.teammate;
 		state.assignedRef = assigned?.ref;
 		state.assignedBinding = assigned?.binding;
+		const short = configuredRef();
+		if (short && !isQualifiedRef(short)) state.cwdProject = await workspaceProject(ctx.cwd).catch(() => undefined);
 		const sources = parentSources(ctx, initRef, assigned);
 		const requested = explicitParent(sources)?.parent;
 		state.requestedRef = requested;
@@ -1623,6 +1625,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		wentDown, workspaceProject, dropAutoParent: ref => settlement.dropAutoParent(ref), probedSession, adopt, adoptClaimed, goLocal, setParent, orForgotten, destination, keyedCreate, remove, load,
 	});
 	const { noteKey, note, unflag, inPlan, localTask, clearAttention, settleTicket, parentSources, createAutomaticParent, markAutomaticParent, ensureParent, planFolder, movePlan } = ownPlanOps;
+	// The ref a Kata call from the session's folder names for KATA_REF: the qualified parent a short one was kept on (see `explicitParent`), else KATA_REF itself.
+	const attendedRef = (ctx: HostContext) => { const explicit = configuredRef(); return explicit ? explicitParent(parentSources(ctx))?.parent ?? explicit : undefined; };
 	const plan: PlanOps = { ...ownPlanOps, apply, transition, load, enterPlan, replayLocal, reopenParent };
 
 	async function describeParent(job: Job, where: { parent: string; workspace: string }, delegate: { name?: string; description?: string }): Promise<void> {
@@ -2286,7 +2290,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				await enterPlan(job, ctx, { replay: false });
 				const pinned = await kata.pin(job, ref, path.resolve(ctx.cwd));
 				touched.claimed.add(pinned);
-				const explicit = configuredRef();
+				const explicit = attendedRef(ctx);
 				if (explicit && await kata.pin(job, explicit, path.resolve(ctx.cwd)) !== pinned) return pinRefFixedLine(explicit, ref);
 				const names = !!state.plan.parent && namesPlanParent(state.plan.parent, state.aliases, pinned);
 				// The same rule as a claim: only the session's first plan takes a parent from the user.
@@ -2628,7 +2632,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			agentHook,
 			agentHooks,
 			async nativeAttention(ctx, mode, call) {
-				const ref = (call.ref ?? configuredRef())?.trim();
+				const ref = (call.ref ?? attendedRef(ctx))?.trim();
 				if (!ref) return "skipped";
 				const inherited = !!platform.env.get("KATA_SESSION_ID")?.trim();
 				const args = ["agent-hook", "attention-native", call.harness, mode, "--session", call.session, ...call.hostPid && call.hostPid > 0 ? ["--host-pid", String(call.hostPid)] : [], "--ref", ref];

@@ -137,7 +137,7 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 	}
 
 	function parentSources(ctx: HostContext, initRef?: string, assigned: ParentSources["assigned"] = { ref: state.assignedRef, workspace: state.plan.workspace }): ParentSources {
-		return { path, cwd: ctx.cwd, assigned, explicit: d.configuredRef(), initRef, stored: state.plan.parent ? { parent: state.plan.parent, workspace: state.plan.workspace } : undefined };
+		return { path, cwd: ctx.cwd, project: state.cwdProject, assigned, explicit: d.configuredRef(), initRef, stored: state.plan.parent ? { parent: state.plan.parent, workspace: state.plan.workspace } : undefined };
 	}
 
 	// Creates the session's automatic parent. When the key replays a parent that is closed or that a person deleted, the new parent

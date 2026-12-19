@@ -39,6 +39,8 @@ export type SessionState = {
 	// The assigned issue's title, read once per ref for the own-issue refusal.
 	assignedTitle?: { ref: string; title: string };
 	requestedRef?: string;
+	// The Kata project the session's folder resolves to, read at bind only while KATA_REF is a short id (see `explicitParent`).
+	cwdProject?: string;
 	plan: Plan;
 	// Items that name an existing ticket. They live in the session's snapshot, not in Kata: the ticket can sit under any parent or
 	// project, and several items may name one ticket.
