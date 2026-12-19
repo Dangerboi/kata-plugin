@@ -43,8 +43,9 @@ type Session = { id: string; harness?: string; hookOwnsRef: boolean; cwd: string
 // `launcher` is the generation of a host whose hooks are processes of their own, so a start and an end in two processes agree. An inherited `KATA_SESSION_ID` (a Kata launcher's) wins over both.
 // `ref`: the issue, for a host whose configured ref may differ from the `KATA_REF` Kata's hook and launcher read (OpenCode's `ref` option); absent: the configured ref.
 // `generation`: the generation to run under, which wins over an inherited `KATA_SESSION_ID` and over `launcher`: a host that saved the generation of a start calls its end with it, whatever the environment says by then.
+// `timeoutMs`: the most the call may wait, when that is less than its usual wait (a host cut off by its own deadline).
 // `cwd`: the folder the call runs in (a short `ref` resolves there); absent: the event's.
-export type NativeAttention = { harness: string; session: string; hostPid?: number; launcher?: string; ref?: string; generation?: string; cwd?: string };
+export type NativeAttention = { harness: string; session: string; hostPid?: number; launcher?: string; ref?: string; generation?: string; cwd?: string; timeoutMs?: number };
 
 const HOST_MARKER = "KATA_ATTENTION_HOST";
 

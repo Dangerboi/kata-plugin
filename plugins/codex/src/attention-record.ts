@@ -2,6 +2,8 @@ import { existsSync } from "node:fs";
 import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileStore, LockTimeout, type FileStore } from "../core/file-session";
+import { projectOfToml } from "../core/kata-toml";
+import { isQualifiedRef, qualify, sameRef } from "../core/refs";
 import { quote } from "../core/shell-lex";
 
 // The session attention the plugin started, one file per session in the data folder's `attention` folder: what an end needs when it runs later, in another hook process or
@@ -24,6 +26,8 @@ export const SWEEP_ENDS = 2;
 // How long a hook waits for a record's lock: a record is changed in a moment, except while a retry holds it across its Kata call, which another hook then skips or waits out.
 const LOCK_WAIT_MS = 1_000;
 const SWEEP_WAIT_MS = 250;
+// The least a call is given: less than this and Kata cannot answer, so the end waits for a hook with more time.
+export const MIN_CALL_MS = 500;
 
 export const attentionStore = (root: string): FileStore => fileStore(path.join(root, "attention"));
 
@@ -34,8 +38,20 @@ const valid = (entry: unknown): entry is AttentionEntry => {
 
 const endedFile = (root: string, session: string) => attentionStore(root).fileOf(session).replace(/\.json$/, ".ended");
 
-// Two refs name one issue when they are equal, or one is bare and the other qualified with the same short id: a first start holds `KATA_REF` as written, a resume the qualified parent it was kept on.
-export const sameRef = (a: string, b: string): boolean => a === b || ((!a.includes("#") || !b.includes("#")) && a.split("#").pop() === b.split("#").pop());
+// The project the folder's `.kata.toml` (the nearest one up the tree) names: a bare ref in that folder is an issue of it.
+async function projectOfFolder(folder: string): Promise<string | undefined> {
+  for (let dir = path.resolve(folder); ; dir = path.dirname(dir)) {
+    const text = await readFile(path.join(dir, ".kata.toml"), "utf8").catch(() => undefined);
+    if (text !== undefined) return projectOfToml(text);
+    if (path.dirname(dir) === dir) return undefined;
+  }
+}
+// Two refs name one issue when they are equal once each is qualified with the project of its own folder: a first start holds `KATA_REF` as written, a resume the qualified parent it was kept on,
+// and a bare id resolved in another project's folder is that project's issue.
+export async function sameIssue(a: { ref: string; cwd: string }, b: { ref: string; cwd: string }): Promise<boolean> {
+  const qualified = async (e: { ref: string; cwd: string }) => isQualifiedRef(e.ref) ? e.ref : qualify(e.ref, await projectOfFolder(e.cwd));
+  return sameRef(await qualified(a), await qualified(b));
+}
 
 type Held = { record: AttentionRecord; save(): Promise<void> };
 // The session's SessionEnd ran (the marker file is written without the lock): every entry of the session owes its end, whether or not the record could be marked.
@@ -58,7 +74,9 @@ async function locked<T>(root: string, session: string, wait: number, polite: bo
 // Records an attention start before its call. An entry for the same issue and generation is replaced, so an end still owed for it goes: the new start owns that attention, and the old end would close it.
 export async function recordStart(root: string, session: string, entry: Omit<AttentionEntry, "startedAt">, now = Date.now()): Promise<void> {
   await locked(root, session, LOCK_WAIT_MS, false, async ({ record, save }) => {
-    record.entries = [...record.entries.filter(e => !sameRef(e.ref, entry.ref) || e.generation !== entry.generation), { ...entry, startedAt: now }];
+    const kept: AttentionEntry[] = [];
+    for (const e of record.entries) if (e.generation !== entry.generation || !await sameIssue(e, entry)) kept.push(e);
+    record.entries = [...kept, { ...entry, startedAt: now }];
     // The session runs again: its earlier SessionEnd is now carried by the entries that stay, which were marked on loading.
     await rm(endedFile(root, session), { force: true });
     await save();
@@ -110,13 +128,13 @@ export type Settling = {
   sessions?: string[];
   first?: string;
   // An entry this says no to is left alone (the caller is about to replace it).
-  skip?: (entry: AttentionEntry) => boolean;
+  skip?: (entry: AttentionEntry) => boolean | Promise<boolean>;
   // How many end calls to make at most.
   limit: number;
-  // The call: Kata took it ("done", "skipped"), could not be reached ("failed"), or refused it ("refused").
-  end(entry: AttentionEntry, session: string): Promise<"done" | "skipped" | "failed" | "refused">;
-  // False when the hook has no time for another call.
-  ready(): boolean;
+  // The call, given the longest it may take: Kata took it ("done", "skipped"), could not be reached ("failed"), or refused it ("refused").
+  end(entry: AttentionEntry, session: string, waitMs: number): Promise<"done" | "skipped" | "failed" | "refused">;
+  // How long the hook can still give a call. A drop needs no call and happens whatever this says; a call is made only when it is at least `MIN_CALL_MS`, and is cut off at it.
+  room(): number;
   // What the user is told of an end that is dropped.
   say(text: string): void;
   // A held record is skipped, not waited for.
@@ -135,7 +153,6 @@ export async function settleEnds(settling: Settling): Promise<void> {
   const sessions = settling.sessions ?? (await store.sessions()).sort((a, b) => Number(b === own) - Number(a === own));
   let calls = 0;
   for (const session of sessions) {
-    if (calls >= limit || !settling.ready()) return;
     // Nothing to settle, and the lock would make the folder: a session that never had a record gets none.
     if (!existsSync(store.fileOf(session))) continue;
     try {
@@ -143,14 +160,15 @@ export async function settleEnds(settling: Settling): Promise<void> {
         const id = record.session;
         for (const entry of record.entries) {
           const ending = entry.ending;
-          if (!ending || settling.skip?.(entry)) continue;
+          if (!ending || await settling.skip?.(entry)) continue;
           const drop = (why: string) => { record.entries = record.entries.filter(e => e !== entry); settling.say(`Kata: the session attention of ${entry.ref} (session ${id}) is still not ended: ${why}. To end it, run: ${manualEnd(entry, id, harness)}`); };
           if (ending.attempts >= END_ATTEMPTS || now - ending.at > END_KEEP_MS) { drop(`it was not ended in ${END_ATTEMPTS} attempts or ${END_KEEP_MS / 86_400_000} days`); await save(); continue; }
-          if (calls >= limit || !settling.ready()) break;
+          const room = settling.room();
+          if (calls >= limit || room < MIN_CALL_MS) continue;
           ending.attempts++;
           calls++;
           await save();
-          const result = await settling.end(entry, id);
+          const result = await settling.end(entry, id, room);
           if (result === "failed") { if (ending.attempts >= END_ATTEMPTS) drop(`Kata could not be reached in ${END_ATTEMPTS} attempts`); }
           else {
             record.entries = record.entries.filter(e => e !== entry);

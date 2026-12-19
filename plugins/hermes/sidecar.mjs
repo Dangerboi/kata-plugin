@@ -13489,7 +13489,7 @@ ${planText}` : planText;
         const args = ["agent-hook", "attention-native", call.harness, mode, "--session", call.session, ...call.hostPid && call.hostPid > 0 ? ["--host-pid", String(call.hostPid)] : [], "--ref", ref];
         const generation = call.generation ?? (call.launcher && !inherited ? call.launcher : undefined);
         try {
-          await kata.run(NO_JOB, args, call.cwd ?? ctx.cwd, { timeout: kataWait(mode === "start" ? LIMITS.attentionStartHookMs : LIMITS.attentionEndHookMs, setting("KATA_HTTP_TIMEOUT")), ...generation ? { env: { KATA_SESSION_ID: generation } } : {} });
+          await kata.run(NO_JOB, args, call.cwd ?? ctx.cwd, { timeout: Math.min(kataWait(mode === "start" ? LIMITS.attentionStartHookMs : LIMITS.attentionEndHookMs, setting("KATA_HTTP_TIMEOUT")), call.timeoutMs ?? Infinity), ...generation ? { env: { KATA_SESSION_ID: generation } } : {} });
           return "done";
         } catch (error) {
           logFailure("Kata attention skipped")(error);

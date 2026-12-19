@@ -1110,7 +1110,7 @@ test("a resumed start that cannot take its record's lock says the session runs w
     holder = spawn("bun", ["-e", `const { fileStore } = await import(${JSON.stringify(lockModule)}); await fileStore(${JSON.stringify(path.join(f.root, "attention"))}).acquire("held-start", 8000); console.log("held"); setInterval(() => {}, 1000);`], { stdio: ["ignore", "pipe", "inherit"] });
     await new Promise<void>(resolve => holder!.stdout!.once("data", () => resolve()));
     const resumed = f.run(E.resume());
-    expect(resumed.stderr).toContain("runs without it");
+    expect(resumed.stderr).toContain("session held-start runs without it");
     expect(statusOf(f)).toContain("attention notice");
   } finally { holder?.kill(); f.close(); }
 }, 20_000);
@@ -1130,21 +1130,58 @@ test("with KATA_CODEX_CONTRACT off no attention folder is made, and a record fro
   } finally { f.close(); }
 });
 
-test("a sweep never starts an end call the hook has no time to finish: KATA_HTTP_TIMEOUT raises the call's wait", () => {
+test("a sweep gives a call no more than the hook has left, and skips it when that is too little, however high KATA_HTTP_TIMEOUT is", () => {
   const f = suppliedLead("budget-a");
   try {
     f.run(E.start());
     flag(f.root, "end-down", true);
     f.run(E.end());
     flag(f.root, "end-down", false);
-    f.env.KATA_HTTP_TIMEOUT = "9s";
+    Object.assign(f.env, { KATA_HTTP_TIMEOUT: "9s", KATA_CODEX_HOOK_BUDGET_MS: "3000" });
     runAs(f, "budget-b", E.start());
     expect(endCalls(f.root)).toHaveLength(1);
     expect(recordOf(f.root, "budget-a")).toBeDefined();
-    delete f.env.KATA_HTTP_TIMEOUT;
+    delete f.env.KATA_CODEX_HOOK_BUDGET_MS;
     runAs(f, "budget-c", E.start());
     expect(endCalls(f.root)).toHaveLength(2);
   } finally { f.close(); }
+});
+
+test("an end owed for more than a week is dropped and said at a SessionStart whatever KATA_HTTP_TIMEOUT is", () => {
+  const f = suppliedLead("drop-high");
+  try {
+    mkdirSync(path.join(f.root, "attention"), { recursive: true });
+    writeFileSync(path.join(f.root, "attention", "ancient.json"), JSON.stringify({ version: 1, session: "ancient", entries: [{ ref: "demo#par1", cwd: f.root, generation: "g", startedAt: 1, ending: { at: Date.now() - 8 * 86_400_000, attempts: 1 } }] }));
+    Object.assign(f.env, { KATA_HTTP_TIMEOUT: "9s", KATA_CODEX_HOOK_BUDGET_MS: "3000" });
+    const start = f.run(E.start());
+    expect(JSON.parse(start.stdout).systemMessage).toContain("(session ancient) is still not ended");
+    expect(recordOf(f.root, "ancient")).toBeUndefined();
+    expect(endCalls(f.root)).toHaveLength(0);
+  } finally { f.close(); }
+});
+
+test("a resume that must end an older generation first still runs its own start and delivers the SessionStart context when Kata is slow", () => {
+  const f = suppliedLead("slow-resume");
+  try {
+    f.run(E.start());
+    flag(f.root, "end-down", true);
+    f.run(E.end());
+    flag(f.root, "end-down", false);
+    writeFileSync(path.join(f.root, "slow-end"), "4");
+    Object.assign(f.env, { KATA_SESSION_ID: "launcher-slow", KATA_CODEX_HOOK_BUDGET_MS: "7000" });
+    const resumed = f.run(E.resume());
+    expect(contextOf(resumed.stdout)).toContain("Fake contract");
+    expect(attentionCalls(f.root).filter(c => c.split(" ")[4] === "start").at(-1)).toStartWith("KATA_SESSION_ID=launcher-slow");
+  } finally { f.close(); }
+}, 30_000);
+
+test("a bare ref resolved in another project's folder is not the issue a qualified ref of this project names", async () => {
+  const dirs = ["x", "y"].map(name => { const dir = mkdtempSync(path.join(os.tmpdir(), `kata-codex-proj-${name}-`)); writeFileSync(path.join(dir, ".kata.toml"), `version = 1\n[project]\nname = "${name}"\n`); return dir; });
+  try {
+    const { sameIssue } = await import("../../plugins/codex/src/attention-record");
+    expect(await sameIssue({ ref: "abcd", cwd: dirs[1]! }, { ref: "x#abcd", cwd: dirs[0]! })).toBe(false);
+    expect(await sameIssue({ ref: "abcd", cwd: dirs[0]! }, { ref: "x#abcd", cwd: dirs[1]! })).toBe(true);
+  } finally { for (const dir of dirs) rmSync(dir, { recursive: true, force: true }); }
 });
 
 test("an end that times out counts as Kata not reachable: it stays owed and is retried, not dropped as refused", () => {

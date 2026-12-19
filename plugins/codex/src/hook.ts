@@ -2,7 +2,7 @@ import { noteTurn, GUARDED_TOOLS, mayNameItem, elapsedMs, inStage, progress, rec
 import { LEAD_RECIPIENT, PLAN_CLEARED, type Ledger } from "../core/session-ledger";
 import { LockTimeout } from "../core/file-session";
 import { LIMITS } from "../core/limits";
-import { addNotice, markEnding, pruneRecords, recordStart, sameRef, settleEnds, SWEEP_ENDS, takeNotices } from "./attention-record";
+import { addNotice, markEnding, pruneRecords, recordStart, sameIssue, settleEnds, SWEEP_ENDS, takeNotices } from "./attention-record";
 import { kataWait } from "../core/limits";
 import { updatePlanEnabled } from "./codex-config";
 import type { NativePhase } from "../core/native-mirror";
@@ -177,11 +177,11 @@ async function decideSupply(root: KataCore, ctx: HostContext, state: CodexState)
   if (!ref) return;
   const generation = attentionGeneration();
   // What this session still owes from an earlier run (a resume) is ended first, except an end for the issue this start takes over: that start owns the attention, and its end would close it.
-  await settleEnds({ ...endOf(root, ctx), sessions: [rootId], limit: Infinity, polite: false, ready: canEnd, skip: entry => sameRef(entry.ref, ref) && entry.generation === generation, say: text => outgoing.warnings.push(text) });
+  await settleEnds({ ...endOf(root, ctx), sessions: [rootId], limit: Infinity, polite: false, room: () => room(startWait()), skip: async entry => entry.generation === generation && await sameIssue(entry, { ref, cwd: ctx.cwd }), say: text => outgoing.warnings.push(text) });
   try { await recordStart(dataRoot(), rootId, { ref, cwd: ctx.cwd, generation }); }
   catch (error) {
     if (!(error instanceof LockTimeout)) throw error;
-    const text = `kata-codex: the session attention of ${ref} was not started: another hook kept its record locked, and an end that is not recorded cannot be kept, so this session runs without it.`;
+    const text = `kata-codex: the session attention of ${ref} was not started: another hook kept its record locked, and an end that is not recorded cannot be kept, so session ${rootId} runs without it.`;
     notes.push(`${text}\n`);
     await addNotice(dataRoot(), text);
     return;
@@ -191,15 +191,18 @@ async function decideSupply(root: KataCore, ctx: HostContext, state: CodexState)
 
 // The ends the plugin still owes Kata (a SessionEnd whose call failed, or whose hook was cut off), tried at a lead's SessionStart after its answer is set: at most two, and only while the hook has time for the call.
 // Whether the hook has time for another end call: the wait the call really takes (`KATA_HTTP_TIMEOUT` raises it), with the room the hook keeps for its answer.
-const canEnd = () => hookLeft(name, 2_500) >= kataWait(LIMITS.attentionEndHookMs, process.env.KATA_HTTP_TIMEOUT);
+// The longest an end call may take: what the hook has left, less the room it keeps for its answer and for `reserve` (a call that must still run after this one). A call is given no more than its usual wait.
+const room = (reserve = 0, kept = 2_500) => Math.floor(Math.min(kataWait(LIMITS.attentionEndHookMs, process.env.KATA_HTTP_TIMEOUT), hookLeft(name, kept + reserve)));
+// The start call that follows the own-ends settle in a SessionStart.
+const startWait = () => kataWait(LIMITS.attentionStartHookMs, process.env.KATA_HTTP_TIMEOUT);
 const endOf = (root: KataCore, ctx: HostContext) => ({
   root: dataRoot(), harness: settings.host,
-  end: (entry: { ref: string; cwd: string; generation: string }, session: string) => root.session.nativeAttention(ctx, "end", { harness: settings.host, session, ref: entry.ref, cwd: entry.cwd, generation: entry.generation }),
+  end: (entry: { ref: string; cwd: string; generation: string }, session: string, waitMs: number) => root.session.nativeAttention(ctx, "end", { harness: settings.host, session, ref: entry.ref, cwd: entry.cwd, generation: entry.generation, timeoutMs: waitMs }),
 });
 // What an earlier SessionEnd could not say (a refusal) is told once, by the next lead's SessionStart, before this hook makes notices of its own.
 const tellNotices = async () => { outgoing.warnings.push(...await takeNotices(dataRoot())); };
 async function sweepEnds(root: KataCore, ctx: HostContext): Promise<void> {
-  await settleEnds({ ...endOf(root, ctx), first: rootId, limit: SWEEP_ENDS, polite: true, ready: canEnd, say: text => outgoing.warnings.push(text) });
+  await settleEnds({ ...endOf(root, ctx), first: rootId, limit: SWEEP_ENDS, polite: true, room: () => room(), say: text => outgoing.warnings.push(text) });
 }
 
 async function run() {
@@ -435,7 +438,7 @@ async function run() {
       root.delegates.releaseAll();
       // The attention the plugin started ends beside the session's own end, so a slow Kata does not take that end's share of the budget. It ends the ref the start named, in the folder and generation it had.
       await Promise.all([agentId ? undefined : settleEnds({
-        ...endOf(root, ctx), sessions: [rootId], limit: Infinity, polite: false, ready: () => true,
+        ...endOf(root, ctx), sessions: [rootId], limit: Infinity, polite: false, room: () => room(0, 800),
         // SessionEnd has no answer to carry a line: it waits for the next lead SessionStart.
         say: text => { told.push(text); },
       }), core.session.end(ctx, { resumable: true })]);
