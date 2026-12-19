@@ -1669,11 +1669,10 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 
 	// A delegate is about to need a parent and the plan has none: an issue the lead's shell claimed (a command the plugin did not read as binding, or that
 	// failed after Kata applied it) becomes the parent when Kata shows it open and owned by this session's actor, as a proven claim would have. Newest claim first.
-	// `only: "outage"`: a plan write retries just the claims whose lookup met a Kata outage; the others wait for a spawn.
-	async function adoptClaimed(job: Job, ctx: HostContext, only?: "outage"): Promise<boolean> {
+	async function adoptClaimed(job: Job, ctx: HostContext): Promise<boolean> {
 		if (configuredRef() || hasPlanned() || state.plan.local) return false;
 		for (const note of [...mem.claimNotes.values()].reverse()) {
-			if (!note.workspace || note.outcome || (only && !(note.outage && note.proven))) continue;
+			if (!note.workspace || note.outcome) continue;
 			try {
 				await owned(job, note.ref, note.workspace);
 				await adoptParent(job, note.ref, ctx, note.workspace);

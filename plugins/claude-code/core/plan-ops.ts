@@ -92,7 +92,7 @@ export interface PlanOpsDeps {
 	dropAutoParent(ref: string): void;
 	probedSession(job: Job, ctx: HostContext): Promise<Binding | "down" | undefined>;
 	adopt(job: Job, ref: string, ctx: HostContext): Promise<void>;
-	adoptClaimed(job: Job, ctx: HostContext, only?: "outage"): Promise<boolean>;
+	adoptClaimed(job: Job, ctx: HostContext): Promise<boolean>;
 	goLocal(ctx: HostContext): void;
 	setParent(binding: Binding): void;
 	orForgotten(error: unknown, ref: string): void;
@@ -192,8 +192,7 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 				return state.plan.parent;
 			}
 		}
-		// A spawn adopts any claim the plugin proved; a plan write that would make an automatic parent first retries only the claims whose lookup met a Kata outage, as the outage line promises.
-		if ((request.claimed || givenBody(request.body) === undefined) && await d.adoptClaimed(job, ctx, request.claimed ? undefined : "outage")) return state.plan.parent;
+		if (request.claimed && await d.adoptClaimed(job, ctx)) return state.plan.parent;
 		return newAutomaticParent(job, ctx, request);
 	}
 

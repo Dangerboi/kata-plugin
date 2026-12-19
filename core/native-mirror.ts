@@ -512,8 +512,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 			// A bare claim the queue has not yet qualified stays until it has: its told mark is keyed by the qualified ref.
 			if (note.qualifying) continue;
 			const why = claimWhy(note);
-			// A lookup that met an outage is retried at the next plan write or spawn: its note stays, and what comes of the retry is told in its turn.
-			if (why !== "outage") memory().claimNotes.delete(key);
+			memory().claimNotes.delete(key);
 			if (note.failed) continue;
 			// An item this call's list names is the claim worked as an item: nothing to advise, even before the mirror has appended it.
 			const listed = nativeItems(phases).some(item => { const ticket = itemTicket(item.content); return ticket !== undefined && hasRef(ticket.ref, note.ref); });

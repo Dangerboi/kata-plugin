@@ -215,7 +215,7 @@ test("a bare claim whose pin is still running is told by nothing under the bare 
   expect(a.core.tools.unboundClaim(a.ctx)).toBeUndefined();
 });
 
-test("a proven bare claim whose pin fails on a Kata outage is told as a lookup the plugin retries, not as a refusal", async () => {
+test("a proven bare claim whose pin fails on a Kata outage is told as a lookup Kata could not answer, with the bind advice, not as a refusal", async () => {
   const a = lead(); await a.view();
   const ref = await ticketRef("Pin outage");
   await claim(ref);
@@ -224,25 +224,15 @@ test("a proven bare claim whose pin fails on a Kata outage is told as a lookup t
   fault.refuse = undefined;
   const told = a.core.tools.unboundClaim(a.ctx)!;
   expect(told).toContain("Kata could not be reached to look the issue up");
-  expect(told).toContain("Nothing to do unless it persists");
+  expect(told).toContain("Once Kata answers, bind it with");
+  expect(told).toContain("if new ");
+  expect(told).not.toContain("Nothing to do");
+  expect(told).not.toContain("tries again");
   expect(told).not.toContain("could not adopt");
-  expect(told).not.toContain("`todo init`");
+  expect(told).not.toContain("only if it is yours");
 });
 
-test("a plan write after a claim whose lookup met an outage adopts that claim, as the outage line promises, instead of making an automatic parent", async () => {
-  const a = lead(); await a.view();
-  const ref = await ticketRef("Outage then plan write");
-  await claim(ref);
-  fault.refuse = args => args[0] === "show" ? daemonUnavailable() : undefined;
-  await claimResult(a, `kata claim ${ref.split("#")[1]}`);
-  fault.refuse = undefined;
-  expect(a.core.tools.unboundClaim(a.ctx)).toContain("Kata could not be reached");
-  await a.core.todo.apply(a.ctx, "init", { items: ["First step"] });
-  expect(await sessionParents("omp", a.id, true)).toEqual([]);
-  expect(((await show(ref)).children ?? []).map((child: any) => child.title)).toEqual(["First step"]);
-});
-
-test("a refusal of the retry that follows an outage line is told too, once", async () => {
+test("a refusal by a spawn's adoption after an outage line is told too, once", async () => {
   const a = lead(); await a.view();
   const ref = await ticketRef("Outage then refusal");
   await claim(ref);

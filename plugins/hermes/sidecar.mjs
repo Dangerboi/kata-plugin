@@ -703,7 +703,7 @@ function claimReason(n) {
     case "refused":
       return `the plugin could not adopt it: ${(n.reason ?? "Kata refused").replace(/\.+$/, "")}`;
     case "outage":
-      return "Kata could not be reached to look the issue up, and the plugin tries again at the next plan write or spawn";
+      return "Kata could not be reached to look the issue up";
     case "pending":
       return "the plugin had not finished looking it up, and a claim sets the parent only of the session's first plan";
   }
@@ -717,7 +717,7 @@ function claimLine(n) {
 function unboundClaimLine(n, wording) {
   if (!wording.bind)
     return;
-  const fix = n.why === "refused" ? "Bind it with `todo init` and `ref` only if it is yours" : n.why === "outage" ? "Nothing to do unless it persists" : `Bind it with ${wording.bind(n.ref)}`;
+  const fix = n.why === "refused" ? "Bind it with `todo init` and `ref` only if it is yours" : n.why === "outage" ? `Once Kata answers, bind it with ${wording.bind(n.ref)} if new ${wording.advice.tasks} should go under it` : `Bind it with ${wording.bind(n.ref)}`;
   return `Kata: ${n.ref} is not the plan parent${n.parent ? `, which stays ${n.parent}` : ""}: ${claimReason(n)}. ${fix}.`;
 }
 var keptClaimLine = (claimed, parent, w) => `Kata: claimed ${claimed}. This session still adds ${w.advice.tasks} under ${parent}. Start a fresh session and claim ${claimed} before the first ${w.tool} to put new ${w.advice.tasks} there.`;
@@ -7875,7 +7875,7 @@ function createPlanOps(d) {
         return state.plan.parent;
       }
     }
-    if ((request.claimed || givenBody(request.body) === undefined) && await d.adoptClaimed(job, ctx, request.claimed ? undefined : "outage"))
+    if (request.claimed && await d.adoptClaimed(job, ctx))
       return state.plan.parent;
     return newAutomaticParent(job, ctx, request);
   }
@@ -8537,8 +8537,7 @@ function createNativeMirror(e) {
         if (note.qualifying)
           continue;
         const why = claimWhy(note);
-        if (why !== "outage")
-          memory().claimNotes.delete(key);
+        memory().claimNotes.delete(key);
         if (note.failed)
           continue;
         const listed = nativeItems(phases).some((item) => {
@@ -12051,11 +12050,11 @@ ${task.content}` : task.ref || task.content;
     if (!landed)
       throw new Error(lineNotKeptLine(delegate.name, where.parent));
   }
-  async function adoptClaimed(job, ctx, only) {
+  async function adoptClaimed(job, ctx) {
     if (configuredRef() || hasPlanned() || state.plan.local)
       return false;
     for (const note of [...mem.claimNotes.values()].reverse()) {
-      if (!note.workspace || note.outcome || only && !(note.outage && note.proven))
+      if (!note.workspace || note.outcome)
         continue;
       try {
         await owned(job, note.ref, note.workspace);
