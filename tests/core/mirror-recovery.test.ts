@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { realKata, unique } from "../support/kata-fixture";
-import { daemonUnavailable } from "../support/kata-errors";
+import { daemonUnavailable, internalFailure } from "../support/kata-errors";
 import type { NativePhase } from "../../core/native-mirror";
 import { ompCore } from "../support/core-host";
 
@@ -32,22 +32,17 @@ test("a step the list moves from completed back to pending reopens its closed is
   expect((await issueOf(a)).status).toBe("open");
 });
 
-test("a replay that waited past its time says which steps have no issue, five titles and the rest counted, once", async () => {
-  const slow = (real: Exec): Exec => async (file, args, opts) => { if (args[0] === "create") await Bun.sleep(150); return real(file, args, opts); };
-  const { core, ctx } = session(slow);
+test("a replay that left steps without an issue says which, five titles and the rest counted, once", async () => {
   const names = Array.from({ length: 8 }, (_, at) => title(`Step ${at}`));
-  const accepted = list(Object.fromEntries(names.map(name => [name, "pending" as const])));
-  core.todo.recovery.begin(accepted);
-  const first = await core.todo.recovery.recover(ctx, 30);
+  // Kata refuses every create while the daemon answers: the session is not down, and the steps stay without issues.
+  const { core, ctx } = session(real => async (file, args, opts) => args[0] === "create" ? internalFailure("boom") : real(file, args, opts));
+  core.todo.recovery.begin(list(Object.fromEntries(names.map(name => [name, "pending" as const]))));
+  const first = await core.todo.recovery.recover(ctx, 5000);
   for (const name of names.slice(0, 5)) expect(first.line).toContain(`"${name}"`);
   expect(first.line).toContain("and 3 more");
   expect(first.line).not.toContain(names[5]!);
   first.mark();
-  expect((await core.todo.recovery.recover(ctx, 30)).line).toBeUndefined();
-  // The replay itself goes on to the end, and leaves nothing to recover.
-  await core.todo.mirror(ctx, accepted);
-  expect(core.todo.recovery.settle()).toBe(true);
-  for (const name of names) expect(await issueOf(name)).toBeDefined();
+  expect((await core.todo.recovery.recover(ctx, 5000)).line).toBeUndefined();
 });
 
 test("a replay while Kata is out of reach says nothing of the steps left out", async () => {
@@ -55,4 +50,67 @@ test("a replay while Kata is out of reach says nothing of the steps left out", a
   core.todo.recovery.begin(list({ [title("Parse")]: "pending" }));
   expect((await core.todo.recovery.recover(ctx, 2000)).line).toBeUndefined();
   expect(core.todo.recovery.saved()).toBeDefined();
+});
+
+const closeTask = async (name: string) => {
+  const task = await issueOf(name);
+  await text(["claim", `${PROJECT}#${task.short_id}`]);
+  await text(["close", `${PROJECT}#${task.short_id}`, "--done", "--message", "Closed by the test to show what a list does with a finished step.", "--test", "true"]);
+};
+const mirrored = async (core: ReturnType<typeof session>["core"], ctx: ReturnType<typeof session>["ctx"], statuses: Record<string, NativePhase["tasks"][number]["status"]>) => {
+  core.todo.recovery.begin(list(statuses));
+  await core.todo.mirror(ctx, list(statuses));
+};
+
+test("a step that left the list has no landed entry afterwards, so the record never speaks for it", async () => {
+  const { core, ctx } = session();
+  const [a, b] = [title("Parse"), title("Docs")];
+  await mirrored(core, ctx, { [a]: "pending", [b]: "pending" });
+  expect(Object.keys(core.todo.recovery.saved()!.landed).sort()).toEqual([a, b].sort());
+  await closeTask(a);
+  await mirrored(core, ctx, { [b]: "pending" });
+  expect(Object.keys(core.todo.recovery.saved()!.landed)).toEqual([b]);
+  expect(Object.keys(core.todo.recovery.saved()!.tried)).toEqual([b]);
+});
+
+test("a step a later pass handled stands as that pass left it, so an older landed status never overrides it", async () => {
+  const [a, b] = [title("Parse"), title("Docs")];
+  const refuseB = (real: Exec): Exec => async (file, args, opts) => args[0] === "create" && args.includes(b) ? daemonUnavailable() : real(file, args, opts);
+  const { core, ctx } = session(refuseB);
+  await mirrored(core, ctx, { [a]: "pending" });
+  await closeTask(a);
+  // B cannot be made, so the record survives this pass; A's completed is what the pass left.
+  await mirrored(core, ctx, { [a]: "completed", [b]: "pending" });
+  expect(core.todo.recovery.saved()!.landed[a]).toBe("completed");
+  // An explicit change back to pending reopens it, whatever an earlier pass landed.
+  await mirrored(core, ctx, { [a]: "pending", [b]: "pending" });
+  expect((await issueOf(a)).status).toBe("open");
+});
+
+test("a replay still running when its wait ends says nothing of the steps it is making", async () => {
+  const slow = (real: Exec): Exec => async (file, args, opts) => { if (args[0] === "create") await Bun.sleep(300); return real(file, args, opts); };
+  const { core, ctx } = session(slow);
+  const names = [title("One"), title("Two"), title("Three")];
+  core.todo.recovery.begin(list(Object.fromEntries(names.map(name => [name, "pending" as const]))));
+  const early = await core.todo.recovery.recover(ctx, 50);
+  expect(early.line).toBeUndefined();
+  early.mark();
+  expect(core.todo.recovery.saved()!.told).toBeUndefined();
+});
+
+test("a completed step that will never be made is not named as missing", async () => {
+  const [a, b] = [title("Parse"), title("Docs")];
+  const { core, ctx } = session(real => async (file, args, opts) => args[0] === "create" ? internalFailure("boom") : real(file, args, opts));
+  core.todo.recovery.begin([{ name: "Tasks", tasks: [{ content: a, status: "completed" }, { content: b, status: "pending" }] }]);
+  const gap = await core.todo.recovery.recover(ctx, 5000);
+  expect(gap.line).toContain(`"${b}"`);
+  expect(gap.line).not.toContain(a);
+});
+
+test("the order of a list is recorded while Kata is out of reach", async () => {
+  const [a, b] = [title("Parse"), title("Docs")];
+  const { core, ctx } = session(() => async () => daemonUnavailable());
+  await core.todo.mirror(ctx, list({ [a]: "pending", [b]: "pending" }));
+  await core.todo.mirror(ctx, list({ [b]: "pending", [a]: "pending" }));
+  expect((await core.todo.listed(ctx))?.list[0]?.tasks.map(t => t.content)).toEqual([b, a]);
 });

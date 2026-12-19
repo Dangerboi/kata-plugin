@@ -643,7 +643,7 @@ export const mirrorLabelFailedLine = (content: string, why: string, again: boole
 // The steps of an accepted list that have no Kata issue yet, which a replay on the next prompt or resume could not make: at most five titles.
 export const planGapLine = (titles: readonly string[], list: string) => {
 	const shown = titles.slice(0, 5).map(title => `"${title}"`).join(", "), more = titles.length > 5 ? ` and ${titles.length - 5} more` : "";
-	return `Kata did not take ${titles.length === 1 ? "this step" : "these steps"} of ${list} yet: ${shown}${more}. ${titles.length === 1 ? "It has" : "They have"} no ref, so it cannot be bound or delegated by ref until the next change or prompt creates ${titles.length === 1 ? "it" : "them"}.`;
+	return `Kata did not take ${titles.length === 1 ? "this step" : "these steps"} of ${list} yet: ${shown}${more}. ${titles.length === 1 ? "It has no ref, so it cannot" : "They have no refs, so they cannot"} be bound or delegated by ref until the next change or prompt creates ${titles.length === 1 ? "it" : "them"}.`;
 };
 export const mirrorOutageLine = (why: string, list: string, hub = false) => `Kata did not take the latest change to the todo list${hubClause(hub)} (${why}). The change stays in ${list}; the next change tries again.`;
 export const mirrorRefusedLine = (why: string, stays: string) => `Kata refused the latest change to the todo list (${why}). ${stays}`;

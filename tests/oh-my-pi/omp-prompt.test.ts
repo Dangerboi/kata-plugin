@@ -273,3 +273,13 @@ test("omp's system prompt carries the merged-only rule and the work.pr_url instr
   expectRules(text, "never-create-claim");
   expect(text).toContain("follows the contract");
 });
+
+test("omp's prompt shows a reordered todo list in its new order", async () => {
+  const app = host(); await app.event("session_start"); await app.contractReady;
+  await app.init(["Backup fixture", "Deploy fixture"]);
+  await outside(app, [["Deploy fixture", "pending"], ["Backup fixture", "pending"]]);
+  const text: string = (await prompt(app)).message.content;
+  expect(text.indexOf("Deploy fixture")).toBeGreaterThan(-1);
+  expect(text.indexOf("Deploy fixture")).toBeLessThan(text.indexOf("Backup fixture"));
+  await app.event("session_shutdown");
+});

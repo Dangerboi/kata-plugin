@@ -1317,7 +1317,7 @@ var mirrorStartFailedLine = (content, why, again, hub = false) => `Kata added "$
 var mirrorLabelFailedLine = (content, why, again, hub = false) => `Kata did not add the ${NEEDS_REVIEW} label to "${content}"${hubClause(hub)} (${why}). The flag comment is on the task, and ${retryClause(again)}.`;
 var planGapLine = (titles, list) => {
   const shown = titles.slice(0, 5).map((title) => `"${title}"`).join(", "), more = titles.length > 5 ? ` and ${titles.length - 5} more` : "";
-  return `Kata did not take ${titles.length === 1 ? "this step" : "these steps"} of ${list} yet: ${shown}${more}. ${titles.length === 1 ? "It has" : "They have"} no ref, so it cannot be bound or delegated by ref until the next change or prompt creates ${titles.length === 1 ? "it" : "them"}.`;
+  return `Kata did not take ${titles.length === 1 ? "this step" : "these steps"} of ${list} yet: ${shown}${more}. ${titles.length === 1 ? "It has no ref, so it cannot" : "They have no refs, so they cannot"} be bound or delegated by ref until the next change or prompt creates ${titles.length === 1 ? "it" : "them"}.`;
 };
 var mirrorOutageLine = (why, list, hub = false) => `Kata did not take the latest change to the todo list${hubClause(hub)} (${why}). The change stays in ${list}; the next change tries again.`;
 var mirrorRefusedLine = (why, stays) => `Kata refused the latest change to the todo list (${why}). ${stays}`;
@@ -8161,6 +8161,7 @@ function createNativeMirror(e) {
   const pendingRenames = new Map;
   const seenIds = new Set;
   let interrupted;
+  let finished;
   const nativeItems = (phases) => phases.flatMap((p) => p.tasks.map((t) => ({ phase: p.name || "Tasks", content: t.content, status: t.status })));
   const statusMap = (items) => {
     const map = new Map;
@@ -8769,12 +8770,24 @@ function createNativeMirror(e) {
     if (!interrupted || !state.plan.parent)
       return;
     if (interrupted.parent && !sameRef(interrupted.parent, state.plan.parent))
-      interrupted = { ...interrupted, landed: {}, tried: {}, done: undefined, told: undefined };
+      interrupted = { ...interrupted, landed: {}, tried: {}, told: undefined };
     interrupted.parent = state.plan.parent;
   }
   function finishRecord(phases, failed) {
-    if (interrupted && !failed.size && listDigest(phases) === listDigest(interrupted.list))
-      interrupted.done = true;
+    if (!interrupted)
+      return;
+    const listed = new Map(nativeItems(phases).map((item) => [item.content, item.status]).reverse());
+    for (const record of [interrupted.landed, interrupted.tried])
+      for (const content of Object.keys(record)) {
+        if (failed.has(content))
+          continue;
+        const status = listed.get(content);
+        if (status === undefined)
+          delete record[content];
+        else if (record === interrupted.landed)
+          record[content] = status;
+      }
+    finished = !failed.size && listDigest(phases) === listDigest(interrupted.list) ? interrupted : undefined;
   }
   function markSeen(entries) {
     for (const entry of entries)
@@ -9033,9 +9046,9 @@ function createNativeMirror(e) {
     },
     saved: () => interrupted ? structuredClone(interrupted) : undefined,
     settle() {
-      if (!interrupted?.done)
+      if (!interrupted || finished !== interrupted)
         return false;
-      interrupted = undefined;
+      interrupted = finished = undefined;
       return true;
     },
     async recover(ctx, wait) {
@@ -9052,11 +9065,12 @@ function createNativeMirror(e) {
         interrupted = undefined;
         return none;
       }
-      await bounded(mirror(ctx, interrupted.list), wait);
-      const record = interrupted;
-      if (!record || record.done || out())
+      if (await bounded(mirror(ctx, interrupted.list), wait) === undefined)
         return none;
-      const titles = [...new Set(nativeItems(record.list).map((item) => item.content).filter((content) => content.trim() && !state.plan.tasks.some((task) => task.content === content)))];
+      const record = interrupted;
+      if (!record || finished === record || out())
+        return none;
+      const titles = [...new Set(nativeItems(record.list).filter((item) => nativeOpen(item.status)).map((item) => item.content).filter((content) => content.trim() && !state.plan.tasks.some((task) => task.content === content)))];
       if (!titles.length)
         return none;
       const key = JSON.stringify(titles);
@@ -12567,7 +12581,7 @@ ${task.content}` : task.ref || task.content;
       label: state.plan.label,
       ...state.plan.local ? { local: true } : {},
       ...state.plan.error ? { error: render(state.plan, wording, delegation) } : {},
-      phases: phasesOf(state.plan.error ? [] : state.plan.tasks).map((p) => ({
+      phases: phasesOf(state.plan.error ? [] : state.plan.tasks, state.native.order).map((p) => ({
         name: p.name,
         tasks: p.tasks.map((t) => {
           const held = t.ticket ? liveHolderOf(t) : undefined;
@@ -13025,7 +13039,8 @@ ${planText}` : planText;
     if (waiting)
       return;
     const waited = options.workflow?.waited() ?? new Set;
-    const open = state.plan.tasks.filter((t) => (t.status === "pending" || t.status === "in_progress") && !t.waiting && leads(t) && !waited.has(t.ref) && !closing(t.ref));
+    const ordered = state.native.order.length ? phasesOf(state.plan.tasks, state.native.order).flatMap((p) => p.tasks) : state.plan.tasks;
+    const open = ordered.filter((t) => (t.status === "pending" || t.status === "in_progress") && !t.waiting && leads(t) && !waited.has(t.ref) && !closing(t.ref));
     if (open.length === 0 || ledger.reminders >= LIMITS.maxReminders || !ledger.progressed)
       return;
     const last = [...messages].reverse().find((m) => m?.role === "assistant");

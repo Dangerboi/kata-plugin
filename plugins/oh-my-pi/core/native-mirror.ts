@@ -126,7 +126,7 @@ export const nativeMemory = (saved: SavedNative | undefined, leaf?: string): Nat
 // The accepted list of an update the host's hook may not have finished mirroring, kept beside the saved snapshot (a hook cut off at its deadline puts the snapshot's entries back as they were):
 // `landed`: what each step the passes have done left in Kata, by content; `tried`: the issues a pass was creating (one may exist that no pass recorded); `done`: the last pass over `list` took every
 // step (the host clears the record once that pass is saved); `told`: the missing steps the lead was last told of.
-export type InterruptedUpdate = { parent?: string; list: NativePhase[]; landed: Record<string, NativeStatus>; tried: Record<string, NativeStatus>; done?: true; told?: string };
+export type InterruptedUpdate = { parent?: string; list: NativePhase[]; landed: Record<string, NativeStatus>; tried: Record<string, NativeStatus>; told?: string };
 
 // The ops Kata's rules check on a list change; any other op the host names (an append) is not refused.
 const CHECKED_OPS: ReadonlySet<string> = new Set(["init", "rm", "start", "done", "drop"]);
@@ -211,6 +211,8 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 	const seenIds = new Set<unknown>();
 	// Set by a host that saves it (see `InterruptedUpdate`); none for any other host.
 	let interrupted: InterruptedUpdate | undefined;
+	// The record's last pass in THIS process took every step. Never saved: a save may be one a deadline made with the entries put back, so a record read from the file is always replayed.
+	let finished: InterruptedUpdate | undefined;
 
 	const nativeItems = (phases: NativePhase[]): NativeItem[] => phases.flatMap(p => p.tasks.map(t => ({ phase: p.name || "Tasks", content: t.content, status: t.status })));
 	// Content → status of a list: the first copy of a text wins, as in omp's findTaskByContent and diffNativeList; blank contents are skipped.
@@ -768,12 +770,20 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 	// The record belongs to one plan parent: another parent's landed steps say nothing of this one's issues.
 	function bindRecord() {
 		if (!interrupted || !state.plan.parent) return;
-		if (interrupted.parent && !sameRef(interrupted.parent, state.plan.parent)) interrupted = { ...interrupted, landed: {}, tried: {}, done: undefined, told: undefined };
+		if (interrupted.parent && !sameRef(interrupted.parent, state.plan.parent)) interrupted = { ...interrupted, landed: {}, tried: {}, told: undefined };
 		interrupted.parent = state.plan.parent;
 	}
 	// A pass over the recorded list that left no step to retry has done the whole update.
 	function finishRecord(phases: NativePhase[], failed: ReadonlySet<string>) {
-		if (interrupted && !failed.size && listDigest(phases) === listDigest(interrupted.list)) interrupted.done = true;
+		if (!interrupted) return;
+		// Each step a pass handled stands as that pass left it, and a step that left the list has nothing to guard.
+		const listed = new Map(nativeItems(phases).map(item => [item.content, item.status] as const).reverse());
+		for (const record of [interrupted.landed, interrupted.tried]) for (const content of Object.keys(record)) {
+			if (failed.has(content)) continue;
+			const status = listed.get(content);
+			if (status === undefined) delete record[content]; else if (record === interrupted.landed) record[content] = status;
+		}
+		finished = !failed.size && listDigest(phases) === listDigest(interrupted.list) ? interrupted : undefined;
 	}
 
 	function markSeen(entries: readonly any[]) {
@@ -1032,8 +1042,8 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		load(saved: InterruptedUpdate | undefined) { interrupted = saved ? structuredClone(saved) : undefined; },
 		saved: (): InterruptedUpdate | undefined => interrupted ? structuredClone(interrupted) : undefined,
 		settle(): boolean {
-			if (!interrupted?.done) return false;
-			interrupted = undefined;
+			if (!interrupted || finished !== interrupted) return false;
+			interrupted = finished = undefined;
 			return true;
 		},
 		async recover(ctx: HostContext, wait: number): Promise<{ line?: string; mark(): void }> {
@@ -1043,10 +1053,11 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 			const parent = state.plan.parent;
 			if (interrupted.parent && !parent) return none;
 			if (interrupted.parent && parent && !sameRef(interrupted.parent, parent)) { interrupted = undefined; return none; }
-			await bounded(mirror(ctx, interrupted.list), wait);
+			// A replay still running when the wait ends has not made every step: nothing is said of the steps it is making.
+			if (await bounded(mirror(ctx, interrupted.list), wait) === undefined) return none;
 			const record = interrupted;
-			if (!record || record.done || out()) return none;
-			const titles = [...new Set(nativeItems(record.list).map(item => item.content).filter(content => content.trim() && !state.plan.tasks.some(task => task.content === content)))];
+			if (!record || finished === record || out()) return none;
+			const titles = [...new Set(nativeItems(record.list).filter(item => nativeOpen(item.status)).map(item => item.content).filter(content => content.trim() && !state.plan.tasks.some(task => task.content === content)))];
 			if (!titles.length) return none;
 			const key = JSON.stringify(titles);
 			return record.told === key ? none : { line: planGapLine(titles, listName), mark: () => { if (interrupted === record) record.told = key; } };
