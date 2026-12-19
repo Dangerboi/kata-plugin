@@ -921,6 +921,7 @@ ${left.map((t) => `- ${MARK[t.status]} ${t.content}`).join(`
 `)}
 To close them there as replaced, call init again with replace: true.`;
 var refConflictLine = (ref, target) => `Kata init ref ${ref} conflicts with the explicit binding ${target}; neither plan was replaced.`;
+var closedParentLine = (parent, wording) => `${parent} is the plan's parent and it is closed, so no task was created. If the work belongs there, reopen it (\`kata reopen ${parent}\`) and repeat the call. For new work, start a new session and bind its issue first${wording.bind ? ` (${wording.bind("<ref>")})` : ""}, before the first plan write.`;
 var noPlanYetLine = (wording) => `No todo plan yet. ${wording.planFirst}`;
 var ambiguousLocalLine = (content) => `Ambiguous local task "${content}"; no task was appended.`;
 var IDENTITY_CHANGED = "Kata agent identity changed; use this worker's own extension context.";
@@ -12018,6 +12019,11 @@ ${task.content}` : task.ref || task.content;
     return false;
   }
   async function reopenForChild(job) {
+    if (state.plan.parent && !state.plan.auto && !state.plan.local) {
+      const { issue } = await kata.show(job, state.plan.parent, state.plan.workspace);
+      if (issue.status === "closed")
+        throw new Error(closedParentLine(state.plan.parent, wording));
+    }
     const decision = await reopenParent(job);
     if (decision && state.plan.parent)
       await markAutomaticParent(job, state.plan.parent, state.plan.workspace, decision);
