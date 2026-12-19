@@ -46,6 +46,14 @@
 
 #### Delegates
 
+- A lead's `collaborationspawn_agent` with a `task_name` is refused with `Kata could not reserve the item` and its reason (the session lock stayed held, or the hook ran out of time or failed) when the hook cannot reserve the item, so no child starts unreserved; the lead retries. Thanks to @salmonumbrella ([#470](https://github.com/Dangerboi/kata-plugin/issues/470)).
+- A child whose `SubagentStart` found the session lock held is bound at its next event, from its own rollout, instead of losing its assignment and report.
+  - The rollout's first line must name the child, this session and a path of exactly `/root/<task_name>`. The item comes from the spawn's reservation when one survives, else from the `task_name`.
+  - A child that cannot be proved this way runs untracked, its report goes on the plan parent, and the lead is told in its next hook's system message.
+- A `SubagentStop` that cannot get the lock keeps its report in a file beside the session's state; the next hook of the session that gets the lock posts it and removes the file.
+
+#### Repository content
+
 - A subagent's finding, failure or untracked-run line, the line for a plan item its `Kata task:` line made, and the line for a ticket a subagent marked done and left open, that an accepted `update_plan` result took stay owed until the answer that carries them is set. A hook that ran out of time before then no longer marks them told, so the next prompt delivers them once. Thanks to @salmonumbrella ([#464](https://github.com/Dangerboi/kata-plugin/issues/464)).
 #### Repository content
 - A guarded tool (`Bash`, `apply_patch`, `update_plan`, a subagent's Kata MCP write) that a hook refuses because it could not finish now says why. A hook that waited out the session's lock says another Kata hook held that lock and for how many milliseconds; one that ran out of time or failed after getting the lock names the step it was in and how long it had run, so the two are told apart without a debug log. The answer never carries a command, path or error text; the error's own text stays on stderr. The lock wait is unchanged. Thanks to @salmonumbrella ([#452](https://github.com/Dangerboi/kata-plugin/issues/452)).

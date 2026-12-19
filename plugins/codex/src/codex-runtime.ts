@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
+import { readdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import type { KataCore } from "../core/core-api";
 import { LIMITS } from "../core/limits";
-import { dataRoot as dataRootOf, fileCore, fileStore, type FileState, type FileStore, type Lock } from "../core/file-session";
+import { dataRoot as dataRootOf, fileCore, fileStore, safeId, type FileState, type FileStore, type Lock } from "../core/file-session";
 import type { HostContext, SavedEntry } from "../core/host-types";
 import type { NativePhase } from "../core/native-mirror";
 import type { Ledger } from "../core/session-ledger";
@@ -99,6 +101,31 @@ export async function lastHook(root = dataRoot()): Promise<{ event: string; at: 
   } catch { return undefined; }
 }
 
+// A SubagentStop that could not get the lock writes its report here, lock-free, so the next hook of the session that holds the lock can post it: `<session>.missed/<agent>-<digest>.json`.
+// The same report twice is one file.
+export type MissedStop = { agent: string; rollout?: string; text: string };
+const missedDir = (session: string) => path.join(sessionStore().dir, `${safeId(session)}.missed`);
+export async function spillStop(session: string, stop: MissedStop): Promise<void> {
+  const digest = createHash("sha1").update(stop.text).digest("hex").slice(0, 12);
+  await sessionStore().write(path.join(`${safeId(session)}.missed`, `${safeId(stop.agent)}-${digest}.json`), JSON.stringify(stop));
+}
+async function missedStops(session: string): Promise<{ stop: MissedStop; file: string }[]> {
+  const dir = missedDir(session), out: { stop: MissedStop; file: string }[] = [];
+  for (const name of (await readdir(dir).catch(() => [] as string[])).sort()) {
+    const file = path.join(dir, name);
+    try {
+      const stop = JSON.parse(await readFile(file, "utf8"));
+      if (typeof stop?.agent === "string" && stop.agent && typeof stop.text === "string") out.push({ stop: { agent: stop.agent, text: stop.text, ...typeof stop.rollout === "string" ? { rollout: stop.rollout } : {} }, file });
+      else await rm(file, { force: true });
+    } catch { await rm(file, { force: true }).catch(() => undefined); }
+  }
+  return out;
+}
+
+// What the hook does for a child it holds no record of, because its SubagentStart never ran (the lock wait ran out): hook.ts sets it. `rollout` is the child's own rollout file.
+export type RecoverChild = (root: KataCore, lead: () => HostContext, agentId: string, rollout: string | undefined) => Promise<void>;
+export const recovery: { child?: RecoverChild } = {};
+
 const fresh = (): CodexState => ({ entries: [], plans: [], delegates: [] });
 
 export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: HostContext, state: CodexState, save: (entries?: SavedEntry[]) => Promise<void>, root: KataCore) => Promise<T>, before?: (state: CodexState, ledger: Ledger, root: KataCore) => void): Promise<T> {
@@ -141,15 +168,26 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
     const fast = name === "PostToolUse" && (tool === "Bash" || tool === "apply_patch" || !!mcpVerb(tool)) && !bindsOrCloses(event);
     const persist = (entries?: SavedEntry[]) => lock.save(() => captured(entries));
     atDeadline.save = persist;
-    // A child's start is decided against the lead's plan, so its SubagentStart enters the lead's session first.
+    // A child's start is decided against the lead's plan, so its SubagentStart enters the lead's session first. So does the recovery of a child whose start was missed (a child event with no record), and the posting of stops that could not get the lock.
     const leadCtx = () => file.contextOf({ cwd, id });
-    inStage("session start");
-    if (agent && name === "SubagentStart") await root.session.start(leadCtx(), { wait: LIMITS.fileStartWaitCodexMs }).catch(file.debug);
+    const quiet = name === "SessionEnd";
+    const unknown = !!agent && name !== "SubagentStart" && !quiet && !root.delegates.agent(agent);
+    const spilled = fast || quiet ? [] : await missedStops(id);
+    if (agent && (name === "SubagentStart" || unknown || spilled.length)) await root.session.start(leadCtx(), { wait: LIMITS.fileStartWaitCodexMs }).catch(file.debug);
+    if (unknown) { inStage("bind"); await recovery.child?.(root, leadCtx, agent!, String(name === "SubagentStop" ? event.agent_transcript_path ?? "" : event.transcript_path ?? "") || undefined); }
     // The stop of an untracked child whose report needs the lead's plan parent records its exit first, as a stop that finds no parent does (the report waits), and then starts the lead's bind: the bind's drain posts the report once the plan is read. A bind that fails or runs out of the wait leaves the report waiting for the lead's next event.
-    const bindsAfter = !!agent && name === "SubagentStop" && root.delegates.reportsOnParent(agent, String(event.last_assistant_message ?? ""));
+    let bindsAfter = !!agent && name === "SubagentStop" && root.delegates.reportsOnParent(agent, String(event.last_assistant_message ?? ""));
+    inStage("session start");
     await core.session.start(ctx, { wait: name === "SessionEnd" || fast ? 0 : LIMITS.fileStartWaitCodexMs }).catch(file.debug);
     inStage("inbox");
     if (!fast && name !== "SessionEnd") await root.session.inboxReady();
+    // The reports of stops that could not get the lock are posted now, and their files go once this hook has saved them.
+    inStage("bind");
+    for (const { stop } of spilled) {
+      if (!root.delegates.agent(stop.agent)) await recovery.child?.(root, leadCtx, stop.agent, stop.rollout);
+      bindsAfter ||= root.delegates.reportsOnParent(stop.agent, stop.text);
+      await root.delegates.exit(stop.agent, { outcome: "ended", report: stop.text });
+    }
     inStage("hook");
     const result = await fn(core, ctx, state, persist, root);
     if (bindsAfter) {
@@ -167,6 +205,7 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
     await persist();
     // An update whose last pass took every step is saved now with the entries it landed in: the record of it has nothing left to guard.
     if (!agent && root.todo.recovery.settle()) await persist();
+    for (const { file: spill } of spilled) await rm(spill, { force: true }).catch(() => undefined);
     await file.log.settled();
     file.log.freeze();
     return result;

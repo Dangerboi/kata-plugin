@@ -19,7 +19,7 @@ import type { InterruptedUpdate } from "./native-mirror";
 // Installed plugin hooks receive PLUGIN_DATA; otherwise the user's state folder holds `folder`.
 export const dataRoot = (folder: string, env: Record<string, string | undefined> = process.env): string =>
 	env.PLUGIN_DATA || path.join(env.XDG_STATE_HOME || path.join(env.HOME || ".", ".local", "state"), folder);
-const safeId = (id: string): string => id.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 160) || "unknown";
+export const safeId = (id: string): string => id.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 160) || "unknown";
 
 // How long a session's file is kept after its last event; the hosts that run a process per event prune what is older.
 export const SESSION_KEEP_DAYS = 30;
