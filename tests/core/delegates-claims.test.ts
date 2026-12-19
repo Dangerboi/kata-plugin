@@ -6,7 +6,7 @@ import { delegateKeys, sessionParentKeys } from "../../core/model";
 const DELEGATE = delegateKeys("omp"), SESSION = sessionParentKeys("omp");
 
 // Delegate claims: expired and swept claims, unassigns by a person, owner changes during a rollback, and the lead's TTL.
-const { kata, show, sweptClaim, labels, fault, lead, LEAD, childRef, resume, withSnapshot, reportsOf } = delegatesFixture();
+const { kata, show, sweptClaim, labels, fault, lead, LEAD, childRef, resume, withSnapshot, reportsOf, deleteIssue, savedDelegates, sessionParents } = delegatesFixture();
 
 const DELEGATE_KEYS = [DELEGATE.subagent, SESSION.session, DELEGATE.status, DELEGATE.parentAgent];
 const expectNoDelegateKeys = (metadata: Record<string, unknown>) => { for (const key of DELEGATE_KEYS) expect(metadata[key]).toBeUndefined(); };
@@ -617,4 +617,30 @@ test("a held report of an earlier turn that stopped normally is posted when the 
   await b.view();
   const posted = (await reportsOf(ref)).map(c => c.body).join("\n");
   expect(posted).toContain("The earlier turn's complete answer.");
+});
+
+test("a late report of an earlier turn for a record whose issue is gone is dropped, not thrown", async () => {
+  const a = lead(); const parent = await a.plan(["Build the mu widget", "Lead step"]);
+  const ref = await childRef(parent, "Build the mu widget");
+  await a.delegates.apply(a.started("mu", "Build the mu widget"));
+  await a.delegates.apply({ type: "ranTool", id: "mu" });
+  await a.delegates.apply({ type: "reported", id: "mu", text: "The run's own answer." });
+  await a.delegates.apply({ type: "exited", id: "mu", outcome: "completed" });
+  await deleteIssue(ref);
+  await a.delegates.lateReport("mu", "An earlier turn's answer.");
+});
+
+test("a late report of an earlier turn for a record with nowhere to post yet is held, and posts with the settle that has a parent", async () => {
+  const a = lead(); await a.view();
+  fault.failing = args => args[0] === "create";
+  await a.scout("nu-scout", "The run's own finding.");
+  await a.delegates.lateReport("nu-scout", "An earlier turn's finding.");
+  expect(savedDelegates(a.entries)).toMatchObject([{ id: "nu-scout", held: "An earlier turn's finding." }]);
+  fault.failing = undefined;
+  const b = await resume(a);
+  await b.view();
+  const [parent] = await sessionParents("omp", a.id, true);
+  const posted = (await reportsOf(parent.qualified_id)).map(c => c.body).join("\n");
+  expect(posted).toContain("An earlier turn's finding.");
+  expect(posted).toContain("The run's own finding.");
 });

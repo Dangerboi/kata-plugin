@@ -149,7 +149,8 @@ const fresh = (): CodexState => ({ entries: [], plans: [], delegates: [] });
 // The one place a child's stop is applied, for the stop's own hook and for a spilled one: `turn` is the stop's `turn_id`, `rollout` the child's own rollout.
 // A stop whose turn was taken in already changes nothing. One for a record that finished starts that record over as its next turn's start would (that start was missed); one for a run that is going on
 // under a different turn is the earlier turn's report, kept to be posted ahead of that run's own, and the run is not ended by it; any other ends the run.
-const TURNS_KEPT = 8;
+// Far more turns than an agent has in flight at once: a turn evicted from the list could be taken for a new one.
+const TURNS_KEPT = 32;
 // Notes a turn of an agent as started or stopped. A turn seen before moves nothing; `start` only ever moves to a turn not seen before.
 export function noteTurn(state: CodexState, who: string, kind: "start" | "stop", at: string | undefined): void {
   if (!at) return;

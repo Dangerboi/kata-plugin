@@ -1516,6 +1516,14 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	const startedOf = (r: DelegateRecord, text: string): Started => ({ type: "started", id: r.id, sessionId: r.sessionId, leadSessionId: r.leadSessionId, leadTeammate: r.leadTeammate, leadInbox: r.leadInbox, teammate: r.teammate, text,
 		name: r.name, parent: r.parent, workspace: r.workspace, parentLabel: r.parentLabel, refused: r.refused });
 
+	// Keeps a report of an earlier run with the record, to be posted ahead of the next report.
+	function hold(id: string, text: string, within: Job = NO_JOB) {
+		const r = env.store.get(id), report = cut(text.trim());
+		if (!r || !report || r.held?.includes(report)) return;
+		r.held = [r.held, report].filter(Boolean).join("\n\n");
+		save(within, r);
+	}
+
 	return {
 		apply,
 		start: (host, within = NO_JOB) => apply({ type: "started", leadTeammate: env.teammate(), leadInbox: env.inbox.address(), teammate: teammateFor(host.id, host.leadSessionId, host.name), archiveId: archiveId(env.namespace, host.sessionId), ...host }, within),
@@ -1559,20 +1567,20 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		},
 		async lateReport(id, text, within = NO_JOB) {
 			const r = env.store.get(id), report = cut(text.trim());
-			const at = r && (r.reportedOn ?? (r.ref && r.binding ? { ref: r.ref, workspace: r.binding.workspace } : undefined));
-			if (!r || !report || !at) return;
+			if (!r || !report) return;
+			const at = r.reportedOn ?? (r.ref && r.binding ? { ref: r.ref, workspace: r.binding.workspace } : undefined);
+			// A record with nowhere its reports go yet (an untracked run whose report waits for the plan parent, a never-assigned one) keeps the report to be posted with the next settle.
+			if (!at) { hold(id, text, within); return; }
 			await env.serial(async job => {
 				const own = r.report;
 				r.report = report;
-				try { await commentReport(job, r, at.ref, at.workspace, "an earlier turn"); } finally { r.report = own; }
+				// An issue that is gone takes no comment, as for any report.
+				try { await commentReport(job, r, at.ref, at.workspace, "an earlier turn"); }
+				catch (error) { if (!isKataCode(error, "issue_not_found")) throw error; env.debug(error); }
+				finally { r.report = own; }
 			}, within);
 		},
-		holdReport(id, text, within = NO_JOB) {
-			const r = env.store.get(id), report = cut(text.trim());
-			if (!r || !report || r.held?.includes(report)) return;
-			r.held = [r.held, report].filter(Boolean).join("\n\n");
-			save(within, r);
-		},
+		holdReport: hold,
 		resume(id, text, within = NO_JOB) {
 			const r = env.store.get(id);
 			return r ? open(within, startedOf(r, text)) : Promise.resolve();
