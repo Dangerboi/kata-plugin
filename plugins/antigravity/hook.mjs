@@ -13384,12 +13384,13 @@ ${planText}` : planText;
           return "skipped";
         const inherited = !!platform.env.get("KATA_SESSION_ID")?.trim();
         const args = ["agent-hook", "attention-native", call.harness, mode, "--session", call.session, ...call.hostPid && call.hostPid > 0 ? ["--host-pid", String(call.hostPid)] : [], "--ref", ref];
+        const generation = call.generation ?? (call.launcher && !inherited ? call.launcher : undefined);
         try {
-          await kata.run(NO_JOB, args, ctx.cwd, { timeout: kataWait(mode === "start" ? LIMITS.attentionStartHookMs : LIMITS.attentionEndHookMs, setting("KATA_HTTP_TIMEOUT")), ...call.launcher && !inherited ? { env: { KATA_SESSION_ID: call.launcher } } : {} });
+          await kata.run(NO_JOB, args, call.cwd ?? ctx.cwd, { timeout: kataWait(mode === "start" ? LIMITS.attentionStartHookMs : LIMITS.attentionEndHookMs, setting("KATA_HTTP_TIMEOUT")), ...generation ? { env: { KATA_SESSION_ID: generation } } : {} });
           return "done";
         } catch (error) {
           logFailure("Kata attention skipped")(error);
-          return "failed";
+          return outageOf(error) ? "failed" : "refused";
         }
       },
       async start(ctx, begin = {}) {

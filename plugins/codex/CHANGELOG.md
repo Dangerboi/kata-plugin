@@ -62,15 +62,21 @@
 - A delegate that runs again while its untracked report still waits for the plan parent keeps that report, which is posted with the new run's, instead of losing it.
 - A held report of an earlier turn that stopped normally is posted even when the run that follows it is restored as a never-ended abort; only that run's own mid-run text stays unposted.
 
+#### Inbox and attention
+
+- With `KATA_CODEX_CONTRACT` on, an attention end that failed (Kata unreachable, or the hook cut off) is no longer forgotten, and the end uses the ref, folder and generation the start had, not the environment of the SessionEnd. Thanks to @salmonumbrella ([#469](https://github.com/Dangerboi/kata-plugin/issues/469)).
+  - The plugin saves the ref, folder, session and generation in `PLUGIN_DATA/attention/<session_id>.json` before the start, and marks the end as owed at SessionEnd before it takes the session's lock. An end Kata took, or refused (told once, with the command that ends it by hand), is forgotten; one it could not be asked stays owed.
+  - An owed end is tried again by a replayed SessionEnd and by any later lead's SessionStart (at most two ends per start, only while the hook has time), three attempts in all or seven days. A start with the same ref, generation and session takes over a pending end.
+
 #### Repository content
 
 - A guarded tool (`Bash`, `apply_patch`, `update_plan`, a subagent's Kata MCP write) that a hook refuses because it could not finish now says why. A hook that waited out the session's lock says another Kata hook held that lock and for how many milliseconds since the wait began; one that ran out of time or failed names the step it was in and how long it had run, so the two are told apart without a debug log. The answer never carries a command, path or error text; the error's own text stays on stderr. The lock wait is unchanged. Thanks to @salmonumbrella ([#452](https://github.com/Dangerboi/kata-plugin/issues/452)).
-
 
 #### Status
 
 - A Kata attention hook with only SessionStart or only SessionEnd installed no longer reads as a working hook. Start and end are read per scope and joined across user and project scope, so a start at one scope and an end at the other is complete; a half install reads `kata hook (user), end missing — run kata agent-hook install codex, then trust it in /hooks` (`start missing`, `--scope project` when the present half is at project scope) on the `attention hook` row, and the plugin supplies neither half. A SessionEnd entry Kata no longer counts reads as outdated. Thanks to @salmonumbrella ([#468](https://github.com/Dangerboi/kata-plugin/issues/468)).
   - With `KATA_CODEX_CONTRACT` on, the lead's SessionStart says so in its `systemMessage`; with it off the status row is the only report.
+- The status script lists each attention end still owed as a `pending end` row with the command that ends it by hand. Thanks to @salmonumbrella ([#469](https://github.com/Dangerboi/kata-plugin/issues/469)).
 - The SessionStart warning (Kata cannot be started, is below the minimum, is unreachable, or has no contract hook) names a status command that works in Codex, `sh '<plugin folder>/src/run.sh' status --data '<data folder>'` for the plugin that is running and the data folder its hooks use, instead of `/kata status`, which Codex does not have. The status example in the reference no longer names a fixed version folder. Thanks to @salmonumbrella ([#466](https://github.com/Dangerboi/kata-plugin/issues/466)).
 - The status script keeps showing the folder's newest readable session, its undelivered warnings and its local plan, when another session file is corrupt. An `unreadable` row names each session file it could not read, without quoting it; a file that disappears during the scan is skipped without a word. Thanks to @salmonumbrella ([#465](https://github.com/Dangerboi/kata-plugin/issues/465)).
 

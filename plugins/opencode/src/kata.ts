@@ -93,7 +93,7 @@ export default {
 			if (settings.on("contract") && event.messages.at(-1)?.role === "user" && !attending.has(lead.id) && supplierOf(adapterHook(sessionCtx.cwd, "attention"), "attention") === "plugin") {
 				// Awaited, as Kata's adapter awaits it in its prompt hook; marked first, so a request of the same session that runs meanwhile does not start it twice.
 				attending.add(lead.id);
-				if (await lead.core.session.nativeAttention(sessionCtx, "start", { harness: NAMESPACE, session: lead.id, hostPid: process.pid, ref: keptRef(lead.core.session.attendedRef(sessionCtx), process.env.KATA_REF) }) === "failed") attending.delete(lead.id);
+				if (await lead.core.session.nativeAttention(sessionCtx, "start", { harness: NAMESPACE, session: lead.id, hostPid: process.pid, ref: keptRef(lead.core.session.attendedRef(sessionCtx), process.env.KATA_REF) }).then(result => result === "failed" || result === "refused")) attending.delete(lead.id);
 			}
 			const { sections } = await lead.core.session.beforePrompt(sessionCtx, { contract: supplies, inbox: supplies, plan: !held });
 			if (supplies && sections.contract) event.system.push({ type: "text", text: tagged("contract", sections.contract) });

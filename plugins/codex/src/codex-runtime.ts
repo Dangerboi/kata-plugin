@@ -20,9 +20,6 @@ export type CodexState = FileState & {
   notices?: { updatePlan?: boolean };
   // With KATA_CODEX_CONTRACT on: who supplies the contract and the session attention of `KATA_REF`, as the lead's last SessionStart decided from Kata's hook status.
   supply?: { contract: Supplier; attention: Supplier };
-  // The plugin started `KATA_REF`'s attention (recorded before the start, which may write and still time out): the lead's SessionEnd ends it, whatever a later SessionStart decided.
-  // The ref the plugin started attention on, so the end names the same one whatever the end's bind has restored by then.
-  attended?: string;
   // Each subagent's turns the hook took: `start` is the latest turn started, `starts` and `stops` the last few turn_ids of its SubagentStart and SubagentStop, so a replay of a turn changes nothing and an older turn is never taken for a new one.
   turns?: Record<string, { start?: string; starts?: string[]; stops?: string[] }>;
   // The spilled stops this session already took in (file names), kept until their files are gone: a hook cut off between the save and the file's removal must not post one twice.
