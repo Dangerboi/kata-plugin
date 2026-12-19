@@ -10181,7 +10181,14 @@ var DENIED_CLAIM = /already_claimed|not_found/;
 var CLAIM_ERROR = /^\s*ERR claim\b/m;
 var claimLanded = (text, ref) => text.split(`
 `).some((row) => {
-  const named = /^OK claim (?:issue=)?(\S+)/.exec(row.trim())?.[1] ?? /^(\S+) assigned to \S/.exec(row.trim())?.[1];
+  const line = row.trim();
+  let named = /^OK claim (?:issue=)?(\S+)/.exec(line)?.[1] ?? /^(\S+) (?:already )?assigned to \S/.exec(line)?.[1];
+  if (!named && line.startsWith("{")) {
+    try {
+      const issue = JSON.parse(line)?.issue;
+      named = typeof issue?.qualified_id === "string" ? issue.qualified_id : typeof issue?.short_id === "string" ? issue.short_id : undefined;
+    } catch {}
+  }
   return !!named && sameRef(named, ref);
 });
 function delegateHost(host, id) {
@@ -12805,7 +12812,7 @@ ${planText}` : planText;
       const ref = qualify(found.target, found.project);
       const names = QUALIFIED_REF_ONLY.test(ref) || SHORT_ID_ONLY.test(ref);
       const text = textOf(event.content);
-      if (claiming && (CLAIM_ERROR.test(text) || event.details && ("exitCode" in event.details) && event.details.exitCode !== 0 && !claimLanded(text, ref)))
+      if (claiming && !claimLanded(text, ref) && (CLAIM_ERROR.test(text) || event.details && ("exitCode" in event.details) && event.details.exitCode !== 0))
         continue;
       const note = claiming && names && !namesPlanParent(state.plan.parent, state.aliases, ref) && (found.proven || !DENIED_CLAIM.test(text)) ? { ref, workspace, proven: found.proven, hadPlan: hasPlanned() } : undefined;
       if (note)

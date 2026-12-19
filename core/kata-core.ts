@@ -172,9 +172,14 @@ function delegatesTitle(first: string, second: string, count: number): string {
 const DENIED_CLAIM = /already_claimed|not_found/;
 // Any `ERR claim <kind>` line is Kata refusing the claim, whatever the exit code a host could not report.
 const CLAIM_ERROR = /^\s*ERR claim\b/m;
-// The lines of Kata's own answer to a claim that took: the agent form (`OK claim <id> ...`) and the plain one (`<id> assigned to <actor>`), each naming the issue.
+// Kata's own answer to a claim that took, by issue: the agent form (`OK claim <id> ...`), the plain form (`<id> assigned to <actor>`, or `<id> already assigned to <actor> (no-op)` for an actor that already holds it) and `--json` (the issue's ids).
+// `ERR claim` lines name no issue, so each ref is judged by its own success line.
 const claimLanded = (text: string, ref: string): boolean => text.split("\n").some(row => {
-	const named = /^OK claim (?:issue=)?(\S+)/.exec(row.trim())?.[1] ?? /^(\S+) assigned to \S/.exec(row.trim())?.[1];
+	const line = row.trim();
+	let named = /^OK claim (?:issue=)?(\S+)/.exec(line)?.[1] ?? /^(\S+) (?:already )?assigned to \S/.exec(line)?.[1];
+	if (!named && line.startsWith("{")) {
+		try { const issue = JSON.parse(line)?.issue; named = typeof issue?.qualified_id === "string" ? issue.qualified_id : typeof issue?.short_id === "string" ? issue.short_id : undefined; } catch { /* not JSON */ }
+	}
 	return !!named && sameRef(named, ref);
 });
 
@@ -2386,9 +2391,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			const ref = qualify(found.target, found.project);
 			const names = QUALIFIED_REF_ONLY.test(ref) || SHORT_ID_ONLY.test(ref);
 			// A piped claim's visible output may show Kata refused it: no note then, since the issue is another session's or missing.
-			// A host that reports `details.exitCode` proves a claim only by 0 (Codex reports none: null); its text must then hold Kata's success line for the ref. A refusal in the text stops every host.
+			// A host that reports `details.exitCode` proves a claim only by 0 (Codex reports none: null); its text must then hold Kata's success line for the ref. A refusal in the text stops every host unless the ref has its own success line (one command may claim several).
 			const text = textOf(event.content);
-			if (claiming && (CLAIM_ERROR.test(text) || (event.details && "exitCode" in event.details && event.details.exitCode !== 0 && !claimLanded(text, ref)))) continue;
+			if (claiming && !claimLanded(text, ref) && (CLAIM_ERROR.test(text) || (event.details && "exitCode" in event.details && event.details.exitCode !== 0))) continue;
 			const note: ClaimNote | undefined = claiming && names && !namesPlanParent(state.plan.parent, state.aliases, ref) && (found.proven || !DENIED_CLAIM.test(text)) ? { ref, workspace, proven: found.proven, hadPlan: hasPlanned() } : undefined;
 			if (note) mem.claimNotes.set(ref, note);
 			// A word the shell expands (`$ref`, a glob) names nothing yet; only the shape of a ref counts. A bare id is recorded at once (with the
