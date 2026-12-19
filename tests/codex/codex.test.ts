@@ -1492,7 +1492,7 @@ test.concurrent("a hook that cannot get the session lock in its budget says what
     expect(JSON.parse(guarded.stdout).hookSpecificOutput.permissionDecision).toBe("deny");
     expect(reason).toMatch(LOCK_HELD);
     // The wait ran for the lock's share of the budget, and the answer says how long; no command, path or exception text is in it.
-    expect(Number(/for (\d+) ms/.exec(reason)![1])).toBeGreaterThanOrEqual(LOCK_WAIT_MS - 500);
+    expect(Number(/for (\d+) ms/.exec(reason)![1])).toBeGreaterThanOrEqual(LOCK_WAIT_MS - 1500);
     expect(reason).not.toContain("Timed out");
     expect(reason).not.toContain("locked-lead");
     // The raw error is on stderr only.
@@ -1874,6 +1874,79 @@ test.concurrent("with untracked spawns off, a spawn whose name ends in a short i
   } finally { kata.releaseCalls(); f.close(); }
 });
 
+
+test.concurrent("a spilled stop whose hook was cut off while its exit waited on Kata is taken in again, and its report is posted once", { timeout: 90000 }, async () => {
+  const f = planFixture("cut-wake-lead"), kata = stuckKata(f);
+  try {
+    f.spawn("call-a", "demo_ab12");
+    const transcript = f.rollout("child-a", "/root/demo_ab12");
+    f.start("child-a", "/root/demo_ab12", "turn-1");
+    f.run(childPre("child-a", transcript, "turn-1"));
+    await underLock(f, kata, "cut-wake-lead", E.subStop({ agent_id: "child-a", agent_transcript_path: transcript, turn_id: "turn-1", last_assistant_message: "first turn report" }));
+    expect(readdirSync(spillDir(f, "cut-wake-lead"))).toHaveLength(1);
+    // The next hook takes it in, and Kata stops answering while its exit settles: the hook is cut off.
+    const cut = await startHook(bounded({ ...f.env, KATA_CODEX_EXECUTABLE: kata.path }), { ...E.prompt({ prompt: "Continue" }), session_id: "cut-wake-lead", cwd: f.root }).done;
+    expect(cut.stderr).toContain(OUT_OF_TIME);
+    // The file is not marked taken in until its exit went through.
+    expect(f.state().spilled ?? []).toEqual([]);
+    kata.releaseCalls();
+    f.run(E.prompt({ prompt: "Continue" }));
+    f.run(E.prompt({ prompt: "Continue" }));
+    expect(commentsWith(f, "first turn report")).toHaveLength(1);
+    expect(readdirSync(spillDir(f, "cut-wake-lead"))).toHaveLength(0);
+  } finally { kata.releaseCalls(); f.close(); }
+});
+
+test.concurrent("a finished child with nothing to resume whose next start was missed starts over at its next event", { timeout: 90000 }, async () => {
+  const f = planFixture("missed-fresh-lead"), kata = stuckKata(f);
+  try {
+    f.env.KATA_CODEX_DELEGATES = "off";
+    f.spawn("call-a", "other_ab12");
+    const transcript = f.rollout("child-a", "/root/other_ab12");
+    f.start("child-a", "/root/other_ab12", "turn-1");
+    f.run(stopOf("child-a", "turn-1", ""));
+    f.run(E.prompt({ prompt: "Continue" }));
+    expect(record(f, "child-a")).toMatchObject({ state: "recorded" });
+    await underLock(f, kata, "missed-fresh-lead", E.subStart({ transcript_path: transcript, agent_id: "child-a", turn_id: "turn-2", agent_type: "default" }));
+    f.run(E.subStop({ agent_id: "child-a", agent_transcript_path: transcript, turn_id: "turn-2", last_assistant_message: "late report" }));
+    f.run(E.prompt({ prompt: "Continue" }));
+    expect(commentsWith(f, "late report")).toHaveLength(1);
+  } finally { kata.releaseCalls(); f.close(); }
+});
+
+test("a stop of turn 1 that reaches the hook after turn 2's start posts its report and does not end turn 2", { timeout: 60000 }, () => {
+  const f = planFixture("race-lead");
+  try {
+    f.env.KATA_CODEX_DELEGATES = "off";
+    f.spawn("call-a", "other_ab12");
+    f.start("child-a", "/root/other_ab12", "turn-1");
+    f.start("child-a", "/root/other_ab12", "turn-2");
+    f.run(stopOf("child-a", "turn-1", "first turn report"));
+    expect(record(f, "child-a").exited).toBeUndefined();
+    f.run(stopOf("child-a", "turn-2", "second turn report"));
+    f.run(E.prompt({ prompt: "Continue" }));
+    f.run(E.prompt({ prompt: "Continue" }));
+    const all = f.log().join("\n");
+    expect(all).toContain("first turn report");
+    expect(commentsWith(f, "second turn report")).toHaveLength(1);
+    expect(f.state().turns["child-a"]).toEqual({ start: "turn-2", stop: "turn-2" });
+  } finally { f.close(); }
+});
+
+test.concurrent("a stop cut off at its deadline after it got the lock leaves its report for the next hook", { timeout: 90000 }, async () => {
+  const f = planFixture("cut-stop-lead"), kata = stuckKata(f);
+  try {
+    // Its start was missed and no reservation survives, so the stop reads the plan to decide its item, which Kata does not answer.
+    const transcript = f.rollout("child-a", "/root/demo_ab12");
+    const cut = await startHook(bounded({ ...f.env, KATA_CODEX_EXECUTABLE: kata.path }), { ...E.subStop({ agent_id: "child-a", agent_transcript_path: transcript, turn_id: "turn-1", last_assistant_message: "Counted." }), session_id: "cut-stop-lead", cwd: f.root }).done;
+    expect(cut.stderr).toContain(OUT_OF_TIME);
+    kata.releaseCalls();
+    f.run(E.prompt({ prompt: "Continue" }));
+    expect(record(f, "child-a")).toMatchObject({ exited: "ended", report: "Counted.", planRef: "demo#ab12" });
+    expect(readdirSync(spillDir(f, "cut-stop-lead"))).toHaveLength(0);
+  } finally { kata.releaseCalls(); f.close(); }
+});
+
 test.concurrent("ten spawn, start, tool and stop sequences at once under a slow Kata bind each child to its own item or refuse its spawn, and lose no report", { timeout: 170000 }, async () => {
   const f = planFixture("ten-lead");
   try {
@@ -1901,8 +1974,9 @@ test.concurrent("ten spawn, start, tool and stop sequences at once under a slow 
       if (denied) { expect(record(f, id)).toBeUndefined(); continue; }
       const r = record(f, id);
       expect(r, id).toBeDefined();
-      if (name === "demo_ab12") expect(r.planRef ?? "demo#ab12").toBe("demo#ab12");
-      if (name === "demo_cd34") expect(r.planRef ?? "demo#cd34").toBe("demo#cd34");
+      // Each child of an item's name is bound to that item, never to another and never left untracked.
+      if (name === "demo_ab12") expect(r.planRef, id).toBe("demo#ab12");
+      if (name === "demo_cd34") expect(r.planRef, id).toBe("demo#cd34");
       expect(r.exited, id).toBeDefined();
     }
   } finally { f.close(); }

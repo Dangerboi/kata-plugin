@@ -196,7 +196,7 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
     const unknown = !!agent && name !== "SubagentStart" && !quiet && !known;
     const seen = agent ? state.turns?.[agent] : undefined;
     // A finished child's next turn whose start was missed: its record is resumed before the event is handled, as its SubagentStart would. A replay of a stop already taken in is not a new turn.
-    const again = !!agent && !!known?.resumable && name !== "SubagentStart" && !quiet && !!turn && !!seen?.start && seen.start !== turn && !(name === "SubagentStop" && seen.stop === turn);
+    const again = !!agent && !!known?.finished && name !== "SubagentStart" && !quiet && !!turn && !!seen?.start && seen.start !== turn && !(name === "SubagentStop" && seen.stop === turn);
     const taking = takesSpill(name, tool, agent, fast);
     const spilled = taking ? await missedStops(id) : [];
     // A name whose file is gone is forgotten; one whose file is still there was taken in by a hook that did not get to remove it, and is only removed.
@@ -205,9 +205,14 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
     inStage("session start");
     if (agent && (name === "SubagentStart" || unknown || again || pending.length)) await root.session.start(leadCtx(), { wait: LIMITS.fileStartWaitCodexMs }).catch(file.debug);
     const markStart = (who: string, at: string | undefined) => { if (at) ((state.turns ??= {})[who] ??= {}).start = at; };
-    const resume = (who: string) => root.delegates.start({ id: who, sessionId: who, leadSessionId: id, text: "", itemPhase: SPAWN_PHASE, untracked: false });
+    // A finished record that can resume goes on with what it holds; one with nothing to resume starts over, on the text its spawn gave, read again from its rollout.
+    const resume = async (who: string, rollout: string | undefined) => {
+      const text = root.delegates.agent(who)?.resumable ? "" : await recovery.text?.(root, leadCtx, who, rollout) ?? "";
+      await root.delegates.start({ id: who, sessionId: who, leadSessionId: id, text, itemPhase: SPAWN_PHASE, untracked: false });
+    };
+    const rolloutOf = (): string | undefined => String(name === "SubagentStop" ? event.agent_transcript_path ?? "" : event.transcript_path ?? "") || undefined;
     if (unknown) { inStage("bind"); await recovery.child?.(root, leadCtx, agent!, String(name === "SubagentStop" ? event.agent_transcript_path ?? "" : event.transcript_path ?? "") || undefined); markStart(agent!, turn); }
-    else if (again) { inStage("bind"); await resume(agent!); markStart(agent!, turn); }
+    else if (again) { inStage("bind"); await resume(agent!, rolloutOf()); markStart(agent!, turn); }
     else if (agent && name !== "SubagentStart" && !quiet && known && !known.binding && !known.ref && known.offersTodo && !known.ended) {
       // A child whose start ran out of time before its item was decided: the text its spawn gave is read again from its rollout, and the item is decided now.
       inStage("bind");
@@ -226,10 +231,11 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
     inStage("bind");
     for (const { stop, file: spill } of pending) {
       if (!root.delegates.agent(stop.agent)) await recovery.child?.(root, leadCtx, stop.agent, stop.rollout);
-      else if (root.delegates.agent(stop.agent)?.resumable && stop.turn && state.turns?.[stop.agent]?.start && state.turns[stop.agent]!.start !== stop.turn) { await resume(stop.agent); markStart(stop.agent, stop.turn); }
-      (state.spilled ??= []).push(path.basename(spill));
+      else if (root.delegates.agent(stop.agent)?.finished && stop.turn && state.turns?.[stop.agent]?.start && state.turns[stop.agent]!.start !== stop.turn) { await resume(stop.agent, stop.rollout); markStart(stop.agent, stop.turn); }
       bindsAfter ||= root.delegates.reportsOnParent(stop.agent, stop.text);
       await root.delegates.exit(stop.agent, { outcome: "ended", report: stop.text });
+      // Marked taken in only once the exit is in: a hook cut off while it waits leaves the file to be read again.
+      (state.spilled ??= []).push(path.basename(spill));
       if (stop.turn) ((state.turns ??= {})[stop.agent] ??= {}).stop = stop.turn;
     }
     inStage("hook");

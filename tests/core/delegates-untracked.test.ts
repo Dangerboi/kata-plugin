@@ -624,3 +624,20 @@ test("an untracked delegate that starts again keeps the report still waiting for
   expect(posted).toContain("The first turn's finding.");
   expect(posted).toContain("The second turn's finding.");
 });
+
+test("an untracked delegate's next use after its exit keeps the report still waiting for the plan parent", async () => {
+  const a = lead(); await a.view();
+  fault.failing = args => args[0] === "create";
+  await a.scout("psi-scout", "The first run's finding.");
+  // A tool use after the exit (a host that reports no start for the next run) takes the exit back.
+  await a.delegates.retryAssignment("psi-scout", { wake: false });
+  await a.delegates.apply({ type: "reported", id: "psi-scout", text: "The next run's finding." });
+  await a.delegates.apply({ type: "exited", id: "psi-scout", outcome: "completed" });
+  fault.failing = undefined;
+  const b = await resume(a);
+  await b.view();
+  const [parent] = await sessionParents("omp", a.id, true);
+  const posted = texts(await reportsOf(parent.qualified_id)).join("\n");
+  expect(posted).toContain("The first run's finding.");
+  expect(posted).toContain("The next run's finding.");
+});

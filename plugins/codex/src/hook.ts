@@ -222,8 +222,12 @@ async function run() {
     await withCore(event, async (_core, _ctx, state, _save, root) => {
       if (turnId && state.turns?.[agentId]?.stop === turnId) return;
       const report = String(event.last_assistant_message || "").trim();
-      await root.delegates.exit(agentId, { outcome: "ended", report });
-      // Marked once the exit is in, so a hook cut off before it leaves the same turn's retry live.
+      const began = state.turns?.[agentId]?.start;
+      if (turnId && began && began !== turnId && root.delegates.agent(agentId) && !root.delegates.agent(agentId)!.finished) {
+        // The stop of an earlier turn that lost the race for the lock to the next turn's start: its report is that run's, and the run that goes on is not ended by it.
+        root.delegates.holdReport(agentId, report);
+      } else await root.delegates.exit(agentId, { outcome: "ended", report });
+      // Marked once the report is in, so a hook cut off before it leaves the same turn's retry live.
       if (turnId) ((state.turns ??= {})[agentId] ??= {}).stop = turnId;
     });
     return;
@@ -412,6 +416,10 @@ async function run() {
 // A lead's spawn that names an item is guarded too: one that could not reserve it would start a child nobody tracks.
 // With untracked spawns off a name that cannot be an item reserves nothing; input that could not be read might name one.
 const reservesSpawn = () => tool === SPAWN && !agentId && (unreadable || (typeof inputOf.task_name === "string" && !!inputOf.task_name && (trackFreeSpawns() || mayNameItem(inputOf.task_name))));
+// What a SubagentStop that did not get to apply its report leaves for the session's next hook.
+const keepStop = (): Promise<boolean> => name === "SubagentStop" && !!agentId
+  ? spillStop(rootId, { agent: agentId, text: String(event.last_assistant_message || "").trim(), ...turnId ? { turn: turnId } : {}, ...typeof event.agent_transcript_path === "string" && event.agent_transcript_path ? { rollout: event.agent_transcript_path } : {} }).then(() => true, () => false)
+  : Promise.resolve(false);
 const guarded = () => (GUARDED_TOOLS as readonly string[]).includes(tool) || reservesSpawn() || (!!agentId && (MCP_WRITES as readonly string[]).includes(mcpVerb(tool) ?? ""));
 
 // The answer slot: before any work starts it holds the fail-safe answer (a guarded tool refused, anything else no answer), and the work only replaces it.
@@ -437,6 +445,8 @@ async function finish(late: boolean, failure?: string): Promise<void> {
     const within = (job: Promise<unknown> | undefined, ms: number) => Promise.race([(job ?? Promise.resolve()).then(() => true, () => true), new Promise<boolean>(resolve => setTimeout(() => resolve(false), ms))]);
     if (await within(atDeadline.save?.(), 150)) await within(atDeadline.release?.(), 100);
     else atDeadline.freeze?.();
+    // A stop cut off before its report was applied leaves it for the session's next hook, lock-free.
+    if (await keepStop()) notes.push(`kata-codex: the ${name} hook's report is kept for the session's next hook.\n`);
     notes.push(failure !== undefined
       ? `kata-codex: the ${name} hook failed: ${failure}; it tried to save what it had changed.\n`
       : `kata-codex: the ${name} hook ran out of time; it tried to save what it had changed, and the Kata work still waiting was left.\n`);
@@ -467,9 +477,8 @@ catch (error) {
     else deny(`${refusal("Kata hook ran out of time or failed")} ${stopped()}; ${RETRY()}`);
     notes.push(`kata-codex: the ${name} hook for ${tool} failed: ${message}\n`);
   } else if (error instanceof LockTimeout) {
-    // A stop's report is kept for the next hook of the session that holds the lock.
-    const report = String(event.last_assistant_message || "").trim();
-    const kept = name === "SubagentStop" && !!agentId && await spillStop(rootId, { agent: agentId, text: report, ...turnId ? { turn: turnId } : {}, ...typeof event.agent_transcript_path === "string" && event.agent_transcript_path ? { rollout: event.agent_transcript_path } : {} }).then(() => true, () => false);
+    // A stop's report is kept for a later hook of the session that takes it in.
+    const kept = await keepStop();
     // Say what this hook did not do, since Kata never sees it.
     notes.push(`kata-codex: skipped the ${name} hook${tool ? ` for ${tool}` : ""}${agentId ? " of a subagent" : ""}: another hook kept the session state locked for this hook's whole time budget, so Kata did not see it.${kept ? " The report is kept for the session's next hook." : ""}\n`);
   } else notes.push(`${message}\n`);

@@ -328,6 +328,8 @@ export interface Delegates {
 	// The agent ended its run: its report (when it has text) and then its exit, in the order that saves the report.
 	// `turn`, `synthetic`: see the `reported` event; `waiting`, `reason`: see `exited`.
 	exit(id: string, exit: { outcome: DelegateOutcome; report?: string; turn?: boolean; synthetic?: boolean; waiting?: boolean; reason?: string }, within?: Job): Promise<void>;
+	// A report of an earlier run of the agent that reaches the host while a later run goes on: kept with the record and posted ahead of the next report, with no exit for the run that goes on.
+	holdReport(id: string, text: string, within?: Job): void;
 	// A known agent runs again as the delegate its record saved: on what that holds, or anew when it holds nothing.
 	resume(id: string, text: string, within?: Job): Promise<void>;
 	// This lead's agents, by teammate, with the name a message calls each.
@@ -370,6 +372,8 @@ export interface AgentView {
 	readonly ended: boolean;
 	// It finished and has something in Kata to go on with: a later run of it resumes the record.
 	readonly resumable: boolean;
+	// It finished (its issue settled or handed back, or its report recorded): a later run of it resumes the record or starts it over.
+	readonly finished: boolean;
 	readonly isTeammate: boolean;
 	readonly left: readonly { ref: string; content: string }[];
 }
@@ -1337,6 +1341,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 
 	const sharesItem = (r: DelegateRecord) => r.pluginIssue?.kind === "child";
 	const clearExit = (r: DelegateRecord) => { r.exited = undefined; r.waiting = undefined; r.failure = undefined; r.queuedExit = undefined; };
+	// An untracked run's report still waiting for the plan parent is its exit's own: when the exit is taken back it is kept with the record (`held`), so the run that goes on neither posts it early nor overwrites it.
+	const keepWaitingReport = (r: DelegateRecord) => { if (r.state === "untracked" && r.report && !r.reportedOn) { r.held = [r.held, r.report].filter(Boolean).join("\n\n"); r.report = undefined; } };
 	const idleTeammate = (r: DelegateRecord) => idles(r) && r.state === "assigned" && r.exited === "completed";
 	// An exit not yet settled is taken back. A teammate's idle first posts its report: no wake drops a turn's.
 	async function takeBackExit(job: Job, r: DelegateRecord) {
@@ -1353,8 +1359,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			}
 			return;
 		}
-		// An untracked run's report still waiting for the plan parent is the exit's own: it is kept with the record (`held`), so the run that starts now neither posts it early nor overwrites it.
-		if (r.state === "untracked" && r.report && !r.reportedOn) { r.held = [r.held, r.report].filter(Boolean).join("\n\n"); r.report = undefined; }
+		keepWaitingReport(r);
 		clearExit(r); save(job, r);
 	}
 
@@ -1440,7 +1445,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			}
 			case "nextUse":
 				// An idle teammate's exit stays for the settle queued behind it, which posts that turn's report.
-				if (r?.exited && !FINAL.has(r.state) && !idleTeammate(r)) { clearExit(r); save(job, r); }
+				if (r?.exited && !FINAL.has(r.state) && !idleTeammate(r)) { keepWaitingReport(r); clearExit(r); save(job, r); }
 				return r;
 		}
 	}
@@ -1494,7 +1499,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	const offers = (r: DelegateRecord | undefined) => !isUntracked(r) && !(r && env.workflow?.noTodo(r));
 	const viewOf = (r: DelegateRecord): AgentView => ({
 		id: r.id, name: nameOf(r), teammate: r.teammate, ref: refOf(r), binding: r.binding, dir: r.dir, leadInbox: r.leadInbox,
-		offersTodo: offers(r), ended: describe(r).ended, resumable: FINAL.has(r.state) && resumable(r), isTeammate: !!r.isTeammate, left: describe(r).left,
+		offersTodo: offers(r), ended: describe(r).ended, resumable: FINAL.has(r.state) && resumable(r), finished: FINAL.has(r.state), isTeammate: !!r.isTeammate, left: describe(r).left,
 	});
 	const startedOf = (r: DelegateRecord, text: string): Started => ({ type: "started", id: r.id, sessionId: r.sessionId, leadSessionId: r.leadSessionId, leadTeammate: r.leadTeammate, leadInbox: r.leadInbox, teammate: r.teammate, text,
 		name: r.name, parent: r.parent, workspace: r.workspace, parentLabel: r.parentLabel, refused: r.refused });
@@ -1539,6 +1544,12 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		async exit(id, { outcome, report, turn, synthetic, waiting, reason }, within = NO_JOB) {
 			if (report?.trim()) await apply({ type: "reported", id, text: report, ...(turn ? { turn } : {}), ...(synthetic ? { synthetic } : {}) }, within);
 			await apply({ type: "exited", id, outcome, ...(waiting ? { waiting } : {}), ...(reason ? { reason } : {}) }, within);
+		},
+		holdReport(id, text, within = NO_JOB) {
+			const r = env.store.get(id), report = cut(text.trim());
+			if (!r || !report || r.held?.includes(report)) return;
+			r.held = [r.held, report].filter(Boolean).join("\n\n");
+			save(within, r);
 		},
 		resume(id, text, within = NO_JOB) {
 			const r = env.store.get(id);

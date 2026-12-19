@@ -6310,6 +6310,14 @@ ${newer}` : cut(r.held);
     r.failure = undefined;
     r.queuedExit = undefined;
   };
+  const keepWaitingReport = (r) => {
+    if (r.state === "untracked" && r.report && !r.reportedOn) {
+      r.held = [r.held, r.report].filter(Boolean).join(`
+
+`);
+      r.report = undefined;
+    }
+  };
   const idleTeammate = (r) => idles(r) && r.state === "assigned" && r.exited === "completed";
   async function takeBackExit(job, r) {
     if (!r.exited)
@@ -6333,12 +6341,7 @@ ${newer}` : cut(r.held);
       }
       return;
     }
-    if (r.state === "untracked" && r.report && !r.reportedOn) {
-      r.held = [r.held, r.report].filter(Boolean).join(`
-
-`);
-      r.report = undefined;
-    }
+    keepWaitingReport(r);
     clearExit(r);
     save(job, r);
   }
@@ -6453,6 +6456,7 @@ ${newer}` : cut(r.held);
       }
       case "nextUse":
         if (r?.exited && !FINAL.has(r.state) && !idleTeammate(r)) {
+          keepWaitingReport(r);
           clearExit(r);
           save(job, r);
         }
@@ -6524,6 +6528,7 @@ ${newer}` : cut(r.held);
     offersTodo: offers(r),
     ended: describe(r).ended,
     resumable: FINAL.has(r.state) && resumable(r),
+    finished: FINAL.has(r.state),
     isTeammate: !!r.isTeammate,
     left: describe(r).left
   });
@@ -6611,6 +6616,15 @@ ${newer}` : cut(r.held);
       if (report?.trim())
         await apply({ type: "reported", id, text: report, ...turn ? { turn } : {}, ...synthetic ? { synthetic } : {} }, within);
       await apply({ type: "exited", id, outcome, ...waiting ? { waiting } : {}, ...reason ? { reason } : {} }, within);
+    },
+    holdReport(id, text, within = NO_JOB) {
+      const r = env.store.get(id), report = cut(text.trim());
+      if (!r || !report || r.held?.includes(report))
+        return;
+      r.held = [r.held, report].filter(Boolean).join(`
+
+`);
+      save(within, r);
     },
     resume(id, text, within = NO_JOB) {
       const r = env.store.get(id);
