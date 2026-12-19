@@ -36,6 +36,8 @@
 
 - A delegate that runs again while its untracked report still waits for the plan parent keeps that report, which is posted with the new run's, instead of losing it.
 - A held report of an earlier turn that stopped normally is posted even when the run that follows it is restored as a never-ended abort; only that run's own mid-run text stays unposted.
+#### Status
+- A Kata attention hook that has only an end entry no longer reads as installed: Antigravity's hook counts as complete with its SessionStart entry alone, since the launcher's `EXIT` trap writes the end. Thanks to @salmonumbrella ([#468](https://github.com/Dangerboi/kata-plugin/issues/468)).
 
 ## [0.7.0] - 2026-12-16
 

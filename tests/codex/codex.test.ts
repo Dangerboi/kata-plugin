@@ -680,10 +680,10 @@ test("the config reading of update_plan follows the table, dotted, inline and pr
 });
 
 // A fake Kata that answers `version --json` and `agent-hook status codex --json` (user and project scope), plus a Codex home and a data folder.
-function statusFixture(over: { version?: string; contract?: boolean; attention?: boolean; config?: string | null } = {}) {
+function statusFixture(over: { version?: string; contract?: boolean; attention?: boolean; end?: boolean; config?: string | null } = {}) {
   const root = mkdtempSync(path.join(os.tmpdir(), "kata-codex-status-"));
   const kata = path.join(root, "kata"), home = path.join(root, "codex"), data = path.join(root, "data");
-  const configured = JSON.stringify({ contract: over.contract ?? true, attention_start: over.attention ?? true, attention_end: over.attention ?? true });
+  const configured = JSON.stringify({ contract: over.contract ?? true, attention_start: over.attention ?? true, attention_end: over.end ?? over.attention ?? true });
   writeFileSync(kata, `#!/bin/sh
 case "$1" in
   version) printf '%s\\n' '{"kata_api_version":1,"version":"${over.version ?? "0.26.0"}"}' ;;
@@ -730,6 +730,15 @@ test("status with everything set shows the resolved state directory and the last
   } finally { f.close(); }
 });
 
+test("status names a half-installed attention hook, the missing direction and the repair, with the switch on or off", () => {
+  const f = statusFixture({ end: false });
+  try {
+    const row = /^attention hook +kata hook \(user\), end missing — run kata agent-hook install codex, then trust it in \/hooks$/m;
+    expect(f.status()).toMatch(row);
+    expect(f.status([], { KATA_CODEX_CONTRACT: "on" })).toMatch(/^attention +kata hook \(user\), end missing — run kata agent-hook install codex, then trust it in \/hooks; the plugin supplies none$/m);
+  } finally { f.close(); }
+});
+
 test("status reads Kata's hook installed without the contract as attention only, with the switch or the install that adds the contract", () => {
   const f = statusFixture({ contract: false });
   try {
@@ -745,7 +754,7 @@ test("status reads Kata's hook installed without the contract as attention only,
 });
 
 // Kata's hook status as `kata agent-hook status codex --json` prints it, with the entries configured at user scope.
-const hookStatus = (contract: boolean, attention: boolean) => JSON.stringify({ harnesses: [{ harness: "codex", configured: { contract, attention_start: attention, attention_end: attention } }] });
+const hookStatus = (contract: boolean, attention: boolean, end = attention) => JSON.stringify({ harnesses: [{ harness: "codex", configured: { contract, attention_start: attention, attention_end: end } }] });
 const attentionCalls = (root: string) => existsSync(path.join(root, "attention")) ? readFileSync(path.join(root, "attention"), "utf8").split("\n").filter(Boolean) : [];
 
 test("With KATA_CODEX_CONTRACT on and no Kata hook, the lead gets the contract once per context and KATA_REF's attention starts and ends under one generation", () => {
@@ -868,6 +877,34 @@ test("With KATA_CODEX_CONTRACT on, each feature Kata's hook supplies stays Kata'
       expect(attentionCalls(f.root).length > 0, each.name).toBe(each.attention);
     } finally { f.close(); }
   }
+});
+
+test("With KATA_CODEX_CONTRACT on, a Kata hook missing one attention direction is told at SessionStart and the plugin supplies neither half", () => {
+  for (const [name, status] of [["start only", hookStatus(true, true, false)], ["end only", hookStatus(true, false, true)]] as const) {
+    const f = planFixture(`partial-${name.replace(" ", "-")}`, false);
+    try {
+      writeFileSync(path.join(f.root, "hook-status"), status);
+      Object.assign(f.env, { KATA_CODEX_CONTRACT: "on", KATA_REF: "demo#par1" });
+      const start = f.run(E.start());
+      const warning = String(JSON.parse(start.stdout).systemMessage ?? "");
+      expect(warning, name).toContain("writes session attention only in part");
+      expect(warning, name).toContain(`${name === "start only" ? "end" : "start"} missing — run kata agent-hook install codex, then trust it in /hooks`);
+      f.run(E.end());
+      expect(attentionCalls(f.root), name).toEqual([]);
+    } finally { f.close(); }
+  }
+});
+
+test("With KATA_CODEX_CONTRACT off, a half-installed Kata hook is no SessionStart notice and the plugin writes no attention", () => {
+  const f = planFixture("partial-off", false);
+  try {
+    writeFileSync(path.join(f.root, "hook-status"), hookStatus(true, true, false));
+    f.env.KATA_REF = "demo#par1";
+    const start = f.run(E.start());
+    expect(String(start.stdout ? JSON.parse(start.stdout).systemMessage ?? "" : "")).not.toContain("attention");
+    f.run(E.end());
+    expect(attentionCalls(f.root)).toEqual([]);
+  } finally { f.close(); }
 });
 
 test("With KATA_CODEX_CONTRACT off, the plugin supplies no contract and writes no attention whatever Kata's hook status says", () => {

@@ -209,7 +209,8 @@ export interface HostFacts {
 	// What precedes a session id in AgentsView: a delegate's session and the lead's. Absent: AgentsView lists no session of the host.
 	archive?: { delegate: string; lead: string };
 	// What `kata agent-hook status <host>` reports beyond the contract. `attention`: where the status keeps session attention (absent: not read).
-	agentHook?: { attention?: "workspace-entries" | "status-rows" };
+	// `directions`: for `status-rows`, the attention directions the host needs Kata's hook to write for it to count as complete (a host whose end Kata's launcher writes lists only `start`).
+	agentHook?: { attention: "workspace-entries" } | { attention: "status-rows"; directions: readonly ("start" | "end")[] };
 }
 export const HOST_FACTS = {
 	claude: { inboxPrefix: "cc", archive: { delegate: "agent-", lead: "" }, agentHook: { attention: "workspace-entries" } },
@@ -217,8 +218,8 @@ export const HOST_FACTS = {
 	opencode: { archive: { delegate: "opencode:", lead: "opencode:" } },
 	pi: { inboxPrefix: "pi", archive: { delegate: "pi:", lead: "pi:" } },
 	dsh: { inboxPrefix: "dsh", attentionHarness: "pi", noTranscript: true },
-	codex: { inboxPrefix: "codex", agentHook: { attention: "status-rows" } },
-	antigravity: { agentHook: { attention: "status-rows" } },
+	codex: { inboxPrefix: "codex", agentHook: { attention: "status-rows", directions: ["start", "end"] } },
+	antigravity: { agentHook: { attention: "status-rows", directions: ["start"] } },
 	hermes: { inboxPrefix: "hermes" },
 } as const satisfies Record<HostId, HostFacts>;
 /** The facts of a harness name, which is a host id for every host Kata's agent hook knows; undefined for any other name. */

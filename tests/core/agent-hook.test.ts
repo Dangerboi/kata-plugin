@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
-import { hookText, readAgentHook, readAgentHooks } from "../../core/agent-hook";
+import { hookText, readAgentHook, readAgentHooks, supplierOf } from "../../core/agent-hook";
 import { realKata } from "../support/kata-fixture";
 
 // Kata's `agent-hook status <harness> --json`, read against a real Kata in a throwaway HOME: user scope from
@@ -78,18 +78,48 @@ test("Claude's attention reads from the same status as the contract: either dire
 	expect(await read("claude")).toEqual({ kind: "hook", scope: "project" });
 });
 
+const ATTENDS = { attention_start: true, attention_end: true };
+
 test("Codex's attention reads from the same status rows as its contract: either direction at user scope, else a project row", async () => {
 	const status = (configured: Record<string, boolean>) => async () => JSON.stringify({ harnesses: [{ harness: "codex", configured }] });
 	const both = (user: Record<string, boolean>, project: Record<string, boolean>) => async (args: string[]) => status(args.includes("--scope") ? project : user)();
 	const hooks = (user: Record<string, boolean>, project: Record<string, boolean> = {}) => readAgentHooks(both(user, project), "codex");
 	expect(await hooks({})).toEqual({ writes: false, contract: { kind: "none" }, attention: { kind: "none" } });
 	expect(await hooks({ contract: true })).toEqual({ writes: false, contract: { kind: "hook", scope: "user" }, attention: { kind: "none" } });
-	expect(await hooks({ contract: true, attention_end: true })).toEqual({ writes: false, contract: { kind: "hook", scope: "user" }, attention: { kind: "hook", scope: "user" } });
-	expect((await hooks({ attention_start: true })).attention).toEqual({ kind: "hook", scope: "user" });
-	expect(await hooks({}, { contract: true, attention_start: true })).toEqual({ writes: false, contract: { kind: "hook", scope: "project" }, attention: { kind: "hook", scope: "project" } });
-	expect(await hooks({ contract: true }, { attention_end: true })).toEqual({ writes: false, contract: { kind: "hook", scope: "user" }, attention: { kind: "hook", scope: "project" } });
+	expect(await hooks({ contract: true, attention_start: true, attention_end: true })).toEqual({ writes: false, contract: { kind: "hook", scope: "user" }, attention: { kind: "hook", scope: "user" } });
+	expect(await hooks({}, { contract: true, ...ATTENDS })).toEqual({ writes: false, contract: { kind: "hook", scope: "project" }, attention: { kind: "hook", scope: "project" } });
 	expect((await readAgentHooks(async args => { if (args.includes("--scope")) throw new Error("boom"); return status({ contract: true })(); }, "codex")).attention).toMatchObject({ kind: "unknown" });
 	expect((await readAgentHooks(async () => "not json", "codex")).attention).toMatchObject({ kind: "unknown" });
+});
+
+test("a Codex attention hook missing a direction reads as partial, naming what is missing and where the present half is, and unions the directions across scopes", async () => {
+	const status = (configured: Record<string, boolean>) => JSON.stringify({ harnesses: [{ harness: "codex", configured }] });
+	const hooks = (user: Record<string, boolean>, project: Record<string, boolean> = {}) => readAgentHooks(async args => status(args.includes("--scope") ? project : user), "codex");
+	expect((await hooks({ contract: true, attention_start: true })).attention).toEqual({ kind: "partial", scope: "user", missing: ["end"] });
+	expect((await hooks({ contract: true, attention_end: true })).attention).toEqual({ kind: "partial", scope: "user", missing: ["start"] });
+	expect((await hooks({}, { attention_start: true })).attention).toEqual({ kind: "partial", scope: "project", missing: ["end"] });
+	// The contract row keeps its own reading of a half install.
+	expect((await hooks({ attention_start: true })).contract).toEqual({ kind: "attention", scope: "user" });
+	// Start at one scope, end at the other: complete, whichever way round.
+	expect((await hooks({ attention_start: true }, { attention_end: true })).attention).toEqual({ kind: "hook", scope: "user" });
+	expect((await hooks({ attention_end: true }, { attention_start: true })).attention).toEqual({ kind: "hook", scope: "project" });
+	// A user scope that lacks a direction reads project scope even when it holds the contract; a failed project read then leaves attention unknown, never complete.
+	expect((await readAgentHooks(async args => { if (args.includes("--scope")) throw new Error("boom"); return status({ contract: true, attention_start: true }); }, "codex"))).toMatchObject({ contract: { kind: "hook", scope: "user" }, attention: { kind: "unknown" } });
+	expect(hookText({ kind: "partial", scope: "user", missing: ["end"] }, "codex")).toBe("kata hook (user), end missing — run kata agent-hook install codex, then trust it in /hooks");
+	expect(hookText({ kind: "partial", scope: "project", missing: ["start"] }, "codex")).toBe("kata hook (project), start missing — run kata agent-hook install codex --scope project, then trust it in /hooks");
+	expect(supplierOf({ kind: "partial", scope: "user", missing: ["end"] }, "attention")).toBe("unclear");
+});
+
+test("Antigravity needs only the start direction, whose end Kata's launcher writes", async () => {
+	const row = (configured: Record<string, boolean>) => async () => JSON.stringify({ harnesses: [{ harness: "antigravity", configured }] });
+	expect((await readAgentHooks(row({ contract: true, attention_start: true, attention_end: false }), "antigravity")).attention).toEqual({ kind: "hook", scope: "user" });
+	expect((await readAgentHooks(row({ contract: true, attention_start: false, attention_end: true }), "antigravity")).attention).toEqual({ kind: "none" });
+});
+
+test("a Codex SessionEnd entry Kata no longer counts reads as outdated, not as end missing", async () => {
+	const staleEnd = [entry("attention", "SessionEnd", ""), entry("attention", "SessionStart", "startup|resume|clear|fork")];
+	const hooks = await readAgentHooks(async args => args.includes("project") ? projectStatus([], none) : userStatus(staleEnd, { contract: true, attention_start: true, attention_end: false }), "codex");
+	expect(hooks.attention).toEqual({ kind: "outdated", scope: "user" });
 });
 
 test("a real Kata's Codex hook reads as contract and attention at user scope once installed", async () => {
@@ -119,7 +149,6 @@ const statusOf = (harness: string, rows: { user?: Record<string, boolean>; proje
 	const configured = args.includes("--scope") ? rows.project ?? {} : rows.user ?? {};
 	return JSON.stringify({ harnesses: [{ harness, configured, capabilities: { attention_start: true, attention_end: true } }], workspace: { claude: { entries: rows.entries ?? [] } } });
 };
-const ATTENDS = { attention_start: true, attention_end: true };
 
 test("a hook without the contract reads as attention only, at the scope that has it", async () => {
 	expect(await readAgentHooks(statusOf("claude", { user: ATTENDS }), "claude")).toEqual({ contract: { kind: "attention", scope: "user" }, attention: { kind: "hook", scope: "user" }, writes: true });
@@ -201,9 +230,10 @@ test("a working project attention-only hook beats a stale user one on both rows"
 	expect(hooks.attention).toEqual({ kind: "hook", scope: "project" });
 });
 
-test("an attention entry on SessionEnd alone is not an outdated start hook", async () => {
+test("an attention entry on SessionEnd alone that Kata does not count reads as an outdated end", async () => {
 	const hooks = await readAgentHooks(async () => userStatus([entry("attention", "SessionEnd", "")], { contract: false, attention_start: false, attention_end: false }), "codex");
-	expect(hooks.attention).toEqual({ kind: "none" });
+	expect(hooks.attention).toEqual({ kind: "outdated", scope: "user" });
+	expect(hooks.contract).toEqual({ kind: "none" });
 });
 
 test("a Codex hook with attention entries and no contract entry still reads as attention only", async () => {

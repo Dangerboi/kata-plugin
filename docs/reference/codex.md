@@ -85,7 +85,7 @@ With `KATA_CODEX_CONTRACT` on, the lead's SessionStart reads `kata agent-hook st
 
 - **Contract.** Where Kata's hook supplies none, or supplies attention only, the plugin sends the contract with the lead's SessionStart context, and again after a compaction or a SessionStart whose `source` is `resume` or `clear`.
 - **Attention.** Where Kata's hook supplies none, the plugin starts the attention of `KATA_REF` at each lead SessionStart and ends it at the lead's SessionEnd, with `kata agent-hook attention-native codex start|end --session <session_id>`. The generation is an inherited `KATA_SESSION_ID`, else `codex-<session_id>`, so the start and the end, two hook processes, have one owner. Without `KATA_REF` nothing is called.
-- **Unclear.** Where Kata could not report the hook, or reports it `outdated`, the plugin supplies nothing for that feature and the SessionStart `systemMessage` says so.
+- **Unclear.** Where Kata could not report the hook, reports it `outdated`, or reports attention in part (only SessionStart or only SessionEnd configured across the user and project scopes; the `attention` row and the warning name the missing direction and the repair), the plugin supplies nothing for that feature and the SessionStart `systemMessage` says so.
 
 A subagent gets neither the contract nor an attention call. The switch also drops the startup line about a missing contract hook. A Kata hook that Codex loads from a file `kata agent-hook status codex` does not report is invisible to the plugin, so with the switch on the session gets that feature twice ([limits](../explanation/limits.md#codex)).
 

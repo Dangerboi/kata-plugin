@@ -353,8 +353,8 @@ var HOST_FACTS = {
   opencode: { archive: { delegate: "opencode:", lead: "opencode:" } },
   pi: { inboxPrefix: "pi", archive: { delegate: "pi:", lead: "pi:" } },
   dsh: { inboxPrefix: "dsh", attentionHarness: "pi", noTranscript: true },
-  codex: { inboxPrefix: "codex", agentHook: { attention: "status-rows" } },
-  antigravity: { agentHook: { attention: "status-rows" } },
+  codex: { inboxPrefix: "codex", agentHook: { attention: "status-rows", directions: ["start", "end"] } },
+  antigravity: { agentHook: { attention: "status-rows", directions: ["start"] } },
   hermes: { inboxPrefix: "hermes" }
 };
 var factsOf = (harness) => HOST_FACTS[harness];
@@ -3320,7 +3320,9 @@ async function hooksOf(read, harness, status) {
     };
   }
   const user = scopeOf(own);
-  if (user.contract === "hook" && (!reads || user.attention === "hook"))
+  const needs = facts?.attention === "status-rows" ? facts.directions : [];
+  const complete = (scope) => needs.every((direction) => scope[direction] === "hook");
+  if (user.contract === "hook" && (!reads || complete(user)))
     return { contract: { kind: "hook", scope: "user" }, ...reads ? { attention: { kind: "hook", scope: "user" } } : {} };
   const project = await readStatus(read, harness, ["--scope", "project"]);
   const proj = "unknown" in project ? undefined : scopeOf(project.json.harnesses.find((h) => h?.harness === harness));
@@ -3333,17 +3335,27 @@ async function hooksOf(read, harness, status) {
   const contract = pick(contractStates, "hook") ?? ("unknown" in project ? project.unknown : undefined) ?? pick(contractStates, "outdated") ?? pick(attentionStates, "hook", "attention") ?? pick(attentionStates, "outdated", "attention") ?? { kind: "none" };
   if (!reads)
     return { contract };
-  const attention = pick(attentionStates, "hook") ?? ("unknown" in project ? project.unknown : undefined) ?? pick(attentionStates, "outdated") ?? { kind: "none" };
+  const direction = (which) => {
+    const states = [[user[which], "user"], [proj?.[which], "project"]];
+    return pick(states, "hook") ?? ("unknown" in project ? project.unknown : undefined) ?? pick(states, "outdated") ?? { kind: "none" };
+  };
+  const found = needs.map((which) => ({ which, at: direction(which) }));
+  const unknown = found.find(({ at }) => at.kind === "unknown")?.at;
+  const stale = found.find(({ at }) => at.kind === "outdated")?.at;
+  const have = found.filter(({ at }) => at.kind === "hook");
+  const attention = unknown ?? stale ?? (have.length === found.length ? { kind: "hook", scope: have[0].at.scope } : have.length ? { kind: "partial", scope: have.every(({ at }) => at.scope === "project") ? "project" : "user", missing: found.filter(({ at }) => at.kind === "none").map(({ which }) => which) } : { kind: "none" });
   return { contract, attention };
 }
 function scopeOf(h) {
   const configured = h?.configured, entries = entriesOf(h);
   const has = (test) => entries.some(test);
-  const attends = configured?.attention_start === true || configured?.attention_end === true;
-  const startStale = configured?.attention_start !== true && has((e) => e?.kind === "attention" && e?.event === "SessionStart");
+  const direction = (on, event) => on ? "hook" : has((e) => e?.kind === "attention" && e?.event === event) ? "outdated" : "none";
+  const start = direction(configured?.attention_start === true, "SessionStart"), end = direction(configured?.attention_end === true, "SessionEnd");
   return {
     contract: configured?.contract === true ? "hook" : has((e) => e?.kind === "contract") ? "outdated" : "none",
-    attention: startStale ? "outdated" : attends ? "hook" : "none"
+    attention: start === "outdated" ? "outdated" : start === "hook" || end === "hook" ? "hook" : "none",
+    start,
+    end
   };
 }
 var entriesOf = (h) => Array.isArray(h?.user?.entries) ? h.user.entries : Array.isArray(h?.config?.entries) ? h.config.entries : [];
@@ -3358,6 +3370,8 @@ async function readStatus(read, harness, extra = []) {
 }
 function hookFix(hook, harness) {
   const install = `kata agent-hook install ${harness}`;
+  if (hook.kind === "partial")
+    return `run ${install}${hook.scope === "project" ? " --scope project" : ""}, then trust it in /hooks`;
   if (hook.kind === "attention") {
     const own = settingByName("contract")?.hosts[harness];
     return own?.option ? `turn on the plugin's contract option, or run ${install}` : own?.vars?.[0] ? `set ${own.vars[0]}=on, or run ${install}` : `run ${install}`;
@@ -3373,12 +3387,16 @@ function supplierOf(hook, feature) {
 }
 function unclearText(hook, feature, harness) {
   const what = feature === "contract" ? "the Kata contract" : "session attention";
+  if (hook?.kind === "partial")
+    return `Kata: Kata's ${harness} hook writes session attention only in part (${hookText(hook, harness)}), so this plugin supplies none.`;
   return `Kata: it is unclear whether Kata's ${harness} hook supplies ${what} (${hook ? hookText(hook, harness) : "unknown"}), so this plugin supplies none.`;
 }
 function hookText(hook, harness) {
   const fix = hookFix(hook, harness);
   if (hook.kind === "attention")
     return `attention only (${hook.scope}) — ${fix}`;
+  if (hook.kind === "partial")
+    return `kata hook (${hook.scope}), ${hook.missing.join(" and ")} missing — ${fix}`;
   if (hook.kind === "outdated")
     return `kata hook (${hook.scope}), outdated — ${fix}`;
   return hook.kind === "hook" ? `kata hook (${hook.scope})` : hook.kind === "loaded" ? "kata adapter (loaded)" : hook.kind === "none" ? `none — ${fix}` : `unknown — ${hook.reason}`;

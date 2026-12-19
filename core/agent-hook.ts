@@ -8,10 +8,14 @@ export type AgentHook =
 	| { kind: "attention"; scope: "user" | "project" }
 	// Kata's hook has a contract or attention-start entry that Kata no longer counts as configured (one written before Kata 0.27.0 skips forked sessions).
 	| { kind: "outdated"; scope: "user" | "project" }
+	// Attention only: Kata's hook writes some of the directions the host needs and no scope holds the others (`scope` is where the present half is; `missing` names the absent ones).
+	| { kind: "partial"; scope: "user" | "project"; missing: AttentionDirection[] }
 	// A host that has its own adapter loaded for the folder, whatever the offline status says.
 	| { kind: "loaded" }
 	| { kind: "none" }
 	| { kind: "unknown"; reason: string };
+
+export type AttentionDirection = "start" | "end";
 
 const reasonOf = (text: string): string => Array.from(text.replace(/\s+/g, " ").trim()).slice(0, 80).join("") || "unknown error";
 
@@ -25,7 +29,9 @@ export type AgentHooks = { contract: AgentHook; attention?: AgentHook; writes?: 
  * harness a second read with `--scope project`. One order serves both rows: a working hook at either scope (user first), then a failed project read (`unknown`), then an entry Kata no longer counts (`outdated`).
  * The contract row then reads a hook installed without the contract (attention only) by that order, so a working attention hook outranks a stale one. Where the status keeps attention in the workspace's entries (`workspace-entries`, Claude) the same read answers it: a hook when either direction
  * (`attention_start`, `attention_end`) is configured at user scope or the project settings hold an attention entry, so a half-installed one never gets a second writer.
- * Where it keeps it in the status rows (`status-rows`, Codex) attention at a scope is outdated when its start entry no longer counts, else a hook when either direction is configured; the scopes then follow the order above.
+ * Where it keeps it in the status rows (`status-rows`, Codex and Antigravity) each direction the host needs (`HOST_FACTS`' `directions`: Codex start and end, Antigravity start) is read per scope and
+ * unioned across scopes, and project scope is read whenever user scope lacks one. A direction is a hook when either scope configures it, else unknown when the project read failed, else outdated when a
+ * scope holds an entry Kata no longer counts for it; every direction a hook is `hook`, some but not all is `partial`, none is `none`, so a half install never reads as complete.
  * A failed read or an output without the harness is `unknown`, never `none`.
  */
 export async function readAgentHooks(read: (args: string[]) => Promise<string>, harness: string): Promise<AgentHooks> {
@@ -53,7 +59,9 @@ async function hooksOf(read: (args: string[]) => Promise<string>, harness: strin
 		};
 	}
 	const user = scopeOf(own);
-	if (user.contract === "hook" && (!reads || user.attention === "hook")) return { contract: { kind: "hook", scope: "user" }, ...(reads ? { attention: { kind: "hook", scope: "user" } as AgentHook } : {}) };
+	const needs = facts?.attention === "status-rows" ? facts.directions : [];
+	const complete = (scope: ScopeRead) => needs.every(direction => scope[direction] === "hook");
+	if (user.contract === "hook" && (!reads || complete(user))) return { contract: { kind: "hook", scope: "user" }, ...(reads ? { attention: { kind: "hook", scope: "user" } as AgentHook } : {}) };
 	const project = await readStatus(read, harness, ["--scope", "project"]);
 	const proj = "unknown" in project ? undefined : scopeOf(project.json.harnesses.find((h: any) => h?.harness === harness));
 	// One precedence for every row: a working hook in either scope (user first) wins over an outdated one in the other, then outdated; the contract row then falls back to attention only by the same order.
@@ -66,21 +74,33 @@ async function hooksOf(read: (args: string[]) => Promise<string>, harness: strin
 	const contract: AgentHook = pick(contractStates, "hook") ?? ("unknown" in project ? project.unknown : undefined) ?? pick(contractStates, "outdated")
 		?? pick(attentionStates, "hook", "attention") ?? pick(attentionStates, "outdated", "attention") ?? { kind: "none" };
 	if (!reads) return { contract };
-	const attention: AgentHook = pick(attentionStates, "hook") ?? ("unknown" in project ? project.unknown : undefined) ?? pick(attentionStates, "outdated") ?? { kind: "none" };
+	// Each needed direction across both scopes: the same precedence, per direction.
+	const direction = (which: AttentionDirection) => {
+		const states: [HookState | undefined, "user" | "project"][] = [[user[which], "user"], [proj?.[which], "project"]];
+		return pick(states, "hook") ?? ("unknown" in project ? project.unknown : undefined) ?? pick(states, "outdated") ?? { kind: "none" } as const;
+	};
+	const found = needs.map(which => ({ which, at: direction(which) }));
+	const unknown = found.find(({ at }) => at.kind === "unknown")?.at;
+	const stale = found.find(({ at }) => at.kind === "outdated")?.at;
+	const have = found.filter(({ at }) => at.kind === "hook");
+	const attention: AgentHook = unknown ?? stale ?? (have.length === found.length ? { kind: "hook", scope: (have[0]!.at as { scope: "user" | "project" }).scope }
+		: have.length ? { kind: "partial", scope: have.every(({ at }) => (at as { scope: string }).scope === "project") ? "project" : "user", missing: found.filter(({ at }) => at.kind === "none").map(({ which }) => which) } : { kind: "none" });
 	return { contract, attention };
 }
 
 type HookState = "hook" | "outdated" | "none";
-/** What one scope's status row says of Kata's hook. Kata prints an entry's kind as "contract" or "attention" only, so the start direction is the attention entry on SessionStart.
- * An entry Kata no longer counts as configured is `outdated`; the SessionEnd direction is not checked. */
-function scopeOf(h: any): { contract: HookState; attention: HookState } {
+type ScopeRead = { contract: HookState; attention: HookState; start: HookState; end: HookState };
+/** What one scope's status row says of Kata's hook. Kata prints an entry's kind as "contract" or "attention" only, so a direction is the attention entry on SessionStart or SessionEnd.
+ * An entry Kata no longer counts as configured is `outdated`. `attention` is the scope as a whole: outdated when its start entry is, else a hook when either direction is configured. */
+function scopeOf(h: any): ScopeRead {
 	const configured = h?.configured, entries = entriesOf(h);
 	const has = (test: (e: any) => boolean) => entries.some(test);
-	const attends = configured?.attention_start === true || configured?.attention_end === true;
-	const startStale = configured?.attention_start !== true && has(e => e?.kind === "attention" && e?.event === "SessionStart");
+	const direction = (on: boolean, event: string): HookState => on ? "hook" : has(e => e?.kind === "attention" && e?.event === event) ? "outdated" : "none";
+	const start = direction(configured?.attention_start === true, "SessionStart"), end = direction(configured?.attention_end === true, "SessionEnd");
 	return {
 		contract: configured?.contract === true ? "hook" : has(e => e?.kind === "contract") ? "outdated" : "none",
-		attention: startStale ? "outdated" : attends ? "hook" : "none"
+		attention: start === "outdated" ? "outdated" : start === "hook" || end === "hook" ? "hook" : "none",
+		start, end
 	};
 }
 
@@ -97,6 +117,8 @@ async function readStatus(read: (args: string[]) => Promise<string>, harness: st
 
 export function hookFix(hook: AgentHook, harness: string): string | undefined {
 	const install = `kata agent-hook install ${harness}`;
+	// The half that is there sits at project scope only: reinstalling at user scope would leave the project's entries as they are.
+	if (hook.kind === "partial") return `run ${install}${hook.scope === "project" ? " --scope project" : ""}, then trust it in /hooks`;
 	if (hook.kind === "attention") {
 		const own = settingByName("contract")?.hosts[harness as HostId];
 		return own?.option ? `turn on the plugin's contract option, or run ${install}` : own?.vars?.[0] ? `set ${own.vars[0]}=on, or run ${install}` : `run ${install}`;
@@ -122,6 +144,7 @@ export function supplierText(hook: AgentHook | undefined, feature: "contract" | 
 // The warning a session gets once when the switch is on and Kata's answer for a feature is unclear.
 export function unclearText(hook: AgentHook | undefined, feature: "contract" | "attention", harness: string): string {
 	const what = feature === "contract" ? "the Kata contract" : "session attention";
+	if (hook?.kind === "partial") return `Kata: Kata's ${harness} hook writes session attention only in part (${hookText(hook, harness)}), so this plugin supplies none.`;
 	return `Kata: it is unclear whether Kata's ${harness} hook supplies ${what} (${hook ? hookText(hook, harness) : "unknown"}), so this plugin supplies none.`;
 }
 
@@ -129,6 +152,7 @@ export function unclearText(hook: AgentHook | undefined, feature: "contract" | "
 export function hookText(hook: AgentHook, harness: string): string {
 	const fix = hookFix(hook, harness);
 	if (hook.kind === "attention") return `attention only (${hook.scope}) — ${fix}`;
+	if (hook.kind === "partial") return `kata hook (${hook.scope}), ${hook.missing.join(" and ")} missing — ${fix}`;
 	if (hook.kind === "outdated") return `kata hook (${hook.scope}), outdated — ${fix}`;
 	return hook.kind === "hook" ? `kata hook (${hook.scope})` : hook.kind === "loaded" ? "kata adapter (loaded)" : hook.kind === "none" ? `none — ${fix}` : `unknown — ${hook.reason}`;
 }
