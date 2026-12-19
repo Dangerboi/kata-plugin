@@ -159,3 +159,44 @@ test("a record for another project's parent with the same short id is not the pl
   expect(await issueOf(x)).toBeDefined();
   expect(core.todo.recovery.saved()!.parent).toBe(own.parent);
 });
+
+// A fresh process whose plan was read without the parent's uid (the first read of it leaves the uid out), so the record's comparison must read the plan again: `slow` delays every read and create after the bind.
+async function unreadPlan() {
+  const id = `mirrec-${unique()}`, entries: any[] = [];
+  const exec: Exec = async (_file, args, opts) => run(args, opts.cwd, opts.timeout, undefined, opts.input);
+  const first = ompCore({ entries, executable: binary, exec });
+  const firstCtx = { cwd, sessionManager: { getSessionId: () => id, getBranch: () => entries } };
+  await mirrored(first, firstCtx, { [title("Parse")]: "pending" });
+  const own = first.todo.recovery.saved()!;
+  const uid = (await kata(["show", own.parent!, "--json"])).issue.uid as string;
+  let slowMs = 0, stripped = false;
+  const wrapped: Exec = async (file, args, opts) => {
+    if (slowMs && (args[0] === "show" || args[0] === "create")) await Bun.sleep(slowMs);
+    const result = await exec(file, args, opts);
+    if (!stripped && args[0] === "show" && args[1] === own.parent) { stripped = true; return { ...result, stdout: result.stdout.replace(/"uid":"[^"]*"/, '"uid":""') }; }
+    return result;
+  };
+  const rest = entries.filter(entry => !String(entry.customType).endsWith("state"));
+  const core = ompCore({ entries: rest, executable: binary, exec: wrapped });
+  const ctx = { cwd, sessionManager: { getSessionId: () => id, getBranch: () => rest } };
+  await core.session.start(ctx, { wait: 5000 });
+  expect(core.todo.reminder(ctx)?.parent).toBe(own.parent);
+  return { core, ctx, own, uid, slow: (ms: number) => { slowMs = ms; } };
+}
+
+test("a recovery's plan read and replay share the one wait it was given", async () => {
+  const { core, ctx, uid, slow } = await unreadPlan();
+  // The record names this plan by uid under a ref the plan does not have: reading the plan settles that, and the replay follows.
+  core.todo.recovery.load({ parent: "elsewhere#zzzz", parentUid: uid, list: list({ [title("Docs")]: "pending" }), landed: {}, tried: {} });
+  slow(400);
+  const started = Date.now();
+  await core.todo.recovery.recover(ctx, 600);
+  expect(Date.now() - started).toBeLessThan(900);
+});
+
+test("a fresh process that reads the plan and finds another parent than the record's drops the record", async () => {
+  const { core, ctx, own } = await unreadPlan();
+  core.todo.recovery.load({ parent: `elsewhere#${own.parent!.split("#")[1]}`, parentUid: "01ELSEWHEREELSEWHEREELSE", list: list({ [title("Docs")]: "pending" }), landed: {}, tried: {} });
+  expect((await core.todo.recovery.recover(ctx, 5000)).line).toBeUndefined();
+  expect(core.todo.recovery.saved()).toBeUndefined();
+});

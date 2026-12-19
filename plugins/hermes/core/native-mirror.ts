@@ -1055,17 +1055,19 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		},
 		async recover(ctx: HostContext, wait: number): Promise<{ line?: string; mark(): void }> {
 			const none = { mark: () => undefined };
+			// One deadline for the whole recovery: the plan's read and the replay share `wait`.
+			const deadline = now() + wait, left = () => Math.max(0, deadline - now());
 			const out = () => state.scope === "down" || state.plan.local;
 			if (!interrupted || !main(ctx) || out()) return none;
 			const parent = state.plan.parent;
 			if (interrupted.parent && !parent) return none;
 			if (interrupted.parent && parent && !sameParent(interrupted, parent)) {
 				// The plan's issue may not be read yet (its uid, or a move's new ref): read it before deciding the record is another plan's.
-				if (!planUid()) await bounded(serial(job => load(job, state.plan.workspace)), wait).catch(debug);
+				if (!planUid()) await bounded(serial(job => load(job, state.plan.workspace)), left()).catch(debug);
 				if (!interrupted || !state.plan.parent || !sameParent(interrupted, state.plan.parent)) { if (planUid()) interrupted = undefined; return none; }
 			}
 			// A replay still running when the wait ends has not made every step: nothing is said of the steps it is making.
-			if (await bounded(mirror(ctx, interrupted.list), wait) === undefined) return none;
+			if (await bounded(mirror(ctx, interrupted.list), left()) === undefined) return none;
 			const record = interrupted;
 			if (!record || finished === record || out()) return none;
 			const titles = [...new Set(nativeItems(record.list).filter(item => nativeOpen(item.status)).map(item => item.content).filter(content => content.trim() && !state.plan.tasks.some(task => task.content === content)))];

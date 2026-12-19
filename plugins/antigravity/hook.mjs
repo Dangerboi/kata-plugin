@@ -9061,6 +9061,7 @@ function createNativeMirror(e) {
       const none = { mark: () => {
         return;
       } };
+      const deadline = now() + wait, left = () => Math.max(0, deadline - now());
       const out = () => state.scope === "down" || state.plan.local;
       if (!interrupted || !main(ctx) || out())
         return none;
@@ -9069,14 +9070,14 @@ function createNativeMirror(e) {
         return none;
       if (interrupted.parent && parent && !sameParent(interrupted, parent)) {
         if (!planUid())
-          await bounded(serial((job) => load(job, state.plan.workspace)), wait).catch(debug);
+          await bounded(serial((job) => load(job, state.plan.workspace)), left()).catch(debug);
         if (!interrupted || !state.plan.parent || !sameParent(interrupted, state.plan.parent)) {
           if (planUid())
             interrupted = undefined;
           return none;
         }
       }
-      if (await bounded(mirror(ctx, interrupted.list), wait) === undefined)
+      if (await bounded(mirror(ctx, interrupted.list), left()) === undefined)
         return none;
       const record = interrupted;
       if (!record || finished === record || out())
