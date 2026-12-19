@@ -487,7 +487,7 @@ export function createSidecar(init: Init) {
 			const summary = str(data.child_summary);
 			const status = str(data.child_status);
 			const exit: { outcome: "completed" | "aborted" | "failed"; report: string; synthetic?: true; reason?: string } = status === "completed" ? { outcome: "completed", report: summary }
-				: status === "interrupted" ? { outcome: "aborted", report: summary, synthetic: true }
+				: status === "interrupted" ? { outcome: "aborted", report: summary }
 				: { outcome: "failed", report: summary, synthetic: true, reason: `the child ended with status ${status}` };
 			// A sidecar restarted since the lead's last event (its root not started yet) has not seen the lead's context: an untracked child's report that needs the plan parent finds none, so its exit is recorded first, as on a stop that finds no parent (the report waits), and then the lead's session binds, whose drain posts the report once the plan is read. A bind that fails leaves the report waiting for the lead's next event, which binds again (this start is not the lead's own); one that runs past the wait goes on in the sidecar and posts the report when it ends. No settle is applied after it.
 			const binds = root.core.delegates.reportsOnParent(id, summary, exit.outcome === "failed");

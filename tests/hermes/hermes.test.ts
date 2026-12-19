@@ -390,7 +390,7 @@ test("delegate_task binds each task's child to the item it names; each closes it
 	expect(new Set(teammates).size).toBe(2);
 });
 
-test("a single goal binds one child; action list reserves nothing; a stop with no start does nothing; an interrupted child leaves its issue open", async () => {
+test("a single goal binds one child; action list reserves nothing; a stop with no start does nothing; an interrupted child leaves its issue open with its partial answer posted once", async () => {
 	const s = sidecar(), l = lead(s);
 	await l.prompt();
 	await l.todo(plan(["1", "Solo step"]));
@@ -404,10 +404,26 @@ test("a single goal binds one child; action list reserves nothing; a stop with n
 	await l.delegate({ goal: 'Work on "Solo step".' }, async () => {
 		child = await l.child(0);
 		expect(await child.prompt()).toContain(ref);
-		await child.stop("interrupted", "Interrupted before finishing.");
+		await child.stop("interrupted", "Partial answer so far.");
 	});
 	await s.send("subagent_stop", fixture("delegate-joined", "subagent_stop", 0, { parent_session_id: l.id, child_session_id: `never-${unique()}` }));
-	// Interrupted, the child's issue stays open and carries no report of work done.
+	// Interrupted, the child's issue stays open; its own partial text is its report, posted once.
+	const shown = await show(ref);
+	expect(shown.issue.status).toBe("open");
+	expect((shown.comments as any[]).filter(c => c.body.includes("Partial answer so far."))).toHaveLength(1);
+});
+
+test("a failed child with no tool leaves Hermes's error text off its issue", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Fragile step"]));
+	const ref = refOf((await planOf(l.id))[0]);
+	await l.delegate({ goal: 'Work on "Fragile step".' }, async () => {
+		const child = await l.child(0);
+		expect(await child.prompt()).toContain(ref);
+		await child.stop("failed", "Error code: 404 - model not found");
+	});
+	await s.drain();
 	const shown = await show(ref);
 	expect(shown.issue.status).toBe("open");
 	expect(shown.comments).toEqual([]);

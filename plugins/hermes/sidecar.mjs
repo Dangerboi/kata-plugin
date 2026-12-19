@@ -14934,7 +14934,7 @@ ${JSON.stringify(changed)}`);
         return;
       const summary = str2(data.child_summary);
       const status = str2(data.child_status);
-      const exit = status === "completed" ? { outcome: "completed", report: summary } : status === "interrupted" ? { outcome: "aborted", report: summary, synthetic: true } : { outcome: "failed", report: summary, synthetic: true, reason: `the child ended with status ${status}` };
+      const exit = status === "completed" ? { outcome: "completed", report: summary } : status === "interrupted" ? { outcome: "aborted", report: summary } : { outcome: "failed", report: summary, synthetic: true, reason: `the child ended with status ${status}` };
       const binds = root.core.delegates.reportsOnParent(id, summary, exit.outcome === "failed");
       await root.core.delegates.exit(id, exit);
       if (binds)
