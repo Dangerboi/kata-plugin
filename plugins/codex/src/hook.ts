@@ -206,18 +206,20 @@ async function run() {
     const next = planOf(inputOf.plan);
     if (!next) return;
     await withCore(event, async (core, ctx, state, save, root) => {
-      // The core takes its one-time lines for the lead when it builds the notice, and keeps that in its snapshot: until the answer that carries them is set, a hook cut off
-      // saves the entries as they were before, so the lines come again with the next result.
+      // The core takes the lead's one-time lines when it builds the notice and keeps that in its snapshot: until the answer that carries them is set, a hook cut off saves the entries as they were before,
+      // so those lines come again. A delegate's lines stay owed on its record until `ack`, which runs with the other marks.
       const held = structuredClone(ctx.sessionManager?.getBranch?.() ?? []) as typeof state.entries;
       atDeadline.save = () => save(held);
       try {
-        const notice = (await core.todo.result(ctx, next, { applies: true })).notice;
+        // `deferTold`: a delegate's finding or notice the result carries is marked told by `ack`, beside the other marks, not as it is read.
+        const { notice, ack } = await core.todo.result(ctx, next, { applies: true, deferTold: true });
         const section = (await core.session.beforePrompt(ctx, { contract: false, inbox: false })).sections.plan;
         const inbox = await core.session.inboxDue(ctx, LEAD_RECIPIENT);
         // The rendered plan, refs included, as a prompt carries it: sent now, so the next prompt has no news.
         const plan = root.session.ledger.unsent(LEAD_RECIPIENT, [{ name: "plan", text: section, cleared: PLAN_CLEARED }]);
         plan.mark();
         inbox.mark();
+        ack?.();
         atDeadline.save = () => save();
         context("PostToolUse", [inbox.text, notice, plan.text].filter(Boolean).join("\n\n"));
       } catch (error) {

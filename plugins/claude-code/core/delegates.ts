@@ -349,7 +349,8 @@ export interface Delegates {
 	// Notes on `record` that its delegate marked `ticket` done without being assigned it; `told`: that delegate was already told.
 	noteLeftTicket(record: StoredDelegate, ticket: string, content: string, told?: boolean): void;
 	// The lines this lead is owed about its delegates, each told once (a finding, a failure before any tool ran, a run that named nothing, an item a `Kata task:` line made); `tasks`: the plan as it is now.
-	owed(tasks: readonly Task[]): TodoNotice[];
+	// `acks`: a caller that answers only later passes a list and gets the told marks in it, to run once the answer is set; a line is told by the mark, so until it runs the next call owes the line again. Without it the lines are marked as they are read.
+	owed(tasks: readonly Task[], acks?: Array<() => void>): TodoNotice[];
 	// What a delegate is told when its turn starts: its assignment or why it has none; undefined for the lead or an agent with no record.
 	briefing(ctx: any, options: { executable: string; inbox?: string }): string | undefined;
 }
@@ -1573,10 +1574,14 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			r.doneTickets = [...r.doneTickets ?? [], { ref: ticket, content, ...(told ? { delegateTold: true as const } : {}) }];
 			env.store.put(r);
 		},
-		owed(tasks) {
-			const mine = own(env.sessionId()), out: TodoNotice[] = [];
+		owed(tasks, acks) {
+			const mine = own(env.sessionId()), out: TodoNotice[] = [], marks: Array<() => void> = [];
 			// A notice is told by the flag of the object it is about, so a later finding or failure, or a record that took an id over, is told again.
-			const once = (r: DelegateRecord, about: { told?: true }) => { if (about.told) return false; about.told = true; env.store.put(r); return true; };
+			const once = (r: DelegateRecord, about: { told?: true }) => {
+				if (about.told) return false;
+				marks.push(() => { if (about.told) return; about.told = true; env.store.put(r); });
+				return true;
+			};
 			for (const r of mine) if (r.finding && once(r, r.finding)) out.push({ kind: "finding", name: nameOf(r), ref: r.finding.ref, handle: r.finding.handle, outcome: r.finding.outcome });
 			for (const r of mine) if (r.exited === "failed" && !r.ranTool && r.failure && once(r, r.failure)) out.push({ kind: "delegate-failed", name: nameOf(r), reason: r.failure.reason });
 			// The agents of a run are told by the host's run plug-in.
@@ -1584,11 +1589,12 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				if (!r.exited || !isUntracked(r) || r.run !== undefined || !r.unnamed || !once(r, r.unnamed)) continue;
 				const parent = r.unnamed.parent ? namedParent(r) : undefined;
 				// A mark of the plan parent that the plan has since moved off is no news.
-				if (r.unnamed.parent && !parent) continue;
+				if (r.unnamed.parent && !parent) { marks.pop()!(); continue; }
 				const match = r.unnamed.match && resemblanceOpen(tasks, r.unnamed.match) ? r.unnamed.match : undefined;
 				out.push({ kind: "untracked", name: nameOf(r), ...(parent ? { parent } : match ? { title: match.title, ...(match.ref ? { ref: match.ref } : {}) } : {}) });
 			}
 			for (const r of mine) if (r.madeItem && r.run === undefined && once(r, r.madeItem)) out.push({ kind: "item-made", name: nameOf(r), title: r.madeItem.title, ref: r.ref ?? r.planRef ?? "" });
+			if (acks) acks.push(...marks); else for (const mark of marks) mark();
 			return out;
 		},
 		briefing(ctx, { executable, inbox }) {

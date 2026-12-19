@@ -42,6 +42,10 @@
 - A Codex session resumed with `--cd` into another folder keeps the plan's qualified parent when `KATA_REF` is still the short id it was started with, instead of looking that id up in the new folder's project and losing the plan. Thanks to @salmonumbrella ([#467](https://github.com/Dangerboi/kata-plugin/issues/467)).
   - The lead is told which qualified parent the session kept and to set `KATA_REF` to it, and, where the plugin writes the session attention, the attention and the `/todo ref` check name that parent too; a resume in another folder of the same project, a ref that names another issue, or a qualified one, still works as before.
 
+#### Delegates
+
+- A subagent's finding, failure or untracked-run line, and the line for a plan item its `Kata task:` line made, that an accepted `update_plan` result took stay owed until the answer that carries them is set. A hook that ran out of time before then no longer marks them told, so the next prompt delivers them once. Thanks to @salmonumbrella ([#464](https://github.com/Dangerboi/kata-plugin/issues/464)).
+
 #### Status
 
 - The SessionStart warning (Kata cannot be started, is below the minimum, is unreachable, or has no contract hook) names a status command that works in Codex, `sh '<plugin folder>/src/run.sh' status --data '<data folder>'` for the plugin that is running and the data folder its hooks use, instead of `/kata status`, which Codex does not have. The status example in the reference no longer names a fixed version folder. Thanks to @salmonumbrella ([#466](https://github.com/Dangerboi/kata-plugin/issues/466)).

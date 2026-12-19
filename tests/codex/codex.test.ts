@@ -228,6 +228,7 @@ echo "$@" >> "${root}/log"
 [ ! -f "${root}/daemon-down" ] || { printf '%s\\n' '{"error":{"kind":"daemon_unavailable","code":"daemon_unavailable","message":"selected daemon is unavailable while connecting","exit_code":7}}' >&2; exit 7; }
 [ ! -f "${root}/fail-show" ] || [ "$1" != show ] || { echo 'error: boom' >&2; exit 1; }
 [ ! -f "${root}/slow-show" ] || [ "$1" != show ] || { n=0; while [ -f "${root}/slow-show" ] && [ $n -lt 80 ]; do sleep 0.1; n=$((n+1)); done; }
+[ ! -f "${root}/slow-ticket" ] || [ "$1 $2" != "show demo#zz77" ] || { n=0; while [ -f "${root}/slow-ticket" ] && [ $n -lt 80 ]; do sleep 0.1; n=$((n+1)); done; }
 [ ! -f "${root}/brief-show" ] || [ "$1" != show ] || sleep 0.7
 # demo#zz99 does not exist.
 [ "$1 $2" = "show demo#zz99" ] && { echo 'error: issue demo#zz99 not found' >&2; exit 4; }
@@ -351,6 +352,55 @@ test("Codex preserves an untracked child notice across a later spawn and plan up
     expect(JSON.parse(post.stdout).hookSpecificOutput.additionalContext).toContain("child-a ran untracked");
   } finally { f.close(); }
 });
+
+// A lead's update_plan result takes a delegate's one-time line, then waits to learn whether a ticket another delegate left is closed (`slow-ticket` holds that read) before it sets its answer.
+// A hook cut off in that wait sent nothing, so the line stays owed to the next event.
+const DELEGATE_LINES = [
+  { name: "a finding", plant: { finding: { uid: "f1", handle: "c:abc123", ref: "demo#ab12", outcome: "completed" } }, flag: (record: any) => record.finding.told, line: "its finding is c:abc123" },
+  { name: "an item a Kata task line made", plant: { madeItem: { title: "Probe the cache", phase: "Tasks" } }, flag: (record: any) => record.madeItem.told, line: 'added plan item "Probe the cache"' },
+];
+for (const { name, plant, flag, line } of DELEGATE_LINES) {
+  const plan = [{ step: "Count the files", status: "pending" }, { step: "Write the docs", status: "pending" }];
+  const owe = (f: ReturnType<typeof planFixture>, session: string, leftTicket = false) => {
+    f.env.KATA_CODEX_DELEGATES = "off";
+    f.spawn("call-a", "other_ab12");
+    f.start("child-a", "/root/other_ab12");
+    f.run(E.subStop({ agent_id: "child-a", last_assistant_message: "" }));
+    const state = f.state();
+    Object.assign(state.delegates.find((r: any) => r.id === "child-a"), plant);
+    // The ticket the child left for the lead; its own run was told already.
+    if (leftTicket) state.delegates.find((r: any) => r.id === "child-a").doneTickets = [{ ref: "demo#zz77", content: "Left ticket", delegateTold: true }];
+    writeFileSync(path.join(f.root, "session", `${session}.json`), JSON.stringify(state));
+  };
+  const told = (f: ReturnType<typeof planFixture>) => flag(f.state().delegates.find((r: any) => r.id === "child-a"));
+
+  test(`${name} a plan result took stays owed when the hook is cut off before its answer, and the next prompt tells it once`, { timeout: 60000 }, () => {
+    const f = planFixture("cut-owed-lead");
+    try {
+      owe(f, "cut-owed-lead", true);
+      writeFileSync(path.join(f.root, "slow-ticket"), "");
+      const cut = hook(f.root, bounded(f.env), { ...E.planPost({ tool_input: { plan } }), session_id: "cut-owed-lead", cwd: f.root });
+      expect(cut.stderr).toContain(OUT_OF_TIME);
+      expect(cut.stdout).not.toContain(line);
+      rmSync(path.join(f.root, "slow-ticket"));
+      expect(told(f)).toBeFalsy();
+      expect(contextOf(f.run(E.prompt({ prompt: "Go on" })).stdout)).toContain(line);
+      expect(told(f)).toBe(true);
+      expect(contextOf(f.run(E.prompt({ prompt: "And now" })).stdout)).not.toContain(line);
+    } finally { f.close(); }
+  });
+
+  test(`${name} a plan result tells is not told again`, { timeout: 30000 }, () => {
+    const f = planFixture("control-owed-lead");
+    try {
+      owe(f, "control-owed-lead");
+      const post = f.run(E.planPost({ tool_input: { plan } }));
+      expect(JSON.parse(post.stdout).hookSpecificOutput.additionalContext).toContain(line);
+      expect(told(f)).toBe(true);
+      expect(contextOf(f.run(E.prompt({ prompt: "Go on" })).stdout)).not.toContain(line);
+    } finally { f.close(); }
+  });
+}
 
 test("Codex lets a spawn Codex rejected be retried, and refuses an item a started child holds", { timeout: 20000 }, () => {
   const f = planFixture("retry-lead");

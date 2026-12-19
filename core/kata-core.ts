@@ -2183,12 +2183,13 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	const saveSoon = () => { void serial(async job => { persist(job); }).catch(debug); };
 	// What the lead is owed beyond its plan, taken once: Kata's verdicts on its delegates' comments are read first (within `budget`), then each delegate's
 	// finding, failure, untracked and run notices, and the one-time lines queued for the lead.
-	async function owedNotices(ctx: HostContext, budget?: number): Promise<{ delegate: TodoNotice[]; lead: string[] }> {
+	async function owedNotices(ctx: HostContext, budget?: number, acks?: Array<() => void>): Promise<{ delegate: TodoNotice[]; lead: string[] }> {
 		if (main(ctx)) await bounded(verdicts.poll(), budget);
 		// The delegates' findings, failures and untracked runs, and the lines of a Workflow run, each told once.
-		const delegate: TodoNotice[] = isCurrentLead(ctx) ? [...delegates.owed(state.plan.tasks), ...(options.workflow?.owed(ctx) ?? []).map((line): TodoNotice => ({ kind: "lead", line }))] : [];
+		const delegate: TodoNotice[] = isCurrentLead(ctx) ? [...delegates.owed(state.plan.tasks, acks), ...(options.workflow?.owed(ctx) ?? []).map((line): TodoNotice => ({ kind: "lead", line }))] : [];
 		const lead = leadLines(ctx);
-		if (delegate.length || lead.length) saveSoon();
+		// A deferred delegate line is marked, and saved, by its ack.
+		if ((acks ? 0 : delegate.length) || lead.length) saveSoon();
 		return { delegate, lead };
 	}
 	const unassigned = (ctx: HostContext) => !main(ctx) && !delegates.assignment(ctx);

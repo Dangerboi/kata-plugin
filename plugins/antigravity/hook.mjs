@@ -6656,13 +6656,17 @@ ${newer}` : cut(r.held);
       r.doneTickets = [...r.doneTickets ?? [], { ref: ticket, content, ...told ? { delegateTold: true } : {} }];
       env.store.put(r);
     },
-    owed(tasks) {
-      const mine = own(env.sessionId()), out = [];
+    owed(tasks, acks) {
+      const mine = own(env.sessionId()), out = [], marks = [];
       const once = (r, about) => {
         if (about.told)
           return false;
-        about.told = true;
-        env.store.put(r);
+        marks.push(() => {
+          if (about.told)
+            return;
+          about.told = true;
+          env.store.put(r);
+        });
         return true;
       };
       for (const r of mine)
@@ -6675,14 +6679,21 @@ ${newer}` : cut(r.held);
         if (!r.exited || !isUntracked(r) || r.run !== undefined || !r.unnamed || !once(r, r.unnamed))
           continue;
         const parent = r.unnamed.parent ? namedParent(r) : undefined;
-        if (r.unnamed.parent && !parent)
+        if (r.unnamed.parent && !parent) {
+          marks.pop()();
           continue;
+        }
         const match = r.unnamed.match && resemblanceOpen(tasks, r.unnamed.match) ? r.unnamed.match : undefined;
         out.push({ kind: "untracked", name: nameOf(r), ...parent ? { parent } : match ? { title: match.title, ...match.ref ? { ref: match.ref } : {} } : {} });
       }
       for (const r of mine)
         if (r.madeItem && r.run === undefined && once(r, r.madeItem))
           out.push({ kind: "item-made", name: nameOf(r), title: r.madeItem.title, ref: r.ref ?? r.planRef ?? "" });
+      if (acks)
+        acks.push(...marks);
+      else
+        for (const mark of marks)
+          mark();
       return out;
     },
     briefing(ctx, { executable, inbox }) {
@@ -8426,7 +8437,7 @@ function createNativeMirror(e) {
       return false;
     return [...memory().claimNotes.values()].some((n) => !n.hadPlan && !n.outcome && n.proven && n.workspace) || nativeItems(phases).some((item) => nativeOpen(item.status) && (!state.plan.tasks.length || !itemTicket(item.content)));
   }
-  async function todoResult(ctx, phases, { applies = false, plan: wantsPlan = false, read } = {}) {
+  async function todoResult(ctx, phases, { applies = false, plan: wantsPlan = false, read, deferTold = false } = {}) {
     const deadline = now() - applyStalledAt < LIMITS.todoApplyMs ? 0 : now() + LIMITS.todoApplyMs, left = () => Math.max(0, deadline - now());
     const session = sid(ctx) ?? "", listKey = listDigest(phases), since = lists.mark(), boundAtStart = currentId();
     let arrived = wantsPlan && state.scope !== "down" ? lists.wait(session, listKey, since, left()) : undefined;
@@ -8493,7 +8504,12 @@ function createNativeMirror(e) {
       }), left());
       notices.push(...session.todoNotices.splice(0));
     }
-    const owed = await owedNotices(ctx, left());
+    const marks = [];
+    const owed = await owedNotices(ctx, left(), deferTold ? marks : undefined);
+    const ack = deferTold ? () => {
+      for (const mark of marks)
+        mark();
+    } : undefined;
     notices.push(...owed.lead.map((line) => ({ kind: "lead", line })), ...ticketDoneNotices(ctx, phases), ...await handoffNotices(ctx, left));
     notices.unshift(...owed.delegate);
     notices.sort((a, b) => +!OWN_LINES.has(a.kind) - +!OWN_LINES.has(b.kind));
@@ -8501,7 +8517,7 @@ function createNativeMirror(e) {
     const joined = (all) => all.length ? all.join(`
 `) : undefined;
     if (!arrived)
-      return { notice: joined(lines) };
+      return { notice: joined(lines), ...ack && { ack } };
     const took = await arrived.done;
     lists.take(session, listKey);
     if (took === undefined && arrived.ran)
@@ -8510,7 +8526,7 @@ function createNativeMirror(e) {
     const late = [...new Set(memory().todoNotices.splice(0).map(noticeLine))].filter((line) => !lines.includes(line));
     const notice = joined(unassigned ? [...lines, ...late, REFS_PENDING] : [...lines, ...late]);
     const section = took ? nativePlanSection(ctx) || undefined : undefined;
-    return { notice, ...section !== undefined && section !== read && { plan: section } };
+    return { notice, ...section !== undefined && section !== read && { plan: section }, ...ack && { ack } };
   }
   async function mirrorList(job, ctx, phases, renames = []) {
     const plainOpenRefs = () => new Set(state.plan.tasks.filter((t) => !t.ticket && OPEN.has(t.status)).map((t) => t.ref));
@@ -12619,12 +12635,12 @@ ${planText}` : planText;
       persist(job);
     }).catch(debug);
   };
-  async function owedNotices(ctx, budget) {
+  async function owedNotices(ctx, budget, acks) {
     if (main(ctx))
       await bounded(verdicts.poll(), budget);
-    const delegate = isCurrentLead(ctx) ? [...delegates.owed(state.plan.tasks), ...(options.workflow?.owed(ctx) ?? []).map((line) => ({ kind: "lead", line }))] : [];
+    const delegate = isCurrentLead(ctx) ? [...delegates.owed(state.plan.tasks, acks), ...(options.workflow?.owed(ctx) ?? []).map((line) => ({ kind: "lead", line }))] : [];
     const lead = leadLines(ctx);
-    if (delegate.length || lead.length)
+    if ((acks ? 0 : delegate.length) || lead.length)
       saveSoon();
     return { delegate, lead };
   }

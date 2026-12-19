@@ -183,7 +183,7 @@ interface NativeMirrorEngine {
 	unassigned(ctx: HostContext): boolean;
 	entryRefusal(ctx: HostContext): "identity" | "unassigned" | undefined;
 	forkSource(ctx: HostContext): string | undefined;
-	owedNotices(ctx: HostContext, budget?: number): Promise<{ delegate: TodoNotice[]; lead: string[] }>;
+	owedNotices(ctx: HostContext, budget?: number, acks?: Array<() => void>): Promise<{ delegate: TodoNotice[]; lead: string[] }>;
 	nativePlanSection(ctx: HostContext): string | undefined;
 	namedParentDue(ctx: HostContext, open: boolean, on?: Memory): unknown;
 	namedParentNotices(job: Job, ctx: HostContext, on?: Memory): Promise<TodoNotice[]>;
@@ -503,7 +503,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 	// The result waits for that pass in the same wait and never starts one: it returns at once when a pass has covered the list already (omp sends no
 	// replace for an unchanged list). `read` is the plan the model last read, from a result or a prompt: the section is left out when it is the same text.
 	// A wait that ran out leaves the plan out, and the stall rule above applies to the results that follow; a result that did not wait never sets it.
-	async function todoResult(ctx: HostContext, phases: NativePhase[], { applies = false, plan: wantsPlan = false, read }: { applies?: boolean; plan?: boolean; read?: string } = {}): Promise<{ notice?: string; plan?: string }> {
+	async function todoResult(ctx: HostContext, phases: NativePhase[], { applies = false, plan: wantsPlan = false, read, deferTold = false }: { applies?: boolean; plan?: boolean; read?: string; deferTold?: boolean } = {}): Promise<{ notice?: string; plan?: string; ack?: () => void }> {
 		const deadline = now() - applyStalledAt < LIMITS.todoApplyMs ? 0 : now() + LIMITS.todoApplyMs, left = () => Math.max(0, deadline - now());
 		const session = sid(ctx) ?? "", listKey = listDigest(phases), since = lists.mark(), boundAtStart = currentId();
 		// A Kata known to be down answers no plan: the result does not wait for it.
@@ -556,7 +556,9 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 			notices.push(...session.todoNotices.splice(0));
 		}
 		// Last, so that it ends the result.
-		const owed = await owedNotices(ctx, left());
+		const marks: Array<() => void> = [];
+		const owed = await owedNotices(ctx, left(), deferTold ? marks : undefined);
+		const ack = deferTold ? () => { for (const mark of marks) mark(); } : undefined;
 		notices.push(...owed.lead.map((line): TodoNotice => ({ kind: "lead", line })), ...ticketDoneNotices(ctx, phases), ...await handoffNotices(ctx, left));
 		// A delegate's finding and untracked line lead the result, as in the todo call.
 		notices.unshift(...owed.delegate);
@@ -564,7 +566,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		notices.sort((a, b) => +!OWN_LINES.has(a.kind) - +!OWN_LINES.has(b.kind));
 		const lines = [...new Set(notices.map(noticeLine))];
 		const joined = (all: string[]) => all.length ? all.join("\n") : undefined;
-		if (!arrived) return { notice: joined(lines) };
+		if (!arrived) return { notice: joined(lines), ...ack && { ack } };
 		const took = await arrived.done;
 		lists.take(session, listKey);
 		if (took === undefined && arrived.ran) applyStalledAt = now();
@@ -574,7 +576,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		const late = [...new Set(memory().todoNotices.splice(0).map(noticeLine))].filter(line => !lines.includes(line));
 		const notice = joined(unassigned ? [...lines, ...late, REFS_PENDING] : [...lines, ...late]);
 		const section = took ? nativePlanSection(ctx) || undefined : undefined;
-		return { notice, ...section !== undefined && section !== read && { plan: section } };
+		return { notice, ...section !== undefined && section !== read && { plan: section }, ...ack && { ack } };
 	}
 	// One mirror pass: starts the plan from omp's list when there is none, then brings each plan task in line with it (see diffNativeList). One
 	// task's failure does not stop the others; each distinct failure is returned.
