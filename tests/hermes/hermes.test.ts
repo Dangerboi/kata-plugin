@@ -1066,3 +1066,19 @@ test("a child's stop queued behind the prompt that resumes its ended lead runs o
 	expect((await show(short)).comments.map((c: any) => c.body).join("\n")).toContain("alpha printed");
 	expect(endedOf(s, l)).toBe(false);
 }, 40_000);
+
+test("a second claim the plan keeps its parent against is told by the next todo_list result, once, and a repeat or failed claim is not", async () => {
+	const first = `${PROJECT}#${await issue("Hermes plan parent")}`, second = `${PROJECT}#${await issue("Hermes second claim")}`;
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await kata(["claim", first, "--json"]); await kata(["claim", second, "--json"]);
+	const claim = async (ref: string, exit_code = 0) => { await l.tool({ args: { command: `kata claim ${ref}` }, result: JSON.stringify({ output: exit_code ? "ERR claim already_claimed" : "claimed", exit_code, error: null }) }); await s.drain(); };
+	await claim(first);
+	await l.todo(plan(["1", "Step one"]));
+	await claim(first);
+	await claim(second);
+	const told = (await l.todo(plan(["1", "Step one"], ["2", "Step two"]))).result ?? "";
+	expect(told).toContain(`${second} is not the plan parent, which stays ${first}`);
+	await claim(second);
+	expect((await l.todo(plan(["1", "Step one"], ["2", "Step two"], ["3", "Step three"]))).result ?? "").not.toContain("is not the plan parent");
+});

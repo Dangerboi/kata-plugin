@@ -281,7 +281,14 @@ async function postToolUse({ core, root, ctx, state, files, rootId, child }: Run
 		return;
 	}
 	const call = guardCall(event);
-	if (call) await core.tools.result(ctx, "shell" in call ? { shell: call.shell, content: event.result, details: { exitCode: exitCode(event.result) } } : { content: event.result });
+	if (!call) return;
+	await core.tools.result(ctx, "shell" in call ? { shell: call.shell, content: event.result, details: { exitCode: exitCode(event.result) } } : { content: event.result });
+	// A claim the plan keeps its parent against is owed to the lead's next invocation: this process ends before the next plan write, and the core's line for it waits for a todo result.
+	if (!child && "shell" in call && /\bkata\b/.test(call.shell.command) && /\bclaim\b/.test(call.shell.command)) {
+		await core.tools.idle(2_500);
+		const line = core.tools.keptClaim(ctx);
+		if (line) { files.owed.owe(line, undefined, true); await core.tools.idle(2_500); }
+	}
 }
 
 async function preInvocation({ core, root, ctx, files, state, child }: Run, event: HookEvent): Promise<HookResult> {

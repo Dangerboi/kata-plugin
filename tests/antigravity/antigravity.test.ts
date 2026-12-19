@@ -1092,3 +1092,26 @@ test("a child's Stop whose report posted, or a drain with nothing owed, starts n
   await withKata(watch.path, () => drain(lead.id, cwd));
   expect(watch.kataCalls()).toEqual([]);
 });
+
+test("a second claim that the plan keeps its parent against is told with the claim's result, once", async () => {
+  const [first, second] = [await ticketRef("Plan parent"), await ticketRef("Second claim")];
+  await kata(["claim", first, "--json"]); await kata(["claim", second, "--json"]);
+  const c = conversation();
+  await c.event("SessionStart");
+  const claim = (ref: string, code = 0) => shell(c, `kata claim ${ref}`).post(`Command exited with code ${code}.\n\nCommand output:\n${code ? "ERR claim already_claimed" : `OK claim ${ref}`}\n`);
+  const next = async () => injected(await firstTurn(c, 1));
+  await claim(first);
+  const content = "- [ ] Step under first\n";
+  await written(c, writeTask(c, content), content, "Created file.");
+  await claim(first);
+  expect(await next()).not.toContain("still adds");
+  await claim(second);
+  const told = await next();
+  expect(told).toContain(second);
+  expect(told).toContain(first);
+  expect(told).toContain("fresh session");
+  await claim(second);
+  expect(await next()).not.toContain("still adds");
+  await claim(await ticketRef("Refused claim"), 4);
+  expect(await next()).not.toContain("still adds");
+});

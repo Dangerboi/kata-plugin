@@ -13335,6 +13335,7 @@ ${planText}` : planText;
           if (mem.toldClaims.has(note.ref) || !mem.lead.once(`kept-claim:${note.ref}`))
             continue;
           mem.toldClaims.add(note.ref);
+          saveSoon();
           return keptClaimLine(note.ref, parent, wording);
         }
         return;

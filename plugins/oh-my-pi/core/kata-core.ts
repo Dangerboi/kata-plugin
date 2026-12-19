@@ -2775,6 +2775,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 					// Told in the claim's own result, which ends its hook process: the key is saved with the snapshot, so a repeat claim in a later process stays quiet.
 					if (mem.toldClaims.has(note.ref) || !mem.lead.once(`kept-claim:${note.ref}`)) continue;
 					mem.toldClaims.add(note.ref);
+					saveSoon();
 					return keptClaimLine(note.ref, parent, wording);
 				}
 				return undefined;

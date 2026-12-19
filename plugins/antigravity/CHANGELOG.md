@@ -10,6 +10,10 @@
   - The lead's SessionStart of a new conversation reads `kata agent-hook status antigravity` and decides each feature on its own: Kata's hook keeps what it supplies, the plugin supplies what it does not (the contract also next to a hook installed with `--contract=false`), and where Kata's answer is unknown or the hook is outdated nobody does and the first plan step says so.
   - The contract goes in once per conversation. The plugin never ends attention: the Kata launcher's `EXIT` trap does, and on a `--conversation` resume, which fires no SessionStart, the launcher also starts it. A subagent's conversation gets neither.
 
+#### Plans
+
+- A `kata claim` of another issue after the plan has had `task.md` items now tells the lead, at its next invocation, that the session still adds items under the plan parent: it names both refs and says that a fresh session which claims the new issue before its first `task.md` puts new items there. The line comes once per claimed issue; a repeat claim of the parent and a failed claim stay quiet, and the items already in the plan stay where they are. Thanks to @salmonumbrella ([#459](https://github.com/Dangerboi/kata-plugin/issues/459)).
+
 ### Changed
 
 #### Status

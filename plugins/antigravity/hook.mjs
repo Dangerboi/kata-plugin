@@ -13230,6 +13230,7 @@ ${planText}` : planText;
           if (mem.toldClaims.has(note.ref) || !mem.lead.once(`kept-claim:${note.ref}`))
             continue;
           mem.toldClaims.add(note.ref);
+          saveSoon();
           return keptClaimLine(note.ref, parent, wording);
         }
         return;
@@ -14118,8 +14119,17 @@ async function postToolUse({ core, root, ctx, state, files, rootId, child }, eve
     return;
   }
   const call = guardCall(event);
-  if (call)
-    await core.tools.result(ctx, "shell" in call ? { shell: call.shell, content: event.result, details: { exitCode: exitCode(event.result) } } : { content: event.result });
+  if (!call)
+    return;
+  await core.tools.result(ctx, "shell" in call ? { shell: call.shell, content: event.result, details: { exitCode: exitCode(event.result) } } : { content: event.result });
+  if (!child && "shell" in call && /\bkata\b/.test(call.shell.command) && /\bclaim\b/.test(call.shell.command)) {
+    await core.tools.idle(2500);
+    const line = core.tools.keptClaim(ctx);
+    if (line) {
+      files.owed.owe(line, undefined, true);
+      await core.tools.idle(2500);
+    }
+  }
 }
 async function preInvocation({ core, root, ctx, files, state, child }, event) {
   if (child)
