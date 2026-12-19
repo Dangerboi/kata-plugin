@@ -69,7 +69,8 @@ export interface SessionApi {
 	// One check, at the first main session's start, of whether Kata can serve it; shows the notice through the host's UI (a warning) and resolves to its text. Undefined: Kata answers,
 	// a delegate's context, or this core already checked. Never rejects for a Kata failure. `hook`: also read Kata's agent hook for this harness and report a contract it does not supply.
 	// `live`: false once the host can no longer run Kata calls for this start (Claude Code: its hook returned); a later answer is dropped.
-	startupNotice(ctx: HostContext, options?: { hook?: string; live?: () => boolean }): Promise<string | undefined>;
+	// `status`: the shell command that shows status, for a host without a `/kata status` command; the notice ends with it instead of the slash command.
+	startupNotice(ctx: HostContext, options?: { hook?: string; live?: () => boolean; status?: string }): Promise<string | undefined>;
 	inbox(ctx: HostContext, options?: { nativeInbox?: boolean; harness?: string; adapterLoaded?: boolean }): Promise<InboxView>;
 	// Whether Kata's own hook supplies the contract for `harness` in this session's folder; a failed read is `unknown`.
 	agentHook(ctx: HostContext, harness: string): Promise<AgentHook>;

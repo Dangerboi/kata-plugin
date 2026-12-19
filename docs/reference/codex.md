@@ -95,15 +95,17 @@ Codex gives a hook 10 s (SessionEnd 3 s). Each hook plans for 8 s (SessionEnd 2.
 
 ## Warnings
 
-Kata's warnings for the user (Kata unreachable with the plan kept locally, a todo change Kata did not take or refused, `KATA_INBOX_USER` naming a personal inbox) are kept in the session's state file and said once, in the `systemMessage` of the lead's next hook. Codex's output schemas take a `systemMessage` on every event that takes output. A delegate's hooks never carry the lead's warnings. A session that starts while Kata cannot be run, is below the minimum version, is unreachable, or has no contract hook installed (with `KATA_CODEX_CONTRACT` off) says so once, in the SessionStart `systemMessage`.
+Kata's warnings for the user (Kata unreachable with the plan kept locally, a todo change Kata did not take or refused, `KATA_INBOX_USER` naming a personal inbox) are kept in the session's state file and said once, in the `systemMessage` of the lead's next hook. Codex's output schemas take a `systemMessage` on every event that takes output. A delegate's hooks never carry the lead's warnings. A session that starts while Kata cannot be run, is below the minimum version, is unreachable, or has no contract hook installed (with `KATA_CODEX_CONTRACT` off) says so once, in the SessionStart `systemMessage`, which ends with `For more, run sh '<plugin folder>/src/run.sh' status` (the folder shell-quoted) in place of a slash command.
 
 ## Status
 
 Run the status script through the launcher. The plugin Codex installs is a copy at `$CODEX_HOME/plugins/cache/<marketplace>/kata-codex/<version>`, and its data folder is `$CODEX_HOME/plugins/data/kata-codex-<marketplace>` (marketplace `kata-plugin` when installed as above):
 
 ```sh
-sh ~/.codex/plugins/cache/kata-plugin/kata-codex/0.1.0/src/run.sh status
+sh ~/.codex/plugins/cache/kata-plugin/kata-codex/<version>/src/run.sh status
 ```
+
+The startup warning below ends with this command, filled in with the folder of the running plugin; copy it from there.
 
 It prints one row per check, with the fix beside a failing one:
 

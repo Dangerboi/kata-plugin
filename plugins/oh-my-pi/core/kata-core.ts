@@ -39,7 +39,7 @@ import { BLOCKED_IN_LOCAL_PLAN, HUB_UNREACHABLE, blockedInPlanReason, replayFail
 import { createPlanOps, givenBody, itemKey, needsParent, TICKET, type Candidate, type Created, type PlanOps, type PlanParams } from "./plan-ops";
 import { forkSourceOf, sessionIdOf as sid, type HostContext } from "./host-types";
 import { type AgentHook } from "./agent-hook";
-import { startupText, type StartupProblem } from "./session-status";
+import { startupProblemText, startupText, type StartupProblem } from "./session-status";
 
 // Canonical shared source. scripts/vendor-core.ts copies it, and the core modules it imports, into each self-contained
 // plugin; host adapters own their event/schema/identity APIs.
@@ -2585,7 +2585,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				if (opts.live && !opts.live()) return undefined;
 				const found: StartupProblem | undefined = problem ?? (opts.hook && hooks && (["none", "attention", "outdated"].includes(hooks.contract.kind)) ? { kind: "hook", hook: hooks.contract, harness: opts.hook } : undefined);
 				if (!found) return undefined;
-				const text = startupText(found, options.executableSetting);
+				const text = opts.status ? `${startupProblemText(found, options.executableSetting)} For more, run ${opts.status}` : startupText(found, options.executableSetting);
 				const outage = found.kind === "notRun" || found.kind === "unreachable";
 				// The session changed while Kata was asked. An outage is told per session, and the new session meets it itself; a release or hook problem
 				// holds for the whole process, so the session now in front is told.

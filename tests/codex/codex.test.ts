@@ -8,7 +8,7 @@ import { payload, rolloutLine, schemaOf } from "./codex-fixtures";
 import { validate } from "./json-schema";
 import { PLUGIN_VERSION } from "../../plugins/codex/core/version";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { chmodSync, existsSync, readdirSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, readdirSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -225,6 +225,7 @@ function planFixture(session: string, seed = true, titles = ["Count the files", 
   const item = (id: string, title: string) => `  "show demo#${id}"*) printf '{"issue":{"short_id":"${id}","qualified_id":"demo#${id}","uid":"u-${id}","title":"${title}","status":"open","owner":"codex-builder","metadata":{"todo.phase":"Tasks","teammate":"%s"},"labels":[],"revision":2},"children":[],"labels":[]}\\n' "$(cat "${root}/teammate-${id}" 2>/dev/null)" ;;`;
   writeFileSync(fake, `#!/bin/sh
 echo "$@" >> "${root}/log"
+[ ! -f "${root}/daemon-down" ] || { printf '%s\\n' '{"error":{"kind":"daemon_unavailable","code":"daemon_unavailable","message":"selected daemon is unavailable while connecting","exit_code":7}}' >&2; exit 7; }
 [ ! -f "${root}/fail-show" ] || [ "$1" != show ] || { echo 'error: boom' >&2; exit 1; }
 [ ! -f "${root}/slow-show" ] || [ "$1" != show ] || { n=0; while [ -f "${root}/slow-show" ] && [ $n -lt 80 ]; do sleep 0.1; n=$((n+1)); done; }
 [ ! -f "${root}/brief-show" ] || [ "$1" != show ] || sleep 0.7
@@ -1406,6 +1407,36 @@ test("a session started while Kata cannot be run tells the user so in the hook's
     expect(first.status).toBe(0);
     expect(JSON.parse(first.stdout).systemMessage).toContain("Kata cannot be started");
     expect(f.run(E.prompt({ prompt: "Continue" })).stdout).not.toContain("Kata cannot be started");
+  } finally { f.close(); }
+});
+
+// The warning's command is run as the user would paste it, from a plugin folder whose path holds spaces.
+const spacedPlugin = (f: { root: string; env: NodeJS.ProcessEnv }, why: string) => {
+  const plugin = path.join(f.root, "plugin folder", "kata codex");
+  mkdirSync(path.dirname(plugin), { recursive: true });
+  cpSync(path.resolve(import.meta.dir, "../../plugins/codex"), plugin, { recursive: true });
+  const run = spawnSync("sh", [path.join(plugin, "src/run.sh"), "hook"], { cwd: f.root, input: JSON.stringify({ ...E.start(), session_id: "spaced-lead", cwd: f.root }), encoding: "utf8", env: { CODEX_HOME: CONFIGURED_HOME, ...f.env } });
+  const message: string = JSON.parse(run.stdout).systemMessage;
+  expect(message).not.toContain("/kata status");
+  expect(message).toContain(why);
+  expect(message).toEndWith(`For more, run sh '${plugin}/src/run.sh' status`);
+  const status = spawnSync("sh", ["-c", message.slice(message.indexOf("For more, run ") + "For more, run ".length)], { cwd: f.root, encoding: "utf8", env: { ...process.env, CODEX_HOME: CONFIGURED_HOME, PLUGIN_DATA: path.join(f.root, "status-data"), KATA_CODEX_EXECUTABLE: f.env.KATA_CODEX_EXECUTABLE } });
+  expect(status.stdout).toContain(`kata-codex ${PLUGIN_VERSION}`);
+};
+
+test("the startup warning for a missing contract hook names a status command that runs from a plugin path with spaces", { timeout: 30000 }, () => {
+  const f = planFixture("spaced-hook", false);
+  try {
+    writeFileSync(path.join(f.root, "hook-status"), hookStatus(false, false));
+    spacedPlugin(f, "contract hook is not set up");
+  } finally { f.close(); }
+});
+
+test("the startup warning for an unreachable daemon names a status command that runs from a plugin path with spaces", { timeout: 30000 }, () => {
+  const f = planFixture("spaced-down", false);
+  try {
+    writeFileSync(path.join(f.root, "daemon-down"), "");
+    spacedPlugin(f, "Kata is unreachable");
   } finally { f.close(); }
 });
 

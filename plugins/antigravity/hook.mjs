@@ -13002,7 +13002,7 @@ ${planText}` : planText;
         const found = problem ?? (opts.hook && hooks && ["none", "attention", "outdated"].includes(hooks.contract.kind) ? { kind: "hook", hook: hooks.contract, harness: opts.hook } : undefined);
         if (!found)
           return;
-        const text = startupText(found, options.executableSetting);
+        const text = opts.status ? `${startupProblemText(found, options.executableSetting)} For more, run ${opts.status}` : startupText(found, options.executableSetting);
         const outage = found.kind === "notRun" || found.kind === "unreachable";
         const changed = (box.starting ?? currentId ?? id) !== id;
         if (changed && outage)

@@ -23,6 +23,8 @@
 
 #### Status
 
+- The SessionStart warning (Kata cannot be started, is below the minimum, is unreachable, or has no contract hook) ends with a status command that works in Codex, `sh '<plugin folder>/src/run.sh' status` for the plugin that is running, instead of `/kata status`, which Codex does not have. The status example in the reference no longer names a fixed version folder. Thanks to @salmonumbrella ([#466](https://github.com/Dangerboi/kata-plugin/issues/466)).
+
 - A Kata hook installed with `--contract=false` reads `attention only (user) — set KATA_CODEX_CONTRACT=on, or run kata agent-hook install codex` (or `(project)`), on the status script's `contract hook` row and in the startup line.
 
 ### Fixed
