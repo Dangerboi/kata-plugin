@@ -1,4 +1,4 @@
-import { GUARDED_TOOLS, MCP_WRITES, assistantMessage, codexSpawnText, SPAWN_PHASE, trackFreeSpawns, PLAN_UPDATED, bindsOrCloses, atDeadline, dataRoot, hookLeft, hookSignal, notes, sessionStore, outgoing, recordHook, settings, withCore, type CodexEvent, type CodexState } from "./codex-runtime";
+import { GUARDED_TOOLS, elapsedMs, inStage, progress, MCP_WRITES, assistantMessage, codexSpawnText, SPAWN_PHASE, trackFreeSpawns, PLAN_UPDATED, bindsOrCloses, atDeadline, dataRoot, hookLeft, hookSignal, notes, sessionStore, outgoing, recordHook, settings, withCore, type CodexEvent, type CodexState } from "./codex-runtime";
 import { LEAD_RECIPIENT, PLAN_CLEARED, type Ledger } from "../core/session-ledger";
 import { LockTimeout } from "../core/file-session";
 import { updatePlanEnabled } from "./codex-config";
@@ -141,6 +141,7 @@ async function run() {
     const taskName = typeof inputOf.task_name === "string" ? inputOf.task_name : "";
     if (!taskName) return;
     await withCore(event, async (core, ctx, _state, _save, root) => {
+      inStage("spawn reserve");
       const agentPath = leadSpawnPath(taskName);
       // A plan Kata could not give is not an empty one: a name that matches no item of it may still be one, so the spawn makes no item and runs untracked.
       let text = "";
@@ -194,6 +195,7 @@ async function run() {
     await withCore(event, async (core, ctx, state, _save, root) => {
       const next = planOf(inputOf.plan);
       if (!next) return;
+      inStage("plan guard");
       const refusal = await core.todo.listRefusal(ctx, state.plans, next);
       if (refusal) deny(refusal);
       else root.session.ledger.progress();
@@ -238,9 +240,11 @@ async function run() {
       // `apply_patch` carries its patch in `command`.
       const patches = tool === "apply_patch" ? [inputOf.command, inputOf.patchText, inputOf.patch, inputOf.input].filter((patch): patch is string => typeof patch === "string").map(patch => ({ patch })) : [];
       const guarded = tool === "Bash" ? command !== undefined && { shell: { command } } : { changes: patches };
+      inStage("ref guard");
       const reason = guarded && await core.tools.refGuard(ctx, guarded);
       if (reason) return deny(reason);
       if (tool === "apply_patch" || !command) return;
+      inStage("shell route");
       try {
         const rewritten = await core.shell.route(ctx, command, { cwd: event.cwd || process.cwd(), ...(agentId ? { delegate: agentId, lead: rootId } : {}) });
         if (rewritten !== command) allow({ ...inputOf, command: rewritten });
@@ -370,8 +374,10 @@ const guarded = () => (GUARDED_TOOLS as readonly string[]).includes(tool) || (!!
 
 // The answer slot: before any work starts it holds the fail-safe answer (a guarded tool refused, anything else no answer), and the work only replaces it.
 // There is one deadline timer. Whatever the work is stuck on (the state file, Kata, a lock), it saves what it can, gives up the lock, and prints what stands.
+const RETRY = "retry this operation so repository and delegate guards can run.";
+const stopped = () => `at its ${progress.stage} step after ${elapsedMs()} ms`;
 const failSafe = () => name === "PreToolUse" && guarded()
-  ? specific("PreToolUse", { permissionDecision: "deny", permissionDecisionReason: "Kata hook ran out of time or failed; retry this operation so repository and delegate guards can run." })
+  ? specific("PreToolUse", { permissionDecision: "deny", permissionDecisionReason: `Kata hook ran out of time ${stopped()}; ${RETRY}` })
   : undefined;
 let decided = false, finished = false;
 const standing = () => output ?? (decided ? undefined : failSafe());
@@ -411,8 +417,12 @@ try {
 }
 catch (error) {
   const message = error instanceof Error ? error.message : String(error);
-  if (name === "PreToolUse" && guarded()) deny("Kata hook unavailable; retry this operation so repository and delegate guards can run.");
-  else if (error instanceof LockTimeout) {
+  if (name === "PreToolUse" && guarded()) {
+    // The lock wait and the failures after it are told apart in the answer; the error's own text goes to stderr only.
+    if (error instanceof LockTimeout) deny(`Kata hook could not run: another Kata hook held this session's lock for ${elapsedMs()} ms; ${RETRY}`);
+    else deny(`Kata hook unavailable ${stopped()}; ${RETRY}`);
+    notes.push(`kata-codex: the ${name} hook for ${tool} failed: ${message}\n`);
+  } else if (error instanceof LockTimeout) {
     // Say what this hook did not do, since Kata never sees it.
     notes.push(`kata-codex: skipped the ${name} hook${tool ? ` for ${tool}` : ""}${agentId ? " of a subagent" : ""}: another hook kept the session state locked for this hook's whole time budget, so Kata did not see it.\n`);
   } else notes.push(`${message}\n`);

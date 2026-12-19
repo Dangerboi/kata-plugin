@@ -47,6 +47,8 @@
 #### Delegates
 
 - A subagent's finding, failure or untracked-run line, the line for a plan item its `Kata task:` line made, and the line for a ticket a subagent marked done and left open, that an accepted `update_plan` result took stay owed until the answer that carries them is set. A hook that ran out of time before then no longer marks them told, so the next prompt delivers them once. Thanks to @salmonumbrella ([#464](https://github.com/Dangerboi/kata-plugin/issues/464)).
+#### Repository content
+- A guarded tool (`Bash`, `apply_patch`, `update_plan`, a subagent's Kata MCP write) that a hook refuses because it could not finish now says why. A hook that waited out the session's lock says another Kata hook held that lock and for how many milliseconds; one that ran out of time or failed after getting the lock names the step it was in and how long it had run, so the two are told apart without a debug log. The answer never carries a command, path or error text; the error's own text stays on stderr. The lock wait is unchanged. Thanks to @salmonumbrella ([#452](https://github.com/Dangerboi/kata-plugin/issues/452)).
 
 #### Status
 

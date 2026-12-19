@@ -1330,7 +1330,9 @@ function stuckKata(f: { root: string }) {
 }
 const OUT_OF_TIME = "ran out of time";
 // A guarded tool the hook could not judge in its time is refused; which sentence says so depends on whether the lock wait or the deadline ended first.
-const REFUSED_UNJUDGED = /Kata hook (ran out of time|unavailable)/;
+const RAN_OUT = /Kata hook ran out of time at its (?<stage>[a-z ]+) step after \d+ ms/;
+const LOCK_HELD = /Kata hook could not run: another Kata hook held this session's lock for \d+ ms/;
+const REFUSED_UNJUDGED = new RegExp(`${RAN_OUT.source}|${LOCK_HELD.source}`);
 const sessionLock = (f: { root: string }, session: string) => `${path.join(f.root, "session", `${session}.json`)}.lock`;
 
 test.concurrent("a Stop with work pending ends at the hook's deadline and keeps what it changed, however slow Kata is", { timeout: 60000 }, async () => {
@@ -1443,7 +1445,8 @@ test.concurrent("a guarded tool is refused at the deadline when the hook's own w
     expect(spawnSync("mkfifo", [file]).status).toBe(0);
     const guarded = await startHook(bounded(f.env), { ...E.childBashPre({ agent_id: "child-a", tool_input: { command: "kata list" } }), session_id: "stall-lead", cwd: f.root }).done;
     expect(guarded.status).toBe(0);
-    expect(JSON.parse(guarded.stdout).hookSpecificOutput).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: expect.stringMatching(REFUSED_UNJUDGED) });
+    expect(JSON.parse(guarded.stdout).hookSpecificOutput).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: expect.stringMatching(RAN_OUT) });
+    expect(RAN_OUT.exec(JSON.parse(guarded.stdout).hookSpecificOutput.permissionDecisionReason)?.groups?.stage).toBe("load");
     expect(existsSync(sessionLock(f, "stall-lead"))).toBe(false);
   } finally { f.close(); }
 });
@@ -1466,16 +1469,33 @@ test.concurrent("a reset SessionStart that is cut off still leaves the rules and
   } finally { holder?.child.kill("SIGKILL"); await holder?.done; kata.releaseCalls(); f.close(); }
 });
 
-test.concurrent("a hook that cannot get the session lock in its budget says what it skipped, and refuses a guarded tool", { timeout: 60000 }, async () => {
+test.concurrent("a hook that cannot get the session lock in its budget says what it skipped, and refuses a guarded tool by naming the lock", { timeout: 60000 }, async () => {
   const f = planFixture("locked-lead"), kata = stuckKata(f);
   // A holder that is alive and stopped keeps the lock for good: it can neither finish nor give it up at its own deadline.
   const holder = await lockHolder(f, kata, "locked-lead");
   try {
     const lead = { session_id: "locked-lead", cwd: f.root };
-    const [skipped, guarded] = await Promise.all([startHook(bounded(f.env), { ...POLLED, ...lead }).done, startHook(bounded(f.env), { ...E.bashPre({ tool_input: { command: "kata list" } }), ...lead }).done]);
+    const other = { session_id: "other-lead", cwd: f.root };
+    const guardedBash = { ...E.bashPre({ tool_input: { command: "true" } }) };
+    const [skipped, guarded, control] = await Promise.all([startHook(bounded(f.env), { ...POLLED, ...lead }).done, startHook(bounded(f.env), { ...guardedBash, ...lead }).done, startHook(bounded(f.env), { ...guardedBash, ...other }).done]);
     expect(skipped.status).toBe(0);
     expect(skipped.stderr.trim().split("\n")).toEqual([expect.stringMatching(/^kata-codex: skipped the PostToolUse hook for Bash: another hook kept the session state locked/)]);
-    expect(JSON.parse(guarded.stdout).hookSpecificOutput).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: expect.stringContaining("Kata hook unavailable") });
+    const reason = JSON.parse(guarded.stdout).hookSpecificOutput.permissionDecisionReason;
+    expect(JSON.parse(guarded.stdout).hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(reason).toMatch(LOCK_HELD);
+    // The wait ran for the lock's share of the budget, and the answer says how long; no command, path or exception text is in it.
+    expect(Number(/for (\d+) ms/.exec(reason)![1])).toBeGreaterThanOrEqual(LOCK_WAIT_MS - 500);
+    expect(reason).not.toContain("Timed out");
+    expect(reason).not.toContain("locked-lead");
+    // The raw error is on stderr only.
+    expect(guarded.stderr).toContain("Timed out acquiring the state lock");
+    // Another session in the same data folder is not held up by it.
+    expect(control.stdout).not.toContain("deny");
+    // Once the holder is gone, the same call goes through.
+    holder.child.kill("SIGKILL");
+    await holder.done;
+    const retry = await startHook(bounded({ ...f.env, KATA_CODEX_EXECUTABLE: path.join(f.root, "kata") }), { ...guardedBash, ...lead }).done;
+    expect(retry.stdout).not.toContain("deny");
   } finally { holder.child.kill("SIGKILL"); await holder.done; kata.releaseCalls(); f.close(); }
 });
 

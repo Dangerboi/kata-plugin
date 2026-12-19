@@ -41,6 +41,10 @@ const STARTED = Date.now() - performance.now();
 // `KATA_CODEX_HOOK_BUDGET_MS` shortens it (never lengthens it), for a run that needs to see a hook reach its deadline without waiting out Codex's real one.
 const budgetCap = (): number => { const cap = Number(process.env.KATA_CODEX_HOOK_BUDGET_MS); return Number.isFinite(cap) && cap > 0 ? cap : Infinity; };
 const hookBudgetMs = (name: string) => Math.min(budgetCap(), name === "SessionEnd" ? LIMITS.fileHookCodexEndMs : LIMITS.fileHookCodexMs);
+export const elapsedMs = (): number => Math.round(Date.now() - STARTED);
+// The step the hook is in, named for the deny a guarded tool gets when the hook cannot finish: the answer names where it stopped, never what it was working on.
+export const progress: { stage: string } = { stage: "lock" };
+export const inStage = (stage: string): void => { progress.stage = stage; };
 export const hookLeft = (name: string, reserve = 0): number => Math.max(0, STARTED + hookBudgetMs(name) - reserve - Date.now());
 // Aborts a little before the hook's budget ends, for the core's waits that take a signal.
 export const hookSignal = (name: string): AbortSignal => AbortSignal.timeout(hookLeft(name, 1_200));
@@ -107,6 +111,7 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
   atDeadline.release = () => lock.abandon();
   atDeadline.freeze = () => lock.freeze();
   try {
+    inStage("load");
     const loaded = await store.load<CodexState>(id);
     if (loaded.moved) notes.push(`kata-codex: the saved state of session ${id} could not be read; it was moved to ${loaded.moved} and the session starts again.\n`);
     const state: CodexState = { ...fresh(), ...loaded.value };
@@ -138,13 +143,17 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
     atDeadline.save = persist;
     // A child's start is decided against the lead's plan, so its SubagentStart enters the lead's session first.
     const leadCtx = () => file.contextOf({ cwd, id });
+    inStage("session start");
     if (agent && name === "SubagentStart") await root.session.start(leadCtx(), { wait: LIMITS.fileStartWaitCodexMs }).catch(file.debug);
     // The stop of an untracked child whose report needs the lead's plan parent records its exit first, as a stop that finds no parent does (the report waits), and then starts the lead's bind: the bind's drain posts the report once the plan is read. A bind that fails or runs out of the wait leaves the report waiting for the lead's next event.
     const bindsAfter = !!agent && name === "SubagentStop" && root.delegates.reportsOnParent(agent, String(event.last_assistant_message ?? ""));
     await core.session.start(ctx, { wait: name === "SessionEnd" || fast ? 0 : LIMITS.fileStartWaitCodexMs }).catch(file.debug);
+    inStage("inbox");
     if (!fast && name !== "SessionEnd") await root.session.inboxReady();
+    inStage("hook");
     const result = await fn(core, ctx, state, persist, root);
     if (bindsAfter) {
+      inStage("bind");
       await root.session.start(leadCtx(), { wait: LIMITS.fileStartWaitCodexMs }).catch(file.debug);
       // The bind usually needs longer than that wait: the hook waits for it, and the drain it ends with, within its own deadline.
       await root.tools.idle(hookLeft(name, 2_500)).catch(file.debug);
@@ -154,6 +163,7 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
       owed.mark();
       outgoing.warnings.push(...owed.messages);
     }
+    inStage("save");
     await persist();
     // An update whose last pass took every step is saved now with the entries it landed in: the record of it has nothing left to guard.
     if (!agent && root.todo.recovery.settle()) await persist();
