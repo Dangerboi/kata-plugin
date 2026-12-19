@@ -127,6 +127,8 @@ export type Settling = {
   // The sessions to try; absent: every session with a record, `first`'s first.
   sessions?: string[];
   first?: string;
+  // A session whose entries are left alone whole.
+  except?: string;
   // An entry this says no to is left alone (the caller is about to replace it).
   skip?: (entry: AttentionEntry) => boolean | Promise<boolean>;
   // How many end calls to make at most.
@@ -150,7 +152,8 @@ export async function settleEnds(settling: Settling): Promise<void> {
   const now = settling.now ?? Date.now();
   const store = attentionStore(root);
   const own = settling.first === undefined ? undefined : path.basename(store.fileOf(settling.first), ".json");
-  const sessions = settling.sessions ?? (await store.sessions()).sort((a, b) => Number(b === own) - Number(a === own));
+  const left = settling.except === undefined ? undefined : path.basename(store.fileOf(settling.except), ".json");
+  const sessions = settling.sessions ?? (await store.sessions()).filter(s => s !== left).sort((a, b) => Number(b === own) - Number(a === own));
   let calls = 0;
   for (const session of sessions) {
     // Nothing to settle, and the lock would make the folder: a session that never had a record gets none.

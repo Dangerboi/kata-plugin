@@ -247,7 +247,7 @@ ${item("cd34", titles[1])}
   "agent-hook status") f="${root}/hook-status"; case "$*" in *"--scope project"*) [ ! -f "${root}/hook-status-project" ] || f="${root}/hook-status-project" ;; esac; if [ -f "$f" ]; then cat "$f"; else printf '%s\\n' '{}'; fi ;;
   "agent-hook attention-native") echo "KATA_SESSION_ID=$KATA_SESSION_ID $*" >> "${root}/attention-calls"; pwd >> "${root}/attention-cwd"
     [ ! -f "${root}/slow-attention" ] || [ "$4" != start ] || sleep 2
-    [ ! -f "${root}/slow-end" ] || [ "$4" != end ] || sleep "$(cat "${root}/slow-end")"
+    [ ! -f "${root}/slow-end" ] || [ "$4" != end ] || exec sleep "$(cat "${root}/slow-end")"
     [ ! -f "${root}/fail-attention" ] || { echo 'error: daemon unavailable' >&2; exit 1; }
     # An end Kata cannot be asked (exit 7), or refuses (exit 4, the issue is not found).
     [ ! -f "${root}/end-down" ] || [ "$4" != end ] || { printf '%s\\n' '{"error":{"kind":"daemon_unavailable","code":"daemon_unavailable","message":"selected daemon is unavailable while connecting","exit_code":7}}' >&2; exit 7; }
@@ -1169,9 +1169,30 @@ test("a resume that must end an older generation first still runs its own start 
     flag(f.root, "end-down", false);
     writeFileSync(path.join(f.root, "slow-end"), "4");
     Object.assign(f.env, { KATA_SESSION_ID: "launcher-slow", KATA_CODEX_HOOK_BUDGET_MS: "7000" });
+    const began = Date.now();
     const resumed = f.run(E.resume());
+    // The capped end is killed at what the hook has left (about 1.5 s here), not run for its 4 s (about 3.2 s with the whole hook).
+    expect(Date.now() - began).toBeLessThan(2_500);
     expect(contextOf(resumed.stdout)).toContain("Fake contract");
     expect(attentionCalls(f.root).filter(c => c.split(" ")[4] === "start").at(-1)).toStartWith("KATA_SESSION_ID=launcher-slow");
+  } finally { f.close(); }
+}, 30_000);
+
+test("a resume whose own settle had no room never ends its old entry after the start: the next SessionStart does", () => {
+  const f = suppliedLead("order-own");
+  try {
+    f.run(E.start());
+    flag(f.root, "end-down", true);
+    f.run(E.end());
+    flag(f.root, "end-down", false);
+    Object.assign(f.env, { KATA_REF: "demo#other1", KATA_HTTP_TIMEOUT: "9s" });
+    f.run(E.resume());
+    const kinds = () => attentionCalls(f.root).map(c => `${c.split(" ")[4]} ${c.match(/--ref (\S+)/)![1]}`);
+    expect(kinds().slice(kinds().lastIndexOf("start demo#other1") + 1).filter(c => c.startsWith("end"))).toEqual([]);
+    expect(recordOf(f.root, "order-own").entries.map((e: { ref: string }) => e.ref)).toContain("demo#par1");
+    delete f.env.KATA_HTTP_TIMEOUT;
+    f.run(E.resume());
+    expect(kinds()).toContain("end demo#par1");
   } finally { f.close(); }
 }, 30_000);
 

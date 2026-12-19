@@ -184,9 +184,11 @@ export function createKata(env: {
 	let release: { version?: string; meets?: boolean; minimum?: string } | undefined;
 	const minimum = env.minimum ?? MINIMUM_VERSION;
 	async function run(job: Job, args: string[], cwd: string, options?: { timeout?: number; workspace?: boolean; env?: Record<string, string>; input?: string }): Promise<string> {
+		// A call given a timeout bounds the check it waits for too: the check may use what that timeout leaves, and the call the rest.
+		const began = Date.now();
 		await (compatible ??= (async () => {
 			let version: unknown, output = "";
-			try { output = await invoke(job, ["version", "--json"], cwd, { timeout: LIMITS.versionProbeMs, workspace: false }); }
+			try { output = await invoke(job, ["version", "--json"], cwd, { timeout: Math.min(LIMITS.versionProbeMs, options?.timeout ?? Infinity), workspace: false }); }
 			catch (error) { if (!(error instanceof KataError) || isUnusable(error)) throw error; }
 			try {
 				const identity = JSON.parse(output);
@@ -201,7 +203,7 @@ export function createKata(env: {
 				throw new KataError(`kata-plugin requires Kata >=${minimum} (found ${version}). ${FIX_UPGRADE}`, { exit: 1, code: "unsupported_version" });
 			}
 		})().catch(error => { compatible = undefined; throw error; }));
-		return invoke(job, args, cwd, options);
+		return invoke(job, args, cwd, options?.timeout === undefined ? options : { ...options, timeout: Math.max(1, options.timeout - (Date.now() - began)) });
 	}
 
 	const show = async (job: Job, ref: string, cwd: string, options?: { timeout?: number }): Promise<KataShow> => JSON.parse(await run(job, ["show", ref], cwd, options));
