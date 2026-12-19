@@ -262,7 +262,7 @@ esac
   if (seed) {
     const claim = { tool_use_id: "seed-claim", tool_input: { command: "kata claim demo#par1" } };
     run(E.bashPre(claim));
-    run(E.bashPost({ ...claim, tool_response: "OK claim ok\n" }));
+    run(E.bashPost({ ...claim, tool_response: "OK claim par1\n" }));
   }
   const spawn = (id: string, taskName: string) => run(E.spawnPre({ tool_use_id: id, tool_input: { task_name: taskName, message: "gAAAAA…" } }));
   // The child's rollout, first line as Codex writes it, and its SubagentStart.
@@ -1273,7 +1273,7 @@ test.concurrent("a lead's claim whose Kata never answers still lets the hook pro
   const f = planFixture("exit-lead", false), kata = stuckKata(f);
   try {
     const call = { tool_use_id: "exec-claim", tool_input: { command: "kata claim demo#par1" } };
-    const result = await startHook(bounded({ ...f.env, KATA_CODEX_EXECUTABLE: kata.path }), { ...E.bashPost({ ...call, tool_response: "OK claim ok\n" }), session_id: "exit-lead", cwd: f.root }).done;
+    const result = await startHook(bounded({ ...f.env, KATA_CODEX_EXECUTABLE: kata.path }), { ...E.bashPost({ ...call, tool_response: "OK claim par1\n" }), session_id: "exit-lead", cwd: f.root }).done;
     expect(kata.kataCalls().length).toBeGreaterThan(0);
     expect(result.status).toBe(0);
     expect(existsSync(sessionLock(f, "exit-lead"))).toBe(false);

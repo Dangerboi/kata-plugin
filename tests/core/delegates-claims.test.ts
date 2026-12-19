@@ -337,6 +337,30 @@ for (const spelling of ["qualified", "short"] as const) test(`a renewal the clai
   expect(view.metadata[DELEGATE.subagent]).toBeUndefined();
 });
 
+// Codex hands the hook a claim's output text and no exit code (`exitCode: null`): only Kata's own success line proves it took.
+const textOnly = (a: ReturnType<typeof lead>, command: string, content: string) =>
+  a.core.tools.result(a.ctx, { shell: { command }, content, details: { exitCode: null } });
+
+for (const [name, text] of [
+  ["a conflict (exit 5)", "ERR claim conflict: issue is already assigned to lead-actor\nHint: choose another issue, or omit --if-unowned only for a deliberate retry\n"],
+  ["an invalid TTL (exit 2)", 'ERR claim usage: invalid argument "zz" for "--ttl" flag: invalid duration "zz"\n'],
+  ["a daemon that was unavailable", "ERR claim daemon_unavailable: could not reach the Kata daemon\n"],
+  ["an answer that names no claim", "error: something else\n"],
+] as const) test(`a text-only claim result that shows ${name} leaves the claim's expiry alone`, async () => {
+  const a = lead(); const { ref, expires } = await leadClaim(a, "Build the refused widget");
+  await textOnly(a, `kata claim ${ref} --if-unowned --ttl 2h --agent`, text);
+  const view = (await show(ref)).issue;
+  expect(Date.parse(view.assignment_expires_on)).toBe(expires);
+  expect(view.owner).toBe("lead-actor");
+});
+
+test("a text-only claim result that carries Kata's success line for the ref drops the renewed expiry", async () => {
+  const a = lead(); const { ref } = await leadClaim(a, "Build the renewed widget");
+  await kata(["claim", ref, "--ttl", "3h", "--json"]);
+  await textOnly(a, `kata claim ${ref} --ttl 3h --agent`, `OK claim ${ref.split("#")[1]}\nIssue: ${ref.split("#")[1]} Build the renewed widget\nStatus: open\n`);
+  expect((await show(ref)).issue.assignment_expires_on).toBeFalsy();
+});
+
 test("a rollback with a deadline saved leaves a claim another actor took during the run, and the settle finishes", async () => {
   const a = lead(); const { ref } = await leadClaim(a, "Build the pi widget");
   await a.delegates.apply(a.started("pi", "Build the pi widget"));

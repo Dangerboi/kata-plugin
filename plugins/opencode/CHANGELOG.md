@@ -25,6 +25,10 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 - A Kata adapter that OpenCode loads from another file, such as one a skills manager installed under its own name, now counts as Kata's: the TUI no longer offers to install the hook, and `/kata status` shows `kata adapter (loaded)`. Thanks to @salmonumbrella ([#449](https://github.com/Dangerboi/kata-plugin/issues/449)).
 
+#### Plans
+
+- A `kata claim` that failed no longer adopts its issue as the plan parent or drops an existing assignment expiry. When the shell result carries no exit code (a call the timeout or a signal ended), the plugin takes a claim as made only when Kata's own success line for that issue (`OK claim <id>`) is in the output; an `ERR claim` line (a conflict, an invalid TTL, an unavailable daemon) leaves the assignment, its expiry and the plan binding alone. Thanks to @salmonumbrella ([#460](https://github.com/Dangerboi/kata-plugin/issues/460)).
+
 ## [3.2.0] - 2026-12-16
 
 ### Changed

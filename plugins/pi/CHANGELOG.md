@@ -13,6 +13,12 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
   - An adapter loaded from any file counts. A registry the plugin cannot read leaves attention to nobody, with a warning.
   - `/kata status` shows an `attention` line naming who writes it.
 
+### Fixed
+
+#### Plans
+
+- A `kata claim` whose output holds an `ERR claim` line (a conflict, an invalid TTL, an unavailable daemon) no longer adopts its issue as the plan parent or drops an existing assignment expiry, also in a piped command that exited 0. Thanks to @salmonumbrella ([#460](https://github.com/Dangerboi/kata-plugin/issues/460)).
+
 ## [4.3.0] - 2026-12-16
 
 ### Changed

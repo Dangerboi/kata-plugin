@@ -45,6 +45,17 @@ test("a claim Kata refused (exit 5, also for the same actor's other session) or 
   expect(await reportsOf(missing)).toEqual([]);
 });
 
+test("a text-only claim result that shows Kata's refusal is never adopted", async () => {
+  const a = lead(); await a.view();
+  const ref = await ticketRef("Refused in text");
+  await claim(ref);
+  await a.core.tools.result(a.ctx, { shell: { command: `kata claim ${ref} --if-unowned --agent` }, content: "ERR claim conflict: issue is already assigned to lead-actor\n", details: { exitCode: null } });
+  await a.scout("text-scout", "Nothing.");
+  const [parent] = await sessionParents("omp", a.id, true);
+  expect(parent).toBeDefined();
+  expect(await reportsOf(ref)).toEqual([]);
+});
+
 test("a claim of an issue another actor owns is not adopted: the delegate gets an automatic parent", async () => {
   const a = lead(); await a.view();
   const ref = await ticketRef("Owned by someone else");

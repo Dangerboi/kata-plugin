@@ -170,6 +170,13 @@ function delegatesTitle(first: string, second: string, count: number): string {
 
 // What Kata's output says of a claim it refused.
 const DENIED_CLAIM = /already_claimed|not_found/;
+// Any `ERR claim <kind>` line is Kata refusing the claim, whatever the exit code a host could not report.
+const CLAIM_ERROR = /^\s*ERR claim\b/m;
+// The lines of Kata's own answer to a claim that took: the agent form (`OK claim <id> ...`) and the plain one (`<id> assigned to <actor>`), each naming the issue.
+const claimLanded = (text: string, ref: string): boolean => text.split("\n").some(row => {
+	const named = /^OK claim (?:issue=)?(\S+)/.exec(row.trim())?.[1] ?? /^(\S+) assigned to \S/.exec(row.trim())?.[1];
+	return !!named && sameRef(named, ref);
+});
 
 // A delegate's store lists no records: its lead's core owes, saves and settles them, and the delegate writes its own record through the lead's.
 function delegateHost(host: CoreHost, id: string): CoreHost {
@@ -2374,7 +2381,10 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			const ref = qualify(found.target, found.project);
 			const names = QUALIFIED_REF_ONLY.test(ref) || SHORT_ID_ONLY.test(ref);
 			// A piped claim's visible output may show Kata refused it: no note then, since the issue is another session's or missing.
-			const note: ClaimNote | undefined = claiming && names && !namesPlanParent(state.plan.parent, state.aliases, ref) && (found.proven || !DENIED_CLAIM.test(textOf(event.content))) ? { ref, workspace, proven: found.proven, hadPlan: hasPlanned() } : undefined;
+			// A host that reports `details.exitCode` proves a claim only by 0 (Codex reports none: null); its text must then hold Kata's success line for the ref. A refusal in the text stops every host.
+			const text = textOf(event.content);
+			if (claiming && (CLAIM_ERROR.test(text) || (event.details && "exitCode" in event.details && event.details.exitCode !== 0 && !claimLanded(text, ref)))) continue;
+			const note: ClaimNote | undefined = claiming && names && !namesPlanParent(state.plan.parent, state.aliases, ref) && (found.proven || !DENIED_CLAIM.test(text)) ? { ref, workspace, proven: found.proven, hadPlan: hasPlanned() } : undefined;
 			if (note) mem.claimNotes.set(ref, note);
 			// A word the shell expands (`$ref`, a glob) names nothing yet; only the shape of a ref counts. A bare id is recorded at once (with the
 			// plan's project when the workspace is its own) and replaced by the ref Kata resolves it to, in the background: the hook never waits.

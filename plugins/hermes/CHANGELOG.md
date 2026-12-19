@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+#### Plans
+
+- A `kata claim` that failed no longer adopts its issue as the plan parent or drops an existing assignment expiry. When Hermes's terminal result carries no exit code, the plugin takes a claim as made only when Kata's own success line for that issue (`OK claim <id>`) is in the output; an `ERR claim` line (a conflict, an invalid TTL, an unavailable daemon) leaves the assignment, its expiry and the plan binding alone. Thanks to @salmonumbrella ([#460](https://github.com/Dangerboi/kata-plugin/issues/460)).
+
 ## [0.5.0] - 2026-12-16
 
 ### Changed

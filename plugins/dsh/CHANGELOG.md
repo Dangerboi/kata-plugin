@@ -4,6 +4,12 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+#### Plans
+
+- A `kata claim` that failed no longer adopts its issue as the plan parent or drops an existing assignment expiry. A result with no exit code is a failed call, and an `ERR claim` line in the output of a call that exited 0 (a piped claim) is a refusal: neither adopts the issue or touches the assignment's expiry. Thanks to @salmonumbrella ([#460](https://github.com/Dangerboi/kata-plugin/issues/460)).
+
 ## [0.6.0] - 2026-12-16
 
 ### Changed

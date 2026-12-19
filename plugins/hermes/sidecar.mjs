@@ -10173,6 +10173,12 @@ function delegatesTitle(first, second, count) {
   return shared >= 2 && prefix ? prefix : `${first.slice(0, TITLE_MAX - 20)} (${count} delegates)`;
 }
 var DENIED_CLAIM = /already_claimed|not_found/;
+var CLAIM_ERROR = /^\s*ERR claim\b/m;
+var claimLanded = (text, ref) => text.split(`
+`).some((row) => {
+  const named = /^OK claim (?:issue=)?(\S+)/.exec(row.trim())?.[1] ?? /^(\S+) assigned to \S/.exec(row.trim())?.[1];
+  return !!named && sameRef(named, ref);
+});
 function delegateHost(host, id) {
   const lead = host.delegateStore;
   return {
@@ -12786,7 +12792,10 @@ ${planText}` : planText;
       const workspace = callFolder(found);
       const ref = qualify(found.target, found.project);
       const names = QUALIFIED_REF_ONLY.test(ref) || SHORT_ID_ONLY.test(ref);
-      const note = claiming && names && !namesPlanParent(state.plan.parent, state.aliases, ref) && (found.proven || !DENIED_CLAIM.test(textOf(event.content))) ? { ref, workspace, proven: found.proven, hadPlan: hasPlanned() } : undefined;
+      const text = textOf(event.content);
+      if (claiming && (CLAIM_ERROR.test(text) || event.details && ("exitCode" in event.details) && event.details.exitCode !== 0 && !claimLanded(text, ref)))
+        continue;
+      const note = claiming && names && !namesPlanParent(state.plan.parent, state.aliases, ref) && (found.proven || !DENIED_CLAIM.test(text)) ? { ref, workspace, proven: found.proven, hadPlan: hasPlanned() } : undefined;
       if (note)
         mem.claimNotes.set(ref, note);
       if (claiming && QUALIFIED_REF_ONLY.test(ref))
