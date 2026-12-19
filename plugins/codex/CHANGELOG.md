@@ -15,7 +15,7 @@
 
 ### Changed
 
-#### Delegation
+#### Delegates
 
 - The lead is told to set `task_name` only when its spawn tool has one; otherwise it keeps the issue and the child's report comes back to it. The README and the Codex reference explain both cases and the `multi_agent_v2` switch (`--enable multi_agent_v2`, or `[features] multi_agent_v2 = true`) that gives the spawn tool a `task_name`. Thanks to @salmonumbrella ([#472](https://github.com/Dangerboi/kata-plugin/issues/472)).
 
