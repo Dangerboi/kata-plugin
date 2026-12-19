@@ -1,4 +1,5 @@
-import { rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileStore, LockTimeout, type FileStore } from "../core/file-session";
 import { quote } from "../core/shell-lex";
@@ -31,33 +32,72 @@ const valid = (entry: unknown): entry is AttentionEntry => {
   return typeof e?.ref === "string" && !!e.ref && typeof e.cwd === "string" && typeof e.generation === "string" && typeof e.startedAt === "number";
 };
 
+const endedFile = (root: string, session: string) => attentionStore(root).fileOf(session).replace(/\.json$/, ".ended");
+
+// Two refs name one issue when they are equal, or one is bare and the other qualified with the same short id: a first start holds `KATA_REF` as written, a resume the qualified parent it was kept on.
+export const sameRef = (a: string, b: string): boolean => a === b || ((!a.includes("#") || !b.includes("#")) && a.split("#").pop() === b.split("#").pop());
+
 type Held = { record: AttentionRecord; save(): Promise<void> };
-// Runs `change` holding the record's lock, on the record as the file has it now; `save` writes it, or removes the file when no entry is left.
+// The session's SessionEnd ran (the marker file is written without the lock): every entry of the session owes its end, whether or not the record could be marked.
+const endedAt = async (root: string, session: string): Promise<number | undefined> => {
+  try { return Number((await readFile(endedFile(root, session), "utf8")).trim()) || Date.now(); } catch { return undefined; }
+};
+// Runs `change` holding the record's lock, on the record as the file has it now; `save` writes it, or removes the file (and the SessionEnd marker) when no entry is left.
 async function locked<T>(root: string, session: string, wait: number, polite: boolean, change: (held: Held) => Promise<T>): Promise<T> {
   const store = attentionStore(root);
   return store.locked(session, wait, async lock => {
     const loaded = await store.load<AttentionRecord>(session, { aside: false });
     const record: AttentionRecord = { session: typeof loaded.value?.session === "string" ? loaded.value.session : session, entries: Array.isArray(loaded.value?.entries) ? loaded.value.entries.filter(valid) : [] };
-    const save = async () => { if (record.entries.length) await lock.save(() => record); else await rm(store.fileOf(session), { force: true }); };
+    const ended = await endedAt(root, session);
+    if (ended !== undefined) for (const entry of record.entries) entry.ending ??= { at: ended, attempts: 0 };
+    const save = async () => { if (record.entries.length) await lock.save(() => record); else await Promise.all([rm(store.fileOf(session), { force: true }), rm(endedFile(root, session), { force: true })]); };
     return change({ record, save });
   }, { polite });
 }
 
-// Records an attention start before its call. A start with the same ref and generation replaces the entry, so an end still owed for it goes: the new start owns that attention, and the old end would close it.
+// Records an attention start before its call. An entry for the same issue and generation is replaced, so an end still owed for it goes: the new start owns that attention, and the old end would close it.
 export async function recordStart(root: string, session: string, entry: Omit<AttentionEntry, "startedAt">, now = Date.now()): Promise<void> {
   await locked(root, session, LOCK_WAIT_MS, false, async ({ record, save }) => {
-    record.entries = [...record.entries.filter(e => e.ref !== entry.ref || e.generation !== entry.generation), { ...entry, startedAt: now }];
+    record.entries = [...record.entries.filter(e => !sameRef(e.ref, entry.ref) || e.generation !== entry.generation), { ...entry, startedAt: now }];
+    // The session runs again: its earlier SessionEnd is now carried by the entries that stay, which were marked on loading.
+    await rm(endedFile(root, session), { force: true });
     await save();
   });
 }
 
-// The session's SessionEnd: every entry of the session now owes its end. Runs before the session's own lock is taken, so a hook cut off waiting for that lock has still recorded the end.
-export async function markEnding(root: string, session: string, now = Date.now()): Promise<void> {
-  await locked(root, session, LOCK_WAIT_MS, false, async ({ record, save }) => {
-    let changed = false;
-    for (const entry of record.entries) if (!entry.ending) { entry.ending = { at: now, attempts: 0 }; changed = true; }
-    if (changed) await save();
-  });
+// The session's SessionEnd: every entry of the session now owes its end. Runs before the session's own lock is taken, so a hook cut off waiting for that lock has still recorded the end. The marker file is
+// written first and without a lock: a record another hook holds through a slow end call cannot keep the end from being owed. Nothing is made for a session with no record.
+export async function markEnding(root: string, session: string, wait: number = LOCK_WAIT_MS, now = Date.now()): Promise<void> {
+  const store = attentionStore(root);
+  if (!existsSync(store.fileOf(session))) return;
+  await writeFile(endedFile(root, session), String(now));
+  try {
+    await locked(root, session, wait, false, async ({ record, save }) => {
+      // Entries already carry the marker's `ending` from loading; saving makes it the record's own.
+      for (const entry of record.entries) entry.ending ??= { at: now, attempts: 0 };
+      await save();
+    });
+  } catch (error) { if (!(error instanceof LockTimeout)) throw error; }
+}
+
+// Things the user is owed once, kept without a lock (a file each) for the next lead SessionStart: an end Kata refused at a SessionEnd, whose hook has no answer to carry it.
+export async function addNotice(root: string, text: string): Promise<void> {
+  await attentionStore(root).write(`notice-${Date.now()}-${Math.random().toString(36).slice(2)}.notice`, text);
+}
+export async function pendingNotices(root: string): Promise<{ file: string; text: string }[]> {
+  const dir = attentionStore(root).dir;
+  const found: { file: string; text: string }[] = [];
+  for (const name of (await readdir(dir).catch(() => [] as string[])).filter(n => n.endsWith(".notice")).sort()) {
+    const text = await readFile(path.join(dir, name), "utf8").catch(() => undefined);
+    if (text) found.push({ file: path.join(dir, name), text });
+  }
+  return found;
+}
+// Delivered: each is removed as it is taken, so two hooks do not both tell it.
+export async function takeNotices(root: string): Promise<string[]> {
+  const told: string[] = [];
+  for (const { file, text } of await pendingNotices(root)) if (await rm(file).then(() => true, () => false)) told.push(text);
+  return told;
 }
 
 export const manualEnd = (entry: AttentionEntry, session: string, harness: string): string =>
@@ -69,6 +109,8 @@ export type Settling = {
   // The sessions to try; absent: every session with a record, `first`'s first.
   sessions?: string[];
   first?: string;
+  // An entry this says no to is left alone (the caller is about to replace it).
+  skip?: (entry: AttentionEntry) => boolean;
   // How many end calls to make at most.
   limit: number;
   // The call: Kata took it ("done", "skipped"), could not be reached ("failed"), or refused it ("refused").
@@ -94,12 +136,14 @@ export async function settleEnds(settling: Settling): Promise<void> {
   let calls = 0;
   for (const session of sessions) {
     if (calls >= limit || !settling.ready()) return;
+    // Nothing to settle, and the lock would make the folder: a session that never had a record gets none.
+    if (!existsSync(store.fileOf(session))) continue;
     try {
       await locked(root, session, settling.polite ? SWEEP_WAIT_MS : LOCK_WAIT_MS, settling.polite, async ({ record, save }) => {
         const id = record.session;
         for (const entry of record.entries) {
           const ending = entry.ending;
-          if (!ending) continue;
+          if (!ending || settling.skip?.(entry)) continue;
           const drop = (why: string) => { record.entries = record.entries.filter(e => e !== entry); settling.say(`Kata: the session attention of ${entry.ref} (session ${id}) is still not ended: ${why}. To end it, run: ${manualEnd(entry, id, harness)}`); };
           if (ending.attempts >= END_ATTEMPTS || now - ending.at > END_KEEP_MS) { drop(`it was not ended in ${END_ATTEMPTS} attempts or ${END_KEEP_MS / 86_400_000} days`); await save(); continue; }
           if (calls >= limit || !settling.ready()) break;
@@ -126,7 +170,8 @@ export async function owedEnds(root: string): Promise<{ session: string; entry: 
   for (const session of await store.sessions()) {
     try {
       const loaded = await store.load<AttentionRecord>(session, { aside: false });
-      for (const entry of Array.isArray(loaded.value?.entries) ? loaded.value.entries : []) if (valid(entry) && entry.ending) found.push({ session: typeof loaded.value?.session === "string" ? loaded.value.session : session, entry });
+      const ended = await endedAt(root, session);
+      for (const entry of Array.isArray(loaded.value?.entries) ? loaded.value.entries : []) if (valid(entry) && (entry.ending ??= ended === undefined ? undefined : { at: ended, attempts: 0 })) found.push({ session: typeof loaded.value?.session === "string" ? loaded.value.session : session, entry });
     } catch { /* unreadable: the next hook that touches it says so */ }
   }
   return found.sort((a, b) => (a.entry.ending!.at - b.entry.ending!.at));

@@ -678,6 +678,18 @@ test("with KATA_ANTIGRAVITY_CONTRACT on, Kata's attention-only hook keeps attent
   expect(attentionCalls(outdated)).toEqual([]);
 });
 
+test("with KATA_ANTIGRAVITY_CONTRACT on, a Kata hook that has only an end entry reads as none for Antigravity, so the plugin starts the attention", async () => {
+  const ref = await ticketRef("End-only agy lead", { body: "Only an end entry." });
+  const lead = conversation();
+  const fake = hookKata("supply-end-only", JSON.stringify({ harnesses: [{ harness: "antigravity", configured: { contract: false, attention_start: false, attention_end: true } }] }));
+  await withSwitch(ref, () => withKata(fake.path, async () => {
+    await lead.event("SessionStart");
+  }));
+  const calls = attentionCalls(fake);
+  expect(calls).toHaveLength(1);
+  expect(calls[0]).toStartWith(`agent-hook attention-native antigravity start --session ${lead.id} --ref ${ref}`);
+});
+
 test("with KATA_ANTIGRAVITY_CONTRACT on, a contract that failed at SessionStart is still due, and the switch turned off stops it", async () => {
   const ref = await ticketRef("Contract retry agy lead", { body: "The contract fails first." });
   const c = conversation();

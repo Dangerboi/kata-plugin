@@ -8,7 +8,7 @@ import { savedSnapshot } from "../core/saved-state";
 import { fixFor } from "../core/session-status";
 import { executableSettingOf } from "../core/settings";
 import { PLUGIN_VERSION } from "../core/version";
-import { END_ATTEMPTS, manualEnd, owedEnds } from "./attention-record";
+import { END_ATTEMPTS, END_KEEP_MS, manualEnd, owedEnds, pendingNotices } from "./attention-record";
 import { codexHome, updatePlanEnabled } from "./codex-config";
 import { dataRoot, lastHook, sessionStore, settings } from "./codex-runtime";
 
@@ -81,8 +81,12 @@ async function kataRow(): Promise<string> {
 
 // The session attention ends the plugin still owes Kata (an end that failed or was cut off), whichever folder their session ran in, each with the command that ends it by hand.
 async function endRows(root: string): Promise<string[]> {
-  return (await owedEnds(root)).map(({ session, entry }) =>
-    row("pending end", `${entry.ref} (session ${session}, ${entry.ending!.attempts} of ${END_ATTEMPTS} attempts, session ended ${age(Date.now() - entry.ending!.at)} ago) — retried at a later SessionStart; to end it now: ${manualEnd(entry, session, settings.host)}`));
+  const ends = (await owedEnds(root)).map(({ session, entry }) => {
+    const last = entry.ending!.attempts >= END_ATTEMPTS || Date.now() - entry.ending!.at > END_KEEP_MS;
+    return row("pending end", `${entry.ref} (session ${session}, ${entry.ending!.attempts} of ${END_ATTEMPTS} attempts, session ended ${age(Date.now() - entry.ending!.at)} ago) — ${last ? "dropped at the next lead SessionStart" : "retried at a later SessionStart"}; to end it now: ${manualEnd(entry, session, settings.host)}`);
+  });
+  const notices = (await pendingNotices(root)).map(({ text }) => row("attention notice", `${text.replace(/\s+/g, " ")} (told at the next lead SessionStart)`));
+  return [...ends, ...notices];
 }
 
 const hookRow = (name: string, hook: AgentHook | undefined) => row(name, hook ? hookText(hook, settings.host) : "unknown");

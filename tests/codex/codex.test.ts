@@ -244,9 +244,10 @@ ${item("ab12", titles[0])}
 ${item("cd34", titles[1])}
   inbox*) [ ! -f "${root}/fail-inbox" ] || exit 1; [ ! -f "${root}/request" ] || cat "${root}/request" ;;
   # Kata's hook status, when the test wrote one; the attention calls with the generation they ran under; the contract.
-  "agent-hook status") if [ -f "${root}/hook-status" ]; then cat "${root}/hook-status"; else printf '%s\\n' '{}'; fi ;;
+  "agent-hook status") f="${root}/hook-status"; case "$*" in *"--scope project"*) [ ! -f "${root}/hook-status-project" ] || f="${root}/hook-status-project" ;; esac; if [ -f "$f" ]; then cat "$f"; else printf '%s\\n' '{}'; fi ;;
   "agent-hook attention-native") echo "KATA_SESSION_ID=$KATA_SESSION_ID $*" >> "${root}/attention-calls"; pwd >> "${root}/attention-cwd"
     [ ! -f "${root}/slow-attention" ] || [ "$4" != start ] || sleep 2
+    [ ! -f "${root}/slow-end" ] || [ "$4" != end ] || sleep "$(cat "${root}/slow-end")"
     [ ! -f "${root}/fail-attention" ] || { echo 'error: daemon unavailable' >&2; exit 1; }
     # An end Kata cannot be asked (exit 7), or refuses (exit 4, the issue is not found).
     [ ! -f "${root}/end-down" ] || [ "$4" != end ] || { printf '%s\\n' '{"error":{"kind":"daemon_unavailable","code":"daemon_unavailable","message":"selected daemon is unavailable while connecting","exit_code":7}}' >&2; exit 7; }
@@ -855,6 +856,7 @@ function suppliedLead(session: string) {
 const recordOf = (root: string, session: string) => { const file = path.join(root, "attention", `${session}.json`); return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : undefined; };
 // An event of another lead session than the fixture's.
 const runAs = (f: { root: string; env: NodeJS.ProcessEnv }, session: string, event: Record<string, unknown>) => hook(f.root, f.env, { ...event, session_id: session, cwd: f.root });
+const statusOf = (f: { root: string; env: NodeJS.ProcessEnv }) => spawnSync("sh", ["plugins/codex/src/run.sh", "status", "--data", f.root], { cwd: path.resolve(import.meta.dir, "../.."), encoding: "utf8", env: { ...f.env, CODEX_HOME: CONFIGURED_HOME } }).stdout;
 const endCalls = (root: string) => attentionCalls(root).filter(call => call.split(" ")[4] === "end");
 const flag = (root: string, name: string, on: boolean) => { if (on) writeFileSync(path.join(root, name), ""); else rmSync(path.join(root, name), { force: true }); };
 
@@ -881,10 +883,15 @@ test("an attention end Kata refuses is dropped at once and said once, with the c
     f.run(E.start());
     flag(f.root, "end-refused", true);
     const refused = f.run(E.end());
-    expect(refused.stderr).toContain("Kata refused to end the session attention of demo#par1 (session refused-end)");
-    expect(refused.stderr).toContain("kata agent-hook attention-native codex end --session 'refused-end' --ref 'demo#par1'");
+    // SessionEnd has no answer to carry it: it is kept for the next lead's SessionStart, and the status script shows it meanwhile.
+    expect(refused.stderr).toBe("");
+    expect(statusOf(f)).toContain("attention notice");
+    const told = JSON.parse(runAs(f, "refused-next", E.start()).stdout).systemMessage;
+    expect(told).toContain("Kata refused to end the session attention of demo#par1 (session refused-end)");
+    expect(told).toContain("kata agent-hook attention-native codex end --session 'refused-end' --ref 'demo#par1'");
     expect(recordOf(f.root, "refused-end")).toBeUndefined();
-    expect(f.run(E.end()).stderr).not.toContain("refused");
+    expect(statusOf(f)).not.toContain("attention notice");
+    expect(String(JSON.parse(runAs(f, "refused-third", E.start()).stdout).systemMessage ?? "")).not.toContain("refused");
     expect(endCalls(f.root)).toHaveLength(1);
   } finally { f.close(); }
 });
@@ -896,8 +903,10 @@ test("an attention end is tried three times in all, then dropped and said, and a
     flag(f.root, "end-down", true);
     expect(f.run(E.end()).stderr).toBe("");
     expect(f.run(E.end()).stderr).toBe("");
-    expect(f.run(E.end()).stderr).toContain("Kata could not be reached in 3 attempts");
+    expect(f.run(E.end()).stderr).toBe("");
+    // The last attempt is shown as one that will be dropped, not retried.
     expect(recordOf(f.root, "tries-end")).toBeUndefined();
+    expect(JSON.parse(runAs(f, "tries-next", E.start()).stdout).systemMessage).toContain("Kata could not be reached in 3 attempts");
     f.run(E.end());
     expect(endCalls(f.root)).toHaveLength(3);
     // An end owed for more than seven days is dropped by the next lead's SessionStart, with no call.
@@ -1011,6 +1020,190 @@ test("the attention record is written before the start call, so a start that out
     expect(recordOf(f.root, "cut-start")).toBeUndefined();
   } finally { f.close(); }
 }, 20_000);
+
+test("a resume that qualifies the ref its first start held bare does not leave the first start's end to close the new session", () => {
+  const f = suppliedLead("requalify");
+  try {
+    f.env.KATA_REF = "par1";
+    flag(f.root, "fail-attention", true);
+    f.run(E.start());
+    f.run(E.end());
+    flag(f.root, "fail-attention", false);
+    expect(endCalls(f.root)).toHaveLength(1);
+    f.env.KATA_REF = "demo#par1";
+    f.run(E.resume());
+    // The old end goes with the new start for the same issue; nothing ends it after.
+    f.run(E.prompt({ prompt: "go" }));
+    expect(endCalls(f.root)).toHaveLength(1);
+    expect(recordOf(f.root, "requalify").entries).toHaveLength(1);
+    expect(recordOf(f.root, "requalify").entries[0].ending).toBeUndefined();
+  } finally { f.close(); }
+});
+
+test("a resume with another KATA_REF ends the first one's owed end before the new start", () => {
+  const f = suppliedLead("other-ref");
+  try {
+    f.run(E.start());
+    flag(f.root, "end-down", true);
+    f.run(E.end());
+    flag(f.root, "end-down", false);
+    f.env.KATA_REF = "demo#zz99";
+    f.run(E.resume());
+    const calls = attentionCalls(f.root).map(call => call.split(" ")[4] + ":" + call.match(/--ref (\S+)/)![1]);
+    expect(calls).toEqual(["start:demo#par1", "end:demo#par1", "end:demo#par1", "start:demo#zz99"]);
+  } finally { f.close(); }
+});
+
+test("an end owed under the old generation is ended under it after KATA_SESSION_ID changed, and the new start has its own", () => {
+  const f = suppliedLead("new-generation");
+  try {
+    f.run(E.start());
+    flag(f.root, "end-down", true);
+    f.run(E.end());
+    flag(f.root, "end-down", false);
+    f.env.KATA_SESSION_ID = "launcher-new";
+    f.run(E.resume());
+    expect(attentionCalls(f.root).map(call => call.split(" ")[0])).toEqual(["KATA_SESSION_ID=codex-new-generation", "KATA_SESSION_ID=codex-new-generation", "KATA_SESSION_ID=codex-new-generation", "KATA_SESSION_ID=launcher-new"]);
+  } finally { f.close(); }
+});
+
+test("a forked session has a record of its own, and the original's owed end is not touched by it", () => {
+  const f = suppliedLead("fork-parent");
+  try {
+    f.run(E.start());
+    runAs(f, "fork-child", E.start());
+    expect(recordOf(f.root, "fork-parent").entries).toHaveLength(1);
+    expect(recordOf(f.root, "fork-child").entries[0].generation).toBe("codex-fork-child");
+    runAs(f, "fork-child", E.end());
+    expect(recordOf(f.root, "fork-parent").entries[0].ending).toBeUndefined();
+    expect(recordOf(f.root, "fork-child")).toBeUndefined();
+  } finally { f.close(); }
+});
+
+test("a record another hook holds through a long end call does not keep SessionEnd from marking the end owed", async () => {
+  const f = suppliedLead("held-end");
+  const lockModule = path.resolve(import.meta.dir, "../../plugins/codex/core/file-session.ts");
+  let holder: ChildProcess | undefined;
+  try {
+    f.run(E.start());
+    holder = spawn("bun", ["-e", `const { fileStore } = await import(${JSON.stringify(lockModule)}); await fileStore(${JSON.stringify(path.join(f.root, "attention"))}).acquire("held-end", 5000); console.log("held"); setInterval(() => {}, 1000);`], { stdio: ["ignore", "pipe", "inherit"] });
+    await new Promise<void>(resolve => holder!.stdout!.once("data", () => resolve()));
+    f.env.KATA_CODEX_HOOK_BUDGET_MS = "2500";
+    expect(f.run(E.end()).status).toBe(0);
+    expect(endCalls(f.root)).toHaveLength(0);
+    holder.kill();
+    await new Promise(resolve => holder!.once("exit", resolve));
+    expect(statusOf(f)).toMatch(/^pending end +demo#par1 \(session held-end/m);
+    delete f.env.KATA_CODEX_HOOK_BUDGET_MS;
+    runAs(f, "held-next", E.start());
+    expect(endCalls(f.root)).toHaveLength(1);
+    expect(recordOf(f.root, "held-end")).toBeUndefined();
+  } finally { holder?.kill(); f.close(); }
+}, 20_000);
+
+test("a resumed start that cannot take its record's lock says the session runs without attention, on stderr and in status", async () => {
+  const f = suppliedLead("held-start");
+  const lockModule = path.resolve(import.meta.dir, "../../plugins/codex/core/file-session.ts");
+  let holder: ChildProcess | undefined;
+  try {
+    f.run(E.start());
+    holder = spawn("bun", ["-e", `const { fileStore } = await import(${JSON.stringify(lockModule)}); await fileStore(${JSON.stringify(path.join(f.root, "attention"))}).acquire("held-start", 8000); console.log("held"); setInterval(() => {}, 1000);`], { stdio: ["ignore", "pipe", "inherit"] });
+    await new Promise<void>(resolve => holder!.stdout!.once("data", () => resolve()));
+    const resumed = f.run(E.resume());
+    expect(resumed.stderr).toContain("runs without it");
+    expect(statusOf(f)).toContain("attention notice");
+  } finally { holder?.kill(); f.close(); }
+}, 20_000);
+
+test("with KATA_CODEX_CONTRACT off no attention folder is made, and a record from when it was on is still swept", () => {
+  const f = planFixture("off-switch", false);
+  try {
+    f.env.KATA_REF = "demo#par1";
+    f.run(E.start());
+    f.run(E.end());
+    runAs(f, "off-other", E.start());
+    expect(existsSync(path.join(f.root, "attention"))).toBe(false);
+    mkdirSync(path.join(f.root, "attention"), { recursive: true });
+    writeFileSync(path.join(f.root, "attention", "old.json"), JSON.stringify({ version: 1, session: "old", entries: [{ ref: "demo#par1", cwd: f.root, generation: "codex-old", startedAt: 1, ending: { at: Date.now(), attempts: 0 } }] }));
+    runAs(f, "off-third", E.start());
+    expect(endCalls(f.root)).toHaveLength(1);
+  } finally { f.close(); }
+});
+
+test("a sweep never starts an end call the hook has no time to finish: KATA_HTTP_TIMEOUT raises the call's wait", () => {
+  const f = suppliedLead("budget-a");
+  try {
+    f.run(E.start());
+    flag(f.root, "end-down", true);
+    f.run(E.end());
+    flag(f.root, "end-down", false);
+    f.env.KATA_HTTP_TIMEOUT = "9s";
+    runAs(f, "budget-b", E.start());
+    expect(endCalls(f.root)).toHaveLength(1);
+    expect(recordOf(f.root, "budget-a")).toBeDefined();
+    delete f.env.KATA_HTTP_TIMEOUT;
+    runAs(f, "budget-c", E.start());
+    expect(endCalls(f.root)).toHaveLength(2);
+  } finally { f.close(); }
+});
+
+test("an end that times out counts as Kata not reachable: it stays owed and is retried, not dropped as refused", () => {
+  const f = suppliedLead("slow-end-lead");
+  try {
+    f.run(E.start());
+    writeFileSync(path.join(f.root, "slow-end"), "4");
+    f.run(E.end());
+    expect(recordOf(f.root, "slow-end-lead").entries[0].ending).toMatchObject({ attempts: 1 });
+    expect(statusOf(f)).not.toContain("attention notice");
+  } finally { f.close(); }
+}, 20_000);
+
+test("a hook cut off during its end call has used the attempt and leaves the end owed", () => {
+  const f = suppliedLead("cut-end");
+  try {
+    f.run(E.start());
+    writeFileSync(path.join(f.root, "slow-end"), "4");
+    f.env.KATA_CODEX_HOOK_BUDGET_MS = "2500";
+    expect(f.run(E.end()).status).toBe(0);
+    expect(recordOf(f.root, "cut-end").entries[0].ending).toMatchObject({ attempts: 1 });
+  } finally { f.close(); }
+}, 20_000);
+
+test("the sweep takes this session's owed end first among three records competing for two slots", () => {
+  const f = planFixture("rank-own", false);
+  try {
+    f.env.KATA_REF = "demo#par1";
+    mkdirSync(path.join(f.root, "attention"), { recursive: true });
+    for (const [id, at] of [["rank-a", 1], ["rank-b", 2], ["rank-own", 3]] as const) writeFileSync(path.join(f.root, "attention", `${id}.json`), JSON.stringify({ version: 1, session: id, entries: [{ ref: "demo#par1", cwd: f.root, generation: `g-${id}`, startedAt: 1, ending: { at: Date.now() - at, attempts: 0 } }] }));
+    runAs(f, "rank-own", E.resume());
+    const tried = attentionCalls(f.root).map(c => c.match(/--session (\S+)/)![1]);
+    expect(tried).toHaveLength(2);
+    expect(tried[0]).toBe("rank-own");
+  } finally { f.close(); }
+});
+
+test("Kata's hook with the start at user scope and the end at project scope is complete, and the plugin writes nothing", () => {
+  const f = planFixture("split-scopes", false);
+  try {
+    writeFileSync(path.join(f.root, "hook-status"), hookStatus(true, true, false));
+    writeFileSync(path.join(f.root, "hook-status-project"), JSON.stringify({ harnesses: [{ harness: "codex", configured: { contract: false, attention_start: false, attention_end: true } }] }));
+    Object.assign(f.env, { KATA_CODEX_CONTRACT: "on", KATA_REF: "demo#par1" });
+    f.run(E.start());
+    f.run(E.end());
+    expect(attentionCalls(f.root)).toEqual([]);
+    expect(existsSync(path.join(f.root, "attention"))).toBe(false);
+    expect(String(JSON.parse(f.run(E.resume()).stdout).systemMessage ?? "")).not.toContain("in part");
+  } finally { f.close(); }
+});
+
+test("status lists an entry at its last attempt as one that will be dropped", () => {
+  const f = suppliedLead("last-attempt");
+  try {
+    mkdirSync(path.join(f.root, "attention"), { recursive: true });
+    writeFileSync(path.join(f.root, "attention", "last.json"), JSON.stringify({ version: 1, session: "last", entries: [{ ref: "demo#par1", cwd: f.root, generation: "g", startedAt: 1, ending: { at: Date.now(), attempts: 3 } }] }));
+    expect(statusOf(f)).toMatch(/^pending end .*dropped at the next lead SessionStart/m);
+  } finally { f.close(); }
+});
 
 test("status lists every attention end still owed with the command that ends it by hand", () => {
   const f = suppliedLead("status-owed");
