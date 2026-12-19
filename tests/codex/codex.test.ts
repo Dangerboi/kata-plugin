@@ -2002,9 +2002,11 @@ test("a report that the whole SessionEnd bound could not post stays saved for th
 });
 
 // A second claim made after the plan has its first step.
-async function claimedTwice(session: string) {
+async function claimedTwice(session: string, { wrapMs = 0, fixed = false }: { wrapMs?: number; fixed?: boolean } = {}) {
   const root = real.cwd, data = path.join(real.scratch, `plugin-${session}`);
-  const env = { ...real.env, PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: real.binary };
+  const slowed = kataWrapper(real.scratch, { target: real.binary, name: `slow-${session}` });
+  if (wrapMs) slowed.slow(wrapMs);
+  const env: NodeJS.ProcessEnv = { ...real.env, PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: wrapMs ? slowed.path : real.binary };
   const run = (event: Record<string, unknown>) => hook(root, env, { ...event, session_id: session, cwd: root });
   const issue = async (title: string) => `codextest#${/OK create (\w+)/.exec((await real.run(["create", `${title} ${session}`, "--agent", "--idempotency-key", `${session}-${title}`], root, undefined, env)).stdout)![1]}`;
   const [first, second] = [await issue("First"), await issue("Second")];
@@ -2022,6 +2024,7 @@ async function claimedTwice(session: string) {
     return contextOf(run(E.planPost(call)).stdout);
   };
   const children = async (ref: string) => (await real.run(["show", ref, "--agent"], root, undefined, env)).stdout;
+  if (fixed) env.KATA_REF = first;
   run(E.start());
   return { first, second, claim, plan, children, run, env, root };
 }
@@ -2050,4 +2053,22 @@ test("Codex stays quiet about a repeat claim of the plan parent and about a seco
   expect(await s.claim(s.first)).not.toContain("still adds steps");
   expect(await s.claim(s.second, `ERR claim conflict: ${s.second} is claimed by someone else\n`)).not.toContain("still adds steps");
   expect(s.plan("Step under first", "Step added later")).not.toContain(s.second);
+});
+
+test("Codex tells a repeat claim of a kept second issue once even when Kata is slow, across hook processes", { timeout: 120000 }, async () => {
+  const s = await claimedTwice("slow-kept", { wrapMs: 400 });
+  await s.claim(s.first);
+  s.plan("Step under first");
+  expect(await s.claim(s.second)).toContain("still adds");
+  expect(await s.claim(s.second)).not.toContain("still adds");
+});
+
+test("Codex says KATA_REF keeps the plan parent when a second issue is claimed, once", { timeout: 90000 }, async () => {
+  const s = await claimedTwice("fixed-ref", { fixed: true });
+  s.plan("Step under first");
+  const told = await s.claim(s.second);
+  expect(told).toContain("KATA_REF");
+  expect(told).toContain(s.first);
+  expect(told).toContain(s.second);
+  expect(await s.claim(s.second)).not.toContain("KATA_REF");
 });

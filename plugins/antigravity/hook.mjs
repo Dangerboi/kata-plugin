@@ -1011,6 +1011,7 @@ function unboundClaimLine(n, wording) {
   return `Kata: ${n.ref} is not the plan parent${n.parent ? `, which stays ${n.parent}` : ""}: ${claimReason(n)}. ${fix}.`;
 }
 var keptClaimLine = (claimed, parent, w) => `Kata: claimed ${claimed}. This session still adds ${w.advice.tasks} under ${parent}. Start a fresh session and claim ${claimed} before the first ${w.tool} to put new ${w.advice.tasks} there.`;
+var fixedClaimLine = (claimed, parent, w) => `Kata: claimed ${claimed}, but KATA_REF fixes the plan parent to ${parent}. Set KATA_REF to ${claimed} (or unset it) in a new session to put new ${w.advice.tasks} there.`;
 var LOOKALIKES_NAMED = 3;
 var LOOKALIKE_TITLE_MAX = 80;
 function lookalikeLine(task, alike) {
@@ -12741,8 +12742,10 @@ ${planText}` : planText;
             touched.claimed.add(pinned);
             if (note) {
               note.ref = pinned;
-              if (note.told)
+              if (note.told) {
+                mem.toldClaims.delete(bare);
                 mem.toldClaims.add(pinned);
+              }
             }
           }
         }).catch(debug);
@@ -13245,18 +13248,27 @@ ${planText}` : planText;
         }
         return;
       },
-      keptClaim(ctx) {
+      async keptClaim(ctx) {
         if (!main(ctx) || sessionIdOf(ctx) !== currentId || state.plan.local || !state.plan.parent)
+          return;
+        const session = currentId;
+        if ([...mem.claimNotes.values()].some((n) => SHORT_ID_ONLY.test(n.ref)))
+          await bounded(serial(async () => {
+            return;
+          })).catch(debug);
+        if (currentId !== session || !state.plan.parent)
           return;
         const parent = state.plan.parent;
         for (const note of mem.claimNotes.values()) {
-          if (note.failed || !note.proven || note.outcome === "refused" || claimWhy(note) !== "kept" || namesPlanParent(parent, state.aliases, note.ref) || inPlan(note.ref))
+          const why = claimWhy(note);
+          if (note.failed || !note.proven || note.outcome === "refused" || why !== "kept" && why !== "fixed" || namesPlanParent(parent, state.aliases, note.ref) || inPlan(note.ref))
             continue;
           if (mem.toldClaims.has(note.ref) || !mem.lead.once(`kept-claim:${note.ref}`))
             continue;
           mem.toldClaims.add(note.ref);
-          saveSoon();
-          return keptClaimLine(note.ref, parent, wording);
+          note.told = true;
+          persist(NO_JOB);
+          return why === "fixed" ? fixedClaimLine(note.ref, parent, wording) : keptClaimLine(note.ref, parent, wording);
         }
         return;
       },
@@ -14149,11 +14161,9 @@ async function postToolUse({ core, root, ctx, state, files, rootId, child }, eve
   await core.tools.result(ctx, "shell" in call ? { shell: call.shell, content: event.result, details: { exitCode: exitCode(event.result) } } : { content: event.result });
   if (!child && "shell" in call && /\bkata\b/.test(call.shell.command) && /\bclaim\b/.test(call.shell.command)) {
     await core.tools.idle(2500);
-    const line = core.tools.keptClaim(ctx);
-    if (line) {
+    const line = await core.tools.keptClaim(ctx);
+    if (line)
       files.owed.owe(line, undefined, true);
-      await core.tools.idle(2500);
-    }
   }
 }
 async function preInvocation({ core, root, ctx, files, state, child }, event) {

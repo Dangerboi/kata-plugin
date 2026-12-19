@@ -114,15 +114,15 @@ test("a proven claim of a second issue after the plan has items names both, once
   await claimResult(a, `kata claim ${first}`);
   await a.core.todo.apply(a.ctx, "init", { items: ["First step"] });
   await claimResult(a, `kata claim ${first}`);
-  expect(a.core.tools.keptClaim(a.ctx)).toBeUndefined();
+  expect(await a.core.tools.keptClaim(a.ctx)).toBeUndefined();
   await claimResult(a, `kata claim ${second}`);
-  const line = a.core.tools.keptClaim(a.ctx)!;
+  const line = await a.core.tools.keptClaim(a.ctx)!;
   expect(line).toContain(`claimed ${second}`);
   expect(line).toContain(`under ${first}`);
   expect(line).toContain("fresh session");
-  expect(a.core.tools.keptClaim(a.ctx)).toBeUndefined();
+  expect(await a.core.tools.keptClaim(a.ctx)).toBeUndefined();
   await claimResult(a, `kata claim ${second}`);
-  expect(a.core.tools.keptClaim(a.ctx)).toBeUndefined();
+  expect(await a.core.tools.keptClaim(a.ctx)).toBeUndefined();
   expect((await show(second)).children ?? []).toEqual([]);
 });
 
@@ -133,5 +133,30 @@ test("a failed claim of a second issue gets no kept-parent line", async () => {
   await claimResult(a, `kata claim ${first}`);
   await a.core.todo.apply(a.ctx, "init", { items: ["First step"] });
   await claimResult(a, `kata claim ${second}`, 5, "ERR claim already_claimed");
-  expect(a.core.tools.keptClaim(a.ctx)).toBeUndefined();
+  expect(await a.core.tools.keptClaim(a.ctx)).toBeUndefined();
+});
+
+test("a bare-id claim kept against the plan parent is told once under its qualified ref, so the same issue claimed qualified later is quiet", async () => {
+  const a = lead(); await a.view();
+  const first = await ticketRef("Plan parent"), second = await ticketRef("Bare second claim");
+  await claim(first); await claim(second);
+  await claimResult(a, `kata claim ${first}`);
+  await a.core.todo.apply(a.ctx, "init", { items: ["First step"] });
+  await claimResult(a, `kata claim ${second.split("#")[1]}`);
+  expect(await a.core.tools.keptClaim(a.ctx)).toContain(second);
+  await claimResult(a, `kata claim ${second}`);
+  expect(await a.core.tools.keptClaim(a.ctx)).toBeUndefined();
+});
+
+test("a claim made while KATA_REF fixes the parent is told once, naming KATA_REF", async () => {
+  const first = await ticketRef("Fixed parent"), second = await ticketRef("Claimed under KATA_REF");
+  process.env.KATA_REF = first;
+  const a = lead(); await a.view();
+  await claim(second);
+  await claimResult(a, `kata claim ${second}`);
+  const line = (await a.core.tools.keptClaim(a.ctx))!;
+  expect(line).toContain("KATA_REF");
+  expect(line).toContain(first);
+  expect(line).toContain(second);
+  expect(await a.core.tools.keptClaim(a.ctx)).toBeUndefined();
 });
