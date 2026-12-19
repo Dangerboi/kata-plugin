@@ -255,7 +255,7 @@ ${item("cd34", titles[1])}
   "agent-contract-hook --source") printf '%s\\n' '{"hookSpecificOutput":{"additionalContext":"<kata_contract>Fake contract</kata_contract>"}}' ;;
   create*) [ ! -f "${root}/fail-create" ] || { echo "boom" >&2; exit 1; }; printf '%s\\n' '{}' ;;
   projects*) printf '%s\\n' '{"projects":[{"name":"demo"}]}' ;;
-  version*) [ ! -f "${root}/fail-version" ] || exit 1; printf '{"kata_api_version":1,"version":"%s"}\\n' "$(cat "${root}/version" 2>/dev/null || echo 0.24.0)" ;;
+  version*) [ ! -f "${root}/slow-version" ] || exec sleep "$(cat "${root}/slow-version")"; [ ! -f "${root}/fail-version" ] || exit 1; printf '{"kata_api_version":1,"version":"%s"}\\n' "$(cat "${root}/version" 2>/dev/null || echo 0.24.0)" ;;
   status*) printf '%s\\n' '{"actor":"codex-builder"}' ;;
   show*) printf '%s\\n' '{"issue":{"short_id":"par1","qualified_id":"demo#par1","uid":"u-par1","title":"Parent","status":"open","metadata":{},"labels":[],"owner":"codex-builder","revision":1},"children":[${child("ab12", titles[0])},${child("cd34", titles[1])}],"labels":[]}' ;;
   list*) printf '%s\\n' '{"issues":[]}' ;;
@@ -1213,6 +1213,20 @@ test("an end that times out counts as Kata not reachable: it stays owed and is r
     f.run(E.end());
     expect(recordOf(f.root, "slow-end-lead").entries[0].ending).toMatchObject({ attempts: 1 });
     expect(statusOf(f)).not.toContain("attention notice");
+  } finally { f.close(); }
+}, 20_000);
+
+test("a SessionEnd whose Kata version check is slow still answers within its budget and leaves the end owed", () => {
+  const f = suppliedLead("slow-probe");
+  try {
+    f.run(E.start());
+    writeFileSync(path.join(f.root, "slow-version"), "5");
+    f.env.KATA_CODEX_HOOK_BUDGET_MS = "4000";
+    const began = Date.now();
+    const ended = f.run(E.end());
+    expect(ended.status).toBe(0);
+    expect(Date.now() - began).toBeLessThan(3_900);
+    expect(recordOf(f.root, "slow-probe").entries[0].ending).toMatchObject({ attempts: 1 });
   } finally { f.close(); }
 }, 20_000);
 

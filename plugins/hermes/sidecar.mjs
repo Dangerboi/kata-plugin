@@ -1329,11 +1329,10 @@ function createKata(env) {
   let release;
   const minimum = env.minimum ?? MINIMUM_VERSION;
   async function run(job, args, cwd, options) {
-    const began = Date.now();
     await (compatible ??= (async () => {
       let version, output = "";
       try {
-        output = await invoke(job, ["version", "--json"], cwd, { timeout: Math.min(LIMITS.versionProbeMs, options?.timeout ?? Infinity), workspace: false });
+        output = await invoke(job, ["version", "--json"], cwd, { timeout: LIMITS.versionProbeMs, workspace: false });
       } catch (error) {
         if (!(error instanceof KataError) || isUnusable(error))
           throw error;
@@ -1355,7 +1354,7 @@ function createKata(env) {
       compatible = undefined;
       throw error;
     }));
-    return invoke(job, args, cwd, options?.timeout === undefined ? options : { ...options, timeout: Math.max(1, options.timeout - (Date.now() - began)) });
+    return invoke(job, args, cwd, options);
   }
   const show = async (job, ref, cwd, options) => JSON.parse(await run(job, ["show", ref], cwd, options));
   function projects(job, cwd, fresh = false) {

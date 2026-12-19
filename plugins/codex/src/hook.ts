@@ -200,7 +200,13 @@ const room = (reserve = 0, kept = 2_500) => Math.floor(Math.min(kataWait(LIMITS.
 const startWait = () => kataWait(LIMITS.attentionStartHookMs, process.env.KATA_HTTP_TIMEOUT);
 const endOf = (root: KataCore, ctx: HostContext) => ({
   root: dataRoot(), harness: settings.host,
-  end: (entry: { ref: string; cwd: string; generation: string }, session: string, waitMs: number) => root.session.nativeAttention(ctx, "end", { harness: settings.host, session, ref: entry.ref, cwd: entry.cwd, generation: entry.generation, timeoutMs: waitMs }),
+  end: async (entry: { ref: string; cwd: string; generation: string }, session: string, waitMs: number) => {
+    // Bounded here as well as in the call: Kata's version check, which the call may wait for first, is not part of the call's own timeout. A call that outruns `waitMs` is an outage; its Kata child may run on until the hook exits.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const outage = new Promise<"failed">(resolve => { timer = setTimeout(() => resolve("failed"), waitMs); });
+    try { return await Promise.race([root.session.nativeAttention(ctx, "end", { harness: settings.host, session, ref: entry.ref, cwd: entry.cwd, generation: entry.generation, timeoutMs: waitMs }), outage]); }
+    finally { clearTimeout(timer); }
+  },
 });
 // What an earlier SessionEnd could not say (a refusal) is told once, by the next lead's SessionStart, before this hook makes notices of its own.
 const tellNotices = async () => { outgoing.warnings.push(...await takeNotices(dataRoot())); };
