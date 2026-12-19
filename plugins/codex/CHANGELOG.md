@@ -13,12 +13,6 @@
   - The contract goes with the lead's SessionStart context and again after a compaction, resume or clear; attention starts at the lead's SessionStart and ends at its SessionEnd. A subagent gets neither.
   - The status script, run with the variable set, shows `contract`, `attention` and `inbox` rows naming who supplies each.
 
-### Fixed
-
-#### Status
-
-- The status script keeps showing the folder's newest readable session, its undelivered warnings and its local plan, when another session file is corrupt or disappears during the scan. An `unreadable` row names each session file it could not read, without quoting it. Thanks to @salmonumbrella ([#465](https://github.com/Dangerboi/kata-plugin/issues/465)).
-
 ### Changed
 
 #### Delegation
@@ -28,7 +22,6 @@
 #### Status
 
 - The SessionStart warning (Kata cannot be started, is below the minimum, is unreachable, or has no contract hook) ends with a status command that works in Codex, `sh '<plugin folder>/src/run.sh' status` for the plugin that is running, instead of `/kata status`, which Codex does not have. The status example in the reference no longer names a fixed version folder. Thanks to @salmonumbrella ([#466](https://github.com/Dangerboi/kata-plugin/issues/466)).
-
 - A Kata hook installed with `--contract=false` reads `attention only (user) — set KATA_CODEX_CONTRACT=on, or run kata agent-hook install codex` (or `(project)`), on the status script's `contract hook` row and in the startup line.
 
 ### Fixed
@@ -36,6 +29,10 @@
 #### Plans
 
 - The startup check of the `update_plan` setting no longer reads text inside a multiline string (`"""` or `'''`) of `config.toml` as settings, so a config example in developer instructions cannot turn the reading to `no` (or trust a project) when the real setting says otherwise. Thanks to @salmonumbrella ([#457](https://github.com/Dangerboi/kata-plugin/issues/457)).
+
+#### Status
+
+- The status script keeps showing the folder's newest readable session, its undelivered warnings and its local plan, when another session file is corrupt or disappears during the scan. An `unreadable` row names each session file it could not read, without quoting it. Thanks to @salmonumbrella ([#465](https://github.com/Dangerboi/kata-plugin/issues/465)).
 
 ## [0.7.0] - 2026-12-16
 
