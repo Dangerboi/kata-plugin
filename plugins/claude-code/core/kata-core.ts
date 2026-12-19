@@ -2861,6 +2861,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			batch,
 			command,
 			mirror: nativeMirror.mirror,
+			recovery: nativeMirror.recovery,
 			mirrorFailed: nativeMirror.mirrorFailed,
 			result: nativeMirror.todoResult,
 			view: viewNotice,

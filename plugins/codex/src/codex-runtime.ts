@@ -97,7 +97,7 @@ export async function lastHook(root = dataRoot()): Promise<{ event: string; at: 
 
 const fresh = (): CodexState => ({ entries: [], plans: [], delegates: [] });
 
-export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: HostContext, state: CodexState, save: (entries?: SavedEntry[]) => Promise<void>, root: KataCore) => Promise<T>, before?: (state: CodexState, ledger: Ledger) => void): Promise<T> {
+export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: HostContext, state: CodexState, save: (entries?: SavedEntry[]) => Promise<void>, root: KataCore) => Promise<T>, before?: (state: CodexState, ledger: Ledger, root: KataCore) => void): Promise<T> {
   const name = String(event.hook_event_name || "");
   const id = String(event.session_id || "unknown");
   const store = sessionStore();
@@ -128,7 +128,7 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
     root.mcp.remember(state.mcp?.version);
     const captured = (entries?: SavedEntry[]) => { const version = root.mcp.version(); state.mcp = { kata: [...root.mcp.known.kata], foreign: [...root.mcp.known.foreign], noExtended: Object.fromEntries(root.mcp.known.noExtended), ...(version === undefined ? {} : { version }) }; return file.capture(entries); };
     // What the hook decides without Kata is set before anything slow, so a hook that runs out of time still saves it.
-    before?.(state, root.session.ledger);
+    before?.(state, root.session.ledger, root);
     const ctx = file.contextOf({ cwd, id: agent ?? id, ...(agent ? { delegate: agent } : {}) });
     const core = agent ? root.delegate(agent) : root;
     // A result that needs no session start answers at once; the lead's claim or close does not: the core adopts it in the background, and the hook waits for that.
@@ -155,6 +155,8 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
       outgoing.warnings.push(...owed.messages);
     }
     await persist();
+    // An update whose last pass took every step is saved now with the entries it landed in: the record of it has nothing left to guard.
+    if (!agent && root.todo.recovery.settle()) await persist();
     await file.log.settled();
     file.log.freeze();
     return result;

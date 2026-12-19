@@ -14,6 +14,7 @@ import { LIMITS } from "./limits";
 import { debugTo, type Platform } from "./platform";
 import type { HostSettings } from "./settings";
 import type { SavedLedger } from "./session-ledger";
+import type { InterruptedUpdate } from "./native-mirror";
 
 // Installed plugin hooks receive PLUGIN_DATA; otherwise the user's state folder holds `folder`.
 export const dataRoot = (folder: string, env: Record<string, string | undefined> = process.env): string =>
@@ -314,7 +315,7 @@ export function createOwed(saved: readonly Owed[] | undefined, now: () => number
 }
 
 // What every file-backed host saves for a session; the host adds fields of its own.
-export type FileState = { entries: SavedEntry[]; delegates: StoredDelegate[]; ledger?: SavedLedger; owed?: Owed[]; pending?: PendingSpawn[] };
+export type FileState = { entries: SavedEntry[]; delegates: StoredDelegate[]; ledger?: SavedLedger; owed?: Owed[]; pending?: PendingSpawn[]; interrupted?: InterruptedUpdate };
 
 type CoreArgs = Parameters<typeof createKataCore>;
 type FileCoreInit = {
@@ -358,6 +359,7 @@ export function fileCore(init: FileCoreInit): FileCore {
 		...init.host,
 	}, { settings, ...init.options });
 	root.session.ledger.load(state.ledger);
+	root.todo.recovery.load(state.interrupted);
 	if (state.pending && init.pendingKeepMs !== undefined) root.delegates.restorePending(state.pending, init.pendingKeepMs);
 	return {
 		root, log, records, owed, debug,
@@ -371,6 +373,8 @@ export function fileCore(init: FileCoreInit): FileCore {
 			if (ledger) state.ledger = ledger; else delete state.ledger;
 			const calls = root.delegates.pending();
 			if (calls.length) state.pending = calls; else delete state.pending;
+			const interrupted = root.todo.recovery.saved();
+			if (interrupted) state.interrupted = interrupted; else delete state.interrupted;
 			const queue = owed.saved();
 			if (queue) state.owed = queue; else delete state.owed;
 			return state;

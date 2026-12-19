@@ -52,7 +52,8 @@ export function lastOfTicket(tasks: readonly Task[], prev: ReadonlyMap<string, N
 
 // The plan follows what CHANGED in omp's list, not every difference from Kata: a Kata-side change (an agent's `kata close`, a hand-back) stands while omp's status for that task is the one at the last mirror.
 // `prev`: content -> status of the last mirrored list. `led`: the task is this session's to change. omp keeps one task per content across phases, so a phase change of a known task is ignored.
-export function diffNativeList(tasks: readonly Task[], prev: ReadonlyMap<string, NativeStatus>, next: readonly NativeItem[], led: (task: Task) => boolean, isParent?: (ticket: string) => boolean): NativeStep[] {
+// `tried`: contents an interrupted pass was creating when it stopped, whose issue may exist without the pass having recorded it: for a task Kata holds, they stand as mirrored in that status.
+export function diffNativeList(tasks: readonly Task[], prev: ReadonlyMap<string, NativeStatus>, next: readonly NativeItem[], led: (task: Task) => boolean, isParent?: (ticket: string) => boolean, tried: ReadonlyMap<string, NativeStatus> = new Map()): NativeStep[] {
 	const listed = new Map<string, NativeItem>();
 	for (const item of next) if (!listed.has(item.content)) listed.set(item.content, item);
 	const copies = groupsOf(tasks);
@@ -68,7 +69,7 @@ export function diffNativeList(tasks: readonly Task[], prev: ReadonlyMap<string,
 		// A content the plan lacks is appended when omp's list just added it or changed its status; one prev already had in this status was
 		// refused (or removed from the plan) at that mirror, and is not asked again on every unrelated change.
 		if (!task) { if (nativeOpen(wanted) && prev.get(content) !== wanted) adds.push({ step: "append", phase: item.phase, content, start: wanted === "in_progress" }); continue; }
-		const before = prev.get(content);
+		const before = prev.get(content) ?? tried.get(content);
 		// Steps on an open task reach every open copy of the content (one title in several phases) that this session leads.
 		const mine = (group ?? []).filter(c => OPEN.has(c.status) && led(c));
 		if (before === wanted || (!mine.length && !led(task))) continue;
@@ -115,6 +116,11 @@ export const savedNative = (memory: NativeMemory, withLeaf = false): SavedNative
 		? { prev: Object.fromEntries(memory.prev), phase: Object.fromEntries(memory.phase), ...(memory.listed ? { listed: true as const } : {}), ...(leaf ? { leaf } : {}) } : undefined;
 };
 export const nativeMemory = (saved: SavedNative | undefined, leaf?: string): NativeMemory => ({ prev: mapOf<NativeStatus>(saved?.prev), phase: mapOf<string>(saved?.phase), listed: saved?.listed === true, leaf });
+
+// The accepted list of an update the host's hook may not have finished mirroring, kept beside the saved snapshot (a hook cut off at its deadline puts the snapshot's entries back as they were):
+// `landed`: what each step the passes have done left in Kata, by content; `tried`: the issues a pass was creating (one may exist that no pass recorded); `done`: the last pass over `list` took every
+// step (the host clears the record once that pass is saved).
+export type InterruptedUpdate = { parent?: string; list: NativePhase[]; landed: Record<string, NativeStatus>; tried: Record<string, NativeStatus>; done?: true };
 
 // The ops Kata's rules check on a list change; any other op the host names (an append) is not refused.
 const CHECKED_OPS: ReadonlySet<string> = new Set(["init", "rm", "start", "done", "drop"]);
@@ -197,6 +203,8 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 	const pendingRenames = new Map<string, NativeRename[]>();
 	// The ids of the entries this core has read: the branch at a bind, a reload or a mirror pass, and every `getEntries` id at a bind or a reload.
 	const seenIds = new Set<unknown>();
+	// Set by a host that saves it (see `InterruptedUpdate`); none for any other host.
+	let interrupted: InterruptedUpdate | undefined;
 
 	const nativeItems = (phases: NativePhase[]): NativeItem[] => phases.flatMap(p => p.tasks.map(t => ({ phase: p.name || "Tasks", content: t.content, status: t.status })));
 	// Content → status of a list: the first copy of a text wins, as in omp's findTaskByContent and diffNativeList; blank contents are skipped.
@@ -587,6 +595,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		// An item that left the list is forgotten, so adding it again is told again.
 		for (const key of memory().toldUnresolved) if (!items.some(item => item.content === key.split("\0")[1])) memory().toldUnresolved.delete(key);
 		await load(job, state.plan.workspace);
+		bindRecord();
 		// A local plan with no task yet (Kata was down when the session bound) starts from omp's list the same way: init builds it locally.
 		if (!state.plan.parent && !state.named.length && (!state.plan.local || !state.plan.tasks.length)) {
 			const open = items.filter(item => nativeOpen(item.status));
@@ -594,7 +603,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 			// stays with the old parent until its status changes, when the diff appends it again.
 			const added = memory().endedParent ? new Set(diffNativeList(state.plan.tasks, state.native.prev, items, leads).flatMap(step => step.step === "append" ? [step.content] : [])) : undefined;
 			let wanted = added ? open.filter(item => added.has(item.content)) : open;
-			if (!wanted.length) { remember(items); return []; }
+			if (!wanted.length) { remember(items); finishRecord(phases, new Set()); return []; }
 			// A parent this plan lands in (adopted, KATA_REF, a restored session's) may hold open tasks omp's list never had: they stay open.
 			// So the parent is established first and the diff below appends what it lacks; an init would refuse to leave them out.
 			// A ticket item Kata cannot track is told, and the plan starts without it: it does not hold back the items that can be tracked.
@@ -656,9 +665,15 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 				memory.delete(from);
 			}
 		}
-		const steps = diffNativeList(state.plan.tasks, state.native.prev, items, leads, ticket => !!state.plan.parent && sameRef(ticket, state.plan.parent));
+		bindRecord();
+		// What an interrupted pass landed counts as mirrored, whatever the snapshot kept.
+		const known = interrupted ? new Map([...state.native.prev, ...Object.entries(interrupted.landed)]) : state.native.prev;
+		const asked = new Map<string, NativeStatus>();
+		for (const item of items) if (!asked.has(item.content)) asked.set(item.content, item.status);
+		const steps = diffNativeList(state.plan.tasks, known, items, leads, ticket => !!state.plan.parent && sameRef(ticket, state.plan.parent), new Map(Object.entries(interrupted?.tried ?? {})));
 		for (const step of steps) {
 			try {
+				if (interrupted && step.step === "append") interrupted.tried[step.content] = "pending";
 				const cwd = state.plan.workspace;
 				// `apply` reloads the plan, so a step names its task by ref; the task object may be stale.
 				const current = () => state.plan.tasks.find(t => "task" in step && t.ref === step.task.ref);
@@ -705,6 +720,8 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 						break;
 					}
 				}
+				const landed = asked.get("task" in step ? step.task.content : step.content);
+				if (interrupted && landed) interrupted.landed["task" in step ? step.task.content : step.content] = landed;
 			} catch (error) {
 				debug(error);
 				// A ticket item left out of Kata would look tracked: the model is told once, on the result of the call that added it.
@@ -734,7 +751,19 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 			state.plan.tasks = state.plan.tasks.filter(t => !gone.includes(t));
 		}
 		remember(items, failed);
+		finishRecord(phases, failed);
 		return failures;
+	}
+
+	// The record belongs to one plan parent: another parent's landed steps say nothing of this one's issues.
+	function bindRecord() {
+		if (!interrupted || !state.plan.parent) return;
+		if (interrupted.parent && !sameRef(interrupted.parent, state.plan.parent)) interrupted = { ...interrupted, landed: {}, tried: {}, done: undefined };
+		interrupted.parent = state.plan.parent;
+	}
+	// A pass over the recorded list that left no step to retry has done the whole update.
+	function finishRecord(phases: NativePhase[], failed: ReadonlySet<string>) {
+		if (interrupted && !failed.size && listDigest(phases) === listDigest(interrupted.list)) interrupted.done = true;
 	}
 
 	function markSeen(entries: readonly any[]) {
@@ -980,8 +1009,23 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		})(), LIMITS.todoGuardMs);
 	}
 
+	// The host's record of an update its hook may not have finished (see `InterruptedUpdate`). `begin` is for the hook that accepted `list`, before it mirrors it: what an earlier record
+	// landed stays. `settle` clears a record whose last pass took every step: the host calls it once what that pass did is saved.
+	const recovery = {
+		begin(list: NativePhase[]) {
+			interrupted = { list: structuredClone(list), landed: { ...interrupted?.landed }, tried: { ...interrupted?.tried }, ...(interrupted?.parent ? { parent: interrupted.parent } : {}) };
+		},
+		load(saved: InterruptedUpdate | undefined) { interrupted = saved ? structuredClone(saved) : undefined; },
+		saved: (): InterruptedUpdate | undefined => interrupted ? structuredClone(interrupted) : undefined,
+		settle(): boolean {
+			if (!interrupted?.done) return false;
+			interrupted = undefined;
+			return true;
+		},
+	};
+
 	return {
-		mirror, mirrorFailed, todoResult, listRefusal, listed, flagCompleted, nativeFromBranch,
+		recovery, mirror, mirrorFailed, todoResult, listRefusal, listed, flagCompleted, nativeFromBranch,
 		// The session's mirror memory as a bind finds it: read again from the branch's snapshot, with every entry of the session counted as read.
 		resume(ctx: HostContext, snapshot: Snapshot | undefined, branch: readonly any[]) { seenIds.clear(); state.native = loadNative(ctx, snapshot, branch); },
 		forget: (session: string) => lists.forget(session),

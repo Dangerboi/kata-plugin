@@ -2133,3 +2133,63 @@ test("Codex tells a kept claim of a bare id once, under its qualified ref, when 
   if (told) expect(told).toContain(s.second);
   expect(await s.claim(s.second)).not.toContain("still adds");
 });
+
+// A real-Kata lead whose accepted update_plan of seven steps was cut off at the hook's deadline: each `kata create` runs, then holds its answer for 1.45 s, so the hook ends with some of
+// the steps made in Kata and the process that made the next one gone. `calls` are the Kata calls of every hook since.
+async function cutPlan(session: string) {
+  const root = real.cwd, data = path.join(real.scratch, `plugin-${session}`);
+  const kw = kataWrapper(real.scratch, { target: real.binary, name: `cut-${session}` });
+  const delay = path.join(real.scratch, `delay-${session}`), after = path.join(real.scratch, `after-${session}.sh`);
+  writeFileSync(after, `#!/bin/sh\n"${kw.path}" "$@"\ncode=$?\n[ "$1" != create ] || [ ! -e "${delay}" ] || sleep 1.45\nexit $code\n`);
+  chmodSync(after, 0o755);
+  const env: NodeJS.ProcessEnv = { ...real.env, PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: after };
+  const run = (event: Record<string, unknown>, extra: NodeJS.ProcessEnv = {}) => hook(root, { ...env, ...extra }, { ...event, session_id: session, cwd: root });
+  const parent = `codextest#${/OK create (\w+)/.exec((await real.run(["create", `Cut parent ${session}`, "--agent", "--idempotency-key", `${session}-parent`], root, undefined, real.env)).stdout)![1]}`;
+  const claimed = await real.run(["claim", parent], root, undefined, real.env);
+  expect(claimed.code).toBe(0);
+  const steps = Array.from({ length: 7 }, (_, at) => `Cut step ${at} ${session}`);
+  const plan = (statuses: Record<string, string> = {}) => ({ tool_input: { plan: steps.map(step => ({ step, status: statuses[step] ?? "pending" })) }, tool_use_id: `exec-${session}-${Math.random()}` });
+  const children = async (): Promise<{ ref: string; title: string; status: string }[]> =>
+    JSON.parse((await real.run(["show", parent, "--json"], root, undefined, real.env)).stdout).children.map((c: any) => ({ ref: `codextest#${c.short_id}`, title: c.title as string, status: c.status as string })).sort((a: any, b: any) => a.title.localeCompare(b.title));
+  const claim = { tool_use_id: `exec-claim-${session}`, tool_input: { command: `kata claim ${parent}` } };
+  run(E.start());
+  run(E.bashPre(claim));
+  run(E.bashPost({ ...claim, tool_response: claimed.stdout }));
+  const first = { tool_input: { plan: [{ step: steps[0], status: "pending" }] }, tool_use_id: `exec-first-${session}` };
+  run(E.planPre(first));
+  run(E.planPost(first));
+  expect((await children()).map(child => child.title)).toEqual([steps[0]]);
+  writeFileSync(delay, "");
+  const call = plan();
+  run(E.planPre(call));
+  const cut = run(E.planPost(call), { KATA_CODEX_HOOK_BUDGET_MS: "4500" });
+  expect(cut.status).toBe(0);
+  rmSync(delay);
+  const landed = await children();
+  expect(landed.length).toBeGreaterThan(1);
+  expect(landed.length).toBeLessThan(steps.length);
+  return { run, steps, plan, parent, children, landed, kw, root, data, state: () => JSON.parse(readFileSync(path.join(data, "session", `${session}.json`), "utf8")) };
+}
+
+// The cut-off plan, the steps it made closed in Kata (the first one after the plan's own, and the last, whose create may have landed with no pass left to record it), and then the whole list sent again.
+async function closedAfterCut(session: string, prompted: boolean) {
+  const s = await cutPlan(session);
+  const closing = [...new Set([s.landed[1]!, s.landed[s.landed.length - 1]!])];
+  for (const child of closing) {
+    expect((await real.run(["claim", child.ref], s.root, undefined, real.env)).code).toBe(0);
+    const done = await real.run(["close", child.ref, "--done", "--message", "Counted the files and checked the total by hand here.", "--test", "true"], s.root, undefined, real.env);
+    expect(done.code).toBe(0);
+  }
+  s.kw.forgetCalls();
+  if (prompted) expect(s.run(E.prompt({ prompt: "Continue" })).status).toBe(0);
+  const call = s.plan(Object.fromEntries(closing.map(child => [child.title, "completed"])));
+  expect(s.run(E.planPre(call)).stdout).toBe("");
+  expect(s.run(E.planPost(call)).status).toBe(0);
+  expect(s.kw.kataCalls().filter(argv => argv.startsWith("reopen"))).toEqual([]);
+  const after = await s.children();
+  expect(after.map(child => child.title).sort()).toEqual([...s.steps].sort());
+  for (const child of closing) expect(after.find(c => c.title === child.title)!.status).toBe("closed");
+}
+
+test("a prompt after a cut-off update_plan never reopens a step closed since, and the next whole list is accepted", { timeout: 120000 }, () => closedAfterCut("cut-closed", true));
+test("a whole list sent right after a cut-off update_plan never reopens a step closed since", { timeout: 120000 }, () => closedAfterCut("cut-closed-bare", false));

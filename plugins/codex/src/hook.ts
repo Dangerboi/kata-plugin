@@ -225,7 +225,7 @@ async function run() {
         await save(held).catch(() => undefined);
         throw error;
       }
-    }, state => { state.plans = next; });
+    }, (state, _ledger, root) => { state.plans = next; root.todo.recovery.begin(next); });
     return;
   }
 

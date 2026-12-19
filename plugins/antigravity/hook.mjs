@@ -7986,7 +7986,7 @@ function lastOfTicket(tasks, prev, listed, led, task, isParent = () => false) {
   const keeps = (other) => OPEN.has(other.status) && other.content !== task.content && (nativeOpen(listed.get(other.content)) || !listed.has(other.content) && (!prev.has(other.content) || !led(other)));
   return !tasks.some((other) => (other.ticket === ticket || !other.ticket && isParent(ticket)) && keeps(other));
 }
-function diffNativeList(tasks, prev, next, led, isParent) {
+function diffNativeList(tasks, prev, next, led, isParent, tried = new Map) {
   const listed = new Map;
   for (const item of next)
     if (!listed.has(item.content))
@@ -8007,7 +8007,7 @@ function diffNativeList(tasks, prev, next, led, isParent) {
         adds.push({ step: "append", phase: item.phase, content, start: wanted === "in_progress" });
       continue;
     }
-    const before = prev.get(content);
+    const before = prev.get(content) ?? tried.get(content);
     const mine = (group ?? []).filter((c) => OPEN.has(c.status) && led(c));
     if (before === wanted || !mine.length && !led(task))
       continue;
@@ -8128,6 +8128,7 @@ function createNativeMirror(e) {
   const mirrorStamps = new Map;
   const pendingRenames = new Map;
   const seenIds = new Set;
+  let interrupted;
   const nativeItems = (phases) => phases.flatMap((p) => p.tasks.map((t) => ({ phase: p.name || "Tasks", content: t.content, status: t.status })));
   const statusMap = (items) => {
     const map = new Map;
@@ -8524,12 +8525,14 @@ function createNativeMirror(e) {
       if (!items.some((item) => item.content === key.split("\x00")[1]))
         memory().toldUnresolved.delete(key);
     await load(job, state.plan.workspace);
+    bindRecord();
     if (!state.plan.parent && !state.named.length && (!state.plan.local || !state.plan.tasks.length)) {
       const open = items.filter((item) => nativeOpen(item.status));
       const added = memory().endedParent ? new Set(diffNativeList(state.plan.tasks, state.native.prev, items, leads).flatMap((step) => step.step === "append" ? [step.content] : [])) : undefined;
       let wanted = added ? open.filter((item) => added.has(item.content)) : open;
       if (!wanted.length) {
         remember(items);
+        finishRecord(phases, new Set);
         return [];
       }
       for (let started = false;!started; ) {
@@ -8603,9 +8606,17 @@ function createNativeMirror(e) {
         memory.delete(from);
       }
     }
-    const steps = diffNativeList(state.plan.tasks, state.native.prev, items, leads, (ticket) => !!state.plan.parent && sameRef(ticket, state.plan.parent));
+    bindRecord();
+    const known = interrupted ? new Map([...state.native.prev, ...Object.entries(interrupted.landed)]) : state.native.prev;
+    const asked = new Map;
+    for (const item of items)
+      if (!asked.has(item.content))
+        asked.set(item.content, item.status);
+    const steps = diffNativeList(state.plan.tasks, known, items, leads, (ticket) => !!state.plan.parent && sameRef(ticket, state.plan.parent), new Map(Object.entries(interrupted?.tried ?? {})));
     for (const step of steps) {
       try {
+        if (interrupted && step.step === "append")
+          interrupted.tried[step.content] = "pending";
         const cwd = state.plan.workspace;
         const current = () => state.plan.tasks.find((t) => ("task" in step) && t.ref === step.task.ref);
         const wasOpen = "task" in step && OPEN.has(step.task.status);
@@ -8674,6 +8685,9 @@ function createNativeMirror(e) {
             break;
           }
         }
+        const landed = asked.get("task" in step ? step.task.content : step.content);
+        if (interrupted && landed)
+          interrupted.landed["task" in step ? step.task.content : step.content] = landed;
       } catch (error) {
         debug(error);
         if (error instanceof UnresolvedItem && step.step === "append")
@@ -8702,7 +8716,19 @@ function createNativeMirror(e) {
       state.plan.tasks = state.plan.tasks.filter((t) => !gone.includes(t));
     }
     remember(items, failed);
+    finishRecord(phases, failed);
     return failures;
+  }
+  function bindRecord() {
+    if (!interrupted || !state.plan.parent)
+      return;
+    if (interrupted.parent && !sameRef(interrupted.parent, state.plan.parent))
+      interrupted = { ...interrupted, landed: {}, tried: {}, done: undefined };
+    interrupted.parent = state.plan.parent;
+  }
+  function finishRecord(phases, failed) {
+    if (interrupted && !failed.size && listDigest(phases) === listDigest(interrupted.list))
+      interrupted.done = true;
   }
   function markSeen(entries) {
     for (const entry of entries)
@@ -8948,7 +8974,23 @@ function createNativeMirror(e) {
       }, { ctx });
     })(), LIMITS.todoGuardMs);
   }
+  const recovery = {
+    begin(list) {
+      interrupted = { list: structuredClone(list), landed: { ...interrupted?.landed }, tried: { ...interrupted?.tried }, ...interrupted?.parent ? { parent: interrupted.parent } : {} };
+    },
+    load(saved) {
+      interrupted = saved ? structuredClone(saved) : undefined;
+    },
+    saved: () => interrupted ? structuredClone(interrupted) : undefined,
+    settle() {
+      if (!interrupted?.done)
+        return false;
+      interrupted = undefined;
+      return true;
+    }
+  };
   return {
+    recovery,
     mirror,
     mirrorFailed,
     todoResult,
@@ -13349,6 +13391,7 @@ ${planText}` : planText;
       batch,
       command,
       mirror: nativeMirror.mirror,
+      recovery: nativeMirror.recovery,
       mirrorFailed: nativeMirror.mirrorFailed,
       result: nativeMirror.todoResult,
       view: viewNotice,
@@ -13905,6 +13948,7 @@ function fileCore(init) {
     ...init.host
   }, { settings, ...init.options });
   root.session.ledger.load(state.ledger);
+  root.todo.recovery.load(state.interrupted);
   if (state.pending && init.pendingKeepMs !== undefined)
     root.delegates.restorePending(state.pending, init.pendingKeepMs);
   return {
@@ -13929,6 +13973,11 @@ function fileCore(init) {
         state.pending = calls;
       else
         delete state.pending;
+      const interrupted = root.todo.recovery.saved();
+      if (interrupted)
+        state.interrupted = interrupted;
+      else
+        delete state.interrupted;
       const queue = owed.saved();
       if (queue)
         state.owed = queue;
