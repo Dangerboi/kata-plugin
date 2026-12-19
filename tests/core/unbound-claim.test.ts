@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { delegatesFixture } from "./delegates-fixture";
 
 // A shell claim the plugin does not read as binding: a delegate adopts the issue instead of opening a parent, and the lead is told it did not bind.
-const { kata, show, sessionParents, lead, LEAD, ticketRef, reportsOf } = delegatesFixture();
+const { kata, show, fault, sessionParents, lead, LEAD, ticketRef, reportsOf } = delegatesFixture();
 // A claim by the lead's actor, with the teammate mark the plugin's own writes give an issue it holds.
 const claim = async (ref: string) => { await kata(["claim", ref, "--json"]); await kata(["meta", "set", ref, "teammate", LEAD, "--json"]); };
 
@@ -158,5 +158,23 @@ test("a claim made while KATA_REF fixes the parent is told once, naming KATA_REF
   expect(line).toContain("KATA_REF");
   expect(line).toContain(first);
   expect(line).toContain(second);
+  expect(await a.core.tools.keptClaim(a.ctx)).toBeUndefined();
+});
+
+test("a kept claim of a bare id whose pin is still running is not told under the bare id: the qualified claim after it is told once", async () => {
+  const a = lead(); await a.view();
+  const first = await ticketRef("Plan parent"), second = await ticketRef("Slow pin");
+  await claim(first); await claim(second);
+  await claimResult(a, `kata claim ${first}`);
+  await a.core.todo.apply(a.ctx, "init", { items: ["First step"] });
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  fault.holding = async args => { if (args[0] === "show") await gate; };
+  try {
+    await claimResult(a, `kata claim ${second.split("#")[1]}`);
+    expect(await a.core.tools.keptClaim(a.ctx)).toBeUndefined();
+  } finally { fault.holding = undefined; release(); }
+  await claimResult(a, `kata claim ${second}`);
+  expect(await a.core.tools.keptClaim(a.ctx)).toContain(second);
   expect(await a.core.tools.keptClaim(a.ctx)).toBeUndefined();
 });

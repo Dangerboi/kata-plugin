@@ -2803,13 +2803,14 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				if (!main(ctx) || sid(ctx) !== currentId || state.plan.local || !state.plan.parent) return undefined;
 				const session = currentId;
 				// A bare id is qualified by the pin queued behind the claim: the told mark is keyed by the qualified ref, so another project's same short id is its own claim.
-				if ([...mem.claimNotes.values()].some(n => SHORT_ID_ONLY.test(n.ref))) await bounded(serial(async () => undefined)).catch(debug);
+				if ([...mem.claimNotes.values()].some(n => SHORT_ID_ONLY.test(n.ref))) await bounded(serial(async () => undefined), LIMITS.pinWaitMs).catch(debug);
 				if (currentId !== session || !state.plan.parent) return undefined;
 				const parent = state.plan.parent;
 				for (const note of mem.claimNotes.values()) {
 					const why = claimWhy(note);
 					if (note.failed || !note.proven || note.outcome === "refused" || (why !== "kept" && why !== "fixed") || namesPlanParent(parent, state.aliases, note.ref) || inPlan(note.ref)) continue;
-					if (mem.toldClaims.has(note.ref) || !mem.lead.once(`kept-claim:${note.ref}`)) continue;
+					// A ref the pin has not qualified in time is left untold: a bare key saved now would let the qualified claim be told again in a later process.
+					if (SHORT_ID_ONLY.test(note.ref) || mem.toldClaims.has(note.ref) || !mem.lead.once(`kept-claim:${note.ref}`)) continue;
 					mem.toldClaims.add(note.ref);
 					note.told = true;
 					// Saved here, not queued: this runs in the claim's own hook, which ends right after, and a later process must find the mark.

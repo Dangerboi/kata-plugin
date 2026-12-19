@@ -13,6 +13,7 @@ var FILE_HOOK_MS = { antigravity: 20000, codex: 8000, codexEnd: 2500 };
 var FILE_HOOK_SETTLE_MS = 1e4;
 var LIMITS = {
   boundMs: 250,
+  pinWaitMs: 2500,
   fileHookAntigravityMs: FILE_HOOK_MS.antigravity,
   fileHookCodexMs: FILE_HOOK_MS.codex,
   fileHookCodexEndMs: FILE_HOOK_MS.codexEnd,
@@ -1011,7 +1012,7 @@ function unboundClaimLine(n, wording) {
   return `Kata: ${n.ref} is not the plan parent${n.parent ? `, which stays ${n.parent}` : ""}: ${claimReason(n)}. ${fix}.`;
 }
 var keptClaimLine = (claimed, parent, w) => `Kata: claimed ${claimed}. This session still adds ${w.advice.tasks} under ${parent}. Start a fresh session and claim ${claimed} before the first ${w.tool} to put new ${w.advice.tasks} there.`;
-var fixedClaimLine = (claimed, parent, w) => `Kata: claimed ${claimed}, but KATA_REF fixes the plan parent to ${parent}. Set KATA_REF to ${claimed} (or unset it) in a new session to put new ${w.advice.tasks} there.`;
+var fixedClaimLine = (claimed, parent, w) => `Kata: claimed ${claimed}, but KATA_REF fixes the plan parent to ${parent}. Set KATA_REF to ${claimed} (or unset it and claim ${claimed}) in a new session before the first ${w.tool} to put new ${w.advice.tasks} there.`;
 var LOOKALIKES_NAMED = 3;
 var LOOKALIKE_TITLE_MAX = 80;
 function lookalikeLine(task, alike) {
@@ -13276,7 +13277,7 @@ ${planText}` : planText;
         if ([...mem.claimNotes.values()].some((n) => SHORT_ID_ONLY.test(n.ref)))
           await bounded(serial(async () => {
             return;
-          })).catch(debug);
+          }), LIMITS.pinWaitMs).catch(debug);
         if (currentId !== session || !state.plan.parent)
           return;
         const parent = state.plan.parent;
@@ -13284,7 +13285,7 @@ ${planText}` : planText;
           const why = claimWhy(note);
           if (note.failed || !note.proven || note.outcome === "refused" || why !== "kept" && why !== "fixed" || namesPlanParent(parent, state.aliases, note.ref) || inPlan(note.ref))
             continue;
-          if (mem.toldClaims.has(note.ref) || !mem.lead.once(`kept-claim:${note.ref}`))
+          if (SHORT_ID_ONLY.test(note.ref) || mem.toldClaims.has(note.ref) || !mem.lead.once(`kept-claim:${note.ref}`))
             continue;
           mem.toldClaims.add(note.ref);
           note.told = true;

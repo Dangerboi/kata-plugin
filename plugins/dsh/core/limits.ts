@@ -11,6 +11,8 @@ const FILE_HOOK_SETTLE_MS = 10_000;
 
 export const LIMITS = {
 	boundMs: 250,
+	// How long a kept claim's line waits for the pin that qualifies a bare id.
+	pinWaitMs: 2500,
 	fileHookAntigravityMs: FILE_HOOK_MS.antigravity,
 	fileHookCodexMs: FILE_HOOK_MS.codex,
 	fileHookCodexEndMs: FILE_HOOK_MS.codexEnd,

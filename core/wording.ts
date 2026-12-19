@@ -270,7 +270,7 @@ export const keptClaimLine = (claimed: string, parent: string, w: ToolWording) =
 
 // The same for a claim made while KATA_REF fixes the plan parent.
 export const fixedClaimLine = (claimed: string, parent: string, w: ToolWording) =>
-	`Kata: claimed ${claimed}, but KATA_REF fixes the plan parent to ${parent}. Set KATA_REF to ${claimed} (or unset it) in a new session to put new ${w.advice.tasks} there.`;
+	`Kata: claimed ${claimed}, but KATA_REF fixes the plan parent to ${parent}. Set KATA_REF to ${claimed} (or unset it and claim ${claimed}) in a new session before the first ${w.tool} to put new ${w.advice.tasks} there.`;
 
 export const LOOKALIKES_NAMED = 3;
 const LOOKALIKE_TITLE_MAX = 80;

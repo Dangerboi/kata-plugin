@@ -2030,10 +2030,10 @@ async function claimedTwice(session: string, { wrapMs = 0, fixed = false }: { wr
   const issue = async (title: string) => `codextest#${/OK create (\w+)/.exec((await real.run(["create", `${title} ${session}`, "--agent", "--idempotency-key", `${session}-${title}`], root, undefined, env)).stdout)![1]}`;
   const [first, second] = [await issue("First"), await issue("Second")];
   let n = 0;
-  const claim = async (ref: string, answer?: string) => {
+  const claim = async (ref: string, answer?: string, bare = false) => {
     const claimed = await real.run(["claim", ref], root, undefined, env);
     expect(claimed.code).toBe(0);
-    const call = { tool_use_id: `exec-claim-${++n}`, tool_input: { command: `kata claim ${ref}` } };
+    const call = { tool_use_id: `exec-claim-${++n}`, tool_input: { command: `kata claim ${bare ? ref.split("#")[1] : ref}` } };
     run(E.bashPre(call));
     return contextOf(run(E.bashPost({ ...call, tool_response: answer ?? claimed.stdout })).stdout);
   };
@@ -2090,4 +2090,13 @@ test("Codex says KATA_REF keeps the plan parent when a second issue is claimed, 
   expect(told).toContain(s.first);
   expect(told).toContain(s.second);
   expect(await s.claim(s.second)).not.toContain("KATA_REF");
+});
+
+test("Codex tells a kept claim of a bare id once, under its qualified ref, when Kata is slow to qualify it", { timeout: 120000 }, async () => {
+  const s = await claimedTwice("slow-bare", { wrapMs: 1200 });
+  await s.claim(s.first);
+  s.plan("Step under first");
+  const told = await s.claim(s.second, undefined, true);
+  if (told) expect(told).toContain(s.second);
+  expect(await s.claim(s.second)).not.toContain("still adds");
 });
