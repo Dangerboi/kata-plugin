@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { delegatesFixture } from "./delegates-fixture";
 import { notInitialized } from "../support/kata-errors";
+import type { Delegates } from "../../core/delegates";
 import { delegateKeys, sessionParentKeys } from "../../core/model";
 const DELEGATE = delegateKeys("omp"), SESSION = sessionParentKeys("omp");
 
@@ -570,4 +571,38 @@ test("an untracked delegate that exited with its report unposted is saved and ow
   expect(b.core.session.owes()).toBe(false);
   await b.core.session.stop(b.ctx, []);
   expect((await reportsOf(parent.qualified_id)).map(c => c.body)).toHaveLength(1);
+});
+
+// The core's own delegate store reads, which the host-facing `delegates` does not carry.
+const inner = (a: { delegates: unknown }) => a.delegates as Delegates;
+
+test("a deferred told mark does not mark or write back a finding that replaced the one it told", async () => {
+  const a = lead(); await a.plan(["Build the tau widget"]);
+  await a.scout("tau-scout", "Plain make.");
+  const acks: Array<() => void> = [];
+  expect(inner(a).owed([], acks).filter(n => n.kind === "finding")).toHaveLength(1);
+  // A newer finding replaces the one told before the answer that carries it is set.
+  const record = structuredClone(a.store.get("tau-scout")!);
+  record.finding = { ...record.finding!, uid: "newer", handle: "c:newer" };
+  a.store.put(record);
+  for (const ack of acks) ack();
+  expect(a.store.get("tau-scout")!.finding).toMatchObject({ uid: "newer" });
+  expect(a.store.get("tau-scout")!.finding!.told).toBeUndefined();
+  const next = inner(a).owed([]).filter(n => n.kind === "finding");
+  expect(next).toHaveLength(1);
+  expect(next[0]).toMatchObject({ kind: "finding", handle: "c:newer" });
+});
+
+test("a deferred left-ticket mark leaves a record whose ticket was replaced since it was taken", async () => {
+  const a = lead(); await a.plan(["Build the upsilon widget"]);
+  await a.scout("upsilon-scout", "Plain make.");
+  const record = a.store.get("upsilon-scout")!;
+  inner(a).noteLeftTicket(record, "demo#zz77", "Left ticket", true);
+  const [taken] = inner(a).leftTickets();
+  const replaced = structuredClone(a.store.get("upsilon-scout")!);
+  a.store.put(replaced);
+  inner(a).markLeadToldLeft("upsilon-scout", "demo#zz77", true, taken.entry);
+  expect(inner(a).leadToldLeft("upsilon-scout", "demo#zz77")).toBe(false);
+  inner(a).markLeadToldLeft("upsilon-scout", "demo#zz77", true, inner(a).leftTickets()[0].entry);
+  expect(inner(a).leadToldLeft("upsilon-scout", "demo#zz77")).toBe(true);
 });

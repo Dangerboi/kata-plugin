@@ -6617,7 +6617,7 @@ ${newer}` : cut(r.held);
       const r = own(env.sessionId()).find((r) => r.finding?.uid === uid);
       return r && { teammate: r.teammate, handle: r.finding?.handle };
     },
-    leftTickets: () => own(env.sessionId()).flatMap((r) => (r.doneTickets ?? []).map((d) => ({ agent: { id: r.id, name: nameOf(r) }, ref: d.ref, content: d.content }))),
+    leftTickets: () => own(env.sessionId()).flatMap((r) => (r.doneTickets ?? []).map((d) => ({ agent: { id: r.id, name: nameOf(r) }, ref: d.ref, content: d.content, entry: d }))),
     tellLeft(ctx) {
       const r = env.store.of(ctx), due = r?.doneTickets?.filter((d) => !d.delegateTold) ?? [];
       if (!r || !due.length)
@@ -6630,9 +6630,9 @@ ${newer}` : cut(r.held);
     leadToldLeft(id, ref) {
       return !!env.store.get(id)?.doneTickets?.find((t) => sameRef(t.ref, ref))?.leadTold;
     },
-    markLeadToldLeft(id, ref, told = true) {
+    markLeadToldLeft(id, ref, told = true, entry) {
       const r = env.store.get(id), d = r?.doneTickets?.find((t) => sameRef(t.ref, ref));
-      if (!r || !d)
+      if (!r || !d || entry && d !== entry)
         return;
       if (told)
         d.leadTold = true;
@@ -6662,10 +6662,11 @@ ${newer}` : cut(r.held);
         if (about.told)
           return false;
         marks.push(() => {
-          if (about.told)
+          const now = acks ? env.store.get(r.id) : r;
+          if (!now || about.told || ![now.finding, now.failure, now.unnamed, now.madeItem].includes(about))
             return;
           about.told = true;
-          env.store.put(r);
+          env.store.put(now);
         });
         return true;
       };
@@ -8432,7 +8433,7 @@ function createNativeMirror(e) {
         out.push({ kind: "ticket-done", ref: d.ref, content: d.content, by: d.agent.name });
       if (acks)
         acks.push(() => {
-          delegates.markLeadToldLeft(d.agent.id, d.ref);
+          delegates.markLeadToldLeft(d.agent.id, d.ref, true, d.entry);
           saveSoon();
         });
       else

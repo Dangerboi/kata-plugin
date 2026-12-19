@@ -483,7 +483,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 			const closed = unchecked ? false : await bounded(serial(async job => bound !== currentId() || (await kata.show(kata.fresh(job), d.ref, workspace)).issue.status !== "open"), left()).catch(() => false);
 			if (closed === undefined) { if (!acks) delegates.markLeadToldLeft(d.agent.id, d.ref, false); heldTries.set(key, held + 1); continue; }
 			if (closed !== true) out.push({ kind: "ticket-done", ref: d.ref, content: d.content, by: d.agent.name });
-			if (acks) acks.push(() => { delegates.markLeadToldLeft(d.agent.id, d.ref); saveSoon(); }); else saveSoon();
+			if (acks) acks.push(() => { delegates.markLeadToldLeft(d.agent.id, d.ref, true, d.entry); saveSoon(); }); else saveSoon();
 		}
 		return out;
 	}
