@@ -8506,7 +8506,7 @@ function createNativeMirror(e) {
     return [...told.values()];
   }
   const heldTries = new Map;
-  async function handoffNotices(ctx, left) {
+  async function handoffNotices(ctx, left, acks) {
     if (!main(ctx)) {
       return delegates.tellLeft(ctx).map((d) => ({ kind: "ticket-leave", ref: d.ref, content: d.content }));
     }
@@ -8522,17 +8522,25 @@ function createNativeMirror(e) {
         heldTries.set(key, held + 1);
         continue;
       }
-      delegates.markLeadToldLeft(d.agent.id, d.ref);
+      if (!acks)
+        delegates.markLeadToldLeft(d.agent.id, d.ref);
       const bound = currentId(), workspace = state.plan.workspace;
       const closed = unchecked ? false : await bounded(serial(async (job) => bound !== currentId() || (await kata.show(kata.fresh(job), d.ref, workspace)).issue.status !== "open"), left()).catch(() => false);
       if (closed === undefined) {
-        delegates.markLeadToldLeft(d.agent.id, d.ref, false);
+        if (!acks)
+          delegates.markLeadToldLeft(d.agent.id, d.ref, false);
         heldTries.set(key, held + 1);
         continue;
       }
       if (closed !== true)
         out.push({ kind: "ticket-done", ref: d.ref, content: d.content, by: d.agent.name });
-      saveSoon();
+      if (acks)
+        acks.push(() => {
+          delegates.markLeadToldLeft(d.agent.id, d.ref);
+          saveSoon();
+        });
+      else
+        saveSoon();
     }
     return out;
   }
@@ -8615,7 +8623,7 @@ function createNativeMirror(e) {
       for (const mark of marks)
         mark();
     } : undefined;
-    notices.push(...owed.lead.map((line) => ({ kind: "lead", line })), ...ticketDoneNotices(ctx, phases), ...await handoffNotices(ctx, left));
+    notices.push(...owed.lead.map((line) => ({ kind: "lead", line })), ...ticketDoneNotices(ctx, phases), ...await handoffNotices(ctx, left, deferTold ? marks : undefined));
     notices.unshift(...owed.delegate);
     notices.sort((a, b) => +!OWN_LINES.has(a.kind) - +!OWN_LINES.has(b.kind));
     const lines = [...new Set(notices.map(noticeLine))];

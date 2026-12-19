@@ -463,7 +463,8 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 	// with no read queued; the third result sends it unchecked, with no read, so it may name a ticket closed moments earlier. The tries are counted in memory only.
 	// The told keys go into the lead's snapshot, so a resumed lead does not tell it again.
 	const heldTries = new Map<string, number>();
-	async function handoffNotices(ctx: HostContext, left: () => number): Promise<TodoNotice[]> {
+	// `acks`: the told mark of each ticket is left for the caller to run once its answer is set (see `delegates.owed`); until then the next result checks and tells the ticket again.
+	async function handoffNotices(ctx: HostContext, left: () => number, acks?: Array<() => void>): Promise<TodoNotice[]> {
 		if (!main(ctx)) {
 			return delegates.tellLeft(ctx).map((d): TodoNotice => ({ kind: "ticket-leave", ref: d.ref, content: d.content }));
 		}
@@ -474,13 +475,13 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 			if (delegates.leadToldLeft(d.agent.id, d.ref)) continue;
 			const held = heldTries.get(key) ?? 0, unchecked = held >= 2;
 			if (!unchecked && left() <= 0) { heldTries.set(key, held + 1); continue; }
-			delegates.markLeadToldLeft(d.agent.id, d.ref);
+			if (!acks) delegates.markLeadToldLeft(d.agent.id, d.ref);
 			// A read queued for this session finds the plan of the one bound when it runs: it asks nothing then, and the ticket is not told.
 			const bound = currentId(), workspace = state.plan.workspace;
 			const closed = unchecked ? false : await bounded(serial(async job => bound !== currentId() || (await kata.show(kata.fresh(job), d.ref, workspace)).issue.status !== "open"), left()).catch(() => false);
-			if (closed === undefined) { delegates.markLeadToldLeft(d.agent.id, d.ref, false); heldTries.set(key, held + 1); continue; }
+			if (closed === undefined) { if (!acks) delegates.markLeadToldLeft(d.agent.id, d.ref, false); heldTries.set(key, held + 1); continue; }
 			if (closed !== true) out.push({ kind: "ticket-done", ref: d.ref, content: d.content, by: d.agent.name });
-			saveSoon();
+			if (acks) acks.push(() => { delegates.markLeadToldLeft(d.agent.id, d.ref); saveSoon(); }); else saveSoon();
 		}
 		return out;
 	}
@@ -558,7 +559,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		const marks: Array<() => void> = [];
 		const owed = await owedNotices(ctx, left(), deferTold ? marks : undefined);
 		const ack = deferTold ? () => { for (const mark of marks) mark(); } : undefined;
-		notices.push(...owed.lead.map((line): TodoNotice => ({ kind: "lead", line })), ...ticketDoneNotices(ctx, phases), ...await handoffNotices(ctx, left));
+		notices.push(...owed.lead.map((line): TodoNotice => ({ kind: "lead", line })), ...ticketDoneNotices(ctx, phases), ...await handoffNotices(ctx, left, deferTold ? marks : undefined));
 		// A delegate's finding and untracked line lead the result, as in the todo call.
 		notices.unshift(...owed.delegate);
 		// What the call's own drop or removal did comes before every other line.

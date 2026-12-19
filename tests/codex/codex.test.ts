@@ -402,6 +402,31 @@ for (const { name, plant, flag, line } of DELEGATE_LINES) {
   });
 }
 
+test("a ticket a subagent left stays owed when the plan result that took it is cut off, and the next plan result tells it once", { timeout: 60000 }, () => {
+  const f = planFixture("cut-ticket-lead");
+  const plan = [{ step: "Count the files", status: "pending" }, { step: "Write the docs", status: "pending" }];
+  const line = "marked ticket demo#zz77";
+  try {
+    f.env.KATA_CODEX_DELEGATES = "off";
+    f.spawn("call-a", "other_ab12");
+    f.start("child-a", "/root/other_ab12");
+    f.run(E.subStop({ agent_id: "child-a", last_assistant_message: "" }));
+    const state = f.state();
+    state.delegates.find((r: any) => r.id === "child-a").doneTickets = [{ ref: "demo#zz77", content: "Left ticket", delegateTold: true }];
+    writeFileSync(path.join(f.root, "session", "cut-ticket-lead.json"), JSON.stringify(state));
+    const told = () => f.state().delegates.find((r: any) => r.id === "child-a").doneTickets[0].leadTold;
+    writeFileSync(path.join(f.root, "slow-ticket"), "");
+    const cut = hook(f.root, bounded(f.env), { ...E.planPost({ tool_input: { plan } }), session_id: "cut-ticket-lead", cwd: f.root });
+    expect(cut.stderr).toContain(OUT_OF_TIME);
+    rmSync(path.join(f.root, "slow-ticket"));
+    expect(told()).toBeFalsy();
+    const again = f.run(E.planPost({ tool_input: { plan } }));
+    expect(contextOf(again.stdout)).toContain(line);
+    expect(told()).toBe(true);
+    expect(contextOf(f.run(E.planPost({ tool_input: { plan } })).stdout)).not.toContain(line);
+  } finally { f.close(); }
+});
+
 test("Codex lets a spawn Codex rejected be retried, and refuses an item a started child holds", { timeout: 20000 }, () => {
   const f = planFixture("retry-lead");
   try {
