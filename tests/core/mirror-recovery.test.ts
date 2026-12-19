@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { realKata, unique } from "../support/kata-fixture";
+import { daemonUnavailable } from "../support/kata-errors";
 import type { NativePhase } from "../../core/native-mirror";
 import { ompCore } from "../support/core-host";
 
@@ -29,4 +30,29 @@ test("a step the list moves from completed back to pending reopens its closed is
     await core.todo.mirror(ctx, list({ [a]: status }));
   }
   expect((await issueOf(a)).status).toBe("open");
+});
+
+test("a replay that waited past its time says which steps have no issue, five titles and the rest counted, once", async () => {
+  const slow = (real: Exec): Exec => async (file, args, opts) => { if (args[0] === "create") await Bun.sleep(150); return real(file, args, opts); };
+  const { core, ctx } = session(slow);
+  const names = Array.from({ length: 8 }, (_, at) => title(`Step ${at}`));
+  const accepted = list(Object.fromEntries(names.map(name => [name, "pending" as const])));
+  core.todo.recovery.begin(accepted);
+  const first = await core.todo.recovery.recover(ctx, 30);
+  for (const name of names.slice(0, 5)) expect(first.line).toContain(`"${name}"`);
+  expect(first.line).toContain("and 3 more");
+  expect(first.line).not.toContain(names[5]!);
+  first.mark();
+  expect((await core.todo.recovery.recover(ctx, 30)).line).toBeUndefined();
+  // The replay itself goes on to the end, and leaves nothing to recover.
+  await core.todo.mirror(ctx, accepted);
+  expect(core.todo.recovery.settle()).toBe(true);
+  for (const name of names) expect(await issueOf(name)).toBeDefined();
+});
+
+test("a replay while Kata is out of reach says nothing of the steps left out", async () => {
+  const { core, ctx } = session(() => async () => daemonUnavailable());
+  core.todo.recovery.begin(list({ [title("Parse")]: "pending" }));
+  expect((await core.todo.recovery.recover(ctx, 2000)).line).toBeUndefined();
+  expect(core.todo.recovery.saved()).toBeDefined();
 });

@@ -1009,6 +1009,10 @@ var hubClause = (hub) => hub ? ": Kata's hub is unreachable" : "";
 var mirrorStatusFailedLine = (why, again, hub = false) => `Kata did not write the ticket's todo.status${hubClause(hub)} (${why}). The status was not written, and ${retryClause(again)}.`;
 var mirrorStartFailedLine = (content, why, again, hub = false) => `Kata added "${content}" but did not start it${hubClause(hub)} (${why}). The item is added, and ${retryClause(again)}.`;
 var mirrorLabelFailedLine = (content, why, again, hub = false) => `Kata did not add the ${NEEDS_REVIEW} label to "${content}"${hubClause(hub)} (${why}). The flag comment is on the task, and ${retryClause(again)}.`;
+var planGapLine = (titles, list) => {
+  const shown = titles.slice(0, 5).map((title) => `"${title}"`).join(", "), more = titles.length > 5 ? ` and ${titles.length - 5} more` : "";
+  return `Kata did not take ${titles.length === 1 ? "this step" : "these steps"} of ${list} yet: ${shown}${more}. ${titles.length === 1 ? "It has" : "They have"} no ref, so it cannot be bound or delegated by ref until the next change or prompt creates ${titles.length === 1 ? "it" : "them"}.`;
+};
 var mirrorOutageLine = (why, list, hub = false) => `Kata did not take the latest change to the todo list${hubClause(hub)} (${why}). The change stays in ${list}; the next change tries again.`;
 var mirrorRefusedLine = (why, stays) => `Kata refused the latest change to the todo list (${why}). ${stays}`;
 function mirrorStaysLine(list, tasks, removed) {
@@ -8828,7 +8832,7 @@ function createNativeMirror(e) {
     if (!interrupted || !state.plan.parent)
       return;
     if (interrupted.parent && !sameRef(interrupted.parent, state.plan.parent))
-      interrupted = { ...interrupted, landed: {}, tried: {}, done: undefined };
+      interrupted = { ...interrupted, landed: {}, tried: {}, done: undefined, told: undefined };
     interrupted.parent = state.plan.parent;
   }
   function finishRecord(phases, failed) {
@@ -9081,7 +9085,7 @@ function createNativeMirror(e) {
   }
   const recovery = {
     begin(list) {
-      interrupted = { list: structuredClone(list), landed: { ...interrupted?.landed }, tried: { ...interrupted?.tried }, ...interrupted?.parent ? { parent: interrupted.parent } : {} };
+      interrupted = { list: structuredClone(list), landed: { ...interrupted?.landed }, tried: { ...interrupted?.tried }, ...interrupted?.parent ? { parent: interrupted.parent } : {}, ...interrupted?.told ? { told: interrupted.told } : {} };
     },
     load(saved) {
       interrupted = saved ? structuredClone(saved) : undefined;
@@ -9092,6 +9096,33 @@ function createNativeMirror(e) {
         return false;
       interrupted = undefined;
       return true;
+    },
+    async recover(ctx, wait) {
+      const none = { mark: () => {
+        return;
+      } };
+      const out = () => state.scope === "down" || state.plan.local;
+      if (!interrupted || !main(ctx) || out())
+        return none;
+      const parent = state.plan.parent;
+      if (interrupted.parent && !parent)
+        return none;
+      if (interrupted.parent && parent && !sameRef(interrupted.parent, parent)) {
+        interrupted = undefined;
+        return none;
+      }
+      await bounded(mirror(ctx, interrupted.list), wait);
+      const record = interrupted;
+      if (!record || record.done || out())
+        return none;
+      const titles = [...new Set(nativeItems(record.list).map((item) => item.content).filter((content) => content.trim() && !state.plan.tasks.some((task) => task.content === content)))];
+      if (!titles.length)
+        return none;
+      const key = JSON.stringify(titles);
+      return record.told === key ? none : { line: planGapLine(titles, listName), mark: () => {
+        if (interrupted === record)
+          record.told = key;
+      } };
     }
   };
   return {

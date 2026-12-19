@@ -2193,3 +2193,37 @@ async function closedAfterCut(session: string, prompted: boolean) {
 
 test("a prompt after a cut-off update_plan never reopens a step closed since, and the next whole list is accepted", { timeout: 120000 }, () => closedAfterCut("cut-closed", true));
 test("a whole list sent right after a cut-off update_plan never reopens a step closed since", { timeout: 120000 }, () => closedAfterCut("cut-closed-bare", false));
+
+// What the lead's next prompt, or a resume, does for the steps a cut-off update_plan left without an issue: it makes them, from the saved record, and shows each one's ref.
+async function recoveredBy(session: string, event: () => Record<string, unknown>) {
+  const s = await cutPlan(session);
+  s.kw.forgetCalls();
+  const context = contextOf(s.run(event()).stdout);
+  const after = await s.children();
+  expect(after.map(child => child.title).sort()).toEqual([...s.steps].sort());
+  for (const child of after) expect(context).toContain(`${child.title} (${child.ref})`);
+  expect(context).not.toContain("did not take");
+  expect(s.state().interrupted).toBeUndefined();
+  // Nothing is made again, by the next prompt or by a whole list that repeats the one accepted.
+  s.kw.forgetCalls();
+  s.run(E.prompt({ prompt: "Continue" }));
+  const call = s.plan();
+  expect(s.run(E.planPre(call)).stdout).toBe("");
+  s.run(E.planPost(call));
+  expect(s.kw.kataCalls().filter(argv => argv.startsWith("create"))).toEqual([]);
+}
+
+test("a prompt after a cut-off update_plan makes the steps it left out, once, and shows their refs", { timeout: 120000 }, () => recoveredBy("cut-prompt", () => E.prompt({ prompt: "Continue" })));
+test("a resume after a cut-off update_plan makes the steps it left out, once, and shows their refs", { timeout: 120000 }, () => recoveredBy("cut-resume", () => E.resume()));
+
+test("a prompt while Kata is out of reach recovers nothing and says nothing of the steps left out; the first one after it does", { timeout: 120000 }, async () => {
+  const s = await cutPlan("cut-down");
+  s.kw.kataDown();
+  const during = contextOf(s.run(E.prompt({ prompt: "Continue" })).stdout);
+  expect(during).not.toContain("did not take");
+  expect(s.state().interrupted.list).toBeDefined();
+  s.kw.kataDown(false);
+  const after = contextOf(s.run(E.prompt({ prompt: "Continue" })).stdout);
+  expect(after).toContain(`${s.steps[6]} (`);
+  expect((await s.children()).map(child => child.title).sort()).toEqual([...s.steps].sort());
+});

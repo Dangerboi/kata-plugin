@@ -17,7 +17,7 @@ import { hasRef, projectOf, qualify, QUALIFIED_REF_ONLY, sameRef } from "./refs"
 import { branchSnapshot, finishedWritten, onBranch, snapshotEntry, type Snapshot } from "./saved-state";
 import { autoParentCloses } from "./settlement";
 import type { Delegates } from "./delegates";
-import { completedUnclosedFlag, droppedInListMessage, mirrorLabelFailedLine, mirrorOutageLine, mirrorRefusedLine, mirrorStartFailedLine, mirrorStatusFailedLine, mirrorStaysLine, parkedComment, removedFromListMessage, ticketItemDoneEarlierNote, ticketItemDoneNote, waitingOnMerge, closeFirstLine, closeTicketFirstLine, delegatedDoneLine, delegatedTicketLine, heldRefusalLine, listedTwiceLine, listLeavesOutLine, listLeavesOutUnlistedLine, newItemDoneLine, ticketNotWritableLine, REFS_PENDING, todoNoticeLine, type ClaimWhy, type ToolAdvice, type ToolWording, type TodoNotice } from "./wording";
+import { planGapLine, completedUnclosedFlag, droppedInListMessage, mirrorLabelFailedLine, mirrorOutageLine, mirrorRefusedLine, mirrorStartFailedLine, mirrorStatusFailedLine, mirrorStaysLine, parkedComment, removedFromListMessage, ticketItemDoneEarlierNote, ticketItemDoneNote, waitingOnMerge, closeFirstLine, closeTicketFirstLine, delegatedDoneLine, delegatedTicketLine, heldRefusalLine, listedTwiceLine, listLeavesOutLine, listLeavesOutUnlistedLine, newItemDoneLine, ticketNotWritableLine, REFS_PENDING, todoNoticeLine, type ClaimWhy, type ToolAdvice, type ToolWording, type TodoNotice } from "./wording";
 
 export type NativeStatus = "pending" | "in_progress" | "completed" | "abandoned";
 export type NativePhase = { name: string; tasks: { content: string; status: NativeStatus }[] };
@@ -119,8 +119,8 @@ export const nativeMemory = (saved: SavedNative | undefined, leaf?: string): Nat
 
 // The accepted list of an update the host's hook may not have finished mirroring, kept beside the saved snapshot (a hook cut off at its deadline puts the snapshot's entries back as they were):
 // `landed`: what each step the passes have done left in Kata, by content; `tried`: the issues a pass was creating (one may exist that no pass recorded); `done`: the last pass over `list` took every
-// step (the host clears the record once that pass is saved).
-export type InterruptedUpdate = { parent?: string; list: NativePhase[]; landed: Record<string, NativeStatus>; tried: Record<string, NativeStatus>; done?: true };
+// step (the host clears the record once that pass is saved); `told`: the missing steps the lead was last told of.
+export type InterruptedUpdate = { parent?: string; list: NativePhase[]; landed: Record<string, NativeStatus>; tried: Record<string, NativeStatus>; done?: true; told?: string };
 
 // The ops Kata's rules check on a list change; any other op the host names (an append) is not refused.
 const CHECKED_OPS: ReadonlySet<string> = new Set(["init", "rm", "start", "done", "drop"]);
@@ -758,7 +758,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 	// The record belongs to one plan parent: another parent's landed steps say nothing of this one's issues.
 	function bindRecord() {
 		if (!interrupted || !state.plan.parent) return;
-		if (interrupted.parent && !sameRef(interrupted.parent, state.plan.parent)) interrupted = { ...interrupted, landed: {}, tried: {}, done: undefined };
+		if (interrupted.parent && !sameRef(interrupted.parent, state.plan.parent)) interrupted = { ...interrupted, landed: {}, tried: {}, done: undefined, told: undefined };
 		interrupted.parent = state.plan.parent;
 	}
 	// A pass over the recorded list that left no step to retry has done the whole update.
@@ -1010,10 +1010,11 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 	}
 
 	// The host's record of an update its hook may not have finished (see `InterruptedUpdate`). `begin` is for the hook that accepted `list`, before it mirrors it: what an earlier record
-	// landed stays. `settle` clears a record whose last pass took every step: the host calls it once what that pass did is saved.
+	// landed stays. `recover` replays the record's list, as the next change would, and returns the line for steps that still have no issue: none while Kata is out of reach, when the replay
+	// took every step, or for a set of steps already told. `settle` clears a record whose last pass took every step: the host calls it once what that pass did is saved.
 	const recovery = {
 		begin(list: NativePhase[]) {
-			interrupted = { list: structuredClone(list), landed: { ...interrupted?.landed }, tried: { ...interrupted?.tried }, ...(interrupted?.parent ? { parent: interrupted.parent } : {}) };
+			interrupted = { list: structuredClone(list), landed: { ...interrupted?.landed }, tried: { ...interrupted?.tried }, ...(interrupted?.parent ? { parent: interrupted.parent } : {}), ...(interrupted?.told ? { told: interrupted.told } : {}) };
 		},
 		load(saved: InterruptedUpdate | undefined) { interrupted = saved ? structuredClone(saved) : undefined; },
 		saved: (): InterruptedUpdate | undefined => interrupted ? structuredClone(interrupted) : undefined,
@@ -1021,6 +1022,21 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 			if (!interrupted?.done) return false;
 			interrupted = undefined;
 			return true;
+		},
+		async recover(ctx: HostContext, wait: number): Promise<{ line?: string; mark(): void }> {
+			const none = { mark: () => undefined };
+			const out = () => state.scope === "down" || state.plan.local;
+			if (!interrupted || !main(ctx) || out()) return none;
+			const parent = state.plan.parent;
+			if (interrupted.parent && !parent) return none;
+			if (interrupted.parent && parent && !sameRef(interrupted.parent, parent)) { interrupted = undefined; return none; }
+			await bounded(mirror(ctx, interrupted.list), wait);
+			const record = interrupted;
+			if (!record || record.done || out()) return none;
+			const titles = [...new Set(nativeItems(record.list).map(item => item.content).filter(content => content.trim() && !state.plan.tasks.some(task => task.content === content)))];
+			if (!titles.length) return none;
+			const key = JSON.stringify(titles);
+			return record.told === key ? none : { line: planGapLine(titles, listName), mark: () => { if (interrupted === record) record.told = key; } };
 		},
 	};
 

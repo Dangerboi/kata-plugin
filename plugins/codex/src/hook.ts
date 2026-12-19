@@ -309,13 +309,16 @@ async function run() {
         await decideSupply(root, ctx, state);
       }
       const notice = name === "SessionStart" ? await updatePlanNotice(state) : { text: "", mark: () => undefined };
+      // The update_plan a deadline cut off is replayed before the plan is rendered; the lead hears of the steps it still could not create. A delegate's hooks have no part in it.
+      const gap: { line?: string; mark: () => void } = agentId ? { mark: () => undefined } : await root.todo.recovery.recover(ctx, hookLeft(name, 2_500));
       const prompt = await promptContext(core, ctx, root.session.ledger, settings.on("contract") && state.supply?.contract === "plugin");
       // The one-time lines the lead is owed (a delegate's finding, one that failed or ran untracked): told with the answer, never in a delegate's hooks.
       const owed = await owedLines(core, ctx, save);
       prompt.mark();
       notice.mark();
+      gap.mark();
       owed.done();
-      context(name, [prompt.text, owed.text, notice.text].filter(Boolean).join("\n\n"));
+      context(name, [prompt.text, owed.text, notice.text, gap.line].filter(Boolean).join("\n\n"));
     }, (state, ledger) => { if (name === "SessionStart" && RESET_SOURCES.includes(String(event.source))) resetRecipient(state, ledger); });
     return;
   }

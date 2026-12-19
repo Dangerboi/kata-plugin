@@ -156,12 +156,14 @@ export interface TodoApi {
 	command(ctx: HostContext, args: string): Promise<{ text: string; changed: boolean }>;
 	mirror(ctx: HostContext, phases: NativePhase[], options?: { renames?: readonly NativeRename[] }): Promise<boolean>;
 	// For a host whose hooks are processes of their own, and may be cut off before a mirror pass is saved: the accepted list of an update, kept with its landed steps beside the saved entries
-	// (`saved` and `load`), so that no later pass reopens what Kata has closed since. `begin`: before the accepted list is mirrored. `settle`: true when it cleared the record, whose last pass took every step.
+	// (`saved` and `load`), so that no later pass reopens what Kata has closed since and the list can be replayed (`recover`, within `wait` ms) when the lead next speaks: its line says which
+	// steps still have no issue, once per set of them, and never while Kata is out of reach. `begin`: before the accepted list is mirrored. `settle`: true when it cleared the record, whose last pass took every step.
 	readonly recovery: {
 		begin(list: NativePhase[]): void;
 		load(saved: InterruptedUpdate | undefined): void;
 		saved(): InterruptedUpdate | undefined;
 		settle(): boolean;
+		recover(ctx: HostContext, wait: number): Promise<{ line?: string; mark(): void }>;
 	};
 	mirrorFailed(ctx: HostContext, phases: NativePhase[]): void;
 	result(ctx: HostContext, phases: NativePhase[], options?: { applies?: boolean; plan?: boolean; read?: string }): Promise<{ notice?: string; plan?: string }>;
