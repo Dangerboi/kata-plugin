@@ -1010,6 +1010,7 @@ function unboundClaimLine(n, wording) {
   const fix = n.why === "refused" ? "Bind it with `todo init` and `ref` only if it is yours" : `Bind it with ${wording.bind(n.ref)}`;
   return `Kata: ${n.ref} is not the plan parent${n.parent ? `, which stays ${n.parent}` : ""}: ${claimReason(n)}. ${fix}.`;
 }
+var keptClaimLine = (claimed, parent, w) => `Kata: claimed ${claimed}. This session still adds ${w.advice.tasks} under ${parent}. Start a fresh session and claim ${claimed} before the first ${w.tool} to put new ${w.advice.tasks} there.`;
 var LOOKALIKES_NAMED = 3;
 var LOOKALIKE_TITLE_MAX = 80;
 function lookalikeLine(task, alike) {
@@ -13216,6 +13217,20 @@ ${planText}` : planText;
           mem.toldClaims.add(note.ref);
           note.told = true;
           return line;
+        }
+        return;
+      },
+      keptClaim(ctx) {
+        if (!main(ctx) || sessionIdOf(ctx) !== currentId || state.plan.local || !state.plan.parent)
+          return;
+        const parent = state.plan.parent;
+        for (const note of mem.claimNotes.values()) {
+          if (note.failed || !note.proven || note.outcome === "refused" || claimWhy(note) !== "kept" || namesPlanParent(parent, state.aliases, note.ref) || inPlan(note.ref))
+            continue;
+          if (mem.toldClaims.has(note.ref) || !mem.lead.once(`kept-claim:${note.ref}`))
+            continue;
+          mem.toldClaims.add(note.ref);
+          return keptClaimLine(note.ref, parent, wording);
         }
         return;
       },

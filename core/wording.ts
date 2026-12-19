@@ -264,6 +264,10 @@ export function unboundClaimLine(n: Extract<TodoNotice, { kind: "claim" }>, word
 	return `Kata: ${n.ref} is not the plan parent${n.parent ? `, which stays ${n.parent}` : ""}: ${claimReason(n)}. ${fix}.`;
 }
 
+// The line for a successful claim of `claimed` that the plan, which has had items, does not move to: new items still go under `parent`.
+export const keptClaimLine = (claimed: string, parent: string, w: ToolWording) =>
+	`Kata: claimed ${claimed}. This session still adds ${w.advice.tasks} under ${parent}. Start a fresh session and claim ${claimed} before the first ${w.tool} to put new ${w.advice.tasks} there.`;
+
 export const LOOKALIKES_NAMED = 3;
 const LOOKALIKE_TITLE_MAX = 80;
 // The line for a new plan task that repeats open issues outside the plan. Titles are untrusted text: whitespace collapsed, capped and markup-escaped.

@@ -270,7 +270,8 @@ async function run() {
       if (bindsOrCloses(event)) await core.tools.idle(hookLeft(name, 2_500));
       const inbox = await core.session.inboxDue(ctx, recipient);
       inbox.mark();
-      context("PostToolUse", inbox.text);
+      // A claim the plan keeps its parent against is told with the claim's own result: Codex ends this process before the next plan write.
+      context("PostToolUse", [inbox.text, core.tools.keptClaim(ctx)].filter(Boolean).join("\n\n"));
     });
     return;
   }
@@ -283,7 +284,8 @@ async function run() {
       if (bindsOrCloses(event)) await core.tools.idle(hookLeft(name, 2_500));
       const inbox = await core.session.inboxDue(ctx, recipient);
       inbox.mark();
-      context("PostToolUse", inbox.text);
+      // A claim the plan keeps its parent against is told with the claim's own result: Codex ends this process before the next plan write.
+      context("PostToolUse", [inbox.text, core.tools.keptClaim(ctx)].filter(Boolean).join("\n\n"));
     });
     return;
   }

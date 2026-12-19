@@ -13,6 +13,10 @@
   - The contract goes with the lead's SessionStart context and again after a compaction, resume or clear; attention starts at the lead's SessionStart and ends at its SessionEnd. A subagent gets neither.
   - The status script, run with the variable set, shows `contract`, `attention` and `inbox` rows naming who supplies each.
 
+#### Plans
+
+- A `kata claim` (shell or MCP) of another issue after the plan has had steps now tells the lead, in the claim's own result, that the session still adds steps under the plan parent: it names both refs and says that a fresh session which claims the new issue before its first `update_plan` puts new steps there. The line comes once per claimed issue; a repeat claim of the parent, a failed claim and the steps already in the plan stay as they are. Thanks to @salmonumbrella ([#459](https://github.com/Dangerboi/kata-plugin/issues/459)).
+
 ### Changed
 
 #### Delegates

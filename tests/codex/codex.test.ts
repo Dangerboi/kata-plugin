@@ -2000,3 +2000,54 @@ test("a report that the whole SessionEnd bound could not post stays saved for th
     expect(f.log().join("\n")).toMatch(/comment demo#par1[^]*alpha printed/);
   } finally { f.close(); }
 });
+
+// A second claim made after the plan has its first step.
+async function claimedTwice(session: string) {
+  const root = real.cwd, data = path.join(real.scratch, `plugin-${session}`);
+  const env = { ...real.env, PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: real.binary };
+  const run = (event: Record<string, unknown>) => hook(root, env, { ...event, session_id: session, cwd: root });
+  const issue = async (title: string) => `codextest#${/OK create (\w+)/.exec((await real.run(["create", `${title} ${session}`, "--agent", "--idempotency-key", `${session}-${title}`], root, undefined, env)).stdout)![1]}`;
+  const [first, second] = [await issue("First"), await issue("Second")];
+  let n = 0;
+  const claim = async (ref: string, answer?: string) => {
+    const claimed = await real.run(["claim", ref], root, undefined, env);
+    expect(claimed.code).toBe(0);
+    const call = { tool_use_id: `exec-claim-${++n}`, tool_input: { command: `kata claim ${ref}` } };
+    run(E.bashPre(call));
+    return contextOf(run(E.bashPost({ ...call, tool_response: answer ?? claimed.stdout })).stdout);
+  };
+  const plan = (...steps: string[]) => {
+    const call = { tool_input: { plan: steps.map(step => ({ step, status: "pending" })) }, tool_use_id: `exec-plan-${++n}` };
+    run(E.planPre(call));
+    return contextOf(run(E.planPost(call)).stdout);
+  };
+  const children = async (ref: string) => (await real.run(["show", ref, "--agent"], root, undefined, env)).stdout;
+  run(E.start());
+  return { first, second, claim, plan, children, run, env, root };
+}
+
+test("Codex says where new steps go when a second claim keeps the first plan parent, once, before the next plan write", { timeout: 90000 }, async () => {
+  const s = await claimedTwice("keep-parent");
+  expect(await s.claim(s.first)).not.toContain("still adds steps");
+  expect(s.plan(`Step under first`)).toContain(s.first);
+  const told = await s.claim(s.second);
+  expect(told).toContain(s.first);
+  expect(told).toContain(s.second);
+  expect(told).toContain("update_plan");
+  expect(told).toContain("fresh session");
+  // The steps stay where they are, and the notice is not repeated.
+  const next = s.plan("Step under first", `Step added later`);
+  expect(next).not.toContain("still adds steps");
+  expect(next).not.toContain(`${s.second} is not the plan parent`);
+  expect(await s.claim(s.second)).not.toContain("still adds steps");
+  expect(await s.children(s.second)).not.toContain("Step added later");
+});
+
+test("Codex stays quiet about a repeat claim of the plan parent and about a second claim that failed", { timeout: 90000 }, async () => {
+  const s = await claimedTwice("quiet-claims");
+  await s.claim(s.first);
+  s.plan("Step under first");
+  expect(await s.claim(s.first)).not.toContain("still adds steps");
+  expect(await s.claim(s.second, `ERR claim conflict: ${s.second} is claimed by someone else\n`)).not.toContain("still adds steps");
+  expect(s.plan("Step under first", "Step added later")).not.toContain(s.second);
+});
