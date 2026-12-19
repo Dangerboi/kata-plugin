@@ -2396,7 +2396,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			else if (workspace && claiming && SHORT_ID_ONLY.test(ref)) {
 				const bare = ref, session = currentId;
 				touched.claimed.add(qualify(bare, state.plan.parent && state.plan.workspace === workspace ? projectOf(state.plan.parent) : undefined));
-				void serial(job => kata.pin(job, bare, workspace)).then(pinned => { if (currentId === session) { touched.claimed.delete(bare); touched.claimed.add(pinned); if (note) note.ref = pinned; } }).catch(debug);
+				void serial(job => kata.pin(job, bare, workspace)).then(pinned => { if (currentId === session) { touched.claimed.delete(bare); touched.claimed.add(pinned); if (note) { note.ref = pinned; if (note.told) mem.toldClaims.add(pinned); } } }).catch(debug);
 			}
 			if (!workspace || !found.proven || !names) continue;
 			const target = ref;
@@ -2760,6 +2760,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 					const line = unboundClaimLine({ kind: "claim", ref: note.ref, parent: state.plan.parent, why, reason: note.reason }, wording);
 					if (!line) return undefined;
 					mem.toldClaims.add(note.ref);
+					note.told = true;
 					return line;
 				}
 				return undefined;

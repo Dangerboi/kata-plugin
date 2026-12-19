@@ -92,3 +92,17 @@ test("a bare claim that binds, and a failed one, tell the lead nothing", async (
   await claimResult(a, `kata claim ${failed}`, 5);
   expect(a.core.tools.unboundClaim(a.ctx)).toBeUndefined();
 });
+
+test("a piped claim of a bare id is told once even when the pin qualifies it before the next result; another project's claim of the same id is still told", async () => {
+  const a = lead(); await a.view();
+  const ref = await ticketRef("Told before the pin");
+  await claim(ref);
+  const short = ref.split("#").pop()!;
+  await claimResult(a, `kata claim ${short} | tail -1`);
+  expect(a.core.tools.unboundClaim(a.ctx)).toContain(short);
+  await a.core.tools.idle(5000);
+  await claimResult(a, "git status");
+  expect(a.core.tools.unboundClaim(a.ctx)).toBeUndefined();
+  await claimResult(a, `kata claim other#${short} | tail -1`);
+  expect(a.core.tools.unboundClaim(a.ctx)).toContain(`other#${short}`);
+});

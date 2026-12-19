@@ -12813,8 +12813,11 @@ ${planText}` : planText;
           if (currentId === session) {
             touched.claimed.delete(bare);
             touched.claimed.add(pinned);
-            if (note)
+            if (note) {
               note.ref = pinned;
+              if (note.told)
+                mem.toldClaims.add(pinned);
+            }
           }
         }).catch(debug);
       }
@@ -13311,6 +13314,7 @@ ${planText}` : planText;
           if (!line)
             return;
           mem.toldClaims.add(note.ref);
+          note.told = true;
           return line;
         }
         return;
