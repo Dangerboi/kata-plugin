@@ -331,8 +331,8 @@ export interface Delegates {
 	exit(id: string, exit: { outcome: DelegateOutcome; report?: string; turn?: boolean; synthetic?: boolean; waiting?: boolean; reason?: string }, within?: Job): Promise<void>;
 	// A report of an earlier run of the agent that reaches the host while a later run goes on: kept with the record and posted ahead of the next report, with no exit for the run that goes on.
 	holdReport(id: string, text: string, within?: Job): void;
-	// A report of an earlier run of an agent whose record has finished: posted where that record's reports go (its issue, or the plan parent its report went on), once, with no change to the record. Rejects when the post fails.
-	lateReport(id: string, text: string, within?: Job): Promise<void>;
+	// A report of an earlier run of an agent whose record has finished: posted where that record's reports go (its issue, the parent its reports went on, or else the lead's plan parent, which an untracked record then keeps as where its reports go), once. Resolves false when there is no such place yet (the plan has no parent), true once posted; rejects when the post fails.
+	lateReport(id: string, text: string, within?: Job): Promise<boolean>;
 	// A known agent runs again as the delegate its record saved: on what that holds, or anew when it holds nothing.
 	resume(id: string, text: string, within?: Job): Promise<void>;
 	// This lead's agents, by teammate, with the name a message calls each.
@@ -377,6 +377,8 @@ export interface AgentView {
 	readonly resumable: boolean;
 	// It finished (its issue settled or handed back, or its report recorded): a later run of it resumes the record or starts it over.
 	readonly finished: boolean;
+	// Its reports already go on a parent or a blocked item (an untracked run that posted, or named a blocked item).
+	readonly reported: boolean;
 	readonly isTeammate: boolean;
 	readonly left: readonly { ref: string; content: string }[];
 }
@@ -1516,7 +1518,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	const offers = (r: DelegateRecord | undefined) => !isUntracked(r) && !(r && env.workflow?.noTodo(r));
 	const viewOf = (r: DelegateRecord): AgentView => ({
 		id: r.id, name: nameOf(r), teammate: r.teammate, ref: refOf(r), binding: r.binding, dir: r.dir, leadInbox: r.leadInbox,
-		offersTodo: offers(r), ended: describe(r).ended, resumable: FINAL.has(r.state) && resumable(r), finished: FINAL.has(r.state), isTeammate: !!r.isTeammate, left: describe(r).left,
+		offersTodo: offers(r), ended: describe(r).ended, resumable: FINAL.has(r.state) && resumable(r), finished: FINAL.has(r.state), reported: !!(r.reportedOn || r.blockedOn), isTeammate: !!r.isTeammate, left: describe(r).left,
 	});
 	const startedOf = (r: DelegateRecord, text: string): Started => ({ type: "started", id: r.id, sessionId: r.sessionId, leadSessionId: r.leadSessionId, leadTeammate: r.leadTeammate, leadInbox: r.leadInbox, teammate: r.teammate, text,
 		name: r.name, parent: r.parent, workspace: r.workspace, parentLabel: r.parentLabel, refused: r.refused });
@@ -1571,17 +1573,17 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			await apply({ type: "exited", id, outcome, ...(waiting ? { waiting } : {}), ...(reason ? { reason } : {}) }, within);
 		},
 		// A finished record has no step that posts what it holds, so an earlier turn's report is posted at once: on its item or the parent its reports went on, else on the plan parent
-		// it would use (that parent is then where its reports go). With none to be had the post throws, and the caller keeps the report to try again.
+		// it would use (an untracked record keeps that parent as where its reports go; a tracked one that never bound keeps its kind). False when there is no plan parent yet: the caller keeps the report.
 		async lateReport(id, text, within = NO_JOB) {
 			const r = env.store.get(id), report = cut(text.trim());
-			if (!r || !report) return;
-			await env.serial(async job => {
+			if (!r || !report) return true;
+			return env.serial(async job => {
 				let at = r.reportedOn ?? (r.ref && r.binding ? { ref: r.ref, workspace: r.binding.workspace } : undefined);
 				if (!at) {
 					const where = await reportPlace(job, r);
-					if (!where) throw new Error(`Subagent ${nameOf(r)}'s earlier report waits for the lead's plan parent.`);
-					at = r.reportedOn = { ref: where.parent, workspace: where.workspace };
-					save(job, r);
+					if (!where) return false;
+					at = { ref: where.parent, workspace: where.workspace };
+					if (r.state === "recorded") { r.reportedOn = at; save(job, r); }
 				}
 				const own = r.report;
 				r.report = report;
@@ -1589,6 +1591,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				try { await commentReport(job, r, at.ref, at.workspace, "an earlier turn"); }
 				catch (error) { if (!isKataCode(error, "issue_not_found")) throw error; env.debug(error); }
 				finally { r.report = own; }
+				return true;
 			}, within);
 		},
 		holdReport: hold,

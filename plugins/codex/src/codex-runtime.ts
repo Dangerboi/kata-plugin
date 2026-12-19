@@ -110,11 +110,13 @@ export async function lastHook(root = dataRoot()): Promise<{ event: string; at: 
 
 // A SubagentStop that could not get the lock writes its report here, lock-free, so a later hook of the session can post it: `<session>.missed/<agent>-<turn or digest>.json`.
 // Only a hook that guards nothing takes it in (see `takesSpill`). The same stop twice is one file.
-export type MissedStop = { agent: string; rollout?: string; turn?: string; text: string };
+// `at`, `attempts`: when it was first kept and how many times taking it in failed (see `MISSED_TRIES`).
+export type MissedStop = { agent: string; rollout?: string; turn?: string; text: string; at?: number; attempts?: number };
+const MISSED_TRIES = 5, MISSED_MS = 24 * 3_600_000;
 const missedDir = (session: string) => path.join(sessionStore().dir, `${safeId(session)}.missed`);
 export async function spillStop(session: string, stop: MissedStop): Promise<void> {
   const key = stop.turn ? safeId(stop.turn) : createHash("sha1").update(stop.text).digest("hex").slice(0, 12);
-  await sessionStore().write(path.join(`${safeId(session)}.missed`, `${safeId(stop.agent)}-${key}.json`), JSON.stringify(stop));
+  await sessionStore().write(path.join(`${safeId(session)}.missed`, `${safeId(stop.agent)}-${key}.json`), JSON.stringify({ ...stop, at: stop.at ?? Date.now() }));
 }
 // The spilled stops, oldest name first. Only finished `.json` files count: a `.tmp` is a write in progress.
 async function missedStops(session: string): Promise<{ stop: MissedStop; file: string }[]> {
@@ -123,7 +125,7 @@ async function missedStops(session: string): Promise<{ stop: MissedStop; file: s
     const file = path.join(dir, name);
     try {
       const stop = JSON.parse(await readFile(file, "utf8"));
-      if (typeof stop?.agent === "string" && stop.agent && typeof stop.text === "string") out.push({ stop: { agent: stop.agent, text: stop.text, ...typeof stop.rollout === "string" ? { rollout: stop.rollout } : {}, ...typeof stop.turn === "string" && stop.turn ? { turn: stop.turn } : {} }, file });
+      if (typeof stop?.agent === "string" && stop.agent && typeof stop.text === "string") out.push({ stop: { agent: stop.agent, text: stop.text, ...typeof stop.rollout === "string" ? { rollout: stop.rollout } : {}, ...typeof stop.turn === "string" && stop.turn ? { turn: stop.turn } : {}, ...Number.isFinite(stop.at) ? { at: stop.at } : {}, ...Number.isInteger(stop.attempts) ? { attempts: stop.attempts } : {} }, file });
       else await rm(file, { force: true });
     } catch { await rm(file, { force: true }).catch(() => undefined); }
   }
@@ -160,7 +162,9 @@ export function noteTurn(state: CodexState, who: string, kind: "start" | "stop",
   if (list.length > TURNS_KEPT) list.shift();
   if (kind === "start") turns.start = at;
 }
-export type ApplyStop = (agent: string, turn: string | undefined, report: string, rollout: string | undefined) => Promise<void>;
+// `waiting`: the report has no plan parent to go on yet; `failed`: its post failed. Either leaves the turn unapplied, for the stop to be kept and tried again.
+export type StopResult = "applied" | "waiting" | "failed";
+export type ApplyStop = (agent: string, turn: string | undefined, report: string, rollout: string | undefined) => Promise<StopResult>;
 
 export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: HostContext, state: CodexState, save: (entries?: SavedEntry[]) => Promise<void>, root: KataCore, stopped: ApplyStop) => Promise<T>, before?: (state: CodexState, ledger: Ledger, root: KataCore) => void): Promise<T> {
   const name = String(event.hook_event_name || "");
@@ -237,7 +241,7 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
       if (text) await root.delegates.start({ id: who, sessionId: who, leadSessionId: id, text, itemPhase: SPAWN_PHASE, untracked: false });
     };
     const stopped: ApplyStop = async (who, at, text, rollout) => {
-      if (at && state.turns?.[who]?.stops?.includes(at)) return;
+      if (at && state.turns?.[who]?.stops?.includes(at)) return "applied";
       if (!root.delegates.agent(who)) { await recovery.child?.(root, leadCtx, who, rollout); markStart(who, at); }
       const turns = state.turns?.[who];
       const view = root.delegates.agent(who), began = turns?.start;
@@ -248,8 +252,11 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
         // Its report is that run's own: posted at once if the record finished (a failed post leaves the stop unapplied, for its spill to retry), else kept to go ahead of the run that is going on. Nothing resumes or ends.
         if (view?.finished) {
           // A record with no item posts on the lead's plan parent, which the lead's bind finds.
-          if (!view.binding) { inStage("session start"); await root.session.start(leadCtx(), { wait: LIMITS.fileStartWaitCodexMs }).catch(file.debug); inStage("bind"); }
-          await root.delegates.lateReport(who, text);
+          if (!view.binding && !view.reported) { inStage("session start"); await root.session.start(leadCtx(), { wait: LIMITS.fileStartWaitCodexMs }).catch(file.debug); inStage("bind"); }
+          let posted = false;
+          try { posted = await root.delegates.lateReport(who, text); }
+          catch (error) { file.debug(error); return "failed"; }
+          if (!posted) return "waiting";
         }
         else root.delegates.holdReport(who, text);
       } else {
@@ -262,6 +269,7 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
         }
       }
       noteTurn(state, who, "stop", at);
+      return "applied";
     };
     if (name === "SubagentStop") { /* applied below, by `stopped` */ }
     else if (unknown) { inStage("bind"); await recovery.child?.(root, leadCtx, agent!, rolloutOf()); markStart(agent!, turn); }
@@ -277,11 +285,24 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
     if (agent && !quiet && name !== "SubagentStart" && name !== "SubagentStop" && root.delegates.agent(agent)) await root.delegates.retryAssignment(agent, { wake: false }).catch(file.debug);
     // The reports of stops that could not get the lock are applied now, each by `stopped`; its name is marked taken in the saved state once it was applied, and its file goes once this hook has saved.
     inStage("bind");
-    // A stop that cannot be applied yet (its report has nowhere to go) keeps its file and is tried again by the next hook that takes spills; it never fails this hook.
+    // A stop that cannot be applied yet (its report has nowhere to go, or its post failed) keeps its file and is tried again by the next hook that takes spills; it never fails this hook.
+    // A try that failed counts; one that only waits for the plan parent does not. A stop kept for 5 failed tries or 24 hours is dropped, by a hook of the lead, which says so.
     const retry = new Set<string>();
     for (const { stop, file: spill } of pending) {
-      try { await stopped(stop.agent, stop.turn, stop.text, stop.rollout); }
-      catch (error) { file.debug(error); retry.add(spill); continue; }
+      const outcome = await stopped(stop.agent, stop.turn, stop.text, stop.rollout).catch((error): StopResult => { file.debug(error); return "failed"; });
+      if (outcome !== "applied") {
+        const tries = (stop.attempts ?? 0) + (outcome === "failed" ? 1 : 0), first = stop.at ?? Date.now();
+        if (!agent && (tries >= MISSED_TRIES || Date.now() - first >= MISSED_MS)) {
+          const who = root.delegates.agent(stop.agent)?.name ?? stop.agent;
+          const message = `kata-codex: dropped the kept report of subagent ${who} after ${tries >= MISSED_TRIES ? `${tries} failed tries` : "24 hours"}; it was never posted.`;
+          notes.push(`${message}\n`);
+          outgoing.warnings.push(message);
+        } else {
+          retry.add(spill);
+          if (tries !== (stop.attempts ?? 0) || stop.at === undefined) await spillStop(id, { ...stop, at: first, attempts: tries }).catch(file.debug);
+        }
+        continue;
+      }
       // Marked taken in only once the stop was applied: a hook cut off while it waits leaves the file to be read again.
       (state.spilled ??= []).push(path.basename(spill));
     }

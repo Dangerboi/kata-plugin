@@ -6656,6 +6656,7 @@ ${newer}` : cut(r.held);
     ended: describe(r).ended,
     resumable: FINAL.has(r.state) && resumable(r),
     finished: FINAL.has(r.state),
+    reported: !!(r.reportedOn || r.blockedOn),
     isTeammate: !!r.isTeammate,
     left: describe(r).left
   });
@@ -6756,15 +6757,18 @@ ${newer}` : cut(r.held);
     async lateReport(id, text, within = NO_JOB) {
       const r = env.store.get(id), report = cut(text.trim());
       if (!r || !report)
-        return;
-      await env.serial(async (job) => {
+        return true;
+      return env.serial(async (job) => {
         let at = r.reportedOn ?? (r.ref && r.binding ? { ref: r.ref, workspace: r.binding.workspace } : undefined);
         if (!at) {
           const where = await reportPlace(job, r);
           if (!where)
-            throw new Error(`Subagent ${nameOf(r)}'s earlier report waits for the lead's plan parent.`);
-          at = r.reportedOn = { ref: where.parent, workspace: where.workspace };
-          save(job, r);
+            return false;
+          at = { ref: where.parent, workspace: where.workspace };
+          if (r.state === "recorded") {
+            r.reportedOn = at;
+            save(job, r);
+          }
         }
         const own = r.report;
         r.report = report;
@@ -6777,6 +6781,7 @@ ${newer}` : cut(r.held);
         } finally {
           r.report = own;
         }
+        return true;
       }, within);
     },
     holdReport: hold,

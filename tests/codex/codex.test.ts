@@ -228,6 +228,7 @@ function planFixture(session: string, seed = true, titles = ["Count the files", 
 echo "$@" >> "${root}/log"
 [ ! -f "${root}/daemon-down" ] || { printf '%s\\n' '{"error":{"kind":"daemon_unavailable","code":"daemon_unavailable","message":"selected daemon is unavailable while connecting","exit_code":7}}' >&2; exit 7; }
 [ ! -f "${root}/fail-show" ] || [ "$1" != show ] || { echo 'error: boom' >&2; exit 1; }
+[ ! -f "${root}/fail-comment" ] || [ "$1" != comment ] || { echo 'error: boom' >&2; exit 1; }
 [ ! -f "${root}/slow-show" ] || [ "$1" != show ] || { n=0; while [ -f "${root}/slow-show" ] && [ $n -lt 80 ]; do sleep 0.1; n=$((n+1)); done; }
 [ ! -f "${root}/slow-ticket" ] || [ "$1 $2" != "show demo#zz77" ] || { n=0; while [ -f "${root}/slow-ticket" ] && [ $n -lt 80 ]; do sleep 0.1; n=$((n+1)); done; }
 [ ! -f "${root}/brief-show" ] || [ "$1" != show ] || sleep 0.7
@@ -2018,6 +2019,55 @@ test("a late stop of turn 1 with no plan parent to post on is kept, and posted o
     f.run(E.prompt({ prompt: "Continue" }));
     expect(commentsWith(f, "first turn report")).toHaveLength(1);
     expect(readdirSync(spillDir(f, "late-noparent-lead"))).toHaveLength(0);
+  } finally { f.close(); }
+});
+
+test("a live late stop that cannot post is kept and its hook still saves: a spill it applied first is marked and not applied again", { timeout: 60000 }, () => {
+  const f = planFixture("late-save-lead");
+  try {
+    f.env.KATA_CODEX_DELEGATES = "off";
+    f.spawn("call-a", "other_ab12");
+    f.spawn("call-b", "other_cd34");
+    f.start("child-b", "/root/other_cd34", "turn-1");
+    f.start("child-b", "/root/other_cd34", "turn-2");
+    f.run(stopOf("child-b", "turn-2", ""));
+    f.start("child-a", "/root/other_ab12", "turn-2");
+    const dir = spillDir(f, "late-save-lead");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, "child-a-turn-2.json"), JSON.stringify({ agent: "child-a", turn: "turn-2", text: "a's own report" }));
+    writeFileSync(path.join(f.root, "fail-show"), "");
+    f.run(stopOf("child-b", "turn-1", "b's late report"));
+    expect(f.state().turns["child-a"].stops).toEqual(["turn-2"]);
+    expect(f.state().spilled).toEqual(["child-a-turn-2.json"]);
+    expect(readdirSync(dir)).toEqual(["child-b-turn-1.json"]);
+  } finally { f.close(); }
+});
+
+test("a kept stop whose post keeps failing is dropped after 5 failed tries with a notice to the lead, and one that only waits for the plan parent is not counted", { timeout: 120000 }, () => {
+  const f = planFixture("late-bound-lead");
+  try {
+    f.env.KATA_CODEX_DELEGATES = "off";
+    f.spawn("call-a", "other_ab12");
+    f.start("child-a", "/root/other_ab12", "turn-1");
+    f.start("child-a", "/root/other_ab12", "turn-2");
+    f.run(stopOf("child-a", "turn-2", ""));
+    f.run(E.prompt({ prompt: "Continue" }));
+    const dir = spillDir(f, "late-bound-lead");
+    // Waiting for a plan parent: any number of tries, none counted.
+    writeFileSync(path.join(f.root, "fail-show"), "");
+    f.run(stopOf("child-a", "turn-1", "first turn report"));
+    for (let i = 0; i < 6; i++) f.run(E.prompt({ prompt: "Continue" }));
+    expect(readdirSync(dir)).toHaveLength(1);
+    expect(JSON.parse(readFileSync(path.join(dir, readdirSync(dir)[0]), "utf8")).attempts ?? 0).toBe(0);
+    rmSync(path.join(f.root, "fail-show"));
+    // A post that fails is counted.
+    writeFileSync(path.join(f.root, "fail-comment"), "");
+    for (let i = 0; i < 4; i++) f.run(E.prompt({ prompt: "Continue" }));
+    expect(JSON.parse(readFileSync(path.join(dir, readdirSync(dir)[0]), "utf8")).attempts).toBe(4);
+    const last = f.run(E.prompt({ prompt: "Continue" }));
+    expect(last.stdout).toContain("dropped the kept report of subagent");
+    expect(last.stdout).toContain("child-a");
+    expect(readdirSync(dir)).toHaveLength(0);
   } finally { f.close(); }
 });
 
