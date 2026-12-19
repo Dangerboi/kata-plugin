@@ -27,7 +27,7 @@
 
 #### Plans
 
-- The startup check of the `update_plan` setting no longer reads text inside a multiline string (`"""` or `'''`) of `config.toml` as settings, so a config example in developer instructions cannot turn the reading to `no` (or trust a project) when the real setting says otherwise. Thanks to @salmonumbrella ([#457](https://github.com/Dangerboi/kata-plugin/issues/457)).
+- The startup check of the `update_plan` setting no longer reads text inside a multiline string (`"""` or `'''`) or a multiline array of `config.toml` as settings, so a config example in developer instructions cannot turn the reading to `no` (or trust a project) when the real setting says otherwise. Thanks to @salmonumbrella ([#457](https://github.com/Dangerboi/kata-plugin/issues/457)).
 
 #### Status
 

@@ -19,7 +19,13 @@ function scanLine(line: string, open: Open): void {
   for (let i = 0; i < line.length;) {
     if (open.string) {
       if (open.string === '"""' && line[i] === "\\") i += 2;
-      else if (line.startsWith(open.string, i)) { open.string = undefined; i += 3; }
+      else if (line.startsWith(open.string, i)) {
+        // Up to two quotes may end the string's content right before its delimiter: the run's last three quotes close it.
+        let run = 3;
+        while (run < 5 && line[i + run] === open.string[0]) run++;
+        open.string = undefined;
+        i += run;
+      }
       else i++;
       continue;
     }

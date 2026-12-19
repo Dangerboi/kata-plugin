@@ -584,6 +584,9 @@ test("the config reading of update_plan follows the table, dotted, inline and pr
     expect(await reading("[tools.update_plan]\nlist = [\n  [1, 2],\n  [3, 4]\n]\nenabled = true\n")).toBe("yes");
     expect(await reading("[tools.update_plan]\nlist = [\n  [1, 2],\n  [3]\n]\nenabled = true\n")).toBe("yes");
     expect(await reading('[tools.update_plan]\nlist = [\n  ["x"], # row\n  ["a]b"]\n]\nenabled = true\n')).toBe("yes");
+    // A multiline string may end in one or two quotes before its delimiter; the line's own brackets still close.
+    expect(await reading('list = ["""a""""]\n[tools.update_plan]\nenabled = true\n')).toBe("yes");
+    expect(await reading("list = ['''a''''']\n[tools.update_plan]\nenabled = true\n")).toBe("yes");
     rmSync(path.join(dir, "config.toml"));
     mkdirSync(path.join(dir, "config.toml"));
     expect(await updatePlanEnabled({ CODEX_HOME: dir })).toEqual({ enabled: "unknown", file: path.join(dir, "config.toml") });
