@@ -17,11 +17,10 @@
 
 #### Delegates
 
-- The lead is told to set `task_name` only when its spawn tool has one; otherwise it keeps the issue and the delegate's report is posted on the plan parent. The README and the Codex reference explain both cases and the `multi_agent_v2` switch (`--enable multi_agent_v2`, or `[features] multi_agent_v2 = true`) that gives the spawn tool a `task_name`. Thanks to @salmonumbrella ([#472](https://github.com/Dangerboi/kata-plugin/issues/472)).
+- The lead is told to set `task_name` only when its spawn tool has one; otherwise it keeps the issue, still gets the delegate's answer, and the delegate's report is also posted on the plan parent. The README and the Codex reference explain both cases and the `multi_agent_v2` switch (`--enable multi_agent_v2`, or `[features] multi_agent_v2 = true`) that gives the spawn tool a `task_name`. Thanks to @salmonumbrella ([#472](https://github.com/Dangerboi/kata-plugin/issues/472)).
 
 #### Status
 
-- The SessionStart warning (Kata cannot be started, is below the minimum, is unreachable, or has no contract hook) ends with a status command that works in Codex, `sh '<plugin folder>/src/run.sh' status` for the plugin that is running, instead of `/kata status`, which Codex does not have. The status example in the reference no longer names a fixed version folder. Thanks to @salmonumbrella ([#466](https://github.com/Dangerboi/kata-plugin/issues/466)).
 - A Kata hook installed with `--contract=false` reads `attention only (user) — set KATA_CODEX_CONTRACT=on, or run kata agent-hook install codex` (or `(project)`), on the status script's `contract hook` row and in the startup line.
 
 ### Fixed
@@ -32,6 +31,7 @@
 
 #### Status
 
+- The SessionStart warning (Kata cannot be started, is below the minimum, is unreachable, or has no contract hook) names a status command that works in Codex, `sh '<plugin folder>/src/run.sh' status --data '<data folder>'` for the plugin that is running and the data folder its hooks use, instead of `/kata status`, which Codex does not have. The status example in the reference no longer names a fixed version folder. Thanks to @salmonumbrella ([#466](https://github.com/Dangerboi/kata-plugin/issues/466)).
 - The status script keeps showing the folder's newest readable session, its undelivered warnings and its local plan, when another session file is corrupt. An `unreadable` row names each session file it could not read, without quoting it; a file that disappears during the scan is skipped without a word. Thanks to @salmonumbrella ([#465](https://github.com/Dangerboi/kata-plugin/issues/465)).
 
 ## [0.7.0] - 2026-12-16

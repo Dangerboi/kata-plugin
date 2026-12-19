@@ -10,7 +10,7 @@ codex plugin add kata-codex@kata-plugin
 kata agent-hook install codex
 ```
 
-Tracked delegation needs a spawn tool with a `task_name`. Check `codex features list`: with `multi_agent_v2` on (`codex --enable multi_agent_v2`, or `[features] multi_agent_v2 = true` in `config.toml`) the spawn tool takes `task_name`, and the lead names the child's plan item with it. Without it (`multi_agent_v1`, where that flag is off) the spawn has no `task_name`: the child gets no Kata issue, the lead keeps the issue, and the child's report is posted as a comment on the lead's plan parent.
+Tracked delegation needs a spawn tool with a `task_name`. Check `codex features list`: with `multi_agent_v2` on (`codex --enable multi_agent_v2`, or `[features] multi_agent_v2 = true` in `config.toml`) the spawn tool takes `task_name`, and the lead names the delegate's plan item with it. Without it (`multi_agent_v1`, where that flag is off) the spawn has no `task_name`: the delegate gets no Kata issue and the lead keeps the issue. Codex still returns the delegate's answer to the lead, and the plugin posts the delegate's report as a comment on the lead's plan parent.
 
 Kata's hook supplies the contract and session attention. With `KATA_CODEX_CONTRACT=on` in the environment Codex starts its hooks with, the plugin supplies whichever of them that hook does not (see [Use with Kata agent hooks](../../docs/how-to/use-with-kata-agent-hooks.md#codex)).
 

@@ -12,7 +12,7 @@ import { supplierOf, unclearText } from "../core/agent-hook";
 import type { KataCore } from "../core/core-api";
 import type { HostContext } from "../core/host-types";
 
-// Codex 0.174.0's spawn tool under multi_agent_v2, which gives it this name and its `task_name`; without that switch the tool is `spawn_agent`, which the hook matcher does not match.
+// The spawn tool with a `task_name` (`collaborationspawn_agent`) comes with multi_agent_v2; on Codex 0.179.0 with it off, the spawn tool has no `task_name`, and the hook matcher does not match its name.
 const SPAWN = "collaborationspawn_agent";
 
 const input = await new Promise<string>(resolve => {
@@ -30,8 +30,8 @@ const event: CodexEvent = (() => {
 })();
 const name = String(event.hook_event_name || "");
 const tool = String(event.tool_name || "");
-// Codex has no /kata status; the launcher of the plugin folder that is running prints it.
-const STATUS_COMMAND = `sh ${quote(path.join(path.resolve(import.meta.dir, ".."), "src", "run.sh"))} status`;
+// Codex has no /kata status; the launcher of the plugin folder that is running prints it, reading the data folder this hook was given (a pasted command has no PLUGIN_DATA of its own).
+const STATUS_COMMAND = `sh ${quote(path.join(path.resolve(import.meta.dir, ".."), "src", "run.sh"))} status${process.env.PLUGIN_DATA ? ` --data ${quote(process.env.PLUGIN_DATA)}` : ""}`;
 const rootId = String(event.session_id || "unknown");
 const asObject = (value: unknown): Record<string, any> => value && typeof value === "object" ? value as Record<string, any> : {};
 const agentId = typeof event.agent_id === "string" && event.agent_id ? event.agent_id : undefined;

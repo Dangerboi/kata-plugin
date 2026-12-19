@@ -580,6 +580,8 @@ test("the config reading of update_plan follows the table, dotted, inline and pr
     expect(await reading('# """\n[tools.update_plan]\nenabled = true\n')).toBe("yes");
     expect(await reading('x = """a"""\n[tools.update_plan]\nenabled = true\n')).toBe("yes");
     expect(await reading("x = '''a'''\n[tools.update_plan]\nenabled = true\n")).toBe("yes");
+    // A line of a multiline array that looks like a header is not one.
+    expect(await reading("[tools.update_plan]\nlist = [\n  [1, 2],\n  [3, 4]\n]\nenabled = true\n")).toBe("yes");
     rmSync(path.join(dir, "config.toml"));
     mkdirSync(path.join(dir, "config.toml"));
     expect(await updatePlanEnabled({ CODEX_HOME: dir })).toEqual({ enabled: "unknown", file: path.join(dir, "config.toml") });
@@ -1428,8 +1430,15 @@ const spacedPlugin = (f: { root: string; env: NodeJS.ProcessEnv }, why: string) 
   const message: string = JSON.parse(run.stdout).systemMessage;
   expect(message).not.toContain("/kata status");
   expect(message).toContain(why);
-  expect(message).toEndWith(`For more, run sh '${realpathSync(plugin)}/src/run.sh' status`);
-  const status = spawnSync("sh", ["-c", message.slice(message.indexOf("For more, run ") + "For more, run ".length)], { cwd: f.root, encoding: "utf8", env: { ...process.env, CODEX_HOME: CONFIGURED_HOME, PLUGIN_DATA: path.join(f.root, "status-data"), KATA_CODEX_EXECUTABLE: f.env.KATA_CODEX_EXECUTABLE } });
+  expect(message).toEndWith(`For more, run sh '${realpathSync(plugin)}/src/run.sh' status --data '${f.root}'`);
+  const command = message.slice(message.indexOf("For more, run ") + "For more, run ".length);
+  expect(command).toContain(` --data '${f.root}'`);
+  // Run as pasted: no PLUGIN_DATA, and a newer data folder of another install in the Codex home, which must not be picked.
+  const home = path.join(f.root, "codex-home");
+  mkdirSync(path.join(home, "plugins", "data", "kata-codex-other"), { recursive: true });
+  const { PLUGIN_DATA: _dropped, ...pasted } = process.env;
+  const status = spawnSync("sh", ["-c", command], { cwd: f.root, encoding: "utf8", env: { ...pasted, CODEX_HOME: home, KATA_CODEX_EXECUTABLE: f.env.KATA_CODEX_EXECUTABLE } });
+  expect(status.stdout).toMatch(new RegExp(`^state +${f.root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} `, "m"));
   expect(status.stdout).toContain(`kata-codex ${PLUGIN_VERSION}`);
 };
 
