@@ -40,7 +40,9 @@ interface RefLearningEngine {
 
 // A tool result as a host hands it over. A Kata MCP result carries its structure where the host puts it: `structuredContent`, `result`, `details` or JSON in `content`.
 // `shell`: the result is a shell call's (`command`, the folder it ran in when the host names one, whether it ran in the background); `mcp`: it is the Kata MCP tool of that name's. A host maps its own tool names and field spellings to one of the two.
-export type ToolResult = { shell?: { command: string; cwd?: string; background?: boolean }; mcp?: string; content?: unknown; isError?: boolean; details?: { exitCode?: number | null; toolCommands?: unknown }; structuredContent?: unknown; result?: unknown };
+export type ToolResult = { shell?: { command: string; cwd?: string; background?: boolean }; mcp?: string; content?: unknown; isError?: boolean; details?: { exitCode?: number | null; toolCommands?: unknown }; structuredContent?: unknown; result?: unknown;
+	// The most the result may wait for a bare claim's ref to be qualified, when the host has less time left than `LIMITS.pinWaitMs`.
+	waitMs?: number };
 export type MoreRefs = () => Promise<Known | undefined> | Known | undefined;
 
 export function createRefLearning(e: RefLearningEngine) {

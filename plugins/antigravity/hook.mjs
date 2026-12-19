@@ -995,6 +995,8 @@ function claimReason(n) {
       return "the plugin did not know the folder the claim ran in (a `cd` it cannot follow)";
     case "refused":
       return `the plugin could not adopt it: ${(n.reason ?? "Kata refused").replace(/\.+$/, "")}`;
+    case "outage":
+      return "Kata could not be reached to look the issue up, and the plugin tries again at the next plan write or spawn";
     case "pending":
       return "the plugin had not finished looking it up, and a claim sets the parent only of the session's first plan";
   }
@@ -1008,7 +1010,7 @@ function claimLine(n) {
 function unboundClaimLine(n, wording) {
   if (!wording.bind)
     return;
-  const fix = n.why === "refused" ? "Bind it with `todo init` and `ref` only if it is yours" : `Bind it with ${wording.bind(n.ref)}`;
+  const fix = n.why === "refused" ? "Bind it with `todo init` and `ref` only if it is yours" : n.why === "outage" ? "Nothing to do unless it persists" : `Bind it with ${wording.bind(n.ref)}`;
   return `Kata: ${n.ref} is not the plan parent${n.parent ? `, which stays ${n.parent}` : ""}: ${claimReason(n)}. ${fix}.`;
 }
 var keptClaimLine = (claimed, parent, w) => `Kata: claimed ${claimed}. This session still adds ${w.advice.tasks} under ${parent}. Start a fresh session and claim ${claimed} before the first ${w.tool} to put new ${w.advice.tasks} there.`;
@@ -12609,7 +12611,7 @@ ${planText}` : planText;
       return "unread";
     if (!note.workspace)
       return "folder";
-    return note.outcome ?? (note.reason ? "refused" : "pending");
+    return note.outcome ?? (note.outage ? "outage" : note.reason ? "refused" : "pending");
   }
   const viewNotice = async (ctx, { force = false } = {}) => {
     if (!main(ctx))
@@ -12718,6 +12720,7 @@ ${planText}` : planText;
     }
     const calls = [...invocation ? shell.call(invocation.command, invocation.cwd).calls : [], ...mcpCalls(ctx, event).map(({ call }) => call)];
     const claimed = calls.flatMap((call) => call.kind === "claim" && call.target && !call.as ? [{ call, ref: qualify(call.target, call.project), folder: callFolder(call) }] : []);
+    const pendingPins = [];
     for (const found of calls) {
       if (found.kind === "close" && found.closes && found.proven && !found.as) {
         const workspace = callFolder(found), ref = qualify(found.closes, found.project);
@@ -12780,8 +12783,12 @@ ${planText}` : planText;
           if (note)
             delete note.qualifying;
           if (!pinned) {
-            if (adopts && note)
-              note.reason = reasonOf(pinError);
+            if (adopts && note) {
+              if (outageOf(pinError))
+                note.outage = true;
+              else
+                note.reason = reasonOf(pinError);
+            }
             return;
           }
           touched.claimed.delete(placeholder);
@@ -12828,8 +12835,12 @@ ${planText}` : planText;
           applied = await adoptParent(job, target, ctx, workspace);
         } catch (error) {
           if (note) {
-            note.outcome = "refused";
-            note.reason = reasonOf(error);
+            if (outageOf(error))
+              note.outage = true;
+            else {
+              note.outcome = "refused";
+              note.reason = reasonOf(error);
+            }
           }
           throw error;
         }
@@ -12839,8 +12850,10 @@ ${planText}` : planText;
       if (adopts)
         await bounded(step);
       else
-        await bounded(step.catch(debug), LIMITS.pinWaitMs);
+        pendingPins.push(step.catch(debug));
     }
+    if (pendingPins.length)
+      await bounded(Promise.all(pendingPins), Math.min(LIMITS.pinWaitMs, event.waitMs ?? Infinity));
   }
   async function settleTurn(ctx, signal) {
     if (!main(ctx))

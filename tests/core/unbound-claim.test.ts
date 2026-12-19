@@ -102,6 +102,8 @@ test("a piped claim of a bare id is told once, with the claim's own result, unde
   const ref = await ticketRef("Told before the pin");
   await claim(ref);
   const short = ref.split("#").pop()!;
+  // The projects list is read once per session: warmed here, the claim's pin is one `show`, so a loaded machine does not turn this into a timing test.
+  await a.core.child.pin(ref, a.ctx.cwd);
   await claimResult(a, `kata claim ${short} | tail -1`);
   expect(a.core.tools.unboundClaim(a.ctx)).toContain(ref);
   await claimResult(a, "git status");
@@ -213,14 +215,18 @@ test("a bare claim whose pin is still running is told by nothing under the bare 
   expect(a.core.tools.unboundClaim(a.ctx)).toBeUndefined();
 });
 
-test("a proven bare claim whose pin fails on a Kata outage is told as one the plugin could not adopt", async () => {
+test("a proven bare claim whose pin fails on a Kata outage is told as a lookup the plugin retries, not as a refusal", async () => {
   const a = lead(); await a.view();
   const ref = await ticketRef("Pin outage");
   await claim(ref);
   fault.refuse = args => args[0] === "show" ? daemonUnavailable() : undefined;
   await claimResult(a, `kata claim ${ref.split("#")[1]}`);
   fault.refuse = undefined;
-  expect(a.core.tools.unboundClaim(a.ctx)).toContain("could not adopt");
+  const told = a.core.tools.unboundClaim(a.ctx)!;
+  expect(told).toContain("Kata could not be reached to look the issue up");
+  expect(told).toContain("Nothing to do unless it persists");
+  expect(told).not.toContain("could not adopt");
+  expect(told).not.toContain("`todo init`");
 });
 
 test("bare claims of one short id from two folders keep two notes: the one that pins elsewhere does not replace the other", async () => {

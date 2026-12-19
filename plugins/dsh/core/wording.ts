@@ -209,7 +209,7 @@ export const CLAIM_SHAPE = "alone or with only `&&` commands after it";
 
 // The Kata lines a todo result carries after the list: what the plugin did in Kata for the call. One kind per sentence; `ref` is the
 // issue (a ticket's own ref for an item naming one), `content` the task's text.
-export type ClaimWhy = "fixed" | "unread" | "folder" | "kept" | "refused" | "pending";
+export type ClaimWhy = "fixed" | "unread" | "folder" | "kept" | "refused" | "outage" | "pending";
 export type TodoNotice =
 	| { kind: "closed"; ref: string; content: string }
 	| { kind: "ticket-open"; ref: string; content: string }
@@ -246,6 +246,7 @@ function claimReason(n: Extract<TodoNotice, { kind: "claim" }>): string | undefi
 		case "unread": return `the plugin reads \`kata claim\` only when it runs ${CLAIM_SHAPE}`;
 		case "folder": return "the plugin did not know the folder the claim ran in (a `cd` it cannot follow)";
 		case "refused": return `the plugin could not adopt it: ${(n.reason ?? "Kata refused").replace(/\.+$/, "")}`;
+		case "outage": return "Kata could not be reached to look the issue up, and the plugin tries again at the next plan write or spawn";
 		case "pending": return "the plugin had not finished looking it up, and a claim sets the parent only of the session's first plan";
 	}
 }
@@ -261,7 +262,8 @@ function claimLine(n: Extract<TodoNotice, { kind: "claim" }>): string {
 export function unboundClaimLine(n: Extract<TodoNotice, { kind: "claim" }>, wording: ToolWording): string | undefined {
 	if (!wording.bind) return undefined;
 	// A claim Kata or the plugin refused is not retried bare: only a bind that names the issue could change that.
-	const fix = n.why === "refused" ? "Bind it with `todo init` and `ref` only if it is yours" : `Bind it with ${wording.bind(n.ref)}`;
+	// An outage is retried by the plugin itself.
+	const fix = n.why === "refused" ? "Bind it with `todo init` and `ref` only if it is yours" : n.why === "outage" ? "Nothing to do unless it persists" : `Bind it with ${wording.bind(n.ref)}`;
 	return `Kata: ${n.ref} is not the plan parent${n.parent ? `, which stays ${n.parent}` : ""}: ${claimReason(n)}. ${fix}.`;
 }
 

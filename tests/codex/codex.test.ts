@@ -1299,6 +1299,18 @@ test.concurrent("a lead's claim whose Kata never answers still lets the hook pro
   } finally { kata.releaseCalls(); f.close(); }
 });
 
+test.concurrent("a result with three piped bare claims on a slow Kata waits once for their refs and answers within the hook's budget", { timeout: 60000 }, async () => {
+  const f = planFixture("pin-budget-lead", false), kata = kataWrapper(f.root, { target: path.join(f.root, "kata"), name: "slowpin" });
+  kata.slow(4000, ["show"]);
+  try {
+    const command = "kata claim par1 | tail -1; kata claim par2 | tail -1; kata claim par3 | tail -1";
+    const result = await startHook(bounded({ ...f.env, KATA_CODEX_EXECUTABLE: kata.path }), { ...E.bashPost({ tool_use_id: "pin-budget", tool_input: { command }, tool_response: "OK claim par1\nOK claim par2\nOK claim par3\n" }), session_id: "pin-budget-lead", cwd: f.root }).done;
+    expect(result.status).toBe(0);
+    expect(result.stderr).not.toContain(OUT_OF_TIME);
+    expect(existsSync(sessionLock(f, "pin-budget-lead"))).toBe(false);
+  } finally { kata.reset(); f.close(); }
+});
+
 test.concurrent("a hook that runs out of time refuses a guarded tool it could not judge, and not one it does not guard", { timeout: 60000 }, async () => {
   const f = planFixture("late-lead"), kata = stuckKata(f);
   let holder: RunningHook | undefined;

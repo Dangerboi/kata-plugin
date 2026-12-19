@@ -268,7 +268,7 @@ async function run() {
         : { content: response.content, structuredContent: response.structuredContent, isError: response.isError === true };
       // Any caller's result shows what its server answers with.
       root.mcp.learn(tool, source);
-      await core.tools.result(ctx, { mcp: tool, ...source });
+      await core.tools.result(ctx, { mcp: tool, ...source, waitMs: hookLeft(name, 3_000) });
       if (bindsOrCloses(event)) await core.tools.idle(hookLeft(name, 2_500));
       const inbox = await core.session.inboxDue(ctx, recipient);
       inbox.mark();
@@ -282,7 +282,7 @@ async function run() {
   if (name === "PostToolUse" && (tool === "Bash" || tool === "apply_patch")) {
     await withCore(event, async (core, ctx) => {
       // Codex reports a Bash result as its output text alone, with no exit code (exitCode: null).
-      await core.tools.result(ctx, { ...tool === "Bash" && typeof inputOf.command === "string" ? { shell: { command: inputOf.command } } : {}, content: event.tool_response, details: { exitCode: null } });
+      await core.tools.result(ctx, { ...tool === "Bash" && typeof inputOf.command === "string" ? { shell: { command: inputOf.command } } : {}, content: event.tool_response, details: { exitCode: null }, waitMs: hookLeft(name, 3_000) });
       // The core adopts a claim and tidies a close in the background; this process saves and ends, so it waits for that.
       if (bindsOrCloses(event)) await core.tools.idle(hookLeft(name, 2_500));
       const inbox = await core.session.inboxDue(ctx, recipient);

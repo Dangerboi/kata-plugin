@@ -2277,7 +2277,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		if (note.hadPlan || note.outcome === "kept") return "kept";
 		if (!note.proven) return "unread";
 		if (!note.workspace) return "folder";
-		return note.outcome ?? (note.reason ? "refused" : "pending");
+		return note.outcome ?? (note.outage ? "outage" : note.reason ? "refused" : "pending");
 	}
 
 	// The owed one-time lines a main session's `view` of its plan carries (omp's native `todo` view): the finding, untracked and queued lead lines, with no mirror pass or plan wait.
@@ -2386,6 +2386,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		}
 		const calls = [...invocation ? shell.call(invocation.command, invocation.cwd).calls : [], ...mcpCalls(ctx, event).map(({ call }) => call)];
 		const claimed = calls.flatMap(call => call.kind === "claim" && call.target && !call.as ? [{ call, ref: qualify(call.target, call.project), folder: callFolder(call) }] : []);
+		const pendingPins: Promise<unknown>[] = [];
 		for (const found of calls) {
 			// A close the command's success proves: what the plugin wrote on that issue while it was open no longer holds.
 			if (found.kind === "close" && found.closes && found.proven && !found.as) {
@@ -2441,7 +2442,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 					if (note) delete note.qualifying;
 					if (!pinned) {
 						// Kata did not answer: the claim stays unadopted, and the note says why, for the line that tells it and for the next spawn's `adoptClaimed`.
-						if (adopts && note) note.reason = reasonOf(pinError);
+						if (adopts && note) { if (outageOf(pinError)) note.outage = true; else note.reason = reasonOf(pinError); }
 						return;
 					}
 					touched.claimed.delete(placeholder);
@@ -2485,13 +2486,15 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				try {
 					await owned(job, target, workspace);
 					applied = await adoptParent(job, target, ctx, workspace);
-				} catch (error) { if (note) { note.outcome = "refused"; note.reason = reasonOf(error); } throw error; }
+				} catch (error) { if (note) { if (outageOf(error)) note.outage = true; else { note.outcome = "refused"; note.reason = reasonOf(error); } } throw error; }
 				// Without an attention start, nothing else recovers the parent's expired claim.
 				if (claiming && !applied && state.plan.parent) await recoverClaim(job, state.plan.parent, state.plan.workspace, await owned(job, state.plan.parent, state.plan.workspace));
 			});
-			// A claim that adopts waits as it always did; one that only needs its ref qualified waits the pin bound, so a quick pin tells its warning with the claim's own result.
-			if (adopts) await bounded(step); else await bounded(step.catch(debug), LIMITS.pinWaitMs);
+			// A claim that adopts waits as it always did; the ones that only need their ref qualified are waited for together, once, after the loop.
+			if (adopts) await bounded(step); else pendingPins.push(step.catch(debug));
 		}
+		// One wait for every pin of the result, within what the host has left: a quick pin tells its claim's warning with the claim's own result.
+		if (pendingPins.length) await bounded(Promise.all(pendingPins), Math.min(LIMITS.pinWaitMs, event.waitMs ?? Infinity));
 	}
 
 	// The end of a lead's turn: reloads the plan and runs the settlement pass, waiting up to `LIMITS.turnSettleMs` while exited
