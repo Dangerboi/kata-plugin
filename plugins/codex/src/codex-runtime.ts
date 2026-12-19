@@ -23,6 +23,8 @@ export type CodexState = FileState & {
   // The plugin started `KATA_REF`'s attention (recorded before the start, which may write and still time out): the lead's SessionEnd ends it, whatever a later SessionStart decided.
   // The ref the plugin started attention on, so the end names the same one whatever the end's bind has restored by then.
   attended?: string;
+  // The last `turn_id` of each subagent's SubagentStart and SubagentStop the hook took, so a replay of the same turn changes nothing; a new turn of the same agent is a new run.
+  turns?: Record<string, { start?: string; stop?: string }>;
 };
 
 export type CodexEvent = Record<string, any> & { session_id?: string; cwd?: string; hook_event_name?: string; tool_name?: string; tool_input?: any; tool_response?: any };

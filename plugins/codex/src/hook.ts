@@ -35,6 +35,7 @@ const STATUS_COMMAND = `sh ${quote(path.join(path.resolve(import.meta.dir, "..")
 const rootId = String(event.session_id || "unknown");
 const asObject = (value: unknown): Record<string, any> => value && typeof value === "object" ? value as Record<string, any> : {};
 const agentId = typeof event.agent_id === "string" && event.agent_id ? event.agent_id : undefined;
+const turnId = typeof event.turn_id === "string" && event.turn_id ? event.turn_id : undefined;
 
 const specific = (hookEventName: string, fields: Record<string, unknown> = {}) => ({ hookSpecificOutput: { hookEventName, ...fields } });
 // The one output this hook prints, written at its end so the lead's warnings can join it.
@@ -190,13 +191,15 @@ async function run() {
   if (name === "SubagentStart") {
     if (!agentId) return;
     const agentPath = (await rolloutMeta(event.transcript_path))?.path;
-    await withCore(event, async (core, ctx, _state, _save, root) => {
+    await withCore(event, async (core, ctx, state, _save, root) => {
+      // The same turn again is a replay of a start the hook took.
+      if (turnId && state.turns?.[agentId]?.start === turnId) return;
       const text = agentPath ? root.delegates.spawnText(agentPath) : undefined;
       if (agentPath) root.delegates.release(agentPath);
-      if (!root.delegates.agent(agentId)) {
-        // The spawn's reservation ended with the process that made it: the start decides from the call's text.
-        await root.delegates.start({ id: agentId, sessionId: agentId, leadSessionId: rootId, text: text ?? "", itemPhase: SPAWN_PHASE, untracked: text === undefined });
-      }
+      // A start of an id the core knows goes on with its record: a final one that can resume (a report was posted, an issue assigned) wakes and posts its next report, one that cannot starts over,
+      // and one still running takes its exit back. A new id decides from the spawn's reservation, which ended with the process that made it: the call's text.
+      await root.delegates.start({ id: agentId, sessionId: agentId, leadSessionId: rootId, text: text ?? "", itemPhase: SPAWN_PHASE, untracked: text === undefined });
+      if (turnId) ((state.turns ??= {})[agentId] ??= {}).start = turnId;
       // A subagent's thread starts here: it holds nothing yet.
       const prompt = await promptContext(core, ctx, root.session.ledger);
       prompt.mark();
@@ -208,9 +211,12 @@ async function run() {
   // Codex reports no outcome, so a stop is an ended run.
   if (name === "SubagentStop") {
     if (!agentId) return;
-    await withCore(event, async (_core, _ctx, _state, _save, root) => {
+    await withCore(event, async (_core, _ctx, state, _save, root) => {
+      if (turnId && state.turns?.[agentId]?.stop === turnId) return;
       const report = String(event.last_assistant_message || "").trim();
       await root.delegates.exit(agentId, { outcome: "ended", report });
+      // Marked once the exit is in, so a hook cut off before it leaves the same turn's retry live.
+      if (turnId) ((state.turns ??= {})[agentId] ??= {}).stop = turnId;
     });
     return;
   }

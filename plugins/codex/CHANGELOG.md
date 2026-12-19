@@ -51,6 +51,8 @@
   - The rollout's first line must name the child, this session and a path of exactly `/root/<task_name>`. The item comes from the spawn's reservation when one survives, else from the `task_name`.
   - A child that cannot be proved this way runs untracked, its report goes on the plan parent, and the lead is told in its next hook's system message.
 - A `SubagentStop` that cannot get the lock keeps its report in a file beside the session's state; the next hook of the session that gets the lock posts it and removes the file.
+- A subagent that starts again under the same agent id after it ended (a follow-up turn) now has its new report posted: a finished child with an issue or a plan-parent comment to resume runs again under its teammate and parent, and one with nothing to resume starts over, where its start was skipped and the second report lost. Thanks to @salmonumbrella ([#456](https://github.com/Dangerboi/kata-plugin/issues/456)).
+  - The last turn of each agent's start and stop is saved, so a start or stop that Codex delivers again for the same turn changes nothing.
 
 #### Repository content
 

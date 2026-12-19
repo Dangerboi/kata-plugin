@@ -274,9 +274,9 @@ esac
     writeFileSync(transcript, `${rolloutLine(agentPath, { id: agentId, parent })}\n`);
     return transcript;
   };
-  const start = (agentId: string, agentPath?: string) => {
+  const start = (agentId: string, agentPath?: string, turn?: string) => {
     const transcript = agentPath ? rollout(agentId, agentPath) : path.join(root, `rollout-${agentId}.jsonl`);
-    return run(E.subStart({ transcript_path: transcript, agent_id: agentId, agent_type: "default" }));
+    return run(E.subStart({ transcript_path: transcript, agent_id: agentId, agent_type: "default", ...turn ? { turn_id: turn } : {} }));
   };
   const stateFile = path.join(root, "session", `${session}.json`);
   const state = () => JSON.parse(readFileSync(stateFile, "utf8"));
@@ -1029,7 +1029,7 @@ test("Codex's subagent holds its assignment from SubagentStart and hears it agai
     expect(contextOf(f.start("child-a", "/root/demo_ab12").stdout)).toContain("demo#ab12");
     expect(f.run(E.prompt({ agent_id: "child-a", prompt: "Go on" })).stdout).toBe("");
     expect(f.run(E.prompt({ agent_id: "child-a", prompt: "Go on" })).stdout).toBe("");
-    expect(contextOf(f.run(E.subStart({ agent_id: "child-a", transcript_path: path.join(f.root, "rollout-child-a.jsonl") })).stdout)).toContain("demo#ab12");
+    expect(contextOf(f.run(E.subStart({ agent_id: "child-a", turn_id: "turn-restarted", transcript_path: path.join(f.root, "rollout-child-a.jsonl") })).stdout)).toContain("demo#ab12");
   } finally { f.close(); }
 });
 
@@ -1622,6 +1622,55 @@ test.concurrent("a SubagentStop that cannot get the lock keeps its report, and t
     expect(record(f, "child-a")).toMatchObject({ state: "settled", exited: "ended", report: "Counted 3 files." });
     expect(f.state().delegates).toHaveLength(1);
   } finally { kata.releaseCalls(); f.close(); }
+});
+
+// Each turn of a subagent has a turn_id of its own; its start and its stop carry the same one.
+const stopOf = (agentId: string, turn: string, report: string) => E.subStop({ agent_id: agentId, turn_id: turn, last_assistant_message: report });
+// How many comments the fake Kata was asked to post with `text` in their body (a body runs over several lines of its log).
+const commentsWith = (f: ReturnType<typeof planFixture>, text: string) => f.log().join("\n").split(/^comment /m).filter(call => call.includes(text));
+
+test("a second turn of an untracked child that started again posts its second report, once, and a replay of either turn changes nothing", { timeout: 60000 }, () => {
+  const f = planFixture("resumed-report-lead");
+  try {
+    f.env.KATA_CODEX_DELEGATES = "off";
+    f.spawn("call-a", "other_ab12");
+    f.start("child-a", "/root/other_ab12", "turn-1");
+    f.run(stopOf("child-a", "turn-1", "first turn report"));
+    f.run(E.prompt({ prompt: "Continue" }));
+    expect(commentsWith(f, "first turn report")).toHaveLength(1);
+    const first = f.state().delegates.find((r: any) => r.id === "child-a");
+    // The same turn's start again resumes nothing.
+    f.start("child-a", "/root/other_ab12", "turn-1");
+    expect(f.state().delegates.find((r: any) => r.id === "child-a").followUp).toBeUndefined();
+    // A new turn resumes the record under the same teammate and parent.
+    f.start("child-a", "/root/other_ab12", "turn-2");
+    expect(f.state().delegates.find((r: any) => r.id === "child-a")).toMatchObject({ followUp: true, teammate: first.teammate, reportedOn: first.reportedOn });
+    f.run(stopOf("child-a", "turn-2", "second turn report"));
+    f.run(E.prompt({ prompt: "Continue" }));
+    expect(commentsWith(f, "first turn report")).toHaveLength(1);
+    expect(commentsWith(f, "second turn report")).toHaveLength(1);
+    // A stop of the same turn that Codex delivers again posts nothing.
+    f.run(stopOf("child-a", "turn-2", "second turn report"));
+    f.run(E.prompt({ prompt: "Continue" }));
+    expect(commentsWith(f, "second turn report")).toHaveLength(1);
+  } finally { f.close(); }
+});
+
+test("a child that ended with nothing to resume starts over when it starts again, and its next report is posted", { timeout: 60000 }, () => {
+  const f = planFixture("restarted-lead");
+  try {
+    f.env.KATA_CODEX_DELEGATES = "off";
+    f.spawn("call-a", "other_ab12");
+    f.start("child-a", "/root/other_ab12", "turn-1");
+    // No report: the record ends with no issue and no parent comment to resume.
+    f.run(stopOf("child-a", "turn-1", ""));
+    f.run(E.prompt({ prompt: "Continue" }));
+    expect(f.state().delegates.find((r: any) => r.id === "child-a")).toMatchObject({ state: "recorded" });
+    f.start("child-a", undefined, "turn-2");
+    f.run(stopOf("child-a", "turn-2", "late report"));
+    f.run(E.prompt({ prompt: "Continue" }));
+    expect(commentsWith(f, "late report")).toHaveLength(1);
+  } finally { f.close(); }
 });
 
 test("a spawn made just before a Stop still binds its child, and one made long before does not", { timeout: 30000 }, () => {
