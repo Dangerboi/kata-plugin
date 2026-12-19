@@ -2,7 +2,7 @@
 // A host's own todo list (omp's, Codex's, Antigravity's, Hermes's) against the Kata plan: the pure diffs, and the engine's half that mirrors the list into Kata and refuses what Kata's rules forbid (`listRefusal`).
 import { createAppliedLists, listDigest } from "./applied-lists";
 import type { ClaimNote, Memory, SessionState } from "./engine-state";
-import { ClosePending } from "./engine-state";
+import { ClosePending, toldKey } from "./engine-state";
 import { sessionIdOf, type HostContext } from "./host-types";
 import { OwnershipRefused, type IssueGuard } from "./issue-guard";
 import { itemKey, needsParent, TICKET, type PlanOps } from "./plan-ops";
@@ -512,15 +512,17 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		if ((state.plan.parent || state.plan.tasks.length) && !state.plan.local) for (const [key, note] of memory().claimNotes) {
 			// A bare claim the queue has not yet qualified stays until it has: its told mark is keyed by the qualified ref.
 			if (note.qualifying) continue;
-			memory().claimNotes.delete(key);
+			const why = claimWhy(note);
+			// A lookup that met an outage is retried at the next plan write or spawn: its note stays, and what comes of the retry is told in its turn.
+			if (why !== "outage") memory().claimNotes.delete(key);
 			if (note.failed) continue;
 			// An item this call's list names is the claim worked as an item: nothing to advise, even before the mirror has appended it.
 			const listed = nativeItems(phases).some(item => { const ticket = itemTicket(item.content); return ticket !== undefined && hasRef(ticket.ref, note.ref); });
-			if (namesPlanParent(state.plan.parent, state.aliases, note.ref) || inPlan(note.ref) || listed || memory().toldClaims.has(note.ref)) continue;
-			memory().toldClaims.add(note.ref);
+			if (namesPlanParent(state.plan.parent, state.aliases, note.ref) || inPlan(note.ref) || listed || memory().toldClaims.has(toldKey(note.ref, why))) continue;
+			memory().toldClaims.add(toldKey(note.ref, why));
 			// A bare id names a ticket only with the project of the folder it ran in: the plan's, when that folder is the plan's.
 			const itemRef = QUALIFIED_REF_ONLY.test(note.ref) ? note.ref : note.workspace && note.workspace === state.plan.workspace && state.plan.parent ? qualify(note.ref, projectOf(state.plan.parent)) : undefined;
-			notices.push({ kind: "claim", ref: itemRef ?? note.ref, itemRef, parent: state.plan.parent, why: claimWhy(note), reason: note.reason });
+			notices.push({ kind: "claim", ref: itemRef ?? note.ref, itemRef, parent: state.plan.parent, why, reason: note.reason });
 		}
 		for (const d of dropped) {
 			if (notices.some(n => "ref" in n && n.ref === d.ref)) continue;

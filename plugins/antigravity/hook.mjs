@@ -7770,7 +7770,7 @@ function createPlanOps(d) {
         return state.plan.parent;
       }
     }
-    if (request.claimed && await d.adoptClaimed(job, ctx))
+    if ((request.claimed || givenBody(request.body) === undefined) && await d.adoptClaimed(job, ctx, request.claimed ? undefined : "outage"))
       return state.plan.parent;
     return newAutomaticParent(job, ctx, request);
   }
@@ -8431,18 +8431,20 @@ function createNativeMirror(e) {
       for (const [key, note] of memory().claimNotes) {
         if (note.qualifying)
           continue;
-        memory().claimNotes.delete(key);
+        const why = claimWhy(note);
+        if (why !== "outage")
+          memory().claimNotes.delete(key);
         if (note.failed)
           continue;
         const listed = nativeItems(phases).some((item) => {
           const ticket = itemTicket(item.content);
           return ticket !== undefined && hasRef(ticket.ref, note.ref);
         });
-        if (namesPlanParent(state.plan.parent, state.aliases, note.ref) || inPlan(note.ref) || listed || memory().toldClaims.has(note.ref))
+        if (namesPlanParent(state.plan.parent, state.aliases, note.ref) || inPlan(note.ref) || listed || memory().toldClaims.has(toldKey(note.ref, why)))
           continue;
-        memory().toldClaims.add(note.ref);
+        memory().toldClaims.add(toldKey(note.ref, why));
         const itemRef = QUALIFIED_REF_ONLY.test(note.ref) ? note.ref : note.workspace && note.workspace === state.plan.workspace && state.plan.parent ? qualify(note.ref, projectOf(state.plan.parent)) : undefined;
-        notices.push({ kind: "claim", ref: itemRef ?? note.ref, itemRef, parent: state.plan.parent, why: claimWhy(note), reason: note.reason });
+        notices.push({ kind: "claim", ref: itemRef ?? note.ref, itemRef, parent: state.plan.parent, why, reason: note.reason });
       }
     for (const d of dropped) {
       if (notices.some((n) => ("ref" in n) && n.ref === d.ref))
@@ -9032,6 +9034,7 @@ class ConfirmationRequired extends KataError {
 
 class ChildrenHeld extends ClosePending {
 }
+var toldKey = (ref, why) => `${why}\x00${ref}`;
 
 // core/parked-prs.ts
 async function prState(deps, url, cwd, timeout) {
@@ -10149,6 +10152,7 @@ function buildCore(host, given, newSession, signals, ledger, leadCore) {
   const debug = debugTo(options.debugFile, platform.appendFile);
   const logFailure = (prefix) => (error) => debug(`${prefix}: ${messageOf(error)}`);
   const bounded = (promise, ms = LIMITS.boundMs) => waitAtMost(promise, ms, debug, platform);
+  const untilDeadline = (cap, deadline) => deadline === undefined ? cap : Math.min(cap, Math.max(0, deadline - now()));
   const saveParent = (entry) => host.appendEntry(parentEntry(namespace), entry);
   const SNAPSHOT_ENTRY = snapshotEntry(namespace);
   const keys = sessionParentKeys(namespace);
@@ -11942,11 +11946,11 @@ ${task.content}` : task.ref || task.content;
     if (!landed)
       throw new Error(lineNotKeptLine(delegate.name, where.parent));
   }
-  async function adoptClaimed(job, ctx) {
+  async function adoptClaimed(job, ctx, only) {
     if (configuredRef() || hasPlanned() || state.plan.local)
       return false;
     for (const note of [...mem.claimNotes.values()].reverse()) {
-      if (!note.workspace || note.outcome)
+      if (!note.workspace || note.outcome || only && !(note.outage && note.proven))
         continue;
       try {
         await owned(job, note.ref, note.workspace);
@@ -12721,6 +12725,7 @@ ${planText}` : planText;
     const calls = [...invocation ? shell.call(invocation.command, invocation.cwd).calls : [], ...mcpCalls(ctx, event).map(({ call }) => call)];
     const claimed = calls.flatMap((call) => call.kind === "claim" && call.target && !call.as ? [{ call, ref: qualify(call.target, call.project), folder: callFolder(call) }] : []);
     const pendingPins = [];
+    const within = (cap) => untilDeadline(cap, event.deadline);
     for (const found of calls) {
       if (found.kind === "close" && found.closes && found.proven && !found.as) {
         const workspace = callFolder(found), ref = qualify(found.closes, found.project);
@@ -12740,7 +12745,7 @@ ${planText}` : planText;
               labelLead(resolved, ctx);
             memory.ticketClosed.set(qualified, closed.status !== "open");
             await tidy(job, qualified, workspace, closed);
-          }).catch(debug));
+          }).catch(debug), within(LIMITS.boundMs));
         }
         continue;
       }
@@ -12848,12 +12853,12 @@ ${planText}` : planText;
           await recoverClaim(job, state.plan.parent, state.plan.workspace, await owned(job, state.plan.parent, state.plan.workspace));
       });
       if (adopts)
-        await bounded(step);
+        await bounded(step, within(LIMITS.boundMs));
       else
         pendingPins.push(step.catch(debug));
     }
     if (pendingPins.length)
-      await bounded(Promise.all(pendingPins), Math.min(LIMITS.pinWaitMs, event.waitMs ?? Infinity));
+      await bounded(Promise.all(pendingPins), within(LIMITS.pinWaitMs));
   }
   async function settleTurn(ctx, signal) {
     if (!main(ctx))
@@ -13296,25 +13301,25 @@ ${planText}` : planText;
           return;
         for (const note of mem.claimNotes.values()) {
           const why = claimWhy(note);
-          if (note.failed || note.qualifying || why === "fixed" || why === "kept" || why === "pending" || mem.toldClaims.has(note.ref) || namesPlanParent(state.plan.parent, state.aliases, note.ref) || inPlan(note.ref))
+          if (note.failed || note.qualifying || why === "fixed" || why === "kept" || why === "pending" || mem.toldClaims.has(toldKey(note.ref, why)) || namesPlanParent(state.plan.parent, state.aliases, note.ref) || inPlan(note.ref))
             continue;
           const line = unboundClaimLine({ kind: "claim", ref: note.ref, parent: state.plan.parent, why, reason: note.reason }, wording);
           if (!line)
             return;
-          mem.toldClaims.add(note.ref);
+          mem.toldClaims.add(toldKey(note.ref, why));
           note.told = true;
           return line;
         }
         return;
       },
-      async keptClaim(ctx) {
+      async keptClaim(ctx, deadline) {
         if (!main(ctx) || sessionIdOf(ctx) !== currentId || state.plan.local || !state.plan.parent)
           return;
         const session = currentId;
         if ([...mem.claimNotes.values()].some((n) => n.qualifying))
           await bounded(serial(async () => {
             return;
-          }), LIMITS.pinWaitMs).catch(debug);
+          }), untilDeadline(LIMITS.pinWaitMs, deadline)).catch(debug);
         if (currentId !== session || !state.plan.parent)
           return;
         const parent = state.plan.parent;
@@ -13322,9 +13327,9 @@ ${planText}` : planText;
           const why = claimWhy(note);
           if (note.failed || note.qualifying || !note.proven || note.outcome === "refused" || why !== "kept" && why !== "fixed" || namesPlanParent(parent, state.aliases, note.ref) || inPlan(note.ref))
             continue;
-          if (SHORT_ID_ONLY.test(note.ref) || mem.toldClaims.has(note.ref) || !mem.lead.once(`kept-claim:${note.ref}`))
+          if (SHORT_ID_ONLY.test(note.ref) || mem.toldClaims.has(toldKey(note.ref, why)) || !mem.lead.once(`kept-claim:${note.ref}`))
             continue;
-          mem.toldClaims.add(note.ref);
+          mem.toldClaims.add(toldKey(note.ref, why));
           note.told = true;
           persist(NO_JOB);
           return why === "fixed" ? fixedClaimLine(note.ref, parent, wording) : keptClaimLine(note.ref, parent, wording);

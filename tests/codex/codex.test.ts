@@ -1311,6 +1311,27 @@ test.concurrent("a result with three piped bare claims on a slow Kata waits once
   } finally { kata.reset(); f.close(); }
 });
 
+test.concurrent("a seeded lead's bare claim on a stuck Kata answers before the hook's deadline: the result wait, the idle wait and the kept claim's pin wait share it", { timeout: 60000 }, async () => {
+  const f = planFixture("pin-kept-lead", true), kata = stuckKata(f);
+  try {
+    const result = await startHook(bounded({ ...f.env, KATA_CODEX_EXECUTABLE: kata.path }), { ...E.bashPost({ tool_use_id: "pin-kept", tool_input: { command: "kata claim par9" }, tool_response: "OK claim par9\n" }), session_id: "pin-kept-lead", cwd: f.root }).done;
+    expect(result.status).toBe(0);
+    expect(result.stderr).not.toContain(OUT_OF_TIME);
+    expect(existsSync(sessionLock(f, "pin-kept-lead"))).toBe(false);
+  } finally { kata.releaseCalls(); f.close(); }
+});
+
+test.concurrent("a result with an adopting claim and a bare claim on a stuck Kata answers before the hook's deadline", { timeout: 60000 }, async () => {
+  const f = planFixture("adopt-pin-lead", true), kata = stuckKata(f);
+  try {
+    const command = "kata claim demo#par9; kata claim par8 | tail -1";
+    const result = await startHook(bounded({ ...f.env, KATA_CODEX_EXECUTABLE: kata.path }), { ...E.bashPost({ tool_use_id: "adopt-pin", tool_input: { command }, tool_response: "OK claim demo#par9\nOK claim par8\n" }), session_id: "adopt-pin-lead", cwd: f.root }).done;
+    expect(result.status).toBe(0);
+    expect(result.stderr).not.toContain(OUT_OF_TIME);
+    expect(existsSync(sessionLock(f, "adopt-pin-lead"))).toBe(false);
+  } finally { kata.releaseCalls(); f.close(); }
+});
+
 test.concurrent("a hook that runs out of time refuses a guarded tool it could not judge, and not one it does not guard", { timeout: 60000 }, async () => {
   const f = planFixture("late-lead"), kata = stuckKata(f);
   let holder: RunningHook | undefined;

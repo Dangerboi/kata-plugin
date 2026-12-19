@@ -133,7 +133,8 @@ export interface ToolsApi {
 	unboundClaim(ctx: HostContext): string | undefined;
 	// The one-time line for a proven claim of another issue than the plan parent, which the plan keeps because it has had items: names both, and says a fresh session that claims it first puts new items there.
 	// For a host whose hook process ends before the next todo result, so the line must come with the claim's own result. Undefined when none is owed; told once per claimed ref, across processes.
-	keptClaim(ctx: HostContext): Promise<string | undefined>;
+	// `deadline`: when the host must answer (epoch ms); the wait for a bare claim's pin ends by it.
+	keptClaim(ctx: HostContext, deadline?: number): Promise<string | undefined>;
 	// A tool is about to run: the text that refuses it for putting a Kata ref into the repository, or undefined. Not `todo.listRefusal`, which checks a change of the host's own list.
 	refGuard(ctx: HostContext, call: GuardCall, also?: MoreRefs): Promise<string | undefined>;
 	refs(ctx: HostContext): Known;

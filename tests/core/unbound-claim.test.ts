@@ -229,6 +229,37 @@ test("a proven bare claim whose pin fails on a Kata outage is told as a lookup t
   expect(told).not.toContain("`todo init`");
 });
 
+test("a plan write after a claim whose lookup met an outage adopts that claim, as the outage line promises, instead of making an automatic parent", async () => {
+  const a = lead(); await a.view();
+  const ref = await ticketRef("Outage then plan write");
+  await claim(ref);
+  fault.refuse = args => args[0] === "show" ? daemonUnavailable() : undefined;
+  await claimResult(a, `kata claim ${ref.split("#")[1]}`);
+  fault.refuse = undefined;
+  expect(a.core.tools.unboundClaim(a.ctx)).toContain("Kata could not be reached");
+  await a.core.todo.apply(a.ctx, "init", { items: ["First step"] });
+  expect(await sessionParents("omp", a.id, true)).toEqual([]);
+  expect(((await show(ref)).children ?? []).map((child: any) => child.title)).toEqual(["First step"]);
+});
+
+test("a refusal of the retry that follows an outage line is told too, once", async () => {
+  const a = lead(); await a.view();
+  const ref = await ticketRef("Outage then refusal");
+  await claim(ref);
+  fault.refuse = args => args[0] === "show" ? daemonUnavailable() : undefined;
+  await claimResult(a, `kata claim ${ref.split("#")[1]}`);
+  expect(a.core.tools.unboundClaim(a.ctx)).toContain("Kata could not be reached");
+  expect(a.core.tools.unboundClaim(a.ctx)).toBeUndefined();
+  let refused = false;
+  fault.refuse = (args) => { if (args[0] !== "show" || refused) return undefined; refused = true; return { code: 5, stdout: "", stderr: "error: issue is claimed by another session" }; };
+  await a.scout("after-outage-scout", "Nothing.");
+  fault.refuse = undefined;
+  const told = a.core.tools.unboundClaim(a.ctx)!;
+  expect(told).toContain(ref.split("#")[1]);
+  expect(told).toContain("could not adopt");
+  expect(a.core.tools.unboundClaim(a.ctx)).toBeUndefined();
+});
+
 test("bare claims of one short id from two folders keep two notes: the one that pins elsewhere does not replace the other", async () => {
   const a = lead(); await a.view();
   const ref = await ticketRef("Twin folders");

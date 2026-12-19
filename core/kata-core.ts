@@ -14,7 +14,7 @@ import { createKata, isHubOutage, isKataCode, isUnusable, KataError, NO_JOB, out
 import { closeEnv, debugTo, messageOf, switchValue, waitAtMost, type CoreEnvName, type Exec, type OwnerGuard, type PathOps, type Platform, type Timers } from "./platform";
 import { executableSettingOf, HOST_FACTS, settingByName, varsOf, type HostFacts, type HostSettings, leadArchiveId } from "./settings";
 import { canonicalPath } from "./canonical-path";
-import { ChildrenHeld, ClosePending, ConfirmationRequired, newCall, newMemory, newShell, newState, type Asked, type Call, type ClaimNote, type Memory, type PendingKata } from "./engine-state";
+import { ChildrenHeld, ClosePending, ConfirmationRequired, toldKey, newCall, newMemory, newShell, newState, type Asked, type Call, type ClaimNote, type Memory, type PendingKata } from "./engine-state";
 import { createIssueGuard, OwnershipRefused } from "./issue-guard";
 import { sweepParked, type ParkedSweepDeps } from "./parked-prs";
 import { branchSnapshot, decodeSnapshot, onBranch, encodeFinished, encodeSnapshot, finishedEntry, finishedWritten, holdsWork, parentEntry, savedDelegates, savedParent, snapshotEntry, withLeftBehind, type LeftBehind, type ParentEntry, type Snapshot } from "./saved-state";
@@ -226,6 +226,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	const debug = debugTo(options.debugFile, platform.appendFile);
 	const logFailure = (prefix: string) => (error: unknown) => debug(`${prefix}: ${messageOf(error)}`);
 	const bounded = <T>(promise: Promise<T>, ms: number = LIMITS.boundMs) => waitAtMost(promise, ms, debug, platform);
+	// A wait's own bound, cut to what the host's deadline (epoch ms) leaves; a host with no deadline keeps the bound.
+	const untilDeadline = (cap: number, deadline?: number) => deadline === undefined ? cap : Math.min(cap, Math.max(0, deadline - now()));
 	const saveParent = (entry: ParentEntry) => host.appendEntry(parentEntry(namespace), entry);
 	const SNAPSHOT_ENTRY = snapshotEntry(namespace);
 	const keys = sessionParentKeys(namespace);
@@ -1666,10 +1668,11 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 
 	// A delegate is about to need a parent and the plan has none: an issue the lead's shell claimed (a command the plugin did not read as binding, or that
 	// failed after Kata applied it) becomes the parent when Kata shows it open and owned by this session's actor, as a proven claim would have. Newest claim first.
-	async function adoptClaimed(job: Job, ctx: HostContext): Promise<boolean> {
+	// `only: "outage"`: a plan write retries just the claims whose lookup met a Kata outage; the others wait for a spawn.
+	async function adoptClaimed(job: Job, ctx: HostContext, only?: "outage"): Promise<boolean> {
 		if (configuredRef() || hasPlanned() || state.plan.local) return false;
 		for (const note of [...mem.claimNotes.values()].reverse()) {
-			if (!note.workspace || note.outcome) continue;
+			if (!note.workspace || note.outcome || (only && !(note.outage && note.proven))) continue;
 			try {
 				await owned(job, note.ref, note.workspace);
 				await adoptParent(job, note.ref, ctx, note.workspace);
@@ -2386,6 +2389,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		const calls = [...invocation ? shell.call(invocation.command, invocation.cwd).calls : [], ...mcpCalls(ctx, event).map(({ call }) => call)];
 		const claimed = calls.flatMap(call => call.kind === "claim" && call.target && !call.as ? [{ call, ref: qualify(call.target, call.project), folder: callFolder(call) }] : []);
 		const pendingPins: Promise<unknown>[] = [];
+		// Each wait of this result ends by the host's deadline, whatever its own bound says.
+		const within = (cap: number) => untilDeadline(cap, event.deadline);
 		for (const found of calls) {
 			// A close the command's success proves: what the plugin wrote on that issue while it was open no longer holds.
 			if (found.kind === "close" && found.closes && found.proven && !found.as) {
@@ -2404,7 +2409,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 						if (!isPlanTask(resolved)) labelLead(resolved, ctx);
 						memory.ticketClosed.set(qualified, closed.status !== "open");
 						await tidy(job, qualified, workspace, closed);
-					}).catch(debug));
+					}).catch(debug), within(LIMITS.boundMs));
 				}
 				continue;
 			}
@@ -2490,10 +2495,10 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				if (claiming && !applied && state.plan.parent) await recoverClaim(job, state.plan.parent, state.plan.workspace, await owned(job, state.plan.parent, state.plan.workspace));
 			});
 			// A claim that adopts waits as it always did; the ones that only need their ref qualified are waited for together, once, after the loop.
-			if (adopts) await bounded(step); else pendingPins.push(step.catch(debug));
+			if (adopts) await bounded(step, within(LIMITS.boundMs)); else pendingPins.push(step.catch(debug));
 		}
 		// One wait for every pin of the result, within what the host has left: a quick pin tells its claim's warning with the claim's own result.
-		if (pendingPins.length) await bounded(Promise.all(pendingPins), Math.min(LIMITS.pinWaitMs, event.waitMs ?? Infinity));
+		if (pendingPins.length) await bounded(Promise.all(pendingPins), within(LIMITS.pinWaitMs));
 	}
 
 	// The end of a lead's turn: reloads the plan and runs the settlement pass, waiting up to `LIMITS.turnSettleMs` while exited
@@ -2813,28 +2818,28 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				if (!main(ctx) || sid(ctx) !== currentId || state.plan.local) return undefined;
 				for (const note of mem.claimNotes.values()) {
 					const why = claimWhy(note);
-					if (note.failed || note.qualifying || why === "fixed" || why === "kept" || why === "pending" || mem.toldClaims.has(note.ref) || namesPlanParent(state.plan.parent, state.aliases, note.ref) || inPlan(note.ref)) continue;
+					if (note.failed || note.qualifying || why === "fixed" || why === "kept" || why === "pending" || mem.toldClaims.has(toldKey(note.ref, why)) || namesPlanParent(state.plan.parent, state.aliases, note.ref) || inPlan(note.ref)) continue;
 					const line = unboundClaimLine({ kind: "claim", ref: note.ref, parent: state.plan.parent, why, reason: note.reason }, wording);
 					if (!line) return undefined;
-					mem.toldClaims.add(note.ref);
+					mem.toldClaims.add(toldKey(note.ref, why));
 					note.told = true;
 					return line;
 				}
 				return undefined;
 			},
-			async keptClaim(ctx) {
+			async keptClaim(ctx, deadline) {
 				if (!main(ctx) || sid(ctx) !== currentId || state.plan.local || !state.plan.parent) return undefined;
 				const session = currentId;
 				// A bare id is qualified by the pin queued behind the claim: the told mark is keyed by the qualified ref, so another project's same short id is its own claim.
-				if ([...mem.claimNotes.values()].some(n => n.qualifying)) await bounded(serial(async () => undefined), LIMITS.pinWaitMs).catch(debug);
+				if ([...mem.claimNotes.values()].some(n => n.qualifying)) await bounded(serial(async () => undefined), untilDeadline(LIMITS.pinWaitMs, deadline)).catch(debug);
 				if (currentId !== session || !state.plan.parent) return undefined;
 				const parent = state.plan.parent;
 				for (const note of mem.claimNotes.values()) {
 					const why = claimWhy(note);
 					if (note.failed || note.qualifying || !note.proven || note.outcome === "refused" || (why !== "kept" && why !== "fixed") || namesPlanParent(parent, state.aliases, note.ref) || inPlan(note.ref)) continue;
 					// A ref the pin has not qualified in time is left untold: a bare key saved now would let the qualified claim be told again in a later process.
-					if (SHORT_ID_ONLY.test(note.ref) || mem.toldClaims.has(note.ref) || !mem.lead.once(`kept-claim:${note.ref}`)) continue;
-					mem.toldClaims.add(note.ref);
+					if (SHORT_ID_ONLY.test(note.ref) || mem.toldClaims.has(toldKey(note.ref, why)) || !mem.lead.once(`kept-claim:${note.ref}`)) continue;
+					mem.toldClaims.add(toldKey(note.ref, why));
 					note.told = true;
 					// Saved here, not queued: this runs in the claim's own hook, which ends right after, and a later process must find the mark.
 					persist(NO_JOB);

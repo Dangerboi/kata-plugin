@@ -90,6 +90,7 @@ export type Memory = {
 	namedParentTold: boolean;
 	// Issues the lead's shell `kata claim` named that may not be the plan parent, until a todo result says so.
 	claimNotes: Map<string, ClaimNote>;
+	// Keyed by `toldKey`: a claim is told once per outcome, so a refusal that follows an outage line is told too.
 	toldClaims: Set<string>;
 	// The session has planned: its plan has held a task or ticket item (open, closed or since removed). Saved in the snapshot, so a resume or a fork keeps it.
 	planned: boolean;
@@ -151,3 +152,5 @@ export class ChildrenHeld extends ClosePending {}
 
 // What `kata list --limit 1`, the one question the engine asks to learn whether Kata answers and whether a folder has a project, came to.
 export type Asked = { kind: "ok" } | { kind: "unbound"; refusal: Record<string, unknown> } | { kind: "down"; error: unknown } | { kind: "other"; error: unknown };
+
+export const toldKey = (ref: string, why: string): string => `${why}\0${ref}`;

@@ -268,12 +268,14 @@ async function run() {
         : { content: response.content, structuredContent: response.structuredContent, isError: response.isError === true };
       // Any caller's result shows what its server answers with.
       root.mcp.learn(tool, source);
-      await core.tools.result(ctx, { mcp: tool, ...source, waitMs: hookLeft(name, 3_000) });
-      if (bindsOrCloses(event)) await core.tools.idle(hookLeft(name, 2_500));
+      // One deadline for the result's waits, the idle wait and the kept claim's pin wait: what the hook has left when it starts, short of what saving and ending need.
+      const deadline = Date.now() + hookLeft(name, 2_500);
+      await core.tools.result(ctx, { mcp: tool, ...source, deadline });
+      if (bindsOrCloses(event)) await core.tools.idle(Math.max(0, deadline - Date.now()));
       const inbox = await core.session.inboxDue(ctx, recipient);
       inbox.mark();
       // A claim the plan keeps its parent against is told with the claim's own result: Codex ends this process before the next plan write.
-      const kept = await core.tools.keptClaim(ctx);
+      const kept = await core.tools.keptClaim(ctx, deadline);
       context("PostToolUse", [inbox.text, kept].filter(Boolean).join("\n\n"));
     });
     return;
@@ -282,13 +284,15 @@ async function run() {
   if (name === "PostToolUse" && (tool === "Bash" || tool === "apply_patch")) {
     await withCore(event, async (core, ctx) => {
       // Codex reports a Bash result as its output text alone, with no exit code (exitCode: null).
-      await core.tools.result(ctx, { ...tool === "Bash" && typeof inputOf.command === "string" ? { shell: { command: inputOf.command } } : {}, content: event.tool_response, details: { exitCode: null }, waitMs: hookLeft(name, 3_000) });
+      // One deadline for the result's waits, the idle wait and the kept claim's pin wait: what the hook has left when it starts, short of what saving and ending need.
+      const deadline = Date.now() + hookLeft(name, 2_500);
+      await core.tools.result(ctx, { ...tool === "Bash" && typeof inputOf.command === "string" ? { shell: { command: inputOf.command } } : {}, content: event.tool_response, details: { exitCode: null }, deadline });
       // The core adopts a claim and tidies a close in the background; this process saves and ends, so it waits for that.
-      if (bindsOrCloses(event)) await core.tools.idle(hookLeft(name, 2_500));
+      if (bindsOrCloses(event)) await core.tools.idle(Math.max(0, deadline - Date.now()));
       const inbox = await core.session.inboxDue(ctx, recipient);
       inbox.mark();
       // A claim the plan keeps its parent against is told with the claim's own result: Codex ends this process before the next plan write.
-      const kept = await core.tools.keptClaim(ctx);
+      const kept = await core.tools.keptClaim(ctx, deadline);
       context("PostToolUse", [inbox.text, kept].filter(Boolean).join("\n\n"));
     });
     return;
