@@ -1010,7 +1010,7 @@ function claimLine(n) {
 function unboundClaimLine(n, wording) {
   if (!wording.bind)
     return;
-  const fix = n.why === "refused" ? "Bind it with `todo init` and `ref` only if it is yours" : n.why === "outage" ? `Once Kata answers, bind it with ${wording.bind(n.ref)} if new ${wording.advice.tasks} should go under it` : `Bind it with ${wording.bind(n.ref)}`;
+  const fix = n.why === "refused" ? "Bind it with `todo init` and `ref` only if it is yours" : n.why === "outage" ? `Once Kata answers, bind it with ${wording.bind(n.ref)} before the first plan write, if new ${wording.advice.tasks} should go under it` : `Bind it with ${wording.bind(n.ref)}`;
   return `Kata: ${n.ref} is not the plan parent${n.parent ? `, which stays ${n.parent}` : ""}: ${claimReason(n)}. ${fix}.`;
 }
 var keptClaimLine = (claimed, parent, w) => `Kata: claimed ${claimed}. This session still adds ${w.advice.tasks} under ${parent}. Start a fresh session and claim ${claimed} before the first ${w.tool} to put new ${w.advice.tasks} there.`;

@@ -263,7 +263,7 @@ export function unboundClaimLine(n: Extract<TodoNotice, { kind: "claim" }>, word
 	if (!wording.bind) return undefined;
 	// A claim Kata or the plugin refused is not retried bare: only a bind that names the issue could change that.
 	// An outage is not retried: the claim is not the plan parent, and binding it once Kata answers is the model's call.
-	const fix = n.why === "refused" ? "Bind it with `todo init` and `ref` only if it is yours" : n.why === "outage" ? `Once Kata answers, bind it with ${wording.bind(n.ref)} if new ${wording.advice.tasks} should go under it` : `Bind it with ${wording.bind(n.ref)}`;
+	const fix = n.why === "refused" ? "Bind it with `todo init` and `ref` only if it is yours" : n.why === "outage" ? `Once Kata answers, bind it with ${wording.bind(n.ref)} before the first plan write, if new ${wording.advice.tasks} should go under it` : `Bind it with ${wording.bind(n.ref)}`;
 	return `Kata: ${n.ref} is not the plan parent${n.parent ? `, which stays ${n.parent}` : ""}: ${claimReason(n)}. ${fix}.`;
 }
 
