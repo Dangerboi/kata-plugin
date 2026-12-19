@@ -53,13 +53,13 @@
 - A `SubagentStop` that cannot get the lock keeps its report in a file beside the session's state; the next hook of the session that gets the lock posts it and removes the file.
 - A subagent that starts again under the same agent id after it ended (a follow-up turn) now has its new report posted: a finished child with an issue or a plan-parent comment to resume runs again under its teammate and parent, and one with nothing to resume starts over, where its start was skipped and the second report lost. Thanks to @salmonumbrella ([#456](https://github.com/Dangerboi/kata-plugin/issues/456)).
   - The last turn of each agent's start and stop is saved, so a start or stop that Codex delivers again for the same turn changes nothing.
-
-#### Repository content
-
 - A subagent's finding, failure or untracked-run line, the line for a plan item its `Kata task:` line made, and the line for a ticket a subagent marked done and left open, that an accepted `update_plan` result took stay owed until the answer that carries them is set. A hook that ran out of time before then no longer marks them told, so the next prompt delivers them once. Thanks to @salmonumbrella ([#464](https://github.com/Dangerboi/kata-plugin/issues/464)).
-#### Repository content
-- A guarded tool (`Bash`, `apply_patch`, `update_plan`, a subagent's Kata MCP write) that a hook refuses because it could not finish now says why. A hook that waited out the session's lock says another Kata hook held that lock and for how many milliseconds; one that ran out of time or failed after getting the lock names the step it was in and how long it had run, so the two are told apart without a debug log. The answer never carries a command, path or error text; the error's own text stays on stderr. The lock wait is unchanged. Thanks to @salmonumbrella ([#452](https://github.com/Dangerboi/kata-plugin/issues/452)).
 - A subagent that ran no tool the host reports to the plugin, such as one that only read an image, no longer loses its answer: the first report of a subagent that was assigned an issue is posted on that issue once, before the issue is handed back as before. A subagent that returned nothing, or only the host's own wording for a stop, still leaves no comment. Thanks to @salmonumbrella ([#471](https://github.com/Dangerboi/kata-plugin/issues/471)).
+
+#### Repository content
+
+- A guarded tool (`Bash`, `apply_patch`, `update_plan`, a subagent's Kata MCP write) that a hook refuses because it could not finish now says why. A hook that waited out the session's lock says another Kata hook held that lock and for how many milliseconds; one that ran out of time or failed after getting the lock names the step it was in and how long it had run, so the two are told apart without a debug log. The answer never carries a command, path or error text; the error's own text stays on stderr. The lock wait is unchanged. Thanks to @salmonumbrella ([#452](https://github.com/Dangerboi/kata-plugin/issues/452)).
+
 
 #### Status
 
