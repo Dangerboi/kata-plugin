@@ -2,7 +2,7 @@
 type: Reference
 title: Closing rules for plan tasks and automatic parents
 description: The rules for closing work through the plugins, covering the message and typed evidence todo done requires, how tasks are held and taken over, and when an automatic parent closes.
-generated: { by: claude-code/claude-fable-5-2, at: "2026-12-04T07:40:38Z" }
+generated: { by: omp/gpt-6.3-astra, at: "2026-12-16T10:35:15Z" }
 ---
 
 # Closing rules

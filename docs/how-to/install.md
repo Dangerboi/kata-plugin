@@ -2,7 +2,7 @@
 type: Guide
 title: Install the Kata plugin for your host
 description: How to install the Kata plugin for oh-my-pi, pi, OpenCode, Claude Code, Codex, dsh, Antigravity and Hermes Agent, with the Kata and host versions each release was tested against.
-generated: { by: claude-code/claude-fable-5-2, at: "2026-12-04T07:40:38Z" }
+generated: { by: omp/gpt-6.3-astra, at: "2026-12-19T17:15:59Z" }
 ---
 
 # Install

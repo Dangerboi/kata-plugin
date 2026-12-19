@@ -2,7 +2,7 @@
 type: Explanation
 title: Why Kata, not the transcript, decides completion
 description: Why the plugins decide completion from Kata's current children and accepted close events rather than from the agent's transcript.
-generated: { by: claude-code/claude-fable-5-2, at: "2026-12-04T07:40:38Z" }
+generated: { by: human:Dangerboi, at: "2026-11-02T12:11:32Z" }
 ---
 
 # Kata is the judge

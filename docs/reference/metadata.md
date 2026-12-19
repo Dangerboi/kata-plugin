@@ -2,7 +2,7 @@
 type: Reference
 title: Kata metadata keys and labels the plugins write
 description: The Kata metadata keys and labels the plugins write to describe observed execution and plan state, and what each one means.
-generated: { by: claude-code/claude-fable-5-2, at: "2026-12-04T07:40:38Z" }
+generated: { by: omp/gpt-6.3-astra, at: "2026-12-14T23:33:45Z" }
 ---
 
 # Metadata and labels
