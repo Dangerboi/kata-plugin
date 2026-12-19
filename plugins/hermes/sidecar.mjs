@@ -6438,6 +6438,12 @@ ${newer}` : cut(r.held);
       }
       return;
     }
+    if (r.state === "untracked" && r.report && !r.reportedOn) {
+      r.held = [r.held, r.report].filter(Boolean).join(`
+
+`);
+      r.report = undefined;
+    }
     clearExit(r);
     save(job, r);
   }
@@ -6461,6 +6467,8 @@ ${newer}` : cut(r.held);
       r.citesHandle = true;
       save(job, r);
     }
+    if (undecided(r) && !r.text.trim() && event.text.trim())
+      r.text = event.text;
     if (undecided(r))
       await assign(job, r);
     else {
@@ -6620,6 +6628,7 @@ ${newer}` : cut(r.held);
     leadInbox: r.leadInbox,
     offersTodo: offers(r),
     ended: describe(r).ended,
+    resumable: FINAL.has(r.state) && resumable(r),
     isTeammate: !!r.isTeammate,
     left: describe(r).left
   });

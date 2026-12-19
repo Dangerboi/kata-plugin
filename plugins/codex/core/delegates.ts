@@ -369,6 +369,8 @@ export interface AgentView {
 	readonly leadInbox?: string;
 	readonly offersTodo: boolean;
 	readonly ended: boolean;
+	// It finished and has something in Kata to go on with: a later run of it resumes the record.
+	readonly resumable: boolean;
 	readonly isTeammate: boolean;
 	readonly left: readonly { ref: string; content: string }[];
 }
@@ -1352,6 +1354,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			}
 			return;
 		}
+		// An untracked run's report still waiting for the plan parent is the exit's own: it is kept with the record (`held`), so the run that starts now neither posts it early nor overwrites it.
+		if (r.state === "untracked" && r.report && !r.reportedOn) { r.held = [r.held, r.report].filter(Boolean).join("\n\n"); r.report = undefined; }
 		clearExit(r); save(job, r);
 	}
 
@@ -1372,6 +1376,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const told = leavesOpen(event) ? true : refusesOpen(event) ? undefined : r.leaveOpen;
 		if (told !== r.leaveOpen) { r.leaveOpen = told; save(job, r); }
 		if (!r.citesHandle && (namesHandle(event.text) || namesHandle(event.context))) { r.citesHandle = true; save(job, r); }
+		// A record restored from a saved state holds no prompt: a start that brings the spawn's text for a delegate still undecided gives it that text to be decided on.
+		if (undecided(r) && !r.text.trim() && event.text.trim()) r.text = event.text;
 		if (undecided(r)) await assign(job, r);
 		else { await writeArchive(job, r); labelSession(r); }
 	}
@@ -1489,7 +1495,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	const offers = (r: DelegateRecord | undefined) => !isUntracked(r) && !(r && env.workflow?.noTodo(r));
 	const viewOf = (r: DelegateRecord): AgentView => ({
 		id: r.id, name: nameOf(r), teammate: r.teammate, ref: refOf(r), binding: r.binding, dir: r.dir, leadInbox: r.leadInbox,
-		offersTodo: offers(r), ended: describe(r).ended, isTeammate: !!r.isTeammate, left: describe(r).left,
+		offersTodo: offers(r), ended: describe(r).ended, resumable: FINAL.has(r.state) && resumable(r), isTeammate: !!r.isTeammate, left: describe(r).left,
 	});
 	const startedOf = (r: DelegateRecord, text: string): Started => ({ type: "started", id: r.id, sessionId: r.sessionId, leadSessionId: r.leadSessionId, leadTeammate: r.leadTeammate, leadInbox: r.leadInbox, teammate: r.teammate, text,
 		name: r.name, parent: r.parent, workspace: r.workspace, parentLabel: r.parentLabel, refused: r.refused });

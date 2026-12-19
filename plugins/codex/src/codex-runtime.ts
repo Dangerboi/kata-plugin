@@ -25,6 +25,8 @@ export type CodexState = FileState & {
   attended?: string;
   // The last `turn_id` of each subagent's SubagentStart and SubagentStop the hook took, so a replay of the same turn changes nothing; a new turn of the same agent is a new run.
   turns?: Record<string, { start?: string; stop?: string }>;
+  // The spilled stops this session already took in (file names), kept until their files are gone: a hook cut off between the save and the file's removal must not post one twice.
+  spilled?: string[];
 };
 
 export type CodexEvent = Record<string, any> & { session_id?: string; cwd?: string; hook_event_name?: string; tool_name?: string; tool_input?: any; tool_response?: any };
@@ -32,8 +34,11 @@ export type CodexEvent = Record<string, any> & { session_id?: string; cwd?: stri
 // Codex's `task_name` takes lowercase letters, digits and underscores only, so the lead writes a plan item's ref
 // `<project>#<short_id>` as `<project>_<short_id>` with every other character as `_`. Its last segment, when it is a
 // Kata short id, is added as `#<short_id>` for shared matching after the hook verifies the complete encoded ref.
+const itemShaped = (taskName: string) => new RegExp(`_(${ID_CHAR}{4,26})$`).exec(taskName)?.[1];
+// Whether a task_name could name a plan item (it ends in a Kata short id), which is all a spawn can reserve when untracked spawns are off.
+export const mayNameItem = (taskName: string): boolean => !!itemShaped(taskName);
 export function codexSpawnText(taskName: string): string {
-  const id = new RegExp(`_(${ID_CHAR}{4,26})$`).exec(taskName)?.[1];
+  const id = itemShaped(taskName);
   return id ? `${taskName} #${id}` : taskName;
 }
 
@@ -47,7 +52,7 @@ const budgetCap = (): number => { const cap = Number(process.env.KATA_CODEX_HOOK
 const hookBudgetMs = (name: string) => Math.min(budgetCap(), name === "SessionEnd" ? LIMITS.fileHookCodexEndMs : LIMITS.fileHookCodexMs);
 export const elapsedMs = (): number => Math.round(Date.now() - STARTED);
 // The step the hook is in, named for the deny a guarded tool gets when the hook cannot finish: the answer names where it stopped, never what it was working on.
-export const progress: { stage: string } = { stage: "lock" };
+export const progress: { stage: string; lockFrom: number; reserved: boolean } = { stage: "lock", lockFrom: STARTED, reserved: false };
 export const inStage = (stage: string): void => { progress.stage = stage; };
 export const hookLeft = (name: string, reserve = 0): number => Math.max(0, STARTED + hookBudgetMs(name) - reserve - Date.now());
 // Aborts a little before the hook's budget ends, for the core's waits that take a signal.
@@ -103,30 +108,41 @@ export async function lastHook(root = dataRoot()): Promise<{ event: string; at: 
   } catch { return undefined; }
 }
 
-// A SubagentStop that could not get the lock writes its report here, lock-free, so the next hook of the session that holds the lock can post it: `<session>.missed/<agent>-<digest>.json`.
-// The same report twice is one file.
-export type MissedStop = { agent: string; rollout?: string; text: string };
+// A SubagentStop that could not get the lock writes its report here, lock-free, so a later hook of the session can post it: `<session>.missed/<agent>-<turn or digest>.json`.
+// Only a hook that guards nothing takes it in (see `takesSpill`). The same stop twice is one file.
+export type MissedStop = { agent: string; rollout?: string; turn?: string; text: string };
 const missedDir = (session: string) => path.join(sessionStore().dir, `${safeId(session)}.missed`);
 export async function spillStop(session: string, stop: MissedStop): Promise<void> {
-  const digest = createHash("sha1").update(stop.text).digest("hex").slice(0, 12);
-  await sessionStore().write(path.join(`${safeId(session)}.missed`, `${safeId(stop.agent)}-${digest}.json`), JSON.stringify(stop));
+  const key = stop.turn ? safeId(stop.turn) : createHash("sha1").update(stop.text).digest("hex").slice(0, 12);
+  await sessionStore().write(path.join(`${safeId(session)}.missed`, `${safeId(stop.agent)}-${key}.json`), JSON.stringify(stop));
 }
+// The spilled stops, oldest name first. Only finished `.json` files count: a `.tmp` is a write in progress.
 async function missedStops(session: string): Promise<{ stop: MissedStop; file: string }[]> {
   const dir = missedDir(session), out: { stop: MissedStop; file: string }[] = [];
-  for (const name of (await readdir(dir).catch(() => [] as string[])).sort()) {
+  for (const name of (await readdir(dir).catch(() => [] as string[])).filter(name => name.endsWith(".json")).sort()) {
     const file = path.join(dir, name);
     try {
       const stop = JSON.parse(await readFile(file, "utf8"));
-      if (typeof stop?.agent === "string" && stop.agent && typeof stop.text === "string") out.push({ stop: { agent: stop.agent, text: stop.text, ...typeof stop.rollout === "string" ? { rollout: stop.rollout } : {} }, file });
+      if (typeof stop?.agent === "string" && stop.agent && typeof stop.text === "string") out.push({ stop: { agent: stop.agent, text: stop.text, ...typeof stop.rollout === "string" ? { rollout: stop.rollout } : {}, ...typeof stop.turn === "string" && stop.turn ? { turn: stop.turn } : {} }, file });
       else await rm(file, { force: true });
     } catch { await rm(file, { force: true }).catch(() => undefined); }
   }
   return out;
 }
 
+// Whether this hook may take spilled stops in: one that guards nothing, so the other child's settlement never costs a guarded tool its answer. The lead's prompt, stop and session start, and a child's
+// start, stop or unguarded event; never a guarded tool's PreToolUse, a fast PostToolUse or SessionEnd.
+function takesSpill(name: string, tool: string, agent: string | undefined, fast: boolean): boolean {
+  if (fast || name === "SessionEnd") return false;
+  if (!agent) return ["UserPromptSubmit", "Stop", "SessionStart"].includes(name);
+  return !(name === "PreToolUse" && ((GUARDED_TOOLS as readonly string[]).includes(tool) || (MCP_WRITES as readonly string[]).includes(mcpVerb(tool) ?? "")));
+}
+
 // What the hook does for a child it holds no record of, because its SubagentStart never ran (the lock wait ran out): hook.ts sets it. `rollout` is the child's own rollout file.
 export type RecoverChild = (root: KataCore, lead: () => HostContext, agentId: string, rollout: string | undefined) => Promise<void>;
-export const recovery: { child?: RecoverChild } = {};
+// The text a child's spawn would have given it, from its rollout; undefined when the rollout does not prove the binding.
+export type RecoverText = (root: KataCore, lead: () => HostContext, agentId: string, rollout: string | undefined) => Promise<string | undefined>;
+export const recovery: { child?: RecoverChild; text?: RecoverText } = {};
 
 const fresh = (): CodexState => ({ entries: [], plans: [], delegates: [] });
 
@@ -135,6 +151,7 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
   const id = String(event.session_id || "unknown");
   const store = sessionStore();
   // Wait for the lock as long as the hook can spare: a fan-out of spawns queues behind one another, each holding it for a core call or two.
+  progress.lockFrom = Date.now();
   const lock: Lock = await store.acquire(id, hookLeft(name, name === "SessionEnd" ? 1_000 : 1_500));
   // From here the deadline timer can give the lock up, whatever the hook is stuck on.
   atDeadline.release = () => lock.abandon();
@@ -170,25 +187,50 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
     const fast = name === "PostToolUse" && (tool === "Bash" || tool === "apply_patch" || !!mcpVerb(tool)) && !bindsOrCloses(event);
     const persist = (entries?: SavedEntry[]) => lock.save(() => captured(entries));
     atDeadline.save = persist;
-    // A child's start is decided against the lead's plan, so its SubagentStart enters the lead's session first. So does the recovery of a child whose start was missed (a child event with no record), and the posting of stops that could not get the lock.
+    // A child's start is decided against the lead's plan, so its SubagentStart enters the lead's session first. So does the recovery of a child whose start was missed (a child event with no record, or one
+    // that starts a turn its record has not seen), and the posting of stops that could not get the lock.
     const leadCtx = () => file.contextOf({ cwd, id });
     const quiet = name === "SessionEnd";
-    const unknown = !!agent && name !== "SubagentStart" && !quiet && !root.delegates.agent(agent);
-    const spilled = fast || quiet ? [] : await missedStops(id);
-    if (agent && (name === "SubagentStart" || unknown || spilled.length)) await root.session.start(leadCtx(), { wait: LIMITS.fileStartWaitCodexMs }).catch(file.debug);
-    if (unknown) { inStage("bind"); await recovery.child?.(root, leadCtx, agent!, String(name === "SubagentStop" ? event.agent_transcript_path ?? "" : event.transcript_path ?? "") || undefined); }
+    const turn = typeof event.turn_id === "string" && event.turn_id ? event.turn_id : undefined;
+    const known = agent ? root.delegates.agent(agent) : undefined;
+    const unknown = !!agent && name !== "SubagentStart" && !quiet && !known;
+    const seen = agent ? state.turns?.[agent] : undefined;
+    // A finished child's next turn whose start was missed: its record is resumed before the event is handled, as its SubagentStart would. A replay of a stop already taken in is not a new turn.
+    const again = !!agent && !!known?.resumable && name !== "SubagentStart" && !quiet && !!turn && !!seen?.start && seen.start !== turn && !(name === "SubagentStop" && seen.stop === turn);
+    const taking = takesSpill(name, tool, agent, fast);
+    const spilled = taking ? await missedStops(id) : [];
+    // A name whose file is gone is forgotten; one whose file is still there was taken in by a hook that did not get to remove it, and is only removed.
+    if (taking && state.spilled) { state.spilled = state.spilled.filter(file => spilled.some(spill => path.basename(spill.file) === file)); if (!state.spilled.length) delete state.spilled; }
+    const pending = spilled.filter(({ stop, file }) => !state.spilled?.includes(path.basename(file)) && !(stop.turn && state.turns?.[stop.agent]?.stop === stop.turn));
+    inStage("session start");
+    if (agent && (name === "SubagentStart" || unknown || again || pending.length)) await root.session.start(leadCtx(), { wait: LIMITS.fileStartWaitCodexMs }).catch(file.debug);
+    const markStart = (who: string, at: string | undefined) => { if (at) ((state.turns ??= {})[who] ??= {}).start = at; };
+    const resume = (who: string) => root.delegates.start({ id: who, sessionId: who, leadSessionId: id, text: "", itemPhase: SPAWN_PHASE, untracked: false });
+    if (unknown) { inStage("bind"); await recovery.child?.(root, leadCtx, agent!, String(name === "SubagentStop" ? event.agent_transcript_path ?? "" : event.transcript_path ?? "") || undefined); markStart(agent!, turn); }
+    else if (again) { inStage("bind"); await resume(agent!); markStart(agent!, turn); }
+    else if (agent && name !== "SubagentStart" && !quiet && known && !known.binding && !known.ref && known.offersTodo && !known.ended) {
+      // A child whose start ran out of time before its item was decided: the text its spawn gave is read again from its rollout, and the item is decided now.
+      inStage("bind");
+      const text = await recovery.text?.(root, leadCtx, agent, String(name === "SubagentStop" ? event.agent_transcript_path ?? "" : event.transcript_path ?? "") || undefined);
+      if (text) await root.delegates.start({ id: agent, sessionId: agent, leadSessionId: id, text, itemPhase: SPAWN_PHASE, untracked: false });
+    }
     // The stop of an untracked child whose report needs the lead's plan parent records its exit first, as a stop that finds no parent does (the report waits), and then starts the lead's bind: the bind's drain posts the report once the plan is read. A bind that fails or runs out of the wait leaves the report waiting for the lead's next event.
     let bindsAfter = !!agent && name === "SubagentStop" && root.delegates.reportsOnParent(agent, String(event.last_assistant_message ?? ""));
     inStage("session start");
     await core.session.start(ctx, { wait: name === "SessionEnd" || fast ? 0 : LIMITS.fileStartWaitCodexMs }).catch(file.debug);
     inStage("inbox");
     if (!fast && name !== "SessionEnd") await root.session.inboxReady();
-    // The reports of stops that could not get the lock are posted now, and their files go once this hook has saved them.
+    // A child that ran a tool after a start that stopped at its deadline is assigned now, as the other hosts do at a child's next event.
+    if (agent && !quiet && name !== "SubagentStart" && name !== "SubagentStop" && root.delegates.agent(agent)) await root.delegates.retryAssignment(agent, { wake: false }).catch(file.debug);
+    // The reports of stops that could not get the lock are posted now. Each is marked taken in before its exit is applied and saved with it, and its file goes once this hook has saved.
     inStage("bind");
-    for (const { stop } of spilled) {
+    for (const { stop, file: spill } of pending) {
       if (!root.delegates.agent(stop.agent)) await recovery.child?.(root, leadCtx, stop.agent, stop.rollout);
+      else if (root.delegates.agent(stop.agent)?.resumable && stop.turn && state.turns?.[stop.agent]?.start && state.turns[stop.agent]!.start !== stop.turn) { await resume(stop.agent); markStart(stop.agent, stop.turn); }
+      (state.spilled ??= []).push(path.basename(spill));
       bindsAfter ||= root.delegates.reportsOnParent(stop.agent, stop.text);
       await root.delegates.exit(stop.agent, { outcome: "ended", report: stop.text });
+      if (stop.turn) ((state.turns ??= {})[stop.agent] ??= {}).stop = stop.turn;
     }
     inStage("hook");
     const result = await fn(core, ctx, state, persist, root);

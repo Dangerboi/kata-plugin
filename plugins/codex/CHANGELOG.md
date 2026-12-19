@@ -22,6 +22,7 @@
 #### Delegates
 
 - The lead is told to set `task_name` only when its spawn tool has one; otherwise it keeps the issue, still gets the delegate's answer, and the delegate's report is also posted on the plan parent. The README and the Codex reference explain both cases and the `multi_agent_v2` switch (`--enable multi_agent_v2`, or `[features] multi_agent_v2 = true`) that gives the spawn tool a `task_name`. Thanks to @salmonumbrella ([#472](https://github.com/Dangerboi/kata-plugin/issues/472)).
+- A lead's `collaborationspawn_agent` with a `task_name` is refused with `Kata could not reserve the item` and its reason (the session lock stayed held, or the hook ran out of time or failed) when the hook cannot reserve the item, so no child starts unreserved; the lead retries. A spawn whose input cannot be read is refused too, and with `KATA_CODEX_DELEGATES=off` a name that does not end in a Kata short id is never refused. Thanks to @salmonumbrella ([#470](https://github.com/Dangerboi/kata-plugin/issues/470)).
 
 #### Status
 
@@ -46,19 +47,20 @@
 
 #### Delegates
 
-- A lead's `collaborationspawn_agent` with a `task_name` is refused with `Kata could not reserve the item` and its reason (the session lock stayed held, or the hook ran out of time or failed) when the hook cannot reserve the item, so no child starts unreserved; the lead retries. Thanks to @salmonumbrella ([#470](https://github.com/Dangerboi/kata-plugin/issues/470)).
 - A child whose `SubagentStart` found the session lock held is bound at its next event, from its own rollout, instead of losing its assignment and report.
   - The rollout's first line must name the child, this session and a path of exactly `/root/<task_name>`. The item comes from the spawn's reservation when one survives, else from the `task_name`.
   - A child that cannot be proved this way runs untracked, its report goes on the plan parent, and the lead is told in its next hook's system message.
-- A `SubagentStop` that cannot get the lock keeps its report in a file beside the session's state; the next hook of the session that gets the lock posts it and removes the file.
+- A `SubagentStop` that cannot get the lock keeps its report (an empty one too, so its exit still lands) in a file beside the session's state, named from the agent and the stop's turn. Only a hook that guards nothing takes it in and removes the file: the lead's prompt, stop and session start, and a subagent's start, stop or unguarded event; never the `PreToolUse` of a guarded tool, a fast `PostToolUse` or session end. A hook cut off after saving does not post it twice.
+- A finished child whose next `SubagentStart` was missed is resumed at its next event, and a child whose start ran out of time before its item was decided is decided again from its rollout at its next event.
 - A subagent that starts again under the same agent id after it ended (a follow-up turn) now has its new report posted: a finished child with an issue or a plan-parent comment to resume runs again under its teammate and parent, and one with nothing to resume starts over, where its start was skipped and the second report lost. Thanks to @salmonumbrella ([#456](https://github.com/Dangerboi/kata-plugin/issues/456)).
   - The last turn of each agent's start and stop is saved, so a start or stop that Codex delivers again for the same turn changes nothing.
 - A subagent's finding, failure or untracked-run line, the line for a plan item its `Kata task:` line made, and the line for a ticket a subagent marked done and left open, that an accepted `update_plan` result took stay owed until the answer that carries them is set. A hook that ran out of time before then no longer marks them told, so the next prompt delivers them once. Thanks to @salmonumbrella ([#464](https://github.com/Dangerboi/kata-plugin/issues/464)).
 - A subagent that ran no tool the host reports to the plugin, such as one that only read an image, no longer loses its answer: the first report of a subagent that was assigned an issue is posted on that issue once, before the issue is handed back as before. A subagent that returned nothing,, only the host's own wording for a stop (its failure or interrupt text), or a delegate a restarted lead restored as aborted, still leaves no comment. Thanks to @salmonumbrella ([#471](https://github.com/Dangerboi/kata-plugin/issues/471)).
+- A delegate that runs again while its untracked report still waits for the plan parent keeps that report, which is posted with the new run's, instead of losing it.
 
 #### Repository content
 
-- A guarded tool (`Bash`, `apply_patch`, `update_plan`, a subagent's Kata MCP write) that a hook refuses because it could not finish now says why. A hook that waited out the session's lock says another Kata hook held that lock and for how many milliseconds; one that ran out of time or failed after getting the lock names the step it was in and how long it had run, so the two are told apart without a debug log. The answer never carries a command, path or error text; the error's own text stays on stderr. The lock wait is unchanged. Thanks to @salmonumbrella ([#452](https://github.com/Dangerboi/kata-plugin/issues/452)).
+- A guarded tool (`Bash`, `apply_patch`, `update_plan`, a subagent's Kata MCP write) that a hook refuses because it could not finish now says why. A hook that waited out the session's lock says another Kata hook held that lock and for how many milliseconds since the wait began; one that ran out of time or failed names the step it was in and how long it had run, so the two are told apart without a debug log. The answer never carries a command, path or error text; the error's own text stays on stderr. The lock wait is unchanged. Thanks to @salmonumbrella ([#452](https://github.com/Dangerboi/kata-plugin/issues/452)).
 
 
 #### Status

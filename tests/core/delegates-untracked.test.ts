@@ -606,3 +606,21 @@ test("a deferred left-ticket mark leaves a record whose ticket was replaced sinc
   inner(a).markLeadToldLeft("upsilon-scout", "demo#zz77", true, inner(a).leftTickets()[0].entry);
   expect(inner(a).leadToldLeft("upsilon-scout", "demo#zz77")).toBe(true);
 });
+
+test("an untracked delegate that starts again keeps the report still waiting for the plan parent, and both reports post once the parent exists", async () => {
+  const a = lead(); await a.view();
+  fault.failing = args => args[0] === "create";
+  await a.scout("chi-scout", "The first turn's finding.");
+  expect(savedDelegates(a.entries)).toMatchObject([{ id: "chi-scout", state: "untracked", exited: "completed", report: "The first turn's finding." }]);
+  // The same agent runs again before the first report found a parent.
+  await a.delegates.apply(a.started("chi-scout", ""));
+  await a.delegates.apply({ type: "reported", id: "chi-scout", text: "The second turn's finding." });
+  await a.delegates.apply({ type: "exited", id: "chi-scout", outcome: "completed" });
+  fault.failing = undefined;
+  const b = await resume(a);
+  await b.view();
+  const [parent] = await sessionParents("omp", a.id, true);
+  const posted = texts(await reportsOf(parent.qualified_id)).join("\n");
+  expect(posted).toContain("The first turn's finding.");
+  expect(posted).toContain("The second turn's finding.");
+});
