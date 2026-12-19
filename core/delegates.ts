@@ -1176,8 +1176,11 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const ref = refOf(r);
 		// The report of an earlier turn whose post failed (or that a later turn followed before it was posted) goes ahead of this exit's, whoever
 		// set the exit; the newer one is kept whole. Folded again after the issue is read: a turn can end while that read waits.
+		// A restored run that never ended (`lostExit`) posts no text of its own, but an earlier turn's held report is a complete answer: it is kept apart (`earlier`, and the run's own text as `own`) for the idle post below.
+		let earlier: string | undefined, own: string | undefined;
 		const foldHeld = () => {
 			if (!r.held) return;
+			if (r.lostExit) { if (earlier === undefined) own = r.report; earlier = [earlier, r.held].filter(Boolean).join("\n\n"); }
 			const newer = r.report ?? "", room = Math.max(0, REPORT_LIMIT - newer.length - 2 - CUT_NOTE.length);
 			r.report = newer ? `${r.held.length > room ? `${r.held.slice(0, room)}${CUT_NOTE}` : r.held}\n\n${newer}` : cut(r.held);
 			r.held = undefined;
@@ -1256,6 +1259,12 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			if (await env.workflow?.drop(job, r, ref, cwd, issue)) return settled();
 			// An answer is the only copy of its report, so it is posted before the rollback drops the claim: a follow-up's, and an assigned
 			// delegate's first one that a host's tool list never saw it work toward (an image read, say). The host's own wording of a stop is no answer, nor is the text of a delegate restored as aborted, which never ended.
+			if (earlier && r.lostExit && r.state === "assigned") {
+				r.report = earlier;
+				try { await postReport(job, r, ref, cwd, shown, exited); }
+				catch (error) { r.held = earlier; r.report = own; throw error; }
+				r.report = own;
+			}
 			if (r.followUp || (r.state === "assigned" && !!r.report?.trim() && !r.reportSynthetic && !r.lostExit)) await postReport(job, r, ref, cwd, shown, exited);
 			if (idle && r.restore && ours) await rollback(job, r, issue, r.restore);
 			return settled();

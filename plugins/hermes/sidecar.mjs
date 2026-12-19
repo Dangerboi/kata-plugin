@@ -6231,9 +6231,17 @@ ${r.report}`;
   async function settleOne(job, r) {
     await env.workflow?.replay(job, r);
     const ref = refOf(r);
+    let earlier, own;
     const foldHeld = () => {
       if (!r.held)
         return;
+      if (r.lostExit) {
+        if (earlier === undefined)
+          own = r.report;
+        earlier = [earlier, r.held].filter(Boolean).join(`
+
+`);
+      }
       const newer = r.report ?? "", room = Math.max(0, REPORT_LIMIT - newer.length - 2 - CUT_NOTE.length);
       r.report = newer ? `${r.held.length > room ? `${r.held.slice(0, room)}${CUT_NOTE}` : r.held}
 
@@ -6310,6 +6318,17 @@ ${newer}` : cut(r.held);
       const ours = r.state === "assigned" || issue.metadata?.[META.teammate] === r.teammate || holding(r, issue);
       if (await env.workflow?.drop(job, r, ref, cwd, issue))
         return settled();
+      if (earlier && r.lostExit && r.state === "assigned") {
+        r.report = earlier;
+        try {
+          await postReport(job, r, ref, cwd, shown, exited);
+        } catch (error) {
+          r.held = earlier;
+          r.report = own;
+          throw error;
+        }
+        r.report = own;
+      }
       if (r.followUp || r.state === "assigned" && !!r.report?.trim() && !r.reportSynthetic && !r.lostExit)
         await postReport(job, r, ref, cwd, shown, exited);
       if (idle && r.restore && ours)

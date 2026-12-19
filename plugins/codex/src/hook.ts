@@ -219,16 +219,8 @@ async function run() {
   // Codex reports no outcome, so a stop is an ended run.
   if (name === "SubagentStop") {
     if (!agentId) return;
-    await withCore(event, async (_core, _ctx, state, _save, root) => {
-      if (turnId && state.turns?.[agentId]?.stop === turnId) return;
-      const report = String(event.last_assistant_message || "").trim();
-      const began = state.turns?.[agentId]?.start;
-      if (turnId && began && began !== turnId && root.delegates.agent(agentId) && !root.delegates.agent(agentId)!.finished) {
-        // The stop of an earlier turn that lost the race for the lock to the next turn's start: its report is that run's, and the run that goes on is not ended by it.
-        root.delegates.holdReport(agentId, report);
-      } else await root.delegates.exit(agentId, { outcome: "ended", report });
-      // Marked once the report is in, so a hook cut off before it leaves the same turn's retry live.
-      if (turnId) ((state.turns ??= {})[agentId] ??= {}).stop = turnId;
+    await withCore(event, async (_core, _ctx, _state, _save, _root, stopped) => {
+      await stopped(agentId, turnId, String(event.last_assistant_message || "").trim(), typeof event.agent_transcript_path === "string" && event.agent_transcript_path ? event.agent_transcript_path : undefined);
     });
     return;
   }

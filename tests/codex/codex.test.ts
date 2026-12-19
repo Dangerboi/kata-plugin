@@ -1933,6 +1933,28 @@ test("a stop of turn 1 that reaches the hook after turn 2's start posts its repo
   } finally { f.close(); }
 });
 
+test("a spilled stop of turn 1 taken in after turn 2's start holds its report and leaves turn 2 to end by its own stop", { timeout: 60000 }, () => {
+  const f = planFixture("spill-race-lead");
+  try {
+    f.env.KATA_CODEX_DELEGATES = "off";
+    f.spawn("call-a", "other_ab12");
+    f.start("child-a", "/root/other_ab12", "turn-1");
+    f.start("child-a", "/root/other_ab12", "turn-2");
+    // Turn 1's stop found the lock held and was spilled; turn 2's start won the lock.
+    const dir = spillDir(f, "spill-race-lead");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, "child-a-turn-1.json"), JSON.stringify({ agent: "child-a", turn: "turn-1", text: "first turn report" }));
+    f.run(E.prompt({ prompt: "Continue" }));
+    expect(record(f, "child-a").exited).toBeUndefined();
+    f.run(stopOf("child-a", "turn-2", "second turn report"));
+    f.run(E.prompt({ prompt: "Continue" }));
+    f.run(E.prompt({ prompt: "Continue" }));
+    expect(commentsWith(f, "second turn report")).toHaveLength(1);
+    expect(commentsWith(f, "first turn report")).toHaveLength(1);
+    expect(readdirSync(dir)).toHaveLength(0);
+  } finally { f.close(); }
+});
+
 test.concurrent("a stop cut off at its deadline after it got the lock leaves its report for the next hook", { timeout: 90000 }, async () => {
   const f = planFixture("cut-stop-lead"), kata = stuckKata(f);
   try {

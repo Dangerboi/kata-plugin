@@ -6,7 +6,7 @@ import { delegateKeys, sessionParentKeys } from "../../core/model";
 const DELEGATE = delegateKeys("omp"), SESSION = sessionParentKeys("omp");
 
 // Delegate claims: expired and swept claims, unassigns by a person, owner changes during a rollback, and the lead's TTL.
-const { kata, show, sweptClaim, labels, fault, lead, LEAD, childRef, resume, withSnapshot } = delegatesFixture();
+const { kata, show, sweptClaim, labels, fault, lead, LEAD, childRef, resume, withSnapshot, reportsOf } = delegatesFixture();
 
 const DELEGATE_KEYS = [DELEGATE.subagent, SESSION.session, DELEGATE.status, DELEGATE.parentAgent];
 const expectNoDelegateKeys = (metadata: Record<string, unknown>) => { for (const key of DELEGATE_KEYS) expect(metadata[key]).toBeUndefined(); };
@@ -606,4 +606,15 @@ test("a delegate that ran no tool and returned no answer, or only the host's wor
     expect(view.comments ?? []).toHaveLength(0);
     expectNoDelegateKeys(view.issue.metadata);
   }
+});
+
+test("a held report of an earlier turn that stopped normally is posted when the run that follows it is restored as a never-ended abort", async () => {
+  const a = lead(); const parent = await a.plan(["Build the lambda widget", "Lead step"]);
+  const ref = await childRef(parent, "Build the lambda widget");
+  await a.delegates.apply(a.started("lambda", "Build the lambda widget"));
+  a.delegates.holdReport("lambda", "The earlier turn's complete answer.");
+  const b = await resume(a);
+  await b.view();
+  const posted = (await reportsOf(ref)).map(c => c.body).join("\n");
+  expect(posted).toContain("The earlier turn's complete answer.");
 });

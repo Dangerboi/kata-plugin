@@ -146,7 +146,12 @@ export const recovery: { child?: RecoverChild; text?: RecoverText } = {};
 
 const fresh = (): CodexState => ({ entries: [], plans: [], delegates: [] });
 
-export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: HostContext, state: CodexState, save: (entries?: SavedEntry[]) => Promise<void>, root: KataCore) => Promise<T>, before?: (state: CodexState, ledger: Ledger, root: KataCore) => void): Promise<T> {
+// The one place a child's stop is applied, for the stop's own hook and for a spilled one: `turn` is the stop's `turn_id`, `rollout` the child's own rollout.
+// A stop whose turn was taken in already changes nothing. One for a record that finished starts that record over as its next turn's start would (that start was missed); one for a run that is going on
+// under a different turn is the earlier turn's report, kept to be posted ahead of that run's own, and the run is not ended by it; any other ends the run.
+export type ApplyStop = (agent: string, turn: string | undefined, report: string, rollout: string | undefined) => Promise<void>;
+
+export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: HostContext, state: CodexState, save: (entries?: SavedEntry[]) => Promise<void>, root: KataCore, stopped: ApplyStop) => Promise<T>, before?: (state: CodexState, ledger: Ledger, root: KataCore) => void): Promise<T> {
   const name = String(event.hook_event_name || "");
   const id = String(event.session_id || "unknown");
   const store = sessionStore();
@@ -194,6 +199,7 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
     const turn = typeof event.turn_id === "string" && event.turn_id ? event.turn_id : undefined;
     const known = agent ? root.delegates.agent(agent) : undefined;
     const unknown = !!agent && name !== "SubagentStart" && !quiet && !known;
+    // A stop is applied by `stopped`, which decides its turn; every other child event is decided here.
     const seen = agent ? state.turns?.[agent] : undefined;
     // A finished child's next turn whose start was missed: its record is resumed before the event is handled, as its SubagentStart would. A replay of a stop already taken in is not a new turn.
     const again = !!agent && !!known?.finished && name !== "SubagentStart" && !quiet && !!turn && !!seen?.start && seen.start !== turn && !(name === "SubagentStop" && seen.stop === turn);
@@ -211,35 +217,49 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
       await root.delegates.start({ id: who, sessionId: who, leadSessionId: id, text, itemPhase: SPAWN_PHASE, untracked: false });
     };
     const rolloutOf = (): string | undefined => String(name === "SubagentStop" ? event.agent_transcript_path ?? "" : event.transcript_path ?? "") || undefined;
-    if (unknown) { inStage("bind"); await recovery.child?.(root, leadCtx, agent!, String(name === "SubagentStop" ? event.agent_transcript_path ?? "" : event.transcript_path ?? "") || undefined); markStart(agent!, turn); }
-    else if (again) { inStage("bind"); await resume(agent!, rolloutOf()); markStart(agent!, turn); }
-    else if (agent && name !== "SubagentStart" && !quiet && known && !known.binding && !known.ref && known.offersTodo && !known.ended) {
-      // A child whose start ran out of time before its item was decided: the text its spawn gave is read again from its rollout, and the item is decided now.
+    // A child whose start ran out of time before its item was decided: the text its spawn gave is read again from its rollout, and the item is decided now.
+    const decideAgain = async (who: string, rollout: string | undefined) => {
+      const view = root.delegates.agent(who);
+      if (!view || view.binding || view.ref || !view.offersTodo || view.ended) return;
       inStage("bind");
-      const text = await recovery.text?.(root, leadCtx, agent, String(name === "SubagentStop" ? event.agent_transcript_path ?? "" : event.transcript_path ?? "") || undefined);
-      if (text) await root.delegates.start({ id: agent, sessionId: agent, leadSessionId: id, text, itemPhase: SPAWN_PHASE, untracked: false });
-    }
+      const text = await recovery.text?.(root, leadCtx, who, rollout);
+      if (text) await root.delegates.start({ id: who, sessionId: who, leadSessionId: id, text, itemPhase: SPAWN_PHASE, untracked: false });
+    };
+    const stopped: ApplyStop = async (who, at, text, rollout) => {
+      if (at && state.turns?.[who]?.stop === at) return;
+      if (!root.delegates.agent(who)) { await recovery.child?.(root, leadCtx, who, rollout); markStart(who, at); }
+      const view = root.delegates.agent(who), began = state.turns?.[who]?.start;
+      const next = !!at && !!began && began !== at;
+      if (view?.finished && next) { await resume(who, rollout); markStart(who, at); }
+      else await decideAgain(who, rollout);
+      if (next && view && !view.finished) root.delegates.holdReport(who, text);
+      else {
+        bindsAfter ||= root.delegates.reportsOnParent(who, text);
+        await root.delegates.exit(who, { outcome: "ended", report: text });
+      }
+      if (at) ((state.turns ??= {})[who] ??= {}).stop = at;
+    };
+    if (name === "SubagentStop") { /* applied below, by `stopped` */ }
+    else if (unknown) { inStage("bind"); await recovery.child?.(root, leadCtx, agent!, rolloutOf()); markStart(agent!, turn); }
+    else if (again) { inStage("bind"); await resume(agent!, rolloutOf()); markStart(agent!, turn); }
+    else if (agent && name !== "SubagentStart" && !quiet) await decideAgain(agent, rolloutOf());
     // The stop of an untracked child whose report needs the lead's plan parent records its exit first, as a stop that finds no parent does (the report waits), and then starts the lead's bind: the bind's drain posts the report once the plan is read. A bind that fails or runs out of the wait leaves the report waiting for the lead's next event.
-    let bindsAfter = !!agent && name === "SubagentStop" && root.delegates.reportsOnParent(agent, String(event.last_assistant_message ?? ""));
+    let bindsAfter = false;
     inStage("session start");
     await core.session.start(ctx, { wait: name === "SessionEnd" || fast ? 0 : LIMITS.fileStartWaitCodexMs }).catch(file.debug);
     inStage("inbox");
     if (!fast && name !== "SessionEnd") await root.session.inboxReady();
     // A child that ran a tool after a start that stopped at its deadline is assigned now, as the other hosts do at a child's next event.
     if (agent && !quiet && name !== "SubagentStart" && name !== "SubagentStop" && root.delegates.agent(agent)) await root.delegates.retryAssignment(agent, { wake: false }).catch(file.debug);
-    // The reports of stops that could not get the lock are posted now. Each is marked taken in before its exit is applied and saved with it, and its file goes once this hook has saved.
+    // The reports of stops that could not get the lock are applied now, each by `stopped`; its name is marked taken in the saved state once it was applied, and its file goes once this hook has saved.
     inStage("bind");
     for (const { stop, file: spill } of pending) {
-      if (!root.delegates.agent(stop.agent)) await recovery.child?.(root, leadCtx, stop.agent, stop.rollout);
-      else if (root.delegates.agent(stop.agent)?.finished && stop.turn && state.turns?.[stop.agent]?.start && state.turns[stop.agent]!.start !== stop.turn) { await resume(stop.agent, stop.rollout); markStart(stop.agent, stop.turn); }
-      bindsAfter ||= root.delegates.reportsOnParent(stop.agent, stop.text);
-      await root.delegates.exit(stop.agent, { outcome: "ended", report: stop.text });
-      // Marked taken in only once the exit is in: a hook cut off while it waits leaves the file to be read again.
+      await stopped(stop.agent, stop.turn, stop.text, stop.rollout);
+      // Marked taken in only once the stop was applied: a hook cut off while it waits leaves the file to be read again.
       (state.spilled ??= []).push(path.basename(spill));
-      if (stop.turn) ((state.turns ??= {})[stop.agent] ??= {}).stop = stop.turn;
     }
     inStage("hook");
-    const result = await fn(core, ctx, state, persist, root);
+    const result = await fn(core, ctx, state, persist, root, stopped);
     if (bindsAfter) {
       inStage("bind");
       await root.session.start(leadCtx(), { wait: LIMITS.fileStartWaitCodexMs }).catch(file.debug);
