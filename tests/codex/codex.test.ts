@@ -1216,17 +1216,20 @@ test("an end that times out counts as Kata not reachable: it stays owed and is r
   } finally { f.close(); }
 }, 20_000);
 
-test("a SessionEnd whose Kata version check is slow still answers within its budget and leaves the end owed", () => {
+test("a SessionEnd whose Kata version check is slow counts its end as unreachable before the hook's own deadline", () => {
   const f = suppliedLead("slow-probe");
   try {
     f.run(E.start());
+    // On its last attempt: the end the bound counts as an outage is dropped at once, which a hook cut off at its deadline (the attempt saved, the call still waiting) never gets to do.
+    const file = path.join(f.root, "attention", "slow-probe.json");
+    const record = JSON.parse(readFileSync(file, "utf8"));
+    record.entries[0].ending = { at: Date.now(), attempts: 2 };
+    writeFileSync(file, JSON.stringify(record));
     writeFileSync(path.join(f.root, "slow-version"), "5");
-    f.env.KATA_CODEX_HOOK_BUDGET_MS = "4000";
-    const began = Date.now();
     const ended = f.run(E.end());
     expect(ended.status).toBe(0);
-    expect(Date.now() - began).toBeLessThan(3_900);
-    expect(recordOf(f.root, "slow-probe").entries[0].ending).toMatchObject({ attempts: 1 });
+    expect(recordOf(f.root, "slow-probe")).toBeUndefined();
+    expect(endCalls(f.root)).toHaveLength(0);
   } finally { f.close(); }
 }, 20_000);
 
