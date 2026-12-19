@@ -31,6 +31,8 @@
 
 #### Plans
 
+- The plan the lead is shown, in a prompt, after a resume and in an `update_plan` result, now lists the steps in the order of the last accepted `update_plan`, so a reorder or an insertion between two steps no longer shows the old order. Thanks to @salmonumbrella ([#463](https://github.com/Dangerboi/kata-plugin/issues/463)).
+  - Within each phase the steps the list names take the places its steps had, in the list's order; steps it does not name (a subagent's, an earlier closed one) keep theirs. A reorder writes nothing to Kata.
 - An `update_plan` that Codex accepted but whose hook ran out of time before Kata took every step is now finished on the lead's next prompt or resume, and the next whole list no longer reopens a step that was closed in the meantime. Thanks to @salmonumbrella ([#461](https://github.com/Dangerboi/kata-plugin/issues/461), [#462](https://github.com/Dangerboi/kata-plugin/issues/462)).
   - The hook keeps the accepted list and the steps Kata already took in the session's state file, outside what a deadline puts back. A later list is compared with those steps too, so a step that landed and was closed stays closed: only a list that moves a step from completed back to pending reopens it.
   - The next lead prompt, or a resume, sends the accepted list through the mirror again and shows the new refs in the plan it sends. Steps still without an issue after that are named once (five titles, then a count), and not while Kata is unreachable.

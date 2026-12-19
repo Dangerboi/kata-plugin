@@ -416,12 +416,21 @@ const whyDropped = (change: Change) => change.message || change.reason || "no lo
 export const leftPlan = (verb: "Dropped" | "Removed", task: Task, change: Change) => `${verb} from the todo plan: "${task.content}". Reason: ${whyDropped(change)}. The ticket stays open.`;
 export const delegatedMessage = (kind: "task" | "ticket", ref: string, wording: ToolWording) => `Kata ${kind} ${ref} is delegated. Its subagent must manage and close it. ${wording.refresh}`;
 
-export function phasesOf(tasks: Task[]): { name: string; tasks: Task[] }[] {
+// `order`: a host's own list, by content. Within a phase the tasks it lists take the places the phase gives its listed tasks, in the list's order; the others keep their places.
+export function phasesOf(tasks: Task[], order: readonly string[] = []): { name: string; tasks: Task[] }[] {
 	const phases: { name: string; tasks: Task[] }[] = [];
 	for (const task of tasks) {
 		let phase = phases.find(p => p.name === task.phase);
 		if (!phase) phases.push((phase = { name: task.phase, tasks: [] }));
 		phase.tasks.push(task);
+	}
+	if (!order.length) return phases;
+	const rank = new Map<string, number>();
+	order.forEach((content, at) => { if (!rank.has(content)) rank.set(content, at); });
+	for (const phase of phases) {
+		const places = phase.tasks.flatMap((task, at) => rank.has(task.content) ? [at] : []);
+		const listed = places.map(at => phase.tasks[at]!).sort((a, b) => rank.get(a.content)! - rank.get(b.content)!);
+		places.forEach((at, i) => { phase.tasks[at] = listed[i]!; });
 	}
 	return phases;
 }
@@ -432,13 +441,13 @@ export function phasesOf(tasks: Task[]): { name: string; tasks: Task[] }[] {
 const handedBackMark = (t: Task) => t.handedBack && t.status === "pending" ? ` — handed back by ${t.handedBack}: review its report` : "";
 
 // `delegation` returns the mark for a task its subagent holds (empty for any other).
-export function render(plan: Plan, wording: ToolWording, delegation: (task: Task) => string): string {
+export function render(plan: Plan, wording: ToolWording, delegation: (task: Task) => string, order: readonly string[] = []): string {
 	if (plan.error) return `Kata state unavailable${plan.parent ? ` for ${plan.parent}` : ""}: ${plan.error}. ${wording.refresh}`;
 	if (!plan.parent && !plan.local && plan.tasks.length === 0) return `No todo plan. ${wording.plan}`;
 	if (plan.tasks.length === 0) return `Kata parent ${plan.parent}: no tasks.${plan.auto && wording.bind ? ` To plan under another issue, use ${wording.bind("<issue>")}.` : ""}`;
 	const done = plan.tasks.filter(t => t.status === "completed" || t.waiting).length;
 	const lines = [`${plan.local ? "Session-local plan (Kata is unreachable; it replays into Kata when Kata returns)" : plan.parent ? `Kata parent ${plan.parent}` : "Kata tickets (no parent issue)"}: ${done}/${plan.tasks.length} done`];
-	for (const phase of phasesOf(plan.tasks)) {
+	for (const phase of phasesOf(plan.tasks, order)) {
 		lines.push(`${phase.name}:`);
 		for (const t of phase.tasks) lines.push(`  ${t.waiting ? MARK.completed : MARK[t.status]} ${listedName(t)}${t.waiting && t.prUrl ? ` — waiting on merge of ${t.prUrl}` : ""}${t.blocker ? ` — blocked: ${t.blocker}` : ""}${t.holder ? ` — started by session ${t.holder}` : ""}${delegation(t) || handedBackMark(t)}`);
 	}
@@ -453,8 +462,9 @@ export const todoSectionText = (plan: Plan, wording: ToolWording, delegation: (t
 	plan.parent || plan.tasks.some(t => t.ticket) ? `The ${wording.tool} tool is backed by Kata. Current plan:\n${render(plan, wording, delegation)}` : "";
 
 // The plan section of a prompt for a host with its own todo tracker: "" when there is no plan.
-export const nativePlanText = (plan: Plan, wording: ToolWording, delegation: (task: Task) => string) =>
-	plan.parent || plan.local || plan.tasks.some(t => t.ticket) ? `Current plan (refs in parentheses):\n${render(plan, wording, delegation)}` : "";
+// `order`: the host's list order, by content, which the tasks it lists follow (see `phasesOf`).
+export const nativePlanText = (plan: Plan, wording: ToolWording, delegation: (task: Task) => string, order: readonly string[] = []) =>
+	plan.parent || plan.local || plan.tasks.some(t => t.ticket) ? `Current plan (refs in parentheses):\n${render(plan, wording, delegation, order)}` : "";
 
 // The end-of-turn reminder of the open tasks the lead works itself (`open`), the `count`th of the session. A host that escapes markup in the text it
 // shows the model (`plain`) gets plain text and one instruction line.

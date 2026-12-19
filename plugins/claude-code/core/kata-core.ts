@@ -2263,7 +2263,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	function nativePlanSection(ctx: HostContext): string | undefined {
 		const known = !main(ctx) || (currentId === sid(ctx) && (state.plan.local || state.planRead));
 		if (!known) return undefined;
-		return nativePlanText(state.plan, wording, delegation);
+		return nativePlanText(state.plan, wording, delegation, state.native.order);
 	}
 
 	// One `todo` call of the tool: the input is checked against the tool's schema first, whatever the host did.

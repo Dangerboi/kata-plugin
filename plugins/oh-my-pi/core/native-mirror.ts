@@ -104,18 +104,24 @@ export type NativeMemory = {
 	prev: Map<string, NativeStatus>;
 	// The host's phase per content at the same mirror: a `{phase}` target of a todo call names the host's phases, which Kata's `todo.phase` may no longer match.
 	phase: Map<string, string>;
+	// The host's order of the list at the same mirror: the plan shows the listed tasks in it (`ordered`).
+	order: string[];
 	// Whether the host's list had phases (an emptied list still has them), as omp's own check of `todo` calls without an op reads it.
 	listed: boolean;
 	leaf?: string;
 };
-export type SavedNative = { prev: Record<string, NativeStatus>; phase: Record<string, string>; listed?: true; leaf?: string };
+export type SavedNative = { prev: Record<string, NativeStatus>; phase: Record<string, string>; order?: string[]; listed?: true; leaf?: string };
 // The saved form of the memory; `leaf` goes in only when asked, as the comparison of snapshots leaves it out.
 export const savedNative = (memory: NativeMemory, withLeaf = false): SavedNative | undefined => {
 	const leaf = withLeaf ? memory.leaf : undefined;
 	return memory.prev.size || memory.phase.size || memory.listed || leaf
-		? { prev: Object.fromEntries(memory.prev), phase: Object.fromEntries(memory.phase), ...(memory.listed ? { listed: true as const } : {}), ...(leaf ? { leaf } : {}) } : undefined;
+		? { prev: Object.fromEntries(memory.prev), phase: Object.fromEntries(memory.phase), order: [...memory.order], ...(memory.listed ? { listed: true as const } : {}), ...(leaf ? { leaf } : {}) } : undefined;
 };
-export const nativeMemory = (saved: SavedNative | undefined, leaf?: string): NativeMemory => ({ prev: mapOf<NativeStatus>(saved?.prev), phase: mapOf<string>(saved?.phase), listed: saved?.listed === true, leaf });
+export const nativeMemory = (saved: SavedNative | undefined, leaf?: string): NativeMemory => {
+	const prev = mapOf<NativeStatus>(saved?.prev);
+	// A snapshot from before the order was saved has the list's own order only as far as an object key keeps it.
+	return { prev, phase: mapOf<string>(saved?.phase), order: Array.isArray(saved?.order) ? saved.order.filter(content => typeof content === "string") : [...prev.keys()], listed: saved?.listed === true, leaf };
+};
 
 // The accepted list of an update the host's hook may not have finished mirroring, kept beside the saved snapshot (a hook cut off at its deadline puts the snapshot's entries back as they were):
 // `landed`: what each step the passes have done left in Kata, by content; `tried`: the issues a pass was creating (one may exist that no pass recorded); `done`: the last pass over `list` took every
@@ -585,7 +591,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 				if (oldPhase === undefined) phaseOf.delete(content); else phaseOf.set(content, oldPhase);
 			}
 			const own: readonly any[] = main(ctx) ? ctx.sessionManager?.getBranch?.() ?? [] : [];
-			state.native = { prev: next, phase: phaseOf, listed: phases.length > 0, leaf: tipOf(own) };
+			state.native = { prev: next, phase: phaseOf, order: [...next.keys()], listed: phases.length > 0, leaf: tipOf(own) };
 			markSeen(own);
 		};
 		if (entryRefusal(ctx)) return [];
@@ -664,6 +670,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 				memory.set(to, memory.get(from));
 				memory.delete(from);
 			}
+			state.native.order = state.native.order.map(content => content === from ? to : content);
 		}
 		bindRecord();
 		// What an interrupted pass landed counts as mirrored, whatever the snapshot kept.
@@ -982,7 +989,8 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 			await enterPlan(job, ctx, { replay: false });
 			if (e.native) {
 				const listed = statusMap(nativeItems(previous));
-				if (listed.size !== state.native.prev.size || [...listed].some(([content, status]) => state.native.prev.get(content) !== status)) { const seq = lists.arrive(); listApplied(ctx, previous, await mirrorPass(job, ctx, previous), seq); }
+				const order = state.native.order;
+				if (listed.size !== state.native.prev.size || [...listed].some(([content, status]) => state.native.prev.get(content) !== status) || [...listed.keys()].some((content, at) => order[at] !== content)) { const seq = lists.arrive(); listApplied(ctx, previous, await mirrorPass(job, ctx, previous), seq); }
 			}
 			return ops.length && await loadFresh(job) ? refusalOf(job, ops, previous, next) : undefined;
 		}, within ?? { ctx }).finally(() => { answered = true; }), LIMITS.todoApplyMs).then(text => { if (!answered) applyStalledAt = now(); return text; });
@@ -998,7 +1006,9 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 			return serial(async job => {
 				await enterPlan(job, ctx, { replay: false });
 				const phases = new Map<string, NativePhase>();
-				for (const [content, status] of state.native.prev) {
+				for (const content of state.native.order) {
+					const status = state.native.prev.get(content);
+					if (!status) continue;
 					const name = state.native.phase.get(content) ?? "Tasks";
 					const phase = phases.get(name) ?? phases.set(name, { name, tasks: [] }).get(name)!;
 					phase.tasks.push({ content, status });

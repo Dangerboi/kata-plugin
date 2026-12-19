@@ -1112,7 +1112,7 @@ var listedName = (task) => startsWithRef(task) ? task.content : withRef(task);
 var whyDropped = (change) => change.message || change.reason || "no longer needed";
 var leftPlan = (verb, task, change) => `${verb} from the todo plan: "${task.content}". Reason: ${whyDropped(change)}. The ticket stays open.`;
 var delegatedMessage = (kind, ref, wording) => `Kata ${kind} ${ref} is delegated. Its subagent must manage and close it. ${wording.refresh}`;
-function phasesOf(tasks) {
+function phasesOf(tasks, order = []) {
   const phases = [];
   for (const task of tasks) {
     let phase = phases.find((p) => p.name === task.phase);
@@ -1120,10 +1120,24 @@ function phasesOf(tasks) {
       phases.push(phase = { name: task.phase, tasks: [] });
     phase.tasks.push(task);
   }
+  if (!order.length)
+    return phases;
+  const rank = new Map;
+  order.forEach((content, at) => {
+    if (!rank.has(content))
+      rank.set(content, at);
+  });
+  for (const phase of phases) {
+    const places = phase.tasks.flatMap((task, at) => rank.has(task.content) ? [at] : []);
+    const listed = places.map((at) => phase.tasks[at]).sort((a, b) => rank.get(a.content) - rank.get(b.content));
+    places.forEach((at, i) => {
+      phase.tasks[at] = listed[i];
+    });
+  }
   return phases;
 }
 var handedBackMark = (t) => t.handedBack && t.status === "pending" ? ` — handed back by ${t.handedBack}: review its report` : "";
-function render(plan, wording, delegation) {
+function render(plan, wording, delegation, order = []) {
   if (plan.error)
     return `Kata state unavailable${plan.parent ? ` for ${plan.parent}` : ""}: ${plan.error}. ${wording.refresh}`;
   if (!plan.parent && !plan.local && plan.tasks.length === 0)
@@ -1132,7 +1146,7 @@ function render(plan, wording, delegation) {
     return `Kata parent ${plan.parent}: no tasks.${plan.auto && wording.bind ? ` To plan under another issue, use ${wording.bind("<issue>")}.` : ""}`;
   const done = plan.tasks.filter((t) => t.status === "completed" || t.waiting).length;
   const lines = [`${plan.local ? "Session-local plan (Kata is unreachable; it replays into Kata when Kata returns)" : plan.parent ? `Kata parent ${plan.parent}` : "Kata tickets (no parent issue)"}: ${done}/${plan.tasks.length} done`];
-  for (const phase of phasesOf(plan.tasks)) {
+  for (const phase of phasesOf(plan.tasks, order)) {
     lines.push(`${phase.name}:`);
     for (const t of phase.tasks)
       lines.push(`  ${t.waiting ? MARK.completed : MARK[t.status]} ${listedName(t)}${t.waiting && t.prUrl ? ` — waiting on merge of ${t.prUrl}` : ""}${t.blocker ? ` — blocked: ${t.blocker}` : ""}${t.holder ? ` — started by session ${t.holder}` : ""}${delegation(t) || handedBackMark(t)}`);
@@ -1143,8 +1157,8 @@ function render(plan, wording, delegation) {
 var delegatedMark = (name) => name ? ` — delegated to ${name}` : " — delegated";
 var todoSectionText = (plan, wording, delegation) => plan.parent || plan.tasks.some((t) => t.ticket) ? `The ${wording.tool} tool is backed by Kata. Current plan:
 ${render(plan, wording, delegation)}` : "";
-var nativePlanText = (plan, wording, delegation) => plan.parent || plan.local || plan.tasks.some((t) => t.ticket) ? `Current plan (refs in parentheses):
-${render(plan, wording, delegation)}` : "";
+var nativePlanText = (plan, wording, delegation, order = []) => plan.parent || plan.local || plan.tasks.some((t) => t.ticket) ? `Current plan (refs in parentheses):
+${render(plan, wording, delegation, order)}` : "";
 function reminderText(parent, count, open, plain, advice = TODO_ADVICE) {
   const head = `Open Kata ${advice.tasks}${parent ? ` under ${parent}` : ""} (reminder ${count}/${LIMITS.maxReminders}):`;
   const list = open.map((t) => `- ${listedName(t)} — ${t.status}${handedBackMark(t)}`);
@@ -8061,9 +8075,12 @@ function diffNativeList(tasks, prev, next, led, isParent, tried = new Map) {
 var mapOf = (value) => new Map(Object.entries(typeof value === "object" && value ? value : {}));
 var savedNative = (memory, withLeaf = false) => {
   const leaf = withLeaf ? memory.leaf : undefined;
-  return memory.prev.size || memory.phase.size || memory.listed || leaf ? { prev: Object.fromEntries(memory.prev), phase: Object.fromEntries(memory.phase), ...memory.listed ? { listed: true } : {}, ...leaf ? { leaf } : {} } : undefined;
+  return memory.prev.size || memory.phase.size || memory.listed || leaf ? { prev: Object.fromEntries(memory.prev), phase: Object.fromEntries(memory.phase), order: [...memory.order], ...memory.listed ? { listed: true } : {}, ...leaf ? { leaf } : {} } : undefined;
 };
-var nativeMemory = (saved, leaf) => ({ prev: mapOf(saved?.prev), phase: mapOf(saved?.phase), listed: saved?.listed === true, leaf });
+var nativeMemory = (saved, leaf) => {
+  const prev = mapOf(saved?.prev);
+  return { prev, phase: mapOf(saved?.phase), order: Array.isArray(saved?.order) ? saved.order.filter((content) => typeof content === "string") : [...prev.keys()], listed: saved?.listed === true, leaf };
+};
 var CHECKED_OPS = new Set(["init", "rm", "start", "done", "drop"]);
 var STATUS_OPS = new Map([["start", "in_progress"], ["done", "completed"], ["drop", "abandoned"]]);
 var OWN_LINES = new Set(["closed", "ticket-open", "closing", "waiting", "delayed", "failed"]);
@@ -8516,7 +8533,7 @@ function createNativeMirror(e) {
           phaseOf.set(content, oldPhase);
       }
       const own = main(ctx) ? ctx.sessionManager?.getBranch?.() ?? [] : [];
-      state.native = { prev: next, phase: phaseOf, listed: phases.length > 0, leaf: tipOf(own) };
+      state.native = { prev: next, phase: phaseOf, order: [...next.keys()], listed: phases.length > 0, leaf: tipOf(own) };
       markSeen(own);
     };
     if (entryRefusal(ctx))
@@ -8609,6 +8626,7 @@ function createNativeMirror(e) {
         memory.set(to, memory.get(from));
         memory.delete(from);
       }
+      state.native.order = state.native.order.map((content) => content === from ? to : content);
     }
     bindRecord();
     const known = interrupted ? new Map([...state.native.prev, ...Object.entries(interrupted.landed)]) : state.native.prev;
@@ -8946,7 +8964,8 @@ function createNativeMirror(e) {
       await enterPlan(job, ctx, { replay: false });
       if (e.native) {
         const listed = statusMap(nativeItems(previous));
-        if (listed.size !== state.native.prev.size || [...listed].some(([content, status]) => state.native.prev.get(content) !== status)) {
+        const order = state.native.order;
+        if (listed.size !== state.native.prev.size || [...listed].some(([content, status]) => state.native.prev.get(content) !== status) || [...listed.keys()].some((content, at) => order[at] !== content)) {
           const seq = lists.arrive();
           listApplied(ctx, previous, await mirrorPass(job, ctx, previous), seq);
         }
@@ -8968,7 +8987,10 @@ function createNativeMirror(e) {
       return serial(async (job) => {
         await enterPlan(job, ctx, { replay: false });
         const phases = new Map;
-        for (const [content, status] of state.native.prev) {
+        for (const content of state.native.order) {
+          const status = state.native.prev.get(content);
+          if (!status)
+            continue;
           const name = state.native.phase.get(content) ?? "Tasks";
           const phase = phases.get(name) ?? phases.set(name, { name, tasks: [] }).get(name);
           phase.tasks.push({ content, status });
@@ -12669,7 +12691,7 @@ ${planText}` : planText;
     const known = !main(ctx) || currentId === sessionIdOf(ctx) && (state.plan.local || state.planRead);
     if (!known)
       return;
-    return nativePlanText(state.plan, wording, delegation);
+    return nativePlanText(state.plan, wording, delegation, state.native.order);
   }
   async function execute(params, ctx, within, quiet = false, force = false) {
     const shape = todoInputProblem(params);

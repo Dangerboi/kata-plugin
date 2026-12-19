@@ -2227,3 +2227,39 @@ test("a prompt while Kata is out of reach recovers nothing and says nothing of t
   expect(after).toContain(`${s.steps[6]} (`);
   expect((await s.children()).map(child => child.title).sort()).toEqual([...s.steps].sort());
 });
+
+// A real-Kata lead (its own automatic parent) whose update_plan lists go through the hooks: the plan text each result and each resume carries, and the Kata calls the lists made.
+function orderedLead(session: string) {
+  const root = real.cwd, data = path.join(real.scratch, `plugin-${session}`);
+  const kw = kataWrapper(real.scratch, { target: real.binary, name: `order-${session}` });
+  const env: NodeJS.ProcessEnv = { ...real.env, PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: kw.path };
+  const run = (event: Record<string, unknown>) => hook(root, env, { ...event, session_id: session, cwd: root });
+  let n = 0;
+  const send = (...steps: string[]) => {
+    const call = { tool_input: { plan: steps.map(step => ({ step: `${step} ${session}`, status: "pending" })) }, tool_use_id: `exec-${session}-${++n}` };
+    expect(run(E.planPre(call)).stdout).toBe("");
+    return contextOf(run(E.planPost(call)).stdout);
+  };
+  // The steps of a plan text in the order it shows them.
+  const shown = (text: string) => [...text.matchAll(new RegExp(`\\] (\\w+) ${session}`, "g"))].map(match => match[1]);
+  run(E.start());
+  return { run, send, shown, kw, calls: (verb: string) => kw.kataCalls().filter(argv => argv.startsWith(`${verb} `)) };
+}
+
+test("Codex shows a reordered update_plan in its new order, at once and after a resume, without touching an issue", { timeout: 90000 }, async () => {
+  const s = orderedLead("order-reverse");
+  expect(s.shown(s.send("Backup", "Deploy"))).toEqual(["Backup", "Deploy"]);
+  s.kw.forgetCalls();
+  expect(s.shown(s.send("Deploy", "Backup"))).toEqual(["Deploy", "Backup"]);
+  expect(s.shown(contextOf(s.run(E.resume()).stdout))).toEqual(["Deploy", "Backup"]);
+  for (const verb of ["create", "reopen", "close", "edit"]) expect(s.calls(verb)).toEqual([]);
+});
+
+test("Codex puts a step inserted between two existing ones between them in the plan", { timeout: 90000 }, async () => {
+  const s = orderedLead("order-insert");
+  s.send("Backup", "Deploy");
+  s.kw.forgetCalls();
+  expect(s.shown(s.send("Backup", "Verify", "Deploy"))).toEqual(["Backup", "Verify", "Deploy"]);
+  expect(s.calls("create")).toHaveLength(1);
+  expect(s.shown(contextOf(s.run(E.resume()).stdout))).toEqual(["Backup", "Verify", "Deploy"]);
+});
