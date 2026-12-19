@@ -334,6 +334,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				const wanted = item.title.trim().toLowerCase();
 				const gone = item.distinct ? undefined : loaded.find(c => typeof c.metadata?.[META.phase] === "string" && c.title.trim().toLowerCase() === wanted && (c.status === "closed" || c.metadata?.[META.removed] === true));
 				if (gone) return { ref: qualifiedRef(gone, state.plan.parent!), fresh: false, gone: gone.metadata?.[META.removed] === true ? "removed" : "closed" };
+				const closedParent = await closedExplicitParent(job);
+				if (closedParent) return { ref: closedParent, fresh: false, gone: "closed" };
 				let out: { ref: string; fresh: boolean; gone?: "closed" | "removed" } | undefined;
 				// No blockers: the agent works the item now, not after an earlier phase.
 				// A step after the create that fails (a lookalike read, the plan reload) must not lose the item the create made: its ref is returned,
@@ -1669,12 +1671,16 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		return false;
 	}
 
+	// The plan parent when it was named explicitly and is closed: new work is refused under it, never reopened for.
+	async function closedExplicitParent(job: Job): Promise<string | undefined> {
+		if (!state.plan.parent || state.plan.auto || state.plan.local) return;
+		const { issue } = await kata.show(job, state.plan.parent, state.plan.workspace);
+		return issue.status === "closed" ? state.plan.parent : undefined;
+	}
+
 	// About to create a child issue under the plan parent: an automatic parent that is closed is reopened and marked; an explicit one that is closed is refused, never reopened.
 	async function reopenForChild(job: Job): Promise<void> {
-		if (state.plan.parent && !state.plan.auto && !state.plan.local) {
-			const { issue } = await kata.show(job, state.plan.parent, state.plan.workspace);
-			if (issue.status === "closed") throw new Error(closedParentLine(state.plan.parent, wording));
-		}
+		if (await closedExplicitParent(job)) throw new Error(closedParentLine(state.plan.parent!, wording, !!configuredRef()));
 		const decision = await reopenParent(job);
 		if (decision && state.plan.parent) await markAutomaticParent(job, state.plan.parent, state.plan.workspace, decision);
 	}
@@ -1923,7 +1929,10 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				const keepsParent = choice.provenance === "init" ? target === state.plan.parent || state.aliases.has(target) : namesPlanParent(state.plan.parent, state.aliases, target);
 				const parent = keepsParent && state.plan.parent ? state.plan.parent : await kata.pin(job, target, workspace);
 				if (choice.overridden && parent !== await kata.pin(job, choice.overridden, workspace)) throw new Error(refConflictLine(params.ref, target));
-				const tasks = planTasks((await showParent(job, parent, workspace)).children ?? [], parent);
+				const shownParent = await showParent(job, parent, workspace);
+				// Refused before ensureParent moves the plan to it or clears the claim notes.
+				if (shownParent.issue.status === "closed" && needsParent(desired.map(d => d.content)) && !(state.plan.auto && parent === state.plan.parent)) throw new Error(closedParentLine(parent, wording, !!configuredRef()));
+				const tasks = planTasks(shownParent.children ?? [], parent);
 				refuseDropped(params.replace === true, [...tasks, ...state.named], wanted);
 				const kept = tasks.filter(t => wanted.has(itemKey(t)));
 				const affected = new Set(tasks.filter(t => !kept.includes(t) && !runMade(t)));

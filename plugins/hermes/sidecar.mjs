@@ -925,7 +925,7 @@ ${left.map((t) => `- ${MARK[t.status]} ${t.content}`).join(`
 `)}
 To close them there as replaced, call init again with replace: true.`;
 var refConflictLine = (ref, target) => `Kata init ref ${ref} conflicts with the explicit binding ${target}; neither plan was replaced.`;
-var closedParentLine = (parent, wording) => `${parent} is the plan's parent and it is closed, so no task was created. If the work belongs there, reopen it (\`kata reopen ${parent}\`) and repeat the call. For new work, start a new session and bind its issue first${wording.bind ? ` (${wording.bind("<ref>")})` : ""}, before the first plan write.`;
+var closedParentLine = (parent, wording, fromEnv = false) => `${parent} is the plan's parent and it is closed, so no task was created. If the work belongs there, reopen it (\`kata reopen ${parent}\`) and repeat the call. For new work, ${fromEnv ? "KATA_REF fixes the plan parent, so a claim does not move it: set KATA_REF to the new issue, or unset it, and start a new session before the first plan write." : `start a new session and bind its issue first${wording.bind ? ` (${wording.bind("<ref>")})` : ""}, before the first plan write.`}`;
 var noPlanYetLine = (wording) => `No todo plan yet. ${wording.planFirst}`;
 var ambiguousLocalLine = (content) => `Ambiguous local task "${content}"; no task was appended.`;
 var IDENTITY_CHANGED = "Kata agent identity changed; use this worker's own extension context.";
@@ -10437,6 +10437,9 @@ function buildCore(host, given, newSession, signals, ledger, leadCore) {
         const gone = item.distinct ? undefined : loaded.find((c) => typeof c.metadata?.[META.phase] === "string" && c.title.trim().toLowerCase() === wanted && (c.status === "closed" || c.metadata?.[META.removed] === true));
         if (gone)
           return { ref: qualifiedRef(gone, state.plan.parent), fresh: false, gone: gone.metadata?.[META.removed] === true ? "removed" : "closed" };
+        const closedParent = await closedExplicitParent(job);
+        if (closedParent)
+          return { ref: closedParent, fresh: false, gone: "closed" };
         let out;
         try {
           await create(job, { phase, content: item.title, cwd, pool: [], keyed: `${namespace}-kata:${digest(state.plan.parent, "spawn", item.key, item.title)}`, made: (ref, fresh, issue) => {
@@ -12031,12 +12034,15 @@ ${task.content}` : task.ref || task.content;
     }
     return false;
   }
+  async function closedExplicitParent(job) {
+    if (!state.plan.parent || state.plan.auto || state.plan.local)
+      return;
+    const { issue } = await kata.show(job, state.plan.parent, state.plan.workspace);
+    return issue.status === "closed" ? state.plan.parent : undefined;
+  }
   async function reopenForChild(job) {
-    if (state.plan.parent && !state.plan.auto && !state.plan.local) {
-      const { issue } = await kata.show(job, state.plan.parent, state.plan.workspace);
-      if (issue.status === "closed")
-        throw new Error(closedParentLine(state.plan.parent, wording));
-    }
+    if (await closedExplicitParent(job))
+      throw new Error(closedParentLine(state.plan.parent, wording, !!configuredRef()));
     const decision = await reopenParent(job);
     if (decision && state.plan.parent)
       await markAutomaticParent(job, state.plan.parent, state.plan.workspace, decision);
@@ -12305,7 +12311,10 @@ ${task.content}` : task.ref || task.content;
         const parent = keepsParent && state.plan.parent ? state.plan.parent : await kata.pin(job, target, workspace);
         if (choice.overridden && parent !== await kata.pin(job, choice.overridden, workspace))
           throw new Error(refConflictLine(params.ref, target));
-        const tasks = planTasks((await showParent(job, parent, workspace)).children ?? [], parent);
+        const shownParent = await showParent(job, parent, workspace);
+        if (shownParent.issue.status === "closed" && needsParent(desired.map((d) => d.content)) && !(state.plan.auto && parent === state.plan.parent))
+          throw new Error(closedParentLine(parent, wording, !!configuredRef()));
+        const tasks = planTasks(shownParent.children ?? [], parent);
         refuseDropped(params.replace === true, [...tasks, ...state.named], wanted);
         const kept = tasks.filter((t) => wanted.has(itemKey(t)));
         const affected = new Set(tasks.filter((t) => !kept.includes(t) && !runMade(t)));

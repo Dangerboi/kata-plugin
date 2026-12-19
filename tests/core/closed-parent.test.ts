@@ -60,3 +60,48 @@ test("a closed explicit parent reopened by the user takes new tasks again", asyn
   expect(result.failed, result.text).toBeUndefined();
   expect((await show(parent)).children.map((c: any) => c.title).sort()).toEqual(["First step", "Follow-up"]);
 });
+
+test("KATA_REF naming the closed parent is told to change KATA_REF, not to claim", async () => {
+  const { a } = await finishedPlan();
+  const result = await a.core.todo.apply(a.ctx, "init", { items: ["Follow-up"] });
+  expect(result.failed).toBe("error");
+  expect(result.text).toContain("set KATA_REF to the new issue, or unset it");
+  expect(result.text).not.toContain("kata claim");
+});
+
+test("without KATA_REF the refusal of a closed explicit parent advises a new session bound by a claim", async () => {
+  const parent = await ticketRef("Bound epic");
+  const a = lead();
+  const first = await a.core.todo.apply(a.ctx, "init", { items: ["First step"], ref: parent });
+  expect(first.failed, first.text).toBeUndefined();
+  for (const child of (await show(parent)).children) await closeWith(child.qualified_id);
+  await closeWith(parent);
+  const result = await a.core.todo.apply(a.ctx, "append", { items: ["Follow-up"] });
+  expect(result.failed).toBe("error");
+  expect(result.text).toContain("kata claim");
+  expect(result.text).not.toContain("KATA_REF");
+  await expectUntouched(parent);
+});
+
+test("a spawn's Kata task line makes no item under a closed explicit parent", async () => {
+  const { a, parent } = await finishedPlan();
+  await a.delegates.apply(a.started("closed-spawn", "Do the work.\nKata task: Delegated follow-up"));
+  await a.delegates.apply({ type: "exited", id: "closed-spawn", outcome: "completed" });
+  await expectUntouched(parent);
+  expect(await reopenings(parent)).toBe(0);
+});
+
+test("an init ref naming a closed issue is refused before the plan moves to it", async () => {
+  const open = await ticketRef("Open epic");
+  const a = lead();
+  const first = await a.core.todo.apply(a.ctx, "init", { items: ["Kept step"], ref: open });
+  expect(first.failed, first.text).toBeUndefined();
+  const closed = await ticketRef("Closed epic");
+  await closeWith(closed);
+  const result = await a.core.todo.apply(a.ctx, "init", { items: ["Follow-up"], ref: closed });
+  expect(result.failed).toBe("error");
+  expect(result.text).toContain(`kata reopen ${closed}`);
+  expect((await show(closed)).children ?? []).toEqual([]);
+  const after = await a.core.todo.apply(a.ctx, "view", {});
+  expect(after.view?.parent).toBe(open);
+});
