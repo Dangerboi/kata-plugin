@@ -4,7 +4,7 @@ import type { HeldCloses, HeldMark } from "./held-close";
 import { closedTaskStatus, delegateKeys, digest, hasLabel, heldBySession, META, NEEDS_REVIEW, reviewLabelArgs, sessionParentKeys, swept, tasksOf, teammateOf, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
 import { isReport, REPORT_HEADING, taskMarker, namesHandle, asksLeaveOpen, refusesLeaveOpen, ATTENTION_VALUES, handBackAttention, handBackNotice, isHandBackAttention, isHandBackNotice, exitNoteBody } from "./delegate-text";
 import { OPEN } from "./status";
-import { markerClosedLine, markerWaitingLine, markerLocalLine, markerNoPlanLine, markerRemovedLine, markerTakenLine, todoNoticeLine, unresolvedRefLine, type TodoNotice, type ToolWording } from "./wording";
+import { markerParentClosedLine, markerClosedLine, markerWaitingLine, markerLocalLine, markerNoPlanLine, markerRemovedLine, markerTakenLine, todoNoticeLine, unresolvedRefLine, type TodoNotice, type ToolWording } from "./wording";
 import { escapeRegExp, citesIssue, hasRef, sameRef, shortIdOf } from "./refs";
 import { isKataCode, isUnusable, KataError, NO_JOB, type Job, type Kata } from "./kata-cli";
 import { archiveId } from "./settings";
@@ -101,7 +101,7 @@ interface PlanPort {
 	leads(task: Task): boolean;
 	// Makes a plan item of the lead's plan (under its parent) and returns its ref. The same `key` and title make the same item again (`fresh` false); `gone`: the item is closed or was removed, and is not brought back, so a retry or a second spawn of one run makes no second child.
 	// `distinct`: the item is this key's alone, whatever closed or removed item shares its title.
-	append(job: Job, item: { title: string; phase?: string; key: string; distinct?: boolean }): Promise<{ ref: string; fresh: boolean; gone?: "closed" | "removed" }>;
+	append(job: Job, item: { title: string; phase?: string; key: string; distinct?: boolean }): Promise<{ ref: string; fresh: boolean; gone?: "closed" | "removed"; parentClosed?: string }>;
 	// Makes an issue under `parent` for an agent that shares the item: the same `key` makes the same issue again.
 	appendChild(job: Job, child: { parent: string; workspace: string; title: string; key: string; body: string; run?: string; withoutParent?: true }): Promise<{ ref: string } | { deleted: unknown }>;
 	// The plan parent an untracked delegate's report goes on, for a lead's delegate: the plan's own, else the automatic parent
@@ -673,7 +673,9 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		}
 		if (!open && env.workflow?.capped(r)) return undefined;
 		const phase = r.itemPhase;
-		const made: { ref: string; fresh: boolean; gone?: "closed" | "removed" } = open ? { ref: open.ref, fresh: false } : await env.plan.append(job, { title, phase, key: r.run ?? r.id });
+		const made: { ref: string; fresh: boolean; gone?: "closed" | "removed"; parentClosed?: string } = open ? { ref: open.ref, fresh: false } : await env.plan.append(job, { title, phase, key: r.run ?? r.id });
+		// The plan's explicit parent is closed: the delegate runs untracked and is not bound to it; the lead gets the parent's recovery, once per title.
+		if (made.parentClosed) { env.notices.tell(`marker-parent-closed:${made.ref}:${wanted}`, markerParentClosedLine(name, title, made.parentClosed), lead); return undefined; }
 		if (made.gone === "removed") { r.contextRefs = [made.ref]; env.notices.tell(`marker-removed:${made.ref}`, markerRemovedLine(name, title, made.ref), lead); return undefined; }
 		if (made.gone) return closedOf(made.ref);
 		if (taken(r).has(made.ref)) return sameRun(made.ref) ? sharedOf(made.ref) : takenOf(made.ref);

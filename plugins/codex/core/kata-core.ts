@@ -338,7 +338,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				const gone = item.distinct ? undefined : loaded.find(c => typeof c.metadata?.[META.phase] === "string" && c.title.trim().toLowerCase() === wanted && (c.status === "closed" || c.metadata?.[META.removed] === true));
 				if (gone) return { ref: qualifiedRef(gone, state.plan.parent!), fresh: false, gone: gone.metadata?.[META.removed] === true ? "removed" : "closed" };
 				const closedParent = await closedExplicitParent(job);
-				if (closedParent) return { ref: closedParent, fresh: false, gone: "closed" };
+				if (closedParent) return { ref: closedParent, fresh: false, parentClosed: closedParentLine(closedParent, wording, !!configuredRef()) };
 				let out: { ref: string; fresh: boolean; gone?: "closed" | "removed" } | undefined;
 				// No blockers: the agent works the item now, not after an earlier phase.
 				// A step after the create that fails (a lookalike read, the plan reload) must not lose the item the create made: its ref is returned,

@@ -741,6 +741,7 @@ var markerRemovedLine = (name, title, ref) => `Kata: subagent ${name}'s "Kata ta
 var markerLocalLine = (name, title) => `Kata: subagent ${name} has a "Kata task: ${title}" line, but the plan is local (Kata was unreachable when it was made), so no item was made and it runs untracked.`;
 var markerTakenLine = (name, title, ref) => `Kata: subagent ${name}'s "Kata task: ${title}" names ${ref}, which another agent already works or holds, so it ran untracked with ${ref} as context.`;
 var markerWaitingLine = (name, title, ref, pr) => `Kata: subagent ${name}'s "Kata task: ${title}" names ${ref}, which is done and waits on ${pr ? `the merge of ${pr}` : "its PR"}, so it ran untracked with ${ref} as context. For new work, plan it as an item of its own.`;
+var markerParentClosedLine = (name, title, advice) => `Kata: subagent ${name}'s "Kata task: ${title}" made no item, so it ran untracked. ${advice}`;
 var markerClosedLine = (name, title, ref) => `Kata: subagent ${name}'s "Kata task: ${title}" names ${ref}, which is closed, so it ran untracked with ${ref} as context. To work it again, reopen it (\`kata reopen ${ref}\`) and name it in the prompt.`;
 var heldStuckNote = (ref, others) => `The close held for ${ref} was dropped: ${others.join(", ")} ${others.length === 1 ? "is" : "are"} still open and no agent of the run closes ${others.length === 1 ? "it" : "them"}, so the held close would wait for good. ${ref} stays open and needs review: close ${others.length === 1 ? "that child" : "those children"}, then close ${ref}.`;
 function todoNoticeLine(n, advice = TODO_ADVICE) {
@@ -5667,6 +5668,10 @@ function createDelegates(env) {
       return;
     const phase = r.itemPhase;
     const made = open ? { ref: open.ref, fresh: false } : await env.plan.append(job, { title, phase, key: r.run ?? r.id });
+    if (made.parentClosed) {
+      env.notices.tell(`marker-parent-closed:${made.ref}:${wanted}`, markerParentClosedLine(name, title, made.parentClosed), lead);
+      return;
+    }
     if (made.gone === "removed") {
       r.contextRefs = [made.ref];
       env.notices.tell(`marker-removed:${made.ref}`, markerRemovedLine(name, title, made.ref), lead);
@@ -10444,7 +10449,7 @@ function buildCore(host, given, newSession, signals, ledger, leadCore) {
           return { ref: qualifiedRef(gone, state.plan.parent), fresh: false, gone: gone.metadata?.[META.removed] === true ? "removed" : "closed" };
         const closedParent = await closedExplicitParent(job);
         if (closedParent)
-          return { ref: closedParent, fresh: false, gone: "closed" };
+          return { ref: closedParent, fresh: false, parentClosed: closedParentLine(closedParent, wording, !!configuredRef()) };
         let out;
         try {
           await create(job, { phase, content: item.title, cwd, pool: [], keyed: `${namespace}-kata:${digest(state.plan.parent, "spawn", item.key, item.title)}`, made: (ref, fresh, issue) => {

@@ -83,12 +83,24 @@ test("without KATA_REF the refusal of a closed explicit parent advises a new ses
   await expectUntouched(parent);
 });
 
-test("a spawn's Kata task line makes no item under a closed explicit parent", async () => {
+test("each spawn whose Kata task line meets a closed explicit parent gets its own line with the parent's recovery, and none is bound to the closed parent", async () => {
   const { a, parent } = await finishedPlan();
-  await a.delegates.apply(a.started("closed-spawn", "Do the work.\nKata task: Delegated follow-up"));
-  await a.delegates.apply({ type: "exited", id: "closed-spawn", outcome: "completed" });
+  for (const [name, title] of [["closed-one", "Delegated follow-up"], ["closed-two", "Another delegated job"]]) {
+    await a.delegates.apply(a.started(name, `Do the work.\nKata task: ${title}`));
+    await a.delegates.apply({ type: "exited", id: name, outcome: "completed" });
+  }
+  const text = (await a.core.todo.apply(a.ctx, "view", {})).text as string;
+  const told = text.split("\n").filter(line => line.includes("ran untracked"));
+  expect(told).toHaveLength(2);
+  expect(told[0]).toContain("Delegated follow-up");
+  expect(told[1]).toContain("Another delegated job");
+  for (const line of told) {
+    expect(line).toContain(`kata reopen ${parent}`);
+    expect(line).toContain("set KATA_REF to the new issue, or unset it");
+    expect(line).not.toContain("name it in the prompt");
+    expect(line).not.toContain("as context");
+  }
   await expectUntouched(parent);
-  expect(await reopenings(parent)).toBe(0);
 });
 
 test("an init ref naming a closed issue is refused before the plan moves to it", async () => {
