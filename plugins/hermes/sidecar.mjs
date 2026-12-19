@@ -6310,7 +6310,7 @@ ${newer}` : cut(r.held);
       const ours = r.state === "assigned" || issue.metadata?.[META.teammate] === r.teammate || holding(r, issue);
       if (await env.workflow?.drop(job, r, ref, cwd, issue))
         return settled();
-      if (r.followUp || r.state === "assigned" && !!r.report?.trim() && !r.reportSynthetic)
+      if (r.followUp || r.state === "assigned" && !!r.report?.trim() && !r.reportSynthetic && !r.lostExit)
         await postReport(job, r, ref, cwd, shown, exited);
       if (idle && r.restore && ours)
         await rollback(job, r, issue, r.restore);
@@ -14911,7 +14911,7 @@ ${JSON.stringify(changed)}`);
         return;
       const summary = str2(data.child_summary);
       const status = str2(data.child_status);
-      const exit = status === "completed" ? { outcome: "completed", report: summary } : status === "interrupted" ? { outcome: "aborted", report: summary } : { outcome: "failed", report: summary, reason: `the child ended with status ${status}` };
+      const exit = status === "completed" ? { outcome: "completed", report: summary } : status === "interrupted" ? { outcome: "aborted", report: summary, synthetic: true } : { outcome: "failed", report: summary, synthetic: true, reason: `the child ended with status ${status}` };
       const binds = root.core.delegates.reportsOnParent(id, summary, exit.outcome === "failed");
       await root.core.delegates.exit(id, exit);
       if (binds)

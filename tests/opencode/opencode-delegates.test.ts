@@ -39,9 +39,9 @@ async function item(id: string, title: string): Promise<any> {
 
 type Work = (child: FakeSession, system: string) => Promise<string>;
 // `detached`: the call runs in the background as on OpenCode 2.4.2, which has no `background` input: it returns at once all the same.
-interface SpawnInput { prompt: string; description?: string; background?: boolean; detached?: boolean; sessionID?: string }
+interface SpawnInput { prompt: string; description?: string; background?: boolean; detached?: boolean; sessionID?: string; failWith?: string }
 // What `work` throws fails the test: the host would turn it into an error result a caller may not look at.
-function spawn(host: OpenCodeInstance, leadID: string, { detached, ...input }: SpawnInput, work?: Work, hold?: Promise<void>) {
+function spawn(host: OpenCodeInstance, leadID: string, { detached, failWith, ...input }: SpawnInput, work?: Work, hold?: Promise<void>) {
 	let child: FakeSession | undefined;
 	const entered = Promise.withResolvers<void>();
 	const failures: unknown[] = [];
@@ -55,6 +55,7 @@ function spawn(host: OpenCodeInstance, leadID: string, { detached, ...input }: S
 					host.addMessage(child.id, userMessage(given.prompt));
 				} else child = host.createSession({ parentID: leadID, title: given.description, messages: [subagentMessage(given.prompt)] });
 				if (given.background || detached) return { output: { sessionID: child.id, status: "running", output: "The subagent is working in the background." }, content: "The subagent is working in the background.", metadata: { sessionID: child.id, status: "running" } };
+				if (failWith) { await host.context(child.id); throw new Error(failWith); }
 				let report: string;
 				try { report = await work!(child, (await host.context(child.id)).system.join("\n")); }
 				catch (error) { failures.push(error); throw error; }
@@ -944,3 +945,13 @@ test("the lead's Kata MCP create and comment, and on Kata 0.27 or later its clai
 	expect(await ran("x_kata_create", { name: "widget" })).toEqual({ name: "widget" });
 });
 
+
+test("a subagent call that ends in an error with no tool used leaves the host's failure text off its issue", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "pending"]));
+	const { result } = await spawn(host, id, { prompt: "Implement parser module.", description: "Parser", failWith: "boom: the model gave up" });
+	expect(result.status).toBe("error");
+	const issue = await item(id, "Implement parser module");
+	expect(issue.metadata["opencode.subagent_id"]).toBeUndefined();
+	expect(((await show(qref(issue))).comments ?? []).map((c: any) => c.body).join("\n")).not.toContain("boom");
+});

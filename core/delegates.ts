@@ -1249,8 +1249,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			const ours = r.state === "assigned" || issue.metadata?.[META.teammate] === r.teammate || holding(r, issue);
 			if (await env.workflow?.drop(job, r, ref, cwd, issue)) return settled();
 			// An answer is the only copy of its report, so it is posted before the rollback drops the claim: a follow-up's, and an assigned
-			// delegate's first one that a host's tool list never saw it work toward (an image read, say). The host's own wording of a stop is no answer.
-			if (r.followUp || (r.state === "assigned" && !!r.report?.trim() && !r.reportSynthetic)) await postReport(job, r, ref, cwd, shown, exited);
+			// delegate's first one that a host's tool list never saw it work toward (an image read, say). The host's own wording of a stop is no answer, nor is the text of a delegate restored as aborted, which never ended.
+			if (r.followUp || (r.state === "assigned" && !!r.report?.trim() && !r.reportSynthetic && !r.lostExit)) await postReport(job, r, ref, cwd, shown, exited);
 			if (idle && r.restore && ours) await rollback(job, r, issue, r.restore);
 			return settled();
 		}

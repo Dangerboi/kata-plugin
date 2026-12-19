@@ -66,11 +66,11 @@ export function install(seam: Seam): void {
 	};
 	const runs = new Map<string, Run>();
 	// A run ends once, with its report: by its foreground call's result or by the child's own end, whichever comes first.
-	async function exit(lead: Lead, run: Run, outcome: DelegateOutcome, report?: string) {
+	async function exit(lead: Lead, run: Run, outcome: DelegateOutcome, report?: string, synthetic = false) {
 		if (run.over) return;
 		run.over = true;
 		if (runs.get(run.childID) === run) runs.delete(run.childID);
-		await lead.core.delegates.exit(run.childID, { outcome, report });
+		await lead.core.delegates.exit(run.childID, { outcome, report, ...(synthetic ? { synthetic } : {}) });
 	}
 
 	seam.before(async event => {
@@ -146,7 +146,7 @@ export function install(seam: Seam): void {
 		if (!call.run || running) return;
 		if (event.status === "error") {
 			const message: string = event.error?.message ?? "the call failed";
-			await exit(role.lead, call.run, /\bcancelled\b/i.test(message) ? "aborted" : "failed", `Failed: ${message}`);
+			await exit(role.lead, call.run, /\bcancelled\b/i.test(message) ? "aborted" : "failed", `Failed: ${message}`, true);
 		} else await exit(role.lead, call.run, "completed", reportOf(event.result));
 	});
 

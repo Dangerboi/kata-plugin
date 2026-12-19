@@ -404,7 +404,7 @@ test("a single goal binds one child; action list reserves nothing; a stop with n
 	await l.delegate({ goal: 'Work on "Solo step".' }, async () => {
 		child = await l.child(0);
 		expect(await child.prompt()).toContain(ref);
-		await child.stop("interrupted", "");
+		await child.stop("interrupted", "Interrupted before finishing.");
 	});
 	await s.send("subagent_stop", fixture("delegate-joined", "subagent_stop", 0, { parent_session_id: l.id, child_session_id: `never-${unique()}` }));
 	// Interrupted, the child's issue stays open and carries no report of work done.

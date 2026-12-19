@@ -615,3 +615,17 @@ test("a record the host kept as ended and no longer saved is not brought back fr
   await b.view();
   expect(b.delegates.agent("tau")).toBeUndefined();
 });
+
+test("a delegate that never ran a tool and is restored as aborted does not have its mid-run text posted", async () => {
+  const a = lead(); const parent = await a.plan(["Build the mid widget", "Lead step"]);
+  const ref = await childRef(parent, "Build the mid widget");
+  await a.delegates.apply(a.started("mid", "Build the mid widget"));
+  await a.delegates.apply({ type: "reported", id: "mid", text: "Looking at the layout now." });
+  // Another delegate's start saves the lead's snapshot, which carries that text.
+  await a.delegates.apply(a.started("other", "Survey the unrelated build system"));
+  const b = await resume(a);
+  await b.view();
+  const view = await show(ref);
+  expect(view.comments ?? []).toHaveLength(0);
+  expect(view.issue.metadata["opencode.subagent_id"] ?? view.issue.metadata["omp.subagent_id"]).toBeUndefined();
+});

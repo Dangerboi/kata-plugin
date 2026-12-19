@@ -437,7 +437,8 @@ test("a subagent resumes its item on its next turn or tool call and its final re
     await lead.event("Stop", stop());
     const comments = (await commentsOf(ref)).join("\n");
     expect(comments).toContain("3 entries");
-    expect(comments).not.toContain("Which folder");
+    // The question was its first report: posted once when the item went back, not again with the final one.
+    expect(comments.split("Which folder should I count?")).toHaveLength(2);
   }
 });
 
