@@ -19,6 +19,12 @@
 
 - A Kata hook installed with `--contract=false` reads `attention only (user) — set KATA_CODEX_CONTRACT=on, or run kata agent-hook install codex` (or `(project)`), on the status script's `contract hook` row and in the startup line.
 
+### Fixed
+
+#### Plans
+
+- The startup check of the `update_plan` setting no longer reads text inside a multiline string (`"""` or `'''`) of `config.toml` as settings, so a config example in developer instructions cannot turn the reading to `no` (or trust a project) when the real setting says otherwise. Thanks to @salmonumbrella ([#457](https://github.com/Dangerboi/kata-plugin/issues/457)).
+
 ## [0.7.0] - 2026-12-16
 
 ### Changed

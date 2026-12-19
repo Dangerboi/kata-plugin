@@ -564,6 +564,15 @@ test("the config reading of update_plan follows the table, dotted, inline and pr
     expect(await reading("[features]\nenabled = true\n")).toBe("no");
     // A profile may turn it on without the config's own table saying so.
     expect(await reading("[profiles.work.tools.update_plan]\nenabled = true\n")).toBe("unknown");
+    // Text inside a multiline string, in either quoting style, is not a setting.
+    for (const q of ['"""', "'''"]) {
+      expect(await reading(`tools.update_plan.enabled = true\ndeveloper_instructions = ${q}\n[tools.update_plan]\nenabled = false\n${q}\n`)).toBe("yes");
+      expect(await reading(`tools.update_plan.enabled = false\ndeveloper_instructions = ${q}\n[tools.update_plan]\nenabled = true\n${q}\n`)).toBe("no");
+      expect(await reading(`developer_instructions = ${q}\nprofiles.x.update_plan\n${q}\n[tools.update_plan]\nenabled = true\n`)).toBe("yes");
+    }
+    // A quote inside the string, an escaped delimiter and a comment's quotes do not end or start it early.
+    expect(await reading('x = """\\"""\n[tools.update_plan]\nenabled = false\n"""\ntools.update_plan.enabled = true\n')).toBe("yes");
+    expect(await reading('# """\n[tools.update_plan]\nenabled = true\n')).toBe("yes");
     rmSync(path.join(dir, "config.toml"));
     mkdirSync(path.join(dir, "config.toml"));
     expect(await updatePlanEnabled({ CODEX_HOME: dir })).toEqual({ enabled: "unknown", file: path.join(dir, "config.toml") });
@@ -1473,6 +1482,23 @@ test("the update_plan notice stays quiet when a trusted project's own config ena
     rmSync(path.join(f.root, ".codex"), { recursive: true });
     expect(notice(sub, "pc-4")).toContain(`update_plan is not enabled in ${userConfig};`);
   } finally { f.close(); }
+});
+
+test("a trust example inside a multiline string of the user config does not trust the project", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "kata-codex-layers-"));
+  try {
+    mkdirSync(path.join(dir, ".codex"));
+    mkdirSync(path.join(dir, "home"));
+    gitRepo(dir);
+    const env = { CODEX_HOME: path.join(dir, "home") }, user = path.join(dir, "home", "config.toml");
+    writeFileSync(path.join(dir, ".codex", "config.toml"), "[tools.update_plan]\nenabled = true\n");
+    for (const q of ['"""', "'''"]) {
+      writeFileSync(user, `developer_instructions = ${q}\n${trusting(dir)}${q}\n`);
+      expect(await updatePlanEnabled(env, dir)).toEqual({ enabled: "no", file: user });
+    }
+    writeFileSync(user, trusting(dir));
+    expect(await updatePlanEnabled(env, dir)).toEqual({ enabled: "yes", file: path.join(dir, ".codex", "config.toml") });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test("a project config that enables update_plan reads as yes and one that cannot be read as unknown", async () => {

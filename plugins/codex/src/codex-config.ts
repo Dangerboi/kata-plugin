@@ -9,6 +9,34 @@ const configPath = (env: NodeJS.ProcessEnv = process.env) => path.join(codexHome
 
 // A TOML header's table name with its quotes and spaces dropped: `tools . "update_plan"` is `tools.update_plan`.
 const tableOf = (header: string) => header.replace(/["'\s]/g, "");
+// The delimiter of the multiline string still open at the end of `line`, given the one open at its start. Single-line strings and comments are stepped over so their quotes do not count.
+function multilineOpen(line: string, open: '"""' | "'''" | undefined): '"""' | "'''" | undefined {
+  for (let i = 0; i < line.length;) {
+    if (open) {
+      if (open === '"""' && line[i] === "\\") i += 2;
+      else if (line.startsWith(open, i)) { open = undefined; i += 3; }
+      else i++;
+      continue;
+    }
+    const c = line[i];
+    if (c === "#") break;
+    if (line.startsWith('"""', i) || line.startsWith("'''", i)) { open = line.slice(i, i + 3) as '"""' | "'''"; i += 3; }
+    else if (c === '"' || c === "'") {
+      for (i++; i < line.length && line[i] !== c; i++) if (c === '"' && line[i] === "\\") i++;
+      i++;
+    } else i++;
+  }
+  return open;
+}
+// The lines of a TOML text outside multiline strings: a line that opens one is kept (its key and value start are real), the string's other lines are dropped.
+function* settingLines(text: string): Generator<string> {
+  let open: '"""' | "'''" | undefined;
+  for (const raw of text.split(/\r?\n/)) {
+    const inside = open !== undefined;
+    open = multilineOpen(raw, open);
+    if (!inside) yield raw;
+  }
+}
 const flag = (text: string) => /^\s*(true|false)\b/.exec(text)?.[1];
 
 // Whether `[tools.update_plan] enabled = true` is set in Codex's config.toml text. Only a line scan, so it never edits or fully parses TOML:
@@ -17,7 +45,7 @@ const flag = (text: string) => /^\s*(true|false)\b/.exec(text)?.[1];
 export type Setting = "true" | "false" | "unknown" | "unset";
 function scanSetting(text: string): Setting {
   let table = "", found: boolean | undefined, elsewhere = false;
-  for (const raw of text.split(/\r?\n/)) {
+  for (const raw of settingLines(text)) {
     const line = raw.trim();
     if (!line || line.startsWith("#")) continue;
     const header = /^\[\[?([^\]]+)\]\]?/.exec(line);
@@ -110,7 +138,7 @@ function projectTrust(text: string): Map<string, string> {
   const level = new Map<string, string>();
   const quoted = '(?:"([^"]+)"|\'([^\']+)\')';
   let table: string | undefined, inProjects = false;
-  for (const raw of text.split(/\r?\n/)) {
+  for (const raw of settingLines(text)) {
     const line = raw.trim();
     if (!line || line.startsWith("#")) continue;
     const header = new RegExp(`^\\[\\s*projects\\s*\\.\\s*${quoted}\\s*\\]`).exec(line);
