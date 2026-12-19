@@ -13,6 +13,12 @@
   - The contract goes with the lead's SessionStart context and again after a compaction, resume or clear; attention starts at the lead's SessionStart and ends at its SessionEnd. A subagent gets neither.
   - The status script, run with the variable set, shows `contract`, `attention` and `inbox` rows naming who supplies each.
 
+### Fixed
+
+#### Status
+
+- The status script keeps showing the folder's newest readable session, its undelivered warnings and its local plan, when another session file is corrupt or disappears during the scan. An `unreadable` row names each session file it could not read, without quoting it. Thanks to @salmonumbrella ([#465](https://github.com/Dangerboi/kata-plugin/issues/465)).
+
 ### Changed
 
 #### Status

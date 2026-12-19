@@ -849,6 +849,31 @@ test("status shows the folder's undelivered warnings and a local plan waiting to
   } finally { f.close(); }
 });
 
+test("status keeps the newest readable session of the folder when other session files are broken", () => {
+  const f = statusFixture();
+  try {
+    const dir = path.join(f.data, "session");
+    mkdirSync(dir, { recursive: true });
+    const saved = (workspace: string, message: string) => JSON.stringify({ entries: [{ type: "custom", customType: "io.kata.codex.state", data: { version: 1, plan: { workspace, local: true, tasks: [] } } }], owed: [{ message, at: 1 }] });
+    const here = path.resolve(import.meta.dir, "../..");
+    const set = (name: string, body: string, secondsAgo: number) => { const file = path.join(dir, name); writeFileSync(file, body); const at = new Date(Date.now() - secondsAgo * 1000); utimesSync(file, at, at); };
+    set("older.json", saved(here, "Older match."), 30);
+    set("newer.json", saved(here, "Newer match."), 20);
+    set("elsewhere.json", saved("/elsewhere", "Other folder."), 5);
+    expect(f.status()).toMatch(/^warnings +1 undelivered: Newer match\.$/m);
+    expect(f.status()).not.toMatch(/^unreadable/m);
+
+    set("corrupt.json", "{ secret-token", 1);
+    symlinkSync(path.join(dir, "gone"), path.join(dir, "vanished.json"));
+    const out = f.status();
+    expect(out).toMatch(/^warnings +1 undelivered: Newer match\.$/m);
+    expect(out).toMatch(/^local plan +waiting to replay into Kata$/m);
+    expect(out).toMatch(/^unreadable +2 session files could not be read: corrupt\.json, vanished\.json$/m);
+    expect(out).not.toContain("secret-token");
+    expect(readFileSync(path.join(dir, "corrupt.json"), "utf8")).toBe("{ secret-token");
+  } finally { f.close(); }
+});
+
 const contextOf = (stdout: string): string => stdout ? JSON.parse(stdout).hookSpecificOutput?.additionalContext ?? "" : "";
 
 test("Codex sends the rules and plan once, then only what changed", { timeout: 30000 }, () => {

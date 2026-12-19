@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { hookText, readAgentHooks, supplierText, type AgentHook } from "../core/agent-hook";
-import { createOwed } from "../core/file-session";
+import { createOwed, type Owed } from "../core/file-session";
 import { MINIMUM_VERSION, meetsMinimum } from "../core/kata-cli";
 import { savedSnapshot } from "../core/saved-state";
 import { fixFor } from "../core/session-status";
@@ -38,20 +38,33 @@ async function resolveDataRoot(args: string[]): Promise<string> {
   return chosen ?? (process.env.PLUGIN_DATA ? dataRoot() : await installedData() ?? dataRoot());
 }
 
-// The newest saved session of this folder: its undelivered warnings, and whether its plan is local and waits to replay into Kata.
+// The newest readable saved session of this folder: its undelivered warnings, and whether its plan is local and waits to replay into Kata.
+// A file that can't be statted, read or parsed is skipped and named, never quoted.
 async function sessionRows(root: string): Promise<string[]> {
   const folder = path.join(root, "session");
-  try {
-    const files = await Promise.all((await readdir(folder)).filter(name => name.endsWith(".json")).map(async name => ({ file: path.join(folder, name), at: (await stat(path.join(folder, name))).mtimeMs })));
-    for (const { file } of files.sort((a, b) => b.at - a.at)) {
-      const state = JSON.parse(await readFile(file, "utf8"));
-      const plan = savedSnapshot(state.entries, settings.host)?.plan;
+  let names: string[];
+  try { names = (await readdir(folder)).filter(name => name.endsWith(".json")); } catch { return []; }
+  const broken: string[] = [];
+  const stamped = (await Promise.all(names.map(async name => {
+    const file = path.join(folder, name);
+    try { return { name, file, at: (await stat(file)).mtimeMs }; } catch { broken.push(name); return undefined; }
+  }))).filter(found => found !== undefined);
+  const rows: string[] = [];
+  for (const { name, file } of stamped.sort((a, b) => b.at - a.at)) {
+    let state: { entries?: readonly unknown[]; owed?: readonly Owed[] };
+    try { state = JSON.parse(await readFile(file, "utf8")); } catch { broken.push(name); continue; }
+    let plan: NonNullable<ReturnType<typeof savedSnapshot>>["plan"] | undefined;
+    let waiting: string[];
+    try {
+      plan = savedSnapshot(state.entries, settings.host)?.plan;
       if (!plan || path.resolve(String(plan.workspace ?? "")) !== path.resolve(process.cwd())) continue;
-      const waiting = createOwed(state.owed).due().messages;
-      return [row("warnings", waiting.length ? `${waiting.length} undelivered: ${waiting.join(" | ")}` : "none"), ...(plan.local ? [row("local plan", "waiting to replay into Kata")] : [])];
-    }
-  } catch { /* no session saved for this folder */ }
-  return [];
+      waiting = createOwed(state.owed).due().messages;
+    } catch { broken.push(name); continue; }
+    rows.push(row("warnings", waiting.length ? `${waiting.length} undelivered: ${waiting.join(" | ")}` : "none"), ...(plan.local ? [row("local plan", "waiting to replay into Kata")] : []));
+    break;
+  }
+  if (broken.length) rows.push(row("unreadable", `${broken.length} session file${broken.length === 1 ? "" : "s"} could not be read: ${broken.sort().join(", ")}`));
+  return rows;
 }
 
 async function kataRow(): Promise<string> {
