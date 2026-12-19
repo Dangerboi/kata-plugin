@@ -1149,12 +1149,17 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (finding) await readFinding(job, r, ref, cwd, finding, posted);
 	}
 
+	// Where an untracked run's report goes: the parent it went on before, the blocked item its task named, the spawn's parent, else the lead's plan parent (none while that is not settled).
+	async function reportPlace(job: Job, r: DelegateRecord): Promise<Pick<Binding, "parent" | "workspace"> | undefined> {
+		return r.reportedOn ? { parent: r.reportedOn.ref, workspace: r.reportedOn.workspace } : r.blockedOn ? { parent: r.blockedOn.ref, workspace: r.blockedOn.workspace } : r.parent && r.workspace ? { parent: r.parent, workspace: r.workspace } : await env.plan.recordParent(job);
+	}
+
 	// An untracked delegate's run is recorded as its report, a comment on the plan parent (or on the issue of the blocked item its task named) under its teammate: a run the plugin cannot
 	// vouch for makes no issue and no close. The record keeps where it went from the first post on, so a later run's report goes on the
 	// same parent, also after a restart. A retry after a failed post sends the same comment, which Kata takes once.
 	async function recordRun(job: Job, r: DelegateRecord, exited: DelegateOutcome) {
 		if (r.reportedOn && r.followUp) return reportOn(job, r, r.reportedOn.ref, r.reportedOn.workspace, "after a follow-up", exited, true);
-		const where = r.reportedOn ? { parent: r.reportedOn.ref, workspace: r.reportedOn.workspace } : r.blockedOn ? { parent: r.blockedOn.ref, workspace: r.blockedOn.workspace } : r.parent && r.workspace ? { parent: r.parent, workspace: r.workspace } : await env.plan.recordParent(job);
+		const where = await reportPlace(job, r);
 		if (!where) throw new Error(`Subagent ${nameOf(r)}'s report waits for the lead's plan parent.`);
 		r.reportedOn = { ref: where.parent, workspace: where.workspace };
 		save(job, r);
@@ -1564,13 +1569,19 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			if (report?.trim()) await apply({ type: "reported", id, text: report, ...(turn ? { turn } : {}), ...(synthetic ? { synthetic } : {}) }, within);
 			await apply({ type: "exited", id, outcome, ...(waiting ? { waiting } : {}), ...(reason ? { reason } : {}) }, within);
 		},
+		// A finished record has no step that posts what it holds, so an earlier turn's report is posted at once: on its item or the parent its reports went on, else on the plan parent
+		// it would use (that parent is then where its reports go). With none to be had the post throws, and the caller keeps the report to try again.
 		async lateReport(id, text, within = NO_JOB) {
 			const r = env.store.get(id), report = cut(text.trim());
 			if (!r || !report) return;
-			const at = r.reportedOn ?? (r.ref && r.binding ? { ref: r.ref, workspace: r.binding.workspace } : undefined);
-			// A record with nowhere its reports go yet (an untracked run whose report waits for the plan parent, a never-assigned one) keeps the report to be posted with the next settle.
-			if (!at) { hold(id, text, within); return; }
 			await env.serial(async job => {
+				let at = r.reportedOn ?? (r.ref && r.binding ? { ref: r.ref, workspace: r.binding.workspace } : undefined);
+				if (!at) {
+					const where = await reportPlace(job, r);
+					if (!where) throw new Error(`Subagent ${nameOf(r)}'s earlier report waits for the lead's plan parent.`);
+					at = r.reportedOn = { ref: where.parent, workspace: where.workspace };
+					save(job, r);
+				}
 				const own = r.report;
 				r.report = report;
 				// An issue that is gone takes no comment, as for any report.

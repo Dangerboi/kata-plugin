@@ -630,17 +630,28 @@ test("a late report of an earlier turn for a record whose issue is gone is dropp
   await a.delegates.lateReport("mu", "An earlier turn's answer.");
 });
 
-test("a late report of an earlier turn for a record with nowhere to post yet is held, and posts with the settle that has a parent", async () => {
+test("a late report of an earlier turn for a finished record with no parent yet throws and holds nothing, and posts on the plan parent once there is one", async () => {
   const a = lead(); await a.view();
   fault.failing = args => args[0] === "create";
   await a.scout("nu-scout", "The run's own finding.");
-  await a.delegates.lateReport("nu-scout", "An earlier turn's finding.");
-  expect(savedDelegates(a.entries)).toMatchObject([{ id: "nu-scout", held: "An earlier turn's finding." }]);
+  let threw = false;
+  try { await a.delegates.lateReport("nu-scout", "An earlier turn's finding."); } catch { threw = true; }
+  expect(threw).toBe(true);
+  expect(savedDelegates(a.entries).filter(r => r.held)).toEqual([]);
   fault.failing = undefined;
   const b = await resume(a);
   await b.view();
+  await b.delegates.lateReport("nu-scout", "An earlier turn's finding.");
   const [parent] = await sessionParents("omp", a.id, true);
   const posted = (await reportsOf(parent.qualified_id)).map(c => c.body).join("\n");
   expect(posted).toContain("An earlier turn's finding.");
-  expect(posted).toContain("The run's own finding.");
+});
+
+test("a late report of an earlier turn for a settled record that never bound posts on the plan parent and keeps it as where its reports go", async () => {
+  const a = lead(); await a.view();
+  a.store.put({ id: "xi", sessionId: "xi", leadSessionId: a.id, leadTeammate: LEAD, teammate: "mate-xi", state: "settled", exited: "completed", text: "" } as any);
+  await a.delegates.lateReport("xi", "An earlier turn's answer.");
+  const [parent] = await sessionParents("omp", a.id, true);
+  expect(((await reportsOf(parent.qualified_id)).map(c => c.body).join("\n"))).toContain("An earlier turn's answer.");
+  expect(a.store.get("xi")?.reportedOn).toMatchObject({ ref: parent.qualified_id });
 });

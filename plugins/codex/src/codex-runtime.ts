@@ -245,8 +245,12 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
       const older = !!at && !!turns?.starts?.includes(at) && at !== began;
       const next = !!at && !!began && at !== began && !older;
       if (older) {
-        // Its report is that run's own: posted where that record's reports go if the record finished, else kept to go ahead of the run that is going on. Nothing resumes or ends.
-        if (view?.finished) await root.delegates.lateReport(who, text);
+        // Its report is that run's own: posted at once if the record finished (a failed post leaves the stop unapplied, for its spill to retry), else kept to go ahead of the run that is going on. Nothing resumes or ends.
+        if (view?.finished) {
+          // A record with no item posts on the lead's plan parent, which the lead's bind finds.
+          if (!view.binding) { inStage("session start"); await root.session.start(leadCtx(), { wait: LIMITS.fileStartWaitCodexMs }).catch(file.debug); inStage("bind"); }
+          await root.delegates.lateReport(who, text);
+        }
         else root.delegates.holdReport(who, text);
       } else {
         if (view?.finished && next) { await resume(who, rollout); markStart(who, at); }
@@ -273,8 +277,11 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
     if (agent && !quiet && name !== "SubagentStart" && name !== "SubagentStop" && root.delegates.agent(agent)) await root.delegates.retryAssignment(agent, { wake: false }).catch(file.debug);
     // The reports of stops that could not get the lock are applied now, each by `stopped`; its name is marked taken in the saved state once it was applied, and its file goes once this hook has saved.
     inStage("bind");
+    // A stop that cannot be applied yet (its report has nowhere to go) keeps its file and is tried again by the next hook that takes spills; it never fails this hook.
+    const retry = new Set<string>();
     for (const { stop, file: spill } of pending) {
-      await stopped(stop.agent, stop.turn, stop.text, stop.rollout);
+      try { await stopped(stop.agent, stop.turn, stop.text, stop.rollout); }
+      catch (error) { file.debug(error); retry.add(spill); continue; }
       // Marked taken in only once the stop was applied: a hook cut off while it waits leaves the file to be read again.
       (state.spilled ??= []).push(path.basename(spill));
     }
@@ -295,7 +302,7 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
     await persist();
     // An update whose last pass took every step is saved now with the entries it landed in: the record of it has nothing left to guard.
     if (!agent && root.todo.recovery.settle()) await persist();
-    for (const { file: spill } of spilled) await rm(spill, { force: true }).catch(() => undefined);
+    for (const { file: spill } of spilled) if (!retry.has(spill)) await rm(spill, { force: true }).catch(() => undefined);
     await file.log.settled();
     file.log.freeze();
     return result;

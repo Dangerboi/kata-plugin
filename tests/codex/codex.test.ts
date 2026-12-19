@@ -1979,6 +1979,48 @@ test("a late stop of turn 1 after turn 2 finished posts its report without resum
   } finally { f.close(); }
 });
 
+test("a late stop of turn 1 after turn 2 ended with no report posts on the plan parent once, and a re-delivered stop posts nothing more", { timeout: 60000 }, () => {
+  const f = planFixture("late-empty-lead");
+  try {
+    f.env.KATA_CODEX_DELEGATES = "off";
+    f.spawn("call-a", "other_ab12");
+    f.start("child-a", "/root/other_ab12", "turn-1");
+    f.start("child-a", "/root/other_ab12", "turn-2");
+    f.run(stopOf("child-a", "turn-2", ""));
+    f.run(E.prompt({ prompt: "Continue" }));
+    expect(record(f, "child-a")).toMatchObject({ state: "recorded" });
+    expect(record(f, "child-a").reportedOn).toBeUndefined();
+    f.run(stopOf("child-a", "turn-1", "first turn report"));
+    expect(commentsWith(f, "first turn report")).toHaveLength(1);
+    expect(f.log().join("\n")).toMatch(/comment demo#par1[^]*first turn report/);
+    expect(record(f, "child-a").reportedOn).toMatchObject({ ref: "demo#par1" });
+    f.run(stopOf("child-a", "turn-1", "first turn report"));
+    f.run(E.prompt({ prompt: "Continue" }));
+    expect(commentsWith(f, "first turn report")).toHaveLength(1);
+  } finally { f.close(); }
+});
+
+test("a late stop of turn 1 with no plan parent to post on is kept, and posted once when the next hook finds one", { timeout: 60000 }, () => {
+  const f = planFixture("late-noparent-lead");
+  try {
+    f.env.KATA_CODEX_DELEGATES = "off";
+    f.spawn("call-a", "other_ab12");
+    f.start("child-a", "/root/other_ab12", "turn-1");
+    f.start("child-a", "/root/other_ab12", "turn-2");
+    f.run(stopOf("child-a", "turn-2", ""));
+    expect(record(f, "child-a")).toMatchObject({ state: "recorded" });
+    writeFileSync(path.join(f.root, "fail-show"), "");
+    f.run(stopOf("child-a", "turn-1", "first turn report"));
+    rmSync(path.join(f.root, "fail-show"));
+    expect(commentsWith(f, "first turn report")).toHaveLength(0);
+    expect(readdirSync(spillDir(f, "late-noparent-lead"))).toHaveLength(1);
+    f.run(E.prompt({ prompt: "Continue" }));
+    f.run(E.prompt({ prompt: "Continue" }));
+    expect(commentsWith(f, "first turn report")).toHaveLength(1);
+    expect(readdirSync(spillDir(f, "late-noparent-lead"))).toHaveLength(0);
+  } finally { f.close(); }
+});
+
 test("a late stop of turn 1 after turn 2 finished on a tracked child comments on its item and leaves the record as it was", { timeout: 60000 }, () => {
   const f = planFixture("late-tracked-lead");
   try {

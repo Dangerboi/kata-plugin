@@ -6207,10 +6207,13 @@ ${r.report}`;
     if (finding)
       await readFinding(job, r, ref, cwd, finding, posted);
   }
+  async function reportPlace(job, r) {
+    return r.reportedOn ? { parent: r.reportedOn.ref, workspace: r.reportedOn.workspace } : r.blockedOn ? { parent: r.blockedOn.ref, workspace: r.blockedOn.workspace } : r.parent && r.workspace ? { parent: r.parent, workspace: r.workspace } : await env.plan.recordParent(job);
+  }
   async function recordRun(job, r, exited) {
     if (r.reportedOn && r.followUp)
       return reportOn(job, r, r.reportedOn.ref, r.reportedOn.workspace, "after a follow-up", exited, true);
-    const where = r.reportedOn ? { parent: r.reportedOn.ref, workspace: r.reportedOn.workspace } : r.blockedOn ? { parent: r.blockedOn.ref, workspace: r.blockedOn.workspace } : r.parent && r.workspace ? { parent: r.parent, workspace: r.workspace } : await env.plan.recordParent(job);
+    const where = await reportPlace(job, r);
     if (!where)
       throw new Error(`Subagent ${nameOf(r)}'s report waits for the lead's plan parent.`);
     r.reportedOn = { ref: where.parent, workspace: where.workspace };
@@ -6754,12 +6757,15 @@ ${newer}` : cut(r.held);
       const r = env.store.get(id), report = cut(text.trim());
       if (!r || !report)
         return;
-      const at = r.reportedOn ?? (r.ref && r.binding ? { ref: r.ref, workspace: r.binding.workspace } : undefined);
-      if (!at) {
-        hold(id, text, within);
-        return;
-      }
       await env.serial(async (job) => {
+        let at = r.reportedOn ?? (r.ref && r.binding ? { ref: r.ref, workspace: r.binding.workspace } : undefined);
+        if (!at) {
+          const where = await reportPlace(job, r);
+          if (!where)
+            throw new Error(`Subagent ${nameOf(r)}'s earlier report waits for the lead's plan parent.`);
+          at = r.reportedOn = { ref: where.parent, workspace: where.workspace };
+          save(job, r);
+        }
         const own = r.report;
         r.report = report;
         try {

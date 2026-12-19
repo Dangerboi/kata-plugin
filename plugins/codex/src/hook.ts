@@ -473,7 +473,11 @@ catch (error) {
     const kept = await keepStop();
     // Say what this hook did not do, since Kata never sees it.
     notes.push(`kata-codex: skipped the ${name} hook${tool ? ` for ${tool}` : ""}${agentId ? " of a subagent" : ""}: another hook kept the session state locked for this hook's whole time budget, so Kata did not see it.${kept ? " The report is kept for the session's next hook." : ""}\n`);
-  } else notes.push(`${message}\n`);
+  } else {
+    // A stop that failed (its report had nowhere to go yet) is kept for the session's next hook.
+    const kept = await keepStop();
+    notes.push(`${message}\n${kept ? "kata-codex: the report is kept for the session's next hook.\n" : ""}`);
+  }
 }
 decided = true;
 await finish(false);
