@@ -1,4 +1,4 @@
-import { GUARDED_TOOLS, mayNameItem, elapsedMs, inStage, progress, recovery, spillStop, MCP_WRITES, assistantMessage, codexSpawnText, SPAWN_PHASE, trackFreeSpawns, PLAN_UPDATED, bindsOrCloses, atDeadline, dataRoot, hookLeft, hookSignal, notes, sessionStore, outgoing, recordHook, settings, withCore, type CodexEvent, type CodexState } from "./codex-runtime";
+import { noteTurn, GUARDED_TOOLS, mayNameItem, elapsedMs, inStage, progress, recovery, spillStop, MCP_WRITES, assistantMessage, codexSpawnText, SPAWN_PHASE, trackFreeSpawns, PLAN_UPDATED, bindsOrCloses, atDeadline, dataRoot, hookLeft, hookSignal, notes, sessionStore, outgoing, recordHook, settings, withCore, type CodexEvent, type CodexState } from "./codex-runtime";
 import { LEAD_RECIPIENT, PLAN_CLEARED, type Ledger } from "../core/session-ledger";
 import { LockTimeout } from "../core/file-session";
 import { updatePlanEnabled } from "./codex-config";
@@ -200,13 +200,13 @@ async function run() {
     const agentPath = (await rolloutMeta(event.transcript_path))?.path;
     await withCore(event, async (core, ctx, state, _save, root) => {
       // The same turn again is a replay of a start the hook took: nothing is started twice, and the child hears its assignment again.
-      if (!(turnId && state.turns?.[agentId]?.start === turnId)) {
+      if (!(turnId && state.turns?.[agentId]?.starts?.includes(turnId))) {
         const text = agentPath ? root.delegates.spawnText(agentPath) : undefined;
         if (agentPath) root.delegates.release(agentPath);
         // A start of an id the core knows goes on with its record: a final one that can resume (a report was posted, an issue assigned) wakes and posts its next report, one that cannot starts over,
         // and one still running takes its exit back. A new id decides from the spawn's reservation, which ended with the process that made it: the call's text.
         await root.delegates.start({ id: agentId, sessionId: agentId, leadSessionId: rootId, text: text ?? "", itemPhase: SPAWN_PHASE, untracked: text === undefined });
-        if (turnId) ((state.turns ??= {})[agentId] ??= {}).start = turnId;
+        noteTurn(state, agentId, "start", turnId);
       }
       // A subagent's thread starts here: it holds nothing yet.
       const prompt = await promptContext(core, ctx, root.session.ledger);

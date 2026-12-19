@@ -23,8 +23,8 @@ export type CodexState = FileState & {
   // The plugin started `KATA_REF`'s attention (recorded before the start, which may write and still time out): the lead's SessionEnd ends it, whatever a later SessionStart decided.
   // The ref the plugin started attention on, so the end names the same one whatever the end's bind has restored by then.
   attended?: string;
-  // The last `turn_id` of each subagent's SubagentStart and SubagentStop the hook took, so a replay of the same turn changes nothing; a new turn of the same agent is a new run.
-  turns?: Record<string, { start?: string; stop?: string }>;
+  // Each subagent's turns the hook took: `start` is the latest turn started, `starts` and `stops` the last few turn_ids of its SubagentStart and SubagentStop, so a replay of a turn changes nothing and an older turn is never taken for a new one.
+  turns?: Record<string, { start?: string; starts?: string[]; stops?: string[] }>;
   // The spilled stops this session already took in (file names), kept until their files are gone: a hook cut off between the save and the file's removal must not post one twice.
   spilled?: string[];
 };
@@ -149,6 +149,16 @@ const fresh = (): CodexState => ({ entries: [], plans: [], delegates: [] });
 // The one place a child's stop is applied, for the stop's own hook and for a spilled one: `turn` is the stop's `turn_id`, `rollout` the child's own rollout.
 // A stop whose turn was taken in already changes nothing. One for a record that finished starts that record over as its next turn's start would (that start was missed); one for a run that is going on
 // under a different turn is the earlier turn's report, kept to be posted ahead of that run's own, and the run is not ended by it; any other ends the run.
+const TURNS_KEPT = 8;
+// Notes a turn of an agent as started or stopped. A turn seen before moves nothing; `start` only ever moves to a turn not seen before.
+export function noteTurn(state: CodexState, who: string, kind: "start" | "stop", at: string | undefined): void {
+  if (!at) return;
+  const turns = (state.turns ??= {})[who] ??= {}, list = kind === "start" ? (turns.starts ??= []) : (turns.stops ??= []);
+  if (list.includes(at)) return;
+  list.push(at);
+  if (list.length > TURNS_KEPT) list.shift();
+  if (kind === "start") turns.start = at;
+}
 export type ApplyStop = (agent: string, turn: string | undefined, report: string, rollout: string | undefined) => Promise<void>;
 
 export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: HostContext, state: CodexState, save: (entries?: SavedEntry[]) => Promise<void>, root: KataCore, stopped: ApplyStop) => Promise<T>, before?: (state: CodexState, ledger: Ledger, root: KataCore) => void): Promise<T> {
@@ -202,15 +212,15 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
     // A stop is applied by `stopped`, which decides its turn; every other child event is decided here.
     const seen = agent ? state.turns?.[agent] : undefined;
     // A finished child's next turn whose start was missed: its record is resumed before the event is handled, as its SubagentStart would. A replay of a stop already taken in is not a new turn.
-    const again = !!agent && !!known?.finished && name !== "SubagentStart" && !quiet && !!turn && !!seen?.start && seen.start !== turn && !(name === "SubagentStop" && seen.stop === turn);
+    const again = !!agent && !!known?.finished && name !== "SubagentStart" && !quiet && !!turn && !!seen?.starts?.length && !seen.starts.includes(turn) && !(name === "SubagentStop" && seen.stops?.includes(turn));
     const taking = takesSpill(name, tool, agent, fast);
     const spilled = taking ? await missedStops(id) : [];
     // A name whose file is gone is forgotten; one whose file is still there was taken in by a hook that did not get to remove it, and is only removed.
     if (taking && state.spilled) { state.spilled = state.spilled.filter(file => spilled.some(spill => path.basename(spill.file) === file)); if (!state.spilled.length) delete state.spilled; }
-    const pending = spilled.filter(({ stop, file }) => !state.spilled?.includes(path.basename(file)) && !(stop.turn && state.turns?.[stop.agent]?.stop === stop.turn));
+    const pending = spilled.filter(({ stop, file }) => !state.spilled?.includes(path.basename(file)) && !(stop.turn && state.turns?.[stop.agent]?.stops?.includes(stop.turn)));
     inStage("session start");
     if (agent && (name === "SubagentStart" || unknown || again || pending.length)) await root.session.start(leadCtx(), { wait: LIMITS.fileStartWaitCodexMs }).catch(file.debug);
-    const markStart = (who: string, at: string | undefined) => { if (at) ((state.turns ??= {})[who] ??= {}).start = at; };
+    const markStart = (who: string, at: string | undefined) => noteTurn(state, who, "start", at);
     // A finished record that can resume goes on with what it holds; one with nothing to resume starts over, on the text its spawn gave, read again from its rollout.
     const resume = async (who: string, rollout: string | undefined) => {
       const text = root.delegates.agent(who)?.resumable ? "" : await recovery.text?.(root, leadCtx, who, rollout) ?? "";
@@ -226,18 +236,27 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
       if (text) await root.delegates.start({ id: who, sessionId: who, leadSessionId: id, text, itemPhase: SPAWN_PHASE, untracked: false });
     };
     const stopped: ApplyStop = async (who, at, text, rollout) => {
-      if (at && state.turns?.[who]?.stop === at) return;
+      if (at && state.turns?.[who]?.stops?.includes(at)) return;
       if (!root.delegates.agent(who)) { await recovery.child?.(root, leadCtx, who, rollout); markStart(who, at); }
-      const view = root.delegates.agent(who), began = state.turns?.[who]?.start;
-      const next = !!at && !!began && began !== at;
-      if (view?.finished && next) { await resume(who, rollout); markStart(who, at); }
-      else await decideAgain(who, rollout);
-      if (next && view && !view.finished) root.delegates.holdReport(who, text);
-      else {
-        bindsAfter ||= root.delegates.reportsOnParent(who, text);
-        await root.delegates.exit(who, { outcome: "ended", report: text });
+      const turns = state.turns?.[who];
+      const view = root.delegates.agent(who), began = turns?.start;
+      // A turn whose start was taken, other than the latest: it ended after a later turn began. A turn whose start was never seen, other than the latest, is a later one whose start was missed.
+      const older = !!at && !!turns?.starts?.includes(at) && at !== began;
+      const next = !!at && !!began && at !== began && !older;
+      if (older) {
+        // Its report is that run's own: posted where that record's reports go if the record finished, else kept to go ahead of the run that is going on. Nothing resumes or ends.
+        if (view?.finished) await root.delegates.lateReport(who, text);
+        else root.delegates.holdReport(who, text);
+      } else {
+        if (view?.finished && next) { await resume(who, rollout); markStart(who, at); }
+        else await decideAgain(who, rollout);
+        if (next && view && !view.finished) root.delegates.holdReport(who, text);
+        else {
+          bindsAfter ||= root.delegates.reportsOnParent(who, text);
+          await root.delegates.exit(who, { outcome: "ended", report: text });
+        }
       }
-      if (at) ((state.turns ??= {})[who] ??= {}).stop = at;
+      noteTurn(state, who, "stop", at);
     };
     if (name === "SubagentStop") { /* applied below, by `stopped` */ }
     else if (unknown) { inStage("bind"); await recovery.child?.(root, leadCtx, agent!, rolloutOf()); markStart(agent!, turn); }

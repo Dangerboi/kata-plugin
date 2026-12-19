@@ -6741,6 +6741,21 @@ ${newer}` : cut(r.held);
         await apply({ type: "reported", id, text: report, ...turn ? { turn } : {}, ...synthetic ? { synthetic } : {} }, within);
       await apply({ type: "exited", id, outcome, ...waiting ? { waiting } : {}, ...reason ? { reason } : {} }, within);
     },
+    async lateReport(id, text, within = NO_JOB) {
+      const r = env.store.get(id), report = cut(text.trim());
+      const at = r && (r.reportedOn ?? (r.ref && r.binding ? { ref: r.ref, workspace: r.binding.workspace } : undefined));
+      if (!r || !report || !at)
+        return;
+      await env.serial(async (job) => {
+        const own = r.report;
+        r.report = report;
+        try {
+          await commentReport(job, r, at.ref, at.workspace, "an earlier turn");
+        } finally {
+          r.report = own;
+        }
+      }, within);
+    },
     holdReport(id, text, within = NO_JOB) {
       const r = env.store.get(id), report = cut(text.trim());
       if (!r || !report || r.held?.includes(report))

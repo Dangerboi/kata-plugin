@@ -331,6 +331,8 @@ export interface Delegates {
 	exit(id: string, exit: { outcome: DelegateOutcome; report?: string; turn?: boolean; synthetic?: boolean; waiting?: boolean; reason?: string }, within?: Job): Promise<void>;
 	// A report of an earlier run of the agent that reaches the host while a later run goes on: kept with the record and posted ahead of the next report, with no exit for the run that goes on.
 	holdReport(id: string, text: string, within?: Job): void;
+	// A report of an earlier run of an agent whose record has finished: posted where that record's reports go (its issue, or the plan parent its report went on), once, with no change to the record. Rejects when the post fails.
+	lateReport(id: string, text: string, within?: Job): Promise<void>;
 	// A known agent runs again as the delegate its record saved: on what that holds, or anew when it holds nothing.
 	resume(id: string, text: string, within?: Job): Promise<void>;
 	// This lead's agents, by teammate, with the name a message calls each.
@@ -1554,6 +1556,16 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		async exit(id, { outcome, report, turn, synthetic, waiting, reason }, within = NO_JOB) {
 			if (report?.trim()) await apply({ type: "reported", id, text: report, ...(turn ? { turn } : {}), ...(synthetic ? { synthetic } : {}) }, within);
 			await apply({ type: "exited", id, outcome, ...(waiting ? { waiting } : {}), ...(reason ? { reason } : {}) }, within);
+		},
+		async lateReport(id, text, within = NO_JOB) {
+			const r = env.store.get(id), report = cut(text.trim());
+			const at = r && (r.reportedOn ?? (r.ref && r.binding ? { ref: r.ref, workspace: r.binding.workspace } : undefined));
+			if (!r || !report || !at) return;
+			await env.serial(async job => {
+				const own = r.report;
+				r.report = report;
+				try { await commentReport(job, r, at.ref, at.workspace, "an earlier turn"); } finally { r.report = own; }
+			}, within);
 		},
 		holdReport(id, text, within = NO_JOB) {
 			const r = env.store.get(id), report = cut(text.trim());

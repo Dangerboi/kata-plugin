@@ -1704,7 +1704,7 @@ test.concurrent("a finished child whose next start was missed is resumed at its 
     f.run(stopOf("child-a", "turn-2", "second turn report"));
     f.run(E.prompt({ prompt: "Continue" }));
     expect(commentsWith(f, "second turn report")).toHaveLength(1);
-    expect(f.state().turns["child-a"]).toEqual({ start: "turn-2", stop: "turn-2" });
+    expect(f.state().turns["child-a"]).toMatchObject({ start: "turn-2", starts: ["turn-1", "turn-2"], stops: ["turn-1", "turn-2"] });
   } finally { kata.releaseCalls(); f.close(); }
 });
 
@@ -1721,7 +1721,7 @@ test.concurrent("a stop with an empty report that cannot get the lock still land
     expect(readdirSync(spillDir(f, "missed-empty-lead"))).toHaveLength(0);
     // Nothing was done and nothing said: the item goes back, and the record is finished.
     expect(record(f, "child-a")?.exited ?? "settled").not.toBeUndefined();
-    expect(f.state().turns["child-a"].stop).toBe("turn-1");
+    expect(f.state().turns["child-a"].stops).toEqual(["turn-1"]);
   } finally { kata.releaseCalls(); f.close(); }
 });
 
@@ -1743,7 +1743,7 @@ test.concurrent("spilled stops of two turns with the same text are two files, ar
     writeFileSync(path.join(dir, "child-a-turn-3.json.1234.tmp"), "{ half");
     f.run(E.prompt({ prompt: "Continue" }));
     expect(readdirSync(dir)).toEqual(["child-a-turn-3.json.1234.tmp"]);
-    expect(f.state().turns["child-a"].stop).toBe("turn-2");
+    expect(f.state().turns["child-a"].stops).toContain("turn-2");
     const posted = commentsWith(f, "Same words.").length;
     expect(posted).toBeGreaterThan(0);
     // A file a cut-off hook left behind after it saved is removed and posts nothing: its name is in the state.
@@ -1929,7 +1929,7 @@ test("a stop of turn 1 that reaches the hook after turn 2's start posts its repo
     const all = f.log().join("\n");
     expect(all).toContain("first turn report");
     expect(commentsWith(f, "second turn report")).toHaveLength(1);
-    expect(f.state().turns["child-a"]).toEqual({ start: "turn-2", stop: "turn-2" });
+    expect(f.state().turns["child-a"]).toMatchObject({ start: "turn-2", starts: ["turn-1", "turn-2"], stops: ["turn-1", "turn-2"] });
   } finally { f.close(); }
 });
 
@@ -1952,6 +1952,49 @@ test("a spilled stop of turn 1 taken in after turn 2's start holds its report an
     expect(commentsWith(f, "second turn report")).toHaveLength(1);
     expect(commentsWith(f, "first turn report")).toHaveLength(1);
     expect(readdirSync(dir)).toHaveLength(0);
+  } finally { f.close(); }
+});
+
+test("a late stop of turn 1 after turn 2 finished posts its report without resuming the record, and a re-delivered stop of turn 2 posts nothing more", { timeout: 60000 }, () => {
+  const f = planFixture("late-older-lead");
+  try {
+    f.env.KATA_CODEX_DELEGATES = "off";
+    f.spawn("call-a", "other_ab12");
+    f.start("child-a", "/root/other_ab12", "turn-1");
+    f.start("child-a", "/root/other_ab12", "turn-2");
+    f.run(stopOf("child-a", "turn-2", "second turn report"));
+    f.run(E.prompt({ prompt: "Continue" }));
+    expect(record(f, "child-a")).toMatchObject({ state: "recorded" });
+    f.run(stopOf("child-a", "turn-1", "first turn report"));
+    f.run(E.prompt({ prompt: "Continue" }));
+    expect(record(f, "child-a")).toMatchObject({ state: "recorded" });
+    expect(f.state().turns["child-a"].start).toBe("turn-2");
+    f.run(stopOf("child-a", "turn-2", "second turn report"));
+    f.run(E.prompt({ prompt: "Continue" }));
+    expect(commentsWith(f, "second turn report")).toHaveLength(1);
+    expect(commentsWith(f, "first turn report")).toHaveLength(1);
+    // The late report is posted again by nothing: the same stop twice is one.
+    f.run(stopOf("child-a", "turn-1", "first turn report"));
+    expect(commentsWith(f, "first turn report")).toHaveLength(1);
+  } finally { f.close(); }
+});
+
+test("a late stop of turn 1 after turn 2 finished on a tracked child comments on its item and leaves the record as it was", { timeout: 60000 }, () => {
+  const f = planFixture("late-tracked-lead");
+  try {
+    f.spawn("call-a", "demo_ab12");
+    const transcript = f.rollout("child-a", "/root/demo_ab12");
+    f.start("child-a", "/root/demo_ab12", "turn-1");
+    f.run(childPre("child-a", transcript, "turn-1"));
+    f.start("child-a", "/root/demo_ab12", "turn-2");
+    f.run(stopOf("child-a", "turn-2", "second turn report"));
+    expect(record(f, "child-a")).toMatchObject({ state: "handed-back" });
+    f.run(stopOf("child-a", "turn-1", "first turn report"));
+    expect(record(f, "child-a")).toMatchObject({ state: "handed-back" });
+    expect(f.state().turns["child-a"].start).toBe("turn-2");
+    expect(commentsWith(f, "first turn report")).toHaveLength(1);
+    f.run(stopOf("child-a", "turn-2", "second turn report"));
+    expect(commentsWith(f, "second turn report")).toHaveLength(1);
   } finally { f.close(); }
 });
 
