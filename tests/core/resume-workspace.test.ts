@@ -1,0 +1,83 @@
+import { afterAll, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { delegatesFixture } from "./delegates-fixture";
+import { unique } from "../support/kata-fixture";
+import { shortIdOf } from "../../core/refs";
+
+// A session resumed in another workspace while KATA_REF still holds the short id it was started with.
+const { lead, show, kata, fault, ticketRef } = delegatesFixture();
+
+const scratch = mkdtempSync(path.join(os.tmpdir(), "resume-workspace-"));
+afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+async function otherRepo() {
+  const folder = path.join(scratch, `repo-${unique()}`), project = `resumews${unique()}`;
+  mkdirSync(folder);
+  await kata(["init", "--project", project, "--json"], folder);
+  return { folder, project };
+}
+// The resumed session starts in `folder`, as `--cd` does.
+async function resumeIn(a: ReturnType<typeof lead>, folder: string) {
+  const b = lead({ entries: a.entries, id: a.id });
+  b.ctx.cwd = folder;
+  await b.core.session.start(b.ctx);
+  return b;
+}
+const titles = async (ref: string) => ((await show(ref)).children ?? []).map((c: { title: string }) => c.title).sort();
+
+test("a resume in another workspace keeps the parent the short KATA_REF named, though no such issue exists there", async () => {
+  const parent = await ticketRef("Epic kept across folders");
+  process.env.KATA_REF = shortIdOf(parent);
+  const a = lead(); await a.plan(["One", "Two"]);
+  const other = await otherRepo();
+  const b = await resumeIn(a, other.folder);
+  const added = await b.core.todo.apply(b.ctx, "append", { items: ["Three"] });
+  expect(added.failed, added.text).toBeFalsy();
+  expect(await titles(parent)).toEqual(["One", "Three", "Two"]);
+  expect(added.text).toContain(`Set KATA_REF=${parent}`);
+});
+
+test("a resume in another workspace never looks the short KATA_REF up there, so a same-looking issue in that project cannot take the plan", async () => {
+  const parent = await ticketRef("Epic with a twin");
+  const short = shortIdOf(parent);
+  process.env.KATA_REF = short;
+  const a = lead(); await a.plan(["One"]);
+  const other = await otherRepo();
+  const asked: string[][] = [];
+  fault.refuse = (args, opts) => { if (opts.cwd === other.folder) asked.push(args); return undefined; };
+  const b = await resumeIn(a, other.folder);
+  const added = await b.core.todo.apply(b.ctx, "append", { items: ["Two"] });
+  expect(added.failed, added.text).toBeFalsy();
+  expect(asked.filter(args => args.includes(short))).toEqual([]);
+  expect(await titles(parent)).toEqual(["One", "Two"]);
+});
+
+test("a resume in another workspace with a qualified KATA_REF for an issue there moves the plan to that issue", async () => {
+  const parent = await ticketRef("Epic left behind");
+  process.env.KATA_REF = shortIdOf(parent);
+  const a = lead(); await a.plan(["One"]);
+  const other = await otherRepo();
+  const target = `${other.project}#${(await kata(["create", "Epic there", "--project", other.project, "--json"], other.folder)).issue.short_id}`;
+  process.env.KATA_REF = target;
+  const b = await resumeIn(a, other.folder);
+  const added = await b.core.todo.apply(b.ctx, "append", { items: ["Two"] });
+  expect(added.failed, added.text).toBeFalsy();
+  expect(await titles(target)).toContain("Two");
+  expect(await titles(parent)).toEqual(["One"]);
+});
+
+test("a resume in another workspace with a different short KATA_REF resolves it there", async () => {
+  const parent = await ticketRef("Epic left behind too");
+  process.env.KATA_REF = shortIdOf(parent);
+  const a = lead(); await a.plan(["One"]);
+  const other = await otherRepo();
+  const created = (await kata(["create", "Epic there too", "--project", other.project, "--json"], other.folder)).issue;
+  const target = `${other.project}#${created.short_id}`;
+  process.env.KATA_REF = created.short_id;
+  const b = await resumeIn(a, other.folder);
+  const added = await b.core.todo.apply(b.ctx, "append", { items: ["Two"] });
+  expect(added.failed, added.text).toBeFalsy();
+  expect(await titles(target)).toContain("Two");
+  expect(await titles(parent)).toEqual(["One"]);
+});

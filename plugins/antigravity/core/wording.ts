@@ -3,7 +3,7 @@ import { EVIDENCE, heldMessage, itemTicket, NEEDS_REVIEW, PROOF_MIN, WONTFIX_MIN
 import { LEAVE_OPEN } from "./delegate-text";
 import { type Status } from "./status";
 import { LIMITS } from "./limits";
-import { projectOf } from "./refs";
+import { projectOf, shortIdOf } from "./refs";
 // What the model is told of Kata's evidence: the `<kind>:<value>` forms of the types it supplies, and the close flags that take them,
 // the test form first, the rest as alternatives, the limited ones last.
 const EVIDENCE_FORMS = EVIDENCE.filter(e => e.hint).map(e => `${e.kind}:${e.hint}${e.note ? ` (${e.note})` : ""}`).join(", ");
@@ -509,6 +509,7 @@ export const INIT_REF_AND_WORKSPACE = "init takes ref or workspace, not both: re
 export const WORKSPACE_NEEDS_KATA = "Kata is unreachable, so the plan is kept locally and has no project yet; workspace needs Kata. Nothing changed.";
 export const noKataTomlLine = (folder: string) => `${folder} has no .kata.toml naming a Kata project (looked for up to its git root), so nothing changed. Run kata init there, or leave workspace out.`;
 export const explicitParentKeepsLine = (parent: string, project: string) => `The plan's parent ${parent} was named explicitly, so workspace does not replace it and nothing changed. To plan in ${project}, name an issue there as the parent instead.`;
+export const keptQualifiedParentLine = (parent: string, workspace: string) => `This session now runs outside ${workspace}, but KATA_REF is the short id ${shortIdOf(parent)}, which could name another project's issue there. The plan stays on ${parent}. Set KATA_REF=${parent} to keep it there.`;
 export const closeDroppedLine = (ref: string, reason: string) => `Kata: the close held for ${ref} was dropped because ${reason}. The item stays open.`;
 export const initDelegatedLine = (refs: string[]) => `init refused: ${refs.length} ${refs.length === 1 ? "task is" : "tasks are"} delegated (${refs.join(", ")}). Wait for ${refs.length === 1 ? "it" : "them"}, or append instead.`;
 export const leavesOutHeldLine = (held: { status: Status; content: string; holder?: string }[], wording: ToolWording) => `The new list leaves out tasks another session started, so nothing changed:\n${held.map(t => `- ${MARK[t.status]} ${t.content} (session ${t.holder})`).join("\n")}\nIf that session crashed or was killed, take them over first (${wording.takeOverFirst}), or keep them in the list.`;

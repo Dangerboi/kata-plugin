@@ -11,6 +11,8 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 - A `kata claim` whose output holds an `ERR claim` line (a conflict, an invalid TTL, an unavailable daemon) no longer adopts its issue as the plan parent or drops an existing assignment expiry, also in a piped command that exited 0. Thanks to @salmonumbrella ([#460](https://github.com/Dangerboi/kata-plugin/issues/460)).
 - A plan whose parent was named explicitly (`KATA_REF`, a claim, or an init `ref`) and is closed refuses new plain tasks from `TodoWrite` instead of writing them under it. The refusal says to reopen the parent (`kata reopen <ref>`) if the work belongs there, or to start a new session and claim the new issue first; the closed parent stays closed. Thanks to @salmonumbrella ([#453](https://github.com/Dangerboi/kata-plugin/issues/453)).
 - A piped `kata claim` that the plugin cannot bind is warned about once: when the background lookup later replaces the short ID with the project-qualified ref, an unrelated result no longer repeats the warning, and a claim of the same short ID in another project is still warned about. Thanks to @salmonumbrella ([#454](https://github.com/Dangerboi/kata-plugin/issues/454)).
+- A Claude Code session resumed in another folder keeps the plan's qualified parent when `KATA_REF` is still the short id it was started with, instead of looking that id up in the new folder's project and losing the plan. Thanks to @salmonumbrella ([#467](https://github.com/Dangerboi/kata-plugin/issues/467)).
+  - The lead is told which qualified parent the session kept and to set `KATA_REF` to it; a ref that names another issue, or a qualified one, still wins.
 
 ## [3.11.0] - 2026-12-16
 

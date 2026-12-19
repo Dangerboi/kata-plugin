@@ -447,10 +447,12 @@ var commentHandle = (issue, uid, handle) => `${issue}:${handle ? handleSuffix(ha
 
 // core/plan-parent.ts
 var isExplicitParent = (choice) => choice.provenance === "assigned" || choice.provenance === "explicit" || choice.provenance === "init";
-function explicitParent({ path, cwd, assigned, explicit, initRef }) {
+function explicitParent({ path, cwd, assigned, explicit, initRef, stored }) {
   const here = path.resolve(cwd);
   if (assigned?.ref)
     return { parent: assigned.ref, provenance: "assigned", workspace: assigned.workspace || here, overridden: initRef };
+  if (explicit && !isQualifiedRef(explicit) && stored?.workspace && isQualifiedRef(stored.parent) && shortIdOf(stored.parent) === explicit && path.resolve(stored.workspace) !== here)
+    return { parent: stored.parent, provenance: "explicit", workspace: stored.workspace, overridden: initRef, keptShort: explicit };
   if (explicit)
     return { parent: explicit, provenance: "explicit", workspace: here, overridden: initRef };
   if (initRef)
@@ -1191,6 +1193,7 @@ var INIT_REF_AND_WORKSPACE = "init takes ref or workspace, not both: ref names a
 var WORKSPACE_NEEDS_KATA = "Kata is unreachable, so the plan is kept locally and has no project yet; workspace needs Kata. Nothing changed.";
 var noKataTomlLine = (folder) => `${folder} has no .kata.toml naming a Kata project (looked for up to its git root), so nothing changed. Run kata init there, or leave workspace out.`;
 var explicitParentKeepsLine = (parent, project) => `The plan's parent ${parent} was named explicitly, so workspace does not replace it and nothing changed. To plan in ${project}, name an issue there as the parent instead.`;
+var keptQualifiedParentLine = (parent, workspace) => `This session now runs outside ${workspace}, but KATA_REF is the short id ${shortIdOf(parent)}, which could name another project's issue there. The plan stays on ${parent}. Set KATA_REF=${parent} to keep it there.`;
 var closeDroppedLine = (ref, reason) => `Kata: the close held for ${ref} was dropped because ${reason}. The item stays open.`;
 var initDelegatedLine = (refs) => `init refused: ${refs.length} ${refs.length === 1 ? "task is" : "tasks are"} delegated (${refs.join(", ")}). Wait for ${refs.length === 1 ? "it" : "them"}, or append instead.`;
 var leavesOutHeldLine = (held, wording) => `The new list leaves out tasks another session started, so nothing changed:
@@ -10988,6 +10991,8 @@ ${task.content}` : task.ref || task.content;
         return;
       }
       const savedChoice = choice.saved;
+      if (choice.parent && choice.keptShort)
+        tellLead(`kept-short-ref:${choice.parent}`, keptQualifiedParentLine(choice.parent, choice.workspace), ctx);
       if (choice.parent) {
         const workspace = choice.workspace;
         let refused;

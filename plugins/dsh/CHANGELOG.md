@@ -10,6 +10,8 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 
 - A `kata claim` that failed no longer adopts its issue as the plan parent or drops an existing assignment expiry. A result with no exit code is a failed call, and an `ERR claim` line in the output of a call that exited 0 (a piped claim) is a refusal: neither adopts the issue or touches the assignment's expiry. Thanks to @salmonumbrella ([#460](https://github.com/Dangerboi/kata-plugin/issues/460)).
 - A plan whose parent was named explicitly (`KATA_REF`, a claim, or an init `ref`) and is closed refuses new plain tasks from `todo_write` instead of writing them under it. The refusal says to reopen the parent (`kata reopen <ref>`) if the work belongs there, or to start a new session and claim the new issue first; the closed parent stays closed. Thanks to @salmonumbrella ([#453](https://github.com/Dangerboi/kata-plugin/issues/453)).
+- A dsh session resumed in another folder keeps the plan's qualified parent when `KATA_REF` is still the short id it was started with, instead of looking that id up in the new folder's project and losing the plan. Thanks to @salmonumbrella ([#467](https://github.com/Dangerboi/kata-plugin/issues/467)).
+  - The lead is told which qualified parent the session kept and to set `KATA_REF` to it; a ref that names another issue, or a qualified one, still wins.
 
 ## [0.6.0] - 2026-12-16
 

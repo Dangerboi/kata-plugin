@@ -7,11 +7,15 @@ const stored: SavedParent = { parent: "p#stored", workspace: "/work/stored", ses
 const found: SavedParent = { parent: "p#found", workspace: "/work/found", sessionId: "s1", auto: true };
 
 // Every source set the core can gather, in decreasing precedence of what decides.
-const table: [string, Omit<ParentSources, "cwd" | "path">, { parent?: string; provenance: string; workspace: string; overridden?: string }][] = [
+const table: [string, Omit<ParentSources, "cwd" | "path">, { parent?: string; provenance: string; workspace: string; overridden?: string; keptShort?: string }][] = [
 	["a delegate's assignment beats everything", { assigned: { ref: "p#assigned", workspace: "/work/delegate" }, explicit: "p#env", initRef: "p#init", stored, session: async () => found }, { parent: "p#assigned", provenance: "assigned", workspace: "/work/delegate", overridden: "p#init" }],
 	["an assignment without a workspace works in the session cwd", { assigned: { ref: "p#assigned" } }, { parent: "p#assigned", provenance: "assigned", workspace: cwd }],
 	["an assignment with no ref is no assignment", { assigned: {}, explicit: "p#env" }, { parent: "p#env", provenance: "explicit", workspace: cwd }],
 	["the explicit ref beats init's ref, stored state and the session", { explicit: "p#env", initRef: "p#init", stored, session: async () => found }, { parent: "p#env", provenance: "explicit", workspace: cwd, overridden: "p#init" }],
+	["a short explicit ref naming the stored parent keeps it, in its workspace, once the session works elsewhere", { explicit: "stored", stored: { parent: "p#stored", workspace: "/work/stored" } }, { parent: "p#stored", provenance: "explicit", workspace: "/work/stored", keptShort: "stored" }],
+	["a short explicit ref naming another issue than the stored parent resolves where the session is", { explicit: "other", stored: { parent: "p#stored", workspace: "/work/stored" } }, { parent: "other", provenance: "explicit", workspace: cwd }],
+	["a qualified explicit ref beats the stored parent even with its short id", { explicit: "q#stored", stored: { parent: "p#stored", workspace: "/work/stored" } }, { parent: "q#stored", provenance: "explicit", workspace: cwd }],
+	["a short explicit ref with the stored parent in the session's own workspace is the plain explicit ref", { explicit: "stored", stored: { parent: "p#stored", workspace: cwd } }, { parent: "stored", provenance: "explicit", workspace: cwd }],
 	["init's ref beats stored state and the session", { initRef: "p#init", stored, session: async () => found }, { parent: "p#init", provenance: "init", workspace: cwd }],
 	["stored state beats the session and keeps its workspace", { stored, session: async () => found }, { parent: "p#stored", provenance: "stored", workspace: "/work/stored" }],
 	["stored state without a workspace uses the session cwd", { stored: { parent: "p#stored" } }, { parent: "p#stored", provenance: "stored", workspace: cwd }],
