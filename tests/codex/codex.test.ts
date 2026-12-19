@@ -582,6 +582,8 @@ test("the config reading of update_plan follows the table, dotted, inline and pr
     expect(await reading("x = '''a'''\n[tools.update_plan]\nenabled = true\n")).toBe("yes");
     // A line of a multiline array that looks like a header is not one.
     expect(await reading("[tools.update_plan]\nlist = [\n  [1, 2],\n  [3, 4]\n]\nenabled = true\n")).toBe("yes");
+    expect(await reading("[tools.update_plan]\nlist = [\n  [1, 2],\n  [3]\n]\nenabled = true\n")).toBe("yes");
+    expect(await reading('[tools.update_plan]\nlist = [\n  ["x"], # row\n  ["a]b"]\n]\nenabled = true\n')).toBe("yes");
     rmSync(path.join(dir, "config.toml"));
     mkdirSync(path.join(dir, "config.toml"));
     expect(await updatePlanEnabled({ CODEX_HOME: dir })).toEqual({ enabled: "unknown", file: path.join(dir, "config.toml") });
@@ -1455,6 +1457,18 @@ test("the startup warning for an unreachable daemon names a status command that 
   try {
     writeFileSync(path.join(f.root, "daemon-down"), "");
     spacedPlugin(f, "Kata is unreachable");
+  } finally { f.close(); }
+});
+
+test("without PLUGIN_DATA the startup warning's status command names the data folder the hook writes", { timeout: 30000 }, () => {
+  const f = planFixture("unset-data", false);
+  try {
+    writeFileSync(path.join(f.root, "daemon-down"), "");
+    const state = path.join(f.root, "xdg state");
+    f.env.PLUGIN_DATA = "";
+    f.env.XDG_STATE_HOME = state;
+    const result = f.run(E.start());
+    expect(JSON.parse(result.stdout).systemMessage).toEndWith(` status --data '${path.join(state, "kata-codex")}'`);
   } finally { f.close(); }
 });
 

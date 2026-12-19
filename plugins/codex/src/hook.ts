@@ -1,4 +1,4 @@
-import { GUARDED_TOOLS, MCP_WRITES, assistantMessage, codexSpawnText, SPAWN_PHASE, trackFreeSpawns, PLAN_UPDATED, bindsOrCloses, atDeadline, hookLeft, hookSignal, notes, sessionStore, outgoing, recordHook, settings, withCore, type CodexEvent, type CodexState } from "./codex-runtime";
+import { GUARDED_TOOLS, MCP_WRITES, assistantMessage, codexSpawnText, SPAWN_PHASE, trackFreeSpawns, PLAN_UPDATED, bindsOrCloses, atDeadline, dataRoot, hookLeft, hookSignal, notes, sessionStore, outgoing, recordHook, settings, withCore, type CodexEvent, type CodexState } from "./codex-runtime";
 import { LEAD_RECIPIENT, PLAN_CLEARED, type Ledger } from "../core/session-ledger";
 import { LockTimeout } from "../core/file-session";
 import { updatePlanEnabled } from "./codex-config";
@@ -30,8 +30,8 @@ const event: CodexEvent = (() => {
 })();
 const name = String(event.hook_event_name || "");
 const tool = String(event.tool_name || "");
-// Codex has no /kata status; the launcher of the plugin folder that is running prints it, reading the data folder this hook was given (a pasted command has no PLUGIN_DATA of its own).
-const STATUS_COMMAND = `sh ${quote(path.join(path.resolve(import.meta.dir, ".."), "src", "run.sh"))} status${process.env.PLUGIN_DATA ? ` --data ${quote(process.env.PLUGIN_DATA)}` : ""}`;
+// Codex has no /kata status; the launcher of the plugin folder that is running prints it, reading the data folder this hook writes (a pasted command has no PLUGIN_DATA of its own).
+const STATUS_COMMAND = `sh ${quote(path.join(path.resolve(import.meta.dir, ".."), "src", "run.sh"))} status --data ${quote(dataRoot())}`;
 const rootId = String(event.session_id || "unknown");
 const asObject = (value: unknown): Record<string, any> => value && typeof value === "object" ? value as Record<string, any> : {};
 const agentId = typeof event.agent_id === "string" && event.agent_id ? event.agent_id : undefined;

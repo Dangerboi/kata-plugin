@@ -9,34 +9,39 @@ const configPath = (env: NodeJS.ProcessEnv = process.env) => path.join(codexHome
 
 // A TOML header's table name with its quotes and spaces dropped: `tools . "update_plan"` is `tools.update_plan`.
 const tableOf = (header: string) => header.replace(/["'\s]/g, "");
-// A table header line: a key path (bare, "quoted" or 'quoted' keys joined by dots) in one or two brackets, then at most a comment. A line of a multiline array such as `[1, 2],` is not one.
+// A table header line: a key path (bare, "quoted" or 'quoted' keys joined by dots) in one or two brackets, then at most a comment.
 const KEY = `(?:[A-Za-z0-9_-]+|"[^"]*"|'[^']*')`;
 const HEADER = new RegExp(`^\\[\\[?\\s*(${KEY}(?:\\s*\\.\\s*${KEY})*)\\s*\\]\\]?\\s*(?:#.*)?$`);
-// The delimiter of the multiline string still open at the end of `line`, given the one open at its start. Single-line strings and comments are stepped over so their quotes do not count.
-function multilineOpen(line: string, open: '"""' | "'''" | undefined): '"""' | "'''" | undefined {
+// What is still open at the end of a line: a multiline string's delimiter, and how many brackets deep a value is (a multiline array).
+type Open = { string?: '"""' | "'''"; depth: number };
+// Steps `open` over `line`. Single-line strings and comments are stepped over so their quotes and brackets do not count.
+function scanLine(line: string, open: Open): void {
   for (let i = 0; i < line.length;) {
-    if (open) {
-      if (open === '"""' && line[i] === "\\") i += 2;
-      else if (line.startsWith(open, i)) { open = undefined; i += 3; }
+    if (open.string) {
+      if (open.string === '"""' && line[i] === "\\") i += 2;
+      else if (line.startsWith(open.string, i)) { open.string = undefined; i += 3; }
       else i++;
       continue;
     }
     const c = line[i];
     if (c === "#") break;
-    if (line.startsWith('"""', i) || line.startsWith("'''", i)) { open = line.slice(i, i + 3) as '"""' | "'''"; i += 3; }
+    if (line.startsWith('"""', i) || line.startsWith("'''", i)) { open.string = line.slice(i, i + 3) as '"""' | "'''"; i += 3; }
     else if (c === '"' || c === "'") {
       for (i++; i < line.length && line[i] !== c; i++) if (c === '"' && line[i] === "\\") i++;
       i++;
-    } else i++;
+    } else {
+      if (c === "[") open.depth++;
+      else if (c === "]" && open.depth > 0) open.depth--;
+      i++;
+    }
   }
-  return open;
 }
-// The lines of a TOML text outside multiline strings: a line that opens one is kept (its key and value start are real), the string's other lines are dropped.
+// The lines of a TOML text outside multiline strings and arrays: a line that opens one is kept (its key and value start are real), its other lines are dropped.
 function* settingLines(text: string): Generator<string> {
-  let open: '"""' | "'''" | undefined;
+  const open: Open = { depth: 0 };
   for (const raw of text.split(/\r?\n/)) {
-    const inside = open !== undefined;
-    open = multilineOpen(raw, open);
+    const inside = open.string !== undefined || open.depth > 0;
+    scanLine(raw, open);
     if (!inside) yield raw;
   }
 }
