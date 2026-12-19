@@ -9077,6 +9077,8 @@ function createNativeMirror(e) {
           return none;
         }
       }
+      if (!left())
+        return none;
       if (await bounded(mirror(ctx, interrupted.list), left()) === undefined)
         return none;
       const record = interrupted;

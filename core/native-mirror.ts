@@ -1065,6 +1065,8 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 				if (!planUid()) await bounded(serial(job => load(job, state.plan.workspace)), left()).catch(debug);
 				if (!interrupted || !state.plan.parent || !sameParent(interrupted, state.plan.parent)) { if (planUid()) interrupted = undefined; return none; }
 			}
+			// No time left after the read: no replay is started, so none runs on after the hook gave up on it.
+			if (!left()) return none;
 			// A replay still running when the wait ends has not made every step: nothing is said of the steps it is making.
 			if (await bounded(mirror(ctx, interrupted.list), left()) === undefined) return none;
 			const record = interrupted;
