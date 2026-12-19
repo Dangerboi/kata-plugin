@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { delegatesFixture } from "./delegates-fixture";
 
 // A shell claim the plugin does not read as binding: a delegate adopts the issue instead of opening a parent, and the lead is told it did not bind.
@@ -93,14 +96,15 @@ test("a bare claim that binds, and a failed one, tell the lead nothing", async (
   expect(a.core.tools.unboundClaim(a.ctx)).toBeUndefined();
 });
 
-test("a piped claim of a bare id is told once even when the pin qualifies it before the next result; another project's claim of the same id is still told", async () => {
+test("a piped claim of a bare id is told once, under the ref its pin resolves, never before; another project's claim of the same id is still told", async () => {
   const a = lead(); await a.view();
   const ref = await ticketRef("Told before the pin");
   await claim(ref);
   const short = ref.split("#").pop()!;
   await claimResult(a, `kata claim ${short} | tail -1`);
-  expect(a.core.tools.unboundClaim(a.ctx)).toContain(short);
+  expect(a.core.tools.unboundClaim(a.ctx)).toBeUndefined();
   await a.core.tools.idle(5000);
+  expect(a.core.tools.unboundClaim(a.ctx)).toContain(ref);
   await claimResult(a, "git status");
   expect(a.core.tools.unboundClaim(a.ctx)).toBeUndefined();
   await claimResult(a, `kata claim other#${short} | tail -1`);
@@ -177,4 +181,54 @@ test("a kept claim of a bare id whose pin is still running is not told under the
   await claimResult(a, `kata claim ${second}`);
   expect(await a.core.tools.keptClaim(a.ctx)).toContain(second);
   expect(await a.core.tools.keptClaim(a.ctx)).toBeUndefined();
+});
+
+test("a bare claim of the plan parent's own short id makes no advice, before or after its pin", async () => {
+  const a = lead(); await a.view();
+  const first = await ticketRef("Plan parent");
+  await claim(first);
+  await claimResult(a, `kata claim ${first}`);
+  await a.core.todo.apply(a.ctx, "init", { items: ["First step"] });
+  await claimResult(a, `kata claim ${first.split("#")[1]}`);
+  expect(a.core.tools.unboundClaim(a.ctx)).toBeUndefined();
+  await a.core.tools.idle(5000);
+  expect(a.core.tools.unboundClaim(a.ctx)).toBeUndefined();
+  expect(await a.core.tools.keptClaim(a.ctx)).toBeUndefined();
+});
+
+test("a bare claim whose pin is still running is told by nothing under the bare id; once pinned it is told under the qualified ref", async () => {
+  const a = lead(); await a.view();
+  const ref = await ticketRef("Slow unbound pin");
+  await claim(ref);
+  const short = ref.split("#")[1];
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  fault.holding = async args => { if (args[0] === "show") await gate; };
+  try {
+    await claimResult(a, `kata claim ${short} | tail -1`);
+    expect(a.core.tools.unboundClaim(a.ctx)).toBeUndefined();
+  } finally { fault.holding = undefined; release(); }
+  await a.core.tools.idle(5000);
+  expect(a.core.tools.unboundClaim(a.ctx)).toContain(ref);
+  expect(a.core.tools.unboundClaim(a.ctx)).toBeUndefined();
+});
+
+test("bare claims of one short id from two folders keep two notes: the one that pins elsewhere does not replace the other", async () => {
+  const a = lead(); await a.view();
+  const ref = await ticketRef("Twin folders");
+  await claim(ref);
+  const short = ref.split("#")[1];
+  const folderB = mkdtempSync(path.join(os.tmpdir(), "twin-folder-"));
+  const projectB = `twinfolder${Date.now()}`;
+  await kata(["init", "--project", projectB, "--json"], folderB);
+  const mine = (await kata(["create", "Issue in B", "--project", projectB, "--json"], folderB)).issue;
+  const shown = await kata(["show", `${projectB}#${mine.short_id}`, "--json"], folderB);
+  fault.rewrite = (args, out) => args[0] === "show" && args[1] === short && args.includes(folderB) ? { code: 0, stdout: JSON.stringify(shown), stderr: "" } : out;
+  await claimResult(a, `kata claim ${short} | tail -1`);
+  await claimResult(a, `(cd ${folderB} && kata claim ${short} | tail -1)`);
+  await a.core.tools.idle(5000);
+  const told = [a.core.tools.unboundClaim(a.ctx), a.core.tools.unboundClaim(a.ctx)].filter(Boolean).join("\n");
+  expect(told).toContain(ref);
+  expect(told).toContain(`${projectB}#${mine.short_id}`);
+  rmSync(folderB, { recursive: true, force: true });
 });

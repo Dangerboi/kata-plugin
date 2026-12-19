@@ -95,6 +95,10 @@ test("each spawn whose Kata task line meets a closed explicit parent gets its ow
   expect(told[0]).toContain("Delegated follow-up");
   expect(told[1]).toContain("Another delegated job");
   for (const line of told) {
+    expect(line).toContain(`because ${parent} is closed`);
+    expect(line).toContain("and spawn the subagent again");
+    expect(line).not.toContain("repeat the call");
+    expect(line).not.toContain("no task was created");
     expect(line).toContain(`kata reopen ${parent}`);
     expect(line).toContain("set KATA_REF to the new issue, or unset it");
     expect(line).not.toContain("name it in the prompt");

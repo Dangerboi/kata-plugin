@@ -311,7 +311,7 @@ export const markerRemovedLine = (name: string, title: string, ref: string) => `
 export const markerLocalLine = (name: string, title: string) => `Kata: subagent ${name} has a "Kata task: ${title}" line, but the plan is local (Kata was unreachable when it was made), so no item was made and it runs untracked.`;
 export const markerTakenLine = (name: string, title: string, ref: string) => `Kata: subagent ${name}'s "Kata task: ${title}" names ${ref}, which another agent already works or holds, so it ran untracked with ${ref} as context.`;
 export const markerWaitingLine = (name: string, title: string, ref: string, pr?: string) => `Kata: subagent ${name}'s "Kata task: ${title}" names ${ref}, which is done and waits on ${pr ? `the merge of ${pr}` : "its PR"}, so it ran untracked with ${ref} as context. For new work, plan it as an item of its own.`;
-export const markerParentClosedLine = (name: string, title: string, advice: string) => `Kata: subagent ${name}'s "Kata task: ${title}" made no item, so it ran untracked. ${advice}`;
+export const markerParentClosedLine = (name: string, title: string, parent: string, advice: string) => `Kata: subagent ${name}'s "Kata task: ${title}" made no item and it ran untracked, because ${parent} is closed. ${advice}`;
 export const markerClosedLine = (name: string, title: string, ref: string) => `Kata: subagent ${name}'s "Kata task: ${title}" names ${ref}, which is closed, so it ran untracked with ${ref} as context. To work it again, reopen it (\`kata reopen ${ref}\`) and name it in the prompt.`;
 // A held close the plugin dropped because the item has other open children, which no agent of the run closes: the note on the item and the lead's line.
 export const heldStuckNote = (ref: string, others: readonly string[]) => `The close held for ${ref} was dropped: ${others.join(", ")} ${others.length === 1 ? "is" : "are"} still open and no agent of the run closes ${others.length === 1 ? "it" : "them"}, so the held close would wait for good. ${ref} stays open and needs review: close ${others.length === 1 ? "that child" : "those children"}, then close ${ref}.`;
@@ -533,9 +533,13 @@ export const BLANK_NAMES = "Task and phase names must not be blank.";
 export const WORKSPACE_TICKETS_ONLY = "workspace places the plan's parent issue, and a plan of only ticket items has none, so nothing changed. Leave workspace out.";
 export const workspaceLeavesOpenLine = (project: string, parent: string, left: { status: Status; content: string }[]) => `init with workspace makes a new plan in ${project}, and the open tasks of ${parent} would stay in ${projectOf(parent)}, so nothing changed:\n${left.map(t => `- ${MARK[t.status]} ${t.content}`).join("\n")}\nTo close them there as replaced, call init again with replace: true.`;
 export const refConflictLine = (ref: unknown, target: string) => `Kata init ref ${ref} conflicts with the explicit binding ${target}; neither plan was replaced.`;
-export const closedParentLine = (parent: string, wording: ToolWording, fromEnv = false) => `${parent} is the plan's parent and it is closed, so no task was created. If the work belongs there, reopen it (\`kata reopen ${parent}\`) and repeat the call. For new work, ${fromEnv
+// What to do for new work when the plan's parent is closed.
+const closedParentNewWork = (wording: ToolWording, fromEnv: boolean) => fromEnv
 	? "KATA_REF fixes the plan parent, so a claim does not move it: set KATA_REF to the new issue, or unset it, and start a new session before the first plan write."
-	: `start a new session and bind its issue first${wording.bind ? ` (${wording.bind("<ref>")})` : ""}, before the first plan write.`}`;
+	: `start a new session and bind its issue first${wording.bind ? ` (${wording.bind("<ref>")})` : ""}, before the first plan write.`;
+export const closedParentLine = (parent: string, wording: ToolWording, fromEnv = false) => `${parent} is the plan's parent and it is closed, so no task was created. If the work belongs there, reopen it (\`kata reopen ${parent}\`) and repeat the call. For new work, ${closedParentNewWork(wording, fromEnv)}`;
+// The advice after a spawn's `Kata task:` line met a closed parent; the line before it says what happened.
+export const spawnParentClosedAdvice = (parent: string, wording: ToolWording, fromEnv = false) => `If the work belongs in ${parent}, reopen it (\`kata reopen ${parent}\`) and spawn the subagent again. Otherwise: ${closedParentNewWork(wording, fromEnv)}`;
 export const noPlanYetLine = (wording: ToolWording) => `No todo plan yet. ${wording.planFirst}`;
 export const ambiguousLocalLine = (content: string) => `Ambiguous local task "${content}"; no task was appended.`;
 export const IDENTITY_CHANGED = "Kata agent identity changed; use this worker's own extension context.";

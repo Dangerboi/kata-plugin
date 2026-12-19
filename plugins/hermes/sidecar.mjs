@@ -742,7 +742,7 @@ var markerRemovedLine = (name, title, ref) => `Kata: subagent ${name}'s "Kata ta
 var markerLocalLine = (name, title) => `Kata: subagent ${name} has a "Kata task: ${title}" line, but the plan is local (Kata was unreachable when it was made), so no item was made and it runs untracked.`;
 var markerTakenLine = (name, title, ref) => `Kata: subagent ${name}'s "Kata task: ${title}" names ${ref}, which another agent already works or holds, so it ran untracked with ${ref} as context.`;
 var markerWaitingLine = (name, title, ref, pr) => `Kata: subagent ${name}'s "Kata task: ${title}" names ${ref}, which is done and waits on ${pr ? `the merge of ${pr}` : "its PR"}, so it ran untracked with ${ref} as context. For new work, plan it as an item of its own.`;
-var markerParentClosedLine = (name, title, advice) => `Kata: subagent ${name}'s "Kata task: ${title}" made no item, so it ran untracked. ${advice}`;
+var markerParentClosedLine = (name, title, parent, advice) => `Kata: subagent ${name}'s "Kata task: ${title}" made no item and it ran untracked, because ${parent} is closed. ${advice}`;
 var markerClosedLine = (name, title, ref) => `Kata: subagent ${name}'s "Kata task: ${title}" names ${ref}, which is closed, so it ran untracked with ${ref} as context. To work it again, reopen it (\`kata reopen ${ref}\`) and name it in the prompt.`;
 var heldStuckNote = (ref, others) => `The close held for ${ref} was dropped: ${others.join(", ")} ${others.length === 1 ? "is" : "are"} still open and no agent of the run closes ${others.length === 1 ? "it" : "them"}, so the held close would wait for good. ${ref} stays open and needs review: close ${others.length === 1 ? "that child" : "those children"}, then close ${ref}.`;
 function todoNoticeLine(n, advice = TODO_ADVICE) {
@@ -928,7 +928,9 @@ ${left.map((t) => `- ${MARK[t.status]} ${t.content}`).join(`
 `)}
 To close them there as replaced, call init again with replace: true.`;
 var refConflictLine = (ref, target) => `Kata init ref ${ref} conflicts with the explicit binding ${target}; neither plan was replaced.`;
-var closedParentLine = (parent, wording, fromEnv = false) => `${parent} is the plan's parent and it is closed, so no task was created. If the work belongs there, reopen it (\`kata reopen ${parent}\`) and repeat the call. For new work, ${fromEnv ? "KATA_REF fixes the plan parent, so a claim does not move it: set KATA_REF to the new issue, or unset it, and start a new session before the first plan write." : `start a new session and bind its issue first${wording.bind ? ` (${wording.bind("<ref>")})` : ""}, before the first plan write.`}`;
+var closedParentNewWork = (wording, fromEnv) => fromEnv ? "KATA_REF fixes the plan parent, so a claim does not move it: set KATA_REF to the new issue, or unset it, and start a new session before the first plan write." : `start a new session and bind its issue first${wording.bind ? ` (${wording.bind("<ref>")})` : ""}, before the first plan write.`;
+var closedParentLine = (parent, wording, fromEnv = false) => `${parent} is the plan's parent and it is closed, so no task was created. If the work belongs there, reopen it (\`kata reopen ${parent}\`) and repeat the call. For new work, ${closedParentNewWork(wording, fromEnv)}`;
+var spawnParentClosedAdvice = (parent, wording, fromEnv = false) => `If the work belongs in ${parent}, reopen it (\`kata reopen ${parent}\`) and spawn the subagent again. Otherwise: ${closedParentNewWork(wording, fromEnv)}`;
 var noPlanYetLine = (wording) => `No todo plan yet. ${wording.planFirst}`;
 var ambiguousLocalLine = (content) => `Ambiguous local task "${content}"; no task was appended.`;
 var IDENTITY_CHANGED = "Kata agent identity changed; use this worker's own extension context.";
@@ -2834,6 +2836,10 @@ function createRefLearning(e) {
     add(e.delegates.assignment(ctx)?.ref);
     return refs;
   }
+  async function tomlProject(folder) {
+    const text = (await findKataToml(platform, path.resolve(folder)))?.text;
+    return text === undefined ? undefined : projectOfToml(text);
+  }
   async function workspaceProject(folder) {
     const origin = path.resolve(folder);
     const text = (await findKataToml(platform, origin))?.text;
@@ -3029,7 +3035,7 @@ function createRefLearning(e) {
       return refGuardRefusal("shell" in call ? "shell" : "write", found);
     })(), LIMITS.refGuardMs)]).then(([, refused]) => refused);
   }
-  return { knownRefs, workspaceProject, callFolder, callProject, shellInvocation, failedResult, mcpCalls, learn, noteDelegateFolder, refGuard };
+  return { knownRefs, workspaceProject, tomlProject, callFolder, callProject, shellInvocation, failedResult, mcpCalls, learn, noteDelegateFolder, refGuard };
 }
 
 // core/settings.ts
@@ -5670,7 +5676,7 @@ function createDelegates(env) {
     const phase = r.itemPhase;
     const made = open ? { ref: open.ref, fresh: false } : await env.plan.append(job, { title, phase, key: r.run ?? r.id });
     if (made.parentClosed) {
-      env.notices.tell(`marker-parent-closed:${made.ref}:${wanted}`, markerParentClosedLine(name, title, made.parentClosed), lead);
+      env.notices.tell(`marker-parent-closed:${made.ref}:${wanted}`, markerParentClosedLine(name, title, made.ref, made.parentClosed), lead);
       return;
     }
     if (made.gone === "removed") {
@@ -8526,6 +8532,8 @@ function createNativeMirror(e) {
     const notices = memory().todoNotices.splice(0);
     if ((state.plan.parent || state.plan.tasks.length) && !state.plan.local)
       for (const [key, note] of memory().claimNotes) {
+        if (note.qualifying)
+          continue;
         memory().claimNotes.delete(key);
         if (note.failed)
           continue;
@@ -10186,22 +10194,25 @@ function delegatesTitle(first, second, count) {
 }
 var DENIED_CLAIM = /already_claimed|not_found/;
 var CLAIM_ERROR = /^\s*ERR claim\b/m;
-var claimLanded = (text, ref, rivals = []) => text.split(`
+var claimLanded = (text, claim, others = []) => {
+  const twins = others.filter((other) => shortIdOf(other.ref) === shortIdOf(claim.ref) && !(other.ref === claim.ref && other.folder === claim.folder));
+  return text.split(`
 `).some((row) => {
-  const line = row.trim();
-  let named = /^OK claim (?:issue=)?(\S+)/.exec(line)?.[1] ?? /^(\S+) (?:already )?assigned to \S/.exec(line)?.[1];
-  if (!named && line.startsWith("{")) {
-    try {
-      const issue = JSON.parse(line)?.issue;
-      named = typeof issue?.qualified_id === "string" ? issue.qualified_id : typeof issue?.short_id === "string" ? issue.short_id : undefined;
-    } catch {}
-  }
-  if (!named || !sameRef(named, ref))
-    return false;
-  if (isQualifiedRef(named) && isQualifiedRef(ref))
-    return true;
-  return !rivals.some((other) => shortIdOf(other) === shortIdOf(ref) && other !== ref);
-});
+    const line = row.trim();
+    let named = /^OK claim (?:issue=)?(\S+)/.exec(line)?.[1] ?? /^(\S+) (?:already )?assigned to \S/.exec(line)?.[1];
+    if (!named && line.startsWith("{")) {
+      try {
+        const issue = JSON.parse(line)?.issue;
+        named = typeof issue?.qualified_id === "string" ? issue.qualified_id : typeof issue?.short_id === "string" ? issue.short_id : undefined;
+      } catch {}
+    }
+    if (!named || !sameRef(named, claim.ref))
+      return false;
+    if (isQualifiedRef(named))
+      return isQualifiedRef(claim.ref) || !twins.some((other) => !isQualifiedRef(other.ref));
+    return twins.length === 0;
+  });
+};
 function delegateHost(host, id) {
   const lead = host.delegateStore;
   return {
@@ -10322,7 +10333,7 @@ function buildCore(host, given, newSession, signals, ledger, leadCore) {
     debug,
     tellLead: (key, line) => tellLead(key, line)
   });
-  const { knownRefs, workspaceProject, callFolder, shellInvocation, failedResult, mcpCalls, learn, refGuard } = learning;
+  const { knownRefs, workspaceProject, tomlProject, callFolder, shellInvocation, failedResult, mcpCalls, learn, refGuard } = learning;
   const box = createSessionInbox({
     state,
     currentId: () => currentId,
@@ -10450,7 +10461,7 @@ function buildCore(host, given, newSession, signals, ledger, leadCore) {
           return { ref: qualifiedRef(gone, state.plan.parent), fresh: false, gone: gone.metadata?.[META.removed] === true ? "removed" : "closed" };
         const closedParent = await closedExplicitParent(job);
         if (closedParent)
-          return { ref: closedParent, fresh: false, parentClosed: closedParentLine(closedParent, wording, !!configuredRef()) };
+          return { ref: closedParent, fresh: false, parentClosed: spawnParentClosedAdvice(closedParent, wording, !!configuredRef()) };
         let out;
         try {
           await create(job, { phase, content: item.title, cwd, pool: [], keyed: `${namespace}-kata:${digest(state.plan.parent, "spawn", item.key, item.title)}`, made: (ref, fresh, issue) => {
@@ -11036,7 +11047,7 @@ ${task.content}` : task.ref || task.content;
     }
     const priorEnded = mem.endedParent;
     const short = configuredRef();
-    const cwdProject = short && !isQualifiedRef(short) ? await workspaceProject(ctx.cwd).catch(() => {
+    const cwdProject = short && !isQualifiedRef(short) ? await tomlProject(ctx.cwd).catch(() => {
       return;
     }) : undefined;
     Object.assign(state, newState(path.resolve(ctx.cwd)));
@@ -11982,16 +11993,6 @@ ${task.content}` : task.ref || task.content;
     load
   });
   const { noteKey, note, unflag, inPlan, localTask, clearAttention, settleTicket, parentSources, createAutomaticParent, markAutomaticParent, ensureParent, planFolder, movePlan } = ownPlanOps;
-  async function namesParentIn(ctx, ref, folder) {
-    if (!namesPlanParent(state.plan.parent, state.aliases, ref))
-      return false;
-    if (isQualifiedRef(ref) || !explicitParent(parentSources(ctx))?.keptShort)
-      return true;
-    const pinned = folder ? await kata.pin(NO_JOB, ref, folder).catch(() => {
-      return;
-    }) : undefined;
-    return pinned !== undefined && namesPlanParent(state.plan.parent, state.aliases, pinned);
-  }
   const attendedRef = (ctx) => {
     const explicit = configuredRef();
     return explicit ? explicitParent(parentSources(ctx))?.parent ?? explicit : undefined;
@@ -12821,6 +12822,7 @@ ${planText}` : planText;
       return;
     }
     const calls = [...invocation ? shell.call(invocation.command, invocation.cwd).calls : [], ...mcpCalls(ctx, event).map(({ call }) => call)];
+    const claimed = calls.flatMap((call) => call.kind === "claim" && call.target && !call.as ? [{ call, ref: qualify(call.target, call.project), folder: callFolder(call) }] : []);
     for (const found of calls) {
       if (found.kind === "close" && found.closes && found.proven && !found.as) {
         const workspace = callFolder(found), ref = qualify(found.closes, found.project);
@@ -12851,38 +12853,51 @@ ${planText}` : planText;
       const ref = qualify(found.target, found.project);
       const names = QUALIFIED_REF_ONLY.test(ref) || SHORT_ID_ONLY.test(ref);
       const text = textOf(event.content);
-      if (claiming && !claimLanded(text, ref, calls.flatMap((c) => c !== found && c.kind === "claim" && c.target && !c.as ? [qualify(c.target, c.project)] : [])) && (CLAIM_ERROR.test(text) || event.details && ("exitCode" in event.details) && event.details.exitCode !== 0))
+      if (claiming && !claimLanded(text, { ref, folder: workspace }, claimed.filter((c) => c.call !== found)) && (CLAIM_ERROR.test(text) || event.details && ("exitCode" in event.details) && event.details.exitCode !== 0))
         continue;
-      const namesParent = names && await namesParentIn(ctx, ref, workspace);
-      const note = claiming && names && !namesParent && (found.proven || !DENIED_CLAIM.test(text)) ? { ref, workspace, proven: found.proven, hadPlan: hasPlanned() } : undefined;
+      const pinning = claiming && !!workspace && SHORT_ID_ONLY.test(ref);
+      const key = pinning ? `${workspace}\x00${ref}` : ref;
+      const note = claiming && names && (found.proven || !DENIED_CLAIM.test(text)) && (pinning || !namesPlanParent(state.plan.parent, state.aliases, ref)) ? { ref, workspace, proven: found.proven, hadPlan: hasPlanned(), ...pinning ? { qualifying: true } : {} } : undefined;
       if (note)
-        mem.claimNotes.set(ref, note);
+        mem.claimNotes.set(key, note);
+      const placeholder = qualify(ref, state.plan.parent && state.plan.workspace === workspace ? projectOf(state.plan.parent) : undefined);
       if (claiming && QUALIFIED_REF_ONLY.test(ref))
         touched.claimed.add(ref);
-      else if (workspace && claiming && SHORT_ID_ONLY.test(ref)) {
-        const bare = ref, session = currentId;
-        touched.claimed.add(qualify(bare, state.plan.parent && state.plan.workspace === workspace ? projectOf(state.plan.parent) : undefined));
-        serial((job) => kata.pin(job, bare, workspace)).then((pinned) => {
-          if (currentId === session) {
-            touched.claimed.delete(bare);
-            touched.claimed.add(pinned);
-            if (note) {
-              note.ref = pinned;
-              if (note.told) {
-                mem.toldClaims.delete(bare);
-                mem.toldClaims.add(pinned);
-              }
-            }
-          }
-        }).catch(debug);
-      }
-      if (!workspace || !found.proven || !names)
+      else if (pinning)
+        touched.claimed.add(placeholder);
+      const adopts = !!workspace && found.proven && names;
+      if (!pinning && !adopts)
         continue;
-      const target = ref;
-      const queuedFor = currentId;
-      await bounded(serial(async (job) => {
+      const queuedFor = currentId, memory = mem;
+      const step = serial(async (job) => {
         if (queuedFor !== currentId)
           return;
+        let target = ref;
+        if (pinning) {
+          const pinned = await kata.pin(job, ref, workspace).catch((error) => {
+            debug(error);
+            return;
+          });
+          if (queuedFor !== currentId)
+            return;
+          if (note)
+            delete note.qualifying;
+          if (!pinned)
+            return;
+          touched.claimed.delete(placeholder);
+          touched.claimed.add(pinned);
+          target = pinned;
+          if (note && memory.claimNotes.get(key) === note) {
+            memory.claimNotes.delete(key);
+            if (!namesPlanParent(state.plan.parent, state.aliases, pinned)) {
+              note.ref = pinned;
+              memory.claimNotes.set(pinned, note);
+            }
+          }
+        }
+        if (!adopts)
+          return;
+        const namesParent = namesPlanParent(state.plan.parent, state.aliases, target);
         const planned = inPlan(target);
         const configuredParent = !!configuredRef() && namesParent;
         if (planned || configuredRef()) {
@@ -12920,7 +12935,11 @@ ${planText}` : planText;
         }
         if (claiming && !applied && state.plan.parent)
           await recoverClaim(job, state.plan.parent, state.plan.workspace, await owned(job, state.plan.parent, state.plan.workspace));
-      }));
+      });
+      if (adopts)
+        await bounded(step);
+      else
+        step.catch(debug);
     }
   }
   async function settleTurn(ctx, signal) {
@@ -13364,7 +13383,7 @@ ${planText}` : planText;
           return;
         for (const note of mem.claimNotes.values()) {
           const why = claimWhy(note);
-          if (note.failed || why === "fixed" || why === "kept" || why === "pending" || mem.toldClaims.has(note.ref) || namesPlanParent(state.plan.parent, state.aliases, note.ref) || inPlan(note.ref))
+          if (note.failed || note.qualifying || why === "fixed" || why === "kept" || why === "pending" || mem.toldClaims.has(note.ref) || namesPlanParent(state.plan.parent, state.aliases, note.ref) || inPlan(note.ref))
             continue;
           const line = unboundClaimLine({ kind: "claim", ref: note.ref, parent: state.plan.parent, why, reason: note.reason }, wording);
           if (!line)
@@ -13379,7 +13398,7 @@ ${planText}` : planText;
         if (!main(ctx) || sessionIdOf(ctx) !== currentId || state.plan.local || !state.plan.parent)
           return;
         const session = currentId;
-        if ([...mem.claimNotes.values()].some((n) => SHORT_ID_ONLY.test(n.ref)))
+        if ([...mem.claimNotes.values()].some((n) => n.qualifying))
           await bounded(serial(async () => {
             return;
           }), LIMITS.pinWaitMs).catch(debug);
@@ -13388,7 +13407,7 @@ ${planText}` : planText;
         const parent = state.plan.parent;
         for (const note of mem.claimNotes.values()) {
           const why = claimWhy(note);
-          if (note.failed || !note.proven || note.outcome === "refused" || why !== "kept" && why !== "fixed" || namesPlanParent(parent, state.aliases, note.ref) || inPlan(note.ref))
+          if (note.failed || note.qualifying || !note.proven || note.outcome === "refused" || why !== "kept" && why !== "fixed" || namesPlanParent(parent, state.aliases, note.ref) || inPlan(note.ref))
             continue;
           if (SHORT_ID_ONLY.test(note.ref) || mem.toldClaims.has(note.ref) || !mem.lead.once(`kept-claim:${note.ref}`))
             continue;

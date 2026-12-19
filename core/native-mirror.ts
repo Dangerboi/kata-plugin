@@ -509,6 +509,8 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		}
 		const notices = memory().todoNotices.splice(0);
 		if ((state.plan.parent || state.plan.tasks.length) && !state.plan.local) for (const [key, note] of memory().claimNotes) {
+			// A bare claim the queue has not yet qualified stays until it has: its told mark is keyed by the qualified ref.
+			if (note.qualifying) continue;
 			memory().claimNotes.delete(key);
 			if (note.failed) continue;
 			// An item this call's list names is the claim worked as an item: nothing to advise, even before the mirror has appended it.

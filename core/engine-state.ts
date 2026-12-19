@@ -13,7 +13,7 @@ import { confirmationRequiredNeutralLine, type TodoNotice } from "./wording";
 // A shell `kata claim` the lead ran: `workspace` is the folder it resolved in (undefined when unknown), `proven` whether the plugin read it as able to set
 // the parent, `hadPlan` whether the plan had already had a task or ticket item when it ran, and `outcome` what its adoption found once it ran: the
 // plan had a parent it keeps, or the issue could not be adopted (`reason`). `failed`: the command failed, so it is kept for a delegate's adoption only and never told.
-export type ClaimNote = { ref: string; workspace?: string; proven: boolean; failed?: true; hadPlan: boolean; told?: true; outcome?: "kept" | "refused"; reason?: string };
+export type ClaimNote = { ref: string; workspace?: string; proven: boolean; failed?: true; hadPlan: boolean; told?: true; qualifying?: true; outcome?: "kept" | "refused"; reason?: string };
 
 // The Kata step of a bind that Kata refused (see `bind`): run again by `retryKata`.
 export type PendingKata = { run: (job: Job) => Promise<void> };

@@ -543,3 +543,29 @@ test("a retried re-time does nothing once another delegate holds the issue", asy
   expect(claims).toBe(0);
   expect((await show(ref)).issue.assignment_expires_on).toBeFalsy();
 });
+
+const FOLDER_A = "/tmp/claim-twin-a";
+test("a refused claim is not proven by another folder's success line for the same bare short id", async () => {
+  const a = lead(); const { ref, expires } = await leadClaim(a, "Build the twin widget");
+  const assigns = spyAssigns();
+  const short = shortOf(ref);
+  await textOnly(a, `(cd ${FOLDER_A} && kata claim ${short} --agent); kata claim ${short} --if-unowned --agent`, `OK claim ${short}\nERR claim conflict: issue is already assigned to lead-actor\n`);
+  expect(assigns).toEqual([]);
+  expect(Date.parse((await show(ref)).issue.assignment_expires_on)).toBe(expires);
+});
+
+test("a qualified success line proves a bare claim whose twin is qualified for another project", async () => {
+  const a = lead(); const { ref } = await leadClaim(a, "Build the qualified twin widget");
+  await kata(["claim", ref, "--ttl", "3h", "--json"]);
+  const short = shortOf(ref);
+  await textOnly(a, `kata claim other#${short} --json; kata claim ${short} --ttl 3h --json`, `ERR claim not_found: no such issue\n${JSON.stringify({ kata_api_version: 1, issue: { short_id: short, qualified_id: ref, status: "open" } })}\n`);
+  expect((await show(ref)).issue.assignment_expires_on).toBeFalsy();
+});
+
+test("the same claim run twice from one folder is one issue: its success line proves it", async () => {
+  const a = lead(); const { ref } = await leadClaim(a, "Build the retried widget");
+  await kata(["claim", ref, "--ttl", "3h", "--json"]);
+  const short = shortOf(ref);
+  await textOnly(a, `kata claim ${short} --ttl 3h --agent; kata claim ${short} --ttl 3h --agent`, `OK claim ${short}\n`);
+  expect((await show(ref)).issue.assignment_expires_on).toBeFalsy();
+});

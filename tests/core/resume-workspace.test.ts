@@ -133,3 +133,38 @@ test("a bare claim in the new workspace that Kata resolves to that project's own
   // Only the read that resolves the bare id: no ownership read or write on the issue it names.
   expect(asked.filter(args => args[0] !== "show" && args.includes(short))).toEqual([]);
 });
+
+test("a bare call naming the kept parent's short id does not wait on Kata: only a claim is pinned", async () => {
+  const parent = await ticketRef("Epic for a bare show");
+  const short = shortIdOf(parent);
+  process.env.KATA_REF = short;
+  const a = lead(); await a.plan(["One"]);
+  const other = await otherRepo();
+  const b = await resumeIn(a, other.folder);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  fault.holding = async args => { if (args[0] === "show" && args[1] === short) await gate; };
+  try {
+    const done = b.core.tools.result(b.ctx, { shell: { command: `kata show ${short}`, cwd: other.folder }, content: "shown", isError: false, details: { exitCode: 0 } }).then(() => true);
+    expect(await Promise.race([done, new Promise<boolean>(resolve => setTimeout(() => resolve(false), 1500))])).toBe(true);
+  } finally { fault.holding = undefined; release(); }
+});
+
+test("binding another session in a folder with no .kata.toml takes no project from the plan the core held before", async () => {
+  const parent = await ticketRef("Epic of the bound session");
+  process.env.KATA_REF = shortIdOf(parent);
+  const saved = lead(); await saved.plan(["One"]);
+  const bare = path.join(scratch, `bare-${unique()}`);
+  mkdirSync(bare);
+  // A core whose own plan is in the same project, in the bare folder.
+  const holder = lead({ entries: [], id: `holder-${unique()}` });
+  holder.ctx.cwd = bare;
+  await holder.core.session.start(holder.ctx);
+  await holder.core.todo.apply(holder.ctx, "init", { items: ["Held"], ref: parent });
+  const bound = lead({ entries: saved.entries, id: saved.id });
+  bound.ctx.cwd = bare;
+  await holder.core.session.start(bound.ctx);
+  const added = await holder.core.todo.apply(bound.ctx, "append", { items: ["Three"] });
+  expect(added.failed, added.text).toBeFalsy();
+  expect(await titles(parent)).toContain("Three");
+});

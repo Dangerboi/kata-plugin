@@ -57,6 +57,11 @@ export function createRefLearning(e: RefLearningEngine) {
 	}
 
 	// The project the folder's `.kata.toml` names, read without starting the daemon; a folder with none is the plan's project when it is the plan's workspace.
+	// A bind reads only this, before it resets the state: the plan the fallback below reads is the previous session's.
+	async function tomlProject(folder: string): Promise<string | undefined> {
+		const text = (await findKataToml(platform, path.resolve(folder)))?.text;
+		return text === undefined ? undefined : projectOfToml(text);
+	}
 	async function workspaceProject(folder: string): Promise<string | undefined> {
 		const origin = path.resolve(folder);
 		const text = (await findKataToml(platform, origin))?.text;
@@ -215,5 +220,5 @@ export function createRefLearning(e: RefLearningEngine) {
 	}
 
 
-	return { knownRefs, workspaceProject, callFolder, callProject, shellInvocation, failedResult, mcpCalls, learn, noteDelegateFolder, refGuard };
+	return { knownRefs, workspaceProject, tomlProject, callFolder, callProject, shellInvocation, failedResult, mcpCalls, learn, noteDelegateFolder, refGuard };
 }
