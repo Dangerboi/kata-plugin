@@ -578,3 +578,32 @@ test("a qualified twin's success line does not prove a refused bare claim of the
   expect(assigns.filter(args => args[1] !== ref)).toEqual([]);
   expect(Date.parse((await show(ref)).issue.assignment_expires_on)).toBe(expires);
 });
+
+test("a delegate that ran no tool but returned an answer has it posted once on its issue, then the issue is rolled back", async () => {
+  const a = lead(); const parent = await a.plan(["Build the lone widget", "Lead step"]);
+  const ref = await childRef(parent, "Build the lone widget");
+  await a.delegates.apply(a.started("lone", "Build the lone widget"));
+  await a.delegates.apply({ type: "reported", id: "lone", text: "The screenshot shows a clipped header." });
+  await a.delegates.apply({ type: "exited", id: "lone", outcome: "completed" });
+  await a.delegates.apply({ type: "exited", id: "lone", outcome: "completed" });
+  const view = await show(ref);
+  expect((view.comments ?? []).filter((c: any) => c.body.includes("clipped header"))).toHaveLength(1);
+  expectNoDelegateKeys(view.issue.metadata);
+  expect(view.issue.status).toBe("open");
+});
+
+test("a delegate that ran no tool and returned no answer, or only the host's wording, leaves no comment", async () => {
+  const a = lead(); const parent = await a.plan(["Build the mute widget", "Build the echo widget", "Lead step"]);
+  const mute = await childRef(parent, "Build the mute widget"), echo = await childRef(parent, "Build the echo widget");
+  await a.delegates.apply(a.started("mute", "Build the mute widget"));
+  await a.delegates.apply({ type: "reported", id: "mute", text: "  " });
+  await a.delegates.apply({ type: "exited", id: "mute", outcome: "aborted" });
+  await a.delegates.apply(a.started("echo", "Build the echo widget"));
+  await a.delegates.apply({ type: "reported", id: "echo", text: "Failed: aborted", synthetic: true });
+  await a.delegates.apply({ type: "exited", id: "echo", outcome: "aborted" });
+  for (const ref of [mute, echo]) {
+    const view = await show(ref);
+    expect(view.comments ?? []).toHaveLength(0);
+    expectNoDelegateKeys(view.issue.metadata);
+  }
+});

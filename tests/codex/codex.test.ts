@@ -223,7 +223,7 @@ function planFixture(session: string, seed = true, titles = ["Count the files", 
   const fake = path.join(root, "kata");
   const child = (id: string, title: string) => `{"short_id":"${id}","qualified_id":"demo#${id}","uid":"u-${id}","title":"${title}","status":"open","metadata":{"todo.phase":"Tasks"},"labels":[],"revision":1}`;
   // The teammate an assignment writes is what `show` of that item then reports.
-  const item = (id: string, title: string) => `  "show demo#${id}"*) printf '{"issue":{"short_id":"${id}","qualified_id":"demo#${id}","uid":"u-${id}","title":"${title}","status":"open","owner":"codex-builder","metadata":{"todo.phase":"Tasks","teammate":"%s"},"labels":[],"revision":2},"children":[],"labels":[]}\\n' "$(cat "${root}/teammate-${id}" 2>/dev/null)" ;;`;
+  const item = (id: string, title: string) => `  "show demo#${id}"*) printf '{"issue":{"short_id":"${id}","qualified_id":"demo#${id}","uid":"u-${id}","title":"${title}","status":"open","owner":"codex-builder","metadata":{"todo.phase":"Tasks","teammate":"%s"%s},"labels":[],"revision":2},"children":[],"labels":[]}\\n' "$(cat "${root}/teammate-${id}" 2>/dev/null)" "$(sub=$(cat "${root}/subagent-${id}" 2>/dev/null); [ -z "$sub" ] || printf ',"codex.subagent_id":"%s"' "$sub")" ;;`;
   writeFileSync(fake, `#!/bin/sh
 echo "$@" >> "${root}/log"
 [ ! -f "${root}/daemon-down" ] || { printf '%s\\n' '{"error":{"kind":"daemon_unavailable","code":"daemon_unavailable","message":"selected daemon is unavailable while connecting","exit_code":7}}' >&2; exit 7; }
@@ -234,6 +234,8 @@ echo "$@" >> "${root}/log"
 # demo#zz99 does not exist.
 [ "$1 $2" = "show demo#zz99" ] && { echo 'error: issue demo#zz99 not found' >&2; exit 4; }
 [ "$1 $2 $4" = "meta set teammate" ] && printf '%s' "$5" > "${root}/teammate-\${3#demo#}"
+[ "$1 $2 $4" = "meta set codex.subagent_id" ] && { for last in "$@"; do :; done; printf '%s' "$last" > "${root}/subagent-\${3#demo#}"; }
+[ "$1 $2 $4" = "meta unset codex.subagent_id" ] && rm -f "${root}/subagent-\${3#demo#}"
 case "$1 $2" in
 ${item("ab12", titles[0])}
 ${item("cd34", titles[1])}
@@ -2218,6 +2220,46 @@ test("an untracked child's final report lands on the plan parent from its own Su
     const before = f.log().length;
     expect(f.run(E.subStop({ agent_id: "child-a", last_assistant_message: "alpha printed" })).status).toBe(0);
     expect(f.log().slice(before).join("\n")).toMatch(/comment demo#par1[^]*alpha printed/);
+  } finally { f.close(); }
+});
+
+test("a tracked child that fired no tool hook still has its first report posted once on its item, then the item rolled back", { timeout: 30000 }, () => {
+  const f = planFixture("quiet-tools-lead");
+  try {
+    expect(f.spawn("call-a", "demo_ab12").status).toBe(0);
+    expect(f.start("child-a", "/root/demo_ab12").status).toBe(0);
+    const before = f.log().length;
+    const stop = () => f.run(E.subStop({ agent_id: "child-a", last_assistant_message: "The screenshot shows a clipped header." }));
+    expect(stop().status).toBe(0);
+    expect(stop().status).toBe(0);
+    const calls = f.log().slice(before).join("\n");
+    expect(calls.split("comment demo#ab12 ").filter(part => part.includes("clipped header"))).toHaveLength(1);
+    expect(calls.indexOf("meta unset demo#ab12 codex.subagent_id")).toBeGreaterThan(calls.indexOf("clipped header"));
+  } finally { f.close(); }
+});
+
+test("a tracked child that ran a shell command still hands its item back with the report, as before", { timeout: 30000 }, () => {
+  const f = planFixture("shell-control-lead");
+  try {
+    expect(f.spawn("call-a", "demo_ab12").status).toBe(0);
+    expect(f.start("child-a", "/root/demo_ab12").status).toBe(0);
+    f.run(E.childBashPre({ agent_id: "child-a", tool_input: { command: "kata list" } }));
+    const before = f.log().length;
+    expect(f.run(E.subStop({ agent_id: "child-a", last_assistant_message: "Counted 3 files." })).status).toBe(0);
+    const calls = f.log().slice(before); 
+    expect(calls.join("\n").split("comment demo#ab12 ").filter(part => part.includes("Counted 3 files."))).toHaveLength(1);
+    expect(calls.some(line => line.startsWith("label add demo#ab12 needs-review"))).toBe(true);
+  } finally { f.close(); }
+});
+
+test("a tracked child that fired no tool hook and returned no text leaves no comment", { timeout: 30000 }, () => {
+  const f = planFixture("empty-stop-lead");
+  try {
+    expect(f.spawn("call-a", "demo_ab12").status).toBe(0);
+    expect(f.start("child-a", "/root/demo_ab12").status).toBe(0);
+    const before = f.log().length;
+    expect(f.run(E.subStop({ agent_id: "child-a", last_assistant_message: "  " })).status).toBe(0);
+    expect(f.log().slice(before).some(line => line.startsWith("comment "))).toBe(false);
   } finally { f.close(); }
 });
 

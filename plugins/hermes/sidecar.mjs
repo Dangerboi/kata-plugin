@@ -6310,7 +6310,7 @@ ${newer}` : cut(r.held);
       const ours = r.state === "assigned" || issue.metadata?.[META.teammate] === r.teammate || holding(r, issue);
       if (await env.workflow?.drop(job, r, ref, cwd, issue))
         return settled();
-      if (r.followUp)
+      if (r.followUp || r.state === "assigned" && !!r.report?.trim() && !r.reportSynthetic)
         await postReport(job, r, ref, cwd, shown, exited);
       if (idle && r.restore && ours)
         await rollback(job, r, issue, r.restore);
