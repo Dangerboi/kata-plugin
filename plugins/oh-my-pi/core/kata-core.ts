@@ -28,7 +28,7 @@ import { createShellRoute } from "./shell-route";
 import { quote, quoteIfNeeded } from "./shell-lex";
 import { attachmentEvidence, delegateKeys, citedClose, closedTaskStatus, successorOf, type Successor, digest, docbankSelector, closeReasonOf, doneCloseArgs, evidenceValue, hasLabel, heldBySession, hasAutoParentMark, isAutomaticParent, itemTicket, META, nextRevision, parkedPr, PLAN_LABEL, proofMessage, proofProblem, SESSION_KEY, sessionParentKeys, shownEvidence, slug, tasksOf, teammateOf, textOf, TITLE_MAX, webUrl, NAMELESS_PLAN_TITLE, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
 import { OPEN, WORKING, type Status } from "./status";
-import { FULL_ID_REF, hasRef, isQualifiedRef, projectOf, qualify, QUALIFIED_REF_ONLY, qualifiedRef, qualifiedRefs, SHORT_ID_ONLY, sameRef } from "./refs";
+import { FULL_ID_REF, hasRef, isQualifiedRef, projectOf, qualify, QUALIFIED_REF_ONLY, qualifiedRef, qualifiedRefs, SHORT_ID_ONLY, sameRef, shortIdOf } from "./refs";
 import { afterLanded, createNativeMirror, savedNative, UnresolvedItem, type Unresolved } from "./native-mirror";
 import { createAttention, type ParentStart } from "./attention";
 import { createLabels } from "./agentsview";
@@ -175,13 +175,16 @@ const DENIED_CLAIM = /already_claimed|not_found/;
 const CLAIM_ERROR = /^\s*ERR claim\b/m;
 // Kata's own answer to a claim that took, by issue: the agent form (`OK claim <id> ...`), the plain form (`<id> assigned to <actor>`, or `<id> already assigned to <actor> (no-op)` for an actor that already holds it) and `--json` (the issue's ids).
 // `ERR claim` lines name no issue, so each ref is judged by its own success line.
-const claimLanded = (text: string, ref: string): boolean => text.split("\n").some(row => {
+// Kata prints a bare short id even for a qualified claim, so a line proves its ref only when no other claim in the command names the same short id in another project (`rivals`); a qualified line always proves exactly its own ref.
+const claimLanded = (text: string, ref: string, rivals: readonly string[] = []): boolean => text.split("\n").some(row => {
 	const line = row.trim();
 	let named = /^OK claim (?:issue=)?(\S+)/.exec(line)?.[1] ?? /^(\S+) (?:already )?assigned to \S/.exec(line)?.[1];
 	if (!named && line.startsWith("{")) {
 		try { const issue = JSON.parse(line)?.issue; named = typeof issue?.qualified_id === "string" ? issue.qualified_id : typeof issue?.short_id === "string" ? issue.short_id : undefined; } catch { /* not JSON */ }
 	}
-	return !!named && sameRef(named, ref);
+	if (!named || !sameRef(named, ref)) return false;
+	if (isQualifiedRef(named) && isQualifiedRef(ref)) return true;
+	return !rivals.some(other => shortIdOf(other) === shortIdOf(ref) && other !== ref);
 });
 
 // A delegate's store lists no records: its lead's core owes, saves and settles them, and the delegate writes its own record through the lead's.
@@ -2407,7 +2410,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			// A piped claim's visible output may show Kata refused it: no note then, since the issue is another session's or missing.
 			// A host that reports `details.exitCode` proves a claim only by 0 (Codex reports none: null); its text must then hold Kata's success line for the ref. A refusal in the text stops every host unless the ref has its own success line (one command may claim several).
 			const text = textOf(event.content);
-			if (claiming && !claimLanded(text, ref) && (CLAIM_ERROR.test(text) || (event.details && "exitCode" in event.details && event.details.exitCode !== 0))) continue;
+			if (claiming && !claimLanded(text, ref, calls.flatMap(c => c !== found && c.kind === "claim" && c.target && !c.as ? [qualify(c.target, c.project)] : [])) && (CLAIM_ERROR.test(text) || (event.details && "exitCode" in event.details && event.details.exitCode !== 0))) continue;
 			const note: ClaimNote | undefined = claiming && names && !namesPlanParent(state.plan.parent, state.aliases, ref) && (found.proven || !DENIED_CLAIM.test(text)) ? { ref, workspace, proven: found.proven, hadPlan: hasPlanned() } : undefined;
 			if (note) mem.claimNotes.set(ref, note);
 			// A word the shell expands (`$ref`, a glob) names nothing yet; only the shape of a ref counts. A bare id is recorded at once (with the

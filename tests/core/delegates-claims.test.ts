@@ -390,6 +390,15 @@ test("one refused claim in a command does not hide the other claim's success", a
   expect((await show(renewed)).issue.assignment_expires_on).toBeFalsy();
 });
 
+test("a refused claim of a short id is not proven by another project's success line for the same short id", async () => {
+  const a = lead(); const { ref, expires } = await leadClaim(a, "Build the lookalike widget");
+  const assigns = spyAssigns();
+  const short = shortOf(ref);
+  await textOnly(a, `kata claim other#${short} --agent; kata claim ${short} --if-unowned --agent`, `OK claim ${short}\nERR claim conflict: issue is already assigned to lead-actor\n`);
+  expect(assigns).toEqual([]);
+  expect(Date.parse((await show(ref)).issue.assignment_expires_on)).toBe(expires);
+});
+
 test("a rollback with a deadline saved leaves a claim another actor took during the run, and the settle finishes", async () => {
   const a = lead(); const { ref } = await leadClaim(a, "Build the pi widget");
   await a.delegates.apply(a.started("pi", "Build the pi widget"));
