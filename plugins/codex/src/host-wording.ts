@@ -4,7 +4,7 @@ import { CLAIM_SHAPE, listRules, OWN_LIST_WORDING, wontfixCommand, type ToolWord
 const KEEP_OR_WONTFIX = `Keep the steps in the list, or close their issues with ${wontfixCommand("<ref>")} first. Rewording a step means closing the old issue as wontfix.`;
 
 // Codex encrypts the spawn's message, so only its task_name can name a plan item, or name a new one.
-const DELEGATE = "Delegate: put the work in the list and set the spawn's `task_name` to its item's ref with every character other than a lowercase letter or digit written as `_` (`kata-plugin#ab12` becomes `kata_plugin_ab12`). Any other `task_name` becomes a new plan item of that name for the subagent. The spawn's message is encrypted and never read.";
+const DELEGATE = "Delegate: put the work in the list. If the spawn tool has `task_name`, set it to the item's ref with every character other than a lowercase letter or digit written as `_` (`kata-plugin#ab12` becomes `kata_plugin_ab12`); any other name becomes a new plan item. Without `task_name` the child has no issue: you keep it and its report comes back to you. The message is encrypted.";
 
 export const WORDING: ToolWording = {
 	...OWN_LIST_WORDING,

@@ -283,7 +283,11 @@ test("Codex binds two same-type children by rollout agent_path and records their
   const f = planFixture("bind-lead");
   try {
     // The lead is told how to name an item in task_name.
-    expect(JSON.parse(f.run(E.start()).stdout).hookSpecificOutput.additionalContext).toContain("`kata_plugin_ab12`");
+    const leadText = JSON.parse(f.run(E.start()).stdout).hookSpecificOutput.additionalContext;
+    expect(leadText).toContain("`kata_plugin_ab12`");
+    // A spawn tool without task_name leaves the issue with the lead.
+    expect(leadText).toContain("Without `task_name` the child has no issue");
+    expect(leadText).toContain("report comes back to you");
     expect(f.spawn("call-a", "demo_ab12").stdout).toBe("");
     const startA = f.start("child-a", "/root/demo_ab12");
     // A subagent hears its assignment only, not the lead's plan or update_plan rules.

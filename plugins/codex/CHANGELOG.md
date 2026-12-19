@@ -21,6 +21,10 @@
 
 ### Changed
 
+#### Delegation
+
+- The lead is told to set `task_name` only when its spawn tool has one; otherwise it keeps the issue and the child's report comes back to it. The README and the Codex reference explain both cases and the `multi_agent_v2` switch (`--enable multi_agent_v2`, or `[features] multi_agent_v2 = true`) that gives the spawn tool a `task_name`. Thanks to @salmonumbrella ([#472](https://github.com/Dangerboi/kata-plugin/issues/472)).
+
 #### Status
 
 - The SessionStart warning (Kata cannot be started, is below the minimum, is unreachable, or has no contract hook) ends with a status command that works in Codex, `sh '<plugin folder>/src/run.sh' status` for the plugin that is running, instead of `/kata status`, which Codex does not have. The status example in the reference no longer names a fixed version folder. Thanks to @salmonumbrella ([#466](https://github.com/Dangerboi/kata-plugin/issues/466)).
