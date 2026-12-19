@@ -57,6 +57,11 @@ export interface ToolAdvice {
 	// The stop-time reminder's two instruction lines.
 	reminderNext: string;
 	reminderStop: string;
+	// A host whose list marks a step done with the issue left open: what a regular step may do once its PR awaits review or merge.
+	// The close-first refusal says it, and the stop reminder says it on a step that has a PR URL but is not waiting yet.
+	prException?: string;
+	// The reminder's hint on a regular step that has a PR URL but is not completed yet.
+	prUrlSaved?: string;
 	// What the reminder calls the open items, as in "Open Kata <tasks> under <parent>".
 	tasks: string;
 	// What a failed close or comment waits for, as in "retries it on the next <call>".
@@ -470,7 +475,7 @@ export const nativePlanText = (plan: Plan, wording: ToolWording, delegation: (ta
 // shows the model (`plain`) gets plain text and one instruction line.
 export function reminderText(parent: string | undefined, count: number, open: Task[], plain: boolean, advice: ToolAdvice = TODO_ADVICE): string {
 	const head = `Open Kata ${advice.tasks}${parent ? ` under ${parent}` : ""} (reminder ${count}/${LIMITS.maxReminders}):`;
-	const list = open.map(t => `- ${listedName(t)} — ${t.status}${handedBackMark(t)}`);
+	const list = open.map(t => `- ${listedName(t)} — ${t.status}${handedBackMark(t)}${t.prUrl && !t.ticket && advice.prUrlSaved ? ` (${t.prUrl}: ${advice.prUrlSaved})` : ""}`);
 	if (plain) return [head, ...list, `${advice.reminderNext} ${advice.reminderStop}`].join("\n");
 	return [
 		"<system-reminder>",
@@ -567,7 +572,7 @@ export const heldRefusalLine = (t: { content: string; ref: string; holder?: stri
 export const listLeavesOutLine = (listed: string, advice: string) => `The new list leaves out tasks that are still open in Kata:\n${listed}\n${advice}`;
 export const listLeavesOutUnlistedLine = (listed: string, advice: string) => `The new list leaves out tasks that are open in Kata but were never in your list:\n${listed}\n${advice}`;
 export const delegatedDoneLine = (content: string, ref: string) => `"${content}" is delegated as ${ref}: its subagent holds it. Leave it, or wait for the subagent to finish.`;
-export const closeFirstLine = (content: string, ref: string) => `"${content}" is open in Kata as ${ref}. Close it first: ${closeCommand(ref)}.`;
+export const closeFirstLine = (content: string, ref: string, exception?: string) => `"${content}" is open in Kata as ${ref}. Close it first: ${closeCommand(ref)}.${exception ? ` ${exception}` : ""}`;
 export const delegatedTicketLine = (content: string, ticket: string) => `"${content}" works ticket ${ticket}, which is delegated: its subagent holds it. Leave it, or wait for the subagent to finish.`;
 export const closeTicketFirstLine = (content: string, ticket: string) => `"${content}" is the last open item of ticket ${ticket}, which is open in Kata. Close the ticket first: ${closeCommand(ticket)}.`;
 export const ticketNotWritableLine = (content: string, why: string, claimable = false) => `"${content}": ${why}. ${claimable ? "Otherwise leave" : "Leave"} the item open or drop it from your list, or ask the user to free the ticket${claimable ? "" : "; do not work around it"}.`;

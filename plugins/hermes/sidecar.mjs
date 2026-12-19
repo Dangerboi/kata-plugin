@@ -868,7 +868,7 @@ var nativePlanText = (plan, wording, delegation, order = []) => plan.parent || p
 ${render(plan, wording, delegation, order)}` : "";
 function reminderText(parent, count, open, plain, advice = TODO_ADVICE) {
   const head = `Open Kata ${advice.tasks}${parent ? ` under ${parent}` : ""} (reminder ${count}/${LIMITS.maxReminders}):`;
-  const list = open.map((t) => `- ${listedName(t)} — ${t.status}${handedBackMark(t)}`);
+  const list = open.map((t) => `- ${listedName(t)} — ${t.status}${handedBackMark(t)}${t.prUrl && !t.ticket && advice.prUrlSaved ? ` (${t.prUrl}: ${advice.prUrlSaved})` : ""}`);
   if (plain)
     return [head, ...list, `${advice.reminderNext} ${advice.reminderStop}`].join(`
 `);
@@ -967,7 +967,7 @@ var listLeavesOutUnlistedLine = (listed, advice) => `The new list leaves out tas
 ${listed}
 ${advice}`;
 var delegatedDoneLine = (content, ref) => `"${content}" is delegated as ${ref}: its subagent holds it. Leave it, or wait for the subagent to finish.`;
-var closeFirstLine = (content, ref) => `"${content}" is open in Kata as ${ref}. Close it first: ${closeCommand(ref)}.`;
+var closeFirstLine = (content, ref, exception) => `"${content}" is open in Kata as ${ref}. Close it first: ${closeCommand(ref)}.${exception ? ` ${exception}` : ""}`;
 var delegatedTicketLine = (content, ticket) => `"${content}" works ticket ${ticket}, which is delegated: its subagent holds it. Leave it, or wait for the subagent to finish.`;
 var closeTicketFirstLine = (content, ticket) => `"${content}" is the last open item of ticket ${ticket}, which is open in Kata. Close the ticket first: ${closeCommand(ticket)}.`;
 var ticketNotWritableLine = (content, why, claimable = false) => `"${content}": ${why}. ${claimable ? "Otherwise leave" : "Leave"} the item open or drop it from your list, or ask the user to free the ticket${claimable ? "" : "; do not work around it"}.`;
@@ -9000,7 +9000,7 @@ function createNativeMirror(e) {
         if (delegatedTask(t))
           lines.push(delegatedDoneLine(t.content, t.ref));
         else if (!t.prUrl)
-          closes.push(closeFirstLine(t.content, t.ref));
+          closes.push(closeFirstLine(t.content, t.ref, advice.prException));
       }
       for (const ticket of new Set(own.filter((t) => t.ticket).map((t) => t.ticket))) {
         const item = own.find((t) => t.ticket === ticket);
