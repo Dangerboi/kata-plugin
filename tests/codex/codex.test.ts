@@ -8,7 +8,7 @@ import { payload, rolloutLine, schemaOf } from "./codex-fixtures";
 import { validate } from "./json-schema";
 import { PLUGIN_VERSION } from "../../plugins/codex/core/version";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { chmodSync, existsSync, readdirSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readdirSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -1676,8 +1676,14 @@ test("Codex's project trust is exact: a trusted parent does not trust a project,
     const treeLayer = layer(tree, on);
     writeFileSync(user, 'model = "x"\n');
     expect(await updatePlanEnabled(env, tree)).toEqual({ enabled: "no", file: user });
-    writeFileSync(user, trusting(main));
+    // Git writes the physical main path into the worktree's pointer (a tmp folder can be an alias, as /tmp is on macOS), so the entry names the physical path.
+    writeFileSync(user, trusting(realpathSync(main)));
     expect(await updatePlanEnabled(env, tree)).toEqual({ enabled: "yes", file: treeLayer });
+    // An alias spelling of the main checkout is a different key: it trusts nothing, as in Codex's exact-path lookup.
+    const alias = path.join(dir, "main-alias");
+    symlinkSync(main, alias);
+    writeFileSync(user, trusting(alias));
+    expect(await updatePlanEnabled(env, tree)).toEqual({ enabled: "no", file: user });
     // A worktree of a repository whose git folder lives apart (`--separate-git-dir`, its `.git` a file): the main checkout's file is read to find it.
     const apart = path.join(dir, "apart"), apartTree = path.join(dir, "apart-tree");
     mkdirSync(apart);
@@ -1687,7 +1693,7 @@ test("Codex's project trust is exact: a trusted parent does not trust a project,
     inApart("worktree", "add", "-q", apartTree);
     const apartLayer = layer(apartTree, on);
     expect((await updatePlanEnabled(env, apartTree)).enabled).toBe("no");
-    writeFileSync(user, trusting(apart));
+    writeFileSync(user, trusting(realpathSync(apart)));
     expect(await updatePlanEnabled(env, apartTree)).toEqual({ enabled: "yes", file: apartLayer });
     // The main checkout's `.git` file may name its git folder through a link: Codex follows it.
     const viaLink = path.join(dir, "via-link"), viaLinkTree = path.join(dir, "via-link-tree");
@@ -1699,7 +1705,7 @@ test("Codex's project trust is exact: a trusted parent does not trust a project,
     symlinkSync(path.join(viaLink, ".gitdata"), path.join(viaLink, "gitlink"));
     writeFileSync(path.join(viaLink, ".git"), "gitdir: gitlink\n");
     const viaLinkLayer = layer(viaLinkTree, on);
-    writeFileSync(user, trusting(viaLink));
+    writeFileSync(user, trusting(realpathSync(viaLink)));
     expect(await updatePlanEnabled(env, viaLinkTree)).toEqual({ enabled: "yes", file: viaLinkLayer });
     // A `.git` folder without a HEAD is no project root: the outer repository is, and the layers run down from it.
     const outer = path.join(dir, "outer"), inner = path.join(outer, "app");
