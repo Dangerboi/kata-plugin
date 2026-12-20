@@ -169,6 +169,7 @@ export interface TodoApi {
 	// steps still have no issue, once per set of them, and never while Kata is out of reach. `begin`: before the accepted list is mirrored. `settle`: true when it cleared the record, whose last pass took every step.
 	readonly recovery: {
 		begin(list: NativePhase[]): void;
+		freeze(): void;
 		load(saved: InterruptedUpdate | undefined): void;
 		saved(): InterruptedUpdate | undefined;
 		settle(): boolean;
