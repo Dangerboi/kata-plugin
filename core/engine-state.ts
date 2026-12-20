@@ -98,7 +98,7 @@ export type Memory = {
 	// Saved in the snapshot for a resumed lead, as `unqualified` is: a host that runs one process per hook needs it in the hook that claims.
 	hinted: Set<string>;
 	// Bare ids the plan keeps its parent against whose qualifying pin had not answered when the process that claimed them stopped waiting, by `folder\0id`. Saved in the snapshot: a later process pins them again and tells the claim.
-	unqualified: Map<string, { ref: string; workspace: string; tries?: number }>;
+	unqualified: Map<string, { ref: string; workspace: string; tries?: number; hinted?: true }>;
 	// The session has planned: its plan has held a task or ticket item (open, closed or since removed). Saved in the snapshot, so a resume or a fork keeps it.
 	planned: boolean;
 	// The lead notice channel (see `./lead-notices`): lines queued for the lead's next todo result, and the keys already told. Saved in the snapshot.

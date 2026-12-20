@@ -304,7 +304,7 @@ export function createSidecar(init: Init) {
 			try { const parsed = JSON.parse(str(data.result)); output = parsed.output; exitCode = typeof parsed.exit_code === "number" ? parsed.exit_code : null; } catch { /* not JSON: no exit code */ }
 			event = { shell: { command: args.command, cwd: str(args.workdir) || extra.cwd }, content: output, details: { exitCode } };
 		} else if (mcpVerb(tool)) {
-			event = { mcp: tool, content: data.result };
+			event = { mcp: tool, input: args, content: data.result };
 			root.core.mcp.learn(tool, event);
 		}
 		// Any other tool is still work done in the turn, which a stop reminder waits for.

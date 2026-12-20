@@ -5,7 +5,7 @@ import type { Job, Kata } from "./kata-cli";
 import { CLAIM_EXPIRED, heldBySession, META, nextRevision, ownWriteLanded, reviewLabelArgs, sweepMarked, teammateOf, type KataIssue, type OwnedOptions } from "./model";
 import type { CoreEnvName, Exec } from "./platform";
 import { releaseTakesTeammate } from "./mcp";
-import { projectOf } from "./refs";
+import { isQualifiedRef, projectOf } from "./refs";
 import { ownership } from "./wording";
 
 export class OwnershipRefused extends Error {
@@ -142,7 +142,9 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 		const pageAssigned = (i: KataIssue) => i.status === "open" && !!i.owner && i.owner !== currentActor && (!teammateOf(i) || teammateOf(i) === teammate) && lead && !who?.delegate && releaseTakesTeammate(kata.release()?.version);
 		// The hint is remembered (by the ticket's qualified ref) only when its text can reach the lead: a caller that swallows the refusal says `silent`.
 		const hint = async (i: KataIssue) => {
-			if (!silent) deps.hinted(i.qualified_id || await kata.qualify(job, i, cwd, ref).catch(() => ref));
+			// A ticket that cannot be qualified is not recorded: a bare entry could never be told from another project's ticket when it is removed.
+			const qualified = silent ? undefined : i.qualified_id || await kata.qualify(job, i, cwd, ref).catch(() => undefined);
+			if (qualified && isQualifiedRef(qualified)) deps.hinted(qualified);
 			return ownership.claimHint(ref, i.owner!, teammate && teammateOf(i) !== teammate ? { key: META.teammate, value: teammate } : undefined);
 		};
 		if (assignedTeammate !== teammate && (issue.owner || assignedTeammate)) throw new OwnershipRefused(ownership.teammate(ref, assignedTeammate, teammate), pageAssigned(issue) ? await hint(issue) : "");

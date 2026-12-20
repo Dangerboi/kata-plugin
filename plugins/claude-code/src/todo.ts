@@ -87,7 +87,7 @@ export const onToolCall: Hook<"tool.call"> = async ($, e, next) => {
 		// Claude Code reports a failed command in its output text: `Exit code <n>` first.
 		const exit = /^Exit code (\d+)/m.exec(typeof content === "string" ? content : "")?.[1];
 		await rt.core.tools.result(contextOf($, rt, latest.held), {
-			...e.tool === "Bash" && typeof e.command === "string" ? { shell: { command: e.command, background: e.run_in_background === true } } : mcpVerb(String(e.tool)) ? { mcp: String(e.tool) } : {},
+			...e.tool === "Bash" && typeof e.command === "string" ? { shell: { command: e.command, background: e.run_in_background === true } } : mcpVerb(String(e.tool)) ? { mcp: String(e.tool), input: e } : {},
 			isError: done?.isError === true || done?.deny !== undefined,
 			content,
 			result: done?.result,

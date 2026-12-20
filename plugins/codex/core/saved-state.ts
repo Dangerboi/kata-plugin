@@ -14,9 +14,9 @@ import type { SettlementSnapshot } from "./settlement";
 export const entryName = (namespace: string, kind: string) => `io.kata.${namespace}.${kind}`;
 // The session entry the core saves its state in: appended after each change, and the session's latest is read at the next bind.
 export const snapshotEntry = (namespace: string) => entryName(namespace, "state");
-export type Snapshot = SettlementSnapshot & { version: number; sessionId: string; ownSessions?: string[]; plan: Plan; delegates?: SavedDelegate[]; named?: Task[]; deletedParent?: string; planned?: true; lead?: SavedLeadNotices; verdicts?: number; unqualified?: { ref: string; workspace: string; tries?: number }[]; hinted?: string[]; native?: SavedNative };
+export type Snapshot = SettlementSnapshot & { version: number; sessionId: string; ownSessions?: string[]; plan: Plan; delegates?: SavedDelegate[]; named?: Task[]; deletedParent?: string; planned?: true; lead?: SavedLeadNotices; verdicts?: number; unqualified?: { ref: string; workspace: string; tries?: number; hinted?: true }[]; hinted?: string[]; native?: SavedNative };
 const SNAPSHOT_VERSION = 1;
-type SnapshotParts = { sessionId: string; ownSessions: readonly string[]; plan: Plan; named: readonly Task[]; deletedParent?: string; planned?: boolean; settlement: SettlementSnapshot; delegates: readonly SavedDelegate[]; lead: SavedLeadNotices; verdicts?: number; unqualified?: readonly { ref: string; workspace: string; tries?: number }[]; hinted?: readonly string[]; native?: Snapshot["native"] };
+type SnapshotParts = { sessionId: string; ownSessions: readonly string[]; plan: Plan; named: readonly Task[]; deletedParent?: string; planned?: boolean; settlement: SettlementSnapshot; delegates: readonly SavedDelegate[]; lead: SavedLeadNotices; verdicts?: number; unqualified?: readonly { ref: string; workspace: string; tries?: number; hinted?: true }[]; hinted?: readonly string[]; native?: Snapshot["native"] };
 // A web URL names the daemon's per-run address, so a saved task keeps none: the next read supplies it.
 const withoutUrl = ({ url: _url, ...task }: Task): Task => task;
 export function encodeSnapshot({ sessionId, ownSessions, plan, named, deletedParent, planned, settlement, delegates, lead, verdicts, unqualified, hinted, native }: SnapshotParts): Snapshot {
@@ -34,7 +34,7 @@ export function decodeSnapshot(snapshot: Snapshot | undefined) {
 		planned: snapshot?.planned === true,
 		lead: snapshot?.lead,
 		verdicts: typeof snapshot?.verdicts === "number" ? snapshot.verdicts : undefined,
-		unqualified: Array.isArray(snapshot?.unqualified) ? snapshot.unqualified.filter(u => typeof u?.ref === "string" && typeof u?.workspace === "string").map(u => ({ ref: u.ref, workspace: u.workspace, ...(typeof u.tries === "number" ? { tries: u.tries } : {}) })) : [],
+		unqualified: Array.isArray(snapshot?.unqualified) ? snapshot.unqualified.filter(u => typeof u?.ref === "string" && typeof u?.workspace === "string").map(u => ({ ref: u.ref, workspace: u.workspace, ...(typeof u.tries === "number" ? { tries: u.tries } : {}), ...(u.hinted ? { hinted: true as const } : {}) })) : [],
 		hinted: Array.isArray(snapshot?.hinted) ? snapshot.hinted.filter((h: unknown): h is string => typeof h === "string" && !!h) : [],
 		localPlan: snapshot?.plan?.local ? structuredClone(snapshot.plan) : undefined,
 		parent: snapshot?.plan?.parent ? { ...snapshot.plan, parent: snapshot.plan.parent } : undefined,

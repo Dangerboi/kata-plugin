@@ -16,6 +16,7 @@ var LIMITS = {
   boundMs: 250,
   pinWaitMs: 2500,
   savedClaimTries: 3,
+  savedClaimMinMs: 500,
   fileHookAntigravityMs: FILE_HOOK_MS.antigravity,
   fileHookCodexMs: FILE_HOOK_MS.codex,
   fileHookCodexEndMs: FILE_HOOK_MS.codexEnd,
@@ -7322,7 +7323,7 @@ function createSettlement(deps) {
           continue;
         }
         const proven = provenWork(children);
-        decision = await owned(job, parent, workspace, { revision: initial.issue.revision });
+        decision = await owned(job, parent, workspace, { revision: initial.issue.revision, silent: true });
         revision = initial.issue.revision;
         const closedTimes = proven.map((c) => Date.parse(c.closed_at ?? ""));
         if (closedTimes.some((time) => !Number.isFinite(time)))
@@ -7459,7 +7460,7 @@ function createSettlement(deps) {
         if (isKataCode(error, "sibling_throttle"))
           continue;
         try {
-          const live = await owned(kata.fresh(job), parent, workspace);
+          const live = await owned(kata.fresh(job), parent, workspace, { silent: true });
           if (decision && live.revision !== revision) {
             schedule();
             continue;
@@ -7799,8 +7800,11 @@ function createIssueGuard(deps) {
     const assignedTeammate = teammateOf(issue);
     const pageAssigned = (i) => i.status === "open" && !!i.owner && i.owner !== currentActor && (!teammateOf(i) || teammateOf(i) === teammate) && lead && !who?.delegate && releaseTakesTeammate(kata.release()?.version);
     const hint = async (i) => {
-      if (!silent)
-        deps.hinted(i.qualified_id || await kata.qualify(job, i, cwd, ref).catch(() => ref));
+      const qualified = silent ? undefined : i.qualified_id || await kata.qualify(job, i, cwd, ref).catch(() => {
+        return;
+      });
+      if (qualified && isQualifiedRef(qualified))
+        deps.hinted(qualified);
       return ownership.claimHint(ref, i.owner, teammate && teammateOf(i) !== teammate ? { key: META.teammate, value: teammate } : undefined);
     };
     if (assignedTeammate !== teammate && (issue.owner || assignedTeammate))
@@ -8142,7 +8146,7 @@ function decodeSnapshot(snapshot) {
     planned: snapshot?.planned === true,
     lead: snapshot?.lead,
     verdicts: typeof snapshot?.verdicts === "number" ? snapshot.verdicts : undefined,
-    unqualified: Array.isArray(snapshot?.unqualified) ? snapshot.unqualified.filter((u) => typeof u?.ref === "string" && typeof u?.workspace === "string").map((u) => ({ ref: u.ref, workspace: u.workspace, ...typeof u.tries === "number" ? { tries: u.tries } : {} })) : [],
+    unqualified: Array.isArray(snapshot?.unqualified) ? snapshot.unqualified.filter((u) => typeof u?.ref === "string" && typeof u?.workspace === "string").map((u) => ({ ref: u.ref, workspace: u.workspace, ...typeof u.tries === "number" ? { tries: u.tries } : {}, ...u.hinted ? { hinted: true } : {} })) : [],
     hinted: Array.isArray(snapshot?.hinted) ? snapshot.hinted.filter((h) => typeof h === "string" && !!h) : [],
     localPlan: snapshot?.plan?.local ? structuredClone(snapshot.plan) : undefined,
     parent: snapshot?.plan?.parent ? { ...snapshot.plan, parent: snapshot.plan.parent } : undefined
@@ -11606,7 +11610,7 @@ ${task.content}` : task.ref || task.content;
       return;
     let decision;
     try {
-      decision = await owned(job, parent, cwd, { mayClaim: "check", who: { takeover: true } });
+      decision = await owned(job, parent, cwd, { mayClaim: "check", who: { takeover: true }, silent: true });
     } catch (error) {
       if (error instanceof KataError || outageOf(error))
         throw error;
@@ -13092,10 +13096,10 @@ ${planText}` : planText;
       const started = await attention.startParent(job, target, workspace) === "started";
       if (claiming && !started)
         await recoverClaim(job, target, workspace, await owned(job, target, workspace, { silent: true }));
-      return true;
+      return "kept";
     } catch (error) {
       debug(error);
-      return false;
+      return error instanceof OwnershipRefused ? "refused" : "failed";
     }
   }
   const refusedClaim = (text, exit) => exit === 4 || exit === 5 || DENIED_CLAIM.test(text) || /^\s*ERR claim conflict\b/m.test(text);
@@ -13188,6 +13192,11 @@ ${planText}` : planText;
       const note = claiming && names && !hintedRef(ref) && (found.proven || !DENIED_CLAIM.test(text)) && (pinning || !namesPlanParent(state.plan.parent, state.aliases, ref)) ? { ref, workspace, proven: found.proven, hadPlan: hasPlanned(), ...pinning ? { qualifying: true } : {} } : undefined;
       if (note)
         mem.claimNotes.set(key, note);
+      const savedHinted = pinning && !!found.proven && names && hintedRef(ref);
+      if (savedHinted) {
+        mem.unqualified.set(key, { ref, workspace, hinted: true });
+        persist(NO_JOB);
+      }
       const placeholder = qualify(ref, state.plan.parent && state.plan.workspace === workspace ? projectOf(state.plan.parent) : undefined);
       if (claiming && QUALIFIED_REF_ONLY.test(ref))
         touched.claimed.add(ref);
@@ -13212,7 +13221,8 @@ ${planText}` : planText;
             return;
           if (note)
             delete note.qualifying;
-          memory.unqualified.delete(key);
+          if (!savedHinted)
+            memory.unqualified.delete(key);
           if (!pinned) {
             if (adopts && note) {
               if (outageOf(pinError))
@@ -13246,7 +13256,11 @@ ${planText}` : planText;
           return;
         }
         if (claiming && hintedRef(target)) {
-          await keepOwnClaim(job, target, workspace);
+          const kept = await keepOwnClaim(job, target, workspace);
+          if (savedHinted && kept !== "failed" && memory === mem) {
+            memory.unqualified.delete(key);
+            persist(job);
+          }
           return;
         }
         if (hasPlanned() && !(state.plan.parent && namesParent)) {
@@ -13744,6 +13758,44 @@ ${planText}` : planText;
           await bounded(serial(async () => {
             return;
           }), untilDeadline(LIMITS.pinWaitMs, deadline)).catch(debug);
+        if (currentId !== session)
+          return;
+        const stillQualifying = (entry) => [...mem.claimNotes.values()].some((n) => n.qualifying && n.workspace === entry.workspace && n.ref === entry.ref);
+        const pinSaved = async (key, entry) => {
+          const left = untilDeadline(LIMITS.pinWaitMs, deadline);
+          if (left < LIMITS.savedClaimMinMs)
+            return;
+          let pinError;
+          const pinned = await bounded(kata.pin(NO_JOB, entry.ref, entry.workspace).catch((error) => {
+            debug(error);
+            pinError = error;
+            return;
+          }), left);
+          if (currentId !== session)
+            return;
+          if (pinned)
+            return pinned;
+          const folderGone = await platform.realpath(entry.workspace).then(() => false, () => true);
+          const tries = (entry.tries ?? 0) + 1;
+          if (folderGone || isKataCode(pinError, "issue_not_found") || tries >= LIMITS.savedClaimTries)
+            mem.unqualified.delete(key);
+          else
+            mem.unqualified.set(key, { ...entry, tries });
+          persist(NO_JOB);
+          return;
+        };
+        const keepBounded = async (ref, workspace) => await bounded(serial((job) => keepOwnClaim(job, ref, workspace)), untilDeadline(LIMITS.pinWaitMs, deadline)).catch(debug) ?? "failed";
+        for (const [key, entry] of [...mem.unqualified]) {
+          if (!entry.hinted || stillQualifying(entry))
+            continue;
+          const pinned = await pinSaved(key, entry);
+          if (!pinned || currentId !== session)
+            continue;
+          if (!hintedRef(pinned) || await keepBounded(pinned, entry.workspace) !== "failed") {
+            mem.unqualified.delete(key);
+            persist(NO_JOB);
+          }
+        }
         if (currentId !== session || !state.plan.parent)
           return;
         const parent = state.plan.parent;
@@ -13758,44 +13810,40 @@ ${planText}` : planText;
         if (saved)
           persist(NO_JOB);
         for (const [key, entry] of [...mem.unqualified]) {
-          if ([...mem.claimNotes.values()].some((n) => n.qualifying && n.workspace === entry.workspace && n.ref === entry.ref))
+          if (entry.hinted || stillQualifying(entry))
             continue;
-          let pinError;
-          const pinned = await bounded(kata.pin(NO_JOB, entry.ref, entry.workspace).catch((error) => {
-            debug(error);
-            pinError = error;
-            return;
-          }), untilDeadline(LIMITS.pinWaitMs, deadline));
-          if (currentId !== session || state.plan.parent !== parent)
+          const pinned = await pinSaved(key, entry);
+          if (!pinned || currentId !== session || state.plan.parent !== parent)
             continue;
-          if (!pinned) {
-            const folderGone = await platform.realpath(entry.workspace).then(() => false, () => true);
-            const tries = (entry.tries ?? 0) + 1;
-            if (folderGone || isKataCode(pinError, "issue_not_found") || tries >= LIMITS.savedClaimTries)
-              mem.unqualified.delete(key);
-            else
-              mem.unqualified.set(key, { ...entry, tries });
+          const spent = () => {
+            mem.unqualified.delete(key);
             persist(NO_JOB);
-            continue;
-          }
-          mem.unqualified.delete(key);
+          };
           if (hintedRef(pinned)) {
-            persist(NO_JOB);
+            spent();
             continue;
           }
           const why = configuredRef() ? "fixed" : "kept";
           if (why === "kept" && !hasPlanned()) {
-            persist(NO_JOB);
+            spent();
             continue;
           }
-          if (namesPlanParent(parent, state.aliases, pinned) || inPlan(pinned) || mem.toldClaims.has(toldKey(pinned, why)) || !mem.lead.once(`kept-claim:${pinned}`)) {
-            persist(NO_JOB);
+          if (namesPlanParent(parent, state.aliases, pinned) || inPlan(pinned) || mem.toldClaims.has(toldKey(pinned, why)) || mem.lead.has(`kept-claim:${pinned}`)) {
+            spent();
             continue;
           }
-          if (why === "kept" && !await bounded(serial((job) => keepOwnClaim(job, pinned, entry.workspace)), untilDeadline(LIMITS.pinWaitMs, deadline)).catch(debug)) {
-            persist(NO_JOB);
-            continue;
+          if (why === "kept") {
+            const kept = await keepBounded(pinned, entry.workspace);
+            if (kept === "failed")
+              continue;
+            if (kept === "refused") {
+              spent();
+              continue;
+            }
           }
+          spent();
+          if (!mem.lead.once(`kept-claim:${pinned}`))
+            continue;
           mem.toldClaims.add(toldKey(pinned, why));
           persist(NO_JOB);
           return why === "fixed" ? fixedClaimLine(pinned, parent, wording) : keptClaimLine(pinned, parent, wording);
@@ -14947,7 +14995,7 @@ ${JSON.stringify(changed)}`);
       } catch {}
       event = { shell: { command: args.command, cwd: str2(args.workdir) || extra.cwd }, content: output, details: { exitCode } };
     } else if (mcpVerb(tool)) {
-      event = { mcp: tool, content: data.result };
+      event = { mcp: tool, input: args, content: data.result };
       root.core.mcp.learn(tool, event);
     } else
       event = {};

@@ -3438,6 +3438,30 @@ test("Codex tells a kept claim of a bare id once, under its qualified ref, from 
   expect(await s.claim(s.second)).not.toContain("still adds");
 });
 
+test("Codex keeps a saved bare-id claim, and its tell, for a later hook when the hook that qualified it ran out of time keeping it", { timeout: 120000 }, async () => {
+  const s = await claimedTwice("keep-exhausted", { wrapped: true });
+  await s.claim(s.first);
+  s.plan("Step under first");
+  const expiry = async () => JSON.parse((await real.run(["show", s.second, "--json"], real.cwd, undefined, real.env)).stdout).issue.assignment_expires_on ?? null;
+  s.slowed.slow(3200, ["show"]);
+  await s.claim(s.second, undefined, true, true);
+  // Qualifying the claim fits in this hook; keeping it (several reads and writes) does not.
+  s.slowed.slow(4000, ["assign"]);
+  const call = { tool_use_id: "exec-slow", tool_input: { command: "echo slow" } };
+  s.run(E.bashPre(call));
+  const slowHook = contextOf(s.run(E.bashPost({ ...call, tool_response: "slow\n" })).stdout);
+  s.slowed.slow(undefined);
+  expect(slowHook).not.toContain("still adds");
+  expect(await expiry()).not.toBeNull();
+  // The next hook finds the claim and the tell still owed.
+  const again = { tool_use_id: "exec-fast", tool_input: { command: "echo fast" } };
+  s.run(E.bashPre(again));
+  const fastHook = contextOf(s.run(E.bashPost({ ...again, tool_response: "fast\n" })).stdout);
+  expect(fastHook).toContain("still adds");
+  expect(fastHook).toContain(s.second);
+  expect(await expiry()).toBeNull();
+});
+
 test("Codex drops a saved bare-id claim whose issue Kata no longer has, instead of asking again in every hook", { timeout: 120000 }, async () => {
   const s = await claimedTwice("gone-bare", { wrapped: true });
   await s.claim(s.first);

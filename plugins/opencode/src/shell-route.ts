@@ -19,7 +19,12 @@ export function install(seam: Seam): void {
 			if (role.kind === "other") return;
 			// Any session's result shows what its server answers with; only the lead's counts as its work.
 			role.lead.core.mcp.learn(event.tool, learned);
-			if (role.kind === "lead") await role.lead.core.tools.learn(role.lead.contextOf(event.sessionID), learned);
+			if (role.kind === "lead") {
+				const ctx = role.lead.contextOf(event.sessionID);
+				// A failed claim of a ticket the lead was told to claim needs its owner checked: only `result` reads a failed MCP claim.
+				if (failed && mcpVerb(event.tool) === "claim") await role.lead.core.tools.result(ctx, { ...learned, input: event.input });
+				else await role.lead.core.tools.learn(ctx, learned);
+			}
 			return;
 		}
 		if (event.tool !== "shell") return;

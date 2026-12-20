@@ -15,6 +15,8 @@ export const LIMITS = {
 	pinWaitMs: 2500,
 	// How many hooks keep trying to qualify a saved bare-id claim before it is dropped.
 	savedClaimTries: 3,
+	// The least a hook must have left for a saved claim's pin to count as having asked Kata.
+	savedClaimMinMs: 500,
 	fileHookAntigravityMs: FILE_HOOK_MS.antigravity,
 	fileHookCodexMs: FILE_HOOK_MS.codex,
 	fileHookCodexEndMs: FILE_HOOK_MS.codexEnd,
