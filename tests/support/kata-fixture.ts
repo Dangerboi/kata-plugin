@@ -24,6 +24,8 @@ export function memoryDelegateStore(): DelegateStore & { drop(id: string): void 
 
 // One Kata call may take this long; the runner's per-test timeout is longer.
 export const EXEC_TIMEOUT = 5000;
+// A fresh home's daemon starts once per file, before any test's clock runs; under host load that takes far longer than a call in a running store.
+const DAEMON_START_TIMEOUT = 60_000;
 type KataResult = { stdout: string; stderr: string; code: any; killed: boolean };
 /**
  * Runs `kata` calls against one store. `end()` finishes the store: it stops the store's daemon once no call made through
@@ -211,7 +213,16 @@ export function realKata(options: RealKataOptions) {
   // The previous test's environment is undone when the next one starts, not in an afterEach: a file's own afterEach
   // (a session shutdown, say) runs after this fixture's and still needs the adopted store.
   let restore = () => {};
-  beforeAll(async () => { if (options.project) await store.text(["init", "--project", options.project]); });
+  // Start the daemon on its own, with a budget of its own: a first call that starts it implicitly shares the 5 s call budget (and its 15 s hook budget) with the
+  // daemon's startup, which under host load fails the minimum Kata's `init` with "Command failed" or "local Unix-socket daemon request canceled".
+  // Each attempt is bounded by Kata's own start wait (about 35 s on the minimum Kata) or DAEMON_START_TIMEOUT, whichever ends first; the detached
+  // daemon keeps starting after a failed attempt, and `daemon start` is a no-op for a running daemon, so the second attempt adopts it.
+  beforeAll(async () => {
+    let started = await store.run(["daemon", "start"], store.cwd, DAEMON_START_TIMEOUT);
+    if (started.code) started = await store.run(["daemon", "start"], store.cwd, DAEMON_START_TIMEOUT);
+    if (started.code) throw new Error(`kata daemon start: ${started.stderr}`);
+    if (options.project) await store.text(["init", "--project", options.project]);
+  }, 2 * DAEMON_START_TIMEOUT + 10_000);
   beforeEach(() => {
     restore();
     resetAll();
