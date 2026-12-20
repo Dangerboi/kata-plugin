@@ -86,6 +86,8 @@ export interface SessionApi {
 	// The ref `nativeAttention` names when its call gives none: the qualified parent `KATA_REF` was kept on, else `KATA_REF` itself; undefined without `KATA_REF`.
 	attendedRef(ctx: HostContext): string | undefined;
 	start(ctx: HostContext, begin?: StartOptions): Promise<Lead | undefined>;
+	// A host that bound the session without knowing whether it was a resume now knows it started fresh: the lead's record is complete again. No rebind; nothing when the session was not left unknown.
+	fresh(ctx: HostContext): Promise<void>;
 	// The lead's session is about to be left for another one and the host emits no shutdown for it (omp's `session_before_switch` of a `/new` or `/resume`): its automatic parents get the audit of a session's end,
 	// while the context, settings and records the Kata calls read are still its own. A host that can cancel the switch has the session go on with a parent the audit closed.
 	// Resolves when the audit has ended; the host decides how long to wait for it.

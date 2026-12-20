@@ -2703,6 +2703,10 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 					return "done";
 				} catch (error) { logFailure("Kata attention skipped")(error); return outageOf(error) ? "failed" : "refused"; }
 			},
+			async fresh(ctx) {
+				if (!main(ctx)) return;
+				await serial(async () => { if (unsaid !== undefined && unsaid === sid(ctx)) { unsaid = undefined; ran.fresh(); } });
+			},
 			async start(ctx, begin = {}) {
 				if (!main(ctx)) {
 					if (begin.child !== undefined && !await probe(NO_JOB, begin.child)) return undefined;

@@ -155,10 +155,15 @@ export function createActorRecord(enabled = true): ActorRecord {
 			return list.join("\n");
 		},
 		reset(resumed) {
-			// A delegate that outlives the session (omp's keep running after `/new`) has runs this reset drops: it stays recorded as incomplete.
-			for (const actor of actors.keys()) if (actor !== LEAD_ACTOR) lost.add(actor);
-			actors.clear(); notes.clear(); lost.delete(LEAD_ACTOR);
+			// A delegate that outlives the session (omp's keep running after `/new`) has runs this reset drops, so it stays recorded as incomplete, and keeps the notes it is owed.
+			const live = new Set([...actors.keys()].filter(actor => actor !== LEAD_ACTOR));
+			for (const actor of live) lost.add(actor);
+			actors.clear();
+			for (const actor of [...notes.keys()]) if (actor === LEAD_ACTOR) notes.delete(actor);
+			lost.delete(LEAD_ACTOR);
 			if (resumed) lost.add(LEAD_ACTOR);
+			// Over the cap, the actors with no record go first: a live delegate is never forgotten.
+			for (const actor of [...lost]) { if (lost.size <= 4 * LIMITS.ranActorsMax) break; if (!live.has(actor) && actor !== LEAD_ACTOR) lost.delete(actor); }
 		},
 		fresh() { if (!actors.has(LEAD_ACTOR)) lost.delete(LEAD_ACTOR); },
 	};

@@ -104,13 +104,17 @@ async function standDown($: EngineInterface, rt: Runtime, ctx: RunContext): Prom
 }
 
 // Run beside the session start, so a slow Kata holds the first hook for `LIMITS.sessionReadyMs` in all; the start's attention waits for the read's answer.
+// `resumed` is the conversation read at the session's start (see `startedWithRows`), asked beside the others; the start waits only for what is left of the time.
 // At the session's start the same wait also covers the startup notice: a Kata call still running when the hook returns is cancelled, so a late answer is dropped.
-async function bindWith($: EngineInterface, rt: Runtime, ctx: RunContext, startup: boolean, resumed: boolean | undefined) {
+async function bindWith($: EngineInterface, rt: Runtime, ctx: RunContext, startup: boolean, resumed: Promise<boolean | undefined>, id: string) {
+	const began = Date.now();
 	const stood = standDown($, rt, ctx);
 	let open = startup;
 	const noticed = startup ? waitFor($, rt, rt.core.session.startupNotice(ctx, { hook: rt.settings.on("contract") ? undefined : NAMESPACE, live: () => open }), LIMITS.sessionReadyMs) : undefined;
 	try {
-		await rt.core.session.start(ctx, { wait: LIMITS.sessionReadyMs, attention: stood, resumed });
+		const known = await resumed;
+		rt.unsaid = known === undefined ? id : undefined;
+		await rt.core.session.start(ctx, { wait: Math.max(0, LIMITS.sessionReadyMs - (Date.now() - began)), attention: stood, resumed: known });
 	} finally {
 		await stood;
 		await noticed;
@@ -146,7 +150,7 @@ async function attach($: EngineInterface, { startup = false, resumed }: { startu
 		// A hook that bound this session before its start hook did not know whether it was a resume: an empty conversation at the start says it was not.
 		if (startup && rt.unsaid === id) {
 			rt.unsaid = undefined;
-			if (await startedWithRows($, rt) === false) await rt.core.session.start(ctx, { wait: LIMITS.sessionReadyMs, resumed: false }).catch(rt.debug);
+			if (await startedWithRows($, rt) === false) await rt.core.session.fresh(ctx).catch(rt.debug);
 		}
 		return { rt, ctx };
 	}
@@ -172,9 +176,7 @@ async function attach($: EngineInterface, { startup = false, resumed }: { startu
 		autoMode: new Set(),
 	};
 	const ctx = (rt.latest = contextOf($, rt, session));
-	const known = resumed ?? (startup ? await startedWithRows($, rt) : undefined);
-	rt.unsaid = known === undefined ? id : undefined;
-	await bindWith($, rt, ctx, startup, known);
+	await bindWith($, rt, ctx, startup, resumed !== undefined ? Promise.resolve(resumed) : startup ? startedWithRows($, rt) : Promise.resolve(undefined), id);
 	await rememberOrigin($, id).catch(rt.debug);
 	void $.clock.now().then(now => pruneSessions($, now, id)).catch(rt.debug);
 	return { rt, ctx };

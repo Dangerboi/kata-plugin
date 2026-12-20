@@ -3009,14 +3009,22 @@ function createActorRecord(enabled = true) {
 `);
     },
     reset(resumed) {
-      for (const actor of actors.keys())
-        if (actor !== LEAD_ACTOR)
-          lost.add(actor);
+      const live = new Set([...actors.keys()].filter((actor) => actor !== LEAD_ACTOR));
+      for (const actor of live)
+        lost.add(actor);
       actors.clear();
-      notes.clear();
+      for (const actor of [...notes.keys()])
+        if (actor === LEAD_ACTOR)
+          notes.delete(actor);
       lost.delete(LEAD_ACTOR);
       if (resumed)
         lost.add(LEAD_ACTOR);
+      for (const actor of [...lost]) {
+        if (lost.size <= 4 * LIMITS.ranActorsMax)
+          break;
+        if (!live.has(actor) && actor !== LEAD_ACTOR)
+          lost.delete(actor);
+      }
     },
     fresh() {
       if (!actors.has(LEAD_ACTOR))
@@ -13790,6 +13798,16 @@ ${planText}` : planText;
           return outageOf(error) ? "failed" : "refused";
         }
       },
+      async fresh(ctx) {
+        if (!main(ctx))
+          return;
+        await serial(async () => {
+          if (unsaid !== undefined && unsaid === sessionIdOf(ctx)) {
+            unsaid = undefined;
+            ran.fresh();
+          }
+        });
+      },
       async start(ctx, begin = {}) {
         if (!main(ctx)) {
           if (begin.child !== undefined && !await probe(NO_JOB, begin.child))
@@ -15067,7 +15085,7 @@ ${JSON.stringify(changed)}`);
       root.fresh = data.is_first_turn === true;
     const { ctx, core } = await begin(root, extra.cwd, child);
     if (late && root.fresh)
-      await core.session.start(ctx, { wait: LIMITS.fileStartWaitHermesMs, resumed: false }).catch(debug);
+      await core.session.fresh(ctx).catch(debug);
     const { ledger } = core.session;
     if (child) {
       await root.core.delegates.woken(child);

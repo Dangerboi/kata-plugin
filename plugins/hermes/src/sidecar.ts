@@ -257,7 +257,7 @@ export function createSidecar(init: Init) {
 		const first = !child && !root.started.has(root.id), late = !child && !first && root.fresh === undefined;
 		if (first || late) root.fresh = data.is_first_turn === true;
 		const { ctx, core } = await begin(root, extra.cwd, child);
-		if (late && root.fresh) await core.session.start(ctx, { wait: LIMITS.fileStartWaitHermesMs, resumed: false }).catch(debug);
+		if (late && root.fresh) await core.session.fresh(ctx).catch(debug);
 		const { ledger } = core.session;
 		if (child) {
 			await root.core.delegates.woken(child);

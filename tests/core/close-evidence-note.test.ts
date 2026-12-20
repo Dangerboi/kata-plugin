@@ -162,6 +162,27 @@ test("a delegate that outlives the lead's new session is recorded incomplete: wh
   expect(a.core.tools.inbox(sub) ?? "").not.toContain("cites test:");
 });
 
+test("session.fresh completes a session left unknown without a new start, and only that session", async () => {
+  const a = lead(undefined, undefined, undefined, undefined, {});
+  await a.view();
+  await a.core.session.fresh({ ...a.ctx, sessionManager: { ...a.ctx.sessionManager, getSessionId: () => "other" } });
+  await a.core.session.fresh(a.ctx);
+  await a.plan(["Task A"]);
+  await ran(a, "ls");
+  await ran(a, close("bun test"));
+  expect(await told(a)).toContain("cites test:bun test");
+});
+
+test("a reset over the lost-set cap forgets actors with no record before a live delegate", () => {
+  const record = createActorRecord();
+  for (let i = 0; i < 5 * LIMITS.ranActorsMax; i++) record.record(`gone-${i}`, ["ls"]);
+  record.reset(false);
+  record.record("live", ["ls"]);
+  record.reset(false);
+  record.record("live", ["bun test"]);
+  expect(record.known("live")).toBe(false);
+});
+
 test("the actor dropped for room is the least recently used one, never the lead that keeps working", async () => {
   const a = await started();
   const agent = (id: string) => ({ cwd: a.ctx.cwd, agent: { kind: "sub", id }, sessionManager: { getSessionId: () => id } }) as Ctx;
@@ -193,7 +214,7 @@ test("writes stop being collected once they are unknown", () => {
   expect(record.docsOnly("b")).toBe(false);
 });
 
-test("a new session clears the notes a delegate was owed", async () => {
+test("a new session keeps the notes a delegate that outlives it was owed", async () => {
   const a = lead();
   await a.plan(["Build the zeta widget"]);
   await a.delegates.apply(a.started("zeta", "Build the zeta widget"));
@@ -204,7 +225,7 @@ test("a new session clears the notes a delegate was owed", async () => {
   await ran(a, close("bun test --again"), sub);
   const other = { ...a.ctx, sessionManager: { ...a.ctx.sessionManager, getSessionId: () => `${a.id}-next`, getBranch: () => [] } };
   await a.core.todo.apply(other, "view", {});
-  expect(a.core.tools.inbox(sub) ?? "").not.toContain("cites test:");
+  expect(a.core.tools.inbox(sub) ?? "").toContain("cites test:bun test --again");
 });
 
 test("an MCP close with a test the lead never ran is told to the lead too, without saying the close stands", async () => {
