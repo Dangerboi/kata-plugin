@@ -1,6 +1,6 @@
 {
   "name": "@dangerboi/kata-hermes",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Kata tracking for Hermes Agent",
   "type": "module",
   "license": "MIT",

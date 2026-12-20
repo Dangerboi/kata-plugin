@@ -1,5 +1,5 @@
 name: kata
-version: "0.5.0"
+version: "0.6.0"
 description: "Kata tracking for Hermes: todo_list plans and delegate_task children as Kata issues"
 author: Dangerboi
 requires_hermes: ">=1.0.2"

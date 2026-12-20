@@ -1,2 +1,2 @@
 // Generated from core/ (scripts/vendor-core.ts): the version of package.json; edit that.
-export const PLUGIN_VERSION = "3.2.0";
+export const PLUGIN_VERSION = "3.3.0";

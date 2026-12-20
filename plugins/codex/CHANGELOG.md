@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-20
+
 ### Added
 
 #### Settings
@@ -310,7 +312,8 @@ First release, contributed by @salmonumbrella ([#204](https://github.com/Dangerb
 
 - Run the hook tests from payloads recorded from Codex 0.174.0, and check every hook output against Codex's generated output schemas.
 
-[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/codex-v0.7.0...HEAD
+[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/codex-v0.8.0...HEAD
+[0.8.0]: https://github.com/Dangerboi/kata-plugin/compare/codex-v0.7.0...codex-v0.8.0
 [0.7.0]: https://github.com/Dangerboi/kata-plugin/compare/codex-v0.6.0...codex-v0.7.0
 [0.6.0]: https://github.com/Dangerboi/kata-plugin/compare/codex-v0.5.0...codex-v0.6.0
 [0.5.0]: https://github.com/Dangerboi/kata-plugin/compare/codex-v0.4.0...codex-v0.5.0
