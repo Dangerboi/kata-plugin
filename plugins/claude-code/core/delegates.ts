@@ -250,6 +250,8 @@ export interface Delegates {
 	check(texts: string[], call: string | undefined, scope: Scope | undefined, within?: Job): Promise<Reservation[]>;
 	// The call is over: what its spawns reserved and no delegate took is free again, and a check of it still running reserves nothing.
 	release(call: string): void;
+	// What each spawn of a call reserved and no delegate has taken yet (undefined: nothing, or already taken), for a host that tells the lead what each spawn works.
+	reservedFor(call: string): readonly (Reservation | undefined)[] | undefined;
 	// A delegate that began and named no plan item or ticket (see DelegateRecord `unnamed`) is told to the lead at once: the line, or undefined when it is or may be
 	// tracked. The host puts it in the spawn's result and then says it reached the lead (`toldAtSpawn`).
 	untrackedAtSpawn(id: string, within?: Job): Promise<string | undefined>;
@@ -1535,6 +1537,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		apply,
 		start: (host, within = NO_JOB) => apply({ type: "started", leadTeammate: env.teammate(), leadInbox: env.inbox.address(), teammate: teammateFor(host.id, host.leadSessionId, host.name), archiveId: archiveId(env.namespace, host.sessionId), ...host }, within),
 		check,
+		reservedFor: call => reservations.get(call)?.slice(),
 		release: call => { reservations.delete(call); checks.delete(call); pendingCalls.delete(call); unreplayed.delete(call); answered.delete(call); },
 		pending: () => structuredClone([...pendingCalls.values()]),
 		restorePending(saved, keepMs) {

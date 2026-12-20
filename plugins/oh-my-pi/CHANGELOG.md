@@ -4,6 +4,13 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+#### Delegates
+
+- A `task` result ends with one `Kata:` line per spawn naming the plan item or ticket it works (or `untracked`), its model and its effort, `pending` and `auto` until omp reports them; the lead's next `todo` result says once what an `auto` spawn resolved to. Thanks to @salmonumbrella ([#482](https://github.com/Dangerboi/kata-plugin/issues/482)).
+- The `delegateEffort` setting (`lo`, `med`, `hi` or `off`, default `off`; `KATA_OMP_DELEGATE_EFFORT`) gives each `task` spawn that works a plan item or ticket the effort you pick, unless the call set one. It needs omp's Per-Task Effort setting (`task.enableEffort`); without it the lead is told once that no effort was set. Thanks to @salmonumbrella ([#482](https://github.com/Dangerboi/kata-plugin/issues/482)).
+
 ### Fixed
 
 #### Plans

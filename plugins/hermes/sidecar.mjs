@@ -3110,6 +3110,7 @@ var SETTINGS = [
     pi: { vars: ["KATA_PI_LIVE_INBOX"] },
     dsh: { option: "liveInbox", vars: ["KATA_DSH_LIVE_INBOX"] }
   } },
+  { name: "delegateEffort", kind: "text", scope: "host", default: "off", hosts: { omp: { option: "delegateEffort", vars: ["KATA_OMP_DELEGATE_EFFORT"], order: "variable", reason: STORED_ONLY } } },
   { name: "sessionInbox", kind: "switch", scope: "host", default: true, hosts: {
     claude: { option: "sessionInbox", vars: ["KATA_CLAUDE_SESSION_INBOX"], order: "either-off", reason: EITHER_OFF },
     omp: { option: "sessionInbox", vars: ["KATA_OMP_SESSION_INBOX"], order: "variable", reason: STORED_ONLY },
@@ -6704,6 +6705,7 @@ ${newer}` : cut(r.held);
     apply,
     start: (host, within = NO_JOB) => apply({ type: "started", leadTeammate: env.teammate(), leadInbox: env.inbox.address(), teammate: teammateFor(host.id, host.leadSessionId, host.name), archiveId: archiveId(env.namespace, host.sessionId), ...host }, within),
     check,
+    reservedFor: (call) => reservations.get(call)?.slice(),
     release: (call) => {
       reservations.delete(call);
       checks.delete(call);

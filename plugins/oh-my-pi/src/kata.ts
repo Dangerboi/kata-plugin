@@ -5,7 +5,8 @@ import { createKataCore } from "../core/kata-core";
 import { entrySession, isCoreEntry } from "../core/saved-state";
 import { left } from "./left-state";
 import { NATIVE_TODO_COMMANDS } from "../core/todo-tool";
-import { itemRow, NATIVE_WORDING, REWRITTEN_NOTE, TODO_WORDING } from "../core/wording";
+import { delegateEffortOffLine, itemRow, NATIVE_WORDING, REWRITTEN_NOTE, spawnResolvedLine, spawnResultLine, TODO_WORDING } from "../core/wording";
+import { taskMarker, untrackedMarker } from "../core/delegate-text";
 import { guardCall } from "./guard-call";
 import { execKata, nodePlatform, spawnDetached, spawnEvents } from "../core/node-host";
 import { exportTranscript, hostExec, listedSchema, startMain, toolResultOf } from "../core/pi-host";
@@ -39,7 +40,10 @@ const OUTCOME: Readonly<Record<string, DelegateOutcome>> = { completed: "complet
 
 // The texts of a task call's spawns, for the delegates it starts. The entry lasts as long as the core keeps what the spawns reserved (see Delegates.check): until the call's result, or for an async call until its background jobs (`jobs`) end.
 // `context`: the text a batch shares among its tasks, read only for a request to leave the issue open (it names no plan item the tasks bind to).
-type TaskCall = { texts: string[]; context?: string; jobs?: Set<string> };
+// `spawns`: what each spawn works and the effort it was given, for the Kata line of the call's result.
+type SpawnInfo = { name: string; work: string; effort?: string };
+type TaskCall = { texts: string[]; context?: string; jobs?: Set<string>; spawns?: SpawnInfo[] };
+const EFFORTS = new Set(["lo", "med", "hi"]);
 
 type Kind = "main" | "sub" | "none";
 const kindOf = (ctx: any): Kind => ctx?.agent?.kind === "main" ? "main" : ctx?.agent?.kind === "sub" ? "sub" : "none";
@@ -445,9 +449,48 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		taskCalls.set(event.toolCallId, { texts, context: typeof event.input?.context === "string" ? event.input.context : undefined });
 		// A spawn Kata could not be asked about runs unreserved: its delegate decides from its text when it starts.
 		const reason = await core.delegates.reserve(texts, event.toolCallId);
-		if (!reason) return;
-		over(event.toolCallId);
-		return { block: true, reason };
+		if (reason) {
+			over(event.toolCallId);
+			return { block: true, reason };
+		}
+		const reserved = core.delegates.reservedFor(event.toolCallId) ?? [];
+		const bound = items.map((_, i) => !!(reserved[i]?.ref || reserved[i]?.shares) || (!reserved[i]?.blocked && !untrackedMarker(texts[i]) && !!taskMarker(texts[i])));
+		const level = effortSetting(), exposed = level !== undefined && bound.includes(true) && effortListed();
+		if (level && bound.includes(true) && !exposed) core.todo.tell(ctx, "delegate-effort:unavailable", delegateEffortOffLine(level));
+		const given = items.map((item, i) => exposed && bound[i] && item && typeof item === "object" && item.effort === undefined ? { ...item, effort: level } : item);
+		const call = taskCalls.get(event.toolCallId);
+		if (call) call.spawns = items.map((item, i) => ({
+			name: typeof item?.name === "string" && item.name ? item.name : `task ${i + 1}`,
+			work: reserved[i]?.ref ? `works ${reserved[i]!.ref}${reserved[i]!.title ? ` ("${reserved[i]!.title}")` : ""}`
+				: reserved[i]?.shares ? `works a new issue under ${reserved[i]!.shares}`
+				: reserved[i]?.blocked ? `untracked (${reserved[i]!.blocked!.ref} stays blocked)`
+				: bound[i] ? `works a new item ("${taskMarker(texts[i])}")` : "untracked",
+			...(typeof given[i]?.effort === "string" ? { effort: given[i].effort } : {}),
+		}));
+		if (given.some((item, i) => item !== items[i])) return { input: Array.isArray(event.input?.tasks) ? { ...event.input, tasks: given } : given[0] };
+	}
+
+	// `delegateEffort`: lo, med or hi; anything else (off, a typo) leaves effort to omp.
+	const effortSetting = () => { const value = String(settings.value("delegateEffort")).trim().toLowerCase(); return EFFORTS.has(value) ? value : undefined; };
+	// omp lists the task tool's `effort` field only while its `task.enableEffort` setting is on.
+	const effortListed = () => JSON.stringify(listedSchema(pi, "task") ?? null).includes('"effort"');
+	// Spawns whose result showed effort `auto`, by call and index: the progress frame that resolves it is told to the lead once.
+	const awaiting = new Map<string, string>();
+	pi.events?.on("task:subagent:progress", (payload: any) => {
+		const key = `${payload?.parentToolCallId}:${payload?.index}`, name = awaiting.get(key), level = payload?.progress?.resolvedThinkingLevel;
+		if (!name || typeof level !== "string" || !level || level === "auto" || !seen || !main(seen)) return;
+		awaiting.delete(key);
+		core.todo.tell(seen, `spawn-resolved:${key}`, spawnResolvedLine(name, payload.progress.resolvedModel ?? "pending", level));
+	});
+	function spawnResult(call: TaskCall | undefined, event: any): string | undefined {
+		if (!call?.spawns?.length || (event.isError && !event.details?.async)) return undefined;
+		const rows: any[] = Array.isArray(event.details?.progress) ? event.details.progress : [];
+		return call.spawns.map((spawn, i) => {
+			const row = rows.find(r => r?.index === i) ?? rows[i];
+			const level = typeof row?.resolvedThinkingLevel === "string" && row.resolvedThinkingLevel ? row.resolvedThinkingLevel : undefined;
+			if (!spawn.effort && !level) awaiting.set(`${event.toolCallId}:${i}`, spawn.name);
+			return spawnResultLine(spawn.name, spawn.work, typeof row?.resolvedModel === "string" && row.resolvedModel ? row.resolvedModel : "pending", spawn.effort ?? level ?? "auto");
+		}).join("\n");
 	}
 
 	// Every delegate bash call goes through the delegate rewrite: omp keeps one shell per session, so an identity variable set without
@@ -568,7 +611,8 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		rewrittenCalls.delete(event.toolCallId);
 		const note = rewrittenBy !== undefined && !noted.has(rewrittenBy) ? (noted.add(rewrittenBy), [{ type: "text", text: REWRITTEN_NOTE }]) : [];
 		// Right after the list (the Kata lines, then the plan), before anything else the result carries.
-		const content = kataText || planText || note.length ? [...event.content, ...kataText ? [{ type: "text", text: kataText }] : [], ...planText ? [{ type: "text", text: planText }] : [], ...note] : event.content;
+		const spawned = call && await kataBackend() === BACKEND_ID ? spawnResult(call, event) : undefined;
+		const content = kataText || planText || note.length || spawned ? [...event.content ?? [], ...kataText ? [{ type: "text", text: kataText }] : [], ...planText ? [{ type: "text", text: planText }] : [], ...note, ...spawned ? [{ type: "text", text: spawned }] : []] : event.content;
 		// The main session gets its requests from the host (live aside, or tern-kata's own delivery), so only a delegate checks here.
 		if (main(ctx) || event.toolName === "task" || event.parentToolCallId) return content !== event.content ? { content } : undefined;
 		const notice = core.tools.inbox(ctx);

@@ -312,6 +312,13 @@ export const delegateFolderLine = (name: string, folder: string, project: string
 export const citedLine = (items: readonly { item: string; cited: string; ref: string }[]) =>
 	`Kata: ${items.map(i => `"${i.item}" cites ${i.cited} and got its own issue ${i.ref}`).join("; ")}. To work a cited ticket itself, drop its item and append "${items.length === 1 ? items[0].cited : "<ticket>"}: <action>".`;
 
+// The lead's line when `delegateEffort` is set but omp's `task` offers no `effort` field: once per session.
+export const delegateEffortOffLine = (level: string) => `Kata: delegateEffort is ${level}, but omp's task tool has no effort field, so no subagent's effort was set. Turn on omp's Per-Task Effort setting (task.enableEffort) to let the plugin set it, or raise a running subagent with \`write agent://<id>/effort <level>\`.`;
+// One spawn of a task result: what it works and what it runs on. `work`: its item ref and title, or "untracked".
+export const spawnResultLine = (name: string, work: string, model: string, effort: string) => `Kata: ${name}: ${work}, model ${model}, effort ${effort}.`;
+// The lead's line once omp reports the model and effort an `auto` spawn resolved to.
+export const spawnResolvedLine = (name: string, model: string, effort: string) => `Kata: ${name} runs on ${model} at effort ${effort}.`;
+
 export const markerNoPlanLine = (name: string, title: string, planFirst: string) => `Kata: subagent ${name} has a "Kata task: ${title}" line, but the plan has no parent issue yet, so no item was made and it runs untracked. ${planFirst}`;
 export const markerRemovedLine = (name: string, title: string, ref: string) => `Kata: subagent ${name}'s "Kata task: ${title}" names ${ref}, which was removed from the plan, so it ran untracked with ${ref} as context. To work it again, append "${title}" to the plan.`;
 export const markerLocalLine = (name: string, title: string) => `Kata: subagent ${name} has a "Kata task: ${title}" line, but the plan is local (Kata was unreachable when it was made), so no item was made and it runs untracked.`;

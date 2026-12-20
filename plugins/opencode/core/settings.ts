@@ -90,6 +90,7 @@ export const SETTINGS: readonly Setting[] = [
 		omp: { option: "liveInbox", vars: ["KATA_OMP_LIVE_INBOX"], order: "variable", reason: STORED_ONLY },
 		pi: { vars: ["KATA_PI_LIVE_INBOX"] },
 		dsh: { option: "liveInbox", vars: ["KATA_DSH_LIVE_INBOX"] } } },
+	{ name: "delegateEffort", kind: "text", scope: "host", default: "off", hosts: { omp: { option: "delegateEffort", vars: ["KATA_OMP_DELEGATE_EFFORT"], order: "variable", reason: STORED_ONLY } } },
 	{ name: "sessionInbox", kind: "switch", scope: "host", default: true, hosts: {
 		claude: { option: "sessionInbox", vars: ["KATA_CLAUDE_SESSION_INBOX"], order: "either-off", reason: EITHER_OFF },
 		omp: { option: "sessionInbox", vars: ["KATA_OMP_SESSION_INBOX"], order: "variable", reason: STORED_ONLY },
