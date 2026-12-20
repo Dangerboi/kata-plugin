@@ -31,7 +31,8 @@ function lead(s: Sidecar, id = `local-${unique()}-${crypto.randomUUID()}`) {
 	const ids = { session_id: id, task_id: id };
 	return {
 		id,
-		prompt: async () => ((await s.send("pre_llm_call", fixture("todo", "pre_llm_call", 0, ids))) as { context?: string } | null)?.context ?? "",
+		// `first`: Hermes's own `is_first_turn`, false for a session it resumes.
+		prompt: async (first = true) => ((await s.send("pre_llm_call", fixture("todo", "pre_llm_call", 0, { ...ids, is_first_turn: first }))) as { context?: string } | null)?.context ?? "",
 		tool: (overrides: Record<string, unknown> = {}) => s.send("transform_tool_result", fixture("terminal", "transform_tool_result", 0, { ...ids, ...overrides })) as Promise<string | null>,
 		// What the shim sends for a tool whose result the sidecar does not read: who ran it, nothing else.
 		read: () => s.send("transform_tool_result", { ...ids, tool_name: "read_file" }) as Promise<string | null>,
@@ -83,14 +84,14 @@ function todoOf(s: Sidecar, ids: { session_id: string; task_id: string }) {
 
 // A terminal call as Hermes runs it: the check, the command as the check left it, run here, then its result.
 function shellOf(s: Sidecar, ids: { session_id: string; task_id: string }) {
-	return async (command: string): Promise<{ blocked?: string; routed: string; code: number | null }> => {
+	return async (command: string): Promise<{ blocked?: string; routed: string; code: number | null; notice?: string | null }> => {
 		const pre = await s.send("pre_tool_call", fixture("terminal", "pre_tool_call", 0, { ...ids, args: { command } })) as Answer;
 		if (pre?.action === "block") return { blocked: pre.message, routed: command, code: null };
 		const routed = pre?.action === "modify" ? String(pre.args!.command) : command;
 		const run = spawnSync("sh", ["-c", routed], { cwd, encoding: "utf8", env: process.env });
 		const result = JSON.stringify({ output: `${run.stdout}${run.stderr}`, exit_code: run.status, error: null });
-		await s.send("transform_tool_result", fixture("terminal", "transform_tool_result", 0, { ...ids, args: { command }, result }));
-		return { routed, code: run.status };
+		const notice = await s.send("transform_tool_result", fixture("terminal", "transform_tool_result", 0, { ...ids, args: { command }, result })) as string | null;
+		return { routed, code: run.status, notice };
 	};
 }
 const closeWith = (ref: string) => `kata close ${ref} --done --message '${MESSAGE}' --test '${EVIDENCE[0].slice("test:".length)}'`;
@@ -388,6 +389,62 @@ test("delegate_task binds each task's child to the item it names; each closes it
 	const teammates = closes.map(command => /--teammate '([^']+)'/.exec(command)?.[1]);
 	expect(teammates.every(Boolean)).toBe(true);
 	expect(new Set(teammates).size).toBe(2);
+});
+
+test("a lead whose first prompt is Hermes's first turn owes the note for a close that cites a test it never ran; a resumed session's lead does not", async () => {
+	const noticeAfter = async (first: boolean) => {
+		const s = sidecar(), l = lead(s);
+		await l.prompt(first);
+		await l.todo(plan(["1", "Write alpha"]));
+		const alpha = refOf((await planOf(l.id)).find(t => t.title === "Write alpha"));
+		await l.shell("ls");
+		const close = await l.shell(closeWith(alpha));
+		return [close.notice ?? "", await l.prompt(false), (await l.todo(plan(["1", "Write alpha"]))).result ?? ""].join("\n");
+	};
+	expect(await noticeAfter(true)).toContain("cites test:");
+	expect(await noticeAfter(false)).not.toContain("cites test:");
+});
+
+test("a /kata command before the first prompt leaves the session unknown, and a first-turn prompt then completes it", async () => {
+	const noticeAfter = async (first: boolean) => {
+		const s = sidecar(), l = lead(s);
+		await l.command("");
+		await l.prompt(first);
+		await l.todo(plan(["1", "Write alpha"]));
+		const alpha = refOf((await planOf(l.id)).find(t => t.title === "Write alpha"));
+		await l.shell("ls");
+		const close = await l.shell(closeWith(alpha));
+		return [close.notice ?? "", await l.prompt(false)].join("\n");
+	};
+	expect(await noticeAfter(true)).toContain("cites test:");
+	expect(await noticeAfter(false)).not.toContain("cites test:");
+});
+
+test("a result queued behind an end and a resume is learned by the core the resume built", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Write alpha"]));
+	const alpha = refOf((await planOf(l.id)).find(t => t.title === "Write alpha"));
+	const swapped = [l.finalize(), l.prompt(), l.tool({ args: { command: "ls" }, result: JSON.stringify({ output: "", exit_code: 0 }) })];
+	await Promise.all(swapped);
+	const close = await l.shell(closeWith(alpha));
+	expect([close.notice ?? "", await l.prompt(false)].join("\n")).toContain("cites test:");
+});
+
+test("a child's close that cites a test it never ran is told so on that close's own result", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Write alpha"]));
+	const alpha = refOf((await planOf(l.id)).find(t => t.title === "Write alpha"));
+	let notice: string | null | undefined;
+	await l.delegate({ goal: 'Do "Write alpha".' }, async () => {
+		const child = await l.child(0);
+		await child.prompt();
+		await child.shell("ls");
+		notice = (await child.shell(closeWith(alpha))).notice;
+		await child.stop();
+	});
+	expect(notice).toContain(`cites test:${EVIDENCE[0].slice("test:".length)}`);
 });
 
 test("a single goal binds one child; action list reserves nothing; a stop with no start does nothing; an interrupted child leaves its issue open with its partial answer posted once", async () => {

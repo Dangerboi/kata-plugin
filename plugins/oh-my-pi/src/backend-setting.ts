@@ -31,3 +31,12 @@ export function watchBackend(watcher: (next: string) => void): () => void {
 	watchers.add(watcher);
 	return () => { watchers.delete(watcher); };
 }
+
+/** omp's `task.enableEffort` for `settings`: whether the task tool takes an `effort` field. Undefined when omp's registry or the setting cannot be read, which callers treat as "do not touch effort". */
+export async function effortEnabled(settings: unknown, debug: (error: unknown) => void): Promise<boolean | undefined> {
+	try {
+		const { lookup } = await import("@oh-my-pi/pi-coding-agent/config/registry");
+		const on = lookup("task.enableEffort")?.get(settings);
+		return typeof on === "boolean" ? on : undefined;
+	} catch (error) { debug(error); return undefined; }
+}

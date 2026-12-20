@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { webUrl } from "../../core/model";
 import { reminderText, render, TODO_ADVICE, TODO_WORDING, NATIVE_WORDING, type ToolWording } from "../../core/wording";
 import { WORDING as antigravity } from "../../plugins/antigravity/src/host-wording";
@@ -40,7 +40,55 @@ test("only an http(s) web_url with no control byte is a link target", () => {
 test("a plan view counts a task parked on its PR as done and marks it", () => {
   const PR = "https://github.com/o/r/pull/9";
   const task = (content: string, waiting?: true) => ({ ref: `p#${content}`, content, phase: "Tasks", status: "pending" as const, prUrl: waiting ? PR : undefined, waiting });
-  const text = render({ workspace: "/w", parent: "p#par", tasks: [task("A", true), task("B")] }, {} as any, () => "");
+  const text = render({ workspace: "/w", parent: "p#par", tasks: [task("A", true), task("B")] }, {} as any, () => "", () => false);
   expect(text).toContain("1/2 done");
   expect(text).toContain(`[x] A (p#A) — waiting on merge of ${PR}`);
+});
+
+describe("a plan view counts delegated items", () => {
+  const item = (content: string, phase: string, status: "pending" | "completed" = "pending") => ({ ref: `p#${content}`, content, phase, status });
+  const held = (t: { content: string }) => t.content.startsWith("D");
+  const view = (tasks: ReturnType<typeof item>[]) => render({ workspace: "/w", parent: "p#par", tasks }, {} as any, t => held(t) ? " — delegated" : "", held);
+
+  test("the header and, with two phases, each phase carry the count", () => {
+    const text = view([item("A", "One", "completed"), item("D1", "One"), item("D2", "One"), item("B", "Two")]);
+    expect(text).toContain("p#par: 1/4 done, 2 delegated");
+    expect(text).toContain("One (1/3 done, 2 delegated):");
+    expect(text).toContain("Two (0/1 done):");
+  });
+
+  test("one phase, or no delegate, keeps plain phase headings", () => {
+    expect(view([item("A", "One"), item("D1", "One")])).toContain("\nOne:");
+    expect(view([item("A", "One"), item("B", "Two")])).not.toContain("delegated");
+    expect(view([item("A", "One"), item("B", "Two")])).toContain("\nTwo:");
+  });
+
+  test("a line names the first phase with an open item when all its open items are delegated", () => {
+    const text = view([item("A", "One", "completed"), item("D1", "One"), item("B", "Two")]);
+    expect(text).toContain('Active phase "One": a delegate holds every open item.');
+    expect(view([item("D1", "One"), item("B", "One")])).not.toContain("holds every open item");
+    expect(view([item("A", "One", "completed"), item("B", "Two"), item("D1", "Two")])).not.toContain("holds every open item");
+  });
+});
+
+test("a lead is told to put new work in the list first, a delegate is not, and only omp says its automatic parent is titled after the session", () => {
+  for (const [name, wording] of [...HOSTS.filter(([host]) => host !== "opencode"), ["omp", NATIVE_WORDING]] as [string, ToolWording][]) {
+    expect(wording.todoRules(true), name).toMatch(/New work goes in the .* first\./);
+    expect(wording.todoRules(false), name).not.toContain("New work goes in");
+    expect(wording.todoRules(true).includes("titled after the session's name"), name).toBe(name === "omp");
+  }
+});
+
+test("the claim shape lets commands come before the claim, so it is not told as 'alone'", () => {
+  for (const [name, wording] of [["omp", NATIVE_WORDING], ["codex", codex], ["hermes", hermes], ["antigravity", antigravity]] as [string, ToolWording][]) {
+    const rules = wording.todoRules(true);
+    expect(rules, name).toContain("commands before it are fine");
+    expect(rules, name).not.toMatch(/\(alone or/);
+  }
+});
+
+test("a host whose todo names no plan parent ends the list-first sentence after the ticket", () => {
+  const rules = dsh.todoRules(true);
+  expect(rules).toContain("Create and claim by hand only a ticket.");
+  expect(rules).not.toContain("Plan parent");
 });

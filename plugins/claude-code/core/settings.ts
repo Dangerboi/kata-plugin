@@ -90,6 +90,7 @@ export const SETTINGS: readonly Setting[] = [
 		omp: { option: "liveInbox", vars: ["KATA_OMP_LIVE_INBOX"], order: "variable", reason: STORED_ONLY },
 		pi: { vars: ["KATA_PI_LIVE_INBOX"] },
 		dsh: { option: "liveInbox", vars: ["KATA_DSH_LIVE_INBOX"] } } },
+	{ name: "delegateEffort", kind: "text", scope: "host", default: "off", hosts: { omp: { option: "delegateEffort", vars: ["KATA_OMP_DELEGATE_EFFORT"], order: "variable", reason: STORED_ONLY } } },
 	{ name: "sessionInbox", kind: "switch", scope: "host", default: true, hosts: {
 		claude: { option: "sessionInbox", vars: ["KATA_CLAUDE_SESSION_INBOX"], order: "either-off", reason: EITHER_OFF },
 		omp: { option: "sessionInbox", vars: ["KATA_OMP_SESSION_INBOX"], order: "variable", reason: STORED_ONLY },
@@ -200,6 +201,8 @@ export function settingsReport(host: HostId, from: { options?: Record<string, un
 
 
 export interface HostFacts {
+	// Every hook runs in a process of its own, so nothing the core learns in one is there in the next: the record of what an actor ran and wrote (`./actor-record`) cannot be kept.
+	perHook?: true;
 	// The prefix of the session inbox address the host derives (`<actor>/<prefix>-<folder>-<session>`); absent: none is derived.
 	inboxPrefix?: string;
 	// The main session writes as a teammate of its own when `KATA_TEAMMATE` is unset: its derived address's name, else the prefix (see `bind` in core/kata-core.ts).
@@ -220,8 +223,8 @@ export const HOST_FACTS = {
 	opencode: { archive: { delegate: "opencode:", lead: "opencode:" } },
 	pi: { inboxPrefix: "pi", defaultTeammate: true, archive: { delegate: "pi:", lead: "pi:" } },
 	dsh: { inboxPrefix: "dsh", attentionHarness: "pi", noTranscript: true },
-	codex: { inboxPrefix: "codex", agentHook: { attention: "status-rows", directions: ["start", "end"] } },
-	antigravity: { agentHook: { attention: "status-rows", directions: ["start"] } },
+	codex: { perHook: true, inboxPrefix: "codex", agentHook: { attention: "status-rows", directions: ["start", "end"] } },
+	antigravity: { perHook: true, agentHook: { attention: "status-rows", directions: ["start"] } },
 	hermes: { inboxPrefix: "hermes" },
 } as const satisfies Record<HostId, HostFacts>;
 /** The facts of a harness name, which is a host id for every host Kata's agent hook knows; undefined for any other name. */

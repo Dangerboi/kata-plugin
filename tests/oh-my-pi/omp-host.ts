@@ -20,7 +20,7 @@ export const touches = (args: string[], key: string) => { const call = callOf(ar
 
 /** omp's `todo.backend` setting of one host: each host has its own settings object, as each omp session has. */
 type SettingsListener = (next: string, prev: string) => unknown;
-type BackendSettings = { backend: string };
+type BackendSettings = { backend: string; enableEffort?: boolean | "throws" };
 // The adapter follows the setting through one listener per module copy (omp's registry is one per process): it feeds every host's watchers, whichever host's setting changed.
 const feeds = new Set<SettingsListener>();
 const noSettings = () => ({});
@@ -42,7 +42,7 @@ async function setBackend(settings: BackendSettings, value: string): Promise<voi
 // The adapter reads the setting through a lazy `import()` of omp's config registry, a module that exists only inside omp. This
 // mock answers `lookup("todo.backend")` against the settings object of the host that asks.
 mock.module("@oh-my-pi/pi-coding-agent/config/registry", () => ({
-  lookup: (id: string) => id !== "todo.backend" ? undefined : {
+  lookup: (id: string) => id === "task.enableEffort" ? { get: (settings: BackendSettings) => { if (settings.enableEffort === "throws") throw new Error("registry unavailable"); return settings.enableEffort; } } : id !== "todo.backend" ? undefined : {
     get: (settings: BackendSettings) => settings.backend,
     listen: (_settings: unknown, listener: SettingsListener) => {
       feeds.add(listener);
@@ -71,6 +71,8 @@ export interface OmpHostOptions extends Omit<FakeHostOptions, "exec"> {
   queuedReplace?: boolean;
   /** The version `pi.pi.VERSION` reports. Default: the first omp that asks `apply`. */
   ompVersion?: string;
+  /** omp's `task.enableEffort` setting: true or false as omp reports it; omitted: the registry has no answer; "throws": reading it fails. */
+  enableEffort?: boolean | "throws";
   /** The tools `pi.getAllTools()` lists (name, parameters). Default: the host has no `getAllTools`. */
   tools?: { name: string; parameters?: unknown }[];
 }
@@ -113,7 +115,7 @@ function loadAdapter(options: OmpHostOptions, makeManager?: (entries: any[]) => 
   ctx.sessionManager = makeManager ? makeManager(host.entries) : new FakeSessionManager(options.sid, host.entries, options.header, options.sessionFile);
   ctx.agent = options.agent || { kind: "main", id: `main-${options.sid}` };
   ctx.getAsyncJobSnapshot = () => options.snapshot?.() || { running: [], recent: [] };
-  const settings: BackendSettings = { backend: "kata" };
+  const settings: BackendSettings = { backend: "kata", enableEffort: options.enableEffort };
   const detached: Promise<any>[] = [];
   const presenters: ((block: any) => unknown)[] = [];
   const runtime = {
@@ -379,7 +381,7 @@ export function ompHost(options: OmpHostOptions) {
       manager.switchTo(next, fork ? { parentSession: previous } : written, file);
       if (!fork) lists.delete(mainId);
       if (listFirst) await flush(sync(ctx));
-      return app.event("session_switch", { type: "session_switch", reason: fork ? "fork" : "new" });
+      return app.event("session_switch", { type: "session_switch", reason: fork ? "fork" : resume ? "resume" : "new" });
     },
     /** A list edit from outside the tool (`/todo` editor, `set_todos`): no `apply`; the list is committed as given and goes to the backend. */
     async edit(phases: TodoPhase[], context: any = ctx) { lists.set(listKey(context), clonePhases(phases)); await flush(sync(context)); },

@@ -8,7 +8,7 @@ type SeenItem = { kind: "test" | "commit"; value: string; seq: number };
 type SeenRun = Omit<SeenItem, "seq"> & { amends?: true };
 
 // The test commands that count, as the words they start with (after env assignments and `time`/`env`-style prefixes).
-const TEST_COMMANDS: readonly (readonly string[])[] = [
+export const TEST_COMMANDS: readonly (readonly string[])[] = [
 	["bun", "test"], ["npm", "test"], ["pnpm", "test"], ["yarn", "test"],
 	["bun", "run", "test"], ["npm", "run", "test"], ["pnpm", "run", "test"], ["yarn", "run", "test"],
 	["pytest"], ["python", "-m", "pytest"], ["python3", "-m", "pytest"],

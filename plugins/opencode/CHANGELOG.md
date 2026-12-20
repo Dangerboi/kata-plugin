@@ -13,6 +13,10 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
   - The attention of the server's `KATA_REF` starts at the lead's first prompt (again at the next request that ends with a user message (normally the person's next message) when Kata could not take it), once per lead session in each server process, with the owner Kata's adapter uses; the Kata launcher's `EXIT` trap ends it, never the plugin.
   - A registry of loaded adapters the plugin cannot read leaves both to nobody, and the TUI's launch check says so. `/kata status` shows who supplies the contract, the inbox and attention.
 
+#### Plans
+
+- The plan block says how many items are delegated: `1/7 done, 4 delegated` in the header, and per phase once the plan has two phases and a delegated item; a line names the active phase (the first with an open item) when every open item of it is delegated. Thanks to @salmonumbrella ([#483](https://github.com/Dangerboi/kata-plugin/issues/483)).
+
 ### Changed
 
 #### Status
@@ -38,6 +42,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 #### Delegates
 
+- A done close that cites a test command the plugin never saw the lead's session run is told so in a `Kata:` note, never a refusal, that names the commands it did run; only a command that passed counts, and the plugin says nothing after a restart or a resume. Work that only touched docs or data is pointed to `external:` and `--reviewed` evidence first, and a subagent's brief says to leave its issue open when its report lists work that remains. A subagent on OpenCode is told nothing of a cited test: the host drops the subagent's shell results before the plugin sees them. Thanks to @salmonumbrella ([#485](https://github.com/Dangerboi/kata-plugin/issues/485)).
 - A subagent that ran no tool the host reports to the plugin, such as one that only read an image, no longer loses its answer: the first report of a subagent that was assigned an issue is posted on that issue once, before the issue is handed back as before. A subagent that returned nothing, only the host's own wording for a stop (its failure or interrupt text), or a delegate a restarted lead restored as aborted, still leaves no comment. Thanks to @salmonumbrella ([#471](https://github.com/Dangerboi/kata-plugin/issues/471)).
 
 - A delegate that runs again while its untracked report still waits for the plan parent keeps that report, which is posted with the new run's, instead of losing it.
