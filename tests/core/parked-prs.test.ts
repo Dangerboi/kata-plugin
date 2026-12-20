@@ -4,7 +4,7 @@ import { LIMITS } from "../../core/limits";
 import type { Task } from "../../core/model";
 import { sweepParked, type ParkedSweepDeps } from "../../core/parked-prs";
 import { delegateKeys } from "../../core/model";
-import { finishes } from "../support/kata-fixture";
+import { attachmentIdOf, docbankLink, EVIDENCE, finishes, MESSAGE } from "../support/kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 
 // A task parked on its PR (`block` with `pr:<url>` evidence) closes done, citing the PR, when `gh` says it merged: at a session's start, never at /tree.
@@ -83,7 +83,7 @@ test("the sweep stops asking once its time is spent", async () => {
   expect(s.asked).toEqual([]);
 });
 
-const { lead, resume, show, run, cwd, closesOf, fault, childRef, heldByAnotherDelegate, LEAD, ticketRef, agentsview } = delegatesFixture();
+const { lead, resume, show, run, cwd, closesOf, fault, childRef, heldByAnotherDelegate, LEAD, ticketRef, agentsview, kata } = delegatesFixture();
 const IDLE_MS = 5000;
 // A `gh` that answers per URL (open by default); `asked` lists the URLs it was asked about.
 const gh = (states: Record<string, string> = {}) => {
@@ -237,6 +237,13 @@ test("a close the sweep makes that hits Kata's close limit is deferred like a do
   const told = (await b.view()).text as string;
   expect(told).toContain(`PR ${PR(9)} is merged`);
   expect(told).toContain("delayed by Kata's close limit");
+  // The deferred close lands once the limit lifts: the refused attempt did not move the revision it waits on.
+  fault.throttled = undefined;
+  fault.skew = 10 * 60_000;
+  await b.core.todo.apply(b.ctx, "view", {});
+  await b.core.tools.idle(IDLE_MS);
+  expect((await show(ref)).issue.status).toBe("closed");
+  expect((await show(ref)).issue.metadata["work.attention"]).toBe("ok");
 });
 
 test("the sweep's gh call runs outside the job queue: a view is answered while gh is still thinking", async () => {
@@ -255,4 +262,295 @@ test("the sweep's gh call runs outside the job queue: a view is answered while g
   gate.resolve();
   await b.core.tools.idle(IDLE_MS);
   expect((await show(ref)).issue.status).toBe("closed");
+});
+
+const confirmationRefused = { code: 5, stdout: "", stderr: `${JSON.stringify({ error: { kind: "conflict", code: "confirmation_required", message: "verify.required=true requires confirmed evidence", exit_code: 5 } })}\n` };
+// A `gh` that says merged and a Kata that refuses every close for lack of confirmation; `calls` counts what each was asked.
+const mergedButUnconfirmed = () => {
+  const calls = { gh: 0, close: 0, refusing: true };
+  fault.refuse = args => {
+    if (args[0] === "pr") { calls.gh++; return { code: 0, stdout: JSON.stringify({ state: "MERGED" }), stderr: "" }; }
+    if (args[0] === "close" && calls.refusing) { calls.close++; return confirmationRefused; }
+    return undefined;
+  };
+  return calls;
+};
+
+const attentionOf = async (ref: string) => { const m = (await show(ref)).issue.metadata; return { attention: m["work.attention"], message: m["work.attention_msg"] }; };
+
+test("a sweep close Kata refuses for lack of confirmation tells the lead once, how to close it, and is not retried until the task changes; the refused close leaves the park's attention", async () => {
+  const { a, ref } = await parked("Needs a confirmed claim");
+  const parkedAttention = await attentionOf(ref);
+  expect(parkedAttention.attention).toBe("needs-human");
+  const calls = mergedButUnconfirmed();
+  const b = await resume(a);
+  await b.core.tools.idle(IDLE_MS);
+  expect((await show(ref)).issue.status).toBe("open");
+  expect(await attentionOf(ref)).toEqual(parkedAttention);
+  const told = (await b.core.todo.apply(b.ctx, "append", { items: ["After the sweep"] })).text as string;
+  expect(told).toContain(`PR ${PR(9)} is merged. Kata will not close ${ref} without confirmation`);
+  expect(told).toContain(`keeping pr:${PR(9)} and adding confirmed:c:<claim>`);
+  expect(calls).toMatchObject({ gh: 1, close: 1 });
+  const c = await resume(b);
+  await c.core.tools.idle(IDLE_MS);
+  expect(calls).toMatchObject({ gh: 1, close: 1 });
+  expect((await c.core.todo.apply(c.ctx, "append", { items: ["After the second sweep"] })).text as string).not.toContain("is merged. Kata will not close");
+  // The plugin's own writes (the session mark a graceful end moves) do not re-arm it.
+  await run(["meta", "set", ref, "todo.session", JSON.stringify("another"), "--json-value"], cwd);
+  await run(["meta", "unset", ref, "todo.session"], cwd);
+  const same = await resume(c);
+  await same.core.tools.idle(IDLE_MS);
+  expect(calls).toMatchObject({ gh: 1, close: 1 });
+  // A change to the task re-arms it: here its PR.
+  calls.refusing = false;
+  await run(["meta", "set", ref, "work.pr_url", PR(10)], cwd);
+  const d = await resume(same);
+  await d.core.tools.idle(IDLE_MS);
+  expect(calls).toMatchObject({ gh: 2, close: 1 });
+  expect((await show(ref)).issue.status).toBe("closed");
+});
+
+test("a line queued but not yet shown keeps the next start from retrying; a fork keeps the told keys it restores", async () => {
+  const { a, ref } = await parked("Queued then restarted");
+  const calls = mergedButUnconfirmed();
+  const b = await resume(a);
+  await b.core.tools.idle(IDLE_MS);
+  expect(calls).toMatchObject({ gh: 1, close: 1 });
+  const c = await resume(b);
+  await c.core.tools.idle(IDLE_MS);
+  expect(calls).toMatchObject({ gh: 1, close: 1 });
+  expect(((await c.core.todo.apply(c.ctx, "append", { items: ["Shown once"] })).text as string).split("Kata will not close").length).toBe(2);
+  const fork = await resume(c, { fork: true });
+  await fork.core.tools.idle(IDLE_MS);
+  expect(calls).toMatchObject({ gh: 1, close: 1 });
+  expect((await show(ref)).issue.status).toBe("open");
+});
+
+test("a ticket item whose last-item close is refused for lack of confirmation is told once, is not asked about again, and keeps its attention", async () => {
+  const a = lead();
+  const ticket = await ticketRef("Unconfirmed ticket");
+  const item = `${ticket}: ship it`;
+  expect((await a.core.todo.apply(a.ctx, "init", { items: [item] })).failed).toBeFalsy();
+  expect((await a.core.todo.apply(a.ctx, "block", { task: item, reason: "review", evidence: [`pr:${PR(9)}`] })).failed).toBeFalsy();
+  const parkedAttention = await attentionOf(ticket);
+  const calls = mergedButUnconfirmed();
+  const b = await resume(a);
+  await b.core.tools.idle(IDLE_MS);
+  expect((await show(ticket)).issue.status).toBe("open");
+  expect(await attentionOf(ticket)).toEqual(parkedAttention);
+  const told = (await b.core.todo.apply(b.ctx, "append", { items: ["After the sweep"] })).text as string;
+  expect(told).toContain(`PR ${PR(9)} is merged. Kata will not close ${ticket} without confirmation`);
+  // A ticket item is named by its content (`<ticket>: <text>`): its bare ref is not a name `todo` resolves.
+  expect(told).toContain(`done on "${ticket}: ship it"`);
+  const c = await resume(b);
+  await c.core.tools.idle(IDLE_MS);
+  expect(calls.gh).toBe(1);
+});
+
+test("a refused sweep close puts the park's attention back only while nobody changed it: another writer's stuck stays", async () => {
+  const { a, ref } = await parked("Changed meanwhile");
+  fault.refuse = async args => {
+    if (args[0] === "pr") return { code: 0, stdout: JSON.stringify({ state: "MERGED" }), stderr: "" };
+    if (args[0] !== "close") return undefined;
+    await run(["meta", "set", ref, "work.attention", "stuck"], cwd);
+    await run(["meta", "set", ref, "work.attention_msg", "someone else"], cwd);
+    return confirmationRefused;
+  };
+  const b = await resume(a);
+  await b.core.tools.idle(IDLE_MS);
+  expect(await attentionOf(ref)).toEqual({ attention: "stuck", message: "someone else" });
+});
+
+test("turning verify.required off brings the sweep back to a task it was refused for", async () => {
+  const { a, ref } = await parked("Verify then not");
+  await run(["meta", "set", ref, "verify.required", "true"], cwd);
+  const calls = mergedButUnconfirmed();
+  const b = await resume(a);
+  await b.core.tools.idle(IDLE_MS);
+  expect(calls).toMatchObject({ gh: 1, close: 1 });
+  const c = await resume(b);
+  await c.core.tools.idle(IDLE_MS);
+  expect(calls).toMatchObject({ gh: 1, close: 1 });
+  calls.refusing = false;
+  await run(["meta", "set", ref, "verify.required", "false"], cwd);
+  const d = await resume(c);
+  await d.core.tools.idle(IDLE_MS);
+  expect(calls.gh).toBe(2);
+  expect((await show(ref)).issue.status).toBe("closed");
+});
+
+test("a deferred close keeps the park visible while it waits, and lands with attention ok once the limit lifts", async () => {
+  const { a, ref } = await parked("Throttled park");
+  const parkedAttention = await attentionOf(ref);
+  gh({ [PR(9)]: "MERGED" });
+  fault.throttled = args => args[0] === "close";
+  const b = await resume(a);
+  await b.core.tools.idle(IDLE_MS);
+  expect((await show(ref)).issue.status).toBe("open");
+  expect(await attentionOf(ref)).toEqual(parkedAttention);
+  fault.throttled = undefined;
+  fault.skew = 10 * 60_000;
+  await b.core.todo.apply(b.ctx, "view", {});
+  await b.core.tools.idle(IDLE_MS);
+  expect((await show(ref)).issue.status).toBe("closed");
+  expect(await attentionOf(ref)).toEqual({ attention: "ok", message: undefined });
+});
+
+test("a deferred close dropped because someone else took the item writes nothing onto their work", async () => {
+  const { a, ref } = await parked("Throttled then taken");
+  gh({ [PR(9)]: "MERGED" });
+  fault.throttled = args => args[0] === "close";
+  const b = await resume(a);
+  await b.core.tools.idle(IDLE_MS);
+  await run(["meta", "set", ref, "work.attention", "ok"], cwd);
+  await run(["meta", "unset", ref, "work.attention_msg"], cwd);
+  fault.throttled = undefined;
+  fault.skew = 10 * 60_000;
+  const c = await resume(b);
+  await c.core.todo.apply(c.ctx, "view", {});
+  await c.core.tools.idle(IDLE_MS);
+  expect((await show(ref)).issue.status).toBe("open");
+  expect(await attentionOf(ref)).toEqual({ attention: "ok", message: undefined });
+});
+
+test("a ticket item restarted while its ticket's close waits on children leaves the ticket's attention as the start made it", async () => {
+  const a = lead();
+  const ticket = await ticketRef("Umbrella with a sub-ticket");
+  const sub = await ticketRef("Sub ticket", { parent: ticket });
+  const item = `${ticket}: ship it`;
+  expect((await a.core.todo.apply(a.ctx, "init", { items: [item, `${sub}: part`] })).failed).toBeFalsy();
+  expect((await a.core.todo.apply(a.ctx, "block", { task: item, reason: "review", evidence: [`pr:${PR(9)}`] })).failed).toBeFalsy();
+  const parkedAttention = await attentionOf(ticket);
+  gh({ [PR(9)]: "MERGED" });
+  const b = await resume(a);
+  await b.core.tools.idle(IDLE_MS);
+  expect((await show(ticket)).issue.status).toBe("open");
+  expect(await attentionOf(ticket)).toEqual(parkedAttention);
+  expect((await b.core.todo.apply(b.ctx, "start", { task: item })).failed).toBeFalsy();
+  const started = await attentionOf(ticket);
+  expect(started.attention).toBe("ok");
+  await b.core.todo.apply(b.ctx, "view", {});
+  await b.core.tools.idle(IDLE_MS);
+  expect(await attentionOf(ticket)).toEqual(started);
+});
+
+// A ticket item parked on a merged PR whose ticket still has an open sub-ticket of the plan: the sweep's done is pended, the park shows again, and `b` is the session that owes the close.
+const pendedTicket = async () => {
+  const a = lead();
+  const ticket = await ticketRef("Umbrella owing a close");
+  const sub = await ticketRef("Sub ticket owed", { parent: ticket });
+  const item = `${ticket}: ship it`;
+  expect((await a.core.todo.apply(a.ctx, "init", { items: [item, `${sub}: part`] })).failed).toBeFalsy();
+  expect((await a.core.todo.apply(a.ctx, "block", { task: item, reason: "review", evidence: [`pr:${PR(9)}`] })).failed).toBeFalsy();
+  gh({ [PR(9)]: "MERGED" });
+  const b = await resume(a);
+  await b.core.tools.idle(IDLE_MS);
+  expect((await show(ticket)).issue.status).toBe("open");
+  await run(["close", sub, "--done", "--message", "Finished the sub ticket and checked it end to end.", "--evidence", "test:bun test"], cwd);
+  return { b, ticket, parkedAttention: await attentionOf(ticket) };
+};
+
+test("a throttled ticket close is not attempted again inside its backoff: the park is not cleared and restored at every drain", async () => {
+  const { b, ticket, parkedAttention } = await pendedTicket();
+  fault.throttled = args => args[0] === "close";
+  await b.core.todo.apply(b.ctx, "view", {});
+  await b.core.tools.idle(IDLE_MS);
+  expect((await show(ticket)).issue.status).toBe("open");
+  const revision = (await show(ticket)).issue.revision;
+  for (let i = 0; i < 3; i++) await b.core.todo.apply(b.ctx, "view", {});
+  await b.core.tools.idle(IDLE_MS);
+  expect((await show(ticket)).issue.revision).toBe(revision);
+  expect(await attentionOf(ticket)).toEqual(parkedAttention);
+});
+
+test("a ticket's later close clears only the park: another writer's stuck stays and the close still lands", async () => {
+  const { b, ticket } = await pendedTicket();
+  await run(["meta", "set", ticket, "work.attention", "stuck"], cwd);
+  await run(["meta", "set", ticket, "work.attention_msg", "someone else"], cwd);
+  // The close's tidy resets a closed ticket's attention, so what matters is what the issue held when the close was sent.
+  let atClose: unknown;
+  fault.refuse = async args => { if (args[0] === "close" && atClose === undefined) atClose = await attentionOf(ticket); return undefined; };
+  await b.core.todo.apply(b.ctx, "view", {});
+  await b.core.tools.idle(IDLE_MS);
+  expect((await show(ticket)).issue.status).toBe("closed");
+  expect(atClose).toEqual({ attention: "stuck", message: "someone else" });
+});
+
+test("a clear that fails after writing the attention puts the park back and makes no close attempt", async () => {
+  const { a, ref } = await parked("Half cleared");
+  const parkedAttention = await attentionOf(ref);
+  const calls = { close: 0 };
+  gh({ [PR(9)]: "MERGED" });
+  fault.failing = args => { if (args[0] === "close") calls.close++; return args[0] === "meta" && args[1] === "unset" && args.includes("work.attention_msg"); };
+  const b = await resume(a);
+  await b.core.tools.idle(IDLE_MS);
+  expect((await show(ref)).issue.status).toBe("open");
+  expect(await attentionOf(ref)).toEqual(parkedAttention);
+  expect(calls.close).toBe(0);
+});
+
+// What the ticket held at the moment each close was sent: the tidy after a close resets the attention, so only the send shows what a reader could see beside the closed issue.
+const watchCloses = (ref: string) => {
+  const atClose: { attention: unknown; message: unknown }[] = [];
+  fault.refuse = async args => { if (args[0] === "close" && args[1] === ref) atClose.push(await attentionOf(ref)); return undefined; };
+  return atClose;
+};
+// A plain block (no PR) on a ticket item whose done the ticket's open sub-ticket pends.
+const stuckPendedTicket = async () => {
+  const a = lead();
+  const ticket = await ticketRef("Umbrella with a stuck item");
+  const sub = await ticketRef("Sub ticket of the stuck item", { parent: ticket });
+  const item = `${ticket}: ship it`;
+  expect((await a.core.todo.apply(a.ctx, "init", { items: [item, `${sub}: part`] })).failed).toBeFalsy();
+  expect((await a.core.todo.apply(a.ctx, "block", { task: item, reason: "waiting on a decision" })).failed).toBeFalsy();
+  const stuck = await attentionOf(ticket);
+  expect(stuck.attention).toBe("stuck");
+  expect((await a.core.todo.apply(a.ctx, "done", { task: item, message: MESSAGE, evidence: EVIDENCE })).failed).toBeFalsy();
+  expect((await show(ticket)).issue.status).toBe("open");
+  expect(await attentionOf(ticket)).toEqual(stuck);
+  await run(["close", sub, "--done", "--message", "Finished the sub ticket and checked it end to end.", "--evidence", "test:bun test"], cwd);
+  return { a, ticket, stuck };
+};
+
+test("a pended ticket close clears the plugin's own stuck block just before the retry's close, not only a review park", async () => {
+  const { a, ticket } = await stuckPendedTicket();
+  const atClose = watchCloses(ticket);
+  await a.core.todo.apply(a.ctx, "view", {});
+  await a.core.tools.idle(IDLE_MS);
+  expect((await show(ticket)).issue.status).toBe("closed");
+  expect(atClose).toEqual([{ attention: "ok", message: undefined }]);
+});
+
+test("a retry clears a park whose clear was half done (ok, the waiting message still set) and leaves another writer's attention alone", async () => {
+  const { b, ticket } = await pendedTicket();
+  const parkedAttention = await attentionOf(ticket);
+  await run(["meta", "set", ticket, "work.attention", "ok"], cwd);
+  const atClose = watchCloses(ticket);
+  await b.core.todo.apply(b.ctx, "view", {});
+  await b.core.tools.idle(IDLE_MS);
+  expect((await show(ticket)).issue.status).toBe("closed");
+  expect(parkedAttention.message).toBeDefined();
+  expect(atClose).toEqual([{ attention: "ok", message: undefined }]);
+});
+
+test("a retry leaves a stuck block another writer put over the plugin's, whatever message it carries", async () => {
+  const { a, ticket } = await stuckPendedTicket();
+  await run(["meta", "set", ticket, "work.attention_msg", "someone else"], cwd);
+  const atClose = watchCloses(ticket);
+  await a.core.todo.apply(a.ctx, "view", {});
+  await a.core.tools.idle(IDLE_MS);
+  expect((await show(ticket)).issue.status).toBe("closed");
+  expect(atClose).toEqual([{ attention: "stuck", message: "someone else" }]);
+});
+
+test("a done whose attention clear throws keeps the kept-attachments note in its error", async () => {
+  const link = docbankLink({ kata });
+  fault.refuse = args => link.before(args);
+  const a = lead();
+  await a.plan(["Linked while blocked"]);
+  expect((await a.core.todo.apply(a.ctx, "block", { task: "Linked while blocked", reason: "waiting on a decision" })).failed).toBeFalsy();
+  fault.failing = args => args[0] === "meta" && args[1] === "unset" && args.includes("work.attention_msg");
+  const done = await a.core.todo.apply(a.ctx, "done", { task: "Linked while blocked", message: MESSAGE, evidence: ["docbank:/reports/r.pdf"] });
+  expect(done.failed).toBeTruthy();
+  expect(done.text).toContain(`attachment:${attachmentIdOf("/reports/r.pdf")}`);
 });

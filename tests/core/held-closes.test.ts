@@ -5,7 +5,7 @@ import { delegatesFixture } from "./delegates-fixture";
 
 // A done on an item whose child issues belong to agents of a Workflow run is held and made whole once they close; anything that moves the item meanwhile drops it.
 // The Workflow hosts only deliver the agents' events; the rule is the core's.
-const { lead, resume, show, ticketRef, closeByDelegate, labels } = delegatesFixture();
+const { lead, resume, show, ticketRef, closeByDelegate, labels, fault, run, cwd } = delegatesFixture();
 const DELEGATE = delegateKeys("omp");
 const IDLE_MS = 5000;
 
@@ -110,4 +110,43 @@ test("a held done keeps its comment and the done close carries the lead's messag
   expect(shown.issue.closed_reason).toBe("done");
   expect((shown.comments ?? []).some((c: { body: string }) => c.body.includes(MESSAGE.slice(0, 40)))).toBe(true);
   expect(labels(shown)).not.toContain("needs-review");
+});
+
+// What the item held at the moment each of its closes was sent (the tidy after a close resets the attention).
+const watchCloses = (item: string) => {
+  const atClose: unknown[] = [];
+  fault.refuse = async args => { if (args[0] === "close" && args[1] === item) { const m = (await show(item)).issue.metadata; atClose.push({ attention: m["work.attention"], message: m["work.attention_msg"] }); } return undefined; };
+  return atClose;
+};
+const blockedThenHeld = async (run: string) => {
+  const a = lead();
+  await a.plan([ITEM, "Lead step"]);
+  const { item, child } = await shared(a, run);
+  expect((await a.core.todo.apply(a.ctx, "block", { task: ITEM, reason: "waiting on a decision" })).failed).toBeFalsy();
+  expect(((await show(item)).issue.metadata as any)["work.attention"]).toBe("stuck");
+  expect((await lead_done(a)).failed).toBeFalsy();
+  expect((await show(item)).issue.status).toBe("open");
+  expect(((await show(item)).issue.metadata as any)["work.attention"]).toBe("stuck");
+  return { a, item, child };
+};
+
+test("a held done of a blocked item clears the plugin's own stuck block just before the retry's close", async () => {
+  const { a, item, child } = await blockedThenHeld("wf_s1");
+  const atClose = watchCloses(item);
+  await closeByDelegate(child, "mate-w2");
+  await settle(a);
+  await a.core.tools.idle(IDLE_MS);
+  expect((await show(item)).issue.status).toBe("closed");
+  expect(atClose).toEqual([{ attention: "ok", message: undefined }]);
+});
+
+test("a held done leaves another writer's attention where it is when the retry's close is sent", async () => {
+  const { a, item, child } = await blockedThenHeld("wf_s2");
+  await run(["meta", "set", item, "work.attention_msg", "someone else"], cwd);
+  const atClose = watchCloses(item);
+  await closeByDelegate(child, "mate-w2");
+  await settle(a);
+  await a.core.tools.idle(IDLE_MS);
+  expect((await show(item)).issue.status).toBe("closed");
+  expect(atClose).toEqual([{ attention: "stuck", message: "someone else" }]);
 });

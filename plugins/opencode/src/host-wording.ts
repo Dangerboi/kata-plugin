@@ -19,6 +19,7 @@ export const WORDING: ToolWording = {
 		dropFirst: "Cancel them with a reason in an earlier todowrite call first, or keep them in the list.",
 		appendFirst: "Keep them in the list; or add them with todowrite and then cancel them, in earlier calls.",
 		doneAgain: "Then send the list with todowrite again.",
+		mergedConfirmed: (_ref, url, name) => `Then send "${name}" completed with todowrite, with evidence pr:${url} and confirmed:c:<claim>.`,
 		unresolved: "Fix it by cancelling the item and adding one that names an open ticket of yours, or drop the ref to make it a plain plan item.",
 		reminderNext: "Continue, or update the plan with todowrite: completed with a message and evidence, a blocker when waiting, or cancelled with a reason.",
 		reminderStop: "If the user asked you to stop or pause, set a blocker on the remaining items and stop.",

@@ -63,6 +63,8 @@ export interface ToolAdvice {
 	// A host whose list marks a step done with the issue left open: what a regular step may do once its PR awaits review or merge.
 	// The close-first refusal says it, and the stop reminder says it on a step that has a PR URL but is not waiting yet.
 	prException?(ref: string): string;
+	// The sentence that closes a merged parked task Kata refuses to close without a confirmed claim (the PR sweep's line); absent: `mergedConfirmedAdvice`.
+	mergedConfirmed?(ref: string, url: string, name: string): string;
 	// The reminder's hint on a regular step that has a PR URL but is not completed yet.
 	prUrlSaved?: string;
 	// What the reminder calls the open items, as in "Open Kata <tasks> under <parent>".
@@ -593,6 +595,9 @@ export const IDENTITY_CHANGED = "Kata agent identity changed; use this worker's 
 export const mergedHeldLine = (url: string, named: string) => `Kata: PR ${url} is merged; closing ${named} is held until its child issues of Workflow agents close, and the plugin closes it then.`;
 export const mergedDelayedLine = (url: string, named: string) => `Kata: PR ${url} is merged; closing ${named} is delayed by Kata's close limit, and the plugin closes it later.`;
 export const mergedTicketOpenLine = (url: string, named: string, ticket: string) => `Kata: PR ${url} is merged; the plugin marked ${named} done, and ${ticket} is still open.`;
+// `name`: the task as the todo tool takes it (its text; a ticket item's ref is not a name the tool resolves).
+const mergedConfirmedAdvice = (wording: ToolWording, url: string, name: string) => `Then call ${wording.tool} done on "${name}", keeping pr:${url} and adding confirmed:c:<claim> evidence.`;
+export const mergedUnconfirmedLine = (url: string, ref: string, wording: ToolWording, name: string) => `PR ${url} is merged. ${confirmationRequiredNeutralLine(ref)} ${wording.advice.mergedConfirmed?.(ref, url, name) ?? mergedConfirmedAdvice(wording, url, name)}`;
 export const mergedClosedLine = (url: string, named: string) => `Kata: PR ${url} is merged; the plugin closed ${named} as done.`;
 export const ticketDropCitedLine = (ticket: string, cited: { reason: string; flag: string }, by: string) => `A ticket item's drop or rm only comments on its ticket, so it cannot close ${ticket} as ${cited.reason}. Close the ticket yourself with \`kata close ${ticket} ${cited.flag} ${by} --message '<reason>'\`; nothing changed.`;
 export const assignedIssueLine = (target: string, ref: string, command: string, quoted: string) => `"${target}" is your assigned issue ${ref}, not a task in your todo list: the tasks you plan are its sub-tasks. Finish it with Kata: ${command} close ${quoted} --done --message '<${PROOF_MIN}+ characters>' --evidence '<kind>:<value>'. If you cannot finish it, ${command} meta set ${quoted} work.attention needs-human (or stuck), and say why in a comment.`;
