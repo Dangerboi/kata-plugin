@@ -47,15 +47,17 @@ export function plan(statuses: Status[], blocker?: string): Plan {
 	};
 }
 
+const isDelegated = (t: Task) => !!t.delegated && t.status !== "completed" && t.status !== "abandoned";
+
 const delegation = (host: Host) => (t: Task) => t.delegated && t.status !== "completed" && t.status !== "abandoned" ? copies[host].wording.delegatedMark(DELEGATES[0]) : "";
 
 const adviceOf = (host: Host) => ({ ...copies[host].wording.TODO_ADVICE, ...toolWording(host).advice });
 
-export const todoResult = (host: Exclude<Host, "antigravity" | "hermes">, p: Plan) => copies[host].wording.render(p, toolWording(host), delegation(host));
+export const todoResult = (host: Exclude<Host, "antigravity" | "hermes">, p: Plan) => copies[host].wording.render(p, toolWording(host), delegation(host), isDelegated);
 
 // The plan section a prompt carries after a compaction; omp sends its plan as a hidden message.
 export const planSection = (host: Host, p: Plan) =>
-	host === "omp" ? planMessage(copies.omp.wording.nativePlanText(p, toolWording(host), delegation(host))) : host === "codex" || host === "antigravity" || host === "hermes" ? copies[host].wording.nativePlanText(p, toolWording(host), delegation(host)) : copies[host].wording.todoSectionText(p, toolWording(host), delegation(host));
+	host === "omp" ? planMessage(copies.omp.wording.nativePlanText(p, toolWording(host), delegation(host), isDelegated)) : host === "codex" || host === "antigravity" || host === "hermes" ? copies[host].wording.nativePlanText(p, toolWording(host), delegation(host), isDelegated) : copies[host].wording.todoSectionText(p, toolWording(host), delegation(host), isDelegated);
 
 // The end-of-turn reminder: plain on Claude Code (its transcript escapes markup), tagged on pi.
 export const reminder = (host: "claude" | "pi" | "codex" | "dsh" | "antigravity" | "hermes", p: Plan, count: number) =>

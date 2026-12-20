@@ -115,10 +115,10 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 	// The turn each lead's latest step belongs to: a new one began with a message of the person's.
 	const turns = new Map<string, number>();
 
-	function leadFor(id: string, directory: string, start = true): Lead {
+	function leadFor(id: string, directory: string, start = true, resumed = true): Lead {
 		let lead = leads.get(id);
 		if (!lead) {
-			const made: Lead = createLead({ id, directory, settings, exec, store, start, report, deliver: text => { const agent = agents.get(id); if (!agent) throw new Error("dsh lead is unavailable"); agent.followup(kataMessage(text, "Kata inbox")); }, forget: () => { if (leads.get(id) === made) leads.delete(id); }, live: () => new Set<string>(ctx.agents.list().map(agent => agent.id)) });
+			const made: Lead = createLead({ id, directory, settings, exec, store, start, resumed, report, deliver: text => { const agent = agents.get(id); if (!agent) throw new Error("dsh lead is unavailable"); agent.followup(kataMessage(text, "Kata inbox")); }, forget: () => { if (leads.get(id) === made) leads.delete(id); }, live: () => new Set<string>(ctx.agents.list().map(agent => agent.id)) });
 			leads.set(id, lead = made);
 		}
 		return lead;
@@ -196,7 +196,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		if (source === "resume") await endingBy.get(agent.id)?.catch(() => undefined);
 		// The plugin shut down while it waited: the store is closed.
 		if (closed) return;
-		const lead = leadFor(agent.id, agent.session.header.cwd ?? process.cwd());
+		const lead = leadFor(agent.id, agent.session.header.cwd ?? process.cwd(), true, source !== "startup");
 		if (source === "resume") await lead.revive();
 		await lead.ready();
 		// The delegate records the saved session carries are back by the time dsh's event returns, so its first step or a continued child finds them.

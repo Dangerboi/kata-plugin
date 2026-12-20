@@ -1,6 +1,6 @@
 // Generated from core/delegate-context.ts; edit there.
 import { PROOF_MIN, type Binding } from "./model";
-import { assignmentText, HANDLE_REPLY, LEAVE_OPEN } from "./delegate-text";
+import { assignmentText, HANDLE_REPLY, LEAVE_OPEN, REMAINING_LEAVES_OPEN } from "./delegate-text";
 import { projectOf } from "./refs";
 import { quote } from "./shell-lex";
 
@@ -11,7 +11,7 @@ export const delegateCommand = (executable: string, teammate: string, binding: B
 
 export function delegateContext(executable: string, name: string, ref: string, teammate: string, binding: Binding, options: { inbox?: string; citesHandle?: boolean; context?: readonly string[] } = {}): string {
 	const command = delegateCommand(executable, teammate, binding);
-	return `You are subagent ${name}. ${assignmentText(ref, teammate)} It is claimed for you: do not run kata claim. Not an inherited KATA_REF; no --as or KATA_AUTHOR. Run Kata as: ${command} <command>\nBefore you finish, whatever the outcome, comment what changed, how verified, what remains: comment ${quote(ref)} --body-stdin <<'EOF'\n<report>\nEOF\nWhen verified, close it: close ${quote(ref)} --done --message '<${PROOF_MIN}+ characters>' --evidence '<kind>:<value>' (commit:, test:, pr: merged, reviewed-paths:, external:). When you need someone: meta set ${quote(ref)} work.attention needs-human (or stuck). Leave it open if unfinished, on an unmerged PR (meta set ${quote(ref)} work.pr_url <url>) or if your task says "${LEAVE_OPEN}".${options.context?.length ? ` Context only: ${options.context.join(", ")}. Read them; do not claim, edit or close them.` : ""}${options.citesHandle ? ` ${HANDLE_REPLY}` : ""}${inboxLine(options.inbox)}`;
+	return `You are subagent ${name}. ${assignmentText(ref, teammate)} It is claimed for you: do not run kata claim. Not an inherited KATA_REF; no --as or KATA_AUTHOR. Run Kata as: ${command} <command>\nBefore you finish, whatever the outcome, comment what changed, how verified, what remains: comment ${quote(ref)} --body-stdin <<'EOF'\n<report>\nEOF\nWhen verified, close it: close ${quote(ref)} --done --message '<${PROOF_MIN}+ characters>' --evidence '<kind>:<value>' (commit:, test:, pr: merged, reviewed-paths:, external:). When you need someone: meta set ${quote(ref)} work.attention needs-human (or stuck). Leave it open if unfinished, on an unmerged PR (meta set ${quote(ref)} work.pr_url <url>) or if your task says "${LEAVE_OPEN}". ${REMAINING_LEAVES_OPEN}${options.context?.length ? ` Context only: ${options.context.join(", ")}. Read them; do not claim, edit or close them.` : ""}${options.citesHandle ? ` ${HANDLE_REPLY}` : ""}${inboxLine(options.inbox)}`;
 }
 
 const planParentLine = (ref: string) => `${ref} is the lead's plan parent: read it, don't close it; the lead closes it.`;

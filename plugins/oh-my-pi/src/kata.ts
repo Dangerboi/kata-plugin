@@ -3,9 +3,11 @@
 import { createAsides } from "../core/asides";
 import { createKataCore } from "../core/kata-core";
 import { entrySession, isCoreEntry } from "../core/saved-state";
+import { hasConversation } from "../core/host-session";
 import { left } from "./left-state";
 import { NATIVE_TODO_COMMANDS } from "../core/todo-tool";
-import { itemRow, NATIVE_WORDING, REWRITTEN_NOTE, TODO_WORDING } from "../core/wording";
+import { delegateEffortOffLine, effortText, itemRow, NATIVE_WORDING, REWRITTEN_NOTE, spawnResolvedLine, spawnResultLine, TODO_WORDING } from "../core/wording";
+import { taskMarker } from "../core/delegate-text";
 import { guardCall } from "./guard-call";
 import { execKata, nodePlatform, spawnDetached, spawnEvents } from "../core/node-host";
 import { exportTranscript, hostExec, listedSchema, startMain, toolResultOf } from "../core/pi-host";
@@ -23,7 +25,7 @@ import { textOf } from "../core/model";
 import { forkSourceOf, sessionIdOf as sessionId } from "../core/host-types";
 import { loadPluginSettings, NAMESPACE, resolveSettings, type StoredSettings } from "./settings";
 import { kataCommand, MAIN_ONLY } from "../core/session-status";
-import { selectedBackend, watchBackend } from "./backend-setting";
+import { effortEnabled, selectedBackend, watchBackend } from "./backend-setting";
 import { promptReplay } from "./prompt-replay";
 import { guardedCall, nativeChange } from "./todo-call";
 import * as bus from "./worker-bus";
@@ -39,7 +41,12 @@ const OUTCOME: Readonly<Record<string, DelegateOutcome>> = { completed: "complet
 
 // The texts of a task call's spawns, for the delegates it starts. The entry lasts as long as the core keeps what the spawns reserved (see Delegates.check): until the call's result, or for an async call until its background jobs (`jobs`) end.
 // `context`: the text a batch shares among its tasks, read only for a request to leave the issue open (it names no plan item the tasks bind to).
-type TaskCall = { texts: string[]; context?: string; jobs?: Set<string> };
+// `spawns`: what each spawn works and the effort the plugin or the call requested, for the Kata line of the call's result. `label`: the item's name, or its position when it has none.
+type SpawnInfo = { label: string; work: string; effort?: string };
+// A spawn whose resolved model and effort omp has not reported: `seen` is what a frame carried before the result was read; `open` once the result went out without them, so the frame that brings them is told to the lead.
+type Unreported = { lead?: string; label: string; model?: string; level?: string; open?: boolean; ended?: boolean };
+type TaskCall = { texts: string[]; context?: string; jobs?: Set<string>; spawns?: SpawnInfo[] };
+const EFFORTS = new Set(["lo", "med", "hi"]);
 
 type Kind = "main" | "sub" | "none";
 const kindOf = (ctx: any): Kind => ctx?.agent?.kind === "main" ? "main" : ctx?.agent?.kind === "sub" ? "sub" : "none";
@@ -103,11 +110,13 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	}, { settings, pluginVersion: PLUGIN_VERSION, prefetch: true,
 		mirror: true, wording: NATIVE_WORDING, delegateHost: { observes: true } });
 	const taskCalls = new Map<string, TaskCall>();
+	const awaiting = new Map<string, Unreported>();
 	let callsLead: string | undefined;
 	const over = (call: string) => { taskCalls.delete(call); core.delegates.release(call); };
 	const forLead = (id: string | undefined) => {
 		if (callsLead === id) return;
 		taskCalls.clear();
+		awaiting.clear();
 		core.delegates.releaseAll();
 		callsLead = id;
 	};
@@ -366,6 +375,8 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 				parentAgentId: ctx.agent?.id, call: event.parentToolCallId, index,
 			});
 		} else if (OUTCOME[event.status]) {
+			const waiting = awaiting.get(`${event.parentToolCallId}:${event.index ?? 0}`);
+			if (waiting?.open) awaiting.delete(`${event.parentToolCallId}:${event.index ?? 0}`); else if (waiting) waiting.ended = true;
 			noteArchive(lead, event.id, event.sessionFile);
 			// Without a session file the record is the one in the lifecycle set with the id; with several the event cannot say whose it is, so none is exited yet: the exit is counted, and once as many exits came as records are left, all of them have exited.
 			const named = event.sessionFile ? [] : bus.records.inLifecycle(event.id);
@@ -419,7 +430,9 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			case TODO: return todoCall(event, ctx, agent);
 			case "task": return taskCall(event, ctx);
 			case "bash": return delegateBash(event, ctx, agent);
-			default: return delegateMcp(event, ctx, agent);
+			default:
+				if (main(ctx)) core.tools.advise(ctx, { mcp: { tool: event.toolName, input: event.input } });
+				return delegateMcp(event, ctx, agent);
 		}
 	});
 
@@ -439,15 +452,68 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 
 	async function taskCall(event: any, ctx: any) {
 		if (!main(ctx) || !event.toolCallId) return;
+		const call = event.toolCallId as string;
 		const items: any[] = Array.isArray(event.input?.tasks) ? event.input.tasks : [event.input];
 		const texts = items.map(item => spawnText({ prompt: item?.task, description: item?.description, name: item?.name }));
 		forLead(leadSession());
-		taskCalls.set(event.toolCallId, { texts, context: typeof event.input?.context === "string" ? event.input.context : undefined });
+		taskCalls.set(call, { texts, context: typeof event.input?.context === "string" ? event.input.context : undefined });
+		// Registered at tool_call: a short subagent's frames can arrive between this handler and the call's tool_result, which reads them.
+		const labels = items.map((item, i) => typeof item?.name === "string" && item.name ? item.name : `spawn ${i + 1}`);
+		labels.forEach((label, i) => awaiting.set(`${call}:${i}`, { label, lead: leadSession() }));
 		// A spawn Kata could not be asked about runs unreserved: its delegate decides from its text when it starts.
-		const reason = await core.delegates.reserve(texts, event.toolCallId);
-		if (!reason) return;
-		over(event.toolCallId);
-		return { block: true, reason };
+		const reason = await core.delegates.reserve(texts, call);
+		if (reason) {
+			over(call);
+			labels.forEach((_, i) => awaiting.delete(`${call}:${i}`));
+			return { block: true, reason };
+		}
+		const reserved = core.delegates.reservedFor(call);
+		const bound = items.map((_, i) => { const r = reserved?.[i]; return !!r && (!!r.ref || !!r.shares || (!r.blocked && !r.wait && core.delegates.markerBinds(texts[i]))); });
+		const level = effortSetting();
+		const enabled = level && bound.includes(true) ? await effortEnabled(pi.pi?.settings, debug) : undefined;
+		if (level && enabled === false) core.todo.tell(ctx, "delegate-effort:unavailable", delegateEffortOffLine(level));
+		const given = items.map((item, i) => enabled && bound[i] && item && typeof item === "object" && item.effort === undefined ? { ...item, effort: level } : item);
+		const known = taskCalls.get(call);
+		if (known) known.spawns = items.map((item, i) => {
+			const r = reserved?.[i];
+			const work = !r ? "binding decided when it starts"
+				: r.ref ? `works ${r.ref}${r.title ? ` ("${r.title}")` : ""}`
+				: r.shares ? `works a new issue under ${r.shares}`
+				: r.blocked ? `untracked (${r.blocked.ref} stays blocked)`
+				: r.wait ? "binding decided once the local plan reaches Kata"
+				: bound[i] ? `works a new item ("${taskMarker(texts[i])}")` : "untracked";
+			return { label: labels[i], work, ...(typeof given[i]?.effort === "string" ? { effort: given[i].effort } : {}) };
+		});
+		if (given.some((item, i) => item !== items[i])) return { input: Array.isArray(event.input?.tasks) ? { ...event.input, tasks: given } : given[0] };
+	}
+
+	// `delegateEffort`: lo, med or hi; anything else (off, a typo) leaves effort to omp.
+	const effortSetting = () => { const value = String(settings.value("delegateEffort")).trim().toLowerCase(); return EFFORTS.has(value) ? value : undefined; };
+	const resolvedLevel = (value: unknown) => typeof value === "string" && value && value !== "auto" ? value : undefined;
+	const named = (value: unknown) => typeof value === "string" && value ? value : undefined;
+	pi.events?.on("task:subagent:progress", (payload: any) => {
+		const key = `${payload?.parentToolCallId}:${payload?.index}`, wait = awaiting.get(key), level = resolvedLevel(payload?.progress?.resolvedThinkingLevel);
+		// A frame of a call another lead session made is that session's: its notice would reach this one.
+		if (!wait || !level || wait.lead !== leadSession()) return;
+		wait.level = level; wait.model = named(payload.progress.resolvedModel) ?? wait.model;
+		if (!wait.open || !seen || !main(seen)) return;
+		awaiting.delete(key);
+		core.todo.tell(seen, `spawn-resolved:${key}`, spawnResolvedLine(named(payload.progress.id) ?? wait.label, wait.model ?? "pending", level));
+	});
+	// One line per spawn that ran. A blocking call's results carry the resolved model and effort; a background call's progress rows may not yet, and then what a frame brought before this result is used, or the line says so and a later frame is told to the lead.
+	function spawnResult(call: TaskCall | undefined, event: any): string | undefined {
+		const background = !!event.details?.async, results: any[] | undefined = Array.isArray(event.details?.results) ? event.details.results : undefined;
+		if (!call?.spawns?.length || (!background && !results)) return undefined;
+		const rows: any[] = background ? Array.isArray(event.details?.progress) ? event.details.progress : [] : results!;
+		const lines: string[] = [];
+		for (const [i, spawn] of call.spawns.entries()) {
+			const key = `${event.toolCallId}:${i}`, wait = awaiting.get(key), row = rows.find(r => r?.index === i);
+			if (!background) { awaiting.delete(key); if (!row) continue; }
+			const level = resolvedLevel(row?.resolvedThinkingLevel) ?? wait?.level, model = named(row?.resolvedModel) ?? wait?.model;
+			if (wait && background) { if (level || wait.ended) awaiting.delete(key); else wait.open = true; }
+			lines.push(spawnResultLine(named(row?.id) ?? spawn.label, spawn.work, model ?? "not reported yet", effortText(spawn.effort, level)));
+		}
+		return lines.length ? lines.join("\n") : undefined;
 	}
 
 	// Every delegate bash call goes through the delegate rewrite: omp keeps one shell per session, so an identity variable set without
@@ -570,7 +636,8 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		// Right after the list (the Kata lines, then the plan), before anything else the result carries.
 		// A claim the plan keeps its parent against is told with the claim's own result, before the next plan write; the todo call's own result carries the todo lines instead.
 		const kept = event.toolName !== TODO && event.toolName !== "task" && main(ctx) ? await core.tools.keptClaim(ctx) : undefined;
-		const content = kataText || planText || kept || note.length ? [...event.content, ...kataText ? [{ type: "text", text: kataText }] : [], ...planText ? [{ type: "text", text: planText }] : [], ...kept ? [{ type: "text", text: kept }] : [], ...note] : event.content;
+		const spawned = call && await kataBackend() === BACKEND_ID ? spawnResult(call, event) : undefined;
+		const content = kataText || planText || kept || note.length || spawned ? [...event.content ?? [], ...kataText ? [{ type: "text", text: kataText }] : [], ...planText ? [{ type: "text", text: planText }] : [], ...kept ? [{ type: "text", text: kept }] : [], ...note, ...spawned ? [{ type: "text", text: spawned }] : []] : event.content;
 		// The main session gets its requests from the host (live aside, or tern-kata's own delivery), so only a delegate checks here.
 		if (main(ctx) || event.toolName === "task" || event.parentToolCallId) return content !== event.content ? { content } : undefined;
 		const notice = core.tools.inbox(ctx);
@@ -600,7 +667,8 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		return main(ctx) ? asides.turn(ctx.sessionManager?.getBranch?.(), prepare) : prepare();
 	});
 
-	async function begin(ctx: any, startup = false) {
+	// `fresh`: the host says the session starts empty (a `/new`); omp's `session_start` names no reason, so the process's first session is fresh only while it holds no conversation.
+	async function begin(ctx: any, startup = false, fresh = false) {
 		if (main(ctx)) { cards.clear(); replay.forget(ctx); }
 		await reload(ctx);
 		if (!main(ctx)) { await core.session.start(ctx, { after: nextUseOf(ctx) }); return; }
@@ -608,22 +676,22 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		if (id) registerLead(id);
 		unwatch ??= watchBackend(offWatcher);
 		const backend = await kataBackend();
-		await startMain(core, ctx, { transcript: () => exportTranscript(nodePlatform.env, NAMESPACE, id), start: () => core.session.start(ctx), startup: () => startup, ui: () => ctx.ui, debug });
+		await startMain(core, ctx, { transcript: () => exportTranscript(nodePlatform.env, NAMESPACE, id), start: () => core.session.start(ctx, { resumed: !fresh }), startup: () => startup, ui: () => ctx.ui, debug });
 		offNotice(ctx, backend);
 		oldNotice(ctx, backend);
 	}
 
-	on("session_start", (_event, ctx) => { left.prune(sessionId(ctx)); return begin(ctx, true); });
+	on("session_start", (_event, ctx) => { left.prune(sessionId(ctx)); return begin(ctx, true, !hasConversation(ctx.sessionManager?.getBranch?.() ?? [])); });
 	// The audit of the session a switch leaves, until it has ended: `begin` waits for it, so the new session's settings, records and transcript never replace the leaving session's while a Kata call is still to run.
 	let leaving: Promise<void> | undefined;
 	// Registered without `on`: its `enter` would move the latest context to the new session before the wait.
 	pi.on("session_switch", async (_event: any, ctx: any) => {
-		if (main(ctx)) { switching = false; bus.publishLive(sessionId(ctx)); asides.contextLost(); }
+		if (main(ctx)) { switching = false; bus.publishLive(sessionId(ctx)); asides.contextLost(); awaiting.clear(); }
 		const audit = leaving;
 		if (audit) { await waitAtMost(audit, LIMITS.switchAuditMs, debug, nodePlatform); if (leaving === audit) leaving = undefined; }
 		await enter(ctx);
 		left.switched();
-		return begin(ctx);
+		return begin(ctx, false, _event?.reason === "new");
 	});
 	// omp emits no shutdown for the session `/new` or `/resume` leaves; this runs while it is still live (omp awaits it), so the audit of its automatic parents reads its own context, settings, records and transcript.
 	// Not for a fork, nor a resume of the session itself or of a fork of it, which keep the plan. A `/new` that omp makes a fork (`parentSession`) says so nowhere in this event: it is audited like a quit.

@@ -80,7 +80,12 @@ export const onToolCall: Hook<"tool.call"> = async ($, e, next) => {
 	const latest = rt?.latest;
 	// Any caller's result, a subagent's too, shows what its server answers with; `text` is what the model reads of it.
 	if (rt?.bound && done?.deny === undefined) rt.core.mcp.learn(String(e.tool), { result: done?.result, content: done?.text, isError: done?.isError });
-	// A subagent's calls are its own: they never adopt an issue as the lead's plan parent or count as the lead's progress.
+	// A subagent's calls are its own: they never adopt an issue as the lead's plan parent or count as the lead's progress. Its shell results go to its own record of what ran.
+	if (rt?.bound && latest && e.agentId !== undefined && e.tool === "Bash" && typeof e.command === "string" && done?.deny === undefined) {
+		const content = typeof done?.result === "string" ? done.result : (done?.result as { stdout?: string } | undefined)?.stdout ?? done?.text;
+		const exit = /^Exit code (\d+)/m.exec(typeof content === "string" ? content : "")?.[1];
+		await rt.core.tools.learn(contextOf($, rt, latest.held, e.agentId), { shell: { command: e.command, background: e.run_in_background === true }, isError: done?.isError === true, content, ...(exit === undefined ? {} : { details: { exitCode: Number(exit) } }) }).catch(rt.debug);
+	}
 	if (!rt?.bound || !latest || e.agentId !== undefined) return done;
 	try {
 		const content = typeof done?.result === "string" ? done.result : (done?.result as { stdout?: string } | undefined)?.stdout ?? done?.text;
