@@ -70,6 +70,8 @@
   - An owed end is tried again by a replayed SessionEnd and by any later lead's SessionStart (at most two per start, only while the hook has time), three attempts in all or seven days.
   - A start for the same issue and generation takes over a pending end. A SessionStart ends its own session's owed ends only before its start call; one that did not fit waits for the session's next SessionStart or its SessionEnd.
   - An end call gets no more than the hook has left; a call that runs out counts as Kata unreachable and is tried again.
+- With `KATA_CODEX_CONTRACT` on, the attention of a Codex session that exits without a SessionEnd (killed, crashed, terminal closed) is now ended: a lead's SessionStart ends an entry whose session ran no hook for 72 hours, and the status script's `pending end` row shows it meanwhile. It was shown active in Kata until its record was deleted after 30 days.
+  - A SessionStart now reads the records without a lock and locks only those that owe an end, at most five per start, the oldest first, so it no longer slows down with the number of dead sessions; it tells of at most three ends it gave up and how many more there were.
 
 #### Repository content
 

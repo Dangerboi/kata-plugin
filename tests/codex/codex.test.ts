@@ -966,6 +966,126 @@ test("a later lead's SessionStart retries the ends other sessions still owe, two
   } finally { f.close(); }
 });
 
+// A session that ran its last hook `hours` ago: its state file and its entries' start are moved back, and the record file with them.
+const idleFor = (root: string, session: string, hours: number, { keepState = true } = {}) => {
+  const then = Date.now() - hours * 3_600_000, when = new Date(then);
+  const file = path.join(root, "attention", `${session}.json`);
+  const record = JSON.parse(readFileSync(file, "utf8"));
+  for (const entry of record.entries) entry.startedAt = then;
+  writeFileSync(file, JSON.stringify(record));
+  utimesSync(file, when, when);
+  const state = path.join(root, "session", `${session}.json`);
+  if (!keepState) rmSync(state, { force: true });
+  else if (existsSync(state)) utimesSync(state, when, when);
+};
+
+test("an attention entry of a session that exited without SessionEnd is ended once the session has been idle for 72 hours, and one idle for less is left alone", () => {
+  const f = suppliedLead("idle-a");
+  try {
+    for (const id of ["idle-a", "idle-b", "idle-c"]) runAs(f, id, E.start());
+    idleFor(f.root, "idle-a", 73);
+    idleFor(f.root, "idle-b", 71);
+    runAs(f, "idle-d", E.start());
+    expect(endCalls(f.root)).toEqual(["KATA_SESSION_ID=codex-idle-a agent-hook attention-native codex end --session idle-a --ref demo#par1 --json --workspace " + f.root]);
+    expect(recordOf(f.root, "idle-a")).toBeUndefined();
+    for (const id of ["idle-b", "idle-c"]) expect(recordOf(f.root, id).entries[0].ending).toBeUndefined();
+    // Idle ones are ended no matter how long ago; a later hook of the session before that keeps it live.
+    idleFor(f.root, "idle-b", 80);
+    runAs(f, "idle-e", E.start());
+    expect(endCalls(f.root)).toHaveLength(2);
+    expect(recordOf(f.root, "idle-b")).toBeUndefined();
+  } finally { f.close(); }
+});
+
+test("a promoted idle entry owes its end from the sweep on, so a Kata outage counts attempts from then and not from the session's last hook", () => {
+  const f = suppliedLead("promoted-a");
+  try {
+    runAs(f, "promoted-a", E.start());
+    // Idle for twenty days: ended from the sweep's time, not dropped as older than a week.
+    idleFor(f.root, "promoted-a", 24 * 20);
+    flag(f.root, "end-down", true);
+    const before = Date.now();
+    runAs(f, "promoted-b", E.start());
+    expect(endCalls(f.root)).toHaveLength(1);
+    const ending = recordOf(f.root, "promoted-a").entries[0].ending;
+    expect(ending.attempts).toBe(1);
+    expect(ending.at).toBeGreaterThanOrEqual(before - 1000);
+  } finally { f.close(); }
+});
+
+test("an idle session whose state file is gone is judged by its record's own age", () => {
+  const f = suppliedLead("nostate-a");
+  try {
+    runAs(f, "nostate-a", E.start());
+    runAs(f, "nostate-b", E.start());
+    idleFor(f.root, "nostate-a", 100, { keepState: false });
+    idleFor(f.root, "nostate-b", 100, { keepState: false });
+    // The record of b is touched, as a hook of the session would: it is not idle.
+    const touched = path.join(f.root, "attention", "nostate-b.json");
+    writeFileSync(touched, JSON.stringify({ ...JSON.parse(readFileSync(touched, "utf8")), entries: JSON.parse(readFileSync(touched, "utf8")).entries.map((e: object) => ({ ...e, startedAt: Date.now() })) }));
+    runAs(f, "nostate-c", E.start());
+    expect(recordOf(f.root, "nostate-a")).toBeUndefined();
+    expect(recordOf(f.root, "nostate-b")).toBeDefined();
+  } finally { f.close(); }
+});
+
+test("a record that cannot be read does not stop the sweep from ending the others", () => {
+  const f = suppliedLead("bad-a");
+  try {
+    runAs(f, "bad-a", E.start());
+    idleFor(f.root, "bad-a", 100);
+    writeFileSync(path.join(f.root, "attention", "bad-newer.json"), JSON.stringify({ version: 99, session: "bad-newer", entries: [] }));
+    writeFileSync(path.join(f.root, "attention", "bad-garbage.json"), "{not json");
+    const start = runAs(f, "bad-b", E.start());
+    expect(start.status).toBe(0);
+    expect(endCalls(f.root)).toHaveLength(1);
+    expect(recordOf(f.root, "bad-a")).toBeUndefined();
+  } finally { f.close(); }
+});
+
+test("a SessionStart locks at most five records that owe an end, oldest first, and tells of three dropped ends and how many more there were", () => {
+  const f = suppliedLead("cap-a");
+  try {
+    mkdirSync(path.join(f.root, "attention"), { recursive: true });
+    // Eight records with an end owed for more than a week (dropped with no call), and a record with nothing owed.
+    for (let i = 1; i <= 8; i++) writeFileSync(path.join(f.root, "attention", `cap-${i}.json`), JSON.stringify({ version: 1, session: `cap-${i}`, entries: [{ ref: "demo#par1", cwd: f.root, generation: `codex-cap-${i}`, startedAt: 1, ending: { at: Date.now() - (30 - i) * 86_400_000, attempts: 1 } }] }));
+    writeFileSync(path.join(f.root, "attention", "cap-live.json"), JSON.stringify({ version: 1, session: "cap-live", entries: [{ ref: "demo#par1", cwd: f.root, generation: "codex-cap-live", startedAt: Date.now() }] }));
+    const message = JSON.parse(runAs(f, "cap-start", E.start()).stdout).systemMessage as string;
+    // The oldest five (1 to 5) are gone, the rest wait.
+    expect([1, 2, 3, 4, 5, 6, 7, 8].filter(i => recordOf(f.root, `cap-${i}`))).toEqual([6, 7, 8]);
+    expect(recordOf(f.root, "cap-live")).toBeDefined();
+    expect(message.match(/is still not ended/g)).toHaveLength(3);
+    expect(message).toContain("and 2 more session attentions are still not ended");
+    expect(endCalls(f.root)).toHaveLength(0);
+  } finally { f.close(); }
+});
+
+// The ending of a stale session's attention must not reach another live session of the same generation and issue: Kata keys the owner on the session too.
+test("ending a stale session's attention with real Kata leaves the attention of another live session on the same ticket and generation", { timeout: 60000 }, async () => {
+  const root = real.cwd, data = path.join(real.scratch, "plugin-stale-owner");
+  const made = await real.run(["create", "Stale owner parent", "--agent", "--idempotency-key", "stale-owner-parent"], root, undefined, real.env);
+  const ref = `codextest#${/OK create (\w+)/.exec(made.stdout)![1]}`;
+  await real.run(["claim", ref], root, undefined, real.env);
+  const env: NodeJS.ProcessEnv = { ...real.env, PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: real.binary, KATA_CODEX_CONTRACT: "on", KATA_REF: ref, KATA_SESSION_ID: "shared-launch" };
+  const run = (session: string, event: Record<string, unknown>, as: NodeJS.ProcessEnv = env) => hook(root, as, { ...event, session_id: session, cwd: root });
+  const attention = async () => { const m = JSON.parse((await real.run(["show", ref, "--json"], root, undefined, env)).stdout).issue.metadata ?? {}; return { state: m["work.attention"], session: m["work.attention_session"] }; };
+  run("stale-a", E.start());
+  run("live-b", E.start());
+  expect(recordOf(data, "stale-a").entries[0].generation).toBe("shared-launch");
+  expect(recordOf(data, "live-b").entries[0].generation).toBe("shared-launch");
+  const before = await attention();
+  expect(before.state).toBe("ok");
+  idleFor(data, "stale-a", 100);
+  // A third lead's SessionStart (one with no ticket of its own) ends the stale one with the real `attention-native end --session stale-a`.
+  const { KATA_REF: _, ...unattended } = env;
+  run("sweeper-c", E.start(), unattended);
+  expect(recordOf(data, "stale-a")).toBeUndefined();
+  expect(recordOf(data, "live-b")).toBeDefined();
+  expect(await attention()).toMatchObject({ state: "ok" });
+  run("live-b", E.end());
+  expect((await attention()).state).toBe("needs-human");
+});
+
 test("a record another hook holds is skipped by the retry, not waited for, and tried at the next SessionStart", async () => {
   const f = suppliedLead("busy-a");
   const lockModule = path.resolve(import.meta.dir, "../../plugins/codex/core/file-session.ts");
