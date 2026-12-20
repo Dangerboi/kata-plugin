@@ -28,6 +28,8 @@ export function createLeadNotices() {
 			return taken.map(n => n.line);
 		},
 		has(key: string): boolean { return told.has(key); },
+		// Told, or queued for the next result: a line that will be shown still counts as said.
+		known(key: string): boolean { return told.has(key) || queue.some(n => n.key === key); },
 		once(key: string): boolean {
 			if (told.has(key) || queue.some(n => n.key === key)) return false;
 			told.add(key);

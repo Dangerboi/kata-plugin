@@ -2,7 +2,7 @@
 import { isKataCode, isUnusable, KataError, type Job, type Kata } from "./kata-cli";
 import { digest, EVIDENCE, evidenceArgs, evidenceValue, isAutomaticParent, NO_PROOF_REASONS, reviewLabelArgs, sessionParentKeys, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Task } from "./model";
 import { type Status } from "./status";
-import { openChildren, type HeldClose, type HeldCloses } from "./held-close";
+import { openChildren, type Cleared, type HeldClose, type HeldCloses } from "./held-close";
 import { isReport } from "./delegate-text";
 import { LIMITS } from "./limits";
 import { projectOf, qualifiedRef } from "./refs";
@@ -14,7 +14,8 @@ import { projectOf, qualifiedRef } from "./refs";
 export const MAX_FAILURES = 3;
 
 // `label`: the lead asked for this close, so the session that closes it (now or on a later drain) is labelled with the ticket.
-export type CloseRequest = { key: string; message: string; evidence: string[]; label?: true };
+// `cleared`: the attention the first attempt cleared from the ticket just before its close; the retry clears it again only while the ticket still holds it (see `performTicket`).
+export type CloseRequest = { key: string; message: string; evidence: string[]; label?: true; cleared?: Cleared };
 export type PendingClose = CloseRequest & { cwd: string };
 // `parent`: the plan parent of a plan task's close; none for a ticket item's.
 export type TaskClose = { task: Task; to: Status; change: Change; cwd: string; at: number; parent?: string };
@@ -208,13 +209,16 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 		}
 	}
 
+	// A close still inside its throttle backoff is refused by `close` without asking Kata: the drain does not start the attempt (its park clear and restore) before then.
+	const backingOff = (ref: string) => (throttled.get(ref)?.until ?? 0) > clock();
+
 	// A ticket close the lead owes: it lands once no plan item of the ticket is open and the ticket has no open child.
 	async function drainTickets(job: Job) {
 		for (const [ticket, pending] of pendingCloses) {
 			try {
 				const view: KataShow = await kata.show(job, ticket, pending.cwd);
 				if (view.issue.status !== "open" || deps.itemsOpen(ticket)) { forgetTicket(ticket); continue; }
-				if (openChildren(view, ticket).length) continue;
+				if (openChildren(view, ticket).length || backingOff(ticket)) continue;
 				await deps.performTicket(job, ticket, pending);
 				pendingCloses.delete(ticket); failures.delete(ticketKey(ticket));
 			} catch (error) {
@@ -231,6 +235,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 				const review = deps.held.review(await kata.show(job, ref, held.cwd), ref, held);
 				if (review.kind === "wait") continue;
 				if (review.kind === "ready") {
+					if (backingOff(ref)) continue;
 					await deps.performHeld(job, ref, held);
 					deps.held.cancel(ref); failures.delete(heldKey(ref));
 					continue;
