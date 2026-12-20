@@ -433,3 +433,58 @@ test("a ticket item restarted while its ticket's close waits on children leaves 
   await b.core.tools.idle(IDLE_MS);
   expect(await attentionOf(ticket)).toEqual(started);
 });
+
+// A ticket item parked on a merged PR whose ticket still has an open sub-ticket of the plan: the sweep's done is pended, the park shows again, and `b` is the session that owes the close.
+const pendedTicket = async () => {
+  const a = lead();
+  const ticket = await ticketRef("Umbrella owing a close");
+  const sub = await ticketRef("Sub ticket owed", { parent: ticket });
+  const item = `${ticket}: ship it`;
+  expect((await a.core.todo.apply(a.ctx, "init", { items: [item, `${sub}: part`] })).failed).toBeFalsy();
+  expect((await a.core.todo.apply(a.ctx, "block", { task: item, reason: "review", evidence: [`pr:${PR(9)}`] })).failed).toBeFalsy();
+  gh({ [PR(9)]: "MERGED" });
+  const b = await resume(a);
+  await b.core.tools.idle(IDLE_MS);
+  expect((await show(ticket)).issue.status).toBe("open");
+  await run(["close", sub, "--done", "--message", "Finished the sub ticket and checked it end to end.", "--evidence", "test:bun test"], cwd);
+  return { b, ticket, parkedAttention: await attentionOf(ticket) };
+};
+
+test("a throttled ticket close is not attempted again inside its backoff: the park is not cleared and restored at every drain", async () => {
+  const { b, ticket, parkedAttention } = await pendedTicket();
+  fault.throttled = args => args[0] === "close";
+  await b.core.todo.apply(b.ctx, "view", {});
+  await b.core.tools.idle(IDLE_MS);
+  expect((await show(ticket)).issue.status).toBe("open");
+  const revision = (await show(ticket)).issue.revision;
+  for (let i = 0; i < 3; i++) await b.core.todo.apply(b.ctx, "view", {});
+  await b.core.tools.idle(IDLE_MS);
+  expect((await show(ticket)).issue.revision).toBe(revision);
+  expect(await attentionOf(ticket)).toEqual(parkedAttention);
+});
+
+test("a ticket's later close clears only the park: another writer's stuck stays and the close still lands", async () => {
+  const { b, ticket } = await pendedTicket();
+  await run(["meta", "set", ticket, "work.attention", "stuck"], cwd);
+  await run(["meta", "set", ticket, "work.attention_msg", "someone else"], cwd);
+  // The close's tidy resets a closed ticket's attention, so what matters is what the issue held when the close was sent.
+  let atClose: unknown;
+  fault.refuse = async args => { if (args[0] === "close" && atClose === undefined) atClose = await attentionOf(ticket); return undefined; };
+  await b.core.todo.apply(b.ctx, "view", {});
+  await b.core.tools.idle(IDLE_MS);
+  expect((await show(ticket)).issue.status).toBe("closed");
+  expect(atClose).toEqual({ attention: "stuck", message: "someone else" });
+});
+
+test("a clear that fails after writing the attention puts the park back and makes no close attempt", async () => {
+  const { a, ref } = await parked("Half cleared");
+  const parkedAttention = await attentionOf(ref);
+  const calls = { close: 0 };
+  gh({ [PR(9)]: "MERGED" });
+  fault.failing = args => { if (args[0] === "close") calls.close++; return args[0] === "meta" && args[1] === "unset" && args.includes("work.attention_msg"); };
+  const b = await resume(a);
+  await b.core.tools.idle(IDLE_MS);
+  expect((await show(ref)).issue.status).toBe("open");
+  expect(await attentionOf(ref)).toEqual(parkedAttention);
+  expect(calls.close).toBe(0);
+});

@@ -7145,6 +7145,7 @@ function createSettlement(deps) {
       }
     }
   }
+  const backingOff = (ref) => (throttled.get(ref)?.until ?? 0) > clock();
   async function drainTickets(job) {
     for (const [ticket, pending] of pendingCloses) {
       try {
@@ -7153,7 +7154,7 @@ function createSettlement(deps) {
           forgetTicket(ticket);
           continue;
         }
-        if (openChildren(view, ticket).length)
+        if (openChildren(view, ticket).length || backingOff(ticket))
           continue;
         await deps.performTicket(job, ticket, pending);
         pendingCloses.delete(ticket);
@@ -7174,6 +7175,8 @@ function createSettlement(deps) {
         if (review.kind === "wait")
           continue;
         if (review.kind === "ready") {
+          if (backingOff(ref))
+            continue;
           await deps.performHeld(job, ref, held);
           deps.held.cancel(ref);
           failures.delete(heldKey(ref));
@@ -11640,10 +11643,20 @@ ${task.content}` : task.ref || task.content;
     return work(job, ref, META.status, to, cwd, decision);
   }
   const attentionOf = (issue) => issue.metadata?.[META.attention] === "ok" && issue.metadata?.[META.attentionMsg] === undefined ? undefined : { attention: issue.metadata?.[META.attention], message: issue.metadata?.[META.attentionMsg] };
+  const prParkOf = (issue) => issue.metadata?.[META.attention] === "needs-human" && String(issue.metadata?.[META.attentionMsg] ?? "").startsWith(waitingOnReviewReason("")) ? attentionOf(issue) : undefined;
+  async function clearPark(job, ref, cwd, decision, was) {
+    try {
+      return await clearAttention(job, ref, cwd, decision);
+    } catch (error) {
+      await restoreAttention(job, ref, cwd, was);
+      throw error;
+    }
+  }
   async function restoreAttention(job, ref, cwd, was) {
     try {
       const fresh = (await kata.show(kata.fresh(job), ref, cwd)).issue;
-      if (fresh.status !== "open" || fresh.metadata?.[META.attention] !== "ok" || fresh.metadata?.[META.attentionMsg] !== undefined)
+      const message = fresh.metadata?.[META.attentionMsg];
+      if (fresh.status !== "open" || fresh.metadata?.[META.attention] !== "ok" || message !== undefined && message !== was.message)
         return;
       const set = await work(job, ref, META.attention, was.attention, cwd, fresh);
       return (await work(job, ref, META.attentionMsg, was.message, cwd, set)).revision;
@@ -11709,10 +11722,7 @@ ${task.content}` : task.ref || task.content;
         decision = linked.issue;
         const parked = from === "blocked" ? attentionOf(decision) : undefined;
         if (parked)
-          decision = await clearAttention(job, ref, cwd, decision).catch((error) => {
-            debug(error);
-            return decision;
-          });
+          decision = await clearPark(job, ref, cwd, decision, parked);
         const sent = linked.change, said = proofMessage({ message: sent.message, evidence: shownEvidence(sent) });
         const message = `${said} ${taskTail2(task)}`;
         const args = doneCloseArgs(ref, decision.revision, message, sent.evidence, { comment: taskDoneComment(said, shownEvidence(sent)) });
@@ -11852,10 +11862,7 @@ ${task.content}` : task.ref || task.content;
         if (last) {
           const parked = from === "blocked" ? attentionOf(decision) : undefined;
           if (parked)
-            decision = await clearAttention(job, ticket, cwd, decision).catch((error) => {
-              debug(error);
-              return decision;
-            });
+            decision = await clearPark(job, ticket, cwd, decision, parked);
           try {
             await closeTicket(job, task, decision, sent, cwd, asked, parked);
           } catch (error) {
@@ -11949,12 +11956,9 @@ ${task.content}` : task.ref || task.content;
   }
   async function performTicket(job, ticket, request) {
     let decision = await owned(job, ticket, request.cwd, { mayClaim: "check", who: TICKET });
-    const parked = request.parked ? attentionOf(decision) : undefined;
+    const parked = request.parked ? prParkOf(decision) : undefined;
     if (parked)
-      decision = await clearAttention(job, ticket, request.cwd, decision).catch((error) => {
-        debug(error);
-        return decision;
-      });
+      decision = await clearPark(job, ticket, request.cwd, decision, parked);
     try {
       await closeWith(job, ticket, decision, request);
     } catch (error) {
@@ -12323,12 +12327,9 @@ ${task.content}` : task.ref || task.content;
   async function closeHeld(job, ref, { args, key, cwd, mark }) {
     const request = { key, cwd };
     let decision = await owned(job, ref, request.cwd, { mayClaim: "check" });
-    const parked = mark.status === "blocked" ? attentionOf(decision) : undefined;
+    const parked = mark.status === "blocked" ? prParkOf(decision) : undefined;
     if (parked)
-      decision = await clearAttention(job, ref, request.cwd, decision).catch((error) => {
-        debug(error);
-        return decision;
-      });
+      decision = await clearPark(job, ref, request.cwd, decision, parked);
     const guard = args.some((arg) => arg === "--docbank" || arg.startsWith("--docbank=")) ? [] : ["--if-match", String(decision.revision), "--idempotency-key", request.key];
     try {
       await settlement.close(job, [...args, ...guard], request.cwd);

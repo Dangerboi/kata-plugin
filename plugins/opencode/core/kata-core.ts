@@ -1215,12 +1215,20 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	type Parked = { attention?: string; message?: string };
 	const attentionOf = (issue: KataIssue): Parked | undefined => issue.metadata?.[META.attention] === "ok" && issue.metadata?.[META.attentionMsg] === undefined ? undefined
 		: { attention: issue.metadata?.[META.attention] as string | undefined, message: issue.metadata?.[META.attentionMsg] as string | undefined };
-	// Put back only while the issue is open and still holds what the clear wrote: another writer's `stuck`, or a close that landed meanwhile, stays.
+	// The park of a block that cites a PR: what a later retry of a close may clear. Anything else on the issue (another writer's `stuck`) stays where it is.
+	const prParkOf = (issue: KataIssue): Parked | undefined => issue.metadata?.[META.attention] === "needs-human" && String(issue.metadata?.[META.attentionMsg] ?? "").startsWith(waitingOnReviewReason("")) ? attentionOf(issue) : undefined;
+	// Clears the park just before a close attempt. A clear that fails part way (the attention written, its message not) puts the park back from `was` and throws: no close goes on a half-cleared issue.
+	async function clearPark(job: Job, ref: string, cwd: string, decision: KataIssue, was: Parked): Promise<KataIssue> {
+		try { return await clearAttention(job, ref, cwd, decision); }
+		catch (error) { await restoreAttention(job, ref, cwd, was); throw error; }
+	}
+	// Put back only while the issue is open and its attention is still as the clear left it (`ok`, with no message or the message the clear failed to unset): another writer's `stuck`, or a close that landed meanwhile, stays.
 	// Returns the issue's revision after the put back, or undefined when nothing was written.
 	async function restoreAttention(job: Job, ref: string, cwd: string, was: Parked): Promise<number | undefined> {
 		try {
 			const fresh = (await kata.show(kata.fresh(job), ref, cwd)).issue;
-			if (fresh.status !== "open" || fresh.metadata?.[META.attention] !== "ok" || fresh.metadata?.[META.attentionMsg] !== undefined) return undefined;
+			const message = fresh.metadata?.[META.attentionMsg];
+			if (fresh.status !== "open" || fresh.metadata?.[META.attention] !== "ok" || (message !== undefined && message !== was.message)) return undefined;
 			const set = await work(job, ref, META.attention, was.attention, cwd, fresh);
 			return (await work(job, ref, META.attentionMsg, was.message, cwd, set)).revision;
 		} catch (error) { debug(error); return undefined; }
@@ -1277,7 +1285,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				decision = linked.issue;
 				// A parked item's attention is cleared before the close: a reader that sees the issue closed must not still see `needs-human`.
 				const parked = from === "blocked" ? attentionOf(decision) : undefined;
-				if (parked) decision = await clearAttention(job, ref, cwd, decision).catch(error => { debug(error); return decision; });
+				if (parked) decision = await clearPark(job, ref, cwd, decision, parked);
 				const sent = linked.change, said = proofMessage({ message: sent.message, evidence: shownEvidence(sent) });
 				const message = `${said} ${taskTail(task)}`;
 				// The close message is only the close reason; the comment keeps it in the issue's activity.
@@ -1399,7 +1407,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				if (last) {
 					// Cleared before the close attempt, so a reader that sees the ticket closed never still sees the parked item's `needs-human`.
 					const parked = from === "blocked" ? attentionOf(decision) : undefined;
-					if (parked) decision = await clearAttention(job, ticket, cwd, decision).catch(error => { debug(error); return decision; });
+					if (parked) decision = await clearPark(job, ticket, cwd, decision, parked);
 					try { await closeTicket(job, task, decision, sent, cwd, asked, parked); }
 					catch (error) {
 						if (parked) await restoreAttention(job, ticket, cwd, parked);
@@ -1486,8 +1494,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	// The deferred close of a ticket: the park's attention goes just before it, and comes back if the attempt does not close the ticket.
 	async function performTicket(job: Job, ticket: string, request: PendingClose) {
 		let decision = await owned(job, ticket, request.cwd, { mayClaim: "check", who: TICKET });
-		const parked = request.parked ? attentionOf(decision) : undefined;
-		if (parked) decision = await clearAttention(job, ticket, request.cwd, decision).catch(error => { debug(error); return decision; });
+		const parked = request.parked ? prParkOf(decision) : undefined;
+		if (parked) decision = await clearPark(job, ticket, request.cwd, decision, parked);
 		try { await closeWith(job, ticket, decision, request); }
 		catch (error) { if (parked) await restoreAttention(job, ticket, request.cwd, parked); throw error; }
 	}
@@ -1790,8 +1798,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		const request = { key, cwd };
 		let decision = await owned(job, ref, request.cwd, { mayClaim: "check" });
 		// A parked (blocked) item's attention goes just before the close, and comes back if the attempt does not close the issue.
-		const parked = mark.status === "blocked" ? attentionOf(decision) : undefined;
-		if (parked) decision = await clearAttention(job, ref, request.cwd, decision).catch(error => { debug(error); return decision; });
+		const parked = mark.status === "blocked" ? prParkOf(decision) : undefined;
+		if (parked) decision = await clearPark(job, ref, request.cwd, decision, parked);
 		// Kata refuses `--docbank` (either form) beside the revision guard and the key: such a close goes as written, and the drain has just read the item it stands on.
 		const guard = args.some(arg => arg === "--docbank" || arg.startsWith("--docbank=")) ? [] : ["--if-match", String(decision.revision), "--idempotency-key", request.key];
 		try { await settlement.close(job, [...args, ...guard], request.cwd); }

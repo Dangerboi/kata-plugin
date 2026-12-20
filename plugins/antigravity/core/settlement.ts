@@ -209,13 +209,16 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 		}
 	}
 
+	// A close still inside its throttle backoff is refused by `close` without asking Kata: the drain does not start the attempt (its park clear and restore) before then.
+	const backingOff = (ref: string) => (throttled.get(ref)?.until ?? 0) > clock();
+
 	// A ticket close the lead owes: it lands once no plan item of the ticket is open and the ticket has no open child.
 	async function drainTickets(job: Job) {
 		for (const [ticket, pending] of pendingCloses) {
 			try {
 				const view: KataShow = await kata.show(job, ticket, pending.cwd);
 				if (view.issue.status !== "open" || deps.itemsOpen(ticket)) { forgetTicket(ticket); continue; }
-				if (openChildren(view, ticket).length) continue;
+				if (openChildren(view, ticket).length || backingOff(ticket)) continue;
 				await deps.performTicket(job, ticket, pending);
 				pendingCloses.delete(ticket); failures.delete(ticketKey(ticket));
 			} catch (error) {
@@ -232,6 +235,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 				const review = deps.held.review(await kata.show(job, ref, held.cwd), ref, held);
 				if (review.kind === "wait") continue;
 				if (review.kind === "ready") {
+					if (backingOff(ref)) continue;
 					await deps.performHeld(job, ref, held);
 					deps.held.cancel(ref); failures.delete(heldKey(ref));
 					continue;
