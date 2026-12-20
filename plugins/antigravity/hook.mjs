@@ -3246,13 +3246,11 @@ function createActorRecord(enabled = true) {
       for (const actor of live)
         lost.add(actor);
       actors.clear();
-      for (const actor of [...notes.keys()])
-        if (actor === LEAD_ACTOR)
-          notes.delete(actor);
+      notes.delete(LEAD_ACTOR);
       lost.delete(LEAD_ACTOR);
       if (resumed)
         lost.add(LEAD_ACTOR);
-      for (const actor of [...lost]) {
+      for (const actor of lost) {
         if (lost.size <= 4 * LIMITS.ranActorsMax)
           break;
         if (!live.has(actor) && actor !== LEAD_ACTOR)
