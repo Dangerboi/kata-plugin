@@ -1238,3 +1238,14 @@ test("pi invocations that start no agent are not child launches", () => {
   for (const command of ["pi auth login", "pi mcp list", "pi --list-models", "pi -p x --export out.html", "pi --export s.jsonl out.html", "pi -p --help", "pi --model x --version", "pi --help"]) expect(launchesPi(command)).toBe(false);
   for (const command of ["pi -p --model x 'hi'", "pi 'hello'", "pi", "pi -p -- --help", "pi -- --version"]) expect(launchesPi(command)).toBe(true);
 });
+
+test("a child's refused done tells it to leave its issue open when its report lists work that remains", async () => {
+  const parent = await host(); await parent.event("session_start", { reason: "startup" });
+  await parent.init(["Implement leave-open fixture", "Write leave-open fixture tests"]);
+  const child = await childOf();
+  await child.event("before_agent_start", { prompt: "Write leave-open fixture tests", systemPromptOptions: { sections: {} } });
+  await child.init(["Sketch the leave-open cases"]);
+  const refused = await child.call({ op: "done", message, evidence: [] });
+  expect(refused.isError).toBe(true);
+  expect(refused.content[0].text).toContain("leave the issue open for the lead");
+});

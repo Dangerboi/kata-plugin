@@ -21,7 +21,7 @@ import { branchSnapshot, decodeSnapshot, onBranch, encodeFinished, encodeSnapsho
 import { PLAN_COMMANDS, TODO_COMMANDS, TODO_OPS, todoInputProblem } from "./todo-tool";
 import { createTicketCompletion } from "./autocomplete";
 import { createMcpRoute, type McpRoute } from "./mcp";
-import { LEAD_ACTOR } from "./actor-record";
+import { createActorRecord, LEAD_ACTOR, type ActorRecord } from "./actor-record";
 import { delegateCommand } from "./delegate-context";
 import { kataShell } from "./shell";
 import { createShellRoute } from "./shell-route";
@@ -199,23 +199,23 @@ function delegateHost(host: CoreHost, id: string): CoreHost {
 }
 
 export function createKataCore(host: CoreHost, options: CoreOptions): KataCore {
-	return assemble(host, options, createInboxSignals(), createLedger(() => (options.clock ?? Date.now)()));
+	return assemble(host, options, createInboxSignals(), createLedger(() => (options.clock ?? Date.now)()), createActorRecord(!(HOST_FACTS[options.settings.host] as HostFacts).perHook));
 }
 
-function assemble(host: CoreHost, options: CoreOptions, signals: InboxSignals, ledger: Ledger, leadCore = true): KataCore {
+function assemble(host: CoreHost, options: CoreOptions, signals: InboxSignals, ledger: Ledger, ran: ActorRecord, leadCore = true): KataCore {
 	const delegateCores = new Map<string, KataCore>();
 	return {
-		...buildCore(host, options, () => delegateCores.clear(), signals, ledger, leadCore),
+		...buildCore(host, options, () => delegateCores.clear(), signals, ledger, ran, leadCore),
 		delegate(id) {
 			let known = delegateCores.get(id);
-			if (!known) delegateCores.set(id, known = assemble(delegateHost(host, id), options, signals, ledger, false));
+			if (!known) delegateCores.set(id, known = assemble(delegateHost(host, id), options, signals, ledger, ran, false));
 			return known;
 		},
 	};
 }
 
 // `newSession` runs after the host's `switched`, when a bind makes a different session the core's.
-function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, signals: InboxSignals, ledger: Ledger, leadCore: boolean): Omit<KataCore, "delegate"> {
+function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, signals: InboxSignals, ledger: Ledger, ran: ActorRecord, leadCore: boolean): Omit<KataCore, "delegate"> {
 	const options = resolved(given);
 	const namespace = options.namespace;
 	const wording = options.wording ?? TODO_WORDING;
@@ -285,11 +285,13 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		isLead: isLeadCall, delegates: () => delegates });
 	const { actor, whoami, work, owned, dropExpiry, recoverClaim, clearExpiryFlag, markReview, flagForReview } = issues;
 	const shell = kataShell({ basename: file => path.basename(file), executable: options.executable, vars: options.executableVars });
-	const learning = createRefLearning({ state, touched: () => touched, currentId: () => currentId, platform, shell, records: options.recordRuns, wording, delegates: late,
+	const learning = createRefLearning({ state, touched: () => touched, currentId: () => currentId, platform, shell, records: options.recordRuns, ran, wording, delegates: late,
 		configuredRef, refGuardOn, home, main, bounded, debug, tellLead: (key, line) => tellLead(key, line) });
 	const { knownRefs, workspaceProject, tomlProject, callFolder, shellInvocation, failedResult, mcpCalls, learn, refGuard, adviseCall, takeAdvice, actorOf } = learning;
-	// Whether the files this core's actor wrote are all prose, data or media, so a test is not the evidence that fits its work.
-	const docsOnly = () => touched.ran.docsOnly(leadCore ? LEAD_ACTOR : currentCtx && actorOf(currentCtx) || LEAD_ACTOR);
+	// Whether the actor of the call (the one its writes were recorded under) wrote only docs or data, so a test is not the evidence that fits its work, and whether it is a delegate.
+	const actorOfJob = (job: Job): string => actorOf(job.ctx ?? currentCtx) ?? LEAD_ACTOR;
+	const docsOnly = (job: Job) => ran.docsOnly(actorOfJob(job));
+	const isDelegate = (job: Job) => !leadCore || actorOfJob(job) !== LEAD_ACTOR || !!state.assignedRef;
 	const box = createSessionInbox({ state, currentId: () => currentId, currentCtx: () => currentCtx, platform, kata, debug, setting, main, serial, bounded, uiOf, probe, actor, whoami, wentDown, tellLead,
 		assignment: ctx => delegates.assignment(ctx), delegateAgent: ctx => delegates.agentOf(ctx), sessionInbox: () => options.sessionInbox?.(), get liveInbox() { return host.liveInbox; }, home, executable: options.executable,
 		signals, ledger, now, askKata, pollVerdicts: poll => verdicts.poll(poll) });
@@ -858,6 +860,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		if (isNew && main(ctx) && source && source === previous) mem.flagged = forkedFlags;
 		// The shell claims belong to the session: /tree and a branch switch keep it, a fork of it shares them, any other new session starts with none.
 		if (!isNew || (source && source === previous)) touched.seen.rebind(); else touched = newShell();
+		// What the actors ran belongs to the session too; a session that had a life before this process (saved state, or earlier entries) has runs this core never saw.
+		if (isNew && main(ctx) && !(source && source === previous)) ran.reset(!!snapshot || branch.length > 0);
 		// A forked session keeps the source id as the parent's owner: the parent's session_id metadata names it.
 		const parentOwner = source ?? id;
 		const saved = decodeSnapshot(snapshot);
@@ -1241,7 +1245,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			if (to === "in_progress") touched.seen.start(windowKey(task));
 			return;
 		}
-		if (to === "completed") requireProof(task, ref, change);
+		if (to === "completed") requireProof(job, task, ref, change);
 		let decision = validated ?? await owned(job, ref, cwd, { mayClaim: isClosing(to) ? "check" : true, allowClosed: !OPEN.has(from) && to === "in_progress", revision: task.revision, ...(links(change) ? {} : { known: loadedRow(task) }) });
 		if (!OPEN.has(from) && to === "in_progress") {
 			if (decision.status !== "closed") throw new Error(changedBeforeRestartLine(ref));
@@ -1341,19 +1345,19 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		return { change: { ...change, evidence, linked }, issue: after };
 	}
 
-	function requireProof(task: Task, ref: string, change: Change): void {
+	function requireProof(job: Job, task: Task, ref: string, change: Change): void {
 		const problem = proofProblem(change, taskTail(task));
 		if (!problem) return;
 		// Only missing evidence gets the suggestion: a task that has evidence is refused for its message alone.
 		const seen = change.evidence?.some(e => e.trim()) ? undefined : touched.seen.line(windowKey(task));
-		throw new Error(requireProofLine(problem, ref, task.content, !options.blockedStatus ? RULES.openPr("block it") : RULES.openPrBlock("block it"), seen, { noTest: docsOnly(), delegate: !leadCore }));
+		throw new Error(requireProofLine(problem, ref, task.content, !options.blockedStatus ? RULES.openPr("block it") : RULES.openPrBlock("block it"), seen, { noTest: docsOnly(job), delegate: isDelegate(job) }));
 	}
 
 	// A closed ticket is never reopened and never replaced by a new issue.
 	async function transitionNamed(job: Job, task: Task, to: Status, change: Change, cwd: string, asked: boolean): Promise<void> {
 		const from = task.status, ticket = task.ticket!;
 		if (delegates.holds(ticket)) throw new Error(delegatedMessage("ticket", ticket, wording));
-		if (to === "completed") requireProof(task, ticket, change);
+		if (to === "completed") requireProof(job, task, ticket, change);
 		if (to === "abandoned") {
 			refuseTicketClose(task, change);
 			await note(job, task, "drop", leftPlan("Dropped", task, change), cwd);
@@ -1473,14 +1477,14 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 
 	// Refusals that need no Kata read, checked on every resolved task before the first change.
 	// Only Kata's own state (issue ownership, a ticket closed meanwhile) can still refuse part way.
-	function refuseBeforeChanging(tasks: Task[], to: Status, change: Change, removing = false): void {
+	function refuseBeforeChanging(job: Job, tasks: Task[], to: Status, change: Change, removing = false): void {
 		for (const task of tasks) {
 			const ref = task.ticket ?? task.ref;
 			if (to !== "completed") { if (task.ticket) refuseTicketClose(task, change); else citedClose(change.evidence); }
 			if (removing && (task.ticket || !OPEN.has(task.status) || state.plan.local)) continue;
 			if (task.holder && !task.ticket) throw new OwnershipRefused(...ownership.held(task.ref, task.holder, wording.retryTakeover));
 			if (task.ticket ? delegates.holds(ref) : task.delegated || delegates.holds(ref)) throw new Error(delegatedMessage(task.ticket ? "ticket" : "task", ref, wording));
-			if (to === "completed" && (task.ticket || !state.plan.local)) requireProof(task, ref, change);
+			if (to === "completed" && (task.ticket || !state.plan.local)) requireProof(job, task, ref, change);
 		}
 	}
 
@@ -2077,13 +2081,13 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			case "drop": {
 				const named = await refuseOwnIssue(job, params.task);
 				const tasks = (await resolve(job, named ?? params.task, params.phase, "active")).filter(t => OPEN.has(t.status));
-				refuseBeforeChanging(tasks, op === "done" ? "completed" : "abandoned", change);
+				refuseBeforeChanging(job, tasks, op === "done" ? "completed" : "abandoned", change);
 				for (const task of tasks) await transition(job, task, op === "done" ? "completed" : "abandoned", change, cwd, undefined, true, call);
 				break;
 			}
 			case "rm": {
 				const tasks = await resolve(job, params.task, params.phase, "none");
-				refuseBeforeChanging(tasks, "abandoned", change, true);
+				refuseBeforeChanging(job, tasks, "abandoned", change, true);
 				for (const task of tasks) await remove(job, task, change, cwd, false, call);
 				break;
 			}
@@ -2649,7 +2653,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 
 	const mcpRoute = createMcpRoute(delegates, { release: () => kata.release() });
 	// A call a host routes is also what its actor's close cites: the note for a test no one saw it run (see `adviseCall`).
-	const mcp: McpRoute = { ...mcpRoute, route(ctx, tool, input, caller) { adviseCall(ctx as HostContext, { mcp: { tool, input } }, typeof caller?.delegate === "string" ? caller.delegate : undefined); return mcpRoute.route(ctx, tool, input, caller); } };
+	const mcp: McpRoute = { ...mcpRoute, route(ctx, tool, input, caller) { adviseCall(ctx as HostContext, { mcp: { tool, input } }, false); return mcpRoute.route(ctx, tool, input, caller); } };
 	const route = createShellRoute({ shell, platform, namespace, transcript: transcriptOf, noTranscript: options.noTranscript, delegates: () => delegates,
 		actor: (cwd, ref) => actor(NO_JOB, cwd, ref), localActor: issues.localActor, derivedAddress: () => box.derivedFor(), kataVersion: mcp.version });
 
@@ -2803,8 +2807,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				// The note a delegate's close of an issue owes it (see `adviseCall`) rides with its tool result, after the inbox.
 				return [box.toolNotice(ctx), takeAdvice(ctx)].filter(Boolean).join("\n") || undefined;
 			},
-			advice: takeAdvice,
-			advise: (ctx, call) => adviseCall(ctx, call),
+			advise: (ctx, call) => adviseCall(ctx, call, false),
 			async call(ctx, call = {}) {
 				see(ctx);
 				// A core that has entered no session, or whose bind of this session did not complete, binds first (a fresh one has nothing to restore); a call carrying another session's context never switches it. A bind that has not settled makes no parent for the child (as `recordParent`); the parent the bind finds is bound when it settles.

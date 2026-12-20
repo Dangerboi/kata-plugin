@@ -60,3 +60,9 @@ test("the claim shape lets commands come before the claim, so it is not told as 
     expect(rules, name).not.toMatch(/\(alone or/);
   }
 });
+
+test("a host whose todo names no plan parent ends the list-first sentence after the ticket", () => {
+  const rules = dsh.todoRules(true);
+  expect(rules).toContain("Create and claim by hand only a ticket.");
+  expect(rules).not.toContain("Plan parent");
+});

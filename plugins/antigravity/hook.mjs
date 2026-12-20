@@ -357,8 +357,8 @@ var HOST_FACTS = {
   opencode: { archive: { delegate: "opencode:", lead: "opencode:" } },
   pi: { inboxPrefix: "pi", archive: { delegate: "pi:", lead: "pi:" } },
   dsh: { inboxPrefix: "dsh", attentionHarness: "pi", noTranscript: true },
-  codex: { inboxPrefix: "codex", agentHook: { attention: "status-rows", directions: ["start", "end"] } },
-  antigravity: { agentHook: { attention: "status-rows", directions: ["start"] } },
+  codex: { perHook: true, inboxPrefix: "codex", agentHook: { attention: "status-rows", directions: ["start", "end"] } },
+  antigravity: { perHook: true, agentHook: { attention: "status-rows", directions: ["start"] } },
   hermes: { inboxPrefix: "hermes" }
 };
 var factsOf = (harness) => HOST_FACTS[harness];
@@ -930,7 +930,7 @@ var NATIVE_WORDING = {
     hold: "leave the task and its issue open",
     holdNote: (lead) => lead ? " With work.pr_url set, todo done is accepted and the task stays open until the PR merges; close it then." : "",
     drop: "todo drop and rm close the task's issue as wontfix; a ticket item only gets a comment.",
-    sessionTitle: "With no parent named, the plugin makes one titled after the session's name: make one by hand only when the work needs a body or must sit under an existing issue.",
+    sessionTitle: "With no parent named, the plugin makes one titled after the session's name (`Todo plan: <phases>` when the session has none): make one by hand only when the work needs a body or must sit under an existing issue.",
     parent: `before the first init, run \`kata claim <ref>\` (${CLAIM_SHAPE}) or ask the user to run \`/todo ref <ref>\` for`,
     delegate: () => RULES.delegate({ list: "list", where: "the subagent's task text", title: "title", agent: "subagent" })
   }, lead)
@@ -990,7 +990,7 @@ function reminderRefs(rows) {
 var WONTFIX_OPTION = "Kata: closed as wontfix. For superseded or duplicate instead, put superseded-by:<ref> or duplicate-of:<ref> in `evidence` (a ref, or a plan item's text).";
 var WONTFIX_DEFERRED_OPTION = "Kata: for superseded or duplicate instead, put superseded-by:<ref> or duplicate-of:<ref> in `evidence` and send it again (a ref, or a plan item's text).";
 var wontfixCommand = (ref) => `kata close ${ref} --wontfix --message '<${WONTFIX_MIN}+ characters>'`;
-var CLAIM_SHAPE = "last in its chain, or with only `&&` commands after it, so commands before it are fine, as in `kata show <ref> && kata claim <ref>`";
+var CLAIM_SHAPE = "last in its chain, or with only `&&` commands after it, so commands before it are fine, as in `kata show <ref> && kata claim <ref>`, but not behind a `|`, `||` or `!`, which stops the plugin from reading the claim";
 function claimReason(n) {
   switch (n.why) {
     case "fixed":
@@ -1282,7 +1282,7 @@ var movedPlanClose = (by) => `This session moved its plan to ${by}, in project $
 var planParentBody = (namespace, sessionId) => `Todo plan from ${namespace} session ${sessionId}.`;
 var requireProofLine = (problem, ref, content, hold, seen, options = {}) => `Kata needs ${problem} to close ${ref} ("${content}") as done; evidence is ${RULES.evidence}.${options.noTest ? ` This work touched only docs or data a test does not run: cite ${NO_TEST_EVIDENCE} before a test.` : ""} If it is not verified, block it instead. ${hold}${options.delegate ? ` ${REMAINING_LEAVES_OPEN}` : ""}${seen ? `
 ${seen}` : ""}`;
-var testNotRunLine = (ref, test, ran, noTest) => `Kata: your close of ${ref} cites test:${test.length > 160 ? `${test.slice(0, 160)}…` : test}, but the plugin saw no such command succeed in your session${ran.length ? ` (it saw: ${ran.map((text) => `\`${text.length > 120 ? `${text.slice(0, 120)}…` : text}\``).join(", ")})` : ""}. The close stands and Kata judges it; cite a command you ran, or${noTest ? " since you touched only docs or data," : ""} use ${NO_TEST_EVIDENCE}.`;
+var testNotRunLine = (ref, test, ran, noTest, settled) => `Kata: your close of ${ref} cites test:${test.length > 160 ? `${test.slice(0, 160)}…` : test}, but the plugin saw no such command succeed in your session${ran.length ? ` (it saw: ${ran.map((text) => `\`${text.length > 120 ? `${text.slice(0, 120)}…` : text}\``).join(", ")})` : ""}. ${settled ? "The close stands and Kata judges it" : "Kata judges the close"}; cite a command you ran, or${noTest ? " since you touched only docs or data," : ""} use ${NO_TEST_EVIDENCE}.`;
 var ticketOutsidePlanLine = (why, open) => `${why} ${open !== 1 ? "They are" : "It is"} outside this todo plan, so close the ticket yourself once ${open !== 1 ? "they are" : "it is"} done.`;
 var wontfixMessage = (verb, parent, content, ref, change) => `${verb} from the todo plan under ${parent}: "${content}" (${ref}). Reason: ${whyDropped(change)}. This task was intentionally retired from the plan without asserting completion.`;
 var noPhaseLine = (phase, names) => `No phase "${phase}". Phases: ${names.join(", ") || "none"}`;
@@ -3086,74 +3086,149 @@ function exercisedByNoTest(place) {
   return dot > 0 && NO_TEST_EXTENSIONS.has(name.slice(dot + 1).toLowerCase());
 }
 var normal = (text) => text.trim().replace(/\s+/g, " ");
-function ranTexts(command, upTo = Infinity) {
+function provenRuns(shell, command, cwd) {
+  const kata = shell.commands(command, cwd).map((invocation) => invocation.executable.start);
   const found = new Set;
   const add = (text) => {
     const one = normal(text);
     if (one && one.length <= LIMITS.ranTextMax)
       found.add(one);
   };
-  if (upTo === Infinity)
-    add(command);
-  for (const { words, context, proven } of provenSegments(command)) {
-    if (!proven || !words.length || words[0].start >= upTo)
+  for (const { words, context, proven } of provenSegments(command, cwd)) {
+    if (!proven || !words.length)
+      continue;
+    const first = words[0].start, last = words[words.length - 1].end;
+    if (kata.some((at) => at >= first && at < last))
       continue;
     const own = words.slice(context.index);
     if (own.length)
       add(command.slice(own[0].start, own[own.length - 1].end));
-    add(command.slice(words[0].start, words[words.length - 1].end));
+    add(command.slice(first, last));
   }
   return [...found];
 }
-function createActorRecord() {
-  const runs = new Map;
-  const written = new Map;
-  const room = (map, actor, make) => {
-    let own = map.get(actor);
-    if (!own) {
-      if (map.size >= LIMITS.ranActorsMax)
-        map.delete(map.keys().next().value);
-      own = make();
+var READ_ONLY = new Set(["ls", "cat", "pwd", "echo", "printf", "grep", "rg", "head", "tail", "wc", "stat", "file", "sort", "uniq", "diff", "cut", "tr", "which", "true", "false", "cd", "test", "[", "basename", "dirname", "realpath", "readlink", "date", "tree", "du", "nl", "jq", "kata", "export", "unset", "set", "sleep"]);
+var READ_ONLY_GIT = new Set(["status", "diff", "log", "show", "blame", "ls-files", "rev-parse", "describe", "grep"]);
+var HARMLESS_REDIRECT = /\d*>&\d+|&?\d*>\s*\/dev\/null/g;
+function mayWrite(command) {
+  if (command.replace(HARMLESS_REDIRECT, "").includes(">"))
+    return true;
+  for (const { words, context } of provenSegments(command)) {
+    const own = words.slice(context.index).map((word) => word.value);
+    if (!own.length)
+      continue;
+    const program = own[0].split("/").pop();
+    if (TEST_COMMANDS.some((prefix) => prefix.every((word, at) => own[at] === word)))
+      continue;
+    if (program === "git") {
+      if (READ_ONLY_GIT.has(own.find((word, at) => at > 0 && !word.startsWith("-")) ?? ""))
+        continue;
+      return true;
     }
-    map.delete(actor);
-    map.set(actor, own);
-    return own;
-  };
-  return {
-    record(actor, command) {
-      const list = room(runs, actor, () => []);
-      for (const text of ranTexts(command)) {
-        const at = list.indexOf(text);
-        if (at >= 0)
-          list.splice(at, 1);
-        list.push(text);
+    if (program === "sed" || program === "perl") {
+      if (own.some((word) => /^-[a-zA-Z]*i/.test(word) || word === "--in-place"))
+        return true;
+      if (program === "sed")
+        continue;
+      return true;
+    }
+    if (program === "find") {
+      if (own.some((word) => ["-exec", "-execdir", "-ok", "-delete", "-fprint", "-fprintf", "-fls"].includes(word)))
+        return true;
+      continue;
+    }
+    if (!READ_ONLY.has(program))
+      return true;
+  }
+  return false;
+}
+function createActorRecord(enabled = true) {
+  const actors = new Map;
+  const notes = new Map;
+  let partial = false;
+  const own = (actor) => {
+    let found = actors.get(actor);
+    if (!found) {
+      if (actors.size >= LIMITS.ranActorsMax) {
+        actors.delete(actors.keys().next().value);
+        partial = true;
       }
-      if (list.length > LIMITS.ranMax)
-        list.splice(0, list.length - LIMITS.ranMax);
+      found = { runs: [], trimmed: false, wrote: new Set, unknownWrites: false };
+      actors.set(actor, found);
+    }
+    return found;
+  };
+  const none = !enabled;
+  return {
+    record(actor, runs) {
+      if (none || !runs.length)
+        return;
+      const mine = own(actor);
+      for (const text of runs) {
+        const at = mine.runs.indexOf(text);
+        if (at >= 0)
+          mine.runs.splice(at, 1);
+        mine.runs.push(text);
+      }
+      if (mine.runs.length > LIMITS.ranMax) {
+        mine.runs.splice(0, mine.runs.length - LIMITS.ranMax);
+        mine.trimmed = true;
+      }
     },
     wrote(actor, places) {
-      if (!places.length)
+      if (none || !places.length)
         return;
-      const own = room(written, actor, () => new Set);
-      for (const place of places) {
-        own.delete(place);
-        own.add(place);
-        if (own.size > LIMITS.ranPathsMax)
-          own.delete(own.values().next().value);
+      const mine = own(actor);
+      for (const place of places)
+        mine.wrote.add(place);
+      if (mine.wrote.size > LIMITS.ranPathsMax)
+        mine.unknownWrites = true;
+    },
+    wroteUnknown(actor) {
+      if (!none)
+        own(actor).unknownWrites = true;
+    },
+    known: (actor) => !none && !partial && !!actors.get(actor)?.runs.length && !actors.get(actor).trimmed,
+    ran(actor, cited) {
+      const runs = actors.get(actor)?.runs ?? [], text = normal(cited);
+      if (!text || runs.includes(text))
+        return !!text;
+      const parts = [];
+      for (const { words, context } of provenSegments(cited)) {
+        const mine = words.slice(context.index);
+        if (mine.length && mine[0].value !== "cd")
+          parts.push(normal(cited.slice(mine[0].start, mine[mine.length - 1].end)));
       }
+      return parts.length > 0 && parts.every((part) => runs.includes(part));
     },
-    known: (actor) => !!runs.get(actor)?.length,
-    ran(actor, cited, also = []) {
-      const text = normal(cited);
-      if (!text)
-        return true;
-      const seen = [...runs.get(actor) ?? [], ...also];
-      return seen.some((run) => run === text || run.includes(text));
-    },
-    recent: (actor, count = LIMITS.seenShown) => [...runs.get(actor) ?? []].reverse().filter((text) => !/ (&&|\|\||[;|]) /.test(text) && !/^(\S*\/)?kata( |$)/.test(text)).slice(0, count),
+    recent: (actor, count = LIMITS.seenShown) => [...actors.get(actor)?.runs ?? []].reverse().slice(0, count),
     docsOnly(actor) {
-      const own = written.get(actor);
-      return !!own?.size && [...own].every(exercisedByNoTest);
+      const mine = actors.get(actor);
+      return !none && !partial && !!mine && !mine.unknownWrites && mine.wrote.size > 0 && [...mine.wrote].every(exercisedByNoTest);
+    },
+    advise(actor, line) {
+      if (none)
+        return;
+      const list = notes.get(actor) ?? [];
+      if (list.includes(line))
+        return;
+      notes.delete(actor);
+      notes.set(actor, [...list, line]);
+      if (notes.size > LIMITS.ranActorsMax)
+        notes.delete(notes.keys().next().value);
+    },
+    take(actor) {
+      const list = notes.get(actor);
+      if (!list)
+        return;
+      notes.delete(actor);
+      return list.join(`
+`);
+    },
+    reset(resumed) {
+      actors.clear();
+      notes.clear();
+      partial = resumed;
     }
   };
 }
@@ -3626,25 +3701,25 @@ function kataShell({ basename, executable, vars }) {
 }
 
 // core/cited-tests.ts
-var DONE_REASONS = new Set(["done"]);
 var written = (value) => !!value && !/[$`]/.test(value);
 function citedTests(shell, call, cwd) {
   if ("mcp" in call) {
     const { tool, input } = call.mcp;
-    if (mcpVerb(tool) !== "close" || !isRecord(input) || typeof input.ref !== "string" || input.dry_run === true || !DONE_REASONS.has(String(input.reason)))
+    if (mcpVerb(tool) !== "close" || !isRecord(input) || typeof input.ref !== "string" || input.dry_run === true || input.reason !== "done")
       return [];
     const tests = (Array.isArray(input.evidence) ? input.evidence : []).flatMap((item) => isRecord(item) && item.type === "test" && typeof item.command === "string" && written(item.command) ? [item.command] : []);
-    return tests.length ? [{ ref: input.ref, tests, before: [] }] : [];
+    return tests.length ? [{ ref: input.ref, tests }] : [];
   }
-  const { command } = call.shell;
-  return shell.commands(command, cwd).flatMap((invocation) => {
+  return shell.commands(call.shell.command, cwd).flatMap((invocation) => {
+    if (!invocation.proven)
+      return [];
     const parsed = shellOptions(invocation.words), [kind, ref] = parsed.args;
     const on = (flag) => parsed.options.has(flag) && parsed.value(flag) !== "false";
-    if (kind !== "close" || !ref || on("--dry") || !(on("--done") || DONE_REASONS.has(parsed.value("--reason") ?? "")))
+    if (kind !== "close" || !ref || on("--dry") || !(on("--done") || parsed.value("--reason") === "done"))
       return [];
     const valueOf = (flag) => (parsed.occurrences.get(flag) ?? []).map((pair) => pair[1]?.value ?? pair[0].value.slice(flag.length + 1));
     const tests = [...valueOf("--test"), ...valueOf("--evidence").filter((value) => value.startsWith("test:")).map((value) => value.slice("test:".length))].filter(written);
-    return tests.length ? [{ ref, tests, before: ranTexts(command, invocation.executable.start) }] : [];
+    return tests.length ? [{ ref, tests }] : [];
   });
 }
 
@@ -3738,39 +3813,30 @@ function createRefLearning(e) {
       return sessionIdOf(ctx) === currentId() ? LEAD_ACTOR : undefined;
     return e.delegates.agentOf(ctx)?.id ?? ctx?.agent?.id;
   }
-  const advice = new Map;
-  function adviseCall(ctx, call, actorKey) {
-    const actor = actorKey ?? actorOf(ctx);
-    if (actor === undefined || !touched().ran.known(actor))
-      return;
-    for (const { ref, tests, before } of citedTests(shell, call, "shell" in call ? call.shell.cwd || ctx.cwd : undefined)) {
-      for (const test of tests) {
-        if (touched().ran.ran(actor, test, before))
-          continue;
-        const line = testNotRunLine(ref, test, touched().ran.recent(actor), touched().ran.docsOnly(actor));
-        if (actor === LEAD_ACTOR)
-          e.tellLead(`cites-test:${ref}:${test}`, line);
-        else {
-          const own = advice.get(actor) ?? [];
-          if (own.includes(line))
+  function adviseCall(ctx, call, settled) {
+    try {
+      const actor = actorOf(ctx);
+      if (actor === undefined || !e.ran.known(actor))
+        return;
+      for (const { ref, tests } of citedTests(shell, call, "shell" in call ? call.shell.cwd || ctx.cwd : undefined)) {
+        for (const test of tests) {
+          if (e.ran.ran(actor, test))
             continue;
-          advice.delete(actor);
-          advice.set(actor, [...own, line]);
-          if (advice.size > LIMITS.ranActorsMax)
-            advice.delete(advice.keys().next().value);
+          const line = testNotRunLine(ref, test, e.ran.recent(actor), e.ran.docsOnly(actor), settled);
+          if (actor === LEAD_ACTOR && !state.assignedRef)
+            e.tellLead(`cites-test:${ref}:${test}`, line);
+          else
+            e.ran.advise(actor, line);
         }
       }
+    } catch (error) {
+      debug(error);
     }
   }
-  function takeAdvice(ctx) {
+  const takeAdvice = (ctx) => {
     const actor = actorOf(ctx);
-    const lines = actor ? advice.get(actor) : undefined;
-    if (!actor || !lines)
-      return;
-    advice.delete(actor);
-    return lines.join(`
-`);
-  }
+    return actor ? e.ran.take(actor) : undefined;
+  };
   async function learnCall(ctx, call) {
     if (!("shell" in call) || !main(ctx))
       return;
@@ -3795,8 +3861,15 @@ function createRefLearning(e) {
     }
     if (event.shell && passedResult(event)) {
       const actor = actorOf(ctx);
-      if (actor !== undefined)
-        touched().ran.record(actor, event.shell.command);
+      if (actor !== undefined) {
+        try {
+          const cwd = event.shell.cwd || ctx.cwd;
+          e.ran.record(actor, provenRuns(shell, event.shell.command, cwd));
+          adviseCall(ctx, { shell: { command: event.shell.command, cwd } }, true);
+        } catch (error) {
+          debug(error);
+        }
+      }
     }
     const invocation = shellInvocation(ctx, event);
     if (!invocation)
@@ -3863,13 +3936,23 @@ function createRefLearning(e) {
     }
   }
   function noteActor(ctx, call) {
-    const actor = actorOf(ctx);
-    if (actor === undefined)
-      return;
-    if ("shell" in call)
-      adviseCall(ctx, call, actor);
-    else
-      touched().ran.wrote(actor, writtenPlaces(call).map(({ place }) => place));
+    try {
+      const actor = actorOf(ctx);
+      if (actor === undefined)
+        return;
+      if ("shell" in call) {
+        if (mayWrite(call.shell.command))
+          e.ran.wroteUnknown(actor);
+        return;
+      }
+      const places = writtenPlaces(call).map(({ place }) => place);
+      if (places.length)
+        e.ran.wrote(actor, places);
+      else
+        e.ran.wroteUnknown(actor);
+    } catch (error) {
+      debug(error);
+    }
   }
   function refGuard(ctx, call, also = () => {
     return;
@@ -9644,7 +9727,7 @@ function createNativeMirror(e) {
         if (delegatedTask(t))
           lines.push(delegatedDoneLine(t.content, t.ref));
         else if (!t.prUrl)
-          closes.push(closeFirstLine(t.content, t.ref, advice.prException?.(t.ref), e.noTest()));
+          closes.push(closeFirstLine(t.content, t.ref, advice.prException?.(t.ref), e.noTest(job)));
       }
       for (const ticket of new Set(own.filter((t) => t.ticket).map((t) => t.ticket))) {
         const item = own.find((t) => t.ticket === ticket);
@@ -9893,7 +9976,7 @@ var newMemory = () => ({
   stopOps: 0,
   deferredDone: new Map
 });
-var newShell = () => ({ claimed: new Set, learned: new Set, learnedProjects: new Set, seen: createSeen(), ran: createActorRecord() });
+var newShell = () => ({ claimed: new Set, learned: new Set, learnedProjects: new Set, seen: createSeen() });
 var newCall = () => ({ tickets: [], wontfixClosed: 0, wontfixDeferred: 0 });
 
 class ClosePending extends Error {
@@ -10536,21 +10619,21 @@ function delegateHost(host, id) {
   };
 }
 function createKataCore(host, options) {
-  return assemble(host, options, createInboxSignals(), createLedger(() => (options.clock ?? Date.now)()));
+  return assemble(host, options, createInboxSignals(), createLedger(() => (options.clock ?? Date.now)()), createActorRecord(!HOST_FACTS[options.settings.host].perHook));
 }
-function assemble(host, options, signals, ledger, leadCore = true) {
+function assemble(host, options, signals, ledger, ran, leadCore = true) {
   const delegateCores = new Map;
   return {
-    ...buildCore(host, options, () => delegateCores.clear(), signals, ledger, leadCore),
+    ...buildCore(host, options, () => delegateCores.clear(), signals, ledger, ran, leadCore),
     delegate(id) {
       let known = delegateCores.get(id);
       if (!known)
-        delegateCores.set(id, known = assemble(delegateHost(host, id), options, signals, ledger, false));
+        delegateCores.set(id, known = assemble(delegateHost(host, id), options, signals, ledger, ran, false));
       return known;
     }
   };
 }
-function buildCore(host, given, newSession, signals, ledger, leadCore) {
+function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
   const options = resolved2(given);
   const namespace = options.namespace;
   const wording = options.wording ?? TODO_WORDING;
@@ -10634,6 +10717,7 @@ function buildCore(host, given, newSession, signals, ledger, leadCore) {
     platform,
     shell,
     records: options.recordRuns,
+    ran,
     wording,
     delegates: late,
     configuredRef,
@@ -10645,7 +10729,9 @@ function buildCore(host, given, newSession, signals, ledger, leadCore) {
     tellLead: (key, line) => tellLead(key, line)
   });
   const { knownRefs, workspaceProject, tomlProject, callFolder, shellInvocation, failedResult, mcpCalls, learn, refGuard, adviseCall, takeAdvice, actorOf } = learning;
-  const docsOnly = () => touched.ran.docsOnly(leadCore ? LEAD_ACTOR : currentCtx && actorOf(currentCtx) || LEAD_ACTOR);
+  const actorOfJob = (job) => actorOf(job.ctx ?? currentCtx) ?? LEAD_ACTOR;
+  const docsOnly = (job) => ran.docsOnly(actorOfJob(job));
+  const isDelegate = (job) => !leadCore || actorOfJob(job) !== LEAD_ACTOR || !!state.assignedRef;
   const box = createSessionInbox({
     state,
     currentId: () => currentId,
@@ -11394,6 +11480,8 @@ ${task.content}` : task.ref || task.content;
       touched.seen.rebind();
     else
       touched = newShell();
+    if (isNew && main(ctx) && !(source && source === previous))
+      ran.reset(!!snapshot || branch.length > 0);
     const parentOwner = source ?? id;
     const saved = decodeSnapshot(snapshot);
     mem.planned ||= saved.planned;
@@ -11835,7 +11923,7 @@ ${task.content}` : task.ref || task.content;
       return;
     }
     if (to === "completed")
-      requireProof(task, ref, change);
+      requireProof(job, task, ref, change);
     let decision = validated ?? await owned(job, ref, cwd, { mayClaim: isClosing(to) ? "check" : true, allowClosed: !OPEN.has(from) && to === "in_progress", revision: task.revision, ...links(change) ? {} : { known: loadedRow(task) } });
     if (!OPEN.has(from) && to === "in_progress") {
       if (decision.status !== "closed")
@@ -11955,19 +12043,19 @@ ${task.content}` : task.ref || task.content;
     });
     return { change: { ...change, evidence, linked }, issue: after };
   }
-  function requireProof(task, ref, change) {
+  function requireProof(job, task, ref, change) {
     const problem = proofProblem(change, taskTail2(task));
     if (!problem)
       return;
     const seen = change.evidence?.some((e) => e.trim()) ? undefined : touched.seen.line(windowKey(task));
-    throw new Error(requireProofLine(problem, ref, task.content, !options.blockedStatus ? RULES.openPr("block it") : RULES.openPrBlock("block it"), seen, { noTest: docsOnly(), delegate: !leadCore }));
+    throw new Error(requireProofLine(problem, ref, task.content, !options.blockedStatus ? RULES.openPr("block it") : RULES.openPrBlock("block it"), seen, { noTest: docsOnly(job), delegate: isDelegate(job) }));
   }
   async function transitionNamed(job, task, to, change, cwd, asked) {
     const { status: from, ticket } = task;
     if (delegates.holds(ticket))
       throw new Error(delegatedMessage("ticket", ticket, wording));
     if (to === "completed")
-      requireProof(task, ticket, change);
+      requireProof(job, task, ticket, change);
     if (to === "abandoned") {
       refuseTicketClose(task, change);
       await note(job, task, "drop", leftPlan("Dropped", task, change), cwd);
@@ -12097,7 +12185,7 @@ ${task.content}` : task.ref || task.content;
     const by = citedRef(cited);
     throw new Error(ticketDropCitedLine(task.ticket, cited, quoteIfNeeded(by, /^[\w.#:-]+$/)));
   }
-  function refuseBeforeChanging(tasks, to, change, removing = false) {
+  function refuseBeforeChanging(job, tasks, to, change, removing = false) {
     for (const task of tasks) {
       const ref = task.ticket ?? task.ref;
       if (to !== "completed") {
@@ -12113,7 +12201,7 @@ ${task.content}` : task.ref || task.content;
       if (task.ticket ? delegates.holds(ref) : task.delegated || delegates.holds(ref))
         throw new Error(delegatedMessage(task.ticket ? "ticket" : "task", ref, wording));
       if (to === "completed" && (task.ticket || !state.plan.local))
-        requireProof(task, ref, change);
+        requireProof(job, task, ref, change);
     }
   }
   const delegatedTask = (t) => t.delegated || delegates.holds(t.ticket ?? t.ref);
@@ -12820,14 +12908,14 @@ ${task.content}` : task.ref || task.content;
       case "drop": {
         const named = await refuseOwnIssue(job, params.task);
         const tasks = (await resolve(job, named ?? params.task, params.phase, "active")).filter((t) => OPEN.has(t.status));
-        refuseBeforeChanging(tasks, op === "done" ? "completed" : "abandoned", change);
+        refuseBeforeChanging(job, tasks, op === "done" ? "completed" : "abandoned", change);
         for (const task of tasks)
           await transition(job, task, op === "done" ? "completed" : "abandoned", change, cwd, undefined, true, call);
         break;
       }
       case "rm": {
         const tasks = await resolve(job, params.task, params.phase, "none");
-        refuseBeforeChanging(tasks, "abandoned", change, true);
+        refuseBeforeChanging(job, tasks, "abandoned", change, true);
         for (const task of tasks)
           await remove(job, task, change, cwd, false, call);
         break;
@@ -13503,7 +13591,7 @@ ${planText}` : planText;
   });
   const mcpRoute = createMcpRoute(delegates, { release: () => kata.release() });
   const mcp = { ...mcpRoute, route(ctx, tool, input, caller) {
-    adviseCall(ctx, { mcp: { tool, input } }, typeof caller?.delegate === "string" ? caller.delegate : undefined);
+    adviseCall(ctx, { mcp: { tool, input } }, false);
     return mcpRoute.route(ctx, tool, input, caller);
   } };
   const route = createShellRoute({
@@ -13685,8 +13773,7 @@ ${planText}` : planText;
         return [box.toolNotice(ctx), takeAdvice(ctx)].filter(Boolean).join(`
 `) || undefined;
       },
-      advice: takeAdvice,
-      advise: (ctx, call) => adviseCall(ctx, call),
+      advise: (ctx, call) => adviseCall(ctx, call, false),
       async call(ctx, call = {}) {
         see(ctx);
         if (call.startsChild && main(ctx))

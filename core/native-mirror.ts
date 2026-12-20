@@ -174,7 +174,7 @@ interface NativeMirrorEngine {
 	wentDown(error: unknown): void;
 	isLeadCall(job: Job): boolean;
 	// Whether the files this session wrote are all docs or data, so the close it is asked for names evidence a test is not.
-	noTest(): boolean;
+	noTest(job: Job): boolean;
 	delegates: Pick<Delegates, "tookRef" | "holds" | "assignment" | "agentOf" | "recordOf" | "noteLeftTicket" | "leftTickets" | "tellLeft" | "leadToldLeft" | "markLeadToldLeft">;
 	leads(task: Task): boolean;
 	delegatedTask(task: Task): boolean;
@@ -918,7 +918,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 			const closes: string[] = [];
 			for (const t of own.filter(t => !t.ticket)) {
 				if (delegatedTask(t)) lines.push(delegatedDoneLine(t.content, t.ref));
-				else if (!t.prUrl) closes.push(closeFirstLine(t.content, t.ref, advice.prException?.(t.ref), e.noTest()));
+				else if (!t.prUrl) closes.push(closeFirstLine(t.content, t.ref, advice.prException?.(t.ref), e.noTest(job)));
 			}
 			for (const ticket of new Set(own.filter(t => t.ticket).map(t => t.ticket!))) {
 				const item = own.find(t => t.ticket === ticket)!;

@@ -130,7 +130,7 @@ export const NATIVE_WORDING: ToolWording = {
 		list: "todo list", item: "task", done: "done", tick: "call todo done",
 		hold: "leave the task and its issue open", holdNote: lead => lead ? " With work.pr_url set, todo done is accepted and the task stays open until the PR merges; close it then." : "",
 		drop: "todo drop and rm close the task's issue as wontfix; a ticket item only gets a comment.",
-		sessionTitle: "With no parent named, the plugin makes one titled after the session's name: make one by hand only when the work needs a body or must sit under an existing issue.",
+		sessionTitle: "With no parent named, the plugin makes one titled after the session's name (`Todo plan: <phases>` when the session has none): make one by hand only when the work needs a body or must sit under an existing issue.",
 		parent: `before the first init, run \`kata claim <ref>\` (${CLAIM_SHAPE}) or ask the user to run \`/todo ref <ref>\` for`,
 		delegate: () => RULES.delegate({ list: "list", where: "the subagent's task text", title: "title", agent: "subagent" }),
 	}, lead),
@@ -215,7 +215,7 @@ export const WONTFIX_DEFERRED_OPTION = "Kata: for superseded or duplicate instea
 export const wontfixCommand = (ref: string) => `kata close ${ref} --wontfix --message '<${WONTFIX_MIN}+ characters>'`;
 
 // How the model is told to run `kata claim` so the plugin reads it as the plan parent: core/shell-lex.ts `provenSegments`' rule, last in its chain or only `&&` after it, with anything before it but a `|` or `||`.
-export const CLAIM_SHAPE = "last in its chain, or with only `&&` commands after it, so commands before it are fine, as in `kata show <ref> && kata claim <ref>`";
+export const CLAIM_SHAPE = "last in its chain, or with only `&&` commands after it, so commands before it are fine, as in `kata show <ref> && kata claim <ref>`, but not behind a `|`, `||` or `!`, which stops the plugin from reading the claim";
 
 // The Kata lines a todo result carries after the list: what the plugin did in Kata for the call. One kind per sentence; `ref` is the
 // issue (a ticket's own ref for an item naming one), `content` the task's text.
@@ -601,8 +601,8 @@ export const planParentBody = (namespace: string, sessionId: string) => `Todo pl
 // A refused done: what Kata needs to close `ref`, where the evidence goes and how to hold the task instead.
 // `noTest`: the work touched only docs or data (see `exercisedByNoTest`), so the evidence that fits it is named before a test. `leave`: a delegate is told to leave an unfinished issue open.
 export const requireProofLine = (problem: string, ref: string, content: string, hold: string, seen?: string, options: { noTest?: boolean; delegate?: boolean } = {}) => `Kata needs ${problem} to close ${ref} ("${content}") as done; evidence is ${RULES.evidence}.${options.noTest ? ` This work touched only docs or data a test does not run: cite ${NO_TEST_EVIDENCE} before a test.` : ""} If it is not verified, block it instead. ${hold}${options.delegate ? ` ${REMAINING_LEAVES_OPEN}` : ""}${seen ? `\n${seen}` : ""}`;
-// The one note for a done close that cites a test command the plugin never saw this actor run. `ran`: commands it did run, newest first. The close is never refused: Kata judges it.
-export const testNotRunLine = (ref: string, test: string, ran: readonly string[], noTest: boolean) => `Kata: your close of ${ref} cites test:${test.length > 160 ? `${test.slice(0, 160)}…` : test}, but the plugin saw no such command succeed in your session${ran.length ? ` (it saw: ${ran.map(text => `\`${text.length > 120 ? `${text.slice(0, 120)}…` : text}\``).join(", ")})` : ""}. The close stands and Kata judges it; cite a command you ran, or${noTest ? " since you touched only docs or data," : ""} use ${NO_TEST_EVIDENCE}.`;
+// The one note for a done close that cites a test command the plugin never saw this actor run. `ran`: commands it did run, newest first. `settled`: the close already ran and succeeded. The close is never refused: Kata judges it.
+export const testNotRunLine = (ref: string, test: string, ran: readonly string[], noTest: boolean, settled: boolean) => `Kata: your close of ${ref} cites test:${test.length > 160 ? `${test.slice(0, 160)}…` : test}, but the plugin saw no such command succeed in your session${ran.length ? ` (it saw: ${ran.map(text => `\`${text.length > 120 ? `${text.slice(0, 120)}…` : text}\``).join(", ")})` : ""}. ${settled ? "The close stands and Kata judges it" : "Kata judges the close"}; cite a command you ran, or${noTest ? " since you touched only docs or data," : ""} use ${NO_TEST_EVIDENCE}.`;
 // The note on a ticket whose last item is done while open children outside this todo plan keep Kata from closing it.
 export const ticketOutsidePlanLine = (why: string, open: number) => `${why} ${open !== 1 ? "They are" : "It is"} outside this todo plan, so close the ticket yourself once ${open !== 1 ? "they are" : "it is"} done.`;
 // The reason a dropped or removed task is closed as wontfix with: Kata wants WONTFIX_MIN characters, so the plan's context pads the caller's reason.

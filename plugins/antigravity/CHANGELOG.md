@@ -34,7 +34,7 @@
 
 #### Delegates
 
-- A done close that cites a test command the plugin never saw the closing session or subagent run is told so in a `Kata:` note that names the commands it did run, never refused. Work that wrote only docs or data is pointed to `external:` and `--reviewed` evidence before `--test`, and a subagent's brief says to leave its issue open when its report lists work that remains. A subagent on OpenCode, dsh or Codex is not told: its host drops the subagent's shell results or has no channel for the note (Codex also reports no exit code). Thanks to @salmonumbrella ([#485](https://github.com/Dangerboi/kata-plugin/issues/485)).
+- A subagent's brief says to leave its issue open for the lead when its report lists work that remains. Antigravity runs each hook in a process of its own, so it keeps no record of what a session ran or wrote and gives no note about a cited test and no docs-only evidence hint. Thanks to @salmonumbrella ([#485](https://github.com/Dangerboi/kata-plugin/issues/485)).
 - A subagent that ran no tool the host reports to the plugin, such as one that only read an image, no longer loses its answer: the first report of a subagent that was assigned an issue is posted on that issue once, before the issue is handed back as before. A subagent that returned nothing, only the host's own wording for a stop (its failure or interrupt text), or a delegate a restarted lead restored as aborted, still leaves no comment. Thanks to @salmonumbrella ([#471](https://github.com/Dangerboi/kata-plugin/issues/471)).
 
 - A delegate that runs again while its untracked report still waits for the plan parent keeps that report, which is posted with the new run's, instead of losing it.
