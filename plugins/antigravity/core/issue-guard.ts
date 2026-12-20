@@ -19,6 +19,8 @@ interface GuardSession {
 	parent: string | undefined;
 	ownSessions: readonly string[];
 	teammate: string;
+	// The teammate is the host's default, not one the user set: a claim of the same actor with no teammate still counts as this session's own.
+	implicitTeammate?: boolean;
 }
 
 interface IssueGuardDeps {
@@ -139,8 +141,10 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 		const assignedTeammate = teammateOf(issue);
 		// Another owner's name on an open ticket that has no teammate, or this session's, can be a page assignment the lead never claimed. Kata claims it from 0.27.0.
 		const pageAssigned = (i: KataIssue) => i.status === "open" && !!i.owner && i.owner !== currentActor && (!teammateOf(i) || teammateOf(i) === teammate) && lead && !who?.delegate && releaseTakesTeammate(kata.release()?.version);
+		const bare = (i: KataIssue) => !!session.implicitTeammate && lead && !who?.teammate && !who?.delegate && !teammateOf(i) && i.owner === currentActor;
+		const sameTeammate = (i: KataIssue) => teammateOf(i) === teammate || bare(i);
 		const hint = (i: KataIssue) => ownership.claimHint(ref, i.owner!, teammate && teammateOf(i) !== teammate ? { key: META.teammate, value: teammate } : undefined);
-		if (assignedTeammate !== teammate && (issue.owner || assignedTeammate)) throw new OwnershipRefused(ownership.teammate(ref, assignedTeammate, teammate), pageAssigned(issue) ? hint(issue) : "");
+		if (!sameTeammate(issue) && (issue.owner || assignedTeammate)) throw new OwnershipRefused(ownership.teammate(ref, assignedTeammate, teammate), pageAssigned(issue) ? hint(issue) : "");
 		const claimedNow = !issue.owner && mayClaim === true;
 		if (claimedNow) {
 			await kata.run(job, ["claim", ref, "--if-unowned"], cwd);
@@ -150,7 +154,7 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 		}
 		const unclaimed = mayClaim === "check" && !issue.owner;
 		const heldNow = !who?.delegate && lead && delegates.heldBy(issue.metadata);
-		if ((issue.status !== "open" && !(allowClosed && issue.status === "closed")) || (!unclaimed && (issue.owner !== currentActor || teammateOf(issue) !== teammate)) || heldNow) {
+		if ((issue.status !== "open" && !(allowClosed && issue.status === "closed")) || (!unclaimed && (issue.owner !== currentActor || !sameTeammate(issue))) || heldNow) {
 			throw new OwnershipRefused(ownership.notOwned(ref, currentActor, teammate), pageAssigned(issue) && !heldNow ? hint(issue) : "");
 		}
 		if (!Number.isInteger(issue.revision) || issue.revision < 0) throw new OwnershipRefused(ownership.noRevision(ref));

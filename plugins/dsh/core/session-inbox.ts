@@ -47,6 +47,7 @@ export interface SessionInbox {
 	inboxIntervalMs(): number;
 	// The address this session reads, explicit or derived; undefined when it has none.
 	sessionAddress(): string | undefined;
+	defaultTeammate(): string | undefined;
 	// The address the plugin derived for `forSid` (default: the bound session), when it applies: not an explicit `KATA_INBOX_USER`.
 	derivedFor(forSid?: string): string | undefined;
 	// Resolves once a derive in flight has ended (at most the `whoami` wait).
@@ -101,6 +102,8 @@ interface SessionInboxEngine {
 	delegateAgent(ctx: HostContext): AgentView | undefined;
 	// The host's address prefix while its session-inbox switch is on, else undefined.
 	sessionInbox(): string | undefined;
+	// The host name a main session writes as when it derives no address (its inbox prefix), for the hosts that default the teammate.
+	hostTeammate?: string;
 	// The host follows its session inbox live: it spawns the event stream and delivers each request as an aside.
 	liveInbox: LiveInbox | undefined;
 	home(dir: string): string;
@@ -143,6 +146,8 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 
 	// The address the plugin derived for the current main session when KATA_INBOX_USER is unset (see `deriveInbox`).
 	let derived: { sid: string; address: string } | undefined;
+	// The teammate the session took from its derived address, kept as first derived: a later switch or setting change does not rename what the session already wrote.
+	let named: { sid: string; name: string } | undefined;
 	// The id of the session `session.start` is binding, set synchronously, until its bind has run: `currentId()` still names the old one while the bind waits in the queue.
 	let starting: string | undefined;
 	// `deriveTried`: the session id Kata answered a derive's `whoami` for; `deriveBusy`: the one a derive is in flight for (`warm` asks until Kata answers, once at a time; `session.start` and `branch` may ask again).
@@ -157,6 +162,13 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 		if (!user) { const address = derivedFor(forSid); return address ? { kind: "session", user: address, derived: true } : { kind: "unset" }; }
 		return isSessionAddress(user) ? { kind: "session", user } : { kind: "personal", user };
 	};
+	// The teammate of a main session with no `KATA_TEAMMATE`: the name of its derived address, from the first answer of Kata's daemon (calls before it carry none),
+	// else the host name when no address is derived (the host switch is off or `KATA_INBOX_USER` is set).
+	function defaultTeammate(): string | undefined {
+		if (!e.hostTeammate) return undefined;
+		if (named && named.sid === currentId()) return named.name;
+		return !e.sessionInbox() || setting("KATA_INBOX_USER") ? e.hostTeammate : undefined;
+	}
 	function sessionAddress(): string | undefined { const mode = inboxMode(); return mode.kind === "session" ? mode.user : undefined; }
 	const addressSlug = (name: string) => name.toLowerCase().replace(/[^a-z0-9._-]/g, "-").replace(/^[^a-z0-9]+/, "").slice(0, 24) || "session";
 	// A main session with no KATA_INBOX_USER reads its own address when the host opted in. Only an actor Kata confirmed makes one (never USER or git's name).
@@ -174,6 +186,7 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 		const name = setting("KATA_TEAMMATE") || `${prefix}-${addressSlug(platform.path.basename(platform.path.resolve(ctx.cwd)))}-${digest(id).slice(0, 6)}`;
 		const address = `${who}/${name}`;
 		derived = { sid: id, address };
+		if (e.hostTeammate) named = { sid: id, name };
 		signals.derived = address;
 		deriveWhy = undefined;
 		tellLead(`session-inbox:${id}`, derivedInboxLine(address), ctx, { keep: true });
@@ -464,7 +477,7 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 	}
 
 	return {
-		warm, sections, toolNotice, inboxIntervalMs, sessionAddress, derivedFor,
+		warm, sections, toolNotice, inboxIntervalMs, sessionAddress, derivedFor, defaultTeammate,
 		delivered(ctx, inbox) {
 			if (!main(ctx) && !e.delegateAgent(ctx)) return undefined;
 			const { entry } = readsOf(ctx);

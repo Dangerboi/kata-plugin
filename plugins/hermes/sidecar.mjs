@@ -3264,9 +3264,9 @@ function settingsReport(host, from, extra = []) {
 }
 var HOST_FACTS = {
   claude: { inboxPrefix: "cc", archive: { delegate: "agent-", lead: "" }, agentHook: { attention: "workspace-entries" } },
-  omp: { inboxPrefix: "omp", attentionHarness: "pi", archive: { delegate: "omp:", lead: "omp:" } },
+  omp: { inboxPrefix: "omp", defaultTeammate: true, attentionHarness: "pi", archive: { delegate: "omp:", lead: "omp:" } },
   opencode: { archive: { delegate: "opencode:", lead: "opencode:" } },
-  pi: { inboxPrefix: "pi", archive: { delegate: "pi:", lead: "pi:" } },
+  pi: { inboxPrefix: "pi", defaultTeammate: true, archive: { delegate: "pi:", lead: "pi:" } },
   dsh: { inboxPrefix: "dsh", attentionHarness: "pi", noTranscript: true },
   codex: { inboxPrefix: "codex", agentHook: { attention: "status-rows", directions: ["start", "end"] } },
   antigravity: { agentHook: { attention: "status-rows", directions: ["start"] } },
@@ -4767,6 +4767,7 @@ function createSessionInbox(e) {
     return Array.from(text.replace(/\s+/g, " ").trim()).slice(0, 80).join("") || "unknown error";
   };
   let derived;
+  let named;
   let starting;
   let deriveTried, deriveBusy, derivePending, deriveBackoff = false;
   let deriveWhy;
@@ -4779,6 +4780,13 @@ function createSessionInbox(e) {
     }
     return isSessionAddress(user) ? { kind: "session", user } : { kind: "personal", user };
   };
+  function defaultTeammate() {
+    if (!e.hostTeammate)
+      return;
+    if (named && named.sid === currentId())
+      return named.name;
+    return !e.sessionInbox() || setting("KATA_INBOX_USER") ? e.hostTeammate : undefined;
+  }
   function sessionAddress() {
     const mode = inboxMode();
     return mode.kind === "session" ? mode.user : undefined;
@@ -4808,6 +4816,8 @@ function createSessionInbox(e) {
     const name = setting("KATA_TEAMMATE") || `${prefix}-${addressSlug(platform.path.basename(platform.path.resolve(ctx.cwd)))}-${digest(id).slice(0, 6)}`;
     const address = `${who}/${name}`;
     derived = { sid: id, address };
+    if (e.hostTeammate)
+      named = { sid: id, name };
     signals.derived = address;
     deriveWhy = undefined;
     tellLead(`session-inbox:${id}`, derivedInboxLine(address), ctx, { keep: true });
@@ -5138,6 +5148,7 @@ function createSessionInbox(e) {
     inboxIntervalMs,
     sessionAddress,
     derivedFor,
+    defaultTeammate,
     delivered(ctx, inbox) {
       if (!main(ctx) && !e.delegateAgent(ctx))
         return;
@@ -7879,8 +7890,10 @@ function createIssueGuard(deps) {
       throw new OwnershipRefused(ownership.closed(ref));
     const assignedTeammate = teammateOf(issue);
     const pageAssigned = (i) => i.status === "open" && !!i.owner && i.owner !== currentActor && (!teammateOf(i) || teammateOf(i) === teammate) && lead && !who?.delegate && releaseTakesTeammate(kata.release()?.version);
+    const bare = (i) => !!session.implicitTeammate && lead && !who?.teammate && !who?.delegate && !teammateOf(i) && i.owner === currentActor;
+    const sameTeammate = (i) => teammateOf(i) === teammate || bare(i);
     const hint = (i) => ownership.claimHint(ref, i.owner, teammate && teammateOf(i) !== teammate ? { key: META.teammate, value: teammate } : undefined);
-    if (assignedTeammate !== teammate && (issue.owner || assignedTeammate))
+    if (!sameTeammate(issue) && (issue.owner || assignedTeammate))
       throw new OwnershipRefused(ownership.teammate(ref, assignedTeammate, teammate), pageAssigned(issue) ? hint(issue) : "");
     const claimedNow = !issue.owner && mayClaim === true;
     if (claimedNow) {
@@ -7893,7 +7906,7 @@ function createIssueGuard(deps) {
     }
     const unclaimed = mayClaim === "check" && !issue.owner;
     const heldNow = !who?.delegate && lead && delegates.heldBy(issue.metadata);
-    if (issue.status !== "open" && !(allowClosed && issue.status === "closed") || !unclaimed && (issue.owner !== currentActor || teammateOf(issue) !== teammate) || heldNow) {
+    if (issue.status !== "open" && !(allowClosed && issue.status === "closed") || !unclaimed && (issue.owner !== currentActor || !sameTeammate(issue)) || heldNow) {
       throw new OwnershipRefused(ownership.notOwned(ref, currentActor, teammate), pageAssigned(issue) && !heldNow ? hint(issue) : "");
     }
     if (!Number.isInteger(issue.revision) || issue.revision < 0)
@@ -10516,6 +10529,7 @@ function resolved2(given) {
     settingsReport: () => settings.report(),
     attentionHarness: facts.attentionHarness,
     noTranscript: !!facts.noTranscript,
+    hostTeammate: facts.defaultTeammate ? facts.inboxPrefix : undefined,
     sessionInbox: () => facts.inboxPrefix && (!switched || settings.on("sessionInbox")) && (given.sessionInbox?.() ?? true) ? facts.inboxPrefix : undefined
   };
 }
@@ -10636,7 +10650,8 @@ function buildCore(host, given, newSession, signals, ledger, leadCore) {
   const markingSession = (job) => isLeadCall(job) && currentId ? currentId : undefined;
   const configuredRef = () => setting("KATA_REF");
   const autoStart = options.autoStart !== false;
-  const ownTeammate = () => state.sessionTeammate ?? setting("KATA_TEAMMATE") ?? "";
+  const implicitTeammate = () => state.sessionTeammate === undefined && !setting("KATA_TEAMMATE") ? box.defaultTeammate() : undefined;
+  const ownTeammate = () => state.sessionTeammate ?? (setting("KATA_TEAMMATE") || implicitTeammate()) ?? "";
   const agentKey = (ctx) => JSON.stringify([ctx?.agent?.kind, ctx?.agent?.id]);
   let currentCtx;
   const isLeadCall = (job) => main(job.ctx ?? currentCtx);
@@ -10652,7 +10667,7 @@ function buildCore(host, given, newSession, signals, ledger, leadCore) {
     const pair = closeEnv(platform.env, args, namespace, options.noTranscript ? undefined : transcriptOf(run.ctx));
     return host.exec(file, args, pair ? { ...run, env: { ...pair, ...run.env } } : run);
   };
-  const kata = createKata({ path, exec, executable: options.executable, teammate: () => state.sessionTeammate, ctx: () => currentCtx, session: () => currentId, debug, abandoned: options.abandoned, minimum: options.minimumKata });
+  const kata = createKata({ path, exec, executable: options.executable, teammate: () => state.sessionTeammate ?? implicitTeammate(), ctx: () => currentCtx, session: () => currentId, debug, abandoned: options.abandoned, minimum: options.minimumKata });
   const late = {
     assignment: (ctx) => delegates.assignment(ctx),
     agentOf: (ctx) => delegates.agentOf(ctx),
@@ -10668,7 +10683,7 @@ function buildCore(host, given, newSession, signals, ledger, leadCore) {
     now,
     setting,
     retryTakeover: wording.retryTakeover,
-    session: () => ({ id: currentId, down: state.scope === "down", parent: state.plan.parent, ownSessions: state.ownSessions, teammate: ownTeammate() }),
+    session: () => ({ id: currentId, down: state.scope === "down", parent: state.plan.parent, ownSessions: state.ownSessions, teammate: ownTeammate(), implicitTeammate: implicitTeammate() !== undefined }),
     isLead: isLeadCall,
     delegates: () => delegates
   });
@@ -10712,6 +10727,7 @@ function buildCore(host, given, newSession, signals, ledger, leadCore) {
     assignment: (ctx) => delegates.assignment(ctx),
     delegateAgent: (ctx) => delegates.agentOf(ctx),
     sessionInbox: () => options.sessionInbox?.(),
+    hostTeammate: options.hostTeammate,
     get liveInbox() {
       return host.liveInbox;
     },
@@ -13658,6 +13674,7 @@ ${planText}` : planText;
         return lead;
       },
       address: () => box.sessionAddress(),
+      teammate: () => ownTeammate(),
       inboxReady: () => box.ready(),
       stopInbox: () => box.stop(),
       tree: (ctx) => {

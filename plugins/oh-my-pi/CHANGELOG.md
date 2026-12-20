@@ -4,6 +4,12 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+#### Teammate
+
+- A main session with `KATA_TEAMMATE` unset now writes as a teammate of its own, so Kata no longer reads two omp sessions of one actor as one writer: the name of its derived inbox address (`omp-<folder>-<six hex digits>`), fixed the first time Kata's daemon names the actor (the plugin's calls before it carry none), or `omp` when the session inbox is off or `KATA_INBOX_USER` is set. The plugin's own Kata writes carry it as `--teammate`, and replies to the session's comments now reach its inbox address. A bare `kata comment` from the session's shell carries no teammate unless `KATA_TEAMMATE` is exported, and an explicit `KATA_TEAMMATE` still wins. A claim the same actor made with no teammate still counts as the session's own; an explicit `KATA_TEAMMATE` keeps the strict check. A plain reply from a shell with no teammate to a delegate's comment now counts as a verdict. Thanks to @salmonumbrella ([#487](https://github.com/Dangerboi/kata-plugin/issues/487)).
+
 ### Fixed
 
 #### Plans
