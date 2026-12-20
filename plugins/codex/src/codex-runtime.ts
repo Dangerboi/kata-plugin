@@ -323,6 +323,8 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
       owed.mark();
       outgoing.warnings.push(...owed.messages);
     }
+    // The hook ends after this save: a replay of a kept plan that outran its wait starts no further step, so none lands in Kata without being in the saved record.
+    root.todo.recovery.freeze();
     inStage("save");
     await persist();
     // An update whose last pass took every step is saved now with the entries it landed in: the record of it has nothing left to guard.

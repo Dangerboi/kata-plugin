@@ -8361,6 +8361,7 @@ function createNativeMirror(e) {
   const seenIds = new Set;
   let interrupted;
   let frozen = false;
+  let cut = false;
   let finished;
   const nativeItems = (phases) => phases.flatMap((p) => p.tasks.map((t) => ({ phase: p.name || "Tasks", content: t.content, status: t.status })));
   const statusMap = (items) => {
@@ -8860,9 +8861,14 @@ function createNativeMirror(e) {
       if (!asked.has(item.content))
         asked.set(item.content, item.status);
     const steps = diffNativeList(state.plan.tasks, known, items, leads, (ticket) => !!state.plan.parent && sameRef(ticket, state.plan.parent), new Map(Object.entries(interrupted?.tried ?? {})));
-    for (const step of steps) {
-      if (frozen)
+    cut = false;
+    for (const [at, step] of steps.entries()) {
+      if (frozen) {
+        cut = true;
+        for (const rest of steps.slice(at))
+          failed.add("task" in rest ? rest.task.content : rest.content);
         break;
+      }
       try {
         if (interrupted && step.step === "append")
           interrupted.tried[step.content] = "pending";
@@ -9047,7 +9053,7 @@ function createNativeMirror(e) {
         ownSnapshotLanded(ctx);
     }
     report(ctx, failures);
-    return !failures.length;
+    return !failures.length && !cut;
   }
   const listApplied = (ctx, phases, ok, seq = lists.arrive()) => lists.applied(sid(ctx) ?? "", listDigest(phases), ok, seq);
   function mirror(ctx, phases, { renames = [] } = {}) {

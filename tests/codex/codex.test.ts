@@ -1029,6 +1029,87 @@ test("an idle session whose state file is gone is judged by its record's own age
   } finally { f.close(); }
 });
 
+test("an entry whose start is older than 72 hours but whose session saved its state lately is not ended", () => {
+  const f = suppliedLead("recent-state");
+  try {
+    runAs(f, "recent-state", E.start());
+    idleFor(f.root, "recent-state", 100);
+    const now = new Date();
+    utimesSync(path.join(f.root, "session", "recent-state.json"), now, now);
+    runAs(f, "recent-next", E.start());
+    expect(endCalls(f.root)).toHaveLength(0);
+    expect(recordOf(f.root, "recent-state").entries[0].ending).toBeUndefined();
+  } finally { f.close(); }
+});
+
+test("with the state file gone, a record changed lately keeps an old entry alive: the record's own change decides", () => {
+  const f = suppliedLead("rec-mtime");
+  try {
+    runAs(f, "rec-mtime", E.start());
+    idleFor(f.root, "rec-mtime", 100, { keepState: false });
+    const now = new Date();
+    utimesSync(path.join(f.root, "attention", "rec-mtime.json"), now, now);
+    runAs(f, "rec-next", E.start());
+    expect(endCalls(f.root)).toHaveLength(0);
+    expect(recordOf(f.root, "rec-mtime").entries[0].ending).toBeUndefined();
+  } finally { f.close(); }
+});
+
+test("a session that resumes after 72 hours idle never has its own entries ended as idle", () => {
+  const f = suppliedLead("own-idle");
+  try {
+    runAs(f, "own-idle", E.start());
+    idleFor(f.root, "own-idle", 100);
+    // Resumed on another ticket: the old entry is not this start's to take over, and it is not idle for a session that is running now.
+    const resumed = hook(f.root, { ...f.env, KATA_REF: "demo#par2" }, { ...E.resume(), session_id: "own-idle", cwd: f.root });
+    expect(resumed.status).toBe(0);
+    expect(endCalls(f.root)).toHaveLength(0);
+    expect(recordOf(f.root, "own-idle").entries.map((e: any) => [e.ref, e.ending])).toEqual([["demo#par1", undefined], ["demo#par2", undefined]]);
+  } finally { f.close(); }
+});
+
+test("a session whose state lock was taken lately is not ended as idle even though its state file is old", async () => {
+  const f = suppliedLead("waking");
+  try {
+    runAs(f, "waking", E.start());
+    idleFor(f.root, "waking", 100);
+    // A hook of the session is running: it holds the state lock and writes the file only when it finishes.
+    const lock = await fileStore(path.join(f.root, "session")).acquire("waking", 1000);
+    try {
+      runAs(f, "waking-next", E.start());
+      expect(endCalls(f.root)).toHaveLength(0);
+      expect(recordOf(f.root, "waking").entries[0].ending).toBeUndefined();
+    } finally { await lock.release(); }
+  } finally { f.close(); }
+}, 20_000);
+
+test("the status script shows an idle entry that has not been ended yet, with how long its session has been silent", () => {
+  const f = suppliedLead("status-idle");
+  try {
+    runAs(f, "status-idle", E.start());
+    idleFor(f.root, "status-idle", 100);
+    const row = statusOf(f).split("\n").find(line => line.startsWith("pending end"))!;
+    expect(row).toContain("demo#par1 (session status-idle, no hook for 4 days)");
+    expect(row).toContain("taken as ended, and ended by a lead SessionStart (at most five records and two Kata calls each, as the hook's time allows)");
+    expect(row).toContain("kata agent-hook attention-native codex end --session 'status-idle' --ref 'demo#par1'");
+  } finally { f.close(); }
+});
+
+test("a SessionEnd tells every end its own session drops, with no cap", () => {
+  const f = suppliedLead("own-many");
+  try {
+    runAs(f, "own-many", E.start());
+    const file = path.join(f.root, "attention", "own-many.json");
+    const record = JSON.parse(readFileSync(file, "utf8"));
+    record.entries = Array.from({ length: 5 }, (_, i) => ({ ref: `demo#own${i}`, cwd: f.root, generation: `codex-own-${i}`, startedAt: 1, ending: { at: Date.now() - 8 * 86_400_000, attempts: 1 } }));
+    writeFileSync(file, JSON.stringify(record));
+    runAs(f, "own-many", E.end());
+    const message = JSON.parse(runAs(f, "own-many-next", E.start()).stdout).systemMessage as string;
+    expect(message.match(/is still not ended/g)).toHaveLength(5);
+    expect(message).not.toContain("more session attention");
+  } finally { f.close(); }
+});
+
 test("a record that cannot be read does not stop the sweep from ending the others", () => {
   const f = suppliedLead("bad-a");
   try {
@@ -1056,6 +1137,9 @@ test("a SessionStart locks at most five records that owe an end, oldest first, a
     expect(recordOf(f.root, "cap-live")).toBeDefined();
     expect(message.match(/is still not ended/g)).toHaveLength(3);
     expect(message).toContain("and 2 more session attentions are still not ended");
+    // The two dropped past the cap are not lost: the next lead's SessionStart tells each one's command, with its folder and generation.
+    const later = JSON.parse(runAs(f, "cap-later", E.start()).stdout).systemMessage as string;
+    for (const i of [4, 5]) expect(later).toContain(`cd '${f.root}' && KATA_SESSION_ID='codex-cap-${i}' kata agent-hook attention-native codex end --session 'cap-${i}' --ref 'demo#par1'`);
     expect(endCalls(f.root)).toHaveLength(0);
   } finally { f.close(); }
 });

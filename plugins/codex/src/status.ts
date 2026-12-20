@@ -82,7 +82,7 @@ async function kataRow(): Promise<string> {
 // The session attention ends the plugin still owes Kata (an end that failed or was cut off), whichever folder their session ran in, each with the command that ends it by hand.
 async function endRows(root: string): Promise<string[]> {
   const ends = (await owedEnds(root)).map(({ session, entry, idleMs }) => {
-    if (idleMs !== undefined) return row("pending end", `${entry.ref} (session ${session}, no hook for ${age(idleMs)}) — taken as ended and ended at the next lead SessionStart; to end it now: ${manualEnd(entry, session, settings.host)}`);
+    if (idleMs !== undefined) return row("pending end", `${entry.ref} (session ${session}, no hook for ${age(idleMs)}) — taken as ended, and ended by a lead SessionStart (at most five records and two Kata calls each, as the hook's time allows); to end it now: ${manualEnd(entry, session, settings.host)}`);
     const last = entry.ending!.attempts >= END_ATTEMPTS || Date.now() - entry.ending!.at > END_KEEP_MS;
     return row("pending end", `${entry.ref} (session ${session}, ${entry.ending!.attempts} of ${END_ATTEMPTS} attempts, session ended ${age(Date.now() - entry.ending!.at)} ago) — ${last ? "dropped at the next lead SessionStart" : "retried at a later SessionStart"}; to end it now: ${manualEnd(entry, session, settings.host)}`);
   });

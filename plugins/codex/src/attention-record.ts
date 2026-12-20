@@ -25,7 +25,7 @@ export const END_KEEP_MS = 7 * 86_400_000;
 export const SWEEP_ENDS = 2;
 // A session whose hooks have been silent this long, with no SessionEnd, is taken as gone (killed, crashed, terminal closed): its entries then owe their end. Covers a weekend away.
 export const IDLE_MS = 72 * 3_600_000;
-// A SessionStart looks at most this many records with an owed end, oldest first, and tells of at most `SWEEP_SAYS` dropped ends, then how many more there were.
+// A SessionStart looks at most this many records with an owed end, oldest first, and tells of at most `SWEEP_SAYS` dropped ends itself; the commands of the rest wait as notices.
 export const SWEEP_RECORDS = 5;
 const SWEEP_SAYS = 3;
 // How long a hook waits for a record's lock: a record is changed in a moment, except while a retry holds it across its Kata call, which another hook then skips or waits out.
@@ -149,10 +149,12 @@ export type Settling = {
   now?: number;
 };
 
-// The last hook of the session: the later of its state file's change (every hook saves it) and, when that file is gone, the record's own. Absent: neither exists.
+// The last hook of the session: the latest of its state file's change (a hook saves it when it finishes), its state lock's (a hook holds it from its start, so a hook still running or one that just
+// began counts), and, when the state file is gone, the record's own. 0 when none exists.
 const activityOf = async (root: string, session: string): Promise<number> => {
   const mtime = async (file: string) => (await stat(file).catch(() => undefined))?.mtimeMs;
-  return await mtime(path.join(root, "session", `${session}.json`)) ?? await mtime(attentionStore(root).fileOf(session)) ?? 0;
+  const state = path.join(root, "session", `${session}.json`);
+  return Math.max(await mtime(state) ?? await mtime(attentionStore(root).fileOf(session)) ?? 0, await mtime(`${state}.lock`) ?? 0);
 };
 // When the entry went idle: the later of its start and the session's last hook. It owes its end once that is `IDLE_MS` ago.
 const idleSince = (entry: AttentionEntry, activity: number) => Math.max(entry.startedAt, activity);
@@ -196,7 +198,13 @@ export async function settleEnds(settling: Settling): Promise<void> {
     }
     sessions = owing.sort((a, b) => Number(b.session === own) - Number(a.session === own) || a.since - b.since).slice(0, SWEEP_RECORDS).map(o => o.session);
   }
-  const said: string[] = [];
+  // What the user is told of a dropped end, as soon as the drop is saved. A sweep of other sessions tells `SWEEP_SAYS` of them and keeps the command of each later one as a notice, which the next
+  // lead's SessionStart tells: a dropped end is gone from its record, so its command must reach the user some other way.
+  let told = 0, kept = 0;
+  const tell = async (text: string) => {
+    if (!sweep || told++ < SWEEP_SAYS) settling.say(text);
+    else { kept++; await addNotice(root, text); }
+  };
   let calls = 0;
   for (const session of sessions) {
     // Nothing to settle, and the lock would make the folder: a session that never had a record gets none.
@@ -204,7 +212,7 @@ export async function settleEnds(settling: Settling): Promise<void> {
     try {
       await locked(root, session, settling.polite ? SWEEP_WAIT_MS : LOCK_WAIT_MS, settling.polite, async ({ record, save }) => {
         const id = record.session;
-        // Checked again under the lock: a session that woke meanwhile has a newer state file or a replaced entry.
+        // Checked again under the lock: a session that woke meanwhile has a newer state file or lock, or a replaced entry.
         if (sweep && session !== own) {
           const activity = await activityOf(root, session);
           let promoted = false;
@@ -214,26 +222,27 @@ export async function settleEnds(settling: Settling): Promise<void> {
         for (const entry of record.entries) {
           const ending = entry.ending;
           if (!ending || await settling.skip?.(entry)) continue;
-          const drop = (why: string) => { record.entries = record.entries.filter(e => e !== entry); said.push(`Kata: the session attention of ${entry.ref} (session ${id}) is still not ended: ${why}. To end it, run: ${manualEnd(entry, id, harness)}`); };
-          if (ending.attempts >= END_ATTEMPTS || now - ending.at > END_KEEP_MS) { drop(`it was not ended in ${END_ATTEMPTS} attempts or ${END_KEEP_MS / 86_400_000} days`); await save(); continue; }
+          const dropped = (why: string) => { record.entries = record.entries.filter(e => e !== entry); return `Kata: the session attention of ${entry.ref} (session ${id}) is still not ended: ${why}. To end it, run: ${manualEnd(entry, id, harness)}`; };
+          if (ending.attempts >= END_ATTEMPTS || now - ending.at > END_KEEP_MS) { const text = dropped(`it was not ended in ${END_ATTEMPTS} attempts or ${END_KEEP_MS / 86_400_000} days`); await save(); await tell(text); continue; }
           const room = settling.room();
           if (calls >= limit || room < MIN_CALL_MS) continue;
           ending.attempts++;
           calls++;
           await save();
           const result = await settling.end(entry, id, room);
-          if (result === "failed") { if (ending.attempts >= END_ATTEMPTS) drop(`Kata could not be reached in ${END_ATTEMPTS} attempts`); }
+          let text: string | undefined;
+          if (result === "failed") { if (ending.attempts >= END_ATTEMPTS) text = dropped(`Kata could not be reached in ${END_ATTEMPTS} attempts`); }
           else {
             record.entries = record.entries.filter(e => e !== entry);
-            if (result === "refused") said.push(`Kata: Kata refused to end the session attention of ${entry.ref} (session ${id}), so it is not retried. To end it, run: ${manualEnd(entry, id, harness)}`);
+            if (result === "refused") text = `Kata: Kata refused to end the session attention of ${entry.ref} (session ${id}), so it is not retried. To end it, run: ${manualEnd(entry, id, harness)}`;
           }
           await save();
+          if (text) await tell(text);
         }
       });
     } catch (error) { if (!(error instanceof LockTimeout)) throw error; }
   }
-  for (const text of said.slice(0, SWEEP_SAYS)) settling.say(text);
-  if (said.length > SWEEP_SAYS) settling.say(`Kata: and ${said.length - SWEEP_SAYS} more session attentions are still not ended; each is ended by hand with kata agent-hook attention-native ${harness} end --session <session> --ref <ref>.`);
+  if (kept) settling.say(`Kata: and ${kept} more ${kept === 1 ? "session attention is" : "session attentions are"} still not ended; the next lead SessionStart tells ${kept === 1 ? "its" : "each one's"} command.`);
 }
 
 // Every end still owed in the folder, for the status script: an entry with an end owed, or `idleMs` set when it is idle and will be ended by the next lead SessionStart.

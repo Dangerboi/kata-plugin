@@ -211,6 +211,8 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 	// Set by a host that saves it (see `InterruptedUpdate`); none for any other host.
 	let interrupted: InterruptedUpdate | undefined;
 	let frozen = false;
+	// The last pass left steps unstarted because of `frozen`.
+	let cut = false;
 	// The record's last pass in THIS process took every step. Never saved: a save may be one a deadline made with the entries put back, so a record read from the file is always replayed.
 	let finished: InterruptedUpdate | undefined;
 
@@ -683,9 +685,10 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		const asked = new Map<string, NativeStatus>();
 		for (const item of items) if (!asked.has(item.content)) asked.set(item.content, item.status);
 		const steps = diffNativeList(state.plan.tasks, known, items, leads, ticket => !!state.plan.parent && sameRef(ticket, state.plan.parent), new Map(Object.entries(interrupted?.tried ?? {})));
-		for (const step of steps) {
-			// A step not started once the host has saved at its deadline: its `tried` mark would not be in that save.
-			if (frozen) break;
+		cut = false;
+		for (const [at, step] of steps.entries()) {
+			// A step not started once the host has saved at its deadline: its `tried` mark would not be in that save. The steps left stay unmirrored and the record unfinished, so the replay takes them.
+			if (frozen) { cut = true; for (const rest of steps.slice(at)) failed.add("task" in rest ? rest.task.content : rest.content); break; }
 			try {
 				if (interrupted && step.step === "append") interrupted.tried[step.content] = "pending";
 				const cwd = state.plan.workspace;
@@ -847,7 +850,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 			if (persist(job)) ownSnapshotLanded(ctx);
 		}
 		report(ctx, failures);
-		return !failures.length;
+		return !failures.length && !cut;
 	}
 
 	const listApplied = (ctx: HostContext, phases: NativePhase[], ok: boolean, seq = lists.arrive()) => lists.applied(sid(ctx) ?? "", listDigest(phases), ok, seq);
