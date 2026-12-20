@@ -27,20 +27,18 @@ async function delegate(host: OpenCodeInstance, leadID: string, prompt: string, 
 const shell = (host: OpenCodeInstance, id: string, command: string) => host.callTool(id, "shell", { command }, { execute: () => "ok" });
 const closeCommand = (ref: string) => `kata close ${ref} --done --message "Implemented the item and verified it in the shell suite." --test "bun test opencode shell"`;
 
-test("a claim the plan keeps its parent against is told with the request after the claim, once, and not again with the next todo result", async () => {
+test("a claim the plan keeps its parent against is not put in a request's system text, and is told once with the next todo result", async () => {
 	const other = await ticketRef("Late claim");
 	const { host, id } = await startLead({ executable: binary });
 	await host.callTool(id, "todowrite", todos(["Plan item", "pending"]));
 	const claim = `kata claim ${other} --agent`;
 	const claimed = await host.callTool(id, "shell", { command: claim, cwd }, { execute: async () => (await sh(claim)).stdout });
 	expect(claimed.text).not.toContain("still adds");
-	const told = (await host.context(id)).system.join("\n");
-	expect(told).toContain(`Kata: claimed ${other}. This session still adds`);
-	expect(told).toContain(`Start a fresh session and claim ${other} before the first todowrite`);
-	expect((await host.context(id)).system.join("\n")).not.toContain("still adds");
+	expect((await host.context(id)).system.join("\n")).not.toContain(other);
 	const next = await host.callTool(id, "todowrite", todos(["Plan item", "pending"], ["More", "pending"]));
-	expect(next.text).not.toContain("not the plan parent");
-	expect(next.text).not.toContain("still adds");
+	expect(next.text).toContain(other);
+	const again = await host.callTool(id, "todowrite", todos(["Plan item", "pending"], ["More", "pending"], ["Even more", "pending"]));
+	expect(again.text).not.toContain(other);
 });
 
 test("a delegate's kata close runs under its teammate with its own transcript pair", async () => {

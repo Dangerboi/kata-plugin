@@ -124,7 +124,7 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 	}
 
 	// Delegates share an actor, so an owned task requires both the actor and the teammate.
-	async function owned(job: Job, ref: string, cwd: string, { mayClaim = false, allowClosed = false, revision, who, known }: OwnedOptions = {}): Promise<KataIssue> {
+	async function owned(job: Job, ref: string, cwd: string, { mayClaim = false, allowClosed = false, revision, who, known, silent = false }: OwnedOptions = {}): Promise<KataIssue> {
 		const delegates = deps.delegates(), session = deps.session(), lead = deps.isLead(job);
 		let issue: KataIssue = known ?? (await kata.show(job, ref, cwd)).issue;
 		if (revision !== undefined && issue.revision !== revision) throw new OwnershipRefused(ownership.changed(ref));
@@ -141,8 +141,12 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 		const assignedTeammate = teammateOf(issue);
 		// Another owner's name on an open ticket that has no teammate, or this session's, can be a page assignment the lead never claimed. Kata claims it from 0.27.0.
 		const pageAssigned = (i: KataIssue) => i.status === "open" && !!i.owner && i.owner !== currentActor && (!teammateOf(i) || teammateOf(i) === teammate) && lead && !who?.delegate && releaseTakesTeammate(kata.release()?.version);
-		const hint = (i: KataIssue) => (deps.hinted(i.qualified_id || ref), ownership.claimHint(ref, i.owner!, teammate && teammateOf(i) !== teammate ? { key: META.teammate, value: teammate } : undefined));
-		if (assignedTeammate !== teammate && (issue.owner || assignedTeammate)) throw new OwnershipRefused(ownership.teammate(ref, assignedTeammate, teammate), pageAssigned(issue) ? hint(issue) : "");
+		// The hint is remembered (by the ticket's qualified ref) only when its text can reach the lead: a caller that swallows the refusal says `silent`.
+		const hint = async (i: KataIssue) => {
+			if (!silent) deps.hinted(i.qualified_id || await kata.qualify(job, i, cwd, ref).catch(() => ref));
+			return ownership.claimHint(ref, i.owner!, teammate && teammateOf(i) !== teammate ? { key: META.teammate, value: teammate } : undefined);
+		};
+		if (assignedTeammate !== teammate && (issue.owner || assignedTeammate)) throw new OwnershipRefused(ownership.teammate(ref, assignedTeammate, teammate), pageAssigned(issue) ? await hint(issue) : "");
 		const claimedNow = !issue.owner && mayClaim === true;
 		if (claimedNow) {
 			await kata.run(job, ["claim", ref, "--if-unowned"], cwd);
@@ -153,7 +157,7 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 		const unclaimed = mayClaim === "check" && !issue.owner;
 		const heldNow = !who?.delegate && lead && delegates.heldBy(issue.metadata);
 		if ((issue.status !== "open" && !(allowClosed && issue.status === "closed")) || (!unclaimed && (issue.owner !== currentActor || teammateOf(issue) !== teammate)) || heldNow) {
-			throw new OwnershipRefused(ownership.notOwned(ref, currentActor, teammate), pageAssigned(issue) && !heldNow ? hint(issue) : "");
+			throw new OwnershipRefused(ownership.notOwned(ref, currentActor, teammate), pageAssigned(issue) && !heldNow ? await hint(issue) : "");
 		}
 		if (!Number.isInteger(issue.revision) || issue.revision < 0) throw new OwnershipRefused(ownership.noRevision(ref));
 		if (mayClaim === true) issue = await keepClaim(job, ref, cwd, issue, claimedNow);

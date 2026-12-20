@@ -3354,8 +3354,8 @@ async function claimedTwice(session: string, { wrapMs = 0, fixed = false, wrappe
   const issue = async (title: string) => `codextest#${/OK create (\w+)/.exec((await real.run(["create", `${title} ${session}`, "--agent", "--idempotency-key", `${session}-${title}`], root, undefined, env)).stdout)![1]}`;
   const [first, second] = [await issue("First"), await issue("Second")];
   let n = 0;
-  const claim = async (ref: string, answer?: string, bare = false) => {
-    const claimed = await real.run(["claim", ref], root, undefined, env);
+  const claim = async (ref: string, answer?: string, bare = false, ttl = false) => {
+    const claimed = await real.run(["claim", ref, ...ttl ? ["--ttl", "1h"] : []], root, undefined, env);
     expect(claimed.code).toBe(0);
     const call = { tool_use_id: `exec-claim-${++n}`, tool_input: { command: `kata claim ${bare ? ref.split("#")[1] : ref}` } };
     run(E.bashPre(call));
@@ -3416,22 +3416,43 @@ test("Codex says KATA_REF keeps the plan parent when a second issue is claimed, 
   expect(await s.claim(s.second)).not.toContain("KATA_REF");
 });
 
-test("Codex tells a kept claim of a bare id once, under its qualified ref, in a later hook when Kata took longer than the wait to qualify it", { timeout: 120000 }, async () => {
+test("Codex tells a kept claim of a bare id once, under its qualified ref, from a later hook (not the claim's), after keeping it, when Kata answers the pin slowly", { timeout: 120000 }, async () => {
   const s = await claimedTwice("slow-bare", { wrapped: true });
   await s.claim(s.first);
   s.plan("Step under first");
-  // Only the pin of the bare id is slow: it outlasts the claim hook's wait, which ends with the claim unqualified.
+  const expiry = async () => JSON.parse((await real.run(["show", s.second, "--json"], real.cwd, undefined, real.env)).stdout).issue.assignment_expires_on ?? null;
+  // The pin of the bare id outlasts the claim hook's wait: the hook ends with the claim unqualified, saved, and its keep step (expiry dropped) not run.
   s.slowed.slow(3200, ["show"]);
-  const claimHook = await s.claim(s.second, undefined, true);
-  s.slowed.slow(undefined);
-  // The next hook that runs names the claim.
+  const claimHook = await s.claim(s.second, undefined, true, true);
+  expect(claimHook).not.toContain("still adds");
+  expect(await expiry()).not.toBeNull();
+  // The next hook's Kata is slow too, but inside the pin wait; the claim hook's own 250 ms bound would not have waited for it.
+  s.slowed.slow(400, ["show"]);
   const call = { tool_use_id: "exec-later", tool_input: { command: "echo done" } };
   s.run(E.bashPre(call));
   const later = contextOf(s.run(E.bashPost({ ...call, tool_response: "done\n" })).stdout);
-  const told = [claimHook, later].filter(line => line.includes("still adds"));
-  expect(told).toHaveLength(1);
-  expect(told[0]).toContain(s.second);
+  s.slowed.slow(undefined);
+  expect(later).toContain("still adds");
+  expect(later).toContain(s.second);
+  expect(await expiry()).toBeNull();
   expect(await s.claim(s.second)).not.toContain("still adds");
+});
+
+test("Codex drops a saved bare-id claim whose issue Kata no longer has, instead of asking again in every hook", { timeout: 120000 }, async () => {
+  const s = await claimedTwice("gone-bare", { wrapped: true });
+  await s.claim(s.first);
+  s.plan("Step under first");
+  s.slowed.slow(3200, ["show"]);
+  await s.claim(s.second, undefined, true);
+  s.slowed.slow(undefined);
+  expect((await real.run(["delete", s.second, "--force", "--confirm", `DELETE ${s.second}`, "--json"], real.cwd, undefined, real.env)).code).toBe(0);
+  const shortId = s.second.split("#")[1]!, shows = () => s.slowed.kataCalls().filter(call => call.startsWith("show") && call.includes(shortId)).length;
+  const hookOnce = (id: string) => { const call = { tool_use_id: id, tool_input: { command: "echo done" } }; s.run(E.bashPre(call)); s.run(E.bashPost({ ...call, tool_response: "done\n" })); };
+  hookOnce("exec-gone-1");
+  const afterFirst = shows();
+  hookOnce("exec-gone-2");
+  hookOnce("exec-gone-3");
+  expect(shows()).toBe(afterFirst);
 });
 
 // A real-Kata lead whose accepted update_plan of seven steps was cut off at the hook's deadline: each `kata create` runs, then holds its answer for 1.45 s, so the hook ends with some of

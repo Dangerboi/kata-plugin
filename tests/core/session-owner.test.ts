@@ -489,3 +489,65 @@ test("a claim after the hint, with items in the plan, tells no kept-claim or unb
   expect(a.core.tools.unboundClaim(a.ctx)).toBeUndefined();
   expect(await a.core.tools.keptClaim(a.ctx)).toBeUndefined();
 });
+
+const reportsOn = async (ref: string) => ((await show(ref)).comments ?? []).filter((c: { body: string }) => c.body.startsWith("Report from subagent"));
+// The ticket another name owns until the lead takes it, then taken by the lead as the hint says.
+const hintedTicket = async (a: Lead, title: string) => {
+  const ref = await ticketRef(title);
+  await kata(["claim", ref, "--as", "someone-else", "--ttl", "1h", "--json"]);
+  await refusedInit(a, ref);
+  return ref;
+};
+const takeAsLead = async (ref: string) => { await kata(["claim", ref, "--force", "--json"]); await kata(["meta", "set", ref, "teammate", "lead-mate", "--json"]); };
+
+test("the hint is saved with the session's state: a lead process that starts later (one per hook) still keeps the claim and does not adopt it as the plan parent", async () => {
+  if (!needsClaim) return;
+  const a = lead(); await a.view();
+  const ref = await hintedTicket(a, "Hinted across processes");
+  const b = await resume(a);
+  await takeAsLead(ref);
+  await shellClaim(b, `kata claim ${ref} --force`);
+  await b.core.tools.idle?.(5000);
+  await b.scout("process-scout", "Flat layout.");
+  expect(await reportsOn(ref)).toEqual([]);
+});
+
+test("a claim that timed out and found another owner leaves the ticket hinted; only a refusal takes it out", async () => {
+  if (!needsClaim) return;
+  const a = lead(); await a.view();
+  const ref = await hintedTicket(a, "Hinted then timed out held");
+  await shellClaim(a, `kata claim ${ref}`, 7);
+  await a.core.tools.idle?.(5000);
+  await takeAsLead(ref);
+  await shellClaim(a, `kata claim ${ref} --force`);
+  await a.core.tools.idle?.(5000);
+  await a.scout("timeout-scout", "Two folders.");
+  expect(await reportsOn(ref)).toEqual([]);
+});
+
+test("a hint the lead never saw (a swallowed refusal of an unread claim) does not make a later claim of the ticket the lead's own work", async () => {
+  if (!needsClaim) return;
+  const a = lead(); await a.view();
+  const ref = await ticketRef("Hint swallowed");
+  await kata(["claim", ref, "--as", "someone-else", "--ttl", "1h", "--json"]);
+  await shellClaim(a, `kata claim ${ref} --if-unowned | tail -1`);
+  await a.scout("first-scout", "Nothing yet.");
+  await takeAsLead(ref);
+  await shellClaim(a, `kata claim ${ref} --force`);
+  await a.core.tools.idle?.(5000);
+  await a.scout("second-scout", "Now it binds.");
+  expect(await reportsOn(ref)).toHaveLength(1);
+});
+
+test("a failed MCP claim of a hinted ticket that another name still holds takes it out of the hinted set", async () => {
+  if (!needsClaim) return;
+  const a = lead(); await a.view();
+  const ref = await hintedTicket(a, "Hinted MCP refused");
+  await a.core.tools.result(a.ctx, { mcp: "mcp__kata__kata_claim", input: { ref }, isError: true, content: "ERR claim conflict: issue is already claimed (already_claimed)" });
+  await a.core.tools.idle?.(5000);
+  await takeAsLead(ref);
+  await shellClaim(a, `kata claim ${ref} --force`);
+  await a.core.tools.idle?.(5000);
+  await a.scout("mcp-scout", "Binds.");
+  expect(await reportsOn(ref)).toHaveLength(1);
+});

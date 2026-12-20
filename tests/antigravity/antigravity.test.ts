@@ -1128,3 +1128,27 @@ test("a second claim that the plan keeps its parent against is told with the cla
   await claim(await ticketRef("Refused claim"), 4);
   expect(await next()).not.toContain("still adds");
 });
+
+test("a bare-id claim whose pin outlasts its hook is told by the next tool hook of any command, once, at the lead's next invocation", async () => {
+  const [first, second] = [await ticketRef("Late plan parent"), await ticketRef("Late bare claim")];
+  await kata(["claim", first, "--json"]); await kata(["claim", second, "--json"]);
+  const c = conversation();
+  await c.event("SessionStart");
+  const out = (text: string) => `Command exited with code 0.\n\nCommand output:\n${text}\n`;
+  await shell(c, `kata claim ${first}`).post(out(`OK claim ${first}`));
+  const content = "- [ ] Step under first\n";
+  await written(c, writeTask(c, content), content, "Created file.");
+  const next = async () => injected(await firstTurn(c, 1));
+  const kataSlow = wrapKata("late-bare");
+  kataSlow.slow(3200, ["show"]);
+  const bare = second.split("#")[1]!;
+  await withKata(kataSlow.path, () => shell(c, `kata claim ${bare}`).post(out(`OK claim ${bare}`)));
+  kataSlow.slow(undefined);
+  expect(await next()).not.toContain("still adds");
+  await withKata(kataSlow.path, () => shell(c, "echo done").post(out("done")));
+  const told = await next();
+  expect(told).toContain(second);
+  expect(told).toContain("still adds");
+  await withKata(kataSlow.path, () => shell(c, "echo again").post(out("again")));
+  expect(await next()).not.toContain("still adds");
+});

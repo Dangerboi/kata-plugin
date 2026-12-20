@@ -96,9 +96,10 @@ export type Memory = {
 	// Keyed by `toldKey`: a claim is told once per outcome, so a refusal that follows an outage line is told too.
 	toldClaims: Set<string>;
 	// Qualified refs the lead was told to claim (its Kata page assigned them to it): the claim is the lead's own work, never the plan parent, whatever the plan holds. Memory only, like `claimNotes`.
+	// Saved in the snapshot for a resumed lead, as `unqualified` is: a host that runs one process per hook needs it in the hook that claims.
 	hinted: Set<string>;
 	// Bare ids the plan keeps its parent against whose qualifying pin had not answered when the process that claimed them stopped waiting, by `folder\0id`. Saved in the snapshot: a later process pins them again and tells the claim.
-	unqualified: Map<string, { ref: string; workspace: string }>;
+	unqualified: Map<string, { ref: string; workspace: string; tries?: number }>;
 	// The session has planned: its plan has held a task or ticket item (open, closed or since removed). Saved in the snapshot, so a resume or a fork keeps it.
 	planned: boolean;
 	// The lead notice channel (see `./lead-notices`): lines queued for the lead's next todo result, and the keys already told. Saved in the snapshot.

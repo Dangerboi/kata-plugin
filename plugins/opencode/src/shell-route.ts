@@ -32,7 +32,11 @@ export function install(seam: Seam): void {
 		const meta = result?.metadata;
 		const stopped = !!meta && (meta.signal != null || !!meta.killed || !!meta.timeout);
 		const failed = stopped || (typeof exitCode === "number" && exitCode !== 0);
-		await role.lead.core.tools.result(role.lead.contextOf(event.sessionID), { shell: { command: String(args.command ?? ""), cwd: args.cwd || args.workdir }, content: typeof completed === "string" ? completed : completed?.content, isError: failed, details: { exitCode: typeof exitCode === "number" ? exitCode : null } });
+		const ctx = role.lead.contextOf(event.sessionID);
+		await role.lead.core.tools.result(ctx, { shell: { command: String(args.command ?? ""), cwd: args.cwd || args.workdir }, content: typeof completed === "string" ? completed : completed?.content, isError: failed, details: { exitCode: typeof exitCode === "number" ? exitCode : null } });
+		// A claim the plan keeps its parent against is queued for the next todo result: a request's system text is never changed for it, which would break the provider's prompt cache.
+		const kept = await role.lead.core.tools.keptClaim(ctx);
+		if (kept) role.lead.core.todo.tell(ctx, `kept-claim-line:${kept}`, kept);
 	});
 
 	seam.before(async event => {

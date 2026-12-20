@@ -12,6 +12,8 @@ export const LIMITS = {
 	boundMs: 250,
 	// How long a kept claim's line waits for the pin that qualifies a bare id.
 	pinWaitMs: 2500,
+	// How many hooks keep trying to qualify a saved bare-id claim before it is dropped.
+	savedClaimTries: 3,
 	fileHookAntigravityMs: FILE_HOOK_MS.antigravity,
 	fileHookCodexMs: FILE_HOOK_MS.codex,
 	fileHookCodexEndMs: FILE_HOOK_MS.codexEnd,

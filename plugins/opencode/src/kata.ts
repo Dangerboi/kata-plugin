@@ -99,9 +99,6 @@ export default {
 			if (supplies && sections.contract) event.system.push({ type: "text", text: tagged("contract", sections.contract) });
 			if (supplies && sections.inbox) event.system.push({ type: "text", text: tagged("inbox", sections.inbox) });
 			if (sections.todo && !held) event.system.push({ type: "text", text: sections.todo });
-			// The shell's result cannot be changed after it ran: a claim the plan keeps its parent against is told with the request that follows the claim, before the next plan write.
-			const kept = await lead.core.tools.keptClaim(sessionCtx);
-			if (kept) event.system.push({ type: "text", text: kept });
 		});
 		const onLead = (types: readonly HostEventType[], act: (lead: Lead, type: string) => Promise<unknown>) => seam.events(types, async (event, role) => {
 			if (role.kind === "lead") await act(role.lead, event.type);
