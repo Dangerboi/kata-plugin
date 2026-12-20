@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileStore, LockTimeout, type FileStore } from "../core/file-session";
 import { projectOfToml } from "../core/kata-toml";
@@ -23,6 +23,11 @@ export const END_ATTEMPTS = 3;
 export const END_KEEP_MS = 7 * 86_400_000;
 // A SessionStart retries at most this many owed ends of other sessions (and its own).
 export const SWEEP_ENDS = 2;
+// A session whose hooks have been silent this long, with no SessionEnd, is taken as gone (killed, crashed, terminal closed): its entries then owe their end. Covers a weekend away.
+export const IDLE_MS = 72 * 3_600_000;
+// A SessionStart looks at most this many records with an owed end, oldest first, and tells of at most `SWEEP_SAYS` dropped ends itself; the commands of the rest wait as notices.
+export const SWEEP_RECORDS = 5;
+const SWEEP_SAYS = 3;
 // How long a hook waits for a record's lock: a record is changed in a moment, except while a retry holds it across its Kata call, which another hook then skips or waits out.
 const LOCK_WAIT_MS = 1_000;
 const SWEEP_WAIT_MS = 250;
@@ -137,23 +142,69 @@ export type Settling = {
   end(entry: AttentionEntry, session: string, waitMs: number): Promise<"done" | "skipped" | "failed" | "refused">;
   // How long the hook can still give a call. A drop needs no call and happens whatever this says; a call is made only when it is at least `MIN_CALL_MS`, and is cut off at it.
   room(): number;
-  // What the user is told of an end that is dropped.
-  say(text: string): void;
+  // What the user is told of an end that is dropped; awaited, so a caller that keeps it (a notice file) has it written before the sweep goes on.
+  say(text: string): void | Promise<void>;
   // A held record is skipped, not waited for.
   polite: boolean;
   now?: number;
 };
 
+// The last hook of the session: the latest of its state file's change (a hook saves it when it finishes), its state lock's (a hook holds it from its start, so a hook still running or one that just
+// began counts), and, when the state file is gone, the record's own. 0 when none exists.
+const activityOf = async (root: string, session: string): Promise<number> => {
+  const mtime = async (file: string) => (await stat(file).catch(() => undefined))?.mtimeMs;
+  const state = path.join(root, "session", `${session}.json`);
+  return Math.max(await mtime(state) ?? await mtime(attentionStore(root).fileOf(session)) ?? 0, await mtime(`${state}.lock`) ?? 0);
+};
+// When the entry went idle: the later of its start and the session's last hook. It owes its end once that is `IDLE_MS` ago.
+const idleSince = (entry: AttentionEntry, activity: number) => Math.max(entry.startedAt, activity);
+
+// The records a SessionStart goes through, read without a lock: each record's oldest owed end (an `ending`, the SessionEnd marker, or idleness when `idle` allows it). A record that is
+// unreadable or holds no owed entry is left out, so only the records that owe something are ever locked.
+async function owingSince(root: string, session: string, now: number, idle: boolean): Promise<number | undefined> {
+  const store = attentionStore(root);
+  try {
+    const loaded = await store.load<AttentionRecord>(session, { aside: false });
+    const ended = await endedAt(root, session);
+    const activity = idle ? await activityOf(root, session) : 0;
+    let oldest: number | undefined;
+    for (const entry of Array.isArray(loaded.value?.entries) ? loaded.value.entries : []) {
+      if (!valid(entry)) continue;
+      const since = entry.ending?.at ?? ended ?? (idle && now - idleSince(entry, activity) > IDLE_MS ? idleSince(entry, activity) : undefined);
+      if (since !== undefined && (oldest === undefined || since < oldest)) oldest = since;
+    }
+    return oldest;
+  } catch { return undefined; }
+}
+
 // Tries each owed end under its record's lock, which the call holds, so another hook that finds the record busy skips it (a retry) or waits (the session's own end) and then re-reads it.
 // The attempt is counted and saved before the call: a hook cut off during it still used the attempt. A Kata that took or refused the end clears it (a refusal said once, with the command
 // to end it by hand); one it could not be reached for stays owed until the attempts or the days run out.
+// With no `sessions` (a sweep) the records are first scanned without a lock; at most `SWEEP_RECORDS` that owe an end are locked, the oldest first (`first`'s before them), and an entry of another
+// session that has been idle for `IDLE_MS` is promoted to owed (`ending.at` is then), since a session that exits without SessionEnd never marks it.
 export async function settleEnds(settling: Settling): Promise<void> {
   const { root, harness, limit } = settling;
   const now = settling.now ?? Date.now();
   const store = attentionStore(root);
   const own = settling.first === undefined ? undefined : path.basename(store.fileOf(settling.first), ".json");
   const left = settling.except === undefined ? undefined : path.basename(store.fileOf(settling.except), ".json");
-  const sessions = settling.sessions ?? (await store.sessions()).filter(s => s !== left).sort((a, b) => Number(b === own) - Number(a === own));
+  const sweep = settling.sessions === undefined;
+  let sessions = settling.sessions ?? (await store.sessions()).filter(s => s !== left);
+  if (sweep) {
+    const owing: { session: string; since: number }[] = [];
+    for (const session of sessions) {
+      const since = await owingSince(root, session, now, session !== own);
+      if (since !== undefined) owing.push({ session, since });
+    }
+    sessions = owing.sort((a, b) => Number(b.session === own) - Number(a.session === own) || a.since - b.since).slice(0, SWEEP_RECORDS).map(o => o.session);
+  }
+  // What the user is told of a dropped end, as soon as the drop is saved. A sweep of other sessions tells `SWEEP_SAYS` of them and keeps the command of each later one as a notice, which the next
+  // lead's SessionStart tells: a dropped end is gone from its record, so its command must reach the user some other way.
+  let told = 0, kept = 0;
+  const tell = async (text: string) => {
+    if (!sweep || told++ < SWEEP_SAYS) await settling.say(text);
+    else { kept++; await addNotice(root, text); }
+  };
   let calls = 0;
   for (const session of sessions) {
     // Nothing to settle, and the lock would make the folder: a session that never had a record gets none.
@@ -161,41 +212,58 @@ export async function settleEnds(settling: Settling): Promise<void> {
     try {
       await locked(root, session, settling.polite ? SWEEP_WAIT_MS : LOCK_WAIT_MS, settling.polite, async ({ record, save }) => {
         const id = record.session;
+        // Checked again under the lock: a session that woke meanwhile has a newer state file or lock, or a replaced entry.
+        if (sweep && session !== own) {
+          const activity = await activityOf(root, session);
+          let promoted = false;
+          for (const entry of record.entries) if (!entry.ending && now - idleSince(entry, activity) > IDLE_MS) { entry.ending = { at: now, attempts: 0 }; promoted = true; }
+          if (promoted) await save();
+        }
         for (const entry of record.entries) {
           const ending = entry.ending;
           if (!ending || await settling.skip?.(entry)) continue;
-          const drop = (why: string) => { record.entries = record.entries.filter(e => e !== entry); settling.say(`Kata: the session attention of ${entry.ref} (session ${id}) is still not ended: ${why}. To end it, run: ${manualEnd(entry, id, harness)}`); };
-          if (ending.attempts >= END_ATTEMPTS || now - ending.at > END_KEEP_MS) { drop(`it was not ended in ${END_ATTEMPTS} attempts or ${END_KEEP_MS / 86_400_000} days`); await save(); continue; }
+          const dropped = (why: string) => { record.entries = record.entries.filter(e => e !== entry); return `Kata: the session attention of ${entry.ref} (session ${id}) is still not ended: ${why}. To end it, run: ${manualEnd(entry, id, harness)}`; };
+          if (ending.attempts >= END_ATTEMPTS || now - ending.at > END_KEEP_MS) { const text = dropped(`it was not ended in ${END_ATTEMPTS} attempts or ${END_KEEP_MS / 86_400_000} days`); await save(); await tell(text); continue; }
           const room = settling.room();
           if (calls >= limit || room < MIN_CALL_MS) continue;
           ending.attempts++;
           calls++;
           await save();
           const result = await settling.end(entry, id, room);
-          if (result === "failed") { if (ending.attempts >= END_ATTEMPTS) drop(`Kata could not be reached in ${END_ATTEMPTS} attempts`); }
+          let text: string | undefined;
+          if (result === "failed") { if (ending.attempts >= END_ATTEMPTS) text = dropped(`Kata could not be reached in ${END_ATTEMPTS} attempts`); }
           else {
             record.entries = record.entries.filter(e => e !== entry);
-            if (result === "refused") settling.say(`Kata: Kata refused to end the session attention of ${entry.ref} (session ${id}), so it is not retried. To end it, run: ${manualEnd(entry, id, harness)}`);
+            if (result === "refused") text = `Kata: Kata refused to end the session attention of ${entry.ref} (session ${id}), so it is not retried. To end it, run: ${manualEnd(entry, id, harness)}`;
           }
           await save();
+          if (text) await tell(text);
         }
       });
     } catch (error) { if (!(error instanceof LockTimeout)) throw error; }
   }
+  if (kept) await settling.say(`Kata: and ${kept} more ${kept === 1 ? "session attention is" : "session attentions are"} still not ended; the next lead SessionStart tells ${kept === 1 ? "its" : "each one's"} command.`);
 }
 
-// Every end still owed in the folder, for the status script.
-export async function owedEnds(root: string): Promise<{ session: string; entry: AttentionEntry }[]> {
+// Every end still owed in the folder, for the status script: an entry with an end owed, or `idleMs` set when it is idle and will be ended by the next lead SessionStart.
+export async function owedEnds(root: string, now = Date.now()): Promise<{ session: string; entry: AttentionEntry; idleMs?: number }[]> {
   const store = attentionStore(root);
-  const found: { session: string; entry: AttentionEntry }[] = [];
+  const found: { session: string; entry: AttentionEntry; idleMs?: number; since: number }[] = [];
   for (const session of await store.sessions()) {
     try {
       const loaded = await store.load<AttentionRecord>(session, { aside: false });
       const ended = await endedAt(root, session);
-      for (const entry of Array.isArray(loaded.value?.entries) ? loaded.value.entries : []) if (valid(entry) && (entry.ending ??= ended === undefined ? undefined : { at: ended, attempts: 0 })) found.push({ session: typeof loaded.value?.session === "string" ? loaded.value.session : session, entry });
+      const activity = await activityOf(root, session);
+      const id = typeof loaded.value?.session === "string" ? loaded.value.session : session;
+      for (const entry of Array.isArray(loaded.value?.entries) ? loaded.value.entries : []) {
+        if (!valid(entry)) continue;
+        if (!entry.ending && ended !== undefined) entry.ending = { at: ended, attempts: 0 };
+        if (entry.ending) found.push({ session: id, entry, since: entry.ending.at });
+        else if (now - idleSince(entry, activity) > IDLE_MS) found.push({ session: id, entry, idleMs: now - idleSince(entry, activity), since: idleSince(entry, activity) });
+      }
     } catch { /* unreadable: the next hook that touches it says so */ }
   }
-  return found.sort((a, b) => (a.entry.ending!.at - b.entry.ending!.at));
+  return found.sort((a, b) => a.since - b.since).map(({ since: _, ...rest }) => rest);
 }
 
 // A record older than the sessions' own retention goes, whatever it holds: a start whose session never ended leaves nothing the plugin can still act on.
