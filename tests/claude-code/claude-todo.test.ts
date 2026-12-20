@@ -923,6 +923,22 @@ test("Write, Edit and a git commit that name a ref of the plan are denied until 
 // What the engine's Bash does with a command once the hook has seen it: the shell runs it and the result goes back.
 const runs = (command: string) => async () => ({ isError: (await sh(command)).code !== 0 });
 
+test("claims made before the plan had items are told nothing once an init gives it some, not even in the result that follows", async () => {
+	const h = host();
+	await h.start();
+	const first = await issue("Claimed first");
+	const second = await issue("Claimed second");
+	for (const ref of [first, second]) {
+		const command = `true; kata claim ${ref}`;
+		await h.fire("tool.call", { tool: "Bash", tool_use_id: crypto.randomUUID(), command }, runs(command));
+	}
+	await h.todo({ op: "init", items: ["Shell child"] });
+	const next = await h.fire("tool.call", { tool: "Bash", tool_use_id: crypto.randomUUID(), command: "true" }, runs("true"));
+	const lines = ((next as any)?.context ?? []) as string[];
+	expect(lines.filter(line => line.includes(first))).toEqual([]);
+	expect(lines.filter(line => line.includes(second))).toEqual([]);
+});
+
 test("Claude adopts a claim proved by the Bash result", async () => {
 	const h = host();
 	await h.start();

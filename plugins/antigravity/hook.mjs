@@ -9301,20 +9301,17 @@ var toldKey = (ref, why) => `${why}\x00${ref}`;
 
 // core/saved-claims.ts
 function savedClaimNext(c) {
-  const recovers = c.inPlan || c.configured && c.namesParent;
   if (c.hinted) {
     if (!c.hintedRef)
       return { how: "finish" };
     if (c.inPlan || c.configured)
-      return recovers ? { how: "keep", plan: true } : { how: "finish" };
+      return c.inPlan || c.namesParent ? { how: "keep", plan: true } : { how: "finish" };
     return { how: "keep" };
   }
   if (c.hintedRef)
     return { how: "finish" };
-  if (recovers)
+  if (c.inPlan || c.namesParent)
     return { how: "keep", plan: true };
-  if (c.namesParent)
-    return { how: "finish", adopt: true };
   if (c.told)
     return { how: "finish" };
   if (c.configured)
@@ -13056,13 +13053,13 @@ ${planText}` : planText;
       }
     }
   }
-  const savedNext = (pinned, hinted, parent, told = mem.toldClaims.has(toldKey(pinned, configuredRef() ? "fixed" : "kept")) || mem.lead.has(`kept-claim:${pinned}`)) => savedClaimNext({
+  const savedNext = (pinned, hinted, parent, told = mem.toldClaims.has(toldKey(pinned, configuredRef() ? "fixed" : "kept")) || mem.lead.has(`kept-claim:${pinned}`), planned = hasPlanned()) => savedClaimNext({
     hinted,
     hintedRef: hintedRef(pinned),
     inPlan: inPlan(pinned),
     namesParent: namesPlanParent(parent ?? state.plan.parent, state.aliases, pinned),
     configured: !!configuredRef(),
-    planned: hasPlanned(),
+    planned,
     told
   });
   const settle = (memory, key, entry, how) => {
@@ -13806,9 +13803,9 @@ ${planText}` : planText;
           return why === "fixed" ? fixedClaimLine(pinned, parent, wording) : keptClaimLine(pinned, parent, wording);
         }
         for (const note of mem.claimNotes.values()) {
-          if (note.failed || note.qualifying || !note.proven || note.outcome === "refused" || note.outage || note.reason || SHORT_ID_ONLY.test(note.ref))
+          if (note.failed || note.qualifying || note.told || !note.proven || note.outcome === "refused" || note.outage || note.reason || SHORT_ID_ONLY.test(note.ref))
             continue;
-          const why = savedNext(note.ref, false, parent).tell;
+          const why = savedNext(note.ref, false, parent, undefined, note.hadPlan || note.outcome === "kept").tell;
           if (!why || !mem.lead.once(`kept-claim:${note.ref}`))
             continue;
           mem.toldClaims.add(toldKey(note.ref, why));

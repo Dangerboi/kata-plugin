@@ -2419,9 +2419,10 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	}
 
 	// A saved claim's next step is decided by `savedClaimNext`; a verdict is applied to the record as it is now (`settleSaved`), by the session that holds it.
-	// `told` is what the claim was told already; the claim's own step asks with `false`, as it tells nothing and keeps a repeated claim too.
-	const savedNext = (pinned: string, hinted: boolean, parent?: string, told = mem.toldClaims.has(toldKey(pinned, configuredRef() ? "fixed" : "kept")) || mem.lead.has(`kept-claim:${pinned}`)) => savedClaimNext({
-		hinted, hintedRef: hintedRef(pinned), inPlan: inPlan(pinned), namesParent: namesPlanParent(parent ?? state.plan.parent, state.aliases, pinned), configured: !!configuredRef(), planned: hasPlanned(), told });
+	// `told` is what the claim was told already; the claim's own step asks with `false`, as it tells nothing and keeps a repeated claim too. `planned` is the plan's state now, or at the
+	// claim for a note's claim, which a plan made after it does not turn into a kept one.
+	const savedNext = (pinned: string, hinted: boolean, parent?: string, told = mem.toldClaims.has(toldKey(pinned, configuredRef() ? "fixed" : "kept")) || mem.lead.has(`kept-claim:${pinned}`), planned = hasPlanned()) => savedClaimNext({
+		hinted, hintedRef: hintedRef(pinned), inPlan: inPlan(pinned), namesParent: namesPlanParent(parent ?? state.plan.parent, state.aliases, pinned), configured: !!configuredRef(), planned, told });
 	const settle = (memory: Memory, key: string, entry: SavedClaim, how: "finish" | "retry"): void => { if (memory === mem && settleSaved(memory.unqualified, key, entry, how)) persist(NO_JOB); };
 
 	// A claim Kata refused (exit 4 or 5, `already_claimed`/`not_found`, or a `claim conflict` line); a timeout or daemon error (exit 1, 7, 8) is not one.
@@ -2977,8 +2978,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				}
 				for (const note of mem.claimNotes.values()) {
 					// A claim whose adoption failed (outage, refusal) is not kept. A ref the pin has not qualified in time is left untold: a bare key saved now would let the qualified claim be told again in a later process.
-					if (note.failed || note.qualifying || !note.proven || note.outcome === "refused" || note.outage || note.reason || SHORT_ID_ONLY.test(note.ref)) continue;
-					const why = savedNext(note.ref, false, parent).tell;
+					if (note.failed || note.qualifying || note.told || !note.proven || note.outcome === "refused" || note.outage || note.reason || SHORT_ID_ONLY.test(note.ref)) continue;
+					const why = savedNext(note.ref, false, parent, undefined, note.hadPlan || note.outcome === "kept").tell;
 					if (!why || !mem.lead.once(`kept-claim:${note.ref}`)) continue;
 					mem.toldClaims.add(toldKey(note.ref, why));
 					note.told = true;

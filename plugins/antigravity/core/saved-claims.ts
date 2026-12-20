@@ -24,19 +24,18 @@ export interface PinnedClaim {
 
 // `finish` drops the record (`tell`: what the lead is then told); `keep` runs the keep step first, and a keep that failed is a retry. `plan`: the claim is a planned ticket's
 // (or the configured parent's), so the step brings its expiry back and recovers it, as the claim's own step does, instead of starting attention.
-// `adopt`: nothing keeps the claim, so the claim's own step adopts its issue as the plan's parent (the plan's own parent re-claimed, or a claim before the plan has planned); a hook has nothing to do.
+// `adopt`: nothing keeps the claim, so the claim's own step adopts its issue as the plan's parent (a claim before the plan has planned); a hook has nothing to do.
 export type SavedNext = { how: "finish"; tell?: "fixed"; adopt?: true } | { how: "keep"; tell?: "kept"; plan?: true };
 
 export function savedClaimNext(c: PinnedClaim): SavedNext {
-	const recovers = c.inPlan || (c.configured && c.namesParent);
 	if (c.hinted) {
 		if (!c.hintedRef) return { how: "finish" };
-		if (c.inPlan || c.configured) return recovers ? { how: "keep", plan: true } : { how: "finish" };
+		if (c.inPlan || c.configured) return c.inPlan || c.namesParent ? { how: "keep", plan: true } : { how: "finish" };
 		return { how: "keep" };
 	}
 	if (c.hintedRef) return { how: "finish" };
-	if (recovers) return { how: "keep", plan: true };
-	if (c.namesParent) return { how: "finish", adopt: true };
+	// The plan's own parent, like a planned ticket, brings its expiry back and recovers a lapsed claim; nothing is told of it.
+	if (c.inPlan || c.namesParent) return { how: "keep", plan: true };
 	if (c.told) return { how: "finish" };
 	if (c.configured) return { how: "finish", tell: "fixed" };
 	return c.planned ? { how: "keep", tell: "kept" } : { how: "finish", adopt: true };

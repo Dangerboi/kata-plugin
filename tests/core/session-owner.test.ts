@@ -592,14 +592,17 @@ test("a hinted bare-id claim whose pin outlasts the hook is saved at once, and t
   expect(await reportsOn(ref)).toEqual([]);
 });
 
-test("a bare-id re-claim of the plan's own parent whose pin outlasts the hook is saved, and no hook tells anything about it", async () => {
+test("a bare-id re-claim of the plan's own parent whose pin outlasts the hook is saved, then recovered by a later hook (expiry dropped) with nothing told", async () => {
   if (!needsClaim) return;
   const a = lead();
   const parent = await a.plan(["Own step"]);
-  await strandedBareClaim(a, parent, false);
+  const short = await strandedBareClaim(a, parent, true);
   expect(await a.core.tools.keptClaim(a.ctx, Date.now() + 3000)).toBeUndefined();
+  expect(latestSnapshot(a.entries)?.unqualified).toEqual([{ ref: short, workspace: cwd }]);
+  expect((await show(parent)).issue.assignment_expires_on).toBeTruthy();
   const b = await resume(a);
   expect(await b.core.tools.keptClaim(b.ctx)).toBeUndefined();
+  expect((await show(parent)).issue.assignment_expires_on ?? null).toBeNull();
   expect(latestSnapshot(b.entries)?.unqualified).toBeUndefined();
 });
 
@@ -709,7 +712,7 @@ async function hangingStepReads(title: string, hook: boolean) {
   fault.holding = async args => {
     if (args[0] !== "show") return;
     if (args.includes(ref)) reads++;
-    if (args.includes(short) && !hung) { hung = true; await new Promise(resolve => setTimeout(resolve, LIMITS.pinWaitMs + 2000)); }
+    if (args.includes(short) && !hung) { hung = true; await new Promise(resolve => setTimeout(resolve, LIMITS.boundMs + LIMITS.pinWaitMs + 500)); }
   };
   await shellClaim(a, `kata claim ${short} --force`);
   if (hook) await a.core.tools.keptClaim(a.ctx);
