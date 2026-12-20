@@ -1468,8 +1468,14 @@ class KataError extends Error {
 }
 
 class KataAbandoned extends KataError {
+  constructor(message = "kata call not started: the host's cleanup deadline has passed") {
+    super(message, { exit: -1, code: "abandoned", notRun: true });
+  }
+}
+
+class KataFrozen extends KataAbandoned {
   constructor() {
-    super("kata call not started: the host's cleanup deadline has passed", { exit: -1, code: "abandoned", notRun: true });
+    super("kata write not started: the host has saved its state and is ending");
   }
 }
 var isUnusable = (error) => error instanceof KataError && error.unusable;
@@ -1508,6 +1514,7 @@ async function locateDaemon(run, job, cwd, httpTimeout) {
 }
 function createKata(env) {
   let registered;
+  let frozen = false, refused = 0, started = 0;
   async function operation(from, fn) {
     if (from.reads?.open)
       return fn(from);
@@ -1529,6 +1536,11 @@ function createKata(env) {
   async function invoke(job, input, cwd, { timeout = LIMITS.kataCallMs, workspace = true, env: childEnv, input: stdin } = {}) {
     const args = argv(input, cwd, workspace);
     if (!isRead(args)) {
+      if (frozen) {
+        refused++;
+        throw new KataFrozen;
+      }
+      started++;
       writes.count++;
       try {
         return await call(job, args, cwd, timeout, childEnv, stdin);
@@ -1644,6 +1656,11 @@ function createKata(env) {
     minimum,
     operation,
     fresh: (job) => ({ ...job, reads: undefined }),
+    freeze() {
+      frozen = true;
+    },
+    refused: () => refused,
+    started: () => started,
     projectNames: (job, cwd) => projects(job, cwd).then((list) => new Set(list.map((p) => p.name)), (error) => {
       env.debug(error);
       return new Set;
@@ -9411,7 +9428,8 @@ function createNativeMirror(e) {
     const section = took ? nativePlanSection(ctx) || undefined : undefined;
     return { notice, ...section !== undefined && section !== read && { plan: section }, ...ack && { ack } };
   }
-  async function mirrorList(job, ctx, phases, renames = []) {
+  async function mirrorList(job, ctx, phases, renames) {
+    const refusedAtStart = kata.refused();
     const plainOpenRefs = () => new Set(state.plan.tasks.filter((t) => !t.ticket && OPEN.has(t.status)).map((t) => t.ref));
     const remember = (items, failed = new Set) => {
       const next = new Map, phaseOf = new Map;
@@ -9535,6 +9553,7 @@ function createNativeMirror(e) {
         asked.set(item.content, item.status);
     const steps = diffNativeList(state.plan.tasks, known, items, leads, (ticket) => !!state.plan.parent && sameRef(ticket, state.plan.parent), new Map(Object.entries(interrupted?.tried ?? {})));
     for (const step of steps) {
+      const startedBefore = kata.started(), refusedBefore = kata.refused(), triedBefore = step.step === "append" ? interrupted?.tried[step.content] : undefined;
       try {
         if (interrupted && step.step === "append")
           interrupted.tried[step.content] = "pending";
@@ -9621,9 +9640,16 @@ function createNativeMirror(e) {
           failed.add(task.content);
         failures.push(next);
       }
+      if (interrupted && step.step === "append" && kata.refused() > refusedBefore && kata.started() === startedBefore) {
+        if (triedBefore === undefined)
+          delete interrupted.tried[step.content];
+        else
+          interrupted.tried[step.content] = triedBefore;
+      }
     }
     const plainNow = plainOpenRefs(), plainBefore = memory().plainOpen;
-    memory().plainOpen = plainNow;
+    if (kata.refused() === refusedAtStart)
+      memory().plainOpen = plainNow;
     if (!state.plan.local && plainBefore && (plainNow.size !== plainBefore.size || [...plainNow].some((ref) => !plainBefore.has(ref)))) {
       await settleParentTicket(job, state.plan.workspace, delegates.assignment(ctx)?.ref, [...plainNow].some((ref) => !plainBefore.has(ref))).catch((error) => {
         debug(error);
@@ -9708,6 +9734,7 @@ function createNativeMirror(e) {
     const session = sid(ctx) ?? "", renames = pendingRenames.get(session) ?? [];
     pendingRenames.delete(session);
     let failures;
+    const refusedAtStart = kata.refused();
     try {
       failures = await mirrorList(job, ctx, phases, renames);
     } catch (error) {
@@ -9718,8 +9745,10 @@ function createNativeMirror(e) {
       if (persist(job))
         ownSnapshotLanded(ctx);
     }
-    report(ctx, failures);
-    return !failures.length;
+    const cut = kata.refused() !== refusedAtStart;
+    const real = failures.filter((failure) => !(kataErrorOf(failure.error) instanceof KataFrozen));
+    report(ctx, real);
+    return !real.length && !cut;
   }
   const listApplied = (ctx, phases, ok, seq = lists.arrive()) => lists.applied(sid(ctx) ?? "", listDigest(phases), ok, seq);
   function mirror(ctx, phases, { renames = [] } = {}) {
@@ -9919,6 +9948,9 @@ function createNativeMirror(e) {
   const recovery = {
     begin(list) {
       interrupted = { list: structuredClone(list), landed: { ...interrupted?.landed }, tried: { ...interrupted?.tried }, ...interrupted?.parent ? { parent: interrupted.parent } : {}, ...interrupted?.parentUid ? { parentUid: interrupted.parentUid } : {}, ...interrupted?.told ? { told: interrupted.told } : {} };
+    },
+    freeze() {
+      kata.freeze();
     },
     load(saved) {
       interrupted = saved ? structuredClone(saved) : undefined;

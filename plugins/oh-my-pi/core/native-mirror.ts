@@ -6,7 +6,7 @@ import { ClosePending, toldKey } from "./engine-state";
 import { sessionIdOf, type HostContext } from "./host-types";
 import { OwnershipRefused, type IssueGuard } from "./issue-guard";
 import { itemKey, needsParent, TICKET, type PlanOps } from "./plan-ops";
-import { isHubOutage, isKataCode, outageOf, reasonOf, type Job, type Kata } from "./kata-cli";
+import { isHubOutage, isKataCode, KataFrozen, kataErrorOf, outageOf, reasonOf, type Job, type Kata } from "./kata-cli";
 import { LIMITS } from "./limits";
 import { digest, itemTicket, META, sessionParentKeys, type KataIssue, type Task } from "./model";
 import { messageOf, type Timers } from "./platform";
@@ -586,7 +586,8 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 	// One mirror pass: starts the plan from omp's list when there is none, then brings each plan task in line with it (see diffNativeList). One
 	// task's failure does not stop the others; each distinct failure is returned.
 	// `renames`: each one this pass settles (renamed, or skipped for good) leaves the array; what is left when the pass ends waits for the next.
-	async function mirrorList(job: Job, ctx: HostContext, phases: NativePhase[], renames: NativeRename[] = []): Promise<MirrorFailure[]> {
+	async function mirrorList(job: Job, ctx: HostContext, phases: NativePhase[], renames: NativeRename[]): Promise<MirrorFailure[]> {
+		const refusedAtStart = kata.refused();
 		const plainOpenRefs = () => new Set(state.plan.tasks.filter(t => !t.ticket && OPEN.has(t.status)).map(t => t.ref));
 		// The list just mirrored becomes `prev`, with each task's phase; a task whose step failed keeps its old entries, so the next mirror sees the change again.
 		const remember = (items: NativeItem[], failed: ReadonlySet<string> = new Set()) => {
@@ -686,6 +687,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		for (const item of items) if (!asked.has(item.content)) asked.set(item.content, item.status);
 		const steps = diffNativeList(state.plan.tasks, known, items, leads, ticket => !!state.plan.parent && sameRef(ticket, state.plan.parent), new Map(Object.entries(interrupted?.tried ?? {})));
 		for (const step of steps) {
+			const startedBefore = kata.started(), refusedBefore = kata.refused(), triedBefore = step.step === "append" ? interrupted?.tried[step.content] : undefined;
 			try {
 				if (interrupted && step.step === "append") interrupted.tried[step.content] = "pending";
 				const cwd = state.plan.workspace;
@@ -748,11 +750,15 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 				if (next.outage || next.again) failed.add(task.content);
 				failures.push(next);
 			}
+			// A step the freeze refused before it started any write made no issue: its `tried` mark goes back to what it was.
+			if (interrupted && step.step === "append" && kata.refused() > refusedBefore && kata.started() === startedBefore) { if (triedBefore === undefined) delete interrupted.tried[step.content]; else interrupted.tried[step.content] = triedBefore; }
 		}
 		// A pass that changed which plain tasks are open (one closed in Kata, completed, dropped, appended or set back to pending) may finish or reopen the plan parent's ticket.
 		// What changed is measured against the end of this session's previous pass: other reads of the plan (a refusal check) see a close first.
+		// A pass the freeze cut (a write refused) leaves the earlier set as it was, so a later pass in this process measures the change and settles it. `plainOpen` is not saved:
+		// a later hook (a new process, as on Codex) has no earlier set, so that change is never settled; the parent ticket's status waits for the next change that reaches it.
 		const plainNow = plainOpenRefs(), plainBefore = memory().plainOpen;
-		memory().plainOpen = plainNow;
+		if (kata.refused() === refusedAtStart) memory().plainOpen = plainNow;
 		if (!state.plan.local && plainBefore && (plainNow.size !== plainBefore.size || [...plainNow].some(ref => !plainBefore.has(ref)))) {
 			await settleParentTicket(job, state.plan.workspace, delegates.assignment(ctx)?.ref, [...plainNow].some(ref => !plainBefore.has(ref))).catch(error => { debug(error); failures.push(statusFailure(error)); });
 		}
@@ -840,14 +846,18 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		const session = sid(ctx) ?? "", renames = pendingRenames.get(session) ?? [];
 		pendingRenames.delete(session);
 		let failures: MirrorFailure[];
+		const refusedAtStart = kata.refused();
 		try { failures = await mirrorList(job, ctx, phases, renames); }
 		catch (error) { failures = [failureOf(error)]; }
 		finally {
 			if (renames.length) pendingRenames.set(session, [...renames, ...pendingRenames.get(session) ?? []]);
 			if (persist(job)) ownSnapshotLanded(ctx);
 		}
-		report(ctx, failures);
-		return !failures.length;
+		// A write the freeze refused is no failure to show (the hook is ending, and the next one repeats it); what Kata itself refused still is. The pass is not one that took the list.
+		const cut = kata.refused() !== refusedAtStart;
+		const real = failures.filter(failure => !(kataErrorOf(failure.error) instanceof KataFrozen));
+		report(ctx, real);
+		return !real.length && !cut;
 	}
 
 	const listApplied = (ctx: HostContext, phases: NativePhase[], ok: boolean, seq = lists.arrive()) => lists.applied(sid(ctx) ?? "", listDigest(phases), ok, seq);
@@ -1048,6 +1058,8 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		begin(list: NativePhase[]) {
 			interrupted = { list: structuredClone(list), landed: { ...interrupted?.landed }, tried: { ...interrupted?.tried }, ...(interrupted?.parent ? { parent: interrupted.parent } : {}), ...(interrupted?.parentUid ? { parentUid: interrupted.parentUid } : {}), ...(interrupted?.told ? { told: interrupted.told } : {}) };
 		},
+		// For a host that saves and then ends: from here the Kata client starts no write (reads still run), so none lands in Kata without being in `tried`. A write already running is in it.
+		freeze() { kata.freeze(); },
 		load(saved: InterruptedUpdate | undefined) { interrupted = saved ? structuredClone(saved) : undefined; },
 		saved: (): InterruptedUpdate | undefined => interrupted ? structuredClone(interrupted) : undefined,
 		settle(): boolean {
