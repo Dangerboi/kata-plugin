@@ -968,24 +968,20 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	const parkedDeps: ParkedSweepDeps = {
 		run: (...args) => (host.background ?? host.exec)(...args), now, debug, serial,
 		plan: () => ({ id: currentId, local: !!state.plan.local, down: state.scope === "down", workspace: state.plan.workspace, tasks: state.plan.tasks }),
-		sweepable: t => t.status === "blocked" && !!t.pr && !delegatedTask(t) && !t.holder && !mem.lead.has(mergedConfirmKey(t)),
+		sweepable: t => t.status === "blocked" && !!t.pr && !delegatedTask(t) && !t.holder && !mem.lead.known(mergedConfirmKey(t)),
 		reload: async job => { await load(job, state.plan.workspace); },
 		close: (job, task, url) => closeParked(job, task, url, state.plan.workspace),
 		drain,
 	};
-	// A refused-for-confirmation close is told once per task revision; a ticket item has no revision, so its key is the window alone.
-	// The refused attempt itself moves the issue's revision, so the key takes the one read after it: the next start sees that one.
-	const mergedConfirmKey = (task: Task, revision = task.revision) => `pr-merged-confirm:${windowKey(task)}:${revision ?? ""}`;
+	// A close Kata refuses for lack of confirmation is told once per state of the task as the lead sees it (title, status, PR, block reason); the plugin's own writes (a session mark moved, a refused attempt's claim) never re-arm it.
+	const mergedConfirmKey = (task: Task) => `pr-merged-confirm:${windowKey(task)}:${digest(task.content, task.status, task.pr ?? "", task.blocker ?? "")}`;
 	async function closeParked(job: Job, task: Task, url: string, cwd: string): Promise<void> {
 		const named = `${task.ticket ?? task.ref} ("${task.content.replace(/\s+/g, " ").trim()}")`;
 		const key = `pr-merged:${windowKey(task)}`;
+		const confirmKey = mergedConfirmKey(task);
 		try { await transition(job, task, "completed", { message: mergedCloseMessage(task.content, url), evidence: [`pr:${url}`] }, cwd, undefined, false); }
 		catch (error) {
-			if (error instanceof ConfirmationRequired) {
-				const after = task.ticket ? undefined : (await kata.show(job, task.ref, cwd)).issue.revision;
-				tellLead(mergedConfirmKey(task, after), mergedUnconfirmedLine(url, error.ref));
-				return;
-			}
+			if (error instanceof ConfirmationRequired) { tellLead(confirmKey, mergedUnconfirmedLine(url, error.ref, wording)); return; }
 			if (!(error instanceof ClosePending)) throw error;
 			tellLead(key, error instanceof ChildrenHeld
 				? mergedHeldLine(url, named)
@@ -1216,9 +1212,12 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	// The attention a done is about to clear, kept to put back when the close fails; undefined when there is nothing to clear.
 	const attentionOf = (issue: KataIssue) => issue.metadata?.[META.attention] === "ok" && issue.metadata?.[META.attentionMsg] === undefined ? undefined
 		: { attention: issue.metadata?.[META.attention] as string | undefined, message: issue.metadata?.[META.attentionMsg] as string | undefined };
-	async function restoreAttention(job: Job, ref: string, cwd: string, issue: KataIssue, was: { attention: string | undefined; message: string | undefined }): Promise<void> {
+	// Put back only while the issue is open and still holds what the clear wrote: another writer's `stuck`, or a close that landed meanwhile, stays.
+	// A close that is only deferred or held (ClosePending) is not restored: it lands later, and the cleared attention is what it should land on.
+	async function restoreAttention(job: Job, ref: string, cwd: string, was: { attention: string | undefined; message: string | undefined }): Promise<void> {
 		try {
 			const fresh = (await kata.show(kata.fresh(job), ref, cwd)).issue;
+			if (fresh.status !== "open" || fresh.metadata?.[META.attention] !== "ok" || fresh.metadata?.[META.attentionMsg] !== undefined) return;
 			const set = await work(job, ref, META.attention, was.attention, cwd, fresh);
 			await work(job, ref, META.attentionMsg, was.message, cwd, set);
 		} catch (error) { debug(error); }
@@ -1283,7 +1282,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				task.revision = decision.revision;
 				try { await closeTask(job, args, task, to, sent, cwd); }
 				catch (error) {
-					if (parked) await restoreAttention(job, ref, cwd, decision, parked);
+					if (parked && !(error instanceof ClosePending)) await restoreAttention(job, ref, cwd, parked);
 					throw withLinked(error, Object.keys(sent.linked ?? {}), ref);
 				}
 				decision = await tidyAfterClose(job, ref, cwd, afterClose(decision, "done"));
@@ -1398,7 +1397,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 					if (parked) decision = await clearAttention(job, ticket, cwd, decision).catch(error => { debug(error); return decision; });
 					try { await closeTicket(job, task, decision, sent, cwd, asked); }
 					catch (error) {
-						if (parked) await restoreAttention(job, ticket, cwd, decision, parked);
+						if (parked && !(error instanceof ClosePending)) await restoreAttention(job, ticket, cwd, parked);
 						throw withLinked(error, Object.keys(sent.linked ?? {}), ticket);
 					}
 				}
@@ -1773,7 +1772,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 
 	async function closeHeld(job: Job, ref: string, { args, key, cwd }: HeldClose) {
 		const request = { key, cwd };
-		const decision = await owned(job, ref, request.cwd, { mayClaim: "check" });
+		let decision = await owned(job, ref, request.cwd, { mayClaim: "check" });
+		// A parked item's attention goes before the close, so a reader that sees the issue closed never sees `needs-human` on it.
+		if (attentionOf(decision)) decision = await clearAttention(job, ref, request.cwd, decision).catch(error => { debug(error); return decision; });
 		// Kata refuses `--docbank` (either form) beside the revision guard and the key: such a close goes as written, and the drain has just read the item it stands on.
 		const guard = args.some(arg => arg === "--docbank" || arg.startsWith("--docbank=")) ? [] : ["--if-match", String(decision.revision), "--idempotency-key", request.key];
 		await settlement.close(job, [...args, ...guard], request.cwd);

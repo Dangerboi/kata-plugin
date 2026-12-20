@@ -953,7 +953,8 @@ var IDENTITY_CHANGED = "Kata agent identity changed; use this worker's own exten
 var mergedHeldLine = (url, named) => `Kata: PR ${url} is merged; closing ${named} is held until its child issues of Workflow agents close, and the plugin closes it then.`;
 var mergedDelayedLine = (url, named) => `Kata: PR ${url} is merged; closing ${named} is delayed by Kata's close limit, and the plugin closes it later.`;
 var mergedTicketOpenLine = (url, named, ticket) => `Kata: PR ${url} is merged; the plugin marked ${named} done, and ${ticket} is still open.`;
-var mergedUnconfirmedLine = (url, ref) => `PR ${url} is merged. ${confirmationRequiredNeutralLine(ref)}`;
+var mergedConfirmedAdvice = (wording, url) => `Then call ${wording.tool} done on it, keeping pr:${url} and adding confirmed:c:<claim> evidence.`;
+var mergedUnconfirmedLine = (url, ref, wording) => `PR ${url} is merged. ${confirmationRequiredNeutralLine(ref)} ${wording.advice.mergedConfirmed?.(ref, url) ?? mergedConfirmedAdvice(wording, url)}`;
 var mergedClosedLine = (url, named) => `Kata: PR ${url} is merged; the plugin closed ${named} as done.`;
 var ticketDropCitedLine = (ticket, cited, by) => `A ticket item's drop or rm only comments on its ticket, so it cannot close ${ticket} as ${cited.reason}. Close the ticket yourself with \`kata close ${ticket} ${cited.flag} ${by} --message '<reason>'\`; nothing changed.`;
 var assignedIssueLine = (target, ref, command, quoted) => `"${target}" is your assigned issue ${ref}, not a task in your todo list: the tasks you plan are its sub-tasks. Finish it with Kata: ${command} close ${quoted} --done --message '<${PROOF_MIN}+ characters>' --evidence '<kind>:<value>'. If you cannot finish it, ${command} meta set ${quoted} work.attention needs-human (or stuck), and say why in a comment.`;
@@ -7606,6 +7607,9 @@ function createLeadNotices() {
     has(key) {
       return told.has(key);
     },
+    known(key) {
+      return told.has(key) || queue.some((n) => n.key === key);
+    },
     once(key) {
       if (told.has(key) || queue.some((n) => n.key === key))
         return false;
@@ -11466,23 +11470,23 @@ ${task.content}` : task.ref || task.content;
     debug,
     serial,
     plan: () => ({ id: currentId, local: !!state.plan.local, down: state.scope === "down", workspace: state.plan.workspace, tasks: state.plan.tasks }),
-    sweepable: (t) => t.status === "blocked" && !!t.pr && !delegatedTask(t) && !t.holder && !mem.lead.has(mergedConfirmKey(t)),
+    sweepable: (t) => t.status === "blocked" && !!t.pr && !delegatedTask(t) && !t.holder && !mem.lead.known(mergedConfirmKey(t)),
     reload: async (job) => {
       await load(job, state.plan.workspace);
     },
     close: (job, task, url) => closeParked(job, task, url, state.plan.workspace),
     drain
   };
-  const mergedConfirmKey = (task, revision = task.revision) => `pr-merged-confirm:${windowKey(task)}:${revision ?? ""}`;
+  const mergedConfirmKey = (task) => `pr-merged-confirm:${windowKey(task)}:${digest(task.content, task.status, task.pr ?? "", task.blocker ?? "")}`;
   async function closeParked(job, task, url, cwd) {
     const named = `${task.ticket ?? task.ref} ("${task.content.replace(/\s+/g, " ").trim()}")`;
     const key = `pr-merged:${windowKey(task)}`;
+    const confirmKey = mergedConfirmKey(task);
     try {
       await transition(job, task, "completed", { message: mergedCloseMessage(task.content, url), evidence: [`pr:${url}`] }, cwd, undefined, false);
     } catch (error) {
       if (error instanceof ConfirmationRequired) {
-        const after = task.ticket ? undefined : (await kata.show(job, task.ref, cwd)).issue.revision;
-        tellLead(mergedConfirmKey(task, after), mergedUnconfirmedLine(url, error.ref));
+        tellLead(confirmKey, mergedUnconfirmedLine(url, error.ref, wording));
         return;
       }
       if (!(error instanceof ClosePending))
@@ -11738,9 +11742,11 @@ ${task.content}` : task.ref || task.content;
     return work(job, ref, META.status, to, cwd, decision);
   }
   const attentionOf = (issue) => issue.metadata?.[META.attention] === "ok" && issue.metadata?.[META.attentionMsg] === undefined ? undefined : { attention: issue.metadata?.[META.attention], message: issue.metadata?.[META.attentionMsg] };
-  async function restoreAttention(job, ref, cwd, issue, was) {
+  async function restoreAttention(job, ref, cwd, was) {
     try {
       const fresh = (await kata.show(kata.fresh(job), ref, cwd)).issue;
+      if (fresh.status !== "open" || fresh.metadata?.[META.attention] !== "ok" || fresh.metadata?.[META.attentionMsg] !== undefined)
+        return;
       const set = await work(job, ref, META.attention, was.attention, cwd, fresh);
       await work(job, ref, META.attentionMsg, was.message, cwd, set);
     } catch (error) {
@@ -11815,8 +11821,8 @@ ${task.content}` : task.ref || task.content;
         try {
           await closeTask(job, args, task, to, sent, cwd);
         } catch (error) {
-          if (parked)
-            await restoreAttention(job, ref, cwd, decision, parked);
+          if (parked && !(error instanceof ClosePending))
+            await restoreAttention(job, ref, cwd, parked);
           throw withLinked(error, Object.keys(sent.linked ?? {}), ref);
         }
         decision = await tidyAfterClose(job, ref, cwd, afterClose(decision, "done"));
@@ -11951,8 +11957,8 @@ ${task.content}` : task.ref || task.content;
           try {
             await closeTicket(job, task, decision, sent, cwd, asked);
           } catch (error) {
-            if (parked)
-              await restoreAttention(job, ticket, cwd, decision, parked);
+            if (parked && !(error instanceof ClosePending))
+              await restoreAttention(job, ticket, cwd, parked);
             throw withLinked(error, Object.keys(sent.linked ?? {}), ticket);
           }
         } else if (WORKING.has(from))
@@ -12396,7 +12402,12 @@ ${task.content}` : task.ref || task.content;
   }
   async function closeHeld(job, ref, { args, key, cwd }) {
     const request = { key, cwd };
-    const decision = await owned(job, ref, request.cwd, { mayClaim: "check" });
+    let decision = await owned(job, ref, request.cwd, { mayClaim: "check" });
+    if (attentionOf(decision))
+      decision = await clearAttention(job, ref, request.cwd, decision).catch((error) => {
+        debug(error);
+        return decision;
+      });
     const guard = args.some((arg) => arg === "--docbank" || arg.startsWith("--docbank=")) ? [] : ["--if-match", String(decision.revision), "--idempotency-key", request.key];
     await settlement.close(job, [...args, ...guard], request.cwd);
     mem.closes++;

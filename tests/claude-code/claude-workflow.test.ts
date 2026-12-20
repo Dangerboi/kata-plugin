@@ -409,6 +409,9 @@ test("a parked item whose PR merged while its children are open is held, and the
 	await again.todo({ op: "view" });
 	await again.idle();
 	expect((await show(item)).issue.status).toBe("closed");
+	// The held close clears the park's attention first: the issue is never closed with `needs-human` on it.
+	expect((await show(item)).issue.metadata["work.attention"]).toBe("ok");
+	expect((await show(item)).issue.metadata["work.attention_msg"]).toBeUndefined();
 });
 
 // An item held by its first agent and shared with a second: the agent's own close is refused for the second's open child.
