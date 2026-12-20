@@ -8257,6 +8257,7 @@ function createNativeMirror(e) {
   const pendingRenames = new Map;
   const seenIds = new Set;
   let interrupted;
+  let frozen = false;
   let finished;
   const nativeItems = (phases) => phases.flatMap((p) => p.tasks.map((t) => ({ phase: p.name || "Tasks", content: t.content, status: t.status })));
   const statusMap = (items) => {
@@ -8757,6 +8758,8 @@ function createNativeMirror(e) {
         asked.set(item.content, item.status);
     const steps = diffNativeList(state.plan.tasks, known, items, leads, (ticket) => !!state.plan.parent && sameRef(ticket, state.plan.parent), new Map(Object.entries(interrupted?.tried ?? {})));
     for (const step of steps) {
+      if (frozen)
+        break;
       try {
         if (interrupted && step.step === "append")
           interrupted.tried[step.content] = "pending";
@@ -9141,6 +9144,9 @@ function createNativeMirror(e) {
   const recovery = {
     begin(list) {
       interrupted = { list: structuredClone(list), landed: { ...interrupted?.landed }, tried: { ...interrupted?.tried }, ...interrupted?.parent ? { parent: interrupted.parent } : {}, ...interrupted?.parentUid ? { parentUid: interrupted.parentUid } : {}, ...interrupted?.told ? { told: interrupted.told } : {} };
+    },
+    freeze() {
+      frozen = true;
     },
     load(saved) {
       interrupted = saved ? structuredClone(saved) : undefined;

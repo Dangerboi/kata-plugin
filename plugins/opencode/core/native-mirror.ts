@@ -211,6 +211,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 	const seenIds = new Set<unknown>();
 	// Set by a host that saves it (see `InterruptedUpdate`); none for any other host.
 	let interrupted: InterruptedUpdate | undefined;
+	let frozen = false;
 	// The record's last pass in THIS process took every step. Never saved: a save may be one a deadline made with the entries put back, so a record read from the file is always replayed.
 	let finished: InterruptedUpdate | undefined;
 
@@ -684,6 +685,8 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		for (const item of items) if (!asked.has(item.content)) asked.set(item.content, item.status);
 		const steps = diffNativeList(state.plan.tasks, known, items, leads, ticket => !!state.plan.parent && sameRef(ticket, state.plan.parent), new Map(Object.entries(interrupted?.tried ?? {})));
 		for (const step of steps) {
+			// A step not started once the host has saved at its deadline: its `tried` mark would not be in that save.
+			if (frozen) break;
 			try {
 				if (interrupted && step.step === "append") interrupted.tried[step.content] = "pending";
 				const cwd = state.plan.workspace;
@@ -1046,6 +1049,8 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		begin(list: NativePhase[]) {
 			interrupted = { list: structuredClone(list), landed: { ...interrupted?.landed }, tried: { ...interrupted?.tried }, ...(interrupted?.parent ? { parent: interrupted.parent } : {}), ...(interrupted?.parentUid ? { parentUid: interrupted.parentUid } : {}), ...(interrupted?.told ? { told: interrupted.told } : {}) };
 		},
+		// For a host that saves at its deadline and then ends: no step starts after this, so none lands in Kata without being in `tried`. A step already running is in it.
+		freeze() { frozen = true; },
 		load(saved: InterruptedUpdate | undefined) { interrupted = saved ? structuredClone(saved) : undefined; },
 		saved: (): InterruptedUpdate | undefined => interrupted ? structuredClone(interrupted) : undefined,
 		settle(): boolean {

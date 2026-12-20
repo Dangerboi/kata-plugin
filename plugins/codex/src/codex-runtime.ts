@@ -57,7 +57,7 @@ export const hookSignal = (name: string): AbortSignal => AbortSignal.timeout(hoo
 // What the hook has to say on stderr (Codex shows it); the hook prints it with its answer and exits.
 export const notes: string[] = [];
 // What the one deadline timer of the hook may do before it prints: save the state and give up the lock, each in a moment, whatever the work is stuck on.
-export const atDeadline: { save?: () => Promise<void>; release?: () => Promise<void>; freeze?: () => void } = {};
+export const atDeadline: { stop?: () => void; save?: () => Promise<void>; release?: () => Promise<void>; freeze?: () => void } = {};
 // How long a spawn's reservation waits for its child's start before it counts as a spawn Codex rejected. Codex starts a child right after its spawn's result, before the lead's turn ends,
 // so a call still waiting after a minute was rejected and would hold its item; a younger one belongs to a child whose SubagentStart is waiting for the state lock.
 const CALL_KEEP_MS = 60_000;
@@ -194,6 +194,7 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
       pendingKeepMs: CALL_KEEP_MS,
     });
     const { root } = file;
+    atDeadline.stop = () => root.todo.recovery.freeze();
     // The servers the session has learned are the state's (each hook is a process of its own): the core takes them back here and they are saved with the rest.
     for (const prefix of state.mcp?.kata ?? []) root.mcp.known.kata.add(prefix);
     for (const prefix of state.mcp?.foreign ?? []) root.mcp.known.foreign.add(prefix);
