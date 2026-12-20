@@ -9266,6 +9266,7 @@ var newMemory = () => ({
   toldClaims: new Set,
   hinted: new Set,
   unqualified: new Map,
+  stepping: new Map,
   planned: false,
   lead: createLeadNotices(),
   cited: new Map,
@@ -9300,15 +9301,23 @@ var toldKey = (ref, why) => `${why}\x00${ref}`;
 
 // core/saved-claims.ts
 function savedClaimNext(c) {
-  if (c.hinted)
-    return !c.hintedRef || c.plans ? { how: "finish" } : { how: "keep" };
+  const recovers = c.inPlan || c.configured && c.namesParent;
+  if (c.hinted) {
+    if (!c.hintedRef)
+      return { how: "finish" };
+    if (c.inPlan || c.configured)
+      return recovers ? { how: "keep", plan: true } : { how: "finish" };
+    return { how: "keep" };
+  }
   if (c.hintedRef)
     return { how: "finish" };
-  if (!c.configured && !c.planned)
+  if (recovers)
+    return { how: "keep", plan: true };
+  if (c.told)
     return { how: "finish" };
-  if (c.settled)
-    return { how: "finish" };
-  return c.configured ? { how: "finish", tell: "fixed" } : { how: "keep", tell: "kept" };
+  if (c.configured)
+    return { how: "finish", tell: "fixed" };
+  return c.planned ? { how: "keep", tell: "kept" } : { how: "finish" };
 }
 function settleSaved(records, key, entry, how) {
   if (records.get(key) !== entry)
@@ -13012,8 +13021,15 @@ ${planText}` : planText;
     const { text, notice, failed, pending } = await todoCall(params, ctx, NO_JOB, { quiet: true, force: true, user: true });
     return { text: failed || pending ? notice : text, changed: !failed && !pending && sub !== "" };
   }
-  async function keepOwnClaim(job, target, workspace, claiming = true) {
+  async function keepOwnClaim(job, target, workspace, claiming = true, plan = false) {
     try {
+      if (plan) {
+        if (claiming) {
+          await dropExpiry(job, target, workspace);
+          await recoverClaim(job, target, workspace, await owned(job, target, workspace, { silent: true }));
+        }
+        return "kept";
+      }
       const issue = await owned(job, target, workspace, { silent: true });
       if (claiming)
         await dropExpiry(job, target, workspace, issue);
@@ -13025,9 +13041,11 @@ ${planText}` : planText;
       debug(error);
       if (!(error instanceof OwnershipRefused))
         return "failed";
+      if (error instanceof HoldRefused)
+        return "refused";
       try {
         const owner = (await kata.show(job, target, workspace)).issue.owner;
-        return owner && owner !== await actor(job, workspace, target) || error instanceof HoldRefused ? "refused" : "failed";
+        return owner && owner !== await actor(job, workspace, target) ? "refused" : "failed";
       } catch (again) {
         debug(again);
         return "failed";
@@ -13037,10 +13055,11 @@ ${planText}` : planText;
   const savedNext = (pinned, hinted, parent) => savedClaimNext({
     hinted,
     hintedRef: hintedRef(pinned),
-    plans: inPlan(pinned) || !!configuredRef(),
-    planned: hasPlanned(),
+    inPlan: inPlan(pinned),
+    namesParent: namesPlanParent(parent ?? state.plan.parent, state.aliases, pinned),
     configured: !!configuredRef(),
-    settled: namesPlanParent(parent, state.aliases, pinned) || inPlan(pinned) || mem.toldClaims.has(toldKey(pinned, configuredRef() ? "fixed" : "kept")) || mem.lead.has(`kept-claim:${pinned}`)
+    planned: hasPlanned(),
+    told: mem.toldClaims.has(toldKey(pinned, configuredRef() ? "fixed" : "kept")) || mem.lead.has(`kept-claim:${pinned}`)
   });
   const settle = (memory, key, entry, how) => {
     if (memory === mem && settleSaved(memory.unqualified, key, entry, how))
@@ -13140,6 +13159,7 @@ ${planText}` : planText;
       const savedEntry = savedHinted ? { ref, workspace, hinted: true } : undefined;
       if (savedEntry) {
         mem.unqualified.set(key, savedEntry);
+        mem.stepping.set(key, savedEntry);
         persist(NO_JOB);
       }
       const placeholder = qualify(ref, state.plan.parent && state.plan.workspace === workspace ? projectOf(state.plan.parent) : undefined);
@@ -13151,7 +13171,11 @@ ${planText}` : planText;
       if (!pinning && !adopts)
         continue;
       const queuedFor = currentId, memory = mem;
-      const step = serial(async (job) => {
+      const step = serial((job) => stepOf(job).finally(() => {
+        if (savedEntry && memory.stepping.get(key) === savedEntry)
+          memory.stepping.delete(key);
+      }));
+      const stepOf = async (job) => {
         if (queuedFor !== currentId)
           return;
         let target = ref;
@@ -13198,14 +13222,8 @@ ${planText}` : planText;
             settle(memory, key, savedEntry, "finish");
         };
         if (planned || configuredRef()) {
-          try {
-            if (claiming && (planned || configuredParent)) {
-              await dropExpiry(job, target, workspace);
-              await recoverClaim(job, target, workspace, await owned(job, target, workspace, { silent: true }));
-            }
-          } finally {
+          if (!claiming || !(planned || configuredParent) || await keepOwnClaim(job, target, workspace, claiming, true) !== "failed")
             finished();
-          }
           return;
         }
         if (claiming && hintedRef(target)) {
@@ -13236,7 +13254,7 @@ ${planText}` : planText;
         }
         if (claiming && !applied && state.plan.parent)
           await recoverClaim(job, state.plan.parent, state.plan.workspace, await owned(job, state.plan.parent, state.plan.workspace, { silent: true }));
-      });
+      };
       if (adopts)
         await bounded(step, within(LIMITS.boundMs));
       else
@@ -13731,9 +13749,9 @@ ${planText}` : planText;
           settle(mem, key, entry, folderGone || isKataCode(pinError, "issue_not_found") ? "finish" : "retry");
           return;
         };
-        const keepSaved = async (key, entry, pinned) => {
+        const keepSaved = async (key, entry, pinned, plan) => {
           const left = untilDeadline(LIMITS.pinWaitMs, deadline);
-          const kept = await bounded(serial((job) => keepOwnClaim(job, pinned, entry.workspace)), left).catch(debug) ?? "failed";
+          const kept = await bounded(serial((job) => keepOwnClaim(job, pinned, entry.workspace, true, plan)), left).catch(debug) ?? "failed";
           if (currentId !== session)
             return "retry";
           if (kept === "kept")
@@ -13747,16 +13765,13 @@ ${planText}` : planText;
           return "retry";
         };
         for (const [key, entry] of [...mem.unqualified]) {
-          if (!entry.hinted || stillQualifying(entry))
+          if (!entry.hinted || stillQualifying(entry) || mem.stepping.has(key))
             continue;
           const pinned = await pinSaved(key, entry);
           if (!pinned || currentId !== session)
             continue;
-          if (savedNext(pinned, true).how === "finish") {
-            settle(mem, key, entry, "finish");
-            continue;
-          }
-          if (await keepSaved(key, entry, pinned) === "kept")
+          const next = savedNext(pinned, true);
+          if (next.how === "finish" || await keepSaved(key, entry, pinned, !!(next.how === "keep" && next.plan)) === "kept")
             settle(mem, key, entry, "finish");
         }
         if (currentId !== session || !state.plan.parent)
@@ -13773,13 +13788,13 @@ ${planText}` : planText;
         if (saved)
           persist(NO_JOB);
         for (const [key, entry] of [...mem.unqualified]) {
-          if (entry.hinted || stillQualifying(entry))
+          if (entry.hinted || stillQualifying(entry) || mem.stepping.has(key))
             continue;
           const pinned = await pinSaved(key, entry);
           if (!pinned || currentId !== session || state.plan.parent !== parent)
             continue;
           const next = savedNext(pinned, false, parent);
-          if (next.how === "keep" && await keepSaved(key, entry, pinned) !== "kept")
+          if (next.how === "keep" && await keepSaved(key, entry, pinned, !!next.plan) !== "kept")
             continue;
           const why = next.tell;
           settle(mem, key, entry, "finish");

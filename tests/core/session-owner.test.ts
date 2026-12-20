@@ -658,6 +658,7 @@ test("a hinted bare-id claim of a plan item whose step dies with the process: th
   const b = await resume(a);
   await b.core.tools.keptClaim(b.ctx);
   expect((await meta(ref))["work.attention"]).toBeUndefined();
+  expect((await show(ref)).issue.assignment_expires_on ?? null).toBeNull();
   expect(latestSnapshot(b.entries)?.unqualified).toBeUndefined();
 });
 
@@ -672,6 +673,34 @@ test("a saved hinted claim held by this actor's other session is finished, not r
   const b = await resume(a);
   await b.core.tools.keptClaim(b.ctx);
   expect(latestSnapshot(b.entries)?.unqualified).toBeUndefined();
+});
+
+// A hinted bare-id claim whose pin hangs for a while in its own step; `hook` runs keptClaim meanwhile. Counts the reads of the qualified ref (the keep's, not the pin's).
+async function hangingStepReads(title: string, hook: boolean) {
+  const a = lead(); await a.view();
+  const ref = await hintedTicket(a, title);
+  await kata(["claim", ref, "--force", "--ttl", "1h", "--json"]);
+  await kata(["meta", "set", ref, "teammate", "lead-mate", "--json"]);
+  const short = ref.split("#")[1]!;
+  let reads = 0, hung = false;
+  fault.holding = async args => {
+    if (args[0] !== "show") return;
+    if (args.includes(ref)) reads++;
+    if (args.includes(short) && !hung) { hung = true; await new Promise(resolve => setTimeout(resolve, 3000)); }
+  };
+  await shellClaim(a, `kata claim ${short} --force`);
+  if (hook) await a.core.tools.keptClaim(a.ctx);
+  await a.core.tools.idle?.(8000);
+  fault.holding = undefined;
+  expect(latestSnapshot(a.entries)?.unqualified).toBeUndefined();
+  return reads;
+}
+
+test("a saved hinted claim whose step is still running is left to it: the keep runs once", async () => {
+  if (!needsClaim) return;
+  const alone = await hangingStepReads("Hinted live step alone", false);
+  expect(alone).toBeGreaterThan(0);
+  expect(await hangingStepReads("Hinted live step hooked", true)).toBe(alone);
 });
 
 test("a saved hinted claim whose keep always fails is dropped after a few tries", async () => {

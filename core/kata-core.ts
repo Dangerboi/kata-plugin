@@ -2386,8 +2386,16 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	// A claim of a ticket the lead was told to claim is the session's work: owned first (a refusal stops here, and nothing is written), then its expiry dropped and
 	// attention started, which `recoverClaim` replaces only when the start did not apply, as in `adopt`. Attention is recorded in `attended`, so the session's end ends it
 	// under the owner guard. Only the lead's shell reaches this (`shellInvocation`), never a delegate's.
-	async function keepOwnClaim(job: Job, target: string, workspace: string, claiming = true): Promise<"kept" | "refused" | "failed"> {
+	async function keepOwnClaim(job: Job, target: string, workspace: string, claiming = true, plan = false): Promise<"kept" | "refused" | "failed"> {
 		try {
+			// A planned ticket's (or the configured parent's) claim brings its expiry back and recovers an expired claim, since no attention start follows.
+			if (plan) {
+				if (claiming) {
+					await dropExpiry(job, target, workspace);
+					await recoverClaim(job, target, workspace, await owned(job, target, workspace, { silent: true }));
+				}
+				return "kept";
+			}
 			const issue = await owned(job, target, workspace, { silent: true });
 			if (claiming) await dropExpiry(job, target, workspace, issue);
 			const started = await attention.startParent(job, target, workspace) === "started";
@@ -2396,19 +2404,20 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		} catch (error) {
 			debug(error);
 			if (!(error instanceof OwnershipRefused)) return "failed";
-			// A refusal is the claim not being ours to keep when another name holds the issue, or when this actor's other session or a delegate does (the claim is the actor's, and
-			// nothing is kept here); the write races (the claim or its expiry changed under the check) and a closed or mismatched ticket are retried.
+			if (error instanceof HoldRefused) return "refused";
+			// A refusal is the claim not being ours to keep when this actor's other session or a delegate holds the issue (the claim is the actor's, and nothing is kept here), or another
+			// name does; the write races (the claim or its expiry changed under the check) and a closed or mismatched ticket are retried.
 			try {
 				const owner = (await kata.show(job, target, workspace)).issue.owner;
-				return (owner && owner !== await actor(job, workspace, target)) || error instanceof HoldRefused ? "refused" : "failed";
+				return owner && owner !== await actor(job, workspace, target) ? "refused" : "failed";
 			} catch (again) { debug(again); return "failed"; }
 		}
 	}
 
 	// A saved claim's next step is decided by `savedClaimNext`; a verdict is applied to the record as it is now (`settleSaved`), by the session that holds it.
 	const savedNext = (pinned: string, hinted: boolean, parent?: string) => savedClaimNext({
-		hinted, hintedRef: hintedRef(pinned), plans: inPlan(pinned) || !!configuredRef(), planned: hasPlanned(), configured: !!configuredRef(),
-		settled: namesPlanParent(parent, state.aliases, pinned) || inPlan(pinned) || mem.toldClaims.has(toldKey(pinned, configuredRef() ? "fixed" : "kept")) || mem.lead.has(`kept-claim:${pinned}`) });
+		hinted, hintedRef: hintedRef(pinned), inPlan: inPlan(pinned), namesParent: namesPlanParent(parent ?? state.plan.parent, state.aliases, pinned), configured: !!configuredRef(), planned: hasPlanned(),
+		told: mem.toldClaims.has(toldKey(pinned, configuredRef() ? "fixed" : "kept")) || mem.lead.has(`kept-claim:${pinned}`) });
 	const settle = (memory: Memory, key: string, entry: SavedClaim, how: "finish" | "retry"): void => { if (memory === mem && settleSaved(memory.unqualified, key, entry, how)) persist(NO_JOB); };
 
 	// A claim Kata refused (exit 4 or 5, `already_claimed`/`not_found`, or a `claim conflict` line); a timeout or daemon error (exit 1, 7, 8) is not one.
@@ -2502,7 +2511,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			// A hinted bare id has no note: its claim is saved as one record before any wait, so a hook that ends first still leaves the keep step to the next.
 			const savedHinted = pinning && !!found.proven && names && hintedRef(ref);
 			const savedEntry: SavedClaim | undefined = savedHinted ? { ref, workspace: workspace!, hinted: true } : undefined;
-			if (savedEntry) { mem.unqualified.set(key, savedEntry); persist(NO_JOB); }
+			if (savedEntry) { mem.unqualified.set(key, savedEntry); mem.stepping.set(key, savedEntry); persist(NO_JOB); }
 			// A word the shell expands (`$ref`, a glob) names nothing yet; only the shape of a ref counts. A qualified ref is recorded at once; a bare id with the plan's
 			// project when the workspace is its own, and replaced by the qualified ref in the queue.
 			const placeholder = qualify(ref, state.plan.parent && state.plan.workspace === workspace ? projectOf(state.plan.parent) : undefined);
@@ -2511,7 +2520,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			const adopts = !!workspace && found.proven && names;
 			if (!pinning && !adopts) continue;
 			const queuedFor = currentId, memory = mem;
-			const step = serial(async job => {
+			// The step owns its saved record until it ends, wherever it ends: a hook's keep leaves the record to it (`mem.stepping`).
+			const step = serial(job => stepOf(job).finally(() => { if (savedEntry && memory.stepping.get(key) === savedEntry) memory.stepping.delete(key); }));
+			const stepOf = async (job: Job): Promise<void> => {
 				if (queuedFor !== currentId) return;
 				let target = ref;
 				if (pinning) {
@@ -2540,15 +2551,11 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				const configuredParent = !!configuredRef() && namesParent;
 				// A claim of a planned ticket or of the configured parent may bring a TTL back, as a renewal does; the claim also recovers
 				// an expired one, since no attention start follows. Any other claim adopts its issue below.
-				// The saved record of a hinted bare id ends with the step, whichever way it finishes.
+				// The saved record of a hinted bare id ends with the step when the claim is kept or settled here (a planned or configured claim whose recovery landed, a keep that
+				// succeeded or was refused); a recovery or keep that failed leaves it to the next `keptClaim`, as does a step the process ends before it gets here.
 				const finished = () => { if (savedEntry) settle(memory, key, savedEntry, "finish"); };
 				if (planned || configuredRef()) {
-					try {
-						if (claiming && (planned || configuredParent)) {
-							await dropExpiry(job, target, workspace);
-							await recoverClaim(job, target, workspace, await owned(job, target, workspace, { silent: true }));
-						}
-					} finally { finished(); }
+					if (!claiming || !(planned || configuredParent) || await keepOwnClaim(job, target, workspace, claiming, true) !== "failed") finished();
 					return;
 				}
 				// A claim of a ticket the lead was told to claim is kept whatever the plan holds, and never adopted.
@@ -2571,7 +2578,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				} catch (error) { if (note) { if (outageOf(error)) note.outage = true; else { note.outcome = "refused"; note.reason = reasonOf(error); } } throw error; }
 				// Without an attention start, nothing else recovers the parent's expired claim.
 				if (claiming && !applied && state.plan.parent) await recoverClaim(job, state.plan.parent, state.plan.workspace, await owned(job, state.plan.parent, state.plan.workspace, { silent: true }));
-			});
+			};
 			// A claim that adopts waits as it always did; the ones that only need their ref qualified are waited for together, once, after the loop.
 			if (adopts) await bounded(step, within(LIMITS.boundMs)); else pendingPins.push(step.catch(debug));
 		}
@@ -2930,9 +2937,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 					return undefined;
 				};
 				// The keep step of a saved claim, with the hook's time. It counts a try when it failed having had `savedKeepMinMs` to run (a pin counts from `savedClaimMinMs`); a hook with less leaves the record as it is.
-				const keepSaved = async (key: string, entry: SavedClaim, pinned: string): Promise<"kept" | "finish" | "retry"> => {
+				const keepSaved = async (key: string, entry: SavedClaim, pinned: string, plan: boolean): Promise<"kept" | "finish" | "retry"> => {
 					const left = untilDeadline(LIMITS.pinWaitMs, deadline);
-					const kept = await bounded(serial(job => keepOwnClaim(job, pinned, entry.workspace)), left).catch(debug) ?? "failed";
+					const kept = await bounded(serial(job => keepOwnClaim(job, pinned, entry.workspace, true, plan)), left).catch(debug) ?? "failed";
 					if (currentId !== session) return "retry";
 					if (kept === "kept") return "kept";
 					if (kept === "refused") { settle(mem, key, entry, "finish"); return "finish"; }
@@ -2941,11 +2948,11 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				};
 				// A hinted claim is the lead's own work: its record goes once the claim is kept (or its owner check refused), and nothing is told.
 				for (const [key, entry] of [...mem.unqualified]) {
-					if (!entry.hinted || stillQualifying(entry)) continue;
+					if (!entry.hinted || stillQualifying(entry) || mem.stepping.has(key)) continue;
 					const pinned = await pinSaved(key, entry);
 					if (!pinned || currentId !== session) continue;
-					if (savedNext(pinned, true).how === "finish") { settle(mem, key, entry, "finish"); continue; }
-					if (await keepSaved(key, entry, pinned) === "kept") settle(mem, key, entry, "finish");
+					const next = savedNext(pinned, true);
+					if (next.how === "finish" || await keepSaved(key, entry, pinned, !!(next.how === "keep" && next.plan)) === "kept") settle(mem, key, entry, "finish");
 				}
 				if (currentId !== session || !state.plan.parent) return undefined;
 				const parent = state.plan.parent;
@@ -2960,13 +2967,13 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				}
 				if (saved) persist(NO_JOB);
 				for (const [key, entry] of [...mem.unqualified]) {
-					if (entry.hinted || stillQualifying(entry)) continue;
+					if (entry.hinted || stillQualifying(entry) || mem.stepping.has(key)) continue;
 					const pinned = await pinSaved(key, entry);
 					if (!pinned || currentId !== session || state.plan.parent !== parent) continue;
 					const next = savedNext(pinned, false, parent);
 					// The claim's own step died with its process before it kept the claim (owner checked, expiry dropped, attention started): it is kept here before it is told. A keep that timed out
 					// or met an outage leaves the record and the told key for the next hook; a refusal means the claim is not ours to keep, and nothing is told.
-					if (next.how === "keep" && await keepSaved(key, entry, pinned) !== "kept") continue;
+					if (next.how === "keep" && await keepSaved(key, entry, pinned, !!next.plan) !== "kept") continue;
 					const why = next.tell;
 					settle(mem, key, entry, "finish");
 					if (!why) continue;

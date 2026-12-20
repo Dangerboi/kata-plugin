@@ -10,25 +10,34 @@ export interface PinnedClaim {
 	hinted: boolean;
 	// The pinned ref is one the lead was told to claim.
 	hintedRef: boolean;
-	// The pinned ref is a plan item, or any ref is the configured parent's (the claim's step recovers its expiry; nothing is kept).
-	plans: boolean;
-	// The plan has had a task or ticket item; without one a claim is adopted as the parent, not kept.
-	planned: boolean;
-	// The pinned ref names the plan parent, or its claim was told or noticed already.
-	settled: boolean;
+	// The pinned ref is a plan item.
+	inPlan: boolean;
+	// The pinned ref names the plan parent.
+	namesParent: boolean;
 	// Kata's parent is configured: a claim is then told as fixed instead of kept.
 	configured: boolean;
+	// The plan has had a task or ticket item; without one a claim is adopted as the parent, not kept.
+	planned: boolean;
+	// The claim was told or noticed already.
+	told: boolean;
 }
 
-// `finish` drops the record (`tell`: what the lead is then told); `keep` runs the keep step first, and a keep that failed is a retry.
-export type SavedNext = { how: "finish"; tell?: "fixed" } | { how: "keep"; tell?: "kept" };
+// `finish` drops the record (`tell`: what the lead is then told); `keep` runs the keep step first, and a keep that failed is a retry. `plan`: the claim is a planned ticket's
+// (or the configured parent's), so the step brings its expiry back and recovers it, as the claim's own step does, instead of starting attention.
+export type SavedNext = { how: "finish"; tell?: "fixed" } | { how: "keep"; tell?: "kept"; plan?: true };
 
 export function savedClaimNext(c: PinnedClaim): SavedNext {
-	if (c.hinted) return !c.hintedRef || c.plans ? { how: "finish" } : { how: "keep" };
+	const recovers = c.inPlan || (c.configured && c.namesParent);
+	if (c.hinted) {
+		if (!c.hintedRef) return { how: "finish" };
+		if (c.inPlan || c.configured) return recovers ? { how: "keep", plan: true } : { how: "finish" };
+		return { how: "keep" };
+	}
 	if (c.hintedRef) return { how: "finish" };
-	if (!c.configured && !c.planned) return { how: "finish" };
-	if (c.settled) return { how: "finish" };
-	return c.configured ? { how: "finish", tell: "fixed" } : { how: "keep", tell: "kept" };
+	if (recovers) return { how: "keep", plan: true };
+	if (c.told) return { how: "finish" };
+	if (c.configured) return { how: "finish", tell: "fixed" };
+	return c.planned ? { how: "keep", tell: "kept" } : { how: "finish" };
 }
 
 // Drops the record `entry`, or counts a try against it (a record at its last try is dropped). A record the claim's step or another hook deleted or replaced meanwhile
