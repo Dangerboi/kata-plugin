@@ -2,7 +2,7 @@
 import { describe, FINAL, idles, isUntracked, kept, nameOf, refOf, resumable, savedForm, unposted, type StoredDelegate, type DelegateOutcome, type DelegateRecord, type DelegateState, type Refused, type Restore, type SavedDelegate } from "./delegate-record";
 import type { HeldCloses, HeldMark } from "./held-close";
 import { closedTaskStatus, delegateKeys, digest, hasLabel, heldBySession, META, NEEDS_REVIEW, reviewLabelArgs, sessionParentKeys, swept, tasksOf, teammateOf, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
-import { isReport, REPORT_HEADING, taskMarker, namesHandle, asksLeaveOpen, refusesLeaveOpen, ATTENTION_VALUES, handBackAttention, handBackNotice, isHandBackAttention, isHandBackNotice, exitNoteBody } from "./delegate-text";
+import { isReport, REPORT_HEADING, taskMarker, untrackedMarker, namesHandle, asksLeaveOpen, refusesLeaveOpen, ATTENTION_VALUES, handBackAttention, handBackNotice, isHandBackAttention, isHandBackNotice, exitNoteBody } from "./delegate-text";
 import { OPEN } from "./status";
 import { markerParentClosedLine, markerClosedLine, markerWaitingLine, markerLocalLine, markerNoPlanLine, markerRemovedLine, markerTakenLine, todoNoticeLine, unresolvedRefLine, type TodoNotice, type ToolWording } from "./wording";
 import { escapeRegExp, citesIssue, hasRef, sameRef, shortIdOf } from "./refs";
@@ -252,6 +252,8 @@ export interface Delegates {
 	release(call: string): void;
 	// What each spawn of a call reserved and no delegate has taken yet (undefined: nothing, or already taken), for a host that tells the lead what each spawn works.
 	reservedFor(call: string): readonly (Reservation | undefined)[] | undefined;
+	// Whether a spawn whose text has a `Kata task:` line (and is not marked untracked) will get a plan item of its own or an open free one, as `makeItem` decides it from the plan as the lead holds it now: false while the plan is local or has no parent, when the title is a closed, blocked, delegated or held item's, or when another call's spawn holds it.
+	markerBinds(text: string, call?: string): boolean;
 	// A delegate that began and named no plan item or ticket (see DelegateRecord `unnamed`) is told to the lead at once: the line, or undefined when it is or may be
 	// tracked. The host puts it in the spawn's result and then says it reached the lead (`toldAtSpawn`).
 	untrackedAtSpawn(id: string, within?: Job): Promise<string | undefined>;
@@ -564,7 +566,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 					const which = `Task ${index + 1}`;
 					// A local plan's own tasks have no issue to reserve: a spawn naming one is decided when its delegate starts.
 					const { wait, ...found }: Resolved = await resolveChecked(job, text, src, held, projects, which, scope.leadTeammate, unresolved, scope.run);
-					if (wait) { reserved.push({}); continue; }
+					if (wait) { reserved.push({ wait: true }); continue; }
 					if (found.blocked) found.blocked.workspace = src.workspace;
 					if (found.ref) { held.set(found.ref, scope.run); if (scope.run !== undefined) found.run = scope.run; }
 					reserved.push(found);
@@ -1538,6 +1540,17 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		start: (host, within = NO_JOB) => apply({ type: "started", leadTeammate: env.teammate(), leadInbox: env.inbox.address(), teammate: teammateFor(host.id, host.leadSessionId, host.name), archiveId: archiveId(env.namespace, host.sessionId), ...host }, within),
 		check,
 		reservedFor: call => reservations.get(call)?.slice(),
+		markerBinds(text, call) {
+			const title = taskMarker(text);
+			if (title === undefined || untrackedMarker(text)) return false;
+			const plan = env.plan.current();
+			if (plan.local || !plan.parent) return false;
+			const wanted = title.trim().toLowerCase();
+			const same = (t: Task) => !t.ticket && itemTitle(t).trim().toLowerCase() === wanted;
+			if (plan.tasks.some(t => !OPEN.has(t.status) && same(t)) && !plan.tasks.some(t => OPEN.has(t.status) && same(t))) return false;
+			const open = plan.tasks.find(t => OPEN.has(t.status) && same(t));
+			return !open || (open.status !== "blocked" && !open.delegated && !open.holder && !taken(undefined, call).has(open.ref));
+		},
 		release: call => { reservations.delete(call); checks.delete(call); pendingCalls.delete(call); unreplayed.delete(call); answered.delete(call); },
 		pending: () => structuredClone([...pendingCalls.values()]),
 		restorePending(saved, keepMs) {

@@ -547,6 +547,7 @@ var HANDLE = /(?<![\w/.:#@-])(?:[\w.-]+#)?(?:c|(?!(?:test|docbank|sha256|head|at
 var namesHandle = (text) => !!text && HANDLE.test(text);
 var HANDLE_REPLY = "Your task names a comment. Answer it with a typed reply on your own issue (comment <your ref> --confirm|--refute <handle> --body-stdin, with at least 40 characters of evidence; --supersede <handle> replaces it) instead of a plain comment. A bare c:<suffix> reads only on its own issue: qualify it with that issue as <issue>:<suffix>.";
 var assignmentText = (ref, teammate) => `Your Kata issue is ${ref}; your teammate is ${teammate}.`;
+var untrackedMarker = (text) => /^[ \t]*Kata: untracked[ \t]*\r?$/m.test(text);
 function taskMarker(text) {
   return /^[ \t]*Kata task:[ \t]*(\S[^\r\n]*?)[ \t]*\r?$/m.exec(text)?.[1];
 }
@@ -5466,7 +5467,7 @@ function createDelegates(env) {
           const which = `Task ${index + 1}`;
           const { wait, ...found } = await resolveChecked(job, text, src, held, projects, which, scope.leadTeammate, unresolved, scope.run);
           if (wait) {
-            reserved.push({});
+            reserved.push({ wait: true });
             continue;
           }
           if (found.blocked)
@@ -6614,6 +6615,20 @@ ${newer}` : cut(r.held);
     start: (host, within = NO_JOB) => apply({ type: "started", leadTeammate: env.teammate(), leadInbox: env.inbox.address(), teammate: teammateFor(host.id, host.leadSessionId, host.name), archiveId: archiveId(env.namespace, host.sessionId), ...host }, within),
     check,
     reservedFor: (call) => reservations.get(call)?.slice(),
+    markerBinds(text, call) {
+      const title = taskMarker(text);
+      if (title === undefined || untrackedMarker(text))
+        return false;
+      const plan = env.plan.current();
+      if (plan.local || !plan.parent)
+        return false;
+      const wanted = title.trim().toLowerCase();
+      const same = (t) => !t.ticket && itemTitle(t).trim().toLowerCase() === wanted;
+      if (plan.tasks.some((t) => !OPEN.has(t.status) && same(t)) && !plan.tasks.some((t) => OPEN.has(t.status) && same(t)))
+        return false;
+      const open = plan.tasks.find((t) => OPEN.has(t.status) && same(t));
+      return !open || open.status !== "blocked" && !open.delegated && !open.holder && !taken(undefined, call).has(open.ref);
+    },
     release: (call) => {
       reservations.delete(call);
       checks.delete(call);
@@ -11963,7 +11978,7 @@ ${task.content}` : task.ref || task.content;
   }
   const delegatedTask = (t) => t.delegated || delegates.holds(t.ticket ?? t.ref);
   const leads = (t) => !delegatedTask(t) && !t.holder;
-  const isDelegated = (t) => OPEN.has(t.status) && delegatedTask(t);
+  const isDelegated = (t) => OPEN.has(t.status) && !t.waiting && delegatedTask(t);
   const liveHolderOf = (t) => OPEN.has(t.status) ? delegates.liveHolder(t.ticket ?? t.ref) : undefined;
   const delegation = (t) => {
     if (!OPEN.has(t.status))

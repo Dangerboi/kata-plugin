@@ -113,3 +113,22 @@ for (const [title, between, started] of [["starts the next task", false, "Plain 
     expect(running).toEqual(started ? [started] : []);
   });
 }
+
+test("the header and the widget count the items a delegate holds, and neither a parked item nor one its delegate closed", async () => {
+  const PR = "https://github.com/o/r/pull/9";
+  const app = await start();
+  const parent = await app.init(["Held now", "Parked on its PR", "Closed by its delegate", "Lead work"]);
+  const child = async (title: string) => (await show(parent)).children.find((c: any) => c.title === title);
+  for (const title of ["Held now", "Parked on its PR", "Closed by its delegate"]) {
+    const { short_id } = await child(title);
+    await kata(["meta", "set", short_id, OMP_KEYS.subagent, `omp-${short_id}`, "--json"]);
+    await kata(["meta", "set", short_id, "teammate", `omp-worker-${short_id}`, "--json"]);
+  }
+  const parked = (await child("Parked on its PR")).short_id, closed = await child("Closed by its delegate");
+  await kata(["meta", "set", parked, "todo.status", "completed", "--json"]);
+  await kata(["meta", "set", parked, "work.pr_url", PR, "--json"]);
+  await kata(["close", closed.short_id, "--done", "--message", message, "--test", "external verifier", "--teammate", `omp-worker-${closed.short_id}`, "--json"]);
+  const view = text(await app.call({ op: "view" }));
+  expect(view).toContain("2/4 done, 1 delegated");
+  expect(app.widgets.at(-1)[1]?.[0]).toContain("2/4 done, 1 delegated");
+});

@@ -75,12 +75,12 @@ export class Refusal extends Error {
 // `context`: tickets the spawn's text cites without working them; its delegate is told to read them only.
 // `shares`: the spawn names an item another agent of its own group holds (see `RunPlugin`), so it gets an issue of its own under that item (made when its delegate is decided); `title` is the item's.
 // `run`: the group of the spawn that reserved `ref`, so a later spawn of that group can tell the holder is one of its own.
-export type Reservation = { ref?: string; ticket?: boolean; title?: string; context?: string[]; blocked?: { ref: string; workspace?: string }; shares?: string; run?: string };
+export type Reservation = { ref?: string; ticket?: boolean; title?: string; context?: string[]; blocked?: { ref: string; workspace?: string }; shares?: string; run?: string; wait?: true };
 // What is held: each ref a delegate or a reservation works, with the group of its holder (none for an agent that is in none).
 export type Held = ReadonlyMap<string, string | undefined>;
 const ALREADY = (what: string, ref: string, wording: ToolWording) => `${what} ${ref} is already delegated. Wait for the agent that holds it, ${wording.ownItem ? `name another open item, or ${wording.ownItem}` : "or name another open item"}.`;
-// `wait`: the spawn names a task of a local plan, which has no issue until the plan is replayed.
-export type Resolved = Reservation & { wait?: true };
+// `wait`: the spawn names a task of a local plan, which has no issue until the plan is replayed, so what it works is decided when its delegate starts.
+export type Resolved = Reservation;
 
 export const THE_TASK = "The task";
 

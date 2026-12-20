@@ -5,8 +5,8 @@ import { createKataCore } from "../core/kata-core";
 import { entrySession, isCoreEntry } from "../core/saved-state";
 import { left } from "./left-state";
 import { NATIVE_TODO_COMMANDS } from "../core/todo-tool";
-import { delegateEffortOffLine, itemRow, NATIVE_WORDING, REWRITTEN_NOTE, spawnResolvedLine, spawnResultLine, TODO_WORDING } from "../core/wording";
-import { taskMarker, untrackedMarker } from "../core/delegate-text";
+import { delegateEffortOffLine, effortText, itemRow, NATIVE_WORDING, REWRITTEN_NOTE, spawnResolvedLine, spawnResultLine, TODO_WORDING } from "../core/wording";
+import { taskMarker } from "../core/delegate-text";
 import { guardCall } from "./guard-call";
 import { execKata, nodePlatform, spawnDetached, spawnEvents } from "../core/node-host";
 import { exportTranscript, hostExec, listedSchema, startMain, toolResultOf } from "../core/pi-host";
@@ -24,7 +24,7 @@ import { textOf } from "../core/model";
 import { forkSourceOf, sessionIdOf as sessionId } from "../core/host-types";
 import { loadPluginSettings, NAMESPACE, resolveSettings, type StoredSettings } from "./settings";
 import { kataCommand, MAIN_ONLY } from "../core/session-status";
-import { selectedBackend, watchBackend } from "./backend-setting";
+import { effortEnabled, selectedBackend, watchBackend } from "./backend-setting";
 import { promptReplay } from "./prompt-replay";
 import { guardedCall, nativeChange } from "./todo-call";
 import * as bus from "./worker-bus";
@@ -40,8 +40,10 @@ const OUTCOME: Readonly<Record<string, DelegateOutcome>> = { completed: "complet
 
 // The texts of a task call's spawns, for the delegates it starts. The entry lasts as long as the core keeps what the spawns reserved (see Delegates.check): until the call's result, or for an async call until its background jobs (`jobs`) end.
 // `context`: the text a batch shares among its tasks, read only for a request to leave the issue open (it names no plan item the tasks bind to).
-// `spawns`: what each spawn works and the effort it was given, for the Kata line of the call's result.
-type SpawnInfo = { name: string; work: string; effort?: string };
+// `spawns`: what each spawn works and the effort the plugin or the call requested, for the Kata line of the call's result. `label`: the item's name, or its position when it has none.
+type SpawnInfo = { label: string; work: string; effort?: string };
+// A spawn whose resolved model and effort omp has not reported: `seen` is what a frame carried before the result was read; `open` once the result went out without them, so the frame that brings them is told to the lead.
+type Unreported = { label: string; model?: string; level?: string; open?: boolean; ended?: boolean };
 type TaskCall = { texts: string[]; context?: string; jobs?: Set<string>; spawns?: SpawnInfo[] };
 const EFFORTS = new Set(["lo", "med", "hi"]);
 
@@ -107,11 +109,13 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	}, { settings, pluginVersion: PLUGIN_VERSION, prefetch: true,
 		mirror: true, wording: NATIVE_WORDING, delegateHost: { observes: true } });
 	const taskCalls = new Map<string, TaskCall>();
+	const awaiting = new Map<string, Unreported>();
 	let callsLead: string | undefined;
 	const over = (call: string) => { taskCalls.delete(call); core.delegates.release(call); };
 	const forLead = (id: string | undefined) => {
 		if (callsLead === id) return;
 		taskCalls.clear();
+		awaiting.clear();
 		core.delegates.releaseAll();
 		callsLead = id;
 	};
@@ -370,6 +374,8 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 				parentAgentId: ctx.agent?.id, call: event.parentToolCallId, index,
 			});
 		} else if (OUTCOME[event.status]) {
+			const waiting = awaiting.get(`${event.parentToolCallId}:${event.index ?? 0}`);
+			if (waiting?.open) awaiting.delete(`${event.parentToolCallId}:${event.index ?? 0}`); else if (waiting) waiting.ended = true;
 			noteArchive(lead, event.id, event.sessionFile);
 			// Without a session file the record is the one in the lifecycle set with the id; with several the event cannot say whose it is, so none is exited yet: the exit is counted, and once as many exits came as records are left, all of them have exited.
 			const named = event.sessionFile ? [] : bus.records.inLifecycle(event.id);
@@ -443,54 +449,67 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 
 	async function taskCall(event: any, ctx: any) {
 		if (!main(ctx) || !event.toolCallId) return;
+		const call = event.toolCallId as string;
 		const items: any[] = Array.isArray(event.input?.tasks) ? event.input.tasks : [event.input];
 		const texts = items.map(item => spawnText({ prompt: item?.task, description: item?.description, name: item?.name }));
 		forLead(leadSession());
-		taskCalls.set(event.toolCallId, { texts, context: typeof event.input?.context === "string" ? event.input.context : undefined });
+		taskCalls.set(call, { texts, context: typeof event.input?.context === "string" ? event.input.context : undefined });
+		// Before the first await: a short subagent's frames can reach the bus before this handler returns.
+		const labels = items.map((item, i) => typeof item?.name === "string" && item.name ? item.name : `spawn ${i + 1}`);
+		labels.forEach((label, i) => awaiting.set(`${call}:${i}`, { label }));
 		// A spawn Kata could not be asked about runs unreserved: its delegate decides from its text when it starts.
-		const reason = await core.delegates.reserve(texts, event.toolCallId);
+		const reason = await core.delegates.reserve(texts, call);
 		if (reason) {
-			over(event.toolCallId);
+			over(call);
+			labels.forEach((_, i) => awaiting.delete(`${call}:${i}`));
 			return { block: true, reason };
 		}
-		const reserved = core.delegates.reservedFor(event.toolCallId) ?? [];
-		const bound = items.map((_, i) => !!(reserved[i]?.ref || reserved[i]?.shares) || (!reserved[i]?.blocked && !untrackedMarker(texts[i]) && !!taskMarker(texts[i])));
-		const level = effortSetting(), exposed = level !== undefined && bound.includes(true) && effortListed();
-		if (level && bound.includes(true) && !exposed) core.todo.tell(ctx, "delegate-effort:unavailable", delegateEffortOffLine(level));
-		const given = items.map((item, i) => exposed && bound[i] && item && typeof item === "object" && item.effort === undefined ? { ...item, effort: level } : item);
-		const call = taskCalls.get(event.toolCallId);
-		if (call) call.spawns = items.map((item, i) => ({
-			name: typeof item?.name === "string" && item.name ? item.name : `task ${i + 1}`,
-			work: reserved[i]?.ref ? `works ${reserved[i]!.ref}${reserved[i]!.title ? ` ("${reserved[i]!.title}")` : ""}`
-				: reserved[i]?.shares ? `works a new issue under ${reserved[i]!.shares}`
-				: reserved[i]?.blocked ? `untracked (${reserved[i]!.blocked!.ref} stays blocked)`
-				: bound[i] ? `works a new item ("${taskMarker(texts[i])}")` : "untracked",
-			...(typeof given[i]?.effort === "string" ? { effort: given[i].effort } : {}),
-		}));
+		const reserved = core.delegates.reservedFor(call);
+		const bound = items.map((_, i) => { const r = reserved?.[i]; return !!r && (!!r.ref || !!r.shares || (!r.blocked && !r.wait && core.delegates.markerBinds(texts[i], call))); });
+		const level = effortSetting();
+		const enabled = level && bound.includes(true) ? await effortEnabled(pi.pi?.settings, debug) : undefined;
+		if (level && enabled === false) core.todo.tell(ctx, "delegate-effort:unavailable", delegateEffortOffLine(level));
+		const given = items.map((item, i) => enabled && bound[i] && item && typeof item === "object" && item.effort === undefined ? { ...item, effort: level } : item);
+		const known = taskCalls.get(call);
+		if (known) known.spawns = items.map((item, i) => {
+			const r = reserved?.[i];
+			const work = !r ? "binding decided when it starts"
+				: r.ref ? `works ${r.ref}${r.title ? ` ("${r.title}")` : ""}`
+				: r.shares ? `works a new issue under ${r.shares}`
+				: r.blocked ? `untracked (${r.blocked.ref} stays blocked)`
+				: r.wait ? "binding decided once the local plan reaches Kata"
+				: bound[i] ? `works a new item ("${taskMarker(texts[i])}")` : "untracked";
+			return { label: labels[i], work, ...(typeof given[i]?.effort === "string" ? { effort: given[i].effort } : {}) };
+		});
 		if (given.some((item, i) => item !== items[i])) return { input: Array.isArray(event.input?.tasks) ? { ...event.input, tasks: given } : given[0] };
 	}
 
 	// `delegateEffort`: lo, med or hi; anything else (off, a typo) leaves effort to omp.
 	const effortSetting = () => { const value = String(settings.value("delegateEffort")).trim().toLowerCase(); return EFFORTS.has(value) ? value : undefined; };
-	// omp lists the task tool's `effort` field only while its `task.enableEffort` setting is on.
-	const effortListed = () => JSON.stringify(listedSchema(pi, "task") ?? null).includes('"effort"');
-	// Spawns whose result showed effort `auto`, by call and index: the progress frame that resolves it is told to the lead once.
-	const awaiting = new Map<string, string>();
+	const resolvedLevel = (value: unknown) => typeof value === "string" && value && value !== "auto" ? value : undefined;
+	const named = (value: unknown) => typeof value === "string" && value ? value : undefined;
 	pi.events?.on("task:subagent:progress", (payload: any) => {
-		const key = `${payload?.parentToolCallId}:${payload?.index}`, name = awaiting.get(key), level = payload?.progress?.resolvedThinkingLevel;
-		if (!name || typeof level !== "string" || !level || level === "auto" || !seen || !main(seen)) return;
+		const key = `${payload?.parentToolCallId}:${payload?.index}`, wait = awaiting.get(key), level = resolvedLevel(payload?.progress?.resolvedThinkingLevel);
+		if (!wait || !level) return;
+		wait.level = level; wait.model = named(payload.progress.resolvedModel) ?? wait.model;
+		if (!wait.open || !seen || !main(seen)) return;
 		awaiting.delete(key);
-		core.todo.tell(seen, `spawn-resolved:${key}`, spawnResolvedLine(name, payload.progress.resolvedModel ?? "pending", level));
+		core.todo.tell(seen, `spawn-resolved:${key}`, spawnResolvedLine(named(payload.progress.id) ?? wait.label, wait.model ?? "pending", level));
 	});
+	// One line per spawn that ran. A blocking call's results carry the resolved model and effort; a background call's progress rows may not yet, and then what a frame brought before this result is used, or the line says so and a later frame is told to the lead.
 	function spawnResult(call: TaskCall | undefined, event: any): string | undefined {
-		if (!call?.spawns?.length || (event.isError && !event.details?.async)) return undefined;
-		const rows: any[] = Array.isArray(event.details?.progress) ? event.details.progress : [];
-		return call.spawns.map((spawn, i) => {
-			const row = rows.find(r => r?.index === i) ?? rows[i];
-			const level = typeof row?.resolvedThinkingLevel === "string" && row.resolvedThinkingLevel ? row.resolvedThinkingLevel : undefined;
-			if (!spawn.effort && !level) awaiting.set(`${event.toolCallId}:${i}`, spawn.name);
-			return spawnResultLine(spawn.name, spawn.work, typeof row?.resolvedModel === "string" && row.resolvedModel ? row.resolvedModel : "pending", spawn.effort ?? level ?? "auto");
-		}).join("\n");
+		const background = !!event.details?.async, results: any[] | undefined = Array.isArray(event.details?.results) ? event.details.results : undefined;
+		if (!call?.spawns?.length || (!background && !results)) return undefined;
+		const rows: any[] = background ? Array.isArray(event.details?.progress) ? event.details.progress : [] : results!;
+		const lines: string[] = [];
+		for (const [i, spawn] of call.spawns.entries()) {
+			const key = `${event.toolCallId}:${i}`, wait = awaiting.get(key), row = rows.find(r => r?.index === i);
+			if (!background) { awaiting.delete(key); if (!row) continue; }
+			const level = resolvedLevel(row?.resolvedThinkingLevel) ?? wait?.level, model = named(row?.resolvedModel) ?? wait?.model;
+			if (wait && background) { if (level || wait.ended) awaiting.delete(key); else wait.open = true; }
+			lines.push(spawnResultLine(named(row?.id) ?? spawn.label, spawn.work, model ?? "not reported yet", effortText(spawn.effort, level)));
+		}
+		return lines.length ? lines.join("\n") : undefined;
 	}
 
 	// Every delegate bash call goes through the delegate rewrite: omp keeps one shell per session, so an identity variable set without
