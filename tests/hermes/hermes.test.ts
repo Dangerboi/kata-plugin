@@ -83,14 +83,14 @@ function todoOf(s: Sidecar, ids: { session_id: string; task_id: string }) {
 
 // A terminal call as Hermes runs it: the check, the command as the check left it, run here, then its result.
 function shellOf(s: Sidecar, ids: { session_id: string; task_id: string }) {
-	return async (command: string): Promise<{ blocked?: string; routed: string; code: number | null }> => {
+	return async (command: string): Promise<{ blocked?: string; routed: string; code: number | null; notice?: string | null }> => {
 		const pre = await s.send("pre_tool_call", fixture("terminal", "pre_tool_call", 0, { ...ids, args: { command } })) as Answer;
 		if (pre?.action === "block") return { blocked: pre.message, routed: command, code: null };
 		const routed = pre?.action === "modify" ? String(pre.args!.command) : command;
 		const run = spawnSync("sh", ["-c", routed], { cwd, encoding: "utf8", env: process.env });
 		const result = JSON.stringify({ output: `${run.stdout}${run.stderr}`, exit_code: run.status, error: null });
-		await s.send("transform_tool_result", fixture("terminal", "transform_tool_result", 0, { ...ids, args: { command }, result }));
-		return { routed, code: run.status };
+		const notice = await s.send("transform_tool_result", fixture("terminal", "transform_tool_result", 0, { ...ids, args: { command }, result })) as string | null;
+		return { routed, code: run.status, notice };
 	};
 }
 const closeWith = (ref: string) => `kata close ${ref} --done --message '${MESSAGE}' --test '${EVIDENCE[0].slice("test:".length)}'`;
@@ -388,6 +388,22 @@ test("delegate_task binds each task's child to the item it names; each closes it
 	const teammates = closes.map(command => /--teammate '([^']+)'/.exec(command)?.[1]);
 	expect(teammates.every(Boolean)).toBe(true);
 	expect(new Set(teammates).size).toBe(2);
+});
+
+test("a child's close that cites a test it never ran is told so on that close's own result", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Write alpha"]));
+	const alpha = refOf((await planOf(l.id)).find(t => t.title === "Write alpha"));
+	let notice: string | null | undefined;
+	await l.delegate({ goal: 'Do "Write alpha".' }, async () => {
+		const child = await l.child(0);
+		await child.prompt();
+		await child.shell("ls");
+		notice = (await child.shell(closeWith(alpha))).notice;
+		await child.stop();
+	});
+	expect(notice).toContain(`cites test:${EVIDENCE[0].slice("test:".length)}`);
 });
 
 test("a single goal binds one child; action list reserves nothing; a stop with no start does nothing; an interrupted child leaves its issue open with its partial answer posted once", async () => {

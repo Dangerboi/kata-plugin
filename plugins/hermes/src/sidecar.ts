@@ -293,10 +293,6 @@ export function createSidecar(init: Init) {
 		if (data.tool_name === "delegate_task" && !route.child) void queued(root, async () => release(root)).catch(debug);
 		if (!route.child) root.cwd = extra.cwd;
 		const ctx = ctxOf(root, extra.cwd, route.child), core = route.child ? root.core.delegate(route.child) : root.core;
-		// `appends: false`: the shim cannot add text to this result (it is not text), so the inbox line waits for another.
-		const notice = data.appends === false ? undefined : core.tools.inbox(ctx);
-		// The inbox this result carries is told: the next prompt's inbox section repeats it only once it changed.
-		if (notice) core.session.ledger.mark(route.child ?? root.id, "inbox", core.tools.delivered(ctx) ?? "");
 		const tool = str(data.tool_name), args = (data.args ?? {}) as Record<string, unknown>;
 		let event: Parameters<KataCore["tools"]["result"]>[1] | undefined;
 		if (tool === "terminal" && typeof args.command === "string") {
@@ -309,10 +305,18 @@ export function createSidecar(init: Init) {
 		}
 		// Any other tool is still work done in the turn, which a stop reminder waits for.
 		else event = {};
-		queued(root, async () => {
-			await (route.child ? root.core.delegate(route.child) : root.core).tools.result(ctxOf(root, extra.cwd, route.child), event);
+		const learned = queued(root, async () => {
+			await core.tools.result(ctx, event);
 		}).catch(debug);
-		return notice ?? null;
+		// `appends: false`: the shim cannot add text to this result (it is not text), so the inbox line waits for another.
+		if (data.appends === false) return null;
+		// The result's own learning comes first, so a note it owes (a close that cites a test no one saw the session run) rides this result; a slow Kata call leaves it for the next.
+		return waitAtMost(learned, LIMITS.boundMs, debug, nodePlatform).then(() => {
+			const notice = core.tools.inbox(ctx);
+			// The inbox this result carries is told: the next prompt's inbox section repeats it only once it changed.
+			if (notice) core.session.ledger.mark(route.child ?? root.id, "inbox", core.tools.delivered(ctx) ?? "");
+			return notice ?? null;
+		});
 	}
 
 	// A todo_list result: the list Hermes keeps now goes to Kata (a title changed under its id renames its issue), and the result gets the plan and what the mirror did, marked as told only when the shim still waits.

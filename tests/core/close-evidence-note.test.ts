@@ -87,6 +87,43 @@ test("a record that dropped old commands says nothing, and neither does a resume
   expect(await told(resumed)).not.toContain("cites test:");
 });
 
+test("a resumed lead says nothing, a subagent that starts after the resume is recorded whole, and an actor dropped for room is the only one that falls silent", async () => {
+  const first = lead();
+  await first.plan(["Build the zeta widget"]);
+  const resumed = lead({ entries: first.entries, id: first.id });
+  await resumed.view();
+  await ran(resumed, "ls");
+  await ran(resumed, close("bun test"));
+  expect(await told(resumed)).not.toContain("cites test:");
+  await resumed.delegates.apply(resumed.started("zeta", "Build the zeta widget"));
+  const agent = (id: string) => ({ cwd: resumed.ctx.cwd, agent: { kind: "sub", id }, sessionManager: { getSessionId: () => id } }) as Ctx;
+  await ran(resumed, "ls", agent("zeta"));
+  await ran(resumed, close("bun test"), agent("zeta"));
+  expect(resumed.core.tools.inbox(agent("zeta"))).toContain("cites test:bun test");
+  await ran(resumed, "ls", agent("early"));
+  for (let i = 0; i < 70; i++) await ran(resumed, "ls", agent(`filler-${i}`));
+  await ran(resumed, close("bun test --fresh"), agent("filler-69"));
+  expect(resumed.core.tools.inbox(agent("filler-69"))).toContain("cites test:bun test --fresh");
+  await ran(resumed, "ls", agent("early"));
+  await ran(resumed, close("bun test --early"), agent("early"));
+  expect(resumed.core.tools.inbox(agent("early")) ?? "").not.toContain("cites test:");
+});
+
+test("a variable-prefixed command is recorded once, so the limit covers its distinct commands", async () => {
+  const a = await started();
+  for (let i = 0; i < 150; i++) await ran(a, `FOO=1 echo ${i}`);
+  await ran(a, close("bun test"));
+  expect(await told(a)).toContain("cites test:bun test");
+});
+
+test("writes stop being collected once they are unknown", async () => {
+  const a = lead();
+  await a.plan(["Task A"]);
+  await a.core.tools.refGuard(a.ctx, { shell: { command: "tee out.txt" } });
+  for (let i = 0; i < 150; i++) await a.core.tools.refGuard(a.ctx, { changes: [{ file: `docs/n${i}.md`, text: "w" }] });
+  expect((await bareDone(a)).text).not.toContain("only docs or data");
+});
+
 test("a new session clears the notes a delegate was owed", async () => {
   const a = lead();
   await a.plan(["Build the zeta widget"]);

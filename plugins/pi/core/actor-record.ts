@@ -21,7 +21,7 @@ export function exercisedByNoTest(place: string): boolean {
 const normal = (text: string) => text.trim().replace(/\s+/g, " ");
 
 // The simple commands a passing shell command proves ran, whitespace-normalised: a segment counts when the command's own exit proves it (the last of its chain, or only `&&` after it,
-// nothing but `&&` before it from a `|` or `||`), never one behind `;`, `||` or a pipe, and never a `kata` command. Each with and without its leading variable assignments.
+// nothing but `&&` before it from a `|` or `||`), never one behind `;`, `||` or a pipe, and never a `kata` command. Each once, without its leading variable assignments.
 export function provenRuns(shell: Pick<KataShell, "commands">, command: string, cwd?: string): string[] {
 	const kata = shell.commands(command, cwd).map(invocation => invocation.executable.start);
 	const found = new Set<string>();
@@ -30,9 +30,9 @@ export function provenRuns(shell: Pick<KataShell, "commands">, command: string, 
 		if (!proven || !words.length) continue;
 		const first = words[0].start, last = words[words.length - 1].end;
 		if (kata.some(at => at >= first && at < last)) continue;
+		// Once, without its leading variable assignments: a cited command is reduced the same way when it is matched.
 		const own = words.slice(context.index);
 		if (own.length) add(command.slice(own[0].start, own[own.length - 1].end));
-		add(command.slice(first, last));
 	}
 	return [...found];
 }
@@ -57,7 +57,8 @@ export function mayWrite(command: string): boolean {
 	return false;
 }
 
-type Own = { runs: string[]; trimmed: boolean; wrote: Set<string>; unknownWrites: boolean };
+// `unknownPast`: the actor ran or wrote things before this record began (its session was resumed, or it was dropped for room), so what the record lacks proves nothing.
+type Own = { runs: string[]; trimmed: boolean; unknownPast: boolean; wrote: Set<string>; unknownWrites: boolean };
 
 export interface ActorRecord {
 	// A passing shell command's proven segments (see `provenRuns`).
@@ -76,20 +77,25 @@ export interface ActorRecord {
 	// A note owed to a delegate, delivered with its next tool result; a delegate's own core and the lead's read the same list.
 	advise(actor: string, line: string): void;
 	take(actor: string): string | undefined;
-	// A new session of the lead starts: everything goes. `resumed`: the session had an earlier life in another process, so no actor's record is complete.
+	// A new session of the lead starts: everything goes. `resumed`: the session had an earlier life in another process, so the lead's record is incomplete; a delegate that starts after it is recorded whole.
 	reset(resumed: boolean): void;
 }
 
 export function createActorRecord(enabled = true): ActorRecord {
 	const actors = new Map<string, Own>();
 	const notes = new Map<string, string[]>();
-	let partial = false;
+	// Actors dropped for room, and the lead of a resumed session: each has an unknown past when it is recorded again.
+	const lost = new Set<string>();
 	const own = (actor: string): Own => {
 		let found = actors.get(actor);
 		if (!found) {
-			// An actor dropped for room has an unknown past when it comes back.
-			if (actors.size >= LIMITS.ranActorsMax) { actors.delete(actors.keys().next().value!); partial = true; }
-			found = { runs: [], trimmed: false, wrote: new Set(), unknownWrites: false };
+			if (actors.size >= LIMITS.ranActorsMax) {
+				const oldest = actors.keys().next().value!;
+				actors.delete(oldest);
+				lost.add(oldest);
+				if (lost.size > 4 * LIMITS.ranActorsMax) lost.delete(lost.values().next().value!);
+			}
+			found = { runs: [], trimmed: false, unknownPast: lost.has(actor), wrote: new Set(), unknownWrites: false };
 			actors.set(actor, found);
 		}
 		return found;
@@ -109,11 +115,12 @@ export function createActorRecord(enabled = true): ActorRecord {
 		wrote(actor, places) {
 			if (none || !places.length) return;
 			const mine = own(actor);
+			if (mine.unknownWrites) return;
 			for (const place of places) mine.wrote.add(place);
-			if (mine.wrote.size > LIMITS.ranPathsMax) mine.unknownWrites = true;
+			if (mine.wrote.size > LIMITS.ranPathsMax) { mine.unknownWrites = true; mine.wrote.clear(); }
 		},
-		wroteUnknown(actor) { if (!none) own(actor).unknownWrites = true; },
-		known: actor => !none && !partial && !!actors.get(actor)?.runs.length && !actors.get(actor)!.trimmed,
+		wroteUnknown(actor) { if (none) return; const mine = own(actor); mine.unknownWrites = true; mine.wrote.clear(); },
+		known: actor => { const mine = actors.get(actor); return !none && !!mine?.runs.length && !mine.trimmed && !mine.unknownPast; },
 		ran(actor, cited) {
 			const runs = actors.get(actor)?.runs ?? [], text = normal(cited);
 			if (!text || runs.includes(text)) return !!text;
@@ -127,7 +134,7 @@ export function createActorRecord(enabled = true): ActorRecord {
 		recent: (actor, count = LIMITS.seenShown) => [...actors.get(actor)?.runs ?? []].reverse().slice(0, count),
 		docsOnly(actor) {
 			const mine = actors.get(actor);
-			return !none && !partial && !!mine && !mine.unknownWrites && mine.wrote.size > 0 && [...mine.wrote].every(exercisedByNoTest);
+			return !none && !!mine && !mine.unknownPast && !mine.unknownWrites && mine.wrote.size > 0 && [...mine.wrote].every(exercisedByNoTest);
 		},
 		advise(actor, line) {
 			if (none) return;
@@ -142,6 +149,6 @@ export function createActorRecord(enabled = true): ActorRecord {
 			notes.delete(actor);
 			return list.join("\n");
 		},
-		reset(resumed) { actors.clear(); notes.clear(); partial = resumed; },
+		reset(resumed) { actors.clear(); notes.clear(); lost.clear(); if (resumed) lost.add(LEAD_ACTOR); },
 	};
 }

@@ -860,8 +860,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		if (isNew && main(ctx) && source && source === previous) mem.flagged = forkedFlags;
 		// The shell claims belong to the session: /tree and a branch switch keep it, a fork of it shares them, any other new session starts with none.
 		if (!isNew || (source && source === previous)) touched.seen.rebind(); else touched = newShell();
-		// What the actors ran belongs to the session too; a session that had a life before this process (saved state, or earlier entries) has runs this core never saw.
-		if (isNew && main(ctx) && !(source && source === previous)) ran.reset(!!snapshot || branch.length > 0);
+		// What the actors ran belongs to the session too; a session that had a life before this process (saved state, or conversation entries; a host writes its model and thinking settings before it starts) has runs this core never saw.
+		if (isNew && main(ctx) && !(source && source === previous)) ran.reset(!!snapshot || branch.some(entry => entry?.type === "message"));
 		// A forked session keeps the source id as the parent's owner: the parent's session_id metadata names it.
 		const parentOwner = source ?? id;
 		const saved = decodeSnapshot(snapshot);

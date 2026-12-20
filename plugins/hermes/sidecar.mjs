@@ -637,7 +637,7 @@ var NATIVE_WORDING = {
     hold: "leave the task and its issue open",
     holdNote: (lead) => lead ? " With work.pr_url set, todo done is accepted and the task stays open until the PR merges; close it then." : "",
     drop: "todo drop and rm close the task's issue as wontfix; a ticket item only gets a comment.",
-    sessionTitle: "With no parent named, the plugin makes one titled after the session's name (`Todo plan: <phases>` when the session has none): make one by hand only when the work needs a body or must sit under an existing issue.",
+    sessionTitle: "With no parent named, the plugin makes one titled after the lead's message or the session's name (`Todo plan: <phases>` when there is neither): make one by hand only when the work needs a body or must sit under an existing issue.",
     parent: `before the first init, run \`kata claim <ref>\` (${CLAIM_SHAPE}) or ask the user to run \`/todo ref <ref>\` for`,
     delegate: () => RULES.delegate({ list: "list", where: "the subagent's task text", title: "title", agent: "subagent" })
   }, lead)
@@ -2870,7 +2870,6 @@ function provenRuns(shell, command, cwd) {
     const own = words.slice(context.index);
     if (own.length)
       add(command.slice(own[0].start, own[own.length - 1].end));
-    add(command.slice(first, last));
   }
   return [...found];
 }
@@ -2912,15 +2911,18 @@ function mayWrite(command) {
 function createActorRecord(enabled = true) {
   const actors = new Map;
   const notes = new Map;
-  let partial = false;
+  const lost = new Set;
   const own = (actor) => {
     let found = actors.get(actor);
     if (!found) {
       if (actors.size >= LIMITS.ranActorsMax) {
-        actors.delete(actors.keys().next().value);
-        partial = true;
+        const oldest = actors.keys().next().value;
+        actors.delete(oldest);
+        lost.add(oldest);
+        if (lost.size > 4 * LIMITS.ranActorsMax)
+          lost.delete(lost.values().next().value);
       }
-      found = { runs: [], trimmed: false, wrote: new Set, unknownWrites: false };
+      found = { runs: [], trimmed: false, unknownPast: lost.has(actor), wrote: new Set, unknownWrites: false };
       actors.set(actor, found);
     }
     return found;
@@ -2946,16 +2948,26 @@ function createActorRecord(enabled = true) {
       if (none || !places.length)
         return;
       const mine = own(actor);
+      if (mine.unknownWrites)
+        return;
       for (const place of places)
         mine.wrote.add(place);
-      if (mine.wrote.size > LIMITS.ranPathsMax)
+      if (mine.wrote.size > LIMITS.ranPathsMax) {
         mine.unknownWrites = true;
+        mine.wrote.clear();
+      }
     },
     wroteUnknown(actor) {
-      if (!none)
-        own(actor).unknownWrites = true;
+      if (none)
+        return;
+      const mine = own(actor);
+      mine.unknownWrites = true;
+      mine.wrote.clear();
     },
-    known: (actor) => !none && !partial && !!actors.get(actor)?.runs.length && !actors.get(actor).trimmed,
+    known: (actor) => {
+      const mine = actors.get(actor);
+      return !none && !!mine?.runs.length && !mine.trimmed && !mine.unknownPast;
+    },
     ran(actor, cited) {
       const runs = actors.get(actor)?.runs ?? [], text = normal(cited);
       if (!text || runs.includes(text))
@@ -2971,7 +2983,7 @@ function createActorRecord(enabled = true) {
     recent: (actor, count = LIMITS.seenShown) => [...actors.get(actor)?.runs ?? []].reverse().slice(0, count),
     docsOnly(actor) {
       const mine = actors.get(actor);
-      return !none && !partial && !!mine && !mine.unknownWrites && mine.wrote.size > 0 && [...mine.wrote].every(exercisedByNoTest);
+      return !none && !!mine && !mine.unknownPast && !mine.unknownWrites && mine.wrote.size > 0 && [...mine.wrote].every(exercisedByNoTest);
     },
     advise(actor, line) {
       if (none)
@@ -2995,7 +3007,9 @@ function createActorRecord(enabled = true) {
     reset(resumed) {
       actors.clear();
       notes.clear();
-      partial = resumed;
+      lost.clear();
+      if (resumed)
+        lost.add(LEAD_ACTOR);
     }
   };
 }
@@ -11584,7 +11598,7 @@ ${task.content}` : task.ref || task.content;
     else
       touched = newShell();
     if (isNew && main(ctx) && !(source && source === previous))
-      ran.reset(!!snapshot || branch.length > 0);
+      ran.reset(!!snapshot || branch.some((entry) => entry?.type === "message"));
     const parentOwner = source ?? id;
     const saved = decodeSnapshot(snapshot);
     mem.planned ||= saved.planned;
@@ -15068,9 +15082,6 @@ ${JSON.stringify(changed)}`);
     if (!route.child)
       root.cwd = extra.cwd;
     const ctx = ctxOf(root, extra.cwd, route.child), core = route.child ? root.core.delegate(route.child) : root.core;
-    const notice = data.appends === false ? undefined : core.tools.inbox(ctx);
-    if (notice)
-      core.session.ledger.mark(route.child ?? root.id, "inbox", core.tools.delivered(ctx) ?? "");
     const tool = str2(data.tool_name), args = data.args ?? {};
     let event;
     if (tool === "terminal" && typeof args.command === "string") {
@@ -15086,10 +15097,17 @@ ${JSON.stringify(changed)}`);
       root.core.mcp.learn(tool, event);
     } else
       event = {};
-    queued(root, async () => {
-      await (route.child ? root.core.delegate(route.child) : root.core).tools.result(ctxOf(root, extra.cwd, route.child), event);
+    const learned = queued(root, async () => {
+      await core.tools.result(ctx, event);
     }).catch(debug);
-    return notice ?? null;
+    if (data.appends === false)
+      return null;
+    return waitAtMost(learned, LIMITS.boundMs, debug, nodePlatform).then(() => {
+      const notice = core.tools.inbox(ctx);
+      if (notice)
+        core.session.ledger.mark(route.child ?? root.id, "inbox", core.tools.delivered(ctx) ?? "");
+      return notice ?? null;
+    });
   }
   async function todoResult(root, data, extra, deadline, child) {
     const { ctx, core } = await begin(root, extra.cwd, child);
