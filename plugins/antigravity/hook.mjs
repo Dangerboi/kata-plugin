@@ -14514,8 +14514,14 @@ async function sessionStart({ root, ctx, state, files, rootId, child }, event) {
   await store().pruneSessions(rootId).catch(files.debug);
   if (child)
     return {};
-  if (!settings.on("contract") || event.rootConversationId !== event.conversationId) {
+  if (!settings.on("contract")) {
     state.supply = undefined;
+    return {};
+  }
+  if (event.rootConversationId !== event.conversationId) {
+    state.supply = undefined;
+    if (!event.rootConversationId)
+      files.owed.owe(`Kata: this ${NAMESPACE} SessionStart carried no rootConversationId, so this plugin supplied neither the Kata contract nor session attention.`, undefined, true);
     return {};
   }
   const hooks = await root.session.agentHooks(ctx, NAMESPACE);

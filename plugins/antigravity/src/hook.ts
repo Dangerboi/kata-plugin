@@ -315,12 +315,17 @@ async function preInvocation({ core, root, ctx, files, state, child }: Run, even
 
 // A fresh conversation (a `--conversation` resume fires no SessionStart). With KATA_ANTIGRAVITY_CONTRACT on, the lead's start decides from Kata's hook status who supplies the contract and the
 // session attention of KATA_REF: the plugin supplies what Kata's hook does not, and nothing where Kata's answer is unclear (said at the first plan step). The plugin only starts attention, as
-// Kata's hook does: the Kata launcher's EXIT trap ends it. Only a start that agy names the root of its own conversation is the lead's: a child's, bound or not, gets neither, and a payload with
-// no root (agy before 1.5.22) cannot be told from a child's whose bind was missed, so it gets neither either.
+// Kata's hook does: the Kata launcher's EXIT trap ends it. Only a start that agy names the root of its own conversation is the lead's: a child's, bound or not, gets neither from the plugin, and a payload that
+// carries no rootConversationId cannot be told from a child's whose bind was missed, so it gets neither either, and the first plan step says so.
 async function sessionStart({ root, ctx, state, files, rootId, child }: Run, event: HookEvent): Promise<HookResult> {
 	await store().pruneSessions(rootId).catch(files.debug);
 	if (child) return {};
-	if (!settings.on("contract") || event.rootConversationId !== event.conversationId) { state.supply = undefined; return {}; }
+	if (!settings.on("contract")) { state.supply = undefined; return {}; }
+	if (event.rootConversationId !== event.conversationId) {
+		state.supply = undefined;
+		if (!event.rootConversationId) files.owed.owe(`Kata: this ${NAMESPACE} SessionStart carried no rootConversationId, so this plugin supplied neither the Kata contract nor session attention.`, undefined, true);
+		return {};
+	}
 	const hooks = await root.session.agentHooks(ctx, NAMESPACE);
 	const supply = state.supply = { contract: supplierOf(hooks.contract, "contract"), attention: supplierOf(hooks.attention, "attention") };
 	for (const feature of ["contract", "attention"] as const) if (supply[feature] === "unclear") files.owed.owe(unclearText(hooks[feature], feature, NAMESPACE), undefined, true);
