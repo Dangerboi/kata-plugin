@@ -32,6 +32,8 @@
 
 #### Plans
 
+- A `kata claim` of a ticket the lead was told to claim (its Kata page assigned it to the lead, Kata 0.27.0 and later) is kept as the lead's own work: it is no longer adopted as the plan parent when the plan has none, so the delegate it was meant to unblock keeps its tracking, and it no longer draws the "not the plan parent" or fresh-session lines. A claim that failed after Kata applied it is kept the same way, and one Kata refused leaves the ticket as it was. Thanks to @salmonumbrella ([#438](https://github.com/Dangerboi/kata-plugin/issues/438)).
+
 - A claim of a short ID that the plan does not move to is now told even when Kata took longer than the claiming hook could wait to give its project-qualified ref: the claim is kept in the session's state file, and the next hook of the session qualifies it and tells it, once, with the advice to start a fresh session and claim the issue first.
 - The plan the lead is shown, in a prompt, after a resume, in an `update_plan` result and in the Stop reminder, now lists the steps in the order of the last accepted `update_plan`, so a reorder or an insertion between two steps no longer shows the old order. Thanks to @salmonumbrella ([#463](https://github.com/Dangerboi/kata-plugin/issues/463)).
   - Within each phase the steps the list names take the places its steps had, in the list's order; steps it does not name (a subagent's, an earlier closed one) keep theirs. A reorder writes nothing to Kata.

@@ -434,3 +434,58 @@ test("the claim hint also covers a ticket carrying this session's teammate under
     expect(refusedOld.text).not.toContain("kata claim");
   } finally { delete fault.rewrite; }
 });
+
+// A claim the lead makes after the page-assignment hint is its own work, whatever the plan holds: never the plan parent, never told as unbound.
+const shellClaim = (a: Lead, command: string, exit = 0, content = "") => a.core.tools.result(a.ctx, { shell: { command }, content, isError: exit !== 0, details: { exitCode: exit } });
+const refusedInit = (a: Lead, ref: string) => expect(a.delegates.check([`Work ${ref}: do the work`], `call-${ref}`, undefined)).rejects.toThrow(/kata claim/);
+
+test("a claim after the hint, with no plan yet, is not adopted as the plan parent: its expiry is dropped and the next delegate gets its own parent", async () => {
+  if (!needsClaim) return;
+  const a = lead(); await a.view();
+  const ref = await ticketRef("Hinted with no plan");
+  await kata(["claim", ref, "--as", "someone-else", "--ttl", "1h", "--json"]);
+  await refusedInit(a, ref);
+  await kata(["claim", ref, "--force", "--ttl", "1h", "--json"]);
+  await kata(["meta", "set", ref, "teammate", "lead-mate", "--json"]);
+  await shellClaim(a, `kata claim ${ref} --force && kata meta set ${ref} teammate lead-mate`);
+  await a.core.tools.idle?.(5000);
+  expect((await show(ref)).issue.assignment_expires_on ?? null).toBeNull();
+  expect(a.core.tools.unboundClaim(a.ctx)).toBeUndefined();
+  await a.scout("hinted-scout", "Flat layout.");
+  expect(((await show(ref)).comments ?? []).filter((c: { body: string }) => c.body.startsWith("Report from subagent"))).toEqual([]);
+});
+
+test("a hinted claim that failed after Kata applied it is kept, not adopted; one Kata refused leaves the ticket adoptable by a later claim", async () => {
+  if (!needsClaim) return;
+  const a = lead(); await a.view();
+  const applied = await ticketRef("Hinted then timed out"), refused = await ticketRef("Hinted but refused");
+  for (const ref of [applied, refused]) { await kata(["claim", ref, "--as", "someone-else", "--ttl", "1h", "--json"]); await refusedInit(a, ref); }
+  await kata(["claim", applied, "--force", "--ttl", "1h", "--json"]);
+  await kata(["meta", "set", applied, "teammate", "lead-mate", "--json"]);
+  await shellClaim(a, `kata claim ${applied} --force`, 7);
+  await a.core.tools.idle?.(5000);
+  expect((await show(applied)).issue.assignment_expires_on ?? null).toBeNull();
+  await shellClaim(a, `kata claim ${refused}`, 5, "ERR claim already_claimed");
+  await a.core.tools.idle?.(5000);
+  await kata(["claim", refused, "--force", "--json"]);
+  await kata(["meta", "set", refused, "teammate", "lead-mate", "--json"]);
+  await shellClaim(a, `kata claim ${refused} --force`);
+  await a.scout("later-scout", "Two folders.");
+  const reports = async (ref: string) => ((await show(ref)).comments ?? []).filter((c: { body: string }) => c.body.startsWith("Report from subagent"));
+  expect(await reports(applied)).toEqual([]);
+  expect(await reports(refused)).toHaveLength(1);
+});
+
+test("a claim after the hint, with items in the plan, tells no kept-claim or unbound line", async () => {
+  if (!needsClaim) return;
+  const a = lead();
+  await a.plan(["Own step"]);
+  const ref = await ticketRef("Hinted with a plan");
+  await kata(["claim", ref, "--as", "someone-else", "--json"]);
+  await refusedInit(a, ref);
+  await kata(["claim", ref, "--force", "--json"]);
+  await kata(["meta", "set", ref, "teammate", "lead-mate", "--json"]);
+  await shellClaim(a, `kata claim ${ref} --force && kata meta set ${ref} teammate lead-mate`);
+  expect(a.core.tools.unboundClaim(a.ctx)).toBeUndefined();
+  expect(await a.core.tools.keptClaim(a.ctx)).toBeUndefined();
+});
