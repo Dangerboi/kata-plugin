@@ -13,6 +13,7 @@ const check = process.argv.includes("--check");
 const DESCRIPTIONS: Record<string, string> = {
 	defaultProject: "Existing Kata project that collects the plans of folders without a project, labeled with the repo. Empty: the folder's inferred project.",
 	liveInbox: "Deliver inbox requests to the main session as they arrive. Off: read the inbox once per turn.",
+	delegateEffort: "lo, med or hi gives each task spawn that works a plan item or ticket and sets no effort that effort; it acts only while omp's task.enableEffort setting is on. off (or anything else) leaves effort to omp.",
 	sessionInbox: "Give the session its own Kata inbox address when KATA_INBOX_USER is unset.",
 	contractSource: "A file whose text replaces the Kata contract the plugin injects. A relative path is read from the session folder and must stay inside it. Empty: Kata's built-in contract.",
 	refGuard: "block refuses a write, edit or git commit that puts a Kata ref the session works into the repository; off lets it through.",

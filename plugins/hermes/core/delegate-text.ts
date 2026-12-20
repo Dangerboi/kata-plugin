@@ -6,6 +6,9 @@ import { escapeRegExp } from "./refs";
 // The `work.attention` values Kata 0.24 accepts on a write; an older Kata stored any string.
 export const ATTENTION_VALUES: readonly string[] = ["ok", "needs-human", "stuck"];
 
+// What a delegate is told about an issue whose report lists work that remains: it is the lead's to close once that work is done. Instruction only; the plugin never reopens a closed issue.
+export const REMAINING_LEAVES_OPEN = "If your report lists work that remains, leave the issue open for the lead.";
+
 // The heading of the comment the plugin posts with a delegate's report for it, and the test of a body for it.
 export const REPORT_HEADING = "Report from subagent";
 export const isReport = (body: string | undefined) => (body ?? "").startsWith(REPORT_HEADING);

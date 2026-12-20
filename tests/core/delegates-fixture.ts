@@ -28,7 +28,7 @@ export function delegatesFixture() {
 
   // A lead session and its delegates: each is an agent with its own core, as in omp, sharing the one delegate store.
   // `from` resumes a past session (same id and entries, no records in memory) or, with `fork`, forks it (new id, parentSession in the header).
-  function lead(from?: { entries: any[]; id: string; fork?: boolean; leftBehind?: LeftBehind }, wording?: ToolWording, trackItems?: () => boolean, delegateStore?: ReturnType<typeof memoryDelegateStore>) {
+  function lead(from?: { entries: any[]; id: string; fork?: boolean; leftBehind?: LeftBehind }, wording?: ToolWording, trackItems?: () => boolean, delegateStore?: ReturnType<typeof memoryDelegateStore>, host: { resumed?: boolean } = { resumed: !!from }) {
     const entries: any[] = from ? structuredClone(from.entries) : [], id = from?.fork ? `${from.id}-fork` : from?.id ?? `delegates-lead-${unique()}`;
     const header = from?.fork ? { parentSession: from.id } : {};
     const store = delegateStore ?? memoryDelegateStore();
@@ -43,7 +43,7 @@ export function delegatesFixture() {
       delegateStore: store,
       ...(from?.leftBehind ? { leftBehind: () => from.leftBehind } : {}),
     }, {
-      settings: testSettings(binary), wording, delegateHost: { observes: true }, workflow: made, clock: () => Date.now() + (fault.skew ?? 0) }); };
+      settings: testSettings(binary), wording, delegateHost: { observes: true }, workflow: made, resumed: host.resumed, clock: () => Date.now() + (fault.skew ?? 0) }); };
     const core = agent(), workflow = workflows[0]!;
     const ctx = { cwd, agent: { kind: "main", id: "lead" }, sessionManager: { getSessionId: () => id, getBranch: () => entries, getHeader: () => header } };
     // omp's ctx timer: the settlement's retries are armed here and none fires; a cleared one is gone.

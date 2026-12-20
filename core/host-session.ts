@@ -47,3 +47,6 @@ export function hostContext(init: { cwd: string; id: string; entries: () => read
 		sessionManager: { getSessionId: () => init.id, getBranch: init.entries, getHeader: init.header ?? (() => undefined) },
 	};
 }
+
+// Whether a session's own entries (a host that keeps the whole session, pi and omp) hold any conversation: a host writes its model and thinking settings into a new session, so the entries alone say nothing.
+export const hasConversation = (entries: readonly { type?: unknown }[]): boolean => entries.some(entry => entry?.type === "message");

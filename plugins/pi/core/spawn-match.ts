@@ -75,14 +75,27 @@ export class Refusal extends Error {
 // `context`: tickets the spawn's text cites without working them; its delegate is told to read them only.
 // `shares`: the spawn names an item another agent of its own group holds (see `RunPlugin`), so it gets an issue of its own under that item (made when its delegate is decided); `title` is the item's.
 // `run`: the group of the spawn that reserved `ref`, so a later spawn of that group can tell the holder is one of its own.
-export type Reservation = { ref?: string; ticket?: boolean; title?: string; context?: string[]; blocked?: { ref: string; workspace?: string }; shares?: string; run?: string };
+export type Reservation = { ref?: string; ticket?: boolean; title?: string; context?: string[]; blocked?: { ref: string; workspace?: string }; shares?: string; run?: string; wait?: true };
 // What is held: each ref a delegate or a reservation works, with the group of its holder (none for an agent that is in none).
 export type Held = ReadonlyMap<string, string | undefined>;
 const ALREADY = (what: string, ref: string, wording: ToolWording) => `${what} ${ref} is already delegated. Wait for the agent that holds it, ${wording.ownItem ? `name another open item, or ${wording.ownItem}` : "or name another open item"}.`;
-// `wait`: the spawn names a task of a local plan, which has no issue until the plan is replayed.
-export type Resolved = Reservation & { wait?: true };
+// `wait`: the spawn names a task of a local plan, which has no issue until the plan is replayed, so what it works is decided when its delegate starts.
+export type Resolved = Reservation;
 
 export const THE_TASK = "The task";
+
+// What a `Kata task: <title>` line meets in the plan, the one decision for `makeItem` (which acts on it) and for a host that asks beforehand whether the spawn will get an item.
+// `tasks` is the plan with parked items already done; `held` says whether a ref is reserved or worked by an agent. An open item of the title wins over a closed one: a blocked one stays blocked,
+// a delegated, held or reserved one is held, else it is the item; a closed one is `waiting` (parked on its PR) or `closed`. No item of the title: `bind` makes one.
+export type MarkerPick = { kind: "blocked" | "held" | "waiting" | "closed"; task: Task } | { kind: "bind"; task?: Task };
+export function pickMarkerItem(title: string, tasks: readonly Task[], held: { has(ref: string): boolean }): MarkerPick {
+	const wanted = title.trim().toLowerCase();
+	const same = (t: Task) => !t.ticket && itemTitle(t).trim().toLowerCase() === wanted;
+	const open = tasks.find(t => OPEN.has(t.status) && same(t));
+	if (open) return open.status === "blocked" ? { kind: "blocked", task: open } : open.delegated || open.holder || held.has(open.ref) ? { kind: "held", task: open } : { kind: "bind", task: open };
+	const closed = tasks.find(t => !OPEN.has(t.status) && same(t));
+	return closed ? { kind: closed.waiting ? "waiting" : "closed", task: closed } : { kind: "bind" };
+}
 
 // The one decision of what a spawn's text works in a plan, for check() and for a delegate that starts with nothing reserved.
 // `spawn` is how a refusal calls the spawn; its advice is in the words of the host's todo tool.
