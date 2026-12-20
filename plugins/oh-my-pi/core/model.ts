@@ -1,7 +1,7 @@
 // Generated from core/model.ts; edit there.
 import { handedBackBy } from "./delegate-text";
 import { qualifiedRef, qualifiedRefs, QUALIFIED_REF, QUALIFIED_REF_ONLY, SHORT_ID_ONLY } from "./refs";
-import { WORKING, type Status } from "./status";
+import { type Status } from "./status";
 import { sha256Hex } from "./sha256";
 
 // The plan vocabulary every core module shares: tasks, plan parents, Kata's issue shape, metadata keys and evidence.
@@ -107,7 +107,7 @@ export const reviewLabelArgs = (ref: string, on = true) => ["label", on ? "add" 
 export function heldBySession(issue: Pick<KataIssue, "status" | "metadata">, own: readonly string[]): string | undefined {
 	const meta = issue.metadata, session = meta?.[SESSION_KEY];
 	if (!own.length || issue.status !== "open" || typeof meta?.[META.phase] !== "string" || typeof session !== "string" || !session) return undefined;
-	return WORKING.has(openTaskStatus(meta[META.status])) && !own.includes(session) ? session : undefined;
+	return !own.includes(session) ? session : undefined;
 }
 export const heldMessage = (ref: string, holder: string) => `Plan task ${ref} was started by another session (${holder}), which has not released it`;
 

@@ -338,7 +338,7 @@ test("the lead's own shell reply to a delegate's comment, which carries no teamm
 	const { a, ref, handle } = await started("builder-own", "Build the own widget");
 	await text(await step(a, "Lead step"));
 	const reply = `kata comment ${ref} --reply ${handle} -m ${"y".repeat(60)}`;
-	await a.core.tools.result(a.ctx, { shell: { command: reply, cwd }, isError: false });
+	await a.core.tools.refGuard(a.ctx, { shell: { command: reply, cwd } });
 	await answer("reply", handle, "");
 	fault.skew = LIMITS.inboxPollMs * 2;
 	expect(text(await step(a, "Lead step"))).not.toContain("replied to");
@@ -346,4 +346,14 @@ test("the lead's own shell reply to a delegate's comment, which carries no teamm
 	await answer("reply", handleOf(ref, other), "");
 	fault.skew = LIMITS.inboxPollMs * 4;
 	expect(text(await step(a, "Lead step"))).toContain("replied to builder-own's comment");
+});
+
+test("the lead's own shell reply is remembered before the command runs: a follower poll that reads it before the result arrives, or a result that fails, does not make it a verdict", async () => {
+	const { a, ref, handle } = await started("builder-race", "Build the race widget");
+	await text(await step(a, "Lead step"));
+	const command = `kata comment ${ref} --reply ${handle} -m ${"z".repeat(60)}`;
+	await a.core.tools.refGuard(a.ctx, { shell: { command, cwd } });
+	await answer("reply", handle, "");
+	fault.skew = LIMITS.inboxPollMs * 2;
+	expect(text(await step(a, "Lead step"))).not.toContain("replied to");
 });

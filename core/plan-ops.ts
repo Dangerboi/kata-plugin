@@ -60,7 +60,7 @@ export interface OwnPlanOps {
 	settleTicket(job: Job, task: Task, cwd: string, keepAttention?: boolean): Promise<void>;
 	parentSources(ctx: HostContext, initRef?: string, assigned?: ParentSources["assigned"]): ParentSources;
 	parentTitle(request: ParentRequest, sessionId: string, sessionName?: string): string;
-	createAutomaticParent(job: Job, sessionId: string, title: string, where: { project?: string; label?: string }, workspace: string, teammate?: string, body?: string, delegated?: boolean, scope?: string): Promise<Created>;
+	createAutomaticParent(job: Job, sessionId: string, title: string, where: { project?: string; label?: string }, workspace: string, body?: string, delegated?: boolean, scope?: string): Promise<Created>;
 	markAutomaticParent(job: Job, ref: string, cwd: string, decision: KataIssue, attention?: boolean, request?: ParentRequest): Promise<void>;
 	ensureParent(job: Job, request: ParentRequest, ctx: HostContext): Promise<string | undefined>;
 	newAutomaticParent(job: Job, ctx: HostContext, request: ParentRequest, moved?: PlanFolder, beforeBind?: (ref: string) => Promise<void>): Promise<string | undefined>;
@@ -159,8 +159,8 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 	// Creates the session's automatic parent. When the key replays a parent that is closed or that a person deleted, the new parent
 	// takes a key derived from that one, so a retry, the lead and its pi children all reach the same issue. `scope`: for a plan moved to another folder's project
 	// (`todo init` with `workspace`), that project and the parent it left, so a retry reaches the same new parent and a later move into the same project makes another.
-	async function createAutomaticParent(job: Job, sessionId: string, title: string, where: { project?: string; label?: string }, workspace: string, teammate?: string, body?: string, delegated = false, scope?: string): Promise<Created> {
-		const args = [...(where.project ? ["--project", where.project] : []), ...(where.label ? ["--label", where.label] : []), "--body", body ?? planParentBody(namespace, sessionId), ...(teammate !== undefined ? ["--teammate", teammate] : []),
+	async function createAutomaticParent(job: Job, sessionId: string, title: string, where: { project?: string; label?: string }, workspace: string, body?: string, delegated = false, scope?: string): Promise<Created> {
+		const args = [...(where.project ? ["--project", where.project] : []), ...(where.label ? ["--label", where.label] : []), "--body", body ?? planParentBody(namespace, sessionId),
 			"--meta", `${keys.session}=${sessionId}`, "--meta", `${keys.workspace}=${workspace}`, ...(delegated ? ["--meta", `${keys.title}=${title}`, ...(title === sessionTitle(namespace, sessionId) ? ["--meta", `${keys.titled}=true`] : [])] : []), "--label", keys.label, "--label", SESSION_PARENT_LABEL, "--", title];
 		let key = `${namespace}-session:${sessionId}${scope ? `:in:${scope}` : ""}`;
 		for (const spent = new Set<string>(); ;) {
@@ -252,7 +252,7 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 		try {
 			// A moved plan's folder names its project in its `.kata.toml`, so Kata reads the project from it.
 			where = moved ? {} : await d.destination(job, cwd);
-			created = await createAutomaticParent(job, sessionId, title, where, cwd, undefined, givenBody(request.body), !!request.delegated, moved && `${moved.project}${state.plan.parent ? `:from:${state.plan.parent}` : ""}`);
+			created = await createAutomaticParent(job, sessionId, title, where, cwd, givenBody(request.body), !!request.delegated, moved && `${moved.project}${state.plan.parent ? `:from:${state.plan.parent}` : ""}`);
 		} catch (error) {
 			// A folder with no git ancestor is refused client-side, so the probe never reached the daemon.
 			if (moved || !isUnusable(error)) throw error;

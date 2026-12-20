@@ -115,6 +115,8 @@ test("a bare done never picks this lead's task while another lead's task is in p
   const { a, b, parent, ref } = await twoLeads("First task", "Second task");
   expect((await ok(b, "view")).text).toContain(`(${ref}) — started by session ${a.id}`);
   const second = await childRef(parent, "Second task");
+  // The second task is no live claim of the other lead's: its mark is gone, as a graceful end leaves it.
+  await run(["meta", "unset", second, SESSION], cwd);
   await ok(b, "start", { task: "Second task" });
   const refused = await call(b, "done", { message: MESSAGE, evidence: EVIDENCE });
   expect(refused.failed).toBeTruthy();
@@ -166,19 +168,6 @@ test("a resumed fork keeps its lineage from the snapshot, with no fork header", 
   await again.core.session.start(again.ctx);
   await ok(again, "done", { task: "Lineage task", message: MESSAGE, evidence: EVIDENCE });
   expect((await show(await childRef(parent, "Lineage task"))).issue.status).toBe("closed");
-});
-
-test("pending tasks and tasks without the marker keep the actor and teammate rule: they are no other session's", async () => {
-  const a = lead();
-  const parent = await a.plan(["Unmarked", "Pending marked"]);
-  const [unmarked, pending] = [await childRef(parent, "Unmarked"), await childRef(parent, "Pending marked")];
-  await run(["meta", "unset", unmarked, SESSION], cwd);
-  await kata(["meta", "set", pending, SESSION, "someone-else", "--json"]);
-  const b = lead();
-  await ok(b, "init", { ref: parent, items: ["Unmarked", "Pending marked"] });
-  await ok(b, "done", { task: "Unmarked", message: MESSAGE, evidence: EVIDENCE });
-  await ok(b, "start", { task: "Pending marked" });
-  expect((await meta(pending))[SESSION]).toBe(b.id);
 });
 
 test("items a lead creates, and the task it starts, carry its session", async () => {

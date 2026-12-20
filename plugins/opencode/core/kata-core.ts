@@ -284,7 +284,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		roster: lead => delegates.roster(lead), finding: uid => delegates.finding(uid),
 	};
 	const issues = createIssueGuard({ kata, exec, path, debug, now, setting, retryTakeover: wording.retryTakeover,
-		session: () => ({ id: currentId, down: state.scope === "down", parent: state.plan.parent, ownSessions: state.ownSessions, teammate: ownTeammate(), implicitTeammate: implicitTeammate() !== undefined, defaultName: name => !!options.hostTeammate && (name === options.hostTeammate || name.startsWith(`${options.hostTeammate}-`)) }),
+		session: () => ({ id: currentId, down: state.scope === "down", parent: state.plan.parent, ownSessions: state.ownSessions, teammate: ownTeammate(), implicitTeammate: implicitTeammate() !== undefined, defaultName: name => !!options.hostTeammate && (name === options.hostTeammate || new RegExp(`^${options.hostTeammate}-.+-[0-9a-f]{6}$`).test(name)) }),
 		isLead: isLeadCall, delegates: () => delegates });
 	const { actor, whoami, work, owned, dropExpiry, recoverClaim, clearExpiryFlag, markReview, flagForReview } = issues;
 	const shell = kataShell({ basename: file => path.basename(file), executable: options.executable, vars: options.executableVars });
@@ -1846,11 +1846,11 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		return taken;
 	}
 
-	// A lead that ends gracefully releases its tasks so the next session continues without a takeover; a crash releases nothing.
+	// A lead that ends gracefully releases its open tasks, pending ones included (a task carries its session's mark whatever its status), so the next session continues without a takeover; a crash releases nothing.
 	// A task whose close waits to retry keeps its mark: moving it changes the task's revision, which voids that close.
 	function leaving(session = currentId): Leaving | undefined {
 		if (!session || !state.plan.parent || state.plan.local) return undefined;
-		const refs = state.plan.tasks.filter(t => !t.ticket && !t.delegated && !t.holder && WORKING.has(t.status) && !settlement.hasTaskClose(t.ref)).map(t => t.ref);
+		const refs = state.plan.tasks.filter(t => !t.ticket && !t.delegated && !t.holder && OPEN.has(t.status) && !settlement.hasTaskClose(t.ref)).map(t => t.ref);
 		return refs.length ? { session, workspace: state.plan.workspace, parent: state.plan.parent, refs } : undefined;
 	}
 	async function moveMarks(job: Job, from: Leaving | undefined, to: string | undefined): Promise<void> {
@@ -2428,8 +2428,6 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		}
 		const calls = [...invocation ? shell.call(invocation.command, invocation.cwd).calls : [], ...mcpCalls(ctx, event).map(({ call }) => call)];
 		const claimed = calls.flatMap(call => call.kind === "claim" && call.target && !call.as ? [{ call, ref: qualify(call.target, call.project), folder: callFolder(call) }] : []);
-		// The lead's own shell reply to a comment comes back from Kata with no teammate, as a user's does: it is remembered so it is not read as a verdict.
-		if (leadCore && main(ctx)) for (const found of calls) if (found.reply) verdicts.ownReply(found.reply);
 		const pendingPins: Promise<unknown>[] = [];
 		// Each wait of this result ends by the host's deadline, whatever its own bound says.
 		const within = (cap: number) => untilDeadline(cap, event.deadline);
@@ -2625,8 +2623,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		const found = await automaticParentOf(job, lead.sessionId, workspace);
 		if (found) return { ref: found.parent };
 		const where = await destination(job, workspace);
-		const created = await createAutomaticParent(job, lead.sessionId, parentTitle({ delegated: true }, lead.sessionId), where, workspace, lead.teammate, undefined, true);
-		if (!created.issue.owner) await kata.run(job, ["claim", created.ref, "--if-unowned", "--teammate", lead.teammate], workspace);
+		const created = await createAutomaticParent(job, lead.sessionId, parentTitle({ delegated: true }, lead.sessionId), where, workspace, undefined, true);
+		if (!created.issue.owner) await kata.run(job, ["claim", created.ref, "--if-unowned"], workspace, { bare: true });
 		await markAutomaticParent(job, created.ref, workspace, (await kata.show(job, created.ref, workspace)).issue, false);
 		return { ref: created.ref, label: lead.label ?? where.label };
 	}
@@ -2895,7 +2893,12 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				}
 				return undefined;
 			},
-			refGuard,
+			// Before the command runs: the lead's own shell reply to a comment comes back from Kata with no teammate, as a user's does, and the inbox follower may read it before the result arrives (or the result may
+			// fail after Kata applied it), so it is remembered now to keep it from being read as a verdict.
+			refGuard: (ctx, call, also) => {
+				if (leadCore && main(ctx) && "shell" in call) for (const found of shell.call(call.shell.command, call.shell.cwd ?? ctx.cwd ?? platform.cwd()).calls) if (found.reply) verdicts.ownReply(found.reply);
+				return refGuard(ctx, call, also);
+			},
 			refs: ctx => ({ refs: [...knownRefs(ctx)], projects: [...touched.learnedProjects] }),
 		},
 		todo: {

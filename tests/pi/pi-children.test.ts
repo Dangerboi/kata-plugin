@@ -395,6 +395,7 @@ test("a lead with no plan gets an automatic parent for its untracked child's rep
   const [made] = await sessionParents("pi", parent.sid, true);
   expect((await show(made.qualified_id)).children ?? []).toEqual([]);
   expect((await reportsOn(made.qualified_id)).map(([, body]: string[]) => body.endsWith("The build system is plain make."))).toEqual([true]);
+  expect((await show(made.qualified_id)).issue.metadata.teammate).toBeUndefined();
   await parent.event("session_shutdown", { reason: "quit" });
   expect((await show(made.qualified_id)).issue).toMatchObject({ status: "closed", closed_reason: "wontfix" });
 });

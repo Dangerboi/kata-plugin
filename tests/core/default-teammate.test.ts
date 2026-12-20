@@ -221,3 +221,30 @@ test("an item another session still holds stays refused under its default teamma
   expect(now).toStartWith("omp-");
   expect(now).not.toBe(teammateA);
 });
+
+test("a pending item whose todo.session names a live session is held, and refused to another session", async () => {
+  const a = lead(); const parent = await a.plan(["First", "Held pending"]);
+  const ref = await childRef(parent, "Held pending");
+  await kata(["meta", "set", ref, "todo.session", a.id, "--json"]);
+  expect((await show(ref)).issue.metadata["todo.status"]).toBe("pending");
+  unsetTeammate();
+  const b = lead();
+  expect((await b.core.todo.apply(b.ctx, "init", { ref: parent, items: ["First", "Held pending"] })).failed).toBeFalsy();
+  const refused = await b.core.todo.apply(b.ctx, "block", { task: "Held pending", reason: "waiting on review" });
+  expect(refused.failed, refused.text).toBeTruthy();
+  expect(refused.text).toContain(a.id);
+});
+
+test("only the generated default shape is taken over: a user's omp-reviewer stays refused", async () => {
+  const a = lead(); const parent = await a.plan(["First", "Reviewed item"]);
+  const ref = await childRef(parent, "Reviewed item");
+  await kata(["meta", "set", ref, "teammate", "omp-reviewer", "--json"]);
+  await a.core.session.shutdown(a.ctx);
+  unsetTeammate();
+  const b = lead();
+  await b.core.todo.apply(b.ctx, "init", { ref: parent, items: ["First", "Reviewed item"] });
+  const refused = await b.core.todo.apply(b.ctx, "block", { task: "Reviewed item", reason: "waiting on review" });
+  expect(refused.failed, refused.text).toBeTruthy();
+  expect(refused.text).toContain("omp-reviewer");
+  expect((await show(ref)).issue.metadata.teammate).toBe("omp-reviewer");
+});
