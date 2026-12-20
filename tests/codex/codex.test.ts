@@ -1784,7 +1784,7 @@ test("a lead's SessionStart removes session files and lock folders older than th
 async function claimedByShell(session: string, wrapMs: number) {
   const root = real.cwd, data = path.join(real.scratch, `plugin-${session}`);
   const slowed = kataWrapper(real.scratch, { target: real.binary, name: `slow-${wrapMs}` });
-  if (wrapMs) slowed.slow(wrapMs);
+  if (wrapMs) slowed.slow(wrapMs, ["show"]);
   const binary = wrapMs ? slowed.path : real.binary;
   const env = { ...real.env, PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: binary };
   const run = (event: Record<string, unknown>) => hook(root, env, { ...event, session_id: session, cwd: root });
@@ -3345,11 +3345,11 @@ test("a report that the whole SessionEnd bound could not post stays saved for th
 });
 
 // A second claim made after the plan has its first step.
-async function claimedTwice(session: string, { wrapMs = 0, fixed = false }: { wrapMs?: number; fixed?: boolean } = {}) {
+async function claimedTwice(session: string, { wrapMs = 0, fixed = false, wrapped = false }: { wrapMs?: number; fixed?: boolean; wrapped?: boolean } = {}) {
   const root = real.cwd, data = path.join(real.scratch, `plugin-${session}`);
   const slowed = kataWrapper(real.scratch, { target: real.binary, name: `slow-${session}` });
   if (wrapMs) slowed.slow(wrapMs);
-  const env: NodeJS.ProcessEnv = { ...real.env, PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: wrapMs ? slowed.path : real.binary };
+  const env: NodeJS.ProcessEnv = { ...real.env, PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: wrapMs || wrapped ? slowed.path : real.binary };
   const run = (event: Record<string, unknown>) => hook(root, env, { ...event, session_id: session, cwd: root });
   const issue = async (title: string) => `codextest#${/OK create (\w+)/.exec((await real.run(["create", `${title} ${session}`, "--agent", "--idempotency-key", `${session}-${title}`], root, undefined, env)).stdout)![1]}`;
   const [first, second] = [await issue("First"), await issue("Second")];
@@ -3369,7 +3369,7 @@ async function claimedTwice(session: string, { wrapMs = 0, fixed = false }: { wr
   const children = async (ref: string) => (await real.run(["show", ref, "--agent"], root, undefined, env)).stdout;
   if (fixed) env.KATA_REF = first;
   run(E.start());
-  return { first, second, claim, plan, children, run, env, root };
+  return { first, second, claim, plan, children, run, env, root, slowed };
 }
 
 test("Codex says where new steps go when a second claim keeps the first plan parent, once, before the next plan write", { timeout: 90000 }, async () => {
@@ -3416,12 +3416,21 @@ test("Codex says KATA_REF keeps the plan parent when a second issue is claimed, 
   expect(await s.claim(s.second)).not.toContain("KATA_REF");
 });
 
-test("Codex tells a kept claim of a bare id once, under its qualified ref, when Kata is slow to qualify it", { timeout: 120000 }, async () => {
-  const s = await claimedTwice("slow-bare", { wrapMs: 1200 });
+test("Codex tells a kept claim of a bare id once, under its qualified ref, in a later hook when Kata took longer than the wait to qualify it", { timeout: 120000 }, async () => {
+  const s = await claimedTwice("slow-bare", { wrapped: true });
   await s.claim(s.first);
   s.plan("Step under first");
-  const told = await s.claim(s.second, undefined, true);
-  if (told) expect(told).toContain(s.second);
+  // Only the pin of the bare id is slow: it outlasts the claim hook's wait, which ends with the claim unqualified.
+  s.slowed.slow(3200, ["show"]);
+  const claimHook = await s.claim(s.second, undefined, true);
+  s.slowed.slow(undefined);
+  // The next hook that runs names the claim.
+  const call = { tool_use_id: "exec-later", tool_input: { command: "echo done" } };
+  s.run(E.bashPre(call));
+  const later = contextOf(s.run(E.bashPost({ ...call, tool_response: "done\n" })).stdout);
+  const told = [claimHook, later].filter(line => line.includes("still adds"));
+  expect(told).toHaveLength(1);
+  expect(told[0]).toContain(s.second);
   expect(await s.claim(s.second)).not.toContain("still adds");
 });
 

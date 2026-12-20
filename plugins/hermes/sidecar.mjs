@@ -8111,7 +8111,7 @@ var entryName = (namespace, kind) => `io.kata.${namespace}.${kind}`;
 var snapshotEntry = (namespace) => entryName(namespace, "state");
 var SNAPSHOT_VERSION = 1;
 var withoutUrl = ({ url: _url, ...task }) => task;
-function encodeSnapshot({ sessionId, ownSessions, plan, named, deletedParent, planned, settlement, delegates, lead, verdicts, native }) {
+function encodeSnapshot({ sessionId, ownSessions, plan, named, deletedParent, planned, settlement, delegates, lead, verdicts, unqualified, native }) {
   return {
     version: SNAPSHOT_VERSION,
     sessionId,
@@ -8124,6 +8124,7 @@ function encodeSnapshot({ sessionId, ownSessions, plan, named, deletedParent, pl
     ...planned ? { planned: true } : {},
     ...lead.notices || lead.told ? { lead } : {},
     ...verdicts !== undefined ? { verdicts } : {},
+    ...unqualified?.length ? { unqualified: structuredClone([...unqualified]) } : {},
     ...native ? { native } : {}
   };
 }
@@ -8135,6 +8136,7 @@ function decodeSnapshot(snapshot) {
     planned: snapshot?.planned === true,
     lead: snapshot?.lead,
     verdicts: typeof snapshot?.verdicts === "number" ? snapshot.verdicts : undefined,
+    unqualified: Array.isArray(snapshot?.unqualified) ? snapshot.unqualified.filter((u) => typeof u?.ref === "string" && typeof u?.workspace === "string") : [],
     localPlan: snapshot?.plan?.local ? structuredClone(snapshot.plan) : undefined,
     parent: snapshot?.plan?.parent ? { ...snapshot.plan, parent: snapshot.plan.parent } : undefined
   };
@@ -9349,6 +9351,7 @@ var newMemory = () => ({
   namedParentTold: false,
   claimNotes: new Map,
   toldClaims: new Set,
+  unqualified: new Map,
   planned: false,
   lead: createLeadNotices(),
   cited: new Map,
@@ -10759,6 +10762,7 @@ function buildCore(host, given, newSession, signals, ledger, leadCore) {
     delegates: records.filter((r) => !FINAL.has(r.state)),
     lead: mem.lead.saved(),
     verdicts: mem.verdictCursor,
+    unqualified: [...mem.unqualified.values()],
     native: savedNative(state.native)
   });
   function persist(job) {
@@ -11333,8 +11337,11 @@ ${task.content}` : task.ref || task.content;
     mem.planned ||= saved.planned;
     if (isNew && main(ctx))
       mem.lead.restore(saved.lead, { toldOnly: !!source });
-    if (isNew && !source && main(ctx))
+    if (isNew && !source && main(ctx)) {
       mem.verdictCursor = saved.verdicts;
+      for (const u of saved.unqualified)
+        mem.unqualified.set(`${u.workspace}\x00${u.ref}`, u);
+    }
     state.ownSessions = id && main(ctx) ? [...new Set([id, ...source ? [source] : [], ...saved.lineage])] : [];
     settlement.restore(snapshot && !source ? snapshot : undefined);
     if (isNew && !source && id && main(ctx)) {
@@ -12608,8 +12615,10 @@ ${task.content}` : task.ref || task.content;
       if (target || creates) {
         const prior = state.plan.parent;
         await ensureParent(job, params, ctx);
-        if (target && state.plan.parent !== prior)
+        if (target && state.plan.parent !== prior) {
           mem.claimNotes.clear();
+          mem.unqualified.clear();
+        }
         if (creates && !state.plan.local)
           await reopenForChild(job);
       }
@@ -13133,6 +13142,7 @@ ${planText}` : planText;
             return;
           if (note)
             delete note.qualifying;
+          memory.unqualified.delete(key);
           if (!pinned) {
             if (adopts && note) {
               if (outageOf(pinError))
@@ -13661,16 +13671,46 @@ ${planText}` : planText;
         return;
       },
       async keptClaim(ctx, deadline) {
-        if (!main(ctx) || sessionIdOf(ctx) !== currentId || state.plan.local || !state.plan.parent)
+        if (!main(ctx) || sessionIdOf(ctx) !== currentId || state.plan.local || !state.plan.parent && !mem.unqualified.size)
           return;
         const session = currentId;
-        if ([...mem.claimNotes.values()].some((n) => n.qualifying))
+        if (mem.unqualified.size || [...mem.claimNotes.values()].some((n) => n.qualifying))
           await bounded(serial(async () => {
             return;
           }), untilDeadline(LIMITS.pinWaitMs, deadline)).catch(debug);
         if (currentId !== session || !state.plan.parent)
           return;
         const parent = state.plan.parent;
+        let saved = false;
+        for (const [key, note] of mem.claimNotes) {
+          const why = claimWhy(note);
+          if (!note.qualifying || !note.workspace || !note.proven || why !== "fixed" && why !== "kept" && !(why === "pending" && hasPlanned()) || mem.unqualified.has(key))
+            continue;
+          mem.unqualified.set(key, { ref: note.ref, workspace: note.workspace });
+          saved = true;
+        }
+        if (saved)
+          persist(NO_JOB);
+        for (const [key, entry] of [...mem.unqualified]) {
+          if ([...mem.claimNotes.values()].some((n) => n.qualifying && n.workspace === entry.workspace && n.ref === entry.ref))
+            continue;
+          const pinned = await bounded(kata.pin(NO_JOB, entry.ref, entry.workspace), untilDeadline(LIMITS.boundMs, deadline)).catch(debug);
+          if (!pinned || currentId !== session || state.plan.parent !== parent)
+            continue;
+          mem.unqualified.delete(key);
+          const why = configuredRef() ? "fixed" : "kept";
+          if (why === "kept" && !hasPlanned()) {
+            persist(NO_JOB);
+            continue;
+          }
+          if (namesPlanParent(parent, state.aliases, pinned) || inPlan(pinned) || mem.toldClaims.has(toldKey(pinned, why)) || !mem.lead.once(`kept-claim:${pinned}`)) {
+            persist(NO_JOB);
+            continue;
+          }
+          mem.toldClaims.add(toldKey(pinned, why));
+          persist(NO_JOB);
+          return why === "fixed" ? fixedClaimLine(pinned, parent, wording) : keptClaimLine(pinned, parent, wording);
+        }
         for (const note of mem.claimNotes.values()) {
           const why = claimWhy(note);
           if (note.failed || note.qualifying || !note.proven || note.outcome === "refused" || why !== "kept" && why !== "fixed" || namesPlanParent(parent, state.aliases, note.ref) || inPlan(note.ref))

@@ -385,7 +385,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		httpTimeout: () => setting("KATA_HTTP_TIMEOUT"),
 	});
 	const snapshotNow = (records = delegates.saved()): Snapshot => encodeSnapshot({ sessionId: currentId ?? "", ownSessions: state.ownSessions, plan: state.held && !state.settled && !state.plan.local ? state.held : state.plan, named: state.named, deletedParent: state.deletedParent, planned: mem.planned,
-		settlement: settlement.snapshot(), delegates: records.filter(r => !FINAL.has(r.state)), lead: mem.lead.saved(), verdicts: mem.verdictCursor, native: savedNative(state.native) });
+		settlement: settlement.snapshot(), delegates: records.filter(r => !FINAL.has(r.state)), lead: mem.lead.saved(), verdicts: mem.verdictCursor, unqualified: [...mem.unqualified.values()], native: savedNative(state.native) });
 	function persist(job: Job): boolean {
 		mem.planned ||= state.plan.tasks.some(t => !runMade(t));
 		// A task gained ends the stretch the parent's "stays open" line was said for, whoever gained it (a /todo command included).
@@ -862,7 +862,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		// A resumed lead takes its queue and told keys back; a fork takes the told keys only: the queued lines are its source's to show.
 		if (isNew && main(ctx)) mem.lead.restore(saved.lead, { toldOnly: !!source });
 		// A fork has no delegates of its own, so it reads no verdicts; a resumed lead goes on from the saved cursor.
-		if (isNew && !source && main(ctx)) mem.verdictCursor = saved.verdicts;
+		if (isNew && !source && main(ctx)) { mem.verdictCursor = saved.verdicts; for (const u of saved.unqualified) mem.unqualified.set(`${u.workspace}\0${u.ref}`, u); }
 		// A resumed lead keeps its saved sessions; a fork adds itself to its source's, so it works on what its source started.
 		// A delegate has none: its own issue is held through the delegate keys, and the lead's tasks are not its to judge.
 		state.ownSessions = id && main(ctx) ? [...new Set([id, ...(source ? [source] : []), ...saved.lineage])] : [];
@@ -1961,7 +1961,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				const prior = state.plan.parent;
 				await ensureParent(job, params, ctx);
 				// An init that binds a different parent starts the plan afresh: a claim seen before it is not news about this plan.
-				if (target && state.plan.parent !== prior) mem.claimNotes.clear();
+				if (target && state.plan.parent !== prior) { mem.claimNotes.clear(); mem.unqualified.clear(); }
 				if (creates && !state.plan.local) await reopenForChild(job);
 			}
 			cwd = state.plan.workspace;
@@ -2445,6 +2445,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 					const pinned = await kata.pin(job, ref, workspace!).catch(error => { debug(error); pinError = error; return undefined; });
 					if (queuedFor !== currentId) return;
 					if (note) delete note.qualifying;
+					memory.unqualified.delete(key);
 					if (!pinned) {
 						// Kata did not answer: the claim stays unadopted, and the note says why, for the line that tells it and for the next spawn's `adoptClaimed`.
 						if (adopts && note) { if (outageOf(pinError)) note.outage = true; else note.reason = reasonOf(pinError); }
@@ -2832,12 +2833,36 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				return undefined;
 			},
 			async keptClaim(ctx, deadline) {
-				if (!main(ctx) || sid(ctx) !== currentId || state.plan.local || !state.plan.parent) return undefined;
+				if (!main(ctx) || sid(ctx) !== currentId || state.plan.local || (!state.plan.parent && !mem.unqualified.size)) return undefined;
 				const session = currentId;
 				// A bare id is qualified by the pin queued behind the claim: the told mark is keyed by the qualified ref, so another project's same short id is its own claim.
-				if ([...mem.claimNotes.values()].some(n => n.qualifying)) await bounded(serial(async () => undefined), untilDeadline(LIMITS.pinWaitMs, deadline)).catch(debug);
+				// A later process also waits for its own bind to restore the plan parent a saved claim is judged against.
+				if (mem.unqualified.size || [...mem.claimNotes.values()].some(n => n.qualifying)) await bounded(serial(async () => undefined), untilDeadline(LIMITS.pinWaitMs, deadline)).catch(debug);
 				if (currentId !== session || !state.plan.parent) return undefined;
 				const parent = state.plan.parent;
+				// A pin still running when the wait ended dies with a process that ends at once: its claim is saved by its bare id and folder, for the next hook to qualify and tell.
+				let saved = false;
+				for (const [key, note] of mem.claimNotes) {
+					const why = claimWhy(note);
+					// Whether the plan keeps its parent against a claim is known before its pin: the claim's step decides it by the same test.
+					if (!note.qualifying || !note.workspace || !note.proven || (why !== "fixed" && why !== "kept" && !(why === "pending" && hasPlanned())) || mem.unqualified.has(key)) continue;
+					mem.unqualified.set(key, { ref: note.ref, workspace: note.workspace });
+					saved = true;
+				}
+				if (saved) persist(NO_JOB);
+				// A claim saved by an earlier process is qualified now, within what the hook has left; one the pin does not answer stays saved for the next.
+				for (const [key, entry] of [...mem.unqualified]) {
+					if ([...mem.claimNotes.values()].some(n => n.qualifying && n.workspace === entry.workspace && n.ref === entry.ref)) continue;
+					const pinned = await bounded(kata.pin(NO_JOB, entry.ref, entry.workspace), untilDeadline(LIMITS.boundMs, deadline)).catch(debug);
+					if (!pinned || currentId !== session || state.plan.parent !== parent) continue;
+					mem.unqualified.delete(key);
+					const why = configuredRef() ? "fixed" : "kept";
+					if (why === "kept" && !hasPlanned()) { persist(NO_JOB); continue; }
+					if (namesPlanParent(parent, state.aliases, pinned) || inPlan(pinned) || mem.toldClaims.has(toldKey(pinned, why)) || !mem.lead.once(`kept-claim:${pinned}`)) { persist(NO_JOB); continue; }
+					mem.toldClaims.add(toldKey(pinned, why));
+					persist(NO_JOB);
+					return why === "fixed" ? fixedClaimLine(pinned, parent, wording) : keptClaimLine(pinned, parent, wording);
+				}
 				for (const note of mem.claimNotes.values()) {
 					const why = claimWhy(note);
 					if (note.failed || note.qualifying || !note.proven || note.outcome === "refused" || (why !== "kept" && why !== "fixed") || namesPlanParent(parent, state.aliases, note.ref) || inPlan(note.ref)) continue;
