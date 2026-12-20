@@ -900,7 +900,7 @@ test("an idle teammate is ended with the session: its issue is handed back for r
 	expect(await labelsOf(ref)).toContain("needs-review");
 });
 
-test("a session that only delegates gets an automatic parent titled by its first delegate, then by what two delegates share, with a body line each", async () => {
+test("a session that only delegates, and has no request text, gets an automatic parent titled by its first delegate, then by what two delegates share, with a body line each", async () => {
 	const h = host();
 	await h.start();
 	await h.spawn({ prompt: "Check the docs", description: "Audit docs links", name: "docs-a" }, "agent-title-a");
@@ -2071,3 +2071,14 @@ test("a session that ends with an untracked subagent's report still unposted kee
 	await resumed.todo({ op: "view" });
 	expect(await planReports(resumed, session)).toHaveLength(1);
 }, 30_000);
+
+test("once the session has a request, its parent is titled by that request and delegate names no longer retitle it", async () => {
+	const h = host();
+	await h.start();
+	await h.prompt("Audit the docs folder\nand report");
+	await h.spawn({ prompt: "Check the docs", description: "Audit docs links", name: "docs-a" }, "agent-title-req");
+	const [parent] = await sessionParents("claude", h.state.session, true);
+	const issue = (await show(parent.qualified_id)).issue;
+	expect(issue.title).toBe("Audit the docs folder");
+	expect(issue.body).toContain("- docs-a: Audit docs links");
+});

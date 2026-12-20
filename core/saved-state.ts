@@ -13,17 +13,17 @@ import type { SettlementSnapshot } from "./settlement";
 export const entryName = (namespace: string, kind: string) => `io.kata.${namespace}.${kind}`;
 // The session entry the core saves its state in: appended after each change, and the session's latest is read at the next bind.
 export const snapshotEntry = (namespace: string) => entryName(namespace, "state");
-export type Snapshot = SettlementSnapshot & { version: number; sessionId: string; ownSessions?: string[]; plan: Plan; delegates?: SavedDelegate[]; named?: Task[]; deletedParent?: string; planned?: true; lead?: SavedLeadNotices; verdicts?: number; native?: SavedNative };
+export type Snapshot = SettlementSnapshot & { version: number; sessionId: string; ownSessions?: string[]; plan: Plan; delegates?: SavedDelegate[]; named?: Task[]; deletedParent?: string; planned?: true; lead?: SavedLeadNotices; verdicts?: number; native?: SavedNative; teammate?: string };
 const SNAPSHOT_VERSION = 1;
-type SnapshotParts = { sessionId: string; ownSessions: readonly string[]; plan: Plan; named: readonly Task[]; deletedParent?: string; planned?: boolean; settlement: SettlementSnapshot; delegates: readonly SavedDelegate[]; lead: SavedLeadNotices; verdicts?: number; native?: Snapshot["native"] };
+type SnapshotParts = { sessionId: string; ownSessions: readonly string[]; plan: Plan; named: readonly Task[]; deletedParent?: string; planned?: boolean; settlement: SettlementSnapshot; delegates: readonly SavedDelegate[]; lead: SavedLeadNotices; verdicts?: number; native?: Snapshot["native"]; teammate?: string };
 // A web URL names the daemon's per-run address, so a saved task keeps none: the next read supplies it.
 const withoutUrl = ({ url: _url, ...task }: Task): Task => task;
-export function encodeSnapshot({ sessionId, ownSessions, plan, named, deletedParent, planned, settlement, delegates, lead, verdicts, native }: SnapshotParts): Snapshot {
+export function encodeSnapshot({ sessionId, ownSessions, plan, named, deletedParent, planned, settlement, delegates, lead, verdicts, native, teammate }: SnapshotParts): Snapshot {
 	return { version: SNAPSHOT_VERSION, sessionId, ...(ownSessions.length ? { ownSessions: [...ownSessions] } : {}),
 		plan: structuredClone({ ...plan, tasks: plan.tasks.filter(t => !t.ticket).map(withoutUrl) }), ...settlement,
 		...(delegates.length ? { delegates: structuredClone(delegates) as SavedDelegate[] } : {}),
 		...(named.length ? { named: structuredClone(named.map(withoutUrl)) as Task[] } : {}), ...(deletedParent ? { deletedParent } : {}), ...(planned ? { planned: true as const } : {}),
-		...(lead.notices || lead.told ? { lead } : {}), ...(verdicts !== undefined ? { verdicts } : {}), ...(native ? { native } : {}) };
+		...(lead.notices || lead.told ? { lead } : {}), ...(verdicts !== undefined ? { verdicts } : {}), ...(native ? { native } : {}), ...(teammate ? { teammate } : {}) };
 }
 export function decodeSnapshot(snapshot: Snapshot | undefined) {
 	return {
@@ -31,6 +31,7 @@ export function decodeSnapshot(snapshot: Snapshot | undefined) {
 		named: structuredClone(snapshot?.named ?? []),
 		deletedParent: typeof snapshot?.deletedParent === "string" ? snapshot.deletedParent : undefined,
 		planned: snapshot?.planned === true,
+		teammate: typeof snapshot?.teammate === "string" && snapshot.teammate ? snapshot.teammate : undefined,
 		lead: snapshot?.lead,
 		verdicts: typeof snapshot?.verdicts === "number" ? snapshot.verdicts : undefined,
 		localPlan: snapshot?.plan?.local ? structuredClone(snapshot.plan) : undefined,

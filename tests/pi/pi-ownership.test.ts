@@ -126,6 +126,6 @@ test("slash command start reports ownership failure without attention writes", a
   const app = await host(parent);
   await app.begin();
   await app.command(`start ${ref}`);
-  expect(app.texts.some(text => /not owned/.test(text))).toBe(true);
+  expect(app.texts.some(text => /not owned|belongs to teammate/.test(text))).toBe(true);
   expect((await issueOf(ref)).metadata["work.attention"]).toBe("stuck");
 });

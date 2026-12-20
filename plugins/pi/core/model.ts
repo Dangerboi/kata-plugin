@@ -78,8 +78,8 @@ export function ownedBy(issue: { owner?: string; metadata?: Record<string, unkno
 	return (issue.owner ?? "") === guard.owner && guard.teammates.includes(teammateOf(issue));
 }
 // Who an ownership check runs for. `teammate` absent: the session's own. `takeover`: the caller takes a plan task over from the
-// session holding it. `ticket`: the issue is a ticket item's ticket, which keeps the actor and teammate rule alone.
-export type Who = { teammate?: string; delegate?: boolean; takeover?: boolean; ticket?: boolean };
+// session holding it. `implicit`: `teammate` is the lead's host default, not one the user set, so a claim of the same actor with no teammate is the lead's own too. `ticket`: the issue is a ticket item's ticket, which keeps the actor and teammate rule alone.
+export type Who = { teammate?: string; delegate?: boolean; takeover?: boolean; ticket?: boolean; implicit?: boolean };
 
 // What an ownership check may do. `mayClaim`: claim an unowned issue (`true`), or only accept it unowned (`"check"`). `allowClosed`: a closed
 // issue passes. `revision`: the issue must still be at it. `known`: the issue as the caller already read it (a row of the parent's children), checked in place of a `kata show`; the first guarded write after it catches a change since. `who`: see Who.

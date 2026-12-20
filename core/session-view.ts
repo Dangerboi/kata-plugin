@@ -30,6 +30,7 @@ interface SessionViewEngine {
 	candidate(cwd: string): { project?: string };
 	workspaceProject(folder: string): Promise<string | undefined>;
 	teammate(): string;
+	teammateImplicit(): boolean;
 	configuredRef(): string | undefined;
 	refGuardOn(): boolean;
 	executable: string;
@@ -105,7 +106,7 @@ export function createSessionView(e: SessionViewEngine) {
 		const outageKind = state.scope === "down" ? state.outageKind : undefined;
 		return { hook, problem: startupProblemOf({ kind: outageKind, detail: state.outage }, release, kata.minimum), attention: opts.attention ? attention.enabled && !attention.hookOwnsRef ? "plugin" : attentionHook : undefined, attentionSplit: opts.attention && attention.enabled && attention.hookOwnsRef, ...opts.attentionRow ? { attentionRow: opts.attentionRow } : {}, hookHarness: opts.harness, versions: { plugin: e.pluginVersion, kata: release, minimum: kata.minimum, host: opts.host, ...opts.hostBelow ? { hostBelow: opts.hostBelow } : {} },
 			workspace: path.resolve(ctx.cwd), scope: state.scope, outage: state.outage, outageKind, ...state.hubOutage && currentId() === sessionIdOf(ctx) ? { hubOutage: { parent: state.plan.parent } } : {}, project: parent ? projectOf(parent) : e.candidate(ctx.cwd).project ?? await e.workspaceProject(ctx.cwd),
-			actor: identity.who, actorError: identity.error, actorLocal: identity.who !== undefined && e.actorConfirmed(currentId()) !== identity.who, teammate: e.teammate(), inbox, refs: candidateRefs(), counts: read?.counts,
+			actor: identity.who, actorError: identity.error, actorLocal: identity.who !== undefined && e.actorConfirmed(currentId()) !== identity.who, teammate: e.teammate(), ...(e.teammateImplicit() ? { teammateDefault: true as const } : {}), inbox, refs: candidateRefs(), counts: read?.counts,
 			contract: opts.context === false ? "off" : contract ? new TextEncoder().encode(contract).length : "not-fetched",
 			contractError: opts.context === false || contract ? undefined : contractError, contractSource: opts.context === false ? undefined : contractSource,
 			settings: { executable: e.executable, executableSetting: e.executableSetting, refGuard: e.refGuardOn(), liveInbox: !!e.liveInbox, debug: !!debugFileOf(e.debugFile), contractSource, ...e.settingsReport?.() } };

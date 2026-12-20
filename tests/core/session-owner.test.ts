@@ -10,7 +10,7 @@ import { delegatesFixture } from "./delegates-fixture";
 
 // Who holds a plan task when several lead sessions of one actor share a plan parent: a started task is its session's, another session's call on it is refused, and only a takeover moves it.
 // A graceful end, a switch and a fork's end release or hand on the tasks; a crash releases nothing.
-const { lead, show, kata, run, cwd, env, fault, childRef, closesOf, resume, PROJECT, ticketRef } = delegatesFixture();
+const { lead, show, kata, run, cwd, fault, childRef, closesOf, resume, PROJECT, ticketRef } = delegatesFixture();
 const SESSION = "todo.session";
 const PARENT_SESSION = sessionParentKeys("omp").session;
 
@@ -394,23 +394,6 @@ test("the one hinted command, read through the shell hook as one result, leaves 
   await a.core.tools.result(a.ctx, { shell: { command: `kata claim ${half.ref} --force` }, details: { exitCode: 0 } });
   await a.core.tools.idle?.(5000);
   expect((await call(a, "start", { task: half.task })).failed).toBeTruthy();
-});
-
-test("a ticket item whose ticket another name owns tells a lead without a teammate to claim it, and following that starts the item", async () => {
-  const saved = process.env.KATA_TEAMMATE;
-  delete process.env.KATA_TEAMMATE; delete env.KATA_TEAMMATE;
-  try {
-    const a = lead();
-    await a.plan(["Own step"]);
-    const { ref, task } = await pageAssigned(a, "Assigned to a lead without a teammate");
-    const refused = await call(a, "start", { task });
-    expect(refused.failed).toBeTruthy();
-    if (!needsClaim) return expect(refused.text).not.toContain("kata claim");
-    expect(refused.text).toContain(`run \`kata claim ${ref}\` first.`);
-    expect(refused.text).not.toContain("kata meta set");
-    await kata(["claim", ref, "--force", "--json"]);
-    await ok(a, "start", { task });
-  } finally { process.env.KATA_TEAMMATE = saved; env.KATA_TEAMMATE = saved; }
 });
 
 test("the claim hint also covers a ticket carrying this session's teammate under another owner; another teammate's ticket and an older Kata get none", async () => {

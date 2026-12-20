@@ -70,7 +70,8 @@ for (const [hook, shown] of [[true, "kata hook (user)"], [false, "kata hook (pro
 			const rows = Object.fromEntries(app.notes().at(-1)!.split("\n").map(line => { const [, label, value] = line.match(/^(\S+)\s+(.*)$/) ?? []; return [label, value]; }));
 			expect(rows.contract).toBe(shown);
 			expect(rows.inbox).toContain(shown);
-			expect(rows.inbox).toContain("KATA_TEAMMATE=kata-native");
+			expect(rows.inbox).toContain("replies to this session's own comments go to pi-builder/pi, not here");
+			expect(rows.inbox).not.toContain("KATA_TEAMMATE");
 			expect(rows.requests).toContain("Kata supplies the inbox");
 			expect(rows.versions).toMatch(/^plugin \d+\.\d+\.\d+ · kata \d+\.\d+\.\d+/);
 			await app.kata("inbox");

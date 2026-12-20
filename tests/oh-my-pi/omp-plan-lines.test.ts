@@ -87,7 +87,7 @@ test("a ticket item that is closed, or held by another actor, says so in the sam
   const held = textOf(await app.call({ op: "append", items: [`${foreign}: foreign step`] }));
   expect(held).toContain(`Kata: item "${foreign}: foreign step"`);
   expect(held).toContain(`${foreign} is held by another`);
-  if (testKataMeets("0.27.0")) expect(held).toContain(`It is owned by someone-else. If it was assigned to you on its Kata page (a local Kata only), run \`kata claim ${foreign}\``);
+  if (testKataMeets("0.27.0")) expect(held).toContain(`It is owned by someone-else. If it was assigned to you on its Kata page (a local Kata only), run \`kata claim ${foreign}`);
   await app.event("session_shutdown");
 });
 

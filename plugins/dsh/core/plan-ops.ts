@@ -14,7 +14,7 @@ import { messageOf, type PathOps, type Platform } from "./platform";
 import { hasRef, projectOf } from "./refs";
 import { WORKING, type Status } from "./status";
 import type { TODO_OPS } from "./todo-tool";
-import { BODY_NO_AUTO_PARENT, explicitParentKeepsLine, INIT_REF_AND_WORKSPACE, movedLeftFailedLine, movedPlanClose, noKataTomlLine, noSessionIdLine, planParentBody, replacedByPlanMessage, WORKSPACE_NEEDS_FOLDER, WORKSPACE_NEEDS_KATA, workspaceFixedLine } from "./wording";
+import { BODY_NO_AUTO_PARENT, endedParentAttention, explicitParentKeepsLine, INIT_REF_AND_WORKSPACE, movedLeftFailedLine, movedPlanClose, noKataTomlLine, noSessionIdLine, planParentBody, replacedByPlanMessage, WORKSPACE_NEEDS_FOLDER, WORKSPACE_NEEDS_KATA, workspaceFixedLine } from "./wording";
 
 // What one `todo` op takes: the tool's input (`TODO_SCHEMA`), checked before it gets here.
 export type PlanParams = {
@@ -62,7 +62,7 @@ export interface OwnPlanOps {
 	parentSources(ctx: HostContext, initRef?: string, assigned?: ParentSources["assigned"]): ParentSources;
 	parentTitle(request: ParentRequest, sessionId: string, sessionName?: string): string;
 	createAutomaticParent(job: Job, sessionId: string, title: string, where: { project?: string; label?: string }, workspace: string, teammate?: string, body?: string, delegated?: boolean, scope?: string): Promise<Created>;
-	markAutomaticParent(job: Job, ref: string, cwd: string, decision: KataIssue, attention?: boolean): Promise<void>;
+	markAutomaticParent(job: Job, ref: string, cwd: string, decision: KataIssue, attention?: boolean, request?: ParentRequest): Promise<void>;
 	ensureParent(job: Job, request: ParentRequest, ctx: HostContext): Promise<string | undefined>;
 	newAutomaticParent(job: Job, ctx: HostContext, request: ParentRequest, moved?: PlanFolder, beforeBind?: (ref: string) => Promise<void>): Promise<string | undefined>;
 	planFolder(params: Pick<PlanParams, "workspace" | "ref">, ctx: HostContext): Promise<PlanFolder & { moves: boolean }>;
@@ -180,25 +180,35 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 	// made for its lead and leaves the lead's work.* alone (`attention: false`).
 	// A parent an older plugin made is brought up to date as a live session touches it: it gets the common label and, when its title is the old fallback, the session's
 	// own. The session that ended on the parent (`ended_by`) takes back the review marks the end put on it. The meta writes go first, as each moves the revision they are guarded by.
-	async function markAutomaticParent(job: Job, ref: string, cwd: string, decision: KataIssue, attention = true): Promise<void> {
+	async function markAutomaticParent(job: Job, ref: string, cwd: string, decision: KataIssue, attention = true, request?: ParentRequest): Promise<void> {
 		if (decision.metadata?.[keys.auto] === undefined) decision = await work(job, ref, keys.auto, true, cwd, decision);
 		if (attention && decision.metadata?.[META.attention] === undefined) decision = await work(job, ref, META.attention, "ok", cwd, decision);
-		const labels: string[][] = [];
-		const ended = decision.metadata?.[keys.ended], me = d.currentId();
-		if (attention && ended !== undefined && ended === me) {
-			const marks = String(decision.metadata?.[keys.endedMarks] ?? "").split(",");
-			if (marks.includes("attention")) decision = await clearAttention(job, ref, cwd, decision);
-			decision = await work(job, ref, keys.ended, undefined, cwd, decision);
-			decision = await work(job, ref, keys.endedMarks, undefined, cwd, decision);
-			if (marks.includes("label")) labels.push(["label", "rm", ref, NEEDS_REVIEW]);
-		}
-		if (!hasLabel(decision, SESSION_PARENT_LABEL)) labels.push(["label", "add", ref, SESSION_PARENT_LABEL]);
-		const better = OLD_FALLBACK_TITLE.test(decision.title) ? (d.sessionName()?.trim() || d.firstRequest())?.slice(0, TITLE_MAX) : undefined;
+		if (attention && decision.metadata?.[keys.ended] !== undefined && decision.metadata[keys.ended] === d.currentId()) decision = await takeBackEnd(job, ref, cwd, decision);
 		// Labels and the title are tidying, never worth failing the call that touched the parent.
 		try {
-			for (const args of labels) await kata.run(job, args, cwd);
-			if (better) await kata.run(job, ["edit", ref, "--title", better], cwd);
+			if (!hasLabel(decision, SESSION_PARENT_LABEL)) await kata.run(job, ["label", "add", ref, SESSION_PARENT_LABEL], cwd);
+			if (OLD_FALLBACK_TITLE.test(decision.title)) {
+				const id = d.currentId();
+				const better = id ? parentTitle({ ...request, list: [...(request?.list ?? []), { phase: "", items: state.plan.tasks.filter(t => !t.ticket).map(t => t.content) }], message: undefined }, id, d.sessionName()) : undefined;
+				if (better && better !== decision.title) await kata.run(job, ["edit", ref, "--title", better], cwd);
+			}
 		} catch (error) { debug(error); }
+	}
+
+	// The session that ended on the parent is live again: what the end put on it goes, and only what is still the plugin's: the label when the end added it,
+	// the attention while its message is still the end's. The label goes first, so a failure leaves the record that names it for the next try.
+	async function takeBackEnd(job: Job, ref: string, cwd: string, decision: KataIssue): Promise<KataIssue> {
+		try {
+			const marks = String(decision.metadata?.[keys.endedMarks] ?? "").split(",");
+			if (marks.includes("label") && hasLabel(decision, NEEDS_REVIEW)) {
+				await kata.run(job, ["label", "rm", ref, NEEDS_REVIEW], cwd);
+				decision = (await kata.show(kata.fresh(job), ref, cwd)).issue;
+			}
+			if (marks.includes("attention") && decision.metadata?.[META.attention] === "needs-human" && decision.metadata?.[META.attentionMsg] === endedParentAttention) decision = await clearAttention(job, ref, cwd, decision);
+			decision = await work(job, ref, keys.ended, undefined, cwd, decision);
+			decision = await work(job, ref, keys.endedMarks, undefined, cwd, decision);
+		} catch (error) { debug(error); }
+		return decision;
 	}
 
 	// Establishes the plan parent and leaves a closed automatic parent closed: a caller that is about to create a child issue reopens it (`reopenForChild`).
@@ -222,7 +232,7 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 			try { decision = state.plan.auto ? await owned(job, ref, state.plan.workspace, { mayClaim: true, allowClosed: true }) : undefined; }
 			catch (error) { d.orForgotten(error, ref); }
 			if (state.plan.parent) {
-				if (decision && decision.status !== "closed") await markAutomaticParent(job, state.plan.parent, state.plan.workspace, decision);
+				if (decision && decision.status !== "closed") await markAutomaticParent(job, state.plan.parent, state.plan.workspace, decision, true, request);
 				return state.plan.parent;
 			}
 		}

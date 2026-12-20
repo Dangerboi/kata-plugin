@@ -1,6 +1,6 @@
 // Generated from core/kata-cli.ts; edit there.
 import { kataWait, LIMITS } from "./limits";
-import { slug, type KataIssue, type KataShow } from "./model";
+import { type KataIssue, type KataShow } from "./model";
 import { messageOf, type Exec, type ExecResult, type PathOps } from "./platform";
 import { projectOf } from "./refs";
 
@@ -242,13 +242,14 @@ export function createKata(env: {
 		async initName(job, cwd, identity) {
 			const version = release?.version;
 			if (!version || !meetsMinimum(version, INIT_NAMES_FROM)) return undefined;
-			// Kata's `gitInitName`: the repository, the path without the host, the whole remote; the first name no project holds, or whose project has no alias yet.
+			// Kata's `gitInitName`: the repository (the last segment after `/` or `:`), the path without the host, the whole remote; the first name no project holds, or whose project has no alias yet.
+			// Kata checks a name only for being non-blank and printable (`ValidateProjectName`), keeps its case, and refuses the whole init on a name that fails, so no name is invented here.
 			const parts = identity.split("/");
-			const candidates = [parts.at(-1)!, ...parts.length > 2 ? [parts.slice(1).join("-")] : [], ...parts.length > 1 ? [parts.join("-")] : []];
+			const candidates = [identity.split(/[/:]/).at(-1)!, ...parts.length > 2 ? [parts.slice(1).join("-")] : [], ...parts.length > 1 ? [parts.join("-")] : []];
 			try {
 				const held = await projects(job, cwd, true);
 				for (const name of candidates) {
-					if (slug(name, true) !== name) return undefined;
+					if (!name.trim() || !/^[\p{L}\p{M}\p{N}\p{P}\p{S} ]+$/u.test(name)) return undefined;
 					const project = held.find(p => p.name === name);
 					if (!project) return name;
 					// `projects list` carries no aliases; `projects show` does. A numeric selector is the project's id, so no other project's alias or name can match it.

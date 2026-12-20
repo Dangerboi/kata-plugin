@@ -89,8 +89,10 @@ export interface SessionApi {
 	branch(ctx: HostContext): Promise<Lead>;
 	// The address this session reads, explicit or derived; undefined when it has none.
 	address(): string | undefined;
-	// The teammate the session's own Kata writes carry: `KATA_TEAMMATE`, else the host's default once known, else empty.
+	// The teammate the session's own Kata writes carry: `KATA_TEAMMATE`, else the host's default fixed at its bind, else empty.
 	teammate(): string;
+	// The teammate is that host default, not one the user set.
+	teammateImplicit(): boolean;
 	// Resolves once a derive in flight has ended: a child about to be started names the lead's address then.
 	inboxReady(): Promise<void>;
 	stopInbox(): void;

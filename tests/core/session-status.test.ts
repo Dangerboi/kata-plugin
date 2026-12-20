@@ -261,3 +261,11 @@ test("an unknown /kata subcommand prints the usage and reads nothing", async () 
 	expect(broken.failed).toBe(true);
 	expect(broken.text).toContain("boom");
 });
+
+test("/kata status does not blame a KATA_TEAMMATE nobody set when the default teammate differs from the inbox address", () => {
+	const text = statusText(view({ inbox: { address: "fleet/session", delivery: "per prompt" }, teammate: "omp", teammateDefault: true }));
+	const inbox = text.split("\n").find(l => l.startsWith("inbox"))!;
+	expect(inbox).not.toContain("KATA_TEAMMATE");
+	expect(inbox).toContain("replies to this session's own comments go to fleet/omp, not here");
+	expect(text.split("\n").find(l => l.startsWith("teammate"))).toContain("omp (default)");
+});

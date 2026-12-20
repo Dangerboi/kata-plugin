@@ -47,7 +47,6 @@ export interface SessionInbox {
 	inboxIntervalMs(): number;
 	// The address this session reads, explicit or derived; undefined when it has none.
 	sessionAddress(): string | undefined;
-	defaultTeammate(): string | undefined;
 	// The address the plugin derived for `forSid` (default: the bound session), when it applies: not an explicit `KATA_INBOX_USER`.
 	derivedFor(forSid?: string): string | undefined;
 	// Resolves once a derive in flight has ended (at most the `whoami` wait).
@@ -102,8 +101,6 @@ interface SessionInboxEngine {
 	delegateAgent(ctx: HostContext): AgentView | undefined;
 	// The host's address prefix while its session-inbox switch is on, else undefined.
 	sessionInbox(): string | undefined;
-	// The host name a main session writes as when it derives no address (its inbox prefix), for the hosts that default the teammate.
-	hostTeammate?: string;
 	// The host follows its session inbox live: it spawns the event stream and delivers each request as an aside.
 	liveInbox: LiveInbox | undefined;
 	home(dir: string): string;
@@ -120,6 +117,10 @@ interface SessionInboxEngine {
 // The argv of the event stream a live follower reads: the executable, then the stream and the inbox's scope (`workspace`: the stream is limited to `cwd`'s workspace), resuming after `cursor`.
 export const followerArgv = (executable: string, cwd: string, scope: { args: string[]; workspace: boolean }, cursor?: number): string[] =>
 	[executable, "events", "--tail", "--json", ...scope.workspace ? ["--workspace", cwd] : [], ...scope.args, ...(cursor ? ["--last-event-id", String(cursor)] : [])];
+
+const addressSlug = (name: string) => name.toLowerCase().replace(/[^a-z0-9._-]/g, "-").replace(/^[^a-z0-9]+/, "").slice(0, 24) || "session";
+/** The name part of a session's derived address, `<prefix>-<folder>-<six hex digits of a hash of the session id>`; a hash of the whole id, since a UUIDv7's first digits are a timestamp. */
+export const sessionName = (prefix: string, path: Pick<Platform["path"], "basename" | "resolve">, cwd: string, id: string): string => `${prefix}-${addressSlug(path.basename(path.resolve(cwd)))}-${digest(id).slice(0, 6)}`;
 
 export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 	// A leading `~/` is expanded here: omp's stored setting reaches no shell. A relative value stays relative, for Kata to resolve against the folder.
@@ -146,8 +147,6 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 
 	// The address the plugin derived for the current main session when KATA_INBOX_USER is unset (see `deriveInbox`).
 	let derived: { sid: string; address: string } | undefined;
-	// The teammate the session took from its derived address, kept as first derived: a later switch or setting change does not rename what the session already wrote.
-	let named: { sid: string; name: string } | undefined;
 	// The id of the session `session.start` is binding, set synchronously, until its bind has run: `currentId()` still names the old one while the bind waits in the queue.
 	let starting: string | undefined;
 	// `deriveTried`: the session id Kata answered a derive's `whoami` for; `deriveBusy`: the one a derive is in flight for (`warm` asks until Kata answers, once at a time; `session.start` and `branch` may ask again).
@@ -162,15 +161,7 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 		if (!user) { const address = derivedFor(forSid); return address ? { kind: "session", user: address, derived: true } : { kind: "unset" }; }
 		return isSessionAddress(user) ? { kind: "session", user } : { kind: "personal", user };
 	};
-	// The teammate of a main session with no `KATA_TEAMMATE`: the name of its derived address, from the first answer of Kata's daemon (calls before it carry none),
-	// else the host name when no address is derived (the host switch is off or `KATA_INBOX_USER` is set).
-	function defaultTeammate(): string | undefined {
-		if (!e.hostTeammate) return undefined;
-		if (named && named.sid === currentId()) return named.name;
-		return !e.sessionInbox() || setting("KATA_INBOX_USER") ? e.hostTeammate : undefined;
-	}
 	function sessionAddress(): string | undefined { const mode = inboxMode(); return mode.kind === "session" ? mode.user : undefined; }
-	const addressSlug = (name: string) => name.toLowerCase().replace(/[^a-z0-9._-]/g, "-").replace(/^[^a-z0-9]+/, "").slice(0, 24) || "session";
 	// A main session with no KATA_INBOX_USER reads its own address when the host opted in. Only an actor Kata confirmed makes one (never USER or git's name).
 	async function deriveInbox(job: Job, ctx: HostContext): Promise<void> {
 		const prefix = e.sessionInbox(), id = sid(ctx);
@@ -183,10 +174,9 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 		// A daemon that named no actor is no source to blame: it reads as "did not say".
 		if (!who) { if (answered) deriveWhy = { sid: id, source: source === "daemon" ? "" : source ?? "" }; return; }
 		// A hash of the whole id: a UUIDv7's first digits are a timestamp, so concurrent sessions in one folder would share them.
-		const name = setting("KATA_TEAMMATE") || `${prefix}-${addressSlug(platform.path.basename(platform.path.resolve(ctx.cwd)))}-${digest(id).slice(0, 6)}`;
+		const name = setting("KATA_TEAMMATE") || sessionName(prefix, platform.path, ctx.cwd, id);
 		const address = `${who}/${name}`;
 		derived = { sid: id, address };
-		if (e.hostTeammate) named = { sid: id, name };
 		signals.derived = address;
 		deriveWhy = undefined;
 		tellLead(`session-inbox:${id}`, derivedInboxLine(address), ctx, { keep: true });
@@ -477,7 +467,7 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 	}
 
 	return {
-		warm, sections, toolNotice, inboxIntervalMs, sessionAddress, derivedFor, defaultTeammate,
+		warm, sections, toolNotice, inboxIntervalMs, sessionAddress, derivedFor,
 		delivered(ctx, inbox) {
 			if (!main(ctx) && !e.delegateAgent(ctx)) return undefined;
 			const { entry } = readsOf(ctx);

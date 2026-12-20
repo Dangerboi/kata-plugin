@@ -51,6 +51,8 @@ export interface DelegateRecord {
 	archived?: { ref: string; id: string };
 	leadSessionId: string;
 	leadTeammate: string;
+	// The lead's teammate is its host default: a claim of the lead's actor with no teammate is the lead's own.
+	leadImplicit?: true;
 	// The lead's session inbox (`<actor>/<name>`, what it reads), when it has one: a hand-back's notice goes there, else to the lead's teammate.
 	leadInbox?: string;
 	teammate: string;

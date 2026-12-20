@@ -18,7 +18,7 @@ export KATA_INBOX_USER=<actor>/<name>
 export KATA_TEAMMATE=<name>   # optional; replies to the lead's comments go to <actor>/<teammate>
 ```
 
-`<actor>` is the lead's Kata actor (`kata whoami`). On omp and pi the derived address's name is also the lead's teammate, so replies to the comments the plugin writes reach it; on the other hosts, and for a `kata comment` run from the lead's shell, replies reach the lead's inbox only when `KATA_TEAMMATE` is exported. Send a delegate a request with `kata notify <issue> --to <actor>/<teammate> --message …`; the delegate's prompt names its own address and the command that clears a request.
+`<actor>` is the lead's Kata actor (`kata whoami`). On omp and pi the lead's teammate is fixed at its bind and is the name its derived address has, and the plugin exports it as `KATA_TEAMMATE`, so replies to the comments its shell and the plugin write reach the lead's inbox; on the other hosts replies reach the lead's inbox only when `KATA_TEAMMATE` is exported. Send a delegate a request with `kata notify <issue> --to <actor>/<teammate> --message …`; the delegate's prompt names its own address and the command that clears a request.
 
 ## What each host does
 

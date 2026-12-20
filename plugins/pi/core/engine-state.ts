@@ -35,6 +35,8 @@ export type SessionState = {
 	hubOutage?: { retryAfter: number; delay: number };
 	boundAgent?: string;
 	sessionTeammate?: string;
+	// The teammate a main session with no `KATA_TEAMMATE` writes as, fixed at its bind (see `bind`) and saved in its snapshot; a delegate has `sessionTeammate` instead.
+	leadTeammate?: string;
 	assignedRef?: string;
 	assignedBinding?: Binding;
 	// The assigned issue's title, read once per ref for the own-issue refusal.
@@ -69,7 +71,7 @@ export type SessionState = {
 };
 
 export const newState = (workspace: string): SessionState => ({
-	bound: false, planRead: false, restored: false, held: undefined, settled: false, pending: undefined, hubOutage: undefined, boundAgent: undefined, sessionTeammate: undefined, assignedRef: undefined, assignedBinding: undefined, assignedTitle: undefined, requestedRef: undefined,
+	bound: false, planRead: false, restored: false, held: undefined, settled: false, pending: undefined, hubOutage: undefined, boundAgent: undefined, sessionTeammate: undefined, leadTeammate: undefined, assignedRef: undefined, assignedBinding: undefined, assignedTitle: undefined, requestedRef: undefined,
 	plan: { tasks: [], workspace }, named: [], stamp: 0, aliases: new Set(), deletedParent: undefined, scope: "unknown", refusal: undefined, outage: "", outageKind: undefined,
 	lastSnapshot: undefined, finished: new Map(), ownSessions: [], tidied: new Set(), native: nativeMemory(undefined), parentUid: undefined,
 });

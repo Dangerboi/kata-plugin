@@ -1,30 +1,32 @@
-import { expect, test } from "bun:test";
+import { afterAll, beforeEach, expect, test } from "bun:test";
+import os from "node:os";
+import path from "node:path";
 import { MINIMUM_VERSION } from "../../core/kata-cli";
 import { createKataCore } from "../../core/kata-core";
 import { nodePlatform } from "../../core/node-host";
-import { digest } from "../../core/model";
+import { delegateKeys, digest, sessionParentKeys } from "../../core/model";
 import type { HostId } from "../../core/settings";
-import { daemonWhoami, memoryDelegateStore } from "../support/kata-fixture";
+import { daemonWhoami, labelNames, memoryDelegateStore } from "../support/kata-fixture";
 import { testSettings } from "../support/core-settings";
 import { delegatesFixture } from "./delegates-fixture";
 
 // The teammate a main session writes as when KATA_TEAMMATE is unset: omp and pi take the name of the address they derive, `omp`/`pi` when none is derived; other hosts none.
-function session(host: HostId, env: Record<string, string> = {}, variables: Record<string, string> = {}) {
+function session(host: HostId, env: Record<string, string> = {}, variables: Record<string, string> = {}, answer: (actor: string) => string = daemonWhoami) {
   const calls: string[][] = [];
-  const platform = { ...nodePlatform, env: { get: (name: string) => env[name], set: () => {} } };
+  const platform = { ...nodePlatform, env: { get: (name: string) => env[name], set: (name: string, value?: string) => { if (value === undefined) delete env[name]; else env[name] = value; } } };
   const core = createKataCore({
     platform, appendEntry() {}, delegateStore: memoryDelegateStore(), isMain: ctx => ctx.agent?.kind === "main",
     exec: async (_file, args) => {
       calls.push(args);
       if (args[0] === "version") return { code: 0, stdout: JSON.stringify({ kata_api_version: 1, version: MINIMUM_VERSION }), stderr: "" };
-      if (args[0] === "whoami") return { code: 0, stdout: daemonWhoami("builder"), stderr: "" };
+      if (args[0] === "whoami") return { code: 0, stdout: answer("builder"), stderr: "" };
       return { code: 0, stdout: "{}", stderr: "" };
     },
   }, { settings: testSettings("kata", variables, host) });
   const ctx = { cwd: "/work/Parser Folder", agent: { kind: "main" }, sessionManager: { getSessionId: () => "sess-1", getBranch: () => [] } };
   const start = async () => { await core.session.start(ctx); await core.session.inboxReady(); };
   const teammateFlags = () => calls.filter(args => args[0] !== "version").map(args => args.includes("--teammate") ? args[args.indexOf("--teammate") + 1] : undefined);
-  return { core, ctx, calls, start, teammateFlags };
+  return { core, ctx, calls, start, teammateFlags, env };
 }
 const NAME = `omp-parser-folder-${digest("sess-1").slice(0, 6)}`;
 
@@ -39,8 +41,6 @@ test("an omp lead with no KATA_TEAMMATE takes its derived address's name, and th
   const after = s.calls.slice(before).filter(args => args[0] !== "version");
   expect(after.length).toBeGreaterThan(0);
   for (const args of after) expect(args).toContain(NAME);
-  const whoami = s.calls.find(args => args[0] === "whoami")!;
-  expect(whoami).not.toContain("--teammate");
 });
 
 test("pi names its lead the same way, with its own prefix", async () => {
@@ -72,35 +72,110 @@ test("a host that derives no default teammate keeps the lead without one", async
   expect(s.teammateFlags().every(flag => flag === undefined)).toBe(true);
 });
 
-// A ticket the lead's own actor claimed from a shell, with no teammate: the default teammate does not lock the session out of it, an explicit one does.
-const { lead, kata, ticketRef, fault } = delegatesFixture();
-const startItem = async (variables: Record<string, string>, title: string, explicit?: string) => {
-  const saved = process.env.KATA_TEAMMATE;
-  delete process.env.KATA_TEAMMATE;
-  if (explicit) process.env.KATA_TEAMMATE = explicit;
-  const seen: string[][] = [];
-  fault.refuse = async args => { seen.push(args); return undefined; };
-  try {
-    const a = lead(undefined, undefined, undefined, undefined, variables);
-    await a.plan(["Own step"]);
-    const ref = await ticketRef(title);
-    await a.core.todo.apply(a.ctx, "append", { items: [`${ref}: ${title} step`] });
-    await kata(["claim", ref, "--json"]);
-    seen.length = 0;
-    return { result: await a.core.todo.apply(a.ctx, "start", { task: `${title} step` }), seen };
-  } finally {
-    fault.refuse = undefined;
-    if (saved === undefined) delete process.env.KATA_TEAMMATE; else process.env.KATA_TEAMMATE = saved;
-  }
-};
+const fromEnv = (actor: string) => JSON.stringify({ kata_api_version: 1, actor, source: "env" });
+const bound = (s: ReturnType<typeof session>) => s.calls.filter(args => args[0] !== "version" && args[0] !== "whoami");
 
-test("a teammate-less claim by the same actor is the session's own under the default teammate, whose writes carry it", async () => {
-  const { result, seen } = await startItem({ KATA_OMP_SESSION_INBOX: "0" }, "Bare claim, default teammate");
-  expect(result.failed, result.text).toBeFalsy();
-  expect(seen.some(args => args[0] === "meta" && args.includes("--teammate") && args[args.indexOf("--teammate") + 1] === "omp")).toBe(true);
+test("whoami naming the actor from the environment still gives the lead its teammate, from the bind", async () => {
+  const s = session("omp", {}, {}, fromEnv);
+  await s.start();
+  expect(s.core.session.address()).toBeUndefined();
+  expect(s.core.session.teammate()).toBe(NAME);
+  await s.core.todo.apply(s.ctx, "init", { items: ["One"] });
+  expect(bound(s).length).toBeGreaterThan(0);
+  for (const args of bound(s)) expect(args).toContain(NAME);
 });
 
-test("the same claim is refused when KATA_TEAMMATE is set explicitly", async () => {
-  const { result } = await startItem({ KATA_OMP_SESSION_INBOX: "0" }, "Bare claim, explicit teammate", "chosen");
-  expect(result.failed, result.text).toBeTruthy();
+test("the teammate is there when session.start returns, before any answer of whoami", async () => {
+  const s = session("omp", {}, {}, () => { throw new Error("daemon down"); });
+  await s.core.session.start(s.ctx);
+  expect(s.core.session.teammate()).toBe(NAME);
+  expect(s.core.session.teammateImplicit()).toBe(true);
+});
+
+test("the teammate goes into the process environment for the lead's shell, and is read back as the plugin's own value, not the user's", async () => {
+  const s = session("omp");
+  await s.start();
+  expect(s.env.KATA_TEAMMATE).toBe(NAME);
+  await s.core.session.tree(s.ctx);
+  expect(s.core.session.teammate()).toBe(NAME);
+  expect(s.core.session.teammateImplicit()).toBe(true);
+});
+
+test("an explicit KATA_TEAMMATE is left in the environment as set and is not implicit", async () => {
+  const s = session("omp", { KATA_TEAMMATE: "chosen" });
+  await s.start();
+  expect(s.env.KATA_TEAMMATE).toBe("chosen");
+  expect(s.core.session.teammateImplicit()).toBe(false);
+});
+
+test("a main session with the inbox off exports the host name too", async () => {
+  const s = session("pi", {}, { KATA_PI_SESSION_INBOX: "0" });
+  await s.start();
+  expect(s.env.KATA_TEAMMATE).toBe("pi");
+});
+
+// Sessions on real Kata, which names the actor from the environment (KATA_AUTHOR).
+const { lead, kata, ticketRef, env, show, resume, cwd, fault } = delegatesFixture();
+// The daemon names the actor (source `daemon`), as it does with Kata's token identity mode: the case a derived address needs.
+const daemonNames = () => { fault.rewrite = (args, out) => args[0] === "whoami" ? { ...out, stdout: JSON.stringify({ kata_api_version: 1, actor: "lead-actor", source: "daemon" }) } : out; };
+const DELEGATE = delegateKeys("omp");
+const started = async (a: ReturnType<typeof lead>) => { await a.core.session.start(a.ctx); await a.core.session.inboxReady(); };
+const unsetTeammate = () => { delete process.env.KATA_TEAMMATE; delete env.KATA_TEAMMATE; };
+const savedTeammate = process.env.KATA_TEAMMATE;
+beforeEach(unsetTeammate);
+afterAll(() => { if (savedTeammate !== undefined) process.env.KATA_TEAMMATE = savedTeammate; });
+const KEYS = sessionParentKeys("omp");
+
+test("a resume in another folder and a fork keep the teammate the session first had", async () => {
+  const a = lead();
+  await a.plan(["Own step"]);
+  const teammate = a.core.session.teammate();
+  expect(teammate).toStartWith("omp-");
+  unsetTeammate();
+  const b = lead({ entries: a.entries, id: a.id });
+  b.ctx.cwd = path.join(os.tmpdir(), "another-folder");
+  await b.core.session.start(b.ctx);
+  expect(b.core.session.teammate()).toBe(teammate);
+  unsetTeammate();
+  const fork = await resume(a, { fork: true });
+  expect(fork.id).not.toBe(a.id);
+  expect(fork.core.session.teammate()).toBe(teammate);
+});
+
+test("a resumed session takes back the end marks of its automatic parent", async () => {
+  daemonNames();
+  const a = lead(); await started(a); const parent = await a.plan(["Open alpha", "Open beta"]);
+  await a.core.session.shutdown(a.ctx);
+  expect((await show(parent)).issue.metadata[KEYS.ended]).toBe(a.id);
+  unsetTeammate();
+  const b = await resume(a);
+  b.core.session.input("carry on");
+  await b.core.session.beforePrompt(b.ctx, {});
+  const back = await show(parent);
+  expect(labelNames(back)).not.toContain("needs-review");
+  expect(back.issue.metadata[KEYS.ended]).toBeUndefined();
+});
+
+test("a ticket the lead claimed from its shell, with no teammate, is delegated and assigned", async () => {
+  daemonNames();
+  const a = lead(); await started(a); await a.plan(["Build the sigma widget"]);
+  const ref = await ticketRef("Shell claimed ticket");
+  await kata(["claim", ref, "--json"]);
+  const [reserved] = await a.delegates.check([`Work ${ref}: write the thing`], "sigma-call", undefined);
+  expect(reserved).toMatchObject({ ref, ticket: true });
+  await a.delegates.start({ id: "sigma", sessionId: "sigma", leadSessionId: a.id, text: `Work ${ref}`, call: "sigma-call" });
+  expect((await show(ref)).issue.metadata[DELEGATE.subagent]).toBe("sigma");
+});
+
+test("a pi child's check treats the lead's children with no teammate as the lead's own when the marker says its teammate is the default", async () => {
+  // The core here is no pi lead: its own teammate is explicit, as a child process's core never has the lead's default to go by.
+  const a = lead(undefined, undefined, undefined, undefined, { KATA_TEAMMATE: "lead-x" }); const parent = await a.plan(["Own step"]);
+  const ticket = await ticketRef("Child ticket");
+  await a.core.todo.apply(a.ctx, "append", { items: [`${ticket}: do the child thing`] });
+  await kata(["claim", ticket, "--json"]);
+  const scope = { parent, workspace: cwd, leadTeammate: "pi-lead-abc123", leadSession: a.id };
+  const asked = (implicit: boolean) => a.delegates.check([`Work ${ticket}`], undefined, { ...scope, leadImplicit: implicit });
+  const [reserved] = await asked(true);
+  expect(reserved).toMatchObject({ ref: ticket, ticket: true });
+  await expect(asked(false)).rejects.toThrow();
 });

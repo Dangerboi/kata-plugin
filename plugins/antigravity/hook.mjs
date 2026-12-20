@@ -1639,11 +1639,11 @@ function createKata(env) {
       if (!version || !meetsMinimum(version, INIT_NAMES_FROM))
         return;
       const parts = identity.split("/");
-      const candidates = [parts.at(-1), ...parts.length > 2 ? [parts.slice(1).join("-")] : [], ...parts.length > 1 ? [parts.join("-")] : []];
+      const candidates = [identity.split(/[/:]/).at(-1), ...parts.length > 2 ? [parts.slice(1).join("-")] : [], ...parts.length > 1 ? [parts.join("-")] : []];
       try {
         const held = await projects(job, cwd, true);
         for (const name of candidates) {
-          if (slug(name, true) !== name)
+          if (!name.trim() || !/^[\p{L}\p{M}\p{N}\p{P}\p{S} ]+$/u.test(name))
             return;
           const project = held.find((p) => p.name === name);
           if (!project)
@@ -3559,6 +3559,7 @@ function createSessionView(e) {
       actorError: identity.error,
       actorLocal: identity.who !== undefined && e.actorConfirmed(currentId()) !== identity.who,
       teammate: e.teammate(),
+      ...e.teammateImplicit() ? { teammateDefault: true } : {},
       inbox,
       refs: candidateRefs(),
       counts: read?.counts,
@@ -4641,6 +4642,8 @@ function createLedger(now) {
 
 // core/session-inbox.ts
 var followerArgv = (executable, cwd, scope, cursor) => [executable, "events", "--tail", "--json", ...scope.workspace ? ["--workspace", cwd] : [], ...scope.args, ...cursor ? ["--last-event-id", String(cursor)] : []];
+var addressSlug = (name) => name.toLowerCase().replace(/[^a-z0-9._-]/g, "-").replace(/^[^a-z0-9]+/, "").slice(0, 24) || "session";
+var sessionName = (prefix, path, cwd, id) => `${prefix}-${addressSlug(path.basename(path.resolve(cwd)))}-${digest(id).slice(0, 6)}`;
 function createSessionInbox(e) {
   const contractSourceSetting = () => {
     const value = e.setting("KATA_CONTRACT_SOURCE")?.trim();
@@ -4664,7 +4667,6 @@ function createSessionInbox(e) {
     return Array.from(text.replace(/\s+/g, " ").trim()).slice(0, 80).join("") || "unknown error";
   };
   let derived;
-  let named;
   let starting;
   let deriveTried, deriveBusy, derivePending, deriveBackoff = false;
   let deriveWhy;
@@ -4677,18 +4679,10 @@ function createSessionInbox(e) {
     }
     return isSessionAddress(user) ? { kind: "session", user } : { kind: "personal", user };
   };
-  function defaultTeammate() {
-    if (!e.hostTeammate)
-      return;
-    if (named && named.sid === currentId())
-      return named.name;
-    return !e.sessionInbox() || setting("KATA_INBOX_USER") ? e.hostTeammate : undefined;
-  }
   function sessionAddress() {
     const mode = inboxMode();
     return mode.kind === "session" ? mode.user : undefined;
   }
-  const addressSlug = (name) => name.toLowerCase().replace(/[^a-z0-9._-]/g, "-").replace(/^[^a-z0-9]+/, "").slice(0, 24) || "session";
   async function deriveInbox(job, ctx) {
     const prefix = e.sessionInbox(), id = sessionIdOf(ctx);
     if (!main(ctx) || !prefix || !id || setting("KATA_INBOX_USER") || derived?.sid === id)
@@ -4710,11 +4704,9 @@ function createSessionInbox(e) {
         deriveWhy = { sid: id, source: source === "daemon" ? "" : source ?? "" };
       return;
     }
-    const name = setting("KATA_TEAMMATE") || `${prefix}-${addressSlug(platform.path.basename(platform.path.resolve(ctx.cwd)))}-${digest(id).slice(0, 6)}`;
+    const name = setting("KATA_TEAMMATE") || sessionName(prefix, platform.path, ctx.cwd, id);
     const address = `${who}/${name}`;
     derived = { sid: id, address };
-    if (e.hostTeammate)
-      named = { sid: id, name };
     signals.derived = address;
     deriveWhy = undefined;
     tellLead(`session-inbox:${id}`, derivedInboxLine(address), ctx, { keep: true });
@@ -5045,7 +5037,6 @@ function createSessionInbox(e) {
     inboxIntervalMs,
     sessionAddress,
     derivedFor,
-    defaultTeammate,
     delivered(ctx, inbox) {
       if (!main(ctx) && !e.delegateAgent(ctx))
         return;
@@ -5405,7 +5396,7 @@ function createDelegates(env) {
       const workspace = scope.workspace;
       const shown = await env.kata.show(job, scope.parent, workspace);
       const actor = await env.guard.actor(job, workspace, scope.parent);
-      const own = [scope.leadTeammate ?? "", scope.teammate ?? ""];
+      const own = [scope.leadTeammate ?? "", scope.teammate ?? "", ...scope.leadImplicit ? [""] : []];
       const foreign = (c) => heldBy(c.metadata) || !!c.owner && (c.owner !== actor || !own.includes(teammateOf(c)));
       const tasks = tasksOf((shown.children ?? []).filter((c) => c.status === "open"), scope.parent, { delegated: foreign, holder: (c) => heldBySession(c, scope.leadSession ? [scope.leadSession] : []) });
       return { tasks: unparked(tasks), parent: scope.parent, workspace, label: scope.label, auto: false, local: false };
@@ -5415,12 +5406,12 @@ function createDelegates(env) {
     const plan = env.plan.current();
     return { tasks: unparked(plan.tasks), parent: plan.parent, workspace: plan.workspace, label: plan.label, auto: plan.auto, local: !!plan.local, former: env.plan.parentAliases() };
   }
-  async function reserve(job, found, which, workspace, leadTeammate, text) {
+  async function reserve(job, found, which, workspace, leadTeammate, leadImplicit, text) {
     if (!found.ticket)
       return;
     let ticket;
     try {
-      ticket = await env.guard.owned(job, found.ref, workspace, { mayClaim: "check", who: { ...leadTeammate === undefined ? undefined : { teammate: leadTeammate }, ticket: true } });
+      ticket = await env.guard.owned(job, found.ref, workspace, { mayClaim: "check", who: { ...leadTeammate === undefined ? undefined : { teammate: leadTeammate }, ...leadImplicit ? { implicit: true } : {}, ticket: true } });
     } catch (error) {
       if (isUnusable(error))
         throw error;
@@ -5432,14 +5423,14 @@ function createDelegates(env) {
     found.title ??= ticket.title;
   }
   const missing = new Set;
-  async function resolveChecked(job, text, src, held, projects, which, leadTeammate, unresolved, run) {
+  async function resolveChecked(job, text, src, held, projects, which, leadTeammate, leadImplicit, unresolved, run) {
     const ignore = new Set, present = new Set;
     for (;; ) {
       let found;
       try {
         found = resolveSpawn(text, src, held, projects, which, env.wording, ignore, env.workflow && run !== undefined ? (ref) => held.get(ref) === run : undefined);
         if (found.ticket && found.ref)
-          await reserve(job, found, which, src.workspace, leadTeammate, text);
+          await reserve(job, found, which, src.workspace, leadTeammate, leadImplicit, text);
       } catch (error) {
         if (!(error instanceof Refusal))
           throw error;
@@ -5500,7 +5491,7 @@ function createDelegates(env) {
         const unresolved = new Set;
         for (const [index, text] of texts.entries()) {
           const which = `Task ${index + 1}`;
-          const { wait, ...found } = await resolveChecked(job, text, src, held, projects, which, scope.leadTeammate, unresolved, scope.run);
+          const { wait, ...found } = await resolveChecked(job, text, src, held, projects, which, scope.leadTeammate, scope.leadImplicit, unresolved, scope.run);
           if (wait) {
             reserved.push({});
             continue;
@@ -5570,7 +5561,7 @@ function createDelegates(env) {
     const { parent, auto } = env.plan.current();
     return parent && namesPlanParent(parent, env.plan.parentAliases(), named.ref) ? { ref: parent, auto: !!auto } : undefined;
   };
-  const scopeOf = (r) => ({ parent: r.parent, workspace: r.workspace, label: r.parentLabel, leadTeammate: r.leadTeammate, teammate: r.teammate, leadSession: r.leadSessionId });
+  const scopeOf = (r) => ({ parent: r.parent, workspace: r.workspace, label: r.parentLabel, leadTeammate: r.leadTeammate, leadImplicit: r.leadImplicit, teammate: r.teammate, leadSession: r.leadSessionId });
   async function untrackedAtSpawn(id, within = NO_JOB) {
     try {
       return await env.serial(async (job) => {
@@ -5702,7 +5693,7 @@ function createDelegates(env) {
       const projects = await env.kata.projectNames(job, src.workspace);
       const unresolved = new Set;
       try {
-        found = await resolveChecked(job, r.text, src, taken(r), projects, THE_TASK, r.leadTeammate, unresolved, r.run);
+        found = await resolveChecked(job, r.text, src, taken(r), projects, THE_TASK, r.leadTeammate, r.leadImplicit, unresolved, r.run);
       } catch (error) {
         if (!(error instanceof Refusal))
           throw error;
@@ -5775,7 +5766,7 @@ function createDelegates(env) {
     r.restore = before;
     if (retake) {
       try {
-        issue = await env.guard.owned(job, ref, cwd, { mayClaim: true, who: { teammate: r.leadTeammate, ticket: r.ticket } });
+        issue = await env.guard.owned(job, ref, cwd, { mayClaim: true, who: { teammate: r.leadTeammate, ...r.leadImplicit ? { implicit: true } : {}, ticket: r.ticket } });
       } catch (error) {
         r.restore = restoreBefore;
         throw error;
@@ -6627,6 +6618,7 @@ ${newer}` : cut(r.held);
     sessionId: r.sessionId,
     leadSessionId: r.leadSessionId,
     leadTeammate: r.leadTeammate,
+    ...r.leadImplicit ? { leadImplicit: true } : {},
     leadInbox: r.leadInbox,
     teammate: r.teammate,
     text,
@@ -6647,7 +6639,7 @@ ${newer}` : cut(r.held);
   }
   return {
     apply,
-    start: (host, within = NO_JOB) => apply({ type: "started", leadTeammate: env.teammate(), leadInbox: env.inbox.address(), teammate: teammateFor(host.id, host.leadSessionId, host.name), archiveId: archiveId(env.namespace, host.sessionId), ...host }, within),
+    start: (host, within = NO_JOB) => apply({ type: "started", leadTeammate: env.teammate(), ...env.teammateImplicit() ? { leadImplicit: true } : {}, leadInbox: env.inbox.address(), teammate: teammateFor(host.id, host.leadSessionId, host.name), archiveId: archiveId(env.namespace, host.sessionId), ...host }, within),
     check,
     release: (call) => {
       reservations.delete(call);
@@ -7249,23 +7241,26 @@ function createSettlement(deps) {
     const meta = issue.metadata ?? {};
     const again = meta[keys.ended] === sessionId;
     const marks = again ? String(meta[keys.endedMarks] ?? "").split(",").filter(Boolean) : [];
+    const labelled = hasLabel(shown.issue, NEEDS_REVIEW);
     if (!again) {
-      if (!hasLabel(shown.issue, NEEDS_REVIEW))
+      if (!labelled)
         marks.push("label");
       const attention = meta[META.attention];
       if (attention === undefined || attention === "ok")
         marks.push("attention");
     }
-    issue = await deps.work(job, parent, keys.ended, sessionId, workspace, issue);
-    issue = await deps.work(job, parent, keys.endedMarks, marks.join(",") || undefined, workspace, issue);
-    if (marks.includes("attention")) {
-      issue = await deps.work(job, parent, META.attention, "needs-human", workspace, issue);
-      await deps.work(job, parent, META.attentionMsg, endedParentAttention, workspace, issue);
-    }
+    if (!labelled)
+      await kata.run(job, reviewLabelArgs(parent), workspace);
     const names = open.map((c) => ({ ref: qualifiedRef(c, parent), title: c.title }));
     await kata.run(job, ["comment", parent, "--idempotency-key", `${namespace}-session-end:${digest(shown.issue.uid, sessionId, ...names.map((n) => n.ref).sort())}`, "--body", endedParentComment(namespace, sessionId, names)], workspace);
-    if (!hasLabel(shown.issue, NEEDS_REVIEW))
-      await kata.run(job, reviewLabelArgs(parent), workspace);
+    if (!labelled)
+      issue = (await kata.show(kata.fresh(job), parent, workspace)).issue;
+    if (!again && marks.includes("attention")) {
+      issue = await deps.work(job, parent, META.attention, "needs-human", workspace, issue);
+      issue = await deps.work(job, parent, META.attentionMsg, endedParentAttention, workspace, issue);
+    }
+    issue = await deps.work(job, parent, keys.endedMarks, marks.join(",") || undefined, workspace, issue);
+    await deps.work(job, parent, keys.ended, sessionId, workspace, issue);
   }
   async function auditAutoParents(job, ending) {
     parentDone.clear();
@@ -7787,7 +7782,7 @@ function createIssueGuard(deps) {
       throw new OwnershipRefused(ownership.closed(ref));
     const assignedTeammate = teammateOf(issue);
     const pageAssigned = (i) => i.status === "open" && !!i.owner && i.owner !== currentActor && (!teammateOf(i) || teammateOf(i) === teammate) && lead && !who?.delegate && releaseTakesTeammate(kata.release()?.version);
-    const bare = (i) => !!session.implicitTeammate && lead && !who?.teammate && !who?.delegate && !teammateOf(i) && i.owner === currentActor;
+    const bare = (i) => !who?.delegate && !teammateOf(i) && i.owner === currentActor && (!!who?.implicit || !!session.implicitTeammate && lead && (!who?.teammate || who.teammate === session.teammate));
     const sameTeammate = (i) => teammateOf(i) === teammate || bare(i);
     const hint = (i) => ownership.claimHint(ref, i.owner, teammate && teammateOf(i) !== teammate ? { key: META.teammate, value: teammate } : undefined);
     if (!sameTeammate(issue) && (issue.owner || assignedTeammate))
@@ -7954,33 +7949,41 @@ function createPlanOps(d) {
       key = `${namespace}-session:${sessionId}:after:${past}`;
     }
   }
-  async function markAutomaticParent(job, ref, cwd, decision, attention = true) {
+  async function markAutomaticParent(job, ref, cwd, decision, attention = true, request) {
     if (decision.metadata?.[keys.auto] === undefined)
       decision = await work(job, ref, keys.auto, true, cwd, decision);
     if (attention && decision.metadata?.[META.attention] === undefined)
       decision = await work(job, ref, META.attention, "ok", cwd, decision);
-    const labels = [];
-    const ended = decision.metadata?.[keys.ended], me = d.currentId();
-    if (attention && ended !== undefined && ended === me) {
-      const marks = String(decision.metadata?.[keys.endedMarks] ?? "").split(",");
-      if (marks.includes("attention"))
-        decision = await clearAttention(job, ref, cwd, decision);
-      decision = await work(job, ref, keys.ended, undefined, cwd, decision);
-      decision = await work(job, ref, keys.endedMarks, undefined, cwd, decision);
-      if (marks.includes("label"))
-        labels.push(["label", "rm", ref, NEEDS_REVIEW]);
-    }
-    if (!hasLabel(decision, SESSION_PARENT_LABEL))
-      labels.push(["label", "add", ref, SESSION_PARENT_LABEL]);
-    const better = OLD_FALLBACK_TITLE.test(decision.title) ? (d.sessionName()?.trim() || d.firstRequest())?.slice(0, TITLE_MAX) : undefined;
+    if (attention && decision.metadata?.[keys.ended] !== undefined && decision.metadata[keys.ended] === d.currentId())
+      decision = await takeBackEnd(job, ref, cwd, decision);
     try {
-      for (const args of labels)
-        await kata.run(job, args, cwd);
-      if (better)
-        await kata.run(job, ["edit", ref, "--title", better], cwd);
+      if (!hasLabel(decision, SESSION_PARENT_LABEL))
+        await kata.run(job, ["label", "add", ref, SESSION_PARENT_LABEL], cwd);
+      if (OLD_FALLBACK_TITLE.test(decision.title)) {
+        const id = d.currentId();
+        const better = id ? parentTitle({ ...request, list: [...request?.list ?? [], { phase: "", items: state.plan.tasks.filter((t) => !t.ticket).map((t) => t.content) }], message: undefined }, id, d.sessionName()) : undefined;
+        if (better && better !== decision.title)
+          await kata.run(job, ["edit", ref, "--title", better], cwd);
+      }
     } catch (error) {
       debug(error);
     }
+  }
+  async function takeBackEnd(job, ref, cwd, decision) {
+    try {
+      const marks = String(decision.metadata?.[keys.endedMarks] ?? "").split(",");
+      if (marks.includes("label") && hasLabel(decision, NEEDS_REVIEW)) {
+        await kata.run(job, ["label", "rm", ref, NEEDS_REVIEW], cwd);
+        decision = (await kata.show(kata.fresh(job), ref, cwd)).issue;
+      }
+      if (marks.includes("attention") && decision.metadata?.[META.attention] === "needs-human" && decision.metadata?.[META.attentionMsg] === endedParentAttention)
+        decision = await clearAttention(job, ref, cwd, decision);
+      decision = await work(job, ref, keys.ended, undefined, cwd, decision);
+      decision = await work(job, ref, keys.endedMarks, undefined, cwd, decision);
+    } catch (error) {
+      debug(error);
+    }
+    return decision;
   }
   async function ensureParent(job, request, ctx) {
     const choice = await decidePlanParent({
@@ -8016,7 +8019,7 @@ function createPlanOps(d) {
       }
       if (state.plan.parent) {
         if (decision && decision.status !== "closed")
-          await markAutomaticParent(job, state.plan.parent, state.plan.workspace, decision);
+          await markAutomaticParent(job, state.plan.parent, state.plan.workspace, decision, true, request);
         return state.plan.parent;
       }
     }
@@ -8133,7 +8136,7 @@ var entryName = (namespace, kind) => `io.kata.${namespace}.${kind}`;
 var snapshotEntry = (namespace) => entryName(namespace, "state");
 var SNAPSHOT_VERSION = 1;
 var withoutUrl = ({ url: _url, ...task }) => task;
-function encodeSnapshot({ sessionId, ownSessions, plan, named, deletedParent, planned, settlement, delegates, lead, verdicts, native }) {
+function encodeSnapshot({ sessionId, ownSessions, plan, named, deletedParent, planned, settlement, delegates, lead, verdicts, native, teammate }) {
   return {
     version: SNAPSHOT_VERSION,
     sessionId,
@@ -8146,7 +8149,8 @@ function encodeSnapshot({ sessionId, ownSessions, plan, named, deletedParent, pl
     ...planned ? { planned: true } : {},
     ...lead.notices || lead.told ? { lead } : {},
     ...verdicts !== undefined ? { verdicts } : {},
-    ...native ? { native } : {}
+    ...native ? { native } : {},
+    ...teammate ? { teammate } : {}
   };
 }
 function decodeSnapshot(snapshot) {
@@ -8155,6 +8159,7 @@ function decodeSnapshot(snapshot) {
     named: structuredClone(snapshot?.named ?? []),
     deletedParent: typeof snapshot?.deletedParent === "string" ? snapshot.deletedParent : undefined,
     planned: snapshot?.planned === true,
+    teammate: typeof snapshot?.teammate === "string" && snapshot.teammate ? snapshot.teammate : undefined,
     lead: snapshot?.lead,
     verdicts: typeof snapshot?.verdicts === "number" ? snapshot.verdicts : undefined,
     localPlan: snapshot?.plan?.local ? structuredClone(snapshot.plan) : undefined,
@@ -9342,6 +9347,7 @@ var newState = (workspace) => ({
   hubOutage: undefined,
   boundAgent: undefined,
   sessionTeammate: undefined,
+  leadTeammate: undefined,
   assignedRef: undefined,
   assignedBinding: undefined,
   assignedTitle: undefined,
@@ -10496,6 +10502,7 @@ function delegateHost(host, id) {
 function createKataCore(host, options) {
   return assemble(host, options, createInboxSignals(), createLedger(() => (options.clock ?? Date.now)()));
 }
+var exportedTeammates = new Set;
 function assemble(host, options, signals, ledger, leadCore = true) {
   const delegateCores = new Map;
   return {
@@ -10526,7 +10533,10 @@ function buildCore(host, given, newSession, signals, ledger, leadCore) {
   const keys = sessionParentKeys(namespace);
   const WIDGET = `${namespace}-kata`;
   const main = (ctx) => host.isMain?.(ctx) ?? !ctx?.agent;
-  const setting = (name) => options.env?.(name) ?? platform.env.get(name);
+  const setting = (name) => {
+    const value = options.env?.(name) ?? platform.env.get(name);
+    return name === "KATA_TEAMMATE" && value !== undefined && exportedTeammates.has(value) ? undefined : value;
+  };
   const agentsviewOn = () => switchValue(setting("KATA_AGENTSVIEW_LABELS")) !== false;
   const refGuardOn = () => switchValue(setting("KATA_REF_GUARD")) !== false;
   const now = options.clock ?? (() => Date.now());
@@ -10547,7 +10557,7 @@ function buildCore(host, given, newSession, signals, ledger, leadCore) {
   const markingSession = (job) => isLeadCall(job) && currentId ? currentId : undefined;
   const configuredRef = () => setting("KATA_REF");
   const autoStart = options.autoStart !== false;
-  const implicitTeammate = () => state.sessionTeammate === undefined && !setting("KATA_TEAMMATE") ? box.defaultTeammate() : undefined;
+  const implicitTeammate = () => state.sessionTeammate === undefined && !setting("KATA_TEAMMATE") ? state.leadTeammate : undefined;
   const ownTeammate = () => state.sessionTeammate ?? (setting("KATA_TEAMMATE") || implicitTeammate()) ?? "";
   const agentKey = (ctx) => JSON.stringify([ctx?.agent?.kind, ctx?.agent?.id]);
   let currentCtx;
@@ -10624,7 +10634,6 @@ function buildCore(host, given, newSession, signals, ledger, leadCore) {
     assignment: (ctx) => delegates.assignment(ctx),
     delegateAgent: (ctx) => delegates.agentOf(ctx),
     sessionInbox: () => options.sessionInbox?.(),
-    hostTeammate: options.hostTeammate,
     get liveInbox() {
       return host.liveInbox;
     },
@@ -10702,6 +10711,7 @@ function buildCore(host, given, newSession, signals, ledger, leadCore) {
     sessionId: () => currentId,
     cwd: workingDir,
     teammate: ownTeammate,
+    teammateImplicit: () => implicitTeammate() !== undefined,
     ...options.workflow ? { workflow: options.workflow } : {},
     leadCore,
     isLead: (ctx) => main(ctx) && sessionIdOf(ctx) === currentId,
@@ -10781,6 +10791,7 @@ function buildCore(host, given, newSession, signals, ledger, leadCore) {
     named: state.named,
     deletedParent: state.deletedParent,
     planned: mem.planned,
+    teammate: state.leadTeammate,
     settlement: settlement.snapshot(),
     delegates: records.filter((r) => !FINAL.has(r.state)),
     lead: mem.lead.saved(),
@@ -11325,7 +11336,7 @@ ${task.content}` : task.ref || task.content;
       if (!assigned)
         return;
     }
-    const priorEnded = mem.endedParent;
+    const priorEnded = mem.endedParent, priorTeammate = state.leadTeammate;
     const short = configuredRef();
     const cwdProject = short && !isQualifiedRef(short) ? await tomlProject(ctx.cwd).catch(() => {
       return;
@@ -11379,6 +11390,12 @@ ${task.content}` : task.ref || task.content;
     if (!source && saved.localPlan && !requested)
       state.plan = { ...saved.localPlan, workspace: state.plan.workspace };
     state.named = saved.named;
+    if (main(ctx) && id && options.hostTeammate && !setting("KATA_TEAMMATE")) {
+      const prefix = options.sessionInbox?.();
+      state.leadTeammate = (isNew ? undefined : priorTeammate) ?? saved.teammate ?? (prefix && !setting("KATA_INBOX_USER") ? sessionName(prefix, platform.path, ctx.cwd, id) : options.hostTeammate);
+      exportedTeammates.add(state.leadTeammate);
+      platform.env.set("KATA_TEAMMATE", state.leadTeammate);
+    }
     state.stamp = Math.max(0, ...state.named.map((t) => t.at || 0));
     state.plan.tasks = withNamed(state.plan.tasks);
     state.deletedParent = saved.deletedParent;
@@ -11468,13 +11485,6 @@ ${task.content}` : task.ref || task.content;
             markPlanRead();
           } else {
             setParent({ parent: qualified, workspace, sessionId: owner, auto, label: savedChoice?.label });
-            if (auto && issue.status === "open" && issue.metadata?.[keys.ended] === id) {
-              try {
-                await markAutomaticParent(job, qualified, workspace, await owned(job, qualified, workspace, { mayClaim: true }));
-              } catch (error) {
-                debug(error);
-              }
-            }
             if (isExplicitParent(choice))
               await dropExpiry(job, qualified, workspace, issue).catch(logFailure("Kata claim expiry not dropped"));
             await load(job, workspace);
@@ -12520,17 +12530,35 @@ ${task.content}` : task.ref || task.content;
     }
   }
   const settleFork = (job, source, fork) => moveMarks(job, source, fork && source && (state.plan.parent === source.parent || state.aliases.has(source.parent)) ? fork : undefined);
+  let endedSession, spoke = false;
+  async function reclaimEnded(job) {
+    spoke = false;
+    endedSession = undefined;
+    if (!state.plan.parent || !state.plan.auto || state.plan.local)
+      return;
+    try {
+      const decision = await owned(job, state.plan.parent, state.plan.workspace, { mayClaim: true });
+      if (decision.metadata?.[keys.ended] !== undefined)
+        await markAutomaticParent(job, state.plan.parent, state.plan.workspace, decision);
+    } catch (error) {
+      debug(error);
+    }
+  }
   async function endLead(job, prepare) {
     await load(job, state.plan.workspace).catch(debug);
     await prepare?.();
     await sweep(job, true, true);
+    endedSession = currentId;
     return leaving();
   }
   async function enterSession(job, ctx, begin = {}, opts = {}) {
     const id = sessionIdOf(ctx), explicit = configuredRef();
     const forkOf = forkSource(ctx);
     const switchedToFork = !!currentId && forkOf === currentId && state.bound;
-    const ending = currentId && id && currentId !== id && state.bound && !switchedToFork ? leaving() : undefined;
+    const switchedAway = !!currentId && !!id && currentId !== id && state.bound && !switchedToFork;
+    if (switchedAway && endedSession !== currentId && !state.plan.local)
+      await endLead(job).catch(debug);
+    const ending = switchedAway ? leaving() : undefined;
     let source;
     if (switchedToFork)
       source = leaving();
@@ -13426,6 +13454,7 @@ ${planText}` : planText;
     candidate,
     workspaceProject,
     teammate: ownTeammate,
+    teammateImplicit: () => implicitTeammate() !== undefined,
     configuredRef,
     refGuardOn,
     executable: options.executable,
@@ -13572,6 +13601,7 @@ ${planText}` : planText;
       },
       address: () => box.sessionAddress(),
       teammate: () => ownTeammate(),
+      teammateImplicit: () => implicitTeammate() !== undefined,
       inboxReady: () => box.ready(),
       stopInbox: () => box.stop(),
       tree: (ctx) => {
@@ -13584,6 +13614,7 @@ ${planText}` : planText;
       },
       ledger,
       input(text) {
+        spoke = true;
         ledger.input(text);
       },
       async inboxDue(ctx, recipient = LEAD_RECIPIENT) {
@@ -13630,6 +13661,7 @@ ${planText}` : planText;
         }) : undefined;
         await bounded(Promise.all([
           main(ctx) && currentId !== sessionIdOf(ctx) ? serial((job) => enter(job, ctx)) : undefined,
+          main(ctx) && spoke ? serial((job) => reclaimEnded(job)) : undefined,
           turnReads?.done,
           read
         ]), main(ctx) ? LIMITS.boundMs : LIMITS.delegatePromptMs);

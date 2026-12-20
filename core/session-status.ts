@@ -20,7 +20,7 @@ export type SessionView = {
 	workspace: string; scope: string; outage: string; outageKind?: Outage; project?: string;
 	// The held Kata step failed on a hub outage and is retried on a backoff; `parent` is the plan parent it holds.
 	hubOutage?: { parent?: string };
-	actor?: string; actorError?: string; actorLocal?: boolean; teammate: string;
+	actor?: string; actorError?: string; actorLocal?: boolean; teammate: string; teammateDefault?: boolean;
 	inbox: { address?: string; derived?: true; none?: "unset" | "personal"; /** The switch is on but Kata names the actor from this source, not its daemon: no address was derived. */ unconfirmed?: string; delivery?: "live" | "per prompt" | "failed" | "kata"; code?: string };
 	refs: string[]; contract: "off" | "not-fetched" | number; contractError?: string; contractSource?: string; counts?: InboxCounts;
 	// `sources`: where each non-default value came from (a registry name to `option` or `env:NAME`); `warnings`: what was wrong with the sources.
@@ -155,7 +155,7 @@ export function statusText(view: SessionView): string {
 	const held = view.hubOutage ? ` — ${heldHubOutageLine(view.hubOutage.parent)}` : "";
 	const supplied = view.hook && view.hookHarness ? hookText(view.hook, view.hookHarness) : undefined;
 	const delivery = view.inbox.delivery === "kata" && supplied ? supplied : DELIVERY[view.inbox.delivery ?? "per prompt"];
-	const inbox = view.inbox.address ? `${view.inbox.address} · ${delivery}${view.inbox.derived ? ` · this session's own address${derivedHint(view.inbox.address, view.teammate)}` : teammateHint(view.inbox.address, view.teammate)}` : `none — ${view.inbox.unconfirmed !== undefined ? `no session address: ${view.inbox.unconfirmed ? `Kata names the actor from ${view.inbox.unconfirmed}, not its daemon` : "Kata did not say where the actor comes from"}` : noInbox(view.inbox.none)}`;
+	const inbox = view.inbox.address ? `${view.inbox.address} · ${delivery}${view.inbox.derived ? ` · this session's own address${derivedHint(view.inbox.address, view.teammate)}` : view.teammateDefault ? derivedHint(view.inbox.address, view.teammate) : teammateHint(view.inbox.address, view.teammate)}` : `none — ${view.inbox.unconfirmed !== undefined ? `no session address: ${view.inbox.unconfirmed ? `Kata names the actor from ${view.inbox.unconfirmed}, not its daemon` : "Kata did not say where the actor comes from"}` : noInbox(view.inbox.none)}`;
 	const counts = view.counts;
 	const requests = !view.inbox.address ? "none"
 		: view.inbox.delivery === "kata" ? supplies(view.hook) || !supplied ? "Kata supplies the inbox, without this plugin's actor filter" : supplied
@@ -175,7 +175,7 @@ export function statusText(view: SessionView): string {
 		["workspace", where + held],
 		["actor", view.actor === undefined ? `unknown${view.actorError ? ` (${firstLine(view.actorError)})` : ""}`
 			: view.actorLocal ? `${view.actor} (not confirmed by Kata yet)` : view.actor],
-		["teammate", view.teammate || "none"],
+		["teammate", view.teammate ? `${view.teammate}${view.teammateDefault ? " (default)" : ""}` : "none"],
 		["inbox", inbox],
 		["refs", view.refs.length ? view.refs.join(", ") : "none"],
 		["contract", contract],

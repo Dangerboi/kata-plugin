@@ -10,6 +10,8 @@ import { slug, type Binding } from "./model";
 export type ChildParent = { sessionId: string; ref?: string; workspace: string; label?: string; teammate: string;
 	// The lead's session inbox (`<actor>/<name>`) when it has one: where a hand-back's notice goes.
 	inbox?: string;
+	// The lead's teammate is its host default, not one the user set.
+	implicit?: boolean;
 	// The teammate of the child that re-exported the lead's marker.
 	via?: string };
 
@@ -55,12 +57,12 @@ export function createPiChild(deps: PiChildDeps) {
 		const salt = `${parent.teammate || deps.namespace}:${parent.sessionId}:${id}`;
 		// A check Kata could not run decides nothing: the child starts undecided and its next use decides it.
 		let reserved: Reservation | undefined, untracked = false, refused: Refused | undefined;
-		try { reserved = (await core.delegates.check([prompt], id, { parent: binding.parent, workspace: binding.workspace, label: binding.label, leadTeammate: parent.teammate, leadSession: parent.sessionId }))[0]; }
+		try { reserved = (await core.delegates.check([prompt], id, { parent: binding.parent, workspace: binding.workspace, label: binding.label, leadTeammate: parent.teammate, leadImplicit: parent.implicit, leadSession: parent.sessionId }))[0]; }
 		catch (error) { deps.debug(error); if (error instanceof Refusal) refused = { targets: error.targets }; else if (!isUnusable(error)) untracked = true; }
 		const name = childName(deps.sessionName(), reserved, id);
 		const teammate = kept ?? teammateFor(name, salt);
 		const inbox = await core.child.inbox(teammate, binding.workspace, binding.parent);
-		const started = { type: "started" as const, id, sessionId: id, archiveId: archiveId(deps.namespace, id), leadSessionId: parent.sessionId, leadTeammate: parent.teammate, leadInbox: parent.inbox, teammate, text: prompt,
+		const started = { type: "started" as const, id, sessionId: id, archiveId: archiveId(deps.namespace, id), leadSessionId: parent.sessionId, leadTeammate: parent.teammate, ...(parent.implicit ? { leadImplicit: true as const } : {}), leadInbox: parent.inbox, teammate, text: prompt,
 			name, description: prompt.split("\n").find(l => l.trim())?.trim(), parent: binding.parent, workspace: binding.workspace, parentLabel: binding.label, call: id, untracked, refused };
 		return { teammate, inbox, parent: made && { ref: made.ref, label }, begin: async () => { await core.delegates.apply(started); await core.child.bind(ctx); } };
 	}

@@ -7,7 +7,7 @@ import { labelNames } from "../support/kata-fixture";
 // The automatic parent a session makes: the label every host's parent shares, its title, and what the session's end leaves of it.
 const KEYS = sessionParentKeys("omp");
 const COMMON = "kata-session-parent";
-const { kata, show, commentsOf, sessionParents, closesOf, deleteIssue, childRef, lead, resume, cwd } = delegatesFixture();
+const { kata, show, commentsOf, sessionParents, closesOf, deleteIssue, childRef, lead, resume, cwd, fault } = delegatesFixture();
 type Lead = ReturnType<typeof lead>;
 const titleOf = async (parent: string) => (await show(parent)).issue.title as string;
 
@@ -76,7 +76,7 @@ test("a live session that touches a parent an earlier version made gives it the 
   expect(appended.failed, appended.text).toBeFalsy();
   const view = await show(parent);
   expect(labelNames(view)).toContain(COMMON);
-  expect(view.issue.title).toBe("Migrate the billing exports");
+  expect(view.issue.title).toBe("Todo plan: Dump the tables");
   expect(view.children).toHaveLength(1);
   expect((await sessionParents("omp", a.id)).map(i => i.short_id)).toEqual([parent]);
 });
@@ -105,7 +105,8 @@ test("a session that ends with tasks open marks the parent for review, once, and
   expect(notes[0]).toContain("Open beta");
 
   const b = await resume(a);
-  expect((await b.core.todo.apply(b.ctx, "view", {}, { force: true })).failed).toBeFalsy();
+  b.core.session.input("carry on");
+  await b.core.session.beforePrompt(b.ctx, {});
   const back = await show(parent);
   expect(labelNames(back)).not.toContain("needs-review");
   expect(back.issue.metadata).toMatchObject({ "work.attention": "ok" });
@@ -119,7 +120,8 @@ test("the review mark leaves a label and an attention someone else set alone whe
   await a.core.session.shutdown(a.ctx);
   expect((await show(parent)).issue.metadata[KEYS.endedMarks]).toBe("attention");
   const b = await resume(a);
-  await b.core.todo.apply(b.ctx, "view", {}, { force: true });
+  b.core.session.input("carry on");
+  await b.core.session.beforePrompt(b.ctx, {});
   expect(labelNames(await show(parent))).toContain("needs-review");
 });
 
@@ -131,4 +133,74 @@ test("delegates still running at the end do not stop the mark, and the tasks the
   expect(ended.issue.status).toBe("open");
   expect(labelNames(ended)).toContain("needs-review");
   expect((await commentsOf(parent)).some(c => c.includes("Delegated one") && c.includes("Delegated two"))).toBe(true);
+});
+
+test("an older parent a session with no name and no request touches is retitled from its first task", async () => {
+  const withTask = lead(); const parent = await earlierParent(withTask);
+  expect((await withTask.core.todo.apply(withTask.ctx, "init", { items: ["Dump the tables"] })).failed).toBeFalsy();
+  expect(await titleOf(parent)).toBe("Todo plan: Dump the tables");
+});
+
+test("the review mark is written label, comment and attention first, the record of it last", async () => {
+  const a = lead(); const parent = await a.plan(["Ordered alpha"]);
+  const order: string[] = [];
+  const mark = (args: string[]) => { if (args[0] === "label" && args[1] === "add") order.push("label"); if (args[0] === "comment") order.push("comment"); if (args[0] === "meta" && args[1] === "set") order.push(args[3]); };
+  fault.failing = args => { mark(args); return false; };
+  await a.core.session.shutdown(a.ctx);
+  fault.failing = undefined;
+  const written = order.filter(x => x === "label" || x === "comment" || x === "work.attention" || x === "omp.ended_by" || x === "omp.ended_marks");
+  expect(written.slice(0, 2)).toEqual(["label", "comment"]);
+  expect(written.at(-1)).toBe("omp.ended_by");
+  expect(written.indexOf("work.attention")).toBeLessThan(written.indexOf("omp.ended_marks"));
+  expect((await show(parent)).issue.metadata[KEYS.ended]).toBe(a.id);
+});
+
+test("taking the marks back leaves an attention message someone else wrote and a review label it did not add", async () => {
+  const a = lead(); const parent = await a.plan(["Taken alpha"]);
+  await a.core.session.shutdown(a.ctx);
+  await kata(["meta", "set", parent, "work.attention_msg", JSON.stringify("Waiting on the release"), "--json-value", "--json"]);
+  const b = await resume(a);
+  b.core.session.input("go on");
+  await b.core.session.beforePrompt(b.ctx, {});
+  const back = await show(parent);
+  expect(back.issue.metadata[KEYS.ended]).toBeUndefined();
+  expect(back.issue.metadata["work.attention"]).toBe("needs-human");
+  expect(back.issue.metadata["work.attention_msg"]).toBe("Waiting on the release");
+});
+
+test("a session that is bound again without the person speaking (a housekeeping end) leaves the marks in place", async () => {
+  const a = lead(); const parent = await a.plan(["Housekept alpha"]);
+  await a.core.session.shutdown(a.ctx);
+  const b = await resume(a);
+  await b.core.session.shutdown(b.ctx);
+  const view = await show(parent);
+  expect(labelNames(view)).toContain("needs-review");
+  expect(view.issue.metadata[KEYS.ended]).toBe(a.id);
+});
+
+test("a session that goes on after its end audit (a vetoed switch) takes the marks back at its next prompt", async () => {
+  const a = lead(); const parent = await a.plan(["Vetoed alpha"]);
+  await a.core.session.leave(a.ctx);
+  expect(labelNames(await show(parent))).toContain("needs-review");
+  a.core.session.input("still here");
+  await a.core.session.beforePrompt(a.ctx, {});
+  const view = await show(parent);
+  expect(labelNames(view)).not.toContain("needs-review");
+  expect(view.issue.metadata[KEYS.ended]).toBeUndefined();
+});
+
+test("an empty parent is left open while delegates still run at the end", async () => {
+  const a = lead(); await a.view();
+  await a.scout("first-scout", "Flat layout.");
+  await a.delegates.apply(a.started("still-running", "Keep scanning"));
+  const [parent] = await sessionParents("omp", a.id, true);
+  await a.core.session.shutdown(a.ctx);
+  expect((await show(parent.qualified_id)).issue.status).toBe("open");
+});
+
+test("a parent whose session has a name is titled by it, ahead of the first task", async () => {
+  fault.sessionName = "Named session";
+  const a = lead();
+  const parent = await a.plan(["Some task"]);
+  expect(await titleOf(parent)).toBe("Named session");
 });

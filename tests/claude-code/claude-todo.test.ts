@@ -1431,3 +1431,29 @@ test("a Stop that ends two waits over one task names the task once", async () =>
 	const result = (await h.todo({ op: "view" })).result as string;
 	expect(result.split("\n").filter(line => line.includes("waited on it"))).toHaveLength(1);
 });
+
+for (const reason of ["clear", "resume"]) {
+	test(`a /${reason} audits the session it leaves as an end: an empty parent closes, one with open tasks is marked for review`, async () => {
+		const empty = host();
+		await empty.start();
+		await empty.prompt("Look around the repository");
+		await empty.todo({ op: "init", items: ["Soon gone"] });
+		const emptyParent = await parentOf(empty.state.session);
+		const child = (await childrenOf(emptyParent))[0];
+		await kata(["delete", `${PROJECT}#${child.short_id}`, "--force", "--confirm", `DELETE ${PROJECT}#${child.short_id}`, "--json"]);
+		await empty.end(reason);
+		empty.state.session = crypto.randomUUID();
+		await empty.prompt("after the switch");
+		await eventually(async () => (await show(emptyParent.short_id)).issue.status, "closed");
+
+		const busy = host();
+		await busy.start();
+		await busy.todo({ op: "init", items: ["Still open here"] });
+		const busyParent = await parentOf(busy.state.session);
+		await busy.end(reason);
+		busy.state.session = crypto.randomUUID();
+		await busy.prompt("after the switch");
+		await eventually(async () => ((await show(busyParent.short_id)).labels ?? []).some((l: any) => l.label === "needs-review"), true);
+		expect((await show(busyParent.short_id)).issue.status).toBe("open");
+	});
+}
