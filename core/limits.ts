@@ -120,6 +120,11 @@ export const LIMITS = {
 	seenItemsMax: 100,
 	seenShown: 3,
 	seenTextMax: 160,
+	// What each actor's record keeps (see `./actor-record`): the commands and written paths per actor, the longest command text kept, and the actors kept.
+	ranMax: 200,
+	ranPathsMax: 100,
+	ranTextMax: 400,
+	ranActorsMax: 64,
 	appliedListsKept: 16,
 	// Claude Code's mod: the todo cards it keeps in `$.state`, newest last.
 	cardsKept: 40,
