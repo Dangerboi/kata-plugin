@@ -764,3 +764,13 @@ test("a saved hinted claim whose keep always fails is dropped after a few tries"
   await b.core.tools.keptClaim(b.ctx);
   expect((await show(ref)).issue.assignment_expires_on).toBeTruthy();
 });
+
+test("the end-of-session marks' read of an automatic parent page-assigned to another owner records no hint the lead never sees", async () => {
+  if (!needsClaim) return;
+  const a = lead(); const parent = await a.plan(["Open alpha", "Open beta"]);
+  await a.core.session.shutdown(a.ctx);
+  await kata(["claim", parent, "--as", "someone-else", "--force", "--json"]);
+  a.core.session.input("carry on");
+  await a.core.session.beforePrompt(a.ctx, {});
+  expect(latestSnapshot(a.entries)?.hinted ?? []).toEqual([]);
+});

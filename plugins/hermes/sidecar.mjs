@@ -8208,7 +8208,7 @@ function createSettlement(deps) {
     const { parent, workspace, sessionId } = binding, keys = sessionParentKeys(namespace);
     if (!sessionId)
       return;
-    let issue = await owned(job, parent, workspace, { revision: shown.issue.revision });
+    let issue = await owned(job, parent, workspace, { revision: shown.issue.revision, silent: true });
     const meta = issue.metadata ?? {};
     const again = meta[keys.ended] === sessionId;
     const marks = again ? String(meta[keys.endedMarks] ?? "").split(",").filter(Boolean) : [];
@@ -8761,7 +8761,8 @@ function createIssueGuard(deps) {
     const assignedTeammate = teammateOf(issue);
     const pageAssigned = (i) => i.status === "open" && !!i.owner && i.owner !== currentActor && (!teammateOf(i) || teammateOf(i) === teammate) && lead && !who?.delegate && releaseTakesTeammate(kata.release()?.version);
     const implicitLead = !who?.delegate && (!!who?.implicit || !!session.implicitTeammate && lead && (!who?.teammate || who.teammate === session.teammate));
-    const sameTeammate = (i) => parental || teammateOf(i) === teammate || implicitLead && (!teammateOf(i) || !!session.defaultName?.(teammateOf(i))) && !delegates.heldBy(i.metadata);
+    const releasedItem = (i) => typeof i.metadata?.[META.phase] === "string" && !i.metadata?.[SESSION_KEY];
+    const sameTeammate = (i) => parental || teammateOf(i) === teammate || implicitLead && (!teammateOf(i) || releasedItem(i) && !!session.defaultName?.(teammateOf(i))) && !delegates.heldBy(i.metadata);
     const hint = async (i) => {
       const qualified = silent ? undefined : i.qualified_id || await kata.qualify(job, i, cwd, ref).catch(() => {
         return;
@@ -8788,7 +8789,7 @@ function createIssueGuard(deps) {
     }
     if (!Number.isInteger(issue.revision) || issue.revision < 0)
       throw new OwnershipRefused(ownership.noRevision(ref));
-    if (mayClaim === true && !parental && teammate && implicitLead && teammateOf(issue) && teammateOf(issue) !== teammate)
+    if (mayClaim === true && !parental && teammate && implicitLead && releasedItem(issue) && teammateOf(issue) && teammateOf(issue) !== teammate)
       issue = await work(job, ref, META.teammate, teammate, cwd, issue);
     if (mayClaim === true)
       issue = await keepClaim(job, ref, cwd, issue, claimedNow);
@@ -10896,7 +10897,7 @@ function createAttention(deps) {
         return "skipped";
       starting(session, parent, 1);
       try {
-        const issue = await deps.owned(job, parent, cwd, { who: { parent: true } });
+        const issue = await deps.owned(job, parent, cwd);
         const flag = issue.metadata?.[META.attention];
         if (flag === "stuck" || flag === "needs-human" && !sweepMarked(issue))
           return "skipped";
@@ -13213,7 +13214,7 @@ ${task.content}` : task.ref || task.content;
     if (!state.plan.parent || !state.plan.auto || state.plan.local)
       return;
     try {
-      const decision = await owned(job, state.plan.parent, state.plan.workspace, { mayClaim: true });
+      const decision = await owned(job, state.plan.parent, state.plan.workspace, { mayClaim: true, silent: true });
       if (decision.metadata?.[keys.ended] !== undefined)
         await markAutomaticParent(job, state.plan.parent, state.plan.workspace, decision);
     } catch (error) {

@@ -1963,7 +1963,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		carriesEnd = undefined;
 		if (!state.plan.parent || !state.plan.auto || state.plan.local) return;
 		try {
-			const decision = await owned(job, state.plan.parent, state.plan.workspace, { mayClaim: true });
+			const decision = await owned(job, state.plan.parent, state.plan.workspace, { mayClaim: true, silent: true });
 			if (decision.metadata?.[keys.ended] !== undefined) await markAutomaticParent(job, state.plan.parent, state.plan.workspace, decision);
 		} catch (error) { debug(error); }
 	}

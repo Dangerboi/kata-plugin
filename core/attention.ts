@@ -170,7 +170,7 @@ export function createAttention(deps: AttentionDeps) {
 			if (!session?.harness) return "skipped";
 			starting(session, parent, 1);
 			try {
-				const issue = await deps.owned(job, parent, cwd, { who: { parent: true } });
+				const issue = await deps.owned(job, parent, cwd);
 				const flag = issue.metadata?.[META.attention];
 				// Kata's start clears its own claim-expiry flag, so that state is no flag to leave alone.
 				if (flag === "stuck" || (flag === "needs-human" && !sweepMarked(issue))) return "skipped";

@@ -258,7 +258,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 	async function markEnded(job: Job, binding: Binding, shown: KataShow, open: KataIssue[]): Promise<void> {
 		const { parent, workspace, sessionId } = binding, keys = sessionParentKeys(namespace);
 		if (!sessionId) return;
-		let issue = await owned(job, parent, workspace, { revision: shown.issue.revision });
+		let issue = await owned(job, parent, workspace, { revision: shown.issue.revision, silent: true });
 		const meta = issue.metadata ?? {};
 		const again = meta[keys.ended] === sessionId;
 		const marks = again ? String(meta[keys.endedMarks] ?? "").split(",").filter(Boolean) : [];

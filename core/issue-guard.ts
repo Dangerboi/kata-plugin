@@ -2,7 +2,7 @@
 // that keep a claim.
 import { kataWait, LIMITS } from "./limits";
 import type { Job, Kata } from "./kata-cli";
-import { CLAIM_EXPIRED, heldBySession, META, nextRevision, ownWriteLanded, reviewLabelArgs, sweepMarked, teammateOf, type KataIssue, type OwnedOptions } from "./model";
+import { CLAIM_EXPIRED, heldBySession, META, nextRevision, ownWriteLanded, reviewLabelArgs, SESSION_KEY, sweepMarked, teammateOf, type KataIssue, type OwnedOptions } from "./model";
 import type { CoreEnvName, Exec } from "./platform";
 import { releaseTakesTeammate } from "./mcp";
 import { isQualifiedRef, projectOf, sameRef } from "./refs";
@@ -151,9 +151,10 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 		// Another owner's name on an open ticket that has no teammate, or this session's, can be a page assignment the lead never claimed. Kata claims it from 0.27.0.
 		const pageAssigned = (i: KataIssue) => i.status === "open" && !!i.owner && i.owner !== currentActor && (!teammateOf(i) || teammateOf(i) === teammate) && lead && !who?.delegate && releaseTakesTeammate(kata.release()?.version);
 		// A lead whose teammate is the host's default, not one the user set, may take an item of another session of its actor whose hold is gone: the session marker (checked above) says who holds an item live, and a delegate's
-		// keys say a delegate does. Another session's default teammate on a released item, or none, is no bar; a teammate a user chose still is.
+		// keys say a delegate does. A default-shaped teammate of another session is accepted only on a plan item (it carries `todo.phase`) with no live `todo.session`, never on a ticket. Another session's default teammate on a released item, or none, is no bar; a teammate a user chose still is.
 		const implicitLead = !who?.delegate && (!!who?.implicit || (!!session.implicitTeammate && lead && (!who?.teammate || who.teammate === session.teammate)));
-		const sameTeammate = (i: KataIssue) => parental || teammateOf(i) === teammate || (implicitLead && (!teammateOf(i) || !!session.defaultName?.(teammateOf(i))) && !delegates.heldBy(i.metadata));
+		const releasedItem = (i: KataIssue) => typeof i.metadata?.[META.phase] === "string" && !i.metadata?.[SESSION_KEY];
+		const sameTeammate = (i: KataIssue) => parental || teammateOf(i) === teammate || (implicitLead && (!teammateOf(i) || (releasedItem(i) && !!session.defaultName?.(teammateOf(i)))) && !delegates.heldBy(i.metadata));
 		// The hint is remembered (by the ticket's qualified ref) only when its text can reach the lead: a caller that swallows the refusal says `silent`.
 		const hint = async (i: KataIssue) => {
 			// A ticket Kata cannot qualify is not recorded (a bare entry could not be removed by its qualified ref), so the hint is then given without the claim being protected from adoption.
@@ -176,7 +177,7 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 		}
 		if (!Number.isInteger(issue.revision) || issue.revision < 0) throw new OwnershipRefused(ownership.noRevision(ref));
 		// An item another session of the actor left (its marks released, so no live hold) is this session's from now on: it takes the teammate over. Only a teammate the host defaulted is taken over; a user's stays.
-		if (mayClaim === true && !parental && teammate && implicitLead && teammateOf(issue) && teammateOf(issue) !== teammate) issue = await work(job, ref, META.teammate, teammate, cwd, issue);
+		if (mayClaim === true && !parental && teammate && implicitLead && releasedItem(issue) && teammateOf(issue) && teammateOf(issue) !== teammate) issue = await work(job, ref, META.teammate, teammate, cwd, issue);
 		if (mayClaim === true) issue = await keepClaim(job, ref, cwd, issue, claimedNow);
 		return issue;
 	}

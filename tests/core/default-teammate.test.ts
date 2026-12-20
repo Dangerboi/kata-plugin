@@ -262,3 +262,18 @@ test("a graceful end reads no item the loaded plan shows unmarked, and releases 
   expect(shows.indexOf(started)).toBeLessThan(shows.indexOf(pending));
   expect((await show(pending)).issue.metadata["todo.session"]).toBeUndefined();
 });
+
+test("another session's default teammate on a ticket is no bar to refusal: a ticket the first session claimed stays refused to the second", async () => {
+  const a = lead(); const parent = await a.plan(["Held item"]);
+  const item = await childRef(parent, "Held item");
+  expect((await a.core.todo.apply(a.ctx, "start", { task: "Held item" })).failed).toBeFalsy();
+  const teammateA = (await show(item)).issue.metadata.teammate;
+  const ticket = await ticketRef("Ticket of the first session");
+  await kata(["claim", ticket, "--json"]);
+  await kata(["meta", "set", ticket, "teammate", teammateA, "--json"]);
+  unsetTeammate();
+  const b = lead();
+  expect((await b.core.todo.apply(b.ctx, "init", { ref: parent, items: ["Held item"] })).failed).toBeFalsy();
+  await expect(b.delegates.check([`Work ${ticket}: write the thing`], "b-call", undefined)).rejects.toThrow();
+  expect((await show(ticket)).issue.metadata.teammate).toBe(teammateA);
+});
