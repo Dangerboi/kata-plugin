@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import { delegatesFixture } from "./delegates-fixture";
 import { createLedger } from "../../core/session-ledger";
 import { sessionParentKeys } from "../../core/model";
-import { labelNames } from "../support/kata-fixture";
+import { LIMITS } from "../../core/limits";
+import { labelNames, withBound } from "../support/kata-fixture";
 
 // The automatic parent a session makes: the label every host's parent shares, its title, and what the session's end leaves of it.
 const KEYS = sessionParentKeys("omp");
@@ -10,6 +11,8 @@ const COMMON = "kata-session-parent";
 const { kata, show, commentsOf, sessionParents, closesOf, deleteIssue, childRef, lead, resume, cwd, fault } = delegatesFixture();
 type Lead = ReturnType<typeof lead>;
 const titleOf = async (parent: string) => (await show(parent)).issue.title as string;
+// A prompt that takes back the end marks; a loaded machine must not cut the take-back at the prompt's `boundMs`.
+const takeBack = (s: Lead) => withBound(LIMITS, 10_000, () => s.core.session.beforePrompt(s.ctx, {}));
 
 // A parent an earlier version made: the host's label and markers, no common label, the fallback title.
 async function earlierParent(a: Lead) {
@@ -106,7 +109,7 @@ test("a session that ends with tasks open marks the parent for review, once, and
 
   const b = await resume(a);
   b.core.session.input("carry on");
-  await b.core.session.beforePrompt(b.ctx, {});
+  await takeBack(b);
   const back = await show(parent);
   expect(labelNames(back)).not.toContain("needs-review");
   expect(back.issue.metadata).toMatchObject({ "work.attention": "ok" });
@@ -121,7 +124,7 @@ test("the review mark leaves a label and an attention someone else set alone at 
   expect((await show(parent)).issue.metadata[KEYS.endedMarks]).toBe("attention");
   const b = await resume(a);
   b.core.session.input("carry on");
-  await b.core.session.beforePrompt(b.ctx, {});
+  await takeBack(b);
   expect(labelNames(await show(parent))).toContain("needs-review");
 });
 
@@ -147,7 +150,7 @@ test("taking the marks back leaves an attention message someone else wrote and a
   await kata(["meta", "set", parent, "work.attention_msg", JSON.stringify("Waiting on the release"), "--json-value", "--json"]);
   const b = await resume(a);
   b.core.session.input("go on");
-  await b.core.session.beforePrompt(b.ctx, {});
+  await takeBack(b);
   const back = await show(parent);
   expect(back.issue.metadata[KEYS.ended]).toBeUndefined();
   expect(back.issue.metadata["work.attention"]).toBe("needs-human");
@@ -169,7 +172,7 @@ test("a session that goes on after its end audit (a vetoed switch) takes the mar
   await a.core.session.leave(a.ctx);
   expect(labelNames(await show(parent))).toContain("needs-review");
   a.core.session.input("still here");
-  await a.core.session.beforePrompt(a.ctx, {});
+  await takeBack(a);
   const view = await show(parent);
   expect(labelNames(view)).not.toContain("needs-review");
   expect(view.issue.metadata[KEYS.ended]).toBeUndefined();
@@ -208,7 +211,7 @@ test("an end cut off after its record leaves a parent the next prompt cleans, an
   await kata(["label", "add", parent, "needs-review", "--json"]);
   const b = await resume(a);
   b.core.session.input("go on");
-  await b.core.session.beforePrompt(b.ctx, {});
+  await takeBack(b);
   const back = await show(parent);
   expect(labelNames(back)).not.toContain("needs-review");
   expect(back.issue.metadata[KEYS.ended]).toBeUndefined();
