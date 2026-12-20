@@ -1206,6 +1206,17 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		return work(job, ref, META.status, to, cwd, decision);
 	}
 
+	// The attention a done is about to clear, kept to put back when the close fails; undefined when there is nothing to clear.
+	const attentionOf = (issue: KataIssue) => issue.metadata?.[META.attention] === "ok" && issue.metadata?.[META.attentionMsg] === undefined ? undefined
+		: { attention: issue.metadata?.[META.attention] as string | undefined, message: issue.metadata?.[META.attentionMsg] as string | undefined };
+	async function restoreAttention(job: Job, ref: string, cwd: string, issue: KataIssue, was: { attention: string | undefined; message: string | undefined }): Promise<void> {
+		try {
+			const fresh = (await kata.show(kata.fresh(job), ref, cwd)).issue;
+			const set = await work(job, ref, META.attention, was.attention, cwd, fresh);
+			await work(job, ref, META.attentionMsg, was.message, cwd, set);
+		} catch (error) { debug(error); }
+	}
+
 	const isClosing = (to: Status) => to === "completed" || to === "abandoned";
 	const afterClose = (issue: KataIssue, closed_reason: string): KataIssue => ({ ...issue, status: "closed", closed_reason, revision: nextRevision(issue) });
 	// What the close just made leaves on the issue (see Delegates.tidyClosed), as the issue the next write guards on.
@@ -1255,15 +1266,20 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			case "completed": {
 				const linked = await linkDocbank(job, ref, change, cwd, decision, { mayClaim: "check" });
 				decision = linked.issue;
+				// A parked item's attention is cleared before the close: a reader that sees the issue closed must not still see `needs-human`.
+				const parked = from === "blocked" ? attentionOf(decision) : undefined;
+				if (parked) decision = await clearAttention(job, ref, cwd, decision).catch(error => { debug(error); return decision; });
 				const sent = linked.change, said = proofMessage({ message: sent.message, evidence: shownEvidence(sent) });
 				const message = `${said} ${taskTail(task)}`;
 				// The close message is only the close reason; the comment keeps it in the issue's activity.
 				const args = doneCloseArgs(ref, decision.revision, message, sent.evidence!, { comment: taskDoneComment(said, shownEvidence(sent)) });
 				task.revision = decision.revision;
 				try { await closeTask(job, args, task, to, sent, cwd); }
-				catch (error) { throw withLinked(error, Object.keys(sent.linked ?? {}), ref); }
+				catch (error) {
+					if (parked) await restoreAttention(job, ref, cwd, decision, parked);
+					throw withLinked(error, Object.keys(sent.linked ?? {}), ref);
+				}
 				decision = await tidyAfterClose(job, ref, cwd, afterClose(decision, "done"));
-				if (from === "blocked") decision = await clearAttention(job, ref, cwd, decision).catch(error => { debug(error); return decision; });
 				if (task.review) await markReview(job, task, false, cwd, decision.revision);
 				break;
 			}
@@ -1370,8 +1386,14 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				if (last) ({ change: sent, issue: decision } = await linkDocbank(job, ticket, change, cwd, decision, { mayClaim: "check", who: TICKET }));
 				await note(job, task, "done", ticketItemDoneComment(task.content, proofMessage({ message: sent.message, evidence: shownEvidence(sent) }), shownEvidence(sent)), cwd);
 				if (last) {
-					try { await closeTicket(job, task, decision, sent, cwd, asked); } catch (error) { throw withLinked(error, Object.keys(sent.linked ?? {}), ticket); }
-					if (from === "blocked") await kata.show(job, ticket, cwd).then(shown => clearAttention(job, ticket, cwd, shown.issue)).catch(debug);
+					// Cleared before the close, so a reader that sees the ticket closed never still sees the parked item's `needs-human`.
+					const parked = from === "blocked" ? attentionOf(decision) : undefined;
+					if (parked) decision = await clearAttention(job, ticket, cwd, decision).catch(error => { debug(error); return decision; });
+					try { await closeTicket(job, task, decision, sent, cwd, asked); }
+					catch (error) {
+						if (parked) await restoreAttention(job, ticket, cwd, decision, parked);
+						throw withLinked(error, Object.keys(sent.linked ?? {}), ticket);
+					}
 				}
 				else if (WORKING.has(from)) await settleTicket(job, task, cwd);
 			}

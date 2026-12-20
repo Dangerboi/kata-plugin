@@ -11627,6 +11627,16 @@ ${task.content}` : task.ref || task.content;
       decision = await clearAttention(job, ref, cwd, decision);
     return work(job, ref, META.status, to, cwd, decision);
   }
+  const attentionOf = (issue) => issue.metadata?.[META.attention] === "ok" && issue.metadata?.[META.attentionMsg] === undefined ? undefined : { attention: issue.metadata?.[META.attention], message: issue.metadata?.[META.attentionMsg] };
+  async function restoreAttention(job, ref, cwd, issue, was) {
+    try {
+      const fresh = (await kata.show(kata.fresh(job), ref, cwd)).issue;
+      const set = await work(job, ref, META.attention, was.attention, cwd, fresh);
+      await work(job, ref, META.attentionMsg, was.message, cwd, set);
+    } catch (error) {
+      debug(error);
+    }
+  }
   const isClosing = (to) => to === "completed" || to === "abandoned";
   const afterClose = (issue, closed_reason) => ({ ...issue, status: "closed", closed_reason, revision: nextRevision(issue) });
   const tidyAfterClose = async (job, ref, cwd, closed) => ({ ...closed, revision: await tidy(job, ref, cwd, closed) });
@@ -11682,6 +11692,12 @@ ${task.content}` : task.ref || task.content;
       case "completed": {
         const linked = await linkDocbank(job, ref, change, cwd, decision, { mayClaim: "check" });
         decision = linked.issue;
+        const parked = from === "blocked" ? attentionOf(decision) : undefined;
+        if (parked)
+          decision = await clearAttention(job, ref, cwd, decision).catch((error) => {
+            debug(error);
+            return decision;
+          });
         const sent = linked.change, said = proofMessage({ message: sent.message, evidence: shownEvidence(sent) });
         const message = `${said} ${taskTail2(task)}`;
         const args = doneCloseArgs(ref, decision.revision, message, sent.evidence, { comment: taskDoneComment(said, shownEvidence(sent)) });
@@ -11689,14 +11705,11 @@ ${task.content}` : task.ref || task.content;
         try {
           await closeTask(job, args, task, to, sent, cwd);
         } catch (error) {
+          if (parked)
+            await restoreAttention(job, ref, cwd, decision, parked);
           throw withLinked(error, Object.keys(sent.linked ?? {}), ref);
         }
         decision = await tidyAfterClose(job, ref, cwd, afterClose(decision, "done"));
-        if (from === "blocked")
-          decision = await clearAttention(job, ref, cwd, decision).catch((error) => {
-            debug(error);
-            return decision;
-          });
         if (task.review)
           await markReview(job, task, false, cwd, decision.revision);
         break;
@@ -11819,13 +11832,19 @@ ${task.content}` : task.ref || task.content;
           ({ change: sent, issue: decision } = await linkDocbank(job, ticket, change, cwd, decision, { mayClaim: "check", who: TICKET }));
         await note(job, task, "done", ticketItemDoneComment(task.content, proofMessage({ message: sent.message, evidence: shownEvidence(sent) }), shownEvidence(sent)), cwd);
         if (last) {
+          const parked = from === "blocked" ? attentionOf(decision) : undefined;
+          if (parked)
+            decision = await clearAttention(job, ticket, cwd, decision).catch((error) => {
+              debug(error);
+              return decision;
+            });
           try {
             await closeTicket(job, task, decision, sent, cwd, asked);
           } catch (error) {
+            if (parked)
+              await restoreAttention(job, ticket, cwd, decision, parked);
             throw withLinked(error, Object.keys(sent.linked ?? {}), ticket);
           }
-          if (from === "blocked")
-            await kata.show(job, ticket, cwd).then((shown) => clearAttention(job, ticket, cwd, shown.issue)).catch(debug);
         } else if (WORKING.has(from))
           await settleTicket(job, task, cwd);
       }

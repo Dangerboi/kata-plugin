@@ -8,6 +8,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Plans
 
+- A task or ticket item blocked on its PR no longer shows its closed issue with `work.attention` still `needs-human` when the merge sweep or a done closes it: the flag is cleared before the close, and put back if the close is refused.
 - A `kata claim` whose output holds an `ERR claim` line (a conflict, an invalid TTL, an unavailable daemon) no longer adopts its issue as the plan parent or drops an existing assignment expiry, also in a piped command that exited 0; one refused claim in a command no longer hides another claim in it that succeeded. Thanks to @salmonumbrella ([#460](https://github.com/Dangerboi/kata-plugin/issues/460)).
 - A plan whose parent was named explicitly (`KATA_REF`, a claim, or an init `ref`) and is closed refuses new plain tasks from `TodoWrite` instead of writing them under it. The refusal says to reopen the parent (`kata reopen <ref>`) if the work belongs there, or to start a new session and claim the new issue first; the closed parent stays closed. Thanks to @salmonumbrella ([#453](https://github.com/Dangerboi/kata-plugin/issues/453)).
 - A piped `kata claim` that the plugin cannot bind is warned about once: when the background lookup later replaces the short ID with the project-qualified ref, an unrelated result no longer repeats the warning, and a claim of the same short ID in another project is still warned about. Thanks to @salmonumbrella ([#454](https://github.com/Dangerboi/kata-plugin/issues/454)).
