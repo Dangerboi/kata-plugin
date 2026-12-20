@@ -14381,7 +14381,7 @@ async function withCore(event, deadline, claim, fn) {
       state.seen = now;
     if (!drain && !child && state.hookRead === undefined && (state.hookTried === undefined || now - state.hookTried > HOOK_RETRY_MS)) {
       state.hookTried = now;
-      const [hook] = await Promise.all([root.session.agentHook(ctx, NAMESPACE).catch(file.debug), root.session.startupNotice(ctx, { hook: settings.on("contract") ? undefined : NAMESPACE }).catch(file.debug)]);
+      const [hook] = await Promise.all([root.session.agentHook(ctx, NAMESPACE).catch(file.debug), root.session.startupNotice(ctx, { hook: settings.on("contract") && event.rootConversationId ? undefined : NAMESPACE }).catch(file.debug)]);
       if (hook && hook.kind !== "unknown")
         state.hookRead = now;
     }
@@ -14520,8 +14520,6 @@ async function sessionStart({ root, ctx, state, files, rootId, child }, event) {
   }
   if (event.rootConversationId !== event.conversationId) {
     state.supply = undefined;
-    if (!event.rootConversationId)
-      files.owed.owe(`Kata: this ${NAMESPACE} SessionStart carried no rootConversationId, so this plugin supplied neither the Kata contract nor session attention: run \`kata agent-hook install antigravity\` for Kata's own, or use an agy that sends rootConversationId.`, undefined, true);
     return {};
   }
   const hooks = await root.session.agentHooks(ctx, NAMESPACE);

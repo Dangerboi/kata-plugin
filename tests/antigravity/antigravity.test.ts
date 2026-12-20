@@ -640,7 +640,7 @@ test("with KATA_ANTIGRAVITY_CONTRACT on and no Kata hook, the lead's SessionStar
   expect(calls[0]).toStartWith(`agent-hook attention-native antigravity start --session ${lead.id} --ref ${ref}`);
 });
 
-test("with KATA_ANTIGRAVITY_CONTRACT on, a rootless child whose spawn bind was missed, a rootless child with nothing pending and a rootless lead get no contract or attention; the lead is told", async () => {
+test("with KATA_ANTIGRAVITY_CONTRACT on, a rootless child whose spawn bind was missed, a rootless child with nothing pending and a rootless lead get no contract or attention; the missing-hook line shows only where Kata's hook lacks it", async () => {
   const ref = await ticketRef("Unbound agy child", { body: "The bind never landed." });
   const lead = conversation();
   const fake = hookKata("supply-unbound", statusOf(false, false));
@@ -657,13 +657,31 @@ test("with KATA_ANTIGRAVITY_CONTRACT on, a rootless child whose spawn bind was m
     expect(injected(await firstTurn(idle))).not.toContain(CONTRACT);
     const rootless = conversation(undefined, true);
     expect(await rootless.event("SessionStart")).toEqual({});
-    const first = injected(await firstTurn(rootless));
-    expect(first).not.toContain(CONTRACT);
-    expect(first).toContain("carried no rootConversationId");
-    expect(first).toContain("kata agent-hook install antigravity");
-    expect(injected(await firstTurn(rootless, 1))).not.toContain("carried no rootConversationId");
+    expect(injected(await firstTurn(rootless))).not.toContain(CONTRACT);
   }));
   expect(attentionCalls(fake)).toEqual([]);
+});
+
+test("with KATA_ANTIGRAVITY_CONTRACT on, a rootless lead is told of a missing Kata hook and not where Kata's hook supplies both", async () => {
+  const ref = await ticketRef("Rootless agy lead", { body: "No rootConversationId." });
+  const absent = hookKata("supply-rootless-none", statusOf(false, false));
+  await withSwitch(ref, () => withKata(absent.path, async () => {
+    const rootless = conversation(undefined, true);
+    expect(await rootless.event("SessionStart")).toEqual({});
+    const first = injected(await firstTurn(rootless));
+    expect(first).not.toContain(CONTRACT);
+    expect(first).toContain(MISSING);
+  }));
+  expect(attentionCalls(absent)).toEqual([]);
+  const installed = hookKata("supply-rootless-full", statusOf(true, true));
+  await withSwitch(ref, () => withKata(installed.path, async () => {
+    const rootless = conversation(undefined, true);
+    expect(await rootless.event("SessionStart")).toEqual({});
+    const first = injected(await firstTurn(rootless));
+    expect(first).not.toContain(CONTRACT);
+    expect(first).not.toContain(MISSING);
+  }));
+  expect(attentionCalls(installed)).toEqual([]);
 });
 
 test("with KATA_ANTIGRAVITY_CONTRACT on, Kata's attention-only hook keeps attention and the plugin supplies the contract; an unclear status gets neither and is told", async () => {
