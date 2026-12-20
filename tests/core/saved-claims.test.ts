@@ -47,9 +47,39 @@ test("a hinted record is kept, with a planned ticket's recovery for a planned or
 
 test("a saved claim is kept and told only in a plan that has planned, as fixed under a configured parent; a planned ticket's is recovered and not told", () => {
   expect(savedClaimNext(pinned)).toEqual({ how: "keep", tell: "kept" });
-  expect(savedClaimNext({ ...pinned, planned: false })).toEqual({ how: "finish" });
+  expect(savedClaimNext({ ...pinned, planned: false })).toEqual({ how: "finish", adopt: true });
   expect(savedClaimNext({ ...pinned, told: true })).toEqual({ how: "finish" });
   expect(savedClaimNext({ ...pinned, configured: true, planned: false })).toEqual({ how: "finish", tell: "fixed" });
   expect(savedClaimNext({ ...pinned, inPlan: true })).toEqual({ how: "keep", plan: true });
   expect(savedClaimNext({ ...pinned, configured: true, namesParent: true })).toEqual({ how: "keep", plan: true });
+});
+
+// The decision for every combination of what `savedClaimNext` reads, stated as rules in order. No rule is a catch-all: a combination no rule names fails the test, and an
+// implementation that drops a rule decides some combination differently from the one stated here.
+type Inputs = Parameters<typeof savedClaimNext>[0];
+const RULES: { name: string; when: (c: Inputs) => boolean; next: ReturnType<typeof savedClaimNext> }[] = [
+  { name: "a hinted record of a ref that was never hinted finishes", when: c => c.hinted && !c.hintedRef, next: { how: "finish" } },
+  { name: "a hinted ticket in the plan is recovered", when: c => c.hinted && c.inPlan, next: { how: "keep", plan: true } },
+  { name: "a hinted configured parent is recovered", when: c => c.hinted && c.configured && c.namesParent, next: { how: "keep", plan: true } },
+  { name: "a hinted ticket under a configured parent is left alone", when: c => c.hinted && c.configured && !c.namesParent && !c.inPlan, next: { how: "finish" } },
+  { name: "a hinted ticket outside the plan is kept", when: c => c.hinted && c.hintedRef && !c.configured && !c.inPlan, next: { how: "keep" } },
+  { name: "a told ticket's claim, not hinted, finishes", when: c => !c.hinted && c.hintedRef, next: { how: "finish" } },
+  { name: "a planned ticket is recovered", when: c => !c.hinted && !c.hintedRef && c.inPlan, next: { how: "keep", plan: true } },
+  { name: "a configured parent is recovered", when: c => !c.hinted && !c.hintedRef && !c.inPlan && c.configured && c.namesParent, next: { how: "keep", plan: true } },
+  { name: "the plan's own parent is told nothing, configured or not, and left to the claim's step", when: c => !c.hinted && !c.hintedRef && !c.inPlan && c.namesParent && !c.configured, next: { how: "finish", adopt: true } },
+  { name: "a claim told already finishes", when: c => !c.hinted && !c.hintedRef && !c.inPlan && !c.namesParent && c.told, next: { how: "finish" } },
+  { name: "a claim under a configured parent is told as fixed", when: c => !c.hinted && !c.hintedRef && !c.inPlan && !c.namesParent && !c.told && c.configured, next: { how: "finish", tell: "fixed" } },
+  { name: "a claim in a plan that has planned is kept and told", when: c => !c.hinted && !c.hintedRef && !c.inPlan && !c.namesParent && !c.told && !c.configured && c.planned, next: { how: "keep", tell: "kept" } },
+  { name: "a claim before the plan has planned is left to the claim's step", when: c => !c.hinted && !c.hintedRef && !c.inPlan && !c.namesParent && !c.told && !c.configured && !c.planned, next: { how: "finish", adopt: true } },
+];
+
+test("every combination of the inputs has a stated decision", () => {
+  const keys = ["hinted", "hintedRef", "inPlan", "namesParent", "configured", "planned", "told"] as const;
+  for (let bits = 0; bits < 1 << keys.length; bits++) {
+    const c = Object.fromEntries(keys.map((key, n) => [key, !!(bits & 1 << n)])) as unknown as Inputs;
+    // The rules are disjoint except where an earlier row is meant to win; the first that names the combination decides it.
+    const rule = RULES.find(r => r.when(c));
+    expect(rule, JSON.stringify(c)).toBeDefined();
+    expect(savedClaimNext(c), `${rule!.name}: ${JSON.stringify(c)}`).toEqual(rule!.next);
+  }
 });

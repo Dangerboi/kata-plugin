@@ -1972,7 +1972,11 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				const prior = state.plan.parent;
 				await ensureParent(job, params, ctx);
 				// An init that binds a different parent starts the plan afresh: a claim seen before it is not news about this plan.
-				if (target && state.plan.parent !== prior) { mem.claimNotes.clear(); mem.unqualified.clear(); }
+				if (target && state.plan.parent !== prior) {
+					mem.claimNotes.clear();
+					// A hinted record is the lead's own claim of a ticket it was told to claim, whatever the plan's parent.
+					for (const [key, record] of [...mem.unqualified]) if (!record.hinted) mem.unqualified.delete(key);
+				}
 				if (creates && !state.plan.local) await reopenForChild(job);
 			}
 			cwd = state.plan.workspace;
@@ -2416,9 +2420,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	}
 
 	// A saved claim's next step is decided by `savedClaimNext`; a verdict is applied to the record as it is now (`settleSaved`), by the session that holds it.
-	const savedNext = (pinned: string, hinted: boolean, parent?: string) => savedClaimNext({
-		hinted, hintedRef: hintedRef(pinned), inPlan: inPlan(pinned), namesParent: namesPlanParent(parent ?? state.plan.parent, state.aliases, pinned), configured: !!configuredRef(), planned: hasPlanned(),
-		told: mem.toldClaims.has(toldKey(pinned, configuredRef() ? "fixed" : "kept")) || mem.lead.has(`kept-claim:${pinned}`) });
+	// `told` is what the claim was told already; the claim's own step asks with `false`, as it tells nothing and keeps a repeated claim too.
+	const savedNext = (pinned: string, hinted: boolean, parent?: string, told = mem.toldClaims.has(toldKey(pinned, configuredRef() ? "fixed" : "kept")) || mem.lead.has(`kept-claim:${pinned}`)) => savedClaimNext({
+		hinted, hintedRef: hintedRef(pinned), inPlan: inPlan(pinned), namesParent: namesPlanParent(parent ?? state.plan.parent, state.aliases, pinned), configured: !!configuredRef(), planned: hasPlanned(), told });
 	const settle = (memory: Memory, key: string, entry: SavedClaim, how: "finish" | "retry"): void => { if (memory === mem && settleSaved(memory.unqualified, key, entry, how)) persist(NO_JOB); };
 
 	// A claim Kata refused (exit 4 or 5, `already_claimed`/`not_found`, or a `claim conflict` line); a timeout or daemon error (exit 1, 7, 8) is not one.
@@ -2547,31 +2551,19 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 					}
 				}
 				if (!adopts) return;
-				const namesParent = namesPlanParent(state.plan.parent, state.aliases, target);
-				const planned = inPlan(target);
-				const configuredParent = !!configuredRef() && namesParent;
-				// A claim of a planned ticket or of the configured parent may bring a TTL back, as a renewal does; the claim also recovers
-				// an expired one, since no attention start follows. Any other claim adopts its issue below.
-				// The saved record of a hinted bare id ends with the step when the claim is kept or settled here (a planned or configured claim whose recovery landed, a keep that
-				// succeeded or was refused); a recovery or keep that failed leaves it to the next `keptClaim`, as does a step the process ends before it gets here.
+				// What the claim needs is `savedClaimNext`'s, as a later hook's: a planned ticket's or the configured parent's claim brings its expiry back and recovers an expired one (no attention start follows);
+				// a ticket the lead was told to claim, or a claim after the plan has planned, is kept and never adopted; a claim nothing keeps adopts its issue below.
+				// The saved record of a hinted bare id ends with the step when the claim is kept or settled here (a recovery that landed, a keep that succeeded or was refused); a recovery or keep
+				// that failed leaves it to the next `keptClaim`, as does a step the process ends before it gets here.
+				const next = savedNext(target, claiming && hintedRef(target), undefined, false);
 				const finished = () => { if (savedEntry) settle(memory, key, savedEntry, "finish"); };
-				if (planned || configuredRef()) {
-					if (!claiming || !(planned || configuredParent) || await keepOwnClaim(job, target, workspace, claiming, true) !== "failed") finished();
-					return;
-				}
-				// A claim of a ticket the lead was told to claim is kept whatever the plan holds, and never adopted.
-				if (claiming && hintedRef(target)) {
-					if (await keepOwnClaim(job, target, workspace) !== "failed") finished();
-					return;
-				}
-				// A claim sets the parent only of the session's first plan: once the plan has had a task or ticket item, it keeps its parent (or lack of one), whatever it is.
-				// A parent the plugin made for a subagent's run or a launch holds no plan, so it is replaced (an empty automatic one is retired).
-				if (hasPlanned() && !(state.plan.parent && namesParent)) {
-					if (note) note.outcome = "kept";
+				if (next.how === "keep") {
+					if (next.tell && note) note.outcome = "kept";
 					// The claim is still the session's work (see `keepOwnClaim`).
-					await keepOwnClaim(job, target, workspace, claiming);
+					if (await keepOwnClaim(job, target, workspace, claiming, !!next.plan) !== "failed") finished();
 					return;
 				}
+				if (!next.adopt) { finished(); return; }
 				let applied = false;
 				try {
 					await owned(job, target, workspace, { silent: true });
@@ -2960,9 +2952,10 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				// A pin still running when the wait ended dies with a process that ends at once: its claim is saved by its bare id and folder, for the next hook to qualify and tell.
 				let saved = false;
 				for (const [key, note] of mem.claimNotes) {
-					const why = claimWhy(note);
-					// Whether the plan keeps its parent against a claim is known before its pin: the claim's step decides it by the same test.
-					if (!note.qualifying || !note.workspace || !note.proven || hintedRef(note.ref) || (why !== "fixed" && why !== "kept" && !(why === "pending" && hasPlanned())) || mem.unqualified.has(key)) continue;
+					if (!note.qualifying || !note.workspace || !note.proven || mem.unqualified.has(key)) continue;
+					// Whether the plan keeps its parent against a claim is known before its pin: the claim's step decides it by the same table.
+					const next = savedNext(note.ref, false, parent, false);
+					if (next.how === "finish" && !next.tell) continue;
 					mem.unqualified.set(key, { ref: note.ref, workspace: note.workspace });
 					saved = true;
 				}
@@ -2984,10 +2977,10 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 					return why === "fixed" ? fixedClaimLine(pinned, parent, wording) : keptClaimLine(pinned, parent, wording);
 				}
 				for (const note of mem.claimNotes.values()) {
-					const why = claimWhy(note);
-					if (note.failed || note.qualifying || hintedRef(note.ref) || !note.proven || note.outcome === "refused" || (why !== "kept" && why !== "fixed") || namesPlanParent(parent, state.aliases, note.ref) || inPlan(note.ref)) continue;
-					// A ref the pin has not qualified in time is left untold: a bare key saved now would let the qualified claim be told again in a later process.
-					if (SHORT_ID_ONLY.test(note.ref) || mem.toldClaims.has(toldKey(note.ref, why)) || !mem.lead.once(`kept-claim:${note.ref}`)) continue;
+					// A claim whose adoption failed (outage, refusal) is not kept. A ref the pin has not qualified in time is left untold: a bare key saved now would let the qualified claim be told again in a later process.
+					if (note.failed || note.qualifying || !note.proven || note.outcome === "refused" || note.outage || note.reason || SHORT_ID_ONLY.test(note.ref)) continue;
+					const why = savedNext(note.ref, false, parent).tell;
+					if (!why || !mem.lead.once(`kept-claim:${note.ref}`)) continue;
 					mem.toldClaims.add(toldKey(note.ref, why));
 					note.told = true;
 					// Saved here, not queued: this runs in the claim's own hook, which ends right after, and a later process must find the mark.

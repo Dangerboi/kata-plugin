@@ -9313,11 +9313,13 @@ function savedClaimNext(c) {
     return { how: "finish" };
   if (recovers)
     return { how: "keep", plan: true };
+  if (c.namesParent)
+    return { how: "finish", adopt: true };
   if (c.told)
     return { how: "finish" };
   if (c.configured)
     return { how: "finish", tell: "fixed" };
-  return c.planned ? { how: "keep", tell: "kept" } : { how: "finish" };
+  return c.planned ? { how: "keep", tell: "kept" } : { how: "finish", adopt: true };
 }
 function settleSaved(records, key, entry, how) {
   if (records.get(key) !== entry)
@@ -12575,7 +12577,9 @@ ${task.content}` : task.ref || task.content;
         await ensureParent(job, params, ctx);
         if (target && state.plan.parent !== prior) {
           mem.claimNotes.clear();
-          mem.unqualified.clear();
+          for (const [key, record] of [...mem.unqualified])
+            if (!record.hinted)
+              mem.unqualified.delete(key);
         }
         if (creates && !state.plan.local)
           await reopenForChild(job);
@@ -13052,14 +13056,14 @@ ${planText}` : planText;
       }
     }
   }
-  const savedNext = (pinned, hinted, parent) => savedClaimNext({
+  const savedNext = (pinned, hinted, parent, told = mem.toldClaims.has(toldKey(pinned, configuredRef() ? "fixed" : "kept")) || mem.lead.has(`kept-claim:${pinned}`)) => savedClaimNext({
     hinted,
     hintedRef: hintedRef(pinned),
     inPlan: inPlan(pinned),
     namesParent: namesPlanParent(parent ?? state.plan.parent, state.aliases, pinned),
     configured: !!configuredRef(),
     planned: hasPlanned(),
-    told: mem.toldClaims.has(toldKey(pinned, configuredRef() ? "fixed" : "kept")) || mem.lead.has(`kept-claim:${pinned}`)
+    told
   });
   const settle = (memory, key, entry, how) => {
     if (memory === mem && settleSaved(memory.unqualified, key, entry, how))
@@ -13214,27 +13218,20 @@ ${planText}` : planText;
         }
         if (!adopts)
           return;
-        const namesParent = namesPlanParent(state.plan.parent, state.aliases, target);
-        const planned = inPlan(target);
-        const configuredParent = !!configuredRef() && namesParent;
+        const next = savedNext(target, claiming && hintedRef(target), undefined, false);
         const finished = () => {
           if (savedEntry)
             settle(memory, key, savedEntry, "finish");
         };
-        if (planned || configuredRef()) {
-          if (!claiming || !(planned || configuredParent) || await keepOwnClaim(job, target, workspace, claiming, true) !== "failed")
-            finished();
-          return;
-        }
-        if (claiming && hintedRef(target)) {
-          if (await keepOwnClaim(job, target, workspace) !== "failed")
-            finished();
-          return;
-        }
-        if (hasPlanned() && !(state.plan.parent && namesParent)) {
-          if (note)
+        if (next.how === "keep") {
+          if (next.tell && note)
             note.outcome = "kept";
-          await keepOwnClaim(job, target, workspace, claiming);
+          if (await keepOwnClaim(job, target, workspace, claiming, !!next.plan) !== "failed")
+            finished();
+          return;
+        }
+        if (!next.adopt) {
+          finished();
           return;
         }
         let applied = false;
@@ -13779,8 +13776,10 @@ ${planText}` : planText;
         const parent = state.plan.parent;
         let saved = false;
         for (const [key, note] of mem.claimNotes) {
-          const why = claimWhy(note);
-          if (!note.qualifying || !note.workspace || !note.proven || hintedRef(note.ref) || why !== "fixed" && why !== "kept" && !(why === "pending" && hasPlanned()) || mem.unqualified.has(key))
+          if (!note.qualifying || !note.workspace || !note.proven || mem.unqualified.has(key))
+            continue;
+          const next = savedNext(note.ref, false, parent, false);
+          if (next.how === "finish" && !next.tell)
             continue;
           mem.unqualified.set(key, { ref: note.ref, workspace: note.workspace });
           saved = true;
@@ -13807,10 +13806,10 @@ ${planText}` : planText;
           return why === "fixed" ? fixedClaimLine(pinned, parent, wording) : keptClaimLine(pinned, parent, wording);
         }
         for (const note of mem.claimNotes.values()) {
-          const why = claimWhy(note);
-          if (note.failed || note.qualifying || hintedRef(note.ref) || !note.proven || note.outcome === "refused" || why !== "kept" && why !== "fixed" || namesPlanParent(parent, state.aliases, note.ref) || inPlan(note.ref))
+          if (note.failed || note.qualifying || !note.proven || note.outcome === "refused" || note.outage || note.reason || SHORT_ID_ONLY.test(note.ref))
             continue;
-          if (SHORT_ID_ONLY.test(note.ref) || mem.toldClaims.has(toldKey(note.ref, why)) || !mem.lead.once(`kept-claim:${note.ref}`))
+          const why = savedNext(note.ref, false, parent).tell;
+          if (!why || !mem.lead.once(`kept-claim:${note.ref}`))
             continue;
           mem.toldClaims.add(toldKey(note.ref, why));
           note.told = true;

@@ -1,6 +1,7 @@
 import { testKataMeets } from "../support/kata-version";
 import { expect, test } from "bun:test";
 import type { TodoResult } from "../../core/core-api";
+import { LIMITS } from "../../core/limits";
 import { sessionParentKeys } from "../../core/model";
 import { TAKEOVER_NEEDS_TASK } from "../../core/wording";
 import { parentEntry } from "../../core/saved-state";
@@ -591,6 +592,28 @@ test("a hinted bare-id claim whose pin outlasts the hook is saved at once, and t
   expect(await reportsOn(ref)).toEqual([]);
 });
 
+test("a bare-id re-claim of the plan's own parent whose pin outlasts the hook is saved, and no hook tells anything about it", async () => {
+  if (!needsClaim) return;
+  const a = lead();
+  const parent = await a.plan(["Own step"]);
+  await strandedBareClaim(a, parent, false);
+  expect(await a.core.tools.keptClaim(a.ctx, Date.now() + 3000)).toBeUndefined();
+  const b = await resume(a);
+  expect(await b.core.tools.keptClaim(b.ctx)).toBeUndefined();
+  expect(latestSnapshot(b.entries)?.unqualified).toBeUndefined();
+});
+
+test("an init that binds a new parent drops the saved claims of the old plan but keeps the hinted ones", async () => {
+  if (!needsClaim) return;
+  const a = lead(); await a.view();
+  const ref = await hintedTicket(a, "Hinted across init");
+  const short = await strandedBareClaim(a, ref, true);
+  const b = await resume(a);
+  expect(latestSnapshot(b.entries)?.unqualified).toEqual([{ ref: short, workspace: cwd, hinted: true }]);
+  await ok(b, "init", { ref: await ticketRef("Another parent"), items: ["Other step"] });
+  expect(latestSnapshot(b.entries)?.unqualified).toEqual([{ ref: short, workspace: cwd, hinted: true }]);
+});
+
 test("a saved claim is not spent by hooks with no time to ask Kata: only a pin that asked counts as a try", async () => {
   if (!needsClaim) return;
   const a = lead();
@@ -686,7 +709,7 @@ async function hangingStepReads(title: string, hook: boolean) {
   fault.holding = async args => {
     if (args[0] !== "show") return;
     if (args.includes(ref)) reads++;
-    if (args.includes(short) && !hung) { hung = true; await new Promise(resolve => setTimeout(resolve, 3000)); }
+    if (args.includes(short) && !hung) { hung = true; await new Promise(resolve => setTimeout(resolve, LIMITS.pinWaitMs + 2000)); }
   };
   await shellClaim(a, `kata claim ${short} --force`);
   if (hook) await a.core.tools.keptClaim(a.ctx);
