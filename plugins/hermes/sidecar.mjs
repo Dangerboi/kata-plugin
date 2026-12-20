@@ -9071,8 +9071,9 @@ function createNativeMirror(e) {
         ownSnapshotLanded(ctx);
     }
     const cut = kata.refused() !== refusedAtStart;
-    report(ctx, cut ? [] : failures);
-    return !failures.length && !cut;
+    const real = failures.filter((failure) => !(kataErrorOf(failure.error) instanceof KataFrozen));
+    report(ctx, real);
+    return !real.length && !cut;
   }
   const listApplied = (ctx, phases, ok, seq = lists.arrive()) => lists.applied(sid(ctx) ?? "", listDigest(phases), ok, seq);
   function mirror(ctx, phases, { renames = [] } = {}) {

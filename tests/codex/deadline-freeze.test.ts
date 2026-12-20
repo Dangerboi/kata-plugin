@@ -194,31 +194,24 @@ test("a freeze that falls during the local plan's replay starts no task create",
   expect(core.todo.recovery.saved()!.tried).toEqual({});
 });
 
-// The save is what freezes: the update_plan error path saves its held entries and then rethrows, so a replay still running must start nothing from the moment of that save.
-test("saving the state freezes the plan writes before it reads, so a replay released after the save starts no further step", async () => {
+// The hook's work saves midway (a Stop handler does): that save freezes nothing, and the freeze comes with the hook's final save.
+test("a save the hook's work makes midway freezes no write, so a plan replay after it still lands every step", async () => {
   const { withCore } = await import("../../plugins/codex/src/codex-runtime");
-  const session = `freeze-save-${unique()}`, data = path.join(scratch, `plugin-${session}`);
+  const session = `freeze-mid-${unique()}`, data = path.join(scratch, `plugin-${session}`);
   const kw = kataWrapper(scratch, { target: binary, name: `freeze-${session}` });
-  const names = Array.from({ length: 3 }, (_, at) => `Saved ${at} ${session}`);
+  const names = Array.from({ length: 3 }, (_, at) => `Midway ${at} ${session}`);
   const phases: NativePhase[] = [{ name: "Tasks", tasks: [`Seed ${session}`, ...names].map(content => ({ content, status: "pending" as const })) }];
   const before = ["PLUGIN_DATA", "KATA_CODEX_EXECUTABLE"].map(name => [name, process.env[name]] as const);
   Object.assign(process.env, { PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: kw.path });
   try {
     const event = { hook_event_name: "UserPromptSubmit", session_id: session, cwd };
     await withCore(event, async (_core, ctx, _state, _save, root) => { await root.todo.mirror(ctx, [{ name: "Tasks", tasks: [phases[0]!.tasks[0]!] }]); });
-    await expect(withCore(event, async (_core, ctx, _state, save, root) => {
-      kw.forgetCalls();
-      kw.holdCalls("create");
-      root.todo.recovery.begin(phases);
-      const replay = root.todo.mirror(ctx, phases);
-      for (let waited = 0; !kw.kataCalls().some(call => call.startsWith("create")) && waited < 100; waited++) await Bun.sleep(100);
+    await withCore(event, async (_core, ctx, _state, save, root) => {
       await save();
-      kw.releaseCalls();
-      expect(await replay).toBe(false);
-      throw new Error("hook failed");
-    })).rejects.toThrow("hook failed");
+      expect(await root.todo.mirror(ctx, phases)).toBe(true);
+    });
     const made = (await kata(["list", "--all", "--status", "all", "--json"])).issues.filter((issue: any) => names.includes(issue.title)).map((issue: any) => issue.title);
-    expect(made).toEqual([names[0]]);
+    expect(made.sort()).toEqual([...names].sort());
   } finally { kw.reset(); for (const [name, value] of before) value === undefined ? delete process.env[name] : process.env[name] = value; }
 }, 60_000);
 
@@ -243,4 +236,25 @@ test("a freeze that falls inside a step that writes twice (a create, then its st
   expect(await core.todo.mirror(ctx, next)).toBe(false);
   expect(writes).toEqual(["create"]);
   expect(Object.keys(core.todo.recovery.saved()!.tried)).toEqual([started]);
+});
+
+test("a pass the freeze cut still reports what Kata itself refused, and says nothing of the writes the freeze held back", async () => {
+  const id = `freeze-report-${unique()}`, entries: any[] = [], notes: string[] = [];
+  const seed = `Report seed ${unique()}`, refused = `Report refused ${unique()}`, held = `Report held ${unique()}`;
+  let core: ReturnType<typeof ompCore>;
+  const exec = async (_file: string, args: string[], opts: any) => {
+    if (args[0] === "create" && args.includes(refused)) {
+      core.todo.recovery.freeze();
+      return { code: 1, stdout: "", stderr: JSON.stringify({ error: { code: "invalid_input", message: "Kata refused that title" } }), killed: false };
+    }
+    return run(args, opts.cwd, opts.timeout, undefined, opts.input);
+  };
+  core = ompCore({ entries, executable: binary, exec });
+  const ctx = { cwd, ui: { notify: (message: string) => notes.push(message) }, sessionManager: { getSessionId: () => id, getBranch: () => entries } };
+  expect(await core.todo.mirror(ctx, [{ name: "Tasks", tasks: [{ content: seed, status: "pending" as const }] }])).toBe(true);
+  const next: NativePhase[] = [{ name: "Tasks", tasks: [{ content: seed, status: "pending" as const }, { content: refused, status: "pending" as const }, { content: held, status: "pending" as const }] }];
+  expect(await core.todo.mirror(ctx, next)).toBe(false);
+  expect(notes.join("\n")).toContain("Kata refused that title");
+  expect(notes.join("\n")).not.toContain("not started");
+  expect(notes).toHaveLength(1);
 });

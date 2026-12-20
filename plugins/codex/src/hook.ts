@@ -301,7 +301,8 @@ async function run() {
         atDeadline.save = () => save();
         context("PostToolUse", [inbox.text, notice, plan.text].filter(Boolean).join("\n\n"));
       } catch (error) {
-        // A failure after the notice took its lines is a cut-off too: the entries go back as they were, so the lines come again.
+        // A failure after the notice took its lines is a cut-off too: the entries go back as they were, so the lines come again. This save ends the hook (the error is rethrown), so nothing starts a Kata write after it.
+        root.todo.recovery.freeze();
         await save(held).catch(() => undefined);
         throw error;
       }

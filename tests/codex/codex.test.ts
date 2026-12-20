@@ -3927,3 +3927,16 @@ test("the Stop reminder lists the open steps in the order of the last update_pla
   expect(reason.indexOf("Deploy order-stop")).toBeGreaterThan(-1);
   expect(reason.indexOf("Deploy order-stop")).toBeLessThan(reason.indexOf("Backup order-stop"));
 });
+
+test("a lead Stop that takes in a kept report of an untracked child posts it after the work: the save the Stop handler makes midway freezes no write", { timeout: 90000 }, () => {
+  const f = planFixture("stop-spill-lead");
+  try {
+    f.env.KATA_CODEX_DELEGATES = "off";
+    f.start("child-a", "/root/other_ab12", "turn-1");
+    const dir = spillDir(f, "stop-spill-lead");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, "child-a-turn-1.json"), JSON.stringify({ agent: "child-a", turn: "turn-1", text: "kept stop report" }));
+    f.run(E.stop({ last_assistant_message: "Done for now." }));
+    expect(commentsWith(f, "kept stop report")).toHaveLength(1);
+  } finally { f.close(); }
+});

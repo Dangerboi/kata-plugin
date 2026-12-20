@@ -6,7 +6,7 @@ import { ClosePending, toldKey } from "./engine-state";
 import { sessionIdOf, type HostContext } from "./host-types";
 import { OwnershipRefused, type IssueGuard } from "./issue-guard";
 import { itemKey, needsParent, TICKET, type PlanOps } from "./plan-ops";
-import { isHubOutage, isKataCode, outageOf, reasonOf, type Job, type Kata } from "./kata-cli";
+import { isHubOutage, isKataCode, KataFrozen, kataErrorOf, outageOf, reasonOf, type Job, type Kata } from "./kata-cli";
 import { LIMITS } from "./limits";
 import { digest, itemTicket, META, sessionParentKeys, type KataIssue, type Task } from "./model";
 import { messageOf, type Timers } from "./platform";
@@ -851,10 +851,11 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 			if (renames.length) pendingRenames.set(session, [...renames, ...pendingRenames.get(session) ?? []]);
 			if (persist(job)) ownSnapshotLanded(ctx);
 		}
-		// A pass the freeze cut is not the truth about Kata: its refused writes are no failure to show, and it is not a pass that took the list.
+		// A write the freeze refused is no failure to show (the hook is ending, and the next one repeats it); what Kata itself refused still is. The pass is not one that took the list.
 		const cut = kata.refused() !== refusedAtStart;
-		report(ctx, cut ? [] : failures);
-		return !failures.length && !cut;
+		const real = failures.filter(failure => !(kataErrorOf(failure.error) instanceof KataFrozen));
+		report(ctx, real);
+		return !real.length && !cut;
 	}
 
 	const listApplied = (ctx: HostContext, phases: NativePhase[], ok: boolean, seq = lists.arrive()) => lists.applied(sid(ctx) ?? "", listDigest(phases), ok, seq);
