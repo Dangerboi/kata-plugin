@@ -20,7 +20,7 @@ const blockingComments = async (ref: string) => (await commentsOf(ref)).filter(c
 const closeCalls = (app: { calls: string[][] }, ref: string) => app.calls.filter(c => c[0] === "close" && c[1].endsWith(`#${ref}`));
 const claimed = async (app: { event: (name: string, data?: unknown) => Promise<unknown> }, title: string) => {
   const ticket = await issue(title); await kata(["claim", ticket, "--json"]);
-  await app.event("tool_result", { toolName: "bash", input: { command: `kata claim pitest#${ticket}` }, isError: false, details: { exitCode: 0 } });
+  await app.event("tool_result", { toolName: "bash", input: { command: `kata claim pitest#${ticket}` }, content: [{ type: "text", text: "claimed" }], isError: false, details: { exitCode: 0 } });
   return ticket;
 };
 
@@ -197,6 +197,20 @@ test("init with a bare short id that resolves in the session project refuses to 
   expect(result.isError).toBe(true);
   expect(kataWrites(app.calls.slice(mark))).toEqual([]);
   expect((await show(beta)).children.map((c: any) => c.status)).toEqual(["open"]);
+});
+
+test("a claim the plan keeps its parent against is told with the claim's own result, once, and not again with the next todo result", async () => {
+  const app = await start();
+  const other = `pitest#${await issue("Late claim")}`;
+  await app.call({ op: "init", items: ["Pi first task"] });
+  await kata(["claim", other, "--json"]);
+  const claim = async () => (await app.event("tool_result", { toolName: "bash", input: { command: `kata claim ${other} --agent` }, content: [{ type: "text", text: "claimed" }], isError: false, details: { exitCode: 0 } }) as any)?.content?.map((part: any) => part.text).join("\n") ?? "";
+  const told = await claim();
+  expect(told).toContain(`Kata: claimed ${other}. This session still adds`);
+  expect(told).toContain(`Start a fresh session and claim ${other} before the first todo`);
+  expect(await claim()).not.toContain("still adds");
+  const next = await app.call({ op: "append", items: ["Pi second task"] });
+  expect(next.content.map((part: any) => part.text).join("\n")).not.toContain("not the plan parent");
 });
 
 test("plan tasks carry the plan label, a ticket item's ticket does not, and the ready queue without the label leaves the tasks out", async () => {

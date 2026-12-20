@@ -189,6 +189,7 @@ interface NativeMirrorEngine {
 	namedParentDue(ctx: HostContext, open: boolean, on?: Memory): unknown;
 	namedParentNotices(job: Job, ctx: HostContext, on?: Memory): Promise<TodoNotice[]>;
 	claimWhy(note: ClaimNote): ClaimWhy;
+	hintedRef(ref: string): boolean;
 	saveSoon(): void;
 }
 
@@ -197,7 +198,7 @@ const tipOf = (branch: readonly any[]): string | undefined => branch[branch.leng
 
 export function createNativeMirror(e: NativeMirrorEngine) {
 	const { state, memory, currentId, currentCtx, namespace, wording, listName, advice, kata, debug, main, serial, bounded, now, persist, uiOf, wentDown, isLeadCall, delegates,
-		leads, delegatedTask, unassigned, entryRefusal, forkSource, owedNotices, nativePlanSection, namedParentDue, namedParentNotices, claimWhy, saveSoon, issues, plan } = e;
+		leads, delegatedTask, unassigned, entryRefusal, forkSource, owedNotices, nativePlanSection, namedParentDue, namedParentNotices, claimWhy, hintedRef, saveSoon, issues, plan } = e;
 	const { owned, work, markReview, flagForReview } = issues;
 	const { clearAttention, settleTicket, note, noteKey, flagKey, unflag, inPlan, apply, transition, load, enterPlan, replayLocal, reopenParent, markAutomaticParent, ensureParent, parentSources, localTask } = plan;
 	const parentKeys = sessionParentKeys(namespace);
@@ -500,7 +501,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 	// item the mirror turns into what the line needs (a plain item makes the parent; while the plan has no tasks, a ticket item makes the first one).
 	function claimWait(phases: NativePhase[]): boolean {
 		if (state.plan.parent || state.plan.local || !memory().claimNotes.size) return false;
-		return [...memory().claimNotes.values()].some(n => !n.hadPlan && !n.outcome && n.proven && n.workspace) || nativeItems(phases).some(item => nativeOpen(item.status) && (!state.plan.tasks.length || !itemTicket(item.content)));
+		return [...memory().claimNotes.values()].some(n => !n.hadPlan && !n.outcome && n.proven && n.workspace && !hintedRef(n.ref)) || nativeItems(phases).some(item => nativeOpen(item.status) && (!state.plan.tasks.length || !itemTicket(item.content)));
 	}
 	// `plan` (a lead's omp list, whose own mirror omp queues without holding the result) also asks for the plan section: it is `plan` of the answer
 	// when a mirror pass covering this list (the same list, or a newer one) took the whole of it, so a host that records it as sent need not send it again.
@@ -532,7 +533,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 			if (note.qualifying) continue;
 			const why = claimWhy(note);
 			memory().claimNotes.delete(key);
-			if (note.failed) continue;
+			if (note.failed || hintedRef(note.ref)) continue;
 			// An item this call's list names is the claim worked as an item: nothing to advise, even before the mirror has appended it.
 			const listed = nativeItems(phases).some(item => { const ticket = itemTicket(item.content); return ticket !== undefined && hasRef(ticket.ref, note.ref); });
 			if (namesPlanParent(state.plan.parent, state.aliases, note.ref) || inPlan(note.ref) || listed || memory().toldClaims.has(toldKey(note.ref, why))) continue;

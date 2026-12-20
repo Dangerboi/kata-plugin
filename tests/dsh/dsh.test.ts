@@ -20,7 +20,7 @@ const PROJECT = "dshtest";
 const AUTHOR = "dsh-builder";
 const root = path.resolve(import.meta.dir, "../..");
 const store = realKata({ prefix: "dsh", author: AUTHOR, project: PROJECT, adopt: true });
-const { cwd, show, kata, sessionParents, commentsOf, binary, qref } = store;
+const { cwd, show, kata, sessionParents, commentsOf, binary, qref, sh } = store;
 
 // The adapter's executable: the real binary, behind a wrapper that records every call.
 const kataBehind = kataWrapper(store.scratch, { target: binary, name: "dsh-kata" });
@@ -387,6 +387,20 @@ test("a spawn the plan refuses is denied before dsh starts a child", async () =>
 	expect((await host.spawnSubagent(id, { prompt: 'Work the plan item "Once only".', description: "Once only", name: "first" })).denied).toBeUndefined();
 	const again = await host.spawnSubagent(id, { prompt: 'Work the plan item "Once only".', description: "Once only", name: "second" });
 	expect(again.denied).toContain("Kata task: <title>");
+});
+
+test("a claim the plan keeps its parent against is told with the claim's own result, once, and not again with the next todo result", async () => {
+	const other = `${PROJECT}#${await store.issue("Late claim")}`;
+	const { host, id } = await startLead({ liveInbox: false });
+	await host.callTool(id, "todo_write", todos(["Plan item", "pending"]));
+	const claim = `kata claim ${other} --agent`;
+	const ran = async () => ({ value: { kind: "foreground", exitCode: 0, signal: null, timedOut: false, aborted: false }, text: (await sh(claim)).stdout });
+	const told = await host.callTool(id, "bash", { command: claim, cwd }, ran);
+	expect(told.text).toMatch(new RegExp(`Kata: claimed ${other}\\. This session still adds todo_write items under \\S+\\. Start a fresh session and claim ${other} before the first todo_write to put new todo_write items there\\.`));
+	expect((await host.callTool(id, "bash", { command: claim, cwd }, ran)).text).not.toContain("still adds");
+	const next = await host.callTool(id, "todo_write", todos(["Plan item", "pending"], ["More", "pending"]));
+	expect(next.text).not.toContain("not the plan parent");
+	expect(next.text).not.toContain("still adds");
 });
 
 test("a resumed session restores its plan and restarts attention", async () => {

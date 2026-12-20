@@ -28,7 +28,7 @@ export function listedSchema(host: { getAllTools?(): { name: string; parameters?
 // A tool result as omp and pi report it, in the shape `tools.result` takes: their `bash` tool's call is a shell call, a Kata MCP tool's is that tool's.
 export function toolResultOf(event: { toolName: string; input?: any; content?: unknown; isError?: boolean; details?: any; structuredContent?: unknown; result?: unknown }): ToolResult {
 	const { input, toolName } = event;
-	const call = toolName === "bash" && typeof input?.command === "string" ? { shell: { command: input.command as string, cwd: input.cwd, background: !!input.run_in_background } } : mcpVerb(toolName) ? { mcp: toolName } : {};
+	const call = toolName === "bash" && typeof input?.command === "string" ? { shell: { command: input.command as string, cwd: input.cwd, background: !!input.run_in_background } } : mcpVerb(toolName) ? { mcp: toolName, input } : {};
 	return { ...call, content: event.content, isError: event.isError, details: event.details, structuredContent: event.structuredContent, result: event.result };
 }
 

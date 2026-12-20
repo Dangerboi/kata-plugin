@@ -6,12 +6,15 @@ import type { Job, Kata } from "./kata-cli";
 import { CLAIM_EXPIRED, heldBySession, META, nextRevision, ownWriteLanded, reviewLabelArgs, sweepMarked, teammateOf, type KataIssue, type OwnedOptions } from "./model";
 import type { CoreEnvName, Exec } from "./platform";
 import { releaseTakesTeammate } from "./mcp";
-import { projectOf, sameRef } from "./refs";
+import { isQualifiedRef, projectOf, sameRef } from "./refs";
 import { ownership } from "./wording";
 
 export class OwnershipRefused extends Error {
 	constructor(readonly why: string, readonly advice = "") { super(`${why}; no work metadata was written.${advice ? ` ${advice}` : ""}`); }
 }
+
+// A refusal because the issue is held by one of this actor's other sessions or by a delegate: the claim is the actor's, and there is nothing for this session to keep.
+export class HoldRefused extends OwnershipRefused {}
 
 interface GuardSession {
 	id: string | undefined;
@@ -34,6 +37,8 @@ interface IssueGuardDeps {
 	setting(name: CoreEnvName): string | undefined;
 	session(): GuardSession;
 	isLead(job: Job): boolean;
+	// A claim hint was given for this ticket (its qualified id).
+	hinted(ref: string): void;
 	retryTakeover: string;
 	delegates(): {
 		heldBy(metadata: KataIssue["metadata"]): boolean;
@@ -126,18 +131,18 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 	}
 
 	// Delegates share an actor, so an owned task requires both the actor and the teammate.
-	async function owned(job: Job, ref: string, cwd: string, { mayClaim = false, allowClosed = false, revision, who, known }: OwnedOptions = {}): Promise<KataIssue> {
+	async function owned(job: Job, ref: string, cwd: string, { mayClaim = false, allowClosed = false, revision, who, known, silent = false }: OwnedOptions = {}): Promise<KataIssue> {
 		const delegates = deps.delegates(), session = deps.session(), lead = deps.isLead(job);
 		let issue: KataIssue = known ?? (await kata.show(job, ref, cwd)).issue;
 		if (revision !== undefined && issue.revision !== revision) throw new OwnershipRefused(ownership.changed(ref));
 		const currentActor = await actor(job, cwd, ref);
 		if (!who?.delegate && lead && delegates.heldBy(issue.metadata)) {
-			if (!(allowClosed && issue.status === "closed" && !delegates.holds(ref) && issue.owner === currentActor)) throw new OwnershipRefused(ownership.delegated(ref));
+			if (!(allowClosed && issue.status === "closed" && !delegates.holds(ref) && issue.owner === currentActor)) throw new HoldRefused(ownership.delegated(ref));
 			await delegates.returnClosed(job, ref, cwd, issue, session.teammate);
 			issue = (await kata.show(job, ref, cwd)).issue;
 		}
 		const holder = !who?.delegate && !who?.takeover && !who?.ticket && lead ? heldBySession(issue, session.ownSessions) : undefined;
-		if (holder) throw new OwnershipRefused(...ownership.held(ref, holder, deps.retryTakeover));
+		if (holder) throw new HoldRefused(...ownership.held(ref, holder, deps.retryTakeover));
 		// The plan parent, explicit or automatic, is claimed and checked without a teammate, so several sessions can share one; only the plan's own items and tickets carry the session's.
 		const configured = setting("KATA_REF");
 		const parental = lead && !who?.delegate && (!!who?.parent || (!!session.parent && sameRef(session.parent, ref)) || (!!configured && sameRef(configured, ref)));
@@ -150,8 +155,14 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 		// keys say a delegate does. Another session's default teammate on a released item, or none, is no bar; a teammate a user chose still is.
 		const implicitLead = !who?.delegate && (!!who?.implicit || (!!session.implicitTeammate && lead && (!who?.teammate || who.teammate === session.teammate)));
 		const sameTeammate = (i: KataIssue) => parental || teammateOf(i) === teammate || (implicitLead && (!teammateOf(i) || !!session.defaultName?.(teammateOf(i))) && !delegates.heldBy(i.metadata));
-		const hint = (i: KataIssue) => ownership.claimHint(ref, i.owner!, teammate && teammateOf(i) !== teammate ? { key: META.teammate, value: teammate } : undefined);
-		if (!sameTeammate(issue) && (issue.owner || assignedTeammate)) throw new OwnershipRefused(ownership.teammate(ref, assignedTeammate, teammate), pageAssigned(issue) ? hint(issue) : "");
+		// The hint is remembered (by the ticket's qualified ref) only when its text can reach the lead: a caller that swallows the refusal says `silent`.
+		const hint = async (i: KataIssue) => {
+			// A ticket Kata cannot qualify is not recorded (a bare entry could not be removed by its qualified ref), so the hint is then given without the claim being protected from adoption.
+			const qualified = silent ? undefined : i.qualified_id || await kata.qualify(job, i, cwd, ref).catch(() => undefined);
+			if (qualified && isQualifiedRef(qualified)) deps.hinted(qualified);
+			return ownership.claimHint(ref, i.owner!, teammate && teammateOf(i) !== teammate ? { key: META.teammate, value: teammate } : undefined);
+		};
+		if (!sameTeammate(issue) && (issue.owner || assignedTeammate)) throw new OwnershipRefused(ownership.teammate(ref, assignedTeammate, teammate), pageAssigned(issue) ? await hint(issue) : "");
 		const claimedNow = !issue.owner && mayClaim === true;
 		if (claimedNow) {
 			await kata.run(job, ["claim", ref, "--if-unowned"], cwd, parental ? { bare: true } : undefined);
@@ -162,7 +173,7 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 		const unclaimed = mayClaim === "check" && !issue.owner;
 		const heldNow = !who?.delegate && lead && delegates.heldBy(issue.metadata);
 		if ((issue.status !== "open" && !(allowClosed && issue.status === "closed")) || (!unclaimed && (issue.owner !== currentActor || !sameTeammate(issue))) || heldNow) {
-			throw new OwnershipRefused(ownership.notOwned(ref, currentActor, teammate), pageAssigned(issue) && !heldNow ? hint(issue) : "");
+			throw new (heldNow ? HoldRefused : OwnershipRefused)(ownership.notOwned(ref, currentActor, teammate), pageAssigned(issue) && !heldNow ? await hint(issue) : "");
 		}
 		if (!Number.isInteger(issue.revision) || issue.revision < 0) throw new OwnershipRefused(ownership.noRevision(ref));
 		// An item another session of the actor left (its marks released, so no live hold) is this session's from now on: it takes the teammate over. Only a teammate the host defaulted is taken over; a user's stays.

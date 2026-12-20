@@ -139,6 +139,8 @@ The plugin rewrites Kata commands in the `shell` tool's `command` before it runs
 
 The TUI keeps showing the command the model wrote; the rewritten one is what runs. Rewriting is lexical and no sandbox: dynamic aliases and scripts must use the supplied commands themselves (see [limits](../explanation/limits.md)). Only `--as` and the delegate rules of a `subagent` call refuse a tool call: when the plugin cannot read a session or its storage in a hook, the call runs as written.
 
+After a lead's `shell` call ran, the plugin reads its result as on omp (see [claim detection](oh-my-pi.md#claim-detection)): a `kata claim` can bind the plan parent, and a `kata close` runs the same follow-ups. A claim the plan keeps its parent against is told once, with the next `todowrite` result, never in a request's system text.
+
 `shell` is not available in Code Mode (the tool sets `codemode: false`), so Code Mode calls never bypass the hook: every `shell` call passes `execute.before` (OpenCode `core/src/tool/plugin/shell.ts:182`, `core/src/tool.ts:268`).
 
 ## The `/kata` command

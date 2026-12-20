@@ -6,7 +6,7 @@ import { subagentMessage, type FakeSession, type OpenCodeInstance } from "./open
 import { assignmentOf } from "../support/kata-fixture";
 import { openCodeKata, todos, test } from "./opencode-fixture";
 
-const { binary, cwd, kata, sh, qref, closeEvents, startHost, startLead, parentOf } = openCodeKata("opencode-shell");
+const { binary, cwd, kata, sh, qref, ticketRef, closeEvents, startHost, startLead, parentOf } = openCodeKata("opencode-shell");
 
 // A foreground delegate bound to a plan item. `work` gets its session and its prompt's system text; what it throws fails
 // the test, because the host turns an error thrown inside a tool's execute into an error result the caller never sees.
@@ -26,6 +26,20 @@ async function delegate(host: OpenCodeInstance, leadID: string, prompt: string, 
 }
 const shell = (host: OpenCodeInstance, id: string, command: string) => host.callTool(id, "shell", { command }, { execute: () => "ok" });
 const closeCommand = (ref: string) => `kata close ${ref} --done --message "Implemented the item and verified it in the shell suite." --test "bun test opencode shell"`;
+
+test("a claim the plan keeps its parent against is not put in a request's system text, and is told once with the next todo result", async () => {
+	const other = await ticketRef("Late claim");
+	const { host, id } = await startLead({ executable: binary });
+	await host.callTool(id, "todowrite", todos(["Plan item", "pending"]));
+	const claim = `kata claim ${other} --agent`;
+	const claimed = await host.callTool(id, "shell", { command: claim, cwd }, { execute: async () => (await sh(claim)).stdout });
+	expect(claimed.text).not.toContain("still adds");
+	expect((await host.context(id)).system.join("\n")).not.toContain(other);
+	const next = await host.callTool(id, "todowrite", todos(["Plan item", "pending"], ["More", "pending"]));
+	expect(next.text).toContain(other);
+	const again = await host.callTool(id, "todowrite", todos(["Plan item", "pending"], ["More", "pending"], ["Even more", "pending"]));
+	expect(again.text).not.toContain(other);
+});
 
 test("a delegate's kata close runs under its teammate with its own transcript pair", async () => {
 	process.env.KATA_CLOSE_TRANSCRIPT_ENABLED = "true";
