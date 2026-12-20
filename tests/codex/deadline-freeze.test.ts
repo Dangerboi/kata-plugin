@@ -113,3 +113,134 @@ test("a frozen mirror pass makes no Kata write at all, not even the plan's paren
   expect(made).toEqual([]);
   expect(core.todo.recovery.saved()!.tried).toEqual({});
 });
+
+const WRITES = new Set(["create", "init", "edit", "close", "comment", "meta", "claim", "label", "reopen", "link", "unlink"]);
+
+// The Kata client refuses to start a write once frozen, whichever step of the pass is next: the pass is cut at the next write, wherever the freeze fell.
+test("a freeze that falls during the plan parent's mark starts no further write, and no task create is recorded as tried", async () => {
+  const id = `freeze-mark-${unique()}`, entries: any[] = [];
+  const names = [`Mark A ${unique()}`, `Mark B ${unique()}`];
+  const writes: string[] = [];
+  let core: ReturnType<typeof ompCore>;
+  const exec = async (_file: string, args: string[], opts: any) => {
+    if (WRITES.has(args[0]!)) {
+      writes.push(args.join(" "));
+      if (args[0] === "meta" && args.includes("omp.auto_parent")) { core.todo.recovery.freeze(); await Bun.sleep(50); }
+    }
+    return run(args, opts.cwd, opts.timeout, undefined, opts.input);
+  };
+  core = ompCore({ entries, executable: binary, exec });
+  const ctx = { cwd, sessionManager: { getSessionId: () => id, getBranch: () => entries } };
+  const phases: NativePhase[] = [{ name: "Tasks", tasks: names.map(content => ({ content, status: "pending" as const })) }];
+  core.todo.recovery.begin(phases);
+  expect(await core.todo.mirror(ctx, phases)).toBe(false);
+  const mark = writes.findIndex(write => write.startsWith("meta set") && write.includes("omp.auto_parent"));
+  expect(mark).toBeGreaterThanOrEqual(0);
+  expect(writes.slice(mark + 1)).toEqual([]);
+  const made = (await kata(["list", "--all", "--status", "all", "--json"])).issues.filter((issue: any) => names.includes(issue.title));
+  expect(made).toEqual([]);
+  expect(core.todo.recovery.saved()!.tried).toEqual({});
+});
+
+test("a freeze that falls during a rename starts no further write: the list's steps are left unmirrored and untried", async () => {
+  const id = `freeze-rename-${unique()}`, entries: any[] = [];
+  const old = `Rename old ${unique()}`, renamed = `Rename new ${unique()}`, extra = `Rename extra ${unique()}`;
+  const writes: string[] = [];
+  let core: ReturnType<typeof ompCore>;
+  const exec = async (_file: string, args: string[], opts: any) => {
+    if (WRITES.has(args[0]!)) {
+      writes.push(args[0]!);
+      if (args[0] === "edit" && args.includes("--title")) { core.todo.recovery.freeze(); await Bun.sleep(50); }
+    }
+    return run(args, opts.cwd, opts.timeout, undefined, opts.input);
+  };
+  core = ompCore({ entries, executable: binary, exec });
+  const ctx = { cwd, sessionManager: { getSessionId: () => id, getBranch: () => entries } };
+  const first: NativePhase[] = [{ name: "Tasks", tasks: [{ content: old, status: "pending" as const }] }];
+  expect(await core.todo.mirror(ctx, first)).toBe(true);
+  writes.length = 0;
+  const next: NativePhase[] = [{ name: "Tasks", tasks: [{ content: renamed, status: "pending" as const }, { content: extra, status: "pending" as const }] }];
+  core.todo.recovery.begin(next);
+  expect(await core.todo.mirror(ctx, next, { renames: [{ from: old, to: renamed }] })).toBe(false);
+  expect(writes).toEqual(["edit"]);
+  const made = (await kata(["list", "--all", "--status", "all", "--json"])).issues.map((issue: any) => issue.title);
+  expect(made).not.toContain(extra);
+  expect(core.todo.recovery.saved()!.tried).toEqual({});
+});
+
+test("a freeze that falls during the local plan's replay starts no task create", async () => {
+  const id = `freeze-local-${unique()}`, entries: any[] = [];
+  const names = [`Local A ${unique()}`, `Local B ${unique()}`];
+  let down = true, core: ReturnType<typeof ompCore>;
+  const writes: string[] = [];
+  const exec = async (_file: string, args: string[], opts: any) => {
+    if (down) throw Object.assign(new Error("spawn kata ENOENT"), { code: "ENOENT" });
+    if (WRITES.has(args[0]!)) {
+      writes.push(args[0]!);
+      if (args[0] === "create" && !args.includes("--parent")) { core.todo.recovery.freeze(); await Bun.sleep(50); }
+    }
+    return run(args, opts.cwd, opts.timeout, undefined, opts.input);
+  };
+  core = ompCore({ entries, executable: binary, exec });
+  const ctx = { cwd, sessionManager: { getSessionId: () => id, getBranch: () => entries } };
+  const phases: NativePhase[] = [{ name: "Tasks", tasks: names.map(content => ({ content, status: "pending" as const })) }];
+  await core.todo.mirror(ctx, phases);
+  down = false;
+  core.todo.recovery.begin(phases);
+  expect(await core.todo.mirror(ctx, phases)).toBe(false);
+  expect(writes.filter(verb => verb === "create")).toEqual(["create"]);
+  const made = (await kata(["list", "--all", "--status", "all", "--json"])).issues.filter((issue: any) => names.includes(issue.title));
+  expect(made).toEqual([]);
+  expect(core.todo.recovery.saved()!.tried).toEqual({});
+});
+
+// The save is what freezes: the update_plan error path saves its held entries and then rethrows, so a replay still running must start nothing from the moment of that save.
+test("saving the state freezes the plan writes before it reads, so a replay released after the save starts no further step", async () => {
+  const { withCore } = await import("../../plugins/codex/src/codex-runtime");
+  const session = `freeze-save-${unique()}`, data = path.join(scratch, `plugin-${session}`);
+  const kw = kataWrapper(scratch, { target: binary, name: `freeze-${session}` });
+  const names = Array.from({ length: 3 }, (_, at) => `Saved ${at} ${session}`);
+  const phases: NativePhase[] = [{ name: "Tasks", tasks: [`Seed ${session}`, ...names].map(content => ({ content, status: "pending" as const })) }];
+  const before = ["PLUGIN_DATA", "KATA_CODEX_EXECUTABLE"].map(name => [name, process.env[name]] as const);
+  Object.assign(process.env, { PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: kw.path });
+  try {
+    const event = { hook_event_name: "UserPromptSubmit", session_id: session, cwd };
+    await withCore(event, async (_core, ctx, _state, _save, root) => { await root.todo.mirror(ctx, [{ name: "Tasks", tasks: [phases[0]!.tasks[0]!] }]); });
+    await expect(withCore(event, async (_core, ctx, _state, save, root) => {
+      kw.forgetCalls();
+      kw.holdCalls("create");
+      root.todo.recovery.begin(phases);
+      const replay = root.todo.mirror(ctx, phases);
+      for (let waited = 0; !kw.kataCalls().some(call => call.startsWith("create")) && waited < 100; waited++) await Bun.sleep(100);
+      await save();
+      kw.releaseCalls();
+      expect(await replay).toBe(false);
+      throw new Error("hook failed");
+    })).rejects.toThrow("hook failed");
+    const made = (await kata(["list", "--all", "--status", "all", "--json"])).issues.filter((issue: any) => names.includes(issue.title)).map((issue: any) => issue.title);
+    expect(made).toEqual([names[0]]);
+  } finally { kw.reset(); for (const [name, value] of before) value === undefined ? delete process.env[name] : process.env[name] = value; }
+}, 60_000);
+
+test("a freeze that falls inside a step that writes twice (a create, then its start) starts no second write", async () => {
+  const id = `freeze-step-${unique()}`, entries: any[] = [];
+  const seed = `Step seed ${unique()}`, started = `Step started ${unique()}`;
+  const writes: string[] = [];
+  let core: ReturnType<typeof ompCore>;
+  const exec = async (_file: string, args: string[], opts: any) => {
+    if (WRITES.has(args[0]!)) {
+      writes.push(args[0]!);
+      if (args[0] === "create" && args.includes(started)) { core.todo.recovery.freeze(); await Bun.sleep(50); }
+    }
+    return run(args, opts.cwd, opts.timeout, undefined, opts.input);
+  };
+  core = ompCore({ entries, executable: binary, exec });
+  const ctx = { cwd, sessionManager: { getSessionId: () => id, getBranch: () => entries } };
+  expect(await core.todo.mirror(ctx, [{ name: "Tasks", tasks: [{ content: seed, status: "pending" as const }] }])).toBe(true);
+  writes.length = 0;
+  const next: NativePhase[] = [{ name: "Tasks", tasks: [{ content: seed, status: "pending" as const }, { content: started, status: "in_progress" as const }] }];
+  core.todo.recovery.begin(next);
+  expect(await core.todo.mirror(ctx, next)).toBe(false);
+  expect(writes).toEqual(["create"]);
+  expect(Object.keys(core.todo.recovery.saved()!.tried)).toEqual([started]);
+});

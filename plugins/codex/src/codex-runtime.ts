@@ -209,7 +209,8 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
     // A result that needs no session start answers at once; the lead's claim or close does not: the core adopts it in the background, and the hook waits for that.
     const tool = String(event.tool_name || "");
     const fast = name === "PostToolUse" && (tool === "Bash" || tool === "apply_patch" || !!mcpVerb(tool)) && !bindsOrCloses(event);
-    const persist = (entries?: SavedEntry[]) => lock.save(() => captured(entries));
+    // Every save of the state freezes the Kata client first: the hook ends with it, and a plan write that started after it would land in Kata without being in what is saved.
+    const persist = (entries?: SavedEntry[]) => { root.todo.recovery.freeze(); return lock.save(() => captured(entries)); };
     atDeadline.save = persist;
     // A child's start is decided against the lead's plan, so its SubagentStart enters the lead's session first. So does the recovery of a child whose start was missed (a child event with no record, or one
     // that starts a turn its record has not seen), and the posting of stops that could not get the lock.
@@ -323,8 +324,6 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
       owed.mark();
       outgoing.warnings.push(...owed.messages);
     }
-    // The hook ends after this save: a replay of a kept plan that outran its wait starts no further step, so none lands in Kata without being in the saved record.
-    root.todo.recovery.freeze();
     inStage("save");
     await persist();
     // An update whose last pass took every step is saved now with the entries it landed in: the record of it has nothing left to guard.

@@ -484,7 +484,7 @@ async function finish(late: boolean, failure?: string): Promise<void> {
     // The save is bounded on its own. The lock is given up once the save has finished or failed; a save still running at the bound could rename after the next hook took the
     // lock, so it is stopped (nothing is written after this) and the lock is left for that hook to reap: this process ends, and its process id is gone.
     const within = (job: Promise<unknown> | undefined, ms: number) => Promise.race([(job ?? Promise.resolve()).then(() => true, () => true), new Promise<boolean>(resolve => setTimeout(() => resolve(false), ms))]);
-    // No further plan step starts from here: one started after the save would land in Kata without being in the saved record (a parent ticket's settle may still write).
+    // No Kata write starts from here (the save freezes too; this covers a hook that has not set its save yet): one started after the save would land in Kata without being in the saved record.
     atDeadline.stop?.();
     if (await within(atDeadline.save?.(), 150)) await within(atDeadline.release?.(), 100);
     else atDeadline.freeze?.();

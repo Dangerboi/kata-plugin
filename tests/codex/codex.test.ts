@@ -1090,7 +1090,7 @@ test("the status script shows an idle entry that has not been ended yet, with ho
     idleFor(f.root, "status-idle", 100);
     const row = statusOf(f).split("\n").find(line => line.startsWith("pending end"))!;
     expect(row).toContain("demo#par1 (session status-idle, no hook for 4 days)");
-    expect(row).toContain("taken as ended, and ended by a lead SessionStart (at most five records and two Kata calls each, as the hook's time allows)");
+    expect(row).toContain("taken as ended, and ended by a lead SessionStart (at most five records and two Kata calls per sweep, as the hook's time allows)");
     expect(row).toContain("kata agent-hook attention-native codex end --session 'status-idle' --ref 'demo#par1'");
   } finally { f.close(); }
 });

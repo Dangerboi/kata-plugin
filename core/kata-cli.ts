@@ -20,7 +20,11 @@ export class KataError extends Error {
 }
 // A call the host's deadline refused to start (`env.abandoned`): Kata never ran, so a caller treats it like an unreachable Kata and keeps what it holds saved.
 class KataAbandoned extends KataError {
-	constructor() { super("kata call not started: the host's cleanup deadline has passed", { exit: -1, code: "abandoned", notRun: true }); }
+	constructor(message = "kata call not started: the host's cleanup deadline has passed") { super(message, { exit: -1, code: "abandoned", notRun: true }); }
+}
+// A write the client refused to start after `freeze()`: the host has saved and is ending, and a write now would land in Kata without being in the save.
+export class KataFrozen extends KataAbandoned {
+	constructor() { super("kata write not started: the host has saved its state and is ending"); }
 }
 export const isUnusable = (error: unknown) => error instanceof KataError && error.unusable;
 export const isKataCode = (error: unknown, code: string) => error instanceof KataError && error.code === code;
@@ -97,6 +101,12 @@ export interface Kata {
 	operation<T>(from: Job, fn: (job: Job) => Promise<T>): Promise<T>;
 	// The job with every read going to Kata, for a check that must see changes made elsewhere since the operation began.
 	fresh(job: Job): Job;
+	// From now no write starts (it fails with KataFrozen); reads still run. A write already running is not interrupted.
+	freeze(): void;
+	// How many writes `freeze` has refused.
+	refused(): number;
+	// How many writes this client has started: a step that read the same count before and after it failed started none.
+	started(): number;
 }
 
 /** The daemon a folder's requests go to: `kata daemon locate`'s `request_base_url`, else its address. */
@@ -121,6 +131,7 @@ export function createKata(env: {
 	abandoned?(): boolean;
 }): Kata {
 	let registered: { id?: string; list: Promise<Project[]> } | undefined;
+	let frozen = false, refused = 0, started = 0;
 	async function operation<T>(from: Job, fn: (job: Job) => Promise<T>): Promise<T> {
 		if (from.reads?.open) return fn(from);
 		const store: Reads = { open: true, seen: new Map() };
@@ -140,6 +151,8 @@ export function createKata(env: {
 	async function invoke(job: Job, input: string[], cwd: string, { timeout = LIMITS.kataCallMs, workspace = true, env: childEnv, input: stdin }: { timeout?: number; workspace?: boolean; env?: Record<string, string>; input?: string } = {}): Promise<string> {
 		const args = argv(input, cwd, workspace);
 		if (!isRead(args)) {
+			if (frozen) { refused++; throw new KataFrozen(); }
+			started++;
 			// Counted when it starts and when it ends, so a read that overlapped it is not reused either.
 			writes.count++;
 			try { return await call(job, args, cwd, timeout, childEnv, stdin); } finally { writes.count++; }
@@ -231,6 +244,9 @@ export function createKata(env: {
 		minimum,
 		operation,
 		fresh: job => ({ ...job, reads: undefined }),
+		freeze() { frozen = true; },
+		refused: () => refused,
+		started: () => started,
 		projectNames: (job, cwd) => projects(job, cwd).then(list => new Set(list.map(p => p.name)), error => { env.debug(error); return new Set<string>(); }),
 		pin: async (job, ref, cwd) => qualify(job, (await show(job, ref, cwd)).issue, cwd, ref),
 		async createProject(job, name, cwd) {
