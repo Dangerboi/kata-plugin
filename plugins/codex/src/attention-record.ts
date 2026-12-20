@@ -142,8 +142,8 @@ export type Settling = {
   end(entry: AttentionEntry, session: string, waitMs: number): Promise<"done" | "skipped" | "failed" | "refused">;
   // How long the hook can still give a call. A drop needs no call and happens whatever this says; a call is made only when it is at least `MIN_CALL_MS`, and is cut off at it.
   room(): number;
-  // What the user is told of an end that is dropped.
-  say(text: string): void;
+  // What the user is told of an end that is dropped; awaited, so a caller that keeps it (a notice file) has it written before the sweep goes on.
+  say(text: string): void | Promise<void>;
   // A held record is skipped, not waited for.
   polite: boolean;
   now?: number;
@@ -202,7 +202,7 @@ export async function settleEnds(settling: Settling): Promise<void> {
   // lead's SessionStart tells: a dropped end is gone from its record, so its command must reach the user some other way.
   let told = 0, kept = 0;
   const tell = async (text: string) => {
-    if (!sweep || told++ < SWEEP_SAYS) settling.say(text);
+    if (!sweep || told++ < SWEEP_SAYS) await settling.say(text);
     else { kept++; await addNotice(root, text); }
   };
   let calls = 0;
@@ -242,7 +242,7 @@ export async function settleEnds(settling: Settling): Promise<void> {
       });
     } catch (error) { if (!(error instanceof LockTimeout)) throw error; }
   }
-  if (kept) settling.say(`Kata: and ${kept} more ${kept === 1 ? "session attention is" : "session attentions are"} still not ended; the next lead SessionStart tells ${kept === 1 ? "its" : "each one's"} command.`);
+  if (kept) await settling.say(`Kata: and ${kept} more ${kept === 1 ? "session attention is" : "session attentions are"} still not ended; the next lead SessionStart tells ${kept === 1 ? "its" : "each one's"} command.`);
 }
 
 // Every end still owed in the folder, for the status script: an entry with an end owed, or `idleMs` set when it is idle and will be ended by the next lead SessionStart.

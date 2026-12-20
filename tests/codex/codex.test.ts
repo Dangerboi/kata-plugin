@@ -1110,6 +1110,25 @@ test("a SessionEnd tells every end its own session drops, with no cap", () => {
   } finally { f.close(); }
 });
 
+test("a SessionEnd that is cut off while its own session ends still keeps the command of an end it dropped", () => {
+  const f = suppliedLead("end-cut");
+  try {
+    runAs(f, "end-cut", E.start());
+    const file = path.join(f.root, "attention", "end-cut.json");
+    const record = JSON.parse(readFileSync(file, "utf8"));
+    record.entries = [{ ref: "demo#old9", cwd: f.root, generation: "codex-old9", startedAt: 1, ending: { at: Date.now() - 8 * 86_400_000, attempts: 1 } }];
+    writeFileSync(file, JSON.stringify(record));
+    // Kata answers the session's own end slowly: the hook runs out of its time before that end returns.
+    flag(f.root, "slow-show", true);
+    const ended = hook(f.root, { ...f.env, KATA_CODEX_HOOK_BUDGET_MS: "1500" }, { ...E.end(), session_id: "end-cut", cwd: f.root });
+    expect(ended.status).toBe(0);
+    flag(f.root, "slow-show", false);
+    expect(recordOf(f.root, "end-cut")).toBeUndefined();
+    const message = JSON.parse(runAs(f, "end-cut-next", E.start()).stdout).systemMessage as string;
+    expect(message).toContain("KATA_SESSION_ID='codex-old9' kata agent-hook attention-native codex end --session 'end-cut' --ref 'demo#old9'");
+  } finally { f.close(); }
+});
+
 test("a record that cannot be read does not stop the sweep from ending the others", () => {
   const f = suppliedLead("bad-a");
   try {

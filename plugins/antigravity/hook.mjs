@@ -8258,7 +8258,6 @@ function createNativeMirror(e) {
   const seenIds = new Set;
   let interrupted;
   let frozen = false;
-  let cut = false;
   let finished;
   const nativeItems = (phases) => phases.flatMap((p) => p.tasks.map((t) => ({ phase: p.name || "Tasks", content: t.content, status: t.status })));
   const statusMap = (items) => {
@@ -8432,6 +8431,8 @@ function createNativeMirror(e) {
     for (const task of state.plan.tasks) {
       if (!task.ticket || !OPEN.has(task.status) || !memory().flagged.has(`${flagKey(task)}:true`) && !memory().flagged.has(`${flagKey(task)}:false`))
         continue;
+      if (frozen)
+        return;
       unflag(task);
       await setTicketStatus(job, task.ticket, state.plan.workspace, task.status === "in_progress" ? "in_progress" : "pending").catch((error) => {
         debug(error);
@@ -8635,7 +8636,12 @@ function createNativeMirror(e) {
     const section = took ? nativePlanSection(ctx) || undefined : undefined;
     return { notice, ...section !== undefined && section !== read && { plan: section }, ...ack && { ack } };
   }
-  async function mirrorList(job, ctx, phases, renames = []) {
+  async function mirrorList(job, ctx, phases, renames, pass) {
+    const halted = () => {
+      if (frozen)
+        pass.cut = true;
+      return frozen;
+    };
     const plainOpenRefs = () => new Set(state.plan.tasks.filter((t) => !t.ticket && OPEN.has(t.status)).map((t) => t.ref));
     const remember = (items, failed = new Set) => {
       const next = new Map, phaseOf = new Map;
@@ -8659,7 +8665,7 @@ function createNativeMirror(e) {
       state.native = { prev: next, phase: phaseOf, order: [...next.keys()], listed: phases.length > 0, leaf: tipOf(own) };
       markSeen(own);
     };
-    if (entryRefusal(ctx))
+    if (entryRefusal(ctx) || halted())
       return [];
     await enterPlan(job, ctx, { replay: false });
     if (state.plan.local)
@@ -8685,6 +8691,8 @@ function createNativeMirror(e) {
           const phase = list.find((p) => p.phase === item.phase) ?? list[list.push({ phase: item.phase, items: [] }) - 1];
           phase.items.push(item.content);
         }
+        if (halted())
+          return [];
         try {
           const creates = needsParent(wanted.map((item) => item.content));
           if (creates || (await decidePlanParent(parentSources(ctx))).parent) {
@@ -8714,7 +8722,7 @@ function createNativeMirror(e) {
       }
     }
     const failures = [];
-    if (state.plan.parent && state.plan.auto && !state.plan.local && items.some((item) => nativeOpen(item.status))) {
+    if (!halted() && state.plan.parent && state.plan.auto && !state.plan.local && items.some((item) => nativeOpen(item.status))) {
       try {
         const shown = (await kata.show(job, state.plan.parent, state.plan.workspace)).issue;
         if (shown.metadata?.[parentKeys.auto] === undefined) {
@@ -8728,8 +8736,14 @@ function createNativeMirror(e) {
       }
     }
     const failed = new Set;
+    if (halted())
+      return failures;
     await reopenResumedItems(job, failures);
+    if (halted())
+      return failures;
     for (;renames.length; renames.shift()) {
+      if (halted())
+        return failures;
       const { from, to } = renames[0];
       const task = state.plan.tasks.find((t) => t.content === from && OPEN.has(t.status) && !t.ticket && leads(t));
       if (!task || state.plan.local || state.plan.tasks.some((t) => t.content === to))
@@ -8758,10 +8772,8 @@ function createNativeMirror(e) {
       if (!asked.has(item.content))
         asked.set(item.content, item.status);
     const steps = diffNativeList(state.plan.tasks, known, items, leads, (ticket) => !!state.plan.parent && sameRef(ticket, state.plan.parent), new Map(Object.entries(interrupted?.tried ?? {})));
-    cut = false;
     for (const [at, step] of steps.entries()) {
-      if (frozen) {
-        cut = true;
+      if (halted()) {
         for (const rest of steps.slice(at))
           failed.add("task" in rest ? rest.task.content : rest.content);
         break;
@@ -8854,8 +8866,9 @@ function createNativeMirror(e) {
       }
     }
     const plainNow = plainOpenRefs(), plainBefore = memory().plainOpen;
-    memory().plainOpen = plainNow;
-    if (!state.plan.local && plainBefore && (plainNow.size !== plainBefore.size || [...plainNow].some((ref) => !plainBefore.has(ref)))) {
+    if (!halted())
+      memory().plainOpen = plainNow;
+    if (!frozen && !state.plan.local && plainBefore && (plainNow.size !== plainBefore.size || [...plainNow].some((ref) => !plainBefore.has(ref)))) {
       await settleParentTicket(job, state.plan.workspace, delegates.assignment(ctx)?.ref, [...plainNow].some((ref) => !plainBefore.has(ref))).catch((error) => {
         debug(error);
         failures.push(statusFailure(error));
@@ -8939,8 +8952,9 @@ function createNativeMirror(e) {
     const session = sid(ctx) ?? "", renames = pendingRenames.get(session) ?? [];
     pendingRenames.delete(session);
     let failures;
+    const pass = { cut: false };
     try {
-      failures = await mirrorList(job, ctx, phases, renames);
+      failures = await mirrorList(job, ctx, phases, renames, pass);
     } catch (error) {
       failures = [failureOf(error)];
     } finally {
@@ -8950,7 +8964,7 @@ function createNativeMirror(e) {
         ownSnapshotLanded(ctx);
     }
     report(ctx, failures);
-    return !failures.length && !cut;
+    return !failures.length && !pass.cut;
   }
   const listApplied = (ctx, phases, ok, seq = lists.arrive()) => lists.applied(sid(ctx) ?? "", listDigest(phases), ok, seq);
   function mirror(ctx, phases, { renames = [] } = {}) {

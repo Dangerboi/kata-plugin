@@ -211,8 +211,6 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 	// Set by a host that saves it (see `InterruptedUpdate`); none for any other host.
 	let interrupted: InterruptedUpdate | undefined;
 	let frozen = false;
-	// The last pass left steps unstarted because of `frozen`.
-	let cut = false;
 	// The record's last pass in THIS process took every step. Never saved: a save may be one a deadline made with the entries put back, so a record read from the file is always replayed.
 	let finished: InterruptedUpdate | undefined;
 
@@ -390,6 +388,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 	async function reopenResumedItems(job: Job, failures: MirrorFailure[]): Promise<void> {
 		for (const task of state.plan.tasks) {
 			if (!task.ticket || !OPEN.has(task.status) || (!memory().flagged.has(`${flagKey(task)}:true`) && !memory().flagged.has(`${flagKey(task)}:false`))) continue;
+			if (frozen) return;
 			unflag(task);
 			await setTicketStatus(job, task.ticket, state.plan.workspace, task.status === "in_progress" ? "in_progress" : "pending").catch(error => { debug(error); failures.push(statusFailure(error)); });
 		}
@@ -586,7 +585,9 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 	// One mirror pass: starts the plan from omp's list when there is none, then brings each plan task in line with it (see diffNativeList). One
 	// task's failure does not stop the others; each distinct failure is returned.
 	// `renames`: each one this pass settles (renamed, or skipped for good) leaves the array; what is left when the pass ends waits for the next.
-	async function mirrorList(job: Job, ctx: HostContext, phases: NativePhase[], renames: NativeRename[] = []): Promise<MirrorFailure[]> {
+	// `pass.cut` is set when the host's freeze kept the pass from starting a Kata write it would have made.
+	async function mirrorList(job: Job, ctx: HostContext, phases: NativePhase[], renames: NativeRename[], pass: { cut: boolean }): Promise<MirrorFailure[]> {
+		const halted = () => { if (frozen) pass.cut = true; return frozen; };
 		const plainOpenRefs = () => new Set(state.plan.tasks.filter(t => !t.ticket && OPEN.has(t.status)).map(t => t.ref));
 		// The list just mirrored becomes `prev`, with each task's phase; a task whose step failed keeps its old entries, so the next mirror sees the change again.
 		const remember = (items: NativeItem[], failed: ReadonlySet<string> = new Set()) => {
@@ -601,7 +602,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 			state.native = { prev: next, phase: phaseOf, order: [...next.keys()], listed: phases.length > 0, leaf: tipOf(own) };
 			markSeen(own);
 		};
-		if (entryRefusal(ctx)) return [];
+		if (entryRefusal(ctx) || halted()) return [];
 		await enterPlan(job, ctx, { replay: false });
 		if (state.plan.local) await replayLocal(job, ctx).catch(debug);
 		const items = nativeItems(phases).filter(item => item.content.trim());
@@ -626,6 +627,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 					const phase = list.find(p => p.phase === item.phase) ?? list[list.push({ phase: item.phase, items: [] }) - 1];
 					phase.items.push(item.content);
 				}
+				if (halted()) return [];
 				try {
 					const creates = needsParent(wanted.map(item => item.content));
 					if (creates || (await decidePlanParent(parentSources(ctx))).parent) {
@@ -651,7 +653,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 
 		const failures: MirrorFailure[] = [];
 		// An automatic parent a restored session found (its claim never marked it) is marked now, as ensureParent does for a new one.
-		if (state.plan.parent && state.plan.auto && !state.plan.local && items.some(item => nativeOpen(item.status))) {
+		if (!halted() && state.plan.parent && state.plan.auto && !state.plan.local && items.some(item => nativeOpen(item.status))) {
 			try {
 				const shown: KataIssue = (await kata.show(job, state.plan.parent, state.plan.workspace)).issue;
 				if (shown.metadata?.[parentKeys.auto] === undefined) {
@@ -661,11 +663,14 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 			} catch (error) { debug(error); failures.push(failureOf(error)); }
 		}
 		const failed = new Set<string>();
+		if (halted()) return failures;
 		await reopenResumedItems(job, failures);
+		if (halted()) return failures;
 		// An item the host renamed under its own id renames its issue, so the diff below sees one task, not a removal and an addition.
 		// Only an open plain task this session leads, to a title no task holds; a rename Kata refuses leaves the diff to drop and append.
 		// Kata out of reach ends the pass before the diff: the rename and the list are tried again together.
 		for (; renames.length; renames.shift()) {
+			if (halted()) return failures;
 			const { from, to } = renames[0];
 			const task = state.plan.tasks.find(t => t.content === from && OPEN.has(t.status) && !t.ticket && leads(t));
 			if (!task || state.plan.local || state.plan.tasks.some(t => t.content === to)) continue;
@@ -685,10 +690,9 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		const asked = new Map<string, NativeStatus>();
 		for (const item of items) if (!asked.has(item.content)) asked.set(item.content, item.status);
 		const steps = diffNativeList(state.plan.tasks, known, items, leads, ticket => !!state.plan.parent && sameRef(ticket, state.plan.parent), new Map(Object.entries(interrupted?.tried ?? {})));
-		cut = false;
 		for (const [at, step] of steps.entries()) {
 			// A step not started once the host has saved at its deadline: its `tried` mark would not be in that save. The steps left stay unmirrored and the record unfinished, so the replay takes them.
-			if (frozen) { cut = true; for (const rest of steps.slice(at)) failed.add("task" in rest ? rest.task.content : rest.content); break; }
+			if (halted()) { for (const rest of steps.slice(at)) failed.add("task" in rest ? rest.task.content : rest.content); break; }
 			try {
 				if (interrupted && step.step === "append") interrupted.tried[step.content] = "pending";
 				const cwd = state.plan.workspace;
@@ -754,9 +758,10 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		}
 		// A pass that changed which plain tasks are open (one closed in Kata, completed, dropped, appended or set back to pending) may finish or reopen the plan parent's ticket.
 		// What changed is measured against the end of this session's previous pass: other reads of the plan (a refusal check) see a close first.
+		// A frozen pass makes no write now: the next pass sees the same change against the same earlier set and settles then.
 		const plainNow = plainOpenRefs(), plainBefore = memory().plainOpen;
-		memory().plainOpen = plainNow;
-		if (!state.plan.local && plainBefore && (plainNow.size !== plainBefore.size || [...plainNow].some(ref => !plainBefore.has(ref)))) {
+		if (!halted()) memory().plainOpen = plainNow;
+		if (!frozen && !state.plan.local && plainBefore && (plainNow.size !== plainBefore.size || [...plainNow].some(ref => !plainBefore.has(ref)))) {
 			await settleParentTicket(job, state.plan.workspace, delegates.assignment(ctx)?.ref, [...plainNow].some(ref => !plainBefore.has(ref))).catch(error => { debug(error); failures.push(statusFailure(error)); });
 		}
 		// A ticket item that is no longer open, that omp's list no longer holds and whose ticket was read closed has left the plan: a finished plan stops showing in later ones.
@@ -843,14 +848,15 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		const session = sid(ctx) ?? "", renames = pendingRenames.get(session) ?? [];
 		pendingRenames.delete(session);
 		let failures: MirrorFailure[];
-		try { failures = await mirrorList(job, ctx, phases, renames); }
+		const pass = { cut: false };
+		try { failures = await mirrorList(job, ctx, phases, renames, pass); }
 		catch (error) { failures = [failureOf(error)]; }
 		finally {
 			if (renames.length) pendingRenames.set(session, [...renames, ...pendingRenames.get(session) ?? []]);
 			if (persist(job)) ownSnapshotLanded(ctx);
 		}
 		report(ctx, failures);
-		return !failures.length && !cut;
+		return !failures.length && !pass.cut;
 	}
 
 	const listApplied = (ctx: HostContext, phases: NativePhase[], ok: boolean, seq = lists.arrive()) => lists.applied(sid(ctx) ?? "", listDigest(phases), ok, seq);

@@ -334,6 +334,8 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
     file.log.freeze();
     return result;
   } finally {
+    // However the hook's work ended (an error included), a replay it left running starts no further plan step once the lock is given up.
+    atDeadline.stop?.();
     // The lock is given up through the write queue, after every write that is waiting in it.
     await lock.release();
   }

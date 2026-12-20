@@ -179,7 +179,7 @@ async function decideSupply(root: KataCore, ctx: HostContext, state: CodexState)
   // From here a start is made or refused: the rest of this hook ends no entry of this session (`sweepEnds`), whatever the settle below had room for.
   startDecided = true;
   // What this session still owes from an earlier run (a resume) is ended first, except an end for the issue this start takes over: that start owns the attention, and its end would close it.
-  await settleEnds({ ...endOf(root, ctx), sessions: [rootId], limit: Infinity, polite: false, room: () => room(startWait()), skip: async entry => entry.generation === generation && await sameIssue(entry, { ref, cwd: ctx.cwd }), say: text => outgoing.warnings.push(text) });
+  await settleEnds({ ...endOf(root, ctx), sessions: [rootId], limit: Infinity, polite: false, room: () => room(startWait()), skip: async entry => entry.generation === generation && await sameIssue(entry, { ref, cwd: ctx.cwd }), say: text => { outgoing.warnings.push(text); } });
   try { await recordStart(dataRoot(), rootId, { ref, cwd: ctx.cwd, generation }); }
   catch (error) {
     if (!(error instanceof LockTimeout)) throw error;
@@ -211,7 +211,7 @@ const endOf = (root: KataCore, ctx: HostContext) => ({
 // What an earlier SessionEnd could not say (a refusal) is told once, by the next lead's SessionStart, before this hook makes notices of its own.
 const tellNotices = async () => { outgoing.warnings.push(...await takeNotices(dataRoot())); };
 async function sweepEnds(root: KataCore, ctx: HostContext): Promise<void> {
-  await settleEnds({ ...endOf(root, ctx), first: rootId, except: startDecided ? rootId : undefined, limit: SWEEP_ENDS, polite: true, room: () => room(), say: text => outgoing.warnings.push(text) });
+  await settleEnds({ ...endOf(root, ctx), first: rootId, except: startDecided ? rootId : undefined, limit: SWEEP_ENDS, polite: true, room: () => room(), say: text => { outgoing.warnings.push(text); } });
 }
 
 async function run() {
@@ -442,16 +442,14 @@ async function run() {
     if (!agentId) {
       await markEnding(dataRoot(), rootId, hookLeft(name, 1_000));
     }
-    const told: string[] = [];
     await withCore(event, async (core, ctx, _state, _save, root) => {
       root.delegates.releaseAll();
       // The attention the plugin started ends beside the session's own end, so a slow Kata does not take that end's share of the budget. It ends the ref the start named, in the folder and generation it had.
       await Promise.all([agentId ? undefined : settleEnds({
         ...endOf(root, ctx), sessions: [rootId], limit: Infinity, polite: false, room: () => room(0, 800),
-        // SessionEnd has no answer to carry a line: it waits for the next lead SessionStart.
-        say: text => { told.push(text); },
+        // SessionEnd has no answer to carry a line: it waits for the next lead SessionStart. Kept as each drop is saved, so a session end that fails or runs out of time loses none.
+        say: text => addNotice(dataRoot(), text),
       }), core.session.end(ctx, { resumable: true })]);
-      for (const text of told) await addNotice(dataRoot(), text);
     });
   }
 }
