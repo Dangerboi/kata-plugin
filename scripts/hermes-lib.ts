@@ -29,8 +29,18 @@ export function installHermes(dir = path.join(os.tmpdir(), `kata-hermes-${HERMES
 	const stamp = path.join(dir, "installed");
 	if (existsSync(hermes) && existsSync(stamp) && readFileSync(stamp, "utf8") === HERMES_VERSION) return hermes;
 	rmSync(source, { recursive: true, force: true });
+	// The download goes to a file first and is retried: codeload fails now and then, and a piped tar would extract a partial stream.
+	const tarball = path.join(dir, "source.tar.gz");
+	mkdirSync(dir, { recursive: true });
+	run("curl", ["-fsSL", "--retry", "5", "--retry-all-errors", "--retry-delay", "5", "-o", tarball, TARBALL]);
 	mkdirSync(source, { recursive: true });
-	run("sh", ["-c", `curl -fsSL "${TARBALL}" | tar xz -C "${source}" --strip-components 1`]);
+	try {
+		run("tar", ["xzf", tarball, "-C", source, "--strip-components", "1"]);
+	} catch (error) {
+		rmSync(source, { recursive: true, force: true });
+		throw error;
+	}
+	rmSync(tarball, { force: true });
 	run("uv", ["sync", "--frozen", "--no-dev", "--python", PYTHON], { UV_PROJECT_ENVIRONMENT: venv }, source);
 	writeFileSync(stamp, HERMES_VERSION);
 	return hermes;
