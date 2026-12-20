@@ -949,6 +949,22 @@ test("Claude tells the lead, on the Bash result itself and once, that a piped cl
 	expect(((await show(ref)).comments ?? []).some((c: any) => c.body.startsWith("Report from subagent"))).toBe(true);
 });
 
+test("Claude tells the lead, on the Bash result of a claim the plan keeps its parent against and once, where new items stay, and the next todo result does not repeat it", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["First step"] });
+	const ref = await issue("Late claim");
+	const command = `kata claim ${ref} --if-unowned`;
+	const first = await bash(h, command, async () => ({ result: "ok", text: "ok", isError: (await sh(command)).code !== 0 }));
+	const told = String(first.context);
+	expect(told).toContain("This session still adds");
+	expect(told).toContain("Start a fresh session and claim");
+	const again = await bash(h, command, () => ({ result: "ok", text: "ok" }));
+	expect(String(again.context ?? "")).not.toContain("still adds");
+	const next = await h.todo({ op: "append", items: ["Second step"] });
+	expect(JSON.stringify(next)).not.toContain("not the plan parent");
+});
+
 test("Claude learns an issue from a Bash result that has only stdout", async () => {
 	const h = host();
 	await h.start();

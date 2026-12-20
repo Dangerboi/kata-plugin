@@ -93,9 +93,11 @@ export const onToolCall: Hook<"tool.call"> = async ($, e, next) => {
 			result: done?.result,
 			...(exit === undefined ? {} : { details: { exitCode: Number(exit) } }),
 		});
-		const told = rt.core.tools.unboundClaim(contextOf($, rt, latest.held));
+		const held = contextOf($, rt, latest.held);
+		// A claim the plan keeps its parent against is told with the claim's own result, before the next plan write.
+		const told = [rt.core.tools.unboundClaim(held), await rt.core.tools.keptClaim(held)].filter((line): line is string => !!line);
 		// `context` is what the model reads after the result; `text` is only core's report of it.
-		if (told && done && done.deny === undefined) return { ...done, context: [...done.context ?? [], told] };
+		if (told.length && done && done.deny === undefined) return { ...done, context: [...done.context ?? [], ...told] };
 	} catch (error) {
 		rt.debug(error);
 	}

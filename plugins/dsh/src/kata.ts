@@ -370,8 +370,9 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		if (exec.name === TOOLS.shell && role.kind === "lead") {
 			const { failed, exitCode } = shellOutcome(result);
 			const { command, cwd } = (exec.arguments ?? {}) as { command?: unknown; cwd?: unknown };
-			await lead.core.tools.learn(lead.contextOf(id), { ...typeof command === "string" ? { shell: { command, ...typeof cwd === "string" ? { cwd } : {} } } : {}, content: result.content, isError: failed, details: { exitCode } });
-			return;
+			await lead.core.tools.result(lead.contextOf(id), { ...typeof command === "string" ? { shell: { command, ...typeof cwd === "string" ? { cwd } : {} } } : {}, content: result.content, isError: failed, details: { exitCode } });
+			// A claim the plan keeps its parent against is told with the claim's own result, before the next plan write.
+			return await lead.core.tools.keptClaim(lead.contextOf(id));
 		}
 		if (exec.name === TOOLS.message && role.kind === "child" && !result.isError) {
 			const { agent, message } = (exec.arguments ?? {}) as { agent?: unknown; message?: unknown };
