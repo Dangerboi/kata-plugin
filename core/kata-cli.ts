@@ -1,5 +1,5 @@
 import { kataWait, LIMITS } from "./limits";
-import type { KataIssue, KataShow } from "./model";
+import { slug, type KataIssue, type KataShow } from "./model";
 import { messageOf, type Exec, type ExecResult, type PathOps } from "./platform";
 import { projectOf } from "./refs";
 
@@ -33,6 +33,8 @@ export const outageKindOf = (error: unknown): "notRun" | "unreachable" => { cons
 export const isHubOutage = (error: unknown): boolean => { const found = kataErrorOf(error); return found?.code === "federation_offline" && found.info.exit === 7; };
 
 const MINIMUM = [0, 24, 0];
+// The release whose `kata init` names a project after the whole remote when the last segment is taken.
+const INIT_NAMES_FROM = "0.27.0";
 export const MINIMUM_VERSION = MINIMUM.join(".");
 // The one fix each refusal of an unusable release names; `/kata status` and the startup notice repeat it.
 export const FIX_UPGRADE = "Upgrade Kata and retry.";
@@ -91,6 +93,9 @@ export interface Kata {
 	minimum: string;
 	// Registers a project in the daemon (idempotent; no files in the repo).
 	createProject(job: Job, name: string, cwd: string): Promise<void>;
+	// The project name `kata init` would give a git workspace whose remote is `identity` (`github.com/work-co/api`): Kata 0.27.0's rule, walked against the projects it holds.
+	// Undefined on an older Kata (it always takes the last segment), or when the list cannot be read or every candidate is held.
+	initName(job: Job, cwd: string, identity: string): Promise<string | undefined>;
 	// Runs `fn` as one operation, with the job it passes on: an identical `kata show` through that job is read once until a
 	// runner on this thread writes. An operation is one tool call; Kata changes made elsewhere meanwhile (an agent's own
 	// shell command, another process or thread) show in the next one. Inside an open operation `fn` gets `from` as it is.
@@ -233,6 +238,25 @@ export function createKata(env: {
 		fresh: job => ({ ...job, reads: undefined }),
 		projectNames: (job, cwd) => projects(job, cwd).then(list => new Set(list.map(p => p.name)), error => { env.debug(error); return new Set<string>(); }),
 		pin: async (job, ref, cwd) => qualify(job, (await show(job, ref, cwd)).issue, cwd, ref),
+		async initName(job, cwd, identity) {
+			const version = release?.version;
+			if (!version || !meetsMinimum(version, INIT_NAMES_FROM)) return undefined;
+			// Kata's `gitInitName`: the repository, the path without the host, the whole remote; the first name no project holds, or whose project has no alias yet.
+			const parts = identity.split("/");
+			const candidates = [parts.at(-1)!, ...parts.length > 2 ? [parts.slice(1).join("-")] : [], ...parts.length > 1 ? [parts.join("-")] : []];
+			try {
+				const held = await projects(job, cwd, true);
+				for (const name of candidates) {
+					if (slug(name, true) !== name) return undefined;
+					const project = held.find(p => p.name === name);
+					if (!project) return name;
+					// `projects list` carries no aliases; `projects show` does. A numeric selector is the project's id, so no other project's alias or name can match it.
+					const shown = JSON.parse(await run(job, ["projects", "show", String(project.id), "--json"], cwd, { timeout: LIMITS.projectCreateMs, workspace: false }));
+					if (!Array.isArray(shown.aliases) || shown.aliases.length === 0) return name;
+				}
+			} catch (error) { env.debug(error); }
+			return undefined;
+		},
 		async createProject(job, name, cwd) {
 			registered = undefined;
 			await run(job, ["projects", "create", name], cwd, { timeout: LIMITS.projectCreateMs, workspace: false });

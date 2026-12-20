@@ -32,6 +32,7 @@
 
 #### Plans
 
+- A folder with no Kata project whose git remote ends in a name another repository's project already holds now plans in the project Kata 0.27.0's `kata init` would link it to (`work-co-api` for `work-co/api` when `api` is taken by a project with an alias, then `github.com-work-co-api`), instead of joining the other repository's project. A Kata before 0.27.0 still gets the last part of the remote. Thanks to @salmonumbrella ([#439](https://github.com/Dangerboi/kata-plugin/issues/439)).
 - The plan the lead is shown, in a prompt, after a resume, in an `update_plan` result and in the Stop reminder, now lists the steps in the order of the last accepted `update_plan`, so a reorder or an insertion between two steps no longer shows the old order. Thanks to @salmonumbrella ([#463](https://github.com/Dangerboi/kata-plugin/issues/463)).
   - Within each phase the steps the list names take the places its steps had, in the list's order; steps it does not name (a subagent's, an earlier closed one) keep theirs. A reorder writes nothing to Kata.
 - An `update_plan` that Codex accepted but whose hook ran out of time before Kata took every step is now finished on the lead's next prompt or resume, and the next whole list no longer reopens a step that was closed in the meantime. Thanks to @salmonumbrella ([#461](https://github.com/Dangerboi/kata-plugin/issues/461), [#462](https://github.com/Dangerboi/kata-plugin/issues/462)).

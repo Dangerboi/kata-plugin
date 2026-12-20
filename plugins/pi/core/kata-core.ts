@@ -651,6 +651,13 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			return isUnusable(error) ? { kind: "down", error } : { kind: "other", error };
 		}
 	}
+	// Kata 0.27.0 gives a second repository whose remote ends in a taken name a project of its own, and its refusal carries no name for it: the plugin walks the same candidates, so its plan lands where `kata init` would link the folder.
+	async function withInitName(job: Job, cwd: string, refusal: Record<string, unknown>): Promise<Record<string, unknown>> {
+		const alias = refusal.alias;
+		if (refusal.project || typeof alias !== "string" || alias.startsWith("local://")) return refusal;
+		const project = await kata.initName(job, cwd, alias.replace(/\/+$/, "").replace(/\.git$/, ""));
+		return project ? { ...refusal, project } : refusal;
+	}
 	function probe(job: Job, cwd: string): Promise<boolean> {
 		if (state.scope !== "unknown" && state.scope !== "down") return Promise.resolve(true);
 		if (probing?.cwd === cwd) return probing.done;
@@ -660,7 +667,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			if (asked.kind === "other") throw asked.error;
 			if (asked.kind === "down") { wentDown(asked.error); return false; }
 			state.scope = asked.kind === "unbound" ? "unbound" : "workspace";
-			state.refusal = asked.kind === "unbound" ? asked.refusal : undefined;
+			state.refusal = asked.kind === "unbound" ? await withInitName(job, cwd, asked.refusal) : undefined;
 			return true;
 		})().finally(() => { if (probing?.done === done) probing = undefined; });
 		probing = { cwd, done };

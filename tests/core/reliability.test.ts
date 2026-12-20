@@ -630,6 +630,33 @@ test("an unregistered git workspace plans in the project named by the refusal's 
   const a = app({ cwd: outside, before: refuseList(reworded(notInitialized(), "alias github.com/acme/inferred-widgets is not registered", "nothing found here")) });
   expect(await init(a)).toMatch(/^inferred-widgets#/);
 });
+// Kata 0.27.0's `kata init` names a git workspace after the repository, then the path without the host, then the whole remote: the first no project holds, or whose project has no alias yet.
+function kataWithProjects(version: string, held: Record<string, string[]>, remote: string) {
+  const names = Object.keys(held), ok = (body: unknown) => ({ code: 0, stdout: JSON.stringify(body), stderr: "" });
+  return (args: string[]) => {
+    if (args[0] === "version") return ok({ kata_api_version: 1, version });
+    if (args[0] === "projects" && args[1] === "list") return ok({ kata_api_version: 1, projects: names.map((name, i) => ({ id: i + 1, name })) });
+    if (args[0] === "projects" && args[1] === "show") return ok({ kata_api_version: 1, aliases: held[names[Number(args[2]) - 1]].map(alias_identity => ({ alias_identity })) });
+    return refuseList(slugged(remote))(args);
+  };
+  function slugged(alias: string) { return { ...notInitialized(), stderr: notInitialized().stderr.replaceAll("github.com/acme/inferred-widgets", alias) }; }
+}
+test("an unregistered git workspace plans in the first project name Kata 0.27 would init it with", async () => {
+  const remote = "github.com/work-co/dup-api";
+  for (const [held, name] of [
+    [{}, "dup-api"],
+    [{ "dup-api": ["github.com/personal-co/dup-api"] }, "work-co-dup-api"],
+    [{ "dup-api": ["github.com/personal-co/dup-api"], "work-co-dup-api": ["github.com/other/dup-api"] }, "github.com-work-co-dup-api"],
+    [{ "dup-api": [] }, "dup-api"],
+  ] as [Record<string, string[]>, string][]) {
+    const a = app({ cwd: outside, before: kataWithProjects("0.27.0", held, remote) });
+    expect(await init(a)).toMatch(new RegExp(`^${name.replace(/\./g, "\\.")}#`));
+  }
+});
+test("on a Kata before 0.27.0 the unregistered workspace keeps the last segment, as Kata itself does", async () => {
+  const a = app({ cwd: outside, before: kataWithProjects("0.26.0", { "old-dup-api": ["github.com/personal-co/old-dup-api"] }, "github.com/work-co/old-dup-api") });
+  expect(await init(a)).toMatch(/^old-dup-api#/);
+});
 test("a refusal naming a project plans in that project, whatever the message says", async () => {
   const a = app({ cwd: outside, before: refuseList(reworded(notInitializedProject(), "project nope is not registered", "nothing found here")) });
   expect(await init(a)).toMatch(/^nope#/);

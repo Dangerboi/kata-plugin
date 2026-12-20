@@ -1464,6 +1464,7 @@ var isHubOutage = (error) => {
   return found?.code === "federation_offline" && found.info.exit === 7;
 };
 var MINIMUM = [0, 24, 0];
+var INIT_NAMES_FROM = "0.27.0";
 var MINIMUM_VERSION = MINIMUM.join(".");
 var FIX_UPGRADE = "Upgrade Kata and retry.";
 var FIX_INSTALL = "Install a versioned release (Homebrew, release archive or kata update), or check out a release tag in a clone and run make install.";
@@ -1627,6 +1628,29 @@ function createKata(env) {
       return new Set;
     }),
     pin: async (job, ref, cwd) => qualify(job, (await show(job, ref, cwd)).issue, cwd, ref),
+    async initName(job, cwd, identity) {
+      const version = release?.version;
+      if (!version || !meetsMinimum(version, INIT_NAMES_FROM))
+        return;
+      const parts = identity.split("/");
+      const candidates = [parts.at(-1), ...parts.length > 2 ? [parts.slice(1).join("-")] : [], ...parts.length > 1 ? [parts.join("-")] : []];
+      try {
+        const held = await projects(job, cwd, true);
+        for (const name of candidates) {
+          if (slug(name, true) !== name)
+            return;
+          const project = held.find((p) => p.name === name);
+          if (!project)
+            return name;
+          const shown = JSON.parse(await run(job, ["projects", "show", String(project.id), "--json"], cwd, { timeout: LIMITS.projectCreateMs, workspace: false }));
+          if (!Array.isArray(shown.aliases) || shown.aliases.length === 0)
+            return name;
+        }
+      } catch (error) {
+        env.debug(error);
+      }
+      return;
+    },
     async createProject(job, name, cwd) {
       registered = undefined;
       await run(job, ["projects", "create", name], cwd, { timeout: LIMITS.projectCreateMs, workspace: false });
@@ -10973,6 +10997,13 @@ ${task.content}` : task.ref || task.content;
       return isUnusable(error) ? { kind: "down", error } : { kind: "other", error };
     }
   }
+  async function withInitName(job, cwd, refusal) {
+    const alias = refusal.alias;
+    if (refusal.project || typeof alias !== "string" || alias.startsWith("local://"))
+      return refusal;
+    const project = await kata.initName(job, cwd, alias.replace(/\/+$/, "").replace(/\.git$/, ""));
+    return project ? { ...refusal, project } : refusal;
+  }
   function probe(job, cwd) {
     if (state.scope !== "unknown" && state.scope !== "down")
       return Promise.resolve(true);
@@ -10987,7 +11018,7 @@ ${task.content}` : task.ref || task.content;
         return false;
       }
       state.scope = asked.kind === "unbound" ? "unbound" : "workspace";
-      state.refusal = asked.kind === "unbound" ? asked.refusal : undefined;
+      state.refusal = asked.kind === "unbound" ? await withInitName(job, cwd, asked.refusal) : undefined;
       return true;
     })().finally(() => {
       if (probing?.done === done)
