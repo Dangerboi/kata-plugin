@@ -30,10 +30,11 @@ export function installHermes(dir = path.join(os.tmpdir(), `kata-hermes-${HERMES
 	if (existsSync(hermes) && existsSync(stamp) && readFileSync(stamp, "utf8") === HERMES_VERSION) return hermes;
 	rmSync(source, { recursive: true, force: true });
 	// The download goes to a file first and is retried: codeload fails now and then (5xx, 429), and a piped tar would extract a partial stream.
-	// No --retry-delay, so curl backs off exponentially; a 429's Retry-After is honoured within --retry-max-time. A transfer below 1 KiB/s for 30 s is retried.
+	// No --retry-delay, so curl backs off exponentially; a 429's Retry-After is honoured within --retry-max-time. A transfer below 1 KiB/s for 30 s is retried;
+	// a slow one that still makes progress runs on, bounded by the job's timeout (no --max-time: the 115 MB tarball has no Range support to resume).
 	const tarball = path.join(dir, "source.tar.gz");
 	mkdirSync(dir, { recursive: true });
-	run("curl", ["-fsSL", "--retry", "7", "--retry-all-errors", "--retry-max-time", "600", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "30", "--max-time", "300", "-o", tarball, TARBALL]);
+	run("curl", ["-fsSL", "--retry", "7", "--retry-all-errors", "--retry-max-time", "600", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "30", "-o", tarball, TARBALL]);
 	mkdirSync(source, { recursive: true });
 	try {
 		run("tar", ["xzf", tarball, "-C", source, "--strip-components", "1"]);
