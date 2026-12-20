@@ -13,6 +13,7 @@
 #### Plans
 
 - A `kata claim` of another issue after the plan has had `task.md` items now tells the lead, at its next invocation, that the session still adds items under the plan parent: it names both refs and says that a fresh session which claims the new issue before its first `task.md` puts new items there. The line comes once per claimed issue; a repeat claim of the parent and a failed claim stay quiet, and the items already in the plan stay where they are. With `KATA_REF` set, a claim of another issue gets one line saying `KATA_REF` fixes the plan parent and to set it to the new issue in a new session. Thanks to @salmonumbrella ([#459](https://github.com/Dangerboi/kata-plugin/issues/459)).
+- The plan block says how many items are delegated: `1/7 done, 4 delegated` in the header, and per phase once the plan has two phases and a delegated item; a line names the active phase (the first with an open item) when every open item of it is delegated. Thanks to @salmonumbrella ([#483](https://github.com/Dangerboi/kata-plugin/issues/483)).
 
 ### Changed
 

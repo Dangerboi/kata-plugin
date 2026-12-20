@@ -4,6 +4,12 @@ All notable changes to `@dangerboi/kata-dsh` are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+#### Plans
+
+- The plan block says how many items are delegated: `1/7 done, 4 delegated` in the header, and per phase once the plan has two phases and a delegated item; a line names the active phase (the first with an open item) when every open item of it is delegated. Thanks to @salmonumbrella ([#483](https://github.com/Dangerboi/kata-plugin/issues/483)).
+
 ### Fixed
 
 #### Plans

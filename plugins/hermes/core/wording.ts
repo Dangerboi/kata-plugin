@@ -129,6 +129,7 @@ export const NATIVE_WORDING: ToolWording = {
 		drop: "todo drop and rm close the task's issue as wontfix; a ticket item only gets a comment.",
 		parent: `before the first init, run \`kata claim <ref>\` (${CLAIM_SHAPE}) or ask the user to run \`/todo ref <ref>\` for`,
 		delegate: () => RULES.delegate({ list: "list", where: "the subagent's task text", title: "title", agent: "subagent" }),
+		clearDelegated: "Once a delegate has closed its issue, run todo done on its task to clear it from omp's list; the plan shows it done.",
 	}, lead),
 };
 
@@ -385,6 +386,8 @@ interface ListWords {
 	drop: string;
 	// A clause the host adds after "A subagent closes the item you delegated to it".
 	delegateNote?: string;
+	// A lead-only bullet on what the lead does once a delegate has closed its issue.
+	clearDelegated?: string;
 	// The clause that follows "before the first <tool>, run `kata claim <ref>`" for the plan parent, a lead's; absent: the host names the parent elsewhere.
 	parent?: string;
 	// The bullet that tells the agent how to delegate an item; absent: this recipient does not delegate.
@@ -410,6 +413,7 @@ export function listRules(w: ListWords, lead: boolean): string {
 		`- ${RULES.contract(`a ${w.item}`, "The plugin creates and claims the issues of your list", "`kata create` or `kata claim`", false)}`,
 		...(lead && w.parent ? [`- Plan parent: ${RULES.parent(w.parent)}`] : []),
 		...(delegate ? [`- ${delegate}`] : []),
+		...(lead && w.clearDelegated ? [`- ${w.clearDelegated}`] : []),
 		`- There is no blocked status. To record a wait, run \`kata comment <ref> --body-stdin <<'EOF'\`, then what you wait for, then a line holding only \`EOF\`; leave the ${w.item} as it is.`,
 		RULES.refusal,
 	].join("\n");
@@ -455,15 +459,24 @@ export function phasesOf(tasks: Task[], order: readonly string[] = []): { name: 
 // a new delegate holds is no longer the hand-back's (its label and message stay until that run closes or hands back again).
 const handedBackMark = (t: Task) => t.handedBack && t.status === "pending" ? ` — handed back by ${t.handedBack}: review its report` : "";
 
-// `delegation` returns the mark for a task its subagent holds (empty for any other).
-export function render(plan: Plan, wording: ToolWording, delegation: (task: Task) => string, order: readonly string[] = []): string {
+// `delegation` returns the mark for a task its subagent holds (empty for any other); `isDelegated` says whether an open task is held by a subagent.
+// Counts of delegated items show in the header, and per phase once the plan has two phases and a delegated item; a line names an active phase (the first with an open item) whose open items all are delegated.
+export function render(plan: Plan, wording: ToolWording, delegation: (task: Task) => string, isDelegated: (task: Task) => boolean, order: readonly string[] = []): string {
 	if (plan.error) return `Kata state unavailable${plan.parent ? ` for ${plan.parent}` : ""}: ${plan.error}. ${wording.refresh}`;
 	if (!plan.parent && !plan.local && plan.tasks.length === 0) return `No todo plan. ${wording.plan}`;
 	if (plan.tasks.length === 0) return `Kata parent ${plan.parent}: no tasks.${plan.auto && wording.bind ? ` To plan under another issue, use ${wording.bind("<issue>")}.` : ""}`;
-	const done = plan.tasks.filter(t => t.status === "completed" || t.waiting).length;
-	const lines = [`${plan.local ? "Session-local plan (Kata is unreachable; it replays into Kata when Kata returns)" : plan.parent ? `Kata parent ${plan.parent}` : "Kata tickets (no parent issue)"}: ${done}/${plan.tasks.length} done`];
-	for (const phase of phasesOf(plan.tasks, order)) {
-		lines.push(`${phase.name}:`);
+	const count = (tasks: Task[]) => {
+		const delegated = tasks.filter(isDelegated).length;
+		return `${tasks.filter(t => t.status === "completed" || t.waiting).length}/${tasks.length} done${delegated ? `, ${delegated} delegated` : ""}`;
+	};
+	const lines = [`${plan.local ? "Session-local plan (Kata is unreachable; it replays into Kata when Kata returns)" : plan.parent ? `Kata parent ${plan.parent}` : "Kata tickets (no parent issue)"}: ${count(plan.tasks)}`];
+	const phases = phasesOf(plan.tasks, order);
+	const perPhase = phases.length > 1 && plan.tasks.some(isDelegated);
+	const open = (t: Task) => (t.status === "pending" || t.status === "in_progress" || t.status === "blocked") && !t.waiting;
+	const active = phases.find(p => p.tasks.some(open));
+	if (active && active.tasks.filter(open).every(isDelegated)) lines.push(`Active phase "${active.name}": every open item is delegated.`);
+	for (const phase of phases) {
+		lines.push(perPhase ? `${phase.name} (${count(phase.tasks)}):` : `${phase.name}:`);
 		for (const t of phase.tasks) lines.push(`  ${t.waiting ? MARK.completed : MARK[t.status]} ${listedName(t)}${t.waiting && t.prUrl ? ` — waiting on merge of ${t.prUrl}` : ""}${t.blocker ? ` — blocked: ${t.blocker}` : ""}${t.holder ? ` — started by session ${t.holder}` : ""}${delegation(t) || handedBackMark(t)}`);
 	}
 	return lines.join("\n");
@@ -473,13 +486,13 @@ export function render(plan: Plan, wording: ToolWording, delegation: (task: Task
 export const delegatedMark = (name?: string) => name ? ` — delegated to ${name}` : " — delegated";
 
 // The plan section of a prompt (a host with its own todo tracker has `nativePlanText` instead): "" when there is no plan.
-export const todoSectionText = (plan: Plan, wording: ToolWording, delegation: (task: Task) => string) =>
-	plan.parent || plan.tasks.some(t => t.ticket) ? `The ${wording.tool} tool is backed by Kata. Current plan:\n${render(plan, wording, delegation)}` : "";
+export const todoSectionText = (plan: Plan, wording: ToolWording, delegation: (task: Task) => string, isDelegated: (task: Task) => boolean) =>
+	plan.parent || plan.tasks.some(t => t.ticket) ? `The ${wording.tool} tool is backed by Kata. Current plan:\n${render(plan, wording, delegation, isDelegated)}` : "";
 
 // The plan section of a prompt for a host with its own todo tracker: "" when there is no plan.
 // `order`: the host's list order, by content, which the tasks it lists follow (see `phasesOf`).
-export const nativePlanText = (plan: Plan, wording: ToolWording, delegation: (task: Task) => string, order: readonly string[] = []) =>
-	plan.parent || plan.local || plan.tasks.some(t => t.ticket) ? `Current plan (refs in parentheses):\n${render(plan, wording, delegation, order)}` : "";
+export const nativePlanText = (plan: Plan, wording: ToolWording, delegation: (task: Task) => string, isDelegated: (task: Task) => boolean, order: readonly string[] = []) =>
+	plan.parent || plan.local || plan.tasks.some(t => t.ticket) ? `Current plan (refs in parentheses):\n${render(plan, wording, delegation, isDelegated, order)}` : "";
 
 // The end-of-turn reminder of the open tasks the lead works itself (`open`), the `count`th of the session. A host that escapes markup in the text it
 // shows the model (`plain`) gets plain text and one instruction line.

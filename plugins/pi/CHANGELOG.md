@@ -13,6 +13,10 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
   - An adapter loaded from any file counts. A registry the plugin cannot read leaves attention to nobody, with a warning.
   - `/kata status` shows an `attention` line naming who writes it.
 
+#### Plans
+
+- The plan block says how many items are delegated: `1/7 done, 4 delegated` in the header, and per phase once the plan has two phases and a delegated item; a line names the active phase (the first with an open item) when every open item of it is delegated; the pi widget shows the count too. Thanks to @salmonumbrella ([#483](https://github.com/Dangerboi/kata-plugin/issues/483)).
+
 ### Fixed
 
 #### Plans

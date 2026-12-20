@@ -630,7 +630,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		if (options.widget === false) return;
 		const ui = uiOf(ctx);
 		if (!ui?.setWidget) return;
-		if (state.plan.error) { ui.setWidget(WIDGET, options.widget ? options.widget(view()) : [render(state.plan, wording, delegation)]); return; }
+		if (state.plan.error) { ui.setWidget(WIDGET, options.widget ? options.widget(view()) : [render(state.plan, wording, delegation, isDelegated)]); return; }
 		if ((!state.plan.parent && !state.named.length) || state.plan.tasks.length === 0) {
 			ui.setWidget(WIDGET, undefined);
 			return;
@@ -638,7 +638,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		const done = state.plan.tasks.filter(t => t.status === "completed" || t.waiting).length;
 		const active = state.plan.tasks.find(t => t.status === "in_progress");
 		const blocked = state.plan.tasks.filter(t => t.status === "blocked").length;
-		const line = `Kata ${state.plan.parent ?? "tickets"} · ${done}/${state.plan.tasks.length} done${blocked ? ` · ${blocked} blocked` : ""}${active ? ` · ▶ ${active.content}` : ""}`;
+		const delegated = state.plan.tasks.filter(isDelegated).length;
+		const line = `Kata ${state.plan.parent ?? "tickets"} · ${done}/${state.plan.tasks.length} done${delegated ? `, ${delegated} delegated` : ""}${blocked ? ` · ${blocked} blocked` : ""}${active ? ` · ▶ ${active.content}` : ""}`;
 		ui.setWidget(WIDGET, options.widget ? options.widget(view()) : [line]);
 	}
 
@@ -1484,6 +1485,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 
 	const delegatedTask = (t: Task) => t.delegated || delegates.holds(t.ticket ?? t.ref);
 	const leads = (t: Task) => !delegatedTask(t) && !t.holder;
+	const isDelegated = (t: Task) => OPEN.has(t.status) && delegatedTask(t);
 	const liveHolderOf = (t: Task) => OPEN.has(t.status) ? delegates.liveHolder(t.ticket ?? t.ref) : undefined;
 	const delegation = (t: Task) => {
 		if (!OPEN.has(t.status)) return "";
@@ -1912,7 +1914,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		if (op === "view") {
 			await load(job, cwd);
 			await drain(job);
-			return render(state.plan, wording, delegation);
+			return render(state.plan, wording, delegation, isDelegated);
 		}
 		if (op === "init") {
 			if (params.takeover === true) throw new Error(initTakeoverLine(wording));
@@ -1985,7 +1987,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			}
 			await load(job, cwd);
 			await advance(job, cwd);
-			return render(state.plan, wording, delegation);
+			return render(state.plan, wording, delegation, isDelegated);
 		}
 		if (op === "block" || op === "drop" || op === "rm") mem.stopOps++;
 		const closedBefore = mem.closes;
@@ -2104,13 +2106,13 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		if (op === "done") await advance(job, cwd);
 		// The audit follows any close this op or its sweep's drain landed, a deferred one included.
 		await sweep(job, () => options.closeParent !== "shutdown" && mem.closes !== closedBefore);
-		return render(state.plan, wording, delegation);
+		return render(state.plan, wording, delegation, isDelegated);
 	}
 
 	function view(): PlanView {
 		return {
 			parent: state.plan.parent, workspace: state.plan.workspace, label: state.plan.label, ...(state.plan.local ? { local: true as const } : {}),
-			...(state.plan.error ? { error: render(state.plan, wording, delegation) } : {}),
+			...(state.plan.error ? { error: render(state.plan, wording, delegation, isDelegated) } : {}),
 			phases: phasesOf(state.plan.error ? [] : state.plan.tasks, state.native.order).map(p => ({
 				name: p.name,
 				tasks: p.tasks.map(t => { const held = t.ticket ? liveHolderOf(t) : undefined; return { content: t.content, status: t.status, ref: t.ticket ?? t.ref, ...(t.blocker ? { blocker: t.blocker } : {}), ...(t.pr ? { pr: t.pr } : {}), ...(held ? { held } : {}) }; }),
@@ -2223,7 +2225,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				// Kata may have applied part of a batch. A failed reload marks the
 				// cached tasks unavailable instead of presenting them as current.
 				if (state.plan.parent || state.named.length) await load(job, state.plan.workspace).catch(debug);
-				const planText = render(state.plan, wording, delegation);
+				const planText = render(state.plan, wording, delegation, isDelegated);
 				// A drop or rm that closed or deferred a task as wontfix before it failed says what else a close can cite.
 				const option = quiet || (params.op !== "drop" && params.op !== "rm") ? "" : call.wontfixClosed > 0 ? WONTFIX_OPTION : call.wontfixDeferred > 0 ? WONTFIX_DEFERRED_OPTION : "";
 				// A refused close is told to whoever asked: the model cites confirmed evidence in todo, the user's /todo done is a kata close of their own.
@@ -2258,14 +2260,14 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 
 	// The plan section of a prompt (a host with its own todo tracker has `sections.plan` instead): "" when there is no plan. A
 	// `todo` call's result carries the same plan, so a host that records this text as sent after such a call does not send the plan again.
-	const todoSection = () => todoSectionText(state.plan, wording, delegation);
+	const todoSection = () => todoSectionText(state.plan, wording, delegation, isDelegated);
 
 	// The plan section of a prompt for a host with its own todo tracker: "" when there is no plan, undefined while this session's plan is not known yet
 	// (a rebind still running, a Kata that is down).
 	function nativePlanSection(ctx: HostContext): string | undefined {
 		const known = !main(ctx) || (currentId === sid(ctx) && (state.plan.local || state.planRead));
 		if (!known) return undefined;
-		return nativePlanText(state.plan, wording, delegation, state.native.order);
+		return nativePlanText(state.plan, wording, delegation, isDelegated, state.native.order);
 	}
 
 	// One `todo` call of the tool: the input is checked against the tool's schema first, whatever the host did.

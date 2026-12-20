@@ -42,6 +42,7 @@ export const REQUIRED_RULES: Rule[] = [
 	// The plugin matches this phrase in a delegate's task text, so it stays exact.
 	{ id: "leave-open-phrase", says: "the phrase that keeps a delegate's issue open", in: [...TODO, ...BINDINGS], all: [new RegExp(escape(LEAVE_OPEN))] },
 	{ id: "bound-delegate-closes", says: "a bound delegate closes its own issue", in: TODO, all: [near("bound", "closes", "own issue")] },
+	{ id: "clear-delegated-item", says: "the lead runs todo done on an item once its delegate closed the issue", in: [OMP_LEAD], all: [near("delegate", "closed its issue", "todo done")] },
 	{ id: "ticket-item-prefix", says: "a ticket item starts with its qualified ref; a bare id is plain text", in: LISTS, all: [/`<project>#<(short_)?id>: <action>`/, near("bare id", "plain text")] },
 	{ id: "ticket-last-item", says: "a ticket closes with its last open item", in: [...TOOLS, OMP_DELEGATE], all: [near("last open item", "(closes the ticket|ticket closed)")] },
 	{ id: "ticket-stays-open", says: "the lead's done on a ticket item leaves the ticket open until its work is merged", in: [OMP_LEAD, ...CODEX, AGY_LEAD, HERMES_LEAD], all: [/ticket stays open/i, /merged/i] },

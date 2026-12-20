@@ -13,6 +13,10 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
   - The attention of the server's `KATA_REF` starts at the lead's first prompt (again at the next request that ends with a user message (normally the person's next message) when Kata could not take it), once per lead session in each server process, with the owner Kata's adapter uses; the Kata launcher's `EXIT` trap ends it, never the plugin.
   - A registry of loaded adapters the plugin cannot read leaves both to nobody, and the TUI's launch check says so. `/kata status` shows who supplies the contract, the inbox and attention.
 
+#### Plans
+
+- The plan block says how many items are delegated: `1/7 done, 4 delegated` in the header, and per phase once the plan has two phases and a delegated item; a line names the active phase (the first with an open item) when every open item of it is delegated. Thanks to @salmonumbrella ([#483](https://github.com/Dangerboi/kata-plugin/issues/483)).
+
 ### Changed
 
 #### Status
