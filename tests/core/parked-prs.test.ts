@@ -4,7 +4,7 @@ import { LIMITS } from "../../core/limits";
 import type { Task } from "../../core/model";
 import { sweepParked, type ParkedSweepDeps } from "../../core/parked-prs";
 import { delegateKeys } from "../../core/model";
-import { finishes } from "../support/kata-fixture";
+import { attachmentIdOf, docbankLink, EVIDENCE, finishes, MESSAGE } from "../support/kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 
 // A task parked on its PR (`block` with `pr:<url>` evidence) closes done, citing the PR, when `gh` says it merged: at a session's start, never at /tree.
@@ -83,7 +83,7 @@ test("the sweep stops asking once its time is spent", async () => {
   expect(s.asked).toEqual([]);
 });
 
-const { lead, resume, show, run, cwd, closesOf, fault, childRef, heldByAnotherDelegate, LEAD, ticketRef, agentsview } = delegatesFixture();
+const { lead, resume, show, run, cwd, closesOf, fault, childRef, heldByAnotherDelegate, LEAD, ticketRef, agentsview, kata } = delegatesFixture();
 const IDLE_MS = 5000;
 // A `gh` that answers per URL (open by default); `asked` lists the URLs it was asked about.
 const gh = (states: Record<string, string> = {}) => {
@@ -487,4 +487,70 @@ test("a clear that fails after writing the attention puts the park back and make
   expect((await show(ref)).issue.status).toBe("open");
   expect(await attentionOf(ref)).toEqual(parkedAttention);
   expect(calls.close).toBe(0);
+});
+
+// What the ticket held at the moment each close was sent: the tidy after a close resets the attention, so only the send shows what a reader could see beside the closed issue.
+const watchCloses = (ref: string) => {
+  const atClose: { attention: unknown; message: unknown }[] = [];
+  fault.refuse = async args => { if (args[0] === "close" && args[1] === ref) atClose.push(await attentionOf(ref)); return undefined; };
+  return atClose;
+};
+// A plain block (no PR) on a ticket item whose done the ticket's open sub-ticket pends.
+const stuckPendedTicket = async () => {
+  const a = lead();
+  const ticket = await ticketRef("Umbrella with a stuck item");
+  const sub = await ticketRef("Sub ticket of the stuck item", { parent: ticket });
+  const item = `${ticket}: ship it`;
+  expect((await a.core.todo.apply(a.ctx, "init", { items: [item, `${sub}: part`] })).failed).toBeFalsy();
+  expect((await a.core.todo.apply(a.ctx, "block", { task: item, reason: "waiting on a decision" })).failed).toBeFalsy();
+  const stuck = await attentionOf(ticket);
+  expect(stuck.attention).toBe("stuck");
+  expect((await a.core.todo.apply(a.ctx, "done", { task: item, message: MESSAGE, evidence: EVIDENCE })).failed).toBeFalsy();
+  expect((await show(ticket)).issue.status).toBe("open");
+  expect(await attentionOf(ticket)).toEqual(stuck);
+  await run(["close", sub, "--done", "--message", "Finished the sub ticket and checked it end to end.", "--evidence", "test:bun test"], cwd);
+  return { a, ticket, stuck };
+};
+
+test("a pended ticket close clears the plugin's own stuck block just before the retry's close, not only a review park", async () => {
+  const { a, ticket } = await stuckPendedTicket();
+  const atClose = watchCloses(ticket);
+  await a.core.todo.apply(a.ctx, "view", {});
+  await a.core.tools.idle(IDLE_MS);
+  expect((await show(ticket)).issue.status).toBe("closed");
+  expect(atClose).toEqual([{ attention: "ok", message: undefined }]);
+});
+
+test("a retry clears a park whose clear was half done (ok, the waiting message still set) and leaves another writer's attention alone", async () => {
+  const { b, ticket } = await pendedTicket();
+  const parkedAttention = await attentionOf(ticket);
+  await run(["meta", "set", ticket, "work.attention", "ok"], cwd);
+  const atClose = watchCloses(ticket);
+  await b.core.todo.apply(b.ctx, "view", {});
+  await b.core.tools.idle(IDLE_MS);
+  expect((await show(ticket)).issue.status).toBe("closed");
+  expect(parkedAttention.message).toBeDefined();
+  expect(atClose).toEqual([{ attention: "ok", message: undefined }]);
+});
+
+test("a retry leaves a stuck block another writer put over the plugin's, whatever message it carries", async () => {
+  const { a, ticket } = await stuckPendedTicket();
+  await run(["meta", "set", ticket, "work.attention_msg", "someone else"], cwd);
+  const atClose = watchCloses(ticket);
+  await a.core.todo.apply(a.ctx, "view", {});
+  await a.core.tools.idle(IDLE_MS);
+  expect((await show(ticket)).issue.status).toBe("closed");
+  expect(atClose).toEqual([{ attention: "stuck", message: "someone else" }]);
+});
+
+test("a done whose attention clear throws keeps the kept-attachments note in its error", async () => {
+  const link = docbankLink({ kata });
+  fault.refuse = args => link.before(args);
+  const a = lead();
+  await a.plan(["Linked while blocked"]);
+  expect((await a.core.todo.apply(a.ctx, "block", { task: "Linked while blocked", reason: "waiting on a decision" })).failed).toBeFalsy();
+  fault.failing = args => args[0] === "meta" && args[1] === "unset" && args.includes("work.attention_msg");
+  const done = await a.core.todo.apply(a.ctx, "done", { task: "Linked while blocked", message: MESSAGE, evidence: ["docbank:/reports/r.pdf"] });
+  expect(done.failed).toBeTruthy();
+  expect(done.text).toContain(`attachment:${attachmentIdOf("/reports/r.pdf")}`);
 });

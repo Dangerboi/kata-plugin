@@ -7048,7 +7048,7 @@ function createHeldCloses(deps) {
         else
           args.push(request.args[i]);
       }
-      holds.set(ref, { key: `${namespace}-close-held:${digest(ref, ...args)}`, args, holder: request.holder, ...request.run === undefined ? {} : { run: request.run }, mark: request.mark, cwd });
+      holds.set(ref, { key: `${namespace}-close-held:${digest(ref, ...args)}`, args, holder: request.holder, ...request.run === undefined ? {} : { run: request.run }, mark: request.mark, cwd, ...request.cleared ? { cleared: request.cleared } : {} });
     },
     has: (ref) => holds.has(ref),
     heldBy: (ref) => holds.get(ref)?.holder,
@@ -11746,7 +11746,12 @@ ${task.content}` : task.ref || task.content;
     return work(job, ref, META.status, to, cwd, decision);
   }
   const attentionOf = (issue) => issue.metadata?.[META.attention] === "ok" && issue.metadata?.[META.attentionMsg] === undefined ? undefined : { attention: issue.metadata?.[META.attention], message: issue.metadata?.[META.attentionMsg] };
-  const prParkOf = (issue) => issue.metadata?.[META.attention] === "needs-human" && String(issue.metadata?.[META.attentionMsg] ?? "").startsWith(waitingOnReviewReason("")) ? attentionOf(issue) : undefined;
+  const clearedBy = (issue, cleared) => {
+    if (!cleared)
+      return;
+    const attention = issue.metadata?.[META.attention], message = issue.metadata?.[META.attentionMsg];
+    return message === cleared.message && (attention === cleared.attention || attention === "ok" && message !== undefined) ? cleared : undefined;
+  };
   async function clearPark(job, ref, cwd, decision, was) {
     try {
       return await clearAttention(job, ref, cwd, decision);
@@ -11824,14 +11829,14 @@ ${task.content}` : task.ref || task.content;
         const linked = await linkDocbank(job, ref, change, cwd, decision, { mayClaim: "check" });
         decision = linked.issue;
         const parked = from === "blocked" ? attentionOf(decision) : undefined;
-        if (parked)
-          decision = await clearPark(job, ref, cwd, decision, parked);
         const sent = linked.change, said = proofMessage({ message: sent.message, evidence: shownEvidence(sent) });
-        const message = `${said} ${taskTail2(task)}`;
-        const args = doneCloseArgs(ref, decision.revision, message, sent.evidence, { comment: taskDoneComment(said, shownEvidence(sent)) });
-        task.revision = decision.revision;
         try {
-          await closeTask(job, args, task, to, sent, cwd);
+          if (parked)
+            decision = await clearPark(job, ref, cwd, decision, parked);
+          const message = `${said} ${taskTail2(task)}`;
+          const args = doneCloseArgs(ref, decision.revision, message, sent.evidence, { comment: taskDoneComment(said, shownEvidence(sent)) });
+          task.revision = decision.revision;
+          await closeTask(job, args, task, to, sent, cwd, parked);
         } catch (error) {
           const revision = parked ? await restoreAttention(job, ref, cwd, parked) : undefined;
           if (revision !== undefined) {
@@ -11964,9 +11969,9 @@ ${task.content}` : task.ref || task.content;
         await note(job, task, "done", ticketItemDoneComment(task.content, proofMessage({ message: sent.message, evidence: shownEvidence(sent) }), shownEvidence(sent)), cwd);
         if (last) {
           const parked = from === "blocked" ? attentionOf(decision) : undefined;
-          if (parked)
-            decision = await clearPark(job, ticket, cwd, decision, parked);
           try {
+            if (parked)
+              decision = await clearPark(job, ticket, cwd, decision, parked);
             await closeTicket(job, task, decision, sent, cwd, asked, parked);
           } catch (error) {
             if (parked)
@@ -12050,7 +12055,7 @@ ${task.content}` : task.ref || task.content;
       const open = openChildren(shown, ticket);
       const ours = open.every((ref) => state.plan.tasks.some((t) => (t.ticket ?? t.ref) === ref) || (options.workflow?.isChild(ref) ?? false));
       if (ours)
-        settlement.pendTicketClose(ticket, { ...request, key: noteKey(task, "close-after-children"), ...parked ? { parked: true } : {} }, cwd);
+        settlement.pendTicketClose(ticket, { ...request, key: noteKey(task, "close-after-children"), ...parked ? { cleared: parked } : {} }, cwd);
       if (parked)
         await restoreAttention(job, ticket, cwd, parked);
       const why = ticketBlockedByChildrenLine(ticket, open.length);
@@ -12059,7 +12064,7 @@ ${task.content}` : task.ref || task.content;
   }
   async function performTicket(job, ticket, request) {
     let decision = await owned(job, ticket, request.cwd, { mayClaim: "check", who: TICKET });
-    const parked = request.parked ? prParkOf(decision) : undefined;
+    const parked = clearedBy(decision, request.cleared);
     if (parked)
       decision = await clearPark(job, ticket, request.cwd, decision, parked);
     try {
@@ -12390,7 +12395,7 @@ ${task.content}` : task.ref || task.content;
     const decision = await owned(job, state.plan.parent, state.plan.workspace, { mayClaim: true, allowClosed: true });
     return decision.status === "closed" ? reopen(job, state.plan.parent, state.plan.workspace, decision) : decision;
   }
-  async function closeTask(job, args, task, to, change, cwd) {
+  async function closeTask(job, args, task, to, change, cwd, cleared) {
     try {
       await settlement.close(job, args, cwd);
       mem.closes++;
@@ -12399,7 +12404,7 @@ ${task.content}` : task.ref || task.content;
         throw new ConfirmationRequired(task.ref, error.info);
       if (isKataCode(error, "parent_has_open_children")) {
         if (to === "completed" && !task.ticket)
-          await holdForChildren(job, args, task, cwd);
+          await holdForChildren(job, args, task, cwd, cleared);
         else if (to === "abandoned" && error instanceof KataError)
           throw await dropRefused(job, task, cwd, error);
       }
@@ -12416,21 +12421,21 @@ ${task.content}` : task.ref || task.content;
     const open = await kata.show(job, task.ref, cwd).then((shown) => openChildren(shown, task.ref), () => []);
     return new KataError(dropRefusedLine(task.content, task.ref, open, held.has(task.ref)), error.info);
   }
-  async function holdForChildren(job, args, task, cwd) {
+  async function holdForChildren(job, args, task, cwd, cleared) {
     const shown = await kata.show(job, task.ref, cwd);
     if (shown.issue.status !== "open")
       return;
     const open = openChildren(shown, task.ref);
     if (!open.length || held.stranded(shown, task.ref, undefined).length)
       return;
-    held.hold(task.ref, cwd, { args, holder: LEAD, mark: held.markOf(shown.issue) });
+    held.hold(task.ref, cwd, { args, holder: LEAD, mark: held.markOf(shown.issue), ...cleared ? { cleared } : {} });
     persist(job);
     throw new ChildrenHeld(doneHeldLine(task.content, task.ref, open));
   }
-  async function closeHeld(job, ref, { args, key, cwd, mark }) {
+  async function closeHeld(job, ref, { args, key, cwd, cleared }) {
     const request = { key, cwd };
     let decision = await owned(job, ref, request.cwd, { mayClaim: "check" });
-    const parked = mark.status === "blocked" ? prParkOf(decision) : undefined;
+    const parked = clearedBy(decision, cleared);
     if (parked)
       decision = await clearPark(job, ref, request.cwd, decision, parked);
     const guard = args.some((arg) => arg === "--docbank" || arg.startsWith("--docbank=")) ? [] : ["--if-match", String(decision.revision), "--idempotency-key", request.key];

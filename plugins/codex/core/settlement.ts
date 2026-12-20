@@ -2,7 +2,7 @@
 import { isKataCode, isUnusable, KataError, type Job, type Kata } from "./kata-cli";
 import { digest, EVIDENCE, evidenceArgs, evidenceValue, isAutomaticParent, NO_PROOF_REASONS, reviewLabelArgs, sessionParentKeys, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Task } from "./model";
 import { type Status } from "./status";
-import { openChildren, type HeldClose, type HeldCloses } from "./held-close";
+import { openChildren, type Cleared, type HeldClose, type HeldCloses } from "./held-close";
 import { isReport } from "./delegate-text";
 import { LIMITS } from "./limits";
 import { projectOf, qualifiedRef } from "./refs";
@@ -14,8 +14,8 @@ import { projectOf, qualifiedRef } from "./refs";
 export const MAX_FAILURES = 3;
 
 // `label`: the lead asked for this close, so the session that closes it (now or on a later drain) is labelled with the ticket.
-// `parked`: the done came from a blocked item, so its retry clears the park's attention just before the close (see `performTicket`).
-export type CloseRequest = { key: string; message: string; evidence: string[]; label?: true; parked?: true };
+// `cleared`: the attention the first attempt cleared from the ticket just before its close; the retry clears it again only while the ticket still holds it (see `performTicket`).
+export type CloseRequest = { key: string; message: string; evidence: string[]; label?: true; cleared?: Cleared };
 export type PendingClose = CloseRequest & { cwd: string };
 // `parent`: the plan parent of a plan task's close; none for a ticket item's.
 export type TaskClose = { task: Task; to: Status; change: Change; cwd: string; at: number; parent?: string };
