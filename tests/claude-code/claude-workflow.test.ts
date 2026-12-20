@@ -405,6 +405,8 @@ test("a parked item whose PR merged while its children are open is held, and the
 	expect(told).toContain("is held until its child issues of Workflow agents close");
 	expect(told).not.toContain("delayed by Kata's close limit");
 	expect((await show(item)).issue.status).toBe("open");
+	// While the close is held the item stays visibly parked.
+	expect((await show(item)).issue.metadata["work.attention"]).toBe("needs-human");
 	await closeDone(child);
 	await again.todo({ op: "view" });
 	await again.idle();

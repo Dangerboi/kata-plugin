@@ -2,7 +2,7 @@
 import { isKataCode, isUnusable, KataError, type Job, type Kata } from "./kata-cli";
 import { digest, EVIDENCE, evidenceArgs, evidenceValue, isAutomaticParent, NO_PROOF_REASONS, reviewLabelArgs, sessionParentKeys, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Task } from "./model";
 import { type Status } from "./status";
-import { openChildren, type HeldClose, type HeldCloses, type Park } from "./held-close";
+import { openChildren, type HeldClose, type HeldCloses } from "./held-close";
 import { isReport } from "./delegate-text";
 import { LIMITS } from "./limits";
 import { projectOf, qualifiedRef } from "./refs";
@@ -14,11 +14,11 @@ import { projectOf, qualifiedRef } from "./refs";
 export const MAX_FAILURES = 3;
 
 // `label`: the lead asked for this close, so the session that closes it (now or on a later drain) is labelled with the ticket.
-// `park`: the attention a done cleared off a parked item before this close was deferred; put back when the close is dropped or given up.
-export type CloseRequest = { key: string; message: string; evidence: string[]; label?: true; park?: Park };
+// `parked`: the done came from a blocked item, so its retry clears the park's attention just before the close (see `performTicket`).
+export type CloseRequest = { key: string; message: string; evidence: string[]; label?: true; parked?: true };
 export type PendingClose = CloseRequest & { cwd: string };
 // `parent`: the plan parent of a plan task's close; none for a ticket item's.
-export type TaskClose = { task: Task; to: Status; change: Change; cwd: string; at: number; parent?: string; park?: Park };
+export type TaskClose = { task: Task; to: Status; change: Change; cwd: string; at: number; parent?: string };
 export type SettlementSnapshot = {
 	autoParents: Binding[];
 	retries: [string, TaskClose][];
@@ -41,8 +41,6 @@ interface SettlementDeps {
 	performTask(job: Job, pending: TaskClose): Promise<void>;
 	performTicket(job: Job, ticket: string, request: PendingClose): Promise<void>;
 	performHeld(job: Job, ref: string, held: HeldClose): Promise<void>;
-	// Puts a cleared park back when its deferred close ends without closing (see `restoreAttention`).
-	restorePark(job: Job, ref: string, cwd: string, park: Park | undefined): Promise<void>;
 	// A close was dropped: label the issue needs-review and comment with Kata's error code.
 	flag(job: Job, ref: string, cwd: string, error: unknown): Promise<void>;
 	debug(error: unknown): void;
@@ -53,7 +51,7 @@ interface Settlement {
 	// first and closed for real only when the probe passes; one still inside its backoff is refused without a call. A refusal throws
 	// the `sibling_throttle` error and doubles that ref's wait.
 	close(job: Job, args: string[], cwd: string): Promise<string>;
-	pendTaskClose(task: Task, to: Status, change: Change, cwd: string, parent?: string, park?: Park): string;
+	pendTaskClose(task: Task, to: Status, change: Change, cwd: string, parent?: string): string;
 	cancelTaskClose(ref: string): void;
 	hasTaskClose(ref: string): boolean;
 	// A pending close of `ref` our own writes moved by at most `bumps` revisions (a link write bumps both ends on Kata after 0.24)
@@ -173,14 +171,13 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 	function clearTimer() { cancelTimer?.(); cancelTimer = undefined; }
 	function halt() { halted = true; clearTimer(); }
 
-	async function failed(job: Job, key: string, ref: string, cwd: string, error: unknown, drop: () => void, park?: Park) {
+	async function failed(job: Job, key: string, ref: string, cwd: string, error: unknown, drop: () => void) {
 		debug(error);
 		if (isUnusable(error)) return;
 		const count = (failures.get(key) ?? 0) + 1;
 		if (count < MAX_FAILURES) { failures.set(key, count); return; }
 		failures.delete(key);
 		drop();
-		await deps.restorePark(job, ref, cwd, park).catch(debug);
 		await deps.flag(job, ref, cwd, error).catch(debug);
 	}
 
@@ -200,14 +197,14 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 			if (pending.at > clock() || (pending.parent && refusedParents.has(pending.parent))) continue;
 			try {
 				const current: KataIssue = (await kata.show(job, ref, pending.cwd)).issue;
-				if (pending.task.revision === undefined || current.status !== "open" || current.revision !== pending.task.revision) { dropTask(ref); await deps.restorePark(job, ref, pending.cwd, pending.park).catch(debug); continue; }
+				if (pending.task.revision === undefined || current.status !== "open" || current.revision !== pending.task.revision) { dropTask(ref); continue; }
 				await deps.performTask(job, pending);
 				if (retries.get(ref) === pending) retries.delete(ref);
 				failures.delete(taskKey(ref));
 			} catch (error) {
 				// A throttled close was pended anew by `performTask`: it is not a failure.
 				if (retries.get(ref) !== pending) { if (pending.parent) refusedParents.add(pending.parent); continue; }
-				await failed(job, taskKey(ref), pending.task.ref, pending.cwd, error, () => retries.delete(ref), pending.park);
+				await failed(job, taskKey(ref), pending.task.ref, pending.cwd, error, () => retries.delete(ref));
 			}
 		}
 	}
@@ -217,13 +214,13 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 		for (const [ticket, pending] of pendingCloses) {
 			try {
 				const view: KataShow = await kata.show(job, ticket, pending.cwd);
-				if (view.issue.status !== "open" || deps.itemsOpen(ticket)) { forgetTicket(ticket); await deps.restorePark(job, ticket, pending.cwd, pending.park).catch(debug); continue; }
+				if (view.issue.status !== "open" || deps.itemsOpen(ticket)) { forgetTicket(ticket); continue; }
 				if (openChildren(view, ticket).length) continue;
 				await deps.performTicket(job, ticket, pending);
 				pendingCloses.delete(ticket); failures.delete(ticketKey(ticket));
 			} catch (error) {
 				if (isKataCode(error, "sibling_throttle")) { debug(error); continue; }
-				await failed(job, ticketKey(ticket), ticket, pending.cwd, error, () => pendingCloses.delete(ticket), pending.park);
+				await failed(job, ticketKey(ticket), ticket, pending.cwd, error, () => pendingCloses.delete(ticket));
 			}
 		}
 	}
@@ -243,10 +240,9 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 				else if (review.kind === "dropped") deps.held.drop(ref, review.reason);
 				else deps.held.cancel(ref);
 				failures.delete(heldKey(ref)); throttled.delete(ref);
-				await deps.restorePark(job, ref, held.cwd, held.park).catch(debug);
 			} catch (error) {
 				if (isKataCode(error, "sibling_throttle")) { debug(error); continue; }
-				await failed(job, heldKey(ref), ref, held.cwd, error, () => deps.held.cancel(ref), held.park);
+				await failed(job, heldKey(ref), ref, held.cwd, error, () => deps.held.cancel(ref));
 			}
 		}
 	}
@@ -396,9 +392,8 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 	const owedBackoffs = () => [...throttled.entries()].filter(([ref]) => owed(ref));
 	return {
 		close,
-		pendTaskClose(task, to, change, cwd, parent, park) {
-			const kept = park ?? retries.get(task.ref)?.park;
-			retries.set(task.ref, { ...(kept ? { park: kept } : {}), task: (({ url: _url, ...rest }) => rest)(task), to, change: { ...change }, cwd, at: throttled.get(task.ref)?.until ?? clock() + LIMITS.retryMs, ...(parent ? { parent } : {}) });
+		pendTaskClose(task, to, change, cwd, parent) {
+			retries.set(task.ref, { task: (({ url: _url, ...rest }) => rest)(task), to, change: { ...change }, cwd, at: throttled.get(task.ref)?.until ?? clock() + LIMITS.retryMs, ...(parent ? { parent } : {}) });
 			failures.delete(taskKey(task.ref));
 			schedule();
 			return `Closing "${task.content}" is deferred under Kata's sibling throttle. It remains open, and the plugin retries until the throttle window clears.`;

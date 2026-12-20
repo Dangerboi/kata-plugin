@@ -32,7 +32,7 @@ export function settlementStore(prefix: string, project: string) {
       kata: { run: (_job, args) => through(args), show: async (_job, ref) => JSON.parse(await through(["show", ref])), projects: async () => [], fresh: job => job },
       owned: async (_job, ref) => (await store.show(ref)).issue,
       clock: () => 0, timer: () => () => {}, due: () => {}, delegatesRunning: () => false, itemsOpen: () => false,
-      performTask: async () => {}, performTicket: async () => {}, performHeld: async () => {}, restorePark: async () => {}, flag: async () => {}, debug: () => {},
+      performTask: async () => {}, performTicket: async () => {}, performHeld: async () => {}, flag: async () => {}, debug: () => {},
       ...rest,
     });
   }

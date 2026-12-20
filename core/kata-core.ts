@@ -8,7 +8,7 @@ import { createLedger, LEAD_RECIPIENT, type Ledger } from "./session-ledger";
 import { createInboxSignals, type InboxSignals, type LiveInbox } from "./inbox";
 import { createDelegates, type Delegates, type DelegateAssignment, type DelegateHost, type DelegateStore, type RunPlugin } from "./delegates";
 import { FINAL } from "./delegate-record";
-import { createHeldCloses, LEAD, type HeldClose, type Park, openChildren } from "./held-close";
+import { createHeldCloses, LEAD, type HeldClose, openChildren } from "./held-close";
 import { createSettlement, MAX_FAILURES, type PendingClose, type TaskClose } from "./settlement";
 import { createKata, isHubOutage, isKataCode, isUnusable, KataError, NO_JOB, outageKindOf, outageOf, reasonOf, type Job } from "./kata-cli";
 import { closeEnv, debugTo, messageOf, switchValue, waitAtMost, type CoreEnvName, type Exec, type OwnerGuard, type PathOps, type Platform, type Timers } from "./platform";
@@ -313,9 +313,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		due: () => { void serial(drain).catch(debug); },
 		delegatesRunning: () => delegates.running(),
 		itemsOpen: ticket => state.named.some(t => t.ticket === ticket && OPEN.has(t.status)),
-		performTask, performTicket: (job, ticket, request) => owned(job, ticket, request.cwd, { mayClaim: "check", who: TICKET }).then(decision => closeWith(job, ticket, decision, request)),
+		performTask, performTicket,
 		performHeld: (job, ref, hold) => closeHeld(job, ref, hold),
-		restorePark: async (job, ref, cwd, park) => { if (park) await restoreAttention(job, ref, cwd, park); },
 		flag: flagDropped, debug,
 	});
 	const workingDir = () => path.resolve(currentCtx?.cwd ?? platform.cwd());
@@ -1210,18 +1209,20 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		return work(job, ref, META.status, to, cwd, decision);
 	}
 
-	// The attention a done is about to clear, kept to put back when the close fails; undefined when there is nothing to clear.
-	const attentionOf = (issue: KataIssue) => issue.metadata?.[META.attention] === "ok" && issue.metadata?.[META.attentionMsg] === undefined ? undefined
+	// A parked item's attention, which a done clears just before its close attempt so a reader that sees the issue closed never sees `needs-human` on it; undefined when there is nothing to clear.
+	// Every attempt (the done itself, a deferred retry, a held close, a ticket's later close) clears it afresh and puts it back when the attempt does not close the issue, so a parked issue stays visibly parked until it closes.
+	type Parked = { attention?: string; message?: string };
+	const attentionOf = (issue: KataIssue): Parked | undefined => issue.metadata?.[META.attention] === "ok" && issue.metadata?.[META.attentionMsg] === undefined ? undefined
 		: { attention: issue.metadata?.[META.attention] as string | undefined, message: issue.metadata?.[META.attentionMsg] as string | undefined };
 	// Put back only while the issue is open and still holds what the clear wrote: another writer's `stuck`, or a close that landed meanwhile, stays.
-	// A close that is only deferred or held (ClosePending) is not restored: it lands later, and the cleared attention is what it should land on.
-	async function restoreAttention(job: Job, ref: string, cwd: string, was: Park): Promise<void> {
+	// Returns the issue's revision after the put back, or undefined when nothing was written.
+	async function restoreAttention(job: Job, ref: string, cwd: string, was: Parked): Promise<number | undefined> {
 		try {
 			const fresh = (await kata.show(kata.fresh(job), ref, cwd)).issue;
-			if (fresh.status !== "open" || fresh.metadata?.[META.attention] !== "ok" || fresh.metadata?.[META.attentionMsg] !== undefined) return;
+			if (fresh.status !== "open" || fresh.metadata?.[META.attention] !== "ok" || fresh.metadata?.[META.attentionMsg] !== undefined) return undefined;
 			const set = await work(job, ref, META.attention, was.attention, cwd, fresh);
-			await work(job, ref, META.attentionMsg, was.message, cwd, set);
-		} catch (error) { debug(error); }
+			return (await work(job, ref, META.attentionMsg, was.message, cwd, set)).revision;
+		} catch (error) { debug(error); return undefined; }
 	}
 
 	const isClosing = (to: Status) => to === "completed" || to === "abandoned";
@@ -1281,9 +1282,11 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				// The close message is only the close reason; the comment keeps it in the issue's activity.
 				const args = doneCloseArgs(ref, decision.revision, message, sent.evidence!, { comment: taskDoneComment(said, shownEvidence(sent)) });
 				task.revision = decision.revision;
-				try { await closeTask(job, args, task, to, sent, cwd, parked); }
+				try { await closeTask(job, args, task, to, sent, cwd); }
 				catch (error) {
-					if (parked && !(error instanceof ClosePending)) await restoreAttention(job, ref, cwd, parked);
+					// A close that is deferred or held, like a refused one, leaves the park visible; the revision the deferred retry waits on moves with it.
+					const revision = parked ? await restoreAttention(job, ref, cwd, parked) : undefined;
+					if (revision !== undefined) { task.revision = revision; settlement.rebaseTaskClose(ref, revision, 2); }
 					throw withLinked(error, Object.keys(sent.linked ?? {}), ref);
 				}
 				decision = await tidyAfterClose(job, ref, cwd, afterClose(decision, "done"));
@@ -1393,12 +1396,12 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				if (last) ({ change: sent, issue: decision } = await linkDocbank(job, ticket, change, cwd, decision, { mayClaim: "check", who: TICKET }));
 				await note(job, task, "done", ticketItemDoneComment(task.content, proofMessage({ message: sent.message, evidence: shownEvidence(sent) }), shownEvidence(sent)), cwd);
 				if (last) {
-					// Cleared before the close, so a reader that sees the ticket closed never still sees the parked item's `needs-human`.
+					// Cleared before the close attempt, so a reader that sees the ticket closed never still sees the parked item's `needs-human`.
 					const parked = from === "blocked" ? attentionOf(decision) : undefined;
 					if (parked) decision = await clearAttention(job, ticket, cwd, decision).catch(error => { debug(error); return decision; });
 					try { await closeTicket(job, task, decision, sent, cwd, asked, parked); }
 					catch (error) {
-						if (parked && !(error instanceof ClosePending)) await restoreAttention(job, ticket, cwd, parked);
+						if (parked) await restoreAttention(job, ticket, cwd, parked);
 						throw withLinked(error, Object.keys(sent.linked ?? {}), ticket);
 					}
 				}
@@ -1459,7 +1462,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	}
 
 	// Kata refuses a ticket with open children; it stays open and says why once. When every open child is a task of this plan the close is held (see settlement.ts); an umbrella with outside children stays open.
-	async function closeTicket(job: Job, task: Task, decision: KataIssue, change: Change, cwd: string, asked: boolean, park?: Park) {
+	async function closeTicket(job: Job, task: Task, decision: KataIssue, change: Change, cwd: string, asked: boolean, parked?: Parked) {
 		const ticket = task.ticket!;
 		const request: PendingClose = { key: noteKey(task, "close"), message: `${proofMessage({ message: change.message, evidence: shownEvidence(change) })} ${taskTail(task)}`, evidence: change.evidence!, ...(asked && isLeadCall(job) ? { label: true as const } : {}), cwd };
 		try { await closeWith(job, ticket, decision, request); }
@@ -1469,12 +1472,23 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			const shown: KataShow = await kata.show(job, ticket, cwd);
 			const open = openChildren(shown, ticket);
 			const ours = open.every(ref => state.plan.tasks.some(t => (t.ticket ?? t.ref) === ref) || (options.workflow?.isChild(ref) ?? false));
-			if (ours) settlement.pendTicketClose(ticket, { ...request, key: noteKey(task, "close-after-children"), ...(park ? { park } : {}) }, cwd);
+			if (ours) settlement.pendTicketClose(ticket, { ...request, key: noteKey(task, "close-after-children"), ...(parked ? { parked: true as const } : {}) }, cwd);
+			// The ticket stays open: its park shows again until the close (the retry clears it afresh, or an umbrella with outside children keeps it).
+			if (parked) await restoreAttention(job, ticket, cwd, parked);
 			const why = ticketBlockedByChildrenLine(ticket, open.length);
 			await note(job, task, "blocked", ours
 				? ticketRetriesLine(why, open.length)
 				: ticketOutsidePlanLine(why, open.length), cwd);
 		}
+	}
+
+	// The deferred close of a ticket: the park's attention goes just before it, and comes back if the attempt does not close the ticket.
+	async function performTicket(job: Job, ticket: string, request: PendingClose) {
+		let decision = await owned(job, ticket, request.cwd, { mayClaim: "check", who: TICKET });
+		const parked = request.parked ? attentionOf(decision) : undefined;
+		if (parked) decision = await clearAttention(job, ticket, request.cwd, decision).catch(error => { debug(error); return decision; });
+		try { await closeWith(job, ticket, decision, request); }
+		catch (error) { if (parked) await restoreAttention(job, ticket, request.cwd, parked); throw error; }
 	}
 
 	async function closeWith(job: Job, ticket: string, decision: KataIssue, request: PendingClose) {
@@ -1736,17 +1750,17 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		return decision.status === "closed" ? reopen(job, state.plan.parent, state.plan.workspace, decision) : decision;
 	}
 
-	async function closeTask(job: Job, args: string[], task: Task, to: Status, change: Change, cwd: string, park?: Park) {
+	async function closeTask(job: Job, args: string[], task: Task, to: Status, change: Change, cwd: string) {
 		try { await settlement.close(job, args, cwd); mem.closes++; }
 		catch (error) {
 			if (isKataCode(error, "confirmation_required") && error instanceof KataError) throw new ConfirmationRequired(task.ref, error.info);
 			if (isKataCode(error, "parent_has_open_children")) {
-				if (to === "completed" && !task.ticket) await holdForChildren(job, args, task, cwd, park);
+				if (to === "completed" && !task.ticket) await holdForChildren(job, args, task, cwd);
 				// Kata closes no item before its children, whatever the reason: a drop is refused too, and a close held for the item stays.
 				else if (to === "abandoned" && error instanceof KataError) throw await dropRefused(job, task, cwd, error);
 			}
 			if (!isKataCode(error, "sibling_throttle")) throw error;
-			const text = settlement.pendTaskClose(task, to, change, cwd, task.ticket ? undefined : state.plan.parent, park);
+			const text = settlement.pendTaskClose(task, to, change, cwd, task.ticket ? undefined : state.plan.parent);
 			if (to === "completed") mem.deferredDone.set(task.ref, mem.stopOps);
 			persist(job);
 			throw new ClosePending(text);
@@ -1761,12 +1775,12 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 
 	// The close of a plain task whose Kata refused it for open children is held (see held-close.ts) when each of them is a child issue of a Workflow agent that shared the item: it is retried
 	// whole, with its message, comment and evidence, once they close. Anything else Kata refuses stays the caller's error.
-	async function holdForChildren(job: Job, args: string[], task: Task, cwd: string, park?: Park) {
+	async function holdForChildren(job: Job, args: string[], task: Task, cwd: string) {
 		const shown = await kata.show(job, task.ref, cwd);
 		if (shown.issue.status !== "open") return;
 		const open = openChildren(shown, task.ref);
 		if (!open.length || held.stranded(shown, task.ref, undefined).length) return;
-		held.hold(task.ref, cwd, { args, holder: LEAD, mark: held.markOf(shown.issue), ...(park ? { park } : {}) });
+		held.hold(task.ref, cwd, { args, holder: LEAD, mark: held.markOf(shown.issue) });
 		persist(job);
 		throw new ChildrenHeld(doneHeldLine(task.content, task.ref, open));
 	}
@@ -1774,11 +1788,13 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	async function closeHeld(job: Job, ref: string, { args, key, cwd, mark }: HeldClose) {
 		const request = { key, cwd };
 		let decision = await owned(job, ref, request.cwd, { mayClaim: "check" });
-		// A parked (blocked) item's attention goes before the close, so a reader that sees the issue closed never sees `needs-human` on it.
-		if (mark.status === "blocked" && attentionOf(decision)) decision = await clearAttention(job, ref, request.cwd, decision).catch(error => { debug(error); return decision; });
+		// A parked (blocked) item's attention goes just before the close, and comes back if the attempt does not close the issue.
+		const parked = mark.status === "blocked" ? attentionOf(decision) : undefined;
+		if (parked) decision = await clearAttention(job, ref, request.cwd, decision).catch(error => { debug(error); return decision; });
 		// Kata refuses `--docbank` (either form) beside the revision guard and the key: such a close goes as written, and the drain has just read the item it stands on.
 		const guard = args.some(arg => arg === "--docbank" || arg.startsWith("--docbank=")) ? [] : ["--if-match", String(decision.revision), "--idempotency-key", request.key];
-		await settlement.close(job, [...args, ...guard], request.cwd);
+		try { await settlement.close(job, [...args, ...guard], request.cwd); }
+		catch (error) { if (parked) await restoreAttention(job, ref, request.cwd, parked); throw error; }
 		mem.closes++;
 		// The close's own reason decides what the item is left as: a held drop is wontfix, not done.
 		await tidyAfterClose(job, ref, request.cwd, afterClose(decision, closeReasonOf(args))).catch(debug);

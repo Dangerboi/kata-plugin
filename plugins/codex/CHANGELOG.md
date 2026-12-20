@@ -32,7 +32,7 @@
 
 #### Plans
 
-- A done on a blocked task or ticket item no longer shows its closed issue with `work.attention` still `needs-human`: the flag is cleared before the close, and put back if Kata refuses the close and nobody changed it meanwhile; a close that is only deferred or held keeps it cleared.
+- A done on a blocked task or ticket item no longer shows its closed issue with `work.attention` still `needs-human`: the flag is cleared just before each close attempt, and put back if the attempt does not close the issue (Kata refuses it, or it is deferred by the close limit or held for children) while nobody changed it meanwhile, so a parked issue stays visibly parked until it closes and a later retry clears it again.
 - The plan the lead is shown, in a prompt, after a resume, in an `update_plan` result and in the Stop reminder, now lists the steps in the order of the last accepted `update_plan`, so a reorder or an insertion between two steps no longer shows the old order. Thanks to @salmonumbrella ([#463](https://github.com/Dangerboi/kata-plugin/issues/463)).
   - Within each phase the steps the list names take the places its steps had, in the list's order; steps it does not name (a subagent's, an earlier closed one) keep theirs. A reorder writes nothing to Kata.
 - An `update_plan` that Codex accepted but whose hook ran out of time before Kata took every step is now finished on the lead's next prompt or resume, and the next whole list no longer reopens a step that was closed in the meantime. Thanks to @salmonumbrella ([#461](https://github.com/Dangerboi/kata-plugin/issues/461), [#462](https://github.com/Dangerboi/kata-plugin/issues/462)).

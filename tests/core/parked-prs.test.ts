@@ -379,24 +379,57 @@ test("turning verify.required off brings the sweep back to a task it was refused
   expect((await show(ref)).issue.status).toBe("closed");
 });
 
-test("a deferred close another writer's change dropped puts the park back, so the next start finds the merged PR again", async () => {
-  const { a, ref } = await parked("Throttled then touched");
+test("a deferred close keeps the park visible while it waits, and lands with attention ok once the limit lifts", async () => {
+  const { a, ref } = await parked("Throttled park");
   const parkedAttention = await attentionOf(ref);
-  const { asked } = gh({ [PR(9)]: "MERGED" });
+  gh({ [PR(9)]: "MERGED" });
   fault.throttled = args => args[0] === "close";
   const b = await resume(a);
   await b.core.tools.idle(IDLE_MS);
   expect((await show(ref)).issue.status).toBe("open");
-  expect((await attentionOf(ref)).attention).toBe("ok");
-  await run(["meta", "set", ref, "foo", "1"], cwd);
+  expect(await attentionOf(ref)).toEqual(parkedAttention);
+  fault.throttled = undefined;
+  fault.skew = 10 * 60_000;
+  await b.core.todo.apply(b.ctx, "view", {});
+  await b.core.tools.idle(IDLE_MS);
+  expect((await show(ref)).issue.status).toBe("closed");
+  expect(await attentionOf(ref)).toEqual({ attention: "ok", message: undefined });
+});
+
+test("a deferred close dropped because someone else took the item writes nothing onto their work", async () => {
+  const { a, ref } = await parked("Throttled then taken");
+  gh({ [PR(9)]: "MERGED" });
+  fault.throttled = args => args[0] === "close";
+  const b = await resume(a);
+  await b.core.tools.idle(IDLE_MS);
+  await run(["meta", "set", ref, "work.attention", "ok"], cwd);
+  await run(["meta", "unset", ref, "work.attention_msg"], cwd);
   fault.throttled = undefined;
   fault.skew = 10 * 60_000;
   const c = await resume(b);
   await c.core.todo.apply(c.ctx, "view", {});
   await c.core.tools.idle(IDLE_MS);
-  expect(await attentionOf(ref)).toEqual(parkedAttention);
-  const d = await resume(c);
-  await d.core.tools.idle(IDLE_MS);
-  expect(asked.length).toBeGreaterThan(1);
-  expect((await show(ref)).issue.status).toBe("closed");
+  expect((await show(ref)).issue.status).toBe("open");
+  expect(await attentionOf(ref)).toEqual({ attention: "ok", message: undefined });
+});
+
+test("a ticket item restarted while its ticket's close waits on children leaves the ticket's attention as the start made it", async () => {
+  const a = lead();
+  const ticket = await ticketRef("Umbrella with a sub-ticket");
+  const sub = await ticketRef("Sub ticket", { parent: ticket });
+  const item = `${ticket}: ship it`;
+  expect((await a.core.todo.apply(a.ctx, "init", { items: [item, `${sub}: part`] })).failed).toBeFalsy();
+  expect((await a.core.todo.apply(a.ctx, "block", { task: item, reason: "review", evidence: [`pr:${PR(9)}`] })).failed).toBeFalsy();
+  const parkedAttention = await attentionOf(ticket);
+  gh({ [PR(9)]: "MERGED" });
+  const b = await resume(a);
+  await b.core.tools.idle(IDLE_MS);
+  expect((await show(ticket)).issue.status).toBe("open");
+  expect(await attentionOf(ticket)).toEqual(parkedAttention);
+  expect((await b.core.todo.apply(b.ctx, "start", { task: item })).failed).toBeFalsy();
+  const started = await attentionOf(ticket);
+  expect(started.attention).toBe("ok");
+  await b.core.todo.apply(b.ctx, "view", {});
+  await b.core.tools.idle(IDLE_MS);
+  expect(await attentionOf(ticket)).toEqual(started);
 });
