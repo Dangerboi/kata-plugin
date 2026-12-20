@@ -259,7 +259,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 	async function markEnded(job: Job, binding: Binding, shown: KataShow, open: KataIssue[]): Promise<void> {
 		const { parent, workspace, sessionId } = binding, keys = sessionParentKeys(namespace);
 		if (!sessionId) return;
-		let issue = await owned(job, parent, workspace, { revision: shown.issue.revision, silent: true });
+		let issue = await owned(job, parent, workspace, { revision: shown.issue.revision, silent: true, who: { parent: true } });
 		const meta = issue.metadata ?? {};
 		const again = meta[keys.ended] === sessionId;
 		const marks = again ? String(meta[keys.endedMarks] ?? "").split(",").filter(Boolean) : [];
@@ -307,7 +307,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 				if ((!children.length && !ending) || open.length) { parentDone.add(parent); continue; }
 				if (flagged.get(parent) === verdictKey(initial)) { parentDone.add(parent); continue; }
 				const proven = provenWork(children);
-				decision = await owned(job, parent, workspace, { revision: initial.issue.revision, silent: true });
+				decision = await owned(job, parent, workspace, { revision: initial.issue.revision, silent: true, who: { parent: true } });
 				revision = initial.issue.revision;
 				const closedTimes = proven.map(c => Date.parse(c.closed_at ?? ""));
 				if (closedTimes.some((time: number) => !Number.isFinite(time))) throw new Error("Kata child close time unavailable");
@@ -423,7 +423,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 				debug(error);
 				if (isKataCode(error, "sibling_throttle")) continue;
 				try {
-					const live = await owned(kata.fresh(job), parent, workspace, { silent: true });
+					const live = await owned(kata.fresh(job), parent, workspace, { silent: true, who: { parent: true } });
 					// The audit's own writes (the attachment copies) moved the parent's revision on: compare against that one.
 					if (decision && live.revision !== revision) { schedule(); continue; }
 					await kata.run(job, reviewLabelArgs(parent), workspace);

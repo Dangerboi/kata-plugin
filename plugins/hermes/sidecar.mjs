@@ -8208,7 +8208,7 @@ function createSettlement(deps) {
     const { parent, workspace, sessionId } = binding, keys = sessionParentKeys(namespace);
     if (!sessionId)
       return;
-    let issue = await owned(job, parent, workspace, { revision: shown.issue.revision, silent: true });
+    let issue = await owned(job, parent, workspace, { revision: shown.issue.revision, silent: true, who: { parent: true } });
     const meta = issue.metadata ?? {};
     const again = meta[keys.ended] === sessionId;
     const marks = again ? String(meta[keys.endedMarks] ?? "").split(",").filter(Boolean) : [];
@@ -8273,7 +8273,7 @@ function createSettlement(deps) {
           continue;
         }
         const proven = provenWork(children);
-        decision = await owned(job, parent, workspace, { revision: initial.issue.revision, silent: true });
+        decision = await owned(job, parent, workspace, { revision: initial.issue.revision, silent: true, who: { parent: true } });
         revision = initial.issue.revision;
         const closedTimes = proven.map((c) => Date.parse(c.closed_at ?? ""));
         if (closedTimes.some((time) => !Number.isFinite(time)))
@@ -8413,7 +8413,7 @@ function createSettlement(deps) {
         if (isKataCode(error, "sibling_throttle"))
           continue;
         try {
-          const live = await owned(kata.fresh(job), parent, workspace, { silent: true });
+          const live = await owned(kata.fresh(job), parent, workspace, { silent: true, who: { parent: true } });
           if (decision && live.revision !== revision) {
             schedule();
             continue;
@@ -9092,7 +9092,7 @@ function createPlanOps(d) {
     const shown = await kata.show(job, old, workspace);
     if (shown.issue.status !== "open" || (shown.children ?? []).some((c) => c.status !== "closed" || !NO_PROOF_REASONS.has(c.closed_reason ?? "")))
       return;
-    const decision = await owned(job, old, workspace, { revision: shown.issue.revision });
+    const decision = await owned(job, old, workspace, { revision: shown.issue.revision, who: { parent: true } });
     await kata.run(job, ["close", old, "--if-match", String(decision.revision), "--wontfix", "--message", movedPlanClose(by)], workspace);
     d.dropAutoParent(old);
   }

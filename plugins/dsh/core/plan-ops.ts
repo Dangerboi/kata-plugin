@@ -316,7 +316,7 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 	async function retireLeft(job: Job, old: string, workspace: string, by: string): Promise<void> {
 		const shown = await kata.show(job, old, workspace);
 		if (shown.issue.status !== "open" || (shown.children ?? []).some(c => c.status !== "closed" || !NO_PROOF_REASONS.has(c.closed_reason ?? ""))) return;
-		const decision = await owned(job, old, workspace, { revision: shown.issue.revision });
+		const decision = await owned(job, old, workspace, { revision: shown.issue.revision, who: { parent: true } });
 		await kata.run(job, ["close", old, "--if-match", String(decision.revision), "--wontfix", "--message", movedPlanClose(by)], workspace);
 		d.dropAutoParent(old);
 	}
