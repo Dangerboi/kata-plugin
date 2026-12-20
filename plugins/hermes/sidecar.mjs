@@ -5286,6 +5286,15 @@ class Refusal extends Error {
 }
 var ALREADY = (what, ref, wording) => `${what} ${ref} is already delegated. Wait for the agent that holds it, ${wording.ownItem ? `name another open item, or ${wording.ownItem}` : "or name another open item"}.`;
 var THE_TASK = "The task";
+function pickMarkerItem(title, tasks, held) {
+  const wanted = title.trim().toLowerCase();
+  const same = (t) => !t.ticket && itemTitle(t).trim().toLowerCase() === wanted;
+  const open = tasks.find((t) => OPEN.has(t.status) && same(t));
+  if (open)
+    return open.status === "blocked" ? { kind: "blocked", task: open } : open.delegated || open.holder || held.has(open.ref) ? { kind: "held", task: open } : { kind: "bind", task: open };
+  const closed = tasks.find((t) => !OPEN.has(t.status) && same(t));
+  return closed ? { kind: closed.waiting ? "waiting" : "closed", task: closed } : { kind: "bind" };
+}
 function resolveSpawn(text, plan, taken, projects, spawn, wording, ignore = new Set, shares) {
   let { tasks: named, tickets: others } = namedTargets(plan.tasks, text, projects, plan.parent, plan.former);
   if (ignore.size)
@@ -5686,7 +5695,6 @@ function createDelegates(env) {
       return;
     }
     const wanted = title.trim().toLowerCase();
-    const same = (t) => !t.ticket && itemTitle(t).trim().toLowerCase() === wanted;
     const closedOf = (ref) => {
       r.contextRefs = [ref];
       env.notices.tell(`marker-closed:${ref}`, markerClosedLine(name, title, ref), lead);
@@ -5703,23 +5711,21 @@ function createDelegates(env) {
       return ref;
     };
     const sameRun = (ref) => !!env.workflow && r.run !== undefined && taken(r).get(ref) === r.run;
-    const open = src.tasks.find((t) => OPEN.has(t.status) && same(t));
-    if (open?.status === "blocked") {
-      r.blockedOn = { ref: open.ref, workspace: src.workspace };
+    const pick = pickMarkerItem(title, src.tasks, taken(r));
+    if (pick.kind === "blocked") {
+      r.blockedOn = { ref: pick.task.ref, workspace: src.workspace };
       return;
     }
-    if (open && (open.delegated || open.holder))
-      return !open.holder && sameRun(open.ref) ? sharedOf(open.ref) : takenOf(open.ref);
-    if (!open) {
-      const closed = src.tasks.find((t) => !OPEN.has(t.status) && same(t));
-      if (closed?.waiting) {
-        env.notices.tell(`marker-waiting:${closed.ref}`, markerWaitingLine(name, title, closed.ref, closed.prUrl), lead);
-        r.contextRefs = [closed.ref];
-        return;
-      }
-      if (closed)
-        return closedOf(closed.ref);
+    if (pick.kind === "held")
+      return !pick.task.holder && sameRun(pick.task.ref) ? sharedOf(pick.task.ref) : takenOf(pick.task.ref);
+    if (pick.kind === "waiting") {
+      env.notices.tell(`marker-waiting:${pick.task.ref}`, markerWaitingLine(name, title, pick.task.ref, pick.task.prUrl), lead);
+      r.contextRefs = [pick.task.ref];
+      return;
     }
+    if (pick.kind === "closed")
+      return closedOf(pick.task.ref);
+    const open = pick.task;
     if (!open && env.workflow?.capped(r))
       return;
     const phase = r.itemPhase;
@@ -6718,19 +6724,14 @@ ${newer}` : cut(r.held);
     start: (host, within = NO_JOB) => apply({ type: "started", leadTeammate: env.teammate(), leadInbox: env.inbox.address(), teammate: teammateFor(host.id, host.leadSessionId, host.name), archiveId: archiveId(env.namespace, host.sessionId), ...host }, within),
     check,
     reservedFor: (call) => reservations.get(call)?.slice(),
-    markerBinds(text, call) {
+    markerBinds(text) {
       const title = taskMarker(text);
       if (title === undefined || untrackedMarker(text))
         return false;
       const plan = env.plan.current();
       if (plan.local || !plan.parent)
         return false;
-      const wanted = title.trim().toLowerCase();
-      const same = (t) => !t.ticket && itemTitle(t).trim().toLowerCase() === wanted;
-      if (plan.tasks.some((t) => !OPEN.has(t.status) && same(t)) && !plan.tasks.some((t) => OPEN.has(t.status) && same(t)))
-        return false;
-      const open = plan.tasks.find((t) => OPEN.has(t.status) && same(t));
-      return !open || open.status !== "blocked" && !open.delegated && !open.holder && !taken(undefined, call).has(open.ref);
+      return pickMarkerItem(title, unparked(plan.tasks), taken(undefined)).kind === "bind";
     },
     release: (call) => {
       reservations.delete(call);

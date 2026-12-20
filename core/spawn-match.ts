@@ -83,6 +83,19 @@ export type Resolved = Reservation;
 
 export const THE_TASK = "The task";
 
+// What a `Kata task: <title>` line meets in the plan, the one decision for `makeItem` (which acts on it) and for a host that asks beforehand whether the spawn will get an item.
+// `tasks` is the plan with parked items already done; `held` says whether a ref is reserved or worked by an agent. An open item of the title wins over a closed one: a blocked one stays blocked,
+// a delegated, held or reserved one is held, else it is the item; a closed one is `waiting` (parked on its PR) or `closed`. No item of the title: `bind` makes one.
+export type MarkerPick = { kind: "blocked" | "held" | "waiting" | "closed"; task: Task } | { kind: "bind"; task?: Task };
+export function pickMarkerItem(title: string, tasks: readonly Task[], held: { has(ref: string): boolean }): MarkerPick {
+	const wanted = title.trim().toLowerCase();
+	const same = (t: Task) => !t.ticket && itemTitle(t).trim().toLowerCase() === wanted;
+	const open = tasks.find(t => OPEN.has(t.status) && same(t));
+	if (open) return open.status === "blocked" ? { kind: "blocked", task: open } : open.delegated || open.holder || held.has(open.ref) ? { kind: "held", task: open } : { kind: "bind", task: open };
+	const closed = tasks.find(t => !OPEN.has(t.status) && same(t));
+	return closed ? { kind: closed.waiting ? "waiting" : "closed", task: closed } : { kind: "bind" };
+}
+
 // The one decision of what a spawn's text works in a plan, for check() and for a delegate that starts with nothing reserved.
 // `spawn` is how a refusal calls the spawn; its advice is in the words of the host's todo tool.
 export function resolveSpawn(text: string, plan: Pick<Plan, "tasks" | "parent" | "local"> & { former?: ReadonlySet<string> }, taken: Held, projects: ReadonlySet<string>, spawn: string, wording: ToolWording, ignore: ReadonlySet<string> = new Set(), shares?: (ref: string) => boolean): Resolved {

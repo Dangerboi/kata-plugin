@@ -43,7 +43,7 @@ const OUTCOME: Readonly<Record<string, DelegateOutcome>> = { completed: "complet
 // `spawns`: what each spawn works and the effort the plugin or the call requested, for the Kata line of the call's result. `label`: the item's name, or its position when it has none.
 type SpawnInfo = { label: string; work: string; effort?: string };
 // A spawn whose resolved model and effort omp has not reported: `seen` is what a frame carried before the result was read; `open` once the result went out without them, so the frame that brings them is told to the lead.
-type Unreported = { label: string; model?: string; level?: string; open?: boolean; ended?: boolean };
+type Unreported = { lead?: string; label: string; model?: string; level?: string; open?: boolean; ended?: boolean };
 type TaskCall = { texts: string[]; context?: string; jobs?: Set<string>; spawns?: SpawnInfo[] };
 const EFFORTS = new Set(["lo", "med", "hi"]);
 
@@ -454,9 +454,9 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		const texts = items.map(item => spawnText({ prompt: item?.task, description: item?.description, name: item?.name }));
 		forLead(leadSession());
 		taskCalls.set(call, { texts, context: typeof event.input?.context === "string" ? event.input.context : undefined });
-		// Before the first await: a short subagent's frames can reach the bus before this handler returns.
+		// Registered at tool_call: a short subagent's frames can arrive between this handler and the call's tool_result, which reads them.
 		const labels = items.map((item, i) => typeof item?.name === "string" && item.name ? item.name : `spawn ${i + 1}`);
-		labels.forEach((label, i) => awaiting.set(`${call}:${i}`, { label }));
+		labels.forEach((label, i) => awaiting.set(`${call}:${i}`, { label, lead: leadSession() }));
 		// A spawn Kata could not be asked about runs unreserved: its delegate decides from its text when it starts.
 		const reason = await core.delegates.reserve(texts, call);
 		if (reason) {
@@ -465,7 +465,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			return { block: true, reason };
 		}
 		const reserved = core.delegates.reservedFor(call);
-		const bound = items.map((_, i) => { const r = reserved?.[i]; return !!r && (!!r.ref || !!r.shares || (!r.blocked && !r.wait && core.delegates.markerBinds(texts[i], call))); });
+		const bound = items.map((_, i) => { const r = reserved?.[i]; return !!r && (!!r.ref || !!r.shares || (!r.blocked && !r.wait && core.delegates.markerBinds(texts[i]))); });
 		const level = effortSetting();
 		const enabled = level && bound.includes(true) ? await effortEnabled(pi.pi?.settings, debug) : undefined;
 		if (level && enabled === false) core.todo.tell(ctx, "delegate-effort:unavailable", delegateEffortOffLine(level));
@@ -490,7 +490,8 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	const named = (value: unknown) => typeof value === "string" && value ? value : undefined;
 	pi.events?.on("task:subagent:progress", (payload: any) => {
 		const key = `${payload?.parentToolCallId}:${payload?.index}`, wait = awaiting.get(key), level = resolvedLevel(payload?.progress?.resolvedThinkingLevel);
-		if (!wait || !level) return;
+		// A frame of a call another lead session made is that session's: its notice would reach this one.
+		if (!wait || !level || wait.lead !== leadSession()) return;
 		wait.level = level; wait.model = named(payload.progress.resolvedModel) ?? wait.model;
 		if (!wait.open || !seen || !main(seen)) return;
 		awaiting.delete(key);
@@ -679,7 +680,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	let leaving: Promise<void> | undefined;
 	// Registered without `on`: its `enter` would move the latest context to the new session before the wait.
 	pi.on("session_switch", async (_event: any, ctx: any) => {
-		if (main(ctx)) { switching = false; bus.publishLive(sessionId(ctx)); asides.contextLost(); }
+		if (main(ctx)) { switching = false; bus.publishLive(sessionId(ctx)); asides.contextLost(); awaiting.clear(); }
 		const audit = leaving;
 		if (audit) { await waitAtMost(audit, LIMITS.switchAuditMs, debug, nodePlatform); if (leaving === audit) leaving = undefined; }
 		await enter(ctx);

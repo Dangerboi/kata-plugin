@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { v2Fixture } from "./v2-fixture";
 import { setPluginSettings } from "./omp-host";
 
-const { host, down } = v2Fixture();
+const { host, down, kata, show } = v2Fixture();
 const textOf = (result: any) => (result?.content ?? []).map((part: any) => part.text).join("\n");
 
 async function lead(effort: string | undefined, options: Parameters<typeof host>[0] = {}, items = ["Implement gadget", "Write gadget docs"]) {
@@ -36,6 +36,22 @@ test("a Kata task line counts as bound only when its delegate will get an item",
   await spawn(app, "effort-holder", { name: "H", task: 'Finish "Implement gadget"' });
   expect(await spawn(app, "effort-taken", { name: "T", task: "Do it\nKata task: Implement gadget" })).toBeUndefined();
   expect(await spawn(app, "effort-untracked-line", { name: "U", task: "Do it\nKata: untracked\nKata task: Never bound" })).toBeUndefined();
+});
+
+test("a Kata task line naming an item parked on its PR is not bound", async () => {
+  const app = host({ enableEffort: true }); setPluginSettings(() => ({ delegateEffort: "lo" })); await app.event("session_start");
+  const parent = await app.init(["Parked item", "Other item"]);
+  const child = (await show(parent)).children.find((c: any) => c.title === "Parked item").short_id;
+  await kata(["meta", "set", child, "work.pr_url", "https://github.com/o/r/pull/9", "--json"]);
+  const done = await app.call({ op: "done", task: "Parked item" });
+  expect(done.isError, done.content[0]?.text).toBeUndefined();
+  expect(await spawn(app, "effort-parked", { name: "P", task: "Do it\nKata task: Parked item" })).toBeUndefined();
+});
+
+test("a Kata task line naming an item an earlier spawn of the same call names is not bound", async () => {
+  const app = await lead("lo");
+  const result = await spawn(app, "effort-same-call", { tasks: [{ name: "First", task: 'Finish "Implement gadget"' }, { name: "Second", task: "Do it\nKata task: Implement gadget" }] });
+  expect(result.input.tasks.map((t: any) => t.effort)).toEqual(["lo", undefined]);
 });
 
 test("nothing changes with the setting off", async () => {
@@ -117,5 +133,16 @@ test("a frame of a call from an earlier session is not told after the session ch
   await app.init(["Fresh plan item"]);
   await spawn(app, "effort-new", { name: "New", task: 'Finish "Fresh plan item"' });
   await app.emit("task:subagent:progress", { parentToolCallId: "effort-old", index: 0, progress: { id: "0-Old", resolvedModel: "m5", resolvedThinkingLevel: "low" } });
+  expect(await view(app)).not.toContain("runs on");
+});
+
+test("a frame of an earlier session is ignored after a switch, though nothing was spawned in the new one", async () => {
+  const app = await lead("hi");
+  const input = { name: "Old", task: 'Finish "Implement gadget"' };
+  await spawn(app, "effort-switched", input);
+  await asyncResult(app, "effort-switched", input, [{ index: 0, id: "0-Old" }]);
+  await app.switchSession(`effort-switch-${Date.now()}`);
+  await app.event("session_start");
+  await app.emit("task:subagent:progress", { parentToolCallId: "effort-switched", index: 0, progress: { id: "0-Old", resolvedModel: "m6", resolvedThinkingLevel: "low" } });
   expect(await view(app)).not.toContain("runs on");
 });

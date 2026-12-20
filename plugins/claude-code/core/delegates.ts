@@ -9,7 +9,7 @@ import { escapeRegExp, citesIssue, hasRef, sameRef, shortIdOf } from "./refs";
 import { isKataCode, isUnusable, KataError, NO_JOB, type Job, type Kata } from "./kata-cli";
 import { archiveId } from "./settings";
 import { delegateContext, untrackedDelegateContext } from "./delegate-context";
-import { Refusal, namedTargets, resemblanceOpen, resemblingItem, resolveSpawn, taskPosition, isIssue, isParent, itemTitle, marks, namesTitle, THE_TASK, type Held, type Reservation, type Resolved } from "./spawn-match";
+import { Refusal, namedTargets, resemblanceOpen, resemblingItem, resolveSpawn, taskPosition, isIssue, isParent, itemTitle, marks, namesTitle, pickMarkerItem, THE_TASK, type Held, type Reservation, type Resolved } from "./spawn-match";
 import { namesPlanParent } from "./plan-parent";
 import { slotAddress, slotOf } from "./inbox";
 import { claimWait, kataWait, LIMITS } from "./limits";
@@ -252,8 +252,8 @@ export interface Delegates {
 	release(call: string): void;
 	// What each spawn of a call reserved and no delegate has taken yet (undefined: nothing, or already taken), for a host that tells the lead what each spawn works.
 	reservedFor(call: string): readonly (Reservation | undefined)[] | undefined;
-	// Whether a spawn whose text has a `Kata task:` line (and is not marked untracked) will get a plan item of its own or an open free one, as `makeItem` decides it from the plan as the lead holds it now: false while the plan is local or has no parent, when the title is a closed, blocked, delegated or held item's, or when another call's spawn holds it.
-	markerBinds(text: string, call?: string): boolean;
+	// Whether a spawn whose text has a `Kata task:` line (and is not marked untracked) will get a plan item of its own or an open free one, by the one decision `makeItem` also uses (`pickMarkerItem`), from the plan as the lead holds it now (a parked item is done) and every reservation: false while the plan is local or has no parent, when the title is a closed, blocked, delegated or held item's, or when a spawn of this or another call holds it.
+	markerBinds(text: string): boolean;
 	// A delegate that began and named no plan item or ticket (see DelegateRecord `unnamed`) is told to the lead at once: the line, or undefined when it is or may be
 	// tracked. The host puts it in the spawn's result and then says it reached the lead (`toldAtSpawn`).
 	untrackedAtSpawn(id: string, within?: Job): Promise<string | undefined>;
@@ -672,21 +672,17 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			return undefined;
 		}
 		const wanted = title.trim().toLowerCase();
-		const same = (t: Task) => !t.ticket && itemTitle(t).trim().toLowerCase() === wanted;
 		const closedOf = (ref: string) => { r.contextRefs = [ref]; env.notices.tell(`marker-closed:${ref}`, markerClosedLine(name, title, ref), lead); return undefined; };
 		const takenOf = (ref: string) => { r.contextRefs = [ref]; env.notices.tell(`marker-taken:${ref}`, markerTakenLine(name, title, ref), lead); return undefined; };
 		// An item an agent of this agent's own group holds is shared: this agent works an issue under it (made by decide).
 		const sharedOf = (ref: string) => { env.workflow!.share(r, ref, title); r.markerTold = undefined; return ref; };
 		const sameRun = (ref: string) => !!env.workflow && r.run !== undefined && taken(r).get(ref) === r.run;
-		// An open plan item of that title the text did not name (a short title is not matched unquoted) is the item, if it is free to take: no second one is made. A blocked one stays blocked (the report goes on it), a delegated or held one is context.
-		const open = src.tasks.find(t => OPEN.has(t.status) && same(t));
-		if (open?.status === "blocked") { r.blockedOn = { ref: open.ref, workspace: src.workspace }; return undefined; }
-		if (open && (open.delegated || open.holder)) return !open.holder && sameRun(open.ref) ? sharedOf(open.ref) : takenOf(open.ref);
-		if (!open) {
-			const closed = src.tasks.find(t => !OPEN.has(t.status) && same(t));
-			if (closed?.waiting) { env.notices.tell(`marker-waiting:${closed.ref}`, markerWaitingLine(name, title, closed.ref, closed.prUrl), lead); r.contextRefs = [closed.ref]; return undefined; }
-			if (closed) return closedOf(closed.ref);
-		}
+		const pick = pickMarkerItem(title, src.tasks, taken(r));
+		if (pick.kind === "blocked") { r.blockedOn = { ref: pick.task.ref, workspace: src.workspace }; return undefined; }
+		if (pick.kind === "held") return !pick.task.holder && sameRun(pick.task.ref) ? sharedOf(pick.task.ref) : takenOf(pick.task.ref);
+		if (pick.kind === "waiting") { env.notices.tell(`marker-waiting:${pick.task.ref}`, markerWaitingLine(name, title, pick.task.ref, pick.task.prUrl), lead); r.contextRefs = [pick.task.ref]; return undefined; }
+		if (pick.kind === "closed") return closedOf(pick.task.ref);
+		const open = pick.task;
 		if (!open && env.workflow?.capped(r)) return undefined;
 		const phase = r.itemPhase;
 		const made: { ref: string; fresh: boolean; gone?: "closed" | "removed"; parentClosed?: string } = open ? { ref: open.ref, fresh: false } : await env.plan.append(job, { title, phase, key: r.run ?? r.id });
@@ -1540,16 +1536,13 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		start: (host, within = NO_JOB) => apply({ type: "started", leadTeammate: env.teammate(), leadInbox: env.inbox.address(), teammate: teammateFor(host.id, host.leadSessionId, host.name), archiveId: archiveId(env.namespace, host.sessionId), ...host }, within),
 		check,
 		reservedFor: call => reservations.get(call)?.slice(),
-		markerBinds(text, call) {
+		markerBinds(text) {
 			const title = taskMarker(text);
 			if (title === undefined || untrackedMarker(text)) return false;
 			const plan = env.plan.current();
 			if (plan.local || !plan.parent) return false;
-			const wanted = title.trim().toLowerCase();
-			const same = (t: Task) => !t.ticket && itemTitle(t).trim().toLowerCase() === wanted;
-			if (plan.tasks.some(t => !OPEN.has(t.status) && same(t)) && !plan.tasks.some(t => OPEN.has(t.status) && same(t))) return false;
-			const open = plan.tasks.find(t => OPEN.has(t.status) && same(t));
-			return !open || (open.status !== "blocked" && !open.delegated && !open.holder && !taken(undefined, call).has(open.ref));
+			// Every reservation counts, this call's own earlier spawns' included: the check holds what each spawn named.
+			return pickMarkerItem(title, unparked(plan.tasks), taken(undefined)).kind === "bind";
 		},
 		release: call => { reservations.delete(call); checks.delete(call); pendingCalls.delete(call); unreplayed.delete(call); answered.delete(call); },
 		pending: () => structuredClone([...pendingCalls.values()]),
