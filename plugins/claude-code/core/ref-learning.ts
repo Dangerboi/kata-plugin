@@ -81,6 +81,15 @@ export function createRefLearning(e: RefLearningEngine) {
 	}
 	// `exitCode: null` is a shell call with no exit code yet (running, backgrounded): no failure, but no proof either.
 	const failedResult = (event: { isError?: boolean; details?: { exitCode?: number | null } }) => !!event.isError || (typeof event.details?.exitCode === "number" && event.details.exitCode !== 0);
+	// What a shell result shows of each `kata comment --reply` call in its command: `wrote` (the comment uid is in the output), `refused` (Kata's refusal is provable for that call: it is the whole
+	// command and exits 4 or 5, or its output is Kata's error with that exit code), else `unknown`. A chained command's exit, a signal, a killed or denied run and a host that reports no exit code prove nothing about it.
+	function replyOutcomes(event: ToolResult, command: string, cwd: string): { uids: string[]; calls: { reply: string; outcome: "wrote" | "refused" | "unknown" }[] } {
+		const { calls, lone } = shell.call(command, cwd), text = textOf(event.content), exit = event.details?.exitCode;
+		const uids = [...text.matchAll(/"comment"\s*:\s*\{[^{}]*?"uid"\s*:\s*"([^"]+)"/g)].map(m => m[1]);
+		const replies = calls.filter(call => call.reply);
+		const refused = !uids.length && lone && calls.length === 1 && (exit === 4 || exit === 5 || /"error"\s*:\s*\{[^{}]*?"exit_code"\s*:\s*[45]\b/.test(text));
+		return { uids, calls: replies.map(call => ({ reply: call.reply!, outcome: uids.length ? "wrote" as const : refused ? "refused" as const : "unknown" as const })) };
+	}
 	// The lead's Kata calls a result reports through Kata's MCP tools (see `./mcp`): a tool of that name whose result has the shape of its verb, or omp's bash
 	// form of one. Never a delegate's, and never a failed result (the caller checks). The folder of an MCP call is the session's, and its refs are qualified by the result.
 	function mcpCalls(ctx: HostContext, event: ToolResult): { call: KataCall; outcome: McpOutcome }[] {
@@ -223,5 +232,5 @@ export function createRefLearning(e: RefLearningEngine) {
 	}
 
 
-	return { knownRefs, workspaceProject, tomlProject, callFolder, callProject, shellInvocation, failedResult, mcpCalls, learn, noteDelegateFolder, refGuard };
+	return { knownRefs, workspaceProject, tomlProject, callFolder, callProject, shellInvocation, failedResult, replyOutcomes, mcpCalls, learn, noteDelegateFolder, refGuard };
 }

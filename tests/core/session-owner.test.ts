@@ -231,6 +231,7 @@ test("a switch to another session releases the tasks the previous one started", 
   const ref = await childRef(parent, "Switched task");
   expect((await meta(ref))[SESSION]).toBe(a.id);
   await a.core.session.start(sessionCtx(a, "other-session"));
+  await a.core.tools.idle(5000);
   expect((await meta(ref))[SESSION]).toBeUndefined();
 });
 
@@ -254,6 +255,7 @@ test("a switch to a fork whose history predates the plan, or to a session whose 
     const ref = await childRef(parent, "Early fork task");
     expect((await meta(ref))[SESSION]).toBe(a.id);
     await a.core.session.start(sessionCtx(a, "early", { ...header, ...("parentSession" in header ? { parentSession: a.id } : {}) }, [...branch]));
+    await a.core.tools.idle(5000);
     expect((await meta(ref))[SESSION]).toBeUndefined();
   }
 });

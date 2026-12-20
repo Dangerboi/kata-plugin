@@ -101,12 +101,17 @@ export function createVerdicts(deps: VerdictDeps) {
 		expire();
 		ownReplies.push({ target: target.trim(), run, at: deps.now() });
 	}
-	// The command's result: the comment uids its output named are the lead's own and replace the command's records; a proven refusal (Kata refused it, or the host never ran it) wrote nothing, so its records go; any other result keeps them.
-	function settleOwnReplies(run: string, outcome: { uids: readonly string[]; refused: boolean }): void {
+	// The command's result: the comment uids its output named are the lead's own and replace the command's records; each reply in `refused` (the target it typed) is one Kata provably refused, so its record goes;
+	// any other result keeps the records until they expire.
+	function settleOwnReplies(run: string, outcome: { uids: readonly string[]; refused: readonly string[] }): void {
 		expire();
 		const now = deps.now();
 		for (const uid of outcome.uids) hidden.set(uid, now);
-		let drop = outcome.refused ? Infinity : outcome.uids.length;
+		for (const target of outcome.refused) {
+			const at = ownReplies.findIndex(record => record.run === run && record.target === target.trim());
+			if (at >= 0) ownReplies.splice(at, 1);
+		}
+		let drop = outcome.uids.length;
 		for (let i = 0; i < ownReplies.length && drop > 0; i++) if (ownReplies[i].run === run) { ownReplies.splice(i, 1); i--; drop--; }
 	}
 	// Whether the lead's shell wrote `reply`: its uid is known, or it is the first teammate-less reply to a comment a pending record names, written after the record.

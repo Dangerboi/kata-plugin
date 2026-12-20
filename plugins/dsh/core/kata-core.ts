@@ -290,7 +290,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	const shell = kataShell({ basename: file => path.basename(file), executable: options.executable, vars: options.executableVars });
 	const learning = createRefLearning({ state, touched: () => touched, currentId: () => currentId, platform, shell, records: options.recordRuns, wording, delegates: late,
 		configuredRef, refGuardOn, home, main, bounded, debug, tellLead: (key, line) => tellLead(key, line) });
-	const { knownRefs, workspaceProject, tomlProject, callFolder, shellInvocation, failedResult, mcpCalls, learn, refGuard } = learning;
+	const { knownRefs, workspaceProject, tomlProject, callFolder, shellInvocation, failedResult, replyOutcomes, mcpCalls, learn, refGuard } = learning;
 	const box = createSessionInbox({ state, currentId: () => currentId, currentCtx: () => currentCtx, platform, kata, debug, setting, main, serial, bounded, uiOf, probe, actor, whoami, wentDown, tellLead,
 		assignment: ctx => delegates.assignment(ctx), delegateAgent: ctx => delegates.agentOf(ctx), sessionInbox: () => options.sessionInbox?.(), get liveInbox() { return host.liveInbox; }, home, executable: options.executable,
 		signals, ledger, now, askKata, pollVerdicts: poll => verdicts.poll(poll) });
@@ -2414,15 +2414,20 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		return { text: failed || pending ? notice : text, changed: !failed && !pending && sub !== "" };
 	}
 
+	// The lead's shell replies recorded before their command ran are settled by its result, whichever entry a host's shell result comes through (`tools.result`, or `tools.learn` for the hosts that report only that).
+	async function learnResult(ctx: HostContext, event: ToolResult): Promise<void> {
+		const invocation = leadCore ? shellInvocation(ctx, event) : undefined;
+		if (invocation) {
+			const { uids, calls } = replyOutcomes(event, invocation.command, invocation.cwd);
+			if (uids.length || calls.length) verdicts.settleOwnReplies(invocation.command, { uids, refused: calls.filter(call => call.outcome === "refused").map(call => call.reply) });
+		}
+		await learn(ctx, event);
+	}
+
 	async function observeToolResult(event: ToolResult, ctx: HostContext) {
 		// The ledger is the lead's: a delegate's tool calls are not its progress.
 		if (leadCore) ledger.progress();
 		const invocation = shellInvocation(ctx, event);
-		if (leadCore && main(ctx) && invocation) {
-			// The replies recorded before the command ran: the uids its output names are the lead's own; a refusal wrote nothing.
-			const exit = event.details?.exitCode, uids = [...textOf(event.content).matchAll(/"comment"\s*:\s*\{[^{}]*?"uid"\s*:\s*"([^"]+)"/g)].map(m => m[1]);
-			verdicts.settleOwnReplies(invocation.command, { uids, refused: !uids.length && (exit === 4 || exit === 5 || !!event.isError && typeof exit !== "number") });
-		}
 		if (failedResult(event)) {
 			// A claim whose outcome is unknown (exit 1, 7 or 8: a timeout or a daemon error after Kata may have applied it) may still own the issue: it is kept for a delegate to adopt, and tells the lead
 			// nothing. Any other failure (exit 4 or 5: refused, already claimed, even by this actor's other session) or an unreadable exit code keeps nothing.
@@ -2862,11 +2867,11 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			async result(ctx, event) {
 				see(ctx);
 				await observeToolResult(event, ctx);
-				await learn(ctx, event);
+				await learnResult(ctx, event);
 				return lead();
 			},
 			async idle(ms) { await bounded(Promise.all([serial(async () => undefined), labels.idle(), verdicts.idle(), box.idle(), Promise.all(sweeping)]), ms); },
-			learn,
+			learn: learnResult,
 			unboundClaim(ctx) {
 				if (!main(ctx) || sid(ctx) !== currentId || state.plan.local) return undefined;
 				for (const note of mem.claimNotes.values()) {

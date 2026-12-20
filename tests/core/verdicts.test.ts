@@ -384,15 +384,15 @@ test("a record hides one reply, also when its event is read again; a refusal dro
 	t.v.arm(); await t.v.poll({ force: true });
 	expect(t.delivered.map(d => d.verdict.uid)).toEqual([uid(11)]);
 	const refused = harness({ events: [replyEvent(10, 1, { kind: "reply", teammate: "" })], authors });
-	refused.v.ownReply(uid(1), "run"); refused.v.settleOwnReplies("run", { uids: [], refused: true });
+	refused.v.ownReply(uid(1), "run"); refused.v.settleOwnReplies("run", { uids: [], refused: [uid(1)] });
 	refused.v.arm(); await refused.v.poll({ force: true });
 	expect(refused.delivered.map(d => d.verdict.uid)).toEqual([uid(10)]);
 	const kept = harness({ events: [replyEvent(10, 1, { kind: "reply", teammate: "" })], authors });
-	kept.v.ownReply(uid(1), "run"); kept.v.settleOwnReplies("run", { uids: [], refused: false });
+	kept.v.ownReply(uid(1), "run"); kept.v.settleOwnReplies("run", { uids: [], refused: [] });
 	kept.v.arm(); await kept.v.poll({ force: true });
 	expect(kept.delivered).toEqual([]);
 	const named = harness({ events: [replyEvent(10, 1, { kind: "reply", teammate: "" }), replyEvent(11, 1, { kind: "reply", teammate: "" })], authors });
-	named.v.ownReply(uid(1), "run"); named.v.settleOwnReplies("run", { uids: [uid(11)], refused: false });
+	named.v.ownReply(uid(1), "run"); named.v.settleOwnReplies("run", { uids: [uid(11)], refused: [] });
 	named.v.arm(); await named.v.poll({ force: true });
 	expect(named.delivered.map(d => d.verdict.uid)).toEqual([uid(10)]);
 });

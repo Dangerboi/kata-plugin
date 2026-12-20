@@ -2908,6 +2908,13 @@ function createRefLearning(e) {
     return !main(ctx) || !event.shell ? undefined : { command: event.shell.command, cwd: event.shell.cwd || ctx.cwd };
   }
   const failedResult = (event) => !!event.isError || typeof event.details?.exitCode === "number" && event.details.exitCode !== 0;
+  function replyOutcomes(event, command, cwd) {
+    const { calls, lone } = shell.call(command, cwd), text = textOf(event.content), exit = event.details?.exitCode;
+    const uids = [...text.matchAll(/"comment"\s*:\s*\{[^{}]*?"uid"\s*:\s*"([^"]+)"/g)].map((m) => m[1]);
+    const replies = calls.filter((call) => call.reply);
+    const refused = !uids.length && lone && calls.length === 1 && (exit === 4 || exit === 5 || /"error"\s*:\s*\{[^{}]*?"exit_code"\s*:\s*[45]\b/.test(text));
+    return { uids, calls: replies.map((call) => ({ reply: call.reply, outcome: uids.length ? "wrote" : refused ? "refused" : "unknown" })) };
+  }
   function mcpCalls(ctx, event) {
     if (!main(ctx))
       return [];
@@ -3087,7 +3094,7 @@ function createRefLearning(e) {
       return refGuardRefusal("shell" in call ? "shell" : "write", found);
     })(), LIMITS.refGuardMs)]).then(([, refused]) => refused);
   }
-  return { knownRefs, workspaceProject, tomlProject, callFolder, callProject, shellInvocation, failedResult, mcpCalls, learn, noteDelegateFolder, refGuard };
+  return { knownRefs, workspaceProject, tomlProject, callFolder, callProject, shellInvocation, failedResult, replyOutcomes, mcpCalls, learn, noteDelegateFolder, refGuard };
 }
 
 // core/settings.ts
@@ -4394,7 +4401,12 @@ function createVerdicts(deps) {
     const now = deps.now();
     for (const uid of outcome.uids)
       hidden.set(uid, now);
-    let drop = outcome.refused ? Infinity : outcome.uids.length;
+    for (const target of outcome.refused) {
+      const at = ownReplies.findIndex((record) => record.run === run && record.target === target.trim());
+      if (at >= 0)
+        ownReplies.splice(at, 1);
+    }
+    let drop = outcome.uids.length;
     for (let i = 0;i < ownReplies.length && drop > 0; i++)
       if (ownReplies[i].run === run) {
         ownReplies.splice(i, 1);
@@ -10766,7 +10778,7 @@ function buildCore(host, given, newSession, signals, ledger, leadCore) {
     debug,
     tellLead: (key, line) => tellLead(key, line)
   });
-  const { knownRefs, workspaceProject, tomlProject, callFolder, shellInvocation, failedResult, mcpCalls, learn, refGuard } = learning;
+  const { knownRefs, workspaceProject, tomlProject, callFolder, shellInvocation, failedResult, replyOutcomes, mcpCalls, learn, refGuard } = learning;
   const box = createSessionInbox({
     state,
     currentId: () => currentId,
@@ -13284,14 +13296,19 @@ ${planText}` : planText;
     const { text, notice, failed, pending } = await todoCall(params, ctx, NO_JOB, { quiet: true, force: true, user: true });
     return { text: failed || pending ? notice : text, changed: !failed && !pending && sub !== "" };
   }
+  async function learnResult(ctx, event) {
+    const invocation = leadCore ? shellInvocation(ctx, event) : undefined;
+    if (invocation) {
+      const { uids, calls } = replyOutcomes(event, invocation.command, invocation.cwd);
+      if (uids.length || calls.length)
+        verdicts.settleOwnReplies(invocation.command, { uids, refused: calls.filter((call) => call.outcome === "refused").map((call) => call.reply) });
+    }
+    await learn(ctx, event);
+  }
   async function observeToolResult(event, ctx) {
     if (leadCore)
       ledger.progress();
     const invocation = shellInvocation(ctx, event);
-    if (leadCore && main(ctx) && invocation) {
-      const exit = event.details?.exitCode, uids = [...textOf(event.content).matchAll(/"comment"\s*:\s*\{[^{}]*?"uid"\s*:\s*"([^"]+)"/g)].map((m) => m[1]);
-      verdicts.settleOwnReplies(invocation.command, { uids, refused: !uids.length && (exit === 4 || exit === 5 || !!event.isError && typeof exit !== "number") });
-    }
     if (failedResult(event)) {
       const text = textOf(event.content), exit = event.details?.exitCode;
       if (invocation && exit != null && [1, 7, 8].includes(exit) && !DENIED_CLAIM.test(text))
@@ -13874,7 +13891,7 @@ ${planText}` : planText;
       async result(ctx, event) {
         see(ctx);
         await observeToolResult(event, ctx);
-        await learn(ctx, event);
+        await learnResult(ctx, event);
         return lead();
       },
       async idle(ms) {
@@ -13882,7 +13899,7 @@ ${planText}` : planText;
           return;
         }), labels.idle(), verdicts.idle(), box.idle(), Promise.all(sweeping)]), ms);
       },
-      learn,
+      learn: learnResult,
       unboundClaim(ctx) {
         if (!main(ctx) || sessionIdOf(ctx) !== currentId || state.plan.local)
           return;

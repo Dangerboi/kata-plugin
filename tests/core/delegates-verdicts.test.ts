@@ -360,21 +360,39 @@ test("the lead's own shell reply is remembered before the command runs: a follow
 
 const pause = () => new Promise(resolve => setTimeout(resolve, 5));
 
-test("a reply recorded before its command ran stays hidden when the command failed after Kata wrote it, and is dropped when Kata refused it", async () => {
-	const { a, ref, handle } = await started("builder-denied", "Build the denied widget");
+// One lead shell reply to a delegate's comment, recorded before it runs; `result` settles it; Kata's own reply to that comment is then written and the lead reads its next step.
+async function ownReplyThen(name: string, title: string, suffix: string, result: (a: Awaited<ReturnType<typeof started>>["a"], command: string) => Promise<unknown>) {
+	fault.skew = 0;
+	const { a, ref, handle } = await started(name, title);
 	await text(await step(a, "Lead step"));
-	const command = `kata comment ${ref} --reply ${handle} -m ${"w".repeat(60)} && false`;
+	const command = `kata comment ${ref} --reply ${handle} -m ${"v".repeat(60)}${suffix}`;
 	await a.core.tools.refGuard(a.ctx, { shell: { command, cwd } });
-	await answer("reply", handle, "");
-	await a.core.tools.result(a.ctx, { shell: { command, cwd }, isError: true, details: { exitCode: 1 } });
-	fault.skew = LIMITS.inboxPollMs * 2;
-	expect(text(await step(a, "Lead step"))).not.toContain("replied to");
-	const refused = `kata comment ${ref} --reply ${handle} -m ${"v".repeat(60)}`;
-	await a.core.tools.refGuard(a.ctx, { shell: { command: refused, cwd } });
-	await a.core.tools.result(a.ctx, { shell: { command: refused, cwd }, isError: true, details: { exitCode: 5 } });
+	await result(a, command);
 	await answer("reply", handle, "", { force: true });
 	fault.skew = LIMITS.inboxPollMs * 4;
-	expect(text(await step(a, "Lead step"))).toContain("replied to builder-denied's comment");
+	return text(await step(a, "Lead step"));
+}
+const REFUSED_JSON = JSON.stringify({ error: { kind: "conflict", message: "refused", exit_code: 5 } });
+
+test("a lone shell reply Kata refused (exit 4 or 5, or its error in the output) is dropped, so a later reply to that comment is a verdict, through the result entry and the learn entry", async () => {
+	const shellOf = (command: string) => ({ shell: { command, cwd } });
+	const seen = [
+		await ownReplyThen("builder-denied", "Build the denied widget", "", (a, command) => a.core.tools.result(a.ctx, { ...shellOf(command), isError: true, details: { exitCode: 5 } })),
+		await ownReplyThen("builder-denied-json", "Build the denied json widget", " --json", (a, command) => a.core.tools.result(a.ctx, { ...shellOf(command), isError: true, content: [{ type: "text", text: REFUSED_JSON }], details: undefined })),
+		await ownReplyThen("builder-denied-learn", "Build the denied learn widget", "", (a, command) => a.core.tools.learn(a.ctx, { ...shellOf(command), isError: true, details: { exitCode: 4 } })),
+	];
+	for (const line of seen) expect(line).toContain("replied to");
+});
+
+test("a shell reply whose refusal is not provable stays hidden: no exit code, a signal, or the exit of another command in its chain", async () => {
+	const shellOf = (command: string) => ({ shell: { command, cwd } });
+	const seen = [
+		await ownReplyThen("builder-kept-pi", "Build the kept pi widget", " && false", (a, command) => a.core.tools.result(a.ctx, { ...shellOf(command), isError: true, details: undefined })),
+		await ownReplyThen("builder-kept-chain", "Build the kept chain widget", "; kata close nope --done", (a, command) => a.core.tools.result(a.ctx, { ...shellOf(command), isError: true, details: { exitCode: 5 } })),
+		await ownReplyThen("builder-kept-signal", "Build the kept signal widget", "", (a, command) => a.core.tools.learn(a.ctx, { ...shellOf(command), isError: true, details: { exitCode: null } })),
+		await ownReplyThen("builder-kept-exit", "Build the kept exit widget", " && false", (a, command) => a.core.tools.result(a.ctx, { ...shellOf(command), isError: true, details: { exitCode: 1 } })),
+	];
+	for (const line of seen) expect(line).not.toContain("replied to");
 });
 
 test("two of the lead's own replies to one comment are both hidden, and a user's earlier reply to it is delivered without using up either", async () => {
