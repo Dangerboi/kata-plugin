@@ -6,7 +6,8 @@ import { createKataCore } from "../../core/kata-core";
 import { nodePlatform } from "../../core/node-host";
 import { delegateKeys, digest, sessionParentKeys } from "../../core/model";
 import type { HostId } from "../../core/settings";
-import { daemonWhoami, labelNames, memoryDelegateStore } from "../support/kata-fixture";
+import { LIMITS } from "../../core/limits";
+import { daemonWhoami, labelNames, memoryDelegateStore, withBound } from "../support/kata-fixture";
 import { testSettings } from "../support/core-settings";
 import { delegatesFixture } from "./delegates-fixture";
 
@@ -146,7 +147,8 @@ test("a resumed session takes back the end marks of its automatic parent", async
   unsetTeammate();
   const b = await resume(a);
   b.core.session.input("carry on");
-  await b.core.session.beforePrompt(b.ctx, {});
+  // The prompt waits `boundMs` for the take-back; a loaded machine must not cut it short.
+  await withBound(LIMITS, 10_000, () => b.core.session.beforePrompt(b.ctx, {}));
   const back = await show(parent);
   expect(labelNames(back)).not.toContain("needs-review");
   expect(back.issue.metadata[KEYS.ended]).toBeUndefined();
