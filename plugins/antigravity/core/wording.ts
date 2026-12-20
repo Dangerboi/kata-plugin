@@ -1,6 +1,6 @@
 // Generated from core/wording.ts; edit there.
 import { EVIDENCE, heldMessage, itemTicket, NEEDS_REVIEW, PROOF_MIN, WONTFIX_MIN, type Change, type Plan, type Successor, type Task } from "./model";
-import { LEAVE_OPEN } from "./delegate-text";
+import { LEAVE_OPEN, REMAINING_LEAVES_OPEN } from "./delegate-text";
 import { type Status } from "./status";
 import { LIMITS } from "./limits";
 import { projectOf, shortIdOf } from "./refs";
@@ -13,6 +13,9 @@ const CLOSE_EVIDENCE_FLAGS = (() => {
 	const flags = [...others.filter(e => !e.note), ...others.filter(e => e.note)].map(e => e.note ? `${e.flag} for ${e.note}` : e.flag!);
 	return `${TEST_FLAG} (or ${flags.slice(0, -1).join(", ")}, or ${flags.at(-1)})`;
 })();
+
+const NO_TEST_EVIDENCE = "--evidence external:<where the work was done> or --reviewed <path>";
+const NO_TEST_FLAGS = `${NO_TEST_EVIDENCE} (--test '<command>' only for a command you ran)`;
 
 // The words every host's model reads about the todo tool and the Kata rules behind it: the tool wording, the shared rule
 // sentences, the `todo` tool's description and parameters, and the rules a native host's prompt carries.
@@ -127,8 +130,10 @@ export const NATIVE_WORDING: ToolWording = {
 		list: "todo list", item: "task", done: "done", tick: "call todo done",
 		hold: "leave the task and its issue open", holdNote: lead => lead ? " With work.pr_url set, todo done is accepted and the task stays open until the PR merges; close it then." : "",
 		drop: "todo drop and rm close the task's issue as wontfix; a ticket item only gets a comment.",
+		sessionTitle: "With no parent named, the plugin makes one titled after the session's name (`Todo plan: <phases>` when it has none): make one by hand only when the work needs a body or must sit under an existing issue.",
 		parent: `before the first init, run \`kata claim <ref>\` (${CLAIM_SHAPE}) or ask the user to run \`/todo ref <ref>\` for`,
 		delegate: () => RULES.delegate({ list: "list", where: "the subagent's task text", title: "title", agent: "subagent" }),
+		clearDelegated: "Once a delegate has closed its issue, run todo done on its task to clear it from omp's list; the plan shows it done.",
 	}, lead),
 };
 
@@ -190,7 +195,8 @@ ${RULES.refusal}`;
 
 // The shared start of the `kata close --done` commands that `closeCommand` and the ticket-done line show the model.
 const closeStart = (ref: string) => `kata close ${ref} --done --message`;
-export const closeCommand = (ref: string) => `${closeStart(ref)} '<what changed and how it was verified, ${PROOF_MIN}+ characters>' ${CLOSE_EVIDENCE_FLAGS}`;
+// `noTest`: the work touched only files no test exercises, so the evidence a test is not asked for comes first.
+export const closeCommand = (ref: string, noTest = false) => `${closeStart(ref)} '<what changed and how it was verified, ${PROOF_MIN}+ characters>' ${noTest ? NO_TEST_FLAGS : CLOSE_EVIDENCE_FLAGS}`;
 // A native host's open item as a row that names it by its Kata ref: the item's text without the ticket's ref that a ticket item starts with (the row prints that ref itself).
 export const itemRow = (content: string, ref: string): { ref: string; text: string } => ({ ref, text: itemTicket(content)?.action ?? content });
 
@@ -209,8 +215,8 @@ export const WONTFIX_OPTION = "Kata: closed as wontfix. For superseded or duplic
 export const WONTFIX_DEFERRED_OPTION = "Kata: for superseded or duplicate instead, put superseded-by:<ref> or duplicate-of:<ref> in `evidence` and send it again (a ref, or a plan item's text).";
 export const wontfixCommand = (ref: string) => `kata close ${ref} --wontfix --message '<${WONTFIX_MIN}+ characters>'`;
 
-// How the model is told to run `kata claim` so the plugin reads it as the plan parent: a narrower form than core/shell.ts `proven` accepts, so the notice understates what the plugin reads.
-export const CLAIM_SHAPE = "alone or with only `&&` commands after it";
+// How the model is told to run `kata claim` so the plugin reads it as the plan parent: core/shell-lex.ts `provenSegments`' rule, last in its chain or only `&&` after it, with anything before it but a `|` or `||`.
+export const CLAIM_SHAPE = "last in its chain, or with only `&&` commands after it, so commands before it are fine, as in `kata show <ref> && kata claim <ref>`, but not behind a `|`, `||` or `!`, which stops the plugin from reading the claim";
 
 // The Kata lines a todo result carries after the list: what the plugin did in Kata for the call. One kind per sentence; `ref` is the
 // issue (a ticket's own ref for an item naming one), `content` the task's text.
@@ -313,6 +319,15 @@ export const delegateFolderLine = (name: string, folder: string, project: string
 export const citedLine = (items: readonly { item: string; cited: string; ref: string }[]) =>
 	`Kata: ${items.map(i => `"${i.item}" cites ${i.cited} and got its own issue ${i.ref}`).join("; ")}. To work a cited ticket itself, drop its item and append "${items.length === 1 ? items[0].cited : "<ticket>"}: <action>".`;
 
+// The lead's line when `delegateEffort` is set but omp's Per-Task Effort setting is off: once per session.
+export const delegateEffortOffLine = (level: string) => `Kata: delegateEffort is ${level}, but omp's Per-Task Effort setting (task.enableEffort) is off, so no subagent's effort was set. Turn it on to let the plugin set it, or raise a running subagent with \`write agent://<id>/effort <level>\`.`;
+// The effort of a spawn as its result line shows it: the level omp resolved, else what was asked, else omp's `auto`; omp caps a request at task.maxEffort and ignores it while Per-Task Effort is off.
+export const effortText = (requested?: string, resolved?: string) => resolved ? `${resolved}${requested ? ` (requested ${requested})` : ""}` : `${requested ? `requested ${requested}` : "auto"}, resolved level not reported yet`;
+// One spawn of a task result: `who` is the id omp gave it (or its position when none); `work` is what it works.
+export const spawnResultLine = (who: string, work: string, model: string, effort: string) => `Kata: ${who}: ${work}, model ${model}, effort ${effort}.`;
+// The lead's line once omp reports the model and effort a background spawn resolved to.
+export const spawnResolvedLine = (who: string, model: string, effort: string) => `Kata: ${who} runs on ${model} at effort ${effort}.`;
+
 export const markerNoPlanLine = (name: string, title: string, planFirst: string) => `Kata: subagent ${name} has a "Kata task: ${title}" line, but the plan has no parent issue yet, so no item was made and it runs untracked. ${planFirst}`;
 export const markerRemovedLine = (name: string, title: string, ref: string) => `Kata: subagent ${name}'s "Kata task: ${title}" names ${ref}, which was removed from the plan, so it ran untracked with ${ref} as context. To work it again, append "${title}" to the plan.`;
 export const markerLocalLine = (name: string, title: string) => `Kata: subagent ${name} has a "Kata task: ${title}" line, but the plan is local (Kata was unreachable when it was made), so no item was made and it runs untracked.`;
@@ -378,8 +393,12 @@ interface ListWords {
 	drop: string;
 	// A clause the host adds after "A subagent closes the item you delegated to it".
 	delegateNote?: string;
+	// A lead-only bullet on what the lead does once a delegate has closed its issue.
+	clearDelegated?: string;
 	// The clause that follows "before the first <tool>, run `kata claim <ref>`" for the plan parent, a lead's; absent: the host names the parent elsewhere.
 	parent?: string;
+	// A lead's sentence on the automatic parent's title, for a host whose automatic parent is titled after its session (`plan-ops.ts` `newAutomaticParent`); absent: the host does not say.
+	sessionTitle?: string;
 	// The bullet that tells the agent how to delegate an item; absent: this recipient does not delegate.
 	delegate?(lead: boolean): string | undefined;
 	// Replaces the first line and the ticket sentence, for a host whose list does not fit the common words.
@@ -400,9 +419,10 @@ export function listRules(w: ListWords, lead: boolean): string {
 		`- Close before ${w.done}: run ${closeCommand("<ref>")}, then ${w.tick} (refused while the ${w.item} is open in Kata${w.closeNote?.(lead) ?? ""}).${delegate ? ` A subagent closes the ${w.item} you delegated to it${w.delegateNote ?? ""}.` : ""} An item for a ticket starts with \`<project>#<id>: <action>\` (a bare id is plain text) and ${ticket}`,
 		`- ${RULES.openPr(w.hold)}${w.holdNote?.(lead) ?? ""}`,
 		`- ${w.drop}`,
-		`- ${RULES.contract(`a ${w.item}`, "The plugin creates and claims the issues of your list", "`kata create` or `kata claim`", false)}`,
+		`- ${RULES.contract(`a ${w.item}`, "The plugin creates and claims the issues of your list", "`kata create` or `kata claim`", false)}${lead ? ` New work goes in the ${w.list} first. Create and claim by hand only a ticket${w.parent ? " or the issue the plan serves (Plan parent, below)" : ""}.${w.sessionTitle ? ` ${w.sessionTitle}` : ""}` : ""}`,
 		...(lead && w.parent ? [`- Plan parent: ${RULES.parent(w.parent)}`] : []),
 		...(delegate ? [`- ${delegate}`] : []),
+		...(lead && w.clearDelegated ? [`- ${w.clearDelegated}`] : []),
 		`- There is no blocked status. To record a wait, run \`kata comment <ref> --body-stdin <<'EOF'\`, then what you wait for, then a line holding only \`EOF\`; leave the ${w.item} as it is.`,
 		RULES.refusal,
 	].join("\n");
@@ -448,15 +468,24 @@ export function phasesOf(tasks: Task[], order: readonly string[] = []): { name: 
 // a new delegate holds is no longer the hand-back's (its label and message stay until that run closes or hands back again).
 const handedBackMark = (t: Task) => t.handedBack && t.status === "pending" ? ` — handed back by ${t.handedBack}: review its report` : "";
 
-// `delegation` returns the mark for a task its subagent holds (empty for any other).
-export function render(plan: Plan, wording: ToolWording, delegation: (task: Task) => string, order: readonly string[] = []): string {
+// `delegation` returns the mark for a task its subagent holds (empty for any other); `isDelegated` says whether an open task is held by a subagent.
+// Counts of delegated items show in the header, and per phase once the plan has two phases and a delegated item; a line names an active phase (the first with an open item) whose open items all are delegated.
+export function render(plan: Plan, wording: ToolWording, delegation: (task: Task) => string, isDelegated: (task: Task) => boolean, order: readonly string[] = []): string {
 	if (plan.error) return `Kata state unavailable${plan.parent ? ` for ${plan.parent}` : ""}: ${plan.error}. ${wording.refresh}`;
 	if (!plan.parent && !plan.local && plan.tasks.length === 0) return `No todo plan. ${wording.plan}`;
 	if (plan.tasks.length === 0) return `Kata parent ${plan.parent}: no tasks.${plan.auto && wording.bind ? ` To plan under another issue, use ${wording.bind("<issue>")}.` : ""}`;
-	const done = plan.tasks.filter(t => t.status === "completed" || t.waiting).length;
-	const lines = [`${plan.local ? "Session-local plan (Kata is unreachable; it replays into Kata when Kata returns)" : plan.parent ? `Kata parent ${plan.parent}` : "Kata tickets (no parent issue)"}: ${done}/${plan.tasks.length} done`];
-	for (const phase of phasesOf(plan.tasks, order)) {
-		lines.push(`${phase.name}:`);
+	const count = (tasks: Task[]) => {
+		const delegated = tasks.filter(isDelegated).length;
+		return `${tasks.filter(t => t.status === "completed" || t.waiting).length}/${tasks.length} done${delegated ? `, ${delegated} delegated` : ""}`;
+	};
+	const lines = [`${plan.local ? "Session-local plan (Kata is unreachable; it replays into Kata when Kata returns)" : plan.parent ? `Kata parent ${plan.parent}` : "Kata tickets (no parent issue)"}: ${count(plan.tasks)}`];
+	const phases = phasesOf(plan.tasks, order);
+	const perPhase = phases.length > 1 && plan.tasks.some(isDelegated);
+	const open = (t: Task) => (t.status === "pending" || t.status === "in_progress" || t.status === "blocked") && !t.waiting;
+	const active = phases.find(p => p.tasks.some(open));
+	if (active && active.tasks.filter(open).every(isDelegated)) lines.push(`Active phase "${active.name}": a delegate holds every open item.`);
+	for (const phase of phases) {
+		lines.push(perPhase ? `${phase.name} (${count(phase.tasks)}):` : `${phase.name}:`);
 		for (const t of phase.tasks) lines.push(`  ${t.waiting ? MARK.completed : MARK[t.status]} ${listedName(t)}${t.waiting && t.prUrl ? ` — waiting on merge of ${t.prUrl}` : ""}${t.blocker ? ` — blocked: ${t.blocker}` : ""}${t.holder ? ` — started by session ${t.holder}` : ""}${delegation(t) || handedBackMark(t)}`);
 	}
 	return lines.join("\n");
@@ -466,13 +495,13 @@ export function render(plan: Plan, wording: ToolWording, delegation: (task: Task
 export const delegatedMark = (name?: string) => name ? ` — delegated to ${name}` : " — delegated";
 
 // The plan section of a prompt (a host with its own todo tracker has `nativePlanText` instead): "" when there is no plan.
-export const todoSectionText = (plan: Plan, wording: ToolWording, delegation: (task: Task) => string) =>
-	plan.parent || plan.tasks.some(t => t.ticket) ? `The ${wording.tool} tool is backed by Kata. Current plan:\n${render(plan, wording, delegation)}` : "";
+export const todoSectionText = (plan: Plan, wording: ToolWording, delegation: (task: Task) => string, isDelegated: (task: Task) => boolean) =>
+	plan.parent || plan.tasks.some(t => t.ticket) ? `The ${wording.tool} tool is backed by Kata. Current plan:\n${render(plan, wording, delegation, isDelegated)}` : "";
 
 // The plan section of a prompt for a host with its own todo tracker: "" when there is no plan.
 // `order`: the host's list order, by content, which the tasks it lists follow (see `phasesOf`).
-export const nativePlanText = (plan: Plan, wording: ToolWording, delegation: (task: Task) => string, order: readonly string[] = []) =>
-	plan.parent || plan.local || plan.tasks.some(t => t.ticket) ? `Current plan (refs in parentheses):\n${render(plan, wording, delegation, order)}` : "";
+export const nativePlanText = (plan: Plan, wording: ToolWording, delegation: (task: Task) => string, isDelegated: (task: Task) => boolean, order: readonly string[] = []) =>
+	plan.parent || plan.local || plan.tasks.some(t => t.ticket) ? `Current plan (refs in parentheses):\n${render(plan, wording, delegation, isDelegated, order)}` : "";
 
 // The end-of-turn reminder of the open tasks the lead works itself (`open`), the `count`th of the session. A host that escapes markup in the text it
 // shows the model (`plain`) gets plain text and one instruction line.
@@ -575,7 +604,7 @@ export const heldRefusalLine = (t: { content: string; ref: string; holder?: stri
 export const listLeavesOutLine = (listed: string, advice: string) => `The new list leaves out tasks that are still open in Kata:\n${listed}\n${advice}`;
 export const listLeavesOutUnlistedLine = (listed: string, advice: string) => `The new list leaves out tasks that are open in Kata but were never in your list:\n${listed}\n${advice}`;
 export const delegatedDoneLine = (content: string, ref: string) => `"${content}" is delegated as ${ref}: its subagent holds it. Leave it, or wait for the subagent to finish.`;
-export const closeFirstLine = (content: string, ref: string, exception?: string) => `"${content}" is open in Kata as ${ref}. Close it first: ${closeCommand(ref)}.${exception ? ` ${exception}` : ""}`;
+export const closeFirstLine = (content: string, ref: string, exception?: string, noTest = false) => `"${content}" is open in Kata as ${ref}. Close it first: ${closeCommand(ref, noTest)}.${exception ? ` ${exception}` : ""}`;
 export const delegatedTicketLine = (content: string, ticket: string) => `"${content}" works ticket ${ticket}, which is delegated: its subagent holds it. Leave it, or wait for the subagent to finish.`;
 export const closeTicketFirstLine = (content: string, ticket: string) => `"${content}" is the last open item of ticket ${ticket}, which is open in Kata. Close the ticket first: ${closeCommand(ticket)}.`;
 export const ticketNotWritableLine = (content: string, why: string, claimable = false) => `"${content}": ${why}. ${claimable ? "Otherwise leave" : "Leave"} the item open or drop it from your list, or ask the user to free the ticket${claimable ? "" : "; do not work around it"}.`;
@@ -592,7 +621,10 @@ export const takeoverComment = (to: string, from: string, kind: string) => `Take
 export const movedPlanClose = (by: string) => `This session moved its plan to ${by}, in project ${projectOf(by)}; this parent held no completed work.`;
 export const planParentBody = (namespace: string, sessionId: string) => `Todo plan from ${namespace} session ${sessionId}.`;
 // A refused done: what Kata needs to close `ref`, where the evidence goes and how to hold the task instead.
-export const requireProofLine = (problem: string, ref: string, content: string, hold: string, seen?: string) => `Kata needs ${problem} to close ${ref} ("${content}") as done; evidence is ${RULES.evidence}. If it is not verified, block it instead. ${hold}${seen ? `\n${seen}` : ""}`;
+// `noTest`: the work touched only docs or data (see `exercisedByNoTest`), so the evidence that fits it is named before a test. `leave`: a delegate is told to leave an unfinished issue open.
+export const requireProofLine = (problem: string, ref: string, content: string, hold: string, seen?: string, options: { noTest?: boolean; delegate?: boolean } = {}) => `Kata needs ${problem} to close ${ref} ("${content}") as done; evidence is ${RULES.evidence}.${options.noTest ? ` This work touched only docs or data a test does not run: cite ${NO_TEST_EVIDENCE} before a test.` : ""} If it is not verified, block it instead. ${hold}${options.delegate ? ` ${REMAINING_LEAVES_OPEN}` : ""}${seen ? `\n${seen}` : ""}`;
+// The one note for a done close that cites a test command the plugin never saw this actor run. `ran`: commands it did run, newest first. `settled`: the close already ran and succeeded. The close is never refused: Kata judges it.
+export const testNotRunLine = (ref: string, test: string, ran: readonly string[], noTest: boolean, settled: boolean) => `Kata: your close of ${ref} cites test:${test.length > 160 ? `${test.slice(0, 160)}…` : test}, but the plugin saw no such command succeed in your session${ran.length ? ` (it saw: ${ran.map(text => `\`${text.length > 120 ? `${text.slice(0, 120)}…` : text}\``).join(", ")})` : ""}. ${settled ? "The close stands and Kata judges it" : "Kata judges the close"}; cite a command you ran, or${noTest ? " since you touched only docs or data," : ""} use ${NO_TEST_EVIDENCE}.`;
 // The note on a ticket whose last item is done while open children outside this todo plan keep Kata from closing it.
 export const ticketOutsidePlanLine = (why: string, open: number) => `${why} ${open !== 1 ? "They are" : "It is"} outside this todo plan, so close the ticket yourself once ${open !== 1 ? "they are" : "it is"} done.`;
 // The reason a dropped or removed task is closed as wontfix with: Kata wants WONTFIX_MIN characters, so the plan's context pads the caller's reason.

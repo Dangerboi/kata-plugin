@@ -53,6 +53,12 @@
         "description": "Deliver inbox requests to the main session as they arrive. Off: read the inbox once per turn.",
         "env": "KATA_OMP_LIVE_INBOX"
       },
+      "delegateEffort": {
+        "type": "string",
+        "default": "off",
+        "description": "lo, med or hi gives each task spawn that works a plan item or ticket and sets no effort that effort; it acts only while omp's task.enableEffort setting is on. off (or anything else) leaves effort to omp.",
+        "env": "KATA_OMP_DELEGATE_EFFORT"
+      },
       "sessionInbox": {
         "type": "boolean",
         "default": true,

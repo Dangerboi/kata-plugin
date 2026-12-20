@@ -36,6 +36,8 @@ interface LeadDeps {
 	report: Reporter;
 	// false: a saved session that ended is only being finished; it binds its plan without starting the session again.
 	start: boolean;
+	// false: dsh created the session just now (`agent/created` with source `startup`); anything else had a life before this plugin loaded.
+	resumed: boolean;
 	deliver(text: string): void;
 	forget(): void;
 	// The ids of the agents dsh runs now: a resumed lead takes back as running the delegates among them.
@@ -60,7 +62,7 @@ export function createLead(deps: LeadDeps): Lead {
 	});
 
 	const plan = createPlanLead<Accepting>({
-		id, directory, settings: deps.settings, pluginVersion: PLUGIN_VERSION, wording: WORDING, exec: deps.exec, platform: nodePlatform,
+		id, directory, settings: deps.settings, pluginVersion: PLUGIN_VERSION, wording: WORDING, exec: deps.exec, platform: nodePlatform, resumed: deps.resumed,
 		host: {
 			liveInbox: deps.start && deps.settings.on("liveInbox") ? { spawn: spawnEvents, deliver: (text, done) => { deps.deliver(text); done(true); } } : undefined,
 			// Attention ends at the session's end must survive dsh exiting, which does not wait for `agent/disposed`.
