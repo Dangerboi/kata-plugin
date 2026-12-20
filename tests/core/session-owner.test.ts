@@ -628,7 +628,7 @@ test("a hinted bare-id claim of a ticket that is also a plan item finishes its s
   expect((await meta(ref))["work.attention"]).toBeUndefined();
 });
 
-test("a saved hinted claim whose keep is refused by a write race or a teammate mismatch is retried, not dropped; one another name holds is dropped", async () => {
+test("a saved hinted claim whose keep is refused by a teammate mismatch is retried, not dropped; one another name holds is dropped", async () => {
   if (!needsClaim) return;
   const a = lead(); await a.view();
   const ref = await hintedTicket(a, "Hinted mismatch");
@@ -638,6 +638,38 @@ test("a saved hinted claim whose keep is refused by a write race or a teammate m
   await b.core.tools.keptClaim(b.ctx);
   expect(latestSnapshot(b.entries)?.unqualified).toEqual([{ ref: short, workspace: cwd, hinted: true, tries: 1 }]);
   await kata(["claim", ref, "--as", "someone-else", "--force", "--json"]);
+  await b.core.tools.keptClaim(b.ctx);
+  expect(latestSnapshot(b.entries)?.unqualified).toBeUndefined();
+});
+
+test("a hinted bare-id claim of a plan item whose step dies with the process: the next process finishes its record and starts no attention", async () => {
+  if (!needsClaim) return;
+  const a = lead();
+  await a.plan(["Own step"]);
+  const { ref, task } = await pageAssigned(a, "Hinted plan item stranded");
+  expect((await call(a, "start", { task })).failed).toBeTruthy();
+  await kata(["claim", ref, "--force", "--ttl", "1h", "--json"]);
+  await kata(["meta", "set", ref, "teammate", "lead-mate", "--json"]);
+  const short = ref.split("#")[1]!;
+  fault.holding = async args => { if (args[0] === "show" && args.includes(short)) await new Promise(() => undefined); };
+  await shellClaim(a, `kata claim ${short} --force`);
+  fault.holding = undefined;
+  expect(latestSnapshot(a.entries)?.unqualified).toEqual([{ ref: short, workspace: cwd, hinted: true }]);
+  const b = await resume(a);
+  await b.core.tools.keptClaim(b.ctx);
+  expect((await meta(ref))["work.attention"]).toBeUndefined();
+  expect(latestSnapshot(b.entries)?.unqualified).toBeUndefined();
+});
+
+test("a saved hinted claim held by this actor's other session is finished, not retried", async () => {
+  if (!needsClaim) return;
+  const a = lead(); await a.view();
+  const ref = await hintedTicket(a, "Hinted held elsewhere");
+  await strandedBareClaim(a, ref, true);
+  await kata(["meta", "set", ref, "todo.phase", "Work", "--json"]);
+  await kata(["meta", "set", ref, "todo.status", "in_progress", "--json"]);
+  await kata(["meta", "set", ref, "todo.session", "another-session-id", "--json"]);
+  const b = await resume(a);
   await b.core.tools.keptClaim(b.ctx);
   expect(latestSnapshot(b.entries)?.unqualified).toBeUndefined();
 });

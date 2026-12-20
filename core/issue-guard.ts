@@ -12,6 +12,9 @@ export class OwnershipRefused extends Error {
 	constructor(readonly why: string, readonly advice = "") { super(`${why}; no work metadata was written.${advice ? ` ${advice}` : ""}`); }
 }
 
+// A refusal because the issue is held by one of this actor's other sessions or by a delegate: the claim is the actor's, and there is nothing for this session to keep.
+export class HoldRefused extends OwnershipRefused {}
+
 interface GuardSession {
 	id: string | undefined;
 	down: boolean;
@@ -129,12 +132,12 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 		if (revision !== undefined && issue.revision !== revision) throw new OwnershipRefused(ownership.changed(ref));
 		const currentActor = await actor(job, cwd, ref);
 		if (!who?.delegate && lead && delegates.heldBy(issue.metadata)) {
-			if (!(allowClosed && issue.status === "closed" && !delegates.holds(ref) && issue.owner === currentActor)) throw new OwnershipRefused(ownership.delegated(ref));
+			if (!(allowClosed && issue.status === "closed" && !delegates.holds(ref) && issue.owner === currentActor)) throw new HoldRefused(ownership.delegated(ref));
 			await delegates.returnClosed(job, ref, cwd, issue, session.teammate);
 			issue = (await kata.show(job, ref, cwd)).issue;
 		}
 		const holder = !who?.delegate && !who?.takeover && !who?.ticket && lead ? heldBySession(issue, session.ownSessions) : undefined;
-		if (holder) throw new OwnershipRefused(...ownership.held(ref, holder, deps.retryTakeover));
+		if (holder) throw new HoldRefused(...ownership.held(ref, holder, deps.retryTakeover));
 		const teammate = who?.teammate ?? session.teammate;
 		if (issue.status !== "open" && !(allowClosed && issue.status === "closed")) throw new OwnershipRefused(ownership.closed(ref));
 		const assignedTeammate = teammateOf(issue);
@@ -158,7 +161,7 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 		const unclaimed = mayClaim === "check" && !issue.owner;
 		const heldNow = !who?.delegate && lead && delegates.heldBy(issue.metadata);
 		if ((issue.status !== "open" && !(allowClosed && issue.status === "closed")) || (!unclaimed && (issue.owner !== currentActor || teammateOf(issue) !== teammate)) || heldNow) {
-			throw new OwnershipRefused(ownership.notOwned(ref, currentActor, teammate), pageAssigned(issue) && !heldNow ? await hint(issue) : "");
+			throw new (heldNow ? HoldRefused : OwnershipRefused)(ownership.notOwned(ref, currentActor, teammate), pageAssigned(issue) && !heldNow ? await hint(issue) : "");
 		}
 		if (!Number.isInteger(issue.revision) || issue.revision < 0) throw new OwnershipRefused(ownership.noRevision(ref));
 		if (mayClaim === true) issue = await keepClaim(job, ref, cwd, issue, claimedNow);

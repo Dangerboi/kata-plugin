@@ -17,6 +17,8 @@ export const LIMITS = {
 	savedClaimTries: 3,
 	// The least a hook must have left for a saved claim's pin to count as having asked Kata.
 	savedClaimMinMs: 500,
+	// The least a hook must have left for a saved claim's keep (a read, the expiry, the attention start) to count as having run.
+	savedKeepMinMs: 1500,
 	fileHookAntigravityMs: FILE_HOOK_MS.antigravity,
 	fileHookCodexMs: FILE_HOOK_MS.codex,
 	fileHookCodexEndMs: FILE_HOOK_MS.codexEnd,
