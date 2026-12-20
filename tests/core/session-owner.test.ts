@@ -604,3 +604,54 @@ test("a saved claim is not spent by hooks with no time to ask Kata: only a pin t
   expect(await b.core.tools.keptClaim(b.ctx)).toContain(ref);
   void short;
 });
+
+test("a hinted bare-id claim of a ticket that is also a plan item finishes its saved record with its step: the next process starts no attention", async () => {
+  if (!needsClaim) return;
+  const a = lead();
+  await a.plan(["Own step"]);
+  const { ref, task } = await pageAssigned(a, "Hinted plan item");
+  expect((await call(a, "start", { task })).failed).toBeTruthy();
+  await kata(["claim", ref, "--force", "--ttl", "1h", "--json"]);
+  await kata(["meta", "set", ref, "teammate", "lead-mate", "--json"]);
+  const short = ref.split("#")[1]!;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  fault.holding = async args => { if (args[0] === "show" && args.includes(short)) await gate; };
+  await shellClaim(a, `kata claim ${short} --force`);
+  expect(latestSnapshot(a.entries)?.unqualified).toEqual([{ ref: short, workspace: cwd, hinted: true }]);
+  fault.holding = undefined;
+  release();
+  await a.core.tools.idle?.(5000);
+  expect(latestSnapshot(a.entries)?.unqualified).toBeUndefined();
+  const b = await resume(a);
+  await b.core.tools.keptClaim(b.ctx);
+  expect((await meta(ref))["work.attention"]).toBeUndefined();
+});
+
+test("a saved hinted claim whose keep is refused by a write race or a teammate mismatch is retried, not dropped; one another name holds is dropped", async () => {
+  if (!needsClaim) return;
+  const a = lead(); await a.view();
+  const ref = await hintedTicket(a, "Hinted mismatch");
+  const short = await strandedBareClaim(a, ref, true);
+  await kata(["meta", "set", ref, "teammate", "other-mate", "--json"]);
+  const b = await resume(a);
+  await b.core.tools.keptClaim(b.ctx);
+  expect(latestSnapshot(b.entries)?.unqualified).toEqual([{ ref: short, workspace: cwd, hinted: true, tries: 1 }]);
+  await kata(["claim", ref, "--as", "someone-else", "--force", "--json"]);
+  await b.core.tools.keptClaim(b.ctx);
+  expect(latestSnapshot(b.entries)?.unqualified).toBeUndefined();
+});
+
+test("a saved hinted claim whose keep always fails is dropped after a few tries", async () => {
+  if (!needsClaim) return;
+  const a = lead(); await a.view();
+  const ref = await hintedTicket(a, "Hinted keep fails");
+  await strandedBareClaim(a, ref, true);
+  const b = await resume(a);
+  fault.refuse = args => args[0] === "assign" ? { code: 1, stdout: "", stderr: "boom" } : undefined;
+  for (let hook = 0; hook < 3; hook++) await b.core.tools.keptClaim(b.ctx);
+  fault.refuse = undefined;
+  expect(latestSnapshot(b.entries)?.unqualified).toBeUndefined();
+  await b.core.tools.keptClaim(b.ctx);
+  expect((await show(ref)).issue.assignment_expires_on).toBeTruthy();
+});

@@ -2392,7 +2392,15 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			const started = await attention.startParent(job, target, workspace) === "started";
 			if (claiming && !started) await recoverClaim(job, target, workspace, await owned(job, target, workspace, { silent: true }));
 			return "kept";
-		} catch (error) { debug(error); return error instanceof OwnershipRefused ? "refused" : "failed"; }
+		} catch (error) {
+			debug(error);
+			if (!(error instanceof OwnershipRefused)) return "failed";
+			// A refusal is the claim not being ours only when another name holds the issue; the write races (the claim or its expiry changed under the check) and a closed or mismatched ticket are retried.
+			try {
+				const owner = (await kata.show(job, target, workspace)).issue.owner;
+				return owner && owner !== await actor(job, workspace, target) ? "refused" : "failed";
+			} catch (again) { debug(again); return "failed"; }
+		}
 	}
 
 	// A claim Kata refused (exit 4 or 5, `already_claimed`/`not_found`, or a `claim conflict` line); a timeout or daemon error (exit 1, 7, 8) is not one.
@@ -2523,17 +2531,21 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				const configuredParent = !!configuredRef() && namesParent;
 				// A claim of a planned ticket or of the configured parent may bring a TTL back, as a renewal does; the claim also recovers
 				// an expired one, since no attention start follows. Any other claim adopts its issue below.
+				// The saved record of a hinted bare id ends with the step, whichever way it finishes.
+				const finished = () => { if (savedHinted && memory === mem) { memory.unqualified.delete(key); persist(job); } };
 				if (planned || configuredRef()) {
-					if (claiming && (planned || configuredParent)) {
-						await dropExpiry(job, target, workspace);
-						await recoverClaim(job, target, workspace, await owned(job, target, workspace, { silent: true }));
-					}
+					try {
+						if (claiming && (planned || configuredParent)) {
+							await dropExpiry(job, target, workspace);
+							await recoverClaim(job, target, workspace, await owned(job, target, workspace, { silent: true }));
+						}
+					} finally { finished(); }
 					return;
 				}
 				// A claim of a ticket the lead was told to claim is kept whatever the plan holds, and never adopted.
 				if (claiming && hintedRef(target)) {
 					const kept = await keepOwnClaim(job, target, workspace);
-					if (savedHinted && kept !== "failed" && memory === mem) { memory.unqualified.delete(key); persist(job); }
+					if (kept !== "failed") finished();
 					return;
 				}
 				// A claim sets the parent only of the session's first plan: once the plan has had a task or ticket item, it keeps its parent (or lack of one), whatever it is.
@@ -2910,13 +2922,23 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 					persist(NO_JOB);
 					return undefined;
 				};
+				// A keep that failed with time to run counts as a try, as a pin that did not answer does.
+				const failedKeep = (key: string, entry: { ref: string; workspace: string; tries?: number; hinted?: true }, asked: boolean) => {
+					if (!asked) return;
+					const tries = (entry.tries ?? 0) + 1;
+					if (tries >= LIMITS.savedClaimTries) mem.unqualified.delete(key); else mem.unqualified.set(key, { ...entry, tries });
+					persist(NO_JOB);
+				};
+				const canAsk = () => untilDeadline(LIMITS.pinWaitMs, deadline) >= LIMITS.savedClaimMinMs;
 				const keepBounded = async (ref: string, workspace: string) => await bounded(serial(job => keepOwnClaim(job, ref, workspace)), untilDeadline(LIMITS.pinWaitMs, deadline)).catch(debug) ?? "failed";
 				// A hinted claim is the lead's own work: its record goes once the claim is kept (or its owner check refused), and nothing is told.
 				for (const [key, entry] of [...mem.unqualified]) {
 					if (!entry.hinted || stillQualifying(entry)) continue;
 					const pinned = await pinSaved(key, entry);
 					if (!pinned || currentId !== session) continue;
-					if (!hintedRef(pinned) || await keepBounded(pinned, entry.workspace) !== "failed") { mem.unqualified.delete(key); persist(NO_JOB); }
+					if (!hintedRef(pinned)) { mem.unqualified.delete(key); persist(NO_JOB); continue; }
+					const asked = canAsk();
+					if (await keepBounded(pinned, entry.workspace) !== "failed") { mem.unqualified.delete(key); persist(NO_JOB); } else failedKeep(key, entry, asked);
 				}
 				if (currentId !== session || !state.plan.parent) return undefined;
 				const parent = state.plan.parent;
@@ -2942,8 +2964,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 					// The claim's own step died with its process before it kept the claim (owner checked, expiry dropped, attention started): it is kept here before it is told. A keep that timed out
 					// or met an outage leaves the record and the told key for the next hook; an owner's refusal means the claim is not ours, and nothing is told.
 					if (why === "kept") {
+						const asked = canAsk();
 						const kept = await keepBounded(pinned, entry.workspace);
-						if (kept === "failed") continue;
+						if (kept === "failed") { failedKeep(key, entry, asked); continue; }
 						if (kept === "refused") { spent(); continue; }
 					}
 					spent();

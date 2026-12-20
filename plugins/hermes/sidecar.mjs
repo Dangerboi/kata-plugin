@@ -13099,7 +13099,15 @@ ${planText}` : planText;
       return "kept";
     } catch (error) {
       debug(error);
-      return error instanceof OwnershipRefused ? "refused" : "failed";
+      if (!(error instanceof OwnershipRefused))
+        return "failed";
+      try {
+        const owner = (await kata.show(job, target, workspace)).issue.owner;
+        return owner && owner !== await actor(job, workspace, target) ? "refused" : "failed";
+      } catch (again) {
+        debug(again);
+        return "failed";
+      }
     }
   }
   const refusedClaim = (text, exit) => exit === 4 || exit === 5 || DENIED_CLAIM.test(text) || /^\s*ERR claim conflict\b/m.test(text);
@@ -13248,19 +13256,27 @@ ${planText}` : planText;
         const namesParent = namesPlanParent(state.plan.parent, state.aliases, target);
         const planned = inPlan(target);
         const configuredParent = !!configuredRef() && namesParent;
+        const finished = () => {
+          if (savedHinted && memory === mem) {
+            memory.unqualified.delete(key);
+            persist(job);
+          }
+        };
         if (planned || configuredRef()) {
-          if (claiming && (planned || configuredParent)) {
-            await dropExpiry(job, target, workspace);
-            await recoverClaim(job, target, workspace, await owned(job, target, workspace, { silent: true }));
+          try {
+            if (claiming && (planned || configuredParent)) {
+              await dropExpiry(job, target, workspace);
+              await recoverClaim(job, target, workspace, await owned(job, target, workspace, { silent: true }));
+            }
+          } finally {
+            finished();
           }
           return;
         }
         if (claiming && hintedRef(target)) {
           const kept = await keepOwnClaim(job, target, workspace);
-          if (savedHinted && kept !== "failed" && memory === mem) {
-            memory.unqualified.delete(key);
-            persist(job);
-          }
+          if (kept !== "failed")
+            finished();
           return;
         }
         if (hasPlanned() && !(state.plan.parent && namesParent)) {
@@ -13784,6 +13800,17 @@ ${planText}` : planText;
           persist(NO_JOB);
           return;
         };
+        const failedKeep = (key, entry, asked) => {
+          if (!asked)
+            return;
+          const tries = (entry.tries ?? 0) + 1;
+          if (tries >= LIMITS.savedClaimTries)
+            mem.unqualified.delete(key);
+          else
+            mem.unqualified.set(key, { ...entry, tries });
+          persist(NO_JOB);
+        };
+        const canAsk = () => untilDeadline(LIMITS.pinWaitMs, deadline) >= LIMITS.savedClaimMinMs;
         const keepBounded = async (ref, workspace) => await bounded(serial((job) => keepOwnClaim(job, ref, workspace)), untilDeadline(LIMITS.pinWaitMs, deadline)).catch(debug) ?? "failed";
         for (const [key, entry] of [...mem.unqualified]) {
           if (!entry.hinted || stillQualifying(entry))
@@ -13791,10 +13818,17 @@ ${planText}` : planText;
           const pinned = await pinSaved(key, entry);
           if (!pinned || currentId !== session)
             continue;
-          if (!hintedRef(pinned) || await keepBounded(pinned, entry.workspace) !== "failed") {
+          if (!hintedRef(pinned)) {
             mem.unqualified.delete(key);
             persist(NO_JOB);
+            continue;
           }
+          const asked = canAsk();
+          if (await keepBounded(pinned, entry.workspace) !== "failed") {
+            mem.unqualified.delete(key);
+            persist(NO_JOB);
+          } else
+            failedKeep(key, entry, asked);
         }
         if (currentId !== session || !state.plan.parent)
           return;
@@ -13833,9 +13867,12 @@ ${planText}` : planText;
             continue;
           }
           if (why === "kept") {
+            const asked = canAsk();
             const kept = await keepBounded(pinned, entry.workspace);
-            if (kept === "failed")
+            if (kept === "failed") {
+              failedKeep(key, entry, asked);
               continue;
+            }
             if (kept === "refused") {
               spent();
               continue;
