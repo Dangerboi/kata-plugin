@@ -65,8 +65,8 @@ describe("a plan view counts delegated items", () => {
 
   test("a line names the first phase with an open item when all its open items are delegated", () => {
     const text = view([item("A", "One", "completed"), item("D1", "One"), item("B", "Two")]);
-    expect(text).toContain('Active phase "One": every open item is delegated.');
-    expect(view([item("D1", "One"), item("B", "One")])).not.toContain("every open item");
-    expect(view([item("A", "One", "completed"), item("B", "Two"), item("D1", "Two")])).not.toContain("every open item");
+    expect(text).toContain('Active phase "One": a delegate holds every open item.');
+    expect(view([item("D1", "One"), item("B", "One")])).not.toContain("holds every open item");
+    expect(view([item("A", "One", "completed"), item("B", "Two"), item("D1", "Two")])).not.toContain("holds every open item");
   });
 });

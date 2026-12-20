@@ -1158,7 +1158,7 @@ function render(plan, wording, delegation, isDelegated, order = []) {
   const open = (t) => (t.status === "pending" || t.status === "in_progress" || t.status === "blocked") && !t.waiting;
   const active = phases.find((p) => p.tasks.some(open));
   if (active && active.tasks.filter(open).every(isDelegated))
-    lines.push(`Active phase "${active.name}": every open item is delegated.`);
+    lines.push(`Active phase "${active.name}": a delegate holds every open item.`);
   for (const phase of phases) {
     lines.push(perPhase ? `${phase.name} (${count(phase.tasks)}):` : `${phase.name}:`);
     for (const t of phase.tasks)

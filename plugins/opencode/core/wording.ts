@@ -476,7 +476,7 @@ export function render(plan: Plan, wording: ToolWording, delegation: (task: Task
 	const perPhase = phases.length > 1 && plan.tasks.some(isDelegated);
 	const open = (t: Task) => (t.status === "pending" || t.status === "in_progress" || t.status === "blocked") && !t.waiting;
 	const active = phases.find(p => p.tasks.some(open));
-	if (active && active.tasks.filter(open).every(isDelegated)) lines.push(`Active phase "${active.name}": every open item is delegated.`);
+	if (active && active.tasks.filter(open).every(isDelegated)) lines.push(`Active phase "${active.name}": a delegate holds every open item.`);
 	for (const phase of phases) {
 		lines.push(perPhase ? `${phase.name} (${count(phase.tasks)}):` : `${phase.name}:`);
 		for (const t of phase.tasks) lines.push(`  ${t.waiting ? MARK.completed : MARK[t.status]} ${listedName(t)}${t.waiting && t.prUrl ? ` — waiting on merge of ${t.prUrl}` : ""}${t.blocker ? ` — blocked: ${t.blocker}` : ""}${t.holder ? ` — started by session ${t.holder}` : ""}${delegation(t) || handedBackMark(t)}`);
