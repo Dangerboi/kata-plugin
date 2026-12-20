@@ -9404,17 +9404,22 @@ var toldKey = (ref, why) => `${why}\x00${ref}`;
 
 // core/saved-claims.ts
 function savedClaimNext(c) {
+  const parent = () => c.configured ? { how: "keep", plan: true } : c.who === "step" ? { how: "finish", adopt: true } : { how: "keep" };
   if (c.hinted) {
     if (!c.hintedRef)
       return { how: "finish" };
-    if (c.inPlan || c.configured)
-      return c.inPlan || c.namesParent ? { how: "keep", plan: true } : { how: "finish" };
-    return { how: "keep" };
+    if (c.inPlan)
+      return { how: "keep", plan: true };
+    if (c.namesParent)
+      return parent();
+    return c.configured ? { how: "finish" } : { how: "keep" };
   }
   if (c.hintedRef)
     return { how: "finish" };
-  if (c.inPlan || c.namesParent)
+  if (c.inPlan)
     return { how: "keep", plan: true };
+  if (c.namesParent)
+    return parent();
   if (c.told)
     return { how: "finish" };
   if (c.configured)
@@ -13156,14 +13161,15 @@ ${planText}` : planText;
       }
     }
   }
-  const savedNext = (pinned, hinted, parent, told = mem.toldClaims.has(toldKey(pinned, configuredRef() ? "fixed" : "kept")) || mem.lead.has(`kept-claim:${pinned}`), planned = hasPlanned()) => savedClaimNext({
+  const savedNext = (pinned, hinted, parent, told = mem.toldClaims.has(toldKey(pinned, configuredRef() ? "fixed" : "kept")) || mem.lead.has(`kept-claim:${pinned}`), planned = hasPlanned(), who = "hook") => savedClaimNext({
     hinted,
     hintedRef: hintedRef(pinned),
     inPlan: inPlan(pinned),
     namesParent: namesPlanParent(parent ?? state.plan.parent, state.aliases, pinned),
     configured: !!configuredRef(),
     planned,
-    told
+    told,
+    who
   });
   const settle = (memory, key, entry, how) => {
     if (memory === mem && settleSaved(memory.unqualified, key, entry, how))
@@ -13318,7 +13324,7 @@ ${planText}` : planText;
         }
         if (!adopts)
           return;
-        const next = savedNext(target, claiming && hintedRef(target), undefined, false);
+        const next = savedNext(target, claiming && hintedRef(target), undefined, false, undefined, "step");
         const finished = () => {
           if (savedEntry)
             settle(memory, key, savedEntry, "finish");

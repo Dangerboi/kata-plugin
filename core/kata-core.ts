@@ -2421,8 +2421,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	// A saved claim's next step is decided by `savedClaimNext`; a verdict is applied to the record as it is now (`settleSaved`), by the session that holds it.
 	// `told` is what the claim was told already; the claim's own step asks with `false`, as it tells nothing and keeps a repeated claim too. `planned` is the plan's state now, or at the
 	// claim for a note's claim, which a plan made after it does not turn into a kept one.
-	const savedNext = (pinned: string, hinted: boolean, parent?: string, told = mem.toldClaims.has(toldKey(pinned, configuredRef() ? "fixed" : "kept")) || mem.lead.has(`kept-claim:${pinned}`), planned = hasPlanned()) => savedClaimNext({
-		hinted, hintedRef: hintedRef(pinned), inPlan: inPlan(pinned), namesParent: namesPlanParent(parent ?? state.plan.parent, state.aliases, pinned), configured: !!configuredRef(), planned, told });
+	const savedNext = (pinned: string, hinted: boolean, parent?: string, told = mem.toldClaims.has(toldKey(pinned, configuredRef() ? "fixed" : "kept")) || mem.lead.has(`kept-claim:${pinned}`), planned = hasPlanned(), who: "step" | "hook" = "hook") => savedClaimNext({
+		hinted, hintedRef: hintedRef(pinned), inPlan: inPlan(pinned), namesParent: namesPlanParent(parent ?? state.plan.parent, state.aliases, pinned), configured: !!configuredRef(), planned, told, who });
 	const settle = (memory: Memory, key: string, entry: SavedClaim, how: "finish" | "retry"): void => { if (memory === mem && settleSaved(memory.unqualified, key, entry, how)) persist(NO_JOB); };
 
 	// A claim Kata refused (exit 4 or 5, `already_claimed`/`not_found`, or a `claim conflict` line); a timeout or daemon error (exit 1, 7, 8) is not one.
@@ -2555,7 +2555,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				// a ticket the lead was told to claim, or a claim after the plan has planned, is kept and never adopted; a claim nothing keeps adopts its issue below.
 				// The saved record of a hinted bare id ends with the step when the claim is kept or settled here (a recovery that landed, a keep that succeeded or was refused); a recovery or keep
 				// that failed leaves it to the next `keptClaim`, as does a step the process ends before it gets here.
-				const next = savedNext(target, claiming && hintedRef(target), undefined, false);
+				const next = savedNext(target, claiming && hintedRef(target), undefined, false, undefined, "step");
 				const finished = () => { if (savedEntry) settle(memory, key, savedEntry, "finish"); };
 				if (next.how === "keep") {
 					if (next.tell && note) note.outcome = "kept";

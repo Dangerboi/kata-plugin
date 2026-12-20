@@ -712,7 +712,7 @@ async function hangingStepReads(title: string, hook: boolean) {
   fault.holding = async args => {
     if (args[0] !== "show") return;
     if (args.includes(ref)) reads++;
-    if (args.includes(short) && !hung) { hung = true; await new Promise(resolve => setTimeout(resolve, LIMITS.boundMs + LIMITS.pinWaitMs + 500)); }
+    if (args.includes(short) && !hung) { hung = true; await new Promise(resolve => setTimeout(resolve, LIMITS.boundMs + LIMITS.pinWaitMs + 1500)); }
   };
   await shellClaim(a, `kata claim ${short} --force`);
   if (hook) await a.core.tools.keptClaim(a.ctx);

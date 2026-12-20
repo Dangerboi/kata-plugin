@@ -20,22 +20,28 @@ export interface PinnedClaim {
 	planned: boolean;
 	// The claim was told or noticed already.
 	told: boolean;
+	// Who asks: the claim's own step, which adopts a claim nothing keeps, or a later hook, which keeps what the step would have.
+	who: "step" | "hook";
 }
 
 // `finish` drops the record (`tell`: what the lead is then told); `keep` runs the keep step first, and a keep that failed is a retry. `plan`: the claim is a planned ticket's
 // (or the configured parent's), so the step brings its expiry back and recovers it, as the claim's own step does, instead of starting attention.
-// `adopt`: nothing keeps the claim, so the claim's own step adopts its issue as the plan's parent (a claim before the plan has planned); a hook has nothing to do.
+// `adopt`: nothing keeps the claim for the step, which adopts its issue as the plan's parent (a claim before the plan has planned, or the plan's own parent re-claimed); a hook has nothing to do.
 export type SavedNext = { how: "finish"; tell?: "fixed"; adopt?: true } | { how: "keep"; tell?: "kept"; plan?: true };
 
 export function savedClaimNext(c: PinnedClaim): SavedNext {
+	// The plan's own parent: the configured one, like a planned ticket, brings its expiry back and recovers a lapsed claim. Another is adopted by the claim's step; a later hook does what that
+	// adoption would have (owner checked, expiry dropped, attention started, a swept claim recovered), which is a plain keep. Nothing is told of it.
+	const parent = (): SavedNext => c.configured ? { how: "keep", plan: true } : c.who === "step" ? { how: "finish", adopt: true } : { how: "keep" };
 	if (c.hinted) {
 		if (!c.hintedRef) return { how: "finish" };
-		if (c.inPlan || c.configured) return c.inPlan || c.namesParent ? { how: "keep", plan: true } : { how: "finish" };
-		return { how: "keep" };
+		if (c.inPlan) return { how: "keep", plan: true };
+		if (c.namesParent) return parent();
+		return c.configured ? { how: "finish" } : { how: "keep" };
 	}
 	if (c.hintedRef) return { how: "finish" };
-	// The plan's own parent, like a planned ticket, brings its expiry back and recovers a lapsed claim; nothing is told of it.
-	if (c.inPlan || c.namesParent) return { how: "keep", plan: true };
+	if (c.inPlan) return { how: "keep", plan: true };
+	if (c.namesParent) return parent();
 	if (c.told) return { how: "finish" };
 	if (c.configured) return { how: "finish", tell: "fixed" };
 	return c.planned ? { how: "keep", tell: "kept" } : { how: "finish", adopt: true };
