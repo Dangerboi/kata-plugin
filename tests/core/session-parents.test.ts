@@ -90,7 +90,7 @@ test("a session that ends before it planned any task closes its parent as wontfi
   expect((await closesOf(parent))[0].payload.message).toContain("session ended before it planned any task");
 });
 
-test("a session that ends with tasks open marks the parent for review, once, and the same session binding it again takes the marks back", async () => {
+test("a session that ends with tasks open marks the parent for review, once, and the same session takes the marks back at its next prompt", async () => {
   const a = lead(); const parent = await a.plan(["Open alpha", "Open beta"]);
   await a.core.session.shutdown(a.ctx);
   await a.core.session.shutdown(a.ctx);
@@ -114,7 +114,7 @@ test("a session that ends with tasks open marks the parent for review, once, and
   expect(back.issue.metadata["work.attention_msg"]).toBeUndefined();
 });
 
-test("the review mark leaves a label and an attention someone else set alone when the session binds the parent again", async () => {
+test("the review mark leaves a label and an attention someone else set alone at its next prompt", async () => {
   const a = lead(); const parent = await a.plan(["Held alpha"]);
   await kata(["label", "add", parent, "needs-review", "--json"]);
   await a.core.session.shutdown(a.ctx);
@@ -141,20 +141,6 @@ test("an older parent a session with no name and no request touches is retitled 
   expect(await titleOf(parent)).toBe("Todo plan: Dump the tables");
 });
 
-test("the review mark is written label, comment and attention first, the record of it last", async () => {
-  const a = lead(); const parent = await a.plan(["Ordered alpha"]);
-  const order: string[] = [];
-  const mark = (args: string[]) => { if (args[0] === "label" && args[1] === "add") order.push("label"); if (args[0] === "comment") order.push("comment"); if (args[0] === "meta" && args[1] === "set") order.push(args[3]); };
-  fault.failing = args => { mark(args); return false; };
-  await a.core.session.shutdown(a.ctx);
-  fault.failing = undefined;
-  const written = order.filter(x => x === "label" || x === "comment" || x === "work.attention" || x === "omp.ended_by" || x === "omp.ended_marks");
-  expect(written.slice(0, 2)).toEqual(["label", "comment"]);
-  expect(written.at(-1)).toBe("omp.ended_by");
-  expect(written.indexOf("work.attention")).toBeLessThan(written.indexOf("omp.ended_marks"));
-  expect((await show(parent)).issue.metadata[KEYS.ended]).toBe(a.id);
-});
-
 test("taking the marks back leaves an attention message someone else wrote and a review label it did not add", async () => {
   const a = lead(); const parent = await a.plan(["Taken alpha"]);
   await a.core.session.shutdown(a.ctx);
@@ -168,7 +154,7 @@ test("taking the marks back leaves an attention message someone else wrote and a
   expect(back.issue.metadata["work.attention_msg"]).toBe("Waiting on the release");
 });
 
-test("a session that is bound again without the person speaking (a housekeeping end) leaves the marks in place", async () => {
+test("a session that is bound again without the person speaking a prompt (a housekeeping end) leaves the marks in place", async () => {
   const a = lead(); const parent = await a.plan(["Housekept alpha"]);
   await a.core.session.shutdown(a.ctx);
   const b = await resume(a);
@@ -203,4 +189,37 @@ test("a parent whose session has a name is titled by it, ahead of the first task
   const a = lead();
   const parent = await a.plan(["Some task"]);
   expect(await titleOf(parent)).toBe("Named session");
+});
+
+test("an end cut off after its record leaves a parent the next prompt cleans, and the record always comes before the visible marks", async () => {
+  const a = lead(); const parent = await a.plan(["Cut alpha"]);
+  const seen: string[] = [];
+  fault.failing = args => {
+    if (args[0] === "label" && args[1] === "add") { seen.push("label"); return true; }
+    if (args[0] === "meta" && args[1] === "set") seen.push(args[3]);
+    return false;
+  };
+  await a.core.session.shutdown(a.ctx);
+  fault.failing = undefined;
+  expect(seen.indexOf("omp.ended_by")).toBeGreaterThanOrEqual(0);
+  expect(seen.indexOf("omp.ended_by")).toBeLessThan(seen.indexOf("label"));
+  expect((await show(parent)).issue.metadata[KEYS.endedMarks]).toBe("label,attention");
+  // The label write was cut: now the visible marks land, as a later end would write them, and the next prompt takes them back.
+  await kata(["label", "add", parent, "needs-review", "--json"]);
+  const b = await resume(a);
+  b.core.session.input("go on");
+  await b.core.session.beforePrompt(b.ctx, {});
+  const back = await show(parent);
+  expect(labelNames(back)).not.toContain("needs-review");
+  expect(back.issue.metadata[KEYS.ended]).toBeUndefined();
+});
+
+test("a prompt of a session whose parent carries no end marks reads no parent", async () => {
+  const a = lead(); await a.plan(["Quiet alpha"]);
+  const calls: string[][] = [];
+  fault.failing = args => { calls.push(args); return false; };
+  a.core.session.input("plain prompt");
+  await a.core.session.beforePrompt(a.ctx, {});
+  fault.failing = undefined;
+  expect(calls.filter(args => args[0] === "show")).toEqual([]);
 });

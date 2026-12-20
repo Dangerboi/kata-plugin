@@ -464,9 +464,8 @@ test("drop with superseded-by closes the task as superseded, and done with an au
   expect((await issueOf(first)).closed_reason).toBe("audit-no-change");
 });
 test("matching qualified init resolves a short explicit binding in its pinned workspace", async () => {
-  // One session, bound twice: its teammate is the one it first had.
-  const origin = app({ sid: "pinned-workspace" }); const parent = await init(origin), short = parent.split("#")[1];
-  const bound = app({ ref: short, sid: "pinned-workspace" }); await init(bound);
+  const origin = app(); const parent = await init(origin), short = parent.split("#")[1];
+  const bound = app({ ref: short }); await init(bound);
   bound.ctx.cwd = outside;
   const result = await bound.call({ op: "init", ref: parent, items: ["First", "Second"] });
   expect(result.failed, result.text).toBeUndefined();

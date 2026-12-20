@@ -202,7 +202,7 @@ export function settingsReport(host: HostId, from: { options?: Record<string, un
 export interface HostFacts {
 	// The prefix of the session inbox address the host derives (`<actor>/<prefix>-<folder>-<session>`); absent: none is derived.
 	inboxPrefix?: string;
-	// The main session writes as a teammate of its own when `KATA_TEAMMATE` is unset: its derived address's name, else the prefix (see `defaultTeammate` in core/session-inbox.ts).
+	// The main session writes as a teammate of its own when `KATA_TEAMMATE` is unset: its derived address's name, else the prefix (see `bind` in core/kata-core.ts).
 	defaultTeammate?: true;
 	// The harness Kata's `agent-hook attention-native` is told. Kata has no target for omp or dsh and refuses a name it does not know; with `--session` given the name only selects the payload parsing and feeds the owner hash, so pi's, the closest, stands in.
 	attentionHarness?: string;

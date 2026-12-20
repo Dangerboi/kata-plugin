@@ -76,8 +76,8 @@ export interface Job {
 export const NO_JOB: Job = {};
 
 export interface Kata {
-	argv(args: string[], cwd: string, workspace?: boolean): string[];
-	run(job: Job, args: string[], cwd: string, options?: { timeout?: number; workspace?: boolean; env?: Record<string, string>; input?: string }): Promise<string>;
+	argv(args: string[], cwd: string, workspace?: boolean, bare?: boolean): string[];
+	run(job: Job, args: string[], cwd: string, options?: { timeout?: number; workspace?: boolean; env?: Record<string, string>; input?: string; bare?: boolean }): Promise<string>;
 	show(job: Job, ref: string, cwd: string, options?: { timeout?: number }): Promise<KataShow>;
 	// The registered projects, read once per session and again with `fresh` (a project registered later).
 	projects(job: Job, cwd: string, fresh?: boolean): Promise<Project[]>;
@@ -132,18 +132,19 @@ export function createKata(env: {
 		try { return await fn({ ...from, reads: store }); } finally { store.open = false; store.seen.clear(); }
 	}
 
-	function argv(args: string[], cwd: string, workspace = true): string[] {
+	// `bare`: the call carries no `--teammate` (a plan parent is claimed and checked without one).
+	function argv(args: string[], cwd: string, workspace = true, bare = false): string[] {
 		// --json makes every failure carry Kata's error code; the contract hook prints its own format.
 		const plain = args[0] === "agent-contract-hook" || args[0] === "version";
-		const teammate = env.teammate();
+		const teammate = bare ? undefined : env.teammate();
 		// Options end at `--`: what follows (a title, an item) is data, even when it reads `--json`.
 		const at = args.indexOf("--"), end = at < 0 ? args.length : at;
 		const flags = [...(plain || args.slice(0, end).includes("--json") ? [] : ["--json"]), ...(teammate !== undefined && !plain ? ["--teammate", teammate] : []), ...(workspace ? ["--workspace", env.path.resolve(cwd)] : [])];
 		return [...args.slice(0, end), ...flags, ...args.slice(end)];
 	}
 
-	async function invoke(job: Job, input: string[], cwd: string, { timeout = LIMITS.kataCallMs, workspace = true, env: childEnv, input: stdin }: { timeout?: number; workspace?: boolean; env?: Record<string, string>; input?: string } = {}): Promise<string> {
-		const args = argv(input, cwd, workspace);
+	async function invoke(job: Job, input: string[], cwd: string, { timeout = LIMITS.kataCallMs, workspace = true, env: childEnv, input: stdin, bare }: { timeout?: number; workspace?: boolean; env?: Record<string, string>; input?: string; bare?: boolean } = {}): Promise<string> {
+		const args = argv(input, cwd, workspace, bare);
 		if (!isRead(args)) {
 			// Counted when it starts and when it ends, so a read that overlapped it is not reused either.
 			writes.count++;
@@ -187,7 +188,7 @@ export function createKata(env: {
 	let compatible: Promise<void> | undefined;
 	let release: { version?: string; meets?: boolean; minimum?: string } | undefined;
 	const minimum = env.minimum ?? MINIMUM_VERSION;
-	async function run(job: Job, args: string[], cwd: string, options?: { timeout?: number; workspace?: boolean; env?: Record<string, string>; input?: string }): Promise<string> {
+	async function run(job: Job, args: string[], cwd: string, options?: { timeout?: number; workspace?: boolean; env?: Record<string, string>; input?: string; bare?: boolean }): Promise<string> {
 		await (compatible ??= (async () => {
 			let version: unknown, output = "";
 			try { output = await invoke(job, ["version", "--json"], cwd, { timeout: LIMITS.versionProbeMs, workspace: false }); }

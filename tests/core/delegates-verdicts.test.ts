@@ -333,3 +333,17 @@ test("a lead resumed past the head of a daemon restored from an older database t
 	fault.skew = LIMITS.inboxPollMs * 2;
 	expect(text(await step(b, "Lead step"))).toContain("refuted builder-ten's comment");
 });
+
+test("the lead's own shell reply to a delegate's comment, which carries no teammate, is not a verdict, while a user's own reply to another comment is", async () => {
+	const { a, ref, handle } = await started("builder-own", "Build the own widget");
+	await text(await step(a, "Lead step"));
+	const reply = `kata comment ${ref} --reply ${handle} -m ${"y".repeat(60)}`;
+	await a.core.tools.result(a.ctx, { shell: { command: reply, cwd }, isError: false });
+	await answer("reply", handle, "");
+	fault.skew = LIMITS.inboxPollMs * 2;
+	expect(text(await step(a, "Lead step"))).not.toContain("replied to");
+	const other = await withHandle(ref, (await kata(["comment", ref, "-m", "another finding", "--teammate", "mate-builder-own", "--json"])).comment);
+	await answer("reply", handleOf(ref, other), "");
+	fault.skew = LIMITS.inboxPollMs * 4;
+	expect(text(await step(a, "Lead step"))).toContain("replied to builder-own's comment");
+});

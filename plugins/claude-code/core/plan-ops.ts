@@ -109,7 +109,7 @@ export interface PlanOpsDeps {
 	setParent(binding: Binding): void;
 	orForgotten(error: unknown, ref: string): void;
 	destination(job: Job, cwd: string): Promise<{ project?: string; label?: string; register?: boolean }>;
-	keyedCreate(job: Job, key: string, args: string[], cwd: string): Promise<Created | { deleted: string; error: unknown }>;
+	keyedCreate(job: Job, key: string, args: string[], cwd: string, lookalikes?: boolean, bare?: boolean): Promise<Created | { deleted: string; error: unknown }>;
 	remove(job: Job, task: Task, change: Change, cwd: string): Promise<void>;
 	load(job: Job, cwd: string): Promise<KataIssue[]>;
 }
@@ -165,7 +165,8 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 			"--meta", `${keys.session}=${sessionId}`, "--meta", `${keys.workspace}=${workspace}`, ...(delegated ? ["--meta", `${keys.title}=${title}`, ...(title === sessionTitle(namespace, sessionId) ? ["--meta", `${keys.titled}=true`] : [])] : []), "--label", keys.label, "--label", SESSION_PARENT_LABEL, "--", title];
 		let key = `${namespace}-session:${sessionId}${scope ? `:in:${scope}` : ""}`;
 		for (const spent = new Set<string>(); ;) {
-			const created = await d.keyedCreate(job, key, args, workspace);
+			// A plan parent is made without a teammate: the plan's own items carry the session's.
+			const created = await d.keyedCreate(job, key, args, workspace, false, true);
 			// A key that replays a closed parent, or a deleted one, hands over to the key derived from that parent, one hop at a time.
 			const past = "deleted" in created ? created.deleted : created.issue.status === "closed" ? created.issue.uid : undefined;
 			if (past === undefined) return created as Created;
@@ -260,7 +261,7 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 			d.goLocal(ctx); return;
 		}
 		const { ref } = created;
-		await markAutomaticParent(job, ref, cwd, await owned(job, ref, cwd, { mayClaim: true, revision: created.issue.revision }));
+		await markAutomaticParent(job, ref, cwd, await owned(job, ref, cwd, { mayClaim: true, revision: created.issue.revision, who: { parent: true } }));
 		await beforeBind?.(ref);
 		d.setParent({ parent: ref, workspace: cwd, sessionId, auto: true, label: where.label });
 		return ref;

@@ -2,7 +2,7 @@
 import type { AgentHook } from "./agent-hook";
 import { locateDaemon, type Job, type Kata } from "./kata-cli";
 import { kataWait, LIMITS } from "./limits";
-import { ownedBy, META, sweepMarked, teammateOf, type KataIssue } from "./model";
+import { ownedBy, META, sweepMarked, teammateOf, type KataIssue, type OwnedOptions } from "./model";
 import type { OwnerGuard, Platform } from "./platform";
 
 // Session attention: Kata owns its semantics; the harness name only selects payload parsing and the session token. A main
@@ -25,7 +25,7 @@ interface AttentionDeps {
 	kata: Kata;
 	// Spawns a command that outlives the host's shutdown; absent: the ends run inside the shutdown's bounded work.
 	detached?(file: string, args: string[], options: { cwd: string; env?: Record<string, string>; guard?: OwnerGuard }): void;
-	owned(job: Job, ref: string, cwd: string): Promise<KataIssue>;
+	owned(job: Job, ref: string, cwd: string, options?: OwnedOptions): Promise<KataIssue>;
 	// The teammates of a lead session's delegates, which a ticket the lead claimed may carry when its session ends and still be the lead's to end.
 	delegateTeammates(leadSession: string): string[];
 	log(error: unknown): void;
@@ -171,7 +171,7 @@ export function createAttention(deps: AttentionDeps) {
 			if (!session?.harness) return "skipped";
 			starting(session, parent, 1);
 			try {
-				const issue = await deps.owned(job, parent, cwd);
+				const issue = await deps.owned(job, parent, cwd, { who: { parent: true } });
 				const flag = issue.metadata?.[META.attention];
 				// Kata's start clears its own claim-expiry flag, so that state is no flag to leave alone.
 				if (flag === "stuck" || (flag === "needs-human" && !sweepMarked(issue))) return "skipped";

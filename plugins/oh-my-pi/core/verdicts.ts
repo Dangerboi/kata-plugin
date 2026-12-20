@@ -73,6 +73,8 @@ export function createVerdicts(deps: VerdictDeps) {
 	// `queued` is a forced read waiting behind the running one: a stream line asked for it, and the running read may have fetched its page before that event.
 	// Verdicts handed over past a reply that is still being retried, by uid, with their event ids: the cursor stays before it, so a re-read meets them again.
 	const handed = new Map<string, number>();
+	// The comments the lead's own shell replied to (`kata comment --reply <ref>`), by the reference it typed, with the time it ran: the reply Kata then reports carries no teammate, as a user's own does, and is not a verdict.
+	const ownReplies = new Map<string, number>();
 	let timer: unknown, misses = 0, epoch = 0;
 	let polledAt: { at: number; session: string | undefined } | undefined, running: { session: string | undefined; done: Promise<void> } | undefined, queued: { session: string | undefined; live: boolean; done: Promise<void> } | undefined, head: { session: string | undefined; ready: Promise<void> } | undefined;
 
@@ -85,6 +87,24 @@ export function createVerdicts(deps: VerdictDeps) {
 			if (deps.session() === session) { if (deps.cursor.get() === undefined) deps.cursor.set(id); } else if (head?.ready === ready) head = undefined;
 		}, error => { deps.debug(error); if (head?.ready === ready) head = undefined; });
 		head = { session, ready };
+	}
+
+	function ownReply(reference: string): void {
+		const now = deps.now();
+		for (const [key, at] of ownReplies) if (now - at > LIMITS.ownReplyMs) ownReplies.delete(key);
+		ownReplies.set(reference.trim(), now);
+	}
+	// Whether the lead's shell replied to the comment `reply` answers: by its uid, a tail of it, or its handle.
+	function ownMade(reply: Reply): boolean {
+		if (reply.kind !== "reply" || reply.teammate || !ownReplies.size) return false;
+		const uid = reply.targetUid.toLowerCase(), handle = handles.get(reply.targetUid);
+		const now = deps.now();
+		for (const [reference, at] of ownReplies) {
+			if (now - at > LIMITS.ownReplyMs) continue;
+			const tail = reference.toLowerCase().split(":").pop()!;
+			if (reference === handle || (tail.length >= 4 && uid.endsWith(tail)) || uid === tail || reference === reply.targetShort) return true;
+		}
+		return false;
 	}
 
 	function keepHandles(shown: Record<string, unknown> | undefined) {
@@ -159,7 +179,7 @@ export function createVerdicts(deps: VerdictDeps) {
 					}
 					if (deps.session() !== session) return false;
 					const delegate = target && target.author === mine ? names.get(target.teammate) : undefined;
-					if (delegate && !handed.has(reply.replyUid) && isVerdict(reply, target!, deps.leadTeammate())) {
+					if (delegate && !handed.has(reply.replyUid) && !ownMade(reply) && isVerdict(reply, target!, deps.leadTeammate())) {
 						const targetHandle = commentHandle(shortIdOf(reply.targetIssue), reply.targetUid, withSuffix(handles.get(reply.targetUid))), replyHandle = commentHandle(shortIdOf(reply.replyIssue), reply.replyUid, withSuffix(handles.get(reply.replyUid)));
 						const text = verdictText({ of: delegate, replier: reply.teammate ? `${reply.actor}/${reply.teammate}` : reply.actor, teammate: reply.teammate, attributed: reply.attributed, kind: reply.kind,
 							targetHandle, targetIssue: reply.targetIssue, replyHandle, replyIssue: reply.replyIssue }, reply.body);
@@ -224,6 +244,6 @@ export function createVerdicts(deps: VerdictDeps) {
 	async function idle(): Promise<void> {
 		for (let pending = [head?.ready, running?.done, queued?.done].filter(Boolean); pending.length; pending = [running?.done, queued?.done].filter(Boolean)) await Promise.all(pending);
 	}
-	return { arm, poll, stop, idle };
+	return { arm, poll, stop, idle, ownReply };
 }
 export type Verdicts = ReturnType<typeof createVerdicts>;

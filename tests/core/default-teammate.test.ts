@@ -40,7 +40,8 @@ test("an omp lead with no KATA_TEAMMATE takes its derived address's name, and th
   await s.core.todo.apply(s.ctx, "init", { items: ["One"] });
   const after = s.calls.slice(before).filter(args => args[0] !== "version");
   expect(after.length).toBeGreaterThan(0);
-  for (const args of after) expect(args).toContain(NAME);
+  expect(after.some(args => args.includes(NAME))).toBe(true);
+  for (const args of after) if (args.includes("--teammate")) expect(args).toContain(NAME);
 });
 
 test("pi names its lead the same way, with its own prefix", async () => {
@@ -82,7 +83,8 @@ test("whoami naming the actor from the environment still gives the lead its team
   expect(s.core.session.teammate()).toBe(NAME);
   await s.core.todo.apply(s.ctx, "init", { items: ["One"] });
   expect(bound(s).length).toBeGreaterThan(0);
-  for (const args of bound(s)) expect(args).toContain(NAME);
+  expect(bound(s).some(args => args.includes(NAME))).toBe(true);
+  for (const args of bound(s)) if (args.includes("--teammate")) expect(args).toContain(NAME);
 });
 
 test("the teammate is there when session.start returns, before any answer of whoami", async () => {
@@ -92,30 +94,24 @@ test("the teammate is there when session.start returns, before any answer of who
   expect(s.core.session.teammateImplicit()).toBe(true);
 });
 
-test("the teammate goes into the process environment for the lead's shell, and is read back as the plugin's own value, not the user's", async () => {
+test("the teammate is kept by the plugin and not written into the process environment, also across a rebind", async () => {
   const s = session("omp");
   await s.start();
-  expect(s.env.KATA_TEAMMATE).toBe(NAME);
+  expect(s.env.KATA_TEAMMATE).toBeUndefined();
   await s.core.session.tree(s.ctx);
   expect(s.core.session.teammate()).toBe(NAME);
   expect(s.core.session.teammateImplicit()).toBe(true);
 });
 
-test("an explicit KATA_TEAMMATE is left in the environment as set and is not implicit", async () => {
+test("an explicit KATA_TEAMMATE is left as set and is not implicit", async () => {
   const s = session("omp", { KATA_TEAMMATE: "chosen" });
   await s.start();
   expect(s.env.KATA_TEAMMATE).toBe("chosen");
   expect(s.core.session.teammateImplicit()).toBe(false);
 });
 
-test("a main session with the inbox off exports the host name too", async () => {
-  const s = session("pi", {}, { KATA_PI_SESSION_INBOX: "0" });
-  await s.start();
-  expect(s.env.KATA_TEAMMATE).toBe("pi");
-});
-
 // Sessions on real Kata, which names the actor from the environment (KATA_AUTHOR).
-const { lead, kata, ticketRef, env, show, resume, cwd, fault } = delegatesFixture();
+const { lead, kata, ticketRef, env, show, resume, cwd, fault, childRef } = delegatesFixture();
 // The daemon names the actor (source `daemon`), as it does with Kata's token identity mode: the case a derived address needs.
 const daemonNames = () => { fault.rewrite = (args, out) => args[0] === "whoami" ? { ...out, stdout: JSON.stringify({ kata_api_version: 1, actor: "lead-actor", source: "daemon" }) } : out; };
 const DELEGATE = delegateKeys("omp");
@@ -178,4 +174,50 @@ test("a pi child's check treats the lead's children with no teammate as the lead
   const [reserved] = await asked(true);
   expect(reserved).toMatchObject({ ref: ticket, ticket: true });
   await expect(asked(false)).rejects.toThrow();
+});
+
+test("a plan parent is claimed and checked without a teammate: a second session binds the explicit parent the first claimed", async () => {
+  const a = lead(); const parent = await a.plan(["Own step"]);
+  expect((await show(parent)).issue.metadata.teammate).toBeUndefined();
+  unsetTeammate();
+  const b = lead(undefined, undefined, undefined, undefined, { KATA_REF: parent });
+  const result = await b.core.todo.apply(b.ctx, "init", { items: ["Second step"] });
+  expect(result.failed, result.text).toBeFalsy();
+  const own = (await show(parent)).children.find((c: any) => c.title === "Own step");
+  expect(own.metadata.teammate).toStartWith("omp-");
+  expect((await show(parent)).issue.metadata.teammate).toBeUndefined();
+});
+
+test("the plugin's own writes of the new session carry the teammate from its first call after a resume with delegates", async () => {
+  const a = lead(); await started(a); const parent = await a.plan(["Build the tau widget"]);
+  await a.delegates.apply(a.started("tau", "Build the tau widget"));
+  unsetTeammate();
+  const seen: string[][] = [];
+  fault.refuse = async args => { seen.push(args); return undefined; };
+  try { await resume(a); } finally { fault.refuse = undefined; }
+  const calls = seen.filter(args => !["version", "whoami"].includes(args[0]!));
+  expect(calls.length).toBeGreaterThan(0);
+  for (const args of calls) expect(args).toContain("--teammate");
+  expect(parent).toBeString();
+});
+
+test("an item another session still holds stays refused under its default teammate; once that session ended, the next takes it and restamps its teammate", async () => {
+  const a = lead(); const parent = await a.plan(["Held item", "Other item"]);
+  const ref = await childRef(parent, "Held item");
+  expect((await a.core.todo.apply(a.ctx, "start", { task: "Held item" })).failed).toBeFalsy();
+  const teammateA = (await show(ref)).issue.metadata.teammate;
+  expect(teammateA).toStartWith("omp-");
+  unsetTeammate();
+  const b = lead();
+  expect((await b.core.todo.apply(b.ctx, "init", { ref: parent, items: ["Held item", "Other item"] })).failed).toBeFalsy();
+  const refused = await b.core.todo.apply(b.ctx, "block", { task: "Held item", reason: "waiting on review" });
+  expect(refused.failed, refused.text + JSON.stringify((await show(ref)).issue.metadata)).toBeTruthy();
+  expect((await show(ref)).issue.metadata.teammate).toBe(teammateA);
+  await a.core.session.shutdown(a.ctx);
+  expect((await show(ref)).issue.metadata["todo.session"]).toBeUndefined();
+  const taken = await b.core.todo.apply(b.ctx, "block", { task: "Held item", reason: "waiting on review" });
+  expect(taken.failed, taken.text).toBeFalsy();
+  const now = (await show(ref)).issue.metadata.teammate;
+  expect(now).toStartWith("omp-");
+  expect(now).not.toBe(teammateA);
 });

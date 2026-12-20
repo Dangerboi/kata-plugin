@@ -1,6 +1,7 @@
 import { SESSION_KEY, sessionParentKeys } from "../../core/model";
 import { TRANSCRIPT_ENV } from "../../core/platform";
 import { mock } from "bun:test";
+import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import ompKata from "../../plugins/oh-my-pi/src/kata";
 import { EVIDENCE, EXEC_TIMEOUT, fakeHost, MESSAGE, registry, resetPerTest, type FakeHostOptions } from "../support/kata-fixture";
@@ -373,7 +374,9 @@ export function ompHost(options: OmpHostOptions) {
       const file = current ? `${dirname(current)}/${next}.jsonl` : undefined;
       await app.event("session_before_switch", { type: "session_before_switch", reason: fork ? "fork" : resume ? "resume" : "new", ...resume && { targetSessionFile: file ?? `${next}.jsonl` } });
       await afterLeave?.();
-      manager.switchTo(next, fork ? { parentSession: previous } : {}, file);
+      // A resumed session file brings the header it was written with, `parentSession` included.
+      const written = resume && file ? (() => { try { return JSON.parse(readFileSync(file, "utf8").split("\n")[0]!); } catch { return {}; } })() : {};
+      manager.switchTo(next, fork ? { parentSession: previous } : written, file);
       if (!fork) lists.delete(mainId);
       if (listFirst) await flush(sync(ctx));
       return app.event("session_switch", { type: "session_switch", reason: fork ? "fork" : "new" });

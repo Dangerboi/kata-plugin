@@ -249,8 +249,8 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 	}
 
 	// The session ends with tasks of this parent still open: the parent is labelled needs-review and flagged needs-human, with one comment naming the tasks.
-	// What a person sees goes first (the label, the comment, the attention), then the record of what the plugin set (`ended_by`, `ended_marks`), so a short budget that
-	// cuts the end off leaves marks a person can read rather than bookkeeping alone; the session that binds the parent again takes back only what the record names.
+	// The record of what the plugin is about to set (`ended_marks`, then `ended_by`) is written first, so an end a short budget cuts off at any point leaves nothing the next prompt of
+	// the session does not take back (it removes only what the record names and what is still the plugin's: see `takeBackEnd`).
 	async function markEnded(job: Job, binding: Binding, shown: KataShow, open: KataIssue[]): Promise<void> {
 		const { parent, workspace, sessionId } = binding, keys = sessionParentKeys(namespace);
 		if (!sessionId) return;
@@ -264,16 +264,16 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 			const attention = meta[META.attention];
 			if (attention === undefined || attention === "ok") marks.push("attention");
 		}
+		issue = await deps.work(job, parent, keys.endedMarks, marks.join(",") || undefined, workspace, issue);
+		issue = await deps.work(job, parent, keys.ended, sessionId, workspace, issue);
 		if (!labelled) await kata.run(job, reviewLabelArgs(parent), workspace);
-		const names = open.map(c => ({ ref: qualifiedRef(c, parent), title: c.title }));
-		await kata.run(job, ["comment", parent, "--idempotency-key", `${namespace}-session-end:${digest(shown.issue.uid, sessionId, ...names.map(n => n.ref).sort())}`, "--body", endedParentComment(namespace, sessionId, names)], workspace);
-		if (!labelled) issue = (await kata.show(kata.fresh(job), parent, workspace)).issue;
-		if (!again && marks.includes("attention")) {
+		if (marks.includes("attention") && issue.metadata?.[META.attentionMsg] !== endedParentAttention) {
+			issue = (await kata.show(kata.fresh(job), parent, workspace)).issue;
 			issue = await deps.work(job, parent, META.attention, "needs-human", workspace, issue);
 			issue = await deps.work(job, parent, META.attentionMsg, endedParentAttention, workspace, issue);
 		}
-		issue = await deps.work(job, parent, keys.endedMarks, marks.join(",") || undefined, workspace, issue);
-		await deps.work(job, parent, keys.ended, sessionId, workspace, issue);
+		const names = open.map(c => ({ ref: qualifiedRef(c, parent), title: c.title }));
+		await kata.run(job, ["comment", parent, "--idempotency-key", `${namespace}-session-end:${digest(shown.issue.uid, sessionId, ...names.map(n => n.ref).sort())}`, "--body", endedParentComment(namespace, sessionId, names)], workspace);
 	}
 
 	async function auditAutoParents(job: Job, ending: boolean) {

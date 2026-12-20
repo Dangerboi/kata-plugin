@@ -104,6 +104,8 @@ export const LIMITS = {
 	ticketStaleMs: 30_000,
 	ticketRetryMs: 5000,
 	ticketListMs: 5000,
+	// How long the lead's own shell reply to a delegate's comment is remembered, so the reply Kata reports back is not read as a verdict.
+	ownReplyMs: 30 * 60_000,
 	// How long a Kata MCP server that refused `teammate` on a claim, close or other issue write is left alone for those writes before one carries it again.
 	mcpRefusalMs: 10 * 60_000,
 	// A daemon that is still starting makes the label run wait up to 30 s.

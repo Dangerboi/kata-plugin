@@ -203,9 +203,6 @@ export function createKataCore(host: CoreHost, options: CoreOptions): KataCore {
 	return assemble(host, options, createInboxSignals(), createLedger(() => (options.clock ?? Date.now)()));
 }
 
-// The teammates the cores of this process exported as `KATA_TEAMMATE` (see `bind`).
-const exportedTeammates = new Set<string>();
-
 function assemble(host: CoreHost, options: CoreOptions, signals: InboxSignals, ledger: Ledger, leadCore = true): KataCore {
 	const delegateCores = new Map<string, KataCore>();
 	return {
@@ -238,8 +235,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	const keys = sessionParentKeys(namespace);
 	const WIDGET = `${namespace}-kata`;
 	const main = (ctx: HostContext | undefined) => host.isMain?.(ctx) ?? !ctx?.agent;
-	// A teammate a core of this process exported into its environment (see `bind`) reads as unset: it is the plugin's own value, not the user's `KATA_TEAMMATE`. A process the lead's shell starts has none of these.
-	const setting = (name: CoreEnvName) => { const value = options.env?.(name) ?? platform.env.get(name); return name === "KATA_TEAMMATE" && value !== undefined && exportedTeammates.has(value) ? undefined : value; };
+	const setting = (name: CoreEnvName) => options.env?.(name) ?? platform.env.get(name);
 	const agentsviewOn = () => switchValue(setting("KATA_AGENTSVIEW_LABELS")) !== false;
 	const refGuardOn = () => switchValue(setting("KATA_REF_GUARD")) !== false;
 	const now = options.clock ?? (() => Date.now());
@@ -264,7 +260,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	const configuredRef = () => setting("KATA_REF");
 
 	const autoStart = options.autoStart !== false;
-	// A main session with no `KATA_TEAMMATE` writes as the teammate its host defaults it to (see `defaultTeammate`); a delegate's is its assigned one.
+	// A main session with no `KATA_TEAMMATE` writes as the teammate its host defaults it to (see `HostFacts.defaultTeammate`, fixed at the bind); a delegate's is its assigned one.
 	const implicitTeammate = () => state.sessionTeammate === undefined && !setting("KATA_TEAMMATE") ? state.leadTeammate : undefined;
 	const ownTeammate = () => state.sessionTeammate ?? (setting("KATA_TEAMMATE") || implicitTeammate()) ?? "";
 	const agentKey = (ctx: HostContext) => JSON.stringify([ctx?.agent?.kind, ctx?.agent?.id]);
@@ -288,7 +284,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		roster: lead => delegates.roster(lead), finding: uid => delegates.finding(uid),
 	};
 	const issues = createIssueGuard({ kata, exec, path, debug, now, setting, retryTakeover: wording.retryTakeover,
-		session: () => ({ id: currentId, down: state.scope === "down", parent: state.plan.parent, ownSessions: state.ownSessions, teammate: ownTeammate(), implicitTeammate: implicitTeammate() !== undefined }),
+		session: () => ({ id: currentId, down: state.scope === "down", parent: state.plan.parent, ownSessions: state.ownSessions, teammate: ownTeammate(), implicitTeammate: implicitTeammate() !== undefined, defaultName: name => !!options.hostTeammate && (name === options.hostTeammate || name.startsWith(`${options.hostTeammate}-`)) }),
 		isLead: isLeadCall, delegates: () => delegates });
 	const { actor, whoami, work, owned, dropExpiry, recoverClaim, clearExpiryFlag, markReview, flagForReview } = issues;
 	const shell = kataShell({ basename: file => path.basename(file), executable: options.executable, vars: options.executableVars });
@@ -848,6 +844,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		const cwdProject = short && !isQualifiedRef(short) ? await tomlProject(ctx.cwd).catch(() => undefined) : undefined;
 		Object.assign(state, newState(path.resolve(ctx.cwd)));
 		state.cwdProject = cwdProject;
+		// A rebind of the same session keeps its teammate through the reset: no call runs without it.
+		if (priorTeammate !== undefined && currentId === sid(ctx)) state.leadTeammate = priorTeammate;
 		state.boundAgent = agentKey(ctx);
 		state.sessionTeammate = assigned?.teammate;
 		state.assignedRef = assigned?.ref;
@@ -873,6 +871,13 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		// A forked session keeps the source id as the parent's owner: the parent's session_id metadata names it.
 		const parentOwner = source ?? id;
 		const saved = decodeSnapshot(snapshot);
+		// A main session with no `KATA_TEAMMATE` is fixed here, before anything of the new session calls Kata, to the teammate it keeps for good: the saved one (a resume, in whatever folder; a fork inherits its
+		// source's, since it counts as its source), else the name its address will have, computed from the folder and the session id without waiting for Kata's daemon to name the actor, else the host name when no
+		// address is derived. The name Kata's daemon later derives for the address can differ only for a session resumed in another folder; the teammate stays as it was first fixed.
+		if (main(ctx) && id && options.hostTeammate && !setting("KATA_TEAMMATE")) {
+			const prefix = options.sessionInbox?.();
+			state.leadTeammate = (isNew ? undefined : priorTeammate) ?? saved.teammate ?? (prefix && !setting("KATA_INBOX_USER") ? sessionName(prefix, platform.path, ctx.cwd, id) : options.hostTeammate);
+		}
 		mem.planned ||= saved.planned;
 		// A resumed lead takes its queue and told keys back; a fork takes the told keys only: the queued lines are its source's to show.
 		if (isNew && main(ctx)) mem.lead.restore(saved.lead, { toldOnly: !!source });
@@ -886,15 +891,6 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		if (isNew && !source && id && main(ctx)) { const restored = withLeftBehind(savedDelegates(branch, namespace, id, snapshot), host.leftBehind?.(id, branch)); delegates.restore(restored, job, live); if (restored.length) verdicts.arm(); }
 		if (!source && saved.localPlan && !requested) state.plan = { ...saved.localPlan, workspace: state.plan.workspace };
 		state.named = saved.named;
-		// A main session with no `KATA_TEAMMATE` is fixed here to the teammate it keeps for good: the saved one (a resume, in whatever folder; a fork inherits its source's, since it counts as its source), else the
-		// name its address will have, computed from the folder and the session id without waiting for Kata's daemon to name the actor, else the host name when no address is derived. The name Kata's daemon later
-		// derives for the address can differ only for a session resumed in another folder; the teammate stays as it was first fixed. It goes into the process environment too, so a `kata` command of the lead's shell carries it.
-		if (main(ctx) && id && options.hostTeammate && !setting("KATA_TEAMMATE")) {
-			const prefix = options.sessionInbox?.();
-			state.leadTeammate = (isNew ? undefined : priorTeammate) ?? saved.teammate ?? (prefix && !setting("KATA_INBOX_USER") ? sessionName(prefix, platform.path, ctx.cwd, id) : options.hostTeammate);
-			exportedTeammates.add(state.leadTeammate);
-			platform.env.set("KATA_TEAMMATE", state.leadTeammate);
-		}
 		state.stamp = Math.max(0, ...state.named.map(t => t.at || 0));
 		state.plan.tasks = withNamed(state.plan.tasks);
 		// A deletion noticed without a todo result (shutdown, a drain, a pi launch) is still reported after a resume.
@@ -967,6 +963,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 						markPlanRead();
 					} else {
 						setParent({ parent: qualified, workspace, sessionId: owner, auto, label: savedChoice?.label });
+						// A parent that carries this session's end marks is read again at its next prompt, which takes them back.
+						if (auto && issue.status === "open" && issue.metadata?.[keys.ended] === id) carriesEnd = id;
 						// An explicit parent loses its claim expiry for the session. A failed drop leaves the claim to Kata's sweep: bind logs that and goes on.
 						if (isExplicitParent(choice)) await dropExpiry(job, qualified, workspace, issue).catch(logFailure("Kata claim expiry not dropped"));
 						await load(job, workspace);
@@ -1116,9 +1114,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 
 	// Creates under a key only this plugin uses, so a replay returns the first create's issue. Kata fingerprints that create (effective priority, session mark, parent teammate), so a changed one is refused with `idempotency_mismatch`; the issue it names is still this key's and is adopted. No priority is passed, so a broken [create] section fails with Kata's own validation error.
 	// `--force-new` skips Kata's look-alike soft-block, since keyed issues are deliberate; a plan task (`lookalikes`) tries without it first, retries on `duplicate_candidates` and returns the candidates.
-	async function keyedCreate(job: Job, key: string, args: string[], cwd: string, lookalikes = false): Promise<Created | { deleted: string; error: unknown }> {
+	async function keyedCreate(job: Job, key: string, args: string[], cwd: string, lookalikes = false, bare = false): Promise<Created | { deleted: string; error: unknown }> {
 		let out: CreateOutput, candidates: Candidate[] | undefined;
-		const run = (force: boolean) => kata.run(job, ["create", "--idempotency-key", key, ...(force ? ["--force-new"] : []), ...args], cwd);
+		const run = (force: boolean) => kata.run(job, ["create", "--idempotency-key", key, ...(force ? ["--force-new"] : []), ...args], cwd, bare ? { bare } : undefined);
 		try {
 			try { out = JSON.parse(await run(!lookalikes)); }
 			catch (error) {
@@ -1870,10 +1868,12 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	// The end-of-session audit of the lead whose plan is bound (a shutdown of kind `end`, or `session.leave`): the plan is read, `prepare` runs
 	// (teammates end, a parent probe), then every automatic parent is swept as the session's end. Returns the tasks the lead leaves.
 	// The session whose end audit ran last, and whether the person spoke since: a session that goes on after its end (a switch omp vetoed, a resume) takes back the marks at its next prompt.
-	let endedSession: string | undefined, spoke = false;
+	// `carriesEnd`: the session whose parent carries the marks of its end (it ended here, or was bound with them), so only its next prompt reads the parent again.
+	let endedSession: string | undefined, carriesEnd: string | undefined, spoke = false;
 	async function reclaimEnded(job: Job): Promise<void> {
 		spoke = false;
 		endedSession = undefined;
+		carriesEnd = undefined;
 		if (!state.plan.parent || !state.plan.auto || state.plan.local) return;
 		try {
 			const decision = await owned(job, state.plan.parent, state.plan.workspace, { mayClaim: true });
@@ -1884,7 +1884,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		await load(job, state.plan.workspace).catch(debug);
 		await prepare?.();
 		await sweep(job, true, true);
-		endedSession = currentId;
+		endedSession = carriesEnd = currentId;
 		return leaving();
 	}
 	// A main session starts: the session it replaces ends (its attention, its tasks) or hands its tasks to this fork, then this one binds and its attention
@@ -2428,6 +2428,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		}
 		const calls = [...invocation ? shell.call(invocation.command, invocation.cwd).calls : [], ...mcpCalls(ctx, event).map(({ call }) => call)];
 		const claimed = calls.flatMap(call => call.kind === "claim" && call.target && !call.as ? [{ call, ref: qualify(call.target, call.project), folder: callFolder(call) }] : []);
+		// The lead's own shell reply to a comment comes back from Kata with no teammate, as a user's does: it is remembered so it is not read as a verdict.
+		if (leadCore && main(ctx)) for (const found of calls) if (found.reply) verdicts.ownReply(found.reply);
 		const pendingPins: Promise<unknown>[] = [];
 		// Each wait of this result ends by the host's deadline, whatever its own bound says.
 		const within = (cap: number) => untilDeadline(cap, event.deadline);
@@ -2813,7 +2815,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				const read = prompt.plan !== false && !options.mirror ? reloadPlan(ctx, "delegated")?.then(ok => { fresh = ok; }) : undefined;
 				await bounded(Promise.all([
 					main(ctx) && currentId !== sid(ctx) ? serial(job => enter(job, ctx)) : undefined,
-					main(ctx) && spoke ? serial(job => reclaimEnded(job)) : undefined,
+					main(ctx) && spoke && carriesEnd !== undefined && carriesEnd === currentId ? serial(job => reclaimEnded(job)) : undefined,
 					turnReads?.done,
 					read,
 				]), main(ctx) ? LIMITS.boundMs : LIMITS.delegatePromptMs);

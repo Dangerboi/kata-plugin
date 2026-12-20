@@ -159,11 +159,10 @@ for (const race of ["teammate", "metadata"]) {
     expect((await issueOf(ref)).metadata["todo.status"]).toBe("abandoned");
   });
 }
-for (const foreign of ["actor", "teammate", "closed"]) {
+for (const foreign of ["actor", "closed"]) {
   test(`session attention skips a ${foreign} parent`, async () => {
     const parent = await issue(["work.attention=needs-human"]);
     await claim(parent, foreign === "actor" ? "actor-b" : "actor-a");
-    if (foreign === "teammate") await set(parent, "teammate", "worker-b");
     if (foreign === "closed") await kata(["close", parent, "--wontfix", "--message", "This isolated session attention task is retired because its regression fixture has completed.", "--json"]);
     process.env.KATA_REF = parent;
     const app = host(parent);

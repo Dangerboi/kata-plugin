@@ -363,3 +363,16 @@ test("a head that resolved while another session was current is asked for again 
 	t.v.arm(); await t.v.idle();
 	expect(t.cursor()).toBe(3);
 });
+
+test("a teammate-less reply to a comment the lead's own shell replied to is not a verdict, by uid or handle; the user's own reply is, and the lead's note expires", async () => {
+	const events = [replyEvent(10, 1, { kind: "reply", teammate: "" }), replyEvent(11, 2, { kind: "reply", teammate: "" }), replyEvent(12, 3, { kind: "reply", teammate: "" })];
+	const t = harness({ events, authors });
+	t.v.ownReply(uid(1));
+	t.v.ownReply(`c:${uid(2).slice(-8)}`);
+	t.v.arm(); await t.v.poll({ force: true });
+	expect(t.delivered.map(d => d.verdict.uid)).toEqual([uid(12)]);
+	const late = harness({ events: [replyEvent(10, 1, { kind: "reply", teammate: "" })], authors });
+	late.v.ownReply(uid(1)); late.tick(LIMITS.ownReplyMs + 1);
+	late.v.arm(); await late.v.poll({ force: true });
+	expect(late.delivered.map(d => d.verdict.uid)).toEqual([uid(10)]);
+});
