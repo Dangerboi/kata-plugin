@@ -113,7 +113,7 @@ test("init that leaves out a task another lead started is refused naming the hol
 
 test("a bare done never picks this lead's task while another lead's task is in progress, and the view says who started the other", async () => {
   const { a, b, parent, ref } = await twoLeads("First task", "Second task");
-  expect((await ok(b, "view")).text).toContain(`(${ref}) — started by session ${a.id}`);
+  expect((await ok(b, "view")).text).toContain(`(${ref}) — held by session ${a.id}`);
   const second = await childRef(parent, "Second task");
   // The second task is no live claim of the other lead's: its mark is gone, as a graceful end leaves it.
   await run(["meta", "unset", second, SESSION], cwd);

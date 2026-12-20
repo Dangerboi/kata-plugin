@@ -25,7 +25,7 @@ test("start, done, drop and block of a task another pi lead started are refused"
   for (const params of [{ op: "start", task: "Held pi task" }, { op: "done", task: "Held pi task", message, evidence }, { op: "drop", task: "Held pi task", message: "not needed" }, { op: "block", task: "Held pi task", reason: "waiting" }]) {
     const result = await b.call(params);
     expect(result.isError).toBe(true);
-    expect(result.content[0].text).toContain(`started by another session (${a.sid})`);
+    expect(result.content[0].text).toContain(`held by another session (${a.sid})`);
   }
   const after = await show(ref);
   expect(after.issue.status).toBe("open");
@@ -38,7 +38,7 @@ test("start, done, drop and block of a task another pi lead started are refused"
 test("a /todo command is refused on another pi lead's task; /todo takeover takes it over", async () => {
   const { a, b, ref } = await twoLeads("Commanded pi task");
   await b.command("done Commanded pi task");
-  expect(told(b)).toContain(`started by another session (${a.sid})`);
+  expect(told(b)).toContain(`held by another session (${a.sid})`);
   expect((await show(ref)).issue.status).toBe("open");
   await b.command("takeover Commanded pi task");
   const taken = await show(ref);

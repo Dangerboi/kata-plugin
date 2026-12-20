@@ -74,7 +74,8 @@ export function createVerdicts(deps: VerdictDeps) {
 	// Verdicts handed over past a reply that is still being retried, by uid, with their event ids: the cursor stays before it, so a re-read meets them again.
 	const handed = new Map<string, number>();
 	// The comments the lead's own shell replied to (`kata comment --reply <ref>`), by the reference it typed, with the time it ran: the reply Kata then reports carries no teammate, as a user's own does, and is not a verdict.
-	const ownReplies = new Map<string, number>();
+	// A recorded reply hides one comment: the reply uids it did hide stay hidden when an event is read again.
+	const ownReplies = new Map<string, number>(), hidden = new Set<string>();
 	let timer: unknown, misses = 0, epoch = 0;
 	let polledAt: { at: number; session: string | undefined } | undefined, running: { session: string | undefined; done: Promise<void> } | undefined, queued: { session: string | undefined; live: boolean; done: Promise<void> } | undefined, head: { session: string | undefined; ready: Promise<void> } | undefined;
 
@@ -94,15 +95,19 @@ export function createVerdicts(deps: VerdictDeps) {
 		for (const [key, at] of ownReplies) if (now - at > LIMITS.ownReplyMs) ownReplies.delete(key);
 		ownReplies.set(reference.trim(), now);
 	}
+	// The command that was to make the reply failed or was denied: nothing was written to hide.
+	function dropOwnReply(reference: string): void { ownReplies.delete(reference.trim()); }
 	// Whether the lead's shell replied to the comment `reply` answers: by its uid, a tail of it, or its handle.
 	function ownMade(reply: Reply): boolean {
-		if (reply.kind !== "reply" || reply.teammate || !ownReplies.size) return false;
+		if (reply.kind !== "reply" || reply.teammate) return false;
+		if (hidden.has(reply.replyUid)) return true;
+		if (!ownReplies.size) return false;
 		const uid = reply.targetUid.toLowerCase(), handle = handles.get(reply.targetUid);
 		const now = deps.now();
 		for (const [reference, at] of ownReplies) {
 			if (now - at > LIMITS.ownReplyMs) continue;
 			const tail = reference.toLowerCase().split(":").pop()!;
-			if (reference === handle || (tail.length >= 4 && uid.endsWith(tail)) || uid === tail || reference === reply.targetShort) return true;
+			if (reference === handle || (tail.length >= 4 && uid.endsWith(tail)) || uid === tail || reference === reply.targetShort) { ownReplies.delete(reference); hidden.add(reply.replyUid); return true; }
 		}
 		return false;
 	}
@@ -244,6 +249,6 @@ export function createVerdicts(deps: VerdictDeps) {
 	async function idle(): Promise<void> {
 		for (let pending = [head?.ready, running?.done, queued?.done].filter(Boolean); pending.length; pending = [running?.done, queued?.done].filter(Boolean)) await Promise.all(pending);
 	}
-	return { arm, poll, stop, idle, ownReply };
+	return { arm, poll, stop, idle, ownReply, dropOwnReply };
 }
 export type Verdicts = ReturnType<typeof createVerdicts>;

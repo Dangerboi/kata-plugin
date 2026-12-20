@@ -11,8 +11,9 @@ const openTaskStatus = (value: unknown): Status => value === "in_progress" || va
 export const NO_PROOF_REASONS: ReadonlySet<string> = new Set(["wontfix", "duplicate", "superseded"]);
 export const closedTaskStatus = (closedReason?: string): "completed" | "abandoned" => NO_PROOF_REASONS.has(closedReason ?? "") ? "abandoned" : "completed";
 // `released`: started in Kata but marked by no session (its session released it).
+// `marked`: the loaded issue carries a session mark (`todo.session`), whichever session's.
 // `holder`: another lead session that started this plan task and has not released it (see heldBySession).
-export type Task = { ref: string; content: string; phase: string; status: Status; ticket?: string; url?: string; at?: number; blocker?: string; delegated?: boolean; holder?: string; released?: boolean; review?: boolean; handedBack?: string; revision?: number; proof?: { message?: string; evidence?: string[] }; pr?: string; /** The https `work.pr_url` of an open task: the PR its work waits on. */ prUrl?: string; /** Parked on the merge of its `prUrl`: marked done in the list, its issue open. */ waiting?: true };
+export type Task = { ref: string; content: string; phase: string; status: Status; ticket?: string; url?: string; at?: number; blocker?: string; delegated?: boolean; holder?: string; marked?: boolean; released?: boolean; review?: boolean; handedBack?: string; revision?: number; proof?: { message?: string; evidence?: string[] }; pr?: string; /** The https `work.pr_url` of an open task: the PR its work waits on. */ prUrl?: string; /** Parked on the merge of its `prUrl`: marked done in the list, its issue open. */ waiting?: true };
 // A plan parent and the workspace its plan lives in; `sessionId`: the session an automatic parent was made for, `auto`: the plugin made it.
 export type Binding = { parent: string; workspace: string; sessionId?: string; auto?: boolean; label?: string };
 export type Plan = Partial<Binding> & { workspace: string; tasks: Task[]; local?: boolean; error?: string };
@@ -109,7 +110,7 @@ export function heldBySession(issue: Pick<KataIssue, "status" | "metadata">, own
 	if (!own.length || issue.status !== "open" || typeof meta?.[META.phase] !== "string" || typeof session !== "string" || !session) return undefined;
 	return !own.includes(session) ? session : undefined;
 }
-export const heldMessage = (ref: string, holder: string) => `Plan task ${ref} was started by another session (${holder}), which has not released it`;
+export const heldMessage = (ref: string, holder: string) => `Plan task ${ref} is held by another session (${holder}), which has not released it`;
 
 // Kata lists labels as strings or as `{ label }` objects.
 export const hasLabel = (issue: Pick<KataIssue, "labels">, label: string) => (issue.labels ?? []).some(l => (typeof l === "string" ? l : l?.label) === label);
@@ -148,6 +149,7 @@ export function tasksOf(children: readonly KataIssue[], parent: string, rule: { 
 				at: Date.parse(c.created_at),
 				delegated: rule.delegated(c),
 				holder: rule.holder(c),
+				marked: typeof meta[SESSION_KEY] === "string" && meta[SESSION_KEY] !== "",
 				released: status === "in_progress" && !meta[SESSION_KEY] ? true : undefined,
 				review: hasLabel(c, NEEDS_REVIEW),
 				handedBack: status === "pending" && hasLabel(c, NEEDS_REVIEW) ? handedBackBy(meta[META.attentionMsg]) : undefined,

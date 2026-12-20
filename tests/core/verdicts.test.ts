@@ -376,3 +376,15 @@ test("a teammate-less reply to a comment the lead's own shell replied to is not 
 	late.v.arm(); await late.v.poll({ force: true });
 	expect(late.delivered.map(d => d.verdict.uid)).toEqual([uid(10)]);
 });
+
+test("a recorded own reply hides one comment, also when its event is read again, and a dropped record hides none", async () => {
+	const events = [replyEvent(10, 1, { kind: "reply", teammate: "" }), replyEvent(11, 1, { kind: "reply", teammate: "" })];
+	const t = harness({ events, authors });
+	t.v.ownReply(uid(1));
+	t.v.arm(); await t.v.poll({ force: true });
+	expect(t.delivered.map(d => d.verdict.uid)).toEqual([uid(11)]);
+	const dropped = harness({ events: [replyEvent(10, 1, { kind: "reply", teammate: "" })], authors });
+	dropped.v.ownReply(uid(1)); dropped.v.dropOwnReply(uid(1));
+	dropped.v.arm(); await dropped.v.poll({ force: true });
+	expect(dropped.delivered.map(d => d.verdict.uid)).toEqual([uid(10)]);
+});

@@ -357,3 +357,14 @@ test("the lead's own shell reply is remembered before the command runs: a follow
 	fault.skew = LIMITS.inboxPollMs * 2;
 	expect(text(await step(a, "Lead step"))).not.toContain("replied to");
 });
+
+test("a reply recorded before its command ran, whose result reports a failure, hides nothing", async () => {
+	const { a, ref, handle } = await started("builder-denied", "Build the denied widget");
+	await text(await step(a, "Lead step"));
+	const command = `kata comment ${ref} --reply ${handle} -m ${"w".repeat(60)}`;
+	await a.core.tools.refGuard(a.ctx, { shell: { command, cwd } });
+	await a.core.tools.result(a.ctx, { shell: { command, cwd }, isError: true });
+	await answer("reply", handle, "");
+	fault.skew = LIMITS.inboxPollMs * 2;
+	expect(text(await step(a, "Lead step"))).toContain("replied to builder-denied's comment");
+});

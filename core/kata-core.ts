@@ -1213,7 +1213,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	async function mark(job: Job, ref: string, task: Task, from: Status, to: "in_progress" | "pending" | "blocked", change: Change, cwd: string, decision: KataIssue): Promise<KataIssue> {
 		// A started or blocked plan task is this session's: another session's lead may not rework it without a takeover.
 		const session = markingSession(job);
-		if (session && !task.ticket && WORKING.has(to)) decision = await work(job, ref, SESSION_KEY, session, cwd, decision);
+		if (session && !task.ticket && WORKING.has(to)) { decision = await work(job, ref, SESSION_KEY, session, cwd, decision); task.marked = true; }
 		if (to === "blocked") {
 			// A block that cites a PR parks the task on its review: the PR is recorded and attention asks for it, until a session start finds the PR merged (see `sweepParked`).
 			const reason = change.pr ? waitingOnReviewReason(change.pr, change.reason) : change.reason || blockedInPlanReason(wording.tool);
@@ -1246,7 +1246,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			// Starting a started plan task again changes only its mark: a task no session holds (released by a graceful end, or
 			// older than the mark) becomes this session's.
 			const session = markingSession(job);
-			if (to === "in_progress" && session && validated) task.revision = (await work(job, task.ref, SESSION_KEY, session, cwd, validated)).revision;
+			if (to === "in_progress" && session && validated) { task.revision = (await work(job, task.ref, SESSION_KEY, session, cwd, validated)).revision; task.marked = true; }
 			return;
 		}
 		if (task.ticket) { await transitionNamed(job, task, to, change, cwd, asked); if (to === "in_progress") touched.seen.start(windowKey(task)); return; }
@@ -1849,7 +1849,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	// A task whose close waits to retry keeps its mark: moving it changes the task's revision, which voids that close.
 	function leaving(session = currentId): Leaving | undefined {
 		if (!session || !state.plan.parent || state.plan.local) return undefined;
-		const refs = state.plan.tasks.filter(t => !t.ticket && !t.delegated && !t.holder && OPEN.has(t.status) && !settlement.hasTaskClose(t.ref)).map(t => t.ref);
+		// The shutdown has a time limit, so what is released first is what the loaded plan shows marked (started ones before pending ones); an item it shows unmarked needs no read at all.
+		const rank = (t: Task) => (t.marked ? 0 : 1) + (WORKING.has(t.status) ? 0 : 0.5);
+		const refs = state.plan.tasks.filter(t => !t.ticket && !t.delegated && !t.holder && t.marked !== false && OPEN.has(t.status) && !settlement.hasTaskClose(t.ref)).sort((a, b) => rank(a) - rank(b)).map(t => t.ref);
 		return refs.length ? { session, workspace: state.plan.workspace, parent: state.plan.parent, refs } : undefined;
 	}
 	async function moveMarks(job: Job, from: Leaving | undefined, to: string | undefined): Promise<void> {
@@ -2416,6 +2418,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		if (leadCore) ledger.progress();
 		const invocation = shellInvocation(ctx, event);
 		if (failedResult(event)) {
+			// A reply recorded before the command ran, which then failed or was denied, hides nothing.
+			if (leadCore && main(ctx) && invocation) for (const found of shell.call(invocation.command, invocation.cwd).calls) if (found.reply) verdicts.dropOwnReply(found.reply);
 			// A claim whose outcome is unknown (exit 1, 7 or 8: a timeout or a daemon error after Kata may have applied it) may still own the issue: it is kept for a delegate to adopt, and tells the lead
 			// nothing. Any other failure (exit 4 or 5: refused, already claimed, even by this actor's other session) or an unreadable exit code keeps nothing.
 			const text = textOf(event.content), exit = event.details?.exitCode;

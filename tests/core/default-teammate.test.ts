@@ -248,3 +248,17 @@ test("only the generated default shape is taken over: a user's omp-reviewer stay
   expect(refused.text).toContain("omp-reviewer");
   expect((await show(ref)).issue.metadata.teammate).toBe("omp-reviewer");
 });
+
+test("a graceful end reads no item the loaded plan shows unmarked, and releases a started item before a pending one", async () => {
+  const a = lead(); const parent = await a.plan(["Started", "Pending marked", "Unmarked"]);
+  const [started, pending, unmarked] = [await childRef(parent, "Started"), await childRef(parent, "Pending marked"), await childRef(parent, "Unmarked")];
+  await kata(["meta", "unset", unmarked, "todo.session", "--json"]);
+  await a.core.todo.apply(a.ctx, "view", {}, { force: true });
+  const shows: string[] = [];
+  fault.refuse = async args => { if (args[0] === "show") shows.push(args[1]!); return undefined; };
+  try { await a.core.session.shutdown(a.ctx); } finally { fault.refuse = undefined; }
+  expect(shows).not.toContain(unmarked);
+  expect(shows.indexOf(started)).toBeGreaterThanOrEqual(0);
+  expect(shows.indexOf(started)).toBeLessThan(shows.indexOf(pending));
+  expect((await show(pending)).issue.metadata["todo.session"]).toBeUndefined();
+});

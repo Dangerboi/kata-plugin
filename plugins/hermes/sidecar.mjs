@@ -429,7 +429,7 @@ function heldBySession(issue, own) {
     return;
   return !own.includes(session) ? session : undefined;
 }
-var heldMessage = (ref, holder) => `Plan task ${ref} was started by another session (${holder}), which has not released it`;
+var heldMessage = (ref, holder) => `Plan task ${ref} is held by another session (${holder}), which has not released it`;
 var hasLabel = (issue, label) => (issue.labels ?? []).some((l) => (typeof l === "string" ? l : l?.label) === label);
 var parkedOn = (meta) => {
   const url = meta[META.prUrl];
@@ -462,6 +462,7 @@ function tasksOf(children, parent, rule) {
       at: Date.parse(c.created_at),
       delegated: rule.delegated(c),
       holder: rule.holder(c),
+      marked: typeof meta[SESSION_KEY] === "string" && meta[SESSION_KEY] !== "",
       released: status === "in_progress" && !meta[SESSION_KEY] ? true : undefined,
       review: hasLabel(c, NEEDS_REVIEW),
       handedBack: status === "pending" && hasLabel(c, NEEDS_REVIEW) ? handedBackBy(meta[META.attentionMsg]) : undefined,
@@ -852,7 +853,7 @@ function render(plan, wording, delegation, order = []) {
   for (const phase of phasesOf(plan.tasks, order)) {
     lines.push(`${phase.name}:`);
     for (const t of phase.tasks)
-      lines.push(`  ${t.waiting ? MARK.completed : MARK[t.status]} ${listedName(t)}${t.waiting && t.prUrl ? ` — waiting on merge of ${t.prUrl}` : ""}${t.blocker ? ` — blocked: ${t.blocker}` : ""}${t.holder ? ` — started by session ${t.holder}` : ""}${delegation(t) || handedBackMark(t)}`);
+      lines.push(`  ${t.waiting ? MARK.completed : MARK[t.status]} ${listedName(t)}${t.waiting && t.prUrl ? ` — waiting on merge of ${t.prUrl}` : ""}${t.blocker ? ` — blocked: ${t.blocker}` : ""}${t.holder ? ` — held by session ${t.holder}` : ""}${delegation(t) || handedBackMark(t)}`);
   }
   return lines.join(`
 `);
@@ -4354,7 +4355,7 @@ var withSuffix = (handle) => handle && handleSuffix(handle) ? handle : undefined
 function createVerdicts(deps) {
   const authors = new Map, handles = new Map, failures = new Map;
   const handed = new Map;
-  const ownReplies = new Map;
+  const ownReplies = new Map, hidden = new Set;
   let timer, misses = 0, epoch = 0;
   let polledAt, running, queued, head;
   function arm() {
@@ -4381,8 +4382,15 @@ function createVerdicts(deps) {
         ownReplies.delete(key);
     ownReplies.set(reference.trim(), now);
   }
+  function dropOwnReply(reference) {
+    ownReplies.delete(reference.trim());
+  }
   function ownMade(reply) {
-    if (reply.kind !== "reply" || reply.teammate || !ownReplies.size)
+    if (reply.kind !== "reply" || reply.teammate)
+      return false;
+    if (hidden.has(reply.replyUid))
+      return true;
+    if (!ownReplies.size)
       return false;
     const uid = reply.targetUid.toLowerCase(), handle = handles.get(reply.targetUid);
     const now = deps.now();
@@ -4390,8 +4398,11 @@ function createVerdicts(deps) {
       if (now - at > LIMITS.ownReplyMs)
         continue;
       const tail = reference.toLowerCase().split(":").pop();
-      if (reference === handle || tail.length >= 4 && uid.endsWith(tail) || uid === tail || reference === reply.targetShort)
+      if (reference === handle || tail.length >= 4 && uid.endsWith(tail) || uid === tail || reference === reply.targetShort) {
+        ownReplies.delete(reference);
+        hidden.add(reply.replyUid);
         return true;
+      }
     }
     return false;
   }
@@ -4593,7 +4604,7 @@ function createVerdicts(deps) {
     for (let pending = [head?.ready, running?.done, queued?.done].filter(Boolean);pending.length; pending = [running?.done, queued?.done].filter(Boolean))
       await Promise.all(pending);
   }
-  return { arm, poll, stop, idle, ownReply };
+  return { arm, poll, stop, idle, ownReply, dropOwnReply };
 }
 
 // core/lead-verdicts.ts
@@ -11893,8 +11904,10 @@ ${task.content}` : task.ref || task.content;
   }
   async function mark(job, ref, task, from, to, change, cwd, decision) {
     const session = markingSession(job);
-    if (session && !task.ticket && WORKING.has(to))
+    if (session && !task.ticket && WORKING.has(to)) {
       decision = await work(job, ref, SESSION_KEY, session, cwd, decision);
+      task.marked = true;
+    }
     if (to === "blocked") {
       const reason = change.pr ? waitingOnReviewReason(change.pr, change.reason) : change.reason || blockedInPlanReason(wording.tool);
       if (change.pr)
@@ -11922,8 +11935,10 @@ ${task.content}` : task.ref || task.content;
     const from = task.status;
     if (from === to && to !== "blocked") {
       const session = markingSession(job);
-      if (to === "in_progress" && session && validated)
+      if (to === "in_progress" && session && validated) {
         task.revision = (await work(job, task.ref, SESSION_KEY, session, cwd, validated)).revision;
+        task.marked = true;
+      }
       return;
     }
     if (task.ticket) {
@@ -12640,7 +12655,8 @@ ${task.content}` : task.ref || task.content;
   function leaving(session = currentId) {
     if (!session || !state.plan.parent || state.plan.local)
       return;
-    const refs = state.plan.tasks.filter((t) => !t.ticket && !t.delegated && !t.holder && OPEN.has(t.status) && !settlement.hasTaskClose(t.ref)).map((t) => t.ref);
+    const rank = (t) => (t.marked ? 0 : 1) + (WORKING.has(t.status) ? 0 : 0.5);
+    const refs = state.plan.tasks.filter((t) => !t.ticket && !t.delegated && !t.holder && t.marked !== false && OPEN.has(t.status) && !settlement.hasTaskClose(t.ref)).sort((a, b) => rank(a) - rank(b)).map((t) => t.ref);
     return refs.length ? { session, workspace: state.plan.workspace, parent: state.plan.parent, refs } : undefined;
   }
   async function moveMarks(job, from, to) {
@@ -13256,6 +13272,11 @@ ${planText}` : planText;
       ledger.progress();
     const invocation = shellInvocation(ctx, event);
     if (failedResult(event)) {
+      if (leadCore && main(ctx) && invocation) {
+        for (const found of shell.call(invocation.command, invocation.cwd).calls)
+          if (found.reply)
+            verdicts.dropOwnReply(found.reply);
+      }
       const text = textOf(event.content), exit = event.details?.exitCode;
       if (invocation && exit != null && [1, 7, 8].includes(exit) && !DENIED_CLAIM.test(text))
         for (const found of shell.call(invocation.command, invocation.cwd).calls) {
