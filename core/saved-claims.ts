@@ -29,8 +29,8 @@ export interface PinnedClaim {
 export type SavedNext = { how: "finish"; tell?: "fixed"; adopt?: true } | { how: "keep"; tell?: "kept"; plan?: true };
 
 export function savedClaimNext(c: PinnedClaim): SavedNext {
-	// The plan's own parent: the configured one, like a planned ticket, brings its expiry back and recovers a lapsed claim. Another is adopted by the claim's step; a later hook does what that
-	// adoption would have (owner checked, expiry dropped, attention started, a swept claim recovered), which is a plain keep. Nothing is told of it.
+	// The plan's own parent: the configured one, like a planned ticket, brings its expiry back and recovers a lapsed claim. Another is adopted by the claim's step; a later hook does a plain
+	// keep instead (owner checked, expiry dropped, attention started, a swept claim recovered), which does not make an automatic parent explicit as adoption does. Nothing is told of it.
 	const parent = (): SavedNext => c.configured ? { how: "keep", plan: true } : c.who === "step" ? { how: "finish", adopt: true } : { how: "keep" };
 	if (c.hinted) {
 		if (!c.hintedRef) return { how: "finish" };

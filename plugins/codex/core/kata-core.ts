@@ -2552,7 +2552,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 					}
 				}
 				if (!adopts) return;
-				// What the claim needs is `savedClaimNext`'s, as a later hook's: a planned ticket's or the configured parent's claim brings its expiry back and recovers an expired one (no attention start follows);
+				// What the claim needs is `savedClaimNext`'s (asked as `step`; the hook loops ask as `hook`): a planned ticket's or the configured parent's claim brings its expiry back and recovers an expired one (no attention start follows);
 				// a ticket the lead was told to claim, or a claim after the plan has planned, is kept and never adopted; a claim nothing keeps adopts its issue below.
 				// The saved record of a hinted bare id ends with the step when the claim is kept or settled here (a recovery that landed, a keep that succeeded or was refused); a recovery or keep
 				// that failed leaves it to the next `keptClaim`, as does a step the process ends before it gets here.
@@ -2570,6 +2570,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 					await owned(job, target, workspace, { silent: true });
 					applied = await adoptParent(job, target, ctx, workspace);
 				} catch (error) { if (note) { if (outageOf(error)) note.outage = true; else { note.outcome = "refused"; note.reason = reasonOf(error); } } throw error; }
+				// The parent is adopted: a hinted record of this claim ends here, and no hook keeps it again.
+				finished();
 				// Without an attention start, nothing else recovers the parent's expired claim.
 				if (claiming && !applied && state.plan.parent) await recoverClaim(job, state.plan.parent, state.plan.workspace, await owned(job, state.plan.parent, state.plan.workspace, { silent: true }));
 			};

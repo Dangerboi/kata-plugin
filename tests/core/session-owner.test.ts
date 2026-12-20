@@ -592,7 +592,7 @@ test("a hinted bare-id claim whose pin outlasts the hook is saved at once, and t
   expect(await reportsOn(ref)).toEqual([]);
 });
 
-test("a bare-id re-claim of the plan's own parent whose pin outlasts the hook is saved, then recovered by a later hook (expiry dropped) with nothing told", async () => {
+test("a bare-id re-claim of the plan's own parent whose pin outlasts the hook is saved, then kept with attention by a later hook (expiry dropped), with nothing told", async () => {
   if (!needsClaim) return;
   const a = lead();
   const parent = await a.plan(["Own step"]);
@@ -604,6 +604,54 @@ test("a bare-id re-claim of the plan's own parent whose pin outlasts the hook is
   expect(await b.core.tools.keptClaim(b.ctx)).toBeUndefined();
   expect((await show(parent)).issue.assignment_expires_on ?? null).toBeNull();
   expect(latestSnapshot(b.entries)?.unqualified).toBeUndefined();
+});
+
+// What the claim's own step does with a hinted bare-id claim whose pin answers at once, by the table's verdict: the saved record's fate and what the step wrote on the ticket.
+const attentionStarts = (): string[][] => {
+  const starts: string[][] = [];
+  fault.refuse = args => { if (args[0] === "agent-hook" && args[1] === "attention-native" && args[3] === "start") starts.push(args); return undefined; };
+  return starts;
+};
+
+test("step verdict finish+adopt: a hinted bare-id claim of the plan parent is adopted by its step, which ends the saved record, so no hook keeps it again", async () => {
+  if (!needsClaim) return;
+  const a = lead(); await a.view();
+  const parent = await hintedTicket(a, "Hinted plan parent");
+  await takeAsLead(parent);
+  await ok(a, "init", { ref: parent, items: ["Own step"] });
+  const starts = attentionStarts();
+  await shellClaim(a, `kata claim ${parent.split("#")[1]} --force`);
+  expect(latestSnapshot(a.entries)?.unqualified).toBeUndefined();
+  const b = await resume(a);
+  await b.core.tools.keptClaim(b.ctx);
+  expect(starts).toHaveLength(1);
+});
+
+test("step verdict keep: a hinted bare-id claim of a ticket outside the plan is kept by its step (expiry dropped), which ends the saved record", async () => {
+  if (!needsClaim) return;
+  const a = lead(); await a.view();
+  const ref = await hintedTicket(a, "Hinted step keep");
+  await takeAsLead(ref);
+  await kata(["claim", ref, "--force", "--ttl", "1h", "--json"]);
+  await shellClaim(a, `kata claim ${ref.split("#")[1]} --force`);
+  expect(latestSnapshot(a.entries)?.unqualified).toBeUndefined();
+  expect((await show(ref)).issue.assignment_expires_on ?? null).toBeNull();
+});
+
+test("step verdict finish: under a configured parent a hinted bare-id claim of another ticket ends its saved record and the step writes nothing on the ticket", async () => {
+  if (!needsClaim) return;
+  const explicit = await ticketRef("Configured parent");
+  process.env.KATA_REF = explicit;
+  try {
+    const a = lead();
+    await a.plan(["Own step"]);
+    const ref = await hintedTicket(a, "Hinted under configured");
+    await kata(["claim", ref, "--force", "--ttl", "1h", "--json"]);
+    await kata(["meta", "set", ref, "teammate", "lead-mate", "--json"]);
+    await shellClaim(a, `kata claim ${ref.split("#")[1]} --force --ttl 1h`);
+    expect(latestSnapshot(a.entries)?.unqualified).toBeUndefined();
+    expect((await show(ref)).issue.assignment_expires_on).toBeTruthy();
+  } finally { delete process.env.KATA_REF; }
 });
 
 test("an init that binds a new parent drops the saved claims of the old plan but keeps the hinted ones", async () => {

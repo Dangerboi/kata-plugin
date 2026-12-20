@@ -13252,6 +13252,7 @@ ${planText}` : planText;
           }
           throw error;
         }
+        finished();
         if (claiming && !applied && state.plan.parent)
           await recoverClaim(job, state.plan.parent, state.plan.workspace, await owned(job, state.plan.parent, state.plan.workspace, { silent: true }));
       };
