@@ -256,3 +256,54 @@ test("the sweep's gh call runs outside the job queue: a view is answered while g
   await b.core.tools.idle(IDLE_MS);
   expect((await show(ref)).issue.status).toBe("closed");
 });
+
+const confirmationRefused = { code: 5, stdout: "", stderr: `${JSON.stringify({ error: { kind: "conflict", code: "confirmation_required", message: "verify.required=true requires confirmed evidence", exit_code: 5 } })}\n` };
+// A `gh` that says merged and a Kata that refuses every close for lack of confirmation; `calls` counts what each was asked.
+const mergedButUnconfirmed = () => {
+  const calls = { gh: 0, close: 0, refusing: true };
+  fault.refuse = args => {
+    if (args[0] === "pr") { calls.gh++; return { code: 0, stdout: JSON.stringify({ state: "MERGED" }), stderr: "" }; }
+    if (args[0] === "close" && calls.refusing) { calls.close++; return confirmationRefused; }
+    return undefined;
+  };
+  return calls;
+};
+
+test("a sweep close Kata refuses for lack of confirmation tells the lead once and is not retried at later starts until the task changes", async () => {
+  const { a, ref } = await parked("Needs a confirmed claim");
+  const calls = mergedButUnconfirmed();
+  const b = await resume(a);
+  await b.core.tools.idle(IDLE_MS);
+  expect((await show(ref)).issue.status).toBe("open");
+  const told = (await b.core.todo.apply(b.ctx, "append", { items: ["After the sweep"] })).text as string;
+  expect(told).toContain(`PR ${PR(9)} is merged. Kata will not close ${ref} without confirmation`);
+  expect(told).toContain("confirmed:c:<claim>");
+  expect(calls).toMatchObject({ gh: 1, close: 1 });
+  const c = await resume(b);
+  await c.core.tools.idle(IDLE_MS);
+  expect(calls).toMatchObject({ gh: 1, close: 1 });
+  expect((await c.core.todo.apply(c.ctx, "append", { items: ["After the second sweep"] })).text as string).not.toContain("is merged. Kata will not close");
+  // Clearing the requirement changes the issue, so the next start tries again and closes it.
+  calls.refusing = false;
+  await run(["meta", "set", ref, "verify.required", "false"], cwd);
+  const d = await resume(c);
+  await d.core.tools.idle(IDLE_MS);
+  expect(calls).toMatchObject({ gh: 2, close: 1 });
+  expect((await show(ref)).issue.status).toBe("closed");
+});
+
+test("a ticket item whose last-item close is refused for lack of confirmation is told once and not asked about again", async () => {
+  const a = lead();
+  const ticket = await ticketRef("Unconfirmed ticket");
+  const item = `${ticket}: ship it`;
+  expect((await a.core.todo.apply(a.ctx, "init", { items: [item] })).failed).toBeFalsy();
+  expect((await a.core.todo.apply(a.ctx, "block", { task: item, reason: "review", evidence: [`pr:${PR(9)}`] })).failed).toBeFalsy();
+  const calls = mergedButUnconfirmed();
+  const b = await resume(a);
+  await b.core.tools.idle(IDLE_MS);
+  expect((await show(ticket)).issue.status).toBe("open");
+  expect((await b.core.todo.apply(b.ctx, "append", { items: ["After the sweep"] })).text as string).toContain(`PR ${PR(9)} is merged. Kata will not close ${ticket} without confirmation`);
+  const c = await resume(b);
+  await c.core.tools.idle(IDLE_MS);
+  expect(calls.gh).toBe(1);
+});
