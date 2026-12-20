@@ -520,7 +520,7 @@ test("Codex hooks mirror accepted plans and bind a real Kata task", { timeout: 3
   const run = (event: Record<string, unknown>) => hook(root, env, { ...event, ...lead });
   const plan = [{ step: "Count the files mirrored", status: "in_progress" }, { step: "Write the docs mirrored", status: "pending" }];
   const call = { tool_input: { plan }, tool_use_id: "exec-1" };
-  const mirrored = async () => (await real.run(["list", "--agent", "--all"], root, undefined, env)).stdout.split("\n").filter((line: string) => line.includes("mirrored"));
+  const mirrored = async () => (await real.run(["list", "--agent", "--all"], root, undefined, env)).stdout.split("\n").filter((line: string) => line.includes("mirrored") && !line.includes("Todo plan:"));
   expect(run(E.planPre(call)).stdout).toBe("");
   expect(await mirrored()).toEqual([]);
   const post = run(E.planPost(call));

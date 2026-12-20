@@ -31,6 +31,10 @@ export function settlementStore(prefix: string, project: string) {
       namespace: "omp", held: heldCloses(),
       kata: { run: (_job, args) => through(args), show: async (_job, ref) => JSON.parse(await through(["show", ref])), projects: async () => [], fresh: job => job },
       owned: async (_job, ref) => (await store.show(ref)).issue,
+      work: async (_job, ref, key, value) => {
+        await runKata(value === undefined ? ["meta", "unset", ref, key] : ["meta", "set", ref, key, JSON.stringify(value), "--json-value"]);
+        return (await store.show(ref)).issue;
+      },
       clock: () => 0, timer: () => () => {}, due: () => {}, delegatesRunning: () => false, itemsOpen: () => false,
       performTask: async () => {}, performTicket: async () => {}, performHeld: async () => {}, flag: async () => {}, debug: () => {},
       ...rest,

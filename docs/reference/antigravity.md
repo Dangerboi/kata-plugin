@@ -2,7 +2,7 @@
 type: Reference
 title: Antigravity CLI Kata plugin
 description: The Antigravity command-hook adapter's task.md mirroring, delegate binding, shell and ref guards, prompt injection and stop reminders.
-generated: { by: claude-code/claude-opus-5-5, at: "2026-12-07T00:00:00Z" }
+generated: { by: omp/claude-sonnet-5-5, at: "2026-12-20T12:00:00Z" }
 ---
 
 # Antigravity CLI
@@ -43,6 +43,7 @@ The lead's `<artifactDirectoryPath>/task.md` is its plan. Checklist lines become
 ## Attention and resume
 
 - Kata's attention starts at SessionStart. It ends only through a launcher `EXIT` trap that runs `kata attention-hook end`: agy has no session-end hook, so Kata's `status` shows `attention_end` as not configured for Antigravity.
+- agy has no session-end event, so the plugin does not mark an automatic parent when a conversation stops: one with open tasks keeps its `work.attention` and labels, and an empty one stays open. `kata list --label antigravity-session --status open` lists them. The plugin gets no request text either, so a parent is titled from the plan's first task, else `antigravity session <short id>`.
 - SessionStart does not fire when a conversation is resumed with `--conversation`. The plugin does not depend on it: its state is keyed by the conversation, and Kata's hook is read again at the first lead event after the conversation sat idle for 10 minutes, which is how a resume looks to the plugin. A status Kata could not give is never reported as a missing hook; it is tried again at most once a minute.
 - Rerun `kata agent-hook install antigravity` after upgrading Kata.
 - `kata agent-hook install antigravity --contract=false` (Kata 0.26.0 or later) installs attention only. With `KATA_ANTIGRAVITY_CONTRACT` off the plugin supplies no contract in its place, so the first plan step reports the hook missing: `attention only (user) — set KATA_ANTIGRAVITY_CONTRACT=on, or run kata agent-hook install antigravity`.

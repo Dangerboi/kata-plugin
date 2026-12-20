@@ -26,7 +26,7 @@ import { delegateCommand } from "./delegate-context";
 import { kataShell } from "./shell";
 import { createShellRoute } from "./shell-route";
 import { quote, quoteIfNeeded } from "./shell-lex";
-import { attachmentEvidence, delegateKeys, citedClose, closedTaskStatus, successorOf, type Successor, digest, docbankSelector, closeReasonOf, doneCloseArgs, evidenceValue, hasLabel, heldBySession, hasAutoParentMark, isAutomaticParent, itemTicket, META, nextRevision, parkedPr, PLAN_LABEL, proofMessage, proofProblem, SESSION_KEY, sessionParentKeys, shownEvidence, slug, tasksOf, teammateOf, textOf, TITLE_MAX, webUrl, NAMELESS_PLAN_TITLE, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
+import { attachmentEvidence, delegateKeys, citedClose, closedTaskStatus, successorOf, type Successor, digest, docbankSelector, closeReasonOf, doneCloseArgs, evidenceValue, hasLabel, heldBySession, hasAutoParentMark, isAutomaticParent, itemTicket, META, nextRevision, parkedPr, PLAN_LABEL, proofMessage, proofProblem, SESSION_KEY, sessionParentKeys, shownEvidence, slug, tasksOf, teammateOf, textOf, TITLE_MAX, webUrl, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
 import { OPEN, WORKING, type Status } from "./status";
 import { FULL_ID_REF, hasRef, isQualifiedRef, projectOf, qualify, QUALIFIED_REF_ONLY, qualifiedRef, qualifiedRefs, SHORT_ID_ONLY, sameRef, shortIdOf } from "./refs";
 import { afterLanded, createNativeMirror, savedNative, UnresolvedItem, type Unresolved } from "./native-mirror";
@@ -303,7 +303,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		tell: (key, line) => tellLead(key, line, undefined, { keep: true, repeat: true }),
 	});
 	const settlement = createSettlement({
-		namespace, kata, owned, held,
+		namespace, kata, owned, work, held,
 		clock: now,
 		// The timer is omp's ctx timer (contained, cleared on session_shutdown) when the host has one; pi has none.
 		timer(fire, ms) {
@@ -706,7 +706,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		if (!local.length) { delete state.plan.local; markPlanRead(); return; }
 		restartPlan();
 		try {
-			const phases = [...new Set(local.map(t => t.phase))].map(phase => ({ phase }));
+			const phases = [...new Set(local.map(t => t.phase))].map(phase => ({ phase, items: local.filter(t => t.phase === phase).map(t => t.content) }));
 			await ensureParent(job, { list: phases }, ctx);
 			if (state.plan.local) { restartPlan(withNamed(local), true); return; }
 			const cwd = state.plan.workspace;
@@ -951,6 +951,11 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 						markPlanRead();
 					} else {
 						setParent({ parent: qualified, workspace, sessionId: owner, auto, label: savedChoice?.label });
+						// The session that ended on this parent takes back the review marks the end put on it.
+						if (auto && issue.status === "open" && issue.metadata?.[keys.ended] === id) {
+							try { await markAutomaticParent(job, qualified, workspace, await owned(job, qualified, workspace, { mayClaim: true })); }
+							catch (error) { debug(error); }
+						}
 						// An explicit parent loses its claim expiry for the session. A failed drop leaves the claim to Kata's sweep: bind logs that and goes on.
 						if (isExplicitParent(choice)) await dropExpiry(job, qualified, workspace, issue).catch(logFailure("Kata claim expiry not dropped"));
 						await load(job, workspace);
@@ -1640,10 +1645,10 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	}
 
 	const ownPlanOps = createPlanOps({
-		namespace, state, memory: () => mem, kata, debug, path, platform, home, nextStamp, configuredRef, currentId: () => currentId, sessionName: () => host.getSessionName?.(), issues, tellLead,
+		namespace, state, memory: () => mem, kata, debug, path, platform, home, nextStamp, configuredRef, currentId: () => currentId, sessionName: () => host.getSessionName?.(), firstRequest: () => ledger.opening, issues, tellLead,
 		wentDown, workspaceProject, dropAutoParent: ref => settlement.dropAutoParent(ref), probedSession, adopt, adoptClaimed, goLocal, setParent, orForgotten, destination, keyedCreate, remove, load,
 	});
-	const { noteKey, note, unflag, inPlan, localTask, clearAttention, settleTicket, parentSources, createAutomaticParent, markAutomaticParent, ensureParent, planFolder, movePlan } = ownPlanOps;
+	const { noteKey, note, unflag, inPlan, localTask, clearAttention, settleTicket, parentSources, parentTitle, createAutomaticParent, markAutomaticParent, ensureParent, planFolder, movePlan } = ownPlanOps;
 	// The ref a Kata call from the session's folder names for KATA_REF: the qualified parent a short one was kept on (see `explicitParent`), else KATA_REF itself.
 	const attendedRef = (ctx: HostContext) => { const explicit = configuredRef(); return explicit ? explicitParent(parentSources(ctx))?.parent ?? explicit : undefined; };
 	const plan: PlanOps = { ...ownPlanOps, apply, transition, load, enterPlan, replayLocal, reopenParent };
@@ -2014,7 +2019,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				call.tickets = [...resolved.values()];
 				const creates = needsParent(items);
 				if (creates && !state.plan.parent && !state.plan.local) {
-					await ensureParent(job, { list: [{ phase }], message: params.message }, ctx);
+					await ensureParent(job, { list: [{ phase }], items, message: params.message }, ctx);
 					cwd = state.plan.workspace;
 					children = await load(job, cwd);
 				}
@@ -2592,7 +2597,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		const found = await automaticParentOf(job, lead.sessionId, workspace);
 		if (found) return { ref: found.parent };
 		const where = await destination(job, workspace);
-		const created = await createAutomaticParent(job, lead.sessionId, NAMELESS_PLAN_TITLE, where, workspace, lead.teammate, undefined, true);
+		const created = await createAutomaticParent(job, lead.sessionId, parentTitle({ delegated: true }, lead.sessionId), where, workspace, lead.teammate, undefined, true);
 		if (!created.issue.owner) await kata.run(job, ["claim", created.ref, "--if-unowned", "--teammate", lead.teammate], workspace);
 		await markAutomaticParent(job, created.ref, workspace, (await kata.show(job, created.ref, workspace)).issue, false);
 		return { ref: created.ref, label: lead.label ?? where.label };
@@ -2732,7 +2737,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			forgetTold(recipient = LEAD_RECIPIENT) { box.forgetTold(); ledger.forget(recipient); },
 			// Shared with the delegates' cores.
 			ledger,
-			input() { ledger.input(); },
+			input(text) { ledger.input(text); },
 			// Nothing until the poll interval has passed since the last mark, then the section's text when it differs from what `recipient` was last given (an empty one says so).
 			async inboxDue(ctx, recipient = LEAD_RECIPIENT) {
 				const marks = ledger.inbox(recipient);

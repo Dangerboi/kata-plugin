@@ -13,7 +13,7 @@ export const onPrompt: Hook<"prompt.submit"> = async ($, e, next) => {
 	let entered: Awaited<ReturnType<typeof enter>> | undefined;
 	try {
 		const { rt, ctx } = entered = await enter($);
-		if (e.origin.kind === "composer" && !e.isMeta) rt.core.session.input();
+		if (e.origin.kind === "composer" && !e.isMeta) rt.core.session.input(e.text);
 		const { sections } = await rt.core.session.beforePrompt(ctx, { contract: rt.carriesContract });
 		held = await sentOf($);
 		const { ledger } = rt.core.session;

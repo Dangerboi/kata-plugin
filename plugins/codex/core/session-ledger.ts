@@ -14,7 +14,9 @@ export const PLAN_CLEARED = "The current Kata plan has been cleared; earlier pla
 // What each recipient holds, by section: the digest of the text it was last given.
 export type Told = Record<string, Record<string, string>>;
 type InboxMarks = { polledAt?: number; delivered?: string };
-export type SavedLedger = { reminders?: number; progressed?: false; told?: Told; inbox?: Record<string, InboxMarks> };
+export type SavedLedger = { reminders?: number; progressed?: false; told?: Told; inbox?: Record<string, InboxMarks>; opening?: string };
+// The first line of a request that is not a slash command: what an automatic parent is titled from when nothing better names it.
+export const openingLine = (text: string | undefined): string | undefined => text?.split(/\r?\n/).map(line => line.trim()).find(line => line && !line.startsWith("/"));
 
 // `text` undefined: not known now, nothing is said. `""`: known empty, which clears what a recipient held of it when `cleared` says how.
 // A part with no `name` is a line owed rather than a section (a notice): it is always sent, and `mark` says it went.
@@ -41,8 +43,10 @@ export interface Ledger {
 	// A reminder was given: it counts, and no other is given before the session makes progress.
 	reminded(): number;
 	progress(): void;
-	// The person spoke: the count starts again and the next stop may remind.
-	input(): void;
+	// The person spoke: the count starts again and the next stop may remind. `text`: their request, whose first line is kept the first time (`opening`).
+	input(text?: string): void;
+	// The first line of the session's first request, kept with the ledger so a host that saves it (one process per event) has it when the parent is made.
+	readonly opening: string | undefined;
 	saved(): SavedLedger | undefined;
 	load(saved: SavedLedger | undefined): void;
 	// The sections alone, for a host whose copy of them must last as long as its conversation does (Claude Code's `$.state` follows the transcript, so a rewind brings back
@@ -53,7 +57,7 @@ export interface Ledger {
 }
 
 export function createLedger(now: () => number): Ledger {
-	let reminders = 0, progressed = true, forgotAll = 0, told: Told = {}, inbox: Record<string, InboxMarks> = {};
+	let reminders = 0, progressed = true, opening: string | undefined, forgotAll = 0, told: Told = {}, inbox: Record<string, InboxMarks> = {};
 	const forgot = new Map<string, number>();
 	const heldOf = (recipient: string) => told[recipient] ??= {};
 	return {
@@ -98,16 +102,18 @@ export function createLedger(now: () => number): Ledger {
 		get progressed() { return progressed; },
 		reminded() { progressed = false; return ++reminders; },
 		progress() { progressed = true; },
-		input() { reminders = 0; progressed = true; },
+		get opening() { return opening; },
+		input(text) { reminders = 0; progressed = true; opening ??= openingLine(text); },
 		saved() {
 			const marks = Object.fromEntries(Object.entries(inbox).filter(([, value]) => value.polledAt !== undefined || value.delivered !== undefined));
 			const held = Object.fromEntries(Object.entries(told).filter(([, value]) => Object.keys(value).length));
-			if (!reminders && progressed && !Object.keys(held).length && !Object.keys(marks).length) return undefined;
-			return { ...(reminders ? { reminders } : {}), ...(progressed ? {} : { progressed: false as const }), ...(Object.keys(held).length ? { told: structuredClone(held) } : {}), ...(Object.keys(marks).length ? { inbox: structuredClone(marks) } : {}) };
+			if (!reminders && progressed && !opening && !Object.keys(held).length && !Object.keys(marks).length) return undefined;
+			return { ...(opening ? { opening } : {}), ...(reminders ? { reminders } : {}), ...(progressed ? {} : { progressed: false as const }), ...(Object.keys(held).length ? { told: structuredClone(held) } : {}), ...(Object.keys(marks).length ? { inbox: structuredClone(marks) } : {}) };
 		},
 		load(saved) {
 			reminders = typeof saved?.reminders === "number" ? saved.reminders : 0;
 			progressed = saved?.progressed !== false;
+			opening = typeof saved?.opening === "string" && saved.opening ? saved.opening : undefined;
 			told = structuredClone(saved?.told ?? {});
 			inbox = structuredClone(saved?.inbox ?? {});
 		},
@@ -121,6 +127,6 @@ export function createLedger(now: () => number): Ledger {
 				if (Object.keys(held).length) told[recipient] = held;
 			}
 		},
-		reset() { reminders = 0; progressed = true; told = {}; inbox = {}; },
+		reset() { reminders = 0; progressed = true; opening = undefined; told = {}; inbox = {}; },
 	};
 }

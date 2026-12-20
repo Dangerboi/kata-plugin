@@ -7,6 +7,7 @@ import { nodePlatform } from "../core/node-host";
 import { createSeam, EXECUTION_TYPES, SESSION_ENDED, type Module } from "./seam";
 import type { Lead } from "./lead";
 import { hostSettings } from "../core/settings";
+import { textOf } from "../core/model";
 import { NAMESPACE } from "./seam";
 import { answerKataCommand, KATA_DESCRIPTION, kataCommand, MAIN_ONLY } from "../core/session-status";
 import { replyOf } from "../core/kata-command";
@@ -83,7 +84,8 @@ export default {
 			const { lead } = role;
 			// A changed system prompt breaks the provider's cache for the whole history after it, and the plan section changes with almost every plan change: while the window holds a `todowrite` result no section is built.
 			// A request whose window ends with the person's message starts a turn of theirs.
-			if (event.messages.at(-1)?.role === "user") lead.core.session.input();
+			const last = event.messages.at(-1);
+			if (last?.role === "user") lead.core.session.input(textOf(last.content));
 			const held = holdsPlan(event.messages, WORDING.tool);
 			const sessionCtx = lead.contextOf(lead.id);
 			// With the `contract` option on, the plugin supplies what no loaded Kata adapter supplies here: the contract with the lead's inbox, and the start of KATA_REF's attention, once per

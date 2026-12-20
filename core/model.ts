@@ -43,7 +43,10 @@ export const CLAIM_EXPIRED = "claim expired without hand-off";
 export const sweepMarked = (issue: KataIssue) => issue.metadata?.[META.attention] === "needs-human" && issue.metadata?.[META.attentionMsg] === CLAIM_EXPIRED;
 export const swept = (issue: KataIssue) => !issue.owner && sweepMarked(issue);
 export const TITLE_MAX = 120;
-export const NAMELESS_PLAN_TITLE = "Todo plan: tasks";
+// The title older plugin versions gave an automatic parent no message, name or task could title (any case of `tasks`).
+export const OLD_FALLBACK_TITLE = /^Todo plan: tasks$/i;
+// The label every automatic parent carries whatever the host, so `--no-label kata-session-parent` sets them aside.
+export const SESSION_PARENT_LABEL = "kata-session-parent";
 // An issue as `kata show --json` prints it, and each of its children; only the fields the plugin reads.
 // `qualified_id` is printed on children, not on the shown issue itself. Labels are strings (Kata 0.21); the object form is older output.
 export type KataIssue = {
@@ -158,7 +161,7 @@ export function tasksOf(children: readonly KataIssue[], parent: string, rule: { 
 
 // What marks a session's automatic parent, the issue the plugin makes for a plan that serves no existing one: its metadata
 // keys (the flag, the session that owns it, the workspace it was made from, the parent a plan moved to from it) and its label.
-export const sessionParentKeys = (namespace: string) => ({ auto: `${namespace}.auto_parent`, session: `${namespace}.session_id`, title: `${namespace}.parent_title`, titled: `${namespace}.parent_title_from_delegates`, workspace: `${namespace}.workspace`, moved: `${namespace}.moved_to`, label: `${namespace}-session` });
+export const sessionParentKeys = (namespace: string) => ({ auto: `${namespace}.auto_parent`, session: `${namespace}.session_id`, title: `${namespace}.parent_title`, titled: `${namespace}.parent_title_from_delegates`, workspace: `${namespace}.workspace`, moved: `${namespace}.moved_to`, label: `${namespace}-session`, ended: `${namespace}.ended_by`, endedMarks: `${namespace}.ended_marks` });
 // The metadata a delegate's issue carries under the host's namespace: the subagent that holds it, the id its own session has in AgentsView and, for a host that observes its delegates, their run state and parent agent. Hosts name keys of another namespace through it too.
 export const delegateKeys = (namespace: string) => ({
 	subagent: `${namespace}.subagent_id`, archive: `${namespace}.delegate_session_id`,

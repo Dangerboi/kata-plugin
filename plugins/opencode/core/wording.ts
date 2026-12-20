@@ -590,6 +590,12 @@ export const goLocalNotice = (outage: string | undefined, tool: string) => `Kata
 export const adoptedParentClose = (parent: string) => `This session adopted ${parent} as its plan parent.`;
 export const takeoverComment = (to: string, from: string, kind: string) => `Taken over by session ${to} from session ${from}, ${kind}.`;
 export const movedPlanClose = (by: string) => `This session moved its plan to ${by}, in project ${projectOf(by)}; this parent held no completed work.`;
+// The close message of an automatic parent whose session ended before any task was planned (Kata wants a wontfix message of 60 characters or more).
+export const endedEmptyParent = (namespace: string, sessionId: string) => `${namespace.toUpperCase()} session ${sessionId}: session ended before it planned any task, so this parent held no work and is closed as wontfix.`;
+// `work.attention_msg` of an automatic parent the session ended on with open tasks.
+export const endedParentAttention = "session ended with tasks still open";
+export const endedParentComment = (namespace: string, sessionId: string, open: { ref: string; title: string }[]) =>
+	`${namespace.toUpperCase()}: session ${sessionId} ended with ${open.length} task${open.length === 1 ? "" : "s"} still open, so this automatic parent is labelled needs-review and flagged for a person to decide what happens to ${open.length === 1 ? "it" : "them"}:\n${open.map(t => `- ${t.ref} ${t.title}`).join("\n")}`;
 export const planParentBody = (namespace: string, sessionId: string) => `Todo plan from ${namespace} session ${sessionId}.`;
 // A refused done: what Kata needs to close `ref`, where the evidence goes and how to hold the task instead.
 export const requireProofLine = (problem: string, ref: string, content: string, hold: string, seen?: string) => `Kata needs ${problem} to close ${ref} ("${content}") as done; evidence is ${RULES.evidence}. If it is not verified, block it instead. ${hold}${seen ? `\n${seen}` : ""}`;

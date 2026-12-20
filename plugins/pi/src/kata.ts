@@ -328,7 +328,7 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 		},
 	});
 	pi.on("input", async (event) => {
-		if (event.source === "interactive" && !event.text.trim().startsWith("/")) core.session.input();
+		if (event.source === "interactive" && !event.text.trim().startsWith("/")) core.session.input(event.text);
 	});
 
 	pi.on("tool_call", async (event, ctx) => {

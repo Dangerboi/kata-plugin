@@ -288,7 +288,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	on("input", async (event, ctx) => {
 		if (!main(ctx)) return;
 		const text = event.text.trim();
-		if (event.source !== "extension" && !text.startsWith("/")) core.session.input();
+		if (event.source !== "extension" && !text.startsWith("/")) core.session.input(text);
 		const match = /^\/todo\s+(\S+)(?:\s+([\s\S]*))?$/.exec(text);
 		if (match && (NATIVE_TODO_COMMANDS as readonly string[]).includes(match[1]!)) {
 			if (await kataBackend() === BACKEND_ID) {

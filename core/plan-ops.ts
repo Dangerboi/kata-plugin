@@ -8,7 +8,7 @@ import { sessionIdOf, type HostContext } from "./host-types";
 import type { IssueGuard } from "./issue-guard";
 import { isKataCode, isUnusable, type Job, type Kata } from "./kata-cli";
 import { findKataToml, projectOfToml } from "./kata-toml";
-import { digest, itemTicket, META, NAMELESS_PLAN_TITLE, NO_PROOF_REASONS, sessionParentKeys, TITLE_MAX, type Binding, type Change, type KataIssue, type Task, type Who } from "./model";
+import { digest, hasLabel, itemTicket, META, NEEDS_REVIEW, NO_PROOF_REASONS, OLD_FALLBACK_TITLE, SESSION_PARENT_LABEL, sessionParentKeys, TITLE_MAX, type Binding, type Change, type KataIssue, type Task, type Who } from "./model";
 import { messageOf, type PathOps, type Platform } from "./platform";
 import { hasRef, projectOf } from "./refs";
 import { WORKING, type Status } from "./status";
@@ -23,7 +23,8 @@ export type PlanParams = {
 };
 // What establishing the plan parent reads of a call: the init's or append's own fields, or, with `list` naming only phases, a caller that makes the parent for items it has yet to add.
 // `delegated`: a delegate is about to need a parent. `claimed`: an issue the lead's shell claimed may become it.
-export type ParentRequest = Pick<PlanParams, "ref" | "body" | "message" | "workspace"> & { list?: { phase: string }[]; delegated?: boolean; claimed?: boolean };
+// `list`, `items`, `task`: the first plan task titles a parent that gets no message.
+export type ParentRequest = Pick<PlanParams, "ref" | "body" | "message" | "workspace" | "items" | "task"> & { list?: { phase: string; items?: string[] }[]; delegated?: boolean; claimed?: boolean };
 export type PlanFolder = { folder: string; project: string };
 export type Candidate = { short_id: string; qualified_id: string; title: string; uid: string };
 // `adopted`: the issue is one a create refused with `idempotency_mismatch`, and carries the labels `show` lists.
@@ -38,6 +39,14 @@ export const givenBody = (body: unknown): string | undefined => typeof body === 
 // A ticket item's ticket keeps the actor and teammate rule alone: it is not this plan's task, whoever's plan holds it.
 export const TICKET: Who = { ticket: true };
 
+// The first line of the request's first plan task that is no ticket item (a ticket item names its own issue).
+export function firstTaskTitle(request: Pick<ParentRequest, "list" | "items" | "task">): string | undefined {
+	const contents = [...(request.list ?? []).flatMap(p => p.items ?? []), ...(request.items ?? []), ...(request.task ? [request.task] : [])];
+	return contents.map(content => content.split(/\r?\n/).map(line => line.trim()).find(Boolean)).find(line => line && !itemTicket(line));
+}
+// What an automatic parent is titled when nothing else names it: the host and a short id of the session.
+export const sessionTitle = (namespace: string, sessionId: string) => `${namespace} session ${sessionId.replace(/[^a-z0-9]/gi, "").slice(-8) || sessionId}`;
+
 // The primitives `createPlanOps` implements.
 export interface OwnPlanOps {
 	// The comment key of an item's done, and the idempotency key of its notes (`note`).
@@ -50,6 +59,7 @@ export interface OwnPlanOps {
 	clearAttention(job: Job, ref: string, cwd: string, decision: KataIssue): Promise<KataIssue>;
 	settleTicket(job: Job, task: Task, cwd: string, keepAttention?: boolean): Promise<void>;
 	parentSources(ctx: HostContext, initRef?: string, assigned?: ParentSources["assigned"]): ParentSources;
+	parentTitle(request: ParentRequest, sessionId: string, sessionName?: string): string;
 	createAutomaticParent(job: Job, sessionId: string, title: string, where: { project?: string; label?: string }, workspace: string, teammate?: string, body?: string, delegated?: boolean, scope?: string): Promise<Created>;
 	markAutomaticParent(job: Job, ref: string, cwd: string, decision: KataIssue, attention?: boolean): Promise<void>;
 	ensureParent(job: Job, request: ParentRequest, ctx: HostContext): Promise<string | undefined>;
@@ -84,6 +94,8 @@ export interface PlanOpsDeps {
 	currentId(): string | undefined;
 	// The host's name for the session: the title of an automatic parent when the call gave none.
 	sessionName(): string | undefined;
+	// The first line of the session's first request: the title of a parent no message, name or task titles.
+	firstRequest(): string | undefined;
 	issues: Pick<IssueGuard, "owned" | "work">;
 	tellLead(key: string, line: string): void;
 	wentDown(error: unknown): void;
@@ -140,12 +152,16 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 		return { path, cwd: ctx.cwd, project: state.cwdProject, assigned, explicit: d.configuredRef(), initRef, stored: state.plan.parent ? { parent: state.plan.parent, workspace: state.plan.workspace } : undefined };
 	}
 
+	// The lead's message, the host's session name, the first plan task, the first line of the first request, then the host and a short id of the session; never `tasks`.
+	const parentTitle = (request: ParentRequest, sessionId: string, sessionName?: string) =>
+		(request.message?.trim() || sessionName?.trim() || (firstTaskTitle(request) && `Todo plan: ${firstTaskTitle(request)}`) || d.firstRequest() || sessionTitle(namespace, sessionId)).slice(0, TITLE_MAX);
+
 	// Creates the session's automatic parent. When the key replays a parent that is closed or that a person deleted, the new parent
 	// takes a key derived from that one, so a retry, the lead and its pi children all reach the same issue. `scope`: for a plan moved to another folder's project
 	// (`todo init` with `workspace`), that project and the parent it left, so a retry reaches the same new parent and a later move into the same project makes another.
 	async function createAutomaticParent(job: Job, sessionId: string, title: string, where: { project?: string; label?: string }, workspace: string, teammate?: string, body?: string, delegated = false, scope?: string): Promise<Created> {
 		const args = [...(where.project ? ["--project", where.project] : []), ...(where.label ? ["--label", where.label] : []), "--body", body ?? planParentBody(namespace, sessionId), ...(teammate !== undefined ? ["--teammate", teammate] : []),
-			"--meta", `${keys.session}=${sessionId}`, "--meta", `${keys.workspace}=${workspace}`, ...(delegated ? ["--meta", `${keys.title}=${title}`, ...(title === NAMELESS_PLAN_TITLE ? ["--meta", `${keys.titled}=true`] : [])] : []), "--label", keys.label, "--", title];
+			"--meta", `${keys.session}=${sessionId}`, "--meta", `${keys.workspace}=${workspace}`, ...(delegated ? ["--meta", `${keys.title}=${title}`, ...(title === sessionTitle(namespace, sessionId) ? ["--meta", `${keys.titled}=true`] : [])] : []), "--label", keys.label, "--label", SESSION_PARENT_LABEL, "--", title];
 		let key = `${namespace}-session:${sessionId}${scope ? `:in:${scope}` : ""}`;
 		for (const spent = new Set<string>(); ;) {
 			const created = await d.keyedCreate(job, key, args, workspace);
@@ -161,9 +177,27 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 	// The one mark of a session's automatic parent, on an issue this actor owns: the flag, and for the lead `work.attention`.
 	// A mark already in place is left, and each write is guarded by the issue's revision. A pi child marks the parent it
 	// made for its lead and leaves the lead's work.* alone (`attention: false`).
+	// A parent an older plugin made is brought up to date as a live session touches it: it gets the common label and, when its title is the old fallback, the session's
+	// own. The session that ended on the parent (`ended_by`) takes back the review marks the end put on it. The meta writes go first, as each moves the revision they are guarded by.
 	async function markAutomaticParent(job: Job, ref: string, cwd: string, decision: KataIssue, attention = true): Promise<void> {
 		if (decision.metadata?.[keys.auto] === undefined) decision = await work(job, ref, keys.auto, true, cwd, decision);
-		if (attention && decision.metadata?.[META.attention] === undefined) await work(job, ref, META.attention, "ok", cwd, decision);
+		if (attention && decision.metadata?.[META.attention] === undefined) decision = await work(job, ref, META.attention, "ok", cwd, decision);
+		const labels: string[][] = [];
+		const ended = decision.metadata?.[keys.ended], me = d.currentId();
+		if (attention && ended !== undefined && ended === me) {
+			const marks = String(decision.metadata?.[keys.endedMarks] ?? "").split(",");
+			if (marks.includes("attention")) decision = await clearAttention(job, ref, cwd, decision);
+			decision = await work(job, ref, keys.ended, undefined, cwd, decision);
+			decision = await work(job, ref, keys.endedMarks, undefined, cwd, decision);
+			if (marks.includes("label")) labels.push(["label", "rm", ref, NEEDS_REVIEW]);
+		}
+		if (!hasLabel(decision, SESSION_PARENT_LABEL)) labels.push(["label", "add", ref, SESSION_PARENT_LABEL]);
+		const better = OLD_FALLBACK_TITLE.test(decision.title) ? (d.sessionName()?.trim() || d.firstRequest())?.slice(0, TITLE_MAX) : undefined;
+		// Labels and the title are tidying, never worth failing the call that touched the parent.
+		try {
+			for (const args of labels) await kata.run(job, args, cwd);
+			if (better) await kata.run(job, ["edit", ref, "--title", better], cwd);
+		} catch (error) { debug(error); }
 	}
 
 	// Establishes the plan parent and leaves a closed automatic parent closed: a caller that is about to create a child issue reopens it (`reopenForChild`).
@@ -201,7 +235,7 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 	async function newAutomaticParent(job: Job, ctx: HostContext, request: ParentRequest, moved?: PlanFolder, beforeBind?: (ref: string) => Promise<void>): Promise<string | undefined> {
 		const sessionId = sessionIdOf(ctx);
 		if (typeof sessionId !== "string" || !sessionId.trim()) throw new Error(noSessionIdLine());
-		const title = (request.message?.trim() || d.sessionName() || `Todo plan: ${(request.list ?? []).map(p => p.phase).join(", ") || "tasks"}`).slice(0, TITLE_MAX);
+		const title = parentTitle(request, sessionId, d.sessionName());
 		const cwd = moved?.folder ?? path.resolve(ctx.cwd);
 		let where: Awaited<ReturnType<PlanOpsDeps["destination"]>>, created: Created;
 		try {
@@ -275,7 +309,7 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 		d.dropAutoParent(old);
 	}
 
-	return { flagKey, noteKey, note, unflag, inPlan, localTask, clearAttention, settleTicket, parentSources, createAutomaticParent, markAutomaticParent, ensureParent, newAutomaticParent, planFolder, movePlan };
+	return { flagKey, noteKey, note, unflag, inPlan, localTask, clearAttention, settleTicket, parentSources, parentTitle, createAutomaticParent, markAutomaticParent, ensureParent, newAutomaticParent, planFolder, movePlan };
 }
 
 // Everything the mirror and the engine call a plan primitive through.

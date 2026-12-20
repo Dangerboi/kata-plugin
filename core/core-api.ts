@@ -98,8 +98,8 @@ export interface SessionApi {
 	forgetTold(recipient?: string): void;
 	// What the model of each recipient already holds and the stop reminders given (see `./session-ledger`): shared with the delegates' cores. A host that saves it gives it back with `ledger.load`.
 	readonly ledger: Ledger;
-	// The person spoke: the reminder count starts again, and the next stop may remind. Every host that sees a user prompt calls it.
-	input(): void;
+	// The person spoke: the reminder count starts again, and the next stop may remind. Every host that sees a user prompt calls it; `text`: their request, whose first line is kept the first time (see `Ledger.opening`).
+	input(text?: string): void;
 	// The inbox change due for `recipient` now, for a host whose hooks are processes of their own (see `Ledger.polled`): the section's text when it differs from what `recipient` was last given
 	// (an empty one says so), nothing before the poll interval has passed since the last mark. `mark` when the answer carrying `text` is set.
 	inboxDue(ctx: HostContext, recipient?: string): Promise<{ text: string; mark: () => void }>;

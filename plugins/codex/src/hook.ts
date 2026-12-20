@@ -383,7 +383,7 @@ async function run() {
   if (name === "UserPromptSubmit" || name === "SessionStart") {
     if (name === "SessionStart" && !agentId) await Promise.all([sessionStore().pruneSessions(rootId), pruneRecords(dataRoot(), rootId)]);
     await withCore(event, async (core, ctx, state, save, root) => {
-      if (!agentId) { if (name === "UserPromptSubmit") core.session.input(); else root.session.ledger.progress(); }
+      if (!agentId) { if (name === "UserPromptSubmit") core.session.input(typeof event.prompt === "string" ? event.prompt : undefined); else root.session.ledger.progress(); }
       // Whether Kata can serve this session, and Kata's contract hook is installed: the core owes the user the answer as a warning, which the hook's answer carries as its system message.
       if (name === "SessionStart" && !agentId) {
         // With the switch on, the plugin supplies a missing contract, so a missing hook is no problem to report.

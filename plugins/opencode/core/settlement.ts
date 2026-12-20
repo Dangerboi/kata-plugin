@@ -1,11 +1,12 @@
 // Generated from core/settlement.ts; edit there.
 import { isKataCode, isUnusable, KataError, type Job, type Kata } from "./kata-cli";
-import { digest, EVIDENCE, evidenceArgs, evidenceValue, isAutomaticParent, NO_PROOF_REASONS, reviewLabelArgs, sessionParentKeys, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Task } from "./model";
+import { digest, EVIDENCE, evidenceArgs, evidenceValue, hasLabel, isAutomaticParent, META, NEEDS_REVIEW, NO_PROOF_REASONS, reviewLabelArgs, sessionParentKeys, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Task } from "./model";
 import { type Status } from "./status";
 import { openChildren, type HeldClose, type HeldCloses } from "./held-close";
 import { isReport } from "./delegate-text";
 import { LIMITS } from "./limits";
 import { projectOf, qualifiedRef } from "./refs";
+import { endedEmptyParent, endedParentAttention, endedParentComment } from "./wording";
 
 // Settlement: the closes the plugin still owes a session. Throttled task closes,
 // ticket closes waiting on plan items, held closes waiting on children (see held-close.ts) and the automatic
@@ -32,6 +33,7 @@ interface SettlementDeps {
 	held: HeldCloses;
 	kata: Pick<Kata, "run" | "show" | "projects" | "fresh">;
 	owned(job: Job, ref: string, cwd: string, options?: OwnedOptions): Promise<KataIssue>;
+	work(job: Job, ref: string, key: string, value: string | boolean | undefined, cwd: string, expected: KataIssue): Promise<KataIssue>;
 	clock(): number;
 	timer(fire: () => void, ms: number): () => void;
 	due(): void;
@@ -70,7 +72,7 @@ interface Settlement {
 	schedule(): void;
 	halt(): void;
 	// `parents: false` leaves the automatic parents open (the host closes them when the session ends). A function is asked after the pending closes ran.
-	// `ending`: the session is ending, so a parent that holds only untracked runs' reports may close too; mid-session it stays open for a plan to come.
+	// `ending`: the session is ending, so a parent that holds only untracked runs' reports, or nothing at all, may close too, and one with open tasks is marked for review; mid-session it stays open for a plan to come.
 	drain(job: Job, options?: { parents?: boolean | (() => boolean); ending?: boolean }): Promise<void>;
 	snapshot(): SettlementSnapshot;
 	// Whether closes are still owed: a pending close (a task's or a ticket's), or an automatic parent whose close the last
@@ -246,19 +248,55 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 		}
 	}
 
+	// The session ends with tasks of this parent still open: the parent is labelled needs-review and flagged needs-human, with one comment naming the tasks. What the plugin set is recorded
+	// (`ended_by`, `ended_marks`) before it is set, so the session that binds the parent again takes back only that.
+	async function markEnded(job: Job, binding: Binding, shown: KataShow, open: KataIssue[]): Promise<void> {
+		const { parent, workspace, sessionId } = binding, keys = sessionParentKeys(namespace);
+		if (!sessionId) return;
+		let issue = await owned(job, parent, workspace, { revision: shown.issue.revision });
+		const meta = issue.metadata ?? {};
+		const again = meta[keys.ended] === sessionId;
+		const marks = again ? String(meta[keys.endedMarks] ?? "").split(",").filter(Boolean) : [];
+		if (!again) {
+			if (!hasLabel(shown.issue, NEEDS_REVIEW)) marks.push("label");
+			const attention = meta[META.attention];
+			if (attention === undefined || attention === "ok") marks.push("attention");
+		}
+		issue = await deps.work(job, parent, keys.ended, sessionId, workspace, issue);
+		issue = await deps.work(job, parent, keys.endedMarks, marks.join(",") || undefined, workspace, issue);
+		if (marks.includes("attention")) {
+			issue = await deps.work(job, parent, META.attention, "needs-human", workspace, issue);
+			await deps.work(job, parent, META.attentionMsg, endedParentAttention, workspace, issue);
+		}
+		const names = open.map(c => ({ ref: qualifiedRef(c, parent), title: c.title }));
+		await kata.run(job, ["comment", parent, "--idempotency-key", `${namespace}-session-end:${digest(shown.issue.uid, sessionId, ...names.map(n => n.ref).sort())}`, "--body", endedParentComment(namespace, sessionId, names)], workspace);
+		if (!hasLabel(shown.issue, NEEDS_REVIEW)) await kata.run(job, reviewLabelArgs(parent), workspace);
+	}
+
 	async function auditAutoParents(job: Job, ending: boolean) {
 		parentDone.clear();
 		for (const binding of autoParents.values()) {
 			const { parent, workspace } = binding;
 			let decision: KataIssue | undefined, initial: KataShow | undefined, revision = -1;
 			try {
-				if (deps.delegatesRunning()) return;
+				const running = deps.delegatesRunning();
+				if (running && !ending) return;
 				initial = await kata.show(job, parent, workspace);
 				if (initial.issue.status === "closed" || !isAutomaticParent(namespace, initial.issue, binding.sessionId, binding.auto)) { parentDone.add(parent); throttled.delete(parent); continue; }
 				const children = initial.children ?? [];
+				// The session ends with tasks open, delegates still running or not: they die with it, so the parent is marked for a person.
+				const open = children.filter(c => c.status !== "closed");
+				if (ending && open.length) {
+					try { await markEnded(job, binding, initial, open); parentDone.add(parent); }
+					catch (error) { debug(error); if (!isUnusable(error)) parentDone.add(parent); }
+					continue;
+				}
+				if (running) continue;
 				// A parent with no child that only holds untracked runs' reports (made for them, or left childless) held no proven work.
 				const reportsOnly = ending && !children.length && (initial.comments ?? []).some(c => isReport(c.body));
-				if ((!children.length && !reportsOnly) || children.some(c => c.status !== "closed")) { parentDone.add(parent); continue; }
+				// A parent that never got a task, and no report either, is retired at the session's end.
+				const neverPlanned = ending && !children.length && !reportsOnly;
+				if ((!children.length && !ending) || open.length) { parentDone.add(parent); continue; }
 				if (flagged.get(parent) === verdictKey(initial)) { parentDone.add(parent); continue; }
 				const proven = provenWork(children);
 				decision = await owned(job, parent, workspace, { revision: initial.issue.revision });
@@ -342,7 +380,10 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 				}
 				if (changed) { schedule(); continue; } // Someone else changed the parent since the audit read it.
 				let verdict: string[], basis: string;
-				if (reportsOnly) {
+				if (neverPlanned) {
+					verdict = ["--wontfix"];
+					basis = "";
+				} else if (reportsOnly) {
 					verdict = ["--wontfix"];
 					basis = "It held no proven work, only the reports of untracked subagent runs, so it is closed as wontfix, not as done.";
 				} else if (!proven.length && movedTo(namespace, initial.issue)) {
@@ -368,7 +409,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 				if (final.issue.status === "closed") { parentDone.add(parent); throttled.delete(parent); continue; }
 				if (deps.delegatesRunning()) continue;
 				if (final.issue.revision !== revision || finalChildren.length !== children.length || finalChildren.some(c => c.status !== "closed" || !children.some(old => old.uid === c.uid && old.revision === c.revision))) continue;
-				await close(job, ["close", parent, "--if-match", String(final.issue.revision), "--idempotency-key", `${namespace}-parent-close:${parent}:${final.issue.revision}`, "--message", `${namespace.toUpperCase()} session ${binding.sessionId}: ${finalChildren.length ? `all ${finalChildren.length} child issues are closed in Kata` : "it has no child issues"} and delegated work has settled. ${basis}`, ...verdict], workspace);
+				await close(job, ["close", parent, "--if-match", String(final.issue.revision), "--idempotency-key", `${namespace}-parent-close:${parent}:${final.issue.revision}`, "--message", neverPlanned ? endedEmptyParent(namespace, binding.sessionId!) : `${namespace.toUpperCase()} session ${binding.sessionId}: ${finalChildren.length ? `all ${finalChildren.length} child issues are closed in Kata` : "it has no child issues"} and delegated work has settled. ${basis}`, ...verdict], workspace);
 				parentDone.add(parent);
 			} catch (error) {
 				debug(error);
