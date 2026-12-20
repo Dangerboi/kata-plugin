@@ -27,11 +27,12 @@ test("setup registers todowrite with the list schema and registers no other tool
 	expect([...host.tools().keys()]).toEqual(["todowrite"]);
 });
 
-// Lets a throttled close come due and restarts the plugin on the same storage, which finishes what it saved: the children of `ref` end up as `expected`.
+// Lets a throttled close come due and restarts the plugin on the same storage, which finishes what it saved: the children of `ref` end up as `expected`. Returns the restarted instance, which may still be forgetting the finished session.
 const drained = (host: OpenCodeInstance, ref: string, expected: string[]) =>
 	later(async () => {
-		await restart(host);
+		const restarted = await restart(host);
 		await eventually(async () => (await childrenOf(ref)).map(statusOf), expected);
+		return restarted;
 	});
 
 // Waits until `count` held calls have finished and the host is idle: a call the lead started after that would show in `kataCalls()`.
@@ -256,8 +257,10 @@ test("session.deleted while a close is refused keeps the saved state, and the ne
 	expect((await childrenOf(ref)).map(statusOf)).toEqual(["in_progress"]);
 	expect((await show(ref)).issue.status).toBe("open");
 	throttleCloses(false);
-	await drained(host, ref, ["closed:done"]);
+	const finishing = await drained(host, ref, ["closed:done"]);
 	await eventually(async () => (await show(ref)).issue.status, "closed");
+	// Kata shows the close before the finishing instance clears the saved session; a server restart shuts the old instance down first, which waits for that.
+	await finishing.shutdown();
 	expect(await resumes(host, id)).toBe(false);
 });
 
