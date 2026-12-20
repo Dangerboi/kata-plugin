@@ -199,7 +199,7 @@ export function createSidecar(init: Init) {
 			host: { detached: (file, args, options) => spawnDetached(file, args, options, debug) },
 			options: { pluginVersion: PLUGIN_VERSION, mirror: true, wording: WORDING, closeParent: "shutdown" },
 		});
-		Object.assign(root, { files, core: files.root, started: new Set(), stopBound: false });
+		Object.assign(root, { files, core: files.root, started: new Set(), stopBound: false, fresh: undefined });
 	}
 
 	const ctxOf = (root: Root, cwd: string, child?: string): HostContext => root.files.contextOf({ cwd, id: child ?? root.id, ...(child ? { delegate: child } : {}) });
@@ -216,7 +216,7 @@ export function createSidecar(init: Init) {
 		const key = child ?? root.id;
 		if (!root.started.has(key)) {
 			root.started.add(key);
-			await core.session.start(ctx, child ? { wait: LIMITS.fileStartWaitHermesMs } : { wait: LIMITS.fileStartWaitHermesMs, attention: attentionOf(root, cwd), resumed: !root.fresh }).catch(debug);
+			await core.session.start(ctx, child ? { wait: LIMITS.fileStartWaitHermesMs } : { wait: LIMITS.fileStartWaitHermesMs, attention: attentionOf(root, cwd), ...root.fresh === undefined ? {} : { resumed: !root.fresh } }).catch(debug);
 		}
 		return { ctx, core };
 	}
@@ -253,8 +253,11 @@ export function createSidecar(init: Init) {
 	}
 
 	async function prompt(root: Root, data: Data, extra: Extra, deadline: number, child?: string): Promise<unknown> {
-		if (!child && !root.started.has(root.id)) root.fresh = data.is_first_turn === true;
+		// The first prompt answers what an earlier event (a `/kata` command, a turn end) could not: a session Hermes has no earlier turns of started here.
+		const first = !child && !root.started.has(root.id), late = !child && !first && root.fresh === undefined;
+		if (first || late) root.fresh = data.is_first_turn === true;
 		const { ctx, core } = await begin(root, extra.cwd, child);
+		if (late && root.fresh) await core.session.start(ctx, { wait: LIMITS.fileStartWaitHermesMs, resumed: false }).catch(debug);
 		const { ledger } = core.session;
 		if (child) {
 			await root.core.delegates.woken(child);

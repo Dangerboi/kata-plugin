@@ -3242,9 +3242,12 @@ function createActorRecord(enabled = true) {
 `);
     },
     reset(resumed) {
+      for (const actor of actors.keys())
+        if (actor !== LEAD_ACTOR)
+          lost.add(actor);
       actors.clear();
       notes.clear();
-      lost.clear();
+      lost.delete(LEAD_ACTOR);
       if (resumed)
         lost.add(LEAD_ACTOR);
     },
@@ -11507,6 +11510,9 @@ ${task.content}` : task.ref || task.content;
       const known = resumed ?? options.resumed;
       ran.reset(known ?? true);
       unsaid = known === undefined ? id : undefined;
+    } else if (!isNew && main(ctx) && resumed === false && unsaid === id) {
+      unsaid = undefined;
+      ran.fresh();
     }
     const parentOwner = source ?? id;
     const saved = decodeSnapshot(snapshot);
@@ -13691,10 +13697,6 @@ ${planText}` : planText;
         }
         see(ctx);
         const explicit = configuredRef(), id = sessionIdOf(ctx);
-        if (begin.resumed === false && unsaid === id) {
-          unsaid = undefined;
-          ran.fresh();
-        }
         const switching = box.begin(ctx, id, { prefetch: () => prefetch(ctx), bind: () => serial((job) => enterSession(job, ctx, begin)) });
         await bounded(switching, explicit && attention.enabled && !attention.hookOwnsRef && id ? LIMITS.attentionStartMs : begin.wait);
         return lead();

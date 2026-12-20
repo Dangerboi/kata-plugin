@@ -3009,9 +3009,12 @@ function createActorRecord(enabled = true) {
 `);
     },
     reset(resumed) {
+      for (const actor of actors.keys())
+        if (actor !== LEAD_ACTOR)
+          lost.add(actor);
       actors.clear();
       notes.clear();
-      lost.clear();
+      lost.delete(LEAD_ACTOR);
       if (resumed)
         lost.add(LEAD_ACTOR);
     },
@@ -11610,6 +11613,9 @@ ${task.content}` : task.ref || task.content;
       const known = resumed ?? options.resumed;
       ran.reset(known ?? true);
       unsaid = known === undefined ? id : undefined;
+    } else if (!isNew && main(ctx) && resumed === false && unsaid === id) {
+      unsaid = undefined;
+      ran.fresh();
     }
     const parentOwner = source ?? id;
     const saved = decodeSnapshot(snapshot);
@@ -13794,10 +13800,6 @@ ${planText}` : planText;
         }
         see(ctx);
         const explicit = configuredRef(), id = sessionIdOf(ctx);
-        if (begin.resumed === false && unsaid === id) {
-          unsaid = undefined;
-          ran.fresh();
-        }
         const switching = box.begin(ctx, id, { prefetch: () => prefetch(ctx), bind: () => serial((job) => enterSession(job, ctx, begin)) });
         await bounded(switching, explicit && attention.enabled && !attention.hookOwnsRef && id ? LIMITS.attentionStartMs : begin.wait);
         return lead();
@@ -15005,7 +15007,7 @@ ${JSON.stringify(changed)}`);
       host: { detached: (file, args, options) => spawnDetached(file, args, options, debug) },
       options: { pluginVersion: PLUGIN_VERSION, mirror: true, wording: WORDING, closeParent: "shutdown" }
     });
-    Object.assign(root, { files, core: files.root, started: new Set, stopBound: false });
+    Object.assign(root, { files, core: files.root, started: new Set, stopBound: false, fresh: undefined });
   }
   const ctxOf = (root, cwd, child) => root.files.contextOf({ cwd, id: child ?? root.id, ...child ? { delegate: child } : {} });
   const hooksRead = (init.hookCwd ? findKataToml(nodePlatform, init.hookCwd).then((found) => !!found, () => false) : Promise.resolve(false)).then((inWorkspace) => ({ contract: init.kataHooks.contract && inWorkspace, attention: init.kataHooks.attention && (inWorkspace || /#/.test(process.env.KATA_REF ?? "")) }));
@@ -15016,7 +15018,7 @@ ${JSON.stringify(changed)}`);
     const key = child ?? root.id;
     if (!root.started.has(key)) {
       root.started.add(key);
-      await core.session.start(ctx, child ? { wait: LIMITS.fileStartWaitHermesMs } : { wait: LIMITS.fileStartWaitHermesMs, attention: attentionOf(root, cwd), resumed: !root.fresh }).catch(debug);
+      await core.session.start(ctx, child ? { wait: LIMITS.fileStartWaitHermesMs } : { wait: LIMITS.fileStartWaitHermesMs, attention: attentionOf(root, cwd), ...root.fresh === undefined ? {} : { resumed: !root.fresh } }).catch(debug);
     }
     return { ctx, core };
   }
@@ -15060,9 +15062,12 @@ ${JSON.stringify(changed)}`);
     return { context: sent.text };
   }
   async function prompt(root, data, extra, deadline, child) {
-    if (!child && !root.started.has(root.id))
+    const first = !child && !root.started.has(root.id), late = !child && !first && root.fresh === undefined;
+    if (first || late)
       root.fresh = data.is_first_turn === true;
     const { ctx, core } = await begin(root, extra.cwd, child);
+    if (late && root.fresh)
+      await core.session.start(ctx, { wait: LIMITS.fileStartWaitHermesMs, resumed: false }).catch(debug);
     const { ledger } = core.session;
     if (child) {
       await root.core.delegates.woken(child);

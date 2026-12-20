@@ -35,3 +35,15 @@ test("a /clear starts a session empty and a /resume does not", async () => {
 	expect(await swap({ messages: [] })).toContain("cites test:bun test");
 	expect(await swap({ id: crypto.randomUUID() })).not.toContain("cites test:");
 });
+
+test("a hook that binds the session before its start hook leaves it unknown, and the start with no rows then completes it", async () => {
+	const lazy = async (rows: boolean) => {
+		const h = host();
+		if (rows) h.thread.push({ uuid: unique(), toolUses: [] });
+		await h.todo({ op: "view" });
+		await h.start();
+		return citing(h);
+	};
+	expect(await lazy(false)).toContain("cites test:bun test");
+	expect(await lazy(true)).not.toContain("cites test:");
+});

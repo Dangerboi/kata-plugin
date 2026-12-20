@@ -405,6 +405,21 @@ test("a lead whose first prompt is Hermes's first turn owes the note for a close
 	expect(await noticeAfter(false)).not.toContain("cites test:");
 });
 
+test("a /kata command before the first prompt leaves the session unknown, and a first-turn prompt then completes it", async () => {
+	const noticeAfter = async (first: boolean) => {
+		const s = sidecar(), l = lead(s);
+		await l.command("");
+		await l.prompt(first);
+		await l.todo(plan(["1", "Write alpha"]));
+		const alpha = refOf((await planOf(l.id)).find(t => t.title === "Write alpha"));
+		await l.shell("ls");
+		const close = await l.shell(closeWith(alpha));
+		return [close.notice ?? "", await l.prompt(false)].join("\n");
+	};
+	expect(await noticeAfter(true)).toContain("cites test:");
+	expect(await noticeAfter(false)).not.toContain("cites test:");
+});
+
 test("a result queued behind an end and a resume is learned by the core the resume built", async () => {
 	const s = sidecar(), l = lead(s);
 	await l.prompt();

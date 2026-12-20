@@ -866,6 +866,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		if (!isNew || (source && source === previous)) touched.seen.rebind(); else touched = newShell();
 		// What the actors ran belongs to the session too. The host says whether this start continues a session that had a life before this process (its runs are then unknown to this core); a start that says nothing counts as one, so the record stays silent.
 		if (isNew && main(ctx) && !(source && source === previous)) { const known = resumed ?? options.resumed; ran.reset(known ?? true); unsaid = known === undefined ? id : undefined; }
+		// A host that bound this session without knowing whether it was a resume (a mirrored list, a hook before its start) now says it started fresh: the lead's record is complete again.
+		else if (!isNew && main(ctx) && resumed === false && unsaid === id) { unsaid = undefined; ran.fresh(); }
 		// A forked session keeps the source id as the parent's owner: the parent's session_id metadata names it.
 		const parentOwner = source ?? id;
 		const saved = decodeSnapshot(snapshot);
@@ -2709,8 +2711,6 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				}
 				see(ctx);
 				const explicit = configuredRef(), id = sid(ctx);
-				// A host that mirrors its list may have bound this session before its start event came, not knowing whether it was a resume: a fresh start finds the lead's record still empty and completes it.
-				if (begin.resumed === false && unsaid === id) { unsaid = undefined; ran.fresh(); }
 				const switching = box.begin(ctx, id, { prefetch: () => prefetch(ctx), bind: () => serial(job => enterSession(job, ctx, begin)) });
 				// OMP snapshots the bash environment after this handler returns.
 				await bounded(switching, explicit && attention.enabled && !attention.hookOwnsRef && id ? LIMITS.attentionStartMs : begin.wait);

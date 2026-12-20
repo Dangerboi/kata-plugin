@@ -154,7 +154,12 @@ export function createActorRecord(enabled = true): ActorRecord {
 			notes.delete(actor);
 			return list.join("\n");
 		},
-		reset(resumed) { actors.clear(); notes.clear(); lost.clear(); if (resumed) lost.add(LEAD_ACTOR); },
+		reset(resumed) {
+			// A delegate that outlives the session (omp's keep running after `/new`) has runs this reset drops: it stays recorded as incomplete.
+			for (const actor of actors.keys()) if (actor !== LEAD_ACTOR) lost.add(actor);
+			actors.clear(); notes.clear(); lost.delete(LEAD_ACTOR);
+			if (resumed) lost.add(LEAD_ACTOR);
+		},
 		fresh() { if (!actors.has(LEAD_ACTOR)) lost.delete(LEAD_ACTOR); },
 	};
 }

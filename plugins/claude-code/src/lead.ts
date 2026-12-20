@@ -105,7 +105,7 @@ async function standDown($: EngineInterface, rt: Runtime, ctx: RunContext): Prom
 
 // Run beside the session start, so a slow Kata holds the first hook for `LIMITS.sessionReadyMs` in all; the start's attention waits for the read's answer.
 // At the session's start the same wait also covers the startup notice: a Kata call still running when the hook returns is cancelled, so a late answer is dropped.
-async function bindWith($: EngineInterface, rt: Runtime, ctx: RunContext, startup: boolean, resumed: boolean) {
+async function bindWith($: EngineInterface, rt: Runtime, ctx: RunContext, startup: boolean, resumed: boolean | undefined) {
 	const stood = standDown($, rt, ctx);
 	let open = startup;
 	const noticed = startup ? waitFor($, rt, rt.core.session.startupNotice(ctx, { hook: rt.settings.on("contract") ? undefined : NAMESPACE, live: () => open }), LIMITS.sessionReadyMs) : undefined;
@@ -128,6 +128,12 @@ export function enter($: EngineInterface, how: { startup?: boolean; resumed?: bo
 	return run;
 }
 
+// Whether the conversation has rows at the session's start: `claude --resume` and `--continue` start with them (a `--continue` is assumed to show its rows by then). Unknown when the read does not answer in time.
+async function startedWithRows($: EngineInterface, rt: Runtime): Promise<boolean | undefined> {
+	const rows = await waitFor($, rt, $.session.messages({ last: 1 }).catch(() => undefined), LIMITS.sessionReadyMs);
+	return Array.isArray(rows) ? rows.length > 0 : undefined;
+}
+
 async function attach($: EngineInterface, { startup = false, resumed }: { startup?: boolean; resumed?: boolean }): Promise<Entered> {
 	const id = await $.session.id();
 	const folder = await $.session.cwd();
@@ -137,6 +143,11 @@ async function attach($: EngineInterface, { startup = false, resumed }: { startu
 	const before = rt.latest?.held;
 	if (before?.id === id) {
 		const ctx = (rt.latest = contextOf($, rt, before));
+		// A hook that bound this session before its start hook did not know whether it was a resume: an empty conversation at the start says it was not.
+		if (startup && rt.unsaid === id) {
+			rt.unsaid = undefined;
+			if (await startedWithRows($, rt) === false) await rt.core.session.start(ctx, { wait: LIMITS.sessionReadyMs, resumed: false }).catch(rt.debug);
+		}
 		return { rt, ctx };
 	}
 	rt.todoGone.reset();
@@ -161,8 +172,9 @@ async function attach($: EngineInterface, { startup = false, resumed }: { startu
 		autoMode: new Set(),
 	};
 	const ctx = (rt.latest = contextOf($, rt, session));
-	const rows = startup && resumed === undefined ? await $.session.messages({ last: 1 }).catch(() => undefined) : undefined;
-	await bindWith($, rt, ctx, startup, resumed ?? !(Array.isArray(rows) && rows.length === 0));
+	const known = resumed ?? (startup ? await startedWithRows($, rt) : undefined);
+	rt.unsaid = known === undefined ? id : undefined;
+	await bindWith($, rt, ctx, startup, known);
 	await rememberOrigin($, id).catch(rt.debug);
 	void $.clock.now().then(now => pruneSessions($, now, id)).catch(rt.debug);
 	return { rt, ctx };

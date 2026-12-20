@@ -139,6 +139,29 @@ test("a session a mirrored list entered before its start event is completed by a
   expect(await told(a)).not.toContain("cites test:");
 });
 
+test("a start that follows one that said nothing corrects it when it says fresh", async () => {
+  const a = lead(undefined, undefined, undefined, undefined, {});
+  await a.core.session.start(a.ctx);
+  await a.core.session.start(a.ctx, { resumed: false });
+  await a.plan(["Task A"]);
+  await ran(a, "ls");
+  await ran(a, close("bun test"));
+  expect(await told(a)).toContain("cites test:bun test");
+});
+
+test("a delegate that outlives the lead's new session is recorded incomplete: what it ran before the switch is not forgotten", async () => {
+  const a = lead(undefined, undefined, undefined, undefined, { resumed: false });
+  await a.plan(["Build the zeta widget"]);
+  await a.delegates.apply(a.started("zeta", "Build the zeta widget"));
+  const sub = { cwd: a.ctx.cwd, agent: { kind: "sub", id: "zeta" }, sessionManager: { getSessionId: () => "zeta" } } as Ctx;
+  await ran(a, "bun test", sub);
+  const other = { ...a.ctx, sessionManager: { ...a.ctx.sessionManager, getSessionId: () => `${a.id}-next`, getBranch: () => [] } };
+  await a.core.todo.apply(other, "view", {});
+  await ran(a, "ls", sub);
+  await ran(a, close("bun test"), sub);
+  expect(a.core.tools.inbox(sub) ?? "").not.toContain("cites test:");
+});
+
 test("the actor dropped for room is the least recently used one, never the lead that keeps working", async () => {
   const a = await started();
   const agent = (id: string) => ({ cwd: a.ctx.cwd, agent: { kind: "sub", id }, sessionManager: { getSessionId: () => id } }) as Ctx;
