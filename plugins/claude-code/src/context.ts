@@ -9,6 +9,8 @@ import { planUi, type CardQueue } from "./plan";
 import type { TodoGone } from "./todo-gone";
 
 export interface Runtime {
+	/** The session a hook bound without knowing whether it was a resume (see `attach`). */
+	unsaid?: string;
 	core: KataCore;
 	// The Workflow runs layered on the core's delegates (see core/workflow-runs.ts).
 	workflow: WorkflowRuns;

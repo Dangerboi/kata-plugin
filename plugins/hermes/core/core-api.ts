@@ -58,6 +58,9 @@ export interface StartOptions {
 	attention?: Promise<AttentionDecision>;
 	// Ids of the delegates whose runs are still going: a resumed lead takes their records back unexited.
 	live?: ReadonlySet<string>;
+	// Whether this start continues a session that had a life before this process (a resume, a continuation, a reload): the actors' earlier runs are then unknown and the record stays silent.
+	// false only when the host knows the session starts empty (a new session, a clear). Absent: resumed.
+	resumed?: boolean;
 }
 
 // `plain`: the reminder as plain text, for a host that does not render markup. `waiting`: a Workflow, a subagent or a shell is still running or pending, so this stop is not an idle one and neither reminds nor counts.
@@ -83,6 +86,8 @@ export interface SessionApi {
 	// The ref `nativeAttention` names when its call gives none: the qualified parent `KATA_REF` was kept on, else `KATA_REF` itself; undefined without `KATA_REF`.
 	attendedRef(ctx: HostContext): string | undefined;
 	start(ctx: HostContext, begin?: StartOptions): Promise<Lead | undefined>;
+	// A host that bound the session without knowing whether it was a resume now knows it started fresh: the lead's record is complete again. No rebind; nothing when the session was not left unknown.
+	fresh(ctx: HostContext): Promise<void>;
 	// The lead's session is about to be left for another one and the host emits no shutdown for it (omp's `session_before_switch` of a `/new` or `/resume`): its automatic parents get the audit of a session's end,
 	// while the context, settings and records the Kata calls read are still its own. A host that can cancel the switch has the session go on with a parent the audit closed.
 	// Resolves when the audit has ended; the host decides how long to wait for it.
@@ -122,7 +127,10 @@ export interface ToolsApi {
 	// A host that tells the model about the inbox in its own way (omp's message, which also announces a clear) records what it told here, so a result neither repeats it nor announces a clear twice.
 	delivered(ctx: HostContext, inbox?: string): string | undefined;
 	// What a tool result tells of the inbox: the section as a notice when it changed since the model was told.
+	// Also the note owed to a delegate for a close it made that cites a test the plugin never saw it run (see `./actor-record`).
 	inbox(ctx: HostContext): string | undefined;
+	// A Kata MCP call is about to run: the same note a shell close earns, for a host whose lead's MCP calls pass no other check (omp's `tool_call`).
+	advise(ctx: HostContext, call: { mcp: { tool: string; input: unknown } }): void;
 	// A tool is about to run. `startsChild`: it may start an agent that inherits this session's plan parent, so the parent is established first.
 	call(ctx: HostContext, call?: { startsChild?: boolean }): Promise<Lead>;
 	result(ctx: HostContext, event: ToolResult): Promise<Lead>;

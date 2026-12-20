@@ -70,3 +70,25 @@ describe("a plan view counts delegated items", () => {
     expect(view([item("A", "One", "completed"), item("B", "Two"), item("D1", "Two")])).not.toContain("holds every open item");
   });
 });
+
+test("a lead is told to put new work in the list first, a delegate is not, and only omp says its automatic parent is titled after the session", () => {
+  for (const [name, wording] of [...HOSTS.filter(([host]) => host !== "opencode"), ["omp", NATIVE_WORDING]] as [string, ToolWording][]) {
+    expect(wording.todoRules(true), name).toMatch(/New work goes in the .* first\./);
+    expect(wording.todoRules(false), name).not.toContain("New work goes in");
+    expect(wording.todoRules(true).includes("titled after the session's name"), name).toBe(name === "omp");
+  }
+});
+
+test("the claim shape lets commands come before the claim, so it is not told as 'alone'", () => {
+  for (const [name, wording] of [["omp", NATIVE_WORDING], ["codex", codex], ["hermes", hermes], ["antigravity", antigravity]] as [string, ToolWording][]) {
+    const rules = wording.todoRules(true);
+    expect(rules, name).toContain("commands before it are fine");
+    expect(rules, name).not.toMatch(/\(alone or/);
+  }
+});
+
+test("a host whose todo names no plan parent ends the list-first sentence after the ticket", () => {
+  const rules = dsh.todoRules(true);
+  expect(rules).toContain("Create and claim by hand only a ticket.");
+  expect(rules).not.toContain("Plan parent");
+});

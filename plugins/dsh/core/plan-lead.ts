@@ -85,6 +85,8 @@ interface PlanLeadInit<P> {
 	host: Pick<CoreHost, "appendEntry" | "transcript" | "detached" | "liveInbox">;
 	// true once the host's cleanup deadline has passed.
 	abandoned?(): boolean;
+	// Whether the lead's session had a life before this process (a resume): false only for a session the host knows starts empty. Absent: resumed.
+	resumed?: boolean;
 	// A delegate record was stored or updated.
 	recorded?(record: StoredDelegate): void;
 	platform: Platform;
@@ -112,6 +114,7 @@ export function createPlanLead<P extends object = {}>(init: PlanLeadInit<P>): Pl
 		pluginVersion: init.pluginVersion,
 		minimumKata: init.minimumKata,
 		autoStart: false,
+		resumed: init.resumed,
 		closeParent: "shutdown",
 		abandoned: init.abandoned,
 		wording: init.wording,

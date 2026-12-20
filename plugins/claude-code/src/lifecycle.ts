@@ -20,7 +20,7 @@ async function registerCommands($: EngineInterface) {
 
 export const onStart: Hook<"session.start"> = async ($, e, next) => {
 	try {
-		await enter($, true);
+		await enter($, { startup: true });
 	} catch (error) {
 		runtime()?.debug(error);
 	}
@@ -42,7 +42,8 @@ export const onSessionLoad: Hook<"session.load"> = async ($, e, next) => {
 	if (rt && leaving) rt.branching = leaving;
 	try {
 		const result = await next(e);
-		if (result.id !== undefined) await enter($).catch(error => runtime()?.debug(error));
+		// `{ id }` resumes a session; any other load that swaps it (a clear, a plan's) starts one empty. A branch is a fork, which the core keeps whole.
+		if (result.id !== undefined) await enter($, { resumed: !(e.id === undefined && Array.isArray(e.messages) && !branch) }).catch(error => runtime()?.debug(error));
 		return result;
 	} finally {
 		// Bound by now, or the swap did not happen: the mark must not make a later switch a fork.
