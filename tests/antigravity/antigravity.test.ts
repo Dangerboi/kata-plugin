@@ -660,6 +660,8 @@ test("with KATA_ANTIGRAVITY_CONTRACT on, a rootless child whose spawn bind was m
     const first = injected(await firstTurn(rootless));
     expect(first).not.toContain(CONTRACT);
     expect(first).toContain("carried no rootConversationId");
+    expect(first).toContain("kata agent-hook install antigravity");
+    expect(injected(await firstTurn(rootless, 1))).not.toContain("carried no rootConversationId");
   }));
   expect(attentionCalls(fake)).toEqual([]);
 });

@@ -14521,7 +14521,7 @@ async function sessionStart({ root, ctx, state, files, rootId, child }, event) {
   if (event.rootConversationId !== event.conversationId) {
     state.supply = undefined;
     if (!event.rootConversationId)
-      files.owed.owe(`Kata: this ${NAMESPACE} SessionStart carried no rootConversationId, so this plugin supplied neither the Kata contract nor session attention.`, undefined, true);
+      files.owed.owe(`Kata: this ${NAMESPACE} SessionStart carried no rootConversationId, so this plugin supplied neither the Kata contract nor session attention: run \`kata agent-hook install antigravity\` for Kata's own, or use an agy that sends rootConversationId.`, undefined, true);
     return {};
   }
   const hooks = await root.session.agentHooks(ctx, NAMESPACE);
