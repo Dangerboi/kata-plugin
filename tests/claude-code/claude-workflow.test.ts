@@ -405,10 +405,15 @@ test("a parked item whose PR merged while its children are open is held, and the
 	expect(told).toContain("is held until its child issues of Workflow agents close");
 	expect(told).not.toContain("delayed by Kata's close limit");
 	expect((await show(item)).issue.status).toBe("open");
+	// While the close is held the item stays visibly parked.
+	expect((await show(item)).issue.metadata["work.attention"]).toBe("needs-human");
 	await closeDone(child);
 	await again.todo({ op: "view" });
 	await again.idle();
 	expect((await show(item)).issue.status).toBe("closed");
+	// The held close clears the park's attention first: the issue is never closed with `needs-human` on it.
+	expect((await show(item)).issue.metadata["work.attention"]).toBe("ok");
+	expect((await show(item)).issue.metadata["work.attention_msg"]).toBeUndefined();
 });
 
 // An item held by its first agent and shared with a second: the agent's own close is refused for the second's open child.
@@ -435,8 +440,11 @@ test("a held done survives the lead's start of another item", async () => {
 	expect((await h.todo({ op: "start", task: "Implement parser module" })).isError).toBeUndefined();
 	expect(String((await h.todo({ op: "done", task: "Implement parser module", message: MESSAGE, evidence: EVIDENCE })).result)).toContain(child);
 	expect((await h.todo({ op: "start", task: "Document the parser output" })).isError).toBeUndefined();
+	// Another writer's attention on an item that was never parked is not the plugin's to clear when the held close lands.
+	await text(["meta", "set", item, "work.attention", "stuck"]);
 	await closeDone(child);
 	await landed(h, item);
+	expect((await show(item)).issue.metadata["work.attention"]).toBe("stuck");
 });
 
 test("a close the agent held survives the plugin's own auto-start of the item after the agent's hand back", async () => {
