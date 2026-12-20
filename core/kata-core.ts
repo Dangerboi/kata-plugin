@@ -20,7 +20,8 @@ import { sweepParked, type ParkedSweepDeps } from "./parked-prs";
 import { branchSnapshot, decodeSnapshot, onBranch, encodeFinished, encodeSnapshot, finishedEntry, finishedWritten, holdsWork, parentEntry, savedDelegates, savedParent, snapshotEntry, withLeftBehind, type LeftBehind, type ParentEntry, type Snapshot } from "./saved-state";
 import { PLAN_COMMANDS, TODO_COMMANDS, TODO_OPS, todoInputProblem } from "./todo-tool";
 import { createTicketCompletion } from "./autocomplete";
-import { createMcpRoute } from "./mcp";
+import { createMcpRoute, type McpRoute } from "./mcp";
+import { LEAD_ACTOR } from "./actor-record";
 import { delegateCommand } from "./delegate-context";
 import { kataShell } from "./shell";
 import { createShellRoute } from "./shell-route";
@@ -286,7 +287,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	const shell = kataShell({ basename: file => path.basename(file), executable: options.executable, vars: options.executableVars });
 	const learning = createRefLearning({ state, touched: () => touched, currentId: () => currentId, platform, shell, records: options.recordRuns, wording, delegates: late,
 		configuredRef, refGuardOn, home, main, bounded, debug, tellLead: (key, line) => tellLead(key, line) });
-	const { knownRefs, workspaceProject, tomlProject, callFolder, shellInvocation, failedResult, mcpCalls, learn, refGuard } = learning;
+	const { knownRefs, workspaceProject, tomlProject, callFolder, shellInvocation, failedResult, mcpCalls, learn, refGuard, adviseCall, takeAdvice, actorOf } = learning;
+	// Whether the files this core's actor wrote are all prose, data or media, so a test is not the evidence that fits its work.
+	const docsOnly = () => touched.ran.docsOnly(leadCore ? LEAD_ACTOR : currentCtx && actorOf(currentCtx) || LEAD_ACTOR);
 	const box = createSessionInbox({ state, currentId: () => currentId, currentCtx: () => currentCtx, platform, kata, debug, setting, main, serial, bounded, uiOf, probe, actor, whoami, wentDown, tellLead,
 		assignment: ctx => delegates.assignment(ctx), delegateAgent: ctx => delegates.agentOf(ctx), sessionInbox: () => options.sessionInbox?.(), get liveInbox() { return host.liveInbox; }, home, executable: options.executable,
 		signals, ledger, now, askKata, pollVerdicts: poll => verdicts.poll(poll) });
@@ -1343,7 +1346,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		if (!problem) return;
 		// Only missing evidence gets the suggestion: a task that has evidence is refused for its message alone.
 		const seen = change.evidence?.some(e => e.trim()) ? undefined : touched.seen.line(windowKey(task));
-		throw new Error(requireProofLine(problem, ref, task.content, !options.blockedStatus ? RULES.openPr("block it") : RULES.openPrBlock("block it"), seen));
+		throw new Error(requireProofLine(problem, ref, task.content, !options.blockedStatus ? RULES.openPr("block it") : RULES.openPrBlock("block it"), seen, { noTest: docsOnly(), delegate: !leadCore }));
 	}
 
 	// A closed ticket is never reopened and never replaced by a new issue.
@@ -2640,11 +2643,13 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 
 	const nativeMirror = createNativeMirror({
 		state, memory: () => mem, currentId: () => currentId, currentCtx: () => currentCtx, namespace, native: !!options.mirror, wording, listName, advice, timers: platform, kata, debug, main, serial, bounded, now, persist, uiOf, wentDown,
-		isLeadCall, delegates, leads, delegatedTask, issues, plan, unassigned, entryRefusal, forkSource,
+		isLeadCall, delegates, leads, delegatedTask, issues, plan, unassigned, entryRefusal, forkSource, noTest: docsOnly,
 		owedNotices, nativePlanSection, namedParentDue, namedParentNotices, claimWhy, saveSoon,
 	});
 
-	const mcp = createMcpRoute(delegates, { release: () => kata.release() });
+	const mcpRoute = createMcpRoute(delegates, { release: () => kata.release() });
+	// A call a host routes is also what its actor's close cites: the note for a test no one saw it run (see `adviseCall`).
+	const mcp: McpRoute = { ...mcpRoute, route(ctx, tool, input, caller) { adviseCall(ctx as HostContext, { mcp: { tool, input } }, typeof caller?.delegate === "string" ? caller.delegate : undefined); return mcpRoute.route(ctx, tool, input, caller); } };
 	const route = createShellRoute({ shell, platform, namespace, transcript: transcriptOf, noTranscript: options.noTranscript, delegates: () => delegates,
 		actor: (cwd, ref) => actor(NO_JOB, cwd, ref), localActor: issues.localActor, derivedAddress: () => box.derivedFor(), kataVersion: mcp.version });
 
@@ -2795,8 +2800,11 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			delivered: (ctx, inbox) => box.delivered(ctx, inbox),
 			inbox(ctx) {
 				kickVerdicts(ctx);
-				return box.toolNotice(ctx);
+				// The note a delegate's close of an issue owes it (see `adviseCall`) rides with its tool result, after the inbox.
+				return [box.toolNotice(ctx), takeAdvice(ctx)].filter(Boolean).join("\n") || undefined;
 			},
+			advice: takeAdvice,
+			advise: (ctx, call) => adviseCall(ctx, call),
 			async call(ctx, call = {}) {
 				see(ctx);
 				// A core that has entered no session, or whose bind of this session did not complete, binds first (a fresh one has nothing to restore); a call carrying another session's context never switches it. A bind that has not settled makes no parent for the child (as `recordParent`); the parent the bind finds is bound when it settles.

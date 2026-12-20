@@ -95,6 +95,10 @@ var LIMITS = {
   seenItemsMax: 100,
   seenShown: 3,
   seenTextMax: 160,
+  ranMax: 200,
+  ranPathsMax: 100,
+  ranTextMax: 400,
+  ranActorsMax: 64,
   appliedListsKept: 16,
   cardsKept: 40,
   retimeMs: 5000,
@@ -224,6 +228,7 @@ function forkSourceOf(parentSession) {
 
 // core/delegate-text.ts
 var ATTENTION_VALUES = ["ok", "needs-human", "stuck"];
+var REMAINING_LEAVES_OPEN = "If your report lists work that remains, leave the issue open for the lead.";
 var REPORT_HEADING = "Report from subagent";
 var isReport = (body) => (body ?? "").startsWith(REPORT_HEADING);
 var exitNoteBody = (name, outcome) => `Subagent ${name} ${outcome} without closing its Kata issue. Review the work and supply evidence before closing.`;
@@ -580,6 +585,8 @@ var CLOSE_EVIDENCE_FLAGS = (() => {
   const flags = [...others.filter((e) => !e.note), ...others.filter((e) => e.note)].map((e) => e.note ? `${e.flag} for ${e.note}` : e.flag);
   return `${TEST_FLAG} (or ${flags.slice(0, -1).join(", ")}, or ${flags.at(-1)})`;
 })();
+var NO_TEST_EVIDENCE = "--evidence external:<where the work was done> or --reviewed <path>";
+var NO_TEST_FLAGS = `${NO_TEST_EVIDENCE} (--test '<command>' only for a command you ran)`;
 var TODO_ADVICE = {
   dropFirst: "Call todo drop for them first, in an earlier call, then init again; or keep them in the list.",
   appendFirst: "Keep them in the list; or call todo append for them and then todo drop, in earlier calls, then init again.",
@@ -673,7 +680,7 @@ Init before work with 3+ steps or several requests, and ${RULES.parent("pass `re
 - ${RULES.delegate({ list: "plan", where: "the delegate's task text", title: "title", agent: "delegate" })}
 ${RULES.refusal}`;
 var closeStart = (ref) => `kata close ${ref} --done --message`;
-var closeCommand = (ref) => `${closeStart(ref)} '<what changed and how it was verified, ${PROOF_MIN}+ characters>' ${CLOSE_EVIDENCE_FLAGS}`;
+var closeCommand = (ref, noTest = false) => `${closeStart(ref)} '<what changed and how it was verified, ${PROOF_MIN}+ characters>' ${noTest ? NO_TEST_FLAGS : CLOSE_EVIDENCE_FLAGS}`;
 var itemRow = (content, ref) => ({ ref, text: itemTicket(content)?.action ?? content });
 function reminderRefs(rows) {
   const list = rows.map((r) => `- ${r.ref} ${r.text}${r.ticket ? " (ticket item)" : ""}`);
@@ -968,7 +975,7 @@ var listLeavesOutUnlistedLine = (listed, advice) => `The new list leaves out tas
 ${listed}
 ${advice}`;
 var delegatedDoneLine = (content, ref) => `"${content}" is delegated as ${ref}: its subagent holds it. Leave it, or wait for the subagent to finish.`;
-var closeFirstLine = (content, ref, exception) => `"${content}" is open in Kata as ${ref}. Close it first: ${closeCommand(ref)}.${exception ? ` ${exception}` : ""}`;
+var closeFirstLine = (content, ref, exception, noTest = false) => `"${content}" is open in Kata as ${ref}. Close it first: ${closeCommand(ref, noTest)}.${exception ? ` ${exception}` : ""}`;
 var delegatedTicketLine = (content, ticket) => `"${content}" works ticket ${ticket}, which is delegated: its subagent holds it. Leave it, or wait for the subagent to finish.`;
 var closeTicketFirstLine = (content, ticket) => `"${content}" is the last open item of ticket ${ticket}, which is open in Kata. Close the ticket first: ${closeCommand(ticket)}.`;
 var ticketNotWritableLine = (content, why, claimable = false) => `"${content}": ${why}. ${claimable ? "Otherwise leave" : "Leave"} the item open or drop it from your list, or ask the user to free the ticket${claimable ? "" : "; do not work around it"}.`;
@@ -981,8 +988,9 @@ var adoptedParentClose = (parent) => `This session adopted ${parent} as its plan
 var takeoverComment = (to, from, kind) => `Taken over by session ${to} from session ${from}, ${kind}.`;
 var movedPlanClose = (by) => `This session moved its plan to ${by}, in project ${projectOf(by)}; this parent held no completed work.`;
 var planParentBody = (namespace, sessionId) => `Todo plan from ${namespace} session ${sessionId}.`;
-var requireProofLine = (problem, ref, content, hold, seen) => `Kata needs ${problem} to close ${ref} ("${content}") as done; evidence is ${RULES.evidence}. If it is not verified, block it instead. ${hold}${seen ? `
+var requireProofLine = (problem, ref, content, hold, seen, options = {}) => `Kata needs ${problem} to close ${ref} ("${content}") as done; evidence is ${RULES.evidence}.${options.noTest ? ` This work touched only docs or data a test does not run: cite ${NO_TEST_EVIDENCE} before a test.` : ""} If it is not verified, block it instead. ${hold}${options.delegate ? ` ${REMAINING_LEAVES_OPEN}` : ""}${seen ? `
 ${seen}` : ""}`;
+var testNotRunLine = (ref, test, ran, noTest) => `Kata: your close of ${ref} cites test:${test.length > 160 ? `${test.slice(0, 160)}…` : test}, but the plugin saw no such command succeed in your session${ran.length ? ` (it saw: ${ran.map((text) => `\`${text.length > 120 ? `${text.slice(0, 120)}…` : text}\``).join(", ")})` : ""}. The close stands and Kata judges it; cite a command you ran, or${noTest ? " since you touched only docs or data," : ""} use ${NO_TEST_EVIDENCE}.`;
 var ticketOutsidePlanLine = (why, open) => `${why} ${open !== 1 ? "They are" : "It is"} outside this todo plan, so close the ticket yourself once ${open !== 1 ? "they are" : "it is"} done.`;
 var wontfixMessage = (verb, parent, content, ref, change) => `${verb} from the todo plan under ${parent}: "${content}" (${ref}). Reason: ${whyDropped(change)}. This task was intentionally retired from the plan without asserting completion.`;
 var noPhaseLine = (phase, names) => `No phase "${phase}". Phases: ${names.join(", ") || "none"}`;
@@ -2836,6 +2844,577 @@ function createSeen() {
   };
 }
 
+// core/actor-record.ts
+var LEAD_ACTOR = "";
+var NO_TEST_EXTENSIONS = new Set(["md", "mdx", "markdown", "txt", "rst", "adoc", "csv", "tsv", "png", "jpg", "jpeg", "gif", "webp", "svg", "pdf"]);
+function exercisedByNoTest(place) {
+  const name = place.split(/[\\/]/).pop() ?? "";
+  const dot = name.lastIndexOf(".");
+  return dot > 0 && NO_TEST_EXTENSIONS.has(name.slice(dot + 1).toLowerCase());
+}
+var normal = (text) => text.trim().replace(/\s+/g, " ");
+function ranTexts(command, upTo = Infinity) {
+  const found = new Set;
+  const add = (text) => {
+    const one = normal(text);
+    if (one && one.length <= LIMITS.ranTextMax)
+      found.add(one);
+  };
+  if (upTo === Infinity)
+    add(command);
+  for (const { words, context, proven } of provenSegments(command)) {
+    if (!proven || !words.length || words[0].start >= upTo)
+      continue;
+    const own = words.slice(context.index);
+    if (own.length)
+      add(command.slice(own[0].start, own[own.length - 1].end));
+    add(command.slice(words[0].start, words[words.length - 1].end));
+  }
+  return [...found];
+}
+function createActorRecord() {
+  const runs = new Map;
+  const written = new Map;
+  const room = (map, actor, make) => {
+    let own = map.get(actor);
+    if (!own) {
+      if (map.size >= LIMITS.ranActorsMax)
+        map.delete(map.keys().next().value);
+      own = make();
+    }
+    map.delete(actor);
+    map.set(actor, own);
+    return own;
+  };
+  return {
+    record(actor, command) {
+      const list = room(runs, actor, () => []);
+      for (const text of ranTexts(command)) {
+        const at = list.indexOf(text);
+        if (at >= 0)
+          list.splice(at, 1);
+        list.push(text);
+      }
+      if (list.length > LIMITS.ranMax)
+        list.splice(0, list.length - LIMITS.ranMax);
+    },
+    wrote(actor, places) {
+      if (!places.length)
+        return;
+      const own = room(written, actor, () => new Set);
+      for (const place of places) {
+        own.delete(place);
+        own.add(place);
+        if (own.size > LIMITS.ranPathsMax)
+          own.delete(own.values().next().value);
+      }
+    },
+    known: (actor) => !!runs.get(actor)?.length,
+    ran(actor, cited, also = []) {
+      const text = normal(cited);
+      if (!text)
+        return true;
+      const seen = [...runs.get(actor) ?? [], ...also];
+      return seen.some((run) => run === text || run.includes(text));
+    },
+    recent: (actor, count = LIMITS.seenShown) => [...runs.get(actor) ?? []].reverse().filter((text) => !/ (&&|\|\||[;|]) /.test(text) && !/^(\S*\/)?kata( |$)/.test(text)).slice(0, count),
+    docsOnly(actor) {
+      const own = written.get(actor);
+      return !!own?.size && [...own].every(exercisedByNoTest);
+    }
+  };
+}
+
+// core/shell.ts
+var VALUE_OPTIONS = new Set(["--body", "--confirmed", "--refuted", "--file", "--follow-up", "--body-file", "--message", "-m", "--comment", "--evidence", "--test", "--commit", "--pr", "--reviewed", "--reason", "--idempotency-key", "--parent", "--related", "--blocked-by", "--blocks", "--meta", "--owner", "--label", "--priority", "--if-match", "--if-value", "--if-from", "--workspace", "--project", "--teammate", "--as", "--for", "--format", "--daemon", "--title", "--ttl", "--since", "--kind", "--thread", "--until", "--reply", "--refute", "--supersede", "--re", "--to", "--repeat", "--timezone", "--confirm", "--expect-owner", "--docbank", "--duplicate-of", "--superseded-by", "--refs-from", "--poll-interval", "--timeout", "--connector", "--external", "--use", "--adopt", "--version", "--remove-parent", "--remove-related", "--remove-blocked-by", "--remove-blocks", "--issue", "-o", "--output"]);
+function shellOptions(words) {
+  const options = new Map, occurrences = new Map, args = [];
+  for (let i = 0;i < words.length; i++) {
+    const word = words[i];
+    if (word.value === "--") {
+      args.push(...words.slice(i + 1).map((w) => w.value));
+      break;
+    }
+    const flag = word.value.split("=")[0];
+    if (word.value.startsWith("-")) {
+      if (VALUE_OPTIONS.has(flag) && !word.value.includes("=") && words[i + 1])
+        options.set(flag, [word, words[++i]]);
+      else
+        options.set(flag, [word]);
+      occurrences.set(flag, [...occurrences.get(flag) || [], options.get(flag)]);
+    } else
+      args.push(word.value);
+  }
+  const value = (key) => {
+    const pair = options.get(key);
+    return pair?.[1]?.value ?? pair?.[0]?.value.slice(key.length + 1);
+  };
+  return { options, occurrences, args, value };
+}
+var REF_AFTER = Object.fromEntries([
+  ..."assign unassign claim close comment delete edit notify deadline schedule purge restore reopen status show".split(" ").map((key) => [key, "one"]),
+  ["wait", "all"],
+  ["move", "move"],
+  ["comment edit", "one"],
+  ..."add rm".split(" ").map((op) => [`label ${op}`, "one"]),
+  ..."get set unset".split(" ").map((op) => [`meta ${op}`, "one"]),
+  ..."bind show reconcile pause resume resolve-field resolve-comment unbind".split(" ").map((op) => [`bridge ${op}`, "one"]),
+  ..."acquire renew release force-release steal".split(" ").map((op) => [`federation lease ${op}`, "one"]),
+  ..."link add get rm ls".split(" ").map((op) => [`docbank attachments ${op}`, "one"])
+]);
+var REF_OPTIONS = ["--parent", "--related", "--blocked-by", "--blocks", "--remove-parent", "--remove-related", "--remove-blocked-by", "--remove-blocks", "--issue", "--duplicate-of", "--superseded-by"];
+var UNHELD_OPTIONS = new Set(["--teammate", "--workspace", "--project", "--as", "--daemon", "--format", "--json", "--agent", "-q", "--quiet", "--if-match", "--idempotency-key"]);
+function callRefs(words) {
+  const refs = new Set;
+  const add = (value, qualifiedOnly = false) => {
+    for (const part of value.split(",")) {
+      const ref = part.trim();
+      if (QUALIFIED_REF_ONLY.test(ref) || !qualifiedOnly && SHORT_ID_ONLY.test(ref))
+        refs.add(ref);
+    }
+  };
+  for (const word of words)
+    add(word.value.replace(/^--[^=]+=([^]*)$/, "$1"), true);
+  const parsed = shellOptions(words);
+  for (const option of REF_OPTIONS)
+    for (const pair of parsed.occurrences.get(option) ?? [])
+      add(pair[1]?.value ?? pair[0].value.slice(option.length + 1));
+  const key = Object.keys(REF_AFTER).sort((a, b) => b.length - a.length).find((key) => key.split(" ").every((part, index) => parsed.args[index] === part));
+  if (key) {
+    const operands = parsed.args.slice(key.split(" ").length), arity = REF_AFTER[key];
+    for (const value of arity === "one" ? operands.slice(0, 1) : arity === "move" ? operands.slice(0, -1) : operands)
+      add(value);
+  }
+  return [...refs];
+}
+function splice(command, edits) {
+  const cuts = edits.filter((edit) => edit.end > edit.start);
+  const kept = edits.filter((edit) => !cuts.some((cut) => cut !== edit && cut.start <= edit.start && edit.start < cut.end && edit.end <= cut.end));
+  for (const edit of kept.sort((a, b) => b.start - a.start))
+    command = command.slice(0, edit.start) + edit.value + command.slice(edit.end);
+  return command;
+}
+var IDENTITY_VARS = new Set(["KATA_AUTHOR", "KATA_TEAMMATE", "KATA_INBOX_USER"]);
+var FOLDER_COMMANDS = new Set(["init", "doctor"]);
+var OWN_STORE = new Set(KATA_STORE_ENV);
+var PROGRAM_PREFIXES = new Set(["env", "/usr/bin/env", "nohup", "exec", "timeout"]);
+var SETTERS = new Set(["export", "declare", "typeset", "readonly", "local"]);
+var ACTOR_VARS = new Set(["KATA_AUTHOR", "USER"]);
+function movesActor(command) {
+  const actorAssignment = (word) => ASSIGNMENT.test(word.value) && ACTOR_VARS.has(assignedName(word.value));
+  return commandSegments(command).some(({ words }) => {
+    const context = commandContext(words);
+    if (!context)
+      return words.some(actorAssignment);
+    const head = words.slice(0, context.index), verb = words[context.index].value;
+    return context.assignments.some(actorAssignment) || head.some((word, i) => (word.value === "env" || word.value === "/usr/bin/env") && head[i + 1]?.value.startsWith("-") === true) || verb === "unset" || verb === "source" || verb === "." || SETTERS.has(verb) && words.slice(context.index + 1).some(actorAssignment);
+  });
+}
+var plainValue = (word, name) => word.value.startsWith(`${name}=`) ? word.value.slice(name.length + 1) : undefined;
+var PRINTERS = new Set(["which", "realpath", "readlink", "echo"]);
+var MAX_NESTING = 32;
+var MAX_PROGRAM = 256;
+function closesAtEnd(source) {
+  const text = /^(["']).*\1$/s.test(source) ? source.slice(1, -1) : source;
+  if (!text.startsWith("${"))
+    return false;
+  let depth = 0, parens = 0;
+  for (let n = 0;n < text.length; n++) {
+    const char = text[n];
+    if (char === "\\")
+      n++;
+    else if (char === "'") {
+      n = text.indexOf("'", n + 1);
+      if (n < 0)
+        return false;
+    } else if (char === '"') {
+      for (n++;n < text.length && text[n] !== '"'; n++)
+        if (text[n] === "\\")
+          n++;
+    } else if (char === "$" && text[n + 1] === "(") {
+      parens++;
+      n++;
+    } else if (parens) {
+      if (char === "(")
+        parens++;
+      else if (char === ")")
+        parens--;
+    } else if (char === "$" && text[n + 1] === "{") {
+      depth++;
+      n++;
+    } else if (char === "}" && --depth === 0)
+      return n === text.length - 1;
+  }
+  return false;
+}
+function substitutionLayout(segments) {
+  const children = new Map, lastWords = new Map, next = new Int32Array(segments.length).fill(-1);
+  const latest = [], start = [], tail = [], pending = [];
+  segments.forEach(({ depth, fresh, end, words }, at) => {
+    while (pending.length && segments[pending[pending.length - 1]].depth > depth)
+      pending.pop();
+    if (pending.length && segments[pending[pending.length - 1]].depth === depth)
+      next[pending.pop()] = at;
+    pending.push(at);
+    if (fresh && depth > 0) {
+      start[depth] = at;
+      delete tail[depth];
+      const owner = latest[depth - 1];
+      if (owner !== undefined) {
+        const list = children.get(owner);
+        if (list)
+          list.push(at);
+        else
+          children.set(owner, [at]);
+      }
+    }
+    if (words.length)
+      tail[depth] = at;
+    if (end === ")" && depth > 0 && start[depth] !== undefined && tail[depth] !== undefined)
+      lastWords.set(start[depth], tail[depth]);
+    latest[depth] = at;
+  });
+  return { children, lastWords, next };
+}
+function kataShell({ basename, executable, vars }) {
+  const isKata = (word) => word.endsWith("kata") && basename(word) === "kata" || word === executable || vars.some((name) => word === `$${name}` || word === `\${${name}}`);
+  function commands(command, callFolder) {
+    const found = [];
+    for (const { words: segment, context, proven, dir } of provenSegments(command, callFolder)) {
+      const word = segment[context.index];
+      if (word && isKata(word.value))
+        found.push({ executable: word, words: segment.slice(context.index + 1), assignments: context.assignments, directories: context.directories, inject: context.inject, proven, dir });
+    }
+    return found;
+  }
+  function folders(command, cwd) {
+    return commands(command, cwd).flatMap((invocation) => {
+      const folder = folderOf(invocation, shellOptions(invocation.words), cwd);
+      return folder ? [folder] : [];
+    });
+  }
+  function call(command, cwd) {
+    const calls = commands(command, cwd).map((invocation) => {
+      const parsed = shellOptions(invocation.words), [kind, first, second, third, fourth] = parsed.args;
+      const attention = kind === "meta" && first === "set" && third === "work.attention" && fourth === "ok";
+      return {
+        kind,
+        refs: callRefs(invocation.words),
+        project: parsed.value("--project"),
+        proven: invocation.proven,
+        as: parsed.options.has("--as"),
+        target: kind === "claim" ? first : attention ? second : undefined,
+        closes: kind === "close" ? first : undefined,
+        folder: folderOf(invocation, parsed, cwd)
+      };
+    });
+    return { calls, lone: loneCommand(command) };
+  }
+  function variableCommand(command) {
+    const set = new Map, segments = commandSegments(command), { children, lastWords, next } = substitutionLayout(segments), cursor = new Int32Array(segments.length);
+    const closeAt = (first, ticks) => {
+      const end = segments[lastWords.get(first) ?? -1]?.words.at(-1)?.end;
+      return end === undefined ? -1 : command.indexOf(ticks ? "`" : ")", end);
+    };
+    const printsKata = (first, level) => {
+      let at = first, filter = false;
+      for (;; ) {
+        const { words, end } = segments[at];
+        const program = words[0] && words[0].end - words[0].start <= MAX_PROGRAM ? basename(words[0].value) : undefined;
+        if (!program)
+          return false;
+        if (filter) {
+          if (program !== "head" && program !== "tail")
+            return false;
+        } else {
+          const flags = [];
+          let n = 1;
+          while (words[n] && (program === "echo" ? /^-[neE]+$/ : /^-/).test(words[n].value)) {
+            flags.push(words[n++].value);
+            if (flags.at(-1) === "--")
+              break;
+          }
+          const listed = program === "command" ? flags.includes("-v") : program === "type" ? flags.some((flag) => /^-a*[pP][apP]*$/.test(flag)) : PRINTERS.has(program);
+          if (!listed || !words[n] || !namesKata(words[n].value, at, words[n], level + 1))
+            return false;
+        }
+        if (end === "|")
+          filter = true;
+        else if (end === "||")
+          filter = false;
+        else
+          return end === "" || end === ")" || end === `
+` && next[at] >= 0 && segments[next[at]].words.length === 0 && segments[next[at]].end === ")";
+        at = next[at];
+        if (at < 0)
+          return false;
+      }
+    };
+    const bodyOf = (at, word) => {
+      const list = children.get(at);
+      if (!list)
+        return;
+      let n = cursor[at];
+      while (n < list.length && (segments[list[n]].words[0]?.start ?? -1) < word.start)
+        n++;
+      cursor[at] = n;
+      const start = n < list.length ? segments[list[n]].words[0]?.start : undefined;
+      return start !== undefined && start < word.end ? list[n] : undefined;
+    };
+    const namesKata = (text, at, word, level = 0) => {
+      if (text === undefined || level > MAX_NESTING)
+        return false;
+      const defaults = /\$\{\w+:?[-=]/y;
+      let pos = text.length - text.trimStart().length, opens = 0;
+      for (;; ) {
+        defaults.lastIndex = pos;
+        if (!defaults.test(text))
+          break;
+        pos = defaults.lastIndex;
+        opens++;
+      }
+      if (text.startsWith("$(", pos) || text[pos] === "`") {
+        const ticks = text[pos] === "`", body = bodyOf(at, word);
+        if (body === undefined || !printsKata(body, level))
+          return false;
+        let close = closeAt(body, ticks);
+        if (close < 0)
+          return false;
+        const quotes = () => {
+          while (command[close + 1] === '"' || command[close + 1] === "'")
+            close++;
+        };
+        quotes();
+        for (let n = 0;n < opens; n++) {
+          if (command[++close] !== "}")
+            return false;
+          quotes();
+        }
+        return close + 1 >= word.end || /\s/.test(command[close + 1]);
+      }
+      let end = pos, depth = 0, first = -1;
+      for (;end < text.length; end++) {
+        const char = text[end];
+        if (char === "$" && text[end + 1] === "{") {
+          depth++;
+          end++;
+        } else if (char === "}") {
+          if (depth)
+            depth--;
+          else if (opens)
+            break;
+        } else if (depth === 0 && first < 0 && /\s/.test(char)) {
+          first = end;
+          if (!opens)
+            break;
+        }
+      }
+      if (!isKata(text.slice(pos, first < 0 ? end : first)))
+        return false;
+      if (!opens)
+        return true;
+      for (let n = 0;n < opens; n++)
+        if (text[end + n] !== "}")
+          return false;
+      return text[end + opens] === undefined || /\s/.test(text[end + opens]);
+    };
+    for (let at = 0;at < segments.length; at++) {
+      const { words, end } = segments[at];
+      const context = commandContext(words);
+      const setter = SETTERS.has(words[0]?.value);
+      if (context && !setter) {
+        const word = words[context.index], plain = /^\$(?:(\w+)|\{(\w+)(?:\[[@*0-9]+\])?\})$/.exec(word.value);
+        const name = plain ? plain[1] ?? plain[2] : /^\$\{(\w+):?[-=]/.exec(word.value)?.[1];
+        if (name && (plain ? set.get(name) : closesAtEnd(command.slice(word.start, word.end)) && (set.get(name) || namesKata(word.value, at, word))))
+          return name;
+        continue;
+      }
+      for (const word of words)
+        if (ASSIGNMENT.test(word.value))
+          set.set(assignedName(word.value), namesKata(word.value.slice(word.value.indexOf("=") + 1), at, word));
+      const last = words.at(-1)?.value, element = segments[at + 1]?.words[0];
+      if (end === "(" && last && /^[A-Za-z_]\w*=$/.test(last))
+        set.set(assignedName(last), segments[at + 1]?.fresh === true && element !== undefined && namesKata(element.value, at + 1, element));
+    }
+    return;
+  }
+  function builtinVerb(words, index) {
+    const name = words[index].value;
+    return /^mcp__/.test(name) && !words.slice(0, index).some((word) => PROGRAM_PREFIXES.has(word.value)) ? mcpVerb(name) : undefined;
+  }
+  function mcpCommands(command) {
+    const found = [];
+    for (const { words, context, proven } of provenSegments(command)) {
+      const verb = builtinVerb(words, context.index);
+      if (!verb)
+        continue;
+      const rest = words.slice(context.index + 1), parsed = shellOptions(rest), named = [...parsed.args.filter((arg) => !arg.startsWith("@")), parsed.value("--ref") ?? ""];
+      for (const word of rest) {
+        try {
+          const input = JSON.parse(word.value);
+          if (typeof input?.ref === "string")
+            named.push(input.ref);
+        } catch {}
+      }
+      found.push({ verb, words: verb === "create" || verb === "next" ? [] : named.filter(Boolean), proven });
+    }
+    return found;
+  }
+  function mcpDelegate(command, teammate, version, schema) {
+    const edits = [];
+    for (const { words, context } of provenSegments(command)) {
+      const word = words[context.index], verb = builtinVerb(words, context.index);
+      if (!mcpTakesTeammate(verb, version))
+        continue;
+      if (verb && SINCE_VERBS.includes(verb) && !schemaDeclaresTeammate(schema?.(word.value)))
+        continue;
+      const pin = teammateEdits(command, shellOptions(words.slice(context.index + 1)), teammate);
+      edits.push(...pin.edits);
+      if (pin.flag)
+        edits.push({ start: word.end, end: word.end, value: pin.flag });
+    }
+    return splice(command, edits);
+  }
+  function prefixEdit(invocation, vars) {
+    const assignments = Object.entries(vars).map(([name, value]) => `${name}=${quote(value)}`).join(" ");
+    if (!assignments)
+      return [];
+    const { at, raw } = invocation.inject;
+    return [{ start: at, end: at, value: `${raw ? assignments : `env ${assignments}`} ` }];
+  }
+  function owedPair(invocation, args, transcript) {
+    const pair = transcript && closeEnv(transcript.env, args, transcript.agent, transcript.id);
+    if (!pair)
+      return;
+    const set = new Map(invocation.assignments.map((word) => [assignedName(word.value), word.value.slice(word.value.indexOf("=") + 1)]));
+    return Object.entries(pair).every(([name, value]) => set.get(name) === value) ? undefined : pair;
+  }
+  function withTranscript(command, transcript, extraEnv = {}, inbox) {
+    return splice(command, commands(command).flatMap((invocation) => {
+      const args = shellOptions(invocation.words).args;
+      const own = inbox && args[0] === "inbox" && !command.includes("KATA_INBOX_USER") ? { KATA_INBOX_USER: inbox } : {};
+      return prefixEdit(invocation, { ...owedPair(invocation, args, transcript), ...own, ...extraEnv });
+    }));
+  }
+  function identityAssignment(command, pinned = {}) {
+    const identity = (word) => {
+      if (!ASSIGNMENT.test(word.value))
+        return;
+      const name = assignedName(word.value);
+      return IDENTITY_VARS.has(name) && (pinned[name] === undefined || plainValue(word, name) !== pinned[name]) ? name : undefined;
+    };
+    for (const invocation of commands(command)) {
+      for (const word of invocation.assignments) {
+        const name = identity(word);
+        if (name)
+          return name;
+      }
+    }
+    for (const segment of commandSegments(command)) {
+      const words = segment.words.filter((word) => !RESERVED.has(word.value));
+      const first = words.findIndex((word) => !ASSIGNMENT.test(word.value));
+      const set = first < 0 ? words : SETTERS.has(words[first].value) ? words.slice(first + 1) : [];
+      for (const word of set) {
+        const name = identity(word);
+        if (name)
+          return name;
+      }
+    }
+    return;
+  }
+  function folderOf(invocation, parsed, cwd) {
+    return invocation.dir === null ? undefined : [invocation.dir || cwd, ...invocation.directories, parsed.value("--workspace") || "."];
+  }
+  function pinsToPlan(invocation, parsed, binding, where, inited) {
+    const folder = where && folderOf(invocation, parsed, where.cwd), key = folder && where.resolve(folder);
+    if (key && parsed.args[0] === "init")
+      inited.add(key);
+    if (FOLDER_COMMANDS.has(parsed.args[0]) || parsed.options.has("--daemon"))
+      return false;
+    if (invocation.assignments.some((word) => OWN_STORE.has(assignedName(word.value))))
+      return false;
+    if (key && [...inited].some((made) => where.within(key, made)))
+      return false;
+    const project = folder && where.projectAt(folder);
+    return !project || project === projectOf(binding.parent) || project === where.workspaceProject;
+  }
+  function teammateEdits(command, parsed, teammate) {
+    const own = parsed.occurrences.get("--teammate") ?? [], edits = [];
+    if (own.length === 1 && parsed.value("--teammate") === teammate)
+      return { edits, flag: "" };
+    for (const previous of own) {
+      let start = previous[0].start, end = previous[0].end;
+      for (const word of previous.slice(1)) {
+        if (command.slice(end, word.start).trim()) {
+          edits.push({ start, end, value: "" });
+          start = word.start;
+        }
+        end = word.end;
+      }
+      edits.push({ start, end, value: "" });
+    }
+    return { edits, flag: ` --teammate ${quote(teammate)}` };
+  }
+  function delegateEdits(command, teammate, binding, transcript, extraEnv, where) {
+    const assigned = identityAssignment(command, extraEnv);
+    if (assigned)
+      throw new Error(`Kata subagents keep the current actor, and the plugin sets your identity. Do not assign ${assigned}; KATA_AUTHOR, KATA_TEAMMATE and KATA_INBOX_USER are not permitted.`);
+    const edits = [], inited = new Set;
+    for (const invocation of commands(command, where?.cwd)) {
+      const parsed = shellOptions(invocation.words);
+      if (parsed.options.has("--as"))
+        throw new Error("Kata subagents keep the current actor. Use your assigned --teammate; --as is not permitted.");
+      const pin = teammateEdits(command, parsed, teammate);
+      edits.push(...pin.edits);
+      let flags = pin.flag;
+      if (binding && pinsToPlan(invocation, parsed, binding, where, inited)) {
+        if (!parsed.options.has("--workspace"))
+          flags += ` --workspace ${quote(binding.workspace)}`;
+        if (!parsed.options.has("--project"))
+          flags += ` --project ${quote(projectOf(binding.parent))}`;
+      }
+      if (flags)
+        edits.push({ start: invocation.executable.end, end: invocation.executable.end, value: flags });
+      const owed = Object.fromEntries(Object.entries(extraEnv).filter(([name, value]) => !invocation.assignments.some((word) => plainValue(word, name) === value)));
+      edits.push(...prefixEdit(invocation, { ...owedPair(invocation, parsed.args, transcript), ...owed }));
+    }
+    return edits;
+  }
+  return {
+    commands,
+    variableCommand,
+    call,
+    folders,
+    withTranscript,
+    mcpCommands,
+    mcpDelegate,
+    delegate: (command, teammate, binding, transcript, extraEnv = {}, where) => splice(command, delegateEdits(command, teammate, binding, transcript, extraEnv, where))
+  };
+}
+
+// core/cited-tests.ts
+var DONE_REASONS = new Set(["done"]);
+var written = (value) => !!value && !/[$`]/.test(value);
+function citedTests(shell, call, cwd) {
+  if ("mcp" in call) {
+    const { tool, input } = call.mcp;
+    if (mcpVerb(tool) !== "close" || !isRecord(input) || typeof input.ref !== "string" || input.dry_run === true || !DONE_REASONS.has(String(input.reason)))
+      return [];
+    const tests = (Array.isArray(input.evidence) ? input.evidence : []).flatMap((item) => isRecord(item) && item.type === "test" && typeof item.command === "string" && written(item.command) ? [item.command] : []);
+    return tests.length ? [{ ref: input.ref, tests, before: [] }] : [];
+  }
+  const { command } = call.shell;
+  return shell.commands(command, cwd).flatMap((invocation) => {
+    const parsed = shellOptions(invocation.words), [kind, ref] = parsed.args;
+    const on = (flag) => parsed.options.has(flag) && parsed.value(flag) !== "false";
+    if (kind !== "close" || !ref || on("--dry") || !(on("--done") || DONE_REASONS.has(parsed.value("--reason") ?? "")))
+      return [];
+    const valueOf = (flag) => (parsed.occurrences.get(flag) ?? []).map((pair) => pair[1]?.value ?? pair[0].value.slice(flag.length + 1));
+    const tests = [...valueOf("--test"), ...valueOf("--evidence").filter((value) => value.startsWith("test:")).map((value) => value.slice("test:".length))].filter(written);
+    return tests.length ? [{ ref, tests, before: ranTexts(command, invocation.executable.start) }] : [];
+  });
+}
+
 // core/ref-learning.ts
 function createRefLearning(e) {
   const { state, touched, currentId, platform, shell, wording, main, bounded, debug } = e;
@@ -2914,10 +3493,50 @@ function createRefLearning(e) {
   function recordRuns(ctx, event, command) {
     if (!e.records || sessionIdOf(ctx) !== currentId())
       return;
-    const code = event.details && "exitCode" in event.details ? event.details.exitCode : undefined;
-    const passed = code === undefined ? !event.shell?.background : code === 0;
-    if (passed)
+    if (passedResult(event))
       touched().seen.record(passingRuns(command, textOf(event.content)));
+  }
+  function passedResult(event) {
+    const code = event.details && "exitCode" in event.details ? event.details.exitCode : undefined;
+    return code === undefined ? !event.shell?.background : code === 0;
+  }
+  function actorOf(ctx) {
+    if (main(ctx))
+      return sessionIdOf(ctx) === currentId() ? LEAD_ACTOR : undefined;
+    return e.delegates.agentOf(ctx)?.id ?? ctx?.agent?.id;
+  }
+  const advice = new Map;
+  function adviseCall(ctx, call, actorKey) {
+    const actor = actorKey ?? actorOf(ctx);
+    if (actor === undefined || !touched().ran.known(actor))
+      return;
+    for (const { ref, tests, before } of citedTests(shell, call, "shell" in call ? call.shell.cwd || ctx.cwd : undefined)) {
+      for (const test of tests) {
+        if (touched().ran.ran(actor, test, before))
+          continue;
+        const line = testNotRunLine(ref, test, touched().ran.recent(actor), touched().ran.docsOnly(actor));
+        if (actor === LEAD_ACTOR)
+          e.tellLead(`cites-test:${ref}:${test}`, line);
+        else {
+          const own = advice.get(actor) ?? [];
+          if (own.includes(line))
+            continue;
+          advice.delete(actor);
+          advice.set(actor, [...own, line]);
+          if (advice.size > LIMITS.ranActorsMax)
+            advice.delete(advice.keys().next().value);
+        }
+      }
+    }
+  }
+  function takeAdvice(ctx) {
+    const actor = actorOf(ctx);
+    const lines = actor ? advice.get(actor) : undefined;
+    if (!actor || !lines)
+      return;
+    advice.delete(actor);
+    return lines.join(`
+`);
   }
   async function learnCall(ctx, call) {
     if (!("shell" in call) || !main(ctx))
@@ -2940,6 +3559,11 @@ function createRefLearning(e) {
         touched().learnedProjects.add(project);
       if (outcome.issue)
         touched().learned.add(outcome.issue);
+    }
+    if (event.shell && passedResult(event)) {
+      const actor = actorOf(ctx);
+      if (actor !== undefined)
+        touched().ran.record(actor, event.shell.command);
     }
     const invocation = shellInvocation(ctx, event);
     if (!invocation)
@@ -3005,9 +3629,19 @@ function createRefLearning(e) {
       e.tellLead(`work-folder:${parent}:${found.project}`, workFolderLine(found.project, found.folder, projectOf(parent), wording));
     }
   }
+  function noteActor(ctx, call) {
+    const actor = actorOf(ctx);
+    if (actor === undefined)
+      return;
+    if ("shell" in call)
+      adviseCall(ctx, call, actor);
+    else
+      touched().ran.wrote(actor, writtenPlaces(call).map(({ place }) => place));
+  }
   function refGuard(ctx, call, also = () => {
     return;
   }) {
+    noteActor(ctx, call);
     const noted = bounded(noteWorkFolder(ctx, call).catch(debug), LIMITS.refGuardMs);
     if (!e.refGuardOn())
       return noted.then(() => {
@@ -3056,7 +3690,7 @@ function createRefLearning(e) {
       return refGuardRefusal("shell" in call ? "shell" : "write", found);
     })(), LIMITS.refGuardMs)]).then(([, refused]) => refused);
   }
-  return { knownRefs, workspaceProject, tomlProject, callFolder, callProject, shellInvocation, failedResult, mcpCalls, learn, noteDelegateFolder, refGuard };
+  return { knownRefs, workspaceProject, tomlProject, callFolder, callProject, shellInvocation, failedResult, mcpCalls, learn, noteDelegateFolder, refGuard, adviseCall, takeAdvice, actorOf };
 }
 
 // core/settings.ts
@@ -5212,7 +5846,7 @@ function delegateContext(executable, name, ref, teammate, binding, options = {})
 Before you finish, whatever the outcome, comment what changed, how verified, what remains: comment ${quote(ref)} --body-stdin <<'EOF'
 <report>
 EOF
-When verified, close it: close ${quote(ref)} --done --message '<${PROOF_MIN}+ characters>' --evidence '<kind>:<value>' (commit:, test:, pr: merged, reviewed-paths:, external:). When you need someone: meta set ${quote(ref)} work.attention needs-human (or stuck). Leave it open if unfinished, on an unmerged PR (meta set ${quote(ref)} work.pr_url <url>) or if your task says "${LEAVE_OPEN}".${options.context?.length ? ` Context only: ${options.context.join(", ")}. Read them; do not claim, edit or close them.` : ""}${options.citesHandle ? ` ${HANDLE_REPLY}` : ""}${inboxLine(options.inbox)}`;
+When verified, close it: close ${quote(ref)} --done --message '<${PROOF_MIN}+ characters>' --evidence '<kind>:<value>' (commit:, test:, pr: merged, reviewed-paths:, external:). When you need someone: meta set ${quote(ref)} work.attention needs-human (or stuck). Leave it open if unfinished, on an unmerged PR (meta set ${quote(ref)} work.pr_url <url>) or if your task says "${LEAVE_OPEN}". ${REMAINING_LEAVES_OPEN}${options.context?.length ? ` Context only: ${options.context.join(", ")}. Read them; do not claim, edit or close them.` : ""}${options.citesHandle ? ` ${HANDLE_REPLY}` : ""}${inboxLine(options.inbox)}`;
 }
 var planParentLine = (ref) => `${ref} is the lead's plan parent: read it, don't close it; the lead closes it.`;
 var inboxLine = (address) => address ? ` Your Kata inbox is ${address}; requests sent there reach you.` : "";
@@ -9113,7 +9747,7 @@ function createNativeMirror(e) {
         if (delegatedTask(t))
           lines.push(delegatedDoneLine(t.content, t.ref));
         else if (!t.prUrl)
-          closes.push(closeFirstLine(t.content, t.ref, advice.prException?.(t.ref)));
+          closes.push(closeFirstLine(t.content, t.ref, advice.prException?.(t.ref), e.noTest()));
       }
       for (const ticket of new Set(own.filter((t) => t.ticket).map((t) => t.ticket))) {
         const item = own.find((t) => t.ticket === ticket);
@@ -9362,7 +9996,7 @@ var newMemory = () => ({
   stopOps: 0,
   deferredDone: new Map
 });
-var newShell = () => ({ claimed: new Set, learned: new Set, learnedProjects: new Set, seen: createSeen() });
+var newShell = () => ({ claimed: new Set, learned: new Set, learnedProjects: new Set, seen: createSeen(), ran: createActorRecord() });
 var newCall = () => ({ tickets: [], wontfixClosed: 0, wontfixDeferred: 0 });
 
 class ClosePending extends Error {
@@ -9620,473 +10254,6 @@ function createTicketCompletion(kata, scope, debug, timers) {
       const found = await findTickets(line, tickets, timers, searchOptions(), signal);
       return found?.tickets.length ? { prefix: found.prefix, items: found.tickets.map(rowOf) } : null;
     }
-  };
-}
-
-// core/shell.ts
-var VALUE_OPTIONS = new Set(["--body", "--confirmed", "--refuted", "--file", "--follow-up", "--body-file", "--message", "-m", "--comment", "--evidence", "--test", "--commit", "--pr", "--reviewed", "--reason", "--idempotency-key", "--parent", "--related", "--blocked-by", "--blocks", "--meta", "--owner", "--label", "--priority", "--if-match", "--if-value", "--if-from", "--workspace", "--project", "--teammate", "--as", "--for", "--format", "--daemon", "--title", "--ttl", "--since", "--kind", "--thread", "--until", "--reply", "--refute", "--supersede", "--re", "--to", "--repeat", "--timezone", "--confirm", "--expect-owner", "--docbank", "--duplicate-of", "--superseded-by", "--refs-from", "--poll-interval", "--timeout", "--connector", "--external", "--use", "--adopt", "--version", "--remove-parent", "--remove-related", "--remove-blocked-by", "--remove-blocks", "--issue", "-o", "--output"]);
-function shellOptions(words) {
-  const options = new Map, occurrences = new Map, args = [];
-  for (let i = 0;i < words.length; i++) {
-    const word = words[i];
-    if (word.value === "--") {
-      args.push(...words.slice(i + 1).map((w) => w.value));
-      break;
-    }
-    const flag = word.value.split("=")[0];
-    if (word.value.startsWith("-")) {
-      if (VALUE_OPTIONS.has(flag) && !word.value.includes("=") && words[i + 1])
-        options.set(flag, [word, words[++i]]);
-      else
-        options.set(flag, [word]);
-      occurrences.set(flag, [...occurrences.get(flag) || [], options.get(flag)]);
-    } else
-      args.push(word.value);
-  }
-  const value = (key) => {
-    const pair = options.get(key);
-    return pair?.[1]?.value ?? pair?.[0]?.value.slice(key.length + 1);
-  };
-  return { options, occurrences, args, value };
-}
-var REF_AFTER = Object.fromEntries([
-  ..."assign unassign claim close comment delete edit notify deadline schedule purge restore reopen status show".split(" ").map((key) => [key, "one"]),
-  ["wait", "all"],
-  ["move", "move"],
-  ["comment edit", "one"],
-  ..."add rm".split(" ").map((op) => [`label ${op}`, "one"]),
-  ..."get set unset".split(" ").map((op) => [`meta ${op}`, "one"]),
-  ..."bind show reconcile pause resume resolve-field resolve-comment unbind".split(" ").map((op) => [`bridge ${op}`, "one"]),
-  ..."acquire renew release force-release steal".split(" ").map((op) => [`federation lease ${op}`, "one"]),
-  ..."link add get rm ls".split(" ").map((op) => [`docbank attachments ${op}`, "one"])
-]);
-var REF_OPTIONS = ["--parent", "--related", "--blocked-by", "--blocks", "--remove-parent", "--remove-related", "--remove-blocked-by", "--remove-blocks", "--issue", "--duplicate-of", "--superseded-by"];
-var UNHELD_OPTIONS = new Set(["--teammate", "--workspace", "--project", "--as", "--daemon", "--format", "--json", "--agent", "-q", "--quiet", "--if-match", "--idempotency-key"]);
-function callRefs(words) {
-  const refs = new Set;
-  const add = (value, qualifiedOnly = false) => {
-    for (const part of value.split(",")) {
-      const ref = part.trim();
-      if (QUALIFIED_REF_ONLY.test(ref) || !qualifiedOnly && SHORT_ID_ONLY.test(ref))
-        refs.add(ref);
-    }
-  };
-  for (const word of words)
-    add(word.value.replace(/^--[^=]+=([^]*)$/, "$1"), true);
-  const parsed = shellOptions(words);
-  for (const option of REF_OPTIONS)
-    for (const pair of parsed.occurrences.get(option) ?? [])
-      add(pair[1]?.value ?? pair[0].value.slice(option.length + 1));
-  const key = Object.keys(REF_AFTER).sort((a, b) => b.length - a.length).find((key) => key.split(" ").every((part, index) => parsed.args[index] === part));
-  if (key) {
-    const operands = parsed.args.slice(key.split(" ").length), arity = REF_AFTER[key];
-    for (const value of arity === "one" ? operands.slice(0, 1) : arity === "move" ? operands.slice(0, -1) : operands)
-      add(value);
-  }
-  return [...refs];
-}
-function splice(command, edits) {
-  const cuts = edits.filter((edit) => edit.end > edit.start);
-  const kept = edits.filter((edit) => !cuts.some((cut) => cut !== edit && cut.start <= edit.start && edit.start < cut.end && edit.end <= cut.end));
-  for (const edit of kept.sort((a, b) => b.start - a.start))
-    command = command.slice(0, edit.start) + edit.value + command.slice(edit.end);
-  return command;
-}
-var IDENTITY_VARS = new Set(["KATA_AUTHOR", "KATA_TEAMMATE", "KATA_INBOX_USER"]);
-var FOLDER_COMMANDS = new Set(["init", "doctor"]);
-var OWN_STORE = new Set(KATA_STORE_ENV);
-var PROGRAM_PREFIXES = new Set(["env", "/usr/bin/env", "nohup", "exec", "timeout"]);
-var SETTERS = new Set(["export", "declare", "typeset", "readonly", "local"]);
-var ACTOR_VARS = new Set(["KATA_AUTHOR", "USER"]);
-function movesActor(command) {
-  const actorAssignment = (word) => ASSIGNMENT.test(word.value) && ACTOR_VARS.has(assignedName(word.value));
-  return commandSegments(command).some(({ words }) => {
-    const context = commandContext(words);
-    if (!context)
-      return words.some(actorAssignment);
-    const head = words.slice(0, context.index), verb = words[context.index].value;
-    return context.assignments.some(actorAssignment) || head.some((word, i) => (word.value === "env" || word.value === "/usr/bin/env") && head[i + 1]?.value.startsWith("-") === true) || verb === "unset" || verb === "source" || verb === "." || SETTERS.has(verb) && words.slice(context.index + 1).some(actorAssignment);
-  });
-}
-var plainValue = (word, name) => word.value.startsWith(`${name}=`) ? word.value.slice(name.length + 1) : undefined;
-var PRINTERS = new Set(["which", "realpath", "readlink", "echo"]);
-var MAX_NESTING = 32;
-var MAX_PROGRAM = 256;
-function closesAtEnd(source) {
-  const text = /^(["']).*\1$/s.test(source) ? source.slice(1, -1) : source;
-  if (!text.startsWith("${"))
-    return false;
-  let depth = 0, parens = 0;
-  for (let n = 0;n < text.length; n++) {
-    const char = text[n];
-    if (char === "\\")
-      n++;
-    else if (char === "'") {
-      n = text.indexOf("'", n + 1);
-      if (n < 0)
-        return false;
-    } else if (char === '"') {
-      for (n++;n < text.length && text[n] !== '"'; n++)
-        if (text[n] === "\\")
-          n++;
-    } else if (char === "$" && text[n + 1] === "(") {
-      parens++;
-      n++;
-    } else if (parens) {
-      if (char === "(")
-        parens++;
-      else if (char === ")")
-        parens--;
-    } else if (char === "$" && text[n + 1] === "{") {
-      depth++;
-      n++;
-    } else if (char === "}" && --depth === 0)
-      return n === text.length - 1;
-  }
-  return false;
-}
-function substitutionLayout(segments) {
-  const children = new Map, lastWords = new Map, next = new Int32Array(segments.length).fill(-1);
-  const latest = [], start = [], tail = [], pending = [];
-  segments.forEach(({ depth, fresh, end, words }, at) => {
-    while (pending.length && segments[pending[pending.length - 1]].depth > depth)
-      pending.pop();
-    if (pending.length && segments[pending[pending.length - 1]].depth === depth)
-      next[pending.pop()] = at;
-    pending.push(at);
-    if (fresh && depth > 0) {
-      start[depth] = at;
-      delete tail[depth];
-      const owner = latest[depth - 1];
-      if (owner !== undefined) {
-        const list = children.get(owner);
-        if (list)
-          list.push(at);
-        else
-          children.set(owner, [at]);
-      }
-    }
-    if (words.length)
-      tail[depth] = at;
-    if (end === ")" && depth > 0 && start[depth] !== undefined && tail[depth] !== undefined)
-      lastWords.set(start[depth], tail[depth]);
-    latest[depth] = at;
-  });
-  return { children, lastWords, next };
-}
-function kataShell({ basename, executable, vars }) {
-  const isKata = (word) => word.endsWith("kata") && basename(word) === "kata" || word === executable || vars.some((name) => word === `$${name}` || word === `\${${name}}`);
-  function commands(command, callFolder) {
-    const found = [];
-    for (const { words: segment, context, proven, dir } of provenSegments(command, callFolder)) {
-      const word = segment[context.index];
-      if (word && isKata(word.value))
-        found.push({ executable: word, words: segment.slice(context.index + 1), assignments: context.assignments, directories: context.directories, inject: context.inject, proven, dir });
-    }
-    return found;
-  }
-  function folders(command, cwd) {
-    return commands(command, cwd).flatMap((invocation) => {
-      const folder = folderOf(invocation, shellOptions(invocation.words), cwd);
-      return folder ? [folder] : [];
-    });
-  }
-  function call(command, cwd) {
-    const calls = commands(command, cwd).map((invocation) => {
-      const parsed = shellOptions(invocation.words), [kind, first, second, third, fourth] = parsed.args;
-      const attention = kind === "meta" && first === "set" && third === "work.attention" && fourth === "ok";
-      return {
-        kind,
-        refs: callRefs(invocation.words),
-        project: parsed.value("--project"),
-        proven: invocation.proven,
-        as: parsed.options.has("--as"),
-        target: kind === "claim" ? first : attention ? second : undefined,
-        closes: kind === "close" ? first : undefined,
-        folder: folderOf(invocation, parsed, cwd)
-      };
-    });
-    return { calls, lone: loneCommand(command) };
-  }
-  function variableCommand(command) {
-    const set = new Map, segments = commandSegments(command), { children, lastWords, next } = substitutionLayout(segments), cursor = new Int32Array(segments.length);
-    const closeAt = (first, ticks) => {
-      const end = segments[lastWords.get(first) ?? -1]?.words.at(-1)?.end;
-      return end === undefined ? -1 : command.indexOf(ticks ? "`" : ")", end);
-    };
-    const printsKata = (first, level) => {
-      let at = first, filter = false;
-      for (;; ) {
-        const { words, end } = segments[at];
-        const program = words[0] && words[0].end - words[0].start <= MAX_PROGRAM ? basename(words[0].value) : undefined;
-        if (!program)
-          return false;
-        if (filter) {
-          if (program !== "head" && program !== "tail")
-            return false;
-        } else {
-          const flags = [];
-          let n = 1;
-          while (words[n] && (program === "echo" ? /^-[neE]+$/ : /^-/).test(words[n].value)) {
-            flags.push(words[n++].value);
-            if (flags.at(-1) === "--")
-              break;
-          }
-          const listed = program === "command" ? flags.includes("-v") : program === "type" ? flags.some((flag) => /^-a*[pP][apP]*$/.test(flag)) : PRINTERS.has(program);
-          if (!listed || !words[n] || !namesKata(words[n].value, at, words[n], level + 1))
-            return false;
-        }
-        if (end === "|")
-          filter = true;
-        else if (end === "||")
-          filter = false;
-        else
-          return end === "" || end === ")" || end === `
-` && next[at] >= 0 && segments[next[at]].words.length === 0 && segments[next[at]].end === ")";
-        at = next[at];
-        if (at < 0)
-          return false;
-      }
-    };
-    const bodyOf = (at, word) => {
-      const list = children.get(at);
-      if (!list)
-        return;
-      let n = cursor[at];
-      while (n < list.length && (segments[list[n]].words[0]?.start ?? -1) < word.start)
-        n++;
-      cursor[at] = n;
-      const start = n < list.length ? segments[list[n]].words[0]?.start : undefined;
-      return start !== undefined && start < word.end ? list[n] : undefined;
-    };
-    const namesKata = (text, at, word, level = 0) => {
-      if (text === undefined || level > MAX_NESTING)
-        return false;
-      const defaults = /\$\{\w+:?[-=]/y;
-      let pos = text.length - text.trimStart().length, opens = 0;
-      for (;; ) {
-        defaults.lastIndex = pos;
-        if (!defaults.test(text))
-          break;
-        pos = defaults.lastIndex;
-        opens++;
-      }
-      if (text.startsWith("$(", pos) || text[pos] === "`") {
-        const ticks = text[pos] === "`", body = bodyOf(at, word);
-        if (body === undefined || !printsKata(body, level))
-          return false;
-        let close = closeAt(body, ticks);
-        if (close < 0)
-          return false;
-        const quotes = () => {
-          while (command[close + 1] === '"' || command[close + 1] === "'")
-            close++;
-        };
-        quotes();
-        for (let n = 0;n < opens; n++) {
-          if (command[++close] !== "}")
-            return false;
-          quotes();
-        }
-        return close + 1 >= word.end || /\s/.test(command[close + 1]);
-      }
-      let end = pos, depth = 0, first = -1;
-      for (;end < text.length; end++) {
-        const char = text[end];
-        if (char === "$" && text[end + 1] === "{") {
-          depth++;
-          end++;
-        } else if (char === "}") {
-          if (depth)
-            depth--;
-          else if (opens)
-            break;
-        } else if (depth === 0 && first < 0 && /\s/.test(char)) {
-          first = end;
-          if (!opens)
-            break;
-        }
-      }
-      if (!isKata(text.slice(pos, first < 0 ? end : first)))
-        return false;
-      if (!opens)
-        return true;
-      for (let n = 0;n < opens; n++)
-        if (text[end + n] !== "}")
-          return false;
-      return text[end + opens] === undefined || /\s/.test(text[end + opens]);
-    };
-    for (let at = 0;at < segments.length; at++) {
-      const { words, end } = segments[at];
-      const context = commandContext(words);
-      const setter = SETTERS.has(words[0]?.value);
-      if (context && !setter) {
-        const word = words[context.index], plain = /^\$(?:(\w+)|\{(\w+)(?:\[[@*0-9]+\])?\})$/.exec(word.value);
-        const name = plain ? plain[1] ?? plain[2] : /^\$\{(\w+):?[-=]/.exec(word.value)?.[1];
-        if (name && (plain ? set.get(name) : closesAtEnd(command.slice(word.start, word.end)) && (set.get(name) || namesKata(word.value, at, word))))
-          return name;
-        continue;
-      }
-      for (const word of words)
-        if (ASSIGNMENT.test(word.value))
-          set.set(assignedName(word.value), namesKata(word.value.slice(word.value.indexOf("=") + 1), at, word));
-      const last = words.at(-1)?.value, element = segments[at + 1]?.words[0];
-      if (end === "(" && last && /^[A-Za-z_]\w*=$/.test(last))
-        set.set(assignedName(last), segments[at + 1]?.fresh === true && element !== undefined && namesKata(element.value, at + 1, element));
-    }
-    return;
-  }
-  function builtinVerb(words, index) {
-    const name = words[index].value;
-    return /^mcp__/.test(name) && !words.slice(0, index).some((word) => PROGRAM_PREFIXES.has(word.value)) ? mcpVerb(name) : undefined;
-  }
-  function mcpCommands(command) {
-    const found = [];
-    for (const { words, context, proven } of provenSegments(command)) {
-      const verb = builtinVerb(words, context.index);
-      if (!verb)
-        continue;
-      const rest = words.slice(context.index + 1), parsed = shellOptions(rest), named = [...parsed.args.filter((arg) => !arg.startsWith("@")), parsed.value("--ref") ?? ""];
-      for (const word of rest) {
-        try {
-          const input = JSON.parse(word.value);
-          if (typeof input?.ref === "string")
-            named.push(input.ref);
-        } catch {}
-      }
-      found.push({ verb, words: verb === "create" || verb === "next" ? [] : named.filter(Boolean), proven });
-    }
-    return found;
-  }
-  function mcpDelegate(command, teammate, version, schema) {
-    const edits = [];
-    for (const { words, context } of provenSegments(command)) {
-      const word = words[context.index], verb = builtinVerb(words, context.index);
-      if (!mcpTakesTeammate(verb, version))
-        continue;
-      if (verb && SINCE_VERBS.includes(verb) && !schemaDeclaresTeammate(schema?.(word.value)))
-        continue;
-      const pin = teammateEdits(command, shellOptions(words.slice(context.index + 1)), teammate);
-      edits.push(...pin.edits);
-      if (pin.flag)
-        edits.push({ start: word.end, end: word.end, value: pin.flag });
-    }
-    return splice(command, edits);
-  }
-  function prefixEdit(invocation, vars) {
-    const assignments = Object.entries(vars).map(([name, value]) => `${name}=${quote(value)}`).join(" ");
-    if (!assignments)
-      return [];
-    const { at, raw } = invocation.inject;
-    return [{ start: at, end: at, value: `${raw ? assignments : `env ${assignments}`} ` }];
-  }
-  function owedPair(invocation, args, transcript) {
-    const pair = transcript && closeEnv(transcript.env, args, transcript.agent, transcript.id);
-    if (!pair)
-      return;
-    const set = new Map(invocation.assignments.map((word) => [assignedName(word.value), word.value.slice(word.value.indexOf("=") + 1)]));
-    return Object.entries(pair).every(([name, value]) => set.get(name) === value) ? undefined : pair;
-  }
-  function withTranscript(command, transcript, extraEnv = {}, inbox) {
-    return splice(command, commands(command).flatMap((invocation) => {
-      const args = shellOptions(invocation.words).args;
-      const own = inbox && args[0] === "inbox" && !command.includes("KATA_INBOX_USER") ? { KATA_INBOX_USER: inbox } : {};
-      return prefixEdit(invocation, { ...owedPair(invocation, args, transcript), ...own, ...extraEnv });
-    }));
-  }
-  function identityAssignment(command, pinned = {}) {
-    const identity = (word) => {
-      if (!ASSIGNMENT.test(word.value))
-        return;
-      const name = assignedName(word.value);
-      return IDENTITY_VARS.has(name) && (pinned[name] === undefined || plainValue(word, name) !== pinned[name]) ? name : undefined;
-    };
-    for (const invocation of commands(command)) {
-      for (const word of invocation.assignments) {
-        const name = identity(word);
-        if (name)
-          return name;
-      }
-    }
-    for (const segment of commandSegments(command)) {
-      const words = segment.words.filter((word) => !RESERVED.has(word.value));
-      const first = words.findIndex((word) => !ASSIGNMENT.test(word.value));
-      const set = first < 0 ? words : SETTERS.has(words[first].value) ? words.slice(first + 1) : [];
-      for (const word of set) {
-        const name = identity(word);
-        if (name)
-          return name;
-      }
-    }
-    return;
-  }
-  function folderOf(invocation, parsed, cwd) {
-    return invocation.dir === null ? undefined : [invocation.dir || cwd, ...invocation.directories, parsed.value("--workspace") || "."];
-  }
-  function pinsToPlan(invocation, parsed, binding, where, inited) {
-    const folder = where && folderOf(invocation, parsed, where.cwd), key = folder && where.resolve(folder);
-    if (key && parsed.args[0] === "init")
-      inited.add(key);
-    if (FOLDER_COMMANDS.has(parsed.args[0]) || parsed.options.has("--daemon"))
-      return false;
-    if (invocation.assignments.some((word) => OWN_STORE.has(assignedName(word.value))))
-      return false;
-    if (key && [...inited].some((made) => where.within(key, made)))
-      return false;
-    const project = folder && where.projectAt(folder);
-    return !project || project === projectOf(binding.parent) || project === where.workspaceProject;
-  }
-  function teammateEdits(command, parsed, teammate) {
-    const own = parsed.occurrences.get("--teammate") ?? [], edits = [];
-    if (own.length === 1 && parsed.value("--teammate") === teammate)
-      return { edits, flag: "" };
-    for (const previous of own) {
-      let start = previous[0].start, end = previous[0].end;
-      for (const word of previous.slice(1)) {
-        if (command.slice(end, word.start).trim()) {
-          edits.push({ start, end, value: "" });
-          start = word.start;
-        }
-        end = word.end;
-      }
-      edits.push({ start, end, value: "" });
-    }
-    return { edits, flag: ` --teammate ${quote(teammate)}` };
-  }
-  function delegateEdits(command, teammate, binding, transcript, extraEnv, where) {
-    const assigned = identityAssignment(command, extraEnv);
-    if (assigned)
-      throw new Error(`Kata subagents keep the current actor, and the plugin sets your identity. Do not assign ${assigned}; KATA_AUTHOR, KATA_TEAMMATE and KATA_INBOX_USER are not permitted.`);
-    const edits = [], inited = new Set;
-    for (const invocation of commands(command, where?.cwd)) {
-      const parsed = shellOptions(invocation.words);
-      if (parsed.options.has("--as"))
-        throw new Error("Kata subagents keep the current actor. Use your assigned --teammate; --as is not permitted.");
-      const pin = teammateEdits(command, parsed, teammate);
-      edits.push(...pin.edits);
-      let flags = pin.flag;
-      if (binding && pinsToPlan(invocation, parsed, binding, where, inited)) {
-        if (!parsed.options.has("--workspace"))
-          flags += ` --workspace ${quote(binding.workspace)}`;
-        if (!parsed.options.has("--project"))
-          flags += ` --project ${quote(projectOf(binding.parent))}`;
-      }
-      if (flags)
-        edits.push({ start: invocation.executable.end, end: invocation.executable.end, value: flags });
-      const owed = Object.fromEntries(Object.entries(extraEnv).filter(([name, value]) => !invocation.assignments.some((word) => plainValue(word, name) === value)));
-      edits.push(...prefixEdit(invocation, { ...owedPair(invocation, parsed.args, transcript), ...owed }));
-    }
-    return edits;
-  }
-  return {
-    commands,
-    variableCommand,
-    call,
-    folders,
-    withTranscript,
-    mcpCommands,
-    mcpDelegate,
-    delegate: (command, teammate, binding, transcript, extraEnv = {}, where) => splice(command, delegateEdits(command, teammate, binding, transcript, extraEnv, where))
   };
 }
 
@@ -10580,7 +10747,8 @@ function buildCore(host, given, newSession, signals, ledger, leadCore) {
     debug,
     tellLead: (key, line) => tellLead(key, line)
   });
-  const { knownRefs, workspaceProject, tomlProject, callFolder, shellInvocation, failedResult, mcpCalls, learn, refGuard } = learning;
+  const { knownRefs, workspaceProject, tomlProject, callFolder, shellInvocation, failedResult, mcpCalls, learn, refGuard, adviseCall, takeAdvice, actorOf } = learning;
+  const docsOnly = () => touched.ran.docsOnly(leadCore ? LEAD_ACTOR : currentCtx && actorOf(currentCtx) || LEAD_ACTOR);
   const box = createSessionInbox({
     state,
     currentId: () => currentId,
@@ -11895,7 +12063,7 @@ ${task.content}` : task.ref || task.content;
     if (!problem)
       return;
     const seen = change.evidence?.some((e) => e.trim()) ? undefined : touched.seen.line(windowKey(task));
-    throw new Error(requireProofLine(problem, ref, task.content, !options.blockedStatus ? RULES.openPr("block it") : RULES.openPrBlock("block it"), seen));
+    throw new Error(requireProofLine(problem, ref, task.content, !options.blockedStatus ? RULES.openPr("block it") : RULES.openPrBlock("block it"), seen, { noTest: docsOnly(), delegate: !leadCore }));
   }
   async function transitionNamed(job, task, to, change, cwd, asked) {
     const { status: from, ticket } = task;
@@ -13428,6 +13596,7 @@ ${planText}` : planText;
     unassigned,
     entryRefusal,
     forkSource,
+    noTest: docsOnly,
     owedNotices,
     nativePlanSection,
     namedParentDue,
@@ -13435,7 +13604,11 @@ ${planText}` : planText;
     claimWhy,
     saveSoon
   });
-  const mcp = createMcpRoute(delegates, { release: () => kata.release() });
+  const mcpRoute = createMcpRoute(delegates, { release: () => kata.release() });
+  const mcp = { ...mcpRoute, route(ctx, tool, input, caller) {
+    adviseCall(ctx, { mcp: { tool, input } }, typeof caller?.delegate === "string" ? caller.delegate : undefined);
+    return mcpRoute.route(ctx, tool, input, caller);
+  } };
   const route = createShellRoute({
     shell,
     platform,
@@ -13612,8 +13785,11 @@ ${planText}` : planText;
       delivered: (ctx, inbox) => box.delivered(ctx, inbox),
       inbox(ctx) {
         kickVerdicts(ctx);
-        return box.toolNotice(ctx);
+        return [box.toolNotice(ctx), takeAdvice(ctx)].filter(Boolean).join(`
+`) || undefined;
       },
+      advice: takeAdvice,
+      advise: (ctx, call) => adviseCall(ctx, call),
       async call(ctx, call = {}) {
         see(ctx);
         if (call.startsChild && main(ctx))

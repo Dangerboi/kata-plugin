@@ -4,7 +4,7 @@
 // that a text carries a rule without pinning its sentence.
 
 import { PROOF_MIN } from "../core/model";
-import { LEAVE_OPEN } from "../core/delegate-text";
+import { LEAVE_OPEN, REMAINING_LEAVES_OPEN } from "../core/delegate-text";
 import { HOST_IDS } from "./plugins";
 
 // `scripts/wording-texts.ts` builds the texts the rules name, and check:rules fails on a name it does not build.
@@ -53,6 +53,7 @@ export const REQUIRED_RULES: Rule[] = [
 	{ id: "claim-shape", says: "a plan-parent claim may follow other commands", in: [OMP_LEAD, ...CODEX, AGY_LEAD, HERMES_LEAD], all: [/commands before it are fine/] },
 	{ id: "never-close", says: "never `kata close` a plan item by hand", in: TOOLS, all: [near("never", "kata close")] },
 	{ id: "close-before-done", says: "omp: close the task's issue yourself, then mark it done", in: OMP, all: [/kata close <ref> --done/, /todo done/] },
+	{ id: "remaining-leaves-open", says: "a delegate whose report lists work that remains leaves its issue open for the lead", in: BINDINGS, all: [new RegExp(escape(REMAINING_LEAVES_OPEN))] },
 	{ id: "open-pr", says: "an unmerged PR is not evidence", in: [...LISTS, ...BINDINGS], all: [/\bPR\b[^.]*\b(not merged|unmerged)\b|\b(not merged|unmerged)\b[^.]*\bPR\b/i] },
 	{ id: "pr-url", says: "record an unmerged PR in work.pr_url", in: [...OMP, ...CODEX, ...DSH_LISTS, AGY_LEAD, HERMES_LEAD, ...BINDINGS], all: [/work\.pr_url/] },
 	{ id: "evidence-kinds", says: "the evidence a close takes", in: [...LISTS, ...BINDINGS], all: [/(\bcommit:|--commit\b)/, /(\btest:|--test\b)/, /(\bpr:|--pr\b)/] },

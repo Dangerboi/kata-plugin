@@ -49,6 +49,7 @@
 
 #### Delegates
 
+- A subagent's brief says to leave its issue open for the lead when its report lists work that remains, and where the plugin has the lead's written paths, a refused done for docs or data work names `external:` and `--reviewed` evidence before `--test`. Codex reports no shell exit code, so it gets no note about a cited test. Thanks to @salmonumbrella ([#485](https://github.com/Dangerboi/kata-plugin/issues/485)).
 - A child whose `SubagentStart` found the session lock held is bound at its next event, from its own rollout, instead of losing its assignment and report.
   - The rollout's first line must name the child, this session and a path of exactly `/root/<task_name>`. The item comes from the spawn's reservation when one survives, else from the `task_name`.
   - A child that cannot be proved this way runs untracked, its report goes on the plan parent, and the lead is told in its next hook's system message.

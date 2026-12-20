@@ -122,7 +122,12 @@ export interface ToolsApi {
 	// A host that tells the model about the inbox in its own way (omp's message, which also announces a clear) records what it told here, so a result neither repeats it nor announces a clear twice.
 	delivered(ctx: HostContext, inbox?: string): string | undefined;
 	// What a tool result tells of the inbox: the section as a notice when it changed since the model was told.
+	// Also the note owed to a delegate for a close it made that cites a test the plugin never saw it run (see `advice`).
 	inbox(ctx: HostContext): string | undefined;
+	// The note owed to `ctx`'s delegate for a done close that cited a test command no recorded run of it matches (advice only, the close is never refused), taken once; for a host whose delegate's inbox is another core's.
+	advice(ctx: HostContext): string | undefined;
+	// A Kata MCP call is about to run: the same note a shell close earns, for a host whose lead's MCP calls pass no other check (omp's `tool_call`).
+	advise(ctx: HostContext, call: { mcp: { tool: string; input: unknown } }): void;
 	// A tool is about to run. `startsChild`: it may start an agent that inherits this session's plan parent, so the parent is established first.
 	call(ctx: HostContext, call?: { startsChild?: boolean }): Promise<Lead>;
 	result(ctx: HostContext, event: ToolResult): Promise<Lead>;

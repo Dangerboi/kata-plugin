@@ -6,6 +6,7 @@ import { createLeadNotices, type LeadNotices } from "./lead-notices";
 import { KataError, type Job } from "./kata-cli";
 import type { Binding, Plan, Task } from "./model";
 import { nativeMemory, type NativeMemory } from "./native-mirror";
+import { createActorRecord, type ActorRecord } from "./actor-record";
 import { createSeen, type Seen } from "./seen";
 import type { Outage } from "./session-status";
 import { confirmationRequiredNeutralLine, type TodoNotice } from "./wording";
@@ -133,9 +134,11 @@ export type ShellMemory = {
 	learnedProjects: Set<string>;
 	// The passing tests and commits the lead's shell ran, and where each task's window opened (see `./seen`).
 	seen: Seen;
+	// What each actor (the lead, every delegate) ran and wrote, for the note on a close that cites a test no one saw it run (see `./actor-record`).
+	ran: ActorRecord;
 };
 
-export const newShell = (): ShellMemory => ({ claimed: new Set(), learned: new Set(), learnedProjects: new Set(), seen: createSeen() });
+export const newShell = (): ShellMemory => ({ claimed: new Set(), learned: new Set(), learnedProjects: new Set(), seen: createSeen(), ran: createActorRecord() });
 
 // What one todo call tallies as it runs, for its result: the tickets it plans as items (an item citing one is no cite), and the plan tasks it closed or
 // deferred as wontfix (a drop or rm that did, says what else a close can cite).

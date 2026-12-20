@@ -419,7 +419,9 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			case TODO: return todoCall(event, ctx, agent);
 			case "task": return taskCall(event, ctx);
 			case "bash": return delegateBash(event, ctx, agent);
-			default: return delegateMcp(event, ctx, agent);
+			default:
+				if (main(ctx)) core.tools.advise(ctx, { mcp: { tool: event.toolName, input: event.input } });
+				return delegateMcp(event, ctx, agent);
 		}
 	});
 

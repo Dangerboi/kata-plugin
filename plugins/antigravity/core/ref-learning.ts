@@ -6,7 +6,7 @@ import type { Delegates } from "./delegates";
 import type { ShellMemory, SessionState } from "./engine-state";
 import { sessionIdOf as sid, type HostContext } from "./host-types";
 import { LIMITS } from "./limits";
-import { delegateFolderLine, refGuardRefusal, workFolderLine, type ToolWording } from "./wording";
+import { delegateFolderLine, refGuardRefusal, testNotRunLine, workFolderLine, type ToolWording } from "./wording";
 import { findKataToml, projectOfToml } from "./kata-toml";
 import { mcpBlocks, mcpOutcome, mcpToolCommands, mcpVerb, type McpOutcome } from "./mcp";
 import { outputRefs, textOf } from "./model";
@@ -14,6 +14,8 @@ import type { Platform } from "./platform";
 import { offendingRefs, writtenPlaces, type GuardCall } from "./ref-guard";
 import { projectOf, qualify, sameRef } from "./refs";
 import { passingRuns } from "./seen";
+import { LEAD_ACTOR } from "./actor-record";
+import { citedTests } from "./cited-tests";
 import type { KataCall, KataShell } from "./shell";
 
 // What a session works, as another thread's ref guard needs it: its refs, and the projects it learned without any ref of them.
@@ -113,9 +115,44 @@ export function createRefLearning(e: RefLearningEngine) {
 	// A host that reports `details.exitCode` proves success only by 0; the others by no error and no background run.
 	function recordRuns(ctx: HostContext, event: ToolResult, command: string): void {
 		if (!e.records || sid(ctx) !== currentId()) return;
+		if (passedResult(event)) touched().seen.record(passingRuns(command, textOf(event.content)));
+	}
+	function passedResult(event: ToolResult): boolean {
 		const code = event.details && "exitCode" in event.details ? event.details.exitCode : undefined;
-		const passed = code === undefined ? !event.shell?.background : code === 0;
-		if (passed) touched().seen.record(passingRuns(command, textOf(event.content)));
+		return code === undefined ? !event.shell?.background : code === 0;
+	}
+	// Whose call it is, as the actor record keys it: the lead's own session is "", a delegate its id; another session of the lead's, or a delegate the host does not name, has none.
+	function actorOf(ctx: HostContext): string | undefined {
+		if (main(ctx)) return sid(ctx) === currentId() ? LEAD_ACTOR : undefined;
+		return e.delegates.agentOf(ctx)?.id ?? ctx?.agent?.id;
+	}
+	// The notes owed to delegates, by delegate id, given with their next tool result (`takeAdvice`); the lead's go through `tellLead`.
+	const advice = new Map<string, string[]>();
+	// A done close that cites a test command the actor's record does not hold is told to the actor, once per issue and command; it is never refused. An actor nothing is recorded for
+	// (a restart, a host that reports no results) is told nothing: the record is incomplete, not empty.
+	function adviseCall(ctx: HostContext, call: { shell: { command: string; cwd?: string } } | { mcp: { tool: string; input: unknown } }, actorKey?: string): void {
+		const actor = actorKey ?? actorOf(ctx);
+		if (actor === undefined || !touched().ran.known(actor)) return;
+		for (const { ref, tests, before } of citedTests(shell, call, "shell" in call ? call.shell.cwd || ctx.cwd : undefined)) {
+			for (const test of tests) {
+				if (touched().ran.ran(actor, test, before)) continue;
+				const line = testNotRunLine(ref, test, touched().ran.recent(actor), touched().ran.docsOnly(actor));
+				if (actor === LEAD_ACTOR) e.tellLead(`cites-test:${ref}:${test}`, line);
+				else {
+					const own = advice.get(actor) ?? [];
+					if (own.includes(line)) continue;
+					advice.delete(actor); advice.set(actor, [...own, line]);
+					if (advice.size > LIMITS.ranActorsMax) advice.delete(advice.keys().next().value!);
+				}
+			}
+		}
+	}
+	function takeAdvice(ctx: HostContext): string | undefined {
+		const actor = actorOf(ctx);
+		const lines = actor ? advice.get(actor) : undefined;
+		if (!actor || !lines) return undefined;
+		advice.delete(actor);
+		return lines.join("\n");
 	}
 	async function learnCall(ctx: HostContext, call: GuardCall): Promise<void> {
 		if (!("shell" in call) || !main(ctx)) return;
@@ -132,6 +169,10 @@ export function createRefLearning(e: RefLearningEngine) {
 			for (const project of outcome.projects) touched().learnedProjects.add(project);
 			// A list or a search only teaches its projects; the issue a call names is this session's work, as the one a shell call prints.
 			if (outcome.issue) touched().learned.add(outcome.issue);
+		}
+		if (event.shell && passedResult(event)) {
+			const actor = actorOf(ctx);
+			if (actor !== undefined) touched().ran.record(actor, event.shell.command);
 		}
 		const invocation = shellInvocation(ctx, event);
 		if (!invocation) return;
@@ -183,10 +224,18 @@ export function createRefLearning(e: RefLearningEngine) {
 			e.tellLead(`work-folder:${parent}:${found.project}`, workFolderLine(found.project, found.folder, projectOf(parent), wording));
 		}
 	}
+	// What the call does for its actor's record: the files it writes, and a note when it closes citing a test the actor never ran.
+	function noteActor(ctx: HostContext, call: GuardCall): void {
+		const actor = actorOf(ctx);
+		if (actor === undefined) return;
+		if ("shell" in call) adviseCall(ctx, call, actor);
+		else touched().ran.wrote(actor, writtenPlaces(call).map(({ place }) => place));
+	}
 	// The text that refuses a call that would put a Kata ref into the repository, or undefined. It never rejects: an error, a slow check or an off switch
 	// (KATA_REF_GUARD=off, 0, false or no) lets the call through. `also`: refs a host knows that this core does not (a delegate on another thread asks its lead).
 	// It also notes the call's work folder, whatever the switch says, so the line is queued before the call runs.
 	function refGuard(ctx: HostContext, call: GuardCall, also: MoreRefs = () => undefined): Promise<string | undefined> {
+		noteActor(ctx, call);
 		const noted = bounded(noteWorkFolder(ctx, call).catch(debug), LIMITS.refGuardMs);
 		if (!e.refGuardOn()) return noted.then(() => undefined);
 		return Promise.all([noted, bounded((async () => {
@@ -223,5 +272,5 @@ export function createRefLearning(e: RefLearningEngine) {
 	}
 
 
-	return { knownRefs, workspaceProject, tomlProject, callFolder, callProject, shellInvocation, failedResult, mcpCalls, learn, noteDelegateFolder, refGuard };
+	return { knownRefs, workspaceProject, tomlProject, callFolder, callProject, shellInvocation, failedResult, mcpCalls, learn, noteDelegateFolder, refGuard, adviseCall, takeAdvice, actorOf };
 }

@@ -1,5 +1,5 @@
 import { EVIDENCE, heldMessage, itemTicket, NEEDS_REVIEW, PROOF_MIN, WONTFIX_MIN, type Change, type Plan, type Successor, type Task } from "./model";
-import { LEAVE_OPEN } from "./delegate-text";
+import { LEAVE_OPEN, REMAINING_LEAVES_OPEN } from "./delegate-text";
 import { type Status } from "./status";
 import { LIMITS } from "./limits";
 import { projectOf, shortIdOf } from "./refs";
@@ -12,6 +12,9 @@ const CLOSE_EVIDENCE_FLAGS = (() => {
 	const flags = [...others.filter(e => !e.note), ...others.filter(e => e.note)].map(e => e.note ? `${e.flag} for ${e.note}` : e.flag!);
 	return `${TEST_FLAG} (or ${flags.slice(0, -1).join(", ")}, or ${flags.at(-1)})`;
 })();
+
+const NO_TEST_EVIDENCE = "--evidence external:<where the work was done> or --reviewed <path>";
+const NO_TEST_FLAGS = `${NO_TEST_EVIDENCE} (--test '<command>' only for a command you ran)`;
 
 // The words every host's model reads about the todo tool and the Kata rules behind it: the tool wording, the shared rule
 // sentences, the `todo` tool's description and parameters, and the rules a native host's prompt carries.
@@ -190,7 +193,8 @@ ${RULES.refusal}`;
 
 // The shared start of the `kata close --done` commands that `closeCommand` and the ticket-done line show the model.
 const closeStart = (ref: string) => `kata close ${ref} --done --message`;
-export const closeCommand = (ref: string) => `${closeStart(ref)} '<what changed and how it was verified, ${PROOF_MIN}+ characters>' ${CLOSE_EVIDENCE_FLAGS}`;
+// `noTest`: the work touched only files no test exercises, so the evidence a test is not asked for comes first.
+export const closeCommand = (ref: string, noTest = false) => `${closeStart(ref)} '<what changed and how it was verified, ${PROOF_MIN}+ characters>' ${noTest ? NO_TEST_FLAGS : CLOSE_EVIDENCE_FLAGS}`;
 // A native host's open item as a row that names it by its Kata ref: the item's text without the ticket's ref that a ticket item starts with (the row prints that ref itself).
 export const itemRow = (content: string, ref: string): { ref: string; text: string } => ({ ref, text: itemTicket(content)?.action ?? content });
 
@@ -577,7 +581,7 @@ export const heldRefusalLine = (t: { content: string; ref: string; holder?: stri
 export const listLeavesOutLine = (listed: string, advice: string) => `The new list leaves out tasks that are still open in Kata:\n${listed}\n${advice}`;
 export const listLeavesOutUnlistedLine = (listed: string, advice: string) => `The new list leaves out tasks that are open in Kata but were never in your list:\n${listed}\n${advice}`;
 export const delegatedDoneLine = (content: string, ref: string) => `"${content}" is delegated as ${ref}: its subagent holds it. Leave it, or wait for the subagent to finish.`;
-export const closeFirstLine = (content: string, ref: string, exception?: string) => `"${content}" is open in Kata as ${ref}. Close it first: ${closeCommand(ref)}.${exception ? ` ${exception}` : ""}`;
+export const closeFirstLine = (content: string, ref: string, exception?: string, noTest = false) => `"${content}" is open in Kata as ${ref}. Close it first: ${closeCommand(ref, noTest)}.${exception ? ` ${exception}` : ""}`;
 export const delegatedTicketLine = (content: string, ticket: string) => `"${content}" works ticket ${ticket}, which is delegated: its subagent holds it. Leave it, or wait for the subagent to finish.`;
 export const closeTicketFirstLine = (content: string, ticket: string) => `"${content}" is the last open item of ticket ${ticket}, which is open in Kata. Close the ticket first: ${closeCommand(ticket)}.`;
 export const ticketNotWritableLine = (content: string, why: string, claimable = false) => `"${content}": ${why}. ${claimable ? "Otherwise leave" : "Leave"} the item open or drop it from your list, or ask the user to free the ticket${claimable ? "" : "; do not work around it"}.`;
@@ -594,7 +598,10 @@ export const takeoverComment = (to: string, from: string, kind: string) => `Take
 export const movedPlanClose = (by: string) => `This session moved its plan to ${by}, in project ${projectOf(by)}; this parent held no completed work.`;
 export const planParentBody = (namespace: string, sessionId: string) => `Todo plan from ${namespace} session ${sessionId}.`;
 // A refused done: what Kata needs to close `ref`, where the evidence goes and how to hold the task instead.
-export const requireProofLine = (problem: string, ref: string, content: string, hold: string, seen?: string) => `Kata needs ${problem} to close ${ref} ("${content}") as done; evidence is ${RULES.evidence}. If it is not verified, block it instead. ${hold}${seen ? `\n${seen}` : ""}`;
+// `noTest`: the work touched only docs or data (see `exercisedByNoTest`), so the evidence that fits it is named before a test. `leave`: a delegate is told to leave an unfinished issue open.
+export const requireProofLine = (problem: string, ref: string, content: string, hold: string, seen?: string, options: { noTest?: boolean; delegate?: boolean } = {}) => `Kata needs ${problem} to close ${ref} ("${content}") as done; evidence is ${RULES.evidence}.${options.noTest ? ` This work touched only docs or data a test does not run: cite ${NO_TEST_EVIDENCE} before a test.` : ""} If it is not verified, block it instead. ${hold}${options.delegate ? ` ${REMAINING_LEAVES_OPEN}` : ""}${seen ? `\n${seen}` : ""}`;
+// The one note for a done close that cites a test command the plugin never saw this actor run. `ran`: commands it did run, newest first. The close is never refused: Kata judges it.
+export const testNotRunLine = (ref: string, test: string, ran: readonly string[], noTest: boolean) => `Kata: your close of ${ref} cites test:${test.length > 160 ? `${test.slice(0, 160)}…` : test}, but the plugin saw no such command succeed in your session${ran.length ? ` (it saw: ${ran.map(text => `\`${text.length > 120 ? `${text.slice(0, 120)}…` : text}\``).join(", ")})` : ""}. The close stands and Kata judges it; cite a command you ran, or${noTest ? " since you touched only docs or data," : ""} use ${NO_TEST_EVIDENCE}.`;
 // The note on a ticket whose last item is done while open children outside this todo plan keep Kata from closing it.
 export const ticketOutsidePlanLine = (why: string, open: number) => `${why} ${open !== 1 ? "They are" : "It is"} outside this todo plan, so close the ticket yourself once ${open !== 1 ? "they are" : "it is"} done.`;
 // The reason a dropped or removed task is closed as wontfix with: Kata wants WONTFIX_MIN characters, so the plan's context pads the caller's reason.

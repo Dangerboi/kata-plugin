@@ -352,7 +352,8 @@ function withInbox($: EngineInterface, rt: Runtime, agentId: string, result: Too
 	if (result.deny !== undefined || !session) return result;
 	const record = recordOf(session, agentId);
 	if (!record) return result;
-	const notice = rt.core.delegate(record.id).tools.inbox(contextOf($, rt, session, record.id));
+	const context = contextOf($, rt, session, record.id);
+	const notice = [rt.core.delegate(record.id).tools.inbox(context), rt.core.tools.advice(context)].filter(Boolean).join("\n") || undefined;
 	return notice ? { ...result, context: [...(result.context ?? []), notice] } : result;
 }
 
