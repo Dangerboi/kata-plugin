@@ -85,6 +85,8 @@ interface CoreOptions {
 	widget?: (view: PlanView) => unknown;
 	// false: the core never starts a pending task on its own after a change, because the host's own list says what is in progress (OpenCode and dsh pass it; `mirror` implies it).
 	autoStart?: boolean;
+	// Whether the sessions this core binds are resumptions of earlier ones, for a start or entry that does not say (see `StartOptions.resumed`). A host that runs one core per session passes it once. Default: resumed.
+	resumed?: boolean;
 	// "shutdown": the automatic parent closes only when the lead's session ends (a shutdown of kind `end`), never in a turn's settle or a drain. Default "drain".
 	closeParent?: "drain" | "shutdown";
 	// true once the host's cleanup deadline has passed: no Kata call starts after that (one already running may still land), so every caller sees a Kata that is not reachable and keeps its work saved.
@@ -245,6 +247,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	let warnedFor: string | undefined;
 	let startupChecked = false;
 	let currentId: string | undefined;
+	// The session a bind took as resumed for want of an answer from the host (see `ran.reset`): a later start that says it is fresh corrects it.
+	let unsaid: string | undefined;
 	// Queues a one-time line for the current lead's next todo result, none while its plan is local. `keep`: queue it whatever the plan is, for an event whose cursor
 	// has moved on (a verdict). `repeat`: each event is news, so tell it again whatever its key told before.
 	let repeats = 0;
@@ -828,8 +832,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		return found && found !== "down" && (!state.held || state.held.parent === found.parent) ? { parent: found.parent, workspace: found.workspace } : undefined;
 	}
 
-	type BindOptions = { replay?: boolean; initRef?: string; live?: ReadonlySet<string> };
-	async function bind(job: Job, ctx: HostContext, { replay = true, initRef, live }: BindOptions = {}) {
+	type BindOptions = { replay?: boolean; initRef?: string; live?: ReadonlySet<string>; resumed?: boolean };
+	async function bind(job: Job, ctx: HostContext, { replay = true, initRef, live, resumed }: BindOptions = {}) {
 		let assigned: DelegateAssignment | undefined;
 		if (!main(ctx)) { assigned = delegates.assignment(ctx); if (!assigned) return; }
 		const priorEnded = mem.endedParent;
@@ -860,8 +864,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		if (isNew && main(ctx) && source && source === previous) mem.flagged = forkedFlags;
 		// The shell claims belong to the session: /tree and a branch switch keep it, a fork of it shares them, any other new session starts with none.
 		if (!isNew || (source && source === previous)) touched.seen.rebind(); else touched = newShell();
-		// What the actors ran belongs to the session too; a session that had a life before this process (saved state, or conversation entries; a host writes its model and thinking settings before it starts) has runs this core never saw.
-		if (isNew && main(ctx) && !(source && source === previous)) ran.reset(!!snapshot || branch.some(entry => entry?.type === "message"));
+		// What the actors ran belongs to the session too. The host says whether this start continues a session that had a life before this process (its runs are then unknown to this core); a start that says nothing counts as one, so the record stays silent.
+		if (isNew && main(ctx) && !(source && source === previous)) { const known = resumed ?? options.resumed; ran.reset(known ?? true); unsaid = known === undefined ? id : undefined; }
 		// A forked session keeps the source id as the parent's owner: the parent's session_id metadata names it.
 		const parentOwner = source ?? id;
 		const saved = decodeSnapshot(snapshot);
@@ -1861,7 +1865,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	// A main session starts: the session it replaces ends (its attention, its tasks) or hands its tasks to this fork, then this one binds and its attention
 	// starts. `session.start` runs it, and so does every other entry of a native host that finds a new main session first (a mirrored list, a guarded call,
 	// `/todo ref`, a prompt: omp may deliver any of them before `session_start`), so the switch is handled once, whichever comes first.
-	async function enterSession(job: Job, ctx: HostContext, begin: Pick<StartOptions, "forked" | "source" | "attention" | "live"> = {}, opts: BindOptions = {}): Promise<void> {
+	async function enterSession(job: Job, ctx: HostContext, begin: Pick<StartOptions, "forked" | "source" | "attention" | "live" | "resumed"> = {}, opts: BindOptions = {}): Promise<void> {
 		const id = sid(ctx), explicit = configuredRef();
 		// A switch away from a bound lead ends it; a switch to its own fork hands its tasks on (settleFork).
 		const forkOf = forkSource(ctx);
@@ -1872,7 +1876,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		// pi: the source's instance handed over what it left at its fork shutdown (read below, after bind, if it did not).
 		else if (begin.forked && forkOf) source = begin.source;
 		// The previous session ended whether or not this one binds: its attention, its tasks and its fork's share go either way.
-		const unbound = await bind(job, ctx, begin.live ? { ...opts, live: begin.live } : opts).then(() => undefined, (error: unknown) => ({ error }));
+		const unbound = await bind(job, ctx, { ...opts, ...begin.live ? { live: begin.live } : {}, ...begin.resumed !== undefined ? { resumed: begin.resumed } : {} }).then(() => undefined, (error: unknown) => ({ error }));
 		// A host that learns its attention harness from Kata's status decides before any attention starts.
 		if (begin.attention) {
 			const decided = await begin.attention;
@@ -2705,6 +2709,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				}
 				see(ctx);
 				const explicit = configuredRef(), id = sid(ctx);
+				// A host that mirrors its list may have bound this session before its start event came, not knowing whether it was a resume: a fresh start finds the lead's record still empty and completes it.
+				if (begin.resumed === false && unsaid === id) { unsaid = undefined; ran.fresh(); }
 				const switching = box.begin(ctx, id, { prefetch: () => prefetch(ctx), bind: () => serial(job => enterSession(job, ctx, begin)) });
 				// OMP snapshots the bash environment after this handler returns.
 				await bounded(switching, explicit && attention.enabled && !attention.hookOwnsRef && id ? LIMITS.attentionStartMs : begin.wait);

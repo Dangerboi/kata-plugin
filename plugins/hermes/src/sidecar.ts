@@ -39,7 +39,7 @@ type Data = Record<string, unknown>;
 type Saved = FileState & { surface: Surface; compacted: boolean; ended: boolean; lists: Record<string, HermesList> };
 // One per session id while it has events, so all share one queue. An ended root leaves memory once nothing waits behind its end; loaded again, it has no core until the resuming prompt builds one in `files` (a halted core cannot run again).
 // `cwd`: the lead's latest event's folder, where an end Hermes gives no folder for (the drain at exit) runs. `oneshot`: a finite run, so its exit ends the session. `stored`: false after a failed write.
-type Root = { id: string; files: FileCore; core: KataCore; started: Set<string>; stopBound: boolean; queue: Promise<unknown>; saved: Saved; cwd: string; oneshot: boolean; stored: boolean; hooks: KataHooks };
+type Root = { id: string; /** The lead's first prompt in this core said Hermes had no earlier turns in the session (`is_first_turn`): a session started here, not resumed. */ fresh?: boolean; files: FileCore; core: KataCore; started: Set<string>; stopBound: boolean; queue: Promise<unknown>; saved: Saved; cwd: string; oneshot: boolean; stored: boolean; hooks: KataHooks };
 // `surface`: a child's lead's, as its start found it: a child's own events report its own context (no kanban card, no cron id).
 // `at`: when it was written, for a route whose root left no file to age by (a session its surface setting leaves untracked).
 type Route = { root: string; child?: string; surface?: Surface; at?: number };
@@ -216,7 +216,7 @@ export function createSidecar(init: Init) {
 		const key = child ?? root.id;
 		if (!root.started.has(key)) {
 			root.started.add(key);
-			await core.session.start(ctx, child ? { wait: LIMITS.fileStartWaitHermesMs } : { wait: LIMITS.fileStartWaitHermesMs, attention: attentionOf(root, cwd) }).catch(debug);
+			await core.session.start(ctx, child ? { wait: LIMITS.fileStartWaitHermesMs } : { wait: LIMITS.fileStartWaitHermesMs, attention: attentionOf(root, cwd), resumed: !root.fresh }).catch(debug);
 		}
 		return { ctx, core };
 	}
@@ -252,7 +252,8 @@ export function createSidecar(init: Init) {
 		return { context: sent.text };
 	}
 
-	async function prompt(root: Root, extra: Extra, deadline: number, child?: string): Promise<unknown> {
+	async function prompt(root: Root, data: Data, extra: Extra, deadline: number, child?: string): Promise<unknown> {
+		if (!child && !root.started.has(root.id)) root.fresh = data.is_first_turn === true;
 		const { ctx, core } = await begin(root, extra.cwd, child);
 		const { ledger } = core.session;
 		if (child) {
@@ -292,26 +293,27 @@ export function createSidecar(init: Init) {
 		// The call is over: what its spawns reserved and no child took is free again, after the children's starts queued before it.
 		if (data.tool_name === "delegate_task" && !route.child) void queued(root, async () => release(root)).catch(debug);
 		if (!route.child) root.cwd = extra.cwd;
-		const ctx = ctxOf(root, extra.cwd, route.child), core = route.child ? root.core.delegate(route.child) : root.core;
 		const tool = str(data.tool_name), args = (data.args ?? {}) as Record<string, unknown>;
 		let event: Parameters<KataCore["tools"]["result"]>[1] | undefined;
 		if (tool === "terminal" && typeof args.command === "string") {
 			let output: unknown = data.result, exitCode: number | null = null;
 			try { const parsed = JSON.parse(str(data.result)); output = parsed.output; exitCode = typeof parsed.exit_code === "number" ? parsed.exit_code : null; } catch { /* not JSON: no exit code */ }
 			event = { shell: { command: args.command, cwd: str(args.workdir) || extra.cwd }, content: output, details: { exitCode } };
-		} else if (mcpVerb(tool)) {
-			event = { mcp: tool, content: data.result };
-			root.core.mcp.learn(tool, event);
-		}
+		} else if (mcpVerb(tool)) event = { mcp: tool, content: data.result };
 		// Any other tool is still work done in the turn, which a stop reminder waits for.
 		else event = {};
+		// The core is picked where the job runs: an end and a resume queued ahead of it swap `root.core`, and a result learned into the discarded one would be lost.
+		const pick = () => ({ ctx: ctxOf(root, extra.cwd, route.child), core: route.child ? root.core.delegate(route.child) : root.core });
 		const learned = queued(root, async () => {
+			const { ctx, core } = pick();
+			if (event && "mcp" in event) root.core.mcp.learn(tool, event);
 			await core.tools.result(ctx, event);
 		}).catch(debug);
 		// `appends: false`: the shim cannot add text to this result (it is not text), so the inbox line waits for another.
 		if (data.appends === false) return null;
 		// The result's own learning comes first, so a note it owes (a close that cites a test no one saw the session run) rides this result; a slow Kata call leaves it for the next.
 		return waitAtMost(learned, LIMITS.boundMs, debug, nodePlatform).then(() => {
+			const { ctx, core } = pick();
 			const notice = core.tools.inbox(ctx);
 			// The inbox this result carries is told: the next prompt's inbox section repeats it only once it changed.
 			if (notice) core.session.ledger.mark(route.child ?? root.id, "inbox", core.tools.delivered(ctx) ?? "");
@@ -528,7 +530,7 @@ export function createSidecar(init: Init) {
 					const root = rootOf(route.root, extra), deadline = deadlineOf(extra);
 					if (!route.child) root.cwd = extra.cwd;
 					// The lead's own prompt resumes a session that ended.
-					return queued(root, () => prompt(root, extra, deadline, route.child), !route.child);
+					return queued(root, () => prompt(root, data, extra, deadline, route.child), !route.child);
 				}
 				case "transform_tool_result": return toolResult(data, extra);
 				case "pre_tool_call": {

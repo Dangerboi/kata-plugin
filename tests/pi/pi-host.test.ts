@@ -309,6 +309,23 @@ test("a new pi session that already holds its model and thinking entries is no r
   expect(view.content[0].text).toContain("cites test:bun test");
 });
 
+const citedNote = async (reason: string, entries: any[] = []) => {
+  const app = await host({ entries });
+  await app.event("session_start", { reason });
+  await app.init(["Cited test fixture"]);
+  await shellResult(app, "ls");
+  await shellResult(app, `kata close pitest#9 --done --message '${message}' --test 'bun test'`);
+  return (await app.call({ op: "view" })).content[0].text as string;
+};
+
+test("only a pi session that starts empty owes the note: /new does, a resume, a reload and a startup that continues a conversation do not", async () => {
+  const conversation = [{ id: "e1", type: "message", message: { role: "user", content: "hi" } }];
+  expect(await citedNote("new")).toContain("cites test:bun test");
+  expect(await citedNote("resume")).not.toContain("cites test:");
+  expect(await citedNote("reload")).not.toContain("cites test:");
+  expect(await citedNote("startup", conversation)).not.toContain("cites test:");
+});
+
 test("a task replayed from a local plan lists the passing runs the shell made while Kata was down", async () => {
   const dir = repo("pi-seen-replay");
   let offline = true;

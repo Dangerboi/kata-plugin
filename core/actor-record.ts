@@ -73,11 +73,15 @@ export interface ActorRecord {
 	recent(actor: string, count?: number): string[];
 	// True when the actor wrote files, all by the write tools, and every one is prose, data or media.
 	docsOnly(actor: string): boolean;
+	// How many written paths the record holds for the actor: none once it cannot name them all.
+	heldWrites(actor: string): number;
 	// A note owed to a delegate, delivered with its next tool result; a delegate's own core and the lead's read the same list.
 	advise(actor: string, line: string): void;
 	take(actor: string): string | undefined;
 	// A new session of the lead starts: everything goes. `resumed`: the session had an earlier life in another process, so the lead's record is incomplete; a delegate that starts after it is recorded whole.
 	reset(resumed: boolean): void;
+	// The session that `reset(true)` marked turned out to start fresh: the lead's record is complete again, if nothing of it was recorded meanwhile.
+	fresh(): void;
 }
 
 export function createActorRecord(enabled = true): ActorRecord {
@@ -87,7 +91,8 @@ export function createActorRecord(enabled = true): ActorRecord {
 	const lost = new Set<string>();
 	const own = (actor: string): Own => {
 		let found = actors.get(actor);
-		if (!found) {
+		if (found) { actors.delete(actor); actors.set(actor, found); }
+		else {
 			if (actors.size >= LIMITS.ranActorsMax) {
 				const oldest = actors.keys().next().value!;
 				actors.delete(oldest);
@@ -135,6 +140,7 @@ export function createActorRecord(enabled = true): ActorRecord {
 			const mine = actors.get(actor);
 			return !none && !!mine && !mine.unknownPast && !mine.unknownWrites && mine.wrote.size > 0 && [...mine.wrote].every(exercisedByNoTest);
 		},
+		heldWrites: actor => actors.get(actor)?.wrote.size ?? 0,
 		advise(actor, line) {
 			if (none) return;
 			const list = notes.get(actor) ?? [];
@@ -149,5 +155,6 @@ export function createActorRecord(enabled = true): ActorRecord {
 			return list.join("\n");
 		},
 		reset(resumed) { actors.clear(); notes.clear(); lost.clear(); if (resumed) lost.add(LEAD_ACTOR); },
+		fresh() { if (!actors.has(LEAD_ACTOR)) lost.delete(LEAD_ACTOR); },
 	};
 }

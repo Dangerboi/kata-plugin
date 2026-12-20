@@ -105,12 +105,12 @@ async function standDown($: EngineInterface, rt: Runtime, ctx: RunContext): Prom
 
 // Run beside the session start, so a slow Kata holds the first hook for `LIMITS.sessionReadyMs` in all; the start's attention waits for the read's answer.
 // At the session's start the same wait also covers the startup notice: a Kata call still running when the hook returns is cancelled, so a late answer is dropped.
-async function bindWith($: EngineInterface, rt: Runtime, ctx: RunContext, startup: boolean) {
+async function bindWith($: EngineInterface, rt: Runtime, ctx: RunContext, startup: boolean, resumed: boolean) {
 	const stood = standDown($, rt, ctx);
 	let open = startup;
 	const noticed = startup ? waitFor($, rt, rt.core.session.startupNotice(ctx, { hook: rt.settings.on("contract") ? undefined : NAMESPACE, live: () => open }), LIMITS.sessionReadyMs) : undefined;
 	try {
-		await rt.core.session.start(ctx, { wait: LIMITS.sessionReadyMs, attention: stood });
+		await rt.core.session.start(ctx, { wait: LIMITS.sessionReadyMs, attention: stood, resumed });
 	} finally {
 		await stood;
 		await noticed;
@@ -120,14 +120,15 @@ async function bindWith($: EngineInterface, rt: Runtime, ctx: RunContext, startu
 
 // A call that finds another session id (/clear, /resume, /branch, which fire no `session.start`) switches the core to it; calls queue, so parallel hooks bind once.
 // The session a /branch leaves is marked by its `session.load` (`rt.branching`): the next other id binds as its fork.
-// `startup`: this is the `session.start` hook, which alone shows the startup notice.
-export function enter($: EngineInterface, startup = false): Promise<Entered> {
-	const run = chain.then(() => attach($, startup));
+// `startup`: this is the `session.start` hook, which alone shows the startup notice; the session is then fresh only while its conversation is empty (`claude --resume` and `--continue` start with rows).
+// `resumed`: the `session.load` that swapped the session says whether it was a resume. A session any other hook finds first is taken as resumed: the core stays quiet about what it never saw.
+export function enter($: EngineInterface, how: { startup?: boolean; resumed?: boolean } = {}): Promise<Entered> {
+	const run = chain.then(() => attach($, how));
 	chain = run.catch(() => undefined);
 	return run;
 }
 
-async function attach($: EngineInterface, startup: boolean): Promise<Entered> {
+async function attach($: EngineInterface, { startup = false, resumed }: { startup?: boolean; resumed?: boolean }): Promise<Entered> {
 	const id = await $.session.id();
 	const folder = await $.session.cwd();
 	const rt = (current ??= await create($));
@@ -160,7 +161,8 @@ async function attach($: EngineInterface, startup: boolean): Promise<Entered> {
 		autoMode: new Set(),
 	};
 	const ctx = (rt.latest = contextOf($, rt, session));
-	await bindWith($, rt, ctx, startup);
+	const rows = startup && resumed === undefined ? await $.session.messages({ last: 1 }).catch(() => undefined) : undefined;
+	await bindWith($, rt, ctx, startup, resumed ?? !(Array.isArray(rows) && rows.length === 0));
 	await rememberOrigin($, id).catch(rt.debug);
 	void $.clock.now().then(now => pruneSessions($, now, id)).catch(rt.debug);
 	return { rt, ctx };

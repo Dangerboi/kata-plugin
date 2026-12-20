@@ -637,7 +637,7 @@ var NATIVE_WORDING = {
     hold: "leave the task and its issue open",
     holdNote: (lead) => lead ? " With work.pr_url set, todo done is accepted and the task stays open until the PR merges; close it then." : "",
     drop: "todo drop and rm close the task's issue as wontfix; a ticket item only gets a comment.",
-    sessionTitle: "With no parent named, the plugin makes one titled after the lead's message or the session's name (`Todo plan: <phases>` when there is neither): make one by hand only when the work needs a body or must sit under an existing issue.",
+    sessionTitle: "With no parent named, the plugin makes one titled after the session's name (`Todo plan: <phases>` when it has none): make one by hand only when the work needs a body or must sit under an existing issue.",
     parent: `before the first init, run \`kata claim <ref>\` (${CLAIM_SHAPE}) or ask the user to run \`/todo ref <ref>\` for`,
     delegate: () => RULES.delegate({ list: "list", where: "the subagent's task text", title: "title", agent: "subagent" })
   }, lead)
@@ -2914,7 +2914,10 @@ function createActorRecord(enabled = true) {
   const lost = new Set;
   const own = (actor) => {
     let found = actors.get(actor);
-    if (!found) {
+    if (found) {
+      actors.delete(actor);
+      actors.set(actor, found);
+    } else {
       if (actors.size >= LIMITS.ranActorsMax) {
         const oldest = actors.keys().next().value;
         actors.delete(oldest);
@@ -2985,6 +2988,7 @@ function createActorRecord(enabled = true) {
       const mine = actors.get(actor);
       return !none && !!mine && !mine.unknownPast && !mine.unknownWrites && mine.wrote.size > 0 && [...mine.wrote].every(exercisedByNoTest);
     },
+    heldWrites: (actor) => actors.get(actor)?.wrote.size ?? 0,
     advise(actor, line) {
       if (none)
         return;
@@ -3010,6 +3014,10 @@ function createActorRecord(enabled = true) {
       lost.clear();
       if (resumed)
         lost.add(LEAD_ACTOR);
+    },
+    fresh() {
+      if (!actors.has(LEAD_ACTOR))
+        lost.delete(LEAD_ACTOR);
     }
   };
 }
@@ -10779,6 +10787,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
   let warnedFor;
   let startupChecked = false;
   let currentId;
+  let unsaid;
   let repeats = 0;
   const tellLead = (key, line, ctx, { keep = false, repeat = false, on = mem } = {}) => {
     if ((!ctx || main(ctx) && sessionIdOf(ctx) === currentId) && (keep || !state.plan.local))
@@ -11554,7 +11563,7 @@ ${task.content}` : task.ref || task.content;
     });
     return found && found !== "down" && (!state.held || state.held.parent === found.parent) ? { parent: found.parent, workspace: found.workspace } : undefined;
   }
-  async function bind(job, ctx, { replay = true, initRef, live } = {}) {
+  async function bind(job, ctx, { replay = true, initRef, live, resumed } = {}) {
     let assigned;
     if (!main(ctx)) {
       assigned = delegates.assignment(ctx);
@@ -11597,8 +11606,11 @@ ${task.content}` : task.ref || task.content;
       touched.seen.rebind();
     else
       touched = newShell();
-    if (isNew && main(ctx) && !(source && source === previous))
-      ran.reset(!!snapshot || branch.some((entry) => entry?.type === "message"));
+    if (isNew && main(ctx) && !(source && source === previous)) {
+      const known = resumed ?? options.resumed;
+      ran.reset(known ?? true);
+      unsaid = known === undefined ? id : undefined;
+    }
     const parentOwner = source ?? id;
     const saved = decodeSnapshot(snapshot);
     mem.planned ||= saved.planned;
@@ -12766,7 +12778,7 @@ ${task.content}` : task.ref || task.content;
       source = leaving();
     else if (begin.forked && forkOf)
       source = begin.source;
-    const unbound = await bind(job, ctx, begin.live ? { ...opts, live: begin.live } : opts).then(() => {
+    const unbound = await bind(job, ctx, { ...opts, ...begin.live ? { live: begin.live } : {}, ...begin.resumed !== undefined ? { resumed: begin.resumed } : {} }).then(() => {
       return;
     }, (error) => ({ error }));
     if (begin.attention) {
@@ -13782,6 +13794,10 @@ ${planText}` : planText;
         }
         see(ctx);
         const explicit = configuredRef(), id = sessionIdOf(ctx);
+        if (begin.resumed === false && unsaid === id) {
+          unsaid = undefined;
+          ran.fresh();
+        }
         const switching = box.begin(ctx, id, { prefetch: () => prefetch(ctx), bind: () => serial((job) => enterSession(job, ctx, begin)) });
         await bounded(switching, explicit && attention.enabled && !attention.hookOwnsRef && id ? LIMITS.attentionStartMs : begin.wait);
         return lead();
@@ -15000,7 +15016,7 @@ ${JSON.stringify(changed)}`);
     const key = child ?? root.id;
     if (!root.started.has(key)) {
       root.started.add(key);
-      await core.session.start(ctx, child ? { wait: LIMITS.fileStartWaitHermesMs } : { wait: LIMITS.fileStartWaitHermesMs, attention: attentionOf(root, cwd) }).catch(debug);
+      await core.session.start(ctx, child ? { wait: LIMITS.fileStartWaitHermesMs } : { wait: LIMITS.fileStartWaitHermesMs, attention: attentionOf(root, cwd), resumed: !root.fresh }).catch(debug);
     }
     return { ctx, core };
   }
@@ -15043,7 +15059,9 @@ ${JSON.stringify(changed)}`);
     sent.mark();
     return { context: sent.text };
   }
-  async function prompt(root, extra, deadline, child) {
+  async function prompt(root, data, extra, deadline, child) {
+    if (!child && !root.started.has(root.id))
+      root.fresh = data.is_first_turn === true;
     const { ctx, core } = await begin(root, extra.cwd, child);
     const { ledger } = core.session;
     if (child) {
@@ -15081,7 +15099,6 @@ ${JSON.stringify(changed)}`);
       queued(root, async () => release(root)).catch(debug);
     if (!route.child)
       root.cwd = extra.cwd;
-    const ctx = ctxOf(root, extra.cwd, route.child), core = route.child ? root.core.delegate(route.child) : root.core;
     const tool = str2(data.tool_name), args = data.args ?? {};
     let event;
     if (tool === "terminal" && typeof args.command === "string") {
@@ -15092,17 +15109,21 @@ ${JSON.stringify(changed)}`);
         exitCode = typeof parsed.exit_code === "number" ? parsed.exit_code : null;
       } catch {}
       event = { shell: { command: args.command, cwd: str2(args.workdir) || extra.cwd }, content: output, details: { exitCode } };
-    } else if (mcpVerb(tool)) {
+    } else if (mcpVerb(tool))
       event = { mcp: tool, content: data.result };
-      root.core.mcp.learn(tool, event);
-    } else
+    else
       event = {};
+    const pick = () => ({ ctx: ctxOf(root, extra.cwd, route.child), core: route.child ? root.core.delegate(route.child) : root.core });
     const learned = queued(root, async () => {
+      const { ctx, core } = pick();
+      if (event && "mcp" in event)
+        root.core.mcp.learn(tool, event);
       await core.tools.result(ctx, event);
     }).catch(debug);
     if (data.appends === false)
       return null;
     return waitAtMost(learned, LIMITS.boundMs, debug, nodePlatform).then(() => {
+      const { ctx, core } = pick();
       const notice = core.tools.inbox(ctx);
       if (notice)
         core.session.ledger.mark(route.child ?? root.id, "inbox", core.tools.delivered(ctx) ?? "");
@@ -15327,7 +15348,7 @@ ${JSON.stringify(changed)}`);
           const root = rootOf(route.root, extra), deadline = deadlineOf(extra);
           if (!route.child)
             root.cwd = extra.cwd;
-          return queued(root, () => prompt(root, extra, deadline, route.child), !route.child);
+          return queued(root, () => prompt(root, data, extra, deadline, route.child), !route.child);
         }
         case "transform_tool_result":
           return toolResult(data, extra);

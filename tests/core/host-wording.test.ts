@@ -49,7 +49,7 @@ test("a lead is told to put new work in the list first, a delegate is not, and o
   for (const [name, wording] of [...HOSTS.filter(([host]) => host !== "opencode"), ["omp", NATIVE_WORDING]] as [string, ToolWording][]) {
     expect(wording.todoRules(true), name).toMatch(/New work goes in the .* first\./);
     expect(wording.todoRules(false), name).not.toContain("New work goes in");
-    expect(wording.todoRules(true).includes("titled after the lead's message or the session's name"), name).toBe(name === "omp");
+    expect(wording.todoRules(true).includes("titled after the session's name"), name).toBe(name === "omp");
   }
 });
 

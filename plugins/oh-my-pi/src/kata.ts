@@ -3,6 +3,7 @@
 import { createAsides } from "../core/asides";
 import { createKataCore } from "../core/kata-core";
 import { entrySession, isCoreEntry } from "../core/saved-state";
+import { hasConversation } from "../core/host-session";
 import { left } from "./left-state";
 import { NATIVE_TODO_COMMANDS } from "../core/todo-tool";
 import { itemRow, NATIVE_WORDING, REWRITTEN_NOTE, TODO_WORDING } from "../core/wording";
@@ -600,7 +601,8 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		return main(ctx) ? asides.turn(ctx.sessionManager?.getBranch?.(), prepare) : prepare();
 	});
 
-	async function begin(ctx: any, startup = false) {
+	// `fresh`: the host says the session starts empty (a `/new`); omp's `session_start` names no reason, so the process's first session is fresh only while it holds no conversation.
+	async function begin(ctx: any, startup = false, fresh = false) {
 		if (main(ctx)) { cards.clear(); replay.forget(ctx); }
 		await reload(ctx);
 		if (!main(ctx)) { await core.session.start(ctx, { after: nextUseOf(ctx) }); return; }
@@ -608,12 +610,12 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		if (id) registerLead(id);
 		unwatch ??= watchBackend(offWatcher);
 		const backend = await kataBackend();
-		await startMain(core, ctx, { transcript: () => exportTranscript(nodePlatform.env, NAMESPACE, id), start: () => core.session.start(ctx), startup: () => startup, ui: () => ctx.ui, debug });
+		await startMain(core, ctx, { transcript: () => exportTranscript(nodePlatform.env, NAMESPACE, id), start: () => core.session.start(ctx, { resumed: !fresh }), startup: () => startup, ui: () => ctx.ui, debug });
 		offNotice(ctx, backend);
 		oldNotice(ctx, backend);
 	}
 
-	on("session_start", (_event, ctx) => { left.prune(sessionId(ctx)); return begin(ctx, true); });
+	on("session_start", (_event, ctx) => { left.prune(sessionId(ctx)); return begin(ctx, true, !hasConversation(ctx.sessionManager?.getBranch?.() ?? [])); });
 	// The audit of the session a switch leaves, until it has ended: `begin` waits for it, so the new session's settings, records and transcript never replace the leaving session's while a Kata call is still to run.
 	let leaving: Promise<void> | undefined;
 	// Registered without `on`: its `enter` would move the latest context to the new session before the wait.
@@ -623,7 +625,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		if (audit) { await waitAtMost(audit, LIMITS.switchAuditMs, debug, nodePlatform); if (leaving === audit) leaving = undefined; }
 		await enter(ctx);
 		left.switched();
-		return begin(ctx);
+		return begin(ctx, false, _event?.reason === "new");
 	});
 	// omp emits no shutdown for the session `/new` or `/resume` leaves; this runs while it is still live (omp awaits it), so the audit of its automatic parents reads its own context, settings, records and transcript.
 	// Not for a fork, nor a resume of the session itself or of a fork of it, which keep the plan. A `/new` that omp makes a fork (`parentSession`) says so nowhere in this event: it is audited like a quit.

@@ -376,7 +376,7 @@ export function ompHost(options: OmpHostOptions) {
       manager.switchTo(next, fork ? { parentSession: previous } : {}, file);
       if (!fork) lists.delete(mainId);
       if (listFirst) await flush(sync(ctx));
-      return app.event("session_switch", { type: "session_switch", reason: fork ? "fork" : "new" });
+      return app.event("session_switch", { type: "session_switch", reason: fork ? "fork" : resume ? "resume" : "new" });
     },
     /** A list edit from outside the tool (`/todo` editor, `set_todos`): no `apply`; the list is committed as given and goes to the backend. */
     async edit(phases: TodoPhase[], context: any = ctx) { lists.set(listKey(context), clonePhases(phases)); await flush(sync(context)); },

@@ -7,6 +7,7 @@ import { createAsides } from "../core/asides";
 import { createKataCore } from "../core/kata-core";
 import type { Lead, Leaving, ShutdownReason, TodoResult } from "../core/core-api";
 import { entryName } from "../core/saved-state";
+import { hasConversation } from "../core/host-session";
 import { PROMPT_TAGS } from "../core/wording";
 import { TODO_COMMAND_HELP, TODO_COMMANDS, TODO_SCHEMA } from "../core/todo-tool";
 import { forkSourceOf } from "../core/host-types";
@@ -464,16 +465,18 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 		liveCwd = role.kind === "main" && (ctx.mode === "tui" || ctx.mode === "rpc") && !nativeSupplies(ctx.cwd) ? ctx.cwd : undefined;
 		liveCtx = ctx;
 		const started = childParent();
+		// Only a /new, or a startup on a session with no conversation yet, begins empty; a resume, a fork, a reload and `--continue` carry runs this process never saw.
+		const resumed = !(event?.reason === "new" || event?.reason === "startup" && !hasConversation(ctx.sessionManager.getBranch()));
 		const next = await startMain({ offerTickets: core.offerTickets, session: { startupNotice: context => { const work = core.session.startupNotice(context); runtime.track?.(work); return work; } } }, ctx, {
 			// A child replaces the session its lead exported.
 			transcript: () => exportTranscript(instanceEnv, NAMESPACE, ctx.sessionManager.getSessionId()),
 			async start() {
-				const first = await core.session.start(ctx, { child: started && !started.ref ? started.workspace : undefined, forked, source, attention: attentionFor(ctx) });
+				const first = await core.session.start(ctx, { child: started && !started.ref ? started.workspace : undefined, forked, source, resumed, attention: attentionFor(ctx) });
 				if (first) return first;
 				// Kata does not answer from the child's workspace: this is a main session now, but KATA_INBOX_USER is still the lead's address; dropping it keeps this process off the lead's inbox. Its own children set theirs when they join.
 				role = { kind: "fell-back" };
 				instanceEnv.set("KATA_INBOX_USER", undefined);
-				return await core.session.start(ctx, { forked, source, attention: attentionFor(ctx) }) as Lead;
+				return await core.session.start(ctx, { forked, source, resumed, attention: attentionFor(ctx) }) as Lead;
 			},
 			// One notice per process, from the startup of an interactive main session.
 			startup: () => role.kind === "main" && ctx.hasUI && event?.reason === "startup",

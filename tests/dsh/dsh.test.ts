@@ -1223,3 +1223,21 @@ test("a Kata call still running when the plugin's teardown ends is killed, not l
 	expect(await finishes(call)).toBe(true);
 	expect((await call).killed).toBe(true);
 }, 15_000);
+
+// The lead's note for a close that cites a test it never ran is owed only for a session dsh created (`startup`); one it resumed, or found running when the plugin loaded, ran things this plugin never saw.
+test("a dsh lead that starts owes the note for a close citing a test it never ran, one dsh resumes does not", async () => {
+	const noteOf = async (source: "startup" | "resume") => {
+		const host = dshHost({ cwd, config: { executable: wrapper, debugFile: path.join(store.scratch, "dsh-debug.log") } });
+		hosts.push(host);
+		await host.start(dsh);
+		const id = `session-${unique()}`;
+		await host.createLead(id, source);
+		await host.callTool(id, "todo_write", todos(["Cited test", "in_progress"]));
+		await host.callTool(id, "bash", { command: "ls", description: "ls" });
+		const closed = await host.callTool(id, "bash", { command: `kata close ${PROJECT}#9 --done --message '${MESSAGE}' --test 'bun test'`, description: "close" });
+		const again = await host.callTool(id, "todo_write", todos(["Cited test", "in_progress"], ["More", "pending"]));
+		return [closed.text, again.text, ...await host.step(id)].join("\n");
+	};
+	expect(await noteOf("startup")).toContain("cites test:bun test");
+	expect(await noteOf("resume")).not.toContain("cites test:");
+});

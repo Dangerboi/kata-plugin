@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { createActorRecord } from "../../core/actor-record";
+import { LIMITS } from "../../core/limits";
 import { delegateContext } from "../../core/delegate-context";
 import { MESSAGE } from "../support/kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
@@ -109,6 +111,44 @@ test("a resumed lead says nothing, a subagent that starts after the resume is re
   expect(resumed.core.tools.inbox(agent("early")) ?? "").not.toContain("cites test:");
 });
 
+// A host says at each session start whether it continues an earlier session; the core does not guess from the saved entries (a host may keep none of the conversation).
+const noteAfterStart = async (start: { resumed?: boolean } | undefined, early = false) => {
+  const a = lead(undefined, undefined, undefined, undefined, {});
+  if (early) await a.view();
+  await a.core.session.start(a.ctx, start);
+  await a.plan(["Task A"]);
+  await ran(a, "ls");
+  await ran(a, close("bun test"));
+  return told(a);
+};
+
+test("a start that says it is a resume, or says nothing, stays silent about a test it cannot know; a fresh one is noted", async () => {
+  expect(await noteAfterStart({ resumed: false })).toContain("cites test:bun test");
+  expect(await noteAfterStart({ resumed: true })).not.toContain("cites test:");
+  expect(await noteAfterStart(undefined)).not.toContain("cites test:");
+});
+
+test("a session a mirrored list entered before its start event is completed by a start that says it is fresh, once the lead has run nothing", async () => {
+  expect(await noteAfterStart({ resumed: false }, true)).toContain("cites test:bun test");
+  expect(await noteAfterStart({ resumed: true }, true)).not.toContain("cites test:");
+  const a = lead(undefined, undefined, undefined, undefined, {});
+  await a.plan(["Task A"]);
+  await ran(a, "ls");
+  await a.core.session.start(a.ctx, { resumed: false });
+  await ran(a, close("bun test"));
+  expect(await told(a)).not.toContain("cites test:");
+});
+
+test("the actor dropped for room is the least recently used one, never the lead that keeps working", async () => {
+  const a = await started();
+  const agent = (id: string) => ({ cwd: a.ctx.cwd, agent: { kind: "sub", id }, sessionManager: { getSessionId: () => id } }) as Ctx;
+  for (let i = 0; i < 63; i++) await ran(a, "ls", agent(`filler-${i}`));
+  await ran(a, "ls");
+  await ran(a, "ls", agent("one-more"));
+  await ran(a, close("bun test"));
+  expect(await told(a)).toContain("cites test:bun test");
+});
+
 test("a variable-prefixed command is recorded once, so the limit covers its distinct commands", async () => {
   const a = await started();
   for (let i = 0; i < 150; i++) await ran(a, `FOO=1 echo ${i}`);
@@ -116,12 +156,18 @@ test("a variable-prefixed command is recorded once, so the limit covers its dist
   expect(await told(a)).toContain("cites test:bun test");
 });
 
-test("writes stop being collected once they are unknown", async () => {
-  const a = lead();
-  await a.plan(["Task A"]);
-  await a.core.tools.refGuard(a.ctx, { shell: { command: "tee out.txt" } });
-  for (let i = 0; i < 150; i++) await a.core.tools.refGuard(a.ctx, { changes: [{ file: `docs/n${i}.md`, text: "w" }] });
-  expect((await bareDone(a)).text).not.toContain("only docs or data");
+test("writes stop being collected once they are unknown", () => {
+  const record = createActorRecord();
+  for (let i = 0; i < LIMITS.ranPathsMax + 50; i++) record.wrote("a", [`docs/n${i}.md`]);
+  expect(record.heldWrites("a")).toBe(0);
+  record.wrote("a", ["docs/last.md"]);
+  expect(record.heldWrites("a")).toBe(0);
+  expect(record.docsOnly("a")).toBe(false);
+  record.wrote("b", ["docs/one.md"]);
+  record.wroteUnknown("b");
+  record.wrote("b", ["docs/two.md"]);
+  expect(record.heldWrites("b")).toBe(0);
+  expect(record.docsOnly("b")).toBe(false);
 });
 
 test("a new session clears the notes a delegate was owed", async () => {

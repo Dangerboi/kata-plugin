@@ -930,7 +930,7 @@ var NATIVE_WORDING = {
     hold: "leave the task and its issue open",
     holdNote: (lead) => lead ? " With work.pr_url set, todo done is accepted and the task stays open until the PR merges; close it then." : "",
     drop: "todo drop and rm close the task's issue as wontfix; a ticket item only gets a comment.",
-    sessionTitle: "With no parent named, the plugin makes one titled after the lead's message or the session's name (`Todo plan: <phases>` when there is neither): make one by hand only when the work needs a body or must sit under an existing issue.",
+    sessionTitle: "With no parent named, the plugin makes one titled after the session's name (`Todo plan: <phases>` when it has none): make one by hand only when the work needs a body or must sit under an existing issue.",
     parent: `before the first init, run \`kata claim <ref>\` (${CLAIM_SHAPE}) or ask the user to run \`/todo ref <ref>\` for`,
     delegate: () => RULES.delegate({ list: "list", where: "the subagent's task text", title: "title", agent: "subagent" })
   }, lead)
@@ -3147,7 +3147,10 @@ function createActorRecord(enabled = true) {
   const lost = new Set;
   const own = (actor) => {
     let found = actors.get(actor);
-    if (!found) {
+    if (found) {
+      actors.delete(actor);
+      actors.set(actor, found);
+    } else {
       if (actors.size >= LIMITS.ranActorsMax) {
         const oldest = actors.keys().next().value;
         actors.delete(oldest);
@@ -3218,6 +3221,7 @@ function createActorRecord(enabled = true) {
       const mine = actors.get(actor);
       return !none && !!mine && !mine.unknownPast && !mine.unknownWrites && mine.wrote.size > 0 && [...mine.wrote].every(exercisedByNoTest);
     },
+    heldWrites: (actor) => actors.get(actor)?.wrote.size ?? 0,
     advise(actor, line) {
       if (none)
         return;
@@ -3243,6 +3247,10 @@ function createActorRecord(enabled = true) {
       lost.clear();
       if (resumed)
         lost.add(LEAD_ACTOR);
+    },
+    fresh() {
+      if (!actors.has(LEAD_ACTOR))
+        lost.delete(LEAD_ACTOR);
     }
   };
 }
@@ -10676,6 +10684,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
   let warnedFor;
   let startupChecked = false;
   let currentId;
+  let unsaid;
   let repeats = 0;
   const tellLead = (key, line, ctx, { keep = false, repeat = false, on = mem } = {}) => {
     if ((!ctx || main(ctx) && sessionIdOf(ctx) === currentId) && (keep || !state.plan.local))
@@ -11451,7 +11460,7 @@ ${task.content}` : task.ref || task.content;
     });
     return found && found !== "down" && (!state.held || state.held.parent === found.parent) ? { parent: found.parent, workspace: found.workspace } : undefined;
   }
-  async function bind(job, ctx, { replay = true, initRef, live } = {}) {
+  async function bind(job, ctx, { replay = true, initRef, live, resumed } = {}) {
     let assigned;
     if (!main(ctx)) {
       assigned = delegates.assignment(ctx);
@@ -11494,8 +11503,11 @@ ${task.content}` : task.ref || task.content;
       touched.seen.rebind();
     else
       touched = newShell();
-    if (isNew && main(ctx) && !(source && source === previous))
-      ran.reset(!!snapshot || branch.some((entry) => entry?.type === "message"));
+    if (isNew && main(ctx) && !(source && source === previous)) {
+      const known = resumed ?? options.resumed;
+      ran.reset(known ?? true);
+      unsaid = known === undefined ? id : undefined;
+    }
     const parentOwner = source ?? id;
     const saved = decodeSnapshot(snapshot);
     mem.planned ||= saved.planned;
@@ -12663,7 +12675,7 @@ ${task.content}` : task.ref || task.content;
       source = leaving();
     else if (begin.forked && forkOf)
       source = begin.source;
-    const unbound = await bind(job, ctx, begin.live ? { ...opts, live: begin.live } : opts).then(() => {
+    const unbound = await bind(job, ctx, { ...opts, ...begin.live ? { live: begin.live } : {}, ...begin.resumed !== undefined ? { resumed: begin.resumed } : {} }).then(() => {
       return;
     }, (error) => ({ error }));
     if (begin.attention) {
@@ -13679,6 +13691,10 @@ ${planText}` : planText;
         }
         see(ctx);
         const explicit = configuredRef(), id = sessionIdOf(ctx);
+        if (begin.resumed === false && unsaid === id) {
+          unsaid = undefined;
+          ran.fresh();
+        }
         const switching = box.begin(ctx, id, { prefetch: () => prefetch(ctx), bind: () => serial((job) => enterSession(job, ctx, begin)) });
         await bounded(switching, explicit && attention.enabled && !attention.hookOwnsRef && id ? LIMITS.attentionStartMs : begin.wait);
         return lead();

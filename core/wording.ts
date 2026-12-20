@@ -129,7 +129,7 @@ export const NATIVE_WORDING: ToolWording = {
 		list: "todo list", item: "task", done: "done", tick: "call todo done",
 		hold: "leave the task and its issue open", holdNote: lead => lead ? " With work.pr_url set, todo done is accepted and the task stays open until the PR merges; close it then." : "",
 		drop: "todo drop and rm close the task's issue as wontfix; a ticket item only gets a comment.",
-		sessionTitle: "With no parent named, the plugin makes one titled after the lead's message or the session's name (`Todo plan: <phases>` when there is neither): make one by hand only when the work needs a body or must sit under an existing issue.",
+		sessionTitle: "With no parent named, the plugin makes one titled after the session's name (`Todo plan: <phases>` when it has none): make one by hand only when the work needs a body or must sit under an existing issue.",
 		parent: `before the first init, run \`kata claim <ref>\` (${CLAIM_SHAPE}) or ask the user to run \`/todo ref <ref>\` for`,
 		delegate: () => RULES.delegate({ list: "list", where: "the subagent's task text", title: "title", agent: "subagent" }),
 	}, lead),

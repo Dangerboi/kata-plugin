@@ -57,6 +57,9 @@ export interface StartOptions {
 	attention?: Promise<AttentionDecision>;
 	// Ids of the delegates whose runs are still going: a resumed lead takes their records back unexited.
 	live?: ReadonlySet<string>;
+	// Whether this start continues a session that had a life before this process (a resume, a continuation, a reload): the actors' earlier runs are then unknown and the record stays silent.
+	// false only when the host knows the session starts empty (a new session, a clear). Absent: resumed.
+	resumed?: boolean;
 }
 
 // `plain`: the reminder as plain text, for a host that does not render markup. `waiting`: a Workflow, a subagent or a shell is still running or pending, so this stop is not an idle one and neither reminds nor counts.

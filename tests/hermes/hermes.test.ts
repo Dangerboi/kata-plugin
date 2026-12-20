@@ -31,7 +31,8 @@ function lead(s: Sidecar, id = `local-${unique()}-${crypto.randomUUID()}`) {
 	const ids = { session_id: id, task_id: id };
 	return {
 		id,
-		prompt: async () => ((await s.send("pre_llm_call", fixture("todo", "pre_llm_call", 0, ids))) as { context?: string } | null)?.context ?? "",
+		// `first`: Hermes's own `is_first_turn`, false for a session it resumes.
+		prompt: async (first = true) => ((await s.send("pre_llm_call", fixture("todo", "pre_llm_call", 0, { ...ids, is_first_turn: first }))) as { context?: string } | null)?.context ?? "",
 		tool: (overrides: Record<string, unknown> = {}) => s.send("transform_tool_result", fixture("terminal", "transform_tool_result", 0, { ...ids, ...overrides })) as Promise<string | null>,
 		// What the shim sends for a tool whose result the sidecar does not read: who ran it, nothing else.
 		read: () => s.send("transform_tool_result", { ...ids, tool_name: "read_file" }) as Promise<string | null>,
@@ -388,6 +389,31 @@ test("delegate_task binds each task's child to the item it names; each closes it
 	const teammates = closes.map(command => /--teammate '([^']+)'/.exec(command)?.[1]);
 	expect(teammates.every(Boolean)).toBe(true);
 	expect(new Set(teammates).size).toBe(2);
+});
+
+test("a lead whose first prompt is Hermes's first turn owes the note for a close that cites a test it never ran; a resumed session's lead does not", async () => {
+	const noticeAfter = async (first: boolean) => {
+		const s = sidecar(), l = lead(s);
+		await l.prompt(first);
+		await l.todo(plan(["1", "Write alpha"]));
+		const alpha = refOf((await planOf(l.id)).find(t => t.title === "Write alpha"));
+		await l.shell("ls");
+		const close = await l.shell(closeWith(alpha));
+		return [close.notice ?? "", await l.prompt(false), (await l.todo(plan(["1", "Write alpha"]))).result ?? ""].join("\n");
+	};
+	expect(await noticeAfter(true)).toContain("cites test:");
+	expect(await noticeAfter(false)).not.toContain("cites test:");
+});
+
+test("a result queued behind an end and a resume is learned by the core the resume built", async () => {
+	const s = sidecar(), l = lead(s);
+	await l.prompt();
+	await l.todo(plan(["1", "Write alpha"]));
+	const alpha = refOf((await planOf(l.id)).find(t => t.title === "Write alpha"));
+	const swapped = [l.finalize(), l.prompt(), l.tool({ args: { command: "ls" }, result: JSON.stringify({ output: "", exit_code: 0 }) })];
+	await Promise.all(swapped);
+	const close = await l.shell(closeWith(alpha));
+	expect([close.notice ?? "", await l.prompt(false)].join("\n")).toContain("cites test:");
 });
 
 test("a child's close that cites a test it never ran is told so on that close's own result", async () => {
