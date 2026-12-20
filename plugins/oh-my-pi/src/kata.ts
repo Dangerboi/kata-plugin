@@ -634,8 +634,10 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		rewrittenCalls.delete(event.toolCallId);
 		const note = rewrittenBy !== undefined && !noted.has(rewrittenBy) ? (noted.add(rewrittenBy), [{ type: "text", text: REWRITTEN_NOTE }]) : [];
 		// Right after the list (the Kata lines, then the plan), before anything else the result carries.
+		// A claim the plan keeps its parent against is told with the claim's own result, before the next plan write; the todo call's own result carries the todo lines instead.
+		const kept = event.toolName !== TODO && event.toolName !== "task" && main(ctx) ? await core.tools.keptClaim(ctx) : undefined;
 		const spawned = call && await kataBackend() === BACKEND_ID ? spawnResult(call, event) : undefined;
-		const content = kataText || planText || note.length || spawned ? [...event.content ?? [], ...kataText ? [{ type: "text", text: kataText }] : [], ...planText ? [{ type: "text", text: planText }] : [], ...note, ...spawned ? [{ type: "text", text: spawned }] : []] : event.content;
+		const content = kataText || planText || kept || note.length || spawned ? [...event.content ?? [], ...kataText ? [{ type: "text", text: kataText }] : [], ...planText ? [{ type: "text", text: planText }] : [], ...kept ? [{ type: "text", text: kept }] : [], ...note, ...spawned ? [{ type: "text", text: spawned }] : []] : event.content;
 		// The main session gets its requests from the host (live aside, or tern-kata's own delivery), so only a delegate checks here.
 		if (main(ctx) || event.toolName === "task" || event.parentToolCallId) return content !== event.content ? { content } : undefined;
 		const notice = core.tools.inbox(ctx);

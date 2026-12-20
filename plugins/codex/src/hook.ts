@@ -352,7 +352,7 @@ async function run() {
       root.mcp.learn(tool, source);
       // One deadline for the result's waits, the idle wait and the kept claim's pin wait: what the hook has left when it starts, short of what saving and ending need.
       const deadline = Date.now() + hookLeft(name, 2_500);
-      await core.tools.result(ctx, { mcp: tool, ...source, deadline });
+      await core.tools.result(ctx, { mcp: tool, input: inputOf, ...source, deadline });
       if (bindsOrCloses(event)) await core.tools.idle(Math.max(0, deadline - Date.now()));
       const inbox = await core.session.inboxDue(ctx, recipient);
       inbox.mark();

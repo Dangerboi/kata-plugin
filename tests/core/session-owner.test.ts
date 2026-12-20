@@ -1,16 +1,18 @@
 import { testKataMeets } from "../support/kata-version";
 import { expect, test } from "bun:test";
 import type { TodoResult } from "../../core/core-api";
+import { LIMITS } from "../../core/limits";
 import { sessionParentKeys } from "../../core/model";
 import { TAKEOVER_NEEDS_TASK } from "../../core/wording";
 import { parentEntry } from "../../core/saved-state";
 import { siblingThrottle } from "../support/kata-errors";
 import { EVIDENCE, later, MESSAGE } from "../support/kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
+import { toolResultOf } from "../../core/pi-host";
 
 // Who holds a plan task when several lead sessions of one actor share a plan parent: a started task is its session's, another session's call on it is refused, and only a takeover moves it.
 // A graceful end, a switch and a fork's end release or hand on the tasks; a crash releases nothing.
-const { lead, show, kata, run, cwd, env, fault, childRef, closesOf, resume, PROJECT, ticketRef } = delegatesFixture();
+const { lead, show, kata, run, cwd, env, fault, childRef, closesOf, resume, PROJECT, ticketRef, latestSnapshot } = delegatesFixture();
 const SESSION = "todo.session";
 const PARENT_SESSION = sessionParentKeys("omp").session;
 
@@ -433,4 +435,358 @@ test("the claim hint also covers a ticket carrying this session's teammate under
     expect(refusedOld.failed).toBeTruthy();
     expect(refusedOld.text).not.toContain("kata claim");
   } finally { delete fault.rewrite; }
+});
+
+// A claim the lead makes after the page-assignment hint is its own work, whatever the plan holds: never the plan parent, never told as unbound.
+const shellClaim = (a: Lead, command: string, exit = 0, content = "") => a.core.tools.result(a.ctx, { shell: { command }, content, isError: exit !== 0, details: { exitCode: exit } });
+const refusedInit = (a: Lead, ref: string) => expect(a.delegates.check([`Work ${ref}: do the work`], `call-${ref}`, undefined)).rejects.toThrow(/kata claim/);
+
+test("a claim after the hint, with no plan yet, is not adopted as the plan parent: its expiry is dropped and the next delegate gets its own parent", async () => {
+  if (!needsClaim) return;
+  const a = lead(); await a.view();
+  const ref = await ticketRef("Hinted with no plan");
+  await kata(["claim", ref, "--as", "someone-else", "--ttl", "1h", "--json"]);
+  await refusedInit(a, ref);
+  await kata(["claim", ref, "--force", "--ttl", "1h", "--json"]);
+  await kata(["meta", "set", ref, "teammate", "lead-mate", "--json"]);
+  await shellClaim(a, `kata claim ${ref} --force && kata meta set ${ref} teammate lead-mate`);
+  await a.core.tools.idle?.(5000);
+  expect((await show(ref)).issue.assignment_expires_on ?? null).toBeNull();
+  expect(a.core.tools.unboundClaim(a.ctx)).toBeUndefined();
+  await a.scout("hinted-scout", "Flat layout.");
+  expect(((await show(ref)).comments ?? []).filter((c: { body: string }) => c.body.startsWith("Report from subagent"))).toEqual([]);
+});
+
+test("a hinted claim that failed after Kata applied it is kept, not adopted; one Kata refused leaves the ticket adoptable by a later claim", async () => {
+  if (!needsClaim) return;
+  const a = lead(); await a.view();
+  const applied = await ticketRef("Hinted then timed out"), refused = await ticketRef("Hinted but refused");
+  for (const ref of [applied, refused]) { await kata(["claim", ref, "--as", "someone-else", "--ttl", "1h", "--json"]); await refusedInit(a, ref); }
+  await kata(["claim", applied, "--force", "--ttl", "1h", "--json"]);
+  await kata(["meta", "set", applied, "teammate", "lead-mate", "--json"]);
+  await shellClaim(a, `kata claim ${applied} --force`, 7);
+  await a.core.tools.idle?.(5000);
+  expect((await show(applied)).issue.assignment_expires_on ?? null).toBeNull();
+  await shellClaim(a, `kata claim ${refused}`, 5, "ERR claim already_claimed");
+  await a.core.tools.idle?.(5000);
+  await kata(["claim", refused, "--force", "--json"]);
+  await kata(["meta", "set", refused, "teammate", "lead-mate", "--json"]);
+  await shellClaim(a, `kata claim ${refused} --force`);
+  await a.scout("later-scout", "Two folders.");
+  const reports = async (ref: string) => ((await show(ref)).comments ?? []).filter((c: { body: string }) => c.body.startsWith("Report from subagent"));
+  expect(await reports(applied)).toEqual([]);
+  expect(await reports(refused)).toHaveLength(1);
+});
+
+test("a claim after the hint, with items in the plan, tells no kept-claim or unbound line", async () => {
+  if (!needsClaim) return;
+  const a = lead();
+  await a.plan(["Own step"]);
+  const ref = await ticketRef("Hinted with a plan");
+  await kata(["claim", ref, "--as", "someone-else", "--json"]);
+  await refusedInit(a, ref);
+  await kata(["claim", ref, "--force", "--json"]);
+  await kata(["meta", "set", ref, "teammate", "lead-mate", "--json"]);
+  await shellClaim(a, `kata claim ${ref} --force && kata meta set ${ref} teammate lead-mate`);
+  expect(a.core.tools.unboundClaim(a.ctx)).toBeUndefined();
+  expect(await a.core.tools.keptClaim(a.ctx)).toBeUndefined();
+});
+
+const reportsOn = async (ref: string) => ((await show(ref)).comments ?? []).filter((c: { body: string }) => c.body.startsWith("Report from subagent"));
+// The ticket another name owns until the lead takes it, then taken by the lead as the hint says.
+const hintedTicket = async (a: Lead, title: string) => {
+  const ref = await ticketRef(title);
+  await kata(["claim", ref, "--as", "someone-else", "--ttl", "1h", "--json"]);
+  await refusedInit(a, ref);
+  return ref;
+};
+const takeAsLead = async (ref: string) => { await kata(["claim", ref, "--force", "--json"]); await kata(["meta", "set", ref, "teammate", "lead-mate", "--json"]); };
+
+test("the hint is saved with the session's state: a lead process that starts later (one per hook) still keeps the claim and does not adopt it as the plan parent", async () => {
+  if (!needsClaim) return;
+  const a = lead(); await a.view();
+  const ref = await hintedTicket(a, "Hinted across processes");
+  const b = await resume(a);
+  await takeAsLead(ref);
+  await shellClaim(b, `kata claim ${ref} --force`);
+  await b.core.tools.idle?.(5000);
+  await b.scout("process-scout", "Flat layout.");
+  expect(await reportsOn(ref)).toEqual([]);
+});
+
+test("a claim that timed out and found another owner leaves the ticket hinted; only a refusal takes it out", async () => {
+  if (!needsClaim) return;
+  const a = lead(); await a.view();
+  const ref = await hintedTicket(a, "Hinted then timed out held");
+  await shellClaim(a, `kata claim ${ref}`, 7);
+  await a.core.tools.idle?.(5000);
+  await takeAsLead(ref);
+  await shellClaim(a, `kata claim ${ref} --force`);
+  await a.core.tools.idle?.(5000);
+  await a.scout("timeout-scout", "Two folders.");
+  expect(await reportsOn(ref)).toEqual([]);
+});
+
+test("a hint the lead never saw (a swallowed refusal of an unread claim) does not make a later claim of the ticket the lead's own work", async () => {
+  if (!needsClaim) return;
+  const a = lead(); await a.view();
+  const ref = await ticketRef("Hint swallowed");
+  await kata(["claim", ref, "--as", "someone-else", "--ttl", "1h", "--json"]);
+  await shellClaim(a, `kata claim ${ref} --if-unowned | tail -1`);
+  await a.scout("first-scout", "Nothing yet.");
+  await takeAsLead(ref);
+  await shellClaim(a, `kata claim ${ref} --force`);
+  await a.core.tools.idle?.(5000);
+  await a.scout("second-scout", "Now it binds.");
+  expect(await reportsOn(ref)).toHaveLength(1);
+});
+
+test("a failed MCP claim of a hinted ticket that another name still holds takes it out of the hinted set", async () => {
+  if (!needsClaim) return;
+  const a = lead(); await a.view();
+  const ref = await hintedTicket(a, "Hinted MCP refused");
+  await a.core.tools.result(a.ctx, { mcp: "mcp__kata__kata_claim", input: { ref }, isError: true, content: "ERR claim conflict: issue is already claimed (already_claimed)" });
+  await a.core.tools.idle?.(5000);
+  await takeAsLead(ref);
+  await shellClaim(a, `kata claim ${ref} --force`);
+  await a.core.tools.idle?.(5000);
+  await a.scout("mcp-scout", "Binds.");
+  expect(await reportsOn(ref)).toHaveLength(1);
+});
+
+test("omp and pi report a failed MCP claim with its input, so a refused claim of a hinted ticket takes it out of the hinted set", async () => {
+  if (!needsClaim) return;
+  const a = lead(); await a.view();
+  const ref = await hintedTicket(a, "Hinted host MCP refused");
+  await a.core.tools.result(a.ctx, toolResultOf({ toolName: "mcp__kata__kata_claim", input: { ref }, isError: true, content: "ERR claim conflict: issue is already claimed (already_claimed)" }));
+  await a.core.tools.idle?.(5000);
+  await takeAsLead(ref);
+  await shellClaim(a, `kata claim ${ref} --force`);
+  await a.core.tools.idle?.(5000);
+  await a.scout("host-mcp-scout", "Binds.");
+  expect(await reportsOn(ref)).toHaveLength(1);
+});
+
+// A claim by bare id whose pin never answers before the process ends: the next process (a resumed lead) must find it and keep it.
+async function strandedBareClaim(a: Lead, ref: string, ttl: boolean) {
+  await kata(["claim", ref, "--force", ...ttl ? ["--ttl", "1h"] : [], "--json"]);
+  await kata(["meta", "set", ref, "teammate", "lead-mate", "--json"]);
+  const short = ref.split("#")[1]!;
+  fault.holding = async args => { if (args[0] === "show" && args.includes(short)) await new Promise(() => undefined); };
+  await shellClaim(a, `kata claim ${short} --force`);
+  fault.holding = undefined;
+  return short;
+}
+
+test("a hinted bare-id claim whose pin outlasts the hook is saved at once, and the next process keeps it (expiry dropped), tells nothing and does not adopt it", async () => {
+  if (!needsClaim) return;
+  const a = lead(); await a.view();
+  const ref = await hintedTicket(a, "Hinted bare stranded");
+  const short = await strandedBareClaim(a, ref, true);
+  expect(latestSnapshot(a.entries)?.unqualified).toEqual([{ ref: short, workspace: cwd, hinted: true }]);
+  const b = await resume(a);
+  expect(await b.core.tools.keptClaim(b.ctx)).toBeUndefined();
+  expect((await show(ref)).issue.assignment_expires_on ?? null).toBeNull();
+  expect(latestSnapshot(b.entries)?.unqualified).toBeUndefined();
+  await b.scout("bare-hinted-scout", "Flat.");
+  expect(await reportsOn(ref)).toEqual([]);
+});
+
+test("a bare-id re-claim of the plan's own parent whose pin outlasts the hook is saved, then kept with attention by a later hook (expiry dropped), with nothing told", async () => {
+  if (!needsClaim) return;
+  const a = lead();
+  const parent = await a.plan(["Own step"]);
+  const short = await strandedBareClaim(a, parent, true);
+  expect(await a.core.tools.keptClaim(a.ctx, Date.now() + 3000)).toBeUndefined();
+  expect(latestSnapshot(a.entries)?.unqualified).toEqual([{ ref: short, workspace: cwd }]);
+  expect((await show(parent)).issue.assignment_expires_on).toBeTruthy();
+  const b = await resume(a);
+  expect(await b.core.tools.keptClaim(b.ctx)).toBeUndefined();
+  expect((await show(parent)).issue.assignment_expires_on ?? null).toBeNull();
+  expect(latestSnapshot(b.entries)?.unqualified).toBeUndefined();
+});
+
+// What the claim's own step does with a hinted bare-id claim whose pin answers at once, by the table's verdict: the saved record's fate and what the step wrote on the ticket.
+const attentionStarts = (): string[][] => {
+  const starts: string[][] = [];
+  fault.refuse = args => { if (args[0] === "agent-hook" && args[1] === "attention-native" && args[3] === "start") starts.push(args); return undefined; };
+  return starts;
+};
+
+test("step verdict finish+adopt: a hinted bare-id claim of the plan parent is adopted by its step, which ends the saved record, so no hook keeps it again", async () => {
+  if (!needsClaim) return;
+  const a = lead(); await a.view();
+  const parent = await hintedTicket(a, "Hinted plan parent");
+  await takeAsLead(parent);
+  await ok(a, "init", { ref: parent, items: ["Own step"] });
+  const starts = attentionStarts();
+  await shellClaim(a, `kata claim ${parent.split("#")[1]} --force`);
+  expect(latestSnapshot(a.entries)?.unqualified).toBeUndefined();
+  const b = await resume(a);
+  await b.core.tools.keptClaim(b.ctx);
+  expect(starts).toHaveLength(1);
+});
+
+test("step verdict keep: a hinted bare-id claim of a ticket outside the plan is kept by its step (expiry dropped), which ends the saved record", async () => {
+  if (!needsClaim) return;
+  const a = lead(); await a.view();
+  const ref = await hintedTicket(a, "Hinted step keep");
+  await takeAsLead(ref);
+  await kata(["claim", ref, "--force", "--ttl", "1h", "--json"]);
+  await shellClaim(a, `kata claim ${ref.split("#")[1]} --force`);
+  expect(latestSnapshot(a.entries)?.unqualified).toBeUndefined();
+  expect((await show(ref)).issue.assignment_expires_on ?? null).toBeNull();
+});
+
+test("step verdict finish: under a configured parent a hinted bare-id claim of another ticket ends its saved record and the step writes nothing on the ticket", async () => {
+  if (!needsClaim) return;
+  const explicit = await ticketRef("Configured parent");
+  process.env.KATA_REF = explicit;
+  try {
+    const a = lead();
+    await a.plan(["Own step"]);
+    const ref = await hintedTicket(a, "Hinted under configured");
+    await kata(["claim", ref, "--force", "--ttl", "1h", "--json"]);
+    await kata(["meta", "set", ref, "teammate", "lead-mate", "--json"]);
+    await shellClaim(a, `kata claim ${ref.split("#")[1]} --force --ttl 1h`);
+    expect(latestSnapshot(a.entries)?.unqualified).toBeUndefined();
+    expect((await show(ref)).issue.assignment_expires_on).toBeTruthy();
+  } finally { delete process.env.KATA_REF; }
+});
+
+test("an init that binds a new parent drops the saved claims of the old plan but keeps the hinted ones", async () => {
+  if (!needsClaim) return;
+  const a = lead(); await a.view();
+  const ref = await hintedTicket(a, "Hinted across init");
+  const short = await strandedBareClaim(a, ref, true);
+  const b = await resume(a);
+  expect(latestSnapshot(b.entries)?.unqualified).toEqual([{ ref: short, workspace: cwd, hinted: true }]);
+  await ok(b, "init", { ref: await ticketRef("Another parent"), items: ["Other step"] });
+  expect(latestSnapshot(b.entries)?.unqualified).toEqual([{ ref: short, workspace: cwd, hinted: true }]);
+});
+
+test("a saved claim is not spent by hooks with no time to ask Kata: only a pin that asked counts as a try", async () => {
+  if (!needsClaim) return;
+  const a = lead();
+  await a.plan(["Own step"]);
+  const ref = await ticketRef("Bare claim tries");
+  const short = await strandedBareClaim(a, ref, false);
+  // The claim hook waited for its pin, saved the claim and ended.
+  expect(await a.core.tools.keptClaim(a.ctx, Date.now() + 3000)).toBeUndefined();
+  const b = await resume(a);
+  for (let hook = 0; hook < 4; hook++) expect(await b.core.tools.keptClaim(b.ctx, Date.now() + 100)).toBeUndefined();
+  expect(await b.core.tools.keptClaim(b.ctx)).toContain(ref);
+  void short;
+});
+
+test("a hinted bare-id claim of a ticket that is also a plan item finishes its saved record with its step: the next process starts no attention", async () => {
+  if (!needsClaim) return;
+  const a = lead();
+  await a.plan(["Own step"]);
+  const { ref, task } = await pageAssigned(a, "Hinted plan item");
+  expect((await call(a, "start", { task })).failed).toBeTruthy();
+  await kata(["claim", ref, "--force", "--ttl", "1h", "--json"]);
+  await kata(["meta", "set", ref, "teammate", "lead-mate", "--json"]);
+  const short = ref.split("#")[1]!;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  fault.holding = async args => { if (args[0] === "show" && args.includes(short)) await gate; };
+  await shellClaim(a, `kata claim ${short} --force`);
+  expect(latestSnapshot(a.entries)?.unqualified).toEqual([{ ref: short, workspace: cwd, hinted: true }]);
+  fault.holding = undefined;
+  release();
+  await a.core.tools.idle?.(5000);
+  expect(latestSnapshot(a.entries)?.unqualified).toBeUndefined();
+  const b = await resume(a);
+  await b.core.tools.keptClaim(b.ctx);
+  expect((await meta(ref))["work.attention"]).toBeUndefined();
+});
+
+test("a saved hinted claim whose keep is refused by a teammate mismatch is retried, not dropped; one another name holds is dropped", async () => {
+  if (!needsClaim) return;
+  const a = lead(); await a.view();
+  const ref = await hintedTicket(a, "Hinted mismatch");
+  const short = await strandedBareClaim(a, ref, true);
+  await kata(["meta", "set", ref, "teammate", "other-mate", "--json"]);
+  const b = await resume(a);
+  await b.core.tools.keptClaim(b.ctx);
+  expect(latestSnapshot(b.entries)?.unqualified).toEqual([{ ref: short, workspace: cwd, hinted: true, tries: 1 }]);
+  await kata(["claim", ref, "--as", "someone-else", "--force", "--json"]);
+  await b.core.tools.keptClaim(b.ctx);
+  expect(latestSnapshot(b.entries)?.unqualified).toBeUndefined();
+});
+
+test("a hinted bare-id claim of a plan item whose step dies with the process: the next process finishes its record and starts no attention", async () => {
+  if (!needsClaim) return;
+  const a = lead();
+  await a.plan(["Own step"]);
+  const { ref, task } = await pageAssigned(a, "Hinted plan item stranded");
+  expect((await call(a, "start", { task })).failed).toBeTruthy();
+  await kata(["claim", ref, "--force", "--ttl", "1h", "--json"]);
+  await kata(["meta", "set", ref, "teammate", "lead-mate", "--json"]);
+  const short = ref.split("#")[1]!;
+  fault.holding = async args => { if (args[0] === "show" && args.includes(short)) await new Promise(() => undefined); };
+  await shellClaim(a, `kata claim ${short} --force`);
+  fault.holding = undefined;
+  expect(latestSnapshot(a.entries)?.unqualified).toEqual([{ ref: short, workspace: cwd, hinted: true }]);
+  const b = await resume(a);
+  await b.core.tools.keptClaim(b.ctx);
+  expect((await meta(ref))["work.attention"]).toBeUndefined();
+  expect((await show(ref)).issue.assignment_expires_on ?? null).toBeNull();
+  expect(latestSnapshot(b.entries)?.unqualified).toBeUndefined();
+});
+
+test("a saved hinted claim held by this actor's other session is finished, not retried", async () => {
+  if (!needsClaim) return;
+  const a = lead(); await a.view();
+  const ref = await hintedTicket(a, "Hinted held elsewhere");
+  await strandedBareClaim(a, ref, true);
+  await kata(["meta", "set", ref, "todo.phase", "Work", "--json"]);
+  await kata(["meta", "set", ref, "todo.status", "in_progress", "--json"]);
+  await kata(["meta", "set", ref, "todo.session", "another-session-id", "--json"]);
+  const b = await resume(a);
+  await b.core.tools.keptClaim(b.ctx);
+  expect(latestSnapshot(b.entries)?.unqualified).toBeUndefined();
+});
+
+// A hinted bare-id claim whose pin hangs for a while in its own step; `hook` runs keptClaim meanwhile. Counts the reads of the qualified ref (the keep's, not the pin's).
+async function hangingStepReads(title: string, hook: boolean) {
+  const a = lead(); await a.view();
+  const ref = await hintedTicket(a, title);
+  await kata(["claim", ref, "--force", "--ttl", "1h", "--json"]);
+  await kata(["meta", "set", ref, "teammate", "lead-mate", "--json"]);
+  const short = ref.split("#")[1]!;
+  let reads = 0, hung = false;
+  fault.holding = async args => {
+    if (args[0] !== "show") return;
+    if (args.includes(ref)) reads++;
+    if (args.includes(short) && !hung) { hung = true; await new Promise(resolve => setTimeout(resolve, LIMITS.boundMs + LIMITS.pinWaitMs + 1500)); }
+  };
+  await shellClaim(a, `kata claim ${short} --force`);
+  if (hook) await a.core.tools.keptClaim(a.ctx);
+  await a.core.tools.idle?.(8000);
+  fault.holding = undefined;
+  expect(latestSnapshot(a.entries)?.unqualified).toBeUndefined();
+  return reads;
+}
+
+test("a saved hinted claim whose step is still running is left to it: the keep runs once", async () => {
+  if (!needsClaim) return;
+  const alone = await hangingStepReads("Hinted live step alone", false);
+  expect(alone).toBeGreaterThan(0);
+  expect(await hangingStepReads("Hinted live step hooked", true)).toBe(alone);
+});
+
+test("a saved hinted claim whose keep always fails is dropped after a few tries", async () => {
+  if (!needsClaim) return;
+  const a = lead(); await a.view();
+  const ref = await hintedTicket(a, "Hinted keep fails");
+  await strandedBareClaim(a, ref, true);
+  const b = await resume(a);
+  fault.refuse = args => args[0] === "assign" ? { code: 1, stdout: "", stderr: "boom" } : undefined;
+  for (let hook = 0; hook < 3; hook++) await b.core.tools.keptClaim(b.ctx);
+  fault.refuse = undefined;
+  expect(latestSnapshot(b.entries)?.unqualified).toBeUndefined();
+  await b.core.tools.keptClaim(b.ctx);
+  expect((await show(ref)).issue.assignment_expires_on).toBeTruthy();
 });

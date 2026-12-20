@@ -174,7 +174,7 @@ const attention = async (ref: string) => { const m = (await meta(ref)).metadata 
 const fresh = async () => `omptest#${await store.issue("OMP mid-session attention")}`;
 const claimed = async (app: ReturnType<typeof host>, ref: string, waitForAttention = true) => {
   await text(["claim", ref]);
-  await app.event("tool_result", { toolName: "bash", input: { command: `kata claim ${ref}`, cwd }, isError: false });
+  await app.event("tool_result", { toolName: "bash", input: { command: `kata claim ${ref}`, cwd }, content: [{ type: "text", text: "claimed" }], isError: false });
   // The tool-result handler can return while its serialized adoption is still running.
   if (waitForAttention) await eventually(async () => (await attention(ref)).state, "ok");
 };
@@ -467,7 +467,7 @@ test("a ticket Kata flagged when its session ended stays needs-human when the le
   const ref = await fresh(); const first = host(); await first.event("session_start");
   await claimed(first, ref); await first.event("session_shutdown");
   const second = host(); await second.event("session_start");
-  await second.event("tool_result", { toolName: "bash", input: { command: `kata claim ${ref.split("#")[1]}`, cwd }, isError: false });
+  await second.event("tool_result", { toolName: "bash", input: { command: `kata claim ${ref.split("#")[1]}`, cwd }, content: [{ type: "text", text: "claimed" }], isError: false });
   await second.bound(); // Queues behind the claim adoption, so the check that it made no start does not pass before it ran.
   expect(attentionCalls(second.calls)).toEqual([]);
   expect(await attention(ref)).toMatchObject({ state: "needs-human", message: "session ended without hand-off" });
@@ -476,7 +476,7 @@ test("a ticket Kata flagged when its session ended stays needs-human when the le
 test("kata meta set work.attention ok clears a needs-human flag and starts attention", async () => {
   const ref = await fresh(); await text(["claim", ref]); await text(["meta", "set", ref, "work.attention", "needs-human"]);
   const app = host(); await app.event("session_start");
-  await app.event("tool_result", { toolName: "bash", input: { command: `kata claim ${ref}`, cwd }, isError: false });
+  await app.event("tool_result", { toolName: "bash", input: { command: `kata claim ${ref}`, cwd }, content: [{ type: "text", text: "claimed" }], isError: false });
   await app.bound(); // Queues behind the claim adoption, so the flag is checked after it ran.
   expect((await attention(ref)).state).toBe("needs-human");
   await text(["meta", "set", ref, "work.attention", "ok"]);

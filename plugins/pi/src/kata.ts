@@ -368,10 +368,12 @@ export default async function piKata(pi: ExtensionAPI, runtime: { execKata: type
 		if (event.toolName === "subagent" || event.toolName === "subagent_launch") { core.delegates.release(event.toolCallId); reservedCalls.delete(event.toolCallId); }
 		const next = await core.tools.result(ctx, { ...toolResultOf(event), details: undefined });
 		if (role.kind !== "child") lead = next;
+		// A claim the plan keeps its parent against is told with the claim's own result, before the next plan write.
+		const kept = role.kind === "child" || event.parentToolCallId || event.toolName === TODO ? undefined : await core.tools.keptClaim(ctx);
 		// Under Kata's native adapter the inbox is Kata's to deliver.
-		if (event.parentToolCallId || role.kind === "fell-back" || nativeSupplies(ctx.cwd)) return;
-		const notice = core.tools.inbox(ctx);
-		if (notice) return { content: [...event.content, { type: "text", text: notice }], structuredContent: event.structuredContent };
+		const notice = event.parentToolCallId || role.kind === "fell-back" || nativeSupplies(ctx.cwd) ? undefined : core.tools.inbox(ctx);
+		const added = [kept, notice].filter((text): text is string => !!text);
+		if (added.length) return { content: [...event.content, ...added.map(text => ({ type: "text" as const, text }))], structuredContent: event.structuredContent };
 	});
 
 	// An untracked child is only ever refused `todo`: leave it out of the tools pi declares to the model, and put it back, only when this

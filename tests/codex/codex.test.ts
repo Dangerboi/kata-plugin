@@ -2007,7 +2007,7 @@ test("a lead's SessionStart removes session files and lock folders older than th
 async function claimedByShell(session: string, wrapMs: number) {
   const root = real.cwd, data = path.join(real.scratch, `plugin-${session}`);
   const slowed = kataWrapper(real.scratch, { target: real.binary, name: `slow-${wrapMs}` });
-  if (wrapMs) slowed.slow(wrapMs);
+  if (wrapMs) slowed.slow(wrapMs, ["show"]);
   const binary = wrapMs ? slowed.path : real.binary;
   const env = { ...real.env, PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: binary };
   const run = (event: Record<string, unknown>) => hook(root, env, { ...event, session_id: session, cwd: root });
@@ -3568,17 +3568,17 @@ test("a report that the whole SessionEnd bound could not post stays saved for th
 });
 
 // A second claim made after the plan has its first step.
-async function claimedTwice(session: string, { wrapMs = 0, fixed = false }: { wrapMs?: number; fixed?: boolean } = {}) {
+async function claimedTwice(session: string, { wrapMs = 0, fixed = false, wrapped = false }: { wrapMs?: number; fixed?: boolean; wrapped?: boolean } = {}) {
   const root = real.cwd, data = path.join(real.scratch, `plugin-${session}`);
   const slowed = kataWrapper(real.scratch, { target: real.binary, name: `slow-${session}` });
   if (wrapMs) slowed.slow(wrapMs);
-  const env: NodeJS.ProcessEnv = { ...real.env, PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: wrapMs ? slowed.path : real.binary };
+  const env: NodeJS.ProcessEnv = { ...real.env, PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: wrapMs || wrapped ? slowed.path : real.binary };
   const run = (event: Record<string, unknown>) => hook(root, env, { ...event, session_id: session, cwd: root });
   const issue = async (title: string) => `codextest#${/OK create (\w+)/.exec((await real.run(["create", `${title} ${session}`, "--agent", "--idempotency-key", `${session}-${title}`], root, undefined, env)).stdout)![1]}`;
   const [first, second] = [await issue("First"), await issue("Second")];
   let n = 0;
-  const claim = async (ref: string, answer?: string, bare = false) => {
-    const claimed = await real.run(["claim", ref], root, undefined, env);
+  const claim = async (ref: string, answer?: string, bare = false, ttl = false) => {
+    const claimed = await real.run(["claim", ref, ...ttl ? ["--ttl", "1h"] : []], root, undefined, env);
     expect(claimed.code).toBe(0);
     const call = { tool_use_id: `exec-claim-${++n}`, tool_input: { command: `kata claim ${bare ? ref.split("#")[1] : ref}` } };
     run(E.bashPre(call));
@@ -3592,7 +3592,7 @@ async function claimedTwice(session: string, { wrapMs = 0, fixed = false }: { wr
   const children = async (ref: string) => (await real.run(["show", ref, "--agent"], root, undefined, env)).stdout;
   if (fixed) env.KATA_REF = first;
   run(E.start());
-  return { first, second, claim, plan, children, run, env, root };
+  return { first, second, claim, plan, children, run, env, root, slowed };
 }
 
 test("Codex says where new steps go when a second claim keeps the first plan parent, once, before the next plan write", { timeout: 90000 }, async () => {
@@ -3639,13 +3639,67 @@ test("Codex says KATA_REF keeps the plan parent when a second issue is claimed, 
   expect(await s.claim(s.second)).not.toContain("KATA_REF");
 });
 
-test("Codex tells a kept claim of a bare id once, under its qualified ref, when Kata is slow to qualify it", { timeout: 120000 }, async () => {
-  const s = await claimedTwice("slow-bare", { wrapMs: 1200 });
+test("Codex tells a kept claim of a bare id once, under its qualified ref, from a later hook (not the claim's), after keeping it, when Kata answers the pin slowly", { timeout: 120000 }, async () => {
+  const s = await claimedTwice("slow-bare", { wrapped: true });
   await s.claim(s.first);
   s.plan("Step under first");
-  const told = await s.claim(s.second, undefined, true);
-  if (told) expect(told).toContain(s.second);
+  const expiry = async () => JSON.parse((await real.run(["show", s.second, "--json"], real.cwd, undefined, real.env)).stdout).issue.assignment_expires_on ?? null;
+  // The pin of the bare id outlasts the claim hook's wait: the hook ends with the claim unqualified, saved, and its keep step (expiry dropped) not run.
+  s.slowed.slow(3200, ["show"]);
+  const claimHook = await s.claim(s.second, undefined, true, true);
+  expect(claimHook).not.toContain("still adds");
+  expect(await expiry()).not.toBeNull();
+  // The next hook's Kata is slow too, but inside the pin wait; the claim hook's own 250 ms bound would not have waited for it.
+  s.slowed.slow(400, ["show"]);
+  const call = { tool_use_id: "exec-later", tool_input: { command: "echo done" } };
+  s.run(E.bashPre(call));
+  const later = contextOf(s.run(E.bashPost({ ...call, tool_response: "done\n" })).stdout);
+  s.slowed.slow(undefined);
+  expect(later).toContain("still adds");
+  expect(later).toContain(s.second);
+  expect(await expiry()).toBeNull();
   expect(await s.claim(s.second)).not.toContain("still adds");
+});
+
+test("Codex keeps a saved bare-id claim, and its tell, for a later hook when the hook that qualified it ran out of time keeping it", { timeout: 120000 }, async () => {
+  const s = await claimedTwice("keep-exhausted", { wrapped: true });
+  await s.claim(s.first);
+  s.plan("Step under first");
+  const expiry = async () => JSON.parse((await real.run(["show", s.second, "--json"], real.cwd, undefined, real.env)).stdout).issue.assignment_expires_on ?? null;
+  s.slowed.slow(3200, ["show"]);
+  await s.claim(s.second, undefined, true, true);
+  // Qualifying the claim fits in this hook; keeping it (several reads and writes) does not.
+  s.slowed.slow(4000, ["assign"]);
+  const call = { tool_use_id: "exec-slow", tool_input: { command: "echo slow" } };
+  s.run(E.bashPre(call));
+  const slowHook = contextOf(s.run(E.bashPost({ ...call, tool_response: "slow\n" })).stdout);
+  s.slowed.slow(undefined);
+  expect(slowHook).not.toContain("still adds");
+  expect(await expiry()).not.toBeNull();
+  // The next hook finds the claim and the tell still owed.
+  const again = { tool_use_id: "exec-fast", tool_input: { command: "echo fast" } };
+  s.run(E.bashPre(again));
+  const fastHook = contextOf(s.run(E.bashPost({ ...again, tool_response: "fast\n" })).stdout);
+  expect(fastHook).toContain("still adds");
+  expect(fastHook).toContain(s.second);
+  expect(await expiry()).toBeNull();
+});
+
+test("Codex drops a saved bare-id claim whose issue Kata no longer has, instead of asking again in every hook", { timeout: 120000 }, async () => {
+  const s = await claimedTwice("gone-bare", { wrapped: true });
+  await s.claim(s.first);
+  s.plan("Step under first");
+  s.slowed.slow(3200, ["show"]);
+  await s.claim(s.second, undefined, true);
+  s.slowed.slow(undefined);
+  expect((await real.run(["delete", s.second, "--force", "--confirm", `DELETE ${s.second}`, "--json"], real.cwd, undefined, real.env)).code).toBe(0);
+  const shortId = s.second.split("#")[1]!, shows = () => s.slowed.kataCalls().filter(call => call.startsWith("show") && call.includes(shortId)).length;
+  const hookOnce = (id: string) => { const call = { tool_use_id: id, tool_input: { command: "echo done" } }; s.run(E.bashPre(call)); s.run(E.bashPost({ ...call, tool_response: "done\n" })); };
+  hookOnce("exec-gone-1");
+  const afterFirst = shows();
+  hookOnce("exec-gone-2");
+  hookOnce("exec-gone-3");
+  expect(shows()).toBe(afterFirst);
 });
 
 // A real-Kata lead whose accepted update_plan of seven steps was cut off at the hook's deadline: each `kata create` runs, then holds its answer for 1.45 s, so the hook ends with some of

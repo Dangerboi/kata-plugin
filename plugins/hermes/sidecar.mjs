@@ -15,6 +15,9 @@ var FILE_HOOK_SETTLE_MS = 1e4;
 var LIMITS = {
   boundMs: 250,
   pinWaitMs: 2500,
+  savedClaimTries: 3,
+  savedClaimMinMs: 500,
+  savedKeepMinMs: 1500,
   fileHookAntigravityMs: FILE_HOOK_MS.antigravity,
   fileHookCodexMs: FILE_HOOK_MS.codex,
   fileHookCodexEndMs: FILE_HOOK_MS.codexEnd,
@@ -8122,7 +8125,7 @@ function createSettlement(deps) {
           continue;
         }
         const proven = provenWork(children);
-        decision = await owned(job, parent, workspace, { revision: initial.issue.revision });
+        decision = await owned(job, parent, workspace, { revision: initial.issue.revision, silent: true });
         revision = initial.issue.revision;
         const closedTimes = proven.map((c) => Date.parse(c.closed_at ?? ""));
         if (closedTimes.some((time) => !Number.isFinite(time)))
@@ -8259,7 +8262,7 @@ function createSettlement(deps) {
         if (isKataCode(error, "sibling_throttle"))
           continue;
         try {
-          const live = await owned(kata.fresh(job), parent, workspace);
+          const live = await owned(kata.fresh(job), parent, workspace, { silent: true });
           if (decision && live.revision !== revision) {
             schedule();
             continue;
@@ -8511,6 +8514,9 @@ class OwnershipRefused extends Error {
     this.advice = advice;
   }
 }
+
+class HoldRefused extends OwnershipRefused {
+}
 function createIssueGuard(deps) {
   const { kata, setting } = deps;
   const localActor = () => setting("KATA_AUTHOR") || setting("USER");
@@ -8581,7 +8587,7 @@ function createIssueGuard(deps) {
       changed[key] = value;
     return { ...expected, revision: nextRevision(expected), metadata: changed };
   }
-  async function owned(job, ref, cwd, { mayClaim = false, allowClosed = false, revision, who, known } = {}) {
+  async function owned(job, ref, cwd, { mayClaim = false, allowClosed = false, revision, who, known, silent = false } = {}) {
     const delegates = deps.delegates(), session = deps.session(), lead = deps.isLead(job);
     let issue = known ?? (await kata.show(job, ref, cwd)).issue;
     if (revision !== undefined && issue.revision !== revision)
@@ -8589,21 +8595,28 @@ function createIssueGuard(deps) {
     const currentActor = await actor(job, cwd, ref);
     if (!who?.delegate && lead && delegates.heldBy(issue.metadata)) {
       if (!(allowClosed && issue.status === "closed" && !delegates.holds(ref) && issue.owner === currentActor))
-        throw new OwnershipRefused(ownership.delegated(ref));
+        throw new HoldRefused(ownership.delegated(ref));
       await delegates.returnClosed(job, ref, cwd, issue, session.teammate);
       issue = (await kata.show(job, ref, cwd)).issue;
     }
     const holder = !who?.delegate && !who?.takeover && !who?.ticket && lead ? heldBySession(issue, session.ownSessions) : undefined;
     if (holder)
-      throw new OwnershipRefused(...ownership.held(ref, holder, deps.retryTakeover));
+      throw new HoldRefused(...ownership.held(ref, holder, deps.retryTakeover));
     const teammate = who?.teammate ?? session.teammate;
     if (issue.status !== "open" && !(allowClosed && issue.status === "closed"))
       throw new OwnershipRefused(ownership.closed(ref));
     const assignedTeammate = teammateOf(issue);
     const pageAssigned = (i) => i.status === "open" && !!i.owner && i.owner !== currentActor && (!teammateOf(i) || teammateOf(i) === teammate) && lead && !who?.delegate && releaseTakesTeammate(kata.release()?.version);
-    const hint = (i) => ownership.claimHint(ref, i.owner, teammate && teammateOf(i) !== teammate ? { key: META.teammate, value: teammate } : undefined);
+    const hint = async (i) => {
+      const qualified = silent ? undefined : i.qualified_id || await kata.qualify(job, i, cwd, ref).catch(() => {
+        return;
+      });
+      if (qualified && isQualifiedRef(qualified))
+        deps.hinted(qualified);
+      return ownership.claimHint(ref, i.owner, teammate && teammateOf(i) !== teammate ? { key: META.teammate, value: teammate } : undefined);
+    };
     if (assignedTeammate !== teammate && (issue.owner || assignedTeammate))
-      throw new OwnershipRefused(ownership.teammate(ref, assignedTeammate, teammate), pageAssigned(issue) ? hint(issue) : "");
+      throw new OwnershipRefused(ownership.teammate(ref, assignedTeammate, teammate), pageAssigned(issue) ? await hint(issue) : "");
     const claimedNow = !issue.owner && mayClaim === true;
     if (claimedNow) {
       await kata.run(job, ["claim", ref, "--if-unowned"], cwd);
@@ -8616,7 +8629,7 @@ function createIssueGuard(deps) {
     const unclaimed = mayClaim === "check" && !issue.owner;
     const heldNow = !who?.delegate && lead && delegates.heldBy(issue.metadata);
     if (issue.status !== "open" && !(allowClosed && issue.status === "closed") || !unclaimed && (issue.owner !== currentActor || teammateOf(issue) !== teammate) || heldNow) {
-      throw new OwnershipRefused(ownership.notOwned(ref, currentActor, teammate), pageAssigned(issue) && !heldNow ? hint(issue) : "");
+      throw new (heldNow ? HoldRefused : OwnershipRefused)(ownership.notOwned(ref, currentActor, teammate), pageAssigned(issue) && !heldNow ? await hint(issue) : "");
     }
     if (!Number.isInteger(issue.revision) || issue.revision < 0)
       throw new OwnershipRefused(ownership.noRevision(ref));
@@ -8915,7 +8928,7 @@ var entryName = (namespace, kind) => `io.kata.${namespace}.${kind}`;
 var snapshotEntry = (namespace) => entryName(namespace, "state");
 var SNAPSHOT_VERSION = 1;
 var withoutUrl = ({ url: _url, ...task }) => task;
-function encodeSnapshot({ sessionId, ownSessions, plan, named, deletedParent, planned, settlement, delegates, lead, verdicts, native }) {
+function encodeSnapshot({ sessionId, ownSessions, plan, named, deletedParent, planned, settlement, delegates, lead, verdicts, unqualified, hinted, native }) {
   return {
     version: SNAPSHOT_VERSION,
     sessionId,
@@ -8928,6 +8941,8 @@ function encodeSnapshot({ sessionId, ownSessions, plan, named, deletedParent, pl
     ...planned ? { planned: true } : {},
     ...lead.notices || lead.told ? { lead } : {},
     ...verdicts !== undefined ? { verdicts } : {},
+    ...unqualified?.length ? { unqualified: structuredClone([...unqualified]) } : {},
+    ...hinted?.length ? { hinted: [...hinted] } : {},
     ...native ? { native } : {}
   };
 }
@@ -8939,6 +8954,8 @@ function decodeSnapshot(snapshot) {
     planned: snapshot?.planned === true,
     lead: snapshot?.lead,
     verdicts: typeof snapshot?.verdicts === "number" ? snapshot.verdicts : undefined,
+    unqualified: Array.isArray(snapshot?.unqualified) ? snapshot.unqualified.filter((u) => typeof u?.ref === "string" && typeof u?.workspace === "string").map((u) => ({ ref: u.ref, workspace: u.workspace, ...typeof u.tries === "number" ? { tries: u.tries } : {}, ...u.hinted ? { hinted: true } : {} })) : [],
+    hinted: Array.isArray(snapshot?.hinted) ? snapshot.hinted.filter((h) => typeof h === "string" && !!h) : [],
     localPlan: snapshot?.plan?.local ? structuredClone(snapshot.plan) : undefined,
     parent: snapshot?.plan?.parent ? { ...snapshot.plan, parent: snapshot.plan.parent } : undefined
   };
@@ -9149,6 +9166,7 @@ function createNativeMirror(e) {
     namedParentDue,
     namedParentNotices,
     claimWhy,
+    hintedRef,
     saveSoon,
     issues,
     plan
@@ -9447,7 +9465,7 @@ function createNativeMirror(e) {
   function claimWait(phases) {
     if (state.plan.parent || state.plan.local || !memory().claimNotes.size)
       return false;
-    return [...memory().claimNotes.values()].some((n) => !n.hadPlan && !n.outcome && n.proven && n.workspace) || nativeItems(phases).some((item) => nativeOpen(item.status) && (!state.plan.tasks.length || !itemTicket(item.content)));
+    return [...memory().claimNotes.values()].some((n) => !n.hadPlan && !n.outcome && n.proven && n.workspace && !hintedRef(n.ref)) || nativeItems(phases).some((item) => nativeOpen(item.status) && (!state.plan.tasks.length || !itemTicket(item.content)));
   }
   async function todoResult(ctx, phases, { applies = false, plan: wantsPlan = false, read, deferTold = false } = {}) {
     const deadline = now() - applyStalledAt < LIMITS.todoApplyMs ? 0 : now() + LIMITS.todoApplyMs, left = () => Math.max(0, deadline - now());
@@ -9478,7 +9496,7 @@ function createNativeMirror(e) {
           continue;
         const why = claimWhy(note);
         memory().claimNotes.delete(key);
-        if (note.failed)
+        if (note.failed || hintedRef(note.ref))
           continue;
         const listed = nativeItems(phases).some((item) => {
           const ticket = itemTicket(item.content);
@@ -10168,6 +10186,9 @@ var newMemory = () => ({
   namedParentTold: false,
   claimNotes: new Map,
   toldClaims: new Set,
+  hinted: new Set,
+  unqualified: new Map,
+  stepping: new Map,
   planned: false,
   lead: createLeadNotices(),
   cited: new Map,
@@ -10199,6 +10220,41 @@ class ConfirmationRequired extends KataError {
 class ChildrenHeld extends ClosePending {
 }
 var toldKey = (ref, why) => `${why}\x00${ref}`;
+
+// core/saved-claims.ts
+function savedClaimNext(c) {
+  const parent = () => c.configured ? { how: "keep", plan: true } : c.who === "step" ? { how: "finish", adopt: true } : { how: "keep" };
+  if (c.hinted) {
+    if (!c.hintedRef)
+      return { how: "finish" };
+    if (c.inPlan)
+      return { how: "keep", plan: true };
+    if (c.namesParent)
+      return parent();
+    return c.configured ? { how: "finish" } : { how: "keep" };
+  }
+  if (c.hintedRef)
+    return { how: "finish" };
+  if (c.inPlan)
+    return { how: "keep", plan: true };
+  if (c.namesParent)
+    return parent();
+  if (c.told)
+    return { how: "finish" };
+  if (c.configured)
+    return { how: "finish", tell: "fixed" };
+  return c.planned ? { how: "keep", tell: "kept" } : { how: "finish", adopt: true };
+}
+function settleSaved(records, key, entry, how) {
+  if (records.get(key) !== entry)
+    return false;
+  const tries = (entry.tries ?? 0) + 1;
+  if (how === "finish" || tries >= LIMITS.savedClaimTries)
+    records.delete(key);
+  else
+    records.set(key, { ...entry, tries });
+  return true;
+}
 
 // core/parked-prs.ts
 async function prState(deps, url, cwd, timeout) {
@@ -10911,7 +10967,8 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
     retryTakeover: wording.retryTakeover,
     session: () => ({ id: currentId, down: state.scope === "down", parent: state.plan.parent, ownSessions: state.ownSessions, teammate: ownTeammate() }),
     isLead: isLeadCall,
-    delegates: () => delegates
+    delegates: () => delegates,
+    hinted: (ref) => noteHint(ref)
   });
   const { actor, whoami, work, owned, dropExpiry, recoverClaim, clearExpiryFlag, markReview, flagForReview } = issues;
   const shell = kataShell({ basename: (file) => path.basename(file), executable: options.executable, vars: options.executableVars });
@@ -11116,6 +11173,8 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
     delegates: records.filter((r) => !FINAL.has(r.state)),
     lead: mem.lead.saved(),
     verdicts: mem.verdictCursor,
+    unqualified: [...mem.unqualified.values()],
+    hinted: [...mem.hinted],
     native: savedNative(state.native)
   });
   function persist(job) {
@@ -11699,8 +11758,13 @@ ${task.content}` : task.ref || task.content;
     mem.planned ||= saved.planned;
     if (isNew && main(ctx))
       mem.lead.restore(saved.lead, { toldOnly: !!source });
-    if (isNew && !source && main(ctx))
+    if (isNew && !source && main(ctx)) {
       mem.verdictCursor = saved.verdicts;
+      for (const u of saved.unqualified)
+        mem.unqualified.set(`${u.workspace}\x00${u.ref}`, u);
+      for (const h of saved.hinted)
+        mem.hinted.add(h);
+    }
     state.ownSessions = id && main(ctx) ? [...new Set([id, ...source ? [source] : [], ...saved.lineage])] : [];
     settlement.restore(snapshot && !source ? snapshot : undefined);
     if (isNew && !source && id && main(ctx)) {
@@ -11887,6 +11951,14 @@ ${task.content}` : task.ref || task.content;
     saveParent(binding);
   }
   const hasPlanned = () => mem.planned ||= state.plan.tasks.some((t) => !runMade(t));
+  const hintedRef = (ref) => [...mem.hinted].some((h) => sameRef(h, ref));
+  function noteHint(ref) {
+    mem.hinted.add(ref);
+    for (const [key, note] of mem.claimNotes)
+      if (sameRef(note.ref, ref))
+        mem.claimNotes.delete(key);
+    persist(NO_JOB);
+  }
   async function retireStep(old, fn) {
     try {
       return await fn();
@@ -11950,7 +12022,7 @@ ${task.content}` : task.ref || task.content;
       return;
     let decision;
     try {
-      decision = await owned(job, parent, cwd, { mayClaim: "check", who: { takeover: true } });
+      decision = await owned(job, parent, cwd, { mayClaim: "check", who: { takeover: true }, silent: true });
     } catch (error) {
       if (error instanceof KataError || outageOf(error))
         throw error;
@@ -12718,10 +12790,10 @@ ${task.content}` : task.ref || task.content;
     if (configuredRef() || hasPlanned() || state.plan.local)
       return false;
     for (const note of [...mem.claimNotes.values()].reverse()) {
-      if (!note.workspace || note.outcome)
+      if (!note.workspace || note.outcome || hintedRef(note.ref))
         continue;
       try {
-        await owned(job, note.ref, note.workspace);
+        await owned(job, note.ref, note.workspace, { silent: true });
         await adoptParent(job, note.ref, ctx, note.workspace);
         return !!state.plan.parent;
       } catch (error) {
@@ -13039,8 +13111,12 @@ ${task.content}` : task.ref || task.content;
       if (target || creates) {
         const prior = state.plan.parent;
         await ensureParent(job, params, ctx);
-        if (target && state.plan.parent !== prior)
+        if (target && state.plan.parent !== prior) {
           mem.claimNotes.clear();
+          for (const [key, record] of [...mem.unqualified])
+            if (!record.hinted)
+              mem.unqualified.delete(key);
+        }
         if (creates && !state.plan.local)
           await reopenForChild(job);
       }
@@ -13485,18 +13561,95 @@ ${planText}` : planText;
     const { text, notice, failed, pending } = await todoCall(params, ctx, NO_JOB, { quiet: true, force: true, user: true });
     return { text: failed || pending ? notice : text, changed: !failed && !pending && sub !== "" };
   }
+  async function keepOwnClaim(job, target, workspace, claiming = true, plan = false) {
+    try {
+      if (plan) {
+        if (claiming) {
+          await dropExpiry(job, target, workspace);
+          await recoverClaim(job, target, workspace, await owned(job, target, workspace, { silent: true }));
+        }
+        return "kept";
+      }
+      const issue = await owned(job, target, workspace, { silent: true });
+      if (claiming)
+        await dropExpiry(job, target, workspace, issue);
+      const started = await attention.startParent(job, target, workspace) === "started";
+      if (claiming && !started)
+        await recoverClaim(job, target, workspace, await owned(job, target, workspace, { silent: true }));
+      return "kept";
+    } catch (error) {
+      debug(error);
+      if (!(error instanceof OwnershipRefused))
+        return "failed";
+      if (error instanceof HoldRefused)
+        return "refused";
+      try {
+        const owner = (await kata.show(job, target, workspace)).issue.owner;
+        return owner && owner !== await actor(job, workspace, target) ? "refused" : "failed";
+      } catch (again) {
+        debug(again);
+        return "failed";
+      }
+    }
+  }
+  const savedNext = (pinned, hinted, parent, told = mem.toldClaims.has(toldKey(pinned, configuredRef() ? "fixed" : "kept")) || mem.lead.has(`kept-claim:${pinned}`), planned = hasPlanned(), who = "hook") => savedClaimNext({
+    hinted,
+    hintedRef: hintedRef(pinned),
+    inPlan: inPlan(pinned),
+    namesParent: namesPlanParent(parent ?? state.plan.parent, state.aliases, pinned),
+    configured: !!configuredRef(),
+    planned,
+    told,
+    who
+  });
+  const settle = (memory, key, entry, how) => {
+    if (memory === mem && settleSaved(memory.unqualified, key, entry, how))
+      persist(NO_JOB);
+  };
+  const refusedClaim = (text, exit) => exit === 4 || exit === 5 || DENIED_CLAIM.test(text) || /^\s*ERR claim conflict\b/m.test(text);
+  async function hintedVerdict(job, ref, workspace, memory, refused) {
+    try {
+      const issue = (await kata.show(job, ref, workspace)).issue;
+      if (issue.status !== "open" || !issue.owner)
+        return;
+      if (issue.owner === await actor(job, workspace, ref))
+        await keepOwnClaim(job, issue.qualified_id || ref, workspace);
+      else if (refused) {
+        const qualified = await kata.qualify(job, issue, workspace, ref);
+        if (memory.hinted.delete(qualified) && memory === mem)
+          persist(job);
+      }
+    } catch (error) {
+      debug(error);
+    }
+  }
+  async function hintedClaimVerdict(ref, workspace, deadline, refused) {
+    if (!workspace)
+      return;
+    const queuedFor = currentId, memory = mem;
+    await bounded(serial(async (job) => {
+      if (queuedFor === currentId)
+        await hintedVerdict(job, ref, workspace, memory, refused);
+    }).catch(debug), untilDeadline(LIMITS.pinWaitMs, deadline));
+  }
   async function observeToolResult(event, ctx) {
     if (leadCore)
       ledger.progress();
     const invocation = shellInvocation(ctx, event);
     if (failedResult(event)) {
       const text = textOf(event.content), exit = event.details?.exitCode;
-      if (invocation && exit != null && [1, 7, 8].includes(exit) && !DENIED_CLAIM.test(text))
-        for (const found of shell.call(invocation.command, invocation.cwd).calls) {
-          const ref = found.target && !found.as && found.kind === "claim" ? qualify(found.target, found.project) : undefined;
-          if (ref && (QUALIFIED_REF_ONLY.test(ref) || SHORT_ID_ONLY.test(ref)) && !mem.claimNotes.has(ref))
-            mem.claimNotes.set(ref, { ref, workspace: callFolder(found), proven: false, failed: true, hadPlan: hasPlanned() });
+      const refused = refusedClaim(text, exit);
+      const shellClaims = invocation ? shell.call(invocation.command, invocation.cwd).calls.flatMap((found) => found.target && !found.as && found.kind === "claim" ? [{ ref: qualify(found.target, found.project), folder: callFolder(found), shell: true }] : []) : [];
+      const input = event.input && typeof event.input === "object" ? event.input.ref : undefined;
+      const mcpClaims = event.mcp && mcpVerb(event.mcp) === "claim" && typeof input === "string" && input ? [{ ref: input, folder: ctx.cwd, shell: false }] : [];
+      for (const { ref, folder, shell: viaShell } of [...shellClaims, ...mcpClaims]) {
+        if (hintedRef(ref)) {
+          await hintedClaimVerdict(ref, folder, event.deadline, refused);
+          continue;
         }
+        if (viaShell && exit != null && [1, 7, 8].includes(exit) && !DENIED_CLAIM.test(text) && (QUALIFIED_REF_ONLY.test(ref) || SHORT_ID_ONLY.test(ref)) && !mem.claimNotes.has(ref))
+          mem.claimNotes.set(ref, { ref, workspace: folder, proven: false, failed: true, hadPlan: hasPlanned() });
+      }
       return;
     }
     const calls = [...invocation ? shell.call(invocation.command, invocation.cwd).calls : [], ...mcpCalls(ctx, event).map(({ call }) => call)];
@@ -13533,13 +13686,23 @@ ${planText}` : planText;
       const ref = qualify(found.target, found.project);
       const names = QUALIFIED_REF_ONLY.test(ref) || SHORT_ID_ONLY.test(ref);
       const text = textOf(event.content);
-      if (claiming && !claimLanded(text, { ref, folder: workspace }, claimed.filter((c) => c.call !== found)) && (CLAIM_ERROR.test(text) || event.details && ("exitCode" in event.details) && event.details.exitCode !== 0))
+      if (claiming && !claimLanded(text, { ref, folder: workspace }, claimed.filter((c) => c.call !== found)) && (CLAIM_ERROR.test(text) || event.details && ("exitCode" in event.details) && event.details.exitCode !== 0)) {
+        if (hintedRef(ref))
+          await hintedClaimVerdict(ref, workspace, event.deadline, refusedClaim(text, event.details?.exitCode));
         continue;
+      }
       const pinning = claiming && !!workspace && SHORT_ID_ONLY.test(ref);
       const key = pinning ? `${workspace}\x00${ref}` : ref;
-      const note = claiming && names && (found.proven || !DENIED_CLAIM.test(text)) && (pinning || !namesPlanParent(state.plan.parent, state.aliases, ref)) ? { ref, workspace, proven: found.proven, hadPlan: hasPlanned(), ...pinning ? { qualifying: true } : {} } : undefined;
+      const note = claiming && names && !hintedRef(ref) && (found.proven || !DENIED_CLAIM.test(text)) && (pinning || !namesPlanParent(state.plan.parent, state.aliases, ref)) ? { ref, workspace, proven: found.proven, hadPlan: hasPlanned(), ...pinning ? { qualifying: true } : {} } : undefined;
       if (note)
         mem.claimNotes.set(key, note);
+      const savedHinted = pinning && !!found.proven && names && hintedRef(ref);
+      const savedEntry = savedHinted ? { ref, workspace, hinted: true } : undefined;
+      if (savedEntry) {
+        mem.unqualified.set(key, savedEntry);
+        mem.stepping.set(key, savedEntry);
+        persist(NO_JOB);
+      }
       const placeholder = qualify(ref, state.plan.parent && state.plan.workspace === workspace ? projectOf(state.plan.parent) : undefined);
       if (claiming && QUALIFIED_REF_ONLY.test(ref))
         touched.claimed.add(ref);
@@ -13549,7 +13712,11 @@ ${planText}` : planText;
       if (!pinning && !adopts)
         continue;
       const queuedFor = currentId, memory = mem;
-      const step = serial(async (job) => {
+      const step = serial((job) => stepOf(job).finally(() => {
+        if (savedEntry && memory.stepping.get(key) === savedEntry)
+          memory.stepping.delete(key);
+      }));
+      const stepOf = async (job) => {
         if (queuedFor !== currentId)
           return;
         let target = ref;
@@ -13564,6 +13731,8 @@ ${planText}` : planText;
             return;
           if (note)
             delete note.qualifying;
+          if (!savedHinted)
+            memory.unqualified.delete(key);
           if (!pinned) {
             if (adopts && note) {
               if (outageOf(pinError))
@@ -13586,34 +13755,25 @@ ${planText}` : planText;
         }
         if (!adopts)
           return;
-        const namesParent = namesPlanParent(state.plan.parent, state.aliases, target);
-        const planned = inPlan(target);
-        const configuredParent = !!configuredRef() && namesParent;
-        if (planned || configuredRef()) {
-          if (claiming && (planned || configuredParent)) {
-            await dropExpiry(job, target, workspace);
-            await recoverClaim(job, target, workspace, await owned(job, target, workspace));
-          }
+        const next = savedNext(target, claiming && hintedRef(target), undefined, false, undefined, "step");
+        const finished = () => {
+          if (savedEntry)
+            settle(memory, key, savedEntry, "finish");
+        };
+        if (next.how === "keep") {
+          if (next.tell && note)
+            note.outcome = "kept";
+          if (await keepOwnClaim(job, target, workspace, claiming, !!next.plan) !== "failed")
+            finished();
           return;
         }
-        if (hasPlanned() && !(state.plan.parent && namesParent)) {
-          if (note)
-            note.outcome = "kept";
-          try {
-            const issue = await owned(job, target, workspace);
-            if (claiming)
-              await dropExpiry(job, target, workspace, issue);
-            const started = await attention.startParent(job, target, workspace) === "started";
-            if (claiming && !started)
-              await recoverClaim(job, target, workspace, await owned(job, target, workspace));
-          } catch (error) {
-            debug(error);
-          }
+        if (!next.adopt) {
+          finished();
           return;
         }
         let applied = false;
         try {
-          await owned(job, target, workspace);
+          await owned(job, target, workspace, { silent: true });
           applied = await adoptParent(job, target, ctx, workspace);
         } catch (error) {
           if (note) {
@@ -13626,9 +13786,10 @@ ${planText}` : planText;
           }
           throw error;
         }
+        finished();
         if (claiming && !applied && state.plan.parent)
-          await recoverClaim(job, state.plan.parent, state.plan.workspace, await owned(job, state.plan.parent, state.plan.workspace));
-      });
+          await recoverClaim(job, state.plan.parent, state.plan.workspace, await owned(job, state.plan.parent, state.plan.workspace, { silent: true }));
+      };
       if (adopts)
         await bounded(step, within(LIMITS.boundMs));
       else
@@ -13702,7 +13863,7 @@ ${planText}` : planText;
     httpTimeout: () => setting("KATA_HTTP_TIMEOUT"),
     kata,
     detached: host.detached,
-    owned,
+    owned: (job, ref, cwd) => owned(job, ref, cwd, { silent: true }),
     delegateTeammates: (id) => delegates.roster(id).map((agent) => agent.teammate),
     log: logFailure("Kata attention skipped")
   });
@@ -13864,6 +14025,7 @@ ${planText}` : planText;
     namedParentDue,
     namedParentNotices,
     claimWhy,
+    hintedRef,
     saveSoon
   });
   const mcpRoute = createMcpRoute(delegates, { release: () => kata.release() });
@@ -14097,7 +14259,7 @@ ${planText}` : planText;
           return;
         for (const note of mem.claimNotes.values()) {
           const why = claimWhy(note);
-          if (note.failed || note.qualifying || why === "fixed" || why === "kept" || why === "pending" || mem.toldClaims.has(toldKey(note.ref, why)) || namesPlanParent(state.plan.parent, state.aliases, note.ref) || inPlan(note.ref))
+          if (note.failed || note.qualifying || hintedRef(note.ref) || why === "fixed" || why === "kept" || why === "pending" || mem.toldClaims.has(toldKey(note.ref, why)) || namesPlanParent(state.plan.parent, state.aliases, note.ref) || inPlan(note.ref))
             continue;
           const line = unboundClaimLine({ kind: "claim", ref: note.ref, parent: state.plan.parent, why, reason: note.reason }, wording);
           if (!line)
@@ -14109,21 +14271,100 @@ ${planText}` : planText;
         return;
       },
       async keptClaim(ctx, deadline) {
-        if (!main(ctx) || sessionIdOf(ctx) !== currentId || state.plan.local || !state.plan.parent)
+        if (!main(ctx) || sessionIdOf(ctx) !== currentId || state.plan.local || !state.plan.parent && !mem.unqualified.size)
           return;
         const session = currentId;
-        if ([...mem.claimNotes.values()].some((n) => n.qualifying))
+        if (mem.unqualified.size || [...mem.claimNotes.values()].some((n) => n.qualifying))
           await bounded(serial(async () => {
             return;
           }), untilDeadline(LIMITS.pinWaitMs, deadline)).catch(debug);
+        if (currentId !== session)
+          return;
+        const stillQualifying = (entry) => [...mem.claimNotes.values()].some((n) => n.qualifying && n.workspace === entry.workspace && n.ref === entry.ref);
+        const pinSaved = async (key, entry) => {
+          const left = untilDeadline(LIMITS.pinWaitMs, deadline);
+          if (left < LIMITS.savedClaimMinMs)
+            return;
+          if (mem.unqualified.get(key) !== entry)
+            return;
+          let pinError;
+          const pinned = await bounded(kata.pin(NO_JOB, entry.ref, entry.workspace).catch((error) => {
+            debug(error);
+            pinError = error;
+            return;
+          }), left);
+          if (currentId !== session)
+            return;
+          if (pinned)
+            return pinned;
+          const folderGone = await platform.realpath(entry.workspace).then(() => false, () => true);
+          settle(mem, key, entry, folderGone || isKataCode(pinError, "issue_not_found") ? "finish" : "retry");
+          return;
+        };
+        const keepSaved = async (key, entry, pinned, plan) => {
+          const left = untilDeadline(LIMITS.pinWaitMs, deadline);
+          const kept = await bounded(serial((job) => keepOwnClaim(job, pinned, entry.workspace, true, plan)), left).catch(debug) ?? "failed";
+          if (currentId !== session)
+            return "retry";
+          if (kept === "kept")
+            return "kept";
+          if (kept === "refused") {
+            settle(mem, key, entry, "finish");
+            return "finish";
+          }
+          if (left >= LIMITS.savedKeepMinMs)
+            settle(mem, key, entry, "retry");
+          return "retry";
+        };
+        for (const [key, entry] of [...mem.unqualified]) {
+          if (!entry.hinted || stillQualifying(entry) || mem.stepping.has(key))
+            continue;
+          const pinned = await pinSaved(key, entry);
+          if (!pinned || currentId !== session)
+            continue;
+          const next = savedNext(pinned, true);
+          if (next.how === "finish" || await keepSaved(key, entry, pinned, !!(next.how === "keep" && next.plan)) === "kept")
+            settle(mem, key, entry, "finish");
+        }
         if (currentId !== session || !state.plan.parent)
           return;
         const parent = state.plan.parent;
-        for (const note of mem.claimNotes.values()) {
-          const why = claimWhy(note);
-          if (note.failed || note.qualifying || !note.proven || note.outcome === "refused" || why !== "kept" && why !== "fixed" || namesPlanParent(parent, state.aliases, note.ref) || inPlan(note.ref))
+        let saved = false;
+        for (const [key, note] of mem.claimNotes) {
+          if (!note.qualifying || !note.workspace || !note.proven || mem.unqualified.has(key))
             continue;
-          if (SHORT_ID_ONLY.test(note.ref) || mem.toldClaims.has(toldKey(note.ref, why)) || !mem.lead.once(`kept-claim:${note.ref}`))
+          const next = savedNext(note.ref, false, parent, false);
+          if (next.how === "finish" && !next.tell)
+            continue;
+          mem.unqualified.set(key, { ref: note.ref, workspace: note.workspace });
+          saved = true;
+        }
+        if (saved)
+          persist(NO_JOB);
+        for (const [key, entry] of [...mem.unqualified]) {
+          if (entry.hinted || stillQualifying(entry) || mem.stepping.has(key))
+            continue;
+          const pinned = await pinSaved(key, entry);
+          if (!pinned || currentId !== session || state.plan.parent !== parent)
+            continue;
+          const next = savedNext(pinned, false, parent);
+          if (next.how === "keep" && await keepSaved(key, entry, pinned, !!next.plan) !== "kept")
+            continue;
+          const why = next.tell;
+          settle(mem, key, entry, "finish");
+          if (!why)
+            continue;
+          if (!mem.lead.once(`kept-claim:${pinned}`))
+            continue;
+          mem.toldClaims.add(toldKey(pinned, why));
+          persist(NO_JOB);
+          return why === "fixed" ? fixedClaimLine(pinned, parent, wording) : keptClaimLine(pinned, parent, wording);
+        }
+        for (const note of mem.claimNotes.values()) {
+          if (note.failed || note.qualifying || note.told || !note.proven || note.outcome === "refused" || note.outage || note.reason || SHORT_ID_ONLY.test(note.ref))
+            continue;
+          const why = savedNext(note.ref, false, parent, undefined, note.hadPlan || note.outcome === "kept").tell;
+          if (!why || !mem.lead.once(`kept-claim:${note.ref}`))
             continue;
           mem.toldClaims.add(toldKey(note.ref, why));
           note.told = true;
@@ -15267,7 +15508,7 @@ ${JSON.stringify(changed)}`);
       } catch {}
       event = { shell: { command: args.command, cwd: str2(args.workdir) || extra.cwd }, content: output, details: { exitCode } };
     } else if (mcpVerb(tool))
-      event = { mcp: tool, content: data.result };
+      event = { mcp: tool, input: args, content: data.result };
     else
       event = {};
     const pick = () => ({ ctx: ctxOf(root, extra.cwd, route.child), core: route.child ? root.core.delegate(route.child) : root.core });
