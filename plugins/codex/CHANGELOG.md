@@ -32,6 +32,8 @@
 
 #### Plans
 
+- The todo rules tell a lead that new work goes in the list first, the plugin making and claiming its issue, and that a hand-made issue is only for a ticket or the issue the plan serves. Thanks to @salmonumbrella ([#484](https://github.com/Dangerboi/kata-plugin/issues/484)).
+- The plan-parent rule names the shape the plugin really reads for `kata claim`: last in its chain, or with only `&&` commands after it, with commands before it fine, instead of "alone". Thanks to @salmonumbrella ([#484](https://github.com/Dangerboi/kata-plugin/issues/484)).
 - The plan the lead is shown, in a prompt, after a resume, in an `update_plan` result and in the Stop reminder, now lists the steps in the order of the last accepted `update_plan`, so a reorder or an insertion between two steps no longer shows the old order. Thanks to @salmonumbrella ([#463](https://github.com/Dangerboi/kata-plugin/issues/463)).
   - Within each phase the steps the list names take the places its steps had, in the list's order; steps it does not name (a subagent's, an earlier closed one) keep theirs. A reorder writes nothing to Kata.
 - An `update_plan` that Codex accepted but whose hook ran out of time before Kata took every step is now finished on the lead's next prompt or resume, and the next whole list no longer reopens a step that was closed in the meantime. Thanks to @salmonumbrella ([#461](https://github.com/Dangerboi/kata-plugin/issues/461), [#462](https://github.com/Dangerboi/kata-plugin/issues/462)).

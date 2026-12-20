@@ -49,6 +49,8 @@ export const REQUIRED_RULES: Rule[] = [
 	{ id: "kata-ref-wins", says: "KATA_REF wins over the ref the agent names", in: LEADS, all: [near("KATA_REF", "wins")] },
 	{ id: "search-parent-first", says: "search for the plan's issue before naming it", in: REF_PARAMETER, all: [/\bsearch\b/i] },
 	{ id: "never-create-claim", says: "never `kata create` or `kata claim` a plan item by hand", in: LISTS, all: [near("never", "kata create", "kata claim")] },
+	{ id: "list-first", says: "new work goes in the list first; the plugin makes its issue", in: [OMP_LEAD, ...CODEX, DSH_LEAD, AGY_LEAD, HERMES_LEAD], all: [/new work goes in the .* first/i] },
+	{ id: "claim-shape", says: "a plan-parent claim may follow other commands", in: [OMP_LEAD, ...CODEX, AGY_LEAD, HERMES_LEAD], all: [/commands before it are fine/] },
 	{ id: "never-close", says: "never `kata close` a plan item by hand", in: TOOLS, all: [near("never", "kata close")] },
 	{ id: "close-before-done", says: "omp: close the task's issue yourself, then mark it done", in: OMP, all: [/kata close <ref> --done/, /todo done/] },
 	{ id: "open-pr", says: "an unmerged PR is not evidence", in: [...LISTS, ...BINDINGS], all: [/\bPR\b[^.]*\b(not merged|unmerged)\b|\b(not merged|unmerged)\b[^.]*\bPR\b/i] },

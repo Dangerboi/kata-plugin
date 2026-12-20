@@ -630,6 +630,7 @@ var NATIVE_WORDING = {
     hold: "leave the task and its issue open",
     holdNote: (lead) => lead ? " With work.pr_url set, todo done is accepted and the task stays open until the PR merges; close it then." : "",
     drop: "todo drop and rm close the task's issue as wontfix; a ticket item only gets a comment.",
+    sessionTitle: "With no parent named, the plugin makes one titled after the session's name: make one by hand only when the work needs a body or must sit under an existing issue.",
     parent: `before the first init, run \`kata claim <ref>\` (${CLAIM_SHAPE}) or ask the user to run \`/todo ref <ref>\` for`,
     delegate: () => RULES.delegate({ list: "list", where: "the subagent's task text", title: "title", agent: "subagent" })
   }, lead)
@@ -689,7 +690,7 @@ function reminderRefs(rows) {
 var WONTFIX_OPTION = "Kata: closed as wontfix. For superseded or duplicate instead, put superseded-by:<ref> or duplicate-of:<ref> in `evidence` (a ref, or a plan item's text).";
 var WONTFIX_DEFERRED_OPTION = "Kata: for superseded or duplicate instead, put superseded-by:<ref> or duplicate-of:<ref> in `evidence` and send it again (a ref, or a plan item's text).";
 var wontfixCommand = (ref) => `kata close ${ref} --wontfix --message '<${WONTFIX_MIN}+ characters>'`;
-var CLAIM_SHAPE = "alone or with only `&&` commands after it";
+var CLAIM_SHAPE = "last in its chain, or with only `&&` commands after it, so commands before it are fine, as in `kata show <ref> && kata claim <ref>`";
 function claimReason(n) {
   switch (n.why) {
     case "fixed":
@@ -802,7 +803,7 @@ function listRules(w, lead) {
     `- Close before ${w.done}: run ${closeCommand("<ref>")}, then ${w.tick} (refused while the ${w.item} is open in Kata${w.closeNote?.(lead) ?? ""}).${delegate ? ` A subagent closes the ${w.item} you delegated to it${w.delegateNote ?? ""}.` : ""} An item for a ticket starts with \`<project>#<id>: <action>\` (a bare id is plain text) and ${ticket}`,
     `- ${RULES.openPr(w.hold)}${w.holdNote?.(lead) ?? ""}`,
     `- ${w.drop}`,
-    `- ${RULES.contract(`a ${w.item}`, "The plugin creates and claims the issues of your list", "`kata create` or `kata claim`", false)}`,
+    `- ${RULES.contract(`a ${w.item}`, "The plugin creates and claims the issues of your list", "`kata create` or `kata claim`", false)}${lead ? ` New work goes in the ${w.list} first. Create and claim by hand only a ticket${w.parent ? " or the issue the plan serves (Plan parent, below)" : ""}.${w.sessionTitle ? ` ${w.sessionTitle}` : ""}` : ""}`,
     ...lead && w.parent ? [`- Plan parent: ${RULES.parent(w.parent)}`] : [],
     ...delegate ? [`- ${delegate}`] : [],
     `- There is no blocked status. To record a wait, run \`kata comment <ref> --body-stdin <<'EOF'\`, then what you wait for, then a line holding only \`EOF\`; leave the ${w.item} as it is.`,

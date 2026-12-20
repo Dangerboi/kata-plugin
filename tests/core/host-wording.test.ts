@@ -44,3 +44,19 @@ test("a plan view counts a task parked on its PR as done and marks it", () => {
   expect(text).toContain("1/2 done");
   expect(text).toContain(`[x] A (p#A) — waiting on merge of ${PR}`);
 });
+
+test("a lead is told to put new work in the list first, a delegate is not, and only omp says its automatic parent is titled after the session", () => {
+  for (const [name, wording] of [...HOSTS.filter(([host]) => host !== "opencode"), ["omp", NATIVE_WORDING]] as [string, ToolWording][]) {
+    expect(wording.todoRules(true), name).toMatch(/New work goes in the .* first\./);
+    expect(wording.todoRules(false), name).not.toContain("New work goes in");
+    expect(wording.todoRules(true).includes("titled after the session's name"), name).toBe(name === "omp");
+  }
+});
+
+test("the claim shape lets commands come before the claim, so it is not told as 'alone'", () => {
+  for (const [name, wording] of [["omp", NATIVE_WORDING], ["codex", codex], ["hermes", hermes], ["antigravity", antigravity]] as [string, ToolWording][]) {
+    const rules = wording.todoRules(true);
+    expect(rules, name).toContain("commands before it are fine");
+    expect(rules, name).not.toMatch(/\(alone or/);
+  }
+});
