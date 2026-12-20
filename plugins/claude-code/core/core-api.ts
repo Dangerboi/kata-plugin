@@ -1,6 +1,6 @@
 // Generated from core/core-api.ts; edit there.
 // What a host sees of the engine: the plan, the prompt, the lead and the answers of one `todo` call, and the `KataCore` a host drives them through.
-import type { AttentionDecision } from "./attention";
+import type { AttentionDecision, NativeAttention } from "./attention";
 import type { AgentHook, AgentHooks } from "./agent-hook";
 import type { Delegates } from "./delegates";
 import type { HostContext } from "./host-types";
@@ -13,7 +13,7 @@ import type { KataShell } from "./shell";
 import type { ShellRoute } from "./shell-route";
 import type { GuardCall } from "./ref-guard";
 import type { Status } from "./status";
-import type { NativePhase, NativeRename } from "./native-mirror";
+import type { InterruptedUpdate, NativePhase, NativeRename } from "./native-mirror";
 import type { TicketCompletion } from "./autocomplete";
 import type { Ledger } from "./session-ledger";
 
@@ -58,6 +58,9 @@ export interface StartOptions {
 	attention?: Promise<AttentionDecision>;
 	// Ids of the delegates whose runs are still going: a resumed lead takes their records back unexited.
 	live?: ReadonlySet<string>;
+	// Whether this start continues a session that had a life before this process (a resume, a continuation, a reload): the actors' earlier runs are then unknown and the record stays silent.
+	// false only when the host knows the session starts empty (a new session, a clear). Absent: resumed.
+	resumed?: boolean;
 }
 
 // `plain`: the reminder as plain text, for a host that does not render markup. `waiting`: a Workflow, a subagent or a shell is still running or pending, so this stop is not an idle one and neither reminds nor counts.
@@ -69,13 +72,22 @@ export interface SessionApi {
 	// One check, at the first main session's start, of whether Kata can serve it; shows the notice through the host's UI (a warning) and resolves to its text. Undefined: Kata answers,
 	// a delegate's context, or this core already checked. Never rejects for a Kata failure. `hook`: also read Kata's agent hook for this harness and report a contract it does not supply.
 	// `live`: false once the host can no longer run Kata calls for this start (Claude Code: its hook returned); a later answer is dropped.
-	startupNotice(ctx: HostContext, options?: { hook?: string; live?: () => boolean }): Promise<string | undefined>;
+	// `status`: the shell command that shows status, for a host without a `/kata status` command; the notice ends with it instead of the slash command.
+	startupNotice(ctx: HostContext, options?: { hook?: string; live?: () => boolean; status?: string }): Promise<string | undefined>;
 	inbox(ctx: HostContext, options?: { nativeInbox?: boolean; harness?: string; adapterLoaded?: boolean }): Promise<InboxView>;
 	// Whether Kata's own hook supplies the contract for `harness` in this session's folder; a failed read is `unknown`.
 	agentHook(ctx: HostContext, harness: string): Promise<AgentHook>;
 	// The same read, for a host that also decides session attention from it: `contract` as `agentHook` gives it, `attention` for `claude`.
 	agentHooks(ctx: HostContext, harness: string): Promise<AgentHooks>;
+	// One session-attention call for the configured ref (`KATA_REF`), made the way Kata's own hook makes it (`kata agent-hook attention-native <harness> <mode>`), for a host whose plugin writes
+	// that attention in place of Kata's hook outside the core's attention (see `NativeAttention`). "skipped": no ref is configured; "failed": Kata was not reachable or the call timed out, so a retry may work;
+	// "refused": Kata answered with an error, so a retry will not (both are logged).
+	nativeAttention(ctx: HostContext, mode: "start" | "end", call: NativeAttention): Promise<"done" | "skipped" | "failed" | "refused">;
+	// The ref `nativeAttention` names when its call gives none: the qualified parent `KATA_REF` was kept on, else `KATA_REF` itself; undefined without `KATA_REF`.
+	attendedRef(ctx: HostContext): string | undefined;
 	start(ctx: HostContext, begin?: StartOptions): Promise<Lead | undefined>;
+	// A host that bound the session without knowing whether it was a resume now knows it started fresh: the lead's record is complete again. No rebind; nothing when the session was not left unknown.
+	fresh(ctx: HostContext): Promise<void>;
 	// The lead's session is about to be left for another one and the host emits no shutdown for it (omp's `session_before_switch` of a `/new` or `/resume`): its automatic parents get the audit of a session's end,
 	// while the context, settings and records the Kata calls read are still its own. A host that can cancel the switch has the session go on with a parent the audit closed.
 	// Resolves when the audit has ended; the host decides how long to wait for it.
@@ -83,6 +95,10 @@ export interface SessionApi {
 	branch(ctx: HostContext): Promise<Lead>;
 	// The address this session reads, explicit or derived; undefined when it has none.
 	address(): string | undefined;
+	// The teammate the session's own Kata writes carry: `KATA_TEAMMATE`, else the host's default fixed at its bind, else empty.
+	teammate(): string;
+	// The teammate is that host default, not one the user set.
+	teammateImplicit(): boolean;
 	// Resolves once a derive in flight has ended: a child about to be started names the lead's address then.
 	inboxReady(): Promise<void>;
 	stopInbox(): void;
@@ -92,8 +108,8 @@ export interface SessionApi {
 	forgetTold(recipient?: string): void;
 	// What the model of each recipient already holds and the stop reminders given (see `./session-ledger`): shared with the delegates' cores. A host that saves it gives it back with `ledger.load`.
 	readonly ledger: Ledger;
-	// The person spoke: the reminder count starts again, and the next stop may remind. Every host that sees a user prompt calls it.
-	input(): void;
+	// The person spoke: the reminder count starts again, and the next stop may remind. Every host that sees a user prompt calls it; `text`: their request, whose first line is kept the first time (see `Ledger.opening`).
+	input(text?: string): void;
 	// The inbox change due for `recipient` now, for a host whose hooks are processes of their own (see `Ledger.polled`): the section's text when it differs from what `recipient` was last given
 	// (an empty one says so), nothing before the poll interval has passed since the last mark. `mark` when the answer carrying `text` is set.
 	inboxDue(ctx: HostContext, recipient?: string): Promise<{ text: string; mark: () => void }>;
@@ -115,7 +131,10 @@ export interface ToolsApi {
 	// A host that tells the model about the inbox in its own way (omp's message, which also announces a clear) records what it told here, so a result neither repeats it nor announces a clear twice.
 	delivered(ctx: HostContext, inbox?: string): string | undefined;
 	// What a tool result tells of the inbox: the section as a notice when it changed since the model was told.
+	// Also the note owed to a delegate for a close it made that cites a test the plugin never saw it run (see `./actor-record`).
 	inbox(ctx: HostContext): string | undefined;
+	// A Kata MCP call is about to run: the same note a shell close earns, for a host whose lead's MCP calls pass no other check (omp's `tool_call`).
+	advise(ctx: HostContext, call: { mcp: { tool: string; input: unknown } }): void;
 	// A tool is about to run. `startsChild`: it may start an agent that inherits this session's plan parent, so the parent is established first.
 	call(ctx: HostContext, call?: { startsChild?: boolean }): Promise<Lead>;
 	result(ctx: HostContext, event: ToolResult): Promise<Lead>;
@@ -126,6 +145,10 @@ export interface ToolsApi {
 	// The one-time line for a claim the lead's shell ran that did not become the plan parent, for a host whose lead may never call todo: why, and how to bind it. Taken like a todo
 	// result's claim line, which then skips it. Undefined when there is none, the host has no way to bind, or the plugin is still looking the claim up.
 	unboundClaim(ctx: HostContext): string | undefined;
+	// The one-time line for a proven claim of another issue than the plan parent, which the plan keeps because it has had items: names both, and says a fresh session that claims it first puts new items there.
+	// For a host whose hook process ends before the next todo result, so the line must come with the claim's own result. Undefined when none is owed; told once per claimed ref, across processes.
+	// `deadline`: when the host must answer (epoch ms); the wait for a bare claim's pin ends by it.
+	keptClaim(ctx: HostContext, deadline?: number): Promise<string | undefined>;
 	// A tool is about to run: the text that refuses it for putting a Kata ref into the repository, or undefined. Not `todo.listRefusal`, which checks a change of the host's own list.
 	refGuard(ctx: HostContext, call: GuardCall, also?: MoreRefs): Promise<string | undefined>;
 	refs(ctx: HostContext): Known;
@@ -145,8 +168,19 @@ export interface TodoApi {
 	batch<T>(ctx: HostContext, fn: (job: Job) => Promise<T>): Promise<T>;
 	command(ctx: HostContext, args: string): Promise<{ text: string; changed: boolean }>;
 	mirror(ctx: HostContext, phases: NativePhase[], options?: { renames?: readonly NativeRename[] }): Promise<boolean>;
+	// For a host whose hooks are processes of their own, and may be cut off before a mirror pass is saved: the accepted list of an update, kept with its landed steps beside the saved entries
+	// (`saved` and `load`), so that no later pass reopens what Kata has closed since and the list can be replayed (`recover`, within `wait` ms) when the lead next speaks: its line says which
+	// steps still have no issue, once per set of them, and never while Kata is out of reach. `begin`: before the accepted list is mirrored. `settle`: true when it cleared the record, whose last pass took every step.
+	readonly recovery: {
+		begin(list: NativePhase[]): void;
+		freeze(): void;
+		load(saved: InterruptedUpdate | undefined): void;
+		saved(): InterruptedUpdate | undefined;
+		settle(): boolean;
+		recover(ctx: HostContext, wait: number): Promise<{ line?: string; mark(): void }>;
+	};
 	mirrorFailed(ctx: HostContext, phases: NativePhase[]): void;
-	result(ctx: HostContext, phases: NativePhase[], options?: { applies?: boolean; plan?: boolean; read?: string }): Promise<{ notice?: string; plan?: string }>;
+	result(ctx: HostContext, phases: NativePhase[], options?: { applies?: boolean; plan?: boolean; read?: string; deferTold?: boolean }): Promise<{ notice?: string; plan?: string; ack?: () => void }>;
 	// `force`: the model's own view of the plan retries a held Kata step at once, inside a hub outage's backoff; a host's per-prompt read leaves it.
 	view(ctx: HostContext, options?: { force?: boolean }): Promise<string>;
 	// The web page of the plan item with this ref as the daemon last printed it, for a terminal link drawn now. Never saved: the address changes between runs.
@@ -191,8 +225,8 @@ export interface RunEngine {
 }
 
 // What a host asks of the delegates: the lifecycle events and spawn checks it reports, and the answers about an agent it needs for its own calls. The rest of `Delegates` is the engine's own.
-export type HostDelegates = Pick<Delegates, "start" | "apply" | "exit" | "reportsOnParent" | "resume" | "check" | "reserve" | "release" | "releaseAll" | "used" | "retryAssignment" | "woken" | "agent" | "agentOf" | "teammateOf" | "assignment" | "offersTodo"
-	| "cleanupPending" | "untrackedAtSpawn" | "toldAtSpawn" | "noteLeftTicket" | "pending" | "restorePending" | "replay" | "spawnText">;
+export type HostDelegates = Pick<Delegates, "start" | "apply" | "exit" | "reportsOnParent" | "resume" | "check" | "reserve" | "reservedFor" | "markerBinds" | "release" | "releaseAll" | "used" | "retryAssignment" | "woken" | "agent" | "agentOf" | "teammateOf" | "assignment" | "offersTodo"
+	| "cleanupPending" | "untrackedAtSpawn" | "toldAtSpawn" | "noteLeftTicket" | "pending" | "restorePending" | "replay" | "spawnText" | "holdReport" | "lateReport">;
 
 export interface KataCore {
 	shell: HostShell;

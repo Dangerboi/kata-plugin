@@ -80,22 +80,29 @@ export const onToolCall: Hook<"tool.call"> = async ($, e, next) => {
 	const latest = rt?.latest;
 	// Any caller's result, a subagent's too, shows what its server answers with; `text` is what the model reads of it.
 	if (rt?.bound && done?.deny === undefined) rt.core.mcp.learn(String(e.tool), { result: done?.result, content: done?.text, isError: done?.isError });
-	// A subagent's calls are its own: they never adopt an issue as the lead's plan parent or count as the lead's progress.
+	// A subagent's calls are its own: they never adopt an issue as the lead's plan parent or count as the lead's progress. Its shell results go to its own record of what ran.
+	if (rt?.bound && latest && e.agentId !== undefined && e.tool === "Bash" && typeof e.command === "string" && done?.deny === undefined) {
+		const content = typeof done?.result === "string" ? done.result : (done?.result as { stdout?: string } | undefined)?.stdout ?? done?.text;
+		const exit = /^Exit code (\d+)/m.exec(typeof content === "string" ? content : "")?.[1];
+		await rt.core.tools.learn(contextOf($, rt, latest.held, e.agentId), { shell: { command: e.command, background: e.run_in_background === true }, isError: done?.isError === true, content, ...(exit === undefined ? {} : { details: { exitCode: Number(exit) } }) }).catch(rt.debug);
+	}
 	if (!rt?.bound || !latest || e.agentId !== undefined) return done;
 	try {
 		const content = typeof done?.result === "string" ? done.result : (done?.result as { stdout?: string } | undefined)?.stdout ?? done?.text;
 		// Claude Code reports a failed command in its output text: `Exit code <n>` first.
 		const exit = /^Exit code (\d+)/m.exec(typeof content === "string" ? content : "")?.[1];
 		await rt.core.tools.result(contextOf($, rt, latest.held), {
-			...e.tool === "Bash" && typeof e.command === "string" ? { shell: { command: e.command, background: e.run_in_background === true } } : mcpVerb(String(e.tool)) ? { mcp: String(e.tool) } : {},
+			...e.tool === "Bash" && typeof e.command === "string" ? { shell: { command: e.command, background: e.run_in_background === true } } : mcpVerb(String(e.tool)) ? { mcp: String(e.tool), input: e } : {},
 			isError: done?.isError === true || done?.deny !== undefined,
 			content,
 			result: done?.result,
 			...(exit === undefined ? {} : { details: { exitCode: Number(exit) } }),
 		});
-		const told = rt.core.tools.unboundClaim(contextOf($, rt, latest.held));
+		const held = contextOf($, rt, latest.held);
+		// A claim the plan keeps its parent against is told with the claim's own result, before the next plan write.
+		const told = [rt.core.tools.unboundClaim(held), await rt.core.tools.keptClaim(held)].filter((line): line is string => !!line);
 		// `context` is what the model reads after the result; `text` is only core's report of it.
-		if (told && done && done.deny === undefined) return { ...done, context: [...done.context ?? [], told] };
+		if (told.length && done && done.deny === undefined) return { ...done, context: [...done.context ?? [], ...told] };
 	} catch (error) {
 		rt.debug(error);
 	}

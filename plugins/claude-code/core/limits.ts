@@ -11,6 +11,14 @@ const FILE_HOOK_SETTLE_MS = 10_000;
 
 export const LIMITS = {
 	boundMs: 250,
+	// How long a kept claim's line waits for the pin that qualifies a bare id.
+	pinWaitMs: 2500,
+	// How many hooks keep trying to qualify a saved bare-id claim before it is dropped.
+	savedClaimTries: 3,
+	// The least a hook must have left for a saved claim's pin to count as having asked Kata.
+	savedClaimMinMs: 500,
+	// The least a hook must have left for a saved claim's keep (a read, the expiry, the attention start) to count as having run.
+	savedKeepMinMs: 1500,
 	fileHookAntigravityMs: FILE_HOOK_MS.antigravity,
 	fileHookCodexMs: FILE_HOOK_MS.codex,
 	fileHookCodexEndMs: FILE_HOOK_MS.codexEnd,
@@ -103,6 +111,8 @@ export const LIMITS = {
 	ticketStaleMs: 30_000,
 	ticketRetryMs: 5000,
 	ticketListMs: 5000,
+	// How long the lead's own shell reply to a delegate's comment is remembered, so the reply Kata reports back is not read as a verdict.
+	ownReplyMs: 30 * 60_000,
 	// How long a Kata MCP server that refused `teammate` on a claim, close or other issue write is left alone for those writes before one carries it again.
 	mcpRefusalMs: 10 * 60_000,
 	// A daemon that is still starting makes the label run wait up to 30 s.
@@ -119,6 +129,11 @@ export const LIMITS = {
 	seenItemsMax: 100,
 	seenShown: 3,
 	seenTextMax: 160,
+	// What each actor's record keeps (see `./actor-record`): the commands and written paths per actor, the longest command text kept, and the actors kept.
+	ranMax: 200,
+	ranPathsMax: 100,
+	ranTextMax: 400,
+	ranActorsMax: 64,
 	appliedListsKept: 16,
 	// Claude Code's mod: the todo cards it keeps in `$.state`, newest last.
 	cardsKept: 40,

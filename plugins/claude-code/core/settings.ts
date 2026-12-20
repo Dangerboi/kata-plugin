@@ -48,6 +48,7 @@ const EITHER_OFF = "the option's default says nothing, so either source turning 
 const STORED_ONLY = "omp stores only what the user set, so a variable set at launch beats it (tern-kata's KATA_OMP_LIVE_INBOX=0, #97)";
 const JSON_TRUE = "a JSON true is the default and says nothing, so either source turning it off wins";
 const HERMES_VARIABLE = "a KATA_* variable set for one launch overrides the profile's plugins.entries.kata.settings (#364)";
+const OPT_IN = "Kata's own hook supplies the contract there unless the user opts in to the plugin supplying what that hook does not (#449)";
 const hermesSwitch = (name: string, variable: string): Setting => ({ name, kind: "switch", scope: "host", default: true, hosts: { hermes: { option: name, vars: [variable], order: "variable", reason: HERMES_VARIABLE } } });
 
 export const SETTINGS: readonly Setting[] = [
@@ -89,6 +90,7 @@ export const SETTINGS: readonly Setting[] = [
 		omp: { option: "liveInbox", vars: ["KATA_OMP_LIVE_INBOX"], order: "variable", reason: STORED_ONLY },
 		pi: { vars: ["KATA_PI_LIVE_INBOX"] },
 		dsh: { option: "liveInbox", vars: ["KATA_DSH_LIVE_INBOX"] } } },
+	{ name: "delegateEffort", kind: "text", scope: "host", default: "off", hosts: { omp: { option: "delegateEffort", vars: ["KATA_OMP_DELEGATE_EFFORT"], order: "variable", reason: STORED_ONLY } } },
 	{ name: "sessionInbox", kind: "switch", scope: "host", default: true, hosts: {
 		claude: { option: "sessionInbox", vars: ["KATA_CLAUDE_SESSION_INBOX"], order: "either-off", reason: EITHER_OFF },
 		omp: { option: "sessionInbox", vars: ["KATA_OMP_SESSION_INBOX"], order: "variable", reason: STORED_ONLY },
@@ -97,7 +99,12 @@ export const SETTINGS: readonly Setting[] = [
 	{ name: "workflowItems", kind: "switch", scope: "host", default: true, hosts: { claude: { option: "workflowItems", vars: ["KATA_CLAUDE_WORKFLOW_ITEMS"], order: "either-off", reason: EITHER_OFF } } },
 	{ name: "contract", kind: "switch", scope: "host", default: true, hosts: {
 		claude: { option: "contract", default: false, reason: "Kata's hook owns the contract there (#152)" },
-		dsh: { option: "contract", reason: "dsh has no hook installer; the plugin supplies the contract" } } },
+		dsh: { option: "contract", reason: "dsh has no hook installer; the plugin supplies the contract" },
+		codex: { vars: ["KATA_CODEX_CONTRACT"], default: false, reason: OPT_IN },
+		opencode: { option: "contract", vars: ["KATA_OPENCODE_CONTRACT"], default: false, reason: OPT_IN },
+		antigravity: { vars: ["KATA_ANTIGRAVITY_CONTRACT"], default: false, reason: OPT_IN } } },
+	// Pi's plugin already supplies the contract and inbox when no Kata adapter does; the switch adds the session attention Kata's adapter would write.
+	{ name: "attention", kind: "switch", scope: "host", default: false, hosts: { pi: { vars: ["KATA_PI_ATTENTION"] } } },
 	{ name: "delegates", kind: "switch", scope: "host", default: true, hosts: { codex: { vars: ["KATA_CODEX_DELEGATES"], reason: "Codex encrypts a spawn's message, so a spawn naming no item cannot be matched" } } },
 	// Hermes: the profile's whole tracking, read by the Python shim before any sidecar starts, and the Node that runs the sidecar.
 	hermesSwitch("tracking", "KATA_HERMES_TRACKING"),
@@ -194,8 +201,12 @@ export function settingsReport(host: HostId, from: { options?: Record<string, un
 
 
 export interface HostFacts {
+	// Every hook runs in a process of its own, so nothing the core learns in one is there in the next: the record of what an actor ran and wrote (`./actor-record`) cannot be kept.
+	perHook?: true;
 	// The prefix of the session inbox address the host derives (`<actor>/<prefix>-<folder>-<session>`); absent: none is derived.
 	inboxPrefix?: string;
+	// The main session writes as a teammate of its own when `KATA_TEAMMATE` is unset: its derived address's name, else the prefix (see `bind` in core/kata-core.ts).
+	defaultTeammate?: true;
 	// The harness Kata's `agent-hook attention-native` is told. Kata has no target for omp or dsh and refuses a name it does not know; with `--session` given the name only selects the payload parsing and feeds the owner hash, so pi's, the closest, stands in.
 	attentionHarness?: string;
 	// Kata has no transcript reader for this host: a close the plugin runs, and one a delegate's command makes, records no session (the recording is switched off).
@@ -203,16 +214,17 @@ export interface HostFacts {
 	// What precedes a session id in AgentsView: a delegate's session and the lead's. Absent: AgentsView lists no session of the host.
 	archive?: { delegate: string; lead: string };
 	// What `kata agent-hook status <host>` reports beyond the contract. `attention`: where the status keeps session attention (absent: not read).
-	agentHook?: { attention?: "workspace-entries" | "status-rows" };
+	// `directions`: for `status-rows`, the attention directions the host needs Kata's hook to write for it to count as complete (a host whose end Kata's launcher writes lists only `start`).
+	agentHook?: { attention: "workspace-entries" } | { attention: "status-rows"; directions: readonly ("start" | "end")[] };
 }
 export const HOST_FACTS = {
 	claude: { inboxPrefix: "cc", archive: { delegate: "agent-", lead: "" }, agentHook: { attention: "workspace-entries" } },
-	omp: { inboxPrefix: "omp", attentionHarness: "pi", archive: { delegate: "omp:", lead: "omp:" } },
+	omp: { inboxPrefix: "omp", defaultTeammate: true, attentionHarness: "pi", archive: { delegate: "omp:", lead: "omp:" } },
 	opencode: { archive: { delegate: "opencode:", lead: "opencode:" } },
-	pi: { inboxPrefix: "pi", archive: { delegate: "pi:", lead: "pi:" } },
+	pi: { inboxPrefix: "pi", defaultTeammate: true, archive: { delegate: "pi:", lead: "pi:" } },
 	dsh: { inboxPrefix: "dsh", attentionHarness: "pi", noTranscript: true },
-	codex: { inboxPrefix: "codex", agentHook: { attention: "status-rows" } },
-	antigravity: {},
+	codex: { perHook: true, inboxPrefix: "codex", agentHook: { attention: "status-rows", directions: ["start", "end"] } },
+	antigravity: { perHook: true, agentHook: { attention: "status-rows", directions: ["start"] } },
 	hermes: { inboxPrefix: "hermes" },
 } as const satisfies Record<HostId, HostFacts>;
 /** The facts of a harness name, which is a host id for every host Kata's agent hook knows; undefined for any other name. */

@@ -2,7 +2,7 @@
 import type { AgentHook } from "./agent-hook";
 import { locateDaemon, type Job, type Kata } from "./kata-cli";
 import { kataWait, LIMITS } from "./limits";
-import { ownedBy, META, sweepMarked, teammateOf, type KataIssue } from "./model";
+import { ownedBy, META, sweepMarked, teammateOf, type KataIssue, type OwnedOptions } from "./model";
 import type { OwnerGuard, Platform } from "./platform";
 
 // Session attention: Kata owns its semantics; the harness name only selects payload parsing and the session token. A main
@@ -25,7 +25,7 @@ interface AttentionDeps {
 	kata: Kata;
 	// Spawns a command that outlives the host's shutdown; absent: the ends run inside the shutdown's bounded work.
 	detached?(file: string, args: string[], options: { cwd: string; env?: Record<string, string>; guard?: OwnerGuard }): void;
-	owned(job: Job, ref: string, cwd: string): Promise<KataIssue>;
+	owned(job: Job, ref: string, cwd: string, options?: OwnedOptions): Promise<KataIssue>;
 	// The teammates of a lead session's delegates, which a ticket the lead claimed may carry when its session ends and still be the lead's to end.
 	delegateTeammates(leadSession: string): string[];
 	log(error: unknown): void;
@@ -38,6 +38,15 @@ type Owned = Pick<OwnerGuard, "show" | "owner"> & { teammate: string; lead: stri
 type Entry = { cwd: string; sessions: Set<string>; guard: Owned; harness: string };
 type Attended = Map<string, Entry>;
 type Session = { id: string; harness?: string; hookOwnsRef: boolean; cwd: string; ref?: string; hostCwd: string; hostRef?: string; marker?: string; guard?: OwnerGuard; attended: Attended; starting: Map<string, number> };
+
+// One `attention-native` call for a host that writes the configured ref's attention from its own events, as Kata's hook would, rather than through `createAttention`. Kata keys the attention
+// owner on the harness, a launch generation and `session`: `hostPid` names the host process for a plugin that runs inside it (Kata then reads its start time, as its in-process adapters do);
+// `launcher` is the generation of a host whose hooks are processes of their own, so a start and an end in two processes agree. An inherited `KATA_SESSION_ID` (a Kata launcher's) wins over both.
+// `ref`: the issue, for a host whose configured ref may differ from the `KATA_REF` Kata's hook and launcher read (OpenCode's `ref` option); absent: the configured ref.
+// `generation`: the generation to run under, which wins over an inherited `KATA_SESSION_ID` and over `launcher`: a host that saved the generation of a start calls its end with it, whatever the environment says by then.
+// `timeoutMs`: the most the call may wait, when that is less than its usual wait (a host cut off by its own deadline).
+// `cwd`: the folder the call runs in (a short `ref` resolves there); absent: the event's.
+export type NativeAttention = { harness: string; session: string; hostPid?: number; launcher?: string; ref?: string; generation?: string; cwd?: string; timeoutMs?: number };
 
 const HOST_MARKER = "KATA_ATTENTION_HOST";
 

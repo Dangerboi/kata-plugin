@@ -118,6 +118,10 @@ interface SessionInboxEngine {
 export const followerArgv = (executable: string, cwd: string, scope: { args: string[]; workspace: boolean }, cursor?: number): string[] =>
 	[executable, "events", "--tail", "--json", ...scope.workspace ? ["--workspace", cwd] : [], ...scope.args, ...(cursor ? ["--last-event-id", String(cursor)] : [])];
 
+const addressSlug = (name: string) => name.toLowerCase().replace(/[^a-z0-9._-]/g, "-").replace(/^[^a-z0-9]+/, "").slice(0, 24) || "session";
+/** The name part of a session's derived address, `<prefix>-<folder>-<six hex digits of a hash of the session id>`; a hash of the whole id, since a UUIDv7's first digits are a timestamp. */
+export const sessionName = (prefix: string, path: Pick<Platform["path"], "basename" | "resolve">, cwd: string, id: string): string => `${prefix}-${addressSlug(path.basename(path.resolve(cwd)))}-${digest(id).slice(0, 6)}`;
+
 export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 	// A leading `~/` is expanded here: omp's stored setting reaches no shell. A relative value stays relative, for Kata to resolve against the folder.
 	const contractSourceSetting = () => { const value = e.setting("KATA_CONTRACT_SOURCE")?.trim(); return value ? e.home(value) : undefined; };
@@ -158,7 +162,6 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 		return isSessionAddress(user) ? { kind: "session", user } : { kind: "personal", user };
 	};
 	function sessionAddress(): string | undefined { const mode = inboxMode(); return mode.kind === "session" ? mode.user : undefined; }
-	const addressSlug = (name: string) => name.toLowerCase().replace(/[^a-z0-9._-]/g, "-").replace(/^[^a-z0-9]+/, "").slice(0, 24) || "session";
 	// A main session with no KATA_INBOX_USER reads its own address when the host opted in. Only an actor Kata confirmed makes one (never USER or git's name).
 	async function deriveInbox(job: Job, ctx: HostContext): Promise<void> {
 		const prefix = e.sessionInbox(), id = sid(ctx);
@@ -171,7 +174,7 @@ export function createSessionInbox(e: SessionInboxEngine): SessionInbox {
 		// A daemon that named no actor is no source to blame: it reads as "did not say".
 		if (!who) { if (answered) deriveWhy = { sid: id, source: source === "daemon" ? "" : source ?? "" }; return; }
 		// A hash of the whole id: a UUIDv7's first digits are a timestamp, so concurrent sessions in one folder would share them.
-		const name = setting("KATA_TEAMMATE") || `${prefix}-${addressSlug(platform.path.basename(platform.path.resolve(ctx.cwd)))}-${digest(id).slice(0, 6)}`;
+		const name = setting("KATA_TEAMMATE") || sessionName(prefix, platform.path, ctx.cwd, id);
 		const address = `${who}/${name}`;
 		derived = { sid: id, address };
 		signals.derived = address;
