@@ -338,7 +338,10 @@ test("a ticket item whose last-item close is refused for lack of confirmation is
   await b.core.tools.idle(IDLE_MS);
   expect((await show(ticket)).issue.status).toBe("open");
   expect(await attentionOf(ticket)).toEqual(parkedAttention);
-  expect((await b.core.todo.apply(b.ctx, "append", { items: ["After the sweep"] })).text as string).toContain(`PR ${PR(9)} is merged. Kata will not close ${ticket} without confirmation`);
+  const told = (await b.core.todo.apply(b.ctx, "append", { items: ["After the sweep"] })).text as string;
+  expect(told).toContain(`PR ${PR(9)} is merged. Kata will not close ${ticket} without confirmation`);
+  // A ticket item is named by its content (`<ticket>: <text>`): its bare ref is not a name `todo` resolves.
+  expect(told).toContain(`done on "${ticket}: ship it"`);
   const c = await resume(b);
   await c.core.tools.idle(IDLE_MS);
   expect(calls.gh).toBe(1);
@@ -356,4 +359,44 @@ test("a refused sweep close puts the park's attention back only while nobody cha
   const b = await resume(a);
   await b.core.tools.idle(IDLE_MS);
   expect(await attentionOf(ref)).toEqual({ attention: "stuck", message: "someone else" });
+});
+
+test("turning verify.required off brings the sweep back to a task it was refused for", async () => {
+  const { a, ref } = await parked("Verify then not");
+  await run(["meta", "set", ref, "verify.required", "true"], cwd);
+  const calls = mergedButUnconfirmed();
+  const b = await resume(a);
+  await b.core.tools.idle(IDLE_MS);
+  expect(calls).toMatchObject({ gh: 1, close: 1 });
+  const c = await resume(b);
+  await c.core.tools.idle(IDLE_MS);
+  expect(calls).toMatchObject({ gh: 1, close: 1 });
+  calls.refusing = false;
+  await run(["meta", "set", ref, "verify.required", "false"], cwd);
+  const d = await resume(c);
+  await d.core.tools.idle(IDLE_MS);
+  expect(calls.gh).toBe(2);
+  expect((await show(ref)).issue.status).toBe("closed");
+});
+
+test("a deferred close another writer's change dropped puts the park back, so the next start finds the merged PR again", async () => {
+  const { a, ref } = await parked("Throttled then touched");
+  const parkedAttention = await attentionOf(ref);
+  const { asked } = gh({ [PR(9)]: "MERGED" });
+  fault.throttled = args => args[0] === "close";
+  const b = await resume(a);
+  await b.core.tools.idle(IDLE_MS);
+  expect((await show(ref)).issue.status).toBe("open");
+  expect((await attentionOf(ref)).attention).toBe("ok");
+  await run(["meta", "set", ref, "foo", "1"], cwd);
+  fault.throttled = undefined;
+  fault.skew = 10 * 60_000;
+  const c = await resume(b);
+  await c.core.todo.apply(c.ctx, "view", {});
+  await c.core.tools.idle(IDLE_MS);
+  expect(await attentionOf(ref)).toEqual(parkedAttention);
+  const d = await resume(c);
+  await d.core.tools.idle(IDLE_MS);
+  expect(asked.length).toBeGreaterThan(1);
+  expect((await show(ref)).issue.status).toBe("closed");
 });

@@ -438,8 +438,11 @@ test("a held done survives the lead's start of another item", async () => {
 	expect((await h.todo({ op: "start", task: "Implement parser module" })).isError).toBeUndefined();
 	expect(String((await h.todo({ op: "done", task: "Implement parser module", message: MESSAGE, evidence: EVIDENCE })).result)).toContain(child);
 	expect((await h.todo({ op: "start", task: "Document the parser output" })).isError).toBeUndefined();
+	// Another writer's attention on an item that was never parked is not the plugin's to clear when the held close lands.
+	await text(["meta", "set", item, "work.attention", "stuck"]);
 	await closeDone(child);
 	await landed(h, item);
+	expect((await show(item)).issue.metadata["work.attention"]).toBe("stuck");
 });
 
 test("a close the agent held survives the plugin's own auto-start of the item after the agent's hand back", async () => {

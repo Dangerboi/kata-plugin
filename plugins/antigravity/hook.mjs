@@ -765,6 +765,7 @@ function tasksOf(children, parent, rule) {
       status,
       blocker: status === "blocked" ? meta[META.attentionMsg] : undefined,
       pr: status === "blocked" ? parkedOn(meta) : undefined,
+      verify: meta["verify.required"] === undefined ? undefined : String(meta["verify.required"]),
       prUrl: c.status === "closed" ? undefined : httpsUrl(meta[META.prUrl]),
       waiting: c.status !== "closed" && meta[META.status] === "completed" && httpsUrl(meta[META.prUrl]) ? true : undefined
     };
@@ -1246,8 +1247,8 @@ var IDENTITY_CHANGED = "Kata agent identity changed; use this worker's own exten
 var mergedHeldLine = (url, named) => `Kata: PR ${url} is merged; closing ${named} is held until its child issues of Workflow agents close, and the plugin closes it then.`;
 var mergedDelayedLine = (url, named) => `Kata: PR ${url} is merged; closing ${named} is delayed by Kata's close limit, and the plugin closes it later.`;
 var mergedTicketOpenLine = (url, named, ticket) => `Kata: PR ${url} is merged; the plugin marked ${named} done, and ${ticket} is still open.`;
-var mergedConfirmedAdvice = (wording, url) => `Then call ${wording.tool} done on it, keeping pr:${url} and adding confirmed:c:<claim> evidence.`;
-var mergedUnconfirmedLine = (url, ref, wording) => `PR ${url} is merged. ${confirmationRequiredNeutralLine(ref)} ${wording.advice.mergedConfirmed?.(ref, url) ?? mergedConfirmedAdvice(wording, url)}`;
+var mergedConfirmedAdvice = (wording, url, name) => `Then call ${wording.tool} done on "${name}", keeping pr:${url} and adding confirmed:c:<claim> evidence.`;
+var mergedUnconfirmedLine = (url, ref, wording, name) => `PR ${url} is merged. ${confirmationRequiredNeutralLine(ref)} ${wording.advice.mergedConfirmed?.(ref, url, name) ?? mergedConfirmedAdvice(wording, url, name)}`;
 var mergedClosedLine = (url, named) => `Kata: PR ${url} is merged; the plugin closed ${named} as done.`;
 var ticketDropCitedLine = (ticket, cited, by) => `A ticket item's drop or rm only comments on its ticket, so it cannot close ${ticket} as ${cited.reason}. Close the ticket yourself with \`kata close ${ticket} ${cited.flag} ${by} --message '<reason>'\`; nothing changed.`;
 var assignedIssueLine = (target, ref, command, quoted) => `"${target}" is your assigned issue ${ref}, not a task in your todo list: the tasks you plan are its sub-tasks. Finish it with Kata: ${command} close ${quoted} --done --message '<${PROOF_MIN}+ characters>' --evidence '<kind>:<value>'. If you cannot finish it, ${command} meta set ${quoted} work.attention needs-human (or stuck), and say why in a comment.`;
@@ -6944,7 +6945,7 @@ function createHeldCloses(deps) {
         else
           args.push(request.args[i]);
       }
-      holds.set(ref, { key: `${namespace}-close-held:${digest(ref, ...args)}`, args, holder: request.holder, ...request.run === undefined ? {} : { run: request.run }, mark: request.mark, cwd });
+      holds.set(ref, { key: `${namespace}-close-held:${digest(ref, ...args)}`, args, holder: request.holder, ...request.run === undefined ? {} : { run: request.run }, mark: request.mark, cwd, ...request.park ?? holds.get(ref)?.park ? { park: request.park ?? holds.get(ref)?.park } : {} });
     },
     has: (ref) => holds.has(ref),
     heldBy: (ref) => holds.get(ref)?.holder,
@@ -7096,7 +7097,7 @@ function createSettlement(deps) {
     halted = true;
     clearTimer();
   }
-  async function failed(job, key, ref, cwd, error, drop) {
+  async function failed(job, key, ref, cwd, error, drop, park) {
     debug(error);
     if (isUnusable(error))
       return;
@@ -7107,6 +7108,7 @@ function createSettlement(deps) {
     }
     failures.delete(key);
     drop();
+    await deps.restorePark(job, ref, cwd, park).catch(debug);
     await deps.flag(job, ref, cwd, error).catch(debug);
   }
   function forgetTicket(ticket) {
@@ -7128,6 +7130,7 @@ function createSettlement(deps) {
         const current = (await kata.show(job, ref, pending.cwd)).issue;
         if (pending.task.revision === undefined || current.status !== "open" || current.revision !== pending.task.revision) {
           dropTask(ref);
+          await deps.restorePark(job, ref, pending.cwd, pending.park).catch(debug);
           continue;
         }
         await deps.performTask(job, pending);
@@ -7140,7 +7143,7 @@ function createSettlement(deps) {
             refusedParents.add(pending.parent);
           continue;
         }
-        await failed(job, taskKey(ref), pending.task.ref, pending.cwd, error, () => retries.delete(ref));
+        await failed(job, taskKey(ref), pending.task.ref, pending.cwd, error, () => retries.delete(ref), pending.park);
       }
     }
   }
@@ -7150,6 +7153,7 @@ function createSettlement(deps) {
         const view = await kata.show(job, ticket, pending.cwd);
         if (view.issue.status !== "open" || deps.itemsOpen(ticket)) {
           forgetTicket(ticket);
+          await deps.restorePark(job, ticket, pending.cwd, pending.park).catch(debug);
           continue;
         }
         if (openChildren(view, ticket).length)
@@ -7162,7 +7166,7 @@ function createSettlement(deps) {
           debug(error);
           continue;
         }
-        await failed(job, ticketKey(ticket), ticket, pending.cwd, error, () => pendingCloses.delete(ticket));
+        await failed(job, ticketKey(ticket), ticket, pending.cwd, error, () => pendingCloses.delete(ticket), pending.park);
       }
     }
   }
@@ -7186,12 +7190,13 @@ function createSettlement(deps) {
           deps.held.cancel(ref);
         failures.delete(heldKey(ref));
         throttled.delete(ref);
+        await deps.restorePark(job, ref, held.cwd, held.park).catch(debug);
       } catch (error) {
         if (isKataCode(error, "sibling_throttle")) {
           debug(error);
           continue;
         }
-        await failed(job, heldKey(ref), ref, held.cwd, error, () => deps.held.cancel(ref));
+        await failed(job, heldKey(ref), ref, held.cwd, error, () => deps.held.cancel(ref), held.park);
       }
     }
   }
@@ -7377,8 +7382,9 @@ function createSettlement(deps) {
   const owedBackoffs = () => [...throttled.entries()].filter(([ref]) => owed(ref));
   return {
     close,
-    pendTaskClose(task, to, change, cwd, parent) {
-      retries.set(task.ref, { task: (({ url: _url, ...rest }) => rest)(task), to, change: { ...change }, cwd, at: throttled.get(task.ref)?.until ?? clock() + LIMITS.retryMs, ...parent ? { parent } : {} });
+    pendTaskClose(task, to, change, cwd, parent, park) {
+      const kept = park ?? retries.get(task.ref)?.park;
+      retries.set(task.ref, { ...kept ? { park: kept } : {}, task: (({ url: _url, ...rest }) => rest)(task), to, change: { ...change }, cwd, at: throttled.get(task.ref)?.until ?? clock() + LIMITS.retryMs, ...parent ? { parent } : {} });
       failures.delete(taskKey(task.ref));
       schedule();
       return `Closing "${task.content}" is deferred under Kata's sibling throttle. It remains open, and the plugin retries until the throttle window clears.`;
@@ -10559,6 +10565,10 @@ function buildCore(host, given, newSession, signals, ledger, leadCore) {
     performTask,
     performTicket: (job, ticket, request) => owned(job, ticket, request.cwd, { mayClaim: "check", who: TICKET }).then((decision) => closeWith(job, ticket, decision, request)),
     performHeld: (job, ref, hold) => closeHeld(job, ref, hold),
+    restorePark: async (job, ref, cwd, park) => {
+      if (park)
+        await restoreAttention(job, ref, cwd, park);
+    },
     flag: flagDropped,
     debug
   });
@@ -11374,7 +11384,7 @@ ${task.content}` : task.ref || task.content;
     close: (job, task, url) => closeParked(job, task, url, state.plan.workspace),
     drain
   };
-  const mergedConfirmKey = (task) => `pr-merged-confirm:${windowKey(task)}:${digest(task.content, task.status, task.pr ?? "", task.blocker ?? "")}`;
+  const mergedConfirmKey = (task) => `pr-merged-confirm:${windowKey(task)}:${digest(task.content, task.status, task.pr ?? "", task.blocker ?? "", task.verify ?? "")}`;
   async function closeParked(job, task, url, cwd) {
     const named = `${task.ticket ?? task.ref} ("${task.content.replace(/\s+/g, " ").trim()}")`;
     const key = `pr-merged:${windowKey(task)}`;
@@ -11383,7 +11393,7 @@ ${task.content}` : task.ref || task.content;
       await transition(job, task, "completed", { message: mergedCloseMessage(task.content, url), evidence: [`pr:${url}`] }, cwd, undefined, false);
     } catch (error) {
       if (error instanceof ConfirmationRequired) {
-        tellLead(confirmKey, mergedUnconfirmedLine(url, error.ref, wording));
+        tellLead(confirmKey, mergedUnconfirmedLine(url, error.ref, wording, task.content.replace(/\s+/g, " ").trim()));
         return;
       }
       if (!(error instanceof ClosePending))
@@ -11716,7 +11726,7 @@ ${task.content}` : task.ref || task.content;
         const args = doneCloseArgs(ref, decision.revision, message, sent.evidence, { comment: taskDoneComment(said, shownEvidence(sent)) });
         task.revision = decision.revision;
         try {
-          await closeTask(job, args, task, to, sent, cwd);
+          await closeTask(job, args, task, to, sent, cwd, parked);
         } catch (error) {
           if (parked && !(error instanceof ClosePending))
             await restoreAttention(job, ref, cwd, parked);
@@ -11852,7 +11862,7 @@ ${task.content}` : task.ref || task.content;
               return decision;
             });
           try {
-            await closeTicket(job, task, decision, sent, cwd, asked);
+            await closeTicket(job, task, decision, sent, cwd, asked, parked);
           } catch (error) {
             if (parked && !(error instanceof ClosePending))
               await restoreAttention(job, ticket, cwd, parked);
@@ -11921,7 +11931,7 @@ ${task.content}` : task.ref || task.content;
 `), unresolved.map((u) => u.item), unresolved[0].cause);
     return tickets;
   }
-  async function closeTicket(job, task, decision, change, cwd, asked) {
+  async function closeTicket(job, task, decision, change, cwd, asked, park) {
     const ticket = task.ticket;
     const request = { key: noteKey(task, "close"), message: `${proofMessage({ message: change.message, evidence: shownEvidence(change) })} ${taskTail2(task)}`, evidence: change.evidence, ...asked && isLeadCall(job) ? { label: true } : {}, cwd };
     try {
@@ -11935,7 +11945,7 @@ ${task.content}` : task.ref || task.content;
       const open = openChildren(shown, ticket);
       const ours = open.every((ref) => state.plan.tasks.some((t) => (t.ticket ?? t.ref) === ref) || (options.workflow?.isChild(ref) ?? false));
       if (ours)
-        settlement.pendTicketClose(ticket, { ...request, key: noteKey(task, "close-after-children") }, cwd);
+        settlement.pendTicketClose(ticket, { ...request, key: noteKey(task, "close-after-children"), ...park ? { park } : {} }, cwd);
       const why = ticketBlockedByChildrenLine(ticket, open.length);
       await note(job, task, "blocked", ours ? ticketRetriesLine(why, open.length) : ticketOutsidePlanLine(why, open.length), cwd);
     }
@@ -12260,7 +12270,7 @@ ${task.content}` : task.ref || task.content;
     const decision = await owned(job, state.plan.parent, state.plan.workspace, { mayClaim: true, allowClosed: true });
     return decision.status === "closed" ? reopen(job, state.plan.parent, state.plan.workspace, decision) : decision;
   }
-  async function closeTask(job, args, task, to, change, cwd) {
+  async function closeTask(job, args, task, to, change, cwd, park) {
     try {
       await settlement.close(job, args, cwd);
       mem.closes++;
@@ -12269,13 +12279,13 @@ ${task.content}` : task.ref || task.content;
         throw new ConfirmationRequired(task.ref, error.info);
       if (isKataCode(error, "parent_has_open_children")) {
         if (to === "completed" && !task.ticket)
-          await holdForChildren(job, args, task, cwd);
+          await holdForChildren(job, args, task, cwd, park);
         else if (to === "abandoned" && error instanceof KataError)
           throw await dropRefused(job, task, cwd, error);
       }
       if (!isKataCode(error, "sibling_throttle"))
         throw error;
-      const text = settlement.pendTaskClose(task, to, change, cwd, task.ticket ? undefined : state.plan.parent);
+      const text = settlement.pendTaskClose(task, to, change, cwd, task.ticket ? undefined : state.plan.parent, park);
       if (to === "completed")
         mem.deferredDone.set(task.ref, mem.stopOps);
       persist(job);
@@ -12286,21 +12296,21 @@ ${task.content}` : task.ref || task.content;
     const open = await kata.show(job, task.ref, cwd).then((shown) => openChildren(shown, task.ref), () => []);
     return new KataError(dropRefusedLine(task.content, task.ref, open, held.has(task.ref)), error.info);
   }
-  async function holdForChildren(job, args, task, cwd) {
+  async function holdForChildren(job, args, task, cwd, park) {
     const shown = await kata.show(job, task.ref, cwd);
     if (shown.issue.status !== "open")
       return;
     const open = openChildren(shown, task.ref);
     if (!open.length || held.stranded(shown, task.ref, undefined).length)
       return;
-    held.hold(task.ref, cwd, { args, holder: LEAD, mark: held.markOf(shown.issue) });
+    held.hold(task.ref, cwd, { args, holder: LEAD, mark: held.markOf(shown.issue), ...park ? { park } : {} });
     persist(job);
     throw new ChildrenHeld(doneHeldLine(task.content, task.ref, open));
   }
-  async function closeHeld(job, ref, { args, key, cwd }) {
+  async function closeHeld(job, ref, { args, key, cwd, mark }) {
     const request = { key, cwd };
     let decision = await owned(job, ref, request.cwd, { mayClaim: "check" });
-    if (attentionOf(decision))
+    if (mark.status === "blocked" && attentionOf(decision))
       decision = await clearAttention(job, ref, request.cwd, decision).catch((error) => {
         debug(error);
         return decision;

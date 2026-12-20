@@ -16,7 +16,9 @@ export const LEAD = "lead";
 // `args`: the close as it was written (`close <ref> --done --message …`) without the revision guard and the idempotency key, and its retry sends it whole.
 // `holder`: whose close it is, a delegate record's id or `LEAD`: only that holder's own exit hands the item back quietly, and any other agent taking the item up drops the hold.
 // `run`: the Workflow run of the holder; a child issue that carries it in Kata is the run's own.
-export type HeldClose = { key: string; args: string[]; holder: string; run?: string; mark: HeldMark; cwd: string };
+// `park`: the attention a done cleared off a parked item before the close was held, put back if the hold ends without the close.
+export type Park = { attention?: string; message?: string };
+export type HeldClose = { key: string; args: string[]; holder: string; run?: string; mark: HeldMark; cwd: string; park?: Park };
 
 type HeldReview =
 	| { kind: "gone" }
@@ -50,7 +52,7 @@ export interface HeldCloses {
 	markOf(issue: KataIssue): HeldMark;
 	// The open children of `ref` that no agent of `run` closes.
 	stranded(view: KataShow, ref: string, run: string | undefined): string[];
-	hold(ref: string, cwd: string, request: { args: string[]; holder: string; run?: string; mark: HeldMark }): void;
+	hold(ref: string, cwd: string, request: { args: string[]; holder: string; run?: string; mark: HeldMark; park?: Park }): void;
 	has(ref: string): boolean;
 	heldBy(ref: string): string | undefined;
 	entries(): [string, HeldClose][];
@@ -90,10 +92,10 @@ export function createHeldCloses(deps: HeldDeps): HeldCloses {
 		identityMark,
 		markOf,
 		stranded,
-		hold(ref: string, cwd: string, request: { args: string[]; holder: string; run?: string; mark: HeldMark }): void {
+		hold(ref: string, cwd: string, request: { args: string[]; holder: string; run?: string; mark: HeldMark; park?: Park }): void {
 			const args: string[] = [];
 			for (let i = 0; i < request.args.length; i++) { if (GUARDS.has(request.args[i]!)) i++; else args.push(request.args[i]!); }
-			holds.set(ref, { key: `${namespace}-close-held:${digest(ref, ...args)}`, args, holder: request.holder, ...(request.run === undefined ? {} : { run: request.run }), mark: request.mark, cwd });
+			holds.set(ref, { key: `${namespace}-close-held:${digest(ref, ...args)}`, args, holder: request.holder, ...(request.run === undefined ? {} : { run: request.run }), mark: request.mark, cwd, ...((request.park ?? holds.get(ref)?.park) ? { park: (request.park ?? holds.get(ref)?.park)! } : {}) });
 		},
 		has: (ref: string) => holds.has(ref),
 		heldBy: (ref: string) => holds.get(ref)?.holder,
