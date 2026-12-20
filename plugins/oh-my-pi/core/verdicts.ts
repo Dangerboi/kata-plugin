@@ -45,14 +45,15 @@ export type VerdictDeps = {
 type Author = { author: string; teammate: string } | null;
 const str = (value: unknown) => typeof value === "string" ? value : "";
 
-type Reply = { id: number; actor: string; teammate: string; attributed: string; kind: string; body: string; replyUid: string; targetUid: string; targetShort: string; targetIssue: string; replyIssue: string };
+type Reply = { id: number; actor: string; teammate: string; attributed: string; kind: string; body: string; at?: number; replyUid: string; targetUid: string; targetShort: string; targetIssue: string; replyIssue: string };
 function replyOf(value: unknown): Reply | undefined {
 	const event = asRecord(value), payload = asRecord(event?.payload);
 	if (!event || !payload || event.type !== "issue.commented" || typeof event.event_id !== "number") return undefined;
 	const kind = str(payload.reply_kind), targetUid = str(payload.reply_to_uid), replyUid = str(payload.comment_uid);
 	const reply = str(event.issue_short_id), target = str(event.related_issue_short_id), project = str(event.project_name) || undefined;
 	if (!KINDS.has(kind) || !targetUid || !replyUid || !reply || !target) return undefined;
-	return { id: event.event_id, actor: str(event.actor), teammate: str(payload.teammate), attributed: str(event.attributed_teammate) || str(payload.attributed_teammate), kind, body: str(payload.body), replyUid, targetUid, targetShort: target, targetIssue: qualify(target, project), replyIssue: qualify(reply, project) };
+	const made = typeof event.hlc_physical_ms === "number" ? event.hlc_physical_ms : Date.parse(str(event.created_at));
+	return { id: event.event_id, at: Number.isFinite(made) ? made : undefined, actor: str(event.actor), teammate: str(payload.teammate), attributed: str(event.attributed_teammate) || str(payload.attributed_teammate), kind, body: str(payload.body), replyUid, targetUid, targetShort: target, targetIssue: qualify(target, project), replyIssue: qualify(reply, project) };
 }
 
 /** The pure rule: whether a reply to the comment of `target` is a verdict for the lead (whose own teammate is `lead`). */
@@ -73,9 +74,10 @@ export function createVerdicts(deps: VerdictDeps) {
 	// `queued` is a forced read waiting behind the running one: a stream line asked for it, and the running read may have fetched its page before that event.
 	// Verdicts handed over past a reply that is still being retried, by uid, with their event ids: the cursor stays before it, so a re-read meets them again.
 	const handed = new Map<string, number>();
-	// The comments the lead's own shell replied to (`kata comment --reply <ref>`), by the reference it typed, with the time it ran: the reply Kata then reports carries no teammate, as a user's own does, and is not a verdict.
-	// A recorded reply hides one comment: the reply uids it did hide stay hidden when an event is read again.
-	const ownReplies = new Map<string, number>(), hidden = new Set<string>();
+	// The lead's own shell replies (`kata comment --reply <ref>`): the reply Kata reports carries no teammate, as a user's own does, and is not a verdict.
+	// One record per invocation, made before the command runs: the reference it typed, the time, and the command. A record hides the first teammate-less reply to its target written after that time, and one reply only.
+	// `hidden` holds the reply uids already known to be the lead's own, from the command's output or from a record: they stay hidden when an event is read again, until the same expiry.
+	const ownReplies: { target: string; run: string; at: number }[] = [], hidden = new Map<string, number>();
 	let timer: unknown, misses = 0, epoch = 0;
 	let polledAt: { at: number; session: string | undefined } | undefined, running: { session: string | undefined; done: Promise<void> } | undefined, queued: { session: string | undefined; live: boolean; done: Promise<void> } | undefined, head: { session: string | undefined; ready: Promise<void> } | undefined;
 
@@ -90,26 +92,40 @@ export function createVerdicts(deps: VerdictDeps) {
 		head = { session, ready };
 	}
 
-	function ownReply(reference: string): void {
+	function expire(): void {
 		const now = deps.now();
-		for (const [key, at] of ownReplies) if (now - at > LIMITS.ownReplyMs) ownReplies.delete(key);
-		ownReplies.set(reference.trim(), now);
+		for (let i = ownReplies.length - 1; i >= 0; i--) if (now - ownReplies[i].at > LIMITS.ownReplyMs) ownReplies.splice(i, 1);
+		for (const [uid, at] of hidden) if (now - at > LIMITS.ownReplyMs) hidden.delete(uid);
 	}
-	// The command that was to make the reply failed or was denied: nothing was written to hide.
-	function dropOwnReply(reference: string): void { ownReplies.delete(reference.trim()); }
-	// Whether the lead's shell replied to the comment `reply` answers: by its uid, a tail of it, or its handle.
+	// The lead's shell is about to run `run`, which replies to the comment `target` names.
+	function ownReply(target: string, run: string): void {
+		expire();
+		ownReplies.push({ target: target.trim(), run, at: deps.now() });
+	}
+	// The command's result: the comment uids its output named are the lead's own and replace the command's records; a proven refusal (Kata refused it, or the host never ran it) wrote nothing, so its records go; any other result keeps them.
+	function settleOwnReplies(run: string, outcome: { uids: readonly string[]; refused: boolean }): void {
+		expire();
+		const now = deps.now();
+		for (const uid of outcome.uids) hidden.set(uid, now);
+		let drop = outcome.refused ? Infinity : outcome.uids.length;
+		for (let i = 0; i < ownReplies.length && drop > 0; i++) if (ownReplies[i].run === run) { ownReplies.splice(i, 1); i--; drop--; }
+	}
+	// Whether the lead's shell wrote `reply`: its uid is known, or it is the first teammate-less reply to a comment a pending record names, written after the record.
 	function ownMade(reply: Reply): boolean {
 		if (reply.kind !== "reply" || reply.teammate) return false;
+		expire();
 		if (hidden.has(reply.replyUid)) return true;
-		if (!ownReplies.size) return false;
+		if (!ownReplies.length) return false;
 		const uid = reply.targetUid.toLowerCase(), handle = handles.get(reply.targetUid);
-		const now = deps.now();
-		for (const [reference, at] of ownReplies) {
-			if (now - at > LIMITS.ownReplyMs) continue;
-			const tail = reference.toLowerCase().split(":").pop()!;
-			if (reference === handle || (tail.length >= 4 && uid.endsWith(tail)) || uid === tail || reference === reply.targetShort) { ownReplies.delete(reference); hidden.add(reply.replyUid); return true; }
-		}
-		return false;
+		const at = ownReplies.findIndex(({ target, at }) => {
+			if (reply.at !== undefined && reply.at < at) return false;
+			const tail = target.toLowerCase().split(":").pop()!;
+			return target === handle || (tail.length >= 4 && uid.endsWith(tail)) || uid === tail || target === reply.targetShort;
+		});
+		if (at < 0) return false;
+		ownReplies.splice(at, 1);
+		hidden.set(reply.replyUid, deps.now());
+		return true;
 	}
 
 	function keepHandles(shown: Record<string, unknown> | undefined) {
@@ -249,6 +265,6 @@ export function createVerdicts(deps: VerdictDeps) {
 	async function idle(): Promise<void> {
 		for (let pending = [head?.ready, running?.done, queued?.done].filter(Boolean); pending.length; pending = [running?.done, queued?.done].filter(Boolean)) await Promise.all(pending);
 	}
-	return { arm, poll, stop, idle, ownReply, dropOwnReply };
+	return { arm, poll, stop, idle, ownReply, settleOwnReplies };
 }
 export type Verdicts = ReturnType<typeof createVerdicts>;

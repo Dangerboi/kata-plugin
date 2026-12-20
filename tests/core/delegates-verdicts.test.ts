@@ -16,10 +16,10 @@ const handleOf = (ref: string, comment: { handle: string }) => `${ref.split("#")
 // The comment as Kata's `show` carries it: `kata comment` answers without the handle Kata gave it.
 const withHandle = async (ref: string, comment: { uid: string }) => ({ ...comment, handle: (await show(ref)).comments.find((c: any) => c.uid === comment.uid).handle as string });
 // A reply of `teammate` to `target` on a new issue of its own, closed unless `keepOpen`; its comment.
-async function answer(kind: "refute" | "confirm" | "supersede" | "reply", target: string, teammate: string, o: { keepOpen?: boolean; author?: string; body?: string } = {}) {
+async function answer(kind: "refute" | "confirm" | "supersede" | "reply", target: string, teammate: string, o: { keepOpen?: boolean; author?: string; body?: string; force?: boolean } = {}) {
 	const verifier = qref({ short_id: await issue(`Verify ${kind} ${Math.random()}`) });
 	const flag = kind === "reply" ? "--reply" : `--${kind}`;
-	const written = await kata(["comment", verifier, flag, target, "-m", o.body ?? "x".repeat(60), ...(teammate ? ["--teammate", teammate] : []), "--json"], undefined, o.author ? { KATA_AUTHOR: o.author } : undefined);
+	const written = await kata(["comment", verifier, flag, target, "-m", o.body ?? "x".repeat(60), ...(teammate ? ["--teammate", teammate] : []), ...(o.force ? ["--force"] : []), "--json"], undefined, o.author ? { KATA_AUTHOR: o.author } : undefined);
 	if (!o.keepOpen) await kata(["close", verifier, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--json"]);
 	return { verifier, reply: await withHandle(verifier, written.comment), event: written.event.id as number };
 }
@@ -358,13 +358,38 @@ test("the lead's own shell reply is remembered before the command runs: a follow
 	expect(text(await step(a, "Lead step"))).not.toContain("replied to");
 });
 
-test("a reply recorded before its command ran, whose result reports a failure, hides nothing", async () => {
+const pause = () => new Promise(resolve => setTimeout(resolve, 5));
+
+test("a reply recorded before its command ran stays hidden when the command failed after Kata wrote it, and is dropped when Kata refused it", async () => {
 	const { a, ref, handle } = await started("builder-denied", "Build the denied widget");
 	await text(await step(a, "Lead step"));
-	const command = `kata comment ${ref} --reply ${handle} -m ${"w".repeat(60)}`;
+	const command = `kata comment ${ref} --reply ${handle} -m ${"w".repeat(60)} && false`;
 	await a.core.tools.refGuard(a.ctx, { shell: { command, cwd } });
-	await a.core.tools.result(a.ctx, { shell: { command, cwd }, isError: true });
 	await answer("reply", handle, "");
+	await a.core.tools.result(a.ctx, { shell: { command, cwd }, isError: true, details: { exitCode: 1 } });
 	fault.skew = LIMITS.inboxPollMs * 2;
+	expect(text(await step(a, "Lead step"))).not.toContain("replied to");
+	const refused = `kata comment ${ref} --reply ${handle} -m ${"v".repeat(60)}`;
+	await a.core.tools.refGuard(a.ctx, { shell: { command: refused, cwd } });
+	await a.core.tools.result(a.ctx, { shell: { command: refused, cwd }, isError: true, details: { exitCode: 5 } });
+	await answer("reply", handle, "", { force: true });
+	fault.skew = LIMITS.inboxPollMs * 4;
 	expect(text(await step(a, "Lead step"))).toContain("replied to builder-denied's comment");
+});
+
+test("two of the lead's own replies to one comment are both hidden, and a user's earlier reply to it is delivered without using up either", async () => {
+	const { a, ref, handle } = await started("builder-twice", "Build the twice widget");
+	await text(await step(a, "Lead step"));
+	await answer("reply", handle, "", { body: "typed by hand" });
+	fault.skew = LIMITS.inboxPollMs * 2;
+	expect(text(await step(a, "Lead step"))).toContain("typed by hand");
+	await pause();
+	fault.skew = 0;
+	for (const n of ["p", "q"]) {
+		const command = `kata comment ${ref} --reply ${handle} -m ${n.repeat(60)}`;
+		await a.core.tools.refGuard(a.ctx, { shell: { command, cwd } });
+		await answer("reply", handle, "", { force: true });
+	}
+	fault.skew = LIMITS.inboxPollMs * 4;
+	expect(text(await step(a, "Lead step"))).not.toContain("replied to");
 });

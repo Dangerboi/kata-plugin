@@ -2417,9 +2417,12 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		// The ledger is the lead's: a delegate's tool calls are not its progress.
 		if (leadCore) ledger.progress();
 		const invocation = shellInvocation(ctx, event);
+		if (leadCore && main(ctx) && invocation) {
+			// The replies recorded before the command ran: the uids its output names are the lead's own; a refusal wrote nothing.
+			const exit = event.details?.exitCode, uids = [...textOf(event.content).matchAll(/"comment"\s*:\s*\{[^{}]*?"uid"\s*:\s*"([^"]+)"/g)].map(m => m[1]);
+			verdicts.settleOwnReplies(invocation.command, { uids, refused: !uids.length && (exit === 4 || exit === 5 || !!event.isError && typeof exit !== "number") });
+		}
 		if (failedResult(event)) {
-			// A reply recorded before the command ran, which then failed or was denied, hides nothing.
-			if (leadCore && main(ctx) && invocation) for (const found of shell.call(invocation.command, invocation.cwd).calls) if (found.reply) verdicts.dropOwnReply(found.reply);
 			// A claim whose outcome is unknown (exit 1, 7 or 8: a timeout or a daemon error after Kata may have applied it) may still own the issue: it is kept for a delegate to adopt, and tells the lead
 			// nothing. Any other failure (exit 4 or 5: refused, already claimed, even by this actor's other session) or an unreadable exit code keeps nothing.
 			const text = textOf(event.content), exit = event.details?.exitCode;
@@ -2896,11 +2899,12 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				}
 				return undefined;
 			},
-			// Before the command runs: the lead's own shell reply to a comment comes back from Kata with no teammate, as a user's does, and the inbox follower may read it before the result arrives (or the result may
-			// fail after Kata applied it), so it is remembered now to keep it from being read as a verdict.
-			refGuard: (ctx, call, also) => {
-				if (leadCore && main(ctx) && "shell" in call) for (const found of shell.call(call.shell.command, call.shell.cwd ?? ctx.cwd ?? platform.cwd()).calls) if (found.reply) verdicts.ownReply(found.reply);
-				return refGuard(ctx, call, also);
+			// Before the command runs: the lead's own shell reply to a comment comes back from Kata with no teammate, as a user's does, and the inbox follower may read it before the result arrives,
+			// so it is remembered now to keep it from being read as a verdict; a call the guard refuses never runs and is not remembered.
+			refGuard: async (ctx, call, also) => {
+				const refused = await refGuard(ctx, call, also);
+				if (refused === undefined && leadCore && main(ctx) && "shell" in call) for (const found of shell.call(call.shell.command, call.shell.cwd ?? ctx.cwd ?? platform.cwd()).calls) if (found.reply) verdicts.ownReply(found.reply, call.shell.command);
+				return refused;
 			},
 			refs: ctx => ({ refs: [...knownRefs(ctx)], projects: [...touched.learnedProjects] }),
 		},

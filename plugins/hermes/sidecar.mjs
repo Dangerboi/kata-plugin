@@ -4340,7 +4340,8 @@ function replyOf(value) {
   const reply = str(event.issue_short_id), target = str(event.related_issue_short_id), project = str(event.project_name) || undefined;
   if (!KINDS.has(kind) || !targetUid || !replyUid || !reply || !target)
     return;
-  return { id: event.event_id, actor: str(event.actor), teammate: str(payload.teammate), attributed: str(event.attributed_teammate) || str(payload.attributed_teammate), kind, body: str(payload.body), replyUid, targetUid, targetShort: target, targetIssue: qualify(target, project), replyIssue: qualify(reply, project) };
+  const made = typeof event.hlc_physical_ms === "number" ? event.hlc_physical_ms : Date.parse(str(event.created_at));
+  return { id: event.event_id, at: Number.isFinite(made) ? made : undefined, actor: str(event.actor), teammate: str(payload.teammate), attributed: str(event.attributed_teammate) || str(payload.attributed_teammate), kind, body: str(payload.body), replyUid, targetUid, targetShort: target, targetIssue: qualify(target, project), replyIssue: qualify(reply, project) };
 }
 function isVerdict(reply, target, lead) {
   if (isReport(reply.body) || isExitNote(reply.body))
@@ -4355,7 +4356,7 @@ var withSuffix = (handle) => handle && handleSuffix(handle) ? handle : undefined
 function createVerdicts(deps) {
   const authors = new Map, handles = new Map, failures = new Map;
   const handed = new Map;
-  const ownReplies = new Map, hidden = new Set;
+  const ownReplies = [], hidden = new Map;
   let timer, misses = 0, epoch = 0;
   let polledAt, running, queued, head;
   function arm() {
@@ -4375,36 +4376,52 @@ function createVerdicts(deps) {
     });
     head = { session, ready };
   }
-  function ownReply(reference) {
+  function expire() {
     const now = deps.now();
-    for (const [key, at] of ownReplies)
+    for (let i = ownReplies.length - 1;i >= 0; i--)
+      if (now - ownReplies[i].at > LIMITS.ownReplyMs)
+        ownReplies.splice(i, 1);
+    for (const [uid, at] of hidden)
       if (now - at > LIMITS.ownReplyMs)
-        ownReplies.delete(key);
-    ownReplies.set(reference.trim(), now);
+        hidden.delete(uid);
   }
-  function dropOwnReply(reference) {
-    ownReplies.delete(reference.trim());
+  function ownReply(target, run) {
+    expire();
+    ownReplies.push({ target: target.trim(), run, at: deps.now() });
+  }
+  function settleOwnReplies(run, outcome) {
+    expire();
+    const now = deps.now();
+    for (const uid of outcome.uids)
+      hidden.set(uid, now);
+    let drop = outcome.refused ? Infinity : outcome.uids.length;
+    for (let i = 0;i < ownReplies.length && drop > 0; i++)
+      if (ownReplies[i].run === run) {
+        ownReplies.splice(i, 1);
+        i--;
+        drop--;
+      }
   }
   function ownMade(reply) {
     if (reply.kind !== "reply" || reply.teammate)
       return false;
+    expire();
     if (hidden.has(reply.replyUid))
       return true;
-    if (!ownReplies.size)
+    if (!ownReplies.length)
       return false;
     const uid = reply.targetUid.toLowerCase(), handle = handles.get(reply.targetUid);
-    const now = deps.now();
-    for (const [reference, at] of ownReplies) {
-      if (now - at > LIMITS.ownReplyMs)
-        continue;
-      const tail = reference.toLowerCase().split(":").pop();
-      if (reference === handle || tail.length >= 4 && uid.endsWith(tail) || uid === tail || reference === reply.targetShort) {
-        ownReplies.delete(reference);
-        hidden.add(reply.replyUid);
-        return true;
-      }
-    }
-    return false;
+    const at = ownReplies.findIndex(({ target, at }) => {
+      if (reply.at !== undefined && reply.at < at)
+        return false;
+      const tail = target.toLowerCase().split(":").pop();
+      return target === handle || tail.length >= 4 && uid.endsWith(tail) || uid === tail || target === reply.targetShort;
+    });
+    if (at < 0)
+      return false;
+    ownReplies.splice(at, 1);
+    hidden.set(reply.replyUid, deps.now());
+    return true;
   }
   function keepHandles(shown) {
     for (const comment of Array.isArray(shown?.comments) ? shown.comments : []) {
@@ -4604,7 +4621,7 @@ function createVerdicts(deps) {
     for (let pending = [head?.ready, running?.done, queued?.done].filter(Boolean);pending.length; pending = [running?.done, queued?.done].filter(Boolean))
       await Promise.all(pending);
   }
-  return { arm, poll, stop, idle, ownReply, dropOwnReply };
+  return { arm, poll, stop, idle, ownReply, settleOwnReplies };
 }
 
 // core/lead-verdicts.ts
@@ -13271,12 +13288,11 @@ ${planText}` : planText;
     if (leadCore)
       ledger.progress();
     const invocation = shellInvocation(ctx, event);
+    if (leadCore && main(ctx) && invocation) {
+      const exit = event.details?.exitCode, uids = [...textOf(event.content).matchAll(/"comment"\s*:\s*\{[^{}]*?"uid"\s*:\s*"([^"]+)"/g)].map((m) => m[1]);
+      verdicts.settleOwnReplies(invocation.command, { uids, refused: !uids.length && (exit === 4 || exit === 5 || !!event.isError && typeof exit !== "number") });
+    }
     if (failedResult(event)) {
-      if (leadCore && main(ctx) && invocation) {
-        for (const found of shell.call(invocation.command, invocation.cwd).calls)
-          if (found.reply)
-            verdicts.dropOwnReply(found.reply);
-      }
       const text = textOf(event.content), exit = event.details?.exitCode;
       if (invocation && exit != null && [1, 7, 8].includes(exit) && !DENIED_CLAIM.test(text))
         for (const found of shell.call(invocation.command, invocation.cwd).calls) {
@@ -13907,13 +13923,14 @@ ${planText}` : planText;
         }
         return;
       },
-      refGuard: (ctx, call, also) => {
-        if (leadCore && main(ctx) && "shell" in call) {
+      refGuard: async (ctx, call, also) => {
+        const refused = await refGuard(ctx, call, also);
+        if (refused === undefined && leadCore && main(ctx) && "shell" in call) {
           for (const found of shell.call(call.shell.command, call.shell.cwd ?? ctx.cwd ?? platform.cwd()).calls)
             if (found.reply)
-              verdicts.ownReply(found.reply);
+              verdicts.ownReply(found.reply, call.shell.command);
         }
-        return refGuard(ctx, call, also);
+        return refused;
       },
       refs: (ctx) => ({ refs: [...knownRefs(ctx)], projects: [...touched.learnedProjects] })
     },

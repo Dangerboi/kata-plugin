@@ -367,24 +367,40 @@ test("a head that resolved while another session was current is asked for again 
 test("a teammate-less reply to a comment the lead's own shell replied to is not a verdict, by uid or handle; the user's own reply is, and the lead's note expires", async () => {
 	const events = [replyEvent(10, 1, { kind: "reply", teammate: "" }), replyEvent(11, 2, { kind: "reply", teammate: "" }), replyEvent(12, 3, { kind: "reply", teammate: "" })];
 	const t = harness({ events, authors });
-	t.v.ownReply(uid(1));
-	t.v.ownReply(`c:${uid(2).slice(-8)}`);
+	t.v.ownReply(uid(1), "a");
+	t.v.ownReply(`c:${uid(2).slice(-8)}`, "b");
 	t.v.arm(); await t.v.poll({ force: true });
 	expect(t.delivered.map(d => d.verdict.uid)).toEqual([uid(12)]);
 	const late = harness({ events: [replyEvent(10, 1, { kind: "reply", teammate: "" })], authors });
-	late.v.ownReply(uid(1)); late.tick(LIMITS.ownReplyMs + 1);
+	late.v.ownReply(uid(1), "a"); late.tick(LIMITS.ownReplyMs + 1);
 	late.v.arm(); await late.v.poll({ force: true });
 	expect(late.delivered.map(d => d.verdict.uid)).toEqual([uid(10)]);
 });
 
-test("a recorded own reply hides one comment, also when its event is read again, and a dropped record hides none", async () => {
+test("a record hides one reply, also when its event is read again; a refusal drops it, a failure after Kata wrote keeps it, and the output's uid replaces it", async () => {
 	const events = [replyEvent(10, 1, { kind: "reply", teammate: "" }), replyEvent(11, 1, { kind: "reply", teammate: "" })];
 	const t = harness({ events, authors });
-	t.v.ownReply(uid(1));
+	t.v.ownReply(uid(1), "run");
 	t.v.arm(); await t.v.poll({ force: true });
 	expect(t.delivered.map(d => d.verdict.uid)).toEqual([uid(11)]);
-	const dropped = harness({ events: [replyEvent(10, 1, { kind: "reply", teammate: "" })], authors });
-	dropped.v.ownReply(uid(1)); dropped.v.dropOwnReply(uid(1));
-	dropped.v.arm(); await dropped.v.poll({ force: true });
-	expect(dropped.delivered.map(d => d.verdict.uid)).toEqual([uid(10)]);
+	const refused = harness({ events: [replyEvent(10, 1, { kind: "reply", teammate: "" })], authors });
+	refused.v.ownReply(uid(1), "run"); refused.v.settleOwnReplies("run", { uids: [], refused: true });
+	refused.v.arm(); await refused.v.poll({ force: true });
+	expect(refused.delivered.map(d => d.verdict.uid)).toEqual([uid(10)]);
+	const kept = harness({ events: [replyEvent(10, 1, { kind: "reply", teammate: "" })], authors });
+	kept.v.ownReply(uid(1), "run"); kept.v.settleOwnReplies("run", { uids: [], refused: false });
+	kept.v.arm(); await kept.v.poll({ force: true });
+	expect(kept.delivered).toEqual([]);
+	const named = harness({ events: [replyEvent(10, 1, { kind: "reply", teammate: "" }), replyEvent(11, 1, { kind: "reply", teammate: "" })], authors });
+	named.v.ownReply(uid(1), "run"); named.v.settleOwnReplies("run", { uids: [uid(11)], refused: false });
+	named.v.arm(); await named.v.poll({ force: true });
+	expect(named.delivered.map(d => d.verdict.uid)).toEqual([uid(10)]);
+});
+
+test("a reply written before the record was made is never hidden by it", async () => {
+	const early = { ...replyEvent(10, 1, { kind: "reply", teammate: "" }), hlc_physical_ms: 1000 }, late = { ...replyEvent(11, 1, { kind: "reply", teammate: "" }), hlc_physical_ms: 3000 };
+	const t = harness({ events: [early, late], authors });
+	t.tick(2000); t.v.ownReply(uid(1), "run");
+	t.v.arm(); await t.v.poll({ force: true });
+	expect(t.delivered.map(d => d.verdict.uid)).toEqual([uid(10)]);
 });
