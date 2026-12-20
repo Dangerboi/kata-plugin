@@ -29,10 +29,11 @@ export function installHermes(dir = path.join(os.tmpdir(), `kata-hermes-${HERMES
 	const stamp = path.join(dir, "installed");
 	if (existsSync(hermes) && existsSync(stamp) && readFileSync(stamp, "utf8") === HERMES_VERSION) return hermes;
 	rmSync(source, { recursive: true, force: true });
-	// The download goes to a file first and is retried: codeload fails now and then, and a piped tar would extract a partial stream.
+	// The download goes to a file first and is retried: codeload fails now and then (5xx, 429), and a piped tar would extract a partial stream.
+	// No --retry-delay: curl then backs off exponentially and honours a 429's Retry-After. --max-time retries a stalled transfer.
 	const tarball = path.join(dir, "source.tar.gz");
 	mkdirSync(dir, { recursive: true });
-	run("curl", ["-fsSL", "--retry", "5", "--retry-all-errors", "--retry-delay", "5", "-o", tarball, TARBALL]);
+	run("curl", ["-fsSL", "--retry", "7", "--retry-all-errors", "--retry-max-time", "600", "--connect-timeout", "30", "--max-time", "300", "-o", tarball, TARBALL]);
 	mkdirSync(source, { recursive: true });
 	try {
 		run("tar", ["xzf", tarball, "-C", source, "--strip-components", "1"]);

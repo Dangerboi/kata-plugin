@@ -215,7 +215,8 @@ export function realKata(options: RealKataOptions) {
   let restore = () => {};
   // Start the daemon on its own, with a budget of its own: a first call that starts it implicitly shares the 5 s call budget (and its 15 s hook budget) with the
   // daemon's startup, which under host load fails the minimum Kata's `init` with "Command failed" or "local Unix-socket daemon request canceled".
-  // `daemon start` is a no-op for a running daemon, so a second attempt after a slow first one is safe.
+  // Each attempt is bounded by Kata's own start wait (about 35 s on the minimum Kata) or DAEMON_START_TIMEOUT, whichever ends first; the detached
+  // daemon keeps starting after a failed attempt, and `daemon start` is a no-op for a running daemon, so the second attempt adopts it.
   beforeAll(async () => {
     let started = await store.run(["daemon", "start"], store.cwd, DAEMON_START_TIMEOUT);
     if (started.code) started = await store.run(["daemon", "start"], store.cwd, DAEMON_START_TIMEOUT);
