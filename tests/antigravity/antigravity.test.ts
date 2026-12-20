@@ -640,6 +640,20 @@ test("with KATA_ANTIGRAVITY_CONTRACT on and no Kata hook, the lead's SessionStar
   expect(calls[0]).toStartWith(`agent-hook attention-native antigravity start --session ${lead.id} --ref ${ref}`);
 });
 
+test("with KATA_ANTIGRAVITY_CONTRACT on, a child whose bind was missed and a payload with no root get neither the contract nor attention", async () => {
+  const ref = await ticketRef("Unbound agy child", { body: "The bind never landed." });
+  const lead = conversation();
+  const missed = conversation(lead.id), rootless = conversation(undefined, true), rootlessChild = conversation(lead.id, true);
+  const fake = hookKata("supply-unbound", statusOf(false, false));
+  await withSwitch(ref, () => withKata(fake.path, async () => {
+    for (const c of [missed, rootless, rootlessChild]) {
+      expect(await c.event("SessionStart")).toEqual({});
+      expect(injected(await firstTurn(c))).not.toContain(CONTRACT);
+    }
+  }));
+  expect(attentionCalls(fake)).toEqual([]);
+});
+
 test("with KATA_ANTIGRAVITY_CONTRACT on, Kata's attention-only hook keeps attention and the plugin supplies the contract; an unclear status gets neither and is told", async () => {
   const ref = await ticketRef("Split agy lead", { body: "Attention by Kata's hook." });
   const split = conversation();

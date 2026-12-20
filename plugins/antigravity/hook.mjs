@@ -14514,7 +14514,7 @@ async function sessionStart({ root, ctx, state, files, rootId, child }, event) {
   await store().pruneSessions(rootId).catch(files.debug);
   if (child)
     return {};
-  if (!settings.on("contract")) {
+  if (!settings.on("contract") || event.rootConversationId !== event.conversationId) {
     state.supply = undefined;
     return {};
   }
