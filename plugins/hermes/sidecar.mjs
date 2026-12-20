@@ -8761,7 +8761,7 @@ function createIssueGuard(deps) {
     const assignedTeammate = teammateOf(issue);
     const pageAssigned = (i) => i.status === "open" && !!i.owner && i.owner !== currentActor && (!teammateOf(i) || teammateOf(i) === teammate) && lead && !who?.delegate && releaseTakesTeammate(kata.release()?.version);
     const implicitLead = !who?.delegate && (!!who?.implicit || !!session.implicitTeammate && lead && (!who?.teammate || who.teammate === session.teammate));
-    const releasedItem = (i) => typeof i.metadata?.[META.phase] === "string" && !i.metadata?.[SESSION_KEY];
+    const releasedItem = (i) => typeof i.metadata?.[META.phase] === "string" && (!i.metadata?.[SESSION_KEY] || !!who?.takeover);
     const sameTeammate = (i) => parental || teammateOf(i) === teammate || implicitLead && (!teammateOf(i) || releasedItem(i) && !!session.defaultName?.(teammateOf(i))) && !delegates.heldBy(i.metadata);
     const hint = async (i) => {
       const qualified = silent ? undefined : i.qualified_id || await kata.qualify(job, i, cwd, ref).catch(() => {
@@ -11133,6 +11133,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
   const configuredRef = () => setting("KATA_REF");
   const autoStart = options.autoStart !== false;
   const implicitTeammate = () => state.sessionTeammate === undefined && !setting("KATA_TEAMMATE") ? state.leadTeammate : undefined;
+  const isDefaultName = (name) => !!options.hostTeammate && (name === options.hostTeammate || new RegExp(`^${options.hostTeammate}-.+-[0-9a-f]{6}$`).test(name));
   const ownTeammate = () => state.sessionTeammate ?? (setting("KATA_TEAMMATE") || implicitTeammate()) ?? "";
   const agentKey = (ctx) => JSON.stringify([ctx?.agent?.kind, ctx?.agent?.id]);
   let currentCtx;
@@ -11165,7 +11166,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
     now,
     setting,
     retryTakeover: wording.retryTakeover,
-    session: () => ({ id: currentId, down: state.scope === "down", parent: state.plan.parent, ownSessions: state.ownSessions, teammate: ownTeammate(), implicitTeammate: implicitTeammate() !== undefined, defaultName: (name) => !!options.hostTeammate && (name === options.hostTeammate || new RegExp(`^${options.hostTeammate}-.+-[0-9a-f]{6}$`).test(name)) }),
+    session: () => ({ id: currentId, down: state.scope === "down", parent: state.plan.parent, ownSessions: state.ownSessions, teammate: ownTeammate(), implicitTeammate: implicitTeammate() !== undefined, defaultName: isDefaultName }),
     isLead: isLeadCall,
     delegates: () => delegates,
     hinted: (ref) => noteHint(ref)
@@ -13179,8 +13180,12 @@ ${task.content}` : task.ref || task.content;
     for (const { task, previous, first } of moves) {
       await commentTakeover(job, task.ref, previous, session, first.revision, "which started it", cwd);
       const current = await owned(job, task.ref, cwd, { mayClaim: "check", who });
+      let moved = current;
       if (heldBySession(current, state.ownSessions) === previous)
-        await work(job, task.ref, SESSION_KEY, session, cwd, current);
+        moved = await work(job, task.ref, SESSION_KEY, session, cwd, current);
+      const mine = ownTeammate(), theirs = teammateOf(moved);
+      if (mine && implicitTeammate() !== undefined && theirs && theirs !== mine && isDefaultName(theirs))
+        await work(job, task.ref, META.teammate, mine, cwd, moved);
       taken.add(task.ref);
     }
     return taken;

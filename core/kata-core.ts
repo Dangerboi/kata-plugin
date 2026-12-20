@@ -267,6 +267,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	const autoStart = options.autoStart !== false;
 	// A main session with no `KATA_TEAMMATE` writes as the teammate its host defaults it to (see `HostFacts.defaultTeammate`, fixed at the bind); a delegate's is its assigned one.
 	const implicitTeammate = () => state.sessionTeammate === undefined && !setting("KATA_TEAMMATE") ? state.leadTeammate : undefined;
+	const isDefaultName = (name: string) => !!options.hostTeammate && (name === options.hostTeammate || new RegExp(`^${options.hostTeammate}-.+-[0-9a-f]{6}$`).test(name));
 	const ownTeammate = () => state.sessionTeammate ?? (setting("KATA_TEAMMATE") || implicitTeammate()) ?? "";
 	const agentKey = (ctx: HostContext) => JSON.stringify([ctx?.agent?.kind, ctx?.agent?.id]);
 	let currentCtx: HostContext | undefined;
@@ -289,7 +290,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		roster: lead => delegates.roster(lead), finding: uid => delegates.finding(uid),
 	};
 	const issues = createIssueGuard({ kata, exec, path, debug, now, setting, retryTakeover: wording.retryTakeover,
-		session: () => ({ id: currentId, down: state.scope === "down", parent: state.plan.parent, ownSessions: state.ownSessions, teammate: ownTeammate(), implicitTeammate: implicitTeammate() !== undefined, defaultName: name => !!options.hostTeammate && (name === options.hostTeammate || new RegExp(`^${options.hostTeammate}-.+-[0-9a-f]{6}$`).test(name)) }),
+		session: () => ({ id: currentId, down: state.scope === "down", parent: state.plan.parent, ownSessions: state.ownSessions, teammate: ownTeammate(), implicitTeammate: implicitTeammate() !== undefined, defaultName: isDefaultName }),
 		isLead: isLeadCall, delegates: () => delegates, hinted: ref => noteHint(ref) });
 	const { actor, whoami, work, owned, dropExpiry, recoverClaim, clearExpiryFlag, markReview, flagForReview } = issues;
 	const shell = kataShell({ basename: file => path.basename(file), executable: options.executable, vars: options.executableVars });
@@ -1925,7 +1926,11 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		for (const { task, previous, first } of moves) {
 			await commentTakeover(job, task.ref, previous, session, first.revision, "which started it", cwd);
 			const current = await owned(job, task.ref, cwd, { mayClaim: "check", who });
-			if (heldBySession(current, state.ownSessions) === previous) await work(job, task.ref, SESSION_KEY, session, cwd, current);
+			let moved = current;
+			if (heldBySession(current, state.ownSessions) === previous) moved = await work(job, task.ref, SESSION_KEY, session, cwd, current);
+			// A host-default teammate the other session left on the item is this session's from the takeover on.
+			const mine = ownTeammate(), theirs = teammateOf(moved);
+			if (mine && implicitTeammate() !== undefined && theirs && theirs !== mine && isDefaultName(theirs)) await work(job, task.ref, META.teammate, mine, cwd, moved);
 			taken.add(task.ref);
 		}
 		return taken;

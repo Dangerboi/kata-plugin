@@ -151,9 +151,9 @@ export function createIssueGuard(deps: IssueGuardDeps): IssueGuard {
 		// Another owner's name on an open ticket that has no teammate, or this session's, can be a page assignment the lead never claimed. Kata claims it from 0.27.0.
 		const pageAssigned = (i: KataIssue) => i.status === "open" && !!i.owner && i.owner !== currentActor && (!teammateOf(i) || teammateOf(i) === teammate) && lead && !who?.delegate && releaseTakesTeammate(kata.release()?.version);
 		// A lead whose teammate is the host's default, not one the user set, may take an item of another session of its actor whose hold is gone: the session marker (checked above) says who holds an item live, and a delegate's
-		// keys say a delegate does. A default-shaped teammate of another session is accepted only on a plan item (it carries `todo.phase`) with no live `todo.session`, never on a ticket. Another session's default teammate on a released item, or none, is no bar; a teammate a user chose still is.
+		// keys say a delegate does. A default-shaped teammate of another session is accepted only on a plan item (it carries `todo.phase`) with no live `todo.session` (or one an explicit takeover takes), never on a ticket. Another session's default teammate on a released item, or none, is no bar; a teammate a user chose still is.
 		const implicitLead = !who?.delegate && (!!who?.implicit || (!!session.implicitTeammate && lead && (!who?.teammate || who.teammate === session.teammate)));
-		const releasedItem = (i: KataIssue) => typeof i.metadata?.[META.phase] === "string" && !i.metadata?.[SESSION_KEY];
+		const releasedItem = (i: KataIssue) => typeof i.metadata?.[META.phase] === "string" && (!i.metadata?.[SESSION_KEY] || !!who?.takeover);
 		const sameTeammate = (i: KataIssue) => parental || teammateOf(i) === teammate || (implicitLead && (!teammateOf(i) || (releasedItem(i) && !!session.defaultName?.(teammateOf(i)))) && !delegates.heldBy(i.metadata));
 		// The hint is remembered (by the ticket's qualified ref) only when its text can reach the lead: a caller that swallows the refusal says `silent`.
 		const hint = async (i: KataIssue) => {

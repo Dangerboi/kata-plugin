@@ -277,3 +277,20 @@ test("another session's default teammate on a ticket is no bar to refusal: a tic
   await expect(b.delegates.check([`Work ${ticket}: write the thing`], "b-call", undefined)).rejects.toThrow();
   expect((await show(ticket)).issue.metadata.teammate).toBe(teammateA);
 });
+
+test("an explicit takeover of an item a crashed session still marks takes it and restamps the teammate", async () => {
+  const a = lead(); const parent = await a.plan(["Held item", "Other item"]);
+  const ref = await childRef(parent, "Held item");
+  expect((await a.core.todo.apply(a.ctx, "start", { task: "Held item" })).failed).toBeFalsy();
+  const teammateA = (await show(ref)).issue.metadata.teammate;
+  unsetTeammate();
+  const b = lead();
+  expect((await b.core.todo.apply(b.ctx, "init", { ref: parent, items: ["Held item", "Other item"] })).failed).toBeFalsy();
+  expect((await show(ref)).issue.metadata["todo.session"]).toBe(a.id);
+  const taken = await b.core.todo.apply(b.ctx, "start", { task: "Held item", takeover: true });
+  expect(taken.failed, taken.text).toBeFalsy();
+  const after = (await show(ref)).issue.metadata;
+  expect(after["todo.session"]).toBe(b.id);
+  expect(after.teammate).toStartWith("omp-");
+  expect(after.teammate).not.toBe(teammateA);
+});
