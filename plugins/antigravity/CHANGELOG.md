@@ -8,7 +8,7 @@
 
 - `KATA_ANTIGRAVITY_CONTRACT`, off by default, has the plugin inject the Kata contract and start the session attention of `KATA_REF` wherever Kata's Antigravity hook does not, so the hook becomes optional. Thanks to @salmonumbrella ([#449](https://github.com/Dangerboi/kata-plugin/issues/449)).
   - The lead's SessionStart of a new conversation reads `kata agent-hook status antigravity` and decides each feature on its own: Kata's hook keeps what it supplies, the plugin supplies what it does not (the contract also next to a hook installed with `--contract=false`), and where Kata's answer is unknown or the hook is outdated nobody does and the first plan step says so.
-  - The contract goes in once per conversation. The plugin never ends attention: the Kata launcher's `EXIT` trap does, and on a `--conversation` resume, which fires no SessionStart, the launcher also starts it. A subagent's conversation gets neither.
+  - The contract goes in once per conversation. The plugin never ends attention: the Kata launcher's `EXIT` trap does, and on a `--conversation` resume, which fires no SessionStart, the launcher also starts it. The plugin supplies neither to a subagent's conversation, bound or not, nor to a SessionStart that carries no `rootConversationId` (a rootless subagent cannot be told apart); its first plan step says so only where Kata's hook is missing, as with the switch off.
 
 #### Plans
 

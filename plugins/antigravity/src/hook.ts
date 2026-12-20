@@ -197,8 +197,8 @@ async function withCore<T>(event: HookEvent, deadline: number, claim: Claim, fn:
 		if (!drain) state.seen = now;
 		if (!drain && !child && state.hookRead === undefined && (state.hookTried === undefined || now - state.hookTried > HOOK_RETRY_MS)) {
 			state.hookTried = now;
-			// With the switch on, the plugin supplies a missing contract, so a missing hook is no problem to report.
-			const [hook] = await Promise.all([root.session.agentHook(ctx, NAMESPACE).catch(file.debug), root.session.startupNotice(ctx, { hook: settings.on("contract") ? undefined : NAMESPACE }).catch(file.debug)]);
+			// With the switch on, the plugin supplies a missing contract, so a missing hook is no problem to report; a payload without rootConversationId gets nothing supplied, so it is told as with the switch off.
+			const [hook] = await Promise.all([root.session.agentHook(ctx, NAMESPACE).catch(file.debug), root.session.startupNotice(ctx, { hook: settings.on("contract") && event.rootConversationId ? undefined : NAMESPACE }).catch(file.debug)]);
 			if (hook && hook.kind !== "unknown") state.hookRead = now;
 		}
 		try { return await fn({ core, root, ctx, state, files: file, rootId, claim, child }); }
@@ -317,11 +317,16 @@ async function preInvocation({ core, root, ctx, files, state, child }: Run, even
 
 // A fresh conversation (a `--conversation` resume fires no SessionStart). With KATA_ANTIGRAVITY_CONTRACT on, the lead's start decides from Kata's hook status who supplies the contract and the
 // session attention of KATA_REF: the plugin supplies what Kata's hook does not, and nothing where Kata's answer is unclear (said at the first plan step). The plugin only starts attention, as
-// Kata's hook does: the Kata launcher's EXIT trap ends it. A child conversation gets neither.
+// Kata's hook does: the Kata launcher's EXIT trap ends it. Only a start that agy names the root of its own conversation is the lead's: a child's, bound or not, gets neither from the plugin, and a payload that
+// carries no rootConversationId cannot be told from a child's whose bind was missed, so it gets neither either, and its first plan step says so only where Kata's hook is missing, as with the switch off.
 async function sessionStart({ root, ctx, state, files, rootId, child }: Run, event: HookEvent): Promise<HookResult> {
 	await store().pruneSessions(rootId).catch(files.debug);
 	if (child) return {};
 	if (!settings.on("contract")) { state.supply = undefined; return {}; }
+	if (event.rootConversationId !== event.conversationId) {
+		state.supply = undefined;
+		return {};
+	}
 	const hooks = await root.session.agentHooks(ctx, NAMESPACE);
 	const supply = state.supply = { contract: supplierOf(hooks.contract, "contract"), attention: supplierOf(hooks.attention, "attention") };
 	for (const feature of ["contract", "attention"] as const) if (supply[feature] === "unclear") files.owed.owe(unclearText(hooks[feature], feature, NAMESPACE), undefined, true);
