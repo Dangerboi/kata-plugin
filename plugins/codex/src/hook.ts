@@ -283,7 +283,7 @@ async function run() {
     if (event.tool_response !== PLAN_UPDATED || agentId) return;
     const next = planOf(inputOf.plan);
     if (!next) return;
-    await withCore(event, async (core, ctx, state, save, root) => {
+    await withCore(event, async (core, ctx, state, save, root, _stopped, end) => {
       // The core takes the lead's one-time lines when it builds the notice and keeps that in its snapshot: until the answer that carries them is set, a hook cut off saves the entries as they were before,
       // so those lines come again. A delegate's lines stay owed on its record until `ack`, which runs with the other marks.
       const held = structuredClone(ctx.sessionManager?.getBranch?.() ?? []) as typeof state.entries;
@@ -302,8 +302,7 @@ async function run() {
         context("PostToolUse", [inbox.text, notice, plan.text].filter(Boolean).join("\n\n"));
       } catch (error) {
         // A failure after the notice took its lines is a cut-off too: the entries go back as they were, so the lines come again. This save ends the hook (the error is rethrown), so nothing starts a Kata write after it.
-        root.todo.recovery.freeze();
-        await save(held).catch(() => undefined);
+        await end(held).catch(() => undefined);
         throw error;
       }
     }, (state, _ledger, root) => { state.plans = next; root.todo.recovery.begin(next); });

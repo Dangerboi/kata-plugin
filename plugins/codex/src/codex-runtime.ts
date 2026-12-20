@@ -169,7 +169,7 @@ export function noteTurn(state: CodexState, who: string, kind: "start" | "stop",
 export type StopResult = "applied" | "waiting" | "failed";
 export type ApplyStop = (agent: string, turn: string | undefined, report: string, rollout: string | undefined) => Promise<StopResult>;
 
-export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: HostContext, state: CodexState, save: (entries?: SavedEntry[]) => Promise<void>, root: KataCore, stopped: ApplyStop) => Promise<T>, before?: (state: CodexState, ledger: Ledger, root: KataCore) => void): Promise<T> {
+export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: HostContext, state: CodexState, save: (entries?: SavedEntry[]) => Promise<void>, root: KataCore, stopped: ApplyStop, end: (entries?: SavedEntry[]) => Promise<void>) => Promise<T>, before?: (state: CodexState, ledger: Ledger, root: KataCore) => void): Promise<T> {
   const name = String(event.hook_event_name || "");
   const id = String(event.session_id || "unknown");
   const store = sessionStore();
@@ -209,8 +209,9 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
     // A result that needs no session start answers at once; the lead's claim or close does not: the core adopts it in the background, and the hook waits for that.
     const tool = String(event.tool_name || "");
     const fast = name === "PostToolUse" && (tool === "Bash" || tool === "apply_patch" || !!mcpVerb(tool)) && !bindsOrCloses(event);
-    // The saves the hook's work makes midway (its `save`) leave the Kata client running: the bind and drain after the work still write. The saves that end the hook freeze it first (see `ending`).
+    // The saves the hook's work makes midway (its `save`) leave the Kata client running: the bind and drain after the work still write. The saves that end the hook go through `end`, which freezes the Kata client and then saves.
     const persist = (entries?: SavedEntry[]) => lock.save(() => captured(entries));
+    const end = (entries?: SavedEntry[]) => { root.todo.recovery.freeze(); return persist(entries); };
     atDeadline.save = persist;
     // A child's start is decided against the lead's plan, so its SubagentStart enters the lead's session first. So does the recovery of a child whose start was missed (a child event with no record, or one
     // that starts a turn its record has not seen), and the posting of stops that could not get the lock.
@@ -312,7 +313,7 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
       (state.spilled ??= []).push(path.basename(spill));
     }
     inStage("hook");
-    const result = await fn(core, ctx, state, persist, root, stopped);
+    const result = await fn(core, ctx, state, persist, root, stopped, end);
     if (bindsAfter) {
       inStage("bind");
       await root.session.start(leadCtx(), { wait: LIMITS.fileStartWaitCodexMs }).catch(file.debug);
@@ -326,8 +327,7 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
     }
     inStage("save");
     // The hook ends with this save: the Kata client starts no write from here (a plan step, a post, a status), so none lands in Kata without being in what is saved.
-    root.todo.recovery.freeze();
-    await persist();
+    await end();
     // An update whose last pass took every step is saved now with the entries it landed in: the record of it has nothing left to guard.
     if (!agent && root.todo.recovery.settle()) await persist();
     for (const { file: spill } of spilled) if (!retry.has(spill)) await rm(spill, { force: true }).catch(() => undefined);
