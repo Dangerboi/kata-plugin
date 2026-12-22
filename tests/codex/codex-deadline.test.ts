@@ -1,0 +1,177 @@
+import { expect, test } from "bun:test";
+import { kataWrapper } from "../support/kata-wrapper";
+import { spawnSync } from "node:child_process";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { E, POLLED, startHook, planFixture, contextOf, mcpCall, lockHolder, BUDGET_MS, bounded, stuckKata, OUT_OF_TIME, RAN_OUT, type RunningHook } from "./codex-host";
+
+// Hooks that reach their own deadline on a Kata that never answers.
+
+const LOCK_WAIT_MS = BUDGET_MS - 1500;
+const LOCK_HELD = /Kata hook could not run: another Kata hook held this session's lock for \d+ ms/;
+const REFUSED_UNJUDGED = new RegExp(`${RAN_OUT.source}|${LOCK_HELD.source}`);
+const sessionLock = (f: { root: string }, session: string) => `${path.join(f.root, "session", `${session}.json`)}.lock`;
+
+test.concurrent("a Stop with work pending ends at the hook's deadline and keeps what it changed, however slow Kata is", { timeout: 60000 }, async () => {
+  const f = planFixture("budget-lead"), kata = stuckKata(f);
+  try {
+    // A delegate that has ended, whose item is still to be handed back: the Stop would wait for that for as long as the core allows.
+    f.spawn("call-a", "demo_ab12");
+    f.start("child-a", "/root/demo_ab12");
+    f.run(E.subStop({ agent_id: "child-a", last_assistant_message: "Counted." }));
+    const state = f.state();
+    // A spawn Codex rejected long ago: the Stop drops it, and that must be saved even when the rest does not finish.
+    state.pending = [{ call: "/root/old", texts: [""], at: Date.now() - 10 * 60_000 }];
+    writeFileSync(path.join(f.root, "session", "budget-lead.json"), JSON.stringify(state));
+    const result = await startHook(bounded({ ...f.env, KATA_CODEX_EXECUTABLE: kata.path }), { ...E.stop({ last_assistant_message: "Done for now." }), session_id: "budget-lead", cwd: f.root }).done;
+    expect(kata.kataCalls().length).toBeGreaterThan(0);
+    expect(result.status).toBe(0);
+    expect(f.state().pending ?? []).toEqual([]);
+  } finally { kata.releaseCalls(); f.close(); }
+});
+
+test.concurrent("an accepted update_plan whose Kata never answers ends at the deadline, says so, keeps the plan it saw and leaves no lock", { timeout: 60000 }, async () => {
+  const f = planFixture("slow-plan-lead"), kata = stuckKata(f);
+  try {
+    const plan = [{ step: "Count the files", status: "pending" }, { step: "Write the docs", status: "pending" }];
+    const result = await startHook(bounded({ ...f.env, KATA_CODEX_EXECUTABLE: kata.path }), { ...E.planPost({ tool_input: { plan } }), session_id: "slow-plan-lead", cwd: f.root }).done;
+    expect(kata.kataCalls().length).toBeGreaterThan(0);
+    expect(result.status).toBe(0);
+    expect(result.stderr).toContain(OUT_OF_TIME);
+    expect(f.state().plans[0].tasks.map((task: any) => task.content)).toEqual(["Count the files", "Write the docs"]);
+    expect(existsSync(sessionLock(f, "slow-plan-lead"))).toBe(false);
+  } finally { kata.releaseCalls(); f.close(); }
+});
+
+test.concurrent("a lead's claim whose Kata never answers still lets the hook process end at its deadline, with no lock left", { timeout: 60000 }, async () => {
+  const f = planFixture("exit-lead", false), kata = stuckKata(f);
+  try {
+    const call = { tool_use_id: "exec-claim", tool_input: { command: "kata claim demo#par1" } };
+    const result = await startHook(bounded({ ...f.env, KATA_CODEX_EXECUTABLE: kata.path }), { ...E.bashPost({ ...call, tool_response: "OK claim par1\n" }), session_id: "exit-lead", cwd: f.root }).done;
+    expect(kata.kataCalls().length).toBeGreaterThan(0);
+    expect(result.status).toBe(0);
+    expect(existsSync(sessionLock(f, "exit-lead"))).toBe(false);
+  } finally { kata.releaseCalls(); f.close(); }
+});
+
+test.concurrent("a result with three piped bare claims on a slow Kata waits once for their refs and answers within the hook's budget", { timeout: 60000 }, async () => {
+  const f = planFixture("pin-budget-lead", false), kata = kataWrapper(f.root, { target: path.join(f.root, "kata"), name: "slowpin" });
+  kata.slow(4000, ["show"]);
+  try {
+    const command = "kata claim par1 | tail -1; kata claim par2 | tail -1; kata claim par3 | tail -1";
+    const result = await startHook(bounded({ ...f.env, KATA_CODEX_EXECUTABLE: kata.path }), { ...E.bashPost({ tool_use_id: "pin-budget", tool_input: { command }, tool_response: "OK claim par1\nOK claim par2\nOK claim par3\n" }), session_id: "pin-budget-lead", cwd: f.root }).done;
+    expect(result.status).toBe(0);
+    expect(result.stderr).not.toContain(OUT_OF_TIME);
+    expect(existsSync(sessionLock(f, "pin-budget-lead"))).toBe(false);
+  } finally { kata.reset(); f.close(); }
+});
+
+test.concurrent("a seeded lead's bare claim on a stuck Kata answers before the hook's deadline: the result wait, the idle wait and the kept claim's pin wait share it", { timeout: 60000 }, async () => {
+  const f = planFixture("pin-kept-lead", true), kata = stuckKata(f);
+  try {
+    const result = await startHook(bounded({ ...f.env, KATA_CODEX_EXECUTABLE: kata.path }), { ...E.bashPost({ tool_use_id: "pin-kept", tool_input: { command: "kata claim par9" }, tool_response: "OK claim par9\n" }), session_id: "pin-kept-lead", cwd: f.root }).done;
+    expect(result.status).toBe(0);
+    expect(result.stderr).not.toContain(OUT_OF_TIME);
+    expect(existsSync(sessionLock(f, "pin-kept-lead"))).toBe(false);
+  } finally { kata.releaseCalls(); f.close(); }
+});
+
+test.concurrent("a result with an adopting claim and a bare claim on a stuck Kata answers before the hook's deadline", { timeout: 60000 }, async () => {
+  const f = planFixture("adopt-pin-lead", true), kata = stuckKata(f);
+  try {
+    const command = "kata claim demo#par9; kata claim par8 | tail -1";
+    const result = await startHook(bounded({ ...f.env, KATA_CODEX_EXECUTABLE: kata.path }), { ...E.bashPost({ tool_use_id: "adopt-pin", tool_input: { command }, tool_response: "OK claim demo#par9\nOK claim par8\n" }), session_id: "adopt-pin-lead", cwd: f.root }).done;
+    expect(result.status).toBe(0);
+    expect(result.stderr).not.toContain(OUT_OF_TIME);
+    expect(existsSync(sessionLock(f, "adopt-pin-lead"))).toBe(false);
+  } finally { kata.releaseCalls(); f.close(); }
+});
+
+test.concurrent("a hook that runs out of time refuses a guarded tool it could not judge, and not one it does not guard", { timeout: 60000 }, async () => {
+  const f = planFixture("late-lead"), kata = stuckKata(f);
+  let holder: RunningHook | undefined;
+  try {
+    f.spawn("call-a", "demo_ab12");
+    f.start("child-a", "/root/demo_ab12");
+    holder = await lockHolder(f, kata, "late-lead");
+    // The lock is free only near the end of the hooks' wait for it, and Kata then takes the rest of the budget: they are cut off before they decided.
+    const late = (event: Record<string, unknown>) => startHook(bounded({ ...f.env, KATA_CODEX_EXECUTABLE: kata.path }), { ...event, session_id: "late-lead", cwd: f.root }).done;
+    const hooks = Promise.all([
+      late(E.childBashPre({ agent_id: "child-a", tool_input: { command: "kata list" } })),
+      late(E.planPre({ tool_input: { plan: [{ step: "Count the files", status: "pending" }] } })),
+      late(mcpCall("mcp__kata__kata_search", { query: "x" })),
+    ]);
+    // No signal marks the moment the hooks have waited for most of their budget, so the holder is let go after real time.
+    await Bun.sleep(LOCK_WAIT_MS - 300);
+    holder.child.kill("SIGKILL");
+    const [child, plan, search] = await hooks;
+    for (const result of [child, plan]) expect(JSON.parse(result.stdout).hookSpecificOutput).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: expect.stringMatching(REFUSED_UNJUDGED) });
+    // A tool the hook does not guard (the lead's MCP read) is let through.
+    expect(search.stdout).toBe("");
+  } finally { holder?.child.kill("SIGKILL"); await holder?.done; kata.releaseCalls(); f.close(); }
+});
+
+test.concurrent("a guarded tool is refused at the deadline when the hook's own work stalls on the state file", { timeout: 60000 }, async () => {
+  const f = planFixture("stall-lead");
+  try {
+    f.spawn("call-a", "demo_ab12");
+    f.start("child-a", "/root/demo_ab12");
+    // A named pipe nobody writes to: reading the session's state never returns.
+    const file = path.join(f.root, "session", "stall-lead.json");
+    rmSync(file);
+    expect(spawnSync("mkfifo", [file]).status).toBe(0);
+    const guarded = await startHook(bounded(f.env), { ...E.childBashPre({ agent_id: "child-a", tool_input: { command: "kata list" } }), session_id: "stall-lead", cwd: f.root }).done;
+    expect(guarded.status).toBe(0);
+    expect(JSON.parse(guarded.stdout).hookSpecificOutput).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: expect.stringMatching(RAN_OUT) });
+    expect(RAN_OUT.exec(JSON.parse(guarded.stdout).hookSpecificOutput.permissionDecisionReason)?.groups?.stage).toBe("load");
+    expect(existsSync(sessionLock(f, "stall-lead"))).toBe(false);
+  } finally { f.close(); }
+});
+
+test.concurrent("a reset SessionStart that is cut off still leaves the rules and plan due for the next prompt", { timeout: 60000 }, async () => {
+  const f = planFixture("reset-cut-lead"), kata = stuckKata(f);
+  let holder: RunningHook | undefined;
+  try {
+    expect(contextOf(f.run(E.start()).stdout)).toContain("update_plan list is mirrored");
+    expect(f.run(E.prompt({ prompt: "Continue" })).stdout).toBe("");
+    holder = await lockHolder(f, kata, "reset-cut-lead");
+    // The resume's hook gets the lock only near its deadline, and Kata then takes the rest: it is cut off before it can send anything.
+    const resume = startHook(bounded({ ...f.env, KATA_CODEX_EXECUTABLE: kata.path }), { ...E.resume(), session_id: "reset-cut-lead", cwd: f.root }).done;
+    await Bun.sleep(LOCK_WAIT_MS - 300);
+    holder.child.kill("SIGKILL");
+    expect((await resume).stderr).toContain(OUT_OF_TIME);
+    const next = contextOf(f.run(E.prompt({ prompt: "Continue" })).stdout);
+    expect(next).toContain("update_plan list is mirrored");
+    expect(next).toContain("Count the files (demo#ab12)");
+  } finally { holder?.child.kill("SIGKILL"); await holder?.done; kata.releaseCalls(); f.close(); }
+});
+
+test.concurrent("a hook that cannot get the session lock in its budget says what it skipped, and refuses a guarded tool by naming the lock", { timeout: 60000 }, async () => {
+  const f = planFixture("locked-lead"), kata = stuckKata(f);
+  // A holder that is alive and stopped keeps the lock for good: it can neither finish nor give it up at its own deadline.
+  const holder = await lockHolder(f, kata, "locked-lead");
+  try {
+    const lead = { session_id: "locked-lead", cwd: f.root };
+    const other = { session_id: "other-lead", cwd: f.root };
+    const guardedBash = { ...E.bashPre({ tool_input: { command: "true" } }) };
+    const [skipped, guarded, control] = await Promise.all([startHook(bounded(f.env), { ...POLLED, ...lead }).done, startHook(bounded(f.env), { ...guardedBash, ...lead }).done, startHook(bounded(f.env), { ...guardedBash, ...other }).done]);
+    expect(skipped.status).toBe(0);
+    expect(skipped.stderr.trim().split("\n")).toEqual([expect.stringMatching(/^kata-codex: skipped the PostToolUse hook for Bash: another hook kept the session state locked/)]);
+    const reason = JSON.parse(guarded.stdout).hookSpecificOutput.permissionDecisionReason;
+    expect(JSON.parse(guarded.stdout).hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(reason).toMatch(LOCK_HELD);
+    // The wait ran for the lock's share of the budget, and the answer says how long; no command, path or exception text is in it.
+    expect(Number(/for (\d+) ms/.exec(reason)![1])).toBeGreaterThanOrEqual(LOCK_WAIT_MS - 1500);
+    expect(reason).not.toContain("Timed out");
+    expect(reason).not.toContain("locked-lead");
+    // The raw error is on stderr only.
+    expect(guarded.stderr).toContain("Timed out acquiring the state lock");
+    // Another session in the same data folder is not held up by it.
+    expect(control.stdout).not.toContain("deny");
+    // Once the holder is gone, the same call goes through.
+    holder.child.kill("SIGKILL");
+    await holder.done;
+    const retry = await startHook(bounded({ ...f.env, KATA_CODEX_EXECUTABLE: path.join(f.root, "kata") }), { ...guardedBash, ...lead }).done;
+    expect(retry.stdout).not.toContain("deny");
+  } finally { holder.child.kill("SIGKILL"); await holder.done; kata.releaseCalls(); f.close(); }
+});

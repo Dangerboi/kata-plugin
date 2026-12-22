@@ -187,7 +187,7 @@ const resetters = new Set<() => void>();
 export const resetPerTest = (reset: () => void) => { resetters.add(reset); };
 const resetAll = () => { for (const reset of resetters) reset(); };
 // The session inbox's variable of every host that has one, from the settings registry.
-const SESSION_INBOX_VARS = SETTINGS.filter(setting => setting.name === "sessionInbox").flatMap(setting => HOSTS.flatMap(host => setting.hosts[host] ? varsOf(setting, host) : []));
+export const SESSION_INBOX_VARS = SETTINGS.filter(setting => setting.name === "sessionInbox").flatMap(setting => HOSTS.flatMap(host => setting.hosts[host] ? varsOf(setting, host) : []));
 
 interface RealKataOptions {
   /** Names the scratch directory. */

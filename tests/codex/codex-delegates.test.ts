@@ -1,0 +1,222 @@
+import { expect, test } from "bun:test";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { E, POLLED, hook, planFixture, contextOf, bounded, OUT_OF_TIME } from "./codex-host";
+
+// Binding a child to its plan item, what an untracked child owes, claims and the Stop reminder.
+
+test("Codex binds two same-type children by rollout agent_path and records their exit", { timeout: 20000 }, () => {
+  const f = planFixture("bind-lead");
+  try {
+    // The lead is told how to name an item in task_name.
+    const leadText = JSON.parse(f.run(E.start()).stdout).hookSpecificOutput.additionalContext;
+    expect(leadText).toContain("`kata_plugin_ab12`");
+    // A spawn tool without task_name leaves the issue with the lead.
+    expect(leadText).toContain("Without `task_name` the delegate has no issue");
+    expect(leadText).toContain("get its answer");
+    expect(leadText).toContain("posted on the plan parent");
+    expect(f.spawn("call-a", "demo_ab12").stdout).toBe("");
+    const startA = f.start("child-a", "/root/demo_ab12");
+    // A subagent hears its assignment only, not the lead's plan or update_plan rules.
+    const contextA = JSON.parse(startA.stdout).hookSpecificOutput.additionalContext;
+    expect(contextA).toContain("demo#ab12");
+    expect(contextA).not.toContain("update_plan");
+    expect(f.spawn("call-b", "demo_cd34").stdout).toBe("");
+    const startB = f.start("child-b", "/root/demo_cd34");
+    expect(startB.status).toBe(0);
+    expect(contextOf(startB.stdout)).toContain("demo#cd34");
+    // Each child runs as the teammate its item was assigned to, and the two differ.
+    expect(f.teammate("ab12")).not.toBe(f.teammate("cd34"));
+    const rewrite = f.run(E.childBashPre({ agent_id: "child-a", tool_input: { command: "kata list" } }));
+    expect(JSON.parse(rewrite.stdout).hookSpecificOutput.updatedInput.command).toContain(`--teammate '${f.teammate("ab12")}'`);
+
+    const before = f.log().length;
+    const stop = f.run(E.subStop({ agent_id: "child-a", last_assistant_message: "Counted 3 files." }));
+    expect(stop.status).toBe(0);
+    // The exit settles the child's item: Kata is asked for it again.
+    expect(f.log().slice(before).some(line => line.startsWith("show demo#ab12 "))).toBe(true);
+  } finally { f.close(); }
+});
+
+test("Codex leaves a child untracked when its rollout can't be read or its task_name names no plan item", { timeout: 20000 }, () => {
+  const f = planFixture("untracked-lead");
+  try {
+    f.env.KATA_CODEX_DELEGATES = "off";
+    f.spawn("call-a", "demo_ab12");
+    const holds = (stdout: string) => contextOf(stdout).includes("demo#ab12");
+    expect(holds(f.start("child-a").stdout)).toBe(false);
+
+    f.spawn("call-b", "other_ab12");
+    expect(holds(f.start("child-b", "/root/other_ab12").stdout)).toBe(false);
+
+    // A nested child whose path ends in a waiting call's name is not that call's.
+    expect(holds(f.start("grandchild", "/root/other_ab12/demo_ab12").stdout)).toBe(false);
+    // The call keeps waiting under its exact path: the child that carries it takes it.
+    expect(holds(f.start("child-c", "/root/demo_ab12").stdout)).toBe(true);
+
+    // An untracked child's Kata commands still run as its own teammate.
+    const rewrite = f.run(E.childBashPre({ agent_id: "child-a", tool_input: { command: "kata list" } }));
+    expect(JSON.parse(rewrite.stdout).hookSpecificOutput.updatedInput.command).toContain("--teammate");
+  } finally { f.close(); }
+});
+
+test("Codex preserves an untracked child notice across a later spawn and plan update", { timeout: 20000 }, () => {
+  const f = planFixture("owed-lead");
+  try {
+    f.env.KATA_CODEX_DELEGATES = "off";
+    expect(f.spawn("call-a", "other_ab12").status).toBe(0);
+    expect(f.start("child-a", "/root/other_ab12").status).toBe(0);
+    // The hooks of this fixture never leave the notice owed, so the saved record is written the way a core that owes one writes it.
+    const state = f.state();
+    state.delegates.find((r: any) => r.id === "child-a").unnamed = {};
+    writeFileSync(path.join(f.root, "session", "owed-lead.json"), JSON.stringify(state));
+    expect(f.run(E.subStop({ agent_id: "child-a", last_assistant_message: "" })).status).toBe(0);
+    expect(f.spawn("call-b", "demo_cd34").status).toBe(0);
+    const post = f.run(E.planPost({ tool_input: { plan: [{ step: "Count the files", status: "pending" }, { step: "Write the docs", status: "pending" }] } }));
+    expect(post.status).toBe(0);
+    expect(JSON.parse(post.stdout).hookSpecificOutput.additionalContext).toContain("child-a ran untracked");
+  } finally { f.close(); }
+});
+
+// A lead's update_plan result takes a delegate's one-time line, then waits to learn whether a ticket another delegate left is closed (`slow-ticket` holds that read) before it sets its answer.
+// A hook cut off in that wait sent nothing, so the line stays owed to the next event.
+const DELEGATE_LINES = [
+  { name: "a finding", plant: { finding: { uid: "f1", handle: "c:abc123", ref: "demo#ab12", outcome: "completed" } }, flag: (record: any) => record.finding.told, line: "its finding is c:abc123" },
+  { name: "an item a Kata task line made", plant: { madeItem: { title: "Probe the cache", phase: "Tasks" } }, flag: (record: any) => record.madeItem.told, line: 'added plan item "Probe the cache"' },
+];
+
+for (const { name, plant, flag, line } of DELEGATE_LINES) {
+  const plan = [{ step: "Count the files", status: "pending" }, { step: "Write the docs", status: "pending" }];
+  const owe = (f: ReturnType<typeof planFixture>, session: string, leftTicket = false) => {
+    f.env.KATA_CODEX_DELEGATES = "off";
+    f.spawn("call-a", "other_ab12");
+    f.start("child-a", "/root/other_ab12");
+    f.run(E.subStop({ agent_id: "child-a", last_assistant_message: "" }));
+    const state = f.state();
+    Object.assign(state.delegates.find((r: any) => r.id === "child-a"), plant);
+    // The ticket the child left for the lead; its own run was told already.
+    if (leftTicket) state.delegates.find((r: any) => r.id === "child-a").doneTickets = [{ ref: "demo#zz77", content: "Left ticket", delegateTold: true }];
+    writeFileSync(path.join(f.root, "session", `${session}.json`), JSON.stringify(state));
+  };
+  const told = (f: ReturnType<typeof planFixture>) => flag(f.state().delegates.find((r: any) => r.id === "child-a"));
+
+  test(`${name} a plan result took stays owed when the hook is cut off before its answer, and the next prompt tells it once`, { timeout: 60000 }, () => {
+    const f = planFixture("cut-owed-lead");
+    try {
+      owe(f, "cut-owed-lead", true);
+      writeFileSync(path.join(f.root, "slow-ticket"), "");
+      const cut = hook(f.root, bounded(f.env), { ...E.planPost({ tool_input: { plan } }), session_id: "cut-owed-lead", cwd: f.root });
+      expect(cut.stderr).toContain(OUT_OF_TIME);
+      expect(cut.stdout).not.toContain(line);
+      rmSync(path.join(f.root, "slow-ticket"));
+      expect(told(f)).toBeFalsy();
+      expect(contextOf(f.run(E.prompt({ prompt: "Go on" })).stdout)).toContain(line);
+      expect(told(f)).toBe(true);
+      expect(contextOf(f.run(E.prompt({ prompt: "And now" })).stdout)).not.toContain(line);
+    } finally { f.close(); }
+  });
+
+  test(`${name} a plan result tells is not told again`, { timeout: 30000 }, () => {
+    const f = planFixture("control-owed-lead");
+    try {
+      owe(f, "control-owed-lead");
+      const post = f.run(E.planPost({ tool_input: { plan } }));
+      expect(JSON.parse(post.stdout).hookSpecificOutput.additionalContext).toContain(line);
+      expect(told(f)).toBe(true);
+      expect(contextOf(f.run(E.prompt({ prompt: "Go on" })).stdout)).not.toContain(line);
+    } finally { f.close(); }
+  });
+}
+
+test("a ticket a subagent left stays owed when the plan result that took it is cut off, and the next plan result tells it once", { timeout: 60000 }, () => {
+  const f = planFixture("cut-ticket-lead");
+  const plan = [{ step: "Count the files", status: "pending" }, { step: "Write the docs", status: "pending" }];
+  const line = "marked ticket demo#zz77";
+  try {
+    f.env.KATA_CODEX_DELEGATES = "off";
+    f.spawn("call-a", "other_ab12");
+    f.start("child-a", "/root/other_ab12");
+    f.run(E.subStop({ agent_id: "child-a", last_assistant_message: "" }));
+    const state = f.state();
+    state.delegates.find((r: any) => r.id === "child-a").doneTickets = [{ ref: "demo#zz77", content: "Left ticket", delegateTold: true }];
+    writeFileSync(path.join(f.root, "session", "cut-ticket-lead.json"), JSON.stringify(state));
+    const told = () => f.state().delegates.find((r: any) => r.id === "child-a").doneTickets[0].leadTold;
+    writeFileSync(path.join(f.root, "slow-ticket"), "");
+    const cut = hook(f.root, bounded(f.env), { ...E.planPost({ tool_input: { plan } }), session_id: "cut-ticket-lead", cwd: f.root });
+    expect(cut.stderr).toContain(OUT_OF_TIME);
+    rmSync(path.join(f.root, "slow-ticket"));
+    expect(told()).toBeFalsy();
+    const again = f.run(E.planPost({ tool_input: { plan } }));
+    expect(contextOf(again.stdout)).toContain(line);
+    expect(told()).toBe(true);
+    expect(contextOf(f.run(E.planPost({ tool_input: { plan } })).stdout)).not.toContain(line);
+  } finally { f.close(); }
+});
+
+test("Codex lets a spawn Codex rejected be retried, and refuses an item a started child holds", { timeout: 20000 }, () => {
+  const f = planFixture("retry-lead");
+  try {
+    f.env.KATA_CODEX_DELEGATES = "off";
+    // Codex rejects `Demo_ab12` (not lowercase) after PreToolUse and sends no result hook; its call waits with no child.
+    f.spawn("call-a", "Demo_ab12");
+    expect(f.spawn("call-b", "demo_ab12").stdout).toBe("");
+    expect(contextOf(f.start("child-b", "/root/demo_ab12").stdout)).toContain("demo#ab12");
+    const again = f.spawn("call-c", "demo_ab12");
+    expect(JSON.parse(again.stdout).hookSpecificOutput).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: expect.stringContaining("demo#ab12") });
+    // A delegate's own spawn is not tracked: the child it starts binds nothing.
+    f.run(E.spawnPre({ agent_id: "child-b", tool_use_id: "call-d", tool_input: { task_name: "demo_cd34", message: "gAAAAA…" } }));
+    expect(contextOf(f.start("child-d", "/root/demo_cd34").stdout)).not.toContain("demo#cd34");
+  } finally { f.close(); }
+});
+
+test("Codex includes a due inbox change in a blocking Stop reason", { timeout: 20000 }, () => {
+  const f = planFixture("stop-inbox-lead");
+  try {
+    f.env.KATA_AUTHOR = "codex-builder";
+    f.env.KATA_INBOX_USER = "codex-builder/lead";
+    writeFileSync(path.join(f.root, "request"), JSON.stringify({ kata_api_version: 1, requests: [{ ref: "codextest#one", title: "Inbox item", from: "codex-builder", message: "Due Stop request" }] }));
+    const stop = f.due(E.stop({ last_assistant_message: "Done for now." }));
+    expect(stop.status).toBe(0);
+    const output = JSON.parse(stop.stdout);
+    expect(output.decision).toBe("block");
+    expect(output.systemMessage).toContain("Due Stop request");
+    expect(output.reason).toContain("Count the files");
+    expect(output.reason).toContain("Due Stop request");
+  } finally { f.close(); }
+});
+
+test("Codex's Stop reminds once per turn without progress, counts the reminders since the user's last prompt, and says nothing to a question", { timeout: 20000 }, () => {
+  const f = planFixture("stop-lead");
+  try {
+    const stop = (message = "Done for now.") => f.run(E.stop({ last_assistant_message: message }));
+    const question = stop("Should I wait?");
+    expect(question.status).toBe(0);
+    expect(question.stdout).toBe("");
+    const first = JSON.parse(stop().stdout);
+    expect(first).toEqual({ decision: "block", reason: expect.stringContaining("Count the files (demo#ab12)") });
+    expect(first.reason).toContain("(reminder 1/3)");
+    expect(first.reason).toContain("--wontfix");
+    expect(first.reason).not.toContain("block the remaining tasks");
+    expect(stop().stdout).toBe("");
+    // A tool result is progress: the next Stop is reminded again, as the second.
+    f.run(POLLED);
+    expect(JSON.parse(stop().stdout).reason).toContain("(reminder 2/3)");
+    // A new prompt of the user starts the count again.
+    f.run(E.prompt({ prompt: "Continue" }));
+    expect(JSON.parse(stop().stdout).reason).toContain("(reminder 1/3)");
+  } finally { f.close(); }
+});
+
+test("Codex does not take a failed lead `kata claim` with a text-only Bash result as a claim", { timeout: 20000 }, () => {
+  const f = planFixture("claim-lead", false);
+  try {
+    const run = f.run;
+    run(E.start());
+    const call = { tool_use_id: "exec-1", tool_input: { command: "kata claim demo#zz99" } };
+    run(E.bashPre(call));
+    // Codex's result is the output text alone (the capture's failed `ls`), with no exit code.
+    expect(run(E.bashPost({ ...call, tool_response: "error: issue demo#zz99 not found\n" })).status).toBe(0);
+    expect(contextOf(run(E.start({ source: "resume" })).stdout)).not.toContain("Kata parent");
+    expect(readFileSync(path.join(f.root, "log"), "utf8").split("\n").filter(line => line.includes("zz99") && !line.startsWith("show "))).toEqual([]);
+  } finally { f.close(); }
+});

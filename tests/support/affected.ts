@@ -34,8 +34,8 @@ const hostFolder = (file: string, root: "plugins" | "tests") => new RegExp(`^${r
 // Bun.build or a spawn without importing the module. A deleted file has no import to follow, so it matches by path text, or for code by its import
 // specifier (`/name"`). Over-selecting is fine; selecting too little is the bug. Returns `all` with the reason when a
 // changed file is one the selection cannot reason about. A candidate whose own source lists a folder (`readdirSync`,
-// `readdir(`, `Glob`, `Bun.Glob`) reads every file in it without importing them, so it is always selected: those tests
-// run in under 2 s on CI, and a test that scans a folder is covered without being named here, provided the scan is in that test file's own source (a scan inside a helper it imports is not seen).
+// `readdir(`, `Glob`, `Bun.Glob`) reads every file in it without importing them, so it is always selected, also when
+// it only lists its own scratch files and takes longer than most; a test that scans a folder is covered without being named here, provided the scan is in that test file's own source (a scan inside a helper it imports is not seen).
 export function selectAffected(changed: string[], candidates: string[], read: (file: string) => string | undefined): Selection {
   const changedSet = new Set(changed);
   const needles = changed.flatMap(file => {

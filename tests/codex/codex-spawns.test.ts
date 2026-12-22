@@ -1,0 +1,98 @@
+import { expect, test } from "bun:test";
+import { rolloutLine } from "./codex-fixtures";
+import { writeFileSync } from "node:fs";
+import path from "node:path";
+import { codexReal, E, hook, planFixture, contextOf, freeSpawnLead } from "./codex-host";
+
+// Free-form spawns, the items they get and their reports.
+
+const real = codexReal();
+
+test("a Codex spawn with a free-form task_name gets its own plan item, in the Codex subagents phase", { timeout: 60000 }, async () => {
+  const f = await freeSpawnLead(real, "free-real");
+  expect(f.spawn("c1", "reader_one").stdout).toBe("");
+  const context = contextOf(f.start("reader-1", "reader_one").stdout);
+  const [line] = await f.issues("reader_one");
+  expect(line).toBeDefined();
+  const ref = /issue=(codextest#[a-z0-9]+)/.exec(line!)![1]!;
+  expect(context).toContain(`Your Kata issue is ${ref}`);
+  expect(context).toContain("--teammate");
+  expect(JSON.parse(await f.show(ref)).issue.metadata["todo.phase"]).toBe("Codex subagents");
+  // The plan's own items stay where they were.
+  expect(await f.issues("reader_one")).toHaveLength(1);
+  f.run(E.childBashPre({ agent_id: "reader-1", tool_input: { command: "ls" } }));
+  expect(f.run(E.subStop({ agent_id: "reader-1", last_assistant_message: "Read the reader files." })).status).toBe(0);
+  expect(f.run(E.stop()).status).toBe(0);
+  expect(JSON.parse(await f.show(ref)).comments.map((c: any) => c.body as string).some((body: string) => body.startsWith("Report from subagent") && body.includes("Read the reader files."))).toBe(true);
+  // A second spawn of the same name reuses the open item instead of making another.
+  f.spawn("c2", "reader_one");
+  expect(contextOf(f.start("reader-2", "reader_one").stdout)).toContain(`Your Kata issue is ${ref}`);
+  expect(await f.issues("reader_one")).toHaveLength(1);
+});
+
+test("a Codex child's long last message is posted whole as its report", { timeout: 60000 }, async () => {
+  const f = await freeSpawnLead(real, "long-report-real");
+  f.spawn("c1", "reader_long");
+  f.start("reader-long", "reader_long");
+  const [line] = await f.issues("reader_long");
+  const ref = /issue=(codextest#[a-z0-9]+)/.exec(line!)![1]!;
+  const text = "r".repeat(50_000);
+  f.run(E.childBashPre({ agent_id: "reader-long", tool_input: { command: "ls" } }));
+  expect(f.run(E.subStop({ agent_id: "reader-long", last_assistant_message: text })).status).toBe(0);
+  expect(f.run(E.stop()).status).toBe(0);
+  const bodies = JSON.parse(await f.show(ref)).comments.map((c: any) => c.body as string);
+  expect(bodies.some((body: string) => body.startsWith("Report from subagent") && body.includes(text))).toBe(true);
+});
+
+test("a Codex spawn named by an item's encoded ref binds that item and makes no second one", { timeout: 60000 }, async () => {
+  const f = await freeSpawnLead(real, "encoded-real");
+  const ref = f.refOf("Write the docs encoded-real");
+  const name = ref.replace(/[^a-z0-9]/g, "_");
+  f.spawn("c1", name);
+  expect(contextOf(f.start("docs-1", name).stdout)).toContain(`Your Kata issue is ${ref}`);
+  expect(await f.issues(name)).toEqual([]);
+  expect(await f.issues("Write the docs encoded-real")).toHaveLength(1);
+
+});
+
+test("KATA_CODEX_DELEGATES=off leaves a free-form spawn untracked, as before", { timeout: 60000 }, async () => {
+  const f = await freeSpawnLead(real, "off-real");
+  f.env.KATA_CODEX_DELEGATES = "off";
+  f.spawn("c1", "reader_off");
+  expect(contextOf(f.start("off-1", "reader_off").stdout)).not.toContain("Your Kata issue");
+  expect(await f.issues("reader_off")).toEqual([]);
+});
+
+test("a free-form spawn with no plan parent gets the item the core makes for a Kata task line", { timeout: 60000 }, async () => {
+  const root = real.cwd, data = path.join(real.scratch, "plugin-noparent");
+  const env: NodeJS.ProcessEnv = { ...real.env, PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: real.binary };
+  const run = (event: Record<string, unknown>) => hook(root, env, { ...event, session_id: "noparent-real", cwd: root });
+  run(E.start());
+  run(E.spawnPre({ tool_use_id: "c1", tool_input: { task_name: "reader_alone", message: "gAAAAA…" } }));
+  const transcript = path.join(root, "rollout-noparent.jsonl");
+  writeFileSync(transcript, `${rolloutLine("/root/reader_alone")}\n`);
+  const context = contextOf(run(E.subStart({ agent_id: "alone-1", transcript_path: transcript })).stdout);
+  expect(context).toContain("Your Kata issue is codextest#");
+  const listed = (await real.run(["list", "--agent", "--all"], root, undefined, env)).stdout;
+  expect(listed).toContain("title=reader_alone");
+});
+
+test("a spawn made while Kata cannot give the plan makes no item of its own", { timeout: 30000 }, () => {
+  const f = planFixture("blind-lead");
+  try {
+    f.spawn("call-0", "reader_zero");
+    expect(f.state().pending).toEqual([expect.objectContaining({ call: "/root/reader_zero", texts: ["Kata task: reader_zero"] })]);
+    writeFileSync(path.join(f.root, "fail-show"), "");
+    expect(f.spawn("call-b", "reader_blind").status).toBe(0);
+    expect(f.state().pending.find((call: any) => call.call === "/root/reader_blind")).toMatchObject({ texts: [""] });
+  } finally { f.close(); }
+});
+
+test("a second spawn of a free-form name while the first child holds the item gets no item and is told the lead tracks it", { timeout: 60000 }, async () => {
+  const f = await freeSpawnLead(real, "dup-real");
+  f.spawn("c1", "reader_dup");
+  f.start("dup-1", "reader_dup");
+  expect(f.spawn("c2", "reader_dup").stdout).toBe("");
+  expect(contextOf(f.start("dup-2", "reader_dup").stdout)).toContain("you have no Kata issue");
+  expect(await f.issues("reader_dup")).toHaveLength(1);
+});
