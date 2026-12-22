@@ -32,6 +32,17 @@ async function read<T>(channel: string, ...args: string[]): Promise<T> {
 	return (await axi("api", channel, ...args)).value;
 }
 
+// Records the crewmate's name on an issue and returns the issue as it then is. A name the mirror did not make stays,
+// and an owned issue without one is given none.
+async function nameTeammate(run: (...args: string[]) => Promise<string>, ref: string, task: Task, issue: KataIssue): Promise<KataIssue> {
+	if (!task.assignee) return issue;
+	const previous = teammateOf(issue);
+	const name = teammateFor(task.id, undefined, task.assignee);
+	if (previous === name || ((previous || issue.owner) && !previous.endsWith(name.slice(name.lastIndexOf("-"))))) return issue;
+	return JSON.parse(await run("meta", "set", ref, META.teammate, name, "--if-match", String(issue.revision))).issue;
+}
+
+// A task that fails or waits in a pass makes its parent wait for the next one, unless a person moved its issue elsewhere.
 export async function mirror() {
 	const cwd = process.cwd();
 	const kata = createKata({ exec: execKata, path, executable: "kata", teammate: () => undefined,
@@ -48,6 +59,7 @@ export async function mirror() {
 	const tasks = board.tasks.filter(t => t.kind === "work" && !t.reviewOf);
 	const running = new Set(board.tasks.filter(active).map(t => t.id));
 	const detail = (id: string) => read<Task>("inf:tasks:detail", id, "--string");
+	const deferred = new Set<string>();
 
 	async function create(task: Task): Promise<KataIssue> {
 		const project = board.projects.find(p => p.id === task.projectId)!;
@@ -67,12 +79,13 @@ export async function mirror() {
 		return JSON.parse(await run("create", "--project", name, ...label, ...args)).issue;
 	}
 
-	async function eachTask<T extends { key: string }>(list: T[], action: (task: T) => Promise<void>) {
+	async function eachTask<T extends { id: string; key: string }>(list: T[], action: (task: T) => Promise<void>) {
 		for (const task of list) {
 			try { await action(task); }
 			catch (error) {
 				if (isUnusable(error)) throw error;
 				console.error(task.key, reasonOf(error));
+				deferred.add(task.id);
 			}
 		}
 	}
@@ -107,19 +120,15 @@ export async function mirror() {
 		for (const ref of waits) if (ref && !blockers.has(ref)) edits.push("--blocked-by", ref);
 		const current: KataIssue = edits.length ? JSON.parse(await run("edit", issue.qualified_id!, ...edits)).issue : issue;
 		if (issue.status === "closed" || !task.assignee) return;
-		const previous = teammateOf(current);
-		const name = teammateFor(task.id, undefined, task.assignee);
-		if (current.owner && !previous.endsWith(name.slice(name.lastIndexOf("-")))) return;
-		if (previous !== name) await run("meta", "set", issue.qualified_id!, META.teammate, name, "--if-match", String(current.revision));
+		const name = teammateOf(await nameTeammate(run, issue.qualified_id!, task, current));
 		if (current.owner) return;
 		await run("claim", issue.qualified_id!, "--if-unowned", "--teammate", name);
 		console.log("Claimed", task.key, name);
 	});
 
 	const closing = new Map<string, Task>();
-	await eachTask([...issues].map(([key, issue]) => ({ key, issue })), async ({ key, issue }) => {
-		if (issue.status === "closed" || hasLabel(issue, NEEDS_REVIEW)) return;
-		if (running.has(key) || tasks.some(t => t.parentId === key && !issues.has(t.id))) return;
+	await eachTask([...issues].map(([key, issue]) => ({ id: key, key, issue })), async ({ key, issue }) => {
+		if (issue.status === "closed" || hasLabel(issue, NEEDS_REVIEW) || running.has(key)) return;
 		const task = await detail(key);
 		if (!active(task)) closing.set(key, task);
 	});
@@ -127,8 +136,10 @@ export async function mirror() {
 		if (!closing.delete(task.id)) return;
 		for (const child of closing.values()) if (child.parentId === task.id) await settle(child);
 		const ref = issues.get(task.id)!.qualified_id!;
-		const issue = (await kata.show(NO_JOB, ref, cwd)).issue;
-		if (issue.status === "closed" || hasLabel(issue, NEEDS_REVIEW)) return;
+		if (tasks.some(t => t.parentId === task.id && deferred.has(t.id) && mirrored.has(issues.get(t.id)?.parent?.qualified_id ?? ref))) return void deferred.add(task.id);
+		const shown = (await kata.show(NO_JOB, ref, cwd)).issue;
+		if (shown.status === "closed" || hasLabel(shown, NEEDS_REVIEW)) return;
+		const issue = await nameTeammate(run, ref, task, shown);
 		async function review(why: string) {
 			await run("comment", ref, "--idempotency-key", "infinitary-review-" + digest(ref, why), "--body", "Infinitary task " + task.key + ": " + why);
 			await run(...reviewLabelArgs(ref));

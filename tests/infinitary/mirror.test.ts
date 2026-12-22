@@ -93,6 +93,7 @@ test("links parts, claims on start, follows a removed wait and closes children b
 test("reviews failures, missing results and refused closes once, and closes deliberate drops", async () => {
   task("verify");
   task("stale");
+  task("manual");
   task("purged");
   task("plan", { children: { total: 1 }, status: "done", outcome: "Plan delivered" });
   task("carried", { status: "done", closedReason: "superseded", outcome: "Partial work" });
@@ -105,8 +106,10 @@ test("reviews failures, missing results and refused closes once, and closes deli
   await mirror();
   // Infinitary sees a leaf, but its open Kata-only child prevents closure.
   await store.issue("Pending verification", { parent: (await issue("verify")).uid });
+  await store.text(["meta", "set", (await issue("manual")).uid, "teammate", "human"]);
+  Object.assign(tasks.manual, { absent: true, status: "done", assignee: "Alice", outcome: "Delivered manually" });
   delete tasks.purged;
-  Object.assign(tasks.stale, { absent: true, status: "done", outcome: "Off board" });
+  Object.assign(tasks.stale, { absent: true, status: "done", assignee: "Bob", outcome: "Off board" });
   Object.assign(tasks.verify, { status: "done", outcome: "Ready for confirmation" });
   board();
   await mirror();
@@ -119,7 +122,12 @@ test("reviews failures, missing results and refused closes once, and closes deli
   }
   expect((await issue("drop")).closed_reason).toBe("wontfix");
   expect((await issue("mate")).status).toBe("closed");
-  expect((await issue("stale")).status).toBe("closed");
+  const manual = await issue("manual");
+  expect(manual.status).toBe("closed");
+  expect(manual.metadata.teammate).toBe("human");
+  const stale = await issue("stale");
+  expect(stale.status).toBe("closed");
+  expect(stale.metadata.teammate).toBe(teammateFor("stale", undefined, "Bob"));
 });
 
 test("uses the bound workspace, default with label, or project name", async () => {
@@ -214,6 +222,51 @@ test("a refused parent cycle leaves unrelated work free to claim and close", asy
   const other = await issue("other");
   expect(other.metadata.teammate).toBe(teammateFor("other", undefined, "Alice"));
   expect(other.status).toBe("closed");
+});
+
+test("a refused link after reversing a parent and child keeps the new parent open", async () => {
+  const a = task("a", { children: { total: 1 } });
+  const b = task("b", { parentId: "a" });
+  board();
+  await mirror();
+  expect((await issue("b")).parent.short_id).toBe((await issue("a")).short_id);
+
+  Object.assign(a, { children: { total: 0 }, parentId: "b", status: "dropped", closedReason: "failed" });
+  Object.assign(b, { children: { total: 1 }, parentId: null, status: "done", outcome: "Report delivered" });
+  board();
+  await mirror();
+  expect((await issue("a")).labels).toContain("needs-review");
+  expect((await issue("b")).status).toBe("open");
+
+  await mirror();
+  const parent = await issue("b");
+  expect((await issue("a")).parent.short_id).toBe(parent.short_id);
+  expect(parent.status).toBe("open");
+  expect(parent.labels).toContain("needs-review");
+});
+
+test("a failed child detail read defers both finished ancestors without review", async () => {
+  task("root", { children: { total: 1 } });
+  task("middle", { parentId: "root", children: { total: 1 } });
+  task("leaf", { parentId: "middle" });
+  board();
+  await mirror();
+  expect((await issue("leaf")).parent.short_id).toBe((await issue("middle")).short_id);
+
+  for (const row of Object.values(tasks)) Object.assign(row, { status: "done", outcome: "Delivered " + row.id });
+  tasks.leaf.unreadable = true;
+  board();
+  await mirror();
+  for (const id of ["middle", "root"]) {
+    const row = await issue(id);
+    expect(row.status).toBe("open");
+    expect(row.labels ?? []).not.toContain("needs-review");
+  }
+
+  tasks.leaf.unreadable = false;
+  board();
+  await mirror();
+  for (const id of ["leaf", "middle", "root"]) expect((await issue(id)).status).toBe("closed");
 });
 
 test("another actor's task stays open for review", async () => {
