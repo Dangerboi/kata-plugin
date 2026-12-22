@@ -2,7 +2,7 @@
 type: Reference
 title: Infinitary task mirror
 description: Set up and run the program that mirrors Infinitary tasks into Kata, and how it picks projects, links, claims and closes the issues.
-generated: { by: claude-code/claude-sonnet-5-6, at: "2026-12-22T18:16:33Z" }
+generated: { by: claude-code/claude-sonnet-5-6, at: "2026-12-22T19:19:19Z" }
 ---
 
 # Infinitary
@@ -45,6 +45,6 @@ Every work task on the board except reviews, the first mate's own tasks included
 | Dropped, other than failed | Closes as wontfix with the recorded reason, note and replacement |
 | Failed | Stays open for review |
 
-The result is the crewmate's report, else the closing note of a finished first mate's task or of a finished parent that had no crewmate. Children close before their parent. While a child task fails to sync or is itself waiting, the parent stays open without a review label and is tried again on the next read, unless you moved the child's issue under one of your other issues. A close Kata refuses, such as a parent's with a child still open, also leaves the issue open for review. After a sibling throttle, an edit made meanwhile or an outage, the mirror stops closing and tries again within about a minute. A task deleted in Infinitary is reported, and its issue stays open. Its parent does not wait for it, so Kata refuses the parent's close and the parent is left for review.
+The result is the crewmate's report, else the closing note of a finished first mate's task or of a finished parent that had no crewmate. Children close before their parent. While a child task fails to sync or is itself waiting, the parent stays open without a review label and is tried again on the next read, unless you moved the child's issue under one of your other issues. A close Kata refuses, such as a parent's with a child still open, also leaves the issue open for review. After a sibling throttle, an edit made meanwhile or an outage, the mirror stops closing and tries again within about a minute. A task deleted in Infinitary is reported, and its issue stays open. Its parent does not wait for it, so where the deleted task's issue is still under the parent's, Kata refuses the parent's close and the parent is left for review.
 
 An issue left for review gets one comment with the reason and the `needs-review` label. The mirror does not try its close again until you remove the label.

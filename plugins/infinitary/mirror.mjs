@@ -888,7 +888,7 @@ async function nameTeammate(run, ref, task, issue) {
     return issue;
   return JSON.parse(await run("meta", "set", ref, META.teammate, name, "--if-match", String(issue.revision))).issue;
 }
-var reported = new Map;
+var reported = { copy: new Map, link: new Map, close: new Map };
 async function mirror() {
   const cwd = process.cwd();
   const kata = createKata({
@@ -920,7 +920,6 @@ async function mirror() {
   const running = new Set(board.tasks.filter(active).map((t) => t.id));
   const detail = (id) => read("inf:tasks:detail", id, "--string");
   const deferred = new Set;
-  let step = 0;
   async function create(task) {
     const project = board.projects.find((p) => p.id === task.projectId);
     const folder = repos.find((r) => r.name === (task.repo ?? project.repo)?.name)?.path;
@@ -952,29 +951,30 @@ async function mirror() {
     const label = fallback ? ["--label", slug("project " + (slug(project.name) ?? project.id))] : [];
     return JSON.parse(await run("create", "--project", name, ...label, ...args)).issue;
   }
-  async function eachTask(list, action) {
-    step++;
-    for (const at of reported.keys())
-      if (at.startsWith(step + " ") && !list.some((task) => step + " " + task.id === at))
-        reported.delete(at);
+  async function eachTask(reasons, list, action) {
+    const ids = new Set(list.map((task) => task.id));
+    for (const id of reasons.keys())
+      if (!ids.has(id))
+        reasons.delete(id);
     for (const task of list) {
-      const at = step + " " + task.id;
       try {
         await action(task);
-        reported.delete(at);
+        reasons.delete(task.id);
       } catch (error) {
         if (isUnusable(error))
           throw error;
         const reason = reasonOf(error);
-        if (reported.get(at) !== reason)
+        if (reasons.get(task.id) !== reason)
           console.error(task.key, reason);
-        reported.set(at, reason);
-        if (!reason.startsWith('error: "Unknown task '))
+        reasons.set(task.id, reason);
+        if (reason.startsWith('error: "Unknown task '))
+          deferred.delete(task.id);
+        else
           deferred.add(task.id);
       }
     }
   }
-  await eachTask(tasks, async (task) => {
+  await eachTask(reported.copy, tasks, async (task) => {
     const issue = issues.get(task.id);
     if (!issue) {
       const created = await create(task);
@@ -989,7 +989,7 @@ async function mirror() {
   const refOf = (id) => issues.get(id)?.qualified_id;
   const mirrored = new Set([...issues.values()].map((issue) => issue.qualified_id));
   const onBoard = new Set(board.tasks.map((t) => refOf(t.id)));
-  await eachTask(tasks, async (task) => {
+  await eachTask(reported.link, tasks, async (task) => {
     const issue = issues.get(task.id);
     if (!issue)
       return;
@@ -1021,24 +1021,30 @@ async function mirror() {
     console.log("Claimed", task.key, name);
   });
   const closing = new Map;
-  await eachTask([...issues].map(([key, issue]) => ({ id: key, key, issue })), async ({ key, issue }) => {
+  await eachTask(reported.close, [...issues].map(([key, issue]) => ({ id: key, key, issue })), async ({ key, issue }) => {
     if (issue.status === "closed" || hasLabel(issue, NEEDS_REVIEW) || running.has(key))
       return;
     const task = await detail(key);
     if (!active(task))
       closing.set(key, task);
   });
+  function isChild(id, parent) {
+    const under = issues.get(id)?.parent?.qualified_id;
+    return under === refOf(parent) || mirrored.has(under ?? refOf(parent)) && tasks.some((t) => t.id === id && t.parentId === parent);
+  }
+  for (const id of deferred)
+    for (const parent of closing.keys())
+      if (isChild(id, parent)) {
+        closing.delete(parent);
+        deferred.add(parent);
+      }
   async function settle(task) {
     if (!closing.delete(task.id))
       return;
-    for (const child of closing.values())
-      if (child.parentId === task.id)
+    for (const [id, child] of closing)
+      if (isChild(id, task.id))
         await settle(child);
     const ref = issues.get(task.id).qualified_id;
-    if (tasks.some((t) => t.parentId === task.id && deferred.has(t.id) && mirrored.has(issues.get(t.id)?.parent?.qualified_id ?? ref)))
-      return void deferred.add(task.id);
-    if ([...deferred].some((id) => issues.get(id)?.parent?.qualified_id === ref))
-      return void deferred.add(task.id);
     const shown = (await kata.show(NO_JOB, ref, cwd)).issue;
     if (shown.status === "closed" || hasLabel(shown, NEEDS_REVIEW))
       return;

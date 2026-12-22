@@ -13,11 +13,13 @@ function task(id: string, extra = {}) {
   return tasks[id] = { id, key: "INF-" + id, title: "Implement " + id, goal: "Goal for " + id,
     children: { total: 0 }, projectId: "p", kind: "work", status: "open", ...extra };
 }
-function board(links: any[] = []) {
+// `since` is what a detail read finds changed after the board was read: new fields, or null for a deleted task.
+function board(links: any[] = [], since: Record<string, object | null> = {}) {
   const projects = [{ id: "p", name: "v2alpha", repo: { name: "shop" } }, { id: "s", name: "v2other", repo: null },
     { id: "hash", name: "v2#shop", repo: null }, { id: "r", name: "Needs Review", repo: null }];
   const rows = Object.values(tasks).filter(t => !t.absent).map(t => ({ ...t, goal: null }));
-  writeFileSync(file, JSON.stringify({ tasks, board: { tasks: rows, projects, links }, repos: [{ name: "shop", path: store.cwd }] }));
+  const details = Object.fromEntries(Object.entries(tasks).filter(([id]) => since[id] !== null).map(([id, t]) => [id, { ...t, ...since[id] }]));
+  writeFileSync(file, JSON.stringify({ tasks: details, board: { tasks: rows, projects, links }, repos: [{ name: "shop", path: store.cwd }] }));
 }
 beforeEach(() => {
   tasks = {};
@@ -256,19 +258,27 @@ test("a refused parent cycle leaves unrelated work free to claim and close", asy
   expect(other.status).toBe("closed");
 });
 
-test("a refused link after reversing a parent and child keeps the new parent open", async () => {
+test("a refused link after reversing a parent and child keeps the new parent open, unless the child is then deleted", async () => {
   const a = task("a", { children: { total: 1 } });
   const b = task("b", { parentId: "a" });
+  const c = task("c", { children: { total: 1 } });
+  const d = task("d", { parentId: "c" });
   board();
   await mirror();
   expect((await issue("b")).parent.short_id).toBe((await issue("a")).short_id);
 
-  Object.assign(a, { children: { total: 0 }, parentId: "b", status: "dropped", closedReason: "failed" });
-  Object.assign(b, { children: { total: 1 }, parentId: null, status: "done", outcome: "Report delivered" });
-  board();
+  for (const [child, parent] of [[a, b], [c, d]]) {
+    Object.assign(child!, { children: { total: 0 }, parentId: parent!.id, status: "dropped", closedReason: "failed" });
+    Object.assign(parent!, { children: { total: 1 }, parentId: null, status: "done", outcome: "Report delivered" });
+  }
+  // c is deleted after the board read, so its refused link holds d no longer.
+  board([], { c: null });
   await mirror();
   expect((await issue("a")).labels).toContain("needs-review");
   expect((await issue("b")).status).toBe("open");
+  expect((await issue("d")).status).toBe("closed");
+  delete tasks.c;
+  board();
 
   await mirror();
   const parent = await issue("b");
@@ -278,18 +288,27 @@ test("a refused link after reversing a parent and child keeps the new parent ope
 });
 
 test("a failed child detail read defers both finished ancestors without review", async () => {
-  task("root", { children: { total: 1 } });
-  task("middle", { parentId: "root", children: { total: 1 } });
+  // The issue list is newest first, so creating the leaf first puts each parent ahead of its child.
   task("leaf", { parentId: "middle" });
+  task("middle", { parentId: "root", children: { total: 1 } });
+  task("aside", { parentId: "root" });
+  task("root", { children: { total: 2 } });
   board();
   await mirror();
   expect((await issue("leaf")).parent.short_id).toBe((await issue("middle")).short_id);
+  // A child you moved under an issue of your own holds nothing, though it is never read.
+  await store.text(["edit", (await issue("aside")).uid, "--parent", await store.issue("My own issue")]);
 
   for (const row of Object.values(tasks)) Object.assign(row, { status: "done", outcome: "Delivered " + row.id });
-  // On the board and then off it, where only the child's issue still names its parent.
+  // The middle task's detail no longer names the parent its issue is under: it moved after the board was read, or, once
+  // off the board, a person moved its issue there.
+  const moved = { middle: { parentId: null } };
+  tasks.aside.unreadable = true;
+  // On the board and then off it, where only the issues still link them.
   for (const absent of [false, true]) {
     Object.assign(tasks.leaf, { absent, unreadable: true });
-    board();
+    tasks.middle.absent = absent;
+    board([], moved);
     await mirror();
     for (const id of ["middle", "root"]) {
       const row = await issue(id);
@@ -299,7 +318,7 @@ test("a failed child detail read defers both finished ancestors without review",
   }
 
   tasks.leaf.unreadable = false;
-  board();
+  board([], moved);
   await mirror();
   for (const id of ["leaf", "middle", "root"]) expect((await issue(id)).status).toBe("closed");
 });

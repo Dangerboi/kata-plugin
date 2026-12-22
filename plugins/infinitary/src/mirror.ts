@@ -42,9 +42,9 @@ async function nameTeammate(run: (...args: string[]) => Promise<string>, ref: st
 	return JSON.parse(await run("meta", "set", ref, META.teammate, name, "--if-match", String(issue.revision))).issue;
 }
 
-// The latest reason each task gave at each step of a pass: one is printed when it first appears or changes.
-// A step that gets its list forgets the tasks no longer on it.
-const reported = new Map<string, string>();
+// The latest reason each task gave, in one record for each step of a pass: a reason is printed when it first appears or
+// changes. A step that gets its list forgets the tasks no longer on it.
+const reported = { copy: new Map<string, string>(), link: new Map<string, string>(), close: new Map<string, string>() };
 
 // A task that fails or waits in a pass makes its parent wait for the next one, unless a person moved its issue elsewhere.
 export async function mirror() {
@@ -64,7 +64,6 @@ export async function mirror() {
 	const running = new Set(board.tasks.filter(active).map(t => t.id));
 	const detail = (id: string) => read<Task>("inf:tasks:detail", id, "--string");
 	const deferred = new Set<string>();
-	let step = 0;
 
 	async function create(task: Task): Promise<KataIssue> {
 		const project = board.projects.find(p => p.id === task.projectId)!;
@@ -84,26 +83,26 @@ export async function mirror() {
 		return JSON.parse(await run("create", "--project", name, ...label, ...args)).issue;
 	}
 
-	async function eachTask<T extends { id: string; key: string }>(list: T[], action: (task: T) => Promise<void>) {
-		step++;
-		for (const at of reported.keys()) if (at.startsWith(step + " ") && !list.some(task => step + " " + task.id === at)) reported.delete(at);
+	async function eachTask<T extends { id: string; key: string }>(reasons: Map<string, string>, list: T[], action: (task: T) => Promise<void>) {
+		const ids = new Set(list.map(task => task.id));
+		for (const id of reasons.keys()) if (!ids.has(id)) reasons.delete(id);
 		for (const task of list) {
-			const at = step + " " + task.id;
 			try {
 				await action(task);
-				reported.delete(at);
+				reasons.delete(task.id);
 			} catch (error) {
 				if (isUnusable(error)) throw error;
 				const reason = reasonOf(error);
-				if (reported.get(at) !== reason) console.error(task.key, reason);
-				reported.set(at, reason);
-				// A task deleted in Infinitary fails every read, so no parent waits for it.
-				if (!reason.startsWith('error: "Unknown task ')) deferred.add(task.id);
+				if (reasons.get(task.id) !== reason) console.error(task.key, reason);
+				reasons.set(task.id, reason);
+				// A task deleted in Infinitary fails every read, so no parent waits for it, whatever failed before.
+				if (reason.startsWith('error: "Unknown task ')) deferred.delete(task.id);
+				else deferred.add(task.id);
 			}
 		}
 	}
 
-	await eachTask(tasks, async task => {
+	await eachTask(reported.copy, tasks, async task => {
 		const issue = issues.get(task.id);
 		if (!issue) {
 			const created = await create(task);
@@ -119,7 +118,7 @@ export async function mirror() {
 	const refOf = (id: string) => issues.get(id)?.qualified_id;
 	const mirrored = new Set([...issues.values()].map(issue => issue.qualified_id));
 	const onBoard = new Set(board.tasks.map(t => refOf(t.id)));
-	await eachTask(tasks, async task => {
+	await eachTask(reported.link, tasks, async task => {
 		const issue = issues.get(task.id);
 		if (!issue) return;
 		const parent = task.parentId && refOf(task.parentId);
@@ -143,18 +142,26 @@ export async function mirror() {
 	});
 
 	const closing = new Map<string, Task>();
-	await eachTask([...issues].map(([key, issue]) => ({ id: key, key, issue })), async ({ key, issue }) => {
+	await eachTask(reported.close, [...issues].map(([key, issue]) => ({ id: key, key, issue })), async ({ key, issue }) => {
 		if (issue.status === "closed" || hasLabel(issue, NEEDS_REVIEW) || running.has(key)) return;
 		const task = await detail(key);
 		if (!active(task)) closing.set(key, task);
 	});
+	// A child, for the order of the closes and for the waits: an issue under the parent's in Kata, or a board task of
+	// the parent whose link Kata does not have yet. An issue you moved under one of your own is neither.
+	function isChild(id: string, parent: string) {
+		const under = issues.get(id)?.parent?.qualified_id;
+		return under === refOf(parent) || (mirrored.has(under ?? refOf(parent)) && tasks.some(t => t.id === id && t.parentId === parent));
+	}
+	// Every level of waits is found before anything closes. Each task is held once, so a cycle between the two ends.
+	for (const id of deferred) for (const parent of closing.keys()) if (isChild(id, parent)) {
+		closing.delete(parent);
+		deferred.add(parent);
+	}
 	async function settle(task: Task) {
 		if (!closing.delete(task.id)) return;
-		for (const child of closing.values()) if (child.parentId === task.id) await settle(child);
+		for (const [id, child] of closing) if (isChild(id, task.id)) await settle(child);
 		const ref = issues.get(task.id)!.qualified_id!;
-		if (tasks.some(t => t.parentId === task.id && deferred.has(t.id) && mirrored.has(issues.get(t.id)?.parent?.qualified_id ?? ref))) return void deferred.add(task.id);
-		// A child that has left the board is known only by its issue's parent.
-		if ([...deferred].some(id => issues.get(id)?.parent?.qualified_id === ref)) return void deferred.add(task.id);
 		const shown = (await kata.show(NO_JOB, ref, cwd)).issue;
 		if (shown.status === "closed" || hasLabel(shown, NEEDS_REVIEW)) return;
 		const issue = await nameTeammate(run, ref, task, shown);
