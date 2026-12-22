@@ -1028,10 +1028,9 @@ async function mirror() {
     if (!active(task))
       closing.set(key, task);
   });
-  function isChild(id, parent) {
-    const under = issues.get(id)?.parent?.qualified_id;
-    return under === refOf(parent) || mirrored.has(under ?? refOf(parent)) && tasks.some((t) => t.id === id && t.parentId === parent);
-  }
+  const parts = new Set([...closing.values()].flatMap((task) => (task.parts ?? []).map((part) => part.id + " " + task.id)));
+  const held = (id, parent) => issues.get(id)?.parent?.qualified_id === refOf(parent);
+  const isChild = (id, parent) => held(id, parent) || mirrored.has(issues.get(id)?.parent?.qualified_id ?? refOf(parent)) && parts.has(id + " " + parent);
   for (const id of deferred)
     for (const parent of closing.keys())
       if (isChild(id, parent)) {
@@ -1039,11 +1038,6 @@ async function mirror() {
         deferred.add(parent);
       }
   async function settle(task) {
-    if (!closing.delete(task.id))
-      return;
-    for (const [id, child] of closing)
-      if (isChild(id, task.id))
-        await settle(child);
     const ref = issues.get(task.id).qualified_id;
     const shown = (await kata.show(NO_JOB, ref, cwd)).issue;
     if (shown.status === "closed" || hasLabel(shown, NEEDS_REVIEW))
@@ -1092,8 +1086,13 @@ async function mirror() {
       await review(reasonOf(error));
     }
   }
-  for (const task of closing.values())
-    await settle(task);
+  while (closing.size) {
+    const left = [...closing.values()];
+    const childless = (child) => left.find((task) => !left.some((other) => child(other.id, task.id)));
+    const next = childless(isChild) ?? childless(held);
+    closing.delete(next.id);
+    await settle(next);
+  }
 }
 
 // src/main.ts

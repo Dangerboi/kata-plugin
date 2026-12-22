@@ -10,7 +10,7 @@ type Task = {
 	id: string; key: string; title: string; projectId: string; repo?: { name: string } | null;
 	kind: string; reviewOf?: string | null; parentId: string | null; assignee: string | null;
 	status: "open" | "active" | "done" | "dropped"; closedReason: string | null; replacedBy?: string;
-	children: { total: number }; goal: string | null; outcome?: string | null;
+	children: { total: number }; parts?: { id: string }[]; goal: string | null; outcome?: string | null;
 	firstmate?: string | null; closing?: { note: string | null } | null;
 	delivery?: { pullRequests?: { merged?: boolean; url?: string }[] } | null;
 };
@@ -147,20 +147,18 @@ export async function mirror() {
 		const task = await detail(key);
 		if (!active(task)) closing.set(key, task);
 	});
-	// A child, for the order of the closes and for the waits: an issue under the parent's in Kata, or a board task of
-	// the parent whose link Kata does not have yet. An issue you moved under one of your own is neither.
-	function isChild(id: string, parent: string) {
-		const under = issues.get(id)?.parent?.qualified_id;
-		return under === refOf(parent) || (mirrored.has(under ?? refOf(parent)) && tasks.some(t => t.id === id && t.parentId === parent));
-	}
+	// A child, for the waits and the order of the closes: an issue under the parent's in Kata, or a part the parent's
+	// detail read lists. An issue you moved under one of your own is neither.
+	const parts = new Set([...closing.values()].flatMap(task => (task.parts ?? []).map(part => part.id + " " + task.id)));
+	const held = (id: string, parent: string) => issues.get(id)?.parent?.qualified_id === refOf(parent);
+	const isChild = (id: string, parent: string) =>
+		held(id, parent) || (mirrored.has(issues.get(id)?.parent?.qualified_id ?? refOf(parent)) && parts.has(id + " " + parent));
 	// Every level of waits is found before anything closes. Each task is held once, so a cycle between the two ends.
 	for (const id of deferred) for (const parent of closing.keys()) if (isChild(id, parent)) {
 		closing.delete(parent);
 		deferred.add(parent);
 	}
 	async function settle(task: Task) {
-		if (!closing.delete(task.id)) return;
-		for (const [id, child] of closing) if (isChild(id, task.id)) await settle(child);
 		const ref = issues.get(task.id)!.qualified_id!;
 		const shown = (await kata.show(NO_JOB, ref, cwd)).issue;
 		if (shown.status === "closed" || hasLabel(shown, NEEDS_REVIEW)) return;
@@ -196,5 +194,13 @@ export async function mirror() {
 			await review(reasonOf(error));
 		}
 	}
-	for (const task of closing.values()) await settle(task);
+	// Children close first. A link you have since reversed in Infinitary can make a loop with the reads, and there Kata's
+	// links decide, since Kata refuses to close an issue that holds an open one.
+	while (closing.size) {
+		const left = [...closing.values()];
+		const childless = (child: typeof held) => left.find(task => !left.some(other => child(other.id, task.id)));
+		const next = childless(isChild) ?? childless(held)!;
+		closing.delete(next.id);
+		await settle(next);
+	}
 }

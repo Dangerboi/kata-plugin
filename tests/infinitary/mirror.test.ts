@@ -28,8 +28,10 @@ const fs = require("node:fs");
 const file = ${JSON.stringify(file)};
 const data = JSON.parse(fs.readFileSync(file));
 const [, , command, channel, id] = process.argv;
-if (command === "watch" || channel === "inf:tasks:board") fs.appendFileSync(file+".log", (command === "watch" ? "watch" : "board")+"\\n");
-// The bundle test's script: two board reads fail, then 101 pushes land while the third is read.
+const asked = command === "watch" ? process.argv.slice(2).join(" ") : "board";
+if (command === "watch" || channel === "inf:tasks:board") fs.appendFileSync(file+".log", asked+"\\n");
+// The bundle test's script: two board reads fail, 101 pushes land while the third is read, and the fifth follows a
+// restarted app, whose cursors start over.
 const reads = () => fs.readFileSync(file+".log", "utf8").split("\\n").filter(line => line === "board").length;
 if (command === "watch") {
   if (!fs.existsSync(file+".started")) {
@@ -37,16 +39,16 @@ if (command === "watch") {
     console.error("app closed");
     process.exit(1);
   }
-  const head = reads() < 3 ? 0 : 101;
+  const head = reads() < 3 ? 0 : reads() < 4 ? 101 : 7;
   const at = process.argv.indexOf("--after");
   const after = at < 0 ? head : Number(process.argv[at + 1]);
   if (at >= 0 && after === head) {
     console.error("fixture complete");
     process.exit(1);
   }
-  // One answer holds at most 100 changes, and its cursor reaches only the last of them.
-  const cursor = Math.min(head, after + 100);
-  console.log(JSON.stringify({ cursor: String(cursor), changes: Array(cursor - after).fill({}) }));
+  // One answer holds at most 100 changes, and its cursor reaches only the last of them. A cursor past the newest is lost.
+  const reloaded = after > head, cursor = reloaded ? head : Math.min(head, after + 100);
+  console.log(JSON.stringify({ reloaded, cursor: String(cursor), changes: Array(reloaded ? 0 : cursor - after).fill({}) }));
 } else {
   if (channel === "inf:tasks:board" && data.tasks.node) {
     if (reads() < 3) { console.log("error: board unavailable\\ncode: BUSY"); process.exit(1); }
@@ -61,6 +63,8 @@ if (command === "watch") {
   if (!value) { console.log("error: " + JSON.stringify('Unknown task "' + id + '".') + "\\ncode: REFUSED"); process.exit(1); }
   const unreadable = value.unreadable === true ? "Infinitary is still answering an earlier command; run this again" : value.unreadable;
   if (unreadable) { console.log("error: " + unreadable + "\\ncode: BUSY"); process.exit(1); }
+  // As the real detail does, a task's lists the tasks filed under it.
+  if (channel === "inf:tasks:detail") value.parts = Object.entries(data.tasks).filter(([, t]) => t.parentId === id).map(([part]) => ({ id: part }));
   console.log(JSON.stringify({ channel, value }));
 }
 `, { mode: 0o755 });
@@ -197,10 +201,12 @@ syncBuiltinESMExports();`);
     expect(errors.match(/board unavailable/g)).toHaveLength(1);
     expect(errors).toContain("fixture complete");
     expect((await issue("node")).status).toBe("closed");
-    // A returned watch starts its pass at once, from a fresh cursor, so the changes past its first 100 need no pass of their own.
+    // The cursor is read without waiting. A returned watch, a reload's too, starts its pass at once from a fresh cursor, so
+    // the changes past its first 100 need no pass of their own.
     const retry = "pause " + LIMITS.retryMs, gather = "pause " + LIMITS.resubscribeMs;
-    const failed = ["watch", "board", retry], passed = ["watch", "board", gather, "watch"];
-    expect(readFileSync(log, "utf8").trim().split("\n")).toEqual(["watch", retry, ...failed, ...failed, ...passed, ...passed, retry]);
+    const cursor = "watch --only tasks --for 0 --json", wait = (after: number) => `watch --only tasks --after ${after} --for 50 --json`;
+    const failed = [cursor, "board", retry], passed = (after: number) => [cursor, "board", gather, wait(after)];
+    expect(readFileSync(log, "utf8").trim().split("\n")).toEqual([cursor, retry, ...failed, ...failed, ...passed(0), ...passed(101), ...passed(7), retry]);
   } finally {
     child.kill();
     await child.exited;
@@ -321,6 +327,46 @@ test("a failed child detail read defers both finished ancestors without review",
   board([], moved);
   await mirror();
   for (const id of ["leaf", "middle", "root"]) expect((await issue(id)).status).toBe("closed");
+});
+
+test("a parent that only the detail reads name closes after its child and waits with it", async () => {
+  const chain = ["twig", "branch", "trunk", "knot", "stem"];
+  // Created in this order, the newest-first issue list has each parent ahead of its child.
+  task("twig", { parentId: "branch" });
+  task("branch", { children: { total: 1 } });
+  task("trunk", { children: { total: 1 } });
+  task("knot", { parentId: "stem" });
+  task("stem", { children: { total: 1 } });
+  board();
+  await mirror();
+  // Moved while the mirror was stopped, then finished and gone from the board: Kata never had this link.
+  for (const id of chain) Object.assign(tasks[id], { absent: true, status: "done", outcome: "Delivered " + id });
+  tasks.branch.parentId = "trunk";
+  // Reversed since: Kata still holds the knot under the stem, so the knot closes first.
+  Object.assign(tasks.knot, { parentId: null });
+  tasks.stem.parentId = "knot";
+  // The child's own read names its parent; when that read fails, only the parent's read names the child.
+  for (const unreadable of ["twig", "branch"]) {
+    tasks[unreadable].unreadable = true;
+    board();
+    await mirror();
+    for (const id of ["branch", "trunk"]) expect((await issue(id)).status).toBe("open");
+    tasks[unreadable].unreadable = false;
+  }
+  const lines = spyOn(console, "log");
+  try {
+    board();
+    await mirror();
+    const closed = lines.mock.calls.filter(call => call[0] === "Closed").map(call => call[1]);
+    // The twig closed while the branch was unreadable.
+    expect(closed.filter(key => chain.includes(String(key).slice(4)))).toEqual(["INF-branch", "INF-trunk"]);
+  } finally {
+    lines.mockRestore();
+  }
+  for (const id of chain) {
+    expect((await issue(id)).status).toBe("closed");
+    expect((await issue(id)).labels).not.toContain("needs-review");
+  }
 });
 
 test("another actor's task stays open for review", async () => {
