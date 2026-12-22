@@ -36,10 +36,11 @@ const program = (file: string, body: string) => {
 // leg.sh bounds its calls with GNU timeout, which runners have and Windows and a stock macOS lack.
 const timeout = Bun.which("timeout");
 
-// Cuts every bound to a second, and returns what the script asked for.
-const shortTimeouts = () => {
+// Cuts the bound of the calls that hang (a shell case pattern) to a second and leaves the others 20, so a slow machine cuts
+// off no call that would answer. Returns what the script asked for.
+const shortTimeouts = (hanging: string) => {
   const log = path.join(dir, "bounds");
-  program(path.join(bin, "timeout"), `echo "$1" >>"${log}"\nshift\nexec "${timeout}" 1 "$@"`);
+  program(path.join(bin, "timeout"), `echo "$1" >>"${log}"\nshift\ncase " $* " in ${hanging}) bound=1 ;; *) bound=20 ;; esac\nexec "${timeout}" "$bound" "$@"`);
   return () => readFileSync(log, "utf8").split("\n").filter(Boolean);
 };
 
@@ -137,7 +138,7 @@ describe.skipIf(process.platform === "win32" || !timeout)("CI pass records", () 
       const url = `http://127.0.0.1:${server.port}`;
       git(client, ["remote", "set-url", "origin", `${url}/origin.git`]);
       const stalled = { GITHUB_SERVER_URL: url };
-      shortTimeouts();
+      shortTimeouts("*");
       expect(leg(["hit", "static"], stalled).out).toContain("hit=false");
       const marked = leg(["mark", "static"], stalled);
       expect(marked.code).toBe(0);
@@ -150,8 +151,11 @@ describe.skipIf(process.platform === "win32" || !timeout)("CI pass records", () 
   test("a call that never returns is cut off, so hit answers no pass, mark warns and prune fails", () => {
     git(origin, ["update-ref", "refs/ci/ok/x/y/old", dated(OLD, "old pass")]);
     const real = Bun.which("git")!;
-    const bounds = shortTimeouts();
-    const hang = (calls: string) => program(path.join(bin, "git"), `case " $* " in ${calls}) exec /bin/sleep 100 ;; esac\nexec "${real}" "$@"`);
+    let bounds = shortTimeouts("*");
+    const hang = (calls: string) => {
+      bounds = shortTimeouts(calls);
+      program(path.join(bin, "git"), `case " $* " in ${calls}) exec /bin/sleep 100 ;; esac\nexec "${real}" "$@"`);
+    };
     hang('*" ls-remote "*|*" push "*|*" fetch "*');
     expect(leg(["hit", "static"]).out).toContain("hit=false");
     const marked = leg(["mark", "static"]);
