@@ -1,0 +1,320 @@
+import { expect, test } from "bun:test";
+import { finishes, unique } from "../support/kata-fixture";
+import { dshHost, savedLeads } from "./dsh-host";
+import { quote } from "../../core/shell-lex";
+import * as dsh from "../../plugins/dsh/src/kata";
+import { nodePlatform } from "../../plugins/dsh/core/node-host";
+import { PLUGIN_SETS } from "../../plugins/dsh/core/wording";
+import { dshFixture, todos } from "./dsh-fixture";
+
+// Subagents: binding to plan items, their assignment, their report and their end.
+const { cwd, show, commentsOf, binary, qref, wrapper, hosts, startLead, planOf } = dshFixture();
+
+test("a subagent binds through dsh's catalog, gets its assignment, and is handed back from subagent/end", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Count the files", "pending"]));
+	const [task] = (await planOf(id)).children;
+	const { childId, denied } = await host.spawnSubagent(id, { prompt: "Plan item Count the files: run ls and report.", description: "Count the files", name: "counter" });
+	expect(denied).toBeUndefined();
+	const [assignment] = await host.step(childId!);
+	expect(assignment).toContain("You are subagent counter. Your Kata issue is");
+	expect(assignment).toContain(qref(task));
+	// A later step carries no second copy.
+	expect(await host.step(childId!, 2)).toEqual([]);
+	await host.callTool(childId!, "send_message", { agent: "lead", message: "Counted 2 files with ls -A | wc -l." });
+	await host.endSubagent(id, childId!, "completed", "Result sent to lead.");
+	expect(host.system(childId!)).toBe("");
+	await host.turnStopping(id);
+	expect((await commentsOf(qref(task))).join("\n")).toContain("Counted 2 files");
+});
+
+test("two subagents started together bind to their own items by name", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Echo alpha", "pending"], ["Echo beta", "pending"]));
+	const [alpha, beta] = (await planOf(id)).children;
+	await host.callTool(id, "subagent", { prompt: 'Work "Echo alpha".', description: "Echo alpha", name: "alpha-runner" }, async () => {
+		await host.childStarts(id, "alpha-child", "alpha-runner");
+		await host.spawnSubagent(id, { prompt: 'Work "Echo beta".', description: "Echo beta", name: "beta-runner" }, "beta-child");
+		return { value: { name: "alpha-runner" }, text: "started" };
+	});
+	expect((await host.step("alpha-child"))[0]).toContain(qref(alpha));
+	expect((await host.step("beta-child"))[0]).toContain(qref(beta));
+});
+
+test("a continued local child proceeds without waiting for a new binding", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Continue work", "pending"]));
+	const { childId } = await host.spawnSubagent(id, { prompt: 'Work "Continue work".', description: "Continue work", name: "continuing" });
+	await host.step(childId!);
+	await host.endSubagent(id, childId!, "completed");
+	await host.childStarts(id, childId!, "continuing");
+	const original = nodePlatform.setTimer;
+	let fireBindingTimeout: (() => void) | undefined;
+	nodePlatform.setTimer = (fire, ms) => { fireBindingTimeout = fire; return original(fire, ms); };
+	try {
+		// The step takes back the exit the child's earlier run recorded (a few Kata calls); it never waits for the binding's timeout.
+		expect(await finishes(host.step(childId!))).toBe(true);
+	} finally {
+		fireBindingTimeout?.();
+		nodePlatform.setTimer = original;
+	}
+});
+
+test("a repeated catalog name cannot bind a second child to an ambiguous name", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["First item", "pending"], ["Second item", "pending"]));
+	const [task] = (await planOf(id)).children;
+	const first = await host.spawnSubagent(id, { prompt: 'Work "First item".', description: "First item", name: "reused" });
+	expect((await host.step(first.childId!))[0]).toContain(qref(task));
+	const second = await host.spawnSubagent(id, { prompt: 'Work "Second item".', description: "Second item", name: "reused" });
+	expect(await host.step(second.childId!)).toEqual([]);
+});
+
+test("a Kata task line creates and assigns a plan item for a subagent", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Existing work", "pending"]));
+	const { childId, denied } = await host.spawnSubagent(id, { prompt: "Kata task: Inspect the parser", description: "Inspect parser", name: "inspector" });
+	expect(denied).toBeUndefined();
+	const task = (await planOf(id)).children.find((item: any) => item.title === "Inspect the parser");
+	expect(task).toBeDefined();
+	expect((await host.step(childId!))[0]).toContain(qref(task));
+});
+
+test("a subagent's Kata command without its teammate is refused with the exact command, which then runs", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Delegate the close", "pending"]));
+	const [task] = (await planOf(id)).children;
+	const { childId } = await host.spawnSubagent(id, { prompt: 'Work the plan item "Delegate the close".', description: "Delegate the close", name: "closer" });
+	await host.step(childId!);
+	const command = `kata comment ${qref(task)} --body ${quote("progress")}`;
+	const refused = await host.callTool(childId!, "bash", { command, description: "comment" });
+	expect(refused.denied).toContain("Run Kata as your teammate, with this exact command instead:");
+	// The delegate types these itself, against its assignment's "no --as or KATA_AUTHOR": the refusal says they are the plugin's.
+	expect(refused.denied).toContain(PLUGIN_SETS);
+	const wanted = refused.denied!.split("\n").at(-1)!;
+	expect(wanted).toContain("--teammate");
+	expect((await host.callTool(childId!, "bash", { command: wanted, description: "comment" })).denied).toBeUndefined();
+});
+
+test("a spawn the plan refuses is denied before dsh starts a child", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Once only", "pending"]));
+	expect((await host.spawnSubagent(id, { prompt: 'Work the plan item "Once only".', description: "Once only", name: "first" })).denied).toBeUndefined();
+	const again = await host.spawnSubagent(id, { prompt: 'Work the plan item "Once only".', description: "Once only", name: "second" });
+	expect(again.denied).toContain("Kata task: <title>");
+});
+
+test("external children do not claim tasks", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["External work", "pending"]));
+	await host.callTool(id, "subagent", { prompt: 'Work "External work".', description: "External work", name: "external" }, async () => {
+		await host.childStarts(id, "external-child", "external", false);
+		return { value: { name: "external" }, text: "started" };
+	});
+	expect(await host.step("external-child")).toEqual([]);
+	expect((await planOf(id)).children[0].metadata?.["todo.status"]).toBe("pending");
+});
+
+test("a finished delegate's accepted list is removed from the lead record", async () => {
+	const storage = new Map<string, Map<string, unknown>>();
+	const host = dshHost({ cwd, config: { executable: binary, liveInbox: false }, storage });
+	hosts.push(host);
+	await host.start(dsh);
+	const id = `lead-${unique()}`;
+	await host.createLead(id);
+	await host.callTool(id, "todo_write", todos(["Delegate work", "pending"]));
+	const { childId } = await host.spawnSubagent(id, { prompt: 'Work "Delegate work".', description: "Delegate work", name: "planner" });
+	await host.step(childId!);
+	await host.callTool(childId!, "todo_write", todos(["Child work", "pending"]));
+	expect((savedLeads(storage).get(id) as any).accepted[childId!]).toEqual(["Child work"]);
+	await host.endSubagent(id, childId!, "completed", "Finished planning.");
+	expect((savedLeads(storage).get(id) as any).accepted[childId!]).toBeUndefined();
+});
+
+test("a subagent's early message is not its report once it made a tool call after it", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Report the right thing", "pending"]));
+	const [task] = (await planOf(id)).children;
+	const { childId } = await host.spawnSubagent(id, { prompt: 'Work "Report the right thing".', description: "Report the right thing", name: "reporter" });
+	await host.step(childId!);
+	await host.callTool(childId!, "send_message", { agent: "lead", message: "EARLY-PROGRESS-NOTE" });
+	await host.callTool(childId!, "bash", { command: "echo more work", description: "more" });
+	await host.endSubagent(id, childId!, "completed", "FINAL-ANSWER-TEXT");
+	await host.turnStopping(id);
+	const comments = (await commentsOf(qref(task))).join("\n");
+	expect(comments).toContain("FINAL-ANSWER-TEXT");
+	expect(comments).not.toContain("EARLY-PROGRESS-NOTE");
+});
+
+test("a subagent's last message stays its report when no tool call came after it", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Report by message", "pending"]));
+	const [task] = (await planOf(id)).children;
+	const { childId } = await host.spawnSubagent(id, { prompt: 'Work "Report by message".', description: "Report by message", name: "messenger" });
+	await host.step(childId!);
+	await host.callTool(childId!, "bash", { command: "echo work", description: "work" });
+	await host.callTool(childId!, "send_message", { agent: "lead", message: "HAND-BACK-MESSAGE" });
+	await host.endSubagent(id, childId!, "completed", "Result sent to lead.");
+	await host.turnStopping(id);
+	expect((await commentsOf(qref(task))).join("\n")).toContain("HAND-BACK-MESSAGE");
+});
+
+test("a subagent's long last message reaches Kata whole through the call's stdin", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Report at length", "pending"]));
+	const [task] = (await planOf(id)).children;
+	const { childId } = await host.spawnSubagent(id, { prompt: 'Work "Report at length".', description: "Report at length", name: "lengthy" });
+	await host.step(childId!);
+	await host.callTool(childId!, "bash", { command: "echo work", description: "work" });
+	const text = "r".repeat(50_000);
+	await host.endSubagent(id, childId!, "completed", text);
+	await host.turnStopping(id);
+	const comments = (await commentsOf(qref(task))).join("\n");
+	expect(comments).toContain(text);
+	expect(comments).not.toContain("(cut at");
+});
+
+test("a child the lead continues after the lead's exit and resume is not waited for, and takes its assignment back", async () => {
+	const storage = new Map<string, Map<string, unknown>>();
+	const first = await startLead({ liveInbox: false }, storage);
+	await first.host.callTool(first.id, "todo_write", todos(["Continue after exit", "pending"]));
+	const [task] = (await planOf(first.id)).children;
+	const { childId } = await first.host.spawnSubagent(first.id, { prompt: 'Work "Continue after exit".', description: "Continue after exit", name: "continued" });
+	await first.host.step(childId!);
+	// The first process exits with the child's issue assigned: the lead's end hands it back to the lead.
+	await first.host.shutdown();
+	hosts.splice(hosts.indexOf(first.host), 1);
+	const second = dshHost({ cwd, config: { executable: wrapper, liveInbox: false }, storage });
+	hosts.push(second);
+	await second.start(dsh);
+	await second.createLead(first.id, "resume");
+	await second.continueChild(first.id, childId!);
+	// The step does not wait out the binding for a spawn call that never comes; the resumed lead's records are back, so it carries the assignment again.
+	const step = second.step(childId!);
+	expect(await finishes(step)).toBe(true);
+	expect((await step).join("\n")).toContain("Your Kata issue is");
+	expect((await show(qref(task))).issue.status).toBe("open");
+});
+
+test("a spawn dsh refused after the plugin reserved its item leaves the item free", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Reserved then refused", "pending"]));
+	host.setPreDecision("ask");
+	host.setApproval("denied");
+	const refused = await host.spawnSubagent(id, { prompt: 'Work "Reserved then refused".', description: "Reserved then refused", name: "first" });
+	expect(refused.denied).toBeDefined();
+	host.setPreDecision("allow");
+	const again = await host.spawnSubagent(id, { prompt: 'Work "Reserved then refused".', description: "Reserved then refused", name: "second" });
+	expect(again.denied).toBeUndefined();
+}, 30_000);
+
+test("a subagent's message is not its report after a call dsh refused", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Refused call after message", "pending"]));
+	const [task] = (await planOf(id)).children;
+	const { childId } = await host.spawnSubagent(id, { prompt: 'Work "Refused call after message".', description: "Refused call after message", name: "refused" });
+	await host.step(childId!);
+	await host.callTool(childId!, "bash", { command: "echo first", description: "first" });
+	await host.callTool(childId!, "send_message", { agent: "lead", message: "MESSAGE-BEFORE-REFUSED-CALL" });
+	host.setPreDecision("deny");
+	await host.callTool(childId!, "bash", { command: "echo refused", description: "refused" });
+	host.setPreDecision("allow");
+	await host.endSubagent(id, childId!, "completed", "ANSWER-AFTER-REFUSED-CALL");
+	await host.turnStopping(id);
+	const comments = (await commentsOf(qref(task))).join("\n");
+	expect(comments).toContain("ANSWER-AFTER-REFUSED-CALL");
+	expect(comments).not.toContain("MESSAGE-BEFORE-REFUSED-CALL");
+});
+
+test("a new child's first step carries its assignment, however early the step comes", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["First step assignment", "pending"]));
+	const childId = `child-${unique()}`;
+	let early: Promise<string[]> | undefined;
+	await host.callTool(id, "subagent", { prompt: 'Work "First step assignment".', description: "First step assignment", name: "early" }, async () => {
+		await host.childStarts(id, childId, "early");
+		// The child's first step comes right at its start, before the lead's call has returned.
+		early = host.step(childId);
+		return { value: { name: "early" }, text: "started" };
+	});
+	expect((await early!).join("\n")).toContain("Your Kata issue is");
+});
+
+test("a child of the lead that started during another spawn is not held for that spawn's binding", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Spawn in flight", "pending"]));
+	const other = `child-${unique()}`;
+	let step: Promise<string[]> | undefined;
+	await host.callTool(id, "subagent", { prompt: 'Work "Spawn in flight".', description: "Spawn in flight", name: "inflight" }, async () => {
+		await host.childStarts(id, `child-${unique()}`, "inflight");
+		// A child of the same lead the plugin has no spawn for (a Workflow's agent, a continuation) starts while the call is in flight.
+		await host.continueChild(id, other);
+		step = host.step(other);
+		return { value: { name: "inflight" }, text: "started" };
+	});
+	expect(await finishes(step!)).toBe(true);
+});
+
+test("a spawn dsh refused releases the lead's other children once no spawn is in flight", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Refused in flight", "pending"], ["Succeeds in flight", "pending"]));
+	// Call A reached dsh's approval, which has not answered yet.
+	host.setPreDecision("ask");
+	host.setApproval("denied");
+	const { release, reached } = host.holdApproval();
+	const refused = host.spawnSubagent(id, { prompt: 'Work "Refused in flight".', description: "Refused in flight", name: "refused" });
+	await reached;
+	host.setPreDecision("allow");
+	// Call B succeeds, and an unrelated child of the lead starts meanwhile.
+	const other = `child-${unique()}`;
+	let step: Promise<string[]> | undefined;
+	await host.callTool(id, "subagent", { prompt: 'Work "Succeeds in flight".', description: "Succeeds in flight", name: "succeeds" }, async () => {
+		await host.childStarts(id, `child-${unique()}`, "succeeds");
+		await host.continueChild(id, other);
+		step = host.step(other);
+		return { value: { name: "succeeds" }, text: "started" };
+	});
+	// A is still in flight: the other child is held.
+	expect(await finishes(step!, 500)).toBe(false);
+	release();
+	expect((await refused).denied).toBeDefined();
+	expect(await finishes(step!)).toBe(true);
+}, 60_000);
+
+test("a child that ends while its lead is being taken up has its end recorded", async () => {
+	const storage = new Map<string, Map<string, unknown>>();
+	const first = await startLead({ liveInbox: false }, storage);
+	await first.host.callTool(first.id, "todo_write", todos(["Ends during take-up", "pending"]));
+	const [task] = (await planOf(first.id)).children;
+	const { childId } = await first.host.spawnSubagent(first.id, { prompt: 'Work "Ends during take-up".', description: "Ends during take-up", name: "uptake" });
+	await first.host.step(childId!);
+	await first.host.callTool(childId!, "bash", { command: "echo work", description: "work" });
+	await first.host.reload();
+	const second = dshHost({ cwd, config: { executable: wrapper, liveInbox: false }, storage });
+	hosts.push(second);
+	second.live(first.id);
+	second.live(childId!, first.id);
+	await second.start(dsh);
+	// The child ends at once, before the lead's start has put its records back.
+	await second.endSubagent(first.id, childId!, "completed", "UPTAKE-REPORT");
+	await second.turnStopping(first.id);
+	expect((await commentsOf(qref(task))).join("\n")).toContain("UPTAKE-REPORT");
+}, 60_000);
+
+test("a child that ran a tool before the lead's exit gets its assignment again when the lead resumes and continues it", async () => {
+	const storage = new Map<string, Map<string, unknown>>();
+	const first = await startLead({ liveInbox: false }, storage);
+	await first.host.callTool(first.id, "todo_write", todos(["Acted before the exit", "pending"]));
+	const { childId } = await first.host.spawnSubagent(first.id, { prompt: 'Work "Acted before the exit".', description: "Acted before the exit", name: "acted" });
+	await first.host.step(childId!);
+	await first.host.callTool(childId!, "bash", { command: "echo work", description: "work" });
+	await first.host.shutdown();
+	hosts.splice(hosts.indexOf(first.host), 1);
+	const second = dshHost({ cwd, config: { executable: wrapper, liveInbox: false }, storage });
+	hosts.push(second);
+	await second.start(dsh);
+	await second.createLead(first.id, "resume");
+	// dsh continues the child once the lead is back; createLead returns after the lead's delegate records are restored.
+	await second.continueChild(first.id, childId!);
+	expect((await second.step(childId!)).join("\n")).toContain("Your Kata issue is");
+}, 60_000);
