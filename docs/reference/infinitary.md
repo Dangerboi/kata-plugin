@@ -2,12 +2,12 @@
 type: Reference
 title: Infinitary task mirror
 description: Set up and run the program that mirrors Infinitary tasks into Kata, and how it picks projects, links, claims and closes the issues.
-generated: { by: claude-code/claude-opus-5-6, at: "2026-12-22T15:58:02Z" }
+generated: { by: claude-code/claude-opus-5-6, at: "2026-12-22T16:16:30Z" }
 ---
 
 # Infinitary
 
-`plugins/infinitary/mirror.mjs` reads Infinitary's task board through its `infinitary-axi` command and keeps one Kata issue per task. An earlier build ran against the real `infinitary-axi` and Infinitary's core at c6e78e76, with no app window and no crewmate; merged pull requests, replaced tasks, reopening and `KATA_DEFAULT_PROJECT` were not part of that run. What it cannot do is in [limits](../explanation/limits.md#infinitary).
+`plugins/infinitary/mirror.mjs` reads Infinitary's task board through its `infinitary-axi` command and keeps one Kata issue per task. This program was run against the real `infinitary-axi` and Infinitary's core at c6e78e76, with Kata 0.27.0, no app window and no crewmate; merged pull requests as evidence, replaced tasks, `KATA_DEFAULT_PROJECT` and an issue someone else owns were not part of that run. What it cannot do is in [limits](../explanation/limits.md#infinitary).
 
 ## Set up and run
 
