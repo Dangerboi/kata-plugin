@@ -7,7 +7,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { cpSync, existsSync, readdirSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { E, CONFIGURED_HOME, planFixture, bunlessLauncher, hookStatus, contextOf } from "./codex-host";
+import { E, CONFIGURED_HOME, planFixture, bunlessLauncher, hookStatus, contextOf, hookEnv } from "./codex-host";
 
 // Session files, saved state, startup warnings and hooks that read or answer unusual input.
 
@@ -67,7 +67,7 @@ const spacedPlugin = (f: { root: string; env: NodeJS.ProcessEnv }, why: string) 
   // Run as pasted: no PLUGIN_DATA, and a newer data folder of another install in the Codex home, which must not be picked.
   const home = path.join(f.root, "codex-home");
   mkdirSync(path.join(home, "plugins", "data", "kata-codex-other"), { recursive: true });
-  const { PLUGIN_DATA: _dropped, ...pasted } = process.env;
+  const { PLUGIN_DATA: _dropped, ...pasted } = hookEnv();
   const status = spawnSync("sh", ["-c", command], { cwd: f.root, encoding: "utf8", env: { ...pasted, CODEX_HOME: home, KATA_CODEX_EXECUTABLE: f.env.KATA_CODEX_EXECUTABLE } });
   expect(status.stdout).toMatch(new RegExp(`^state +${f.root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} `, "m"));
   expect(status.stdout).toContain(`kata-codex ${PLUGIN_VERSION}`);

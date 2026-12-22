@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { E, inboxRequest, writeInbox, POLLED, hook, planFixture } from "./codex-host";
+import { E, inboxRequest, writeInbox, POLLED, hook, planFixture, hookEnv } from "./codex-host";
 
 // The inbox poll, its delivery per recipient, and the ref guard.
 
@@ -114,7 +114,7 @@ esac
 `);
   chmodSync(fake, 0o755);
   writeFileSync(path.join(root, ".kata.toml"), 'version = 1\n[project]\nname = "demo"\n');
-  const env: NodeJS.ProcessEnv = { ...process.env, PLUGIN_DATA: root, KATA_CODEX_EXECUTABLE: fake, KATA_HOME: path.join(root, "home"), KATA_TEAMMATE: "codex-test-session" };
+  const env: NodeJS.ProcessEnv = { ...hookEnv(), PLUGIN_DATA: root, KATA_CODEX_EXECUTABLE: fake, KATA_HOME: path.join(root, "home"), KATA_TEAMMATE: "codex-test-session" };
   delete env.KATA_INBOX_USER;
   try {
     const lead = { session_id: "derived-lead", cwd: root };

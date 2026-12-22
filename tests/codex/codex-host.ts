@@ -1,5 +1,7 @@
 import { expect } from "bun:test";
-import { realKata, until } from "../support/kata-fixture";
+import { realKata, SESSION_INBOX_VARS, until } from "../support/kata-fixture";
+import { assertIsolated, TEST_DEFAULTS } from "../support/isolation";
+import { SCRUBBED_ENV } from "../../scripts/scrubbed-env";
 import { kataWrapper } from "../support/kata-wrapper";
 import { payload, rolloutLine, schemaOf } from "./codex-fixtures";
 import { validate } from "./json-schema";
@@ -12,9 +14,25 @@ import path from "node:path";
 // Every Codex payload comes from tests/codex/fixtures/0.174.0 (recorded from a live Codex), overriding only what names the test's
 // own session and the tool input or reply it is about. Every hook output is checked against Codex's generated output schema in `hook()`.
 
+// A direct `bun test` is refused here, before anything is made in the temp dir: only the runner's throwaway root takes it.
+assertIsolated();
+
+const AUTHOR = "codex-builder";
+
+/**
+ * The environment a hook under test starts from, the same one `codexReal` gives a file's `process.env`, for the files that
+ * have no real Kata too: the scrubbed variables gone, the test defaults, the session inbox off and the author set.
+ */
+export function hookEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of SCRUBBED_ENV) delete env[key];
+  for (const key of SESSION_INBOX_VARS) env[key] = "0";
+  return Object.assign(env, TEST_DEFAULTS, { KATA_AUTHOR: AUTHOR });
+}
+
 export type Real = ReturnType<typeof codexReal>;
 /** A real Kata for a Codex test file: call it once at the top of the file, which gets its own store and daemon. */
-export const codexReal = () => realKata({ prefix: "codex-hook", author: "codex-builder", project: "codextest" });
+export const codexReal = () => realKata({ prefix: "codex-hook", author: AUTHOR, project: "codextest" });
 
 export const E = {
   start: (over: Record<string, unknown> = {}) => payload("session-start.json", over),
@@ -43,7 +61,7 @@ export const POLLED = E.bashPost({ tool_input: { command: "true" }, tool_respons
 
 // A Codex home whose config enables update_plan, so no test depends on the machine's own ~/.codex. It sits in the runner's
 // throwaway root, which the runner removes: a hook of this module's own would run after the first importing file only.
-export const CONFIGURED_HOME = mkdtempSync(path.join(process.env.KATA_TEST_ROOT ?? os.tmpdir(), "kata-codex-home-"));
+export const CONFIGURED_HOME = mkdtempSync(path.join(process.env.KATA_TEST_ROOT!, "kata-codex-home-"));
 writeFileSync(path.join(CONFIGURED_HOME, "config.toml"), "[tools.update_plan]\nenabled = true\n");
 
 // Codex's generated output schema for each event; SessionEnd has none, so its hook must print nothing.
@@ -138,7 +156,7 @@ esac
   chmodSync(fake, 0o755);
   writeFileSync(path.join(root, ".kata.toml"), 'version = 1\n[project]\nname = "demo"\n');
   mkdirSync(path.join(root, "session"), { recursive: true });
-  const env: NodeJS.ProcessEnv = { ...process.env, PLUGIN_DATA: root, KATA_CODEX_EXECUTABLE: fake, KATA_HOME: path.join(root, "home") };
+  const env: NodeJS.ProcessEnv = { ...hookEnv(), PLUGIN_DATA: root, KATA_CODEX_EXECUTABLE: fake, KATA_HOME: path.join(root, "home") };
   const lead = { session_id: session, cwd: root };
   const run = (event: Record<string, unknown>) => hook(root, env, { ...event, ...lead });
   // The same hook with the inbox poll never due (a poll an hour apart) or always due (`0` checks on every result).
@@ -206,7 +224,7 @@ esac
   chmodSync(kata, 0o755);
   mkdirSync(home, { recursive: true });
   if (over.config !== null) writeFileSync(path.join(home, "config.toml"), over.config ?? "[tools.update_plan]\nenabled = true\n");
-  const env = { ...process.env, CODEX_HOME: home, PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: kata };
+  const env = { ...hookEnv(), CODEX_HOME: home, PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: kata };
   const status = (args: string[] = [], extra: NodeJS.ProcessEnv = {}) => spawnSync("sh", ["plugins/codex/src/run.sh", "status", ...args], { cwd: path.resolve(import.meta.dir, "../.."), encoding: "utf8", env: { ...env, ...extra } }).stdout;
   return { root, home, data, env, status, close: () => rmSync(root, { recursive: true, force: true }) };
 }
