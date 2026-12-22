@@ -139,6 +139,8 @@ test("a plan's load (its own text rows, no handle) starts fresh like a /clear, a
 	expect(await viewOf(running)).not.toContain("Plan of the source");
 });
 
+// `claude --resume <source> --fork-session`: a new process under a new id, over the values the source's transcript kept. It raises
+// no `session.load`; its first hook binds it.
 const processOver = (source: ClaudeHost, extra: Partial<Parameters<typeof host>[0]> = {}) =>
 	host({ store: source.store, held: source.kept(), ...extra });
 

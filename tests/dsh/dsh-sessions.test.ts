@@ -139,7 +139,7 @@ test("storage records are not changed before a failed put", async () => {
 });
 
 // The whole life of a lead and one subagent, against a Kata that is not there or never answers: nothing the plugin does may leave a
-// rejection unhandled (the afterEach of this file fails the test when the process reports one).
+// rejection unhandled (the afterEach in dsh-fixture.ts fails the test when the process reports one).
 async function lifecycle(host: DshHost, id: string, resumed: string): Promise<void> {
 	await host.createLead(resumed, "resume");
 	await host.step(id);

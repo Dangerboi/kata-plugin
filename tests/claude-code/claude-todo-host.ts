@@ -5,8 +5,6 @@ import { MESSAGE } from "../support/kata-fixture";
 // The fixture and helpers the tests/claude-code/claude-todo*.test.ts files share.
 export const bash = (h: ClaudeHost, command: string, engine: (e: any) => any = e => e) => h.fire("tool.call", { tool: "Bash", tool_use_id: `b-${crypto.randomUUID()}`, command }, engine);
 
-// `claude --resume <source> --fork-session`: a new process under a new id, over the values the source's transcript kept. It raises
-// no `session.load`; its first hook binds it.
 export const originWrites = (h: ClaudeHost) => h.writes.filter(w => w.key === "origin");
 
 export const viewOf = async (h: ClaudeHost) => (await h.todo({ op: "view" })).result as string;
