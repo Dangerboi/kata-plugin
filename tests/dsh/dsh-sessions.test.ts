@@ -1,0 +1,421 @@
+import { expect, test } from "bun:test";
+import { chmodSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { finishes, unique, until, poll } from "../support/kata-fixture";
+import { kataWrapper } from "../support/kata-wrapper";
+import { dshHost, savedLeads, type DshHost } from "./dsh-host";
+import { quote } from "../../core/shell-lex";
+import * as dsh from "../../plugins/dsh/src/kata";
+import type { DomainSpec } from "@deepseek-ai/dsh-storage-domain";
+import { LIMITS } from "../../plugins/dsh/core/limits";
+import { dshFixture, PROJECT, AUTHOR, todos } from "./dsh-fixture";
+
+// A lead that ends, resumes or survives a plugin reload, and what its storage keeps.
+const { store, cwd, show, kata, commentsOf, binary, qref, kataBehind, kataCalls, wrapper, stderr, hosts, startLead, finish, planOf, close } = dshFixture();
+
+test("a resumed session restores its plan and restarts attention", async () => {
+	const ref = `${PROJECT}#${await store.issue("Resume attention")}`;
+	await kata(["claim", ref, "--json"]);
+	const storage = new Map<string, Map<string, unknown>>();
+	const { host, id } = await startLead({ ref, liveInbox: false }, storage);
+	await host.callTool(id, "todo_write", todos(["Survive a restart", "pending"]));
+	await finish(host);
+	kataBehind.forgetCalls();
+	const again = dshHost({ cwd, config: { executable: wrapper, ref, liveInbox: false }, storage });
+	hosts.push(again);
+	await again.start(dsh);
+	await again.createLead(id, "resume");
+	expect((await again.callTool(id, "todo_write", todos(["Survive a restart", "in_progress"]))).denied).toBeUndefined();
+	expect(((await show(ref)).children ?? []).map((c: any) => c.metadata?.["todo.status"])).toEqual(["in_progress"]);
+	expect(await until(() => kataCalls().some(call => call.includes(`attention-native pi start --session ${id}`)))).toBe(true);
+});
+
+test("a stored record the plugin cannot read is skipped and counted, and the readable ones still resume", async () => {
+	const ref = `${PROJECT}#${await store.issue("Resume beside a bad record")}`;
+	await kata(["claim", ref, "--json"]);
+	const storage = new Map<string, Map<string, unknown>>();
+	const { host, id } = await startLead({ ref, liveInbox: false }, storage);
+	await host.callTool(id, "todo_write", todos(["Survive a bad neighbour", "pending"]));
+	await finish(host);
+	savedLeads(storage).set("garbage", { directory: 7 });
+	stderr.length = 0;
+	const again = dshHost({ cwd, config: { executable: wrapper, ref, liveInbox: false }, storage });
+	hosts.push(again);
+	await again.start(dsh);
+	expect(stderr.filter(line => line.includes("could not be read"))).toEqual([expect.stringContaining("1 saved session")]);
+	await again.createLead(id, "resume");
+	expect((await again.callTool(id, "todo_write", todos(["Survive a bad neighbour", "in_progress"]))).denied).toBeUndefined();
+});
+
+test("a disposed session's end finishes before the plugin's teardown closes the store, and the session resumes its plan", async () => {
+	const storage = new Map<string, Map<string, unknown>>();
+	const { host, id } = await startLead({}, storage);
+	await host.callTool(id, "todo_write", todos(["Left open", "pending"]));
+	host.dispose(id);
+	await finish(host);
+	const again = dshHost({ cwd, config: { executable: wrapper, liveInbox: false }, storage });
+	hosts.push(again);
+	await again.start(dsh);
+	await again.createLead(id, "resume");
+	expect((await again.callTool(id, "todo_write", todos(["Left open", "in_progress"]))).denied).toBeUndefined();
+	expect((await planOf(id)).children.map((child: any) => [child.title, child.metadata?.["todo.status"]])).toEqual([["Left open", "in_progress"]]);
+});
+
+// Sessions dsh stored when it exited, made by running them: `resumable` leads with an open item (ended, nothing owed) and `owing` leads
+// whose subagent still held its item when the lead ended with Kata out of reach (the hand-back is owed to the next start).
+async function leftBehind(count: { resumable?: number; owing?: number }) {
+	const storage = new Map<string, Map<string, unknown>>();
+	const children = new Map<string, string>();
+	const ended = async (n: number, work: (host: DshHost, id: string) => Promise<void>, behind = wrapper) => {
+		const host = dshHost({ cwd, config: { executable: behind, contract: false, liveInbox: false }, storage });
+		hosts.push(host);
+		await host.start(dsh);
+		const ids = Array.from({ length: n }, () => `session-${unique()}`);
+		await Promise.all(ids.map(async id => { await host.createLead(id); await work(host, id); }));
+		// The sweep reads leads in storage order, the order of each lead's first save; setting up in parallel makes that the order Kata
+		// answered in, so the lists returned follow it (callers index them).
+		const order = [...storage.get("kata_dsh/leads")!.keys()];
+		const place = (id: string) => { const at = order.indexOf(id); if (at < 0) throw new Error(`lead ${id} was never saved`); return at; };
+		ids.sort((a, b) => place(a) - place(b));
+		return { host, ids };
+	};
+	const resumable = await ended(count.resumable ?? 0, async (host, id) => { await host.callTool(id, "todo_write", todos(["Still open", "pending"])); });
+	for (const id of resumable.ids) resumable.host.dispose(id);
+	await finish(resumable.host);
+	const down = kataWrapper(store.scratch, { target: binary, name: `dsh-owing-${unique()}` });
+	const owing = await ended(count.owing ?? 0, async (host, id) => {
+		await host.callTool(id, "todo_write", todos(["Held work", "pending"]));
+		const { childId } = await host.spawnSubagent(id, { prompt: 'Work "Held work".', description: "Held work", name: `worker${unique()}` });
+		await host.step(childId!);
+		children.set(id, childId!);
+	}, down.path);
+	const tasks = await Promise.all(owing.ids.map(async id => qref((await planOf(id)).children[0])));
+	down.kataDown();
+	for (const id of owing.ids) owing.host.dispose(id);
+	await finish(owing.host);
+	return { storage, resumable: resumable.ids, owing: owing.ids, tasks, children };
+}
+
+const statusOf = async (ref: string) => (await show(ref)).issue.status;
+
+const heldBy = async (ref: string): Promise<string | undefined> => (await show(ref)).issue.owner;
+
+const sweeping = async (storage: Map<string, Map<string, unknown>>, behind = wrapper, config: Record<string, unknown> = {}) => {
+	const host = dshHost({ cwd, config: { executable: behind, contract: false, liveInbox: false, ...config }, storage });
+	hosts.push(host);
+	await host.start(dsh);
+	await finish(host);
+};
+
+test("startup bounds the number of ended leads it retries", async () => {
+	const { storage, tasks } = await leftBehind({ owing: 7 });
+	expect(await Promise.all(tasks.map(heldBy))).toEqual(tasks.map(() => AUTHOR));
+	await sweeping(storage);
+	expect((await Promise.all(tasks.map(heldBy))).filter(owner => owner === undefined)).toHaveLength(5);
+});
+
+test("startup finishes the hand-backs owed beyond resumable-only leads", async () => {
+	const { storage, tasks } = await leftBehind({ resumable: 5, owing: 1 });
+	await sweeping(storage);
+	expect(await heldBy(tasks[0])).toBeUndefined();
+});
+
+test("storage records are not changed before a failed put", async () => {
+	const id = `lead-${unique()}`;
+	const borrowed = { directory: store.cwd, entries: [], accepted: {} };
+	const before = structuredClone(borrowed);
+	const host = dshHost({ cwd: store.cwd, config: { executable: store.binary, liveInbox: false } });
+	const open = host.ctx.storageDomain.open;
+	host.ctx.storageDomain.open = async (spec: DomainSpec) => {
+		const domain = await open(spec);
+		const table = domain.table("leads");
+		return { ...domain, table: () => ({ ...table, get: () => borrowed, put: async () => { throw new Error("write failed"); } }) };
+	};
+	hosts.push(host);
+	await host.start(dsh);
+	await host.createLead(id);
+	await host.callTool(id, "todo_write", todos(["Borrowed record", "pending"]));
+	expect(borrowed).toEqual(before);
+});
+
+// The whole life of a lead and one subagent, against a Kata that is not there or never answers: nothing the plugin does may leave a
+// rejection unhandled (the afterEach in dsh-fixture.ts fails the test when the process reports one).
+async function lifecycle(host: DshHost, id: string, resumed: string): Promise<void> {
+	await host.createLead(resumed, "resume");
+	await host.step(id);
+	await host.callTool(id, "todo_write", todos(["Walk the lifecycle", "pending"]));
+	const { childId } = await host.spawnSubagent(id, { prompt: 'Work the plan item "Walk the lifecycle".', description: "Walk the lifecycle", name: "walker" });
+	if (childId) await host.step(childId);
+	await host.callTool(id, "bash", { command: "kata list", description: "list" });
+	await host.runCommand(id, "kata", "status");
+	await host.turnStopping(id);
+	if (childId) await host.endSubagent(id, childId, "completed", "Done.");
+	host.dispose(id);
+	host.dispose(resumed);
+	await finish(host);
+}
+
+test("the whole lifecycle leaks no rejection when the Kata executable is missing", async () => {
+	const { storage, resumable } = await leftBehind({ resumable: 1, owing: 1 });
+	const host = dshHost({ cwd, config: { executable: path.join(store.scratch, "no-such-kata"), liveInbox: false }, storage });
+	hosts.push(host);
+	await host.start(dsh);
+	const id = `lead-${unique()}`;
+	await host.createLead(id);
+	await lifecycle(host, id, resumable[0]);
+});
+
+// Every wait the plugin has on Kata, cut short, so a Kata that never answers costs a test the waits' count, not their length.
+async function withShortWaits(body: () => Promise<void>) {
+	const limits = LIMITS as unknown as Record<string, number>, saved = { ...limits };
+	for (const [key, value] of Object.entries(saved)) if (key.endsWith("Ms") && value > 300) limits[key] = 300;
+	try { await body(); } finally { Object.assign(limits, saved); }
+}
+
+test("the whole lifecycle leaks no rejection when Kata answers only after its timeout", async () => {
+	const { storage, resumable } = await leftBehind({ resumable: 1, owing: 1 });
+	const hanging = path.join(store.scratch, "dsh-slow-kata.sh");
+	writeFileSync(hanging, `#!/bin/bash\nexec sleep 20\n`);
+	chmodSync(hanging, 0o755);
+	await withShortWaits(async () => {
+		const host = dshHost({ cwd, config: { executable: hanging, liveInbox: false }, storage });
+		hosts.push(host);
+		await host.start(dsh);
+		// The lead's start returns within its waits for the bind and the contract however long Kata takes.
+		const id = `lead-${unique()}`;
+		expect(await finishes(host.createLead(id), 3_000)).toBe(true);
+		await lifecycle(host, id, resumable[0]);
+	});
+}, 60_000);
+
+// The lead store with controls: saves of the session `only` (all, when unset) fail while `failing` is set, and wait for `gate` while it is set.
+function controlStore(host: DshHost, only?: string) {
+	const control: { failing: boolean; failed: number; gate?: Promise<void> } = { failing: false, failed: 0 };
+	const open = host.ctx.storageDomain.open;
+	host.ctx.storageDomain.open = async (spec: DomainSpec) => {
+		const domain = await open(spec);
+		const table = domain.table("leads");
+		return { ...domain, table: () => ({ ...table, put: async (key: string, value: unknown) => {
+			if (only !== undefined && key !== only) return table.put(key, value);
+			await control.gate;
+			if (control.failing) { control.failed++; throw new Error("write failed"); }
+			return table.put(key, value);
+		} }) };
+	};
+	return control;
+}
+
+test("a lead whose end was cut short in the middle is finished by the next start", async () => {
+	const held = kataWrapper(store.scratch, { target: binary, name: "dsh-end-held" });
+	const { host, id } = await startLead({ executable: held.path, liveInbox: false, contract: false });
+	await host.callTool(id, "todo_write", todos(["Closed before the kill", "pending"]));
+	const { parent, children } = await planOf(id);
+	await close(qref(children[0]));
+	await host.callTool(id, "todo_write", todos(["Closed before the kill", "completed"]));
+	held.holdCalls("close");
+	host.dispose(id);
+	// The end is in the audit of the plan's parent: dsh's storage holds what the process leaves behind when it dies here.
+	expect(await until(() => held.kataCalls().some(call => call.startsWith(`close ${qref(parent)}`)))).toBe(true);
+	const died = new Map([...host.storage].map(([key, table]) => [key, new Map(structuredClone([...table]))]));
+	held.releaseCalls();
+	await finish(host);
+	expect(await statusOf(qref(parent))).toBe("closed");
+	await kata(["reopen", qref(parent), "--json"]);
+	const next = dshHost({ cwd, config: { executable: wrapper, contract: false, liveInbox: false }, storage: died });
+	hosts.push(next);
+	await next.start(dsh);
+	await finish(next);
+	expect(await statusOf(qref(parent))).toBe("closed");
+});
+
+test("records that keep failing do not hold back the ended sessions behind them", async () => {
+	const { storage, tasks } = await leftBehind({ owing: 7 });
+	// Kata refuses every hand-back in the first start: five sessions are tried and keep their records.
+	const outage = kataWrapper(store.scratch, { target: binary, name: "dsh-outage-for" });
+	outage.refuse("unassign*");
+	await sweeping(storage, outage.path);
+	expect(await Promise.all(tasks.map(heldBy))).toEqual(tasks.map(() => AUTHOR));
+	// The next start tries first the sessions it has not tried, so the last two are handed back whatever happens to the others.
+	await sweeping(storage);
+	const owners = await Promise.all(tasks.map(heldBy));
+	expect(owners.slice(5)).toEqual([undefined, undefined]);
+	expect(owners.filter(owner => owner === undefined)).toHaveLength(5);
+}, 60_000);
+
+test("a lead whose end could not save is gone, and a resume of its session starts a fresh one", async () => {
+	const ref = `${PROJECT}#${await store.issue("End save failure")}`;
+	await kata(["claim", ref, "--json"]);
+	const storage = new Map<string, Map<string, unknown>>();
+	const host = dshHost({ cwd, config: { executable: wrapper, ref, liveInbox: false }, storage });
+	const control = controlStore(host);
+	hosts.push(host);
+	await host.start(dsh);
+	const id = `session-${unique()}`;
+	await host.createLead(id);
+	await host.callTool(id, "todo_write", todos(["Survive a failed end save", "pending"]));
+	const starts = () => kataCalls().filter(call => call.includes(`attention-native pi start --session ${id}`)).length;
+	expect(await until(() => starts() === 1)).toBe(true);
+	control.failing = true;
+	host.dispose(id);
+	// The end saves its mark and then its result; both fail.
+	expect(await until(() => control.failed >= 2)).toBe(true);
+	control.failing = false;
+	await host.createLead(id, "resume");
+	expect(await until(() => starts() === 2)).toBe(true);
+});
+
+test("a todo call that changed Kata is not refused because its list could not be saved", async () => {
+	const host = dshHost({ cwd, config: { executable: wrapper, liveInbox: false }, storage: new Map() });
+	const control = controlStore(host);
+	hosts.push(host);
+	await host.start(dsh);
+	const id = `session-${unique()}`;
+	await host.createLead(id);
+	control.failing = true;
+	const run = await host.callTool(id, "todo_write", todos(["Saved in Kata, not in dsh storage", "pending"]));
+	expect(run.denied).toBeUndefined();
+	expect((await planOf(id)).children.map((child: any) => child.title)).toEqual(["Saved in Kata, not in dsh storage"]);
+});
+
+test("a resume waits for the end of its own session and for no other", async () => {
+	const storage = new Map<string, Map<string, unknown>>();
+	const host = dshHost({ cwd, config: { executable: wrapper, liveInbox: false }, storage });
+	const first = `session-${unique()}`;
+	const control = controlStore(host, first);
+	hosts.push(host);
+	await host.start(dsh);
+	await host.createLead(first);
+	await host.callTool(first, "todo_write", todos(["Slow to end", "pending"]));
+	let release!: () => void;
+	control.gate = new Promise<void>(resolve => { release = resolve; });
+	host.dispose(first);
+	try { expect(await finishes(host.createLead(`session-${unique()}`, "resume"))).toBe(true); }
+	finally { release(); }
+});
+
+test("a resume that waited while the plugin shut down builds no lead on the closed store", async () => {
+	const ref = `${PROJECT}#${await store.issue("Resume during shutdown")}`;
+	await kata(["claim", ref, "--json"]);
+	const storage = new Map<string, Map<string, unknown>>();
+	const host = dshHost({ cwd, config: { executable: wrapper, ref, liveInbox: false }, storage });
+	const id = `session-${unique()}`;
+	const control = controlStore(host, id);
+	hosts.push(host);
+	await host.start(dsh);
+	await host.createLead(id);
+	await host.callTool(id, "todo_write", todos(["Resume across shutdown", "pending"]));
+	const starts = () => kataCalls().filter(call => call.includes(`attention-native pi start --session ${id}`)).length;
+	expect(await until(() => starts() === 1)).toBe(true);
+	let release!: () => void;
+	control.gate = new Promise<void>(resolve => { release = resolve; });
+	host.dispose(id);
+	const resumed = host.createLead(id, "resume");
+	const listed = host.nextAgentsList();
+	const shutdown = host.shutdown();
+	// The teardown lists the agents once it has marked itself closed; the end it waits for is held until then.
+	await listed;
+	release();
+	await Promise.all([resumed, shutdown]);
+	expect(starts()).toBe(1);
+});
+
+test("a plugin that loads again under live sessions takes them up and does not end them", async () => {
+	const storage = new Map<string, Map<string, unknown>>();
+	const first = await startLead({ liveInbox: false }, storage);
+	await first.host.callTool(first.id, "todo_write", todos(["Keep going across a reload", "pending"]));
+	// The earlier instance goes. dsh keeps the session running and sends the new instance no `agent/created`.
+	await first.host.reload();
+	const second = dshHost({ cwd, config: { executable: wrapper, liveInbox: false }, storage });
+	hosts.push(second);
+	second.live(first.id);
+	await second.start(dsh);
+	expect(await until(() => second.system(first.id).includes("Your todo_write list is mirrored into Kata"))).toBe(true);
+	const run = await second.callTool(first.id, "todo_write", todos(["Keep going across a reload", "in_progress"]));
+	expect(run.denied).toBeUndefined();
+	const { parent, children } = await planOf(first.id);
+	expect(children.map((child: any) => child.metadata?.["todo.status"])).toEqual(["in_progress"]);
+	// The sweep left the live session alone: its plan's parent is still open.
+	expect(parent.status).toBe("open");
+});
+
+test("a plugin that loads again takes up the running subagents of a live lead", async () => {
+	const storage = new Map<string, Map<string, unknown>>();
+	const first = await startLead({ liveInbox: false }, storage);
+	await first.host.callTool(first.id, "todo_write", todos(["Child runs across a reload", "pending"]));
+	const [task] = (await planOf(first.id)).children;
+	const { childId } = await first.host.spawnSubagent(first.id, { prompt: 'Work "Child runs across a reload".', description: "Child runs across a reload", name: "survivor" });
+	await first.host.step(childId!);
+	// It has acted, so the core would hand its issue back with a note if it took the child for gone.
+	await first.host.callTool(childId!, "bash", { command: "echo working", description: "work" });
+	// The earlier instance goes; dsh keeps both sessions running.
+	await first.host.reload();
+	const second = dshHost({ cwd, config: { executable: wrapper, liveInbox: false }, storage });
+	hosts.push(second);
+	second.live(first.id);
+	second.live(childId!, first.id);
+	await second.start(dsh);
+	expect(await until(() => second.system(first.id).includes("Your todo_write list is mirrored into Kata"))).toBe(true);
+	// Its Kata commands still carry its teammate: the call is refused with the exact command, as before the reload.
+	const command = `kata comment ${qref(task)} --body ${quote("progress")}`;
+	// The child was registered when the plugin loaded; its Kata commands are refused until they carry its teammate.
+	const refused = await poll(() => second.callTool(childId!, "bash", { command, description: "comment" }), run => run.denied !== undefined, 15_000);
+	expect(refused.denied).toContain("Run Kata as your teammate, with this exact command instead:");
+	// The reload raised no alarm on the live child: no "exited without closing" note, no needs-human flag.
+	const quiet = await show(qref(task));
+	expect((quiet.comments ?? []).map((comment: any) => comment.body).join("\n")).not.toMatch(/without closing/);
+	expect(quiet.issue.metadata?.["work.attention"]).not.toBe("needs-human");
+	// Its end is recorded: its report reaches the issue.
+	await second.endSubagent(first.id, childId!, "completed", "SURVIVOR-REPORT");
+	await second.turnStopping(first.id);
+	expect((await commentsOf(qref(task))).join("\n")).toContain("SURVIVOR-REPORT");
+}, 60_000);
+
+test("at an exit dsh unloads the app's fiber, with its agents still listed: every lead ends, audit and parent close included", async () => {
+	const storage = new Map<string, Map<string, unknown>>();
+	const { host, id } = await startLead({ liveInbox: false }, storage);
+	await host.callTool(id, "todo_write", todos(["Closed before the exit", "pending"]));
+	const { parent, children } = await planOf(id);
+	await close(qref(children[0]));
+	await host.callTool(id, "todo_write", todos(["Closed before the exit", "completed"]));
+	await finish(host);
+	expect(await statusOf(qref(parent))).toBe("closed");
+	// Nothing owed and nothing left to resume: no record is left for the next start to finish.
+	expect(savedLeads(storage).size).toBe(0);
+});
+
+test("the sweep leaves a session alone that this process resumes", async () => {
+	const { storage, tasks, owing, children } = await leftBehind({ owing: 2 });
+	const [resumedTask, sweptTask] = tasks;
+	const host = dshHost({ cwd, config: { executable: wrapper, contract: false, liveInbox: false }, storage });
+	hosts.push(host);
+	// dsh still runs the resumed session's subagent when the plugin loads.
+	host.live(children.get(owing[0])!, owing[0]);
+	await host.start(dsh);
+	// dsh creates the resumed session a little after it loads the plugin.
+	await host.createLead(owing[0], "resume");
+	// The teardown waits for the sweep and then leaves the running session as it is.
+	await host.reload();
+	hosts.splice(hosts.indexOf(host), 1);
+	expect(host.errors).toEqual([]);
+	expect(await heldBy(sweptTask)).toBeUndefined();
+	expect(await heldBy(resumedTask)).toBe(AUTHOR);
+});
+
+test("a subagent that ended while the plugin was unloaded is ended when its lead is taken up", async () => {
+	const storage = new Map<string, Map<string, unknown>>();
+	const first = await startLead({ liveInbox: false }, storage);
+	await first.host.callTool(first.id, "todo_write", todos(["Ends in the reload gap", "pending"]));
+	const [task] = (await planOf(first.id)).children;
+	const { childId } = await first.host.spawnSubagent(first.id, { prompt: 'Work "Ends in the reload gap".', description: "Ends in the reload gap", name: "gapchild" });
+	await first.host.step(childId!);
+	await first.host.callTool(childId!, "bash", { command: "echo work", description: "work" });
+	await first.host.reload();
+	// The child ends after the old instance unloaded and before the new one loads: no instance hears of it.
+	await first.host.endSubagent(first.id, childId!, "completed", "GAP-REPORT");
+	const second = dshHost({ cwd, config: { executable: wrapper, liveInbox: false }, storage });
+	hosts.push(second);
+	second.live(first.id);
+	await second.start(dsh);
+	expect(await until(() => second.system(first.id).includes("Your todo_write list is mirrored into Kata"))).toBe(true);
+	expect(await poll(async () => { await second.turnStopping(first.id); return (await commentsOf(qref(task))).join("\n"); }, text => /gapchild/.test(text), 20_000)).toMatch(/gapchild/);
+}, 60_000);

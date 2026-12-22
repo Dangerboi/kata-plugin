@@ -1,0 +1,238 @@
+import { expect, test } from "bun:test";
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { internalFailure } from "../support/kata-errors";
+import { antigravityHost, DELEGATE, data, stop, COUNT_FILES, injected, firstTurn, teammateOf, shell, later, type Conversation } from "./antigravity-host";
+
+// Subagents under the Antigravity hook: binding a spawn to its plan item, resuming, handing back and the report of a child with no item.
+
+const { show, commentsOf, ticketRef, conversation, close, parentOf, planRef, planned, spawning, wrapKata, withKata } = antigravityHost();
+
+test("a subagent is bound by its spawn result and hands back a closed assignment", async () => {
+  const lead = await planned("# Tasks\n\n- [ ] Count files\n- [ ] Write summary\n");
+  const ref = await planRef(lead.id, "Count files");
+  const child = conversation(lead.id);
+  // Core binds a spawn whose text quotes the item's title or names its ref, as on every host.
+  await (await spawning(lead, COUNT_FILES)).bind(child);
+
+  await child.event("SessionStart");
+  expect(injected(await firstTurn(child))).toContain(ref);
+  expect(teammateOf(await shell(child, `kata comment ${ref} --body counted`).pre())).toBeDefined();
+  // A closed assignment still needs its final report handed back.
+  await close(ref);
+  await child.tool("send_message", { Message: "3 entries", Recipient: lead.id }).post(`Message sent to "${lead.id}".`);
+  await lead.event("Stop", stop(false));
+  await child.event("Stop", stop());
+  await lead.event("Stop", stop());
+  expect((await commentsOf(ref)).join("\n")).toContain("3 entries");
+});
+
+test("a child's next tool call retries a ticket assignment that failed at its start, though the child's own core never started the lead's session", async () => {
+  const ref = await ticketRef("Retried ticket");
+  const lead = await planned(`- [ ] ${ref}: count files\n`);
+  const child = conversation(lead.id);
+  const refusing = wrapKata("refuse-assign");
+  refusing.refuse("meta set * antigravity.subagent_id*", internalFailure("Kata is busy"));
+  try {
+    await withKata(refusing.path, async () => {
+      await (await spawning(lead, `Work "${ref}: count files" and report back.`)).bind(child);
+      await child.event("SessionStart");
+    });
+  } finally { refusing.refuse(undefined); }
+  expect((await show(ref)).issue.metadata[DELEGATE.subagent]).toBeUndefined();
+  await shell(child, "ls").pre();
+  expect((await show(ref)).issue.metadata[DELEGATE.subagent]).toBeDefined();
+});
+
+// The core decides the `--body-stdin` switch; this is the one check that a report too long for an argument reaches Kata through the hook's exec.
+test("a subagent's long final message is posted whole as its report", async () => {
+  const lead = await planned("- [ ] Count files\n");
+  const ref = await planRef(lead.id, "Count files");
+  const child = conversation(lead.id);
+  await (await spawning(lead, COUNT_FILES)).bind(child);
+  await child.event("SessionStart");
+  await close(ref);
+  const text = "r".repeat(50_000);
+  await child.tool("send_message", { Message: text, Recipient: lead.id }).post(`Message sent to "${lead.id}".`);
+  await lead.event("Stop", stop(false));
+  await child.event("Stop", stop());
+  await lead.event("Stop", stop());
+  expect((await commentsOf(ref)).some(body => body.includes(text))).toBe(true);
+});
+
+test("an untracked child uses its delegate record teammate", async () => {
+  const lead = await planned("- [ ] Count files\n");
+  const first = conversation(lead.id), second = conversation(lead.id);
+  await (await spawning(lead, "Research the topic", "researcher")).bind(first);
+  await (await spawning(lead, "Survey the code", "surveyor")).bind(second);
+  const teammates = [await shell(first, "kata show X").pre(), await shell(first, "kata show Y").pre(), await shell(second, "kata show X").pre()].map(teammateOf);
+  expect(teammates[0]).toBeDefined();
+  expect(teammates[1]).toBe(teammates[0]);
+  expect(teammates[2]).not.toBe(teammates[0]);
+  // An untracked child is shown no assignment.
+  expect(injected(await firstTurn(first))).not.toContain("Count files");
+});
+
+test("a bound child without rootConversationId reaches its delegate", async () => {
+  const lead = await planned("- [ ] Count files\n");
+  const ref = await planRef(lead.id, "Count files");
+  const child = conversation(lead.id, true);
+  await (await spawning(lead, 'Plan item "Count files": run ls')).bind(child);
+  await child.event("SessionStart");
+  expect(injected(await firstTurn(child))).toContain(ref);
+  expect(teammateOf(await shell(child, `kata comment ${ref} --body counted`).pre())).toBeDefined();
+  await close(ref);
+  await child.tool("send_message", { Message: "3 entries", Recipient: lead.id }).post("Message sent.");
+  await child.event("Stop", stop());
+  await lead.event("Stop", stop());
+  expect((await commentsOf(ref)).join("\n")).toContain("3 entries");
+});
+
+// An event of a child waits for the lead's PostToolUse to bind it; had it answered at once, nothing would route its command to the item.
+// Resolves once the child's event has found the spawn unbound; `answer` is the event, begun after `waitingFor(child)`.
+const WAITING = Symbol("still waiting");
+const waitingFor = (child: Conversation) => new Promise<void>(resolve => { child.limit.spawnPending = resolve; });
+const stillWaiting = async (answer: Promise<unknown>, found: Promise<void>) => { await found; return await Promise.race([answer, Promise.resolve(WAITING)]) === WAITING; };
+
+test("a child event waits for the lead's pending spawn to bind its exact id", async () => {
+  const lead = await planned("- [ ] Count files\n");
+  const ref = await planRef(lead.id, "Count files");
+  const child = conversation(lead.id);
+  const spawn = await spawning(lead, 'Plan item "Count files": run ls');
+  const found = waitingFor(child);
+  const first = shell(child, `kata comment ${ref} --body counted`).pre();
+  expect(await stillWaiting(first, found)).toBe(true);
+  await spawn.bind(child);
+  expect(teammateOf(await first)).toBeDefined();
+  expect(injected(await firstTurn(child))).toContain(ref);
+});
+
+test("a rootless lead binds its pending spawn without waiting on itself", async () => {
+  const lead = await planned("- [ ] Count files\n", true);
+  const ref = await planRef(lead.id, "Count files");
+  const child = conversation(lead.id, true);
+  const spawn = await spawning(lead, 'Plan item "Count files": run ls');
+  expect(await spawn.bind(child)).toEqual({});
+  expect(injected(await firstTurn(child))).toContain(ref);
+});
+
+test("a rootless child waits for a pending spawn and routes its first command", async () => {
+  // With no spawn pending, an unrelated rootless conversation is answered at once.
+  const unrelated = conversation(undefined, true);
+  expect(await shell(unrelated, "echo hi").pre()).toEqual({ decision: "ask" });
+
+  const lead = await planned("- [ ] Count files\n");
+  const ref = await planRef(lead.id, "Count files");
+  const child = conversation(lead.id, true);
+  const spawn = await spawning(lead, 'Plan item "Count files": run ls');
+  const found = waitingFor(child);
+  const first = shell(child, `kata comment ${ref} --body counted`).pre();
+  expect(await stillWaiting(first, found)).toBe(true);
+  await spawn.bind(child);
+  expect(teammateOf(await first)).toBeDefined();
+  expect(injected(await firstTurn(child))).toContain(ref);
+});
+
+// Its next turn (PreInvocation) and its next tool call (PreToolUse) each resume it on their own.
+test("a subagent resumes its item on its next turn or tool call and its final report hands it back", async () => {
+  for (const wake of ["turn", "tool"] as const) {
+    const lead = await planned("- [ ] Count files\n");
+    const ref = await planRef(lead.id, "Count files");
+    const child = conversation(lead.id);
+    await (await spawning(lead, COUNT_FILES)).bind(child);
+    await child.event("SessionStart");
+    await firstTurn(child);
+    // The child asks for guidance and goes idle; the lead's turn ends before it answers.
+    await child.tool("send_message", { Message: "Which folder should I count?", Recipient: lead.id }).post(`Message sent to "${lead.id}".`);
+    await child.event("Stop", stop());
+    await lead.event("Stop", stop(false));
+    // The lead's answer wakes the child: its next turn and tool call resume the item.
+    if (wake === "turn") await firstTurn(child, 1);
+    else expect(await shell(child, "ls").pre()).toEqual({ decision: "ask" });
+    await child.tool("send_message", { Message: "3 entries", Recipient: lead.id }).post(`Message sent to "${lead.id}".`);
+    await child.event("Stop", stop());
+    await lead.event("Stop", stop());
+    const comments = (await commentsOf(ref)).join("\n");
+    expect(comments).toContain("3 entries");
+    // The question was its first report: posted once when the item went back, not again with the final one.
+    expect(comments.split("Which folder should I count?")).toHaveLength(2);
+  }
+});
+
+test("two subagents started in parallel each bind to their own item", async () => {
+  const lead = await planned("- [ ] Alpha\n- [ ] Beta\n");
+  const alphaRef = await planRef(lead.id, "Alpha"), betaRef = await planRef(lead.id, "Beta");
+  const alpha = conversation(lead.id), beta = conversation(lead.id);
+  const first = await spawning(lead, "Run: echo alpha for \"Alpha\"\nReturn the exact output of the command.", "Alpha Runner");
+  const second = await spawning(lead, "Run: echo beta for \"Beta\"\nReturn the exact output of the command.", "Beta Runner");
+  await first.bind(alpha);
+  await second.bind(beta);
+  const [forAlpha, forBeta] = [injected(await firstTurn(alpha)), injected(await firstTurn(beta))];
+  expect(forAlpha).toContain(alphaRef);
+  expect(forAlpha).not.toContain(betaRef);
+  expect(forBeta).toContain(betaRef);
+  expect(forBeta).not.toContain(alphaRef);
+});
+
+test("a pending spawn refuses a second subagent for the same item, however long it has been pending", async () => {
+  const lead = await planned("- [ ] Alpha\n");
+  const ref = await planRef(lead.id, "Alpha");
+  const alpha = conversation(lead.id);
+  const first = await spawning(lead, 'Run "Alpha"', "First");
+  const refusedAs = async (role: string) => {
+    const refused = await lead.tool("invoke_subagent", { Prompt: 'Run "Alpha"', Role: role, TypeName: "self" }).pre() as { decision: string; reason: string };
+    expect(refused.decision).toBe("deny");
+    expect(refused.reason).toContain(ref);
+    expect(refused.reason).toContain("already delegated");
+  };
+  await refusedAs("Second");
+  await later(4_000, () => refusedAs("Third"));
+  await first.bind(alpha);
+  expect(injected(await firstTurn(alpha))).toContain(ref);
+});
+
+test("a spawn agy never ran stops reserving its item at the lead's next turn or stop", async () => {
+  const lead = await planned("- [ ] Alpha\n");
+  await spawning(lead, 'Run "Alpha"', "First");
+  await firstTurn(lead, 1);
+  await spawning(lead, 'Run "Alpha"', "Second");
+  await lead.event("Stop", stop());
+  await spawning(lead, 'Run "Alpha"', "Third");
+});
+
+test("a subagent that names no plan item runs untracked, and one whose result does not parse is left alone", async () => {
+  const lead = await planned("- [ ] Count files\n");
+  const child = conversation(lead.id);
+  await (await spawning(lead, "Run: echo alpha", "Alpha Runner")).bind(child);
+  expect(injected(await firstTurn(child))).not.toContain("Count files");
+  // The capture's own prompt names the item without quotes: core does not bind it either.
+  const loose = conversation(lead.id);
+  await (await spawning(lead, "Plan item Count files: run ls and report how many entries there are.")).bind(loose);
+  expect(injected(await firstTurn(loose))).not.toContain("Count files");
+
+  // A result with no conversation id, or none of agy's, gives no child: the item's quoted title is not bound either.
+  const unparsed = [`Created the following subagent:\n{ "logAbsoluteUri": "file:///x" }`, "Created the following subagent:\nnot json", "Created the following subagent: something agy never sent"];
+  for (const result of unparsed) {
+    const call = lead.tool("invoke_subagent", { Prompt: "Plan item Count files", Role: "Counter", TypeName: "self" });
+    expect(await call.pre()).toEqual({ decision: "ask" });
+    expect(await call.post(result)).toEqual({});
+  }
+  const stray = conversation(lead.id);
+  expect(injected(await firstTurn(stray))).not.toContain("Count files");
+});
+
+test("an untracked child's final report lands on the plan parent from its own Stop, with no retry from the lead's next event", async () => {
+  const debugFile = path.join(data, "debug.log");
+  process.env.KATA_ANTIGRAVITY_DEBUG = debugFile;
+  try {
+    const lead = await planned("- [ ] Count files\n");
+    const parent = (await parentOf(lead.id))!;
+    const child = conversation(lead.id);
+    await (await spawning(lead, "Run: echo alpha", "Alpha Runner")).bind(child);
+    await child.event("SessionStart");
+    await child.tool("send_message", { Message: "alpha printed", Recipient: lead.id }).post(`Message sent to "${lead.id}".`);
+    await child.event("Stop", stop());
+    expect((await commentsOf(parent)).join("\n")).toContain("alpha printed");
+    expect(existsSync(debugFile) ? readFileSync(debugFile, "utf8") : "").not.toContain("no plan parent");
+  } finally { delete process.env.KATA_ANTIGRAVITY_DEBUG; }
+});

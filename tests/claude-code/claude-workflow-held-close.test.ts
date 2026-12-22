@@ -1,0 +1,203 @@
+import { expect, test } from "bun:test";
+import { KEYS } from "./claude-fixture";
+import { eventually, EVIDENCE, holdKata, MESSAGE } from "../support/kata-fixture";
+import { testKataMeets } from "../support/kata-version";
+import { workflowKata, spawnOf, ran, view, refOfPrompt, sharedItem, toldOver } from "./claude-workflow-host";
+
+// An agent's own close of a Workflow item whose child issues are open, against a real Kata: what is held, and how the plugin makes it.
+const { host, show, commentsOf, started, closeDone, shell, agentClose, labelsOf, handedBack, landed, finishAndHandBack } = workflowKata();
+
+test("the first agent's own done on an item whose children are open is held, raises no flag, and is made with its words once the children close", async () => {
+	const h = await started();
+	const first = await spawnOf(h, "wf_o", 1, "Implement parser module", "wf-o1");
+	const second = await spawnOf(h, "wf_o", 2, "Implement parser module", "wf-o2");
+	const item = refOfPrompt(first.prompt), child = refOfPrompt(second.prompt);
+	await ran(h, "wf-o2");
+	await h.agentCall("wf-o1", "Read");
+	const closed = await agentClose(h, "wf-o1", item, "Parser written by the first agent.");
+	expect(closed.deny).toContain(`Your close of ${item} is held: 1 child issue of this run is still open as far as the plugin knows (${child})`);
+	expect(closed.deny).toContain("The plugin will run your close as written once it closes; do not close");
+	expect((await show(item)).issue.status).toBe("open");
+	await h.agentTurn("wf-o1", "Finished the parser.");
+	await handedBack(item);
+	const handed = await show(item);
+	expect(handed.issue.status).toBe("open");
+	expect(handed.issue.metadata["work.attention"]).not.toBe("needs-human");
+	expect(await labelsOf(item)).not.toContain("needs-review");
+	const told = (await view(h)).split("\n").filter(line => line.includes(`tried to close ${item}, but`));
+	expect(told).toHaveLength(1);
+	expect(await view(h)).not.toContain(`tried to close ${item}, but`);
+	await closeDone(child);
+	await h.todo({ op: "view" });
+	await h.idle();
+	expect((await show(item)).issue.status).toBe("closed");
+	expect((await show(item)).issue.closed_reason).toBe("done");
+	expect((await commentsOf(item)).some(body => body.includes("Parser written by the first agent."))).toBe(true);
+});
+
+test("an agent's command with more in it than the close, and a dry run, hold nothing", async () => {
+	const h = await started();
+	const { holder, item, child } = await sharedItem(h, "wf_nh");
+	const chained = await shell(h, holder, `false && kata close ${item} --done --message "${MESSAGE}" --evidence "${EVIDENCE[0]}"`);
+	const dry = await shell(h, holder, `kata close ${item} --done --message "${MESSAGE}" --evidence "${EVIDENCE[0]}" --dry`);
+	for (const result of [chained, dry]) { expect(result.deny).toBeUndefined(); expect(result.isError).toBe(true); }
+	await finishAndHandBack(h, holder, item);
+	await closeDone(child);
+	expect(await toldOver(h)).not.toContain("was dropped");
+	expect((await show(item)).issue.status).toBe("open");
+});
+
+test("an agent's close of an item whose children its agents have closed runs untouched", async () => {
+	const h = await started();
+	const first = await spawnOf(h, "wf_cl", 1, "Implement parser module", "wf_cl-1");
+	const second = await spawnOf(h, "wf_cl", 2, "Implement parser module", "wf_cl-2");
+	const item = refOfPrompt(first.prompt), child = refOfPrompt(second.prompt);
+	await h.agentCall("wf_cl-2", "Read");
+	expect((await agentClose(h, "wf_cl-2", child, "Child done.")).deny).toBeUndefined();
+	await h.agentTurn("wf_cl-2", "Finished the child.");
+	await h.agentCall("wf_cl-1", "Read");
+	const closed = await agentClose(h, "wf_cl-1", item, "Parser written by the first agent.");
+	expect(closed.deny).toBeUndefined();
+	expect(closed.isError).toBeFalsy();
+	expect((await show(item)).issue.status).toBe("closed");
+});
+
+test("an agent's Kata MCP close with the children open is denied before it runs, held, and made once they close", async () => {
+	const h = await started();
+	const { holder, item, child } = await sharedItem(h, "wf_mc");
+	const input = { ref: item, reason: "done", message: MESSAGE, evidence: [{ type: "test", command: "bun test fixture" }] };
+	const closed = await h.agentCall(holder, "mcp__kata__kata_close", input);
+	expect(closed.deny).toContain(`Your close of ${item} is held`);
+	expect(closed.deny).toContain(child);
+	expect((await show(item)).issue.status).toBe("open");
+	await finishAndHandBack(h, holder, item);
+	await closeDone(child);
+	await landed(h, item);
+	expect((await show(item)).issue.closed_reason).toBe("done");
+});
+
+for (const [cited, run, evidence, held] of [["a file is", "wf_mf", { type: "file", file: { source: "docs", path: "restore.md" } }, true], ["a confirmed claim is", "wf_mq", { type: "confirmed", comment: "c:the parser works" }, true], ["a refuted claim is not", "wf_mr", { type: "refuted", comment: "c:the parser works" }, false]] as const) {
+	test(`an agent's Kata MCP close citing ${cited} held with the children open`, async () => {
+		const h = await started();
+		const { holder, item } = await sharedItem(h, run);
+		const closed = await h.agentCall(holder, "mcp__kata__kata_close", { ref: item, reason: "done", message: MESSAGE, evidence: [evidence] });
+		if (held) expect(closed.deny).toContain(`Your close of ${item} is held`);
+		else expect(closed.deny ?? "").not.toContain("is held");
+	});
+}
+
+test("a held MCP close citing a file runs with that file in its evidence once the children close", async () => {
+	const closes: string[][] = [];
+	const h = host({ before: async argv => argv.includes("close") && argv.includes("file:docs:restore.md") ? (closes.push([...argv]), { exitCode: 0, stdout: "", stderr: "", isStdoutTruncated: false, isStderrTruncated: false }) : undefined });
+	await h.start();
+	await h.todo({ op: "init", items: ["Implement parser module", "Document the parser output"] });
+	const { holder, item, child } = await sharedItem(h, "wf_mfl");
+	const closed = await h.agentCall(holder, "mcp__kata__kata_close", { ref: item, reason: "done", message: MESSAGE, evidence: [{ type: "file", file: { source: "docs", path: "restore.md" } }] });
+	expect(closed.deny).toContain(`Your close of ${item} is held`);
+	await finishAndHandBack(h, holder, item);
+	await closeDone(child);
+	await h.todo({ op: "view" });
+	await eventually(async () => closes.length, 1);
+	expect(closes[0]).toEqual(expect.arrayContaining(["close", item, "--evidence", "file:docs:restore.md"]));
+});
+
+test("a resume of the agent whose close is held keeps the hold, and its second exit raises no flag", async () => {
+	const h = await started();
+	const { holder, item, child } = await sharedItem(h, "wf_rs");
+	await agentClose(h, holder, item, "Parser written by the first agent.");
+	await finishAndHandBack(h, holder, item);
+	await h.turnStart(holder);
+	await h.agentCall(holder, "Read");
+	await h.agentTurn(holder, "Looked again, nothing more to do.");
+	await h.idle();
+	expect((await show(item)).issue.metadata[KEYS.subagent]).toBeUndefined();
+	expect(await labelsOf(item)).not.toContain("needs-review");
+	await closeDone(child);
+	await landed(h, item);
+});
+
+// The real close the plugin makes once the children close: the host's own Kata calls are watched, and the close that carries `--docbank` is answered as a success without running it (the isolated store has no Docbank).
+for (const docbank of [["--docbank", "/reports/parser.pdf"], ["--docbank=/reports/parser.pdf"]]) {
+	test(`an agent's close with ${docbank[0]!.includes("=") ? "--docbank=<path>" : "--docbank <path>"} is held and made as written, without the revision guard and the key Kata refuses beside it`, async () => {
+		const closes: string[][] = [];
+		const h = host({ before: async argv => argv.includes("close") && argv.some(arg => arg.startsWith("--docbank")) ? (closes.push([...argv]), { exitCode: 0, stdout: "", stderr: "", isStdoutTruncated: false, isStderrTruncated: false }) : undefined });
+		await h.start();
+		await h.todo({ op: "init", items: ["Implement parser module", "Document the parser output"] });
+		const { holder, item, child } = await sharedItem(h, "wf_db");
+		const held = await shell(h, holder, `kata close ${item} --done --message "${MESSAGE}" ${docbank.join(" ")}`);
+		expect(held.deny).toContain(`Your close of ${item} is held`);
+		await finishAndHandBack(h, holder, item);
+		await closeDone(child);
+		await h.todo({ op: "view" });
+		await eventually(async () => closes.length, 1);
+		expect(closes[0]).toEqual(expect.arrayContaining(["close", item, "--done", "--message", MESSAGE, ...docbank]));
+		expect(closes[0]).not.toContain("--if-match");
+		expect(closes[0]).not.toContain("--idempotency-key");
+	});
+}
+
+// `--file` evidence exists from Kata 0.27.0.
+test.skipIf(!testKataMeets("0.27.0"))("a held close Kata then refuses for another reason (a file Kata cannot read) is surfaced once with Kata's message, and the item stays open", async () => {
+	const h = await started();
+	const { holder, item, child } = await sharedItem(h, "wf_be");
+	const held = await shell(h, holder, `kata close ${item} --done --message "${MESSAGE}" --file "nosuch:a.md"`);
+	expect(held.deny).toContain(`Your close of ${item} is held`);
+	await finishAndHandBack(h, holder, item);
+	await closeDone(child);
+	for (let i = 0; i < 4; i++) await view(h);
+	const bodies = (await commentsOf(item)).filter(body => body.includes(`gave up closing ${item}`));
+	expect(bodies).toHaveLength(1);
+	expect(bodies[0]).toMatch(/evidence/i);
+	expect((await show(item)).issue.status).toBe("open");
+	expect(await labelsOf(item)).toContain("needs-review");
+});
+
+test("an agent's close is denied at once while the core's queue is busy, and the hold is recorded when the queue frees", async () => {
+	const gate = holdKata();
+	let armed = false;
+	const h = host({ before: (argv, init) => armed ? gate.before(argv, init) : undefined });
+	await h.start();
+	await h.todo({ op: "init", items: ["Implement parser module", "Document the parser output"] });
+	const { holder, item, child } = await sharedItem(h, "wf_bq");
+	armed = true;
+	const busy = h.todo({ op: "view" });
+	await gate.entered;
+	armed = false;
+	// The close is answered while the queue still holds the view: the gate is released only after.
+	const closed = await agentClose(h, holder, item, "Parser written by the first agent.");
+	expect(closed.deny).toContain("is held");
+	expect((await show(item)).issue.status).toBe("open");
+	gate.release();
+	await busy;
+	await finishAndHandBack(h, holder, item);
+	await closeDone(child);
+	await landed(h, item);
+	expect((await show(item)).issue.closed_reason).toBe("done");
+}, 20_000);
+
+test("an agent whose first tool is the denied close keeps the hold: its exit is no idle one", async () => {
+	const h = await started();
+	const first = await spawnOf(h, "wf_fu", 1, "Implement parser module", "wf_fu-1");
+	const second = await spawnOf(h, "wf_fu", 2, "Implement parser module", "wf_fu-2");
+	const item = refOfPrompt(first.prompt), child = refOfPrompt(second.prompt);
+	await ran(h, "wf_fu-2");
+	expect((await agentClose(h, "wf_fu-1", item, "Parser written by the first agent.")).deny).toContain("is held");
+	await finishAndHandBack(h, "wf_fu-1", item);
+	expect(await labelsOf(item)).not.toContain("needs-review");
+	await closeDone(child);
+	expect(await toldOver(h)).not.toContain("was dropped");
+	await landed(h, item);
+	expect((await show(item)).issue.closed_reason).toBe("done");
+});
+
+test("an agent cut off after its close was held keeps the hold: the close lands once the children close and nothing is flagged", async () => {
+	const h = await started();
+	const { holder, item, child } = await sharedItem(h, "wf_ab");
+	expect((await agentClose(h, holder, item, "Parser written by the first agent.")).deny).toContain("is held");
+	await h.agentTurn(holder, "", { isAborted: true });
+	await handedBack(item);
+	expect(await labelsOf(item)).not.toContain("needs-review");
+	await closeDone(child);
+	await landed(h, item);
+	expect((await show(item)).issue.closed_reason).toBe("done");
+});
