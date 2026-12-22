@@ -888,6 +888,7 @@ async function nameTeammate(run, ref, task, issue) {
     return issue;
   return JSON.parse(await run("meta", "set", ref, META.teammate, name, "--if-match", String(issue.revision))).issue;
 }
+var reported = new Set;
 async function mirror() {
   const cwd = process.cwd();
   const kata = createKata({
@@ -919,6 +920,7 @@ async function mirror() {
   const running = new Set(board.tasks.filter(active).map((t) => t.id));
   const detail = (id) => read("inf:tasks:detail", id, "--string");
   const deferred = new Set;
+  const failures = new Set;
   async function create(task) {
     const project = board.projects.find((p) => p.id === task.projectId);
     const folder = repos.find((r) => r.name === (task.repo ?? project.repo)?.name)?.path;
@@ -957,8 +959,14 @@ async function mirror() {
       } catch (error) {
         if (isUnusable(error))
           throw error;
-        console.error(task.key, reasonOf(error));
-        deferred.add(task.id);
+        const reason = reasonOf(error);
+        const line = task.key + " " + reason;
+        if (!reported.has(line))
+          console.error(line);
+        reported.add(line);
+        failures.add(line);
+        if (!reason.startsWith('error: "Unknown task '))
+          deferred.add(task.id);
       }
     }
   }
@@ -1022,6 +1030,8 @@ async function mirror() {
     const ref = issues.get(task.id).qualified_id;
     if (tasks.some((t) => t.parentId === task.id && deferred.has(t.id) && mirrored.has(issues.get(t.id)?.parent?.qualified_id ?? ref)))
       return void deferred.add(task.id);
+    if ([...deferred].some((id) => issues.get(id)?.parent?.qualified_id === ref))
+      return void deferred.add(task.id);
     const shown = (await kata.show(NO_JOB, ref, cwd)).issue;
     if (shown.status === "closed" || hasLabel(shown, NEEDS_REVIEW))
       return;
@@ -1071,6 +1081,7 @@ async function mirror() {
   }
   for (const task of closing.values())
     await settle(task);
+  reported = failures;
 }
 
 // src/main.ts
@@ -1080,6 +1091,7 @@ for (;; ) {
     let watch = await axi("watch", "--only", "tasks", "--for", "0");
     for (;; ) {
       await mirror();
+      await delay(LIMITS.resubscribeMs);
       watch = await axi("watch", "--only", "tasks", "--after", String(watch.cursor), "--for", "50");
       lastError = undefined;
     }

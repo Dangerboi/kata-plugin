@@ -1,7 +1,8 @@
-import { beforeEach, expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { beforeEach, expect, spyOn, test } from "bun:test";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { teammateFor } from "../../core/delegates";
+import { LIMITS } from "../../core/limits";
 import { mirror } from "../../plugins/infinitary/src/mirror";
 import { expectRejection, realKata } from "../support/kata-fixture";
 
@@ -25,6 +26,7 @@ const fs = require("node:fs");
 const file = ${JSON.stringify(file)};
 const data = JSON.parse(fs.readFileSync(file));
 const [, , command, channel, id] = process.argv;
+if (command === "watch" || channel === "inf:tasks:board") fs.appendFileSync(file+".log", (command === "watch" ? "watch" : "board")+"\\n");
 if (command === "watch") {
   if (!fs.existsSync(file+".started")) {
     fs.writeFileSync(file+".started", "");
@@ -43,7 +45,10 @@ if (command === "watch") {
   } else console.log(JSON.stringify({ cursor: "first", changes: [] }));
 } else {
   const value = channel === "inf:tasks:board" ? data.board : channel === "inf:repos:list" ? data.repos : data.tasks[id];
-  if (!value || value.unreadable) { console.error("detail unavailable"); process.exit(1); }
+  // The real command prints its errors on stdout: this one for a task it no longer has, the others for a read it could not answer.
+  if (!value) { console.log("error: " + JSON.stringify('Unknown task "' + id + '".') + "\\ncode: REFUSED"); process.exit(1); }
+  const unreadable = value.unreadable === true ? "Infinitary is still answering an earlier command; run this again" : value.unreadable;
+  if (unreadable) { console.log("error: " + unreadable + "\\ncode: BUSY"); process.exit(1); }
   console.log(JSON.stringify({ channel, value }));
 }
 `, { mode: 0o755 });
@@ -94,7 +99,8 @@ test("reviews failures, missing results and refused closes once, and closes deli
   task("verify");
   task("stale");
   task("manual");
-  task("purged");
+  task("orphan", { children: { total: 1 } });
+  task("purged", { parentId: "orphan" });
   task("plan", { children: { total: 1 }, status: "done", outcome: "Plan delivered" });
   task("carried", { status: "done", closedReason: "superseded", outcome: "Partial work" });
   task("mate", { firstmate: "handed", status: "done", closedReason: "finished", closing: { note: "Published report" } });
@@ -109,12 +115,13 @@ test("reviews failures, missing results and refused closes once, and closes deli
   await store.text(["meta", "set", (await issue("manual")).uid, "teammate", "human"]);
   Object.assign(tasks.manual, { absent: true, status: "done", assignee: "Alice", outcome: "Delivered manually" });
   delete tasks.purged;
+  Object.assign(tasks.orphan, { status: "done", outcome: "All parts delivered" });
   Object.assign(tasks.stale, { absent: true, status: "done", assignee: "Bob", outcome: "Off board" });
   Object.assign(tasks.verify, { status: "done", outcome: "Ready for confirmation" });
   board();
   await mirror();
   await mirror();
-  for (const id of ["failed", "empty", "verify", "facts", "plan", "carried"]) {
+  for (const id of ["failed", "empty", "verify", "facts", "plan", "carried", "orphan"]) {
     const row = await issue(id);
     expect(row.status).toBe("open");
     expect(row.labels).toContain("needs-review");
@@ -159,10 +166,16 @@ test("Node bundle retries a closed app and reads changes after the initial curso
   task("node");
   board();
   const preload = path.join(store.scratch, "retry.mjs");
+  const log = file + ".log";
+  writeFileSync(log, "");
   writeFileSync(preload, `import timers from "node:timers/promises";
+import { appendFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 let retries = 0;
-timers.setTimeout = async () => { if (retries++) process.exit(0); };
+timers.setTimeout = async ms => {
+  appendFileSync(${JSON.stringify(log)}, "pause " + ms + "\\n");
+  if (ms === ${LIMITS.retryMs} && retries++) process.exit(0);
+};
 syncBuiltinESMExports();`);
   const child = Bun.spawn(["node", "--import", preload, "plugins/infinitary/mirror.mjs"], { env: { ...process.env }, stderr: "pipe", stdout: "ignore" });
   try {
@@ -170,6 +183,9 @@ syncBuiltinESMExports();`);
     expect(errors).toContain("app closed");
     expect(errors).toContain("fixture complete");
     expect((await issue("node")).status).toBe("closed");
+    // A returned watch starts its pass at once; a pause follows the pass, so the pushes of a burst share the next one.
+    const retry = "pause " + LIMITS.retryMs, gather = "pause " + LIMITS.resubscribeMs;
+    expect(readFileSync(log, "utf8").trim().split("\n")).toEqual(["watch", retry, "watch", "board", gather, "watch", "board", gather, "watch", retry]);
   } finally {
     child.kill();
     await child.exited;
@@ -254,7 +270,8 @@ test("a failed child detail read defers both finished ancestors without review",
   expect((await issue("leaf")).parent.short_id).toBe((await issue("middle")).short_id);
 
   for (const row of Object.values(tasks)) Object.assign(row, { status: "done", outcome: "Delivered " + row.id });
-  tasks.leaf.unreadable = true;
+  // The finished child has also left the board, so only its issue still names its parent.
+  Object.assign(tasks.leaf, { absent: true, unreadable: true });
   board();
   await mirror();
   for (const id of ["middle", "root"]) {
@@ -289,6 +306,26 @@ test("a missing child issue defers the parent until the next pass", async () => 
   board();
   await mirror();
   expect((await issue("deferred")).status).toBe("closed");
+});
+
+test("reports a task's failed read when it appears, changes or returns", async () => {
+  task("flaky");
+  board();
+  await mirror();
+  const errors = spyOn(console, "error");
+  try {
+    for (const unreadable of [true, true, "detail unavailable", false, true]) {
+      Object.assign(tasks.flaky, { absent: true, unreadable });
+      board();
+      await mirror();
+    }
+    const busy = "flaky error: Infinitary is still answering an earlier command; run this again code: BUSY";
+    // Issues the earlier tests left behind name deleted tasks, and are reported too.
+    const lines = errors.mock.calls.map(call => call.join(" ")).filter(line => line.startsWith("flaky "));
+    expect(lines).toEqual([busy, "flaky error: detail unavailable code: BUSY", busy]);
+  } finally {
+    errors.mockRestore();
+  }
 });
 
 test("replaces # in a project name", async () => {

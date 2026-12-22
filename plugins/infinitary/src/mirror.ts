@@ -42,6 +42,9 @@ async function nameTeammate(run: (...args: string[]) => Promise<string>, ref: st
 	return JSON.parse(await run("meta", "set", ref, META.teammate, name, "--if-match", String(issue.revision))).issue;
 }
 
+// The failures already printed. One is printed again once a complete pass went by without it.
+let reported = new Set<string>();
+
 // A task that fails or waits in a pass makes its parent wait for the next one, unless a person moved its issue elsewhere.
 export async function mirror() {
 	const cwd = process.cwd();
@@ -60,6 +63,7 @@ export async function mirror() {
 	const running = new Set(board.tasks.filter(active).map(t => t.id));
 	const detail = (id: string) => read<Task>("inf:tasks:detail", id, "--string");
 	const deferred = new Set<string>();
+	const failures = new Set<string>();
 
 	async function create(task: Task): Promise<KataIssue> {
 		const project = board.projects.find(p => p.id === task.projectId)!;
@@ -84,8 +88,13 @@ export async function mirror() {
 			try { await action(task); }
 			catch (error) {
 				if (isUnusable(error)) throw error;
-				console.error(task.key, reasonOf(error));
-				deferred.add(task.id);
+				const reason = reasonOf(error);
+				const line = task.key + " " + reason;
+				if (!reported.has(line)) console.error(line);
+				reported.add(line);
+				failures.add(line);
+				// A task deleted in Infinitary fails every read, so no parent waits for it.
+				if (!reason.startsWith('error: "Unknown task ')) deferred.add(task.id);
 			}
 		}
 	}
@@ -137,6 +146,8 @@ export async function mirror() {
 		for (const child of closing.values()) if (child.parentId === task.id) await settle(child);
 		const ref = issues.get(task.id)!.qualified_id!;
 		if (tasks.some(t => t.parentId === task.id && deferred.has(t.id) && mirrored.has(issues.get(t.id)?.parent?.qualified_id ?? ref))) return void deferred.add(task.id);
+		// A child that has left the board is known only by its issue's parent.
+		if ([...deferred].some(id => issues.get(id)?.parent?.qualified_id === ref)) return void deferred.add(task.id);
 		const shown = (await kata.show(NO_JOB, ref, cwd)).issue;
 		if (shown.status === "closed" || hasLabel(shown, NEEDS_REVIEW)) return;
 		const issue = await nameTeammate(run, ref, task, shown);
@@ -172,4 +183,5 @@ export async function mirror() {
 		}
 	}
 	for (const task of closing.values()) await settle(task);
+	reported = failures;
 }

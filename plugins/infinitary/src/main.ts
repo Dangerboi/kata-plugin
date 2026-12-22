@@ -11,6 +11,8 @@ for (;;) {
 		let watch = await axi("watch", "--only", "tasks", "--for", "0");
 		for (;;) {
 			await mirror();
+			// Pushes that arrive during a pass or this pause share the next pass.
+			await delay(LIMITS.resubscribeMs);
 			watch = await axi("watch", "--only", "tasks", "--after", String(watch.cursor), "--for", "50");
 			lastError = undefined;
 		}
