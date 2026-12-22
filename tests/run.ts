@@ -167,22 +167,19 @@ async function runOne(command: string[]): Promise<number> {
   return code;
 }
 
-// Every file that takes over about 15 s on CI, slowest first (CI times with 4 workers per job), so the pool's last jobs
-// are short; the rest follow alphabetically. A slow file left out lands at the end and stretches the run by its own length.
-const SLOW_FIRST = [
-  "claude-code/claude-todo", "dsh/dsh", "core/delegates-settle", "claude-code/claude-delegates", "oh-my-pi/v2-guard-mirror",
-  "core/delegates-untracked", "pi/pi-children", "oh-my-pi/v2-tickets", "core/reliability", "opencode/opencode-delegates", "oh-my-pi/v2-sessions",
-  "core/delegates-claims", "core/delegates-assignment", "core/delegates-resume", "oh-my-pi/omp-todo-plan", "core/delegates-verdicts",
-  "opencode/opencode", "oh-my-pi/v2-mirror-sessions", "oh-my-pi/v2-turn-end", "oh-my-pi/v2-delegate-binding", "pi/pi-host", "core/shell",
-  "oh-my-pi/omp-attention", "opencode/opencode-shell", "oh-my-pi/v2-phase-links", "oh-my-pi/omp-mcp", "oh-my-pi/v2-forks-projects", "pi/pi-docbank",
-  "core/agentsview-labels", "pi/pi-sessions", "pi/pi-tickets", "claude-code/claude-ui", "oh-my-pi/v2-claims", "oh-my-pi/omp-plan-lines",
-  "pi/pi-lookalikes", "pi/pi-live-inbox", "pi/pi-session-owner", "core/verdict-head", "oh-my-pi/session-owner", "oh-my-pi/v2-hosted"
-].map(name => `./tests/${name}.test.ts`);
-const slowFirst = (files: string[]) => [...SLOW_FIRST.filter(file => files.includes(file)), ...files.filter(file => !SLOW_FIRST.includes(file))];
+// tests/timings.json records each test file's seconds on a CI runner (4 workers per job), keyed as `tests/<folder>/<name>.test.ts`.
+// The pool starts the longest files first, so its last jobs are short, and a slice is dealt by the same times. A file without a
+// recorded time counts as the median; a recorded name with no file behind it is ignored.
+const { quiet: quietFiles = [], ...recorded }: { quiet?: string[] } & Record<string, any> = (() => { try { return JSON.parse(readFileSync(path.join(import.meta.dir, "timings.json"), "utf8")); } catch { return {}; } })();
+const quiet = new Set<string>(quietFiles.map(file => "./" + file));
+const medianSeconds = (() => { const v = Object.values(recorded).sort((a, b) => a - b); return v.length ? v[Math.floor(v.length / 2)] : 1; })();
+const secondsOf = (file: string) => recorded[file.replace(/^\.\//, "")] ?? medianSeconds;
+const slowFirst = (files: string[]) => [...files].sort((a, b) => secondsOf(b) - secondsOf(a) || (a < b ? -1 : 1));
 
-// KATA_TEST_SHARD=<i>/<n> keeps slice i of n of every test file. Files are dealt in pool order, reversing direction each
-// round (1, 2, 3, 4, 4, 3, 2, 1, ... for four slices), so the slowest file and the fifth-slowest don't land in the same slice.
-// CI runs one slice per job.
+// KATA_TEST_SHARD=<i>/<n> keeps slice i of n of the test files: longest first, each file goes to the slice with the least
+// recorded seconds so far (the lower slice number on a tie), so every file lands in exactly one slice. CI runs one slice per job.
+// The files under "quiet" in timings.json time races against a busy CPU: they are dealt like any other file, but run one at a
+// time after the pool of their slice has drained, and weigh four times their seconds in the deal.
 const shardSpec = process.env.KATA_TEST_SHARD || undefined;
 const shardMatch = shardSpec?.match(/^(\d+)\/(\d+)$/);
 const [SHARD, SHARDS] = shardMatch ? [Number(shardMatch[1]), Number(shardMatch[2])] : [1, 1];
@@ -190,14 +187,14 @@ if (shardSpec && !(shardMatch && SHARD >= 1 && SHARD <= SHARDS)) throw new Error
 
 // One `bun test` per file in a pool of poolSize() workers, each with its own KATA_HOME under the root.
 // A file's output is printed whole when it ends, so parallel files never interleave.
-async function runPool(files: string[], bunTest: string[]): Promise<number> {
+async function runPool(files: string[], bunTest: string[], size = poolSize()): Promise<number> {
   const queue = slowFirst(files);
   const started = Date.now();
   let passed = 0, failed = 0;
   const failures: string[] = [];
   const worker = async (n: number) => {
     const home = path.join(root, `home-${n}`);
-    mkdirSync(home);
+    mkdirSync(home, { recursive: true });
     const workerEnv = { ...env, KATA_HOME: home };
     assertIsolated(workerEnv);
     for (let file = queue.shift(); file && !signalled; file = queue.shift()) {
@@ -212,8 +209,8 @@ async function runPool(files: string[], bunTest: string[]): Promise<number> {
       if (code === 0 && !left.length) passed++; else { failed++; failures.push(file); }
     }
   };
-  await Promise.all(Array.from({ length: Math.min(poolSize(), queue.length) }, (_, n) => worker(n)));
-  console.log(`\n${files.length} test files: ${passed} passed, ${failed} failed${signalled ? ", interrupted" : ""}, ${((Date.now() - started) / 1000).toFixed(1)} s with ${poolSize()} workers.`);
+  await Promise.all(Array.from({ length: Math.min(size, queue.length) }, (_, n) => worker(n)));
+  console.log(`\n${files.length} test files: ${passed} passed, ${failed} failed${signalled ? ", interrupted" : ""}, ${((Date.now() - started) / 1000).toFixed(1)} s with ${size} workers.`);
   for (const file of failures) console.log(`  FAILED ${file}`);
   return failed ? 1 : 0;
 }
@@ -244,9 +241,6 @@ try {
   // would then miss or repeat files.
   // Test files live in one folder per subject (tests/<host>, tests/core, tests/tooling); the helpers in tests/support and the recorded fixtures are no test sources.
   const allTests = (readdirSync("tests", { recursive: true }) as string[]).map(file => file.split(path.sep).join("/")).filter(file => file.endsWith(".test.ts") && !/(^|\/)(support|fixtures)\//.test(file)).sort().map(file => "./tests/" + file);
-  // A slow file that was renamed would otherwise drop out of the order silently and change which CI job runs which file.
-  const gone = SLOW_FIRST.filter(file => !allTests.includes(file));
-  if (gone.length) throw new Error(`SLOW_FIRST in tests/run.ts names test files that do not exist: ${gone.join(", ")}.`);
   // KATA_TEST_AFFECTED_SINCE=<ref> makes `all` run only the test files a change since the merge base with <ref> can
   // affect (see tests/support/affected.ts). Whenever the selection cannot be trusted, everything runs.
   const since = args[0] === "all" ? process.env.KATA_TEST_AFFECTED_SINCE || undefined : undefined;
@@ -267,8 +261,18 @@ try {
       }
     }
   }
-  const slice = (k: number) => Math.floor(k / SHARDS) % 2 === 0 ? k % SHARDS : SHARDS - 1 - (k % SHARDS);
-  const shardTests = slowFirst(testPool).filter((_, k) => slice(k) === SHARD - 1);
+  // Tells CI whether this run covered every test file or only the affected ones (a pass is recorded under that name).
+  if (process.env.KATA_TEST_SELECTION_FILE) writeFileSync(process.env.KATA_TEST_SELECTION_FILE, testPool === allTests ? "full" : "affected");
+  // A quiet file keeps the whole runner to itself: it holds its slice for about the seconds it took beside three other files,
+  // where a pooled file holds a quarter of that, so it is dealt four times as heavy. A file counts at least one second (its process
+  // start), so the files recorded as instant spread over the slices.
+  const dealtSeconds = (file: string) => Math.max(secondsOf(file), 1) * (quiet.has(file) ? 4 : 1);
+  const load = new Array<number>(SHARDS).fill(0);
+  const shardTests = [...testPool].sort((a, b) => dealtSeconds(b) - dealtSeconds(a) || (a < b ? -1 : 1)).filter(file => {
+    const lightest = load.indexOf(Math.min(...load));
+    load[lightest] += dealtSeconds(file);
+    return lightest === SHARD - 1;
+  });
   if (SHARDS > 1) console.log(`Shard ${SHARD}/${SHARDS}: ${shardTests.length} of ${testPool.length} test files.`);
   const bunTest = [process.execPath, "test", "--timeout", "15000"];
   // `changed [ref]` keeps only the test files whose imports reach a file git sees as changed
@@ -283,7 +287,10 @@ try {
   const pooled = !everything && !changed.length && named.length > 1 && named.every(arg => arg.endsWith(".test.ts"));
   // `bun test` with no file names would run every test file under the directory, so an empty slice runs nothing at all.
   const suites: (() => Promise<number>)[] = everything && !shardTests.length ? []
-    : everything && poolSize() > 1 ? [() => runPool(shardTests, bunTest)]
+    : everything && poolSize() > 1 ? [
+      () => runPool(shardTests.filter(file => !quiet.has(file)), bunTest),
+      () => runPool(shardTests.filter(file => quiet.has(file)), bunTest, 1)
+    ]
     : pooled && poolSize() > 1 ? [() => runPool(named, bunTest)]
     : [() => runOne([...bunTest, ...changed, ...(changed.length ? allTests : everything ? shardTests : named)])];
   if (everything && !shardTests.length) console.log("No test files in this slice.");

@@ -24,6 +24,8 @@ jobs:
   attention:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: write
     env:
       # The minimum omp of docs/how-to/install.md (Compatibility).
       OMP_VERSION: "19.3.0"
@@ -31,18 +33,31 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - id: hit
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: sh .github/ci/leg.sh hit omp-attention
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        if: steps.hit.outputs.hit != 'true'
         with:
           node-version: '24'
           package-manager-cache: false
       - name: Install Bun and public Kata
+        if: steps.hit.outputs.hit != 'true'
         uses: ./.github/actions/setup-kata
         with:
           bin: ${{ runner.temp }}/kata-bin
       - name: Install dependencies and isolated harnesses
+        if: steps.hit.outputs.hit != 'true'
         run: |
           bun install --ignore-scripts --frozen-lockfile
           npm install --ignore-scripts --prefix "$RUNNER_TEMP/harnesses" "@oh-my-pi/pi-coding-agent@$OMP_VERSION"
           echo "OMP_BIN=$RUNNER_TEMP/harnesses/node_modules/.bin/omp" >> "$GITHUB_ENV"
       - name: Actual OMP bash path and native Pi lead control
+        if: steps.hit.outputs.hit != 'true'
         run: bun run smoke:omp-attention
+      - name: Record the pass
+        if: steps.hit.outputs.hit != 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: sh .github/ci/leg.sh mark omp-attention
