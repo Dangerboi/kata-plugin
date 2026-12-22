@@ -2,7 +2,7 @@
 type: Guide
 title: Developing kata-plugin
 description: How to work on kata-plugin, covering isolated test runs, the wording budget and required-rules checks, the source layout and vendored core, smoke tests against real omp, OpenCode, Hermes, dsh, Antigravity and Claude Code, docs frontmatter, the changelog and releases.
-generated: { by: omp/claude-opus-5-6, at: "2026-12-22T10:45:58Z" }
+generated: { by: omp/claude-opus-5-6, at: "2026-12-22T12:08:56Z" }
 ---
 
 # Development
@@ -19,7 +19,7 @@ bun run check:rules
 bun run check:docs
 ```
 
-The pi tests load Kata's real native pi adapter, never a fake: they install it with `kata agent-hook install`, which every supported Kata (`MINIMUM` in `core/kata-cli.ts` and later) has. `test` runs the adapter tests of every host (omp, pi, OpenCode, Claude Code, Codex, dsh, Antigravity and Hermes; the focused Antigravity command is `bun tests/run.ts ./tests/antigravity/antigravity.test.ts`; `tests/hermes/hermes-python.test.ts` runs the Hermes shim's Python tests in `tests/hermes` with the `python3` on `PATH`), real-Kata integration tests, and revision conformance. The adapter tests and every `smoke:*` script load the vendored copies in `plugins/*`, so every runner and every `smoke:*` script refuse to start until `bun run build:plugins` has refreshed them after a `core/` edit.
+The pi tests load Kata's real native pi adapter, never a fake: they install it with `kata agent-hook install`, which every supported Kata (`MINIMUM` in `core/kata-cli.ts` and later) has. `test` runs the adapter tests of every host (omp, pi, OpenCode, Claude Code, Codex, dsh, Antigravity and Hermes; the focused Antigravity command is `bun tests/run.ts ./tests/antigravity`; `tests/hermes/hermes-python.test.ts` runs the Hermes shim's Python tests in `tests/hermes` with the `python3` on `PATH`), real-Kata integration tests, and revision conformance. The adapter tests and every `smoke:*` script load the vendored copies in `plugins/*`, so every runner and every `smoke:*` script refuse to start until `bun run build:plugins` has refreshed them after a `core/` edit.
 
 Test files sit in one folder per subject under `tests/`: `tests/<host>/` (`oh-my-pi`, `pi`, `opencode`, `claude-code`, `codex`, `dsh`, `hermes`, `antigravity`) for a host adapter's tests and its fake host and fixtures, `tests/core/` for the core modules (a file that drives a host's fake host only to reach core behaviour still belongs there), and `tests/tooling/` for the repo's own tooling and packaging. A helper that several folders import lives in `tests/support/` (`kata-fixture.ts`, `kata-errors.ts`, `core-settings.ts`, `core-host.ts`, `isolation.ts`, `mcp-fixture.ts`, `rules.ts`, `open-pr.ts`, `affected.ts`, `kata-wrapper.ts`, `run-args.ts`, `timings.ts`); a helper only one folder imports sits in that folder. The recorded host fixtures sit next to their tests (`tests/codex/fixtures`, `tests/hermes/fixtures`). `tests/run.ts` stays at the top and finds every `*.test.ts` below `tests/` by itself, so a new test file needs no registration.
 
