@@ -286,14 +286,16 @@ test("a failed child detail read defers both finished ancestors without review",
   expect((await issue("leaf")).parent.short_id).toBe((await issue("middle")).short_id);
 
   for (const row of Object.values(tasks)) Object.assign(row, { status: "done", outcome: "Delivered " + row.id });
-  // The finished child has also left the board, so only its issue still names its parent.
-  Object.assign(tasks.leaf, { absent: true, unreadable: true });
-  board();
-  await mirror();
-  for (const id of ["middle", "root"]) {
-    const row = await issue(id);
-    expect(row.status).toBe("open");
-    expect(row.labels ?? []).not.toContain("needs-review");
+  // On the board and then off it, where only the child's issue still names its parent.
+  for (const absent of [false, true]) {
+    Object.assign(tasks.leaf, { absent, unreadable: true });
+    board();
+    await mirror();
+    for (const id of ["middle", "root"]) {
+      const row = await issue(id);
+      expect(row.status).toBe("open");
+      expect(row.labels ?? []).not.toContain("needs-review");
+    }
   }
 
   tasks.leaf.unreadable = false;
@@ -373,17 +375,20 @@ test("a throttled child defers the parent without review, and a returning failur
   expect(parent.status).toBe("open");
   for (const id of Object.keys(tasks)) expect((await issue(id)).labels).not.toContain("needs-review");
 
-  // The throttle cuts each of these passes short.
+  // The throttle cuts each of these passes short. One task also fails its creation, leaves the board and returns.
+  task("lost", { unreadable: true });
   const errors = spyOn(console, "error");
   try {
     for (const unreadable of [true, "detail unavailable", true, false, true]) {
       Object.assign(tasks.late, { absent: true, unreadable });
+      tasks.lost.absent = unreadable === false;
       board();
       await expectRejection(mirror(), /throttle/i);
     }
     const busy = "late error: Infinitary is still answering an earlier command; run this again code: BUSY";
     const lines = errors.mock.calls.map(call => call.join(" ")).filter(line => line.startsWith("late "));
     expect(lines).toEqual([busy, "late error: detail unavailable code: BUSY", busy, busy]);
+    expect(errors.mock.calls.filter(call => call.join(" ").startsWith("INF-lost "))).toHaveLength(2);
   } finally {
     errors.mockRestore();
   }

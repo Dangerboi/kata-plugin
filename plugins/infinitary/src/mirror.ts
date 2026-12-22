@@ -43,7 +43,8 @@ async function nameTeammate(run: (...args: string[]) => Promise<string>, ref: st
 }
 
 // The latest reason each task gave at each step of a pass: one is printed when it first appears or changes.
-let reported = new Map<string, string>();
+// A step that gets its list forgets the tasks no longer on it.
+const reported = new Map<string, string>();
 
 // A task that fails or waits in a pass makes its parent wait for the next one, unless a person moved its issue elsewhere.
 export async function mirror() {
@@ -63,7 +64,6 @@ export async function mirror() {
 	const running = new Set(board.tasks.filter(active).map(t => t.id));
 	const detail = (id: string) => read<Task>("inf:tasks:detail", id, "--string");
 	const deferred = new Set<string>();
-	const failures = new Map<string, string>();
 	let step = 0;
 
 	async function create(task: Task): Promise<KataIssue> {
@@ -86,6 +86,7 @@ export async function mirror() {
 
 	async function eachTask<T extends { id: string; key: string }>(list: T[], action: (task: T) => Promise<void>) {
 		step++;
+		for (const at of reported.keys()) if (at.startsWith(step + " ") && !list.some(task => step + " " + task.id === at)) reported.delete(at);
 		for (const task of list) {
 			const at = step + " " + task.id;
 			try {
@@ -96,7 +97,6 @@ export async function mirror() {
 				const reason = reasonOf(error);
 				if (reported.get(at) !== reason) console.error(task.key, reason);
 				reported.set(at, reason);
-				failures.set(at, reason);
 				// A task deleted in Infinitary fails every read, so no parent waits for it.
 				if (!reason.startsWith('error: "Unknown task ')) deferred.add(task.id);
 			}
@@ -190,5 +190,4 @@ export async function mirror() {
 		}
 	}
 	for (const task of closing.values()) await settle(task);
-	reported = failures;
 }

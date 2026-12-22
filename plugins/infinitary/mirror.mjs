@@ -920,7 +920,6 @@ async function mirror() {
   const running = new Set(board.tasks.filter(active).map((t) => t.id));
   const detail = (id) => read("inf:tasks:detail", id, "--string");
   const deferred = new Set;
-  const failures = new Map;
   let step = 0;
   async function create(task) {
     const project = board.projects.find((p) => p.id === task.projectId);
@@ -955,6 +954,9 @@ async function mirror() {
   }
   async function eachTask(list, action) {
     step++;
+    for (const at of reported.keys())
+      if (at.startsWith(step + " ") && !list.some((task) => step + " " + task.id === at))
+        reported.delete(at);
     for (const task of list) {
       const at = step + " " + task.id;
       try {
@@ -967,7 +969,6 @@ async function mirror() {
         if (reported.get(at) !== reason)
           console.error(task.key, reason);
         reported.set(at, reason);
-        failures.set(at, reason);
         if (!reason.startsWith('error: "Unknown task '))
           deferred.add(task.id);
       }
@@ -1087,7 +1088,6 @@ async function mirror() {
   }
   for (const task of closing.values())
     await settle(task);
-  reported = failures;
 }
 
 // src/main.ts
