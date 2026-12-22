@@ -99,11 +99,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          mode=full
-          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$(cat "$KATA_TEST_SELECTION_FILE" 2>/dev/null)" != full ]; then
-            mode=affected
-          fi
-          sh .github/ci/leg.sh mark "compat-${{ matrix.kata }}-${{ matrix.shard }}" "$mode"
+          sh .github/ci/leg.sh mark "compat-${{ matrix.kata }}-${{ matrix.shard }}" "$(sh .github/ci/selection-mode.sh)"
 
   static:
     name: typecheck and vendored copies

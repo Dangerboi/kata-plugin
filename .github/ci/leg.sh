@@ -6,7 +6,7 @@
 # push of a commit whose workflow files match no branch tip (an old release tag).
 #
 #   leg.sh hit <leg>          writes hit=true|false to $GITHUB_OUTPUT (stdout when unset); always exits 0
-#   leg.sh mark <leg> [mode]  records a pass; mode is full or affected, with CI_MODES only
+#   leg.sh mark <leg> [mode]  records a pass; with CI_MODES, mode is full or affected (else exits 1)
 #                             (a push that keeps failing only warns: a missing pass costs a re-run)
 #   leg.sh prune              deletes the pass refs recorded over 30 days ago
 #
@@ -14,8 +14,11 @@
 # A leg that does not run every test on a pull request (CI_MODES set) is recorded as <leg>.full or <leg>.affected-<base>;
 # a push to a branch hits only <leg>.full, and a pull request also hits <leg>.affected-<its base> (CI_BASE_SHA).
 set -eu
+# A stalled connection (under 1000 bytes/s for 30 s) fails the git call instead of holding the job.
+export GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME="${GIT_HTTP_LOW_SPEED_TIME:-30}"
 
 cmd=${1:-}
+# A matrix shard such as 1/7 is named 1of7: a slash would nest the ref.
 leg=$(printf %s "${2:-}" | sed 's,/,of,g')
 
 tree=$(git rev-parse 'HEAD^{tree}')
@@ -81,9 +84,15 @@ hit)
 mark)
 	ref=$prefix/$leg
 	if [ -n "${CI_MODES:-}" ]; then
-		mode=${3:-full}
-		if [ "$mode" = affected ]; then mode=affected-$(printf %s "${CI_BASE_SHA:?}" | cut -c1-10); fi
-		ref=$ref.$mode
+		# Only full lets a push to main skip a slice's tests, so nothing else may stand for it.
+		case "${3:-}" in
+		full) ref=$ref.full ;;
+		affected) ref=$ref.affected-$(printf %s "${CI_BASE_SHA:?}" | cut -c1-10) ;;
+		*)
+			echo "::error::leg.sh mark: the mode is full or affected, got '${3:-}'; nothing recorded." >&2
+			exit 1
+			;;
+		esac
 	fi
 	: "${GITHUB_REPOSITORY:?}"
 	tries=1

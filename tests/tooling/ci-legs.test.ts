@@ -11,7 +11,7 @@ let dir: string, client: string, origin: string, bin: string;
 let env: Record<string, string>;
 
 const run = (command: string[], extra: Record<string, string> = {}) => {
-  const done = Bun.spawnSync(command, { cwd: client, env: { ...env, ...extra }, stdout: "pipe", stderr: "pipe" });
+  const done = Bun.spawnSync(command, { cwd: client, env: { ...env, ...extra }, stdout: "pipe", stderr: "pipe", timeout: 20_000 });
   return { code: done.exitCode, out: done.stdout.toString(), err: done.stderr.toString() };
 };
 const git = (cwd: string, args: string[], extra?: Record<string, string>) => {
@@ -77,6 +77,62 @@ describe.skipIf(process.platform === "win32")("CI pass records", () => {
     expect(leg(["hit", "compat-1/7"], { ...pull, CI_BASE_SHA: "fedcba9876543210" }).out).toContain("hit=false");
     expect(leg(["hit", "compat-1/7"], { CI_MODES: "1", GITHUB_EVENT_NAME: "push" }).out).toContain("hit=false");
   });
+
+  test("a pass is not found after a source change, nor after a change under .github", () => {
+    expect(leg(["mark", "static"]).code).toBe(0);
+    expect(leg(["hit", "static"]).out).toContain("hit=true");
+    for (const file of ["source.ts", ".github/workflow.yml"]) {
+      git(client, ["reset", "--quiet", "--hard", "HEAD"]);
+      writeFileSync(path.join(client, file), "changed");
+      git(client, ["add", "."]);
+      git(client, ["commit", "--quiet", "-m", file]);
+      expect(leg(["hit", "static"]).out).toContain("hit=false");
+      git(client, ["reset", "--quiet", "--hard", "HEAD~1"]);
+    }
+  });
+
+  test("prune deletes a pass recorded 31 days ago and keeps one recorded 29 days ago", () => {
+    for (const days of [29, 31]) git(origin, ["update-ref", `refs/ci/ok/x/y/${days}`, dated(new Date(Date.now() - days * 86_400_000).toISOString(), "pass")]);
+    expect(leg(["prune"])).toMatchObject({ code: 0 });
+    expect(passes()).toEqual(["refs/ci/ok/x/y/29"]);
+  });
+
+  test("a mode other than full or affected records nothing and fails the step", () => {
+    for (const mode of [[], [""], ["Full"], ["full affected"]]) {
+      const marked = leg(["mark", "compat-1/7", ...mode], { CI_MODES: "1" });
+      expect(marked.code).toBe(1);
+      expect(marked.err).toContain("nothing recorded");
+    }
+    expect(passes()).toEqual([]);
+  });
+
+  test("only a selection file that says full makes a pull request's slice full", () => {
+    copyFileSync(path.resolve(SCRIPT, "../selection-mode.sh"), path.join(client, "selection-mode.sh"));
+    const file = path.join(dir, "selection");
+    const mode = (event: string) => run(["sh", "selection-mode.sh"], { GITHUB_EVENT_NAME: event, KATA_TEST_SELECTION_FILE: file }).out.trim();
+    expect(mode("pull_request")).toBe("affected");
+    for (const [text, expected] of [["full", "full"], ["affected", "affected"], ["", "affected"], ["fullx", "affected"], ["full\naffected", "affected"]] as const) {
+      writeFileSync(file, text);
+      expect([text, mode("pull_request")]).toEqual([text, expected]);
+    }
+    expect(mode("push")).toBe("full");
+  });
+
+  test("a connection that stalls answers no pass, and a mark over it warns", () => {
+    // Accepts connections (the kernel does, while this thread waits) and never answers.
+    const server = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+    try {
+      const url = `http://127.0.0.1:${server.port}`;
+      git(client, ["remote", "set-url", "origin", `${url}/origin.git`]);
+      const stalled = { GIT_HTTP_LOW_SPEED_TIME: "1", GITHUB_SERVER_URL: url };
+      expect(leg(["hit", "static"], stalled).out).toContain("hit=false");
+      const marked = leg(["mark", "static"], stalled);
+      expect(marked.code).toBe(0);
+      expect(marked.out).toContain("::warning::Could not record");
+    } finally {
+      server.stop(true);
+    }
+  }, 30_000);
 
   test("a mark that keeps failing warns and leaves the job green", () => {
     const marked = leg(["mark", "static"], { GITHUB_REPOSITORY: "nowhere" });

@@ -20,3 +20,11 @@ test("every test file lands in exactly one slice of each Kata release's matrix",
     expect(dealt.sort()).toEqual([...allTests].sort());
   }
 });
+
+test("slices are dealt by recorded seconds, a file without a time counting as the median", () => {
+  const files = ["a", "b", "c", "d", "e", "x"].map(name => `./tests/${name}.test.ts`);
+  const times = parseTimings(JSON.stringify({ "tests/a.test.ts": 100, "tests/b.test.ts": 60, "tests/c.test.ts": 50, "tests/d.test.ts": 50, "tests/e.test.ts": 10 }), files);
+  expect(times.secondsOf("./tests/x.test.ts")).toBe(50);
+  const slices = [1, 2].map(shard => dealSlice(files, times, shard, 2).map(file => path.basename(file, ".test.ts")));
+  expect(slices).toEqual([["a", "d", "e"], ["b", "c", "x"]]);
+});

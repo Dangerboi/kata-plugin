@@ -12,9 +12,10 @@ const timings = (text: string) => file("tests/timings.json", text);
 const testFile = (name: string, body: string) => file(`tests/x/${name}.test.ts`, `import { expect, test } from "bun:test";\nimport { appendFileSync, readFileSync } from "node:fs";\ntest("${name}", async () => {\n${body}\n}, 30_000);\n`);
 function start(args: string[], extra: Record<string, string> = {}) {
   if (!process.env.KATA_TEST_EXECUTABLE) throw new Error("KATA_TEST_EXECUTABLE is not set; run this file through tests/run.ts");
-  const env: Record<string, string | undefined> = { ...process.env, KATA_TEST_JOBS: "3", ...extra };
+  const env: Record<string, string | undefined> = { ...process.env, KATA_TEST_JOBS: "3" };
   delete env.KATA_TEST_SHARD;
   delete env.KATA_TEST_AFFECTED_SINCE;
+  Object.assign(env, extra);
   return Bun.spawn([process.execPath, "tests/run.ts", ...args], { cwd: dir, env, stdout: "pipe", stderr: "pipe" });
 }
 async function run(args: string[], extra?: Record<string, string>) {
@@ -43,6 +44,38 @@ test("only an all run writes the selection file, and no test file sees the varia
   expect(readFileSync(all, "utf8")).toBe("full");
   expect(await run(["./tests/x/env.test.ts"], { KATA_TEST_SELECTION_FILE: named })).toMatchObject({ code: 0 });
   expect(existsSync(named)).toBe(false);
+}, 60_000);
+
+test("an all run of the files a change affects says affected", async () => {
+  testFile("a", "");
+  testFile("b", "");
+  const git = (...args: string[]) => {
+    const done = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd: dir, stdout: "pipe", stderr: "pipe" });
+    if (done.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${done.stderr.toString()}`);
+    return done.stdout.toString().trim();
+  };
+  git("init", "--quiet");
+  git("add", "tests");
+  git("commit", "--quiet", "-m", "base");
+  const base = git("rev-parse", "HEAD");
+  testFile("a", "expect(1).toBe(1);");
+  git("commit", "--quiet", "-am", "change a");
+  const selection = path.join(dir, "selection");
+  const done = await run(["all"], { KATA_TEST_SELECTION_FILE: selection, KATA_TEST_AFFECTED_SINCE: base });
+  expect(done.code).toBe(0);
+  expect(done.out).toContain("1 of 2 test files");
+  expect(readFileSync(selection, "utf8")).toBe("affected");
+}, 60_000);
+
+test("two quiet files never run at once", async () => {
+  const log = path.join(dir, "log");
+  for (const name of ["one", "two"]) testFile(name, `appendFileSync(${JSON.stringify(log)}, "start ");\nawait Bun.sleep(1000);\nappendFileSync(${JSON.stringify(log)}, "end ");`);
+  timings('{"quiet": ["tests/x/one.test.ts", "tests/x/two.test.ts"]}');
+  for (const args of [["all"], ["./tests/x"]]) {
+    rmSync(log, { force: true });
+    expect(await run(args)).toMatchObject({ code: 0 });
+    expect(readFileSync(log, "utf8")).toBe("start end start end ");
+  }
 }, 60_000);
 
 test("a malformed timings.json, or a name in it without a test file, stops the run", async () => {
