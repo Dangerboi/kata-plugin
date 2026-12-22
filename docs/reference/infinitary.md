@@ -7,7 +7,7 @@ generated: { by: claude-code/claude-opus-5-6, at: "2026-12-22T15:25:00Z" }
 
 # Infinitary
 
-`plugins/infinitary/mirror.mjs` reads Infinitary's task board through its `infinitary-axi` command and keeps one Kata issue per task. It was read against the Infinitary source at c6e78e76 and has not been run against the app. What it cannot do is in [limits](../explanation/limits.md#infinitary).
+`plugins/infinitary/mirror.mjs` reads Infinitary's task board through its `infinitary-axi` command and keeps one Kata issue per task. An earlier build ran against the real `infinitary-axi` and Infinitary's core at c6e78e76, with no app window and no crewmate; merged pull requests, replaced tasks, reopening and `KATA_DEFAULT_PROJECT` were not part of that run. What it cannot do is in [limits](../explanation/limits.md#infinitary).
 
 ## Set up and run
 
@@ -30,8 +30,8 @@ Every work task on the board except reviews, the first mate's own tasks included
 ## What each issue gets
 
 - **Creation:** the task's title, its goal as the body, and the `infinitary` label.
-- **Links:** the parent, and a `blocked_by` for each task it waits on. A link the mirror made is removed when Infinitary drops it; links you add yourself stay.
-- **Claim:** once the task has a crewmate, an unowned issue is claimed under your Kata actor, with a teammate name made from the crewmate's. An issue someone else owns is left alone.
+- **Links:** the parent, and a `blocked_by` for each task it waits on. A link the mirror made is removed when Infinitary drops it. Links you add yourself stay, and a parent you set is kept over the task's.
+- **Claim:** once the task has a crewmate, an unowned issue is claimed under your Kata actor, with a teammate name such as `crewmate-949ddb`, one per task: Infinitary sends the word `crewmate`, not the crewmate's name. An issue someone else owns is left alone.
 
 ## How issues close
 
@@ -39,10 +39,10 @@ Every work task on the board except reviews, the first mate's own tasks included
 | --- | --- |
 | Done, with merged pull requests | Closes with each one as `pr:` evidence |
 | Done, with a result only | Closes with `external:Infinitary task <key>` as evidence and the result in the message |
-| Done, with neither | Stays open for review |
+| Done, with neither, or carried on by another task with no merged pull request | Stays open for review |
 | Dropped, other than failed | Closes as wontfix with the recorded reason, note and replacement |
 | Failed | Stays open for review |
 
-The result is the crewmate's report, else the recorded closing facts, else, for a finished parent that had no crewmate, its closing note. Children close before their parent. A close Kata refuses also leaves the issue open for review; a sibling throttle, an open child or an outage is tried again instead.
+The result is the crewmate's report, else the closing note of a finished first mate's task or of a finished parent that had no crewmate. Children close before their parent. A close Kata refuses, such as a parent's with a child still open, also leaves the issue open for review; after a sibling throttle, an edit made meanwhile or an outage it is tried again instead.
 
-An issue left for review gets one comment with the reason and the `needs-review` label. The mirror does not try its close again until you remove the label.
+An issue left for review gets one comment with the reason and the `needs-review` label. The mirror does not try its close again until you remove the label. An issue still open when its ended task leaves the board stays open.
