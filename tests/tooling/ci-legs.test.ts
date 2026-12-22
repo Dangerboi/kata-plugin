@@ -33,7 +33,17 @@ const program = (file: string, body: string) => {
   chmodSync(file, 0o755);
 };
 
-describe.skipIf(process.platform === "win32")("CI pass records", () => {
+// leg.sh bounds its calls with GNU timeout, which runners have and Windows and a stock macOS lack.
+const timeout = Bun.which("timeout");
+
+// Cuts every bound to a second, and returns what the script asked for.
+const shortTimeouts = () => {
+  const log = path.join(dir, "bounds");
+  program(path.join(bin, "timeout"), `echo "$1" >>"${log}"\nshift\nexec "${timeout}" 1 "$@"`);
+  return () => readFileSync(log, "utf8").split("\n").filter(Boolean);
+};
+
+describe.skipIf(process.platform === "win32" || !timeout)("CI pass records", () => {
   beforeEach(() => {
     dir = mkdtempSync(path.join(os.tmpdir(), "ci-legs-"));
     client = path.join(dir, "client");
@@ -115,7 +125,9 @@ describe.skipIf(process.platform === "win32")("CI pass records", () => {
       writeFileSync(file, text);
       expect([text, mode("pull_request")]).toEqual([text, expected]);
     }
+    rmSync(file);
     expect(mode("push")).toBe("full");
+    for (const event of ["workflow_dispatch", "schedule", "merge_group", ""]) expect([event, mode(event)]).toEqual([event, "affected"]);
   });
 
   test("a connection that stalls answers no pass, and a mark over it warns", () => {
@@ -124,13 +136,34 @@ describe.skipIf(process.platform === "win32")("CI pass records", () => {
     try {
       const url = `http://127.0.0.1:${server.port}`;
       git(client, ["remote", "set-url", "origin", `${url}/origin.git`]);
-      const stalled = { GIT_HTTP_LOW_SPEED_TIME: "1", GITHUB_SERVER_URL: url };
+      const stalled = { GITHUB_SERVER_URL: url };
+      shortTimeouts();
       expect(leg(["hit", "static"], stalled).out).toContain("hit=false");
       const marked = leg(["mark", "static"], stalled);
       expect(marked.code).toBe(0);
       expect(marked.out).toContain("::warning::Could not record");
     } finally {
       server.stop(true);
+    }
+  }, 30_000);
+
+  test("a call that never returns is cut off, so hit answers no pass, mark warns and prune fails", () => {
+    git(origin, ["update-ref", "refs/ci/ok/x/y/old", dated(OLD, "old pass")]);
+    const real = Bun.which("git")!;
+    const bounds = shortTimeouts();
+    const hang = (calls: string) => program(path.join(bin, "git"), `case " $* " in ${calls}) exec /bin/sleep 100 ;; esac\nexec "${real}" "$@"`);
+    hang('*" ls-remote "*|*" push "*|*" fetch "*');
+    expect(leg(["hit", "static"]).out).toContain("hit=false");
+    const marked = leg(["mark", "static"]);
+    expect(marked.code).toBe(0);
+    expect(marked.out).toContain("::warning::Could not record");
+    expect(bounds()).toEqual(["60", "60", "60", "60"]);
+    // What prune calls up to each hang, and how it ends: each call is cut off, not left to the test's own limit.
+    for (const [call, code, asked] of [['*" fetch "*', 124, ["60", "300"]], ['*" push "*', 1, ["60", "300", "300", "60"]]] as const) {
+      hang(call);
+      rmSync(path.join(dir, "bounds"));
+      expect([call, leg(["prune"]).code]).toEqual([call, code]);
+      expect([call, bounds()]).toEqual([call, [...asked]]);
     }
   }, 30_000);
 

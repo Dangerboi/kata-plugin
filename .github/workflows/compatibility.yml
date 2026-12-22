@@ -53,7 +53,9 @@ jobs:
           # The affected-test selection diffs against the pull request's base, which needs the history between the two.
           fetch-depth: 0
 
+      # "Re-run jobs" runs for real: no recorded pass answers a second attempt, and a green one still records its pass.
       - id: hit
+        if: github.run_attempt == 1
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: sh .github/ci/leg.sh hit compat-${{ matrix.kata }}-${{ matrix.shard }}
@@ -112,6 +114,7 @@ jobs:
         with:
           persist-credentials: false
       - id: hit
+        if: github.run_attempt == 1
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: sh .github/ci/leg.sh hit static
