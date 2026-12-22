@@ -56,11 +56,10 @@ export async function mirror() {
 		const args = ["--force-new", "--idempotency-key", "infinitary-" + task.id, "--label", "infinitary", "--meta", TASK + "=" + task.id,
 			"--body", (await detail(task.id))?.goal ?? "", "--", task.title];
 		if (folder && existsSync(folder)) {
-			try {
-				return JSON.parse(await kata.run(NO_JOB, ["create", ...args], folder, { env: { KATA_DEFAULT_PROJECT: "" } })).issue;
-			} catch (error) {
+			const bound = await kata.run(NO_JOB, ["create", ...args], folder, { env: { KATA_DEFAULT_PROJECT: "" } }).catch((error: unknown): undefined => {
 				if (!isKataCode(error, "project_not_initialized")) throw error;
-			}
+			});
+			if (bound !== undefined) return JSON.parse(bound).issue;
 		}
 		const fallback = process.env.KATA_DEFAULT_PROJECT;
 		const name = fallback || project.name.replaceAll("#", "-");
@@ -69,8 +68,8 @@ export async function mirror() {
 		return JSON.parse(await run("create", "--project", name, ...label, ...args)).issue;
 	}
 
-	async function eachTask(action: (task: Task) => Promise<void>) {
-		for (const task of tasks) {
+	async function eachTask<T extends { key: string }>(list: T[], action: (task: T) => Promise<void>) {
+		for (const task of list) {
 			try { await action(task); }
 			catch (error) {
 				if (isUnusable(error)) throw error;
@@ -79,7 +78,7 @@ export async function mirror() {
 		}
 	}
 
-	await eachTask(async task => {
+	await eachTask(tasks, async task => {
 		const issue = issues.get(task.id);
 		if (!issue) {
 			const created = await create(task);
@@ -95,44 +94,36 @@ export async function mirror() {
 	const refOf = (id: string) => issues.get(id)?.qualified_id;
 	const mirrored = new Set([...issues.values()].map(issue => issue.qualified_id));
 	const onBoard = new Set([...present].map(refOf));
-	await eachTask(async task => {
+	await eachTask(tasks, async task => {
 		const issue = issues.get(task.id);
 		if (!issue) return;
 		const parent = task.parentId && refOf(task.parentId);
 		const currentParent = issue.parent?.qualified_id;
 		const waits = new Set(board.links.filter(l => l.type === "blocks" && l.toId === task.id).map(l => refOf(l.fromId)));
 		const blockers = new Set(issue.blocked_by?.map(link => link.qualified_id));
-		const edits: string[] = [];
-		if (task.title !== issue.title) edits.push("--title", task.title);
+		const edits = task.title === issue.title ? [] : ["--title", task.title];
 		if (parent && parent !== currentParent && (!currentParent || mirrored.has(currentParent))) edits.push("--parent", parent);
 		else if (!task.parentId && currentParent && onBoard.has(currentParent)) edits.push("--remove-parent", currentParent);
 		for (const ref of blockers) if (ref && onBoard.has(ref) && !waits.has(ref)) edits.push("--remove-blocked-by", ref);
 		for (const ref of waits) if (ref && !blockers.has(ref)) edits.push("--blocked-by", ref);
-		if (edits.length) await run("edit", issue.qualified_id!, ...edits);
-		if (issue.status !== "closed" && task.assignee) {
-			const current = edits.length ? (await kata.show(NO_JOB, issue.qualified_id!, cwd)).issue : issue;
-			const previous = teammateOf(current);
-			const name = teammateFor(task.id, undefined, task.assignee);
-			if (current.owner && !previous.endsWith(name.slice(name.lastIndexOf("-")))) return;
-			if (previous !== name) await run("meta", "set", issue.qualified_id!, META.teammate, name, "--if-match", String(current.revision));
-			if (current.owner) return;
-			await run("claim", issue.qualified_id!, "--if-unowned", "--teammate", name);
-			console.log("Claimed", task.key, name);
-		}
+		const current: KataIssue = edits.length ? JSON.parse(await run("edit", issue.qualified_id!, ...edits)).issue : issue;
+		if (issue.status === "closed" || !task.assignee) return;
+		const previous = teammateOf(current);
+		const name = teammateFor(task.id, undefined, task.assignee);
+		if (current.owner && !previous.endsWith(name.slice(name.lastIndexOf("-")))) return;
+		if (previous !== name) await run("meta", "set", issue.qualified_id!, META.teammate, name, "--if-match", String(current.revision));
+		if (current.owner) return;
+		await run("claim", issue.qualified_id!, "--if-unowned", "--teammate", name);
+		console.log("Claimed", task.key, name);
 	});
 
 	const closing = new Map<string, Task>();
-	for (const [id, issue] of issues) {
-		if (issue.status === "closed" || hasLabel(issue, NEEDS_REVIEW)) continue;
-		if (running.has(id) || tasks.some(t => t.parentId === id && !issues.has(t.id))) continue;
-		try {
-			const task = await detail(id);
-			if (task && !active(task)) closing.set(id, task);
-		} catch (error) {
-			if (isUnusable(error)) throw error;
-			console.error(id, reasonOf(error));
-		}
-	}
+	await eachTask([...issues].map(([key, issue]) => ({ key, issue })), async ({ key, issue }) => {
+		if (issue.status === "closed" || hasLabel(issue, NEEDS_REVIEW)) return;
+		if (running.has(key) || tasks.some(t => t.parentId === key && !issues.has(t.id))) return;
+		const task = await detail(key);
+		if (task && !active(task)) closing.set(key, task);
+	});
 	async function settle(task: Task) {
 		if (!closing.delete(task.id)) return;
 		for (const child of closing.values()) if (child.parentId === task.id) await settle(child);
