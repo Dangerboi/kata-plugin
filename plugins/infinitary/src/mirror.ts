@@ -46,7 +46,6 @@ export async function mirror() {
 		if (typeof id === "string") issues.set(id, issue);
 	}
 	const tasks = board.tasks.filter(t => t.kind === "work" && !t.reviewOf);
-	const present = new Set(board.tasks.map(t => t.id));
 	const running = new Set(board.tasks.filter(active).map(t => t.id));
 	const detail = (id: string) => read<Task>("inf:tasks:detail", id, "--string");
 
@@ -54,7 +53,7 @@ export async function mirror() {
 		const project = board.projects.find(p => p.id === task.projectId)!;
 		const folder = repos.find(r => r.name === (task.repo ?? project.repo)?.name)?.path;
 		const args = ["--force-new", "--idempotency-key", "infinitary-" + task.id, "--label", "infinitary", "--meta", TASK + "=" + task.id,
-			"--body", (await detail(task.id))?.goal ?? "", "--", task.title];
+			"--body", (await detail(task.id)).goal ?? "", "--", task.title];
 		if (folder && existsSync(folder)) {
 			const bound = await kata.run(NO_JOB, ["create", ...args], folder, { env: { KATA_DEFAULT_PROJECT: "" } }).catch((error: unknown): undefined => {
 				if (!isKataCode(error, "project_not_initialized")) throw error;
@@ -93,7 +92,7 @@ export async function mirror() {
 
 	const refOf = (id: string) => issues.get(id)?.qualified_id;
 	const mirrored = new Set([...issues.values()].map(issue => issue.qualified_id));
-	const onBoard = new Set([...present].map(refOf));
+	const onBoard = new Set(board.tasks.map(t => refOf(t.id)));
 	await eachTask(tasks, async task => {
 		const issue = issues.get(task.id);
 		if (!issue) return;
@@ -122,7 +121,7 @@ export async function mirror() {
 		if (issue.status === "closed" || hasLabel(issue, NEEDS_REVIEW)) return;
 		if (running.has(key) || tasks.some(t => t.parentId === key && !issues.has(t.id))) return;
 		const task = await detail(key);
-		if (task && !active(task)) closing.set(key, task);
+		if (!active(task)) closing.set(key, task);
 	});
 	async function settle(task: Task) {
 		if (!closing.delete(task.id)) return;

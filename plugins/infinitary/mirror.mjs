@@ -907,7 +907,6 @@ async function mirror() {
       issues.set(id, issue);
   }
   const tasks = board.tasks.filter((t) => t.kind === "work" && !t.reviewOf);
-  const present = new Set(board.tasks.map((t) => t.id));
   const running = new Set(board.tasks.filter(active).map((t) => t.id));
   const detail = (id) => read("inf:tasks:detail", id, "--string");
   async function create(task) {
@@ -922,7 +921,7 @@ async function mirror() {
       "--meta",
       TASK + "=" + task.id,
       "--body",
-      (await detail(task.id))?.goal ?? "",
+      (await detail(task.id)).goal ?? "",
       "--",
       task.title
     ];
@@ -966,7 +965,7 @@ async function mirror() {
   });
   const refOf = (id) => issues.get(id)?.qualified_id;
   const mirrored = new Set([...issues.values()].map((issue) => issue.qualified_id));
-  const onBoard = new Set([...present].map(refOf));
+  const onBoard = new Set(board.tasks.map((t) => refOf(t.id)));
   await eachTask(tasks, async (task) => {
     const issue = issues.get(task.id);
     if (!issue)
@@ -1007,7 +1006,7 @@ async function mirror() {
     if (running.has(key) || tasks.some((t) => t.parentId === key && !issues.has(t.id)))
       return;
     const task = await detail(key);
-    if (task && !active(task))
+    if (!active(task))
       closing.set(key, task);
   });
   async function settle(task) {

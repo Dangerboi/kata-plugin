@@ -43,7 +43,7 @@ if (command === "watch") {
   } else console.log(JSON.stringify({ cursor: "first", changes: [] }));
 } else {
   const value = channel === "inf:tasks:board" ? data.board : channel === "inf:repos:list" ? data.repos : data.tasks[id];
-  if ((!value && id === "purged") || value?.unreadable) { console.error("detail unavailable"); process.exit(1); }
+  if (!value || value.unreadable) { console.error("detail unavailable"); process.exit(1); }
   console.log(JSON.stringify({ channel, value }));
 }
 `, { mode: 0o755 });

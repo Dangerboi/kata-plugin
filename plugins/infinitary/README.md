@@ -8,4 +8,4 @@ From a checkout of this repository, in your own terminal:
 node plugins/infinitary/mirror.mjs
 ```
 
-It needs `kata` and Infinitary's `infinitary-axi` on `PATH`. Setup, project choice and closing rules are in the [reference](../../docs/reference/infinitary.md). An earlier build ran against the real `infinitary-axi` and Infinitary's core at c6e78e76, with no app window and no crewmate.
+It needs `kata` and Infinitary's `infinitary-axi` on `PATH`. Setup, project choice and closing rules are in the [reference](../../docs/reference/infinitary.md).
