@@ -2,7 +2,7 @@
 type: Explanation
 title: Limits of what the plugins can track
 description: What the plugins can't see or guarantee on each host, including delegate discovery, waits and timeouts, shutdown budgets and what survives a restart.
-generated: { by: claude-code/claude-opus-5-6, at: "2026-12-22T15:25:00Z" }
+generated: { by: claude-code/claude-opus-5-6, at: "2026-12-22T15:48:32Z" }
 ---
 
 # Limits
@@ -119,6 +119,7 @@ The limits above that name no host apply to the Hermes plugin too. These are its
 The [Infinitary mirror](../reference/infinitary.md) is a separate program, not a plugin inside a host, so the limits above are not its own.
 
 - **One way — by design.** Nothing returns to Infinitary, and the mirror cannot stop a task from closing there. An issue you close by hand is reopened while its task is open or active on the board.
+- **Links between task issues — by design.** While both tasks are on the board, its parents and waits replace the ones you set between their issues in Kata, so make those links in Infinitary.
 - **Later edits — by design.** A task's title, goal and project are read once, when its issue is created. The claim stays when another crewmate takes over or the task stops.
 - **Review label — by design.** `needs-review` stays when a task is reopened, so its issue does not close until you remove the label.
 - **Internal steps — host API.** `infinitary-axi` marks reviews but no other step the app files for itself, so those get issues too.
