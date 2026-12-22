@@ -2,7 +2,7 @@
 type: Reference
 title: Infinitary task mirror
 description: Set up and run the program that mirrors Infinitary tasks into Kata, and how it picks projects, links, claims and closes the issues.
-generated: { by: claude-code/claude-opus-5-6, at: "2026-12-22T15:48:32Z" }
+generated: { by: claude-code/claude-opus-5-6, at: "2026-12-22T15:58:02Z" }
 ---
 
 # Infinitary
@@ -21,19 +21,19 @@ Two mirrors running at once need the same `KATA_DEFAULT_PROJECT`, or a task can 
 
 ## Which tasks
 
-Every work task on the board except reviews, the first mate's own tasks included. The board holds open and active tasks, those closed in the last 7 days, the parents of both, and pinned tasks, so a first run also brings in recently finished work. Work that closed and left the board while the mirror was stopped is not caught up: it gets no issue, and an issue it already had stays open. Questions, decisions and operations get no issue.
+Every work task on the board except reviews, the first mate's own tasks included. The board holds open and active tasks, those closed in the last 7 days, the parents of both, and pinned tasks, so a first run also brings in recently finished work. Work that closed and left the board while the mirror was stopped gets no issue, but an issue it already had still closes. Questions, decisions and operations get no issue.
 
 ## Which project
 
 1. The Kata project bound to the folder of the task's repository, or of the Infinitary project's first repository when the task has none.
 2. Without a folder on this computer or a binding, the project `KATA_DEFAULT_PROJECT` names, with the Infinitary project's name as a label: `project-other-app` for "Other App".
-3. Without that variable, a Kata project with the Infinitary project's name, created if missing.
+3. Without that variable, a Kata project with the Infinitary project's name, `#` replaced by `-`, created if missing.
 
 ## What each issue gets
 
-- **Creation:** the task's title, its goal as the body, and the `infinitary` label. If you delete the issue while its task is on the board, the mirror prints Kata's refusal on each read and files it again once 7 days have passed since the issue was created.
+- **Creation:** the task's title, its goal as the body, and the `infinitary` label. The issue's title follows the task's, so one you edit in Kata is replaced. If you delete the issue while its task is on the board, the mirror prints Kata's refusal on each read and files it again once 7 days have passed since the issue was created.
 - **Links:** the parent, and a `blocked_by` for each task it waits on. Between two issues whose tasks are on the board, the board decides: the mirror adds the links it has and removes any other, yours included. Links to your other issues stay, and a parent you set there is kept over the task's. A wait on a task that left the board stays too.
-- **Claim:** once the task has a crewmate, an unowned issue is claimed under your Kata actor, with a teammate name made from Infinitary's name for it and the task: `crewmate 3` becomes `crewmate-3-949ddb`. An issue another Kata actor owns is not claimed, and stays open for review when its task ends.
+- **Claim:** once the task has a crewmate, an unowned issue is claimed under your Kata actor, with a teammate name made from Infinitary's name for it and the task: `crewmate 3` becomes `crewmate-3-949ddb`. The teammate name follows a new crewmate, unless a person set it. An issue another Kata actor owns is not claimed, and stays open for review when its task ends.
 
 ## How issues close
 
@@ -45,6 +45,6 @@ Every work task on the board except reviews, the first mate's own tasks included
 | Dropped, other than failed | Closes as wontfix with the recorded reason, note and replacement |
 | Failed | Stays open for review |
 
-The result is the crewmate's report, else the closing note of a finished first mate's task or of a finished parent that had no crewmate. Children close before their parent. A close Kata refuses, such as a parent's with a child still open, also leaves the issue open for review. After a sibling throttle, an edit made meanwhile or an outage, the mirror stops closing and tries again within about a minute.
+The result is the crewmate's report, else the closing note of a finished first mate's task or of a finished parent that had no crewmate. Children close before their parent, which waits until each child task on the board has an issue. A close Kata refuses, such as a parent's with a child still open, also leaves the issue open for review. After a sibling throttle, an edit made meanwhile or an outage, the mirror stops closing and tries again within about a minute. A task deleted in Infinitary is reported, and its issue stays open.
 
 An issue left for review gets one comment with the reason and the `needs-review` label. The mirror does not try its close again until you remove the label.
