@@ -7,18 +7,19 @@ import { expectRejection, realKata } from "../support/kata-fixture";
 
 const store = realKata({ prefix: "infinitary", author: "actor-a", project: "v2test", adopt: true });
 const file = path.join(store.scratch, "board.json");
-const tasks: Record<string, any> = {};
+let tasks: Record<string, any>;
 function task(id: string, extra = {}) {
   return tasks[id] = { id, key: "INF-" + id, title: "Implement " + id, goal: "Goal for " + id,
     children: { total: 0 }, projectId: "p", kind: "work", status: "open", ...extra };
 }
 function board(links: any[] = []) {
   const projects = [{ id: "p", name: "v2alpha", repo: { name: "shop" } }, { id: "s", name: "v2other", repo: null },
-    { id: "r", name: "Needs Review", repo: null }];
+    { id: "hash", name: "v2#shop", repo: null }, { id: "r", name: "Needs Review", repo: null }];
   const rows = Object.values(tasks).filter(t => !t.absent).map(t => ({ ...t, goal: null }));
   writeFileSync(file, JSON.stringify({ tasks, board: { tasks: rows, projects, links }, repos: [{ name: "shop", path: store.cwd }] }));
 }
 beforeEach(() => {
+  tasks = {};
   writeFileSync(path.join(store.scratch, "bin", "infinitary-axi"), `#!/usr/bin/env node
 const fs = require("node:fs");
 const file = ${JSON.stringify(file)};
@@ -42,6 +43,7 @@ if (command === "watch") {
   } else console.log(JSON.stringify({ cursor: "first", changes: [] }));
 } else {
   const value = channel === "inf:tasks:board" ? data.board : channel === "inf:repos:list" ? data.repos : data.tasks[id];
+  if ((!value && id === "purged") || value?.unreadable) { console.error("detail unavailable"); process.exit(1); }
   console.log(JSON.stringify({ channel, value }));
 }
 `, { mode: 0o755 });
@@ -77,10 +79,11 @@ test("links parts, claims on start, follows a removed wait and closes children b
   expect((await issue("one")).metadata.teammate).toBe(teammateFor("one", undefined, "Alice"));
   Object.assign(tasks.parent, { status: "done", closedReason: "finished", closing: { note: "All parts delivered" } });
   const url = "https://github.com/example/shop/pull/42";
-  Object.assign(tasks.one, { status: "done", delivery: { pullRequests: [{ merged: true, url }] } });
+  Object.assign(tasks.one, { assignee: "Cara", status: "done", delivery: { pullRequests: [{ merged: true, url }] } });
   Object.assign(tasks.two, { assignee: "Bob", status: "done", outcome: "Delivered second part" });
   board();
   await mirror();
+  expect((await issue("one")).metadata.teammate).toBe(teammateFor("one", undefined, "Cara"));
   expect((await issue("two")).metadata.teammate).toBe(teammateFor("two", undefined, "Bob"));
   expect(JSON.stringify(await store.closesOf(one.short_id))).toContain(url);
   expect((await store.closesOf((await issue("two")).short_id))[0].payload.evidence).toEqual([{ type: "external", account: "Infinitary task INF-two" }]);
@@ -90,6 +93,7 @@ test("links parts, claims on start, follows a removed wait and closes children b
 test("reviews failures, missing results and refused evidence once, and closes deliberate drops", async () => {
   task("verify");
   task("stale");
+  task("purged");
   task("plan", { status: "done", outcome: "Plan delivered" });
   task("carried", { status: "done", closedReason: "superseded", outcome: "Partial work" });
   task("mate", { firstmate: "handed", status: "done", closedReason: "finished", closing: { note: "Published report" } });
@@ -100,6 +104,7 @@ test("reviews failures, missing results and refused evidence once, and closes de
   board();
   await mirror();
   await store.text(["meta", "set", (await issue("verify")).uid, "verify.required", "true", "--json-value"]);
+  delete tasks.purged;
   Object.assign(tasks.stale, { absent: true, status: "done", outcome: "Off board" });
   Object.assign(tasks.verify, { status: "done", outcome: "Ready for confirmation" });
   board();
@@ -113,7 +118,7 @@ test("reviews failures, missing results and refused evidence once, and closes de
   }
   expect((await issue("drop")).closed_reason).toBe("wontfix");
   expect((await issue("mate")).status).toBe("closed");
-  expect((await issue("stale")).status).toBe("open");
+  expect((await issue("stale")).status).toBe("closed");
 });
 
 test("uses the bound workspace, default with label, or project name", async () => {
@@ -137,6 +142,7 @@ test("uses the bound workspace, default with label, or project name", async () =
   await mirror();
   expect((await issue("bound")).uid).toBe(bound.uid);
   expect((await issue("bound")).status).toBe("open");
+  expect((await issue("bound")).title).toBe("Renamed");
   expect((await issue("named")).qualified_id).toStartWith("v2other#");
 });
 
@@ -200,7 +206,7 @@ test("a refused parent cycle leaves unrelated work free to claim and close", asy
   tasks.top.parentId = "bottom";
   task("other", { assignee: "Alice", status: "done", outcome: "Report delivered" });
   board();
-  try { await mirror(); } finally { tasks.top.parentId = null; }
+  await mirror();
   const other = await issue("other");
   expect(other.metadata.teammate).toBe(teammateFor("other", undefined, "Alice"));
   expect(other.status).toBe("closed");
@@ -214,6 +220,26 @@ test("another actor's task stays open for review", async () => {
   const row = await issue("owned");
   expect(row.status).toBe("open");
   expect(row.labels).toContain("needs-review");
+});
+
+test("a missing child issue defers the parent until the next pass", async () => {
+  task("deferred", { status: "done", outcome: "All parts delivered" });
+  task("child", { parentId: "deferred", unreadable: true, status: "done", outcome: "Part delivered" });
+  board();
+  await mirror();
+  expect((await issue("deferred")).status).toBe("open");
+  tasks.child.unreadable = false;
+  board();
+  await mirror();
+  expect((await issue("deferred")).status).toBe("closed");
+});
+
+test("replaces # in a project name", async () => {
+  delete process.env.KATA_DEFAULT_PROJECT;
+  task("hash", { projectId: "hash" });
+  board();
+  await mirror();
+  expect((await issue("hash")).qualified_id).toStartWith("v2-shop#");
 });
 
 test("a throttled child defers the parent without review", async () => {

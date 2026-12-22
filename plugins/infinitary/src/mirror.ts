@@ -47,7 +47,7 @@ export async function mirror() {
 	}
 	const tasks = board.tasks.filter(t => t.kind === "work" && !t.reviewOf);
 	const present = new Set(board.tasks.map(t => t.id));
-	const ended = new Set(tasks.filter(t => !active(t)).map(t => t.id));
+	const running = new Set(board.tasks.filter(active).map(t => t.id));
 	const detail = (id: string) => read<Task>("inf:tasks:detail", id, "--string");
 
 	async function create(task: Task): Promise<KataIssue> {
@@ -63,9 +63,10 @@ export async function mirror() {
 			}
 		}
 		const fallback = process.env.KATA_DEFAULT_PROJECT;
-		if (!fallback) await kata.createProject(NO_JOB, project.name, cwd);
+		const name = fallback || project.name.replaceAll("#", "-");
+		if (!fallback) await kata.createProject(NO_JOB, name, cwd);
 		const label = fallback ? ["--label", slug("project " + (slug(project.name) ?? project.id))!] : [];
-		return JSON.parse(await run("create", "--project", fallback || project.name, ...label, ...args)).issue;
+		return JSON.parse(await run("create", "--project", name, ...label, ...args)).issue;
 	}
 
 	async function eachTask(action: (task: Task) => Promise<void>) {
@@ -102,16 +103,19 @@ export async function mirror() {
 		const waits = new Set(board.links.filter(l => l.type === "blocks" && l.toId === task.id).map(l => refOf(l.fromId)));
 		const blockers = new Set(issue.blocked_by?.map(link => link.qualified_id));
 		const edits: string[] = [];
+		if (task.title !== issue.title) edits.push("--title", task.title);
 		if (parent && parent !== currentParent && (!currentParent || mirrored.has(currentParent))) edits.push("--parent", parent);
 		else if (!task.parentId && currentParent && onBoard.has(currentParent)) edits.push("--remove-parent", currentParent);
 		for (const ref of blockers) if (ref && onBoard.has(ref) && !waits.has(ref)) edits.push("--remove-blocked-by", ref);
 		for (const ref of waits) if (ref && !blockers.has(ref)) edits.push("--blocked-by", ref);
 		if (edits.length) await run("edit", issue.qualified_id!, ...edits);
-		if (issue.status !== "closed" && task.assignee && !issue.owner) {
+		if (issue.status !== "closed" && task.assignee) {
 			const current = edits.length ? (await kata.show(NO_JOB, issue.qualified_id!, cwd)).issue : issue;
-			if (current.owner) return;
+			const previous = teammateOf(current);
 			const name = teammateFor(task.id, undefined, task.assignee);
-			await run("meta", "set", issue.qualified_id!, META.teammate, name, "--if-match", String(current.revision));
+			if (current.owner && !previous.endsWith(name.slice(name.lastIndexOf("-")))) return;
+			if (previous !== name) await run("meta", "set", issue.qualified_id!, META.teammate, name, "--if-match", String(current.revision));
+			if (current.owner) return;
 			await run("claim", issue.qualified_id!, "--if-unowned", "--teammate", name);
 			console.log("Claimed", task.key, name);
 		}
@@ -120,9 +124,14 @@ export async function mirror() {
 	const closing = new Map<string, Task>();
 	for (const [id, issue] of issues) {
 		if (issue.status === "closed" || hasLabel(issue, NEEDS_REVIEW)) continue;
-		if (!ended.has(id)) continue;
-		const task = await detail(id);
-		if (task && !active(task)) closing.set(id, task);
+		if (running.has(id) || tasks.some(t => t.parentId === id && !issues.has(t.id))) continue;
+		try {
+			const task = await detail(id);
+			if (task && !active(task)) closing.set(id, task);
+		} catch (error) {
+			if (isUnusable(error)) throw error;
+			console.error(id, reasonOf(error));
+		}
 	}
 	async function settle(task: Task) {
 		if (!closing.delete(task.id)) return;

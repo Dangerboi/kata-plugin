@@ -71,7 +71,7 @@ export function checkChangelog(file: string, text: string, areas: string[]): str
 }
 
 /** Every plugin's changelog under `root`, checked against the list in `root`'s docs/development.md. */
-export function checkRoot(root: string, folders: string[] = Object.values(PLUGINS).map((plugin) => plugin.folder)): string[] {
+export function checkRoot(root: string, folders: string[] = [...Object.values(PLUGINS).map((plugin) => plugin.folder), "infinitary"]): string[] {
 	const areas = parseAreas(readFileSync(join(root, "docs/development.md"), "utf8"));
 	const errors: string[] = [];
 	for (const folder of folders) {
