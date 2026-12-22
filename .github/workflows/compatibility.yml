@@ -2,8 +2,9 @@ name: Kata compatibility
 
 on:
   pull_request:
-  # A push to main runs every test file (no pull request base, so no selection): it catches what a pull request's
-  # affected-test selection missed.
+  # A job of a push to main runs every test file of its slice (no pull request base, so no selection) unless that slice has a
+  # recorded pass of every file for this tree (.github/ci/leg.sh): it catches what a pull request's affected-test selection
+  # missed.
   push:
     branches: [main]
 
@@ -99,7 +100,9 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           mode=full
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then mode=$(cat "$KATA_TEST_SELECTION_FILE" 2>/dev/null || echo affected); fi
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$(cat "$KATA_TEST_SELECTION_FILE" 2>/dev/null)" != full ]; then
+            mode=affected
+          fi
           sh .github/ci/leg.sh mark "compat-${{ matrix.kata }}-${{ matrix.shard }}" "$mode"
 
   static:

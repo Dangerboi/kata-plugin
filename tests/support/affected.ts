@@ -1,10 +1,11 @@
 import path from "node:path";
 
 // Repo-relative paths (posix, no "./") whose change can alter what any test does without a test importing them: what CI
-// installs and how it runs (bunfig.toml can preload code into every test), and the Kata version CI tests against (MINIMUM in
+// installs and how it runs (bunfig.toml can preload code into every test, tests/timings.json deals the files to the slices and
+// picks the ones that run alone), and the Kata version CI tests against (MINIMUM in
 // core/kata-cli.ts). The runner's own code (tests/run.ts and everything it imports, such as the environment it scrubs) joins them in
 // `selectAffected`.
-const FORCE_ALL = new Set(["package.json", "bun.lock", "bunfig.toml", "scripts/vendor-core.ts", "core/kata-cli.ts"]);
+const FORCE_ALL = new Set(["package.json", "bun.lock", "bunfig.toml", "scripts/vendor-core.ts", "core/kata-cli.ts", "tests/timings.json"]);
 const forcesAll = (file: string) => FORCE_ALL.has(file) || file.startsWith(".github/") || /^tsconfig[^/]*\.json$/.test(path.posix.basename(file));
 const SCANS_FOLDER = /\breaddirSync\b|\breaddir\(|\bGlob\b/;
 

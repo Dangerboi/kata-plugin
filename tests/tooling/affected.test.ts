@@ -59,7 +59,7 @@ describe("selectAffected", () => {
   });
 
   test("files the runner and CI depend on run everything", () => {
-    for (const file of ["tests/run.ts", "package.json", "bun.lock", "bunfig.toml", "tsconfig.json", ".github/workflows/compatibility.yml", "scripts/vendor-core.ts", "core/kata-cli.ts"]) {
+    for (const file of ["tests/run.ts", "package.json", "bun.lock", "bunfig.toml", "tsconfig.json", ".github/workflows/compatibility.yml", "scripts/vendor-core.ts", "core/kata-cli.ts", "tests/timings.json"]) {
       expect(selectAffected([file, "docs/other.md"], candidates, read)).toEqual({ all: `${file} changed` });
     }
   });

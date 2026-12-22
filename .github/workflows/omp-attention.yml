@@ -33,7 +33,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      # A dispatched run really runs: no recorded pass skips it, and it records one when green.
       - id: hit
+        if: github.event_name != 'workflow_dispatch'
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: sh .github/ci/leg.sh hit omp-attention
@@ -57,7 +59,7 @@ jobs:
         if: steps.hit.outputs.hit != 'true'
         run: bun run smoke:omp-attention
       - name: Record the pass
-        if: steps.hit.outputs.hit != 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+        if: steps.hit.outputs.hit != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: sh .github/ci/leg.sh mark omp-attention

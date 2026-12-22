@@ -42,7 +42,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      # A dispatched run really runs: no recorded pass skips it, and it records one when green.
       - id: hit
+        if: github.event_name != 'workflow_dispatch'
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: sh .github/ci/leg.sh hit hermes
@@ -76,7 +78,7 @@ jobs:
           HERMES_HOME="$home" "$hermes" plugins install "file://$GITHUB_WORKSPACE#plugins/hermes" --enable --force
           HERMES_HOME="$home" "$hermes" plugins list | grep -E "│ kata +│ enabled "
       - name: Record the pass
-        if: steps.hit.outputs.hit != 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+        if: steps.hit.outputs.hit != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: sh .github/ci/leg.sh mark hermes
