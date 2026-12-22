@@ -27,23 +27,33 @@ const file = ${JSON.stringify(file)};
 const data = JSON.parse(fs.readFileSync(file));
 const [, , command, channel, id] = process.argv;
 if (command === "watch" || channel === "inf:tasks:board") fs.appendFileSync(file+".log", (command === "watch" ? "watch" : "board")+"\\n");
+// The bundle test's script: two board reads fail, then 101 pushes land while the third is read.
+const reads = () => fs.readFileSync(file+".log", "utf8").split("\\n").filter(line => line === "board").length;
 if (command === "watch") {
   if (!fs.existsSync(file+".started")) {
     fs.writeFileSync(file+".started", "");
     console.error("app closed");
     process.exit(1);
   }
-  if (process.argv.includes("first")) {
-    data.tasks.node.status = "done";
-    data.tasks.node.outcome = "The changed board was read";
-    data.board.tasks.find(t => t.id === "node").status = "done";
-    fs.writeFileSync(file, JSON.stringify(data));
-    console.log(JSON.stringify({ cursor: "second", changes: [{}] }));
-  } else if (process.argv.includes("second")) {
+  const head = reads() < 3 ? 0 : 101;
+  const at = process.argv.indexOf("--after");
+  const after = at < 0 ? head : Number(process.argv[at + 1]);
+  if (at >= 0 && after === head) {
     console.error("fixture complete");
     process.exit(1);
-  } else console.log(JSON.stringify({ cursor: "first", changes: [] }));
+  }
+  // One answer holds at most 100 changes, and its cursor reaches only the last of them.
+  const cursor = Math.min(head, after + 100);
+  console.log(JSON.stringify({ cursor: String(cursor), changes: Array(cursor - after).fill({}) }));
 } else {
+  if (channel === "inf:tasks:board" && data.tasks.node) {
+    if (reads() < 3) { console.log("error: board unavailable\\ncode: BUSY"); process.exit(1); }
+    if (reads() > 3) {
+      Object.assign(data.tasks.node, { status: "done", outcome: "The changed board was read" });
+      data.board.tasks.find(t => t.id === "node").status = "done";
+      fs.writeFileSync(file, JSON.stringify(data));
+    }
+  }
   const value = channel === "inf:tasks:board" ? data.board : channel === "inf:repos:list" ? data.repos : data.tasks[id];
   // The real command prints its errors on stdout: this one for a task it no longer has, the others for a read it could not answer.
   if (!value) { console.log("error: " + JSON.stringify('Unknown task "' + id + '".') + "\\ncode: REFUSED"); process.exit(1); }
@@ -162,7 +172,7 @@ test("uses the bound workspace, default with label, or project name", async () =
   expect((await issue("named")).qualified_id).toStartWith("v2other#");
 });
 
-test("Node bundle retries a closed app and reads changes after the initial cursor", async () => {
+test("Node bundle retries an outage and reads a burst of pushes once", async () => {
   task("node");
   board();
   const preload = path.join(store.scratch, "retry.mjs");
@@ -174,18 +184,21 @@ import { syncBuiltinESMExports } from "node:module";
 let retries = 0;
 timers.setTimeout = async ms => {
   appendFileSync(${JSON.stringify(log)}, "pause " + ms + "\\n");
-  if (ms === ${LIMITS.retryMs} && retries++) process.exit(0);
+  if (ms === ${LIMITS.retryMs} && ++retries === 4) process.exit(0);
 };
 syncBuiltinESMExports();`);
   const child = Bun.spawn(["node", "--import", preload, "plugins/infinitary/mirror.mjs"], { env: { ...process.env }, stderr: "pipe", stdout: "ignore" });
   try {
     const errors = await new Response(child.stderr).text();
-    expect(errors).toContain("app closed");
+    // An outage that does not change is printed once, though each retry takes its cursor again.
+    expect(errors.match(/app closed/g)).toHaveLength(1);
+    expect(errors.match(/board unavailable/g)).toHaveLength(1);
     expect(errors).toContain("fixture complete");
     expect((await issue("node")).status).toBe("closed");
-    // A returned watch starts its pass at once; a pause follows the pass, so the pushes of a burst share the next one.
+    // A returned watch starts its pass at once, from a fresh cursor, so the changes past its first 100 need no pass of their own.
     const retry = "pause " + LIMITS.retryMs, gather = "pause " + LIMITS.resubscribeMs;
-    expect(readFileSync(log, "utf8").trim().split("\n")).toEqual(["watch", retry, "watch", "board", gather, "watch", "board", gather, "watch", retry]);
+    const failed = ["watch", "board", retry], passed = ["watch", "board", gather, "watch"];
+    expect(readFileSync(log, "utf8").trim().split("\n")).toEqual(["watch", retry, ...failed, ...failed, ...passed, ...passed, retry]);
   } finally {
     child.kill();
     await child.exited;
@@ -211,11 +224,14 @@ test("board links replace hand links between tasks and preserve unrelated and ab
   const kept = [own, (await issue("gone")).short_id];
   expect(row.blocked_by.map((b: any) => b.short_id).sort()).toEqual([...kept, (await issue("wait")).short_id].sort());
   tasks.part.parentId = null;
-  tasks.original.children.total = 0;
+  // The part is detached in the pass that fails to read it, so it no longer holds its former parent.
+  Object.assign(tasks.original, { children: { total: 0 }, status: "done", outcome: "Delivered alone" });
+  Object.assign(tasks.part, { status: "done", unreadable: true });
   board();
   await mirror();
   const updated = await issue("part");
   expect(updated.parent).toBeFalsy();
+  expect((await issue("original")).status).toBe("closed");
   expect(updated.blocked_by.map((b: any) => b.short_id).sort()).toEqual(kept.sort());
   task("concurrent");
   board();
@@ -310,23 +326,31 @@ test("a missing child issue defers the parent until the next pass", async () => 
 
 test("reports a task's failed read when it appears, changes or returns", async () => {
   task("flaky");
+  task("stuck");
+  task("blink", { unreadable: true });
   board();
   await mirror();
+  // Its link to itself is refused, and then its read fails: two reasons in one pass.
+  Object.assign(tasks.stuck, { status: "done", unreadable: true });
   const errors = spyOn(console, "error");
   try {
     for (const unreadable of [true, true, "detail unavailable", false, true]) {
       Object.assign(tasks.flaky, { absent: true, unreadable });
-      board();
+      tasks.blink.absent = unreadable === false;
+      board([{ type: "blocks", fromId: "stuck", toId: "stuck" }]);
       await mirror();
     }
     const busy = "flaky error: Infinitary is still answering an earlier command; run this again code: BUSY";
     // Issues the earlier tests left behind name deleted tasks, and are reported too.
     const lines = errors.mock.calls.map(call => call.join(" ")).filter(line => line.startsWith("flaky "));
     expect(lines).toEqual([busy, "flaky error: detail unavailable code: BUSY", busy]);
+    expect(errors.mock.calls.filter(call => /^(INF-)?stuck /.test(call.join(" ")))).toHaveLength(2);
+    // Once for its return: it failed the same way before it left the board.
+    expect(errors.mock.calls.filter(call => call.join(" ").startsWith("INF-blink "))).toHaveLength(1);
   } finally {
     errors.mockRestore();
   }
-});
+}, 30_000);
 
 test("replaces # in a project name", async () => {
   delete process.env.KATA_DEFAULT_PROJECT;
@@ -336,15 +360,31 @@ test("replaces # in a project name", async () => {
   expect((await issue("hash")).qualified_id).toStartWith("v2-shop#");
 });
 
-test("a throttled child defers the parent without review", async () => {
+test("a throttled child defers the parent without review, and a returning failure is still reported", async () => {
   await store.text(["daemon", "stop"]);
-  writeFileSync(path.join(store.home, "config.toml"), "[close.throttle]\nenabled = true\n");
+  writeFileSync(path.join(store.home, "config.toml"), "[close.throttle]\nenabled = true\nwindow = \"1h\"\n");
   await store.text(["daemon", "start"]);
   task("batch", { children: { total: 4 }, status: "done", outcome: "All parts delivered" });
   for (let i = 0; i < 4; i++) task("child" + i, { parentId: "batch", status: "done", outcome: "Delivered part " + i });
+  task("late");
   board();
   await expectRejection(mirror(), /throttle/i);
   const parent = await issue("batch");
   expect(parent.status).toBe("open");
   for (const id of Object.keys(tasks)) expect((await issue(id)).labels).not.toContain("needs-review");
-});
+
+  // The throttle cuts each of these passes short.
+  const errors = spyOn(console, "error");
+  try {
+    for (const unreadable of [true, "detail unavailable", true, false, true]) {
+      Object.assign(tasks.late, { absent: true, unreadable });
+      board();
+      await expectRejection(mirror(), /throttle/i);
+    }
+    const busy = "late error: Infinitary is still answering an earlier command; run this again code: BUSY";
+    const lines = errors.mock.calls.map(call => call.join(" ")).filter(line => line.startsWith("late "));
+    expect(lines).toEqual([busy, "late error: detail unavailable code: BUSY", busy, busy]);
+  } finally {
+    errors.mockRestore();
+  }
+}, 30_000);

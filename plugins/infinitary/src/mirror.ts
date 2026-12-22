@@ -42,8 +42,8 @@ async function nameTeammate(run: (...args: string[]) => Promise<string>, ref: st
 	return JSON.parse(await run("meta", "set", ref, META.teammate, name, "--if-match", String(issue.revision))).issue;
 }
 
-// The failures already printed. One is printed again once a complete pass went by without it.
-let reported = new Set<string>();
+// The latest reason each task gave at each step of a pass: one is printed when it first appears or changes.
+let reported = new Map<string, string>();
 
 // A task that fails or waits in a pass makes its parent wait for the next one, unless a person moved its issue elsewhere.
 export async function mirror() {
@@ -63,7 +63,8 @@ export async function mirror() {
 	const running = new Set(board.tasks.filter(active).map(t => t.id));
 	const detail = (id: string) => read<Task>("inf:tasks:detail", id, "--string");
 	const deferred = new Set<string>();
-	const failures = new Set<string>();
+	const failures = new Map<string, string>();
+	let step = 0;
 
 	async function create(task: Task): Promise<KataIssue> {
 		const project = board.projects.find(p => p.id === task.projectId)!;
@@ -84,15 +85,18 @@ export async function mirror() {
 	}
 
 	async function eachTask<T extends { id: string; key: string }>(list: T[], action: (task: T) => Promise<void>) {
+		step++;
 		for (const task of list) {
-			try { await action(task); }
-			catch (error) {
+			const at = step + " " + task.id;
+			try {
+				await action(task);
+				reported.delete(at);
+			} catch (error) {
 				if (isUnusable(error)) throw error;
 				const reason = reasonOf(error);
-				const line = task.key + " " + reason;
-				if (!reported.has(line)) console.error(line);
-				reported.add(line);
-				failures.add(line);
+				if (reported.get(at) !== reason) console.error(task.key, reason);
+				reported.set(at, reason);
+				failures.set(at, reason);
 				// A task deleted in Infinitary fails every read, so no parent waits for it.
 				if (!reason.startsWith('error: "Unknown task ')) deferred.add(task.id);
 			}
@@ -127,7 +131,10 @@ export async function mirror() {
 		else if (!task.parentId && currentParent && onBoard.has(currentParent)) edits.push("--remove-parent", currentParent);
 		for (const ref of blockers) if (ref && onBoard.has(ref) && !waits.has(ref)) edits.push("--remove-blocked-by", ref);
 		for (const ref of waits) if (ref && !blockers.has(ref)) edits.push("--blocked-by", ref);
-		const current: KataIssue = edits.length ? JSON.parse(await run("edit", issue.qualified_id!, ...edits)).issue : issue;
+		const reply = edits.length ? JSON.parse(await run("edit", issue.qualified_id!, ...edits)) : { issue };
+		// A changed parent is named apart from the reply's issue, and the wait check below reads it.
+		if (reply.changes?.parent_set || reply.changes?.parent_removed) issue.parent = reply.changes.parent_set;
+		const current: KataIssue = reply.issue;
 		if (issue.status === "closed" || !task.assignee) return;
 		const name = teammateOf(await nameTeammate(run, issue.qualified_id!, task, current));
 		if (current.owner) return;

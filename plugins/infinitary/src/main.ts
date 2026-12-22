@@ -6,16 +6,14 @@ import { axi, mirror } from "./mirror";
 let lastError: string | undefined;
 for (;;) {
 	try {
-		// Capture changes even while reading the board. A reload or timeout also
+		// The cursor is taken before the board is read, so no change is lost between them. A reload or timeout also
 		// gets a full pass, so deferred closes need no further task event.
-		let watch = await axi("watch", "--only", "tasks", "--for", "0");
-		for (;;) {
-			await mirror();
-			// Pushes that arrive during a pass or this pause share the next pass.
-			await delay(LIMITS.resubscribeMs);
-			watch = await axi("watch", "--only", "tasks", "--after", String(watch.cursor), "--for", "50");
-			lastError = undefined;
-		}
+		const { cursor } = await axi("watch", "--only", "tasks", "--for", "0");
+		await mirror();
+		// Pushes that arrive during a pass or this pause share the next pass, however many there are.
+		await delay(LIMITS.resubscribeMs);
+		await axi("watch", "--only", "tasks", "--after", String(cursor), "--for", "50");
+		lastError = undefined;
 	} catch (error) {
 		const reason = reasonOf(error);
 		if (lastError !== reason) console.error(reason);

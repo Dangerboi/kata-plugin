@@ -888,7 +888,7 @@ async function nameTeammate(run, ref, task, issue) {
     return issue;
   return JSON.parse(await run("meta", "set", ref, META.teammate, name, "--if-match", String(issue.revision))).issue;
 }
-var reported = new Set;
+var reported = new Map;
 async function mirror() {
   const cwd = process.cwd();
   const kata = createKata({
@@ -920,7 +920,8 @@ async function mirror() {
   const running = new Set(board.tasks.filter(active).map((t) => t.id));
   const detail = (id) => read("inf:tasks:detail", id, "--string");
   const deferred = new Set;
-  const failures = new Set;
+  const failures = new Map;
+  let step = 0;
   async function create(task) {
     const project = board.projects.find((p) => p.id === task.projectId);
     const folder = repos.find((r) => r.name === (task.repo ?? project.repo)?.name)?.path;
@@ -953,18 +954,20 @@ async function mirror() {
     return JSON.parse(await run("create", "--project", name, ...label, ...args)).issue;
   }
   async function eachTask(list, action) {
+    step++;
     for (const task of list) {
+      const at = step + " " + task.id;
       try {
         await action(task);
+        reported.delete(at);
       } catch (error) {
         if (isUnusable(error))
           throw error;
         const reason = reasonOf(error);
-        const line = task.key + " " + reason;
-        if (!reported.has(line))
-          console.error(line);
-        reported.add(line);
-        failures.add(line);
+        if (reported.get(at) !== reason)
+          console.error(task.key, reason);
+        reported.set(at, reason);
+        failures.set(at, reason);
         if (!reason.startsWith('error: "Unknown task '))
           deferred.add(task.id);
       }
@@ -1004,7 +1007,10 @@ async function mirror() {
     for (const ref of waits)
       if (ref && !blockers.has(ref))
         edits.push("--blocked-by", ref);
-    const current = edits.length ? JSON.parse(await run("edit", issue.qualified_id, ...edits)).issue : issue;
+    const reply = edits.length ? JSON.parse(await run("edit", issue.qualified_id, ...edits)) : { issue };
+    if (reply.changes?.parent_set || reply.changes?.parent_removed)
+      issue.parent = reply.changes.parent_set;
+    const current = reply.issue;
     if (issue.status === "closed" || !task.assignee)
       return;
     const name = teammateOf(await nameTeammate(run, issue.qualified_id, task, current));
@@ -1088,13 +1094,11 @@ async function mirror() {
 var lastError;
 for (;; ) {
   try {
-    let watch = await axi("watch", "--only", "tasks", "--for", "0");
-    for (;; ) {
-      await mirror();
-      await delay(LIMITS.resubscribeMs);
-      watch = await axi("watch", "--only", "tasks", "--after", String(watch.cursor), "--for", "50");
-      lastError = undefined;
-    }
+    const { cursor } = await axi("watch", "--only", "tasks", "--for", "0");
+    await mirror();
+    await delay(LIMITS.resubscribeMs);
+    await axi("watch", "--only", "tasks", "--after", String(cursor), "--for", "50");
+    lastError = undefined;
   } catch (error) {
     const reason = reasonOf(error);
     if (lastError !== reason)
