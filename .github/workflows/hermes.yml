@@ -18,6 +18,7 @@ on:
       - package.json
       - bun.lock
       - .github/actions/**
+      - .github/ci/**
       - .github/workflows/hermes.yml
   push:
     branches: [main]
@@ -36,26 +37,40 @@ jobs:
     name: hermes smoke
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      # A dispatched run and "Re-run jobs" really run: no recorded pass skips them, and a green one records its pass.
+      - id: hit
+        if: github.event_name != 'workflow_dispatch' && github.run_attempt == 1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: sh .github/ci/leg.sh hit hermes
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        if: steps.hit.outputs.hit != 'true'
         with:
           node-version: "24"
           package-manager-cache: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        if: steps.hit.outputs.hit != 'true'
       - name: Install Bun and public Kata
+        if: steps.hit.outputs.hit != 'true'
         uses: ./.github/actions/setup-kata
         with:
           bin: ${{ runner.temp }}/kata-bin
           # The tested Kata of docs/how-to/install.md, not the minimum: two of the three runs install Kata's own `hermes` hooks, whose session attention starts with Kata 0.25.0.
           kata-version: "0.27.0"
       - name: Install dependencies
+        if: steps.hit.outputs.hit != 'true'
         run: bun install --frozen-lockfile --ignore-scripts
       - name: Smoke test against a real Hermes
+        if: steps.hit.outputs.hit != 'true'
         run: bun run smoke:hermes
       - name: Git install layout
+        if: steps.hit.outputs.hit != 'true'
         # Hermes's install scan rates the plugin "caution" (it parses shell commands and starts a Node process), which asks for
         # confirmation at a terminal; --force gives it here.
         run: |
@@ -63,3 +78,8 @@ jobs:
           home=$(mktemp -d "$RUNNER_TEMP/hermes.XXXXXX")
           HERMES_HOME="$home" "$hermes" plugins install "file://$GITHUB_WORKSPACE#plugins/hermes" --enable --force
           HERMES_HOME="$home" "$hermes" plugins list | grep -E "│ kata +│ enabled "
+      - name: Record the pass
+        if: steps.hit.outputs.hit != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: sh .github/ci/leg.sh mark hermes

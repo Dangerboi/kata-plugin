@@ -4,11 +4,16 @@ import path from "node:path";
 import { assertIsolated, assertUnchanged, ROOT_MARKER, ROOT_PREFIX, snapshot, TEST_DEFAULTS, throwawayHome } from "./support/isolation";
 import { selectAffected } from "./support/affected";
 import { testArguments } from "./support/run-args";
+import { dealSlice, parseTimings, slowFirst, type Timings } from "./support/timings";
 import { describeLeftover, FILE_VAR, fileTag, inRoot } from "./support/leftovers";
 import { SCRUBBED_ENV } from "../scripts/scrubbed-env";
 
+// Read and removed before anything is spawned, so no child (a test that starts this runner again, above all) writes the file.
+const selectionFile = process.env.KATA_TEST_SELECTION_FILE;
+delete process.env.KATA_TEST_SELECTION_FILE;
+
 // The adapter suites load the vendored copies in plugins/*, not core/: refuse to test a stale copy.
-if (Bun.spawnSync([process.execPath, "scripts/vendor-core.ts", "--check"], { stdout: "ignore", stderr: "inherit" }).exitCode !== 0) process.exit(1);
+if (Bun.spawnSync([process.execPath, "scripts/vendor-core.ts", "--check"], { env: process.env, stdout: "ignore", stderr: "inherit" }).exitCode !== 0) process.exit(1);
 const binary = process.env.KATA_TEST_EXECUTABLE ?? "";
 if (!binary || !path.isAbsolute(binary)) {
   console.error('Set KATA_TEST_EXECUTABLE to the absolute Kata binary, e.g. KATA_TEST_EXECUTABLE="$(readlink -f "$(command -v kata)")" bun run test.');
@@ -167,37 +172,24 @@ async function runOne(command: string[]): Promise<number> {
   return code;
 }
 
-// Every file that takes over about 15 s on CI, slowest first (CI times with 4 workers per job), so the pool's last jobs
-// are short; the rest follow alphabetically. A slow file left out lands at the end and stretches the run by its own length.
-const SLOW_FIRST = [
-  "claude-code/claude-todo", "dsh/dsh", "core/delegates-settle", "claude-code/claude-delegates", "oh-my-pi/v2-guard-mirror",
-  "core/delegates-untracked", "pi/pi-children", "oh-my-pi/v2-tickets", "core/reliability", "opencode/opencode-delegates", "oh-my-pi/v2-sessions",
-  "core/delegates-claims", "core/delegates-assignment", "core/delegates-resume", "oh-my-pi/omp-todo-plan", "core/delegates-verdicts",
-  "opencode/opencode", "oh-my-pi/v2-mirror-sessions", "oh-my-pi/v2-turn-end", "oh-my-pi/v2-delegate-binding", "pi/pi-host", "core/shell",
-  "oh-my-pi/omp-attention", "opencode/opencode-shell", "oh-my-pi/v2-phase-links", "oh-my-pi/omp-mcp", "oh-my-pi/v2-forks-projects", "pi/pi-docbank",
-  "core/agentsview-labels", "pi/pi-sessions", "pi/pi-tickets", "claude-code/claude-ui", "oh-my-pi/v2-claims", "oh-my-pi/omp-plan-lines",
-  "pi/pi-lookalikes", "pi/pi-live-inbox", "pi/pi-session-owner", "core/verdict-head", "oh-my-pi/session-owner", "oh-my-pi/v2-hosted"
-].map(name => `./tests/${name}.test.ts`);
-const slowFirst = (files: string[]) => [...SLOW_FIRST.filter(file => files.includes(file)), ...files.filter(file => !SLOW_FIRST.includes(file))];
-
-// KATA_TEST_SHARD=<i>/<n> keeps slice i of n of every test file. Files are dealt in pool order, reversing direction each
-// round (1, 2, 3, 4, 4, 3, 2, 1, ... for four slices), so the slowest file and the fifth-slowest don't land in the same slice.
-// CI runs one slice per job.
+// KATA_TEST_SHARD=<i>/<n> keeps slice i of n of the test files (tests/support/timings.ts). CI runs one slice per job.
 const shardSpec = process.env.KATA_TEST_SHARD || undefined;
 const shardMatch = shardSpec?.match(/^(\d+)\/(\d+)$/);
 const [SHARD, SHARDS] = shardMatch ? [Number(shardMatch[1]), Number(shardMatch[2])] : [1, 1];
 if (shardSpec && !(shardMatch && SHARD >= 1 && SHARD <= SHARDS)) throw new Error(`KATA_TEST_SHARD must be <i>/<n> with 1 <= i <= n, got ${shardSpec}.`);
 
+// tests/timings.json, read once the test files are known.
+let timings: Timings;
 // One `bun test` per file in a pool of poolSize() workers, each with its own KATA_HOME under the root.
 // A file's output is printed whole when it ends, so parallel files never interleave.
-async function runPool(files: string[], bunTest: string[]): Promise<number> {
-  const queue = slowFirst(files);
+async function runPool(files: string[], bunTest: string[], size: number): Promise<number> {
+  const queue = slowFirst(files, timings);
   const started = Date.now();
   let passed = 0, failed = 0;
   const failures: string[] = [];
   const worker = async (n: number) => {
     const home = path.join(root, `home-${n}`);
-    mkdirSync(home);
+    mkdirSync(home, { recursive: true });
     const workerEnv = { ...env, KATA_HOME: home };
     assertIsolated(workerEnv);
     for (let file = queue.shift(); file && !signalled; file = queue.shift()) {
@@ -212,8 +204,8 @@ async function runPool(files: string[], bunTest: string[]): Promise<number> {
       if (code === 0 && !left.length) passed++; else { failed++; failures.push(file); }
     }
   };
-  await Promise.all(Array.from({ length: Math.min(poolSize(), queue.length) }, (_, n) => worker(n)));
-  console.log(`\n${files.length} test files: ${passed} passed, ${failed} failed${signalled ? ", interrupted" : ""}, ${((Date.now() - started) / 1000).toFixed(1)} s with ${poolSize()} workers.`);
+  await Promise.all(Array.from({ length: Math.min(size, queue.length) }, (_, n) => worker(n)));
+  console.log(`\n${files.length} test files: ${passed} passed, ${failed} failed${signalled ? ", interrupted" : ""}, ${((Date.now() - started) / 1000).toFixed(1)} s with ${size} workers.`);
   for (const file of failures) console.log(`  FAILED ${file}`);
   return failed ? 1 : 0;
 }
@@ -240,19 +232,18 @@ async function leftBy(file: string, home: string): Promise<string[]> {
 const before = snapshot();
 try {
   const args = process.argv.slice(2);
+  const all = args[0] === "all";
   // Sorted: readdir order follows the filesystem, so two CI machines could list the files differently and their shards
   // would then miss or repeat files.
   // Test files live in one folder per subject (tests/<host>, tests/core, tests/tooling); the helpers in tests/support and the recorded fixtures are no test sources.
   const allTests = (readdirSync("tests", { recursive: true }) as string[]).map(file => file.split(path.sep).join("/")).filter(file => file.endsWith(".test.ts") && !/(^|\/)(support|fixtures)\//.test(file)).sort().map(file => "./tests/" + file);
-  // A slow file that was renamed would otherwise drop out of the order silently and change which CI job runs which file.
-  const gone = SLOW_FIRST.filter(file => !allTests.includes(file));
-  if (gone.length) throw new Error(`SLOW_FIRST in tests/run.ts names test files that do not exist: ${gone.join(", ")}.`);
+  timings = parseTimings(readFileSync(path.join(import.meta.dir, "timings.json"), "utf8"), allTests);
   // KATA_TEST_AFFECTED_SINCE=<ref> makes `all` run only the test files a change since the merge base with <ref> can
   // affect (see tests/support/affected.ts). Whenever the selection cannot be trusted, everything runs.
-  const since = args[0] === "all" ? process.env.KATA_TEST_AFFECTED_SINCE || undefined : undefined;
+  const since = all ? process.env.KATA_TEST_AFFECTED_SINCE || undefined : undefined;
   let testPool = allTests;
   if (since) {
-    const diff = Bun.spawnSync(["git", "diff", "--name-only", "--no-renames", `${since}...HEAD`], { stdout: "pipe", stderr: "pipe" });
+    const diff = Bun.spawnSync(["git", "diff", "--name-only", "--no-renames", `${since}...HEAD`], { env: process.env, stdout: "pipe", stderr: "pipe" });
     if (diff.exitCode !== 0) {
       console.log(`Running all test files: git diff ${since}...HEAD failed (${diff.stderr.toString().trim() || `exit ${diff.exitCode}`}).`);
     } else {
@@ -267,29 +258,38 @@ try {
       }
     }
   }
-  const slice = (k: number) => Math.floor(k / SHARDS) % 2 === 0 ? k % SHARDS : SHARDS - 1 - (k % SHARDS);
-  const shardTests = slowFirst(testPool).filter((_, k) => slice(k) === SHARD - 1);
+  // Tells CI whether this run covered every test file or only the affected ones (a pass is recorded under that name). Only an
+  // `all` run says so: any other covers what it was given.
+  if (all && selectionFile) writeFileSync(selectionFile, testPool === allTests ? "full" : "affected");
+  const shardTests = dealSlice(testPool, timings, SHARD, SHARDS);
   if (SHARDS > 1) console.log(`Shard ${SHARD}/${SHARDS}: ${shardTests.length} of ${testPool.length} test files.`);
   const bunTest = [process.execPath, "test", "--timeout", "15000"];
   // `changed [ref]` keeps only the test files whose imports reach a file git sees as changed
   // (staged, unstaged, untracked, or since ref). It misses files read from disk and a changed Kata binary.
   const changed = args[0] === "changed" ? [args[1] ? `--changed=${args[1]}` : "--changed"] : [];
-  const everything = !args.length || args[0] === "all";
+  const everything = !args.length || all;
   // A test folder stands for its test files, so `./tests/core ./tests/pi` runs in the pool too: one `bun test` for a
   // folder runs its files one after another (tests/core alone takes minutes that way).
   const named = changed.length || everything ? args : testArguments(args, allTests, process.cwd());
   // Two or more test files run in the pool; a name list with `bun test` flags such as `-t` keeps one `bun test` for all
   // of them, so the flags apply as written.
   const pooled = !everything && !changed.length && named.length > 1 && named.every(arg => arg.endsWith(".test.ts"));
+  // The quiet files run one at a time, after the others' pool has drained.
+  const pools = (files: string[]) => [
+    { files: files.filter(file => !timings.quiet.has(file)), size: poolSize() },
+    { files: files.filter(file => timings.quiet.has(file)), size: 1 }
+  ].filter(pool => pool.files.length).map(pool => () => runPool(pool.files, bunTest, pool.size));
   // `bun test` with no file names would run every test file under the directory, so an empty slice runs nothing at all.
   const suites: (() => Promise<number>)[] = everything && !shardTests.length ? []
-    : everything && poolSize() > 1 ? [() => runPool(shardTests, bunTest)]
-    : pooled && poolSize() > 1 ? [() => runPool(named, bunTest)]
+    : everything && poolSize() > 1 ? pools(shardTests)
+    : pooled && poolSize() > 1 ? pools(named)
     : [() => runOne([...bunTest, ...changed, ...(changed.length ? allTests : everything ? shardTests : named)])];
   if (everything && !shardTests.length) console.log("No test files in this slice.");
   for (const suite of suites) {
+    // A failed pool does not keep the quiet files from running and being reported.
     const code = await suite();
-    if (code !== 0) { process.exitCode = code; break; }
+    if (code !== 0) process.exitCode ||= code;
+    if (signalled) break;
   }
 } finally {
   // A timed-out hook can outlive a fixture's afterAll and restart its daemon.

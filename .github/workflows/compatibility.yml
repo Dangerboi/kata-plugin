@@ -2,8 +2,9 @@ name: Kata compatibility
 
 on:
   pull_request:
-  # A push to main runs every test file (no pull request base, so no selection): it catches what a pull request's
-  # affected-test selection missed.
+  # A job of a push to main runs every test file of its slice (no pull request base, so no selection) unless that slice has a
+  # recorded pass of every file for this tree (.github/ci/leg.sh): it catches what a pull request's affected-test selection
+  # missed.
   push:
     branches: [main]
 
@@ -19,14 +20,32 @@ jobs:
     name: compatibility (Kata ${{ matrix.kata }}, tests ${{ matrix.shard }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # The runner has 4 CPUs and the suite keeps them all busy, so each job runs a quarter of the test files. Every
-    # quarter runs against the minimum Kata and against the tested Kata of docs/how-to/install.md, whose newer behaviour
-    # the minimum leaves untested. A pull request runs only the test files its changes can affect (tests/support/affected.ts).
+    permissions:
+      contents: write
+    env:
+      CI_MODES: "1"
+      CI_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      KATA_TEST_SELECTION_FILE: /tmp/kata-test-selection
+    # The runner has 4 CPUs and the suite keeps them all busy, so each job runs a share of the test files, dealt by their recorded
+    # seconds (tests/timings.json). The minimum Kata runs the same files about a third slower than the tested Kata of
+    # docs/how-to/install.md (whose newer behaviour the minimum leaves untested), so it gets 7 slices and the tested Kata 5: the
+    # slices of both end together. A pull request runs only the test files its changes can affect (tests/support/affected.ts).
     strategy:
       fail-fast: false
       matrix:
-        kata: [minimum, "0.27.0"]
-        shard: ["1/4", "2/4", "3/4", "4/4"]
+        include:
+          - {kata: "minimum", shard: "1/7"}
+          - {kata: "minimum", shard: "2/7"}
+          - {kata: "minimum", shard: "3/7"}
+          - {kata: "minimum", shard: "4/7"}
+          - {kata: "minimum", shard: "5/7"}
+          - {kata: "minimum", shard: "6/7"}
+          - {kata: "minimum", shard: "7/7"}
+          - {kata: "0.27.0", shard: "1/5"}
+          - {kata: "0.27.0", shard: "2/5"}
+          - {kata: "0.27.0", shard: "3/5"}
+          - {kata: "0.27.0", shard: "4/5"}
+          - {kata: "0.27.0", shard: "5/5"}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -34,12 +53,19 @@ jobs:
           # The affected-test selection diffs against the pull request's base, which needs the history between the two.
           fetch-depth: 0
 
+      # "Re-run jobs" runs for real: no recorded pass answers a second attempt, and a green one still records its pass.
+      - id: hit
+        if: github.run_attempt == 1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: sh .github/ci/leg.sh hit compat-${{ matrix.kata }}-${{ matrix.shard }}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        if: steps.hit.outputs.hit != 'true'
         with:
           node-version: "24"
           package-manager-cache: false
-
       - name: Isolate homes and configuration
+        if: steps.hit.outputs.hit != 'true'
         run: |
           isolated=$(mktemp -d /tmp/kata-compatibility.XXXXXX)
           mkdir -p "$isolated"/{home,kata,config,data,cache,pi}
@@ -53,57 +79,82 @@ jobs:
             echo "PI_CODING_AGENT_DIR=$isolated/pi"
             echo "KATA_TEST_EXECUTABLE=$isolated/bin/kata"
           } >> "$GITHUB_ENV"
-
       - name: Install Bun and public Kata
+        if: steps.hit.outputs.hit != 'true'
         uses: ./.github/actions/setup-kata
         with:
           bin: ${{ env.COMPATIBILITY_ROOT }}/bin
           kata-version: ${{ matrix.kata }}
-
       - name: Install dependencies
+        if: steps.hit.outputs.hit != 'true'
         run: bun install --ignore-scripts --frozen-lockfile
-
       - name: Test suite, slice ${{ matrix.shard }}
+        if: steps.hit.outputs.hit != 'true'
         run: bun run test
         env:
           KATA_TEST_SHARD: ${{ matrix.shard }}
           KATA_TEST_AFFECTED_SINCE: ${{ github.event.pull_request.base.sha }}
+      # A pull request may run only the affected test files, and a pass of those must not stand for a push to main, which runs them
+      # all: tests/run.ts says which this run was.
+      - name: Record the pass
+        if: steps.hit.outputs.hit != 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          sh .github/ci/leg.sh mark "compat-${{ matrix.kata }}-${{ matrix.shard }}" "$(sh .github/ci/selection-mode.sh)"
 
   static:
     name: typecheck and vendored copies
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - id: hit
+        if: github.run_attempt == 1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: sh .github/ci/leg.sh hit static
 
       - name: Install Bun
+        if: steps.hit.outputs.hit != 'true'
         uses: ./.github/actions/setup-kata
         with:
           kata-version: none
-
       - name: Install dependencies
+        if: steps.hit.outputs.hit != 'true'
         run: bun install --ignore-scripts --frozen-lockfile
 
       # The tests and the published packages use the committed copies in plugins/*, so nothing regenerates them here.
       - name: Check the vendored copies match core
+        if: steps.hit.outputs.hit != 'true'
         run: bun run check:plugins
-
       - name: Typecheck
+        if: steps.hit.outputs.hit != 'true'
         run: bun run typecheck
 
       # The text the plugins send agents: no component grows past scripts/wording-budget.json, and no required rule goes missing.
       - name: Wording budget
+        if: steps.hit.outputs.hit != 'true'
         run: bun run measure:wording --check
-
       - name: Required rules
+        if: steps.hit.outputs.hit != 'true'
         run: bun run check:rules
 
       # Every Markdown page carries the frontmatter docs/development.md ("Docs and skills") asks for.
       - name: Docs frontmatter
+        if: steps.hit.outputs.hit != 'true'
         run: bun run check:docs
 
       # The #### area headings of each Unreleased changelog section are on docs/development.md's list, in its order.
       - name: Changelog areas
+        if: steps.hit.outputs.hit != 'true'
         run: bun run check:changelog
+      - name: Record the pass
+        if: steps.hit.outputs.hit != 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: sh .github/ci/leg.sh mark static

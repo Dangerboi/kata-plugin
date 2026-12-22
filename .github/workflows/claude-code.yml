@@ -12,6 +12,7 @@ on:
       - .claude-plugin/**
       - package.json
       - .github/actions/**
+      - .github/ci/**
       - .github/workflows/claude-code.yml
   push:
     branches: [main]
@@ -30,6 +31,8 @@ jobs:
     name: claude-code ${{ matrix.claude }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -41,17 +44,33 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      # A dispatched run and "Re-run jobs" really run: no recorded pass skips them, and a green one records its pass.
+      - id: hit
+        if: github.event_name != 'workflow_dispatch' && github.run_attempt == 1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: sh .github/ci/leg.sh hit claude-${{ matrix.claude }}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        if: steps.hit.outputs.hit != 'true'
         with:
           node-version: "24"
           package-manager-cache: false
       - name: Install Bun
+        if: steps.hit.outputs.hit != 'true'
         uses: ./.github/actions/setup-kata
         with:
           kata-version: none
       - name: Install Claude Code ${{ matrix.claude }}
+        if: steps.hit.outputs.hit != 'true'
         uses: ./.github/actions/install-claude-code
         with:
           version: ${{ matrix.claude }}
       - run: bun run validate:claude
+        if: steps.hit.outputs.hit != 'true'
       - run: bun run test:claude
+        if: steps.hit.outputs.hit != 'true'
+      - name: Record the pass
+        if: steps.hit.outputs.hit != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: sh .github/ci/leg.sh mark claude-${{ matrix.claude }}
