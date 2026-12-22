@@ -26,26 +26,28 @@ jobs:
       CI_MODES: "1"
       CI_BASE_SHA: ${{ github.event.pull_request.base.sha }}
       KATA_TEST_SELECTION_FILE: /tmp/kata-test-selection
+      # The runner is this job's alone; the default would drop a worker when the CPU happens to be busy as the tests start.
+      KATA_TEST_JOBS: "4"
     # The runner has 4 CPUs and the suite keeps them all busy, so each job runs a share of the test files, dealt by their recorded
-    # seconds (tests/timings.json). The minimum Kata runs the same files about a third slower than the tested Kata of
-    # docs/how-to/install.md (whose newer behaviour the minimum leaves untested), so it gets 7 slices and the tested Kata 5: the
-    # slices of both end together. A pull request runs only the test files its changes can affect (tests/support/affected.ts).
+    # seconds (tests/timings.json). The files take about as long against the minimum Kata as against the tested Kata of
+    # docs/how-to/install.md (whose newer behaviour the minimum leaves untested), so each gets 6 slices.
+    # A pull request runs only the test files its changes can affect (tests/support/affected.ts).
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {kata: "minimum", shard: "1/7"}
-          - {kata: "minimum", shard: "2/7"}
-          - {kata: "minimum", shard: "3/7"}
-          - {kata: "minimum", shard: "4/7"}
-          - {kata: "minimum", shard: "5/7"}
-          - {kata: "minimum", shard: "6/7"}
-          - {kata: "minimum", shard: "7/7"}
-          - {kata: "0.27.0", shard: "1/5"}
-          - {kata: "0.27.0", shard: "2/5"}
-          - {kata: "0.27.0", shard: "3/5"}
-          - {kata: "0.27.0", shard: "4/5"}
-          - {kata: "0.27.0", shard: "5/5"}
+          - {kata: "minimum", shard: "1/6"}
+          - {kata: "minimum", shard: "2/6"}
+          - {kata: "minimum", shard: "3/6"}
+          - {kata: "minimum", shard: "4/6"}
+          - {kata: "minimum", shard: "5/6"}
+          - {kata: "minimum", shard: "6/6"}
+          - {kata: "0.27.0", shard: "1/6"}
+          - {kata: "0.27.0", shard: "2/6"}
+          - {kata: "0.27.0", shard: "3/6"}
+          - {kata: "0.27.0", shard: "4/6"}
+          - {kata: "0.27.0", shard: "5/6"}
+          - {kata: "0.27.0", shard: "6/6"}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
