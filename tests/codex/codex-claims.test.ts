@@ -1,0 +1,80 @@
+import { expect, test } from "bun:test";
+import { kataWrapper } from "../support/kata-wrapper";
+import path from "node:path";
+import { codexReal, E, hook, contextOf, claimedTwice } from "./codex-host";
+
+// Adopting a lead's shell claim, and a second claim beside the plan parent.
+
+const real = codexReal();
+
+async function claimedByShell(session: string, wrapMs: number) {
+  const root = real.cwd, data = path.join(real.scratch, `plugin-${session}`);
+  const slowed = kataWrapper(real.scratch, { target: real.binary, name: `slow-${wrapMs}` });
+  if (wrapMs) slowed.slow(wrapMs, ["show"]);
+  const binary = wrapMs ? slowed.path : real.binary;
+  const env = { ...real.env, PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: binary };
+  const run = (event: Record<string, unknown>) => hook(root, env, { ...event, session_id: session, cwd: root });
+  const made = await real.run(["create", `Shell claimed parent ${session}`, "--agent", "--idempotency-key", `${session}-parent`], root, undefined, real.env);
+  const ref = `codextest#${/OK create (\w+)/.exec(made.stdout)![1]}`;
+  const claimed = await real.run(["claim", ref], root, undefined, real.env);
+  expect(claimed.code).toBe(0);
+  run(E.start());
+  const call = { tool_use_id: "exec-claim", tool_input: { command: `kata claim ${ref}` } };
+  run(E.bashPre(call));
+  expect(run(E.bashPost({ ...call, tool_response: claimed.stdout })).status).toBe(0);
+  return { ref, adopted: contextOf(run(E.start({ source: "resume" })).stdout) };
+}
+
+test("a lead's shell kata claim is adopted before its hook ends", { timeout: 60000 }, async () => {
+  const { ref, adopted } = await claimedByShell("shell-claim", 0);
+  expect(adopted).toContain(`Kata parent ${ref}`);
+});
+
+test("a lead's shell kata claim is adopted before its hook ends when Kata is slow", { timeout: 120000 }, async () => {
+  const { ref, adopted } = await claimedByShell("shell-claim-slow", 150);
+  expect(adopted).toContain(`Kata parent ${ref}`);
+});
+
+test("Codex says where new steps go when a second claim keeps the first plan parent, once, before the next plan write", { timeout: 90000 }, async () => {
+  const s = await claimedTwice(real, "keep-parent");
+  expect(await s.claim(s.first)).not.toContain("still adds steps");
+  expect(s.plan(`Step under first`)).toContain(s.first);
+  const told = await s.claim(s.second);
+  expect(told).toContain(s.first);
+  expect(told).toContain(s.second);
+  expect(told).toContain("update_plan");
+  expect(told).toContain("fresh session");
+  // The steps stay where they are, and the notice is not repeated.
+  const next = s.plan("Step under first", `Step added later`);
+  expect(next).not.toContain("still adds steps");
+  expect(next).not.toContain(`${s.second} is not the plan parent`);
+  expect(await s.claim(s.second)).not.toContain("still adds steps");
+  expect(await s.children(s.second)).not.toContain("Step added later");
+});
+
+test("Codex stays quiet about a repeat claim of the plan parent and about a second claim that failed", { timeout: 90000 }, async () => {
+  const s = await claimedTwice(real, "quiet-claims");
+  await s.claim(s.first);
+  s.plan("Step under first");
+  expect(await s.claim(s.first)).not.toContain("still adds steps");
+  expect(await s.claim(s.second, `ERR claim conflict: ${s.second} is claimed by someone else\n`)).not.toContain("still adds steps");
+  expect(s.plan("Step under first", "Step added later")).not.toContain(s.second);
+});
+
+test("Codex tells a repeat claim of a kept second issue once even when Kata is slow, across hook processes", { timeout: 120000 }, async () => {
+  const s = await claimedTwice(real, "slow-kept", { wrapMs: 400 });
+  await s.claim(s.first);
+  s.plan("Step under first");
+  expect(await s.claim(s.second)).toContain("still adds");
+  expect(await s.claim(s.second)).not.toContain("still adds");
+});
+
+test("Codex says KATA_REF keeps the plan parent when a second issue is claimed, once", { timeout: 90000 }, async () => {
+  const s = await claimedTwice(real, "fixed-ref", { fixed: true });
+  s.plan("Step under first");
+  const told = await s.claim(s.second);
+  expect(told).toContain("KATA_REF");
+  expect(told).toContain(s.first);
+  expect(told).toContain(s.second);
+  expect(await s.claim(s.second)).not.toContain("KATA_REF");
+});

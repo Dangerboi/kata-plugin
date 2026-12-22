@@ -95,7 +95,7 @@ describe("selectAffected", () => {
   test("a Codex fixture or schema selects the Codex test that reads it", () => {
     const real = (file: string) => existsSync(file) ? readFileSync(file, "utf8") : undefined;
     for (const file of ["tests/codex/fixtures/0.174.0/stop.json", "tests/codex/fixtures/0.174.0/child-rollout.jsonl", "tests/codex/fixtures/schema/stop.command.output.schema.json", "tests/codex/fixtures/0.174.0/post-tool-use-mcp-kata-create.json"]) {
-      expect(selectAffected([file], ["tests/codex/codex.test.ts", "tests/plain.test.ts"], file => file === "tests/plain.test.ts" ? files[file] : real(file))).toEqual({ selected: ["tests/codex/codex.test.ts"] });
+      expect(selectAffected([file], ["tests/codex/codex-mcp.test.ts", "tests/plain.test.ts"], file => file === "tests/plain.test.ts" ? files[file] : real(file))).toEqual({ selected: ["tests/codex/codex-mcp.test.ts"] });
     }
   });
 });
