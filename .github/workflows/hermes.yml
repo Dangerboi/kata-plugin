@@ -35,7 +35,7 @@ concurrency:
 jobs:
   hermes:
     name: hermes smoke
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
       contents: write
