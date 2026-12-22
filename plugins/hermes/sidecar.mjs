@@ -507,7 +507,7 @@ var EVIDENCE = [
   { kind: "superseded-by", field: "issue_ref" }
 ];
 var CLOSE_EVIDENCE = {
-  done: new Set(["commit", "pr", "test", "reviewed-paths", "external", "confirmed", "attachment", "file"]),
+  "done": new Set(["commit", "pr", "test", "reviewed-paths", "external", "confirmed", "attachment", "file"]),
   "audit-no-change": new Set(["no-change-audit", "reviewed-paths", "file"])
 };
 var OTHER_FLAG_EVIDENCE = { "--confirmed": "confirmed", "--refuted": "refuted", "--file": "file", "--docbank": "attachment", "--duplicate-of": "duplicate-of", "--superseded-by": "superseded-by" };
@@ -1115,7 +1115,7 @@ function projectOfToml(text) {
   return version && project.replace(GO_SPACE_EDGES, "") !== "" && /^[\p{L}\p{M}\p{N}\p{P}\p{S} ]*$/u.test(project) ? project : undefined;
 }
 var lastSegment = (identity) => identity.slice(Math.max(identity.lastIndexOf("/"), identity.lastIndexOf(":")) + 1);
-var MULTILINE = Symbol("multi-line string");
+var MULTILINE = /* @__PURE__ */ Symbol("multi-line string");
 function tomlString(section, key) {
   const line = new RegExp(`^[ \\t]*${key}\\s*=([^\\r\\n]*)`, "m").exec(section);
   if (!line)
@@ -1567,7 +1567,7 @@ var FITS = {
   assign: ["ref", "owner"],
   unassign: ["ref"]
 };
-var schemaDeclaresTeammate = (schema) => isRecord(schema) && isRecord(schema.properties) && ("teammate" in schema.properties);
+var schemaDeclaresTeammate = (schema) => isRecord(schema) && isRecord(schema.properties) && "teammate" in schema.properties;
 function mcpCarriesTeammate(tool, input, evidence = {}) {
   const verb = mcpVerb(tool);
   const fits = verb && FITS[verb];
@@ -2668,7 +2668,7 @@ var filesOf = (file) => !file || !file.length ? undefined : typeof file === "str
 function addedBy(call, folder, resolve) {
   if ("shell" in call)
     return gitMessages(call.shell.command, call.shell.cwd || undefined, folder, resolve);
-  return call.changes.flatMap((change) => ("patch" in change) ? patchRows(change.patch) : ("diff" in change) ? [addedRows(change.diff, change.file)] : [{ files: filesOf(change.file), text: change.text, old: change.old, ...change.below && { below: true } }]);
+  return call.changes.flatMap((change) => "patch" in change ? patchRows(change.patch) : "diff" in change ? [addedRows(change.diff, change.file)] : [{ files: filesOf(change.file), text: change.text, old: change.old, ...change.below && { below: true } }]);
 }
 function writtenPlaces(call) {
   if ("shell" in call)
@@ -3962,7 +3962,7 @@ var executableSettingOf = (host) => {
   const h = settingByName("executable").hosts[host];
   return [h.option, ...h.vars ?? []].filter(Boolean).join(" or ");
 };
-var settingsOf = (host) => SETTINGS.filter((setting) => (host in setting.hosts));
+var settingsOf = (host) => SETTINGS.filter((setting) => host in setting.hosts);
 var varsOf = (setting, host) => setting.hosts[host]?.vars ?? (setting.env ? [setting.env] : []);
 var defaultOf = (setting, host) => setting.hosts[host]?.default ?? setting.default;
 var shown = (value) => {
@@ -9706,7 +9706,7 @@ function createNativeMirror(e) {
         notices.push({ kind: "claim", ref: itemRef ?? note.ref, itemRef, parent: state.plan.parent, why, reason: note.reason });
       }
     for (const d of dropped) {
-      if (notices.some((n) => ("ref" in n) && n.ref === d.ref))
+      if (notices.some((n) => "ref" in n && n.ref === d.ref))
         continue;
       if (!applied)
         notices.push({ kind: "closing", ...d });
@@ -9885,7 +9885,7 @@ function createNativeMirror(e) {
         if (interrupted && step.step === "append")
           interrupted.tried[step.content] = "pending";
         const cwd = state.plan.workspace;
-        const current = () => state.plan.tasks.find((t) => ("task" in step) && t.ref === step.task.ref);
+        const current = () => state.plan.tasks.find((t) => "task" in step && t.ref === step.task.ref);
         const wasOpen = "task" in step && OPEN.has(step.task.status);
         switch (step.step) {
           case "rm":
