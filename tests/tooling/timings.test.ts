@@ -13,7 +13,7 @@ test("every test file lands in exactly one slice of each Kata release's matrix",
   const workflow = readFileSync(path.join(REPO, ".github/workflows/compatibility.yml"), "utf8");
   const matrix = new Map<string, string[]>();
   for (const [, kata, shard] of workflow.matchAll(/\{kata: "([^"]+)", shard: "([^"]+)"\}/g)) matrix.set(kata!, [...matrix.get(kata!) ?? [], shard!]);
-  expect([...matrix.values()].map(shards => shards.length)).toEqual([7, 5]);
+  expect([...matrix.values()].map(shards => shards.length)).toEqual([6, 6]);
   for (const shards of matrix.values()) {
     expect(shards).toEqual(shards.map((_, i) => `${i + 1}/${shards.length}`));
     const dealt = shards.flatMap((_, i) => dealSlice(allTests, timings, i + 1, shards.length));
