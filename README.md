@@ -12,6 +12,7 @@ Kata work tracking for oh-my-pi, pi, OpenCode, Claude Code, Codex, dsh (the Deep
 | [dsh](docs/reference/dsh.md) | Plans, as dsh's own `todo_write` checked against Kata, and the `subagent` delegates that work them |
 | [Antigravity](docs/reference/antigravity.md) | Plans, as the lead's `task.md` checklist, and the `invoke_subagent` children that work them |
 | [Hermes Agent](docs/reference/hermes.md) | Plans, as Hermes's own `todo_list` checked against Kata, and the `delegate_task` children that work them |
+| [Infinitary](docs/reference/infinitary.md) | Tasks, their crewmates and their results, copied by a program you run beside the app |
 
 ## Quick start
 

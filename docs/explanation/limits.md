@@ -2,7 +2,7 @@
 type: Explanation
 title: Limits of what the plugins can track
 description: What the plugins can't see or guarantee on each host, including delegate discovery, waits and timeouts, shutdown budgets and what survives a restart.
-generated: { by: codex/gpt-6, at: "2026-12-08T21:54:53Z" }
+generated: { by: claude-code/claude-opus-5-6, at: "2026-12-22T15:25:00Z" }
 ---
 
 # Limits
@@ -113,3 +113,13 @@ The limits above that name no host apply to the Hermes plugin too. These are its
 - **Kata's contract hook in a gateway — host API.** Hermes runs shell hooks in its own process and tells them that process's folder, not the session's, and Kata's contract hook gives the contract only when that folder is in a Kata workspace. Hermes 1.0.2 runs every CLI and one-shot session in a gateway process started in Hermes's own folder, usually outside any workspace: the plugin checks that folder and gives the contract itself when Kata's hook would give none. A gateway started inside a Kata workspace gets that workspace's contract for sessions in every folder.
 - **Results another plugin replaces — host API.** Hermes keeps the first string any `transform_tool_result` hook returns. When another plugin's hook returns one before the Kata plugin's, what the plugin adds to that result (an inbox line, or after a `todo_list` what the mirror did and the plan) does not reach the model. The plugin counts it as given all the same, so it comes again only once it changes.
 - **One-shot runs end with their gateway — by design.** Hermes 1.0.2 runs a `hermes -z` session in a gateway process, the one already running or one it starts, and finalizes none. The plugin ends a one-shot session when that process exits: a gateway Hermes started for the run exits once idle for `gateway.unmanaged_idle_exit_seconds` (600 by default), a long-running gateway only when it stops. Until then the run's Kata work stays open and its automatic parent too.
+
+## Infinitary
+
+The [Infinitary mirror](../reference/infinitary.md) is a separate program, not a plugin inside a host, so the limits above are not its own.
+
+- **One way — by design.** Nothing returns to Infinitary, and the mirror cannot stop a task from closing there. An issue you close by hand is reopened while its task is open or active on the board.
+- **Later edits — by design.** A task's title, goal and project are read once, when its issue is created. The claim keeps the first crewmate's name when another takes over, and stays when the task stops.
+- **Review label — by design.** `needs-review` stays when a failed task is started again, so its issue does not close until you remove the label.
+- **Internal steps — host API.** `infinitary-axi` marks reviews but no other step the app files for itself, so those get issues too.
+- **Windows — host API.** Infinitary ships `infinitary-axi` as a shell script with no Windows launcher, so the mirror does not run there.
