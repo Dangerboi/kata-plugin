@@ -32,7 +32,7 @@ jobs:
     # files, Node (which runs TypeScript) and, for kata-dsh's build, Bun from the tag's setup action (a tag without plugins/dsh
     # installs none: older copies of the action do not take kata-version none), so a re-run of a tag from before this job works
     # too, and it gets no publish rights.
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     outputs:
@@ -106,7 +106,7 @@ jobs:
     name: publish ${{ matrix.prefix }}
     needs: verify
     if: needs.verify.outputs.packages != '[]'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     # Tags of one package publish one after the other. GitHub keeps one pending run per group and a newer one cancels the older,
     # so three tags of one package at once lose the middle one's publish (docs/development.md, Releases).
     concurrency:
@@ -189,7 +189,7 @@ jobs:
     name: release ${{ matrix.prefix }}
     needs: [verify, publish]
     if: needs.verify.outputs.packages != '[]'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     permissions:
       contents: write
     strategy:
