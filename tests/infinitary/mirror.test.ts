@@ -46,7 +46,7 @@ if (command === "watch") {
 `, { mode: 0o755 });
 });
 async function list() {
-  return (await store.kata(["list", "--all", "--status", "all", "--label", "infinitary", "--json"])).issues;
+  return (await store.kata(["list", "--all", "--status", "all", "--meta", "infinitary.task", "--json"])).issues;
 }
 async function issue(id: string) {
   const matches = (await list()).filter((i: any) => i.metadata["infinitary.task"] === id);
@@ -68,18 +68,19 @@ test("links parts, claims on start, follows a removed wait and closes children b
   expect(one.parent.short_id).toBe((await issue("parent")).short_id);
   expect((await issue("two")).blocked_by[0].short_id).toBe(one.short_id);
   Object.assign(tasks.one, { status: "active", assignee: "Alice" });
-  Object.assign(tasks.parent, { status: "done", closedReason: "finished", closing: { note: "All parts delivered" } });
   board();
   await mirror();
   expect((await issue("parent")).status).toBe("open");
   expect((await issue("two")).blocked_by ?? []).toHaveLength(0);
   expect((await issue("one")).owner).toBeTruthy();
   expect((await issue("one")).metadata.teammate).toBe(teammateFor("one", undefined, "Alice"));
+  Object.assign(tasks.parent, { status: "done", closedReason: "finished", closing: { note: "All parts delivered" } });
   const url = "https://github.com/example/shop/pull/42";
   Object.assign(tasks.one, { status: "done", delivery: { pullRequests: [{ merged: true, url }] } });
-  Object.assign(tasks.two, { absent: true, status: "done", outcome: "Delivered second part" });
+  Object.assign(tasks.two, { assignee: "Bob", status: "done", outcome: "Delivered second part" });
   board();
   await mirror();
+  expect((await issue("two")).metadata.teammate).toBe(teammateFor("two", undefined, "Bob"));
   expect(JSON.stringify(await store.closesOf(one.short_id))).toContain(url);
   expect((await store.closesOf((await issue("two")).short_id))[0].payload.evidence).toEqual([{ type: "external", account: "Infinitary task INF-two" }]);
   expect((await issue("parent")).status).toBe("closed");
@@ -87,25 +88,31 @@ test("links parts, claims on start, follows a removed wait and closes children b
 
 test("reviews failures, missing results and refused evidence once, and closes deliberate drops", async () => {
   task("verify");
+  task("stale");
+  task("plan", { status: "done", outcome: "Plan delivered" });
+  task("carried", { status: "done", closedReason: "superseded", outcome: "Partial work" });
+  task("mate", { firstmate: "handed", status: "done", closedReason: "finished", closing: { note: "Published report" } });
   task("empty", { status: "done", closedReason: "finished", closing: { note: "No delivery facts" } });
-  task("failed", { status: "dropped", closedReason: "failed" });
+  task("failed", { parentId: "plan", status: "dropped", closedReason: "failed" });
   task("drop", { status: "dropped", closedReason: "superseded", replacedBy: "INF-new" });
   task("facts", { status: "done", closing: { facts: [{ text: "Checked export output" }] } });
   board();
   await mirror();
   await store.text(["meta", "set", (await issue("verify")).uid, "verify.required", "true", "--json-value"]);
+  Object.assign(tasks.stale, { absent: true, status: "done", outcome: "Off board" });
   Object.assign(tasks.verify, { status: "done", outcome: "Ready for confirmation" });
   board();
   await mirror();
   await mirror();
-  for (const id of ["failed", "empty", "verify"]) {
+  for (const id of ["failed", "empty", "verify", "facts", "plan", "carried"]) {
     const row = await issue(id);
     expect(row.status).toBe("open");
     expect(row.labels).toContain("needs-review");
     expect(await store.commentsOf(row.uid)).toHaveLength(1);
   }
   expect((await issue("drop")).closed_reason).toBe("wontfix");
-  expect((await issue("facts")).status).toBe("closed");
+  expect((await issue("mate")).status).toBe("closed");
+  expect((await issue("stale")).status).toBe("open");
 });
 
 test("uses the bound workspace, default with label, or project name", async () => {
@@ -118,10 +125,14 @@ test("uses the bound workspace, default with label, or project name", async () =
   expect((await issue("default")).labels).toContain("v2other");
   await store.text(["close", (await issue("bound")).qualified_id, "--wontfix", "--message",
     "A manual close while the task is active should be undone by the next board read."]);
+  const bound = await issue("bound");
+  await store.text(["label", "rm", bound.uid, "infinitary"]);
+  tasks.bound.title = "Renamed";
   delete process.env.KATA_DEFAULT_PROJECT;
   task("named", { projectId: "s" });
   board();
   await mirror();
+  expect((await issue("bound")).uid).toBe(bound.uid);
   expect((await issue("bound")).status).toBe("open");
   expect((await issue("named")).qualified_id).toStartWith("v2other#");
 });
@@ -145,4 +156,28 @@ syncBuiltinESMExports();`);
     child.kill();
     await child.exited;
   }
+});
+
+test("preserves a replaced parent and a manual wait when the board drops both", async () => {
+  task("original");
+  task("manual");
+  task("blocker");
+  task("part", { parentId: "original" });
+  board();
+  await mirror();
+  const part = await issue("part");
+  const manual = await issue("manual");
+  const blocker = await issue("blocker");
+  await store.text(["edit", part.uid, "--parent", manual.uid, "--blocked-by", blocker.uid]);
+  tasks.part.parentId = "manual";
+  tasks.part.assignee = "Alice";
+  board([{ type: "blocks", fromId: "blocker", toId: "part" }]);
+  await mirror();
+  tasks.part.parentId = null;
+  board();
+  await mirror();
+  const row = await issue("part");
+  expect(row.parent.qualified_id).toBe(manual.qualified_id);
+  expect(row.blocked_by[0].qualified_id).toBe(blocker.qualified_id);
+  expect(row.owner).toBeTruthy();
 });
