@@ -15,6 +15,8 @@ const core = new Set(readdirSync(coreDir).filter(name => name.endsWith(".ts")));
 const pluginsDir = path.join(root, "plugins");
 const manifests = new Map(Object.values(PLUGINS).map(plugin => [plugin.folder, plugin.manifest]));
 const targets = readdirSync(pluginsDir, { withFileTypes: true })
+	// The standalone Infinitary bundle imports root core directly and ships no manifest.
+	.filter(entry => entry.name !== "infinitary")
 	.filter(entry => entry.isDirectory() && existsSync(path.join(pluginsDir, entry.name, "src")))
 	.map(entry => {
 		const manifest = manifests.get(entry.name);

@@ -10,7 +10,8 @@ import type { HostId } from "../core/settings.ts";
 // therefore run that version, through `bun` itself when it already is that version and through `npx bun@<version>` otherwise.
 const root = path.resolve(import.meta.dirname, "..");
 // Each plugin that ships one bundled file (scripts/plugins.ts): its folder, the entry in it and the bundle it commits.
-export const BUNDLES = Object.fromEntries(Object.entries(PLUGINS).flatMap(([host, plugin]) => plugin.bundle ? [[host, { dir: `plugins/${plugin.folder}`, ...plugin.bundle }]] : [])) as Partial<Record<HostId, { dir: string; entry: string; out: string }>>;
+export const BUNDLES = Object.fromEntries(Object.entries(PLUGINS).flatMap(([host, plugin]) => plugin.bundle ? [[host, { dir: `plugins/${plugin.folder}`, ...plugin.bundle }]] : [])) as Partial<Record<HostId | "infinitary", { dir: string; entry: string; out: string }>>;
+BUNDLES.infinitary = { dir: "plugins/infinitary", entry: "src/main.ts", out: "mirror.mjs" };
 export type BundleName = keyof typeof BUNDLES;
 export const bundleFile = (name: BundleName) => path.join(root, BUNDLES[name]!.dir, BUNDLES[name]!.out);
 
