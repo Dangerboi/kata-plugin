@@ -94,7 +94,7 @@ test("reviews failures, missing results and refused evidence once, and closes de
   task("verify");
   task("stale");
   task("purged");
-  task("plan", { status: "done", outcome: "Plan delivered" });
+  task("plan", { children: { total: 1 }, status: "done", outcome: "Plan delivered" });
   task("carried", { status: "done", closedReason: "superseded", outcome: "Partial work" });
   task("mate", { firstmate: "handed", status: "done", closedReason: "finished", closing: { note: "Published report" } });
   task("empty", { status: "done", closedReason: "finished", closing: { note: "No delivery facts" } });
@@ -168,7 +168,8 @@ syncBuiltinESMExports();`);
 });
 
 test("board links replace hand links between tasks and preserve unrelated and absent blockers", async () => {
-  for (const id of ["original", "manual", "gone", "wait"]) task(id);
+  for (const id of ["manual", "gone", "wait"]) task(id);
+  task("original", { children: { total: 1 } });
   task("part", { parentId: "original" });
   const link = (fromId: string) => ({ type: "blocks", fromId, toId: "part" });
   board([link("gone")]);
@@ -185,6 +186,7 @@ test("board links replace hand links between tasks and preserve unrelated and ab
   const kept = [own, (await issue("gone")).short_id];
   expect(row.blocked_by.map((b: any) => b.short_id).sort()).toEqual([...kept, (await issue("wait")).short_id].sort());
   tasks.part.parentId = null;
+  tasks.original.children.total = 0;
   board();
   await mirror();
   const updated = await issue("part");
@@ -203,6 +205,7 @@ test("a refused parent cycle leaves unrelated work free to claim and close", asy
   await mirror();
   const own = await store.issue("Intermediate issue", { parent: (await issue("top")).uid });
   await store.text(["edit", (await issue("bottom")).uid, "--parent", own]);
+  tasks.bottom.children.total = 1;
   tasks.top.parentId = "bottom";
   task("other", { assignee: "Alice", status: "done", outcome: "Report delivered" });
   board();
@@ -223,7 +226,7 @@ test("another actor's task stays open for review", async () => {
 });
 
 test("a missing child issue defers the parent until the next pass", async () => {
-  task("deferred", { status: "done", outcome: "All parts delivered" });
+  task("deferred", { children: { total: 1 }, status: "done", outcome: "All parts delivered" });
   task("child", { parentId: "deferred", unreadable: true, status: "done", outcome: "Part delivered" });
   board();
   await mirror();
@@ -246,11 +249,11 @@ test("a throttled child defers the parent without review", async () => {
   await store.text(["daemon", "stop"]);
   writeFileSync(path.join(store.home, "config.toml"), "[close.throttle]\nenabled = true\n");
   await store.text(["daemon", "start"]);
-  task("batch", { children: { total: 5 }, status: "done", outcome: "All parts delivered" });
-  for (let i = 0; i < 5; i++) task("child" + i, { parentId: "batch", status: "done", outcome: "Delivered part " + i });
+  task("batch", { children: { total: 4 }, status: "done", outcome: "All parts delivered" });
+  for (let i = 0; i < 4; i++) task("child" + i, { parentId: "batch", status: "done", outcome: "Delivered part " + i });
   board();
   await expectRejection(mirror(), /throttle/i);
   const parent = await issue("batch");
   expect(parent.status).toBe("open");
-  expect(parent.labels).not.toContain("needs-review");
+  for (const id of Object.keys(tasks)) expect((await issue(id)).labels).not.toContain("needs-review");
 });
