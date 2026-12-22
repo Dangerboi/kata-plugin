@@ -3,7 +3,7 @@ import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { teammateFor } from "../../core/delegates";
 import { mirror } from "../../plugins/infinitary/src/mirror";
-import { realKata } from "../support/kata-fixture";
+import { expectRejection, realKata } from "../support/kata-fixture";
 
 const store = realKata({ prefix: "infinitary", author: "actor-a", project: "v2test", adopt: true });
 const file = path.join(store.scratch, "board.json");
@@ -13,7 +13,8 @@ function task(id: string, extra = {}) {
     children: { total: 0 }, projectId: "p", kind: "work", status: "open", ...extra };
 }
 function board(links: any[] = []) {
-  const projects = [{ id: "p", name: "v2alpha", repo: { name: "shop" } }, { id: "s", name: "v2other", repo: null }];
+  const projects = [{ id: "p", name: "v2alpha", repo: { name: "shop" } }, { id: "s", name: "v2other", repo: null },
+    { id: "r", name: "Needs Review", repo: null }];
   const rows = Object.values(tasks).filter(t => !t.absent).map(t => ({ ...t, goal: null }));
   writeFileSync(file, JSON.stringify({ tasks, board: { tasks: rows, projects, links }, repos: [{ name: "shop", path: store.cwd }] }));
 }
@@ -119,10 +120,12 @@ test("uses the bound workspace, default with label, or project name", async () =
   process.env.KATA_DEFAULT_PROJECT = "v2test";
   task("default", { projectId: "s" });
   task("bound");
+  task("reserved", { projectId: "r", status: "done", outcome: "Delivered report" });
   board();
   await mirror();
   expect((await issue("bound")).labels).toEqual(["infinitary"]);
-  expect((await issue("default")).labels).toContain("v2other");
+  expect((await issue("default")).labels).toContain("project-v2other");
+  expect((await issue("reserved")).status).toBe("closed");
   await store.text(["close", (await issue("bound")).qualified_id, "--wontfix", "--message",
     "A manual close while the task is active should be undone by the next board read."]);
   const bound = await issue("bound");
@@ -158,26 +161,70 @@ syncBuiltinESMExports();`);
   }
 });
 
-test("preserves a replaced parent and a manual wait when the board drops both", async () => {
-  task("original");
-  task("manual");
-  task("blocker");
+test("board links replace hand links between tasks and preserve unrelated and absent blockers", async () => {
+  for (const id of ["original", "manual", "gone", "wait"]) task(id);
   task("part", { parentId: "original" });
-  board();
+  const link = (fromId: string) => ({ type: "blocks", fromId, toId: "part" });
+  board([link("gone")]);
   await mirror();
   const part = await issue("part");
   const manual = await issue("manual");
-  const blocker = await issue("blocker");
-  await store.text(["edit", part.uid, "--parent", manual.uid, "--blocked-by", blocker.uid]);
-  tasks.part.parentId = "manual";
-  tasks.part.assignee = "Alice";
-  board([{ type: "blocks", fromId: "blocker", toId: "part" }]);
+  const own = await store.issue("Independent work");
+  await store.text(["edit", part.uid, "--parent", manual.uid, "--blocked-by", manual.uid, "--blocked-by", own]);
+  tasks.gone.absent = true;
+  board([link("wait")]);
   await mirror();
+  const row = await issue("part");
+  expect(row.parent.short_id).toBe((await issue("original")).short_id);
+  const kept = [own, (await issue("gone")).short_id];
+  expect(row.blocked_by.map((b: any) => b.short_id).sort()).toEqual([...kept, (await issue("wait")).short_id].sort());
   tasks.part.parentId = null;
   board();
   await mirror();
-  const row = await issue("part");
-  expect(row.parent.qualified_id).toBe(manual.qualified_id);
-  expect(row.blocked_by[0].qualified_id).toBe(blocker.qualified_id);
-  expect(row.owner).toBeTruthy();
+  const updated = await issue("part");
+  expect(updated.parent).toBeFalsy();
+  expect(updated.blocked_by.map((b: any) => b.short_id).sort()).toEqual(kept.sort());
+  task("concurrent");
+  board();
+  await Promise.all([mirror(), mirror()]);
+  await issue("concurrent");
+});
+
+test("a refused parent cycle leaves unrelated work free to claim and close", async () => {
+  task("top");
+  task("bottom");
+  board();
+  await mirror();
+  const own = await store.issue("Intermediate issue", { parent: (await issue("top")).uid });
+  await store.text(["edit", (await issue("bottom")).uid, "--parent", own]);
+  tasks.top.parentId = "bottom";
+  task("other", { assignee: "Alice", status: "done", outcome: "Report delivered" });
+  board();
+  try { await mirror(); } finally { tasks.top.parentId = null; }
+  const other = await issue("other");
+  expect(other.metadata.teammate).toBe(teammateFor("other", undefined, "Alice"));
+  expect(other.status).toBe("closed");
+});
+
+test("another actor's task stays open for review", async () => {
+  task("owned", { status: "done", outcome: "Changes delivered" });
+  await store.issue("Already assigned", { owner: "actor-b", meta: ["infinitary.task=owned"] });
+  board();
+  await mirror();
+  const row = await issue("owned");
+  expect(row.status).toBe("open");
+  expect(row.labels).toContain("needs-review");
+});
+
+test("a throttled child defers the parent without review", async () => {
+  await store.text(["daemon", "stop"]);
+  writeFileSync(path.join(store.home, "config.toml"), "[close.throttle]\nenabled = true\n");
+  await store.text(["daemon", "start"]);
+  task("batch", { children: { total: 5 }, status: "done", outcome: "All parts delivered" });
+  for (let i = 0; i < 5; i++) task("child" + i, { parentId: "batch", status: "done", outcome: "Delivered part " + i });
+  board();
+  await expectRejection(mirror(), /throttle/i);
+  const parent = await issue("batch");
+  expect(parent.status).toBe("open");
+  expect(parent.labels).not.toContain("needs-review");
 });

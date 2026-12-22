@@ -19,8 +19,7 @@ type Board = {
 	projects: { id: string; name: string; repo: { name: string } | null }[];
 	links: { type: string; fromId: string; toId: string }[];
 };
-type Links = { parent?: string; waits: string[] };
-const TASK = "infinitary.task", LINKS = "infinitary.links";
+const TASK = "infinitary.task";
 const active = (task: Task) => task.status === "open" || task.status === "active";
 
 export async function axi(...args: string[]) {
@@ -54,7 +53,7 @@ export async function mirror() {
 	async function create(task: Task): Promise<KataIssue> {
 		const project = board.projects.find(p => p.id === task.projectId)!;
 		const folder = repos.find(r => r.name === (task.repo ?? project.repo)?.name)?.path;
-		const args = ["--force-new", "--label", "infinitary", "--meta", TASK + "=" + task.id,
+		const args = ["--force-new", "--idempotency-key", "infinitary-" + task.id, "--label", "infinitary", "--meta", TASK + "=" + task.id,
 			"--body", (await detail(task.id))?.goal ?? "", "--", task.title];
 		if (folder && existsSync(folder)) {
 			try {
@@ -65,11 +64,21 @@ export async function mirror() {
 		}
 		const fallback = process.env.KATA_DEFAULT_PROJECT;
 		if (!fallback) await kata.createProject(NO_JOB, project.name, cwd);
-		const label = fallback ? ["--label", slug(project.name) ?? project.id] : [];
+		const label = fallback ? ["--label", slug("project " + (slug(project.name) ?? project.id))!] : [];
 		return JSON.parse(await run("create", "--project", fallback || project.name, ...label, ...args)).issue;
 	}
 
-	for (const task of tasks) {
+	async function eachTask(action: (task: Task) => Promise<void>) {
+		for (const task of tasks) {
+			try { await action(task); }
+			catch (error) {
+				if (isUnusable(error)) throw error;
+				console.error(task.key, reasonOf(error));
+			}
+		}
+	}
+
+	await eachTask(async task => {
 		const issue = issues.get(task.id);
 		if (!issue) {
 			const created = await create(task);
@@ -80,39 +89,33 @@ export async function mirror() {
 			await run("reopen", issue.qualified_id!);
 			Object.assign(issue, (await kata.show(NO_JOB, issue.qualified_id!, cwd)).issue);
 		}
-	}
+	});
 
-	for (const task of tasks) {
-		const issue = issues.get(task.id)!;
-		const old: Links = JSON.parse(String(issue.metadata?.[LINKS] ?? '{"waits":[]}'));
-		const parent = task.parentId && issues.has(task.parentId) ? task.parentId : undefined;
-		const waits = board.links.filter(l => l.type === "blocks" && l.toId === task.id && issues.has(l.fromId)).map(l => l.fromId);
-		const keep = (id: string) => !present.has(id) || !issues.has(id);
-		const next: Links = { parent: parent ?? (old.parent && keep(old.parent) ? old.parent : undefined),
-			waits: [...new Set([...waits, ...old.waits.filter(keep)])] };
-		const refOf = (id: string) => issues.get(id)?.qualified_id;
+	const refOf = (id: string) => issues.get(id)?.qualified_id;
+	const mirrored = new Set([...issues.values()].map(issue => issue.qualified_id));
+	const onBoard = new Set([...present].map(refOf));
+	await eachTask(async task => {
+		const issue = issues.get(task.id);
+		if (!issue) return;
+		const parent = task.parentId && refOf(task.parentId);
 		const currentParent = issue.parent?.qualified_id;
+		const waits = new Set(board.links.filter(l => l.type === "blocks" && l.toId === task.id).map(l => refOf(l.fromId)));
 		const blockers = new Set(issue.blocked_by?.map(link => link.qualified_id));
 		const edits: string[] = [];
-		// Leave links that Kata already had outside the mirror's ownership.
-		if (currentParent && (!old.parent || currentParent !== refOf(old.parent))) delete next.parent;
-		else if (next.parent && refOf(next.parent) && currentParent !== refOf(next.parent)) edits.push("--parent", refOf(next.parent)!);
-		else if (!next.parent && currentParent) edits.push("--remove-parent", currentParent);
-		next.waits = next.waits.filter(id => old.waits.includes(id) || !blockers.has(refOf(id)));
-		for (const id of old.waits) if (!next.waits.includes(id) && blockers.has(refOf(id))) edits.push("--remove-blocked-by", refOf(id)!);
-		for (const id of next.waits) if (refOf(id) && !blockers.has(refOf(id))) edits.push("--blocked-by", refOf(id)!);
-		const changed = JSON.stringify(next) !== JSON.stringify(old);
+		if (parent && parent !== currentParent && (!currentParent || mirrored.has(currentParent))) edits.push("--parent", parent);
+		else if (!task.parentId && currentParent && onBoard.has(currentParent)) edits.push("--remove-parent", currentParent);
+		for (const ref of blockers) if (ref && onBoard.has(ref) && !waits.has(ref)) edits.push("--remove-blocked-by", ref);
+		for (const ref of waits) if (ref && !blockers.has(ref)) edits.push("--blocked-by", ref);
 		if (edits.length) await run("edit", issue.qualified_id!, ...edits);
-		if (changed) await run("meta", "set", issue.qualified_id!, LINKS, JSON.stringify(next));
 		if (issue.status !== "closed" && task.assignee && !issue.owner) {
-			const current = edits.length || changed ? (await kata.show(NO_JOB, issue.qualified_id!, cwd)).issue : issue;
-			if (current.owner) continue;
+			const current = edits.length ? (await kata.show(NO_JOB, issue.qualified_id!, cwd)).issue : issue;
+			if (current.owner) return;
 			const name = teammateFor(task.id, undefined, task.assignee);
 			await run("meta", "set", issue.qualified_id!, META.teammate, name, "--if-match", String(current.revision));
 			await run("claim", issue.qualified_id!, "--if-unowned", "--teammate", name);
 			console.log("Claimed", task.key, name);
 		}
-	}
+	});
 
 	const closing = new Map<string, Task>();
 	for (const [id, issue] of issues) {
@@ -150,11 +153,11 @@ export async function mirror() {
 		}
 		const teammate = teammateOf(issue);
 		try {
+			if (issue.owner) await run("claim", ref);
 			await run(...args, ...(teammate ? ["--teammate", teammate] : []));
 			console.log("Closed", task.key, ref);
 		} catch (error) {
-			if (isUnusable(error)) throw error;
-			if (isKataCode(error, "sibling_throttle") || isKataCode(error, "revision_conflict")) return;
+			if (isUnusable(error) || isKataCode(error, "sibling_throttle") || isKataCode(error, "revision_conflict")) throw error;
 			await review(reasonOf(error));
 		}
 	}
