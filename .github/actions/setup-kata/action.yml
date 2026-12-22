@@ -1,5 +1,5 @@
 name: Install Bun and public Kata
-description: Installs the pinned Bun and, unless asked for none, a public Kata release (the minimum the plugins support unless asked for another), verified against the release's checksums.
+description: Installs Bun and, unless asked for none, a public Kata release (the minimum the plugins support unless asked for another), verified against the release's checksums. The minimum Kata comes with the minimum Bun, anything else with the pinned one.
 
 inputs:
   bin:
@@ -17,9 +17,12 @@ runs:
     - shell: bash
       env:
         BIN: ${{ inputs.bin }}
-        BUN_VERSION: "1.4.4"
+        BUN_VERSION: "1.5.0"
+        # Codex hooks run under the user's own Bun, 1.4 or later (docs/how-to/install.md).
+        BUN_MINIMUM: "1.4.4"
         REQUESTED: ${{ inputs.kata-version }}
       run: |
+        if [ "$REQUESTED" = minimum ]; then BUN_VERSION=$BUN_MINIMUM; fi
         npm install --global "bun@$BUN_VERSION"
         [ "$REQUESTED" = none ] && exit 0
         case "$REQUESTED" in
