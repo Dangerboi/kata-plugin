@@ -90,7 +90,7 @@ test("links parts, claims on start, follows a removed wait and closes children b
   expect((await issue("parent")).status).toBe("closed");
 });
 
-test("reviews failures, missing results and refused evidence once, and closes deliberate drops", async () => {
+test("reviews failures, missing results and refused closes once, and closes deliberate drops", async () => {
   task("verify");
   task("stale");
   task("purged");
@@ -103,7 +103,8 @@ test("reviews failures, missing results and refused evidence once, and closes de
   task("facts", { status: "done", closing: { facts: [{ text: "Checked export output" }] } });
   board();
   await mirror();
-  await store.text(["meta", "set", (await issue("verify")).uid, "verify.required", "true", "--json-value"]);
+  // Infinitary sees a leaf, but its open Kata-only child prevents closure.
+  await store.issue("Pending verification", { parent: (await issue("verify")).uid });
   delete tasks.purged;
   Object.assign(tasks.stale, { absent: true, status: "done", outcome: "Off board" });
   Object.assign(tasks.verify, { status: "done", outcome: "Ready for confirmation" });
