@@ -174,7 +174,7 @@ const OPEN_PR_BLOCK = RULES.openPrBlock("block the task instead of marking it do
 
 export const TODO_PARAMS = {
 	list: "phases for init",
-	task: "verbatim task content or Kata ref",
+	task: "the task's whole title or its Kata ref",
 	items: "tasks for flat init or append",
 	reason: "blocker note for block",
 	ref: "existing Kata issue the plan serves (init)",
@@ -596,7 +596,7 @@ export const IDENTITY_CHANGED = "Kata agent identity changed; use this worker's 
 export const mergedHeldLine = (url: string, named: string) => `Kata: PR ${url} is merged; closing ${named} is held until its child issues of Workflow agents close, and the plugin closes it then.`;
 export const mergedDelayedLine = (url: string, named: string) => `Kata: PR ${url} is merged; closing ${named} is delayed by Kata's close limit, and the plugin closes it later.`;
 export const mergedTicketOpenLine = (url: string, named: string, ticket: string) => `Kata: PR ${url} is merged; the plugin marked ${named} done, and ${ticket} is still open.`;
-// `name`: the task as the todo tool takes it (its text; a ticket item's ref is not a name the tool resolves).
+// `name`: the task as the todo tool takes it: its text, which names one item where a ticket's ref can name several.
 const mergedConfirmedAdvice = (wording: ToolWording, url: string, name: string) => `Then call ${wording.tool} done on "${name}", keeping pr:${url} and adding confirmed:c:<claim> evidence.`;
 export const mergedUnconfirmedLine = (url: string, ref: string, wording: ToolWording, name: string) => `PR ${url} is merged. ${confirmationRequiredNeutralLine(ref)} ${wording.advice.mergedConfirmed?.(ref, url, name) ?? mergedConfirmedAdvice(wording, url, name)}`;
 export const mergedClosedLine = (url: string, named: string) => `Kata: PR ${url} is merged; the plugin closed ${named} as done.`;
@@ -641,7 +641,11 @@ export const ticketOutsidePlanLine = (why: string, open: number) => `${why} ${op
 // The reason a dropped or removed task is closed as wontfix with: Kata wants WONTFIX_MIN characters, so the plan's context pads the caller's reason.
 export const wontfixMessage = (verb: string, parent: string, content: string, ref: string, change: Change) => `${verb} from the todo plan under ${parent}: "${content}" (${ref}). Reason: ${whyDropped(change)}. This task was intentionally retired from the plan without asserting completion.`;
 export const noPhaseLine = (phase: string, names: string[]) => `No phase "${phase}". Phases: ${names.join(", ") || "none"}`;
-export const noTaskLine = (ambiguous: boolean, target: string, tasks: Task[]) => `${ambiguous ? "Ambiguous" : "No"} task "${target}". Tasks: ${tasks.map(t => `"${t.content}"${startsWithRef(t) ? "" : ` (${t.ticket ?? t.ref})`}`).join(", ") || "none"}`;
+// `tasks`: every item the name stands for when ambiguous, else the closest titles.
+export const noTaskLine = (ambiguous: boolean, target: string, tasks: Task[]) => `${ambiguous ? "Ambiguous" : "No"} task "${target}". Tasks: ${tasks.map(t => `"${t.content}"${startsWithRef(t) ? "" : ` (${t.ticket ?? t.ref})`}${ambiguous ? ` in phase ${t.phase}` : ""}`).join(", ") || "none"}. ${ambiguous ? "Name one by its ref, or add `phase`." : "Name a task by its whole title or its ref."} Nothing changed.`;
+export const otherPhaseLine = (target: string, phase: string, holding: string[]) => `Task "${target}" is not in phase "${phase}": it is in ${holding.map(name => `"${name}"`).join(", ")}. Nothing changed.`;
+export const itemsNotTaskLine = (op: string) => `${op} takes \`task\`, not \`items\` (\`items\` is for init and append), so nothing changed.`;
+export const planChildTicketLine = (content: string, ticket: string, child: string) => `"${content}" names ${ticket}, which is already the task "${child}" of this plan, so nothing changed. Work that task instead.`;
 export const WORKSPACE_NEEDS_FOLDER = "workspace needs the folder of the repo the work is in, so nothing changed.";
 export const workspaceFixedLine = (fixed: string) => `${fixed} fixes the plan parent, so workspace is not used and nothing changed.`;
 export const lineNotKeptLine = (name: string | undefined, parent: string) => `The line for ${name ?? "a delegate"} did not stay in the body of ${parent}.`;

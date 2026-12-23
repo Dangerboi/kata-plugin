@@ -13,7 +13,7 @@ export const TODO_COMMAND_HELP: Record<(typeof TODO_COMMANDS)[number], string> =
 	drop: "Drop a task and close its issue as wontfix",
 	rm: "Remove a task and close its issue as wontfix",
 	append: "Add a task to the plan",
-	block: "Mark a task blocked, with a reason",
+	block: "Mark a task blocked: [task] [-- reason]",
 	unblock: "Put a blocked task back to pending",
 	takeover: "Take over a task another session started",
 	ref: "Make a Kata issue this plan's parent (only for the session's first plan)",

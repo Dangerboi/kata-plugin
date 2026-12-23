@@ -10,7 +10,7 @@ async function registerCommands($: EngineInterface) {
 		await $.command.register({
 			name: "todo",
 			description: "Show or change the Kata plan",
-			argumentHint: `[${TODO_COMMANDS.join("|")}] [task]`
+			argumentHint: `[${TODO_COMMANDS.join("|")}] [task] [-- block reason]`
 		});
 		await $.command.register({ name: "kata", description: KATA_DESCRIPTION, argumentHint: `[${KATA_SUBCOMMANDS.join("|")}]` });
 	} catch (error) {

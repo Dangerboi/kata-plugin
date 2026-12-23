@@ -663,7 +663,7 @@ var RULES = {
 var OPEN_PR_BLOCK = RULES.openPrBlock("block the task instead of marking it done");
 var TODO_PARAMS = {
   list: "phases for init",
-  task: "verbatim task content or Kata ref",
+  task: "the task's whole title or its Kata ref",
   items: "tasks for flat init or append",
   reason: "blocker note for block",
   ref: "existing Kata issue the plan serves (init)",
@@ -1014,7 +1014,10 @@ var testNotRunLine = (ref, test, ran, noTest, settled) => `Kata: your close of $
 var ticketOutsidePlanLine = (why, open) => `${why} ${open !== 1 ? "They are" : "It is"} outside this todo plan, so close the ticket yourself once ${open !== 1 ? "they are" : "it is"} done.`;
 var wontfixMessage = (verb, parent, content, ref, change) => `${verb} from the todo plan under ${parent}: "${content}" (${ref}). Reason: ${whyDropped(change)}. This task was intentionally retired from the plan without asserting completion.`;
 var noPhaseLine = (phase, names) => `No phase "${phase}". Phases: ${names.join(", ") || "none"}`;
-var noTaskLine = (ambiguous, target, tasks) => `${ambiguous ? "Ambiguous" : "No"} task "${target}". Tasks: ${tasks.map((t) => `"${t.content}"${startsWithRef(t) ? "" : ` (${t.ticket ?? t.ref})`}`).join(", ") || "none"}`;
+var noTaskLine = (ambiguous, target, tasks) => `${ambiguous ? "Ambiguous" : "No"} task "${target}". Tasks: ${tasks.map((t) => `"${t.content}"${startsWithRef(t) ? "" : ` (${t.ticket ?? t.ref})`}${ambiguous ? ` in phase ${t.phase}` : ""}`).join(", ") || "none"}. ${ambiguous ? "Name one by its ref, or add `phase`." : "Name a task by its whole title or its ref."} Nothing changed.`;
+var otherPhaseLine = (target, phase, holding) => `Task "${target}" is not in phase "${phase}": it is in ${holding.map((name) => `"${name}"`).join(", ")}. Nothing changed.`;
+var itemsNotTaskLine = (op) => `${op} takes \`task\`, not \`items\` (\`items\` is for init and append), so nothing changed.`;
+var planChildTicketLine = (content, ticket, child) => `"${content}" names ${ticket}, which is already the task "${child}" of this plan, so nothing changed. Work that task instead.`;
 var WORKSPACE_NEEDS_FOLDER = "workspace needs the folder of the repo the work is in, so nothing changed.";
 var workspaceFixedLine = (fixed) => `${fixed} fixes the plan parent, so workspace is not used and nothing changed.`;
 var lineNotKeptLine = (name, parent) => `The line for ${name ?? "a delegate"} did not stay in the body of ${parent}.`;
@@ -11496,9 +11499,9 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
     delegated: (c) => delegates.heldBy(c.metadata) && teammateOf(c) !== ownTeammate(),
     holder: (c) => heldBySession(c, state.ownSessions)
   });
-  function closeNamed(ticket, shown) {
+  function closeNamed(ticket, shown, paired = state.plan.tasks.some((t) => !t.ticket && sameRef(t.ref, ticket))) {
     for (const task of state.named)
-      if (task.ticket === ticket && OPEN.has(task.status)) {
+      if (task.ticket === ticket && OPEN.has(task.status) && !(paired && task.status === "blocked")) {
         task.status = closedTaskStatus(shown.closed_reason);
         task.blocker = undefined;
       }
@@ -11559,10 +11562,10 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
             state.tidied.add(ticket);
           return;
         }
+        const child = state.plan.parent ? children.find((c) => qualifiedRef(c, state.plan.parent) === ticket) : undefined;
         let tidied = true;
         try {
           const revision = await tidy(job, ticket, cwd, shown);
-          const child = state.plan.parent ? children.find((c) => qualifiedRef(c, state.plan.parent) === ticket) : undefined;
           if (child)
             child.revision = revision;
           done.add(ticket);
@@ -11570,7 +11573,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
           debug(error);
           tidied = false;
         }
-        closeNamed(ticket, shown);
+        closeNamed(ticket, shown, typeof child?.metadata?.[META.phase] === "string" || undefined);
         if (tidied)
           state.tidied.add(ticket);
       } catch (error) {
@@ -12631,7 +12634,8 @@ ${task.content}` : task.ref || task.content;
         await mark(job, ticket, task, from, to, change, cwd, await owned(job, ticket, cwd, { mayClaim: true, who: TICKET }));
       } else {
         let decision = await owned(job, ticket, cwd, { mayClaim: "check", who: TICKET });
-        const last = !state.named.some((other) => other !== task && other.ticket === ticket && OPEN.has(other.status));
+        const childBlocked = state.plan.tasks.some((t) => !t.ticket && t.status === "blocked" && sameRef(t.ref, ticket));
+        const last = !childBlocked && !state.named.some((other) => other !== task && other.ticket === ticket && OPEN.has(other.status));
         let sent = change;
         if (last)
           ({ change: sent, issue: decision } = await linkDocbank(job, ticket, change, cwd, decision, { mayClaim: "check", who: TICKET }));
@@ -12647,7 +12651,7 @@ ${task.content}` : task.ref || task.content;
               await restoreAttention(job, ticket, cwd, parked);
             throw withLinked(error, Object.keys(sent.linked ?? {}), ticket);
           }
-        } else if (WORKING.has(from))
+        } else if (WORKING.has(from) && !childBlocked)
           await settleTicket(job, task, cwd);
       }
     }
@@ -12658,6 +12662,14 @@ ${task.content}` : task.ref || task.content;
     }
     if (OPEN.has(to))
       unflag(task);
+  }
+  function refusePlanChildTickets(items, tickets, tasks) {
+    for (const item of items) {
+      const ticket = tickets.get(itemKey(item));
+      const child = ticket && tasks.find((t) => !t.ticket && sameRef(t.ref, ticket));
+      if (child)
+        throw new Error(planChildTicketLine(item.content, ticket, child.content));
+    }
   }
   function addNamed(phase, content, ticket) {
     state.named.push({ ref: `item:${digest(phase, content)}`, content, phase, status: "pending", ticket, at: nextStamp() });
@@ -12863,7 +12875,7 @@ ${task.content}` : task.ref || task.content;
     const { assignedRef: ref, assignedBinding: binding, sessionTeammate: teammate } = state;
     if (!ref || !binding || !teammate)
       return;
-    if (state.plan.tasks.some((t) => t.content === target || hasRef(t.ref, target) || listedName(t) === target))
+    if (state.plan.tasks.some((t) => hasRef(t.ref, target) || spaced(t.content) === spaced(target) || spaced(listedName(t)) === spaced(target)))
       return;
     let named = hasRef(ref, target), pinnedTo;
     if (!named && !state.plan.local && FULL_ID_REF.test(target)) {
@@ -12876,7 +12888,7 @@ ${task.content}` : task.ref || task.content;
       try {
         if (state.assignedTitle?.ref !== ref)
           state.assignedTitle = { ref, title: (await kata.show(job, ref, binding.workspace)).issue.title };
-        named = state.assignedTitle.title.trim().toLowerCase() === target.trim().toLowerCase();
+        named = spaced(state.assignedTitle.title) === spaced(target);
       } catch (error) {
         if (isKataCode(error, "issue_not_found"))
           return pinnedTo;
@@ -12888,54 +12900,74 @@ ${task.content}` : task.ref || task.content;
     const command = delegateCommand(options.executable, teammate, binding);
     throw new Error(assignedIssueLine(target, ref, command, quote(ref)));
   }
-  async function resolve(job, target, phase, fallback) {
+  const spaced = (text) => text.trim().replace(/\s+/g, " ").toLowerCase();
+  async function resolve(job, target, phase, bare = {}) {
+    const inPhase = phase ? state.plan.tasks.filter((t) => t.phase === phase) : state.plan.tasks;
     if (phase && !target) {
-      const tasks = state.plan.tasks.filter((t) => t.phase === phase);
-      if (tasks.length === 0)
+      if (inPhase.length === 0)
         throw new Error(noPhaseLine(phase, phasesOf(state.plan.tasks).map((p) => p.name)));
-      return tasks;
+      if (bare.wholePhase)
+        return inPhase;
     }
     if (!target) {
-      const active = state.plan.tasks.filter((t) => t.status === "in_progress" && leads(t));
-      const held = state.plan.tasks.filter((t) => t.status === "in_progress" && t.holder);
-      if (fallback === "active" && active.length === 1 && !held.length)
+      const active = inPhase.filter((t) => t.status === "in_progress" && leads(t));
+      const held = inPhase.filter((t) => t.status === "in_progress" && t.holder);
+      if (bare.active && active.length === 1 && !held.length)
         return active;
-      if (fallback === "active" && active.length + held.length > 1)
+      if (bare.active && active.length + held.length > 1)
         throw new Error(severalActiveLine([...active, ...held].map((t) => t.content)));
       throw new Error(NAME_THE_TASK);
     }
     if (!state.plan.local && !state.plan.tasks.some((t) => t.content === target) && FULL_ID_REF.test(target))
       target = await kata.pin(job, target, state.plan.workspace);
     const name = target;
-    const exact = state.plan.tasks.filter((t) => t.content === name || hasRef(t.ref, name) || listedName(t) === name || withRef(t) === name);
-    if (exact.length === 1)
+    let found = await namedBy(job, name);
+    if (phase && found.length) {
+      const here = found.filter((t) => t.phase === phase);
+      if (!here.length)
+        throw new Error(otherPhaseLine(name, phase, [...new Set(found.map((t) => t.phase))]));
+      found = here;
+    }
+    const own = found.filter((t) => t.ref === name);
+    if (own.length === 1)
+      return own;
+    if (found.length === 1)
+      return found;
+    if (found.length)
+      throw new Error(noTaskLine(true, name, found));
+    const needle = spaced(name), words = needle.split(" ").filter((word) => word.length > 2);
+    const close = state.plan.tasks.filter((t) => {
+      const title = spaced(t.content);
+      return title.includes(needle) || needle.includes(title) || words.some((word) => title.split(" ").includes(word));
+    });
+    throw new Error(noTaskLine(false, name, close.length ? close : state.plan.tasks));
+  }
+  async function namedBy(job, name) {
+    const tasks = state.plan.tasks;
+    const byRef = (t, ref) => hasRef(t.ref, ref) || t.ticket !== undefined && hasRef(t.ticket, ref);
+    const printed = (t) => [t.content, listedName(t), withRef(t)];
+    const verbatim = tasks.some((t) => printed(t).includes(name));
+    const titled = (t) => verbatim ? printed(t).includes(name) : printed(t).some((form) => spaced(form) === spaced(name));
+    const exact = tasks.filter((t) => byRef(t, name) || titled(t));
+    if (exact.length)
       return exact;
-    const written = /^(\S+):\s+(\S[\s\S]*)$/.exec(name);
-    if (written && !exact.length) {
-      const [, ref, rest] = written;
-      const text = rest.trim().toLowerCase();
-      const pinned = QUALIFIED_REF_ONLY.test(ref) && !state.plan.local ? await kata.pin(job, ref, state.plan.workspace).catch(() => {
-        return;
-      }) : undefined;
-      const names = (t) => hasRef(t.ref, ref) || t.ticket !== undefined && hasRef(t.ticket, ref) || pinned !== undefined && (t.ref === pinned || t.ticket === pinned);
-      const bare = (t) => t.content.toLowerCase() === text || withRef(t).toLowerCase() === text;
-      const named = state.plan.tasks.filter((t) => bare(t) && names(t));
-      if (named.length === 1)
-        return named;
+    const pinned = async (ref) => QUALIFIED_REF_ONLY.test(ref) && !state.plan.local ? kata.pin(job, ref, state.plan.workspace).catch(() => {
+      return;
+    }) : undefined;
+    const led = /^(\S+?):?\s+(\S[\s\S]*)$/.exec(name), tailed = /^([\s\S]*\S)\s+\((\S+)\)$/.exec(name), quoted = /^"([\s\S]+)"$/.exec(tailed?.[1] ?? name);
+    const forms = [
+      ...led ? [{ ref: led[1], title: led[2] }] : [],
+      ...tailed ? [{ ref: tailed[2], title: quoted?.[1] ?? tailed[1] }] : [],
+      ...quoted && !tailed ? [{ title: quoted[1] }] : []
+    ];
+    for (const { ref, title } of forms) {
+      const moved = ref ? await pinned(ref) : undefined;
+      const found = tasks.filter((t) => (!ref || byRef(t, ref) || moved !== undefined && (t.ref === moved || t.ticket === moved)) && [t.content, withRef(t), itemTicket(t.content)?.action].some((form) => form !== undefined && spaced(form) === spaced(title)));
+      if (found.length)
+        return found;
     }
-    if (QUALIFIED_REF_ONLY.test(target) && !exact.length && !state.plan.local) {
-      const pinned = await kata.pin(job, target, state.plan.workspace).catch(() => {
-        return;
-      });
-      const moved = state.plan.tasks.filter((t) => t.ref === pinned);
-      if (moved.length === 1)
-        return moved;
-    }
-    const needle = target.toLowerCase();
-    const fuzzy = state.plan.tasks.filter((t) => t.content.toLowerCase().includes(needle));
-    if (fuzzy.length === 1)
-      return fuzzy;
-    throw new Error(noTaskLine(fuzzy.length > 0, target, state.plan.tasks));
+    const moved = await pinned(name);
+    return moved === undefined ? [] : tasks.filter((t) => t.ref === moved || t.ticket === moved);
   }
   function withoutListedSuffix(content) {
     const task = state.plan.tasks.find((t) => t.content === content) ?? state.plan.tasks.find((t) => listedName(t) === content);
@@ -13336,6 +13368,7 @@ ${task.content}` : task.ref || task.content;
       call.tickets = [...resolved.values()];
       if (state.plan.parent && state.plan.auto)
         await load(job, state.plan.workspace);
+      refusePlanChildTickets(desired, resolved, state.plan.tasks);
       const moving = params.workspace !== undefined ? await planFolder(params, ctx) : undefined;
       if (moving?.moves) {
         if (!needsParent(desired.map((d) => d.content)))
@@ -13362,6 +13395,7 @@ ${task.content}` : task.ref || task.content;
           throw new Error(closedParentLine(parent, wording, !!configuredRef()));
         const tasks = planTasks(shownParent.children ?? [], parent);
         refuseDropped(params.replace === true, [...tasks, ...state.named], wanted);
+        refusePlanChildTickets(desired, resolved, tasks);
         const kept = tasks.filter((t) => wanted.has(itemKey(t)));
         const affected = new Set(tasks.filter((t) => !kept.includes(t) && !runMade(t)));
         const next = nextTask(kept);
@@ -13389,6 +13423,7 @@ ${task.content}` : task.ref || task.content;
       await load(job, cwd);
       if (!target)
         refuseDropped(params.replace === true, state.plan.tasks, wanted);
+      refusePlanChildTickets(desired, resolved, state.plan.tasks);
       for (const task of state.plan.tasks)
         if (wanted.has(itemKey(task)))
           settlement.cancelRemoval(task.ref);
@@ -13413,6 +13448,8 @@ ${task.content}` : task.ref || task.content;
       await advance(job, cwd);
       return render(state.plan, wording, delegation, isDelegated);
     }
+    if (op !== "append" && !params.task && params.items?.length)
+      throw new Error(itemsNotTaskLine(op));
     if (op === "block" || op === "drop" || op === "rm")
       mem.stopOps++;
     const closedBefore = mem.closes;
@@ -13423,7 +13460,7 @@ ${task.content}` : task.ref || task.content;
     if (params.takeover === true) {
       if (!params.task && !(params.phase && ["done", "drop", "rm"].includes(op)))
         throw new Error(TAKEOVER_NEEDS_TASK);
-      taken = await takeOver(job, await resolve(job, params.task, params.phase, "none"), cwd);
+      taken = await takeOver(job, await resolve(job, params.task, params.phase, { wholePhase: true }), cwd);
       children = await load(job, cwd);
     }
     switch (op) {
@@ -13436,11 +13473,14 @@ ${task.content}` : task.ref || task.content;
         const phase = params.phase || defaultPhase();
         const resolved = await resolveNamed(job, items.map((content) => ({ phase, content })), cwd, (d) => !state.named.some((t) => itemKey(t) === itemKey(d) && OPEN.has(t.status)));
         call.tickets = [...resolved.values()];
+        const added = items.map((content) => ({ phase, content }));
+        refusePlanChildTickets(added, resolved, state.plan.tasks);
         const creates = needsParent(items);
         if (creates && !state.plan.parent && !state.plan.local) {
           await ensureParent(job, { list: [{ phase }], items, message: params.message }, ctx);
           cwd = state.plan.workspace;
           children = await load(job, cwd);
+          refusePlanChildTickets(added, resolved, state.plan.tasks);
         }
         if (!state.plan.local) {
           for (const child of children) {
@@ -13491,7 +13531,7 @@ ${task.content}` : task.ref || task.content;
         break;
       }
       case "start": {
-        const [task] = await resolve(job, params.task, undefined, "none");
+        const [task] = await resolve(job, params.task, params.phase);
         if (task.status === "blocked") {
           if (taken?.has(task.ref))
             break;
@@ -13525,14 +13565,14 @@ ${task.content}` : task.ref || task.content;
       case "done":
       case "drop": {
         const named = await refuseOwnIssue(job, params.task);
-        const tasks = (await resolve(job, named ?? params.task, params.phase, "active")).filter((t) => OPEN.has(t.status));
+        const tasks = (await resolve(job, named ?? params.task, params.phase, { wholePhase: true, active: true })).filter((t) => OPEN.has(t.status));
         refuseBeforeChanging(job, tasks, op === "done" ? "completed" : "abandoned", change);
         for (const task of tasks)
           await transition(job, task, op === "done" ? "completed" : "abandoned", change, cwd, undefined, true, call);
         break;
       }
       case "rm": {
-        const tasks = await resolve(job, params.task, params.phase, "none");
+        const tasks = await resolve(job, params.task, params.phase, { wholePhase: true });
         refuseBeforeChanging(job, tasks, "abandoned", change, true);
         for (const task of tasks)
           await remove(job, task, change, cwd, false, call);
@@ -13541,12 +13581,12 @@ ${task.content}` : task.ref || task.content;
       case "block": {
         change.pr = parkedPr(change.evidence);
         const named = await refuseOwnIssue(job, params.task);
-        for (const task of await resolve(job, named ?? params.task, undefined, "active"))
+        for (const task of await resolve(job, named ?? params.task, params.phase, { active: true }))
           await transition(job, task, "blocked", change, cwd);
         break;
       }
       case "unblock":
-        for (const task of await resolve(job, params.task, undefined, "none"))
+        for (const task of await resolve(job, params.task, params.phase))
           if (task.status === "blocked")
             await transition(job, task, "pending", change, cwd);
         break;
@@ -13809,6 +13849,7 @@ ${planText}` : planText;
     if (sub === "workspace")
       return { text: await pinWorkspace(ctx, arg), changed: false };
     const user = setting("USER") || "user";
+    const reasoned = /^(?:([\s\S]*?)\s+)?--(?:\s+([\s\S]*))?$/.exec(arg ?? "");
     const supported = {
       "": { op: "view" },
       start: { op: "start", task: arg },
@@ -13816,7 +13857,7 @@ ${planText}` : planText;
       drop: { op: "drop", task: arg, message: commandDropMessage(user) },
       rm: { op: "rm", task: arg, message: commandRmMessage(user) },
       append: { op: "append", items: arg ? [arg] : [] },
-      block: { op: "block", reason: arg },
+      block: { op: "block", task: reasoned ? reasoned[1] : arg, reason: reasoned?.[2] },
       unblock: { op: "unblock", task: arg },
       takeover: { op: "start", task: arg, takeover: true }
     };
