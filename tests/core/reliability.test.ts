@@ -677,6 +677,33 @@ test("a refusal without data falls back to the folder name", async () => {
   expect(await init(a)).toMatch(/^outside#/);
 });
 
+const reports = (version: string) => (args: string[]) => args[0] === "version" ? { code: 0, stdout: JSON.stringify({ kata_api_version: 1, version }), stderr: "" } : undefined;
+// The project a new session started in the folder (under the scratch root) plans in.
+async function projectIn(version: string, ...folder: string[]) {
+  const dir = path.join(root, ...folder);
+  mkdirSync(dir, { recursive: true });
+  return (await init(app({ cwd: dir, before: reports(version) }))).split("#")[0];
+}
+test("same-named folders without a remote get projects of their own by Kata 0.28's names, and each finds its own again", async () => {
+  expect(await projectIn("0.28.0", "work", "twin-api")).toBe("twin-api");
+  expect(await projectIn("0.28.0", "home", "twin-api")).toBe("home-twin-api");
+  expect(await projectIn("0.28.0", "home", "twin-api")).toBe("home-twin-api");
+  expect(await projectIn("0.28.0", "work", "twin-api")).toBe("twin-api");
+});
+test("folders named in any script get separate, readable projects", async () => {
+  expect(await projectIn("0.28.0", "проект")).toBe("проект");
+  const [notes, photos] = [await projectIn("0.28.0", "資料"), await projectIn("0.28.0", "写真")];
+  expect(notes).toMatch(/^workspace-[0-9a-f]{8}$/);
+  expect(photos).toMatch(/^workspace-[0-9a-f]{8}$/);
+  expect(photos).not.toBe(notes);
+  expect(await projectIn("0.28.0", "資料")).toBe(notes);
+});
+test("a folder keeps the project it planned in before, and an older Kata keeps one project per folder name", async () => {
+  expect(await projectIn("0.27.0", "old", "Ünï café")).toBe("n-caf");
+  expect(await projectIn("0.27.0", "other", "Ünï café")).toBe("n-caf");
+  expect(await projectIn("0.28.0", "old", "Ünï café")).toBe("n-caf");
+});
+
 // A person can delete the automatic parent (Kata 0.22's TUI does it with X). The plan goes with it; its tasks stay.
 test("after the automatic parent is deleted, init says so, creates a new parent and leaves the old tasks alone", async () => {
   const a = app(); const parent = await init(a); const first = await child(parent, "First");

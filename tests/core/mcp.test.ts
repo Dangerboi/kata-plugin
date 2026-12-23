@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { createMcpRoute, mcpBlocks, mcpOutcome, mcpVerb } from "../../core/mcp";
 import { kataShell } from "../../core/shell";
 import { ownCloses } from "../../core/workflow-runs";
+import { citedTests } from "../../core/cited-tests";
 import { LIMITS } from "../../core/limits";
 
 const shell = kataShell({ basename: file => file.split("/").pop()!, executable: "kata", vars: [] });
@@ -339,6 +340,24 @@ test("a tool's prefix is what stands before its kata_<verb> ending, whatever the
 		expect(server.carries(sibling, commented), `${tool} judges its server's other tools`).toBe(false);
 		expect(server.carries("zz__kata_create"), `${tool} leaves another prefix alone`).toBe(true);
 	}
+});
+
+test("a server covering several projects answers with a qualified ref, and a ref of another project is not its own", () => {
+	const scoped = { qualified_ref: "demo#8nch", ref: "demo#8nch" };
+	expect(mcpOutcome("claim", { structuredContent: { issue: scoped, project: { name: "demo" } } })?.issue).toBe("demo#8nch");
+	expect(mcpOutcome("list", { structuredContent: { issues: [scoped], project: { name: "demo" } } })?.issues).toEqual(["demo#8nch"]);
+	expect(mcpOutcome("claim", { structuredContent: { issue: { qualified_ref: "demo#8nch", ref: "other#8nch" }, project: { name: "demo" } } })).toBeUndefined();
+});
+
+test("a --dry-run close cites no test and is no close to hold", () => {
+	for (const flag of ["--dry-run", "--dry"]) {
+		const call = { shell: { command: `kata close 8nch --done ${flag} --test 'bun test'` } };
+		expect(citedTests(shell, call), flag).toEqual([]);
+		expect(ownCloses(shell, call, "/work"), flag).toEqual([]);
+	}
+	const real = { shell: { command: "kata close 8nch --done --dry-run=false --test 'bun test'" } };
+	expect(citedTests(shell, real)).toEqual([{ ref: "8nch", tests: ["bun test"] }]);
+	expect(ownCloses(shell, real, "/work")).toHaveLength(1);
 });
 
 test("a delegate's done close is held as written: every flag stays, and a dry run, a chained command and another reason are not a close to hold", () => {

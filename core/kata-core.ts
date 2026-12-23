@@ -10,7 +10,7 @@ import { createDelegates, type Delegates, type DelegateAssignment, type Delegate
 import { FINAL } from "./delegate-record";
 import { createHeldCloses, LEAD, type Cleared, type HeldClose, openChildren } from "./held-close";
 import { createSettlement, MAX_FAILURES, type PendingClose, type TaskClose } from "./settlement";
-import { createKata, isHubOutage, isKataCode, isUnusable, KataError, NO_JOB, outageKindOf, outageOf, reasonOf, type Job } from "./kata-cli";
+import { createKata, isHubOutage, isKataCode, isUnusable, KataError, NO_JOB, outageKindOf, outageOf, reasonOf, type Job, type PlanOwner } from "./kata-cli";
 import { closeEnv, debugTo, messageOf, switchValue, waitAtMost, type CoreEnvName, type Exec, type OwnerGuard, type PathOps, type Platform, type Timers } from "./platform";
 import { executableSettingOf, HOST_FACTS, settingByName, varsOf, type HostFacts, type HostSettings, leadArchiveId } from "./settings";
 import { canonicalPath } from "./canonical-path";
@@ -137,9 +137,12 @@ function resolved(given: CoreOptions) {
 	};
 }
 
-// Kata's project_not_initialized error carries the project or alias it would infer the workspace name from.
+// Kata's project_not_initialized error carries the project or alias it would infer the workspace name from. `named`: the name the plugin
+// already chose for a folder without a git remote.
 function inferredName(path: PathOps, data: Record<string, unknown> | undefined, cwd: string): string {
 	const text = (value: unknown) => typeof value === "string" && value ? value : undefined;
+	const named = text(data?.named);
+	if (named) return named;
 	const alias = text(data?.alias)?.replace(/^local:\/\//, "").replace(/\/+$/, "").split("/").pop();
 	return slug((text(data?.project) ?? alias ?? path.basename(path.resolve(cwd))).replace(/\.git$/, ""), true) ?? slug(path.basename(path.resolve(cwd)), true) ?? "workspace";
 }
@@ -665,12 +668,30 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			return isUnusable(error) ? { kind: "down", error } : { kind: "other", error };
 		}
 	}
+	// Each host records the folder a plan was made in on its parent issue (`<host>.workspace`).
+	async function planOwner(issues: KataIssue[], root: string, cwd: string): Promise<PlanOwner> {
+		const folders = new Set(issues.flatMap(issue => Object.entries(issue.metadata ?? {}).flatMap(([key, value]) => key.endsWith(".workspace") && typeof value === "string" ? [value] : [])));
+		if (!folders.size) return undefined;
+		const base = await canonicalPath(platform, root, cwd);
+		for (const folder of folders) {
+			const rel = path.relative(base, await canonicalPath(platform, folder, cwd));
+			if (rel === "" || !(rel === ".." || /^\.\.[\\/]/.test(rel) || /^([a-zA-Z]:)?[\\/]/.test(rel))) return "here";
+		}
+		return "elsewhere";
+	}
 	// Kata 0.27.0 gives a second repository whose remote ends in a taken name a project of its own, and its refusal carries no name for it: the plugin walks the same candidates, so its plan lands where `kata init` would link the folder.
 	async function withInitName(job: Job, cwd: string, refusal: Record<string, unknown>): Promise<Record<string, unknown>> {
 		const alias = refusal.alias;
-		if (refusal.project || typeof alias !== "string" || alias.startsWith("local://")) return refusal;
-		const project = await kata.initName(job, cwd, alias.replace(/\/+$/, "").replace(/\.git$/, ""));
-		return project ? { ...refusal, project } : refusal;
+		if (refusal.project) return refusal;
+		if (typeof alias === "string" && !alias.startsWith("local://")) {
+			const project = await kata.initName(job, cwd, alias.replace(/\/+$/, "").replace(/\.git$/, ""));
+			return project ? { ...refusal, project } : refusal;
+		}
+		// A configured default project names this folder's plans itself.
+		if (setting("KATA_DEFAULT_PROJECT")?.trim()) return refusal;
+		const root = path.resolve(typeof alias === "string" ? alias.slice("local://".length) : cwd);
+		const named = await kata.localName(job, cwd, root, inferredName(path, refusal, cwd), issues => planOwner(issues, root, cwd));
+		return named ? { ...refusal, named } : refusal;
 	}
 	function probe(job: Job, cwd: string): Promise<boolean> {
 		if (state.scope !== "unknown" && state.scope !== "down") return Promise.resolve(true);
