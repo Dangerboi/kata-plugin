@@ -871,10 +871,10 @@ function slug(text, keepCase = false) {
   return value || undefined;
 }
 function repoLabel(name) {
-  const label = slug(name);
-  if (!/(?![A-Za-z0-9])[\p{L}\p{N}]/u.test(name))
+  const written = name.normalize("NFC"), label = slug(written);
+  if (label && !/(?![A-Za-z0-9])[\p{L}\p{N}]/u.test(written))
     return label;
-  return `${slug(label?.slice(0, 55)) ?? "workspace"}-${digest(name).slice(0, 8)}`;
+  return `${slug(label?.slice(0, 55)) ?? "workspace"}-${digest(written).slice(0, 8)}`;
 }
 function digest(...parts) {
   return sha256Hex(parts.join("\x00")).slice(0, 24);
@@ -8489,8 +8489,7 @@ function localProjects({ kata, platform }) {
     const recorded = new Set(issues.flatMap((issue) => Object.entries(issue.metadata ?? {}).flatMap(([key, value]) => key.endsWith(".workspace") && typeof value === "string" ? [value] : [])));
     let elsewhere = false;
     for (const file of recorded) {
-      const written = path.resolve(cwd, file);
-      const rel = path.relative(folder.root, await platform.realpath(written).catch(() => written));
+      const rel = path.relative(folder.root, await canonicalNew(platform, file, cwd));
       if (rel === "" || folder.repo && !(rel === ".." || /^\.\.[\\/]/.test(rel) || /^([a-zA-Z]:)?[\\/]/.test(rel)))
         return "here";
       elsewhere = true;

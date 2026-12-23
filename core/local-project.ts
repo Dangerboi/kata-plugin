@@ -1,6 +1,6 @@
 // The project of a folder without a git remote (Kata 0.28.0 and later). The plugin attaches no alias, so Kata itself remembers the
 // folder: the project whose metadata names it is its project, whatever the project is called.
-import { canonicalPath } from "./canonical-path";
+import { canonicalNew, canonicalPath } from "./canonical-path";
 import { FOLDER_KEY, isKataCode, meetsMinimum, type Job, type Kata, type Project } from "./kata-cli";
 import { LIMITS } from "./limits";
 import { digest, type KataIssue } from "./model";
@@ -47,8 +47,7 @@ export function localProjects({ kata, platform }: { kata: Kata; platform: Pick<P
 		const recorded = new Set(issues.flatMap(issue => Object.entries(issue.metadata ?? {}).flatMap(([key, value]) => key.endsWith(".workspace") && typeof value === "string" ? [value] : [])));
 		let elsewhere = false;
 		for (const file of recorded) {
-			const written = path.resolve(cwd, file);
-			const rel = path.relative(folder.root, await platform.realpath(written).catch(() => written));
+			const rel = path.relative(folder.root, await canonicalNew(platform, file, cwd));
 			if (rel === "" || folder.repo && !(rel === ".." || /^\.\.[\\/]/.test(rel) || /^([a-zA-Z]:)?[\\/]/.test(rel))) return "here";
 			elsewhere = true;
 		}
