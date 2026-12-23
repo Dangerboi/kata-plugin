@@ -205,6 +205,18 @@ interface RealKataOptions {
   launch?: KataLaunch;
 }
 
+// Start the daemon on its own, with a budget of its own: a first call that starts it implicitly shares the 5 s call budget (and its 15 s hook budget) with the
+// daemon's startup, which under host load fails the minimum Kata's `init` with "Command failed" or "local Unix-socket daemon request canceled".
+// Each attempt is bounded by Kata's own start wait (about 35 s on the minimum Kata) or DAEMON_START_TIMEOUT, whichever ends first; the detached
+// daemon keeps starting after a failed attempt, and `daemon start` is a no-op for a running daemon, so the second attempt adopts it.
+export async function startDaemon(store: Pick<ReturnType<typeof kataStore>, "run" | "cwd">): Promise<void> {
+  let started = await store.run(["daemon", "start"], store.cwd, DAEMON_START_TIMEOUT);
+  if (started.code) started = await store.run(["daemon", "start"], store.cwd, DAEMON_START_TIMEOUT);
+  if (started.code) throw new Error(`kata daemon start: ${started.stderr}`);
+}
+/** The hook budget for `startDaemon` and the `init` after it. */
+export const START_BUDGET = 2 * DAEMON_START_TIMEOUT + 10_000;
+
 // What the fixtures of the running test file did to `process.env`, in order; undone from the last back, so a file with two of them gets its own environment back.
 const applied: { by: object; undo: () => void }[] = [];
 function undoEnv(by: object) {
@@ -222,16 +234,10 @@ export function realKata(options: RealKataOptions) {
   // The previous test's environment is undone when the next one starts, not in an afterEach: a file's own afterEach
   // (a session shutdown, say) runs after this fixture's and still needs the adopted store.
   const restore = () => undoEnv(store);
-  // Start the daemon on its own, with a budget of its own: a first call that starts it implicitly shares the 5 s call budget (and its 15 s hook budget) with the
-  // daemon's startup, which under host load fails the minimum Kata's `init` with "Command failed" or "local Unix-socket daemon request canceled".
-  // Each attempt is bounded by Kata's own start wait (about 35 s on the minimum Kata) or DAEMON_START_TIMEOUT, whichever ends first; the detached
-  // daemon keeps starting after a failed attempt, and `daemon start` is a no-op for a running daemon, so the second attempt adopts it.
   beforeAll(async () => {
-    let started = await store.run(["daemon", "start"], store.cwd, DAEMON_START_TIMEOUT);
-    if (started.code) started = await store.run(["daemon", "start"], store.cwd, DAEMON_START_TIMEOUT);
-    if (started.code) throw new Error(`kata daemon start: ${started.stderr}`);
+    await startDaemon(store);
     if (options.project) await store.text(["init", "--project", options.project]);
-  }, 2 * DAEMON_START_TIMEOUT + 10_000);
+  }, START_BUDGET);
   beforeEach(() => {
     restore();
     resetAll();

@@ -1,33 +1,33 @@
-// An in-memory stand-in for the `kata` CLI, for tests that would otherwise spend their time starting processes. It covers
-// only the verbs and flags the tests on it send. Anything else is a usage error and is listed in `unsupported`, which those
-// tests expect to be empty: the core survives a failed call, so the error alone would pass unseen.
-// `tests/core/delegates-untracked.test.ts` holds its answers equal to the real binary's. Not modelled: a look-alike is only
-// an equal title and body (Kata scores similarity), and values Kata would refuse to store are stored.
+// An in-memory stand-in for the `kata` CLI, for tests that would otherwise spend their time starting processes. It answers only
+// what the contract test in `tests/core/delegates-untracked.test.ts` compares with the real binary. Everything else, a verb, a flag
+// or a situation, is a usage error listed in `unsupported`, which the tests on it expect to be empty: the core survives a failed
+// call, so the error alone would pass unseen. A new answer here comes with a call in that test. One known gap: Kata scores how
+// alike a new issue is to the open ones; the fake refuses only an equal title and body.
 import type { KataLaunch } from "./kata-fixture";
 
-interface FakeComment { uid: string; body: string; teammate?: string; author: string; reply_to_uid?: string; key?: string; fingerprint?: string }
+interface FakeComment { id: number; created_at: string; uid: string; body: string; teammate?: string; author: string; reply_to_uid?: string; key?: string; fingerprint?: string }
 interface FakeIssue {
   id: number; uid: string; short_id: string; project_id: number; project: string; title: string; body: string; status: "open" | "closed";
   closed_reason?: string; closed_at?: string; owner?: string; assignment_expires_on?: string; author: string; metadata: Record<string, unknown>;
-  revision: number; labels: Set<string>; parent?: number; comments: FakeComment[]; created_at: string; created: number; updated: number; key?: string; fingerprint?: string; close_key?: string;
+  revision: number; labels: Set<string>; parent?: number; comments: FakeComment[]; created_at: string; created: number; updated: number; key?: string; fingerprint?: string; close_key?: string; close_request?: string; close_event?: object; created_event?: object;
 }
 
 const ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz";
-// The flags each verb takes; a trailing `=` marks one with a value. Every verb also takes `--json`, `--workspace` and `--project`.
-const FLAGS: Record<string, string> = {
-  version: "", daemon: "", init: "", whoami: "", projects: "", show: "", status: "", label: "",
-  list: "status= sort= limit= meta= label=",
-  create: "force-new idempotency-key= body= meta= label= parent=",
-  claim: "if-unowned ttl=",
-  unassign: "expect-owner=",
-  comment: "body= teammate= reply= idempotency-key=",
-  close: "done wontfix message= evidence= teammate= if-match= idempotency-key=",
-  meta: "if-match= if-value= if-absent json-value",
-  notify: "to= message= no-replace clear if-from=",
-  inbox: "for=",
-  events: "after= limit= all",
+// Each verb's words (fewest and most) and flags; a trailing `=` marks a flag with a value. Every verb also takes `--json`, `--workspace` and `--project`.
+const VERBS: Record<string, [least: number, most: number, flags?: string]> = {
+  version: [0, 0], daemon: [1, 1], init: [0, 0], whoami: [0, 0], projects: [1, 2], show: [1, 1], status: [1, 1], label: [3, 3],
+  list: [0, 0, "status= sort= limit= meta= label="],
+  create: [0, 1, "force-new idempotency-key= body= meta= label= parent="],
+  claim: [1, 1, "if-unowned ttl="],
+  unassign: [1, 1, "expect-owner="],
+  comment: [1, 1, "body= teammate= reply= idempotency-key="],
+  close: [1, 1, "done wontfix message= evidence= teammate= if-match= idempotency-key="],
+  meta: [3, 4, "if-match= if-value= if-absent json-value"],
+  notify: [1, 1, "to= message= no-replace clear if-from="],
+  inbox: [0, 0, "for="],
+  events: [0, 0, "after= limit= all"],
 };
-const flagsOf = (verb: string) => new Map(`json workspace= project= ${FLAGS[verb]}`.split(" ").filter(Boolean).map(f => [f.replace("=", ""), f.endsWith("=")] as const));
+const flagsOf = (flags = "") => new Map(`json workspace= project= ${flags}`.split(" ").filter(Boolean).map(f => [f.replace("=", ""), f.endsWith("=")] as const));
 
 class Unsupported extends Error {}
 class Refused extends Error {
@@ -41,10 +41,10 @@ export function fakeKata() {
   const unsupported: string[] = [];
   // The project each workspace folder was initialised for.
   const workspaces = new Map<string, string>();
-  const projects: { id: number; uid: string; name: string }[] = [];
+  const projects: { id: number; uid: string; name: string; active: boolean; metadata: object; revision: number; created_at: string }[] = [];
   const issues: FakeIssue[] = [];
   const events: { event_id: number; type: string; project_name: string; issue_short_id?: string; payload: Record<string, unknown> }[] = [];
-  let sequence = 0, clock = Date.now();
+  let sequence = 0, commentCount = 0, clock = Date.now();
 
   const stamp = () => new Date(clock = Math.max(clock + 1, Date.now())).toISOString();
   // A 26-character ULID whose last four characters, the short id, differ for every call.
@@ -61,13 +61,13 @@ export function fakeKata() {
   function addProject(name: string) {
     let found = projects.find(p => p.name === name);
     if (!found) {
-      projects.push(found = { id: projects.length + 2, uid: newUid(), name });
+      projects.push(found = { id: projects.length + 2, uid: newUid(), name, active: true, metadata: {}, revision: 1, created_at: stamp() });
       emit("project.created", found.name, found.id, "lead-actor", { name });
     }
     return found;
   }
   function emit(type: string, projectName: string, projectId: number, actor: string, payload: Record<string, unknown>, issue?: FakeIssue) {
-    const event = { event_id: events.length + 1, type, project_id: projectId, project_name: projectName, actor, payload, ...(issue ? { issue_id: issue.id, issue_uid: issue.uid, issue_short_id: issue.short_id } : {}) };
+    const event = { event_id: events.length + 1, type, created_at: stamp(), project_id: projectId, project_uid: project(projectName).uid, project_name: projectName, actor, payload, ...(payload.attributed_teammate ? { attributed_teammate: payload.attributed_teammate } : {}), ...(issue ? { issue_id: issue.id, issue_uid: issue.uid, issue_short_id: issue.short_id } : {}) };
     events.push(event);
     return event;
   }
@@ -78,6 +78,14 @@ export function fakeKata() {
     return emit(type, issue.project, issue.project_id, actor, payload, issue);
   }
 
+  /** One metadata write; without a value the key goes. */
+  function setMeta(issue: FakeIssue, key: string, value: unknown, actor: string, by?: string) {
+    const from = issue.metadata[key] ?? null;
+    if (value === undefined) delete issue.metadata[key];
+    else issue.metadata[key] = value;
+    return wrote(issue, "issue.metadata_updated", actor, { diff: { [key]: { from, to: value ?? null } }, revision_new: issue.revision + 1, ...(by ? { attributed_teammate: by } : {}) });
+  }
+
   function lookUp(ref: string, scope?: string): FakeIssue {
     const hash = ref.lastIndexOf("#");
     const name = hash < 0 ? scope : ref.slice(0, hash), id = ref.slice(hash + 1).toLowerCase();
@@ -86,20 +94,27 @@ export function fakeKata() {
     if (!/^[0-9a-hjkmnp-tv-z]{4,26}$/.test(id)) throw new Refused(3, "validation", undefined, `"${ref}" is not a valid issue ref: shortid: invalid ref`);
     const issue = issues.find(i => i.project === name && (i.short_id === id || i.uid.toLowerCase() === id));
     if (!issue) throw notFound();
+    if (issue.assignment_expires_on && Date.parse(issue.assignment_expires_on) <= Date.now()) throw new Unsupported("the fake Kata expires no claim");
     return issue;
   }
 
   const qualified = (i: FakeIssue) => `${i.project}#${i.short_id}`;
-  const brief = (i: FakeIssue) => ({ uid: i.uid, short_id: i.short_id, qualified_id: qualified(i), title: i.title, status: i.status, project: i.project });
+  const brief = (i: FakeIssue) => ({ uid: i.uid, short_id: i.short_id, qualified_id: qualified(i), title: i.title, status: i.status });
   const view = (i: FakeIssue) => ({
-    id: i.id, uid: i.uid, short_id: i.short_id, project_id: i.project_id, title: i.title, body: i.body, status: i.status,
+    id: i.id, uid: i.uid, short_id: i.short_id, project_id: i.project_id, project_uid: project(i.project).uid, title: i.title, body: i.body, status: i.status,
     ...(i.closed_reason ? { closed_reason: i.closed_reason, closed_at: i.closed_at } : {}),
     ...(i.owner ? { owner: i.owner } : {}), ...(i.assignment_expires_on ? { assignment_expires_on: i.assignment_expires_on } : {}),
     author: i.author, metadata: structuredClone(i.metadata), revision: i.revision, created_at: i.created_at,
     ...(typeof i.metadata.teammate === "string" ? { teammate: i.metadata.teammate } : {}),
   });
-  const listed = (i: FakeIssue) => ({ ...view(i), qualified_id: qualified(i), ...(i.labels.size ? { labels: [...i.labels].sort() } : {}) });
-  const commentView = (c: FakeComment) => ({ uid: c.uid, handle: `c:${c.uid.slice(-6).toLowerCase()}`, author: c.author, body: c.body, ...(c.teammate ? { teammate: c.teammate } : {}), ...(c.reply_to_uid ? { reply_to_uid: c.reply_to_uid, reply_kind: "reply" } : {}) });
+  const withLabels = (i: FakeIssue) => ({ ...view(i), ...(i.labels.size ? { labels: [...i.labels].sort() } : {}) });
+  // A listed issue names its parent without the title.
+  const listed = (i: FakeIssue) => {
+    const parent = issues.find(other => other.id === i.parent);
+    return { ...withLabels(i), qualified_id: qualified(i), ...(parent ? { parent: { project: parent.project, qualified_id: qualified(parent), short_id: parent.short_id, status: parent.status, uid: parent.uid } } : {}) };
+  };
+  const commentView = (c: FakeComment, i: FakeIssue) => ({ id: c.id, uid: c.uid, issue_id: i.id, author: c.author, body: c.body, created_at: c.created_at, attributed_teammate: c.teammate ?? "", ...(c.teammate ? { teammate: c.teammate } : {}), ...(c.reply_to_uid ? { reply_to_uid: c.reply_to_uid, reply_kind: "reply" } : {}) });
+  const shownComment = (c: FakeComment, i: FakeIssue) => ({ ...commentView(c, i), handle: `c:${c.uid.slice(-6).toLowerCase()}`, issue_short_id: i.short_id, issue_uid: i.uid, project_id: i.project_id, project_uid: project(i.project).uid, project_name: i.project, backlinks_truncated: false });
   const written = (issue: FakeIssue, event: object | null, extra: Record<string, unknown> = {}) => ({ issue: view(issue), ...extra, event, changed: event !== null });
 
   function execute(verb: string, rest: string[], flags: Map<string, string[]>, after: string[], env: NodeJS.ProcessEnv, cwd: string): unknown {
@@ -129,8 +144,8 @@ export function fakeKata() {
         // Kata lists children, and by default every list, most recently updated first.
         const children = issues.filter(i => i.parent === issue.id).sort((a, b) => b.updated - a.updated || b.id - a.id);
         return {
-          issue: { ...view(issue), ...(issue.labels.size ? { labels: [...issue.labels].sort() } : {}) },
-          comments: issue.comments.map(commentView), comments_truncated: false,
+          issue: withLabels(issue),
+          comments: issue.comments.map(c => shownComment(c, issue)), comments_truncated: false,
           labels: [...issue.labels].sort().map(label => ({ label })),
           children: children.length ? children.map(listed) : undefined,
           parent: parent && brief(parent),
@@ -138,7 +153,7 @@ export function fakeKata() {
       }
       case "status": {
         const issue = find(rest[0]!);
-        return { issue: issue.short_id, project: issue.project, issue_status: issue.status, revision: issue.revision, actor, actor_source: "env", ...(issue.owner ? { owner: issue.owner } : {}) };
+        return { issue: issue.short_id, project: issue.project, issue_status: issue.status, revision: issue.revision, actor, actor_source: "env", ...(issue.owner ? { owner: issue.owner } : {}), ...(issue.assignment_expires_on ? { assignment_expires_on: issue.assignment_expires_on } : {}) };
       }
       case "list": {
         const status = one("status") ?? "open", key = one("sort") === "created" ? "created" : "updated";
@@ -156,8 +171,8 @@ export function fakeKata() {
         const fingerprint = JSON.stringify([title, one("body"), one("parent"), all("meta"), all("label")]);
         const replay = key !== undefined && issues.find(i => i.key === key);
         if (replay) {
-          if (replay.fingerprint !== fingerprint) throw new Refused(5, "conflict", "idempotency_mismatch", `idempotency key ${key} was used for a different request`);
-          return written(replay, null);
+          if (replay.fingerprint !== fingerprint) throw new Refused(5, "conflict", "idempotency_mismatch", `idempotency key ${key} was used for a different request`, { uid: replay.uid, short_id: replay.short_id, qualified_id: qualified(replay) });
+          return written(replay, null, { original_event: replay.created_event, reused: true });
         }
         const parent = one("parent") === undefined ? undefined : find(one("parent")!);
         const inProject = one("project") === undefined && parent ? project(parent.project) : scoped();
@@ -170,6 +185,7 @@ export function fakeKata() {
         const issue: FakeIssue = { id: issues.length + 1, uid, short_id: uid.slice(-4).toLowerCase(), project_id: inProject.id, project: inProject.name, title, body: one("body") ?? "", status: "open", author: actor, metadata, revision: 0, labels: new Set(all("label")), parent: parent?.id, comments: [], created_at: stamp(), created: ++sequence, updated: 0, key, fingerprint };
         issues.push(issue);
         const event = wrote(issue, "issue.created", actor);
+        issue.created_event = event;
         // Linking a child is a write to its parent, at the same moment.
         if (parent) { parent.revision++; parent.updated = issue.updated; }
         return written(issue, event);
@@ -178,13 +194,13 @@ export function fakeKata() {
         const issue = find(rest[0]!);
         if (issue.owner && (has("if-unowned") || issue.owner !== actor)) throw new Refused(5, "conflict", "already_claimed", `issue is already assigned to ${issue.owner}`, { current_owner: issue.owner });
         const ttl = one("ttl"), seconds = /^(\d+)s$/.exec(ttl ?? "")?.[1];
-        if (ttl !== undefined && !seconds) break;
+        if (ttl !== undefined && !(Number(seconds) >= 60 && Number(seconds) <= 86_400)) break;
         if (issue.owner && !seconds) return { issue: view(issue), events: [], changed: false };
-        const renewed = !!issue.owner && !!issue.assignment_expires_on;
+        const before = issue.owner, renewed = !!issue.owner && !!issue.assignment_expires_on;
         issue.owner = actor;
         if (seconds) issue.assignment_expires_on = new Date(Date.now() + Number(seconds) * 1000).toISOString();
         const event = wrote(issue, renewed ? "issue.assignment_renewed" : "issue.assigned", actor, { owner: actor });
-        return written(issue, event, { events: [event] });
+        return written(issue, event, { events: [event], ...(before ? { previous_owner: before } : {}) });
       }
       case "unassign": {
         const issue = find(rest[0]!), expected = one("expect-owner");
@@ -200,7 +216,7 @@ export function fakeKata() {
         const replay = key !== undefined && issue.comments.find(c => c.key === key);
         if (replay) {
           if (replay.fingerprint !== fingerprint) throw new Refused(5, "conflict", "idempotency_mismatch", "idempotency key matched a prior comment with a different fingerprint");
-          return written(issue, null, { comment: commentView(replay) });
+          return written(issue, null, { comment: commentView(replay, issue) });
         }
         const reply = one("reply");
         let target: FakeComment | undefined;
@@ -210,23 +226,30 @@ export function fakeKata() {
           target = issue.comments.find(c => c.uid.toLowerCase().endsWith(handle));
           if (!target) throw new Refused(4, "not_found", "comment_not_found", "comment not found");
         }
-        const comment: FakeComment = { uid: newUid(), body: one("body")!, teammate, author: actor, reply_to_uid: target?.uid, key, fingerprint };
+        const heldSlot = target && issue.metadata[inboxKey(target.teammate ? `${target.author}/${target.teammate}` : target.author)];
+        if (target && issue.comments.some(c => c.reply_to_uid === target.uid && c.author === actor && c.teammate === teammate)) throw new Unsupported("the fake Kata has no second reply to one comment");
+        if (target && heldSlot && (target.author !== actor || target.teammate !== teammate)) throw new Unsupported("the fake Kata has no reply to someone with a request waiting");
+        const mine = issue.metadata[inboxKey(teammate ? `${actor}/${teammate}` : actor)] as { re?: string } | undefined;
+        if (target && mine?.re === target.uid) throw new Unsupported("the fake Kata has no reply that answers a waiting request");
+        const comment: FakeComment = { id: ++commentCount, created_at: stamp(), uid: newUid(), body: one("body")!, teammate, author: actor, reply_to_uid: target?.uid, key, fingerprint };
         issue.comments.push(comment);
         issue.updated = ++sequence;
-        const event = emit("issue.commented", issue.project, issue.project_id, actor, { comment_uid: comment.uid, body: comment.body }, issue);
+        const event = emit("issue.commented", issue.project, issue.project_id, actor, { comment_uid: comment.uid, body: comment.body, author: actor, created_at: comment.created_at, ...(teammate ? { teammate, attributed_teammate: teammate } : {}), ...(key ? { idempotency_key: key } : {}), ...(target ? { reply_to_uid: target.uid, reply_kind: "reply" } : {}) }, issue);
         // A reply asks the author of the comment it answers, unless that is the replier. A comment alone leaves the revision as it was.
         if (target && (target.author !== actor || target.teammate !== teammate)) {
           const address = inboxKey(target.teammate ? `${target.author}/${target.teammate}` : target.author);
-          issue.metadata[address] = { from: actor, ...(teammate ? { teammate } : {}), message: `latest: reply c:${comment.uid.slice(-6).toLowerCase()} by ${teammate ? `${actor}/${teammate}` : actor}`, re: comment.uid, kind: "reply" };
-          wrote(issue, "issue.metadata_updated", actor, { key: address });
+          setMeta(issue, address, { from: actor, ...(teammate ? { teammate } : {}), message: `latest: reply c:${comment.uid.slice(-6).toLowerCase()} by ${teammate ? `${actor}/${teammate}` : actor}`, re: comment.uid, kind: "reply" }, actor, teammate);
         }
-        return written(issue, event, { comment: commentView(comment) });
+        return written(issue, event, { comment: commentView(comment, issue) });
       }
       case "close": {
         const issue = find(rest[0]!), key = one("idempotency-key");
         if (has("done") === has("wontfix")) throw new Refused(2, "usage", undefined, has("done") ? "flag conflict: multiple reason sugar flags set: done, wontfix" : "close needs a reason");
         // Kata's order: the close this key already made, the revision, an issue already closed, the proof, the open children.
-        if (key !== undefined && key === issue.close_key) return written(issue, null);
+        const request = JSON.stringify([...flags]);
+        const made = key === undefined ? undefined : issues.find(i => i.close_key === key);
+        if (made && (made !== issue || issue.close_request !== request)) throw new Unsupported("the fake Kata has no close key used again for another request");
+        if (made) return written(issue, null, { original_event: issue.close_event, reused: true });
         const match = one("if-match");
         if (match !== undefined && Number(match) !== issue.revision) throw new Refused(6, "confirm", "revision_conflict", `issue revision is ${issue.revision}`);
         if (issue.status === "closed") {
@@ -237,20 +260,26 @@ export function fakeKata() {
         const invalid = (message: string) => new Refused(3, "validation", "validation", message);
         const length = (one("message") ?? "").trim().replace(/\s+/g, " ").replace(/[.?!]+$/, "").length;
         if (length < least) throw invalid(`message too short for reason=${reason} (need >=${least} chars after normalization, got ${length})`);
-        const accepted = has("wontfix") ? ["refuted"] : ["commit", "pr", "test", "reviewed-paths", "external", "confirmed", "attachment", "file"];
-        const refused = all("evidence").map(e => e.split(":")[0]!).find(type => !accepted.includes(type));
-        if (refused) throw invalid(`evidence type "${refused}" not allowed for reason=${reason}`);
+        const evidence = all("evidence");
+        if (has("wontfix") && evidence.length) {
+          if (!evidence[0]!.startsWith("test:")) break;
+          throw invalid(`evidence type "test" not allowed for reason=wontfix`);
+        }
+        if (evidence.length > 1 || evidence.some(e => !/^test:\s*\S/.test(e))) break;
         if (has("done") && !has("evidence")) throw invalid("evidence required for reason=done");
         const open = issues.filter(i => i.parent === issue.id && i.status === "open");
         if (open.length) throw new Refused(5, "conflict", "parent_has_open_children", `refusing — issue has ${open.length} open children`);
+        const parent = issues.find(i => i.id === issue.parent), by = teammate ? { attributed_teammate: teammate } : {};
         issue.status = "closed";
         issue.closed_reason = reason;
         issue.closed_at = stamp();
         issue.close_key = key;
+        issue.close_request = request;
         delete issue.assignment_expires_on;
-        const event = wrote(issue, "issue.closed", actor, { reason: issue.closed_reason, message: one("message"), evidence: all("evidence"), closed_at: issue.closed_at });
+        const event = wrote(issue, "issue.closed", actor, { reason: issue.closed_reason, message: one("message"), closed_at: issue.closed_at, ...(evidence.length ? { evidence: evidence.map(e => ({ type: "test", command: e.slice("test:".length) })) } : {}), ...(key ? { idempotency_key: key } : {}), ...by, parent_short_id: parent?.short_id ?? "", parent_uid: parent?.uid ?? "" });
+        issue.close_event = event;
         // A close takes the review label off, without another revision.
-        if (issue.labels.delete("needs-review")) emit("issue.unlabeled", issue.project, issue.project_id, actor, { label: "needs-review" }, issue);
+        if (issue.labels.delete("needs-review")) emit("issue.unlabeled", issue.project, issue.project_id, actor, { label: "needs-review", ...by }, issue);
         return written(issue, event);
       }
       case "meta": {
@@ -264,15 +293,9 @@ export function fakeKata() {
         if (match !== undefined && Number(match) !== issue.revision) throw new Refused(6, "confirm", "revision_conflict", `revision_conflict: revision conflict: issue revision is ${issue.revision}`);
         const guard = one("if-value");
         if ((guard !== undefined && !(exists && Bun.deepEquals(current, parse(guard)))) || (has("if-absent") && exists)) throw new Refused(5, "conflict", "metadata_guard_failed", `metadata_guard_failed: metadata guard failed for key "${key}"`);
-        if (op === "unset") {
-          if (!exists) return { issue: view(issue), changed: false };
-          delete issue.metadata[key];
-        } else {
-          const value = parse(rest[3] ?? after[0]!);
-          if (exists && Bun.deepEquals(current, value)) return { issue: view(issue), changed: false };
-          issue.metadata[key] = value;
-        }
-        return written(issue, wrote(issue, "issue.metadata_updated", actor, { key }));
+        const value = op === "unset" ? undefined : parse(rest[3] ?? after[0]!);
+        if (op === "unset" ? !exists : exists && Bun.deepEquals(current, value)) return { issue: view(issue), changed: false };
+        return written(issue, setMeta(issue, key, value, actor));
       }
       case "label": {
         const [op, ref, label] = rest;
@@ -287,13 +310,11 @@ export function fakeKata() {
         if (issue.status === "closed" && !has("clear")) throw new Refused(3, "validation", "validation", "cannot notify on a closed issue");
         const pending = issue.metadata[key] as { from?: string } | undefined;
         if (has("clear")) {
-          if (!pending || (one("if-from") !== undefined && pending.from !== one("if-from"))) return { issue: view(issue), changed: false };
-          delete issue.metadata[key];
-        } else {
-          if (pending && has("no-replace")) throw new Refused(5, "conflict", "notification_held", "recipient already has an unanswered request on this issue", { ...pending });
-          issue.metadata[key] = { from: actor, message: one("message") };
+          if (!pending || (one("if-from") !== undefined && pending.from !== one("if-from"))) return { issue: withLabels(issue), changed: false };
+          return written(issue, setMeta(issue, key, undefined, actor));
         }
-        return written(issue, wrote(issue, "issue.metadata_updated", actor, { key }));
+        if (pending && has("no-replace")) throw new Refused(5, "conflict", "notification_held", "recipient already has an unanswered request on this issue", { ...pending });
+        return written(issue, setMeta(issue, key, { from: actor, message: one("message") }, actor));
       }
       case "inbox": {
         const to = one("for")!, key = inboxKey(to), inProject = scoped().name;
@@ -312,16 +333,18 @@ export function fakeKata() {
   const launch: KataLaunch = async (args, { env, cwd }) => {
     const flags = new Map<string, string[]>(), words: string[] = [], after: string[] = [];
     try {
-      const known = Object.hasOwn(FLAGS, args[0]!) ? flagsOf(args[0]!) : undefined;
-      if (!known) throw new Unsupported(`the fake Kata has no ${args[0]}`);
+      const verb = Object.hasOwn(VERBS, args[0]!) ? VERBS[args[0]!]! : undefined;
+      if (!verb) throw new Unsupported(`the fake Kata has no ${args[0]}`);
+      const [least, most, names] = verb, known = flagsOf(names);
       for (let i = 0; i < args.length; i++) {
         const word = args[i]!;
         if (word === "--") { after.push(...args.slice(i + 1)); break; }
-        if (!word.startsWith("--")) { words.push(word); continue; }
+        if (!word.startsWith("-")) { words.push(word); continue; }
         const name = word.slice(2);
         if (!known.has(name)) throw new Unsupported(`the fake Kata has no ${args[0]} ${word}`);
         (flags.get(name) ?? flags.set(name, []).get(name)!).push(known.get(name) ? args[++i]! : "");
       }
+      if (words.length - 1 < least || words.length - 1 > most) throw new Unsupported(`the fake Kata has no ${args[0]} with ${words.length - 1} words`);
       const out = execute(words[0]!, words.slice(1), flags, after, env, cwd);
       return { code: 0, stdout: JSON.stringify({ kata_api_version: 1, ...out as object }) + "\n", stderr: "", killed: false };
     } catch (cause) {

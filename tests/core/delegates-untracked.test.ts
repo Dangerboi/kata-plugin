@@ -1,7 +1,7 @@
-import { afterAll, afterEach, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { delegatesFixture } from "./delegates-fixture";
 import { fakeKata } from "../support/fake-kata";
-import { kataStore, MESSAGE } from "../support/kata-fixture";
+import { kataStore, MESSAGE, START_BUDGET, startDaemon } from "../support/kata-fixture";
 import { testKataMeets } from "../support/kata-version";
 import { notInitialized } from "../support/kata-errors";
 import type { Delegates } from "../../core/delegates";
@@ -656,7 +656,7 @@ test("an untracked delegate's next use after its exit keeps the report still wai
 });
 
 type Fixture = ReturnType<typeof delegatesFixture>;
-type Store = Pick<ReturnType<typeof kataStore>, "run" | "cwd">;
+type Store = Pick<ReturnType<typeof kataStore>, "run" | "text" | "cwd">;
 
 /** Replaces every id a backend made up by the order it first appeared in, so two backends' answers can be compared. */
 function anonymous(value: unknown, ids: Map<string, string>): string {
@@ -670,6 +670,18 @@ function anonymous(value: unknown, ids: Map<string, string>): string {
   return text;
 }
 
+// Fields Kata sends that the fake leaves out; the core reads none of them from these answers.
+const LEFT_OUT = new Set(["alias", "auth", "backlinks", "child_counts", "close_event_uid", "close_evidence", "content_hash", "content_revision", "created", "event_uid", "hlc_counter", "hlc_physical_ms", "hold", "idempotency_fingerprint", "instance", "label", "links", "origin_instance_uid", "recipients", "reply", "source_actor", "updated_at", "verification", "web_url"]);
+// The events whose payload the core or these tests read.
+const READ = new Set(["issue.closed", "issue.commented", "issue.metadata_updated"]);
+/** An answer with its times as minutes from now, so two runs compare. */
+function comparable(value: unknown, key = ""): unknown {
+  if (typeof value === "string" && /_(?:at|on)$/.test(key)) return Math.round((Date.parse(value) - Date.now()) / 60_000);
+  if (Array.isArray(value)) return value.map(entry => comparable(entry));
+  if (typeof value !== "object" || value === null) return value;
+  return Object.fromEntries(Object.entries(value).filter(([name]) => !LEFT_OUT.has(name)).sort(([a], [b]) => a < b ? -1 : 1).map(([name, entry]) => [name, comparable(entry, name)]));
+}
+
 // The call forms the tests above send, refusals included, each answered by the store under test.
 async function calls(store: Store) {
   const ids = new Map<string, string>(), seen: unknown[] = [];
@@ -677,37 +689,32 @@ async function calls(store: Store) {
   async function call(...args: string[]) {
     const out = await store.run([args[0]!, "--json", ...args.slice(1)], store.cwd);
     if (out.code) {
-      let error;
-      try { error = JSON.parse(out.stderr.trim().split("\n").pop()!).error; } catch { throw new Error(`kata ${args.join(" ")}: ${out.stderr}`); }
-      const { code, data } = error;
-      seen.push({ exit: out.code, code, owner: data?.current_owner, project: data?.project });
+      const { message: _message, hint: _hint, ...error } = JSON.parse(out.stderr.trim().split("\n").pop()!).error;
+      seen.push([args, out.code, comparable(error)]);
       return undefined;
     }
     const body = JSON.parse(out.stdout);
+    for (const project of [body.project, ...body.projects ?? []]) if (project?.uid) name(project.uid, "project");
     for (const issue of [body.issue, ...body.issues ?? [], ...body.children ?? []]) if (issue?.uid) { name(issue.uid, "uid"); name(issue.short_id, "id"); }
     for (const comment of [body.comment, ...body.comments ?? []]) if (comment?.uid) { name(comment.uid, "comment"); name(comment.uid.slice(-6).toLowerCase(), "handle"); }
-    const issue = (i: any) => i && typeof i === "object" ? { id: i.short_id, qualified: i.qualified_id, title: i.title, status: i.status, reason: i.closed_reason, owner: i.owner, expires: i.assignment_expires_on && Math.round((Date.parse(i.assignment_expires_on) - Date.now()) / 60_000), revision: i.revision, metadata: i.metadata && Object.fromEntries(Object.entries(i.metadata).sort()), labels: i.labels?.map((l: any) => l.label ?? l).sort(), created: i.created_at !== undefined } : i;
-    // A write's answer may or may not repeat the labels; only reads of labels matter.
-    seen.push({
-      issue: args[0] === "show" ? issue(body.issue) : typeof body.issue === "object" ? { ...issue(body.issue), labels: undefined } : body.issue, issues: body.issues?.map(issue), children: body.children?.map(issue), parent: body.parent?.qualified_id,
-      comments: body.comments?.map((c: any) => [c.handle, c.teammate, c.body, c.reply_to_uid]), comment: body.comment && [body.comment.teammate, body.comment.body],
-      labels: args[0] === "show" ? (body.labels ?? []).map((l: any) => l.label) : undefined, changed: body.changed, newEvent: body.event ? [body.event.type, body.event.project_name] : body.event,
-      projects: body.projects?.map((p: any) => p.name), requests: body.requests?.map((r: any) => [r.ref, r.title, r.from, r.teammate, r.message, r.kind]),
-      events: body.events?.filter((e: any) => e.type !== "project.created").map((e: any) => [e.type, e.issue_short_id, e.payload?.message, e.type === "issue.closed" && !!e.payload.closed_at]),
-      actor: body.actor, source: body.source ?? body.actor_source, api: body.kata_api_version, version: typeof body.version,
-      next: body.next_after_id,
-    });
+    // The core reads an event's project from a write's answer, and the rest from the feed.
+    const made = (event: any) => event && [event.type, event.project_name];
+    const events = args[0] === "events" ? body.events.map((event: any) => READ.has(event.type) ? event : { ...event, payload: undefined }) : body.events?.map(made);
+    // A label's own row holds who set it and when, which nothing reads.
+    if (args[0] === "show") body.labels = body.labels?.map((row: any) => row.label);
+    seen.push([args, comparable({ ...body, ...(events ? { events } : {}), ..."event" in body ? { event: made(body.event) } : {}, ...body.original_event ? { original_event: made(body.original_event) } : {} })]);
     return body;
   }
   const ref = async (...args: string[]) => `delegates-test#${(await call("create", ...args)).issue.short_id}`;
   const handle = async (issue: string, at: number) => `${issue}:${(await call("show", issue)).comments[at].handle.slice(2)}`;
 
-  await call("version");
+  await store.text(["init", "--project", "delegates-test"]);
   await call("whoami");
   await call("projects", "list");
   const parent = await ref("Contract parent", "--force-new", "--body", "B", "--meta", "a.session=s1", "--label", "a-session", "--idempotency-key", "p");
   const child = await ref("--idempotency-key", "c", "--parent", parent, "--project", "delegates-test", "--meta", "todo.status=pending", "--label", "kata-plan", "--", "Contract child");
   await call("create", "--idempotency-key", "c", "--parent", parent, "--", "Contract child");
+  await call("create", "Contract parent", "--force-new", "--body", "B", "--meta", "a.session=s1", "--label", "a-session", "--idempotency-key", "p");
   await call("create", "--idempotency-key", "c2", "--parent", parent, "--", "Contract child");
   await ref("--parent", parent, "--", "Contract sibling");
   await call("claim", child, "--if-unowned");
@@ -755,12 +762,12 @@ async function calls(store: Store) {
   await call("show", "nowhere#zzzz");
   await call("close", parent, "--wontfix", "--message", "no longer needed: dropped from the plan before anything at all was built");
   await call("label", "add", child, "needs-review");
-  await call("close", child, "--done", "--message", "too short", "--evidence", "test:bun test fixture");
+  await call("close", child, "--done", "--message", "d".repeat(39), "--evidence", "test:bun test fixture");
   await call("close", child, "--done", "--message", "too short", "--if-match", "1");
   await call("close", child, "--done", "--message", MESSAGE);
   await call("close", child, "--message", MESSAGE, "--evidence", "test:bun test fixture");
   await call("close", child, "--done", "--wontfix", "--message", MESSAGE);
-  await call("close", child, "--wontfix", "--message", "no longer needed, and this is one short of enough");
+  await call("close", child, "--wontfix", "--message", "w".repeat(59));
   await call("close", child, "--wontfix", "--message", MESSAGE, "--evidence", "test:bun test fixture");
   await call("close", child, "--done", "--message", MESSAGE, "--evidence", "test:bun test fixture", "--if-match", "1");
   await call("close", child, "--done", "--message", "Implemented this isolated fixture and verified its behavior with the regression suite.", "--evidence", "test:bun test fixture", "--teammate", "mate-a");
@@ -796,18 +803,16 @@ async function calls(store: Store) {
   return anonymous(seen, ids);
 }
 
+// A store of its own: the calls name event positions and keys, so an earlier test's would count.
+const contract = faked ? kataStore("contract-real", "lead-actor", {}, "delegates-test") : undefined;
+beforeAll(async () => { if (contract) await startDaemon(contract); }, START_BUDGET);
+afterAll(async () => { await contract?.run.end(); });
+
 test.skipIf(!faked)("the fake Kata answers each call the delegate lifecycle sends, and its refusals, as the real binary does", async () => {
-  const own = fakeKata();
-  // Stores of their own: the calls name event positions and keys, so an earlier test's would count.
-  const answers = [];
-  for (const store of [kataStore("contract-fake", "lead-actor", {}, "delegates-test", own.launch), kataStore("contract-real", "lead-actor", {}, "delegates-test")]) {
-    try {
-      await store.text(["init", "--project", "delegates-test"]);
-      answers.push(JSON.parse(await calls(store)));
-    } finally { await store.run.end(); }
-  }
+  const own = fakeKata(), store = kataStore("contract-fake", "lead-actor", {}, "delegates-test", own.launch);
+  const actual = await calls(store);
   expect(own.unsupported).toEqual([]);
-  expect(answers[0]).toEqual(answers[1]);
+  expect(JSON.parse(actual)).toEqual(JSON.parse(await calls(contract!)));
 });
 
 // What the core leaves in a store after its delegates ran: an untracked report and its follow-up, a hand back, a quiet hand back, an
