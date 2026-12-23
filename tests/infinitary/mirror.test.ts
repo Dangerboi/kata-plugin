@@ -1,4 +1,4 @@
-import { beforeEach, expect, spyOn, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { teammateFor } from "../../core/delegates";
@@ -6,8 +6,19 @@ import { LIMITS } from "../../core/limits";
 import { mirror } from "../../plugins/infinitary/src/mirror";
 import { expectRejection, realKata } from "../support/kata-fixture";
 
-const store = realKata({ prefix: "infinitary", author: "actor-a", project: "v2test", adopt: true });
-const file = path.join(store.scratch, "board.json");
+let store: ReturnType<typeof realKata>;
+let file: string;
+function mirrorTest(name: string, body: () => Promise<void>, timeout?: number) {
+  describe(name, () => {
+    const fixture = realKata({ prefix: "infinitary", author: "actor-a", project: "v2test", adopt: true });
+    test("mirror", async () => {
+      store = fixture;
+      file = path.join(store.scratch, "board.json");
+      installBoard();
+      await body();
+    }, timeout);
+  });
+}
 let tasks: Record<string, any>;
 function task(id: string, extra = {}) {
   return tasks[id] = { id, key: "INF-" + id, title: "Implement " + id, goal: "Goal for " + id,
@@ -21,7 +32,7 @@ function board(links: any[] = [], since: Record<string, object | null> = {}) {
   const details = Object.fromEntries(Object.entries(tasks).filter(([id]) => since[id] !== null).map(([id, t]) => [id, { ...t, ...since[id] }]));
   writeFileSync(file, JSON.stringify({ tasks: details, board: { tasks: rows, projects, links }, repos: [{ name: "shop", path: store.cwd }] }));
 }
-beforeEach(() => {
+function installBoard() {
   tasks = {};
   writeFileSync(path.join(store.scratch, "bin", "infinitary-axi"), `#!/usr/bin/env node
 const fs = require("node:fs");
@@ -68,7 +79,7 @@ if (command === "watch") {
   console.log(JSON.stringify({ channel, value }));
 }
 `, { mode: 0o755 });
-});
+}
 async function list() {
   return (await store.kata(["list", "--all", "--status", "all", "--meta", "infinitary.task", "--json"])).issues;
 }
@@ -78,7 +89,7 @@ async function issue(id: string) {
   return matches[0];
 }
 
-test("links parts, claims on start, follows a removed wait and closes children before their parent", async () => {
+mirrorTest("links parts, claims on start, follows a removed wait and closes children before their parent", async () => {
   task("parent", { children: { total: 2 } });
   task("one", { parentId: "parent" });
   task("two", { parentId: "parent" });
@@ -111,7 +122,7 @@ test("links parts, claims on start, follows a removed wait and closes children b
   expect((await issue("parent")).status).toBe("closed");
 });
 
-test("reviews failures, missing results and refused closes once, and closes deliberate drops", async () => {
+mirrorTest("reviews failures, missing results and refused closes once, and closes deliberate drops", async () => {
   task("verify");
   task("stale");
   task("manual");
@@ -153,7 +164,7 @@ test("reviews failures, missing results and refused closes once, and closes deli
   expect(stale.metadata.teammate).toBe(teammateFor("stale", undefined, "Bob"));
 });
 
-test("uses the bound workspace, default with label, or project name", async () => {
+mirrorTest("uses the bound workspace, default with label, or project name", async () => {
   process.env.KATA_DEFAULT_PROJECT = "v2test";
   task("default", { projectId: "s" });
   task("bound");
@@ -178,7 +189,7 @@ test("uses the bound workspace, default with label, or project name", async () =
   expect((await issue("named")).qualified_id).toStartWith("v2other#");
 });
 
-test("Node bundle retries an outage and reads a burst of pushes once", async () => {
+mirrorTest("Node bundle retries an outage and reads a burst of pushes once", async () => {
   task("node");
   board();
   const preload = path.join(store.scratch, "retry.mjs");
@@ -213,7 +224,7 @@ syncBuiltinESMExports();`);
   }
 });
 
-test("board links replace hand links between tasks and preserve unrelated and absent blockers", async () => {
+mirrorTest("board links replace hand links between tasks and preserve unrelated and absent blockers", async () => {
   for (const id of ["manual", "gone", "wait"]) task(id);
   task("original", { children: { total: 1 } });
   task("part", { parentId: "original" });
@@ -247,7 +258,7 @@ test("board links replace hand links between tasks and preserve unrelated and ab
   await issue("concurrent");
 });
 
-test("a refused parent cycle leaves unrelated work free to claim and close", async () => {
+mirrorTest("a refused parent cycle leaves unrelated work free to claim and close", async () => {
   task("top");
   task("bottom");
   board();
@@ -264,7 +275,7 @@ test("a refused parent cycle leaves unrelated work free to claim and close", asy
   expect(other.status).toBe("closed");
 });
 
-test("a refused link after reversing a parent and child keeps the new parent open, unless the child is then deleted", async () => {
+mirrorTest("a refused link after reversing a parent and child keeps the new parent open, unless the child is then deleted", async () => {
   const a = task("a", { children: { total: 1 } });
   const b = task("b", { parentId: "a" });
   const c = task("c", { children: { total: 1 } });
@@ -293,7 +304,7 @@ test("a refused link after reversing a parent and child keeps the new parent ope
   expect(parent.labels).toContain("needs-review");
 });
 
-test("a failed child detail read defers both finished ancestors without review", async () => {
+mirrorTest("a failed child detail read defers both finished ancestors without review", async () => {
   // The issue list is newest first, so creating the leaf first puts each parent ahead of its child.
   task("leaf", { parentId: "middle" });
   task("middle", { parentId: "root", children: { total: 1 } });
@@ -329,7 +340,7 @@ test("a failed child detail read defers both finished ancestors without review",
   for (const id of ["leaf", "middle", "root"]) expect((await issue(id)).status).toBe("closed");
 });
 
-test("a parent that only the detail reads name closes after its child and waits with it", async () => {
+mirrorTest("a parent that only the detail reads name closes after its child and waits with it", async () => {
   const chain = ["twig", "branch", "trunk", "knot", "stem"];
   // Created in this order, the newest-first issue list has each parent ahead of its child.
   task("twig", { parentId: "branch" });
@@ -369,7 +380,7 @@ test("a parent that only the detail reads name closes after its child and waits 
   }
 });
 
-test("another actor's task stays open for review", async () => {
+mirrorTest("another actor's task stays open for review", async () => {
   task("owned", { status: "done", outcome: "Changes delivered" });
   await store.issue("Already assigned", { owner: "actor-b", meta: ["infinitary.task=owned"] });
   board();
@@ -379,7 +390,7 @@ test("another actor's task stays open for review", async () => {
   expect(row.labels).toContain("needs-review");
 });
 
-test("a missing child issue defers the parent until the next pass", async () => {
+mirrorTest("a missing child issue defers the parent until the next pass", async () => {
   task("deferred", { children: { total: 1 }, status: "done", outcome: "All parts delivered" });
   task("child", { parentId: "deferred", unreadable: true, status: "done", outcome: "Part delivered" });
   board();
@@ -391,7 +402,7 @@ test("a missing child issue defers the parent until the next pass", async () => 
   expect((await issue("deferred")).status).toBe("closed");
 });
 
-test("reports a task's failed read when it appears, changes or returns", async () => {
+mirrorTest("reports a task's failed read when it appears, changes or returns", async () => {
   task("flaky");
   task("stuck");
   task("blink", { unreadable: true });
@@ -419,7 +430,7 @@ test("reports a task's failed read when it appears, changes or returns", async (
   }
 }, 30_000);
 
-test("replaces # in a project name", async () => {
+mirrorTest("replaces # in a project name", async () => {
   delete process.env.KATA_DEFAULT_PROJECT;
   task("hash", { projectId: "hash" });
   board();
@@ -427,7 +438,7 @@ test("replaces # in a project name", async () => {
   expect((await issue("hash")).qualified_id).toStartWith("v2-shop#");
 });
 
-test("a throttled child defers the parent without review, and a returning failure is still reported", async () => {
+mirrorTest("a throttled child defers the parent without review, and a returning failure is still reported", async () => {
   await store.text(["daemon", "stop"]);
   writeFileSync(path.join(store.home, "config.toml"), "[close.throttle]\nenabled = true\nwindow = \"1h\"\n");
   await store.text(["daemon", "start"]);
