@@ -31,7 +31,7 @@ test("a done citing docbank:<path> links the file to the task's issue and closes
   expect((await closesOf(ref))[0].payload.evidence).toEqual(expect.arrayContaining([expect.objectContaining({ type: "attachment", attachment_id: attachmentIdOf("/reports/r.pdf") })]));
 });
 
-test("a close that fails after the link errors naming the attachment, and the retry reuses it", async () => {
+test("a close that fails after the link errors naming the attachment, and the retry asks to reuse it", async () => {
   const link = docbankLink({ kata });
   let failing = true;
   fault.refuse = args => args[0] === "close" && failing ? revisionConflict() : link.before(args);
@@ -42,7 +42,7 @@ test("a close that fails after the link errors naming the attachment, and the re
   expect(first.text).toContain(`attachment:${attachmentIdOf("/reports/r.pdf")}`);
   failing = false;
   await ok(a, "done", { task: "Ticket close fails once", message: MESSAGE, evidence: ["docbank:/reports/r.pdf"] });
-  expect(link.links).toHaveLength(1);
+  expect(link.links.every(argv => argv.includes("--reuse-existing"))).toBe(true);
   expect((await show(await childRef(parent, "Ticket close fails once"))).issue.status).toBe("closed");
 });
 
@@ -106,7 +106,7 @@ test("a second link that fails leaves the task open, carries Kata's code and nam
   expect((await show(ref)).issue.status).toBe("open");
   // The retry, with the failing file left out, reuses the first id and closes.
   await ok(a, "done", { task: "Two files", message: MESSAGE, evidence: ["docbank:/a.pdf"] });
-  expect(linked(link).map(l => l.selector)).toEqual(["/a.pdf", "/missing.pdf"]);
+  expect(linked(link).map(l => l.selector)).toEqual(["/a.pdf", "/missing.pdf", "/a.pdf"]);
 });
 
 test("a Docbank that is not configured refuses the done with Kata's code, and nothing else is attempted", async () => {
@@ -406,4 +406,18 @@ test("a stop reminds of open tasks at most the limit, only after progress and no
   expect(await stop()).toBeUndefined();
   a.core.session.input();
   expect(await stop()).toContain("Reminded task");
+});
+
+test("a task closed, reopened and closed again with the same Docbank file links the current version, not the id of the earlier close", async () => {
+  const link = docbankLink({ kata });
+  fault.refuse = args => link.before(args);
+  const a = lead();
+  const parent = await a.plan(["Revised report", "Keep the plan open"]);
+  const ref = await childRef(parent, "Revised report");
+  const done = () => ok(a, "done", { task: "Revised report", message: MESSAGE, evidence: ["docbank:/reports/revised.pdf"] });
+  await done();
+  await kata(["reopen", ref, "--json"]);
+  await done();
+  expect(link.links).toHaveLength(2);
+  expect((await show(ref)).issue.status).toBe("closed");
 });

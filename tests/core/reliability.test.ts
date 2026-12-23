@@ -525,11 +525,11 @@ for (const outcome of ["interrupted", "unrelated", "reassigned"]) test(`deferred
   expect(tasksOf(await b.call({ op: "view" })).some(t => t.content === "First")).toBe(outcome !== "interrupted");
 });
 
-test("rejected append preserves a completed automatic parent and its foreign child", async () => {
-  const a = app(); const parent = await init(a, ["Foreign closed"]), ref = await child(parent, "Foreign closed");
+test("rejected append preserves a completed automatic parent and its foreign child that was dropped", async () => {
+  const a = app(); const parent = await init(a, ["Foreign closed", "Finished here"]), ref = await child(parent, "Foreign closed");
   await kata(["claim", ref, "--as", "actor-b", "--force", "--json"]);
-  await kata(["close", ref, "--done", "--message", message, "--test", "foreign accepted proof", "--json"]);
-  await a.call({ op: "view" });
+  await kata(["close", ref, "--wontfix", "--message", "Another writer set this aside because the work is no longer wanted by anyone here.", "--json"]);
+  expect((await a.call({ ...done, task: "Finished here" })).failed).toBeUndefined();
   const before = await issueOf(parent), childBefore = await issueOf(ref);
   expect(before.status).toBe("closed");
   expect((await a.call({ op: "append", items: ["Foreign closed"] })).failed).toBeDefined();

@@ -12,11 +12,11 @@ type CoreHost = Parameters<typeof createKataCore>[0];
  * fake omp host would stand in the way (two mirrors of one session, a queue the adapter's one-at-a-time backend never builds).
  * `exec` answers every Kata call; `entries` receives what the core saves to the session.
  */
-export function ompCore(parts: { exec: CoreHost["exec"]; entries: any[]; executable: string; delegateStore?: CoreHost["delegateStore"] }) {
+export function ompCore(parts: { exec: CoreHost["exec"]; entries: any[]; executable: string; delegateStore?: CoreHost["delegateStore"]; wholeList?: true }) {
   return createKataCore({
     platform: nodePlatform,
     appendEntry: (customType, data) => parts.entries.push({ type: "custom", customType, data }),
     exec: parts.exec,
     delegateStore: parts.delegateStore ?? memoryDelegateStore(),
-  }, { settings: testSettings(parts.executable), mirror: true, autoStart: false, wording: NATIVE_WORDING, delegateHost: { observes: true }, prefetch: true });
+  }, { settings: testSettings(parts.executable), mirror: true, wholeList: parts.wholeList, autoStart: false, wording: NATIVE_WORDING, delegateHost: { observes: true }, prefetch: true });
 }

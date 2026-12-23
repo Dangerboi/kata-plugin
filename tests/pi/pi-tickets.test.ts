@@ -324,7 +324,7 @@ test("a ticket close that fails after the link errors naming the attachment, and
   failing = false;
   const second = await app.call({ op: "done", task: item, message, evidence: ["docbank:/reports/r.pdf"] });
   expect(second.isError, second.content[0].text).toBeUndefined();
-  expect(link.links).toHaveLength(1);
+  expect(link.links).toHaveLength(2);
   expect((await show(ticket)).issue.status).toBe("closed");
 });
 

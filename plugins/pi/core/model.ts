@@ -13,7 +13,7 @@ export const closedTaskStatus = (closedReason?: string): "completed" | "abandone
 // `released`: started in Kata but marked by no session (its session released it).
 // `marked`: the loaded issue carries a session mark (`todo.session`), whichever session's.
 // `holder`: another lead session that started this plan task and has not released it (see heldBySession).
-export type Task = { ref: string; content: string; phase: string; status: Status; ticket?: string; url?: string; at?: number; blocker?: string; delegated?: boolean; holder?: string; marked?: boolean; released?: boolean; review?: boolean; handedBack?: string; revision?: number; proof?: { message?: string; evidence?: string[] }; pr?: string; /** The issue's own `verify.required` as written, when set: what a refused confirmation close is keyed on. */ verify?: string; /** The https `work.pr_url` of an open task: the PR its work waits on. */ prUrl?: string; /** Parked on the merge of its `prUrl`: marked done in the list, its issue open. */ waiting?: true };
+export type Task = { ref: string; content: string; phase: string; status: Status; ticket?: string; url?: string; at?: number; blocker?: string; delegated?: boolean; holder?: string; marked?: boolean; released?: boolean; review?: boolean; handedBack?: string; revision?: number; proof?: { message?: string; evidence?: string[] }; pr?: string; /** An open task that had been finished: somebody reopened it. */ reopened?: true; /** A ticket item done when its ticket was closed: it opens again with the ticket. */ shut?: true; /** When that last happened. */ again?: number; /** The issue's own `verify.required` as written, when set: what a refused confirmation close is keyed on. */ verify?: string; /** The https `work.pr_url` of an open task: the PR its work waits on. */ prUrl?: string; /** Parked on the merge of its `prUrl`: marked done in the list, its issue open. */ waiting?: true };
 // A plan parent and the workspace its plan lives in; `sessionId`: the session an automatic parent was made for, `auto`: the plugin made it.
 export type Binding = { parent: string; workspace: string; sessionId?: string; auto?: boolean; label?: string };
 export type Plan = Partial<Binding> & { workspace: string; tasks: Task[]; local?: boolean; error?: string };
@@ -144,6 +144,8 @@ export function tasksOf(children: readonly KataIssue[], parent: string, rule: { 
 			let status: Status;
 			if (c.status === "closed") status = meta[META.status] === "abandoned" ? "abandoned" : closedTaskStatus(c.closed_reason);
 			else status = openTaskStatus(meta[META.status]);
+			// The park's `needs-human` too: a task reopened after its PR merged keeps `todo.status` and `work.pr_url`, and is open work.
+			const waiting = c.status !== "closed" && meta[META.status] === "completed" && meta[META.attention] === "needs-human" && httpsUrl(meta[META.prUrl]) ? true as const : undefined;
 			return {
 				ref: qualifiedRef(c, parent),
 				url: webUrl(c.web_url),
@@ -162,8 +164,9 @@ export function tasksOf(children: readonly KataIssue[], parent: string, rule: { 
 				pr: status === "blocked" ? parkedOn(meta) : undefined,
 				verify: meta["verify.required"] === undefined ? undefined : String(meta["verify.required"]),
 				prUrl: c.status === "closed" ? undefined : httpsUrl(meta[META.prUrl]),
-				// The park's `needs-human` too: a task reopened after its PR merged keeps `todo.status` and `work.pr_url`, and is open work.
-				waiting: c.status !== "closed" && meta[META.status] === "completed" && meta[META.attention] === "needs-human" && httpsUrl(meta[META.prUrl]) ? true as const : undefined,
+				waiting,
+				// The status a close leaves on its issue, still there once it is open: not the same mark of a parked task or of one flagged for review.
+				reopened: c.status !== "closed" && meta[META.status] === "completed" && !waiting && !hasLabel(c, NEEDS_REVIEW) ? true as const : undefined,
 			};
 		});
 }

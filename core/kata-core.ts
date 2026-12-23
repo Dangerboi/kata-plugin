@@ -97,6 +97,8 @@ interface CoreOptions {
 	// true: the host's own todo list is mirrored into Kata (`todo.mirror`) and the plan follows it. That means no widget, no parked-PR `gh` sweep at session start,
 	// no blocked status, no run evidence for a refused done, and any entry may find a new main session first, so each starts the switch `session.start` otherwise starts.
 	mirror?: true;
+	// A mirrored host whose list comes without the op that changed it (every one but omp's `todo`).
+	wholeList?: true;
 	// The core's clock, in milliseconds since the epoch. Default: the system clock.
 	clock?: () => number;
 	// The host's own metadata on its delegates' issues: observed run state and parent agent. Default: none.
@@ -496,7 +498,33 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 
 	// `paired`: the ticket is also a plan task here (a pair an earlier release let in), so its close leaves a blocked item as it is.
 	function closeNamed(ticket: string, shown: KataIssue, paired = state.plan.tasks.some(t => !t.ticket && sameRef(t.ref, ticket))) {
-		for (const task of state.named) if (task.ticket === ticket && OPEN.has(task.status) && !(paired && task.status === "blocked")) { task.status = closedTaskStatus(shown.closed_reason); task.blocker = undefined; }
+		for (const task of state.named) {
+			if (task.ticket !== ticket || (paired && task.status === "blocked")) continue;
+			if (OPEN.has(task.status)) { task.status = closedTaskStatus(shown.closed_reason); task.blocker = undefined; }
+			else if (task.status !== "completed") continue;
+			task.shut = true;
+		}
+	}
+
+	// An item done with its ticket's close is open again once the ticket is: under a new stamp, as its done comment and close are new ones.
+	function reopenNamed(ticket: string): void {
+		for (const task of state.named) {
+			if (task.ticket !== ticket || !task.shut) continue;
+			delete task.shut;
+			if (!OPEN.has(task.status)) { task.status = "pending"; task.again = nextStamp(); }
+		}
+	}
+
+	// A finished ticket is not read again, so the open issues of its project are listed once per read, newest change first: one a person
+	// reopened is in them, and is read again.
+	async function findReopened(job: Job, cwd: string): Promise<void> {
+		const shut = state.named.filter(t => t.shut && !OPEN.has(t.status) && state.tidied.has(t.ticket!));
+		await Promise.all([...new Set(shut.map(t => projectOf(t.ticket!)))].map(async project => {
+			try {
+				const open: KataIssue[] = JSON.parse(await kata.run(job, ["list", "--status", "open", "--project", project], cwd)).issues ?? [];
+				for (const t of shut) if (open.some(i => i.qualified_id === t.ticket)) state.tidied.delete(t.ticket!);
+			} catch (error) { debug(error); }
+		}));
 	}
 
 	// Runs in the settle's serial job, so it needs no queue slot.
@@ -537,6 +565,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	// A ticket the mirror left open has nothing stale until a person closes it, so it is read once after its last item leaves open, then settled (`state.tidied`) until an item opens again.
 	async function followTickets(job: Job, cwd: string, children: KataIssue[] = [], done = new Set<string>()): Promise<boolean> {
 		let answered = true;
+		await findReopened(job, cwd);
 		await Promise.all([...new Set(state.named.filter(t => OPEN.has(t.status) || !state.tidied.has(t.ticket!)).map(t => t.ticket!))].map(async ticket => {
 			try {
 				const read = await kata.show(job, ticket, cwd);
@@ -545,6 +574,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				const url = webUrl(read.web_url);
 				for (const task of state.named) if (task.ticket === ticket) task.url = url;
 				if (shown.status !== "closed") {
+					reopenNamed(ticket);
 					if (!state.named.some(t => t.ticket === ticket && OPEN.has(t.status))) state.tidied.add(ticket);
 					return;
 				}
@@ -1199,6 +1229,10 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		return owned(job, ref, cwd, { mayClaim, revision: nextRevision(closed), who: { takeover: true } });
 	}
 
+	const finished = (issue: KataIssue) => issue.metadata?.[META.status] !== "abandoned" && closedTaskStatus(issue.closed_reason) === "completed";
+	// A closed replay is brought back only when it was dropped and is still the child of this title that the create asks for.
+	const restorable = (issue: KataIssue, title: string) => !finished(issue) && issue.title.trim() === title.trim() && loaded.some(c => c.uid === issue.uid);
+
 	// `pool`: the plan's tasks as the caller sees them; the new task joins it, so the next create of the same call (the plan is not reloaded between them) waits on it too.
 	// `tickets`: the tickets the call plans as ticket items, whatever their order in it: an item citing one is no cite.
 	type NewTask = { phase: string; content: string; cwd: string; pool: Task[]; status?: Status; given?: string; keyed?: string; made?: (ref: string, fresh: boolean, issue: KataIssue) => void; tickets?: readonly string[] };
@@ -1208,7 +1242,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		// An item that cites a ticket (not the plan's own parent, nor another item of the plan) gets a related link to it, and the lead a line saying it got its own issue.
 		const planned = (ref: string) => namesPlanParent(parent, state.aliases, ref) || tickets.some(t => sameRef(t, ref)) || [...pool, ...state.named].some(t => sameRef(t.ref, ref) || (!!t.ticket && sameRef(t.ticket, ref)));
 		const cites = content.includes("#") ? qualifiedRefs(content, await kata.projectNames(job, cwd)).filter(ref => !planned(ref)) : [];
-		const key = keyed ?? `${namespace}-kata:${digest(parent!, phase, content)}`;
+		const base = keyed ?? `${namespace}-kata:${digest(parent!, phase, content)}`;
 		const args = (related?: string) => [
 			"--parent", parent!, "--project", projectOf(parent!), ...(given === undefined ? [] : ["--body", given]),
 			"--meta", `${META.phase}=${phase}`, "--meta", `${META.status}=pending`, ...(markingSession(job) ? ["--meta", `${SESSION_KEY}=${markingSession(job)}`] : []),
@@ -1217,18 +1251,27 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		];
 		// A cited ref Kata has no issue for (a GitHub ref, say) is only text: the next cited ref is tried, and none left gives no link and no line.
 		// Any other refusal of the link (a federated or archived project, a claim the cited issue needs) creates the item without it; the line stays.
-		const linkable = [...cites];
-		let cited: string | undefined, created: Created | { deleted: string; error: unknown } | undefined;
-		while (!created) {
-			cited = linkable[0];
-			try { created = await keyedCreate(job, key, args(cited), cwd, true); }
-			catch (error) {
-				if (!cited || !(error instanceof KataError) || isUnusable(error)) throw error;
-				if (isKataCode(error, "issue_not_found")) { linkable.shift(); continue; }
-				created = await keyedCreate(job, key, args(), cwd, true);
+		let key = base, cited: string | undefined, created: Created | { deleted: string; error: unknown } | undefined;
+		for (const spent = new Set<string>(); ;) {
+			const linkable = [...cites];
+			created = undefined;
+			while (!created) {
+				cited = linkable[0];
+				try { created = await keyedCreate(job, key, args(cited), cwd, true); }
+				catch (error) {
+					if (!cited || !(error instanceof KataError) || isUnusable(error)) throw error;
+					if (isKataCode(error, "issue_not_found")) { linkable.shift(); continue; }
+					created = await keyedCreate(job, key, args(), cwd, true);
+				}
 			}
+			if ("deleted" in created) throw created.error;
+			// A key that replays a finished task, or one renamed or moved since, hands over to the key derived from it, one hop at a time: a
+			// repeated step gets an issue of its own, and a retry of this call reaches that same one. A local plan's finished task is replayed as it is.
+			const past = created.issue.uid;
+			if (keyed || !OPEN.has(status) || created.issue.status !== "closed" || restorable(created.issue, content) || spent.has(past)) break;
+			spent.add(past);
+			key = `${base}:after:${past}`;
 		}
-		if ("deleted" in created) throw created.error;
 		const { ref, issue } = created;
 		made?.(ref, !created.adopted && !created.replayed, issue);
 		if (cited) mem.cited.set(ref, { item: content, cited, ref });
@@ -1349,8 +1392,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			return;
 		}
 		if (to === "completed") requireProof(job, task, ref, change);
-		let decision = validated ?? await owned(job, ref, cwd, { mayClaim: isClosing(to) ? "check" : true, allowClosed: !OPEN.has(from) && to === "in_progress", revision: task.revision, ...(links(change) ? {} : { known: loadedRow(task) }) });
-		if (!OPEN.has(from) && to === "in_progress") {
+		let decision = validated ?? await owned(job, ref, cwd, { mayClaim: isClosing(to) || (to === "pending" && !OPEN.has(from)) ? "check" : true, allowClosed: !OPEN.has(from) && (to === "in_progress" || to === "pending"), revision: task.revision, ...(links(change) ? {} : { known: loadedRow(task) }) });
+		if (!OPEN.has(from) && (to === "in_progress" || to === "pending")) {
 			if (decision.status !== "closed") throw new Error(changedBeforeRestartLine(ref));
 			decision = await reopen(job, ref, cwd, decision);
 		}
@@ -1405,7 +1448,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	const taskTail = (task: Task) => taskTailText(task.ticket ? "item" : "task", task.content, task.ticket ?? task.ref);
 
 	// Kata refuses `close --docbank` beside the revision guard and the idempotency key the plugin always sends, so a `docbank:` evidence value is linked to the issue first and the close cites the attachment.
-	// The ids linked this session let a done retried after a failed close link nothing again; after a reload `--reuse-existing` returns the same id.
+	// Every done asks again: `--reuse-existing` answers a retry with the same id, and a task reopened since its file changed gets the current version.
 	const attachmentIdOf = (out: string): string => {
 		const id = JSON.parse(out)?.attachment_id;
 		if (typeof id !== "string" || !id) throw new Error("kata docbank attachments link printed no attachment_id.");
@@ -1429,21 +1472,11 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		const ids = new Map<string, string>();
 		let after = read;
 		try {
-			let calls = 0;
 			for (const selector of new Set(selectors.filter((s): s is string => s !== undefined))) {
-				const key = `${issue}\0${selector}`;
-				let id = mem.linkedFiles.get(key);
-				if (!id) {
-					id = attachmentIdOf(await kata.run(job, ["docbank", "attachments", "link", issue, selector, "--reuse-existing", "--json"], cwd));
-					mem.linkedFiles.set(key, id);
-					calls++;
-				}
-				ids.set(selector, id);
+				ids.set(selector, attachmentIdOf(await kata.run(job, ["docbank", "attachments", "link", issue, selector, "--reuse-existing", "--json"], cwd)));
 			}
-			if (calls) {
-				after = await owned(job, issue, cwd, again);
-				if (after.revision < read.revision || after.revision > read.revision + calls) throw new Error(docbankRaceLine(issue));
-			}
+			after = await owned(job, issue, cwd, again);
+			if (after.revision < read.revision || after.revision > read.revision + ids.size) throw new Error(docbankRaceLine(issue));
 		} catch (error) { throw withLinked(error, ids.values(), issue); }
 		const linked = { ...change.linked };
 		const evidence = change.evidence!.map(value => {
@@ -1600,6 +1633,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		await settlement.close(job, doneCloseArgs(ticket, decision.revision, request.message, request.evidence, { key: request.key }), request.cwd);
 		mem.closes++;
 		mem.ticketClosed.set(ticket, true);
+		for (const task of state.named) if (task.ticket === ticket && task.status !== "abandoned") task.shut = true;
 		if (request.label) labelLead(ticket);
 		await tidy(job, ticket, request.cwd, afterClose(decision, "done")).then(() => { state.tidied.add(ticket); }, debug);
 	}
@@ -1765,6 +1799,11 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		const own = found.filter(t => t.ref === name);
 		if (own.length === 1) return own;
 		if (found.length === 1) return found;
+		// A repeated step leaves the finished issue beside the new one: the name means the open one, else the latest.
+		if (found.length && new Set(found.map(itemKey)).size === 1) {
+			const open = found.filter(t => OPEN.has(t.status));
+			if (open.length < 2) return open.length ? open : found.slice(-1);
+		}
 		if (found.length) throw new Error(noTaskLine(true, name, found));
 		const needle = spaced(name), words = needle.split(" ").filter(word => word.length > 2);
 		const close = state.plan.tasks.filter(t => { const title = spaced(t.content); return title.includes(needle) || needle.includes(title) || words.some(word => title.split(" ").includes(word)); });
@@ -2192,7 +2231,9 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				if (!wanted.has(itemKey(task)) && !runMade(task)) { keepsOpen(task); await remove(job, task, { message: replacedByPlanMessage() }, cwd, true); }
 			}
 			if (stayed.size) tellLead(`left-waiting:${digest(...stayed)}`, stayedOpenLine([...stayed]), ctx, { repeat: true });
-			const have = new Set(state.plan.tasks.map(itemKey));
+			// A finished or dropped task is not this list's step: the create below makes a new issue, or restores the dropped one. A local plan has
+			// one row per title.
+			const have = new Set(state.plan.tasks.filter(t => state.plan.local || t.ticket || OPEN.has(t.status)).map(itemKey));
 			// The tasks removed above no longer block, and the plan is not reloaded between these creates.
 			const pool = state.plan.tasks.filter(t => wanted.has(itemKey(t)));
 			for (const d of desired) if (!have.has(itemKey(d))) {
@@ -2244,7 +2285,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 					for (const child of children) {
 						const ref = qualifiedRef(child, state.plan.parent!);
 						if (child.metadata?.[META.phase] === phase && items.includes(child.title) &&
-							(child.status === "closed" || child.metadata?.[META.removed] === true)) {
+							(child.status === "closed" ? !finished(child) : child.metadata?.[META.removed] === true)) {
 							await owned(job, ref, cwd, { mayClaim: "check", allowClosed: true, revision: child.revision });
 						}
 					}
@@ -2267,8 +2308,11 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 						if (existing.length > 1) throw new Error(ambiguousLocalLine(content));
 						if (!existing.length) state.plan.tasks.push(localTask(phase, content));
 					} else {
-						const row = await create(job, { phase, content, cwd, pool, given: givenBody(params.body), tickets: call.tickets });
-						if (row) made.push(row); else reread = true;
+						// An open task of this phase and title is the item, also once Kata has forgotten the key that made it.
+						if (!state.plan.tasks.some(t => !t.ticket && OPEN.has(t.status) && itemKey(t) === key)) {
+							const row = await create(job, { phase, content, cwd, pool, given: givenBody(params.body), tickets: call.tickets });
+							if (row) made.push(row); else reread = true;
+						}
 						for (const task of state.plan.tasks.filter(t => itemKey(t) === key)) settlement.cancelRemoval(task.ref);
 					}
 				}
@@ -2342,7 +2386,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			...(state.plan.error ? { error: render(state.plan, wording, delegation, isDelegated) } : {}),
 			phases: phasesOf(state.plan.error ? [] : state.plan.tasks, state.native.order).map(p => ({
 				name: p.name,
-				tasks: p.tasks.map(t => { const held = t.ticket ? liveHolderOf(t) : undefined; return { content: t.content, status: t.status, ref: t.ticket ?? t.ref, ...(t.blocker ? { blocker: t.blocker } : {}), ...(t.pr ? { pr: t.pr } : {}), ...(held ? { held } : {}) }; }),
+				tasks: p.tasks.map(t => { const held = t.ticket ? liveHolderOf(t) : undefined; return { content: t.content, status: t.status, ref: t.ticket ?? t.ref, ...(t.blocker ? { blocker: t.blocker } : {}), ...(t.pr ? { pr: t.pr } : {}), ...(t.reopened ? { reopened: true as const } : {}), ...(held ? { held } : {}) }; }),
 			})),
 		};
 	}
@@ -2946,7 +2990,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	const completion = createTicketCompletion(kata, () => ({ session: currentId, cwd: workingDir(), defaultProject: setting("KATA_DEFAULT_PROJECT") }), debug, platform);
 
 	const nativeMirror = createNativeMirror({
-		state, memory: () => mem, currentId: () => currentId, currentCtx: () => currentCtx, namespace, native: !!options.mirror, wording, listName, advice, timers: platform, kata, debug, main, serial, bounded, now, persist, uiOf, wentDown,
+		state, memory: () => mem, currentId: () => currentId, currentCtx: () => currentCtx, namespace, native: !!options.mirror, wholeList: !!options.wholeList, wording, listName, advice, timers: platform, kata, debug, main, serial, bounded, now, persist, uiOf, wentDown,
 		isLeadCall, delegates, leads, delegatedTask, issues, plan, unassigned, entryRefusal, forkSource, noTest: docsOnly,
 		owedNotices, nativePlanSection, namedParentDue, namedParentNotices, claimWhy, hintedRef, saveSoon,
 	});

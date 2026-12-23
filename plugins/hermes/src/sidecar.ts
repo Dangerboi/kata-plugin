@@ -197,7 +197,7 @@ export function createSidecar(init: Init) {
 			settings,
 			platform: { ...nodePlatform, pid: init.pid },
 			host: { detached: (file, args, options) => spawnDetached(file, args, options, debug) },
-			options: { pluginVersion: PLUGIN_VERSION, mirror: true, wording: WORDING, closeParent: "shutdown" },
+			options: { pluginVersion: PLUGIN_VERSION, mirror: true, wholeList: true, wording: WORDING, closeParent: "shutdown" },
 		});
 		Object.assign(root, { files, core: files.root, started: new Set(), stopBound: false, fresh: undefined });
 	}

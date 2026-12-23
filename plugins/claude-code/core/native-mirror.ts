@@ -84,12 +84,13 @@ export function diffNativeList(tasks: readonly Task[], prev: ReadonlyMap<string,
 			}
 			else if (!task.ticket) settles.push({ step: "cleared", task });
 		}
-		// A task closed in Kata that omp's list wants open: reopened only when omp had it finished (or never listed it). One omp had open
-		// was closed in Kata on purpose.
+		// A task closed in Kata that omp's list wants open: appended (a finished one gets a new issue, a dropped one is restored) only when omp
+		// had it finished or never listed it. One omp had open was closed in Kata on purpose.
 		else if (!open) {
 			// A ticket item still starts, so that the plugin says the ticket is closed and never reopened.
 			if (before !== undefined && nativeOpen(before) && !(task.ticket && wanted === "in_progress")) continue;
-			if (wanted === "pending") adds.push({ step: "append", phase: task.phase, content }); else starts.push({ step: "start", task });
+			if (!task.ticket) adds.push({ step: "append", phase: task.phase, content, start: wanted === "in_progress" });
+			else if (wanted === "pending") adds.push({ step: "append", phase: task.phase, content }); else starts.push({ step: "start", task });
 		}
 		// A task Kata has in progress that omp's list just started: its session released it (or never held it), so the start marks it for this one.
 		else if (wanted === "in_progress") { for (const c of mine) if (c.status === "pending" || c.released) starts.push({ step: "start", task: c }); }
