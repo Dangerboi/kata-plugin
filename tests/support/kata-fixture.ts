@@ -90,7 +90,7 @@ export async function notifyHas(store: { run: ReturnType<typeof isolatedKata>; c
  * JSON, `text` its output, `show` an issue's whole view; all three throw when Kata fails. `project` is the one the
  * ref helpers (`qref`, `refOf`, `childRef`, `ticketRef`) name. Registers no hooks: test files call `realKata`.
  */
-export function kataStore(prefix: string, author: string, extra: Record<string, string> = {}, project?: string) {
+export function kataStore(prefix: string, author: string, extra: Record<string, string> = {}, project?: string, launch?: KataLaunch) {
   assertIsolated();
   const binary = process.env.KATA_TEST_EXECUTABLE;
   if (!binary || !path.isAbsolute(binary)) throw new Error("Set KATA_TEST_EXECUTABLE to the absolute Kata binary.");
@@ -100,7 +100,7 @@ export function kataStore(prefix: string, author: string, extra: Record<string, 
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const key of SCRUBBED_ENV) delete env[key];
   Object.assign(env, { KATA_HOME: home, KATA_AUTHOR: author }, extra);
-  const run = isolatedKata(binary, env, cwd);
+  const run = isolatedKata(binary, env, cwd, launch);
   async function text(args: string[], workspace = cwd, extraEnv: NodeJS.ProcessEnv = {}): Promise<string> {
     const out = await run(args, workspace, undefined, extraEnv);
     if (out.code) throw new Error(`kata ${args.join(" ")}: ${out.stderr}`);
@@ -201,6 +201,8 @@ interface RealKataOptions {
   adopt?: boolean;
   /** What each test starts with in `process.env` besides `KATA_AUTHOR`. */
   process?: Record<string, string>;
+  /** Answers the store's Kata calls instead of the binary (see `fake-kata.ts`). */
+  launch?: KataLaunch;
 }
 
 /**
@@ -209,7 +211,7 @@ interface RealKataOptions {
  * After the last test the daemon is stopped and `process.env` is what it was before the file.
  */
 export function realKata(options: RealKataOptions) {
-  const store = kataStore(options.prefix, options.author, options.env, options.project);
+  const store = kataStore(options.prefix, options.author, options.env, options.project, options.launch);
   // The previous test's environment is undone when the next one starts, not in an afterEach: a file's own afterEach
   // (a session shutdown, say) runs after this fixture's and still needs the adopted store.
   let restore = () => {};

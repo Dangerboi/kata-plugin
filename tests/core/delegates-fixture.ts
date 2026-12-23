@@ -7,7 +7,7 @@ import { type DelegateEvent } from "../../core/delegates";
 import { FINAL } from "../../core/delegate-record";
 import { type ToolWording } from "../../core/wording";
 import { createWorkflowRuns } from "../../core/workflow-runs";
-import { EVIDENCE, fakeAgentsview, hostTimers, labelNames, MESSAGE, memoryDelegateStore, planParent, realKata, unique } from "../support/kata-fixture";
+import { EVIDENCE, fakeAgentsview, hostTimers, labelNames, MESSAGE, memoryDelegateStore, planParent, realKata, unique, type KataLaunch } from "../support/kata-fixture";
 import { daemonUnavailable, siblingThrottle } from "../support/kata-errors";
 import { testSettings } from "../support/core-settings";
 
@@ -19,9 +19,9 @@ const DELEGATE = delegateKeys("omp"), SESSION_PARENT = sessionParentKeys("omp");
  * The delegate lifecycle through the core's delegate events, against real Kata in a throwaway store.
  * Call it once at the top of a test file; it registers that file's hooks, so every file gets its own store.
  */
-export function delegatesFixture() {
+export function delegatesFixture(options: { launch?: KataLaunch } = {}) {
   const LEAD = "lead-mate";
-  const { binary, env, cwd, home, run, kata, show, reopenings, issue, sweptClaim, deleteIssue, commentsOf, sessionParents, closesOf, taskOf, qref, childRef, ticketRef } = realKata({ prefix: "delegates", author: "lead-actor", project: PROJECT, process: { KATA_TEAMMATE: LEAD, KATA_AGENTSVIEW_LABELS: "on" } });
+  const { binary, env, cwd, home, run, kata, show, reopenings, issue, sweptClaim, deleteIssue, commentsOf, sessionParents, closesOf, taskOf, qref, childRef, ticketRef } = realKata({ prefix: "delegates", author: "lead-actor", project: PROJECT, process: { KATA_TEAMMATE: LEAD, KATA_AGENTSVIEW_LABELS: "on" }, launch: options.launch });
   const agentsview = fakeAgentsview();
   // Faults a test sets for its own duration: `failing`, `throttled` and `unreachable` pick the Kata calls to refuse, `holding` pauses one, `rewrite` changes the answer of a call that went through, and `skew` moves the core's clock ahead (Kata keeps the real one).
   const fault: { failing?: (args: string[]) => boolean, throttled?: (args: string[]) => boolean, unreachable?: (args: string[]) => boolean, holding?: (args: string[], opts: any) => Promise<unknown>, refuse?: (args: string[], opts: any) => { code: number, stdout: string, stderr: string } | undefined | Promise<{ code: number, stdout: string, stderr: string } | undefined>, rewrite?: (args: string[], out: any) => any, skew?: number, sessionName?: string } = {};
