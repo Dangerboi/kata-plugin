@@ -91,11 +91,11 @@ test("a call Kata refuses over a configured ref, project or teammate names the v
   const failure = (exit: number, error: Record<string, unknown>, configured: ConfiguredValues, args: string[]) =>
     createKata({ path: nodePlatform.path, exec: refusal(exit, error), executable: "kata", teammate: () => undefined, ctx: () => "latest", session: () => "session", debug() {}, configured: () => configured })
       .run(NO_JOB, args, "/w").then(() => "", (thrown: Error) => thrown.message);
-  const ref = { name: "KATA_REF", value: "zzzz" }, project = { name: "the defaultProject option", value: "nope" }, teammate = { name: "KATA_TEAMMATE", value: "a b" };
+  const ref = { name: "KATA_REF", value: "zzzz" }, project = { name: "the defaultProject option", value: "takeinit" }, teammate = { name: "KATA_TEAMMATE", value: "a b" };
   const missing = { code: "issue_not_found", message: "issue not found" };
   expect(await failure(4, missing, { ref }, ["show", "zzzz"])).toContain('(check KATA_REF="zzzz")');
-  expect(await failure(4, { code: "project_not_initialized", message: "project nope is not registered", data: { project: "nope" } }, { ref, project }, ["create", "x", "--project", "nope"]))
-    .toContain('(check the defaultProject option="nope")');
+  expect(await failure(4, { code: "project_not_initialized", message: "project takeinit is not registered", data: { project: "takeinit" } }, { ref, project }, ["create", "x", "--project", "takeinit"]))
+    .toContain('(check the defaultProject option="takeinit")');
   expect(await failure(3, { message: "teammate must be 1-64 ASCII letters" }, { teammate }, ["list"])).toContain('(check KATA_TEAMMATE="a b")');
   expect(await failure(4, missing, { ref, project, teammate: { name: "KATA_TEAMMATE", value: "ok" } }, ["show", "other"])).not.toContain("check");
 });
