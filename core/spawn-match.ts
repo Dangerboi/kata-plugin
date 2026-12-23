@@ -1,9 +1,9 @@
-import { heldMessage, itemTicket, type Plan, type Task } from "./model";
+import { heldMessage, type Plan, type Task } from "./model";
 import { OPEN } from "./status";
 import { taskMarker, taskMarkers } from "./delegate-text";
 import type { Resemblance } from "./delegate-record";
 import type { ToolWording } from "./wording";
-import { escapeRegExp, FULL_ID_REF, QUALIFIED_REF, citesIssue, issuePattern, projectOf, qualifiedRefs, sameRef, shortIdOf, wholeRef } from "./refs";
+import { escapeRegExp, FULL_ID_REF, citesIssue, issuePattern, projectOf, qualifiedRefs, sameRef, shortIdOf, wholeRef, itemTicket } from "./refs";
 
 // What a spawn's text works in a plan: the one decision of which task or ticket it names, the refusals, and the resemblance advice for a text that names none.
 
@@ -105,8 +105,8 @@ function markedKeys(text: string, open: Task[], tasks: readonly Task[], projects
 	}
 	for (const value of taskMarkers(text)) {
 		// A ref of a registered project was read above; any other look-alike starts a title.
-		const lead = new RegExp(`^[*_\`\\s]*(${QUALIFIED_REF})`, "u").exec(value)?.[1];
-		if (lead && projects.has(projectOf(lead))) continue;
+		const start = value.replace(/^[*_`\s]+/, "");
+		if (qualifiedRefs(value, projects).some(ref => start.startsWith(ref) && projects.has(projectOf(ref)))) continue;
 		const wanted = value.replace(new RegExp(`^[*_\\s]*${OPENING}?|${CLOSING}?[*_\\s]*$`, "g"), "").trim().toLowerCase();
 		const same = (s: string) => s.trim().toLowerCase() === wanted;
 		const item = open.find(t => !t.ticket && same(itemTitle(t))) ?? open.find(t => same(t.content) || same(itemTitle(t)) || same(t.ref) || same(shortIdOf(t.ref)));

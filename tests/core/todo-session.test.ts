@@ -99,6 +99,7 @@ test("a second link that fails leaves the task open, carries Kata's code and nam
   const done = await call(a, "done", { task: "Two files", message: MESSAGE, evidence: ["docbank:/a.pdf", "docbank:/missing.pdf"] });
   expect(done.failed).toBeTruthy();
   expect(done.text).toContain("docbank_not_found");
+  expect(done.text).toContain("inside Docbank");
   expect(done.text).toContain("no such Docbank file");
   expect(done.text).toContain(`attachment:${attachmentIdOf("/a.pdf")}`);
   expect(closeCalls(calls, ref)).toEqual([]);
@@ -420,4 +421,11 @@ test("a task closed, reopened and closed again with the same Docbank file links 
   await done();
   expect(link.links).toHaveLength(2);
   expect((await show(ref)).issue.status).toBe("closed");
+});
+
+test("a block's message is the reason when no reason is given", async () => {
+  const a = lead();
+  const parent = await a.plan(["Wait for the vendor"]);
+  await ok(a, "block", { task: "Wait for the vendor", message: "Waiting on the vendor's reply." });
+  expect((await show(await childRef(parent, "Wait for the vendor"))).issue.metadata["work.attention_msg"]).toBe("Waiting on the vendor's reply.");
 });

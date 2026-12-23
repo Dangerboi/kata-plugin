@@ -1,4 +1,5 @@
 import { CLAIM_SHAPE, listRules, OWN_LIST_WORDING, wontfixCommand, type ToolWording } from "../core/wording";
+import { shellRef } from "../core/refs";
 
 // `update_plan` takes the whole list, items `{step, status}`, and no other parameter, so the advice names Kata commands for a close, a drop, a takeover.
 const KEEP_OR_WONTFIX = `Keep the steps in the list, or close their issues with ${wontfixCommand("<ref>")} first. Rewording a step means closing the old issue as wontfix.`;
@@ -7,7 +8,7 @@ const KEEP_OR_WONTFIX = `Keep the steps in the list, or close their issues with 
 const DELEGATE = "Delegate: put the work in the list. If the spawn tool has `task_name`, set it to the item's ref with every character other than a lowercase letter or digit written as `_` (`kata-plugin#ab12` becomes `kata_plugin_ab12`); any other name becomes a new plan item. Without `task_name` the delegate has no issue: you keep it, get its answer, and its report is posted on the plan parent too. The message is encrypted.";
 
 // A regular step whose work is done and only review or merge remains: the PR URL is saved first, then the step is sent completed; the issue stays open until the merge.
-const PR_EXCEPTION = (ref: string) => `Exception: for a regular step where only review or merge remains, first run \`kata meta set ${ref} work.pr_url <url>\` for its PR, then send the step completed; its issue stays open until the PR merges.`;
+const PR_EXCEPTION = (ref: string) => `Exception: for a regular step where only review or merge remains, first run \`kata meta set ${shellRef(ref)} work.pr_url <url>\` for its PR, then send the step completed; its issue stays open until the PR merges.`;
 
 export const WORDING: ToolWording = {
 	...OWN_LIST_WORDING,
@@ -20,7 +21,7 @@ export const WORDING: ToolWording = {
 	leftOut: "Resend the complete update_plan list with omitted work restored.",
 	retryTakeover: "ask the user to take over the issue, then resend the update_plan list",
 	takeOverFirst: "ask the user to take over the issue before delegating it",
-	bind: ref => `the bare kata claim ${ref}`,
+	bind: ref => `the bare kata claim ${shellRef(ref)}`,
 	planIn: folder => `start the next session in ${folder}`,
 	advice: {
 		prException: PR_EXCEPTION,

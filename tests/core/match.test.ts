@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { itemTicket, type Task } from "../../core/model";
+import { endsInQuestion, type Task } from "../../core/model";
+import { isRefValue, learnProjects, needsProjectNames, shellRef, itemTicket } from "../../core/refs";
 import { type Status } from "../../core/status";
 import { markerClosedLine, TODO_WORDING } from "../../core/wording";
 import { codexSpawnText } from "../../plugins/codex/src/codex-runtime";
@@ -484,4 +485,36 @@ test("the refusal of a held item offers a Kata task line only where a delegate's
   const message = (wording: typeof TODO_WORDING) => refusal(() => resolveSpawn("Work p#aaaa", { tasks }, held, P, "The task", wording)).message;
   expect(message(TODO_WORDING)).toContain('"Kata task: <title>"');
   expect(message({ ...TODO_WORDING, ownItem: undefined })).toBe("Plan task p#aaaa is already delegated. Wait for the agent that holds it, or name another open item.");
+});
+
+test("an item of a listed project the ref grammar cannot read is a ticket item, and a tracker's number is plain text", () => {
+  learnProjects(["My App", "日本 アプリ", "issue"]);
+  const rows: [string, string | undefined][] = [
+    ["My App#bc7q: fix it", "My App#bc7q"],
+    ["日本 アプリ#bc7q: fix it", "日本 アプリ#bc7q"],
+    ["issue#4567: fix it", "issue#4567"],
+    ["Other App#bc7q: fix it", undefined],
+    ["Fix the parser in PR#1234: tests", undefined],
+    ["See issue #4567: tests", undefined],
+    ["PR#1234: review", undefined],
+    ["GH#1234: review", undefined],
+    ["pull#1234: review", undefined],
+    ["MR#1234: review", undefined],
+    ["prod#1234: review", "prod#1234"],
+  ];
+  for (const [text, ref] of rows) expect(itemTicket(text)?.ref, text).toBe(ref);
+  expect(rows.filter(([text]) => needsProjectNames(text)).map(([text]) => text.split("#")[0])).toEqual(["Other App", "Fix the parser in PR", "See issue ", "PR", "GH", "pull", "MR"]);
+  expect(qualifiedRefs("read My App#bc7q, then w#aa11", new Set(["My App", "w"]))).toEqual(["My App#bc7q", "w#aa11"]);
+  expect(["My App#bc7q", "w#aa11", "Other App#bc7q", "My App#bc7q and more"].map(isRefValue)).toEqual([true, true, false, false]);
+});
+
+test("a ref in a printed command is one shell word", () => {
+  for (const [ref, word] of [["w#aa11", "w#aa11"], ["café#aa11", "café#aa11"], ["<ref>", "<ref>"], ["My App#aa11", "'My App#aa11'"], ["it's#aa11", "'it'\\''s#aa11'"], ["#aa11", "'#aa11'"]] as const)
+    expect(shellRef(ref)).toBe(word);
+});
+
+test("a turn ends in a question whatever the script or the marks that close it", () => {
+  for (const text of ["Continue?", "继续吗？", "هل أتابع؟", "**Should I continue?**", "`Run it?`", "(Which one?)", "「続けますか？」", "Fertig?“", "Να συνεχίσω;", "Συνεχίζω\u037e  "])
+    expect(endsInQuestion(text), text).toBe(true);
+  for (const text of ["Done.", "Why? Because.", "const x = 1;", "See `a?.b`", "", "**Done**"]) expect(endsInQuestion(text), text).toBe(false);
 });

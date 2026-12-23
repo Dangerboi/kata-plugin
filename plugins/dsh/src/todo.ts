@@ -2,7 +2,8 @@ import { diffTodoList, planTail as planTailOf, type ListItem, type ListOp } from
 import { applyList, planOf } from "../core/list-apply";
 import { representative, groupsOf, type PlanItem } from "../core/plan-copies";
 import { closeCommand, listItemMissing, listItemReopenedClose, listRefusal, listStays, wontfixCommand } from "../core/wording";
-import { itemTicket } from "../core/model";
+
+import { shellRef, itemTicket } from "../core/refs";
 import type { NativePhase, NativeStatus } from "../core/native-mirror";
 import { OPEN } from "../core/status";
 import type { TodoResult } from "../core/core-api";
@@ -71,7 +72,7 @@ function dshProblems(plan: readonly PlanItem[], accepted: ReadonlySet<string>, i
 		const task = representative(group);
 		// Somebody else's item: the shared refusal and diff say what may be done with it.
 		if (task.owner) continue;
-		if (item.status === "pending" && (task.status === "in_progress" || task.status === "blocked")) problems.push(`"${item.content}" is already started in Kata: keep it in_progress and record the wait with kata comment ${task.ref ?? "<ref>"}`);
+		if (item.status === "pending" && (task.status === "in_progress" || task.status === "blocked")) problems.push(`"${item.content}" is already started in Kata: keep it in_progress and record the wait with kata comment ${shellRef(task.ref ?? "<ref>")}`);
 		else if (item.status === "completed" && OPEN.has(task.status) && local) problems.push(`"${item.content}" cannot be completed while Kata is unreachable: keep it in_progress, and once Kata is back close its issue and send it completed`);
 		else if (item.status === "completed" && OPEN.has(task.status) && itemTicket(item.content)) problems.push(`"${item.content}" is open in Kata${task.ref ? ` as ${task.ref}` : ""}. Close it first, in your shell: ${closeCommand(task.ref ?? "<ref>")}`);
 	}

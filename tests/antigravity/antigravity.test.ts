@@ -16,6 +16,11 @@ test("task.md lines become phases and native statuses", async () => {
   expect(items.filter(item => item.owner).map(item => item.title)).toEqual(["Write summary"]);
 });
 
+test("a numbered checklist is mirrored like a bulleted one", async () => {
+  const c = await planned("1. [ ] Count files\n2) [ ] Write summary\n");
+  expect((await childrenOf(c.id)).map(item => item.title).sort()).toEqual(["Count files", "Write summary"]);
+});
+
 test("checklist phases can be reordered", async () => {
   const content = "# Backend\n- [ ] Run tests\n# Frontend\n- [ ] Ship\n";
   const c = await planned(content);

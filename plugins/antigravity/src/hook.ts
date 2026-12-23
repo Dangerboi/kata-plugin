@@ -44,7 +44,7 @@ function parseTask(text: string): NativePhase[] {
 	for (const line of text.split(/\r?\n/)) {
 		const heading = /^\s*#{1,6}\s+(.+?)\s*$/.exec(line);
 		if (heading) { name = heading[1]; continue; }
-		const item = /^\s*(?:[-*+]\s+)?\[([ /xX])\]\s+(.+?)\s*$/.exec(line);
+		const item = /^\s*(?:(?:[-*+]|\d+[.)])\s+)?\[([ /xX])\]\s+(.+?)\s*$/.exec(line);
 		if (!item) continue;
 		let phase = phases.at(-1);
 		if (phase?.name !== name) phases.push(phase = { name, tasks: [] });

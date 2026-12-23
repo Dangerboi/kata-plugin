@@ -1,7 +1,7 @@
 import { kataWait, LIMITS } from "./limits";
 import { type KataIssue, type KataShow } from "./model";
 import { messageOf, type Exec, type ExecResult, type PathOps } from "./platform";
-import { projectOf } from "./refs";
+import { projectOf, learnProjects, needsProjectNames } from "./refs";
 
 // A failed Kata call. Kata's own error envelope (`--json`: {error:{kind,code,
 // hint,message,exit_code,data}}) and its documented exit code are kept so callers
@@ -89,6 +89,8 @@ export interface Kata {
 	projects(job: Job, cwd: string, fresh?: boolean): Promise<Project[]>;
 	// An unreadable list is empty, so no ref in prose is taken for a ticket.
 	projectNames(job: Job, cwd: string): Promise<Set<string>>;
+	// Reads the project list when a plan item's text can be read only with it (see `needsProjectNames`).
+	learnNames(job: Job, contents: readonly string[], cwd: string): Promise<void>;
 	// The issue's current qualified ref: its project is the one it lives in now, not the one `ref` (what Kata was asked) names.
 	qualify(job: Job, issue: KataIssue, cwd: string, ref?: string): Promise<string>;
 	pin(job: Job, ref: string, cwd: string): Promise<string>;
@@ -233,6 +235,7 @@ export function createKata(env: {
 		const entry: NonNullable<typeof registered> = registered ??= {
 			id: env.session(),
 			list: run(job, ["projects", "list"], cwd).then(out => (JSON.parse(out).projects as any[]).map(p => ({ id: p.id, name: p.name, revision: p.revision, folder: p.metadata?.[FOLDER_KEY] })))
+				.then(list => { learnProjects(list.map(p => p.name)); return list; })
 				.catch(error => { if (registered === entry) registered = undefined; throw error; }),
 		};
 		return entry.list;
@@ -264,6 +267,7 @@ export function createKata(env: {
 		refused: () => refused,
 		started: () => started,
 		projectNames: (job, cwd) => projects(job, cwd).then(list => new Set(list.map(p => p.name)), error => { env.debug(error); return new Set<string>(); }),
+		async learnNames(job, contents, cwd) { if (contents.some(needsProjectNames)) await projects(job, cwd).catch(env.debug); },
 		pin: async (job, ref, cwd) => qualify(job, (await show(job, ref, cwd)).issue, cwd, ref),
 		async initName(job, cwd, identity) {
 			const version = release?.version;

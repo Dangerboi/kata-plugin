@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { webUrl } from "../../core/model";
-import { reminderText, render, TODO_ADVICE, TODO_WORDING, NATIVE_WORDING, type ToolWording } from "../../core/wording";
+import { closeCommand, leftPlan, listRules, reminderText, render, wontfixCommand, TODO_ADVICE, TODO_WORDING, NATIVE_WORDING, type ToolWording } from "../../core/wording";
 import { WORDING as antigravity } from "../../plugins/antigravity/src/host-wording";
 import { WORDING as codex } from "../../plugins/codex/src/host-wording";
 import { WORDING as dsh } from "../../plugins/dsh/src/host-wording";
@@ -91,4 +91,21 @@ test("a host whose todo names no plan parent ends the list-first sentence after 
   const rules = dsh.todoRules(true);
   expect(rules).toContain("Create and claim by hand only a ticket.");
   expect(rules).not.toContain("Plan parent");
+});
+
+test("a project name with a space stays one shell word in every printed command and claim", () => {
+  const ref = "My App#ab12";
+  for (const command of [closeCommand(ref), wontfixCommand(ref)]) expect(command).toContain(`kata close '${ref}' `);
+  for (const [name, wording] of [...HOSTS, ["pi", TODO_WORDING], ["omp", NATIVE_WORDING]] as [string, ToolWording][])
+    if (wording.bind) expect(wording.bind(ref), name).toContain(`kata claim '${ref}'`);
+});
+
+test("texts the plugin writes take the right article and end a reason once", () => {
+  const rules = listRules({ list: "todo list", item: "item", done: "completed", tick: "send it completed", hold: "leave it open", drop: "Drop it." }, true);
+  expect(rules).not.toMatch(/\ba item\b/);
+  for (const reason of ["Nothing to port.", "Nothing to port"]) {
+    const comment = leftPlan("Dropped", { ref: "p#2", content: "Port it", phase: "Tasks", status: "pending" }, { reason });
+    expect(comment).toContain("Nothing to port. ");
+    expect(comment).not.toContain("..");
+  }
 });

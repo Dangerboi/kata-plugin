@@ -104,7 +104,7 @@ A plan item that is a child issue of the plan parent.
 _Avoid_: todo issue, child task
 
 **Ticket item**:
-A plan item that works an existing issue named at its start (`<project>#<short_id>: <action>`). Kata calls it an issue; "ticket" only distinguishes an issue the plan names from one the plugin creates.
+A plan item that works an existing issue named at its start (`<project>#<short_id>: <action>`; `PR#1234:`, `issue#…`, `GH#…` count only when a project has that name). Kata calls it an issue; "ticket" only distinguishes an issue the plan names from one the plugin creates.
 _Avoid_: named ticket, named item
 
 **Local plan**:

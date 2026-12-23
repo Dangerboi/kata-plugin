@@ -7,12 +7,12 @@ import { OwnershipRefused, type IssueGuard } from "./issue-guard";
 import { itemKey, needsParent, TICKET, type PlanOps } from "./plan-ops";
 import { isHubOutage, isKataCode, KataFrozen, kataErrorOf, outageOf, reasonOf, type Job, type Kata } from "./kata-cli";
 import { LIMITS } from "./limits";
-import { digest, itemTicket, META, sessionParentKeys, waitingOnMerge, waitsOnPr, type KataIssue, type Task } from "./model";
+import { digest, META, sessionParentKeys, waitingOnMerge, waitsOnPr, type KataIssue, type Task } from "./model";
 import { messageOf, type Timers } from "./platform";
 import { OPEN, WORKING } from "./status";
 import { groupsOf, representative } from "./plan-copies";
 import { decidePlanParent, namesPlanParent } from "./plan-parent";
-import { hasRef, projectOf, qualify, QUALIFIED_REF_ONLY, sameRef } from "./refs";
+import { hasRef, isRefValue, projectOf, qualify, sameRef, itemTicket } from "./refs";
 import { branchSnapshot, finishedWritten, onBranch, snapshotEntry, type Snapshot } from "./saved-state";
 import { autoParentCloses } from "./settlement";
 import type { Delegates } from "./delegates";
@@ -571,7 +571,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 			if (namesPlanParent(state.plan.parent, state.aliases, note.ref) || inPlan(note.ref) || listed || memory().toldClaims.has(toldKey(note.ref, why))) continue;
 			memory().toldClaims.add(toldKey(note.ref, why));
 			// A bare id names a ticket only with the project of the folder it ran in: the plan's, when that folder is the plan's.
-			const itemRef = QUALIFIED_REF_ONLY.test(note.ref) ? note.ref : note.workspace && note.workspace === state.plan.workspace && state.plan.parent ? qualify(note.ref, projectOf(state.plan.parent)) : undefined;
+			const itemRef = isRefValue(note.ref) ? note.ref : note.workspace && note.workspace === state.plan.workspace && state.plan.parent ? qualify(note.ref, projectOf(state.plan.parent)) : undefined;
 			notices.push({ kind: "claim", ref: itemRef ?? note.ref, itemRef, parent: state.plan.parent, why, reason: note.reason });
 		}
 		for (const d of dropped) {
@@ -999,6 +999,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		if (renames.length) pendingRenames.set(session, [...pendingRenames.get(session) ?? [], ...renames]);
 		return serial(async job => {
 			if (mine !== mirrorStamps.get(session)) { lists.skipped(session, digest); return false; }
+			await kata.learnNames(job, nativeItems(phases).map(item => item.content), ctx.cwd);
 			const { clean, shows } = await mirrorPass(job, ctx, phases);
 			if (mirrorStamps.get(session) === mine) mirrorStamps.delete(session);
 			listApplied(ctx, phases, shows, seq);
@@ -1146,6 +1147,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 				if (unassigned(ctx)) return undefined;
 				return serial(async job => {
 					await enterPlan(job, ctx, { replay: false });
+					await kata.learnNames(job, nativeItems(next).map(item => item.content), ctx.cwd);
 					const refusal = await loadFresh(job) ? await refusalOf(job, ops, previous, next, delegates.assignment(ctx)?.ref) : undefined;
 					if (op === "init" && !refusal) startPlan(nativeItems(next));
 					return refusal;
@@ -1158,6 +1160,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 			// Every op, append too, enters the plan here, while the host still waits: otherwise a fork's handoff runs in the `replace` the host does not
 			// wait for, and Kata lags the call's result. The memory compared below is the bound branch's only after this.
 			await enterPlan(job, ctx, { replay: false });
+			await kata.learnNames(job, nativeItems(next).map(item => item.content), ctx.cwd);
 			if (e.native) {
 				// A create Kata refused is left out of the comparison: the pass for the new list retries it, and a catch-up here would ask twice for one call.
 				// What somebody else holds is left out too: its completion or drop is not remembered (see `remember`), and would differ at every call.

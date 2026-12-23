@@ -76,7 +76,8 @@ test("a short id counts only when the session knows it, on its own", async () =>
 });
 
 test("look-alikes of unknown projects and unknown ids pass", async () => {
-  expect(await check("write", { path: "src/a.md", content: "see other#ab3d and #ab3d" })).toEqual([]);
+  expect(await check("write", { path: "src/a.md", content: "see other#ab3d, #zz9z and https://x.test/#ab3d" })).toEqual([]);
+  expect(await check("write", { path: "src/a.md", content: "see (#ab3d)" })).toEqual(["ab3d"]);
   expect(await check("write", { path: "src/a.md", content: "demo#zz9z is another ticket" })).toEqual(["demo#zz9z"]);
   expect(await check("write", { path: "src/a.md", content: "a token abcd here" })).toEqual([]);
 });
