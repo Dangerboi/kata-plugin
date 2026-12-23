@@ -591,7 +591,14 @@ test("a first list under a ticket that leaves out the ticket's open items is ref
 	const refused = await write(host, id, { ...todos(["A different plan", "pending"]), ref: ticket });
 	expect(refused.status).toBe("error");
 	expect(refused.text).toContain("- [ ] Left by an earlier session");
-	expect(refused.text).toContain("Send the list again");
+	// That session never ended, so it still holds its item.
+	expect(refused.text).toContain("Keep them in the list");
+	expect(refused.text).toContain("send the list with takeover: true");
+	// An ended session releases what it held: the item is then a plain open one.
+	await kata(["meta", "unset", qref((await childrenOf(ticket))[0]!), "todo.session", "--json"]);
+	const released = await write(host, id, { ...todos(["A different plan", "pending"]), ref: ticket });
+	expect(released.status).toBe("error");
+	expect(released.text).toContain("Send the list again");
 	const accepted = await write(host, id, { ...todos(["Left by an earlier session", "pending"], ["A different plan", "pending"]), ref: ticket });
 	expect(accepted.status, accepted.text).toBe("completed");
 	expect((await childrenOf(ticket)).map(c => c.title)).toEqual(["Left by an earlier session", "A different plan"]);

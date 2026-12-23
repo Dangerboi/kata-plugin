@@ -290,7 +290,7 @@ test("Antigravity moves a finished plan to the claimed issue: the same list agai
   await claim(first);
   const content = "- [ ] Old step\n";
   await written(c, writeTask(c, content), content, "Created file.");
-  await kata(["close", (await childrenOf(c.id))[0]!.qualified_id, "--wontfix", "--message", "Closed by the test so that the plan has nothing open when the next issue is claimed.", "--json"]);
+  await kata(["close", `${PROJECT}#${(await show(first)).children[0]!.short_id}`, "--wontfix", "--message", "Closed by the test so that the plan has nothing open when the next issue is claimed.", "--json"]);
   const done = "- [x] Old step\n";
   await written(c, editTask(c, { Target: "- [ ]", Replacement: "- [x]" }), done, "Edited file.");
   await claim(second);

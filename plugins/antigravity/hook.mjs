@@ -11747,7 +11747,8 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
     }
   }
   async function findReopened(job, cwd) {
-    const done = state.named.filter((t) => t.status === "completed" && state.tidied.has(t.ticket));
+    const watched = (t) => !!t.shut || !options.mirror || state.native.prev.has(t.content);
+    const done = state.named.filter((t) => t.status === "completed" && state.tidied.has(t.ticket) && watched(t));
     await Promise.all([...new Set(done.map((t) => projectOf(t.ticket)))].map(async (project) => {
       try {
         const page = JSON.parse(await kata.run(job, ["list", "--status", "open", "--project", project], cwd));
@@ -13214,7 +13215,7 @@ ${task.content}` : task.ref || task.content;
     try {
       decision = row && task.revision !== undefined ? { ...row, revision: task.revision } : await owned(job, task.ref, cwd, { mayClaim: "check", allowClosed: true, revision: task.revision });
     } catch (error) {
-      if (!forget || closed || !(error instanceof OwnershipRefused))
+      if (!forget || closed || delegates.holds(task.ref) || !(error instanceof OwnershipRefused))
         throw error;
       state.plan.tasks = state.plan.tasks.filter((t) => t !== task);
       return;
@@ -13830,7 +13831,7 @@ ${task.content}` : task.ref || task.content;
         refuseDropped(params.replace === true, [...tasks, ...state.named], wanted);
         refusePlanChildTickets(desired, resolved, tasks);
         const kept = tasks.filter((t) => wanted.has(itemKey(t)));
-        const affected = new Set(tasks.filter((t) => !kept.includes(t) && OPEN.has(t.status) && !runMade(t) && !waitsOnPr(t) && !t.owner));
+        const affected = new Set(tasks.filter((t) => !kept.includes(t) && (OPEN.has(t.status) || delegates.holds(t.ref)) && !runMade(t) && !waitsOnPr(t) && !t.owner));
         const next = nextTask(kept);
         if (next)
           affected.add(next);

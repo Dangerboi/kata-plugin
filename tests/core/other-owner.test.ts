@@ -171,8 +171,7 @@ test("an item somebody else finished never blocks a later init or a replaced pla
   const before = await issueOf(ref);
   await ok(a, "init", { replace: true, items: ["Next round"] });
   expect((await issueOf(await childRef(parent, "Next round"))).status).toBe("open");
-  const b = lead();
-  await ok(b, "init", { ref: parent, replace: true, items: ["Another round"] });
+  await ok(a, "init", { ref: parent, replace: true, items: ["Another round"] });
   expect(await issueOf(ref)).toEqual(before);
 });
 

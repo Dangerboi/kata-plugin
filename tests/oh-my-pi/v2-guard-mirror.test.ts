@@ -604,8 +604,20 @@ test("two tasks refused with the same message in one pass are named by one notic
   expect(notices).toHaveLength(1);
   expect(notices[0]).toContain("create refused by the test");
   expect(notices[0]).toContain('"Plain one", "Plain two" stay in');
-  expect(notices[0]).toContain("sent to Kata again");
-  expect(notices[0]).toContain("only when");
+  expect(notices[0]).toContain("sent to Kata again with the next change to the list");
+});
+
+test("a refused change of a task that has its issue is sent again only when that task changes", async () => {
+  let refusing = false;
+  const app = host({ before: (args: string[]) => refusing && args[0] === "claim" ? refuse("claim refused by the test") : undefined });
+  await app.event("session_start");
+  await app.init(["Running first", "Plain start"]);
+  refusing = true;
+  expect((await app.call({ op: "start", task: "Plain start" })).isError).toBeUndefined();
+  const notices = refusalsOf(app).map(n => String(n[0]));
+  expect(notices).toHaveLength(1);
+  expect(notices[0]).toContain("claim refused by the test");
+  expect(notices[0]).toContain("only when that task changes");
 });
 
 test("a ticket item whose removal Kata refuses is worded for both failure points: part of the removal refused, the ticket open, its status possibly unchanged", async () => {

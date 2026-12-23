@@ -538,8 +538,10 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 
 	// A finished item's ticket is not read again on its own, so the open issues of its project are listed once per read, newest change
 	// first: a ticket reopened after its close is in them, and one closed after its item was ticked is missing from a list that was not cut short.
+	// A ticked item a mirrored host's list no longer holds is not watched for that close: it stays until something else reads its ticket.
 	async function findReopened(job: Job, cwd: string): Promise<void> {
-		const done = state.named.filter(t => t.status === "completed" && state.tidied.has(t.ticket!));
+		const watched = (t: Task) => !!t.shut || !options.mirror || state.native.prev.has(t.content);
+		const done = state.named.filter(t => t.status === "completed" && state.tidied.has(t.ticket!) && watched(t));
 		await Promise.all([...new Set(done.map(t => projectOf(t.ticket!)))].map(async project => {
 			try {
 				const page: { issues?: KataIssue[]; truncated?: boolean } = JSON.parse(await kata.run(job, ["list", "--status", "open", "--project", project], cwd));
@@ -1792,7 +1794,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		try { decision = row && task.revision !== undefined ? { ...row, revision: task.revision } : await owned(job, task.ref, cwd, { mayClaim: "check", allowClosed: true, revision: task.revision }); }
 		catch (error) {
 			// A finished item somebody else holds never blocks a new plan: it leaves the list with nothing written to it.
-			if (!forget || closed || !(error instanceof OwnershipRefused)) throw error;
+			if (!forget || closed || delegates.holds(task.ref) || !(error instanceof OwnershipRefused)) throw error;
 			state.plan.tasks = state.plan.tasks.filter(t => t !== task);
 			return;
 		}
@@ -2331,8 +2333,8 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 				refuseDropped(params.replace === true, [...tasks, ...state.named], wanted);
 				refusePlanChildTickets(desired, resolved, tasks);
 				const kept = tasks.filter(t => wanted.has(itemKey(t)));
-				// What is left out without a write needs no ownership check: a task waiting on a PR, and one somebody else holds. A finished one is checked as it is removed, which leaves somebody else's.
-				const affected = new Set(tasks.filter(t => !kept.includes(t) && OPEN.has(t.status) && !runMade(t) && !waitsOnPr(t) && !t.owner));
+				// What is left out without a write needs no ownership check: a task waiting on a PR, and one somebody else holds. A finished one is checked as it is removed, which leaves somebody else's, unless a delegate still holds it.
+				const affected = new Set(tasks.filter(t => !kept.includes(t) && (OPEN.has(t.status) || delegates.holds(t.ref)) && !runMade(t) && !waitsOnPr(t) && !t.owner));
 				const next = nextTask(kept);
 				if (next) affected.add(next);
 				for (const task of affected) await owned(job, task.ref, workspace, { mayClaim: "check", allowClosed: true, revision: task.revision, known: loadedRow(task) });

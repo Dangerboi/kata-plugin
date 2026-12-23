@@ -108,7 +108,8 @@ test("a completion listed while the item was somebody else's is applied once it 
   const { app, theirs, mine, ref } = await given("handed-back");
   await app.edit(list([theirs, "completed"], [mine, "in_progress"]));
   await giveTo(ref, "actor-a");
-  await app.edit(list([theirs, "completed"], [mine, "in_progress"]));
+  // omp sends its list only when it changes.
+  await app.edit(list([theirs, "completed"], [mine, "in_progress"], [title("Added later"), "pending"]));
   expect(JSON.stringify((await show(ref)).labels ?? [])).toContain("needs-review");
 });
 

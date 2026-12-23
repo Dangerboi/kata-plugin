@@ -135,24 +135,24 @@ test("an open step renamed or moved by a person is left as theirs, and the step 
   expect((await show(renamed)).issue.title).toBe("A person's own title");
 });
 
+// A local plan has no parent. Its replay reaches one with finished steps when the session's binding is gone (a `/tree` to before the plan)
+// but its automatic parent is still open in Kata, found again by the session's id.
 test("a plan made while Kata was down replays into new issues, not into the finished ones of the same titles", async () => {
-  const umbrella = await ticketRef("Named parent of a replay");
-  const named = () => lead(undefined, undefined, undefined, undefined, { KATA_REF: umbrella });
-  const before = named();
-  await ok(before, "init", { items: ["Run the tests", "Write the notes"] });
+  const before = lead();
+  const parent = await before.plan(["Run the tests", "Write the notes", "Keep the plan open"]);
   for (const task of ["Run the tests", "Write the notes"]) await ok(before, "done", { task, ...proof });
-  const finished = await titled(umbrella, "Write the notes");
+  const finished = await titled(parent, "Write the notes");
 
-  const offline = named();
+  const offline = lead({ entries: [], id: before.id });
   fault.unreachable = () => true;
   await ok(offline, "init", { items: ["Run the tests", "Write the notes"] });
   await ok(offline, "start", { task: "Run the tests" });
   await ok(offline, "done", { task: "Write the notes", ...proof });
   fault.unreachable = undefined;
   await ok(offline, "view");
-  const running = await titled(umbrella, "Run the tests");
+  const running = await titled(parent, "Run the tests");
   expect(running.map(c => [c.status, c.metadata["todo.status"]]).sort()).toEqual([["closed", "completed"], ["open", "in_progress"]]);
-  const notes = await titled(umbrella, "Write the notes");
+  const notes = await titled(parent, "Write the notes");
   expect(notes.map(c => c.status)).toEqual(["closed", "closed"]);
   expect(await closesOf(finished[0].short_id)).toHaveLength(1);
 });
