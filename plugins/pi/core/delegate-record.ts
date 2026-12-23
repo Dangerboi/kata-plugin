@@ -144,7 +144,8 @@ export const unposted = (r: Pick<DelegateRecord, "state" | "exited" | "report" |
 // What the lead saves of one record: nothing when it has nothing to resume. An untracked line not told yet outlives a record with nothing to resume.
 export const savedForm = ({ text: _text, ...r }: DelegateRecord): SavedDelegate[] => {
 	const owesLine = (!!r.unnamed && !r.unnamed.told) || (!!r.failure && !r.failure.told && !r.ranTool);
-	if (!FINAL.has(r.state)) return r.binding || r.reportedOn || owesLine || unposted(r) ? [r] : [];
+	// `held`: an earlier run's report still to be posted, on a record whose exit was taken back.
+	if (!FINAL.has(r.state)) return r.binding || r.reportedOn || r.held || owesLine || unposted(r) ? [r] : [];
 	const { report: _report, restore: _restore, error: _error, ...ended } = r;
 	return resumable(r) || owesLine ? [ended] : [];
 };

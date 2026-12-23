@@ -269,6 +269,8 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		const { lead, child } = role;
 		await waitAtMost(child.bound, LIMITS.delegateBindMs, debug, nodePlatform);
 		if (!lead.child(agent.id).tracked) return;
+		// Taken up at a reload: its record may still be woken.
+		if (child.adopted) child.woken ??= takeBack(lead, agent.id);
 		const again = child.stepped ? lead.core.delegates.retryAssignment(agent.id, { wake: false }) : undefined;
 		const after = child.woken && again ? Promise.all([child.woken, again]) : child.woken ?? again;
 		const { sections } = await lead.core.delegate(agent.id).session.beforePrompt(lead.contextOf(agent.id), { contract: false, inbox: false, plan: false, after });
@@ -467,8 +469,8 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		children.delete(info.id);
 		child.bind();
 		// A child registered when the plugin loaded again has its record once the lead's start has put the saved ones back; one that has it does not wait for the lead's
-		// other work. The take-back of an earlier exit, still running, finishes before this run's exit is recorded.
-		const recordable = (async () => { if (child.adopted && !child.lead.child(info.id).tracked) await loaded(child.lead); await child.woken; })();
+		// other work, unless the lead had continued it. The take-back of an earlier exit, still running, finishes before this run's exit is recorded.
+		const recordable = (async () => { if (child.adopted && !child.lead.child(info.id).tracked) await loaded(child.lead); await (child.woken ?? (child.adopted ? takeBack(child.lead, info.id) : undefined)); })();
 		unrecorded.set(recordable, child.lead);
 		await recordable;
 		unrecorded.delete(recordable);

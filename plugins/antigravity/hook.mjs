@@ -5975,7 +5975,7 @@ var unposted = (r) => r.state === "untracked" && !!r.exited && !r.reportedOn && 
 var savedForm = ({ text: _text, ...r }) => {
   const owesLine = !!r.unnamed && !r.unnamed.told || !!r.failure && !r.failure.told && !r.ranTool;
   if (!FINAL.has(r.state))
-    return r.binding || r.reportedOn || owesLine || unposted(r) ? [r] : [];
+    return r.binding || r.reportedOn || r.held || owesLine || unposted(r) ? [r] : [];
   const { report: _report, restore: _restore, error: _error, ...ended } = r;
   return resumable(r) || owesLine ? [ended] : [];
 };
@@ -7723,10 +7723,16 @@ ${newer}` : cut(r.held);
       const r = resolve(delegate);
       if (!r?.exited)
         return;
-      await track(assigning, r, env.serial(async (queued) => {
+      const idle = idleTeammate(r) && !r.queuedExit;
+      await track(idle ? assigning : waking, r, env.serial(async (queued) => {
         const now = typeof delegate === "string" ? env.store.get(delegate) : r;
-        if (!now || FINAL.has(now.state))
+        if (!now)
           return;
+        if (FINAL.has(now.state)) {
+          if (!idle && now.exited && resumable(now))
+            await wake(queued, startedOf(now, ""), now);
+          return;
+        }
         await takeBackExit(queued, now);
         if (undecided(now))
           await assign(queued, now);
@@ -7763,7 +7769,7 @@ ${newer}` : cut(r.held);
     running: () => env.store.records().some((r) => !r.exited),
     cleanupPending: () => unfinished().some((r) => !!r.exited),
     pendingIds: () => unfinished().filter((r) => !!r.exited).map((r) => r.id),
-    owes: () => unfinished().some((r) => r.binding || r.reportedOn || unposted(r)),
+    owes: () => unfinished().some((r) => r.binding || r.reportedOn || r.held || unposted(r)),
     reportsOnParent(id, report, failed) {
       const r = env.store.get(id);
       if (!r || FINAL.has(r.state) || r.refused || r.state !== "untracked" && refOf(r))
@@ -7781,9 +7787,20 @@ ${newer}` : cut(r.held);
       for (const r of lost)
         if (FINAL.has(r.state))
           env.store.put(back(r));
-      for (const r of lost)
-        if (!FINAL.has(r.state) && live?.has(r.id))
-          env.store.put(back(r));
+      for (const saved of lost)
+        if (live?.has(saved.id)) {
+          const r = FINAL.has(saved.state) ? env.store.get(saved.id) : back(saved);
+          if (!FINAL.has(r.state))
+            env.store.put(r);
+          if (!r.exited || idleTeammate(r) || FINAL.has(r.state) && !resumable(r))
+            continue;
+          track(waking, r, env.serial(async (job) => {
+            if (!FINAL.has(r.state))
+              await env.plan.drain(job);
+            if (!FINAL.has(r.state) || resumable(r))
+              await wake(job, startedOf(r, ""), r);
+          }, within).catch(env.debug));
+        }
       const unsettled = lost.filter((r) => !FINAL.has(r.state) && !live?.has(r.id));
       if (unsettled.length)
         env.serial(async (job) => {

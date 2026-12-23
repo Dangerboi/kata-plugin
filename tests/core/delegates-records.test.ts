@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { describe } from "../../core/delegate-record";
+import { describe, savedForm } from "../../core/delegate-record";
 import { holdKata } from "../support/kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 import { delegateKeys } from "../../core/model";
@@ -305,4 +305,52 @@ test("a woken delegate named by an id finds its record again in the queue: one t
   held.release(); fault.holding = undefined;
   await Promise.all([busy, waking]);
   expect(record.exited).toBe("failed");
+});
+
+test("a run that ends while the settle of its earlier exit is still running, after the lead woke it, is settled with its own report", async () => {
+  const a = lead();
+  const parent = await a.plan(["Build the omega widget", "Lead step"]);
+  const ref = await childRef(parent, "Build the omega widget");
+  await a.delegates.apply(a.started("omega", "Build the omega widget"));
+  await a.delegates.apply({ type: "ranTool", id: "omega" });
+  await a.delegates.apply({ type: "reported", id: "omega", text: "FIRST-REPORT" });
+  const held = holdKata();
+  fault.holding = held.before;
+  const first = a.delegates.apply({ type: "exited", id: "omega", outcome: "completed" });
+  await held.entered;
+  const woken = a.delegates.woken("omega");
+  const second = a.delegates.apply({ type: "reported", id: "omega", text: "SECOND-REPORT" }).then(() => a.delegates.apply({ type: "exited", id: "omega", outcome: "completed" }));
+  held.release();
+  await Promise.all([first, woken, second]);
+  const after = await show(ref);
+  expect(after.comments.map((c: any) => c.body).join("\n")).toContain("SECOND-REPORT");
+  // The run is over: its issue is handed back, not left assigned to it.
+  expect(after.issue.metadata.teammate).not.toBe("mate-omega");
+});
+
+test("a delegate woken after its end was queued behind the settle of an idle turn keeps the report of the run that goes on", async () => {
+  const a = lead();
+  const parent = await a.plan(["Build the tau widget", "Lead step"]);
+  const ref = await childRef(parent, "Build the tau widget");
+  await a.delegates.apply(a.started("tau", "Build the tau widget"));
+  await a.delegates.apply({ type: "ranTool", id: "tau" });
+  await a.delegates.apply({ type: "reported", id: "tau", text: "IDLE-REPORT" });
+  const held = holdKata();
+  fault.holding = held.before;
+  const idling = a.delegates.apply({ type: "exited", id: "tau", outcome: "completed", waiting: true });
+  await held.entered;
+  const ending = a.delegates.apply({ type: "exited", id: "tau", outcome: "completed" });
+  const woken = a.delegates.woken("tau");
+  held.release();
+  await Promise.all([idling, ending, woken]);
+  await a.delegates.apply({ type: "reported", id: "tau", text: "SECOND-REPORT" });
+  await a.delegates.apply({ type: "exited", id: "tau", outcome: "completed" });
+  const after = await show(ref);
+  expect(after.comments.map((c: any) => c.body).join("\n")).toContain("SECOND-REPORT");
+  expect(after.issue.metadata.teammate).not.toBe("mate-tau");
+});
+
+test("an untracked run's report still to be posted is saved once its exit was taken back", () => {
+  const record = { id: "sigma", sessionId: "sigma", leadSessionId: "lead", state: "untracked", text: "", held: "FIRST-REPORT" } as any;
+  expect(savedForm(record)).toMatchObject([{ id: "sigma", held: "FIRST-REPORT" }]);
 });

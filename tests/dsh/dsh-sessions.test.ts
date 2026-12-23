@@ -423,6 +423,59 @@ test.each(["reload", "shutdown"] as const)("a continued subagent keeps its repor
 	});
 }, 60_000);
 
+// Kata is held while the lead continues the finished subagent, so the plugin goes with the first exit not yet taken back.
+test.each(["unsettled", "commented", "settled"] as const)("a continued subagent that runs on across a reload keeps its reports, its first exit %s", async first => {
+	const { host, id, childId, task, load } = await startChild("Runs on after a follow-up");
+	const teammate = (await show(qref(task))).issue.metadata.teammate;
+	if (first === "commented") await kata(["comment", qref(task), "--body", "OWN-COMMENT", "--teammate", teammate, "--json"]);
+	if (first === "settled") { await host.endSubagent(id, childId, "completed", "FIRST-REPORT"); await host.turnStopping(id); }
+	kataBehind.holdCalls();
+	kataBehind.forgetCalls();
+	const ahead = first === "settled"
+		? host.callTool(id, "todo_write", todos(["Runs on after a follow-up", "in_progress"], ["Queued ahead", "pending"]))
+		: host.endSubagent(id, childId, "completed", "FIRST-REPORT");
+	expect(await until(() => kataCalls().length > 0)).toBe(true);
+	await host.continueChild(id, childId);
+	const reloaded = host.reload();
+	const left = await until(() => host.system(id) === "");
+	kataBehind.releaseCalls();
+	expect(left).toBe(true);
+	await Promise.all([reloaded, ahead]);
+	const next = await load([childId]);
+	expect((await next.step(childId)).join("\n")).toContain("Your Kata issue is");
+	await next.endSubagent(id, childId, "completed", "FOLLOW-UP-REPORT");
+	const text = await poll(async () => (await commentsOf(qref(task))).join("\n"), all => all.includes("FOLLOW-UP-REPORT"), 15_000);
+	// A subagent's own comment stands as its first run's report.
+	expect(text.match(/OWN-COMMENT|FIRST-REPORT|FOLLOW-UP-REPORT/g)).toEqual([first === "commented" ? "OWN-COMMENT" : "FIRST-REPORT", "FOLLOW-UP-REPORT"]);
+}, 60_000);
+
+test("a first exit whose settle a reload cut off after its report posts that report once", async () => {
+	const { host, id, childId, task, load } = await startChild("Cut off half way");
+	kataBehind.slow(600);
+	const ahead = host.endSubagent(id, childId, "completed", "FIRST-REPORT");
+	const reports = async () => (await commentsOf(qref(task))).join("\n").match(/FIRST-REPORT|FOLLOW-UP-REPORT/g);
+	expect(await poll(reports, found => !!found, 15_000)).toEqual(["FIRST-REPORT"]);
+	await host.continueChild(id, childId);
+	await Promise.all([host.reload(), ahead]);
+	kataBehind.slow(undefined);
+	const next = await load([childId]);
+	await next.endSubagent(id, childId, "completed", "FOLLOW-UP-REPORT");
+	expect(await poll(reports, found => !!found?.includes("FOLLOW-UP-REPORT"), 15_000)).toEqual(["FIRST-REPORT", "FOLLOW-UP-REPORT"]);
+}, 60_000);
+
+test("a subagent continued while its first exit settles keeps its follow-up report", async () => {
+	const { host, id, childId, task } = await startChild("Continued during the settle");
+	kataBehind.holdCalls();
+	kataBehind.forgetCalls();
+	const first = host.endSubagent(id, childId, "completed", "FIRST-REPORT");
+	expect(await until(() => kataCalls().length > 0)).toBe(true);
+	await host.continueChild(id, childId);
+	const second = host.endSubagent(id, childId, "completed", "FOLLOW-UP-REPORT");
+	kataBehind.releaseCalls();
+	await Promise.all([first, second]);
+	expect((await commentsOf(qref(task))).join("\n").match(/FIRST-REPORT|FOLLOW-UP-REPORT/g)).toEqual(["FIRST-REPORT", "FOLLOW-UP-REPORT"]);
+}, 60_000);
+
 test("an end that outlasts the wait writes nothing once its lead is let go of", async () => {
 	const { host: first, id, childId, task, load } = await startChild("Take-back outlasts the wait");
 	await first.endSubagent(id, childId, "completed", "FIRST-REPORT");

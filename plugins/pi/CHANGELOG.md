@@ -4,6 +4,12 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 ## [Unreleased]
 
+### Fixed
+
+#### Delegates
+
+- The report of an untracked subagent that ran again before the plan parent could take it survives a restart of the lead.
+
 ## [4.4.0] - 2026-12-20
 
 ### Added

@@ -4,6 +4,13 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ## [Unreleased]
 
+### Fixed
+
+#### Delegates
+
+- A teammate or subagent woken while its earlier end is still being settled in Kata takes its issue up again once that is done, and the report of the run that goes on is no longer lost.
+- The report of an untracked subagent that ran again before the plan parent could take it survives a restart of the lead.
+
 ## [3.12.0] - 2026-12-20
 
 ### Added
