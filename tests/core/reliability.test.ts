@@ -682,7 +682,7 @@ const reports = (version: string) => (args: string[]) => args[0] === "version" ?
 function at(folder: string[], version = "0.28.0", before?: (args: string[]) => unknown) {
   const dir = path.join(root, ...folder);
   mkdirSync(dir, { recursive: true });
-  return app({ cwd: dir, before: (args: string[]) => before?.(args) ?? reports(version)(args) });
+  return app({ cwd: dir, before: async (args: string[]) => await before?.(args) ?? reports(version)(args) });
 }
 const projectOfPlan = async (a: ReturnType<typeof app>) => (await init(a)).split("#")[0];
 const projectIn = (...folder: string[]) => projectOfPlan(at(folder));
@@ -760,6 +760,64 @@ test("a failed read plans nowhere and the next call chooses the folder's project
   expect(a.calls.filter(args => args[0] === "create")).toEqual([]);
   failing = false;
   expect(await projectOfPlan(a)).toBe("localflaky");
+});
+test("a repository with a remote keeps off a folder's marked project, and a marked folder keeps its own once it has a remote", async () => {
+  const withRemote = (folder: string[], remote: string) => {
+    const dir = path.join(root, ...folder);
+    mkdirSync(dir, { recursive: true });
+    expect(Bun.spawnSync(["git", "init", "-q", dir]).exitCode).toBe(0);
+    expect(Bun.spawnSync(["git", "-C", dir, "remote", "add", "origin", remote]).exitCode).toBe(0);
+  };
+  expect(await projectIn("plain", "localweb")).toBe("localweb");
+  withRemote(["cloned", "clone"], "https://github.com/co/localweb.git");
+  expect(await projectIn("cloned", "clone")).toBe("co-localweb");
+  withRemote(["plain", "localweb"], "https://github.com/co/elsewise.git");
+  expect(await projectIn("plain", "localweb")).toBe("localweb");
+});
+test("the old name is not taken from a project attached to another folder, and a moved folder's plans stay the old project's", async () => {
+  const bound = path.join(root, "owner", "localbound"), old = path.join(root, "guest", "localbound");
+  mkdirSync(bound, { recursive: true }); mkdirSync(old, { recursive: true });
+  await text(["init", "--project", "localbound"], bound);
+  await issue("Old plan", { project: "localbound", meta: [`omp.workspace=${old}`] });
+  expect(await projectIn("guest", "localbound")).toBe("guest-localbound");
+  await text(["projects", "create", "localafar"]);
+  await issue("Plan from another machine", { project: "localafar", meta: ["omp.workspace=/not/on/this/machine/localafar"] });
+  expect(await projectIn("hub", "localafar")).toBe("hub-localafar");
+});
+test("the status before the first plan names no project marked for another folder", async () => {
+  await projectIn("status", "one", "localweb-status");
+  const a = at(["status", "two", "localweb-status"]);
+  const view = await a.core.session.view(a.ctx);
+  expect(view.ownProject).toBe(true);
+  expect(view.project).toBeUndefined();
+});
+// Writes a mark on the project the plugin is about to mark, between its list and its write.
+function markedMeanwhile(folder: (root: string) => string) {
+  let done = false;
+  return async (args: string[]) => {
+    if (done || args[0] !== "projects" || args[2] !== "set") return undefined;
+    done = true;
+    await text(["projects", "meta", "set", args[3], args[4], folder(args[5])]);
+    return undefined;
+  };
+}
+test("another folder's mark landing first sends the plan to the next name, and the same folder's is used", async () => {
+  expect(await projectOfPlan(at(["lost", "contest"], "0.28.0", markedMeanwhile(() => "/another/folder")))).toBe("lost-contest");
+  expect(await projectOfPlan(at(["won", "agreed"], "0.28.0", markedMeanwhile(root => root)))).toBe("agreed");
+});
+test("a folder whose every name is taken gets one with a digest", async () => {
+  const archived = { code: 5, stdout: "", stderr: '{"error":{"kind":"conflict","code":"project_archived","message":"archived","exit_code":5}}\n' };
+  const a = at(["crowded", "full"], "0.28.0", args => args[0] === "projects" && args[1] === "create" && !/-[0-9a-f]{8}$/.test(args[2]) ? archived : undefined);
+  expect(await projectOfPlan(a)).toMatch(/^full-[0-9a-f]{8}$/);
+});
+test("a name Kata supplies that a ref cannot carry is made readable, apart from others", async () => {
+  const supplied = async (name: string) => {
+    const a = app({ cwd: outside, before: async (args: string[]) => refuseList(reworded(notInitializedProject(), '"project":"nope"', `"project":"${name}"`))(args) ?? reports("0.28.0")(args) });
+    return (await init(a)).split("#")[0];
+  };
+  const [first, second] = [await supplied("資料"), await supplied("写真")];
+  expect(first).toMatch(/^workspace-[0-9a-f]{8}$/);
+  expect(second).not.toBe(first);
 });
 test("an older Kata keeps one project per folder name", async () => {
   expect(await projectOfPlan(at(["old", "Ünï café"], "0.27.0"))).toBe("n-caf");
