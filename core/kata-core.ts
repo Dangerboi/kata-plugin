@@ -14,7 +14,7 @@ import { createKata, isHubOutage, isKataCode, isUnusable, KataError, NO_JOB, out
 import { closeEnv, debugTo, messageOf, switchValue, waitAtMost, type CoreEnvName, type Exec, type OwnerGuard, type PathOps, type Platform, type Timers } from "./platform";
 import { executableSettingOf, HOST_FACTS, settingByName, varsOf, type HostFacts, type HostSettings, leadArchiveId } from "./settings";
 import { canonicalPath } from "./canonical-path";
-import { localProjects, type LocalFolder } from "./local-project";
+import { localProjects, type LocalFolder, refName } from "./local-project";
 import { ChildrenHeld, ClosePending, ConfirmationRequired, type Kept, toldKey, newCall, newMemory, newShell, newState, type Asked, type Call, type ClaimNote, type Memory, type PendingKata, type SavedClaim } from "./engine-state";
 import { savedClaimNext, settleSaved } from "./saved-claims";
 import { createIssueGuard, HoldRefused, OwnershipRefused } from "./issue-guard";
@@ -146,11 +146,14 @@ function repoName(path: PathOps, data: Record<string, unknown>, cwd: string): st
 	const alias = text(data.alias)?.replace(/^local:\/\//, "").replace(/\/+$/, "").split("/").pop();
 	return (text(data.project) ?? alias ?? path.basename(path.resolve(cwd))).replace(/\.git$/, "");
 }
-// `named`: the project already marked for a folder without a git remote. A project Kata names (from `.kata.toml`, say) that a ref can
-// carry is used as written.
-function inferredName(path: PathOps, data: Record<string, unknown>, cwd: string): string {
+// `named`: the project already marked for the folder. Without a remote's alias, the project Kata names is the user's own word (`.kata.toml`):
+// one a ref can carry is used as written, and `readable` (Kata 0.28.0 and later) makes another readable as a local folder's name is.
+function inferredName(path: PathOps, data: Record<string, unknown>, cwd: string, readable: boolean): string {
 	if (typeof data.named === "string") return data.named;
-	if (typeof data.project === "string" && QUALIFIED_REF_ONLY.test(`${data.project}#0000`)) return data.project;
+	if (typeof data.project === "string" && data.project && (typeof data.alias !== "string" || data.alias.startsWith("local://"))) {
+		if (QUALIFIED_REF_ONLY.test(`${data.project}#0000`)) return data.project;
+		if (readable) return refName(data.project);
+	}
 	return slug(repoName(path, data, cwd), true) ?? slug(path.basename(path.resolve(cwd)), true) ?? "workspace";
 }
 
@@ -714,17 +717,17 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			return isUnusable(error) ? { kind: "down", error } : { kind: "other", error };
 		}
 	}
-	// Kata 0.27.0 gives a second repository whose remote ends in a taken name a project of its own, and its refusal carries no name for it: the plugin walks the same candidates, so its plan lands where `kata init` would link the folder.
+	// Kata 0.27.0 gives a second repository whose remote ends in a taken name a project of its own, and its refusal may carry no name for it: the plugin walks the same candidates, so its plan lands where `kata init` would link the folder.
 	async function withInitName(job: Job, cwd: string, refusal: Record<string, unknown>): Promise<Record<string, unknown>> {
-		const alias = refusal.alias;
-		if (refusal.project) return refusal;
-		if (typeof alias === "string" && !alias.startsWith("local://")) {
+		const alias = typeof refusal.alias === "string" ? refusal.alias : undefined;
+		if (alias !== undefined && !alias.startsWith("local://")) {
+			if (refusal.project) return refusal;
 			const project = await kata.initName(job, cwd, alias.replace(/\/+$/, "").replace(/\.git$/, ""));
 			return project ? { ...refusal, project } : refusal;
 		}
-		// A configured default project names this folder's plans itself.
-		if (setting("KATA_DEFAULT_PROJECT")?.trim() || !folders.supported()) return refusal;
-		const local = await folders.locate(typeof alias === "string" ? alias : undefined, cwd);
+		// A `.kata.toml` or a configured default project names this folder's plans itself.
+		if (refusal.project || setting("KATA_DEFAULT_PROJECT")?.trim() || !folders.supported()) return refusal;
+		const local = await folders.locate(alias, cwd);
 		return { ...refusal, local, named: await folders.marked(job, local, cwd) };
 	}
 	function probe(job: Job, cwd: string): Promise<boolean> {
@@ -759,11 +762,12 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		debug(error);
 	}
 
-	function candidate(cwd: string): { project?: string; label?: string; register?: boolean } {
+	// `unchosen`: the folder's project is chosen at the first plan, and may not be `project`.
+	function candidate(cwd: string): { project?: string; label?: string; register?: boolean; unchosen?: boolean } {
 		if (!state.refusal) return {};
 		const configured = setting("KATA_DEFAULT_PROJECT")?.trim();
 		if (configured) return { project: configured, label: repoLabel(repoName(path, state.refusal, cwd)) };
-		return { project: inferredName(path, state.refusal, cwd), register: true };
+		return { project: inferredName(path, state.refusal, cwd, folders.supported()), register: true, unchosen: !!state.refusal.local && !state.refusal.named };
 	}
 
 	// Registers the project new work goes to. A folder without a git remote chooses and marks its own here, at its first plan.

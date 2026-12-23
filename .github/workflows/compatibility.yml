@@ -29,8 +29,8 @@ jobs:
       # The runner is this job's alone; the default would drop a worker when the CPU happens to be busy as the tests start.
       KATA_TEST_JOBS: "4"
     # The runner has 4 CPUs and the suite keeps them all busy, so each job runs a share of the test files, dealt by their recorded
-    # seconds (tests/timings.json). The files take about as long against the minimum Kata as against the tested Kata of
-    # docs/how-to/install.md (whose newer behaviour the minimum leaves untested), so each gets 6 slices.
+    # seconds (tests/timings.json). The files take about as long against the minimum Kata as against the newest Kata
+    # the plugins follow (whose newer behaviour the minimum leaves untested), so each gets 6 slices.
     # A pull request runs only the test files its changes can affect (tests/support/affected.ts).
     strategy:
       fail-fast: false
@@ -42,12 +42,12 @@ jobs:
           - {kata: "minimum", shard: "4/6"}
           - {kata: "minimum", shard: "5/6"}
           - {kata: "minimum", shard: "6/6"}
-          - {kata: "0.27.0", shard: "1/6"}
-          - {kata: "0.27.0", shard: "2/6"}
-          - {kata: "0.27.0", shard: "3/6"}
-          - {kata: "0.27.0", shard: "4/6"}
-          - {kata: "0.27.0", shard: "5/6"}
-          - {kata: "0.27.0", shard: "6/6"}
+          - {kata: "0.28.0", shard: "1/6"}
+          - {kata: "0.28.0", shard: "2/6"}
+          - {kata: "0.28.0", shard: "3/6"}
+          - {kata: "0.28.0", shard: "4/6"}
+          - {kata: "0.28.0", shard: "5/6"}
+          - {kata: "0.28.0", shard: "6/6"}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

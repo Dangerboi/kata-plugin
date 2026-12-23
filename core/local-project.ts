@@ -1,6 +1,6 @@
 // The project of a folder without a git remote (Kata 0.28.0 and later). The plugin attaches no alias, so Kata itself remembers the
 // folder: the project whose metadata names it is its project, whatever the project is called.
-import { canonicalPath } from "./canonical-path";
+import { canonicalNew, canonicalPath } from "./canonical-path";
 import { FOLDER_KEY, isKataCode, meetsMinimum, type Job, type Kata, type Project } from "./kata-cli";
 import { LIMITS } from "./limits";
 import { digest, type KataIssue } from "./model";
@@ -14,7 +14,7 @@ const LOCAL_NAMES_FROM = "0.28.0";
 export type LocalFolder = { root: string; alias: string; repo: boolean };
 
 // A name Kata takes but the ref grammar cannot read is made readable; a digest keeps names apart whose letters are lost.
-function refName(name: string): string {
+export function refName(name: string): string {
 	if (QUALIFIED_REF_ONLY.test(`${name}#0000`)) return name;
 	const readable = name.replace(UNREADABLE_IN_PROJECT, "-").replace(/^[-.\p{M}]+|-+$/gu, "");
 	const lost = name.match(UNREADABLE_IN_PROJECT)?.some(part => /[\p{L}\p{N}]/u.test(part));
@@ -37,19 +37,17 @@ function localNames(path: Pick<PathOps, "dirname" | "basename">, root: string): 
 export function localProjects({ kata, platform }: { kata: Kata; platform: Pick<Platform, "path" | "realpath"> }) {
 	const { path } = platform;
 	const fresh = (job: Job, cwd: string) => kata.projects(job, cwd, true);
-	const markedIn = (held: readonly Project[], folder: LocalFolder) => held.find(p => p.folder === folder.root)?.name;
+	const markedIn = (held: readonly Project[], root: string) => held.find(p => p.folder === root)?.name;
 	const options = { timeout: LIMITS.projectCreateMs, workspace: false };
 
-	// Each host records the folder a plan was made in on its parent issue (`<host>.workspace`). A folder that is gone belongs to nobody;
-	// only a repository's subfolders are the repository.
+	// Each host records the folder a plan was made in on its parent issue (`<host>.workspace`). Only a repository's subfolders are the
+	// repository, deleted ones too; any other folder, gone or on another machine that shares the daemon, is another's.
 	async function planOwner(job: Job, name: string, folder: LocalFolder, cwd: string): Promise<"here" | "elsewhere" | undefined> {
 		const issues: KataIssue[] = JSON.parse(await kata.run(job, ["list", "--project", name, "--status", "all", "--limit", "0"], cwd, options)).issues ?? [];
 		const recorded = new Set(issues.flatMap(issue => Object.entries(issue.metadata ?? {}).flatMap(([key, value]) => key.endsWith(".workspace") && typeof value === "string" ? [value] : [])));
 		let elsewhere = false;
 		for (const file of recorded) {
-			const at = await platform.realpath(path.resolve(cwd, file)).catch(() => undefined);
-			if (at === undefined) continue;
-			const rel = path.relative(folder.root, at);
+			const rel = path.relative(folder.root, await canonicalNew(platform, file, cwd));
 			if (rel === "" || folder.repo && !(rel === ".." || /^\.\.[\\/]/.test(rel) || /^([a-zA-Z]:)?[\\/]/.test(rel))) return "here";
 			elsewhere = true;
 		}
@@ -57,12 +55,13 @@ export function localProjects({ kata, platform }: { kata: Kata; platform: Pick<P
 	}
 
 	// Whether an unmarked project can become this folder's. `before`: the name the plugin took before it marked projects, which is this
-	// folder's only when it holds its plans.
-	async function free(job: Job, project: Project, folder: LocalFolder, cwd: string, before: boolean): Promise<boolean> {
-		if (before) return await planOwner(job, project.name, folder, cwd) === "here";
+	// folder's only when it holds its plans. `owner`: whose plans a project holds.
+	async function free(job: Job, project: Project, folder: LocalFolder, cwd: string, before: boolean, owner: () => ReturnType<typeof planOwner>): Promise<boolean> {
 		const aliases = await kata.aliases(job, project, cwd);
-		if (aliases.length) return aliases.includes(folder.alias) || aliases.includes(`local://${folder.root}`);
-		return await planOwner(job, project.name, folder, cwd) !== "elsewhere";
+		const own = aliases.includes(folder.alias) || aliases.includes(`local://${folder.root}`);
+		if (aliases.length && !own) return false;
+		if (before) return await owner() === "here";
+		return own || await owner() !== "elsewhere";
 	}
 
 	return {
@@ -75,16 +74,17 @@ export function localProjects({ kata, platform }: { kata: Kata; platform: Pick<P
 			const written = alias ? alias.slice("local://".length) : path.resolve(cwd);
 			return { root: await canonicalPath(platform, written, cwd), alias: `local://${written}`, repo: alias !== undefined };
 		},
-		marked: async (job: Job, folder: LocalFolder, cwd: string) => markedIn(await fresh(job, cwd), folder),
+		marked: async (job: Job, folder: LocalFolder, cwd: string) => markedIn(await fresh(job, cwd), folder.root),
 		// The folder's project, chosen and marked when none is yet: `before`, then Kata's names in order. Kata's revision guard lets only
 		// one folder mark a project. Any failed read or write is thrown: a guessed name could be another folder's project.
 		async take(job: Job, folder: LocalFolder, before: string, cwd: string): Promise<string> {
 			let held = await fresh(job, cwd);
+			const owners = new Map<number, ReturnType<typeof planOwner>>();
 			const names = localNames(path, folder.root);
 			const candidates = [before, ...names, `${names[0] ?? "workspace"}-${digest(folder.root).slice(0, 8)}`];
 			for (const [at, name] of candidates.entries()) {
 				for (;;) {
-					const mine = markedIn(held, folder);
+					const mine = markedIn(held, folder.root);
 					if (mine) return mine;
 					let project = held.find(p => p.name === name), made = false;
 					if (!project) {
@@ -102,7 +102,8 @@ export function localProjects({ kata, platform }: { kata: Kata; platform: Pick<P
 						if (project.folder === folder.root) return name;
 						break;
 					}
-					if (!made && !await free(job, project, folder, cwd, at === 0)) break;
+					const { id } = project;
+					if (!made && !await free(job, project, folder, cwd, at === 0, () => owners.get(id) ?? owners.set(id, planOwner(job, name, folder, cwd)).get(id)!)) break;
 					try {
 						await kata.run(job, ["projects", "meta", "set", String(project.id), FOLDER_KEY, folder.root, "--if-match", String(project.revision)], cwd, options);
 						return name;

@@ -270,10 +270,10 @@ export function slug(text: string | undefined, keepCase = false): string | undef
 }
 
 // Kata's labels are ASCII, so two names that would lose letters get a digest and stay two labels.
-export function repoLabel(name: string): string | undefined {
-	const label = slug(name);
-	if (!/(?![A-Za-z0-9])[\p{L}\p{N}]/u.test(name)) return label;
-	return `${slug(label?.slice(0, 55)) ?? "workspace"}-${digest(name).slice(0, 8)}`;
+export function repoLabel(name: string): string {
+	const written = name.normalize("NFC"), label = slug(written);
+	if (label && !/(?![A-Za-z0-9])[\p{L}\p{N}]/u.test(written)) return label;
+	return `${slug(label?.slice(0, 55)) ?? "workspace"}-${digest(written).slice(0, 8)}`;
 }
 
 export function digest(...parts: string[]): string {
