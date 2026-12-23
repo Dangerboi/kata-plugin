@@ -42,6 +42,9 @@ async function create($: EngineInterface): Promise<Runtime> {
 	const planWrites = cardQueue();
 	const debug = debugTo(settings.debugFile, platform.appendFile);
 	const workflow = createWorkflowRuns({ trackItems: () => settings.on("workflowItems") });
+	const letGo = ({ id, writer }: Session) => {
+		if (rt.open.get(id)?.writer === writer && rt.latest?.held.id !== id && rt.bound?.id !== id && !rt.left.has(id)) rt.open.delete(id);
+	};
 	// The core only calls back into `rt` once an event runs, after this literal is built.
 	const rt: Runtime = {
 		settings,
@@ -51,6 +54,7 @@ async function create($: EngineInterface): Promise<Runtime> {
 		state,
 		spawning: new Set(),
 		left: new Map(),
+		open: new Map(),
 		deciding: new Map(),
 		backgrounded: new Map(),
 		failures: new Map(),
@@ -80,10 +84,13 @@ async function create($: EngineInterface): Promise<Runtime> {
 					ctx.held.writer.reopen();
 					if (!before) return;
 					// A left session whose agents have all settled has nothing more to take.
-					for (const [id, session] of rt.left) if ([...session.records.values()].every(record => describe(record).settled)) rt.left.delete(id);
+					for (const [id, session] of rt.left) if ([...session.records.values()].every(record => describe(record).settled)) {
+						rt.left.delete(id);
+						void session.writer.settled().then(() => letGo(session));
+					}
 					const unfinished = [...before.records.values()].some(record => !describe(record).settled);
 					if (unfinished) rt.left.set(before.id, before);
-					rt.ending = Promise.all([rt.ending, before.writer.end(owed || unfinished).catch(rt.debug)]);
+					void before.writer.end(owed || unfinished).catch(rt.debug).then(() => letGo(before));
 				},
 				// Before the core's first switch the records are those of the session the events belong to.
 				delegateStore: recordStore(
@@ -189,12 +196,9 @@ async function attach($: EngineInterface, { startup = false, resumed }: { startu
 	}
 	rt.todoGone.reset();
 	await rt.todoGone.seed();
-	// A session that was left keeps its one writer, so a settle still writing to it is not overwritten. So does the one the core has
-	// not switched away from yet (its switch is still queued behind a slow Kata).
-	const kept = rt.left.get(id) ?? (rt.bound?.id === id ? rt.bound : undefined);
+	// A session keeps its one writer while that is in use (see `open`), so a settle or an end still writing to it is not overwritten.
+	const kept = rt.open.get(id);
 	await kept?.writer.settled();
-	// A left session comes back with a writer of its own: the end of its old one must not land on what this one saves.
-	if (!kept) await rt.ending;
 	const own = kept ? undefined : await loadSession($, id);
 	// A fork's own record is empty: it starts from what its source saved (the core's bind reads the source's snapshot through the header). In a running process the source is the session the process held;
 	// a new process (`--fork-session`) finds it in the value its transcript kept, when it has no record of its own and the named session's record is still saved.
@@ -214,6 +218,7 @@ async function attach($: EngineInterface, { startup = false, resumed }: { startu
 		workflowNames: kept?.workflowNames ?? new Map(),
 		autoMode: kept?.autoMode ?? new Set(),
 	};
+	rt.open.set(id, session);
 	const ctx = (rt.latest = contextOf($, rt, session));
 	await bindWith($, rt, ctx, startup, resumed !== undefined ? Promise.resolve(resumed) : startup ? startedWithRows($, rt) : Promise.resolve(undefined), id);
 	await rememberOrigin($, id).catch(rt.debug);

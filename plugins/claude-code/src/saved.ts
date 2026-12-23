@@ -37,7 +37,8 @@ export function sessionWriter($: EngineInterface, id: string, now: () => Promise
 	let endedAt: number | undefined, deleted = false, reopened = 0;
 	const log = entryLog({
 		entries: saved?.entries ?? seed,
-		save: async entries => deleted && !keepsSaved(entries, NAMESPACE, false) ? undefined : $.store.set(keyOf(id), { entries, updatedAt: await now(), ...(endedAt === undefined ? {} : { endedAt }) } satisfies SavedSession),
+		// The delete goes through the log's queue like every save, so a later save lands after it.
+		save: async entries => deleted && !keepsSaved(entries, NAMESPACE, false) ? $.store.delete(keyOf(id)) : $.store.set(keyOf(id), { entries, updatedAt: await now(), ...(endedAt === undefined ? {} : { endedAt }) } satisfies SavedSession),
 		debug,
 	});
 	return {
@@ -54,13 +55,9 @@ export function sessionWriter($: EngineInterface, id: string, now: () => Promise
 			const seen = reopened, at = await now();
 			if (reopened !== seen) return;
 			endedAt = at;
-			if (keepsSaved(log.entries, NAMESPACE, owed)) await log.flush();
-			else {
-				// Once deleted, a save of entries that hold nothing must not bring the record back; one that does (a close pended after the end) is still saved.
-				deleted = true;
-				await log.settled();
-				if (reopened === seen) await $.store.delete(keyOf(id));
-			}
+			// Once deleted, a save of entries that hold nothing must not bring the record back; one that does (a close pended after the end) is still saved.
+			deleted = !keepsSaved(log.entries, NAMESPACE, owed);
+			await log.flush();
 		},
 	};
 }

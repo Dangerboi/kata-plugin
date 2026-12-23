@@ -235,7 +235,7 @@ test("coming back to a session while the end of its record is still being writte
 	await removing.promise;
 	h.state.session = first;
 	const back = h.todo({ op: "init", items: ["Planned after coming back"] });
-	// Long enough for the plan to be saved, were it not to wait for the record's end.
+	// Long enough for the plan to be saved, were its save not to wait for the delete.
 	await Bun.sleep(1500);
 	release.resolve();
 	await back;
