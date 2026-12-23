@@ -1060,7 +1060,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	function waits({ metadata }: KataIssue, r: DelegateRecord): boolean {
 		const status = metadata?.[META.status];
 		if (status === "blocked") return !isPluginAttention(metadata?.[META.attentionMsg], runName(r));
-		return status === "completed" && ownPrWait(metadata ?? {});
+		// A condition someone added to the wait's message keeps it a wait; a task reopened after its merge has no flag left and is open work.
+		return status === "completed" && !!metadata?.[META.prUrl] && metadata[META.attention] === "needs-human" && !isPluginAttention(metadata[META.attentionMsg], runName(r));
 	}
 
 	// A flag someone asked for a person with: not one the plugin wrote, the wait for a PR or the claim-expiry sweep's mark.

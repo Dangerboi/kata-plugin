@@ -385,6 +385,7 @@ for (const [state, metadata] of [
   ["blocked", [["todo.status", "blocked"], ["work.attention", "stuck"], ["work.attention_msg", "Waiting on the vendor"]]],
   ["parked on a PR", [["todo.status", "blocked"], ["work.attention", "needs-human"], ["work.attention_msg", "Waiting on review of https://example.test/pr/1"], ["work.pr_url", "https://example.test/pr/1"]]],
   ["done but for its PR", [["todo.status", "completed"], ["work.attention", "needs-human"], ["work.attention_msg", "Waiting on merge of https://example.test/pr/2"], ["work.pr_url", "https://example.test/pr/2"]]],
+  ["done but for its PR, with a condition someone added", [["todo.status", "completed"], ["work.attention", "needs-human"], ["work.attention_msg", "Waiting on merge of https://example.test/pr/2, only after the security sign-off"], ["work.pr_url", "https://example.test/pr/2"]]],
 ] as const) test(`a follow-up to a finished subagent whose item is ${state} leaves the item as it was, though it runs tools, and its report is one comment`, async () => {
   const text = `Build the waiting-${state.replaceAll(" ", "-")} widget`;
   const a = lead(); const parent = await a.plan([text, "Lead step"]);

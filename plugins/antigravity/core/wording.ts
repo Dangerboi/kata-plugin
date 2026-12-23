@@ -643,7 +643,9 @@ export const closeTicketFirstLine = (content: string, ticket: string) => `"${con
 export const ticketNotWritableLine = (content: string, why: string, claimable = false) => `"${content}": ${why}. ${claimable ? "Otherwise leave" : "Leave"} the item open or drop it from your list, or ask the user to free the ticket${claimable ? "" : "; do not work around it"}.`;
 export const listedTwiceLine = (content: string, list: string) => `"${content}" is listed more than once in ${list}. Give each task its own title.`;
 // A step marked done whose issue Kata refused to create.
-export const noIssueDoneLine = (content: string, setup = false) => `"${content}" has no Kata issue yet, so it cannot be completed: ${setup ? "the plan could not be set up in Kata" : "Kata refused to create it"}. Send it as still open; once it has an issue, close that issue before marking it done.`;
+export const noIssueDoneLine = (content: string, why: "create" | "restore" | "setup") => why === "restore"
+	? `"${content}" is still closed as wontfix, so it cannot be completed: Kata refused to restore it. Send it as still open; once its issue is open, close it before marking it done.`
+	: `"${content}" has no Kata issue yet, so it cannot be completed: ${why === "setup" ? "the plan could not be set up in Kata" : "Kata refused to create it"}. Send it as still open; once it has an issue, close that issue before marking it done.`;
 export const listItemUnissued = (content: string) => `"${content}" has no Kata issue here, so it cannot be completed: send it as in_progress first.`;
 // The same for a mirrored list, where only another title makes a step of one's own.
 export const leftItemDoneLine = (content: string) => `"${content}" has no Kata issue here, so it cannot be completed: it was left open under the old plan. Leave it as it was; a step of your own takes another title.`;

@@ -1054,7 +1054,7 @@ var delegatedTicketLine = (content, ticket) => `"${content}" works ticket ${tick
 var closeTicketFirstLine = (content, ticket) => `"${content}" is the last open item of ticket ${ticket}, which is open in Kata. Close the ticket first: ${closeCommand(ticket)}.`;
 var ticketNotWritableLine = (content, why, claimable = false) => `"${content}": ${why}. ${claimable ? "Otherwise leave" : "Leave"} the item open or drop it from your list, or ask the user to free the ticket${claimable ? "" : "; do not work around it"}.`;
 var listedTwiceLine = (content, list) => `"${content}" is listed more than once in ${list}. Give each task its own title.`;
-var noIssueDoneLine = (content, setup = false) => `"${content}" has no Kata issue yet, so it cannot be completed: ${setup ? "the plan could not be set up in Kata" : "Kata refused to create it"}. Send it as still open; once it has an issue, close that issue before marking it done.`;
+var noIssueDoneLine = (content, why) => why === "restore" ? `"${content}" is still closed as wontfix, so it cannot be completed: Kata refused to restore it. Send it as still open; once its issue is open, close it before marking it done.` : `"${content}" has no Kata issue yet, so it cannot be completed: ${why === "setup" ? "the plan could not be set up in Kata" : "Kata refused to create it"}. Send it as still open; once it has an issue, close that issue before marking it done.`;
 var leftItemDoneLine = (content) => `"${content}" has no Kata issue here, so it cannot be completed: it was left open under the old plan. Leave it as it was; a step of your own takes another title.`;
 var newItemDoneLine = (content, list) => `"${content}" is not in ${list} yet: add it as pending first, then close its issue with kata close before marking it done.`;
 var HUB_UNREACHABLE = "Kata's hub is unreachable, so the call may not have gone through. Call it again once the hub answers.";
@@ -7158,7 +7158,7 @@ function createDelegates(env) {
     const status = metadata?.[META.status];
     if (status === "blocked")
       return !isPluginAttention(metadata?.[META.attentionMsg], runName(r));
-    return status === "completed" && ownPrWait(metadata ?? {});
+    return status === "completed" && !!metadata?.[META.prUrl] && metadata[META.attention] === "needs-human" && !isPluginAttention(metadata[META.attentionMsg], runName(r));
   }
   function ownFlag({ metadata }, r) {
     const flag = metadata?.[META.attention], message = metadata?.[META.attentionMsg];
@@ -9773,6 +9773,7 @@ function createNativeMirror(e) {
   const seenIds = new Set;
   let interrupted;
   let finished;
+  let passing = false;
   const nativeItems = (phases) => phases.flatMap((p) => p.tasks.map((t) => ({ phase: p.name || "Tasks", content: t.content, status: t.status })));
   const statusMap = (items) => {
     const map = new Map;
@@ -10184,6 +10185,7 @@ function createNativeMirror(e) {
     if (entryRefusal(ctx))
       return [];
     await enterPlan(job, ctx, { replay: false });
+    passing = true;
     if (state.plan.local)
       await replayLocal(job, ctx).catch(debug);
     const items = nativeItems(phases).filter((item) => item.content.trim());
@@ -10283,7 +10285,8 @@ function createNativeMirror(e) {
         asked.set(item.content, item.status);
     planAfresh(items);
     for (const content of [...Object.keys(interrupted?.landed ?? {}), ...Object.keys(interrupted?.tried ?? {})])
-      state.native.fresh.delete(content);
+      if (!state.native.owed.has(content))
+        state.native.fresh.delete(content);
     for (const [content, left] of state.native.past) {
       const open = nativeOpen(asked.get(content));
       if (hasIssue(content) ? left || open : state.native.owed.has(content) || open && (state.native.fresh.has(content) || !left && !nativeOpen(state.native.prev.get(content))))
@@ -10403,7 +10406,7 @@ function createNativeMirror(e) {
             unmade.add(step.content);
             next.unmade = true;
           }
-          state.native.owed.set(step.content, next.outage ? "outage" : "create");
+          state.native.owed.set(step.content, next.outage ? "outage" : lastClosed(step.content)?.status === "abandoned" ? "restore" : "create");
           if (!next.outage && interrupted) {
             if (triedBefore === undefined)
               delete interrupted.tried[step.content];
@@ -10483,6 +10486,8 @@ function createNativeMirror(e) {
     if (!e.native || !main(ctx))
       return;
     const branch = ctx.sessionManager?.getBranch?.() ?? [];
+    if (passing && !branch.some((entry) => entry?.id !== undefined))
+      return;
     const at = state.native.leaf === undefined ? -1 : branch.findIndex((entry) => entry?.id === state.native.leaf);
     if (at >= 0 && !branch.slice(at + 1).some((entry) => seenIds.has(entry?.id)))
       return;
@@ -10509,7 +10514,7 @@ function createNativeMirror(e) {
     const listed = statusMap(items);
     const nothingLeft = ![...state.native.prev].some(([content, status]) => nativeOpen(status) && !state.native.past.get(content)) && ![...state.native.fresh].some((content) => nativeOpen(listed.get(content)));
     const left = (item) => !!state.native.past.get(item.content);
-    startPlan(items.filter((item) => left(item) ? item.status === "in_progress" : nothingLeft));
+    startPlan(items.filter((item) => left(item) ? item.status === "in_progress" && state.native.prev.get(item.content) !== "in_progress" : nothingLeft));
   }
   function startPlan(items) {
     for (const item of items)
@@ -10519,12 +10524,17 @@ function createNativeMirror(e) {
   function oweNew(items, why) {
     for (const item of items) {
       const { content } = item;
-      if (!nativeOpen(item.status) || !content.trim() || hasIssue(content) || closedIssueOf(content))
+      if (!nativeOpen(item.status) || !content.trim() || hasIssue(content) || closedIssueOf(content) || interrupted?.landed[content] || interrupted?.tried[content])
         continue;
-      if (state.native.fresh.has(content) || !state.native.past.get(content) && (!state.native.prev.has(content) || lastClosed(content)?.status === "abandoned"))
+      const left = state.native.past.get(content), before = state.native.prev.get(content);
+      if (state.native.fresh.has(content) || !left && (!state.native.prev.has(content) || lastClosed(content)?.status === "abandoned" || left === false && !nativeOpen(before)))
         state.native.owed.set(content, why);
     }
   }
+  const refused = (content) => {
+    const why = state.native.owed.get(content);
+    return why === "create" || why === "restore";
+  };
   const lastClosed = (content) => state.plan.tasks.filter((t) => t.content === content && !t.ticket && !OPEN.has(t.status)).at(-1);
   function closedIssueOf(content) {
     const last = state.native.fresh.has(content) || state.native.owed.has(content) ? undefined : lastClosed(content);
@@ -10545,6 +10555,7 @@ function createNativeMirror(e) {
       planAfresh(nativeItems(phases));
       oweNew(nativeItems(phases), failures[0].outage ? "outage" : "setup");
     } finally {
+      passing = false;
       if (renames.length)
         pendingRenames.set(session, [...renames, ...pendingRenames.get(session) ?? []]);
       if (persist(job))
@@ -10725,7 +10736,7 @@ function createNativeMirror(e) {
       await enterPlan(job, ctx, { replay: false });
       if (e.native) {
         const theirs = new Set(state.plan.tasks.filter((t) => t.owner).map((t) => t.content));
-        const made = (content) => state.native.owed.get(content) !== "create" && !theirs.has(content);
+        const made = (content) => !refused(content) && !theirs.has(content);
         const listed = new Map([...statusMap(nativeItems(previous))].filter(([content]) => made(content)));
         const order = state.native.order.filter(made);
         if (listed.size !== [...state.native.prev.keys()].filter(made).length || [...listed].some(([content, status]) => state.native.prev.get(content) !== status) || [...listed.keys()].some((content, at) => order[at] !== content)) {
@@ -10741,7 +10752,7 @@ function createNativeMirror(e) {
         if (e.native && state.native.past.get(content) && !hasIssue(content) && !state.native.fresh.has(content) && !state.native.owed.has(content))
           return [leftItemDoneLine(content)];
         const why = state.native.owed.get(content);
-        return why && why !== "outage" && !hasIssue(content) ? [noIssueDoneLine(content, why === "setup")] : [];
+        return why && why !== "outage" && !hasIssue(content) ? [noIssueDoneLine(content, why)] : [];
       });
       const said = [refusal, ...missing].filter(Boolean).join(`
 `) || undefined;
@@ -10825,7 +10836,7 @@ function createNativeMirror(e) {
       if (!record || out())
         return none;
       const titles = [...new Set(nativeItems(record.list).filter((item) => nativeOpen(item.status)).map((item) => item.content).filter((content) => content.trim() && !hasIssue(content)))];
-      if (finished === record && !titles.some((title) => state.native.owed.get(title) === "create"))
+      if (finished === record && !titles.some(refused))
         return none;
       if (!titles.length)
         return none;

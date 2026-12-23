@@ -200,8 +200,9 @@ test("a resumed session closes a task parked on a merged PR with pr:<url>, and t
 	expect(close.payload.message.length).toBeGreaterThanOrEqual(40);
 	expect(close.payload.message).toContain(PR);
 	expect(close.payload.message).toContain("Merged one");
+	// The status and the flag are written after the close.
+	await eventually(async () => (await metaOf(merged.short_id))["todo.status"], "completed");
 	const meta = await metaOf(merged.short_id);
-	expect(meta["todo.status"]).toBe("completed");
 	expect(meta["work.attention"]).not.toBe("needs-human");
 	const open = await childNamed(h, "Still open"), closed = await childNamed(h, "Closed unmerged");
 	for (const child of [open, closed]) {
