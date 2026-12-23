@@ -1,20 +1,35 @@
 // An in-memory stand-in for the `kata` CLI, for tests that would otherwise spend their time starting processes. It covers
-// only the verbs and flags the delegate lifecycle uses and answers anything else with a usage error, so a new call shows up
-// as a failure instead of a silent guess. `tests/core/delegates-untracked.test.ts` holds its answers equal to the real
-// binary's on whole scenarios.
+// only the verbs and flags the tests on it send. Anything else is a usage error and is listed in `unsupported`, which those
+// tests expect to be empty: the core survives a failed call, so the error alone would pass unseen.
+// `tests/core/delegates-untracked.test.ts` holds its answers equal to the real binary's. Not modelled: a look-alike is only
+// an equal title and body (Kata scores similarity), and values Kata would refuse to store are stored.
 import type { KataLaunch } from "./kata-fixture";
 
-interface FakeComment { uid: string; body: string; teammate?: string; author: string; reply_to_uid?: string; key?: string }
+interface FakeComment { uid: string; body: string; teammate?: string; author: string; reply_to_uid?: string; key?: string; fingerprint?: string }
 interface FakeIssue {
   id: number; uid: string; short_id: string; project_id: number; project: string; title: string; body: string; status: "open" | "closed";
   closed_reason?: string; closed_at?: string; owner?: string; assignment_expires_on?: string; author: string; metadata: Record<string, unknown>;
-  revision: number; labels: Set<string>; parent?: number; comments: FakeComment[]; created_at: string; created: number; updated: number; key?: string; fingerprint?: string;
+  revision: number; labels: Set<string>; parent?: number; comments: FakeComment[]; created_at: string; created: number; updated: number; key?: string; fingerprint?: string; close_key?: string;
 }
 
 const ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz";
-const VALUE_FLAGS = new Set(["teammate", "workspace", "project", "idempotency-key", "body", "meta", "label", "parent", "owner", "message", "evidence", "reply", "if-match", "if-value", "status", "sort", "limit", "after", "for", "to", "if-from", "ttl"]);
-const BOOL_FLAGS = new Set(["json", "force-new", "json-value", "if-absent", "if-unowned", "done", "wontfix", "clear", "no-replace", "all"]);
+// The flags each verb takes; a trailing `=` marks one with a value. Every verb also takes `--json`, `--workspace` and `--project`.
+const FLAGS: Record<string, string> = {
+  version: "", daemon: "", init: "", whoami: "", projects: "", show: "", status: "", label: "",
+  list: "status= sort= limit= meta= label=",
+  create: "force-new idempotency-key= body= meta= label= parent= owner=",
+  claim: "if-unowned ttl=",
+  unassign: "expect-owner=",
+  comment: "body= teammate= reply= idempotency-key=",
+  close: "done wontfix message= evidence= teammate= if-match= idempotency-key=",
+  meta: "if-match= if-value= if-absent json-value",
+  notify: "to= message= no-replace clear if-from=",
+  inbox: "for=",
+  events: "after= limit= all",
+};
+const flagsOf = (verb: string) => new Map(`json workspace= project= ${FLAGS[verb]}`.split(" ").filter(Boolean).map(f => [f.replace("=", ""), f.endsWith("=")] as const));
 
+class Unsupported extends Error {}
 class Refused extends Error {
   constructor(readonly exit: number, readonly kind: string, readonly code: string | undefined, message: string, readonly data?: Record<string, unknown>) { super(message); }
 }
@@ -23,6 +38,9 @@ const notFound = () => new Refused(4, "not_found", "issue_not_found", "issue not
 const inboxKey = (address: string) => `notify.${Buffer.from(address).toString("base64url")}`;
 
 export function fakeKata() {
+  const unsupported: string[] = [];
+  // The project each workspace folder was initialised for.
+  const workspaces = new Map<string, string>();
   const projects: { id: number; uid: string; name: string }[] = [];
   const issues: FakeIssue[] = [];
   const events: { event_id: number; type: string; project_name: string; issue_short_id?: string; payload: Record<string, unknown> }[] = [];
@@ -60,12 +78,13 @@ export function fakeKata() {
     return emit(type, issue.project, issue.project_id, actor, payload, issue);
   }
 
-  function find(ref: string, scope?: string): FakeIssue {
+  function lookUp(ref: string, scope?: string): FakeIssue {
     const hash = ref.lastIndexOf("#");
     const name = hash < 0 ? scope : ref.slice(0, hash), id = ref.slice(hash + 1).toLowerCase();
-    if (name !== undefined) project(name);
+    if (name === undefined) throw new Refused(3, "validation", undefined, "no project bound to this workspace; use a qualified ref (e.g. kata#abc4)");
+    project(name);
     if (!/^[0-9a-hjkmnp-tv-z]{4,26}$/.test(id)) throw new Refused(3, "validation", undefined, `"${ref}" is not a valid issue ref: shortid: invalid ref`);
-    const issue = issues.find(i => (name === undefined || i.project === name) && (i.short_id === id || i.uid.toLowerCase() === id));
+    const issue = issues.find(i => i.project === name && (i.short_id === id || i.uid.toLowerCase() === id));
     if (!issue) throw notFound();
     return issue;
   }
@@ -83,14 +102,22 @@ export function fakeKata() {
   const commentView = (c: FakeComment) => ({ uid: c.uid, handle: `c:${c.uid.slice(-6).toLowerCase()}`, author: c.author, body: c.body, ...(c.teammate ? { teammate: c.teammate } : {}), ...(c.reply_to_uid ? { reply_to_uid: c.reply_to_uid, reply_kind: "reply" } : {}) });
   const written = (issue: FakeIssue, event: object | null, extra: Record<string, unknown> = {}) => ({ issue: view(issue), ...extra, event, changed: event !== null });
 
-  function execute(verb: string, rest: string[], flags: Map<string, string[]>, after: string[], env: NodeJS.ProcessEnv): unknown {
+  function execute(verb: string, rest: string[], flags: Map<string, string[]>, after: string[], env: NodeJS.ProcessEnv, cwd: string): unknown {
     const one = (name: string) => flags.get(name)?.at(-1), has = (name: string) => flags.has(name), all = (name: string) => flags.get(name) ?? [];
     const actor = env.KATA_AUTHOR ?? "lead-actor", teammate = one("teammate");
-    const scope = one("project");
+    const folder = one("workspace") ?? cwd, scope = one("project") ?? workspaces.get(folder);
+    const find = (ref: string) => lookUp(ref, scope);
+    // The project a call without a ref works in.
+    const scoped = () => {
+      if (scope === undefined) throw new Refused(4, "not_found", "project_not_initialized", "no .kata.toml ancestor and no git ancestor");
+      return project(scope);
+    };
     switch (verb) {
-      case "version": return { version: env.KATA_FAKE_VERSION ?? "v0.27.0" };
-      case "daemon": return {};
-      case "init": addProject(scope!); return {};
+      case "version": return { version: "v0.27.0" };
+      case "daemon":
+        if (rest[0] === "start" || rest[0] === "stop") return {};
+        break;
+      case "init": addProject(one("project")!); workspaces.set(folder, one("project")!); return {};
       case "whoami": return { actor, source: "env" };
       case "projects":
         if (rest[0] === "create") return { project: addProject(rest[1]!) };
@@ -100,7 +127,7 @@ export function fakeKata() {
         const issue = find(rest[0]!);
         const parent = issues.find(i => i.id === issue.parent);
         // Kata lists children, and by default every list, most recently updated first.
-        const children = issues.filter(i => i.parent === issue.id).sort((a, b) => b.updated - a.updated);
+        const children = issues.filter(i => i.parent === issue.id).sort((a, b) => b.updated - a.updated || b.id - a.id);
         return {
           issue: { ...view(issue), ...(issue.labels.size ? { labels: [...issue.labels].sort() } : {}) },
           comments: issue.comments.map(commentView), comments_truncated: false,
@@ -115,11 +142,12 @@ export function fakeKata() {
       }
       case "list": {
         const status = one("status") ?? "open", key = one("sort") === "created" ? "created" : "updated";
-        const found = issues.filter(i => (!scope || i.project === project(scope).name)
+        const inProject = scoped().name;
+        const found = issues.filter(i => i.project === inProject
           && (status === "all" || i.status === status)
           && all("meta").every(pair => { const at = pair.indexOf("="); return String(i.metadata[pair.slice(0, at)]) === pair.slice(at + 1); })
           && all("label").every(label => i.labels.has(label)))
-          .sort((a, b) => b[key] - a[key]);
+          .sort((a, b) => b[key] - a[key] || b.id - a.id);
         return { complete: true, truncated: false, issues: found.slice(0, Number(one("limit") ?? found.length)).map(listed) };
       }
       case "create": {
@@ -132,9 +160,9 @@ export function fakeKata() {
           return written(replay, null);
         }
         const parent = one("parent") === undefined ? undefined : find(one("parent")!);
-        const inProject = scope ? project(scope) : parent ? project(parent.project) : projects[0]!;
+        const inProject = one("project") === undefined && parent ? project(parent.project) : scoped();
         if (!has("force-new")) {
-          const twins = issues.filter(i => i.project === inProject.name && i.status === "open" && i.title.trim().toLowerCase() === title.trim().toLowerCase());
+          const twins = issues.filter(i => i.project === inProject.name && i.status === "open" && i.title.trim().toLowerCase() === title.trim().toLowerCase() && i.body === (one("body") ?? ""));
           if (twins.length) throw new Refused(5, "conflict", "duplicate_candidates", "an existing issue matches this title", { candidates: twins.map(t => ({ uid: t.uid, short_id: t.short_id, qualified_id: qualified(t), title: t.title, score: 1 })) });
         }
         const uid = newUid();
@@ -142,8 +170,8 @@ export function fakeKata() {
         const issue: FakeIssue = { id: issues.length + 1, uid, short_id: uid.slice(-4).toLowerCase(), project_id: inProject.id, project: inProject.name, title, body: one("body") ?? "", status: "open", owner: one("owner"), author: actor, metadata, revision: 0, labels: new Set(all("label")), parent: parent?.id, comments: [], created_at: stamp(), created: ++sequence, updated: 0, key, fingerprint };
         issues.push(issue);
         const event = wrote(issue, "issue.created", actor);
-        // Linking a child is a write to its parent.
-        if (parent) { parent.revision++; parent.updated = ++sequence; }
+        // Linking a child is a write to its parent, at the same moment.
+        if (parent) { parent.revision++; parent.updated = issue.updated; }
         return written(issue, event);
       }
       case "claim": {
@@ -155,10 +183,22 @@ export function fakeKata() {
         const event = wrote(issue, "issue.assigned", actor, { owner: actor });
         return written(issue, event, { events: [event] });
       }
+      case "unassign": {
+        const issue = find(rest[0]!), expected = one("expect-owner");
+        if (expected !== undefined && issue.owner !== expected) throw new Refused(5, "conflict", "owner_mismatch", "issue owner does not match expected owner", { expected_owner: expected, current_owner: issue.owner ?? null });
+        if (!issue.owner) return written(issue, null);
+        delete issue.owner;
+        delete issue.assignment_expires_on;
+        return written(issue, wrote(issue, "issue.unassigned", actor));
+      }
       case "comment": {
         const issue = find(rest[0]!), key = one("idempotency-key");
+        const fingerprint = JSON.stringify([one("body"), teammate, one("reply")?.split(":").pop()]);
         const replay = key !== undefined && issue.comments.find(c => c.key === key);
-        if (replay) return written(issue, null, { comment: commentView(replay) });
+        if (replay) {
+          if (replay.fingerprint !== fingerprint) throw new Refused(5, "conflict", "idempotency_mismatch", "idempotency key matched a prior comment with a different fingerprint");
+          return written(issue, null, { comment: commentView(replay) });
+        }
         const reply = one("reply");
         let target: FakeComment | undefined;
         if (reply !== undefined) {
@@ -167,7 +207,7 @@ export function fakeKata() {
           target = issue.comments.find(c => c.uid.toLowerCase().endsWith(handle));
           if (!target) throw new Refused(4, "not_found", "comment_not_found", "comment not found");
         }
-        const comment: FakeComment = { uid: newUid(), body: one("body")!, teammate, author: actor, reply_to_uid: target?.uid, key };
+        const comment: FakeComment = { uid: newUid(), body: one("body")!, teammate, author: actor, reply_to_uid: target?.uid, key, fingerprint };
         issue.comments.push(comment);
         issue.updated = ++sequence;
         const event = emit("issue.commented", issue.project, issue.project_id, actor, { comment_uid: comment.uid, body: comment.body }, issue);
@@ -180,17 +220,33 @@ export function fakeKata() {
         return written(issue, event, { comment: commentView(comment) });
       }
       case "close": {
-        const issue = find(rest[0]!);
-        if (issue.status === "closed") return written(issue, null);
+        const issue = find(rest[0]!), key = one("idempotency-key");
+        if (has("done") === has("wontfix")) throw new Refused(2, "usage", undefined, has("done") ? "flag conflict: multiple reason sugar flags set: done, wontfix" : "close needs a reason");
+        const reason = has("wontfix") ? "wontfix" : "done", least = has("wontfix") ? 60 : 40;
+        const invalid = (message: string) => new Refused(3, "validation", "validation", message);
+        const length = (one("message") ?? "").trim().replace(/\s+/g, " ").replace(/[.?!]+$/, "").length;
+        if (length < least) throw invalid(`message too short for reason=${reason} (need >=${least} chars after normalization, got ${length})`);
+        const accepted = has("wontfix") ? ["refuted"] : ["commit", "pr", "test", "reviewed-paths", "external", "confirmed", "attachment", "file"];
+        const refused = all("evidence").map(e => e.split(":")[0]!).find(type => !accepted.includes(type));
+        if (refused) throw invalid(`evidence type "${refused}" not allowed for reason=${reason}`);
+        if (has("done") && !has("evidence")) throw invalid("evidence required for reason=done");
         const match = one("if-match");
         if (match !== undefined && Number(match) !== issue.revision) throw new Refused(6, "confirm", "revision_conflict", `issue revision is ${issue.revision}`);
+        if (issue.status === "closed") {
+          if (key !== undefined && key !== issue.close_key) throw new Refused(5, "conflict", "issue_already_closed", "issue was already closed by another request");
+          return written(issue, null);
+        }
         const open = issues.filter(i => i.parent === issue.id && i.status === "open");
         if (open.length) throw new Refused(5, "conflict", "parent_has_open_children", `refusing — issue has ${open.length} open children`);
         issue.status = "closed";
-        issue.closed_reason = has("wontfix") ? "wontfix" : "done";
+        issue.closed_reason = reason;
         issue.closed_at = stamp();
+        issue.close_key = key;
         delete issue.assignment_expires_on;
-        return written(issue, wrote(issue, "issue.closed", actor, { reason: issue.closed_reason, message: one("message"), evidence: all("evidence"), closed_at: issue.closed_at }));
+        const event = wrote(issue, "issue.closed", actor, { reason: issue.closed_reason, message: one("message"), evidence: all("evidence"), closed_at: issue.closed_at });
+        // A close takes the review label off, without another revision.
+        if (issue.labels.delete("needs-review")) emit("issue.unlabeled", issue.project, issue.project_id, actor, { label: "needs-review" }, issue);
+        return written(issue, event);
       }
       case "meta": {
         const [op, ref] = rest, key = rest[2]!, issue = find(ref!);
@@ -231,36 +287,41 @@ export function fakeKata() {
         return written(issue, wrote(issue, "issue.metadata_updated", actor, { key }));
       }
       case "inbox": {
-        const to = one("for")!, key = inboxKey(to);
-        return { recipient: to, requests: issues.filter(i => i.status === "open" && i.metadata[key]).map(i => ({ ref: i.short_id, title: i.title, ...i.metadata[key] as object })) };
+        const to = one("for")!, key = inboxKey(to), inProject = scoped().name;
+        return { recipient: to, requests: issues.filter(i => i.project === inProject && i.status === "open" && i.metadata[key]).map(i => ({ ref: i.short_id, title: i.title, ...i.metadata[key] as object })) };
       }
       case "events": {
         const from = Number(one("after") ?? 0), limit = Number(one("limit") ?? 100);
-        const page = events.filter(e => e.event_id > from && (!scope || e.project_name === scope)).slice(0, limit);
+        const inProject = has("all") ? undefined : scoped().name;
+        const page = events.filter(e => e.event_id > from && (inProject === undefined || e.project_name === inProject)).slice(0, limit);
         return { reset_required: false, events: page, next_after_id: page.at(-1)?.event_id ?? from };
       }
     }
-    throw new Refused(2, "usage", undefined, `the fake Kata has no ${verb} ${rest.join(" ")}`);
+    throw new Unsupported(`the fake Kata has no ${verb} ${rest.join(" ")}`);
   }
 
-  const launch: KataLaunch = async (args, { env }) => {
+  const launch: KataLaunch = async (args, { env, cwd }) => {
     const flags = new Map<string, string[]>(), words: string[] = [], after: string[] = [];
     try {
+      const known = Object.hasOwn(FLAGS, args[0]!) ? flagsOf(args[0]!) : undefined;
+      if (!known) throw new Unsupported(`the fake Kata has no ${args[0]}`);
       for (let i = 0; i < args.length; i++) {
         const word = args[i]!;
         if (word === "--") { after.push(...args.slice(i + 1)); break; }
         if (!word.startsWith("--")) { words.push(word); continue; }
         const name = word.slice(2);
-        if (!VALUE_FLAGS.has(name) && !BOOL_FLAGS.has(name)) throw new Refused(2, "usage", undefined, `the fake Kata has no flag ${word}`);
-        (flags.get(name) ?? flags.set(name, []).get(name)!).push(VALUE_FLAGS.has(name) ? args[++i]! : "");
+        if (!known.has(name)) throw new Unsupported(`the fake Kata has no ${args[0]} ${word}`);
+        (flags.get(name) ?? flags.set(name, []).get(name)!).push(known.get(name) ? args[++i]! : "");
       }
-      const out = execute(words[0]!, words.slice(1), flags, after, env);
+      const out = execute(words[0]!, words.slice(1), flags, after, env, cwd);
       return { code: 0, stdout: JSON.stringify({ kata_api_version: 1, ...out as object }) + "\n", stderr: "", killed: false };
-    } catch (error) {
+    } catch (cause) {
+      if (cause instanceof Unsupported) unsupported.push(`${cause.message} (kata ${args.join(" ")})`);
+      const error = cause instanceof Unsupported ? new Refused(2, "usage", undefined, cause.message) : cause;
       if (!(error instanceof Refused)) throw error;
       const { exit, kind, code, message, data } = error;
       return { code: exit, stdout: "", stderr: JSON.stringify({ error: { kind, code, message, exit_code: exit, data } }) + "\n", killed: false };
     }
   };
-  return launch;
+  return { launch, unsupported };
 }

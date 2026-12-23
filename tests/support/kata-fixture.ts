@@ -205,8 +205,15 @@ interface RealKataOptions {
   launch?: KataLaunch;
 }
 
+// What the fixtures of the running test file did to `process.env`, in order; undone from the last back, so a file with two of them gets its own environment back.
+const applied: { by: object; undo: () => void }[] = [];
+function undoEnv(by: object) {
+  const at = applied.findIndex(entry => entry.by === by);
+  if (at >= 0) for (const { undo } of applied.splice(at).reverse()) undo();
+}
+
 /**
- * `kataStore` for a test file; call it once at the top. Every test starts with the same `process.env`: the scrubbed
+ * `kataStore` for a test file; call it at the top, once unless the file compares two stores. Every test starts with the same `process.env`: the scrubbed
  * variables gone, then the runner's `TEST_DEFAULTS` (labels off: no test reaches an `agentsview`, real or recorded, unless it turns them on with its own stand-in), `KATA_AUTHOR` and `options.process` set, every registered `resetPerTest` state back at its start, so a variable one test sets never reaches the next.
  * After the last test the daemon is stopped and `process.env` is what it was before the file.
  */
@@ -214,7 +221,7 @@ export function realKata(options: RealKataOptions) {
   const store = kataStore(options.prefix, options.author, options.env, options.project, options.launch);
   // The previous test's environment is undone when the next one starts, not in an afterEach: a file's own afterEach
   // (a session shutdown, say) runs after this fixture's and still needs the adopted store.
-  let restore = () => {};
+  const restore = () => undoEnv(store);
   // Start the daemon on its own, with a budget of its own: a first call that starts it implicitly shares the 5 s call budget (and its 15 s hook budget) with the
   // daemon's startup, which under host load fails the minimum Kata's `init` with "Command failed" or "local Unix-socket daemon request canceled".
   // Each attempt is bounded by Kata's own start wait (about 35 s on the minimum Kata) or DAEMON_START_TIMEOUT, whichever ends first; the detached
@@ -234,11 +241,10 @@ export function realKata(options: RealKataOptions) {
     // A session's derived inbox address changes what most tests see; only the tests of that feature turn it on.
     for (const key of SESSION_INBOX_VARS) process.env[key] = "0";
     Object.assign(process.env, TEST_DEFAULTS, { KATA_AUTHOR: options.author, ...options.process });
-    restore = () => {
+    applied.push({ by: store, undo: () => {
       unadopt?.();
       for (const [key, value] of saved) value === undefined ? delete process.env[key] : process.env[key] = value;
-      restore = () => {};
-    };
+    } });
   });
   // A call through `store.run` that a host still runs when the file ends (its background work) starts a daemon again when
   // it lands after the stop; `end` stops the daemon only once no such call is running. Adopted hosts that spawn kata from PATH are not tracked.

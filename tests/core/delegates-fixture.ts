@@ -16,8 +16,8 @@ const PROJECT = "delegates-test";
 const DELEGATE = delegateKeys("omp"), SESSION_PARENT = sessionParentKeys("omp");
 
 /**
- * The delegate lifecycle through the core's delegate events, against real Kata in a throwaway store.
- * Call it once at the top of a test file; it registers that file's hooks, so every file gets its own store.
+ * The delegate lifecycle through the core's delegate events, against real Kata in a throwaway store, or what `launch` answers.
+ * Call it at the top of a test file, once per store; it registers that file's hooks, so every file gets its own.
  */
 export function delegatesFixture(options: { launch?: KataLaunch } = {}) {
   const LEAD = "lead-mate";
