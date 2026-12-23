@@ -118,8 +118,8 @@ export function createPlanOps(d: PlanOpsDeps): OwnPlanOps {
 	const { namespace, state, kata, debug, path, memory, issues: { owned, work } } = d;
 	const keys = sessionParentKeys(namespace);
 
-	const flagKey = (task: Task) => `${namespace}-done:${digest(task.ticket!, task.phase, task.content, String(task.at ?? 0))}`;
-	const noteKey = (task: Task, verb: string) => `${namespace}-item:${digest(d.currentId() ?? "", task.ticket!, task.phase, task.content, String(task.at ?? 0))}:${verb}`;
+	const flagKey = (task: Task) => `${namespace}-done:${digest(task.ticket!, task.phase, task.content, String(task.again ?? task.at ?? 0))}`;
+	const noteKey = (task: Task, verb: string) => `${namespace}-item:${digest(d.currentId() ?? "", task.ticket!, task.phase, task.content, String(task.again ?? task.at ?? 0))}:${verb}`;
 	// The done note has one key per item, and its body carries the evidence: a retry after a refused close with other evidence answers `idempotency_mismatch`.
 	// The item is already noted then, and the retry goes on to the close.
 	const note = (job: Job, task: Task, verb: string, body: string, cwd: string) => kata.run(job, ["comment", task.ticket!, "--idempotency-key", noteKey(task, verb), "--body", body], cwd)

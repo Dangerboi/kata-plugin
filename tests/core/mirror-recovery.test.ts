@@ -8,10 +8,10 @@ const PROJECT = "delegates-test";
 const { binary, cwd, run, kata, text } = realKata({ prefix: "mirrec", author: "v2-builder", project: PROJECT, adopt: true });
 
 type Exec = Parameters<typeof ompCore>[0]["exec"];
-function session(wrap: (real: Exec) => Exec = real => real) {
+function session(wrap: (real: Exec) => Exec = real => real, wholeList?: true) {
   const id = `mirrec-${unique()}`, entries: any[] = [];
   const real: Exec = async (_file, args, opts) => run(args, opts.cwd, opts.timeout, undefined, opts.input);
-  const core = ompCore({ entries, executable: binary, exec: wrap(real) });
+  const core = ompCore({ entries, executable: binary, exec: wrap(real), wholeList });
   return { core, ctx: { cwd, sessionManager: { getSessionId: () => id, getBranch: () => entries } } };
 }
 const list = (statuses: Record<string, NativePhase["tasks"][number]["status"]>): NativePhase[] => [{ name: "Tasks", tasks: Object.entries(statuses).map(([content, status]) => ({ content, status })) }];
@@ -30,6 +30,35 @@ test("a step the list moves from completed back to pending reopens its closed is
     await core.todo.mirror(ctx, list({ [a]: status }));
   }
   expect((await issueOf(a)).status).toBe("open");
+});
+
+const statusesOf = async (name: string) => (await kata(["list", "--all", "--status", "all", "--json"])).issues.filter((issue: any) => issue.title === name).map((issue: any) => issue.status).sort();
+
+test("a new plan that repeats a finished step gets a new issue and leaves the finished one closed", async () => {
+  const { core, ctx } = session();
+  const [a, other] = [title("Run the tests"), title("Docs")];
+  await core.todo.mirror(ctx, list({ [a]: "pending", [other]: "pending" }));
+  await closeTask(a);
+  await core.todo.mirror(ctx, list({ [a]: "completed", [other]: "pending" }));
+  const next = list({ [a]: "in_progress", [other]: "pending" });
+  expect(await core.todo.listRefusal(ctx, list({ [a]: "completed", [other]: "pending" }), next, { op: "init" })).toBeUndefined();
+  await core.todo.mirror(ctx, next);
+  expect(await statusesOf(a)).toEqual(["closed", "open"]);
+});
+
+test("on a host that names no op, a finished step reopens while the list had work left and is a new issue once it had none", async () => {
+  const { core, ctx } = session(real => real, true);
+  const [a, other] = [title("Run the tests"), title("Docs")];
+  await core.todo.mirror(ctx, list({ [a]: "pending", [other]: "pending" }));
+  await closeTask(a);
+  await core.todo.mirror(ctx, list({ [a]: "completed", [other]: "pending" }));
+  await core.todo.mirror(ctx, list({ [a]: "pending", [other]: "pending" }));
+  expect(await statusesOf(a)).toEqual(["open"]);
+  await closeTask(a);
+  await closeTask(other);
+  await core.todo.mirror(ctx, list({ [a]: "completed", [other]: "completed" }));
+  await core.todo.mirror(ctx, list({ [a]: "pending" }));
+  expect(await statusesOf(a)).toEqual(["closed", "open"]);
 });
 
 test("a replay that left steps without an issue says which, five titles and the rest counted, once", async () => {

@@ -1,8 +1,9 @@
 // Generated from core/list-diff.ts; edit there.
 // A whole todo list against the Kata plan, as OpenCode's `todowrite` and dsh's `todo_write` send it: pure, no Kata, no host, no I/O.
-import { proofProblem } from "./model";
+import { itemTicket, proofProblem } from "./model";
+import { QUALIFIED_REF_ONLY } from "./refs";
 import { OPEN, type Status } from "./status";
-import { LIST_BLANK_ITEM, listBackToPending, listCancelNeedsReason, listCompleteNeedsProof, listItemAlreadyClosed, listItemMissing, listNewItemCancelled, listPlanTail, listRefusal, listRepeatedItem, listSharedTicketItem, type ToolWording } from "./wording";
+import { LIST_BLANK_ITEM, listBackToPending, listCancelNeedsReason, listCompleteNeedsProof, listItemAlreadyClosed, listItemMissing, listItemReopened, listNewItemCancelled, listPlanTail, listRefusal, listRepeatedItem, listSharedTicketItem, type ToolWording } from "./wording";
 import { groupsOf, representative, type PlanItem } from "./plan-copies";
 
 export const LIST_STATUSES = ["pending", "in_progress", "completed", "cancelled"] as const;
@@ -86,11 +87,20 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 			// so either closed status is the same item.
 			const mixed = all.some(t => t.status === "completed") && all.some(t => t.status === "abandoned");
 			if (mixed && (item.status === "completed" || item.status === "cancelled")) continue;
-			if (item.status !== LISTED[current.status]) problems.push(listItemAlreadyClosed(item.content, LISTED[current.status], item.status));
+			if (item.status !== LISTED[current.status]) {
+				// A ticket item's ticket is never reopened from here, and a local plan's task has no issue to reopen.
+				const ref = !itemTicket(item.content) && current.ref && QUALIFIED_REF_ONLY.test(current.ref) ? current.ref : undefined;
+				problems.push(listItemAlreadyClosed(item.content, LISTED[current.status], item.status, ref));
+			}
 			continue;
 		}
 		const copies = all.filter(t => OPEN.has(t.status));
-		if (item.status === "completed") { finish(item, copies, all); continue; }
+		if (item.status === "completed") {
+			// The proof resent with a reopened task is the one its earlier close already took.
+			if (copies.some(t => t.reopened)) problems.push(listItemReopened(item.content));
+			else finish(item, copies, all);
+			continue;
+		}
 		if (item.status === "cancelled") { cancel(item, copies, all); continue; }
 
 		const ofStatus = (...statuses: Status[]) => copies.filter(t => statuses.includes(t.status));

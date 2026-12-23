@@ -464,6 +464,7 @@ function tasksOf(children, parent, rule) {
       status = meta[META.status] === "abandoned" ? "abandoned" : closedTaskStatus(c.closed_reason);
     else
       status = openTaskStatus(meta[META.status]);
+    const waiting = c.status !== "closed" && meta[META.status] === "completed" && meta[META.attention] === "needs-human" && httpsUrl(meta[META.prUrl]) ? true : undefined;
     return {
       ref: qualifiedRef(c, parent),
       url: webUrl(c.web_url),
@@ -482,7 +483,8 @@ function tasksOf(children, parent, rule) {
       pr: status === "blocked" ? parkedOn(meta) : undefined,
       verify: meta["verify.required"] === undefined ? undefined : String(meta["verify.required"]),
       prUrl: c.status === "closed" ? undefined : httpsUrl(meta[META.prUrl]),
-      waiting: c.status !== "closed" && meta[META.status] === "completed" && meta[META.attention] === "needs-human" && httpsUrl(meta[META.prUrl]) ? true : undefined
+      waiting,
+      reopened: c.status !== "closed" && meta[META.status] === "completed" && !waiting && !hasLabel(c, NEEDS_REVIEW) ? true : undefined
     };
   });
 }
@@ -9029,8 +9031,8 @@ var sessionTitle = (namespace, sessionId) => `${namespace} session ${sessionId.r
 function createPlanOps(d) {
   const { namespace, state, kata, debug, path, memory, issues: { owned, work } } = d;
   const keys = sessionParentKeys(namespace);
-  const flagKey = (task) => `${namespace}-done:${digest(task.ticket, task.phase, task.content, String(task.at ?? 0))}`;
-  const noteKey = (task, verb) => `${namespace}-item:${digest(d.currentId() ?? "", task.ticket, task.phase, task.content, String(task.at ?? 0))}:${verb}`;
+  const flagKey = (task) => `${namespace}-done:${digest(task.ticket, task.phase, task.content, String(task.again ?? task.at ?? 0))}`;
+  const noteKey = (task, verb) => `${namespace}-item:${digest(d.currentId() ?? "", task.ticket, task.phase, task.content, String(task.again ?? task.at ?? 0))}:${verb}`;
   const note = (job, task, verb, body, cwd) => kata.run(job, ["comment", task.ticket, "--idempotency-key", noteKey(task, verb), "--body", body], cwd).catch((error) => {
     if (verb === "done" && isKataCode(error, "idempotency_mismatch"))
       return "";
@@ -9394,7 +9396,7 @@ function lastOfTicket(tasks, prev, listed, led, task, isParent = () => false) {
   const keeps = (other) => OPEN.has(other.status) && other.content !== task.content && (nativeOpen(listed.get(other.content)) || !listed.has(other.content) && (!prev.has(other.content) || !led(other)));
   return !tasks.some((other) => (other.ticket === ticket || !other.ticket && isParent(ticket)) && keeps(other));
 }
-function diffNativeList(tasks, prev, next, led, isParent, tried = new Map) {
+function diffNativeList(tasks, prev, next, led, isParent, tried = new Map, newPlan = false) {
   const listed = new Map;
   for (const item of next)
     if (!listed.has(item.content))
@@ -9442,10 +9444,13 @@ function diffNativeList(tasks, prev, next, led, isParent, tried = new Map) {
     } else if (!open) {
       if (before !== undefined && nativeOpen(before) && !(task.ticket && wanted === "in_progress"))
         continue;
-      if (wanted === "pending")
-        adds.push({ step: "append", phase: task.phase, content });
+      const last = task.ticket ? task : group.at(-1);
+      if (newPlan && !task.ticket)
+        adds.push({ step: "append", phase: task.phase, content, start: wanted === "in_progress" });
+      else if (wanted === "pending")
+        adds.push({ step: "append", phase: task.phase, content, ...task.ticket ? {} : { reopen: last } });
       else
-        starts.push({ step: "start", task });
+        starts.push({ step: "start", task: last });
     } else if (wanted === "in_progress") {
       for (const c of mine)
         if (c.status === "pending" || c.released)
@@ -9539,6 +9544,7 @@ function createNativeMirror(e) {
   const lists = createAppliedLists(e.timers);
   const mirrorStamps = new Map;
   const pendingRenames = new Map;
+  const newPlans = new Set;
   const seenIds = new Set;
   let interrupted;
   let finished;
@@ -10040,7 +10046,8 @@ function createNativeMirror(e) {
     for (const item of items)
       if (!asked.has(item.content))
         asked.set(item.content, item.status);
-    const steps = diffNativeList(state.plan.tasks, known, items, leads, (ticket) => !!state.plan.parent && sameRef(ticket, state.plan.parent), new Map(Object.entries(interrupted?.tried ?? {})));
+    const session = sid(ctx) ?? "", newPlan = newPlans.has(session) || e.wholeList && ![...state.native.prev.values()].some(nativeOpen);
+    const steps = diffNativeList(state.plan.tasks, known, items, leads, (ticket) => !!state.plan.parent && sameRef(ticket, state.plan.parent), new Map(Object.entries(interrupted?.tried ?? {})), newPlan);
     const stayed = isLeadCall(job) && !state.plan.local ? state.plan.tasks.filter((t) => OPEN.has(t.status) && waitsOnPr(t) && known.has(t.content) && !asked.has(t.content) && leads(t)) : [];
     if (stayed.length)
       memory().lead.push({ key: `left-waiting:${digest(...stayed.map((t) => t.ref))}`, line: stayedOpenLine(stayed.map((t) => `${t.ref} ("${t.content}")`)) });
@@ -10067,6 +10074,14 @@ function createNativeMirror(e) {
             await apply(job, { op: "start", task: step.task.ref }, ctx);
             break;
           case "append": {
+            if (step.reopen) {
+              const task = state.plan.tasks.find((t) => t.ref === step.reopen.ref);
+              if (task && !state.plan.local) {
+                await reopenParent(job);
+                await transition(job, task, "pending", {}, cwd);
+              }
+              break;
+            }
             const closedItem = !step.start && state.plan.tasks.some((t) => t.ticket && t.content === step.content && !OPEN.has(t.status));
             await apply(job, { op: "append", items: [step.content], phase: step.phase }, ctx);
             const added = step.start && state.plan.tasks.find((t) => t.content === step.content && OPEN.has(t.status));
@@ -10155,6 +10170,10 @@ function createNativeMirror(e) {
       state.plan.tasks = state.plan.tasks.filter((t) => !gone.includes(t));
     }
     remember(items, failed);
+    if (newPlan && failed.size)
+      newPlans.add(session);
+    else
+      newPlans.delete(session);
     finishRecord(phases, failed);
     return failures;
   }
@@ -10377,7 +10396,15 @@ function createNativeMirror(e) {
         return refusal;
     }
   }
-  function listRefusal(ctx, previous, next, { op, after, within } = {}) {
+  function listRefusal(ctx, previous, next, options = {}) {
+    const checked = checkList(ctx, previous, next, options);
+    return options.op !== "init" ? checked : checked.then((refusal) => {
+      if (!refusal)
+        newPlans.add(sid(ctx) ?? "");
+      return refusal;
+    });
+  }
+  function checkList(ctx, previous, next, { op, after, within }) {
     const problem = op === undefined ? listProblem(previous, next) : undefined;
     if (problem)
       return Promise.resolve(problem);
@@ -10559,7 +10586,6 @@ var newMemory = () => ({
   toldDone: new Set,
   ticketClosed: new Map,
   callDone: new Set,
-  linkedFiles: new Map,
   closes: 0,
   stopOps: 0,
   deferredDone: new Map
@@ -11653,11 +11679,40 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
     holder: (c) => heldBySession(c, state.ownSessions)
   });
   function closeNamed(ticket, shown, paired = state.plan.tasks.some((t) => !t.ticket && sameRef(t.ref, ticket))) {
-    for (const task of state.named)
-      if (task.ticket === ticket && OPEN.has(task.status) && !(paired && task.status === "blocked")) {
+    for (const task of state.named) {
+      if (task.ticket !== ticket || paired && task.status === "blocked")
+        continue;
+      if (OPEN.has(task.status)) {
         task.status = closedTaskStatus(shown.closed_reason);
         task.blocker = undefined;
+      } else if (task.status !== "completed")
+        continue;
+      task.shut = true;
+    }
+  }
+  function reopenNamed(ticket) {
+    for (const task of state.named) {
+      if (task.ticket !== ticket || !task.shut)
+        continue;
+      delete task.shut;
+      if (!OPEN.has(task.status)) {
+        task.status = "pending";
+        task.again = nextStamp();
       }
+    }
+  }
+  async function findReopened(job, cwd) {
+    const shut = state.named.filter((t) => t.shut && !OPEN.has(t.status) && state.tidied.has(t.ticket));
+    await Promise.all([...new Set(shut.map((t) => projectOf(t.ticket)))].map(async (project) => {
+      try {
+        const open = JSON.parse(await kata.run(job, ["list", "--status", "open", "--project", project], cwd)).issues ?? [];
+        for (const t of shut)
+          if (open.some((i) => i.qualified_id === t.ticket))
+            state.tidied.delete(t.ticket);
+      } catch (error) {
+        debug(error);
+      }
+    }));
   }
   function patchItem(ref, issue) {
     const parent = state.plan.parent;
@@ -11701,6 +11756,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
   }
   async function followTickets(job, cwd, children = [], done = new Set) {
     let answered = true;
+    await findReopened(job, cwd);
     await Promise.all([...new Set(state.named.filter((t) => OPEN.has(t.status) || !state.tidied.has(t.ticket)).map((t) => t.ticket))].map(async (ticket) => {
       try {
         const read = await kata.show(job, ticket, cwd);
@@ -11711,6 +11767,7 @@ function buildCore(host, given, newSession, signals, ledger, ran, leadCore) {
           if (task.ticket === ticket)
             task.url = url;
         if (shown.status !== "closed") {
+          reopenNamed(ticket);
           if (!state.named.some((t) => t.ticket === ticket && OPEN.has(t.status)))
             state.tidied.add(ticket);
           return;
@@ -12527,12 +12584,14 @@ ${task.content}` : task.ref || task.content;
     await kata.run(job, ["reopen", ref], cwd);
     return owned(job, ref, cwd, { mayClaim, revision: nextRevision(closed), who: { takeover: true } });
   }
+  const finished = (issue) => issue.metadata?.[META.status] !== "abandoned" && closedTaskStatus(issue.closed_reason) === "completed";
+  const restorable = (issue, title) => !finished(issue) && issue.title.trim() === title.trim() && loaded.some((c) => c.uid === issue.uid);
   async function create(job, { phase, content, cwd, pool, status = "pending", given, keyed, made, tickets = [] }) {
     const parent = state.plan.parent;
     const blockers = blockersFor(phase, pool);
     const planned = (ref) => namesPlanParent(parent, state.aliases, ref) || tickets.some((t) => sameRef(t, ref)) || [...pool, ...state.named].some((t) => sameRef(t.ref, ref) || !!t.ticket && sameRef(t.ticket, ref));
     const cites = content.includes("#") ? qualifiedRefs(content, await kata.projectNames(job, cwd)).filter((ref) => !planned(ref)) : [];
-    const key = keyed ?? `${namespace}-kata:${digest(parent, phase, content)}`;
+    const base = keyed ?? `${namespace}-kata:${digest(parent, phase, content)}`;
     const args = (related) => [
       "--parent",
       parent,
@@ -12552,24 +12611,32 @@ ${task.content}` : task.ref || task.content;
       "--",
       content
     ];
-    const linkable = [...cites];
-    let cited, created;
-    while (!created) {
-      cited = linkable[0];
-      try {
-        created = await keyedCreate(job, key, args(cited), cwd, true);
-      } catch (error) {
-        if (!cited || !(error instanceof KataError) || isUnusable(error))
-          throw error;
-        if (isKataCode(error, "issue_not_found")) {
-          linkable.shift();
-          continue;
+    let key = base, cited, created;
+    for (const spent = new Set;; ) {
+      const linkable = [...cites];
+      created = undefined;
+      while (!created) {
+        cited = linkable[0];
+        try {
+          created = await keyedCreate(job, key, args(cited), cwd, true);
+        } catch (error) {
+          if (!cited || !(error instanceof KataError) || isUnusable(error))
+            throw error;
+          if (isKataCode(error, "issue_not_found")) {
+            linkable.shift();
+            continue;
+          }
+          created = await keyedCreate(job, key, args(), cwd, true);
         }
-        created = await keyedCreate(job, key, args(), cwd, true);
       }
+      if ("deleted" in created)
+        throw created.error;
+      const past = created.issue.uid;
+      if (keyed || !OPEN.has(status) || created.issue.status !== "closed" || restorable(created.issue, content) || spent.has(past))
+        break;
+      spent.add(past);
+      key = `${base}:after:${past}`;
     }
-    if ("deleted" in created)
-      throw created.error;
     const { ref, issue } = created;
     made?.(ref, !created.adopted && !created.replayed, issue);
     if (cited)
@@ -12704,8 +12771,8 @@ ${task.content}` : task.ref || task.content;
     }
     if (to === "completed")
       requireProof(job, task, ref, change);
-    let decision = validated ?? await owned(job, ref, cwd, { mayClaim: isClosing(to) ? "check" : true, allowClosed: !OPEN.has(from) && to === "in_progress", revision: task.revision, ...links(change) ? {} : { known: loadedRow(task) } });
-    if (!OPEN.has(from) && to === "in_progress") {
+    let decision = validated ?? await owned(job, ref, cwd, { mayClaim: isClosing(to) || to === "pending" && !OPEN.has(from) ? "check" : true, allowClosed: !OPEN.has(from) && (to === "in_progress" || to === "pending"), revision: task.revision, ...links(change) ? {} : { known: loadedRow(task) } });
+    if (!OPEN.has(from) && (to === "in_progress" || to === "pending")) {
       if (decision.status !== "closed")
         throw new Error(changedBeforeRestartLine(ref));
       decision = await reopen(job, ref, cwd, decision);
@@ -12796,22 +12863,12 @@ ${task.content}` : task.ref || task.content;
     const ids = new Map;
     let after = read;
     try {
-      let calls = 0;
       for (const selector of new Set(selectors.filter((s) => s !== undefined))) {
-        const key = `${issue}\x00${selector}`;
-        let id = mem.linkedFiles.get(key);
-        if (!id) {
-          id = attachmentIdOf(await kata.run(job, ["docbank", "attachments", "link", issue, selector, "--reuse-existing", "--json"], cwd));
-          mem.linkedFiles.set(key, id);
-          calls++;
-        }
-        ids.set(selector, id);
+        ids.set(selector, attachmentIdOf(await kata.run(job, ["docbank", "attachments", "link", issue, selector, "--reuse-existing", "--json"], cwd)));
       }
-      if (calls) {
-        after = await owned(job, issue, cwd, again);
-        if (after.revision < read.revision || after.revision > read.revision + calls)
-          throw new Error(docbankRaceLine(issue));
-      }
+      after = await owned(job, issue, cwd, again);
+      if (after.revision < read.revision || after.revision > read.revision + ids.size)
+        throw new Error(docbankRaceLine(issue));
     } catch (error) {
       throw withLinked(error, ids.values(), issue);
     }
@@ -12982,6 +13039,9 @@ ${task.content}` : task.ref || task.content;
     await settlement.close(job, doneCloseArgs(ticket, decision.revision, request.message, request.evidence, { key: request.key }), request.cwd);
     mem.closes++;
     mem.ticketClosed.set(ticket, true);
+    for (const task of state.named)
+      if (task.ticket === ticket && task.status !== "abandoned")
+        task.shut = true;
     if (request.label)
       labelLead(ticket);
     await tidy(job, ticket, request.cwd, afterClose(decision, "done")).then(() => {
@@ -13160,6 +13220,11 @@ ${task.content}` : task.ref || task.content;
       return own;
     if (found.length === 1)
       return found;
+    if (found.length && new Set(found.map(itemKey)).size === 1) {
+      const open = found.filter((t) => OPEN.has(t.status));
+      if (open.length < 2)
+        return open.length ? open : found.slice(-1);
+    }
     if (found.length)
       throw new Error(noTaskLine(true, name, found));
     const needle = spaced(name), words = needle.split(" ").filter((word) => word.length > 2);
@@ -13679,7 +13744,7 @@ ${task.content}` : task.ref || task.content;
       }
       if (stayed.size)
         tellLead(`left-waiting:${digest(...stayed)}`, stayedOpenLine([...stayed]), ctx, { repeat: true });
-      const have = new Set(state.plan.tasks.map(itemKey));
+      const have = new Set(state.plan.tasks.filter((t) => state.plan.local || t.ticket || OPEN.has(t.status)).map(itemKey));
       const pool = state.plan.tasks.filter((t) => wanted.has(itemKey(t)));
       for (const d of desired)
         if (!have.has(itemKey(d))) {
@@ -13738,7 +13803,7 @@ ${task.content}` : task.ref || task.content;
         if (!state.plan.local) {
           for (const child of children) {
             const ref = qualifiedRef(child, state.plan.parent);
-            if (child.metadata?.[META.phase] === phase && items.includes(child.title) && (child.status === "closed" || child.metadata?.[META.removed] === true)) {
+            if (child.metadata?.[META.phase] === phase && items.includes(child.title) && (child.status === "closed" ? !finished(child) : child.metadata?.[META.removed] === true)) {
               await owned(job, ref, cwd, { mayClaim: "check", allowClosed: true, revision: child.revision });
             }
           }
@@ -13765,11 +13830,13 @@ ${task.content}` : task.ref || task.content;
             if (!existing.length)
               state.plan.tasks.push(localTask(phase, content));
           } else {
-            const row = await create(job, { phase, content, cwd, pool, given: givenBody(params.body), tickets: call.tickets });
-            if (row)
-              made.push(row);
-            else
-              reread = true;
+            if (!state.plan.tasks.some((t) => !t.ticket && OPEN.has(t.status) && itemKey(t) === key)) {
+              const row = await create(job, { phase, content, cwd, pool, given: givenBody(params.body), tickets: call.tickets });
+              if (row)
+                made.push(row);
+              else
+                reread = true;
+            }
             for (const task of state.plan.tasks.filter((t) => itemKey(t) === key))
               settlement.cancelRemoval(task.ref);
           }
@@ -13864,7 +13931,7 @@ ${task.content}` : task.ref || task.content;
         name: p.name,
         tasks: p.tasks.map((t) => {
           const held = t.ticket ? liveHolderOf(t) : undefined;
-          return { content: t.content, status: t.status, ref: t.ticket ?? t.ref, ...t.blocker ? { blocker: t.blocker } : {}, ...t.pr ? { pr: t.pr } : {}, ...held ? { held } : {} };
+          return { content: t.content, status: t.status, ref: t.ticket ?? t.ref, ...t.blocker ? { blocker: t.blocker } : {}, ...t.pr ? { pr: t.pr } : {}, ...t.reopened ? { reopened: true } : {}, ...held ? { held } : {} };
         })
       }))
     };
@@ -14566,6 +14633,7 @@ ${planText}` : planText;
     currentCtx: () => currentCtx,
     namespace,
     native: !!options.mirror,
+    wholeList: !!options.wholeList,
     wording,
     listName,
     advice,
@@ -15979,7 +16047,7 @@ ${JSON.stringify(changed)}`);
       settings,
       platform: { ...nodePlatform, pid: init.pid },
       host: { detached: (file, args, options) => spawnDetached(file, args, options, debug) },
-      options: { pluginVersion: PLUGIN_VERSION, mirror: true, wording: WORDING, closeParent: "shutdown" }
+      options: { pluginVersion: PLUGIN_VERSION, mirror: true, wholeList: true, wording: WORDING, closeParent: "shutdown" }
     });
     Object.assign(root, { files, core: files.root, started: new Set, stopBound: false, fresh: undefined });
   }

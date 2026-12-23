@@ -71,10 +71,25 @@ describe("diffTodoList", () => {
 	test("closed items accept only their closed status and ignore extra fields", () => {
 		const plan: PlanItem[] = [{ content: "a", status: "completed" }, { content: "b", status: "abandoned" }];
 		expect(ops(plan, [{ content: "a", status: "completed", message: "x", evidence: [] , blocker: "b" }, { content: "b", status: "cancelled", reason: "r" }])).toEqual([]);
-		expect(refusal(plan, [{ content: "a", status: "pending" }, { content: "b", status: "completed", message: LONG, evidence: ["e"] }]).problems).toEqual([
-			"\"a\" is already completed in Kata and cannot be sent as pending",
-			"\"b\" is already cancelled in Kata and cannot be sent as completed",
-		]);
+		const [a, b] = refusal(plan, [{ content: "a", status: "pending" }, { content: "b", status: "completed", message: LONG, evidence: ["e"] }]).problems;
+		expect(a).toContain("\"a\" is already completed in Kata and cannot be sent as pending");
+		expect(b).toContain("\"b\" is already cancelled in Kata and cannot be sent as completed");
+	});
+
+	test("a finished step sent back as pending is refused with both ways to do it again; a ticket item only with a new title", () => {
+		const plan: PlanItem[] = [{ content: "a", status: "completed", ref: "p#abcd" }, { content: "t#wxyz: ship", status: "completed", ref: "t#wxyz" }];
+		const [plain, ticket] = refusal(plan, [{ content: "a", status: "pending" }, { content: "t#wxyz: ship", status: "pending" }]).problems;
+		expect(plain).toContain("kata reopen p#abcd");
+		expect(plain).toContain("new title");
+		expect(ticket).not.toContain("kata reopen");
+		expect(ticket).toContain("new title");
+	});
+
+	test("a reopened task sent completed is refused, not closed with the resent proof; sent in_progress it starts", () => {
+		const plan: PlanItem[] = [{ content: "a", status: "pending", ref: "p#abcd", reopened: true }];
+		refusedWith(refusal(plan, [{ content: "a", status: "completed", message: LONG, evidence: ["test:bun test"] }]).problems, "\"a\"", "reopened", "in_progress");
+		expect(ops(plan, [{ content: "a", status: "in_progress" }])).toEqual([{ op: "start", task: "a" }]);
+		expect(ops(plan, [{ content: "a", status: "pending" }])).toEqual([]);
 	});
 
 	test("completing an open item needs evidence and a message; a short message passes the gate and is extended by the core", () => {

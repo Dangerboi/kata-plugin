@@ -279,7 +279,8 @@ test("restarting a task closed outside the plan takes it, whoever's marker it st
   await closeOutside(ref);
   const b = lead();
   await ok(b, "init", { ref: parent, items: ["Closed outside"] });
-  await ok(b, "start", { task: "Closed outside" });
+  // The init made a new issue under that title, so the closed one is named by its ref.
+  await ok(b, "start", { task: ref });
   const after = await show(ref);
   expect(after.issue.status).toBe("open");
   expect(after.issue.metadata[SESSION]).toBe(b.id);

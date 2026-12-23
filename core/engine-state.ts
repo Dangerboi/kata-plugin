@@ -119,8 +119,6 @@ export type Memory = {
 	callDone: Set<string>;
 	// The plain tasks open at the end of the last mirror pass.
 	plainOpen?: Set<string>;
-	// The attachment ids this session linked, by issue and selector (see `linkDocbank`).
-	linkedFiles: Map<string, string>;
 	// How many tasks and tickets this session closed (the audit of an automatic parent runs after a todo op that closed one), and how many
 	// block, drop and rm calls it ran with the value when each deferred done was told: the retry of a done starts the next task only if it is unchanged.
 	closes: number;
@@ -131,7 +129,7 @@ export type Memory = {
 export const newMemory = (): Memory => ({
 	notices: new Set(), todoNotices: [], toldWaiting: new Set(), toldUnresolved: new Set(), autoParentTold: false, namedParentTold: false, claimNotes: new Map(), toldClaims: new Set(), hinted: new Set(), unqualified: new Map(), stepping: new Map(),
 	planned: false, lead: createLeadNotices(), cited: new Map(), flagged: new Set(), toldDone: new Set(), ticketClosed: new Map(), callDone: new Set(),
-	linkedFiles: new Map(), closes: 0, stopOps: 0, deferredDone: new Map(),
+	closes: 0, stopOps: 0, deferredDone: new Map(),
 });
 
 export type ShellMemory = {

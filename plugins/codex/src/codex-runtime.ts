@@ -190,7 +190,7 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: H
       state,
       save: async entries => { state.entries = entries; await lock.save(() => captured()); },
       settings,
-      options: { closeParent: "shutdown", mirror: true, wording: WORDING, delegateHost: { observes: true } },
+      options: { closeParent: "shutdown", mirror: true, wholeList: true, wording: WORDING, delegateHost: { observes: true } },
       pendingKeepMs: CALL_KEEP_MS,
     });
     const { root } = file;
