@@ -78,7 +78,7 @@ export const hermesRules = () => toolWording("hermes").todoRules(true);
 
 export const binding = (host: Host, name: string) =>
 	copies[host].delegate.delegateContext("kata", name, ITEMS[2].ref, `${name.toLowerCase()}-teammate`, { parent: PARENT, workspace: "/home/user/project" });
-export const untracked = (host: Host, name: string, parent?: string) => copies[host].delegate.untrackedDelegateContext(name, parent ? { parent } : {});
+export const untracked = (host: Host, name: string, parent?: string) => copies[host].delegate.untrackedDelegateContext(name, "kata", `${name.toLowerCase()}-teammate`, parent ? { parent } : {});
 
 export function notices(host: Host): string[] {
 	const w = copies[host].wording;

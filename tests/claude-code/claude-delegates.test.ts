@@ -224,6 +224,36 @@ test("a Workflow agent that says Kata: untracked gets its run's untracked line, 
 	expect(lines.filter((line: string) => line.includes("1 agent of Workflow run wf_u ran untracked (Workflow scan)"))).toHaveLength(1);
 });
 
+test("an Agent call answered before its spawn hook is done still carries the untracked line", async () => {
+	const h = await started();
+	const tool_use_id = "toolu_agent_early";
+	const input = { tool_use_id, prompt: "Please implement the parsing module carefully.", description: "Early scan" };
+	const held = Promise.withResolvers<void>();
+	let spawning: Promise<unknown> | undefined;
+	const launched = await h.fire("tool.call", { tool: "Agent", ...input }, async () => {
+		spawning = h.spawn(input, "agent-early", async e => {
+			await held.promise;
+			return { model: "haiku", agentId: "agent-early", prompt: e.prompt };
+		});
+		// The spawn goes on only once the call's result is on its way back.
+		setImmediate(held.resolve);
+		return { text: "Async agent launched successfully." };
+	});
+	await spawning;
+	expect((launched.context as string[] | undefined ?? []).filter(line => line.includes("untracked"))).toHaveLength(1);
+});
+
+test("a subagent with no plan item that calls todo anyway is told the lead updates the plan", async () => {
+	const h = await started();
+	await h.spawn({ prompt: "side question", tool_use_id: "", fork: true }, "agent-todo-fork");
+	expect(await h.offer("todo", "agent-todo-fork")).toBe(false);
+	const call = await h.fire("tool.offer", { tool: "todo", provider: { plugin: "kata-cc", tier: "plugin" }, for: "call", agentId: "agent-todo-fork" }, () => ({ isOffered: true }));
+	expect(call.isOffered).toBe(true);
+	const answer = await h.todo({ op: "view" }, "agent-todo-fork");
+	expect(answer.isError).toBe(true);
+	expect(answer.result).toContain("the lead updates the plan");
+});
+
 test("an assigned delegate's prompt tells it to leave its issue open and record an open PR in work.pr_url, not close on it", async () => {
 	const h = await started();
 	const spawned = await h.spawn({ prompt: "Please implement parser module, then verify it.", description: "Parser work" }, "agent-pr");

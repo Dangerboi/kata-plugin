@@ -5,6 +5,7 @@ import { kataStore, MESSAGE, MISSING_ID, START_BUDGET, startDaemon } from "../su
 import { testKataMeets } from "../support/kata-version";
 import { notInitialized } from "../support/kata-errors";
 import type { Delegates } from "../../core/delegates";
+import { asksLeaveOpen, refusesLeaveOpen } from "../../core/delegate-text";
 import { delegateKeys, sessionParentKeys } from "../../core/model";
 const DELEGATE = delegateKeys("omp"), SESSION = sessionParentKeys("omp");
 
@@ -187,6 +188,15 @@ test("a delegate whose task text says the plural 'leave the Kata issues open' in
   const ref = await childRef(parent, "Build the phi gadget");
   await exitsOpen(a, "phi", "Build the phi gadget. LEAVE  the\tKata   ISSUES open.");
   expect(await raised(ref)).toEqual({ flagged: false, labeled: false, requests: 0 });
+});
+
+test("the leave-open phrase reads with every, any or all for 'the', and a negation before it still refuses", () => {
+  for (const phrase of ["leave every Kata issue open", "leave any Kata issues open", "Leave all Kata issues open", "leave all the Kata issues open", "leave all of the Kata issues open"]) {
+    expect([asksLeaveOpen(phrase), refusesLeaveOpen(phrase)], phrase).toEqual([true, false]);
+    const negated = `Do not ${phrase}.`;
+    expect([asksLeaveOpen(negated), refusesLeaveOpen(negated)], negated).toEqual([false, true]);
+  }
+  for (const phrase of ["leave no Kata issue open", "leave none of the Kata issues open"]) expect(asksLeaveOpen(phrase), phrase).toBe(false);
 });
 
 test("a plural 'leave the Kata issues open' behind a negation is a refusal", async () => {

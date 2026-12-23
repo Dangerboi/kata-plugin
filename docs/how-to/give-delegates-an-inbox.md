@@ -2,7 +2,7 @@
 type: Guide
 title: Give plugin delegates their own Kata inbox
 description: How to run the lead with a session inbox address so each delegate reads its own Kata inbox, and what the lead and each kind of delegate receives on each host.
-generated: { by: claude-code/claude-sonnet-5-5, at: "2026-12-23T23:39:38Z" }
+generated: { by: omp/claude-sonnet-5-6, at: "2026-12-23T23:41:19Z" }
 ---
 
 # Give delegates an inbox
@@ -41,6 +41,6 @@ export KATA_TEAMMATE=<name>   # optional; replies to the lead's comments go to <
 - Without a live stream (always so on Codex and Hermes), on a tool result every `KATA_INBOX_POLL_SECONDS` (15 seconds by default, `0` for every result).
 - On Antigravity, at each of its model invocations instead of on tool results.
 
-Only a change since the delegate last saw its inbox is sent, as a `<kata_inbox>` block, and only requests from the lead's own actor are shown.
+Only a change since the delegate last saw its inbox is sent, as a `<kata_inbox>` block, and only requests from the lead's own actor are shown. A delegate's `kata inbox` without `--for` reads its own address, not the lead's.
 
 See also: [Use with Kata agent hooks](use-with-kata-agent-hooks.md#inbox-rules).

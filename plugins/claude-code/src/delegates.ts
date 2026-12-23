@@ -1,7 +1,9 @@
 import type { AgentInfo, AgentSpawnResult, EngineInterface, Hook, Next, ToolCallResult } from "claude-code";
+import { delegateCommand } from "../core/delegate-context";
 import { spawnText } from "../core/delegates";
 import { describe, type DelegateOutcome, type StoredDelegate } from "../core/delegate-record";
 import { LIMITS } from "../core/limits";
+import { quote } from "../core/shell-lex";
 import { PLUGIN_SETS, PROMPT_SECTIONS, tagged } from "../core/wording";
 import { contextOf, TODO_TOOL_NAME, waitFor, type Deferred, type Entered, type Runtime } from "./context";
 import type { RunContext, Session } from "./host";
@@ -94,15 +96,19 @@ function used($: EngineInterface, rt: Runtime, record: StoredDelegate) {
 const isolations = new Map<string, unknown>();
 const waiting = new Set<string>();
 const untrackedLines = new Map<string, { id: string; line: string }>();
+// The spawn hook of an `Agent` call, by call id: the engine may answer the call (a background agent's) before it is done.
+const callSpawns = new Map<string, Promise<unknown>>();
 export const onAgentCall: Hook<"tool.call"> = async ($, e, next) => {
 	if (e.agentId !== undefined) return next(e);
 	if (e.isolation) isolations.set(e.tool_use_id, e.isolation);
 	waiting.add(e.tool_use_id);
 	try {
 		const done = await next(e);
+		const rt = runtime();
+		const spawning = callSpawns.get(e.tool_use_id);
+		if (rt && spawning) await waitFor($, rt, spawning, SPAWN_MS);
 		const told = untrackedLines.get(e.tool_use_id);
 		if (!told || !done || done.deny !== undefined || done.isError) return done;
-		const rt = runtime();
 		const out = { ...done, context: [...(done.context ?? []), told.line] };
 		if (rt) await waitFor($, rt, rt.core.delegates.toldAtSpawn(told.id), ENGINE_MS);
 		return out;
@@ -110,6 +116,7 @@ export const onAgentCall: Hook<"tool.call"> = async ($, e, next) => {
 		isolations.delete(e.tool_use_id);
 		waiting.delete(e.tool_use_id);
 		untrackedLines.delete(e.tool_use_id);
+		callSpawns.delete(e.tool_use_id);
 	}
 };
 
@@ -129,6 +136,13 @@ async function listed($: EngineInterface, rt: Runtime, agentId: string, ms: numb
 
 export const onSpawn: Hook<"agent.spawn"> = async ($, e, next) => {
 	if (e.fork && !e.tool_use_id) return next(e);
+	const hook = spawnHook($, e, next);
+	// Registered before the first wait, so the call's result cannot overtake it.
+	if (e.tool_use_id && waiting.has(e.tool_use_id)) callSpawns.set(e.tool_use_id, hook);
+	return hook;
+};
+
+async function spawnHook($: EngineInterface, e: Spawn, next: Next<"agent.spawn">) {
 	const spend = await budgetOf($, next);
 	let entered: Entered;
 	try {
@@ -144,7 +158,7 @@ export const onSpawn: Hook<"agent.spawn"> = async ($, e, next) => {
 	} finally {
 		entered.rt.spawning.delete(run);
 	}
-};
+}
 
 type TurnEnd = Parameters<Hook<"turn.complete">>[1];
 type Spawn = Parameters<Hook<"agent.spawn">>[1];
@@ -431,7 +445,10 @@ async function delegateCall($: EngineInterface, e: Parameters<Hook<"tool.call">>
 	if (e.tool !== "Bash" || !("command" in e) || typeof e.command !== "string") return next(e);
 	const view = record && rt.core.delegates.agent(record);
 	const indirect = rt.core.shell.variableCommand(e.command);
-	if (indirect) return { deny: `Write each kata call out in full, starting with kata: a variable that holds the command ($${indirect}) is not a kata call the plugin or a \`Bash(kata *)\` allow rule can recognise. Run Kata as: ${view?.binding ? "the command your Kata assignment gives" : "kata"} <command>.` };
+	if (indirect) {
+		const run = view?.binding ? delegateCommand(rt.settings.executable, view.teammate, view.binding) : `kata --teammate ${quote(view?.teammate ?? rt.core.delegates.teammateOf(e.agentId, session.id))}`;
+		return { deny: `Write each kata call out in full, starting with kata: a variable that holds the command ($${indirect}) is not a kata call the plugin or a \`Bash(kata *)\` allow rule can recognise. Run Kata as: ${run} <command>` };
+	}
 	let routed: string;
 	try {
 		// A close records the lead's session: a delegate has none of its own (its transcript is inside the lead's). The actor pin goes only on a command that may move the actor
@@ -457,9 +474,11 @@ export async function delegateTodo($: EngineInterface, agentId: string, op: stri
 	const found = await find($, agentId);
 	if (!found) return { text: "Kata is not ready for this session.", isError: true };
 	const { rt, session, record } = found;
-	if (!record) return { text: "This subagent has no Kata assignment: it is not one the lead tracks, so report your work in your reply.", isError: true };
+	const none = { text: "This subagent has no plan item of its own: the lead updates the plan. Report your work in your reply.", isError: true };
+	if (!record) return none;
 	try {
 		await used($, rt, record);
+		if (!rt.core.delegates.offersTodo(contextOf($, rt, session, record.id))) return none;
 		const out = await rt.core.delegate(record.id).todo.apply(contextOf($, rt, session, record.id), op, params);
 		return { text: out.text, isError: out.failed !== undefined };
 	} catch (error) {

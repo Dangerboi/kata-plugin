@@ -790,6 +790,13 @@ test("a delegate's call in a folder of another project is not pinned; the plan's
   expect(shell.delegate("kata list", "tm-1", BINDING, undefined, {}, where)).toBe(`kata --teammate 'tm-1'${PLAN_FLAGS} list`);
 });
 
+test("a delegate's read across projects or by project id gets no plan pin; wait --all, which spans no project, keeps it", () => {
+  for (const command of ["kata list --all", "kata ready --all=true", "kata events --project-id 3", "kata digest --since 24h --project-id=3"]) {
+    expect(shell.delegate(command, "tm-1", BINDING), command).toBe(command.replace("kata", "kata --teammate 'tm-1'"));
+  }
+  for (const command of ["kata wait ab12 --all", "kata list --all=false"]) expect(shell.delegate(command, "tm-1", BINDING), command).toContain(PLAN_FLAGS);
+});
+
 // The folders the pin decision reads, as real `.kata.toml` files under a throwaway home.
 async function withFolders(run: (home: string, where: (command: string, binding?: { parent: string; workspace: string }) => Promise<{ command: string; routed: string }>) => Promise<void>) {
   const home = mkdtempSync(join(tmpdir(), "shell-where-"));

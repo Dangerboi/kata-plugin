@@ -248,6 +248,7 @@ test("a delegate's note names its own inbox under the lead's session inbox", asy
 	const { teammate } = assignmentOf(tagged(spawned.prompt));
 	expect(spawned.prompt).toContain("Your Kata issue is");
 	expect(spawned.prompt).toContain(`Your Kata inbox is ${fixture.author}/${teammate};`);
+	expect(spawned.prompt).toContain(`notify <issue> --to ${fixture.author}/${teammate} --clear`);
 });
 
 test("a delegate's tool results carry what was sent to its own address, never the lead's", async () => {

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { EVIDENCE, expectRejection, finishes, holdKata, memoryDelegateStore, MESSAGE } from "../support/kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 import { delegateKeys, sessionParentKeys } from "../../core/model";
-import { settled } from "./delegates-findings-helpers";
+import { findingLines, settled, todoText } from "./delegates-findings-helpers";
 import { strandedAttention } from "../../core/delegate-text";
 import { NO_JOB } from "../../core/kata-cli";
 
@@ -399,6 +399,8 @@ for (const [state, metadata] of [
   const added = (await bodies(ref)).slice(comments);
   expect(added).toHaveLength(1);
   expect(added[0]).toContain("The answer to your question.");
+  // A report on a waiting item does not say its author finished it.
+  expect(findingLines(await todoText(a, "Lead step"))).toEqual([expect.stringContaining(`asked reported on ${ref}`)]);
   // The wait over, a further follow-up takes the item up again.
   for (const [key, value] of [["todo.status", "pending"], ["work.attention", "ok"]]) await kata(["meta", "set", ref, key!, value!, "--json"]);
   await a.delegates.apply(a.started("asked", text));

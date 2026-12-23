@@ -74,6 +74,10 @@ test("a Bash kata close of the lead records its session, also through the auto-m
 	expect(ran.code, ran.stderr).toBe(0);
 	expect((await closesOf(ref))[0].payload.transcript).toMatchObject({ agent: "claude", session_id: h.state.session });
 
+	// The same refusal arriving as an error result.
+	const errored = await bash(h, closeCommand(ref), () => ({ isError: true, text: "a hook changed this call's input after auto mode reviewed it" }));
+	expect(errored.deny).toContain("exactly like this: ");
+
 	const off = host({ env: { KATA_CLOSE_TRANSCRIPT_ENABLED: "false" } });
 	await off.start();
 	const quiet = await issue("Closed with recording off");

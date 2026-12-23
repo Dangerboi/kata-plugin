@@ -237,7 +237,7 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		}
 	}, () => undefined));
 
-	// The Kata contract (unless another extension supplies it) and what todo_write does in Kata, for a lead and for a subagent that holds an issue.
+	// The Kata contract (unless another extension supplies it) for a lead, and what todo_write does in Kata for it and for a subagent that holds an issue.
 	ctx.systemPrompt.section({
 		name: "kata:contract",
 		order: CONTRACT_ORDER,
@@ -245,8 +245,8 @@ export async function apply(ctx: Context, config: Record<string, unknown> | unde
 		text: ({ session }: AssembleContext) => {
 			const role = roleOf(session?.id);
 			if (role.kind === "other") return "";
-			const rules = role.kind === "lead" ? WORDING.todoRules(true) : role.lead.child(session!.id).assignment ? WORDING.todoRules(false) : "";
-			return [contracts.get(role.lead.id) ?? "", rules].filter(Boolean).join("\n\n");
+			if (role.kind === "child") return role.lead.child(session!.id).assignment ? WORDING.todoRules(false) : "";
+			return [contracts.get(role.lead.id) ?? "", WORDING.todoRules(true)].filter(Boolean).join("\n\n");
 		},
 	});
 

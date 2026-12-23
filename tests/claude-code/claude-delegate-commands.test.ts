@@ -58,11 +58,23 @@ test("a subagent's kata call through a variable is refused with the way to write
 	]) {
 		const refused = await h.agentCall("agent-var", "Bash", { command });
 		expect(refused.deny).toMatch(/kata call.*in full/i);
+		// The assignment's own command, to copy as it stands.
+		expect(refused.deny).toContain(/Run Kata as: .+? <command>/.exec(tagged(spawned.prompt))![0]);
 	}
 	for (const command of [`K=value; echo $K`, `K=$(command -v ls); $K -l`, `\${K:-ls} -l`]) {
 		expect((await h.agentCall("agent-var", "Bash", { command })).deny).toBeUndefined();
 	}
 	expect((await h.agentCall("agent-var", "Bash", { command: `kata comment ${ref} --body 'x'` })).deny).toBeUndefined();
+});
+
+test("a subagent's kata inbox reads its own address, not the one the lead exported", async () => {
+	const h = await started({ env: { KATA_INBOX_USER: "claude-builder/lead" } });
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-inbox-cmd");
+	const { teammate } = assignmentOf(tagged(spawned.prompt));
+	const own = await h.agentCall("agent-inbox-cmd", "Bash", { command: "kata inbox" });
+	expect(own.command).toContain(`--for 'claude-builder/${teammate}'`);
+	const named = await h.agentCall("agent-inbox-cmd", "Bash", { command: "kata inbox --for someone/else" });
+	expect(named.command.match(/--for/g)).toHaveLength(1);
 });
 
 test("under auto mode the assignment's own command runs as written, and one that sets USER is pinned to the lead's actor", async () => {

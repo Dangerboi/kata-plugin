@@ -26,8 +26,9 @@ export const onToolList: Hook<"tool.list"> = async ($, e, next) => {
 };
 
 // `todo` stays in the lead's loop, and in a tracked delegate's: an untracked subagent is only ever refused it, so its model is not shown it.
+// A call passes: a fork shares its parent's tool list and can call `todo` anyway, and `delegateTodo` says who updates the plan, which the engine's refusal does not.
 export const onToolOffer: Hook<"tool.offer"> = async ($, e, next) => {
-	if (e.agentId === undefined) return next(e);
+	if (e.agentId === undefined || e.for === "call") return next(e);
 	return (await delegateOffered($, e.agentId)) ? next(e) : { isOffered: false };
 };
 

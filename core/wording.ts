@@ -313,7 +313,7 @@ export const REFS_PENDING = "Kata: refs not assigned yet; they come with the nex
 
 // What the shell route adds to a delegate's Kata command. An agent that sees them in a call of its own (omp keeps the rewritten call in the
 // history; dsh and Claude Code's auto mode have it type the command itself) otherwise reads them as its own breach of "no --as or KATA_AUTHOR".
-const PLUGIN_ADDS = "The plugin sets KATA_AUTHOR, the KATA_*TRANSCRIPT* variables, --teammate, --workspace and --project on your Kata commands as needed";
+const PLUGIN_ADDS = "The plugin sets KATA_AUTHOR, the KATA_*TRANSCRIPT* variables, --teammate, --workspace, --project and --for on your Kata commands as needed";
 export const REWRITTEN_NOTE = `Kata: this command was rewritten before it ran. ${PLUGIN_ADDS}; you did not set those.`;
 export const PLUGIN_SETS = `${PLUGIN_ADDS}.`;
 
