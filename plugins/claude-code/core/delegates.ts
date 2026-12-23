@@ -1033,7 +1033,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// A later run that works takes off what was there when it began: the review label, the flag and its message, and the lead's notify
 	// slot of a hand back. A flag the run has set itself since stays.
 	async function clearHandBack(job: Job, r: DelegateRecord, ref: string, cwd: string, issue: KataIssue) {
-		const meta = issue.metadata ?? {}, before = r.asked ?? r.restore?.meta;
+		const meta = issue.metadata ?? {}, before = r.restore?.meta;
 		const flag = meta[META.attention], message = meta[META.attentionMsg];
 		const earlier = !before || (before[META.attention] === flag && before[META.attentionMsg] === message);
 		const flagged = earlier && (flag === "needs-human" || flag === "stuck");
@@ -1053,7 +1053,6 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		try {
 			const { issue } = await env.kata.show(job, r.ref, r.binding.workspace);
 			if (issue.status === "open" && holding(r, issue)) await clearHandBack(job, r, r.ref, r.binding.workspace, issue);
-			r.asked = undefined;
 		} catch (error) { env.debug(error); }
 	}
 
@@ -1150,7 +1149,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// target the landed one used, not the comment it made.
 	async function commentReport(job: Job, r: DelegateRecord, ref: string, cwd: string, note?: string, replying = false, repeats = false): Promise<Posted> {
 		const keyPrefix = `${ns}-report:${r.leadSessionId}:${r.id}:${digest(ref, note ?? "", r.report!)}:`;
-		// `repeats`: not a reply, but keyed by the finding before it like one, so the same words said again are a comment of their own.
+		// `repeats`: not a reply, but keyed by the finding before it like one, so the same words said again after another answer are a comment of their own.
 		const keyed = replying || repeats;
 		const landed = keyed && r.finding?.key?.startsWith(keyPrefix);
 		const after = !keyed ? undefined : landed ? r.finding!.after : replyTarget(r, ref);
@@ -1307,8 +1306,6 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			await postReport(job, r, ref, cwd, shown, exited);
 			r.followUp = true;
 			r.idled = true;
-			const { metadata } = shown.issue, flag = metadata?.[META.attention];
-			r.asked = flag === "needs-human" || flag === "stuck" ? { [META.attention]: flag, [META.attentionMsg]: metadata?.[META.attentionMsg] } : undefined;
 			const next = r.queuedExit, unchanged = r.report === posted;
 			r.queuedExit = undefined;
 			if (unchanged) r.report = undefined;
@@ -1459,7 +1456,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		else {
 			if (resumable(r)) {
 				clearExit(r);
-			Object.assign(r, { idled: undefined, report: undefined, held: undefined, followUp: true, ranTool: false, lostExit: undefined, reportSynthetic: undefined, waitsOn: undefined, asked: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" }
+			Object.assign(r, { idled: undefined, report: undefined, held: undefined, followUp: true, ranTool: false, lostExit: undefined, reportSynthetic: undefined, waitsOn: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" }
 					// Nothing assigns a record of a session that was left: its later run writes nothing on the item, and its report is a comment there.
 					: r.ref && r.binding && env.store.left?.().includes(r) ? { state: "untracked", waitsOn: { ref: r.ref, workspace: r.binding.workspace } }
 					: { state: "started", restore: undefined, error: undefined });
@@ -1546,7 +1543,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const woken = known && waking.get(known);
 		if (woken) return woken.then(() => apply(event, job));
 		if (event.type === "started") { const { record: _held, ...start } = event; return open(job, start, held); }
-		const firstTool = event.type === "ranTool" && (!known?.ranTool || !!known.asked);
+		const firstTool = event.type === "ranTool" && !known?.ranTool;
 		const r = note(job, event, known);
 		if (r && firstTool && r.followUp) return env.serial(queued => unmark(queued, r), job).catch(env.debug);
 		if (!r || event.type === "ranTool" || event.type === "reported") return Promise.resolve();
@@ -1576,7 +1573,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 
 	function used(delegate: string | StoredDelegate, within = NO_JOB): Promise<void> {
 		const r = resolve(delegate);
-		if (!r || (r.ranTool && !r.asked)) return Promise.resolve();
+		if (!r || r.ranTool) return Promise.resolve();
 		const done = apply(typeof delegate === "string" ? { type: "ranTool", id: r.id } : { type: "ranTool", id: r.id, record: r }, within);
 		// A follow-up's first tool use waits for the marks to come off, so they are off before that tool writes. A slow Kata holds the tool
 		// only so long, and then, as for a second call beside the first, the clear runs alongside it: it leaves a flag whose value or message

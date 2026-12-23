@@ -7079,7 +7079,7 @@ function createDelegates(env) {
     });
   }
   async function clearHandBack(job, r, ref, cwd, issue) {
-    const meta = issue.metadata ?? {}, before = r.asked ?? r.restore?.meta;
+    const meta = issue.metadata ?? {}, before = r.restore?.meta;
     const flag = meta[META.attention], message = meta[META.attentionMsg];
     const earlier = !before || before[META.attention] === flag && before[META.attentionMsg] === message;
     const flagged = earlier && (flag === "needs-human" || flag === "stuck");
@@ -7103,7 +7103,6 @@ function createDelegates(env) {
       const { issue } = await env.kata.show(job, r.ref, r.binding.workspace);
       if (issue.status === "open" && holding(r, issue))
         await clearHandBack(job, r, r.ref, r.binding.workspace, issue);
-      r.asked = undefined;
     } catch (error) {
       env.debug(error);
     }
@@ -7364,8 +7363,6 @@ ${newer}` : cut(r.held);
       await postReport(job, r, ref, cwd, shown, exited);
       r.followUp = true;
       r.idled = true;
-      const { metadata } = shown.issue, flag = metadata?.[META.attention];
-      r.asked = flag === "needs-human" || flag === "stuck" ? { [META.attention]: flag, [META.attentionMsg]: metadata?.[META.attentionMsg] } : undefined;
       const next = r.queuedExit, unchanged = r.report === posted;
       r.queuedExit = undefined;
       if (unchanged)
@@ -7546,7 +7543,7 @@ ${newer}` : cut(r.held);
     else {
       if (resumable(r)) {
         clearExit(r);
-        Object.assign(r, { idled: undefined, report: undefined, held: undefined, followUp: true, ranTool: false, lostExit: undefined, reportSynthetic: undefined, waitsOn: undefined, asked: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" } : r.ref && r.binding && env.store.left?.().includes(r) ? { state: "untracked", waitsOn: { ref: r.ref, workspace: r.binding.workspace } } : { state: "started", restore: undefined, error: undefined });
+        Object.assign(r, { idled: undefined, report: undefined, held: undefined, followUp: true, ranTool: false, lostExit: undefined, reportSynthetic: undefined, waitsOn: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" } : r.ref && r.binding && env.store.left?.().includes(r) ? { state: "untracked", waitsOn: { ref: r.ref, workspace: r.binding.workspace } } : { state: "started", restore: undefined, error: undefined });
       } else
         fresh(event, r);
       save(job, r);
@@ -7668,7 +7665,7 @@ ${newer}` : cut(r.held);
       const { record: _held, ...start } = event;
       return open(job, start, held);
     }
-    const firstTool = event.type === "ranTool" && (!known?.ranTool || !!known.asked);
+    const firstTool = event.type === "ranTool" && !known?.ranTool;
     const r = note(job, event, known);
     if (r && firstTool && r.followUp)
       return env.serial((queued) => unmark(queued, r), job).catch(env.debug);
@@ -7703,7 +7700,7 @@ ${newer}` : cut(r.held);
   }
   function used(delegate, within = NO_JOB) {
     const r = resolve(delegate);
-    if (!r || r.ranTool && !r.asked)
+    if (!r || r.ranTool)
       return Promise.resolve();
     const done = apply(typeof delegate === "string" ? { type: "ranTool", id: r.id } : { type: "ranTool", id: r.id, record: r }, within);
     return r.followUp ? env.bounded(done, LIMITS.unmarkWaitMs).then(() => {

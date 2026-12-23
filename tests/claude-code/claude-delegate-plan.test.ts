@@ -583,6 +583,9 @@ test("a spawn that named an item when a switch overtook it has its report kept o
 	gate.release();
 	await spawning;
 	await viewing;
+	// The auto-mode mark is on the session that holds the agent's record, the one its tool calls read.
+	const { bound } = runtime()!;
+	expect([...bound!.autoMode].map(id => bound!.records.has(id))).toEqual([true]);
 	await h.agentCall("agent-overtaken", "Read");
 	await h.agentTurn("agent-overtaken", "Parser written, overtaken-report.");
 	await eventually(async () => (await planReports(h)).join("\n").includes("overtaken-report"), true);

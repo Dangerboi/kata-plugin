@@ -529,23 +529,6 @@ test("the same answer given again later about a waiting item is a comment of its
   expect((await bodies(ref)).filter(body => body.includes("Still failing."))).toHaveLength(2);
 });
 
-test("a question an idle agent asked comes off at its next turn's first tool use", async () => {
-  const text = "Build the idle-asker widget";
-  const a = lead(); const parent = await a.plan([text, "Lead step"]);
-  const ref = await childRef(parent, text);
-  await a.delegates.apply(a.started("idler", text, { isTeammate: true }));
-  await a.delegates.apply({ type: "ranTool", id: "idler" });
-  await kata(["meta", "set", ref, "work.attention", "needs-human", "--json"]);
-  await kata(["meta", "set", ref, "work.attention_msg", "Which API do I keep?", "--json"]);
-  await a.delegates.apply({ type: "exited", id: "idler", outcome: "completed" });
-  expect((await show(ref)).issue.metadata["work.attention_msg"]).toBe("Which API do I keep?");
-  await a.delegates.woken("idler");
-  await a.delegates.used("idler");
-  const { metadata } = (await show(ref)).issue;
-  expect(metadata["work.attention"]).toBe("ok");
-  expect(metadata["work.attention_msg"]).toBeUndefined();
-});
-
 test("the review label comes off at the first tool use also when the lead already answered the question and cleared the notice", async () => {
   const text = "Build the answered widget";
   const a = lead(); const parent = await a.plan([text, "Lead step"]);
