@@ -670,8 +670,8 @@ function anonymous(value: unknown, ids: Map<string, string>): string {
   return text;
 }
 
-// Fields Kata sends that the fake leaves out; the core reads none of them from these answers.
-const LEFT_OUT = new Set(["alias", "auth", "backlinks", "child_counts", "close_event_uid", "close_evidence", "content_hash", "content_revision", "created", "event_uid", "hlc_counter", "hlc_physical_ms", "hold", "idempotency_fingerprint", "instance", "label", "links", "origin_instance_uid", "recipients", "reply", "source_actor", "updated_at", "verification", "web_url"]);
+// Fields Kata sends that the fake leaves out. The core reads `web_url` too, a link it does without; the others it does not read from these answers.
+const LEFT_OUT = new Set(["agent_format", "alias", "arch", "auth", "backlinks", "built", "child_counts", "close_event_uid", "close_evidence", "commit", "content_hash", "content_revision", "created", "distribution", "event_uid", "go", "hints", "hlc_counter", "hlc_physical_ms", "hold", "idempotency_fingerprint", "instance", "label", "links", "origin_instance_uid", "os", "recipients", "reply", "source_actor", "updated_at", "verification", "web_url"]);
 // The events whose payload the core or these tests read.
 const READ = new Set(["issue.closed", "issue.commented", "issue.metadata_updated"]);
 /** An answer with its times as minutes from now, so two runs compare. */
@@ -709,6 +709,7 @@ async function calls(store: Store) {
   const handle = async (issue: string, at: number) => `${issue}:${(await call("show", issue)).comments[at].handle.slice(2)}`;
 
   await store.text(["init", "--project", "delegates-test"]);
+  await call("version");
   await call("whoami");
   await call("projects", "list");
   const parent = await ref("Contract parent", "--force-new", "--body", "B", "--meta", "a.session=s1", "--label", "a-session", "--idempotency-key", "p");
@@ -783,8 +784,10 @@ async function calls(store: Store) {
   await call("close", parent, "--wontfix", "--if-match", "1", "--idempotency-key", "k", "--message", "no longer needed: dropped from the plan before anything at all was built");
   await call("list", "--status", "open", "--sort", "created", "--meta", "a.session=s1", "--label", "a-session", "--limit", "2");
   await call("list", "--status", "all", "--meta", "todo.status=pending");
+  await call("list", "--limit", "1");
   await call("events", "--after", "0", "--limit", "500");
   await call("events", "--after", "3", "--limit", "4", "--all");
+  await call("events", "--after", "5000", "--limit", "4", "--all");
   await call("events", "--after", "0", "--limit", "500", "--project", "delegates-test");
   await call("projects", "create", "é1");
   const guarded = await call("create", "Closed under a key", "--force-new"), again = `delegates-test#${guarded.issue.short_id}`;

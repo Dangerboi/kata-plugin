@@ -1,9 +1,11 @@
-// An in-memory stand-in for the `kata` CLI, for tests that would otherwise spend their time starting processes. It answers only
-// what the contract test in `tests/core/delegates-untracked.test.ts` compares with the real binary. Everything else, a verb, a flag
-// or a situation, is a usage error listed in `unsupported`, which the tests on it expect to be empty: the core survives a failed
-// call, so the error alone would pass unseen. A new answer here comes with a call in that test. One known gap: Kata scores how
-// alike a new issue is to the open ones; the fake refuses only an equal title and body.
+// An in-memory stand-in for the `kata` CLI, for tests that would otherwise spend their time starting processes. It knows the verbs
+// and flags below and refuses the situations it is known to answer differently: each such call is a usage error listed in
+// `unsupported`, which the tests on it expect to be empty (the core survives a failed call, so the error alone would pass unseen).
+// The contract test in `tests/core/delegates-untracked.test.ts` compares its answers with the real binary's; one that test does not
+// make can still differ, so a new use here comes with a call there. Known to differ: Kata scores how alike a new issue is to the open
+// ones, and the fake refuses only an equal title and body.
 import type { KataLaunch } from "./kata-fixture";
+import { testKataVersion } from "./kata-version";
 
 interface FakeComment { id: number; created_at: string; uid: string; body: string; teammate?: string; author: string; reply_to_uid?: string; key?: string; fingerprint?: string }
 interface FakeIssue {
@@ -78,6 +80,9 @@ export function fakeKata() {
     return emit(type, issue.project, issue.project_id, actor, payload, issue);
   }
 
+  // Kata refuses other values of this key.
+  const storable = (key: string, value: unknown) => key !== "work.attention" || value === undefined || ["ok", "needs-human", "stuck"].includes(String(value));
+
   /** One metadata write; without a value the key goes. */
   function setMeta(issue: FakeIssue, key: string, value: unknown, actor: string, by?: string) {
     const from = issue.metadata[key] ?? null;
@@ -128,7 +133,7 @@ export function fakeKata() {
       return project(scope);
     };
     switch (verb) {
-      case "version": return { version: "v0.27.0" };
+      case "version": return { name: "kata", version: testKataVersion };
       case "daemon":
         if (rest[0] === "start" || rest[0] === "stop") return {};
         break;
@@ -156,20 +161,23 @@ export function fakeKata() {
         return { issue: issue.short_id, project: issue.project, issue_status: issue.status, revision: issue.revision, actor, actor_source: "env", ...(issue.owner ? { owner: issue.owner } : {}), ...(issue.assignment_expires_on ? { assignment_expires_on: issue.assignment_expires_on } : {}) };
       }
       case "list": {
-        const status = one("status") ?? "open", key = one("sort") === "created" ? "created" : "updated";
+        const status = one("status") ?? "open", sort = one("sort") ?? "created", key = has("sort") ? "created" : "updated";
+        if (sort !== "created" || one("limit") === "0") break;
         const inProject = scoped().name;
         const found = issues.filter(i => i.project === inProject
           && (status === "all" || i.status === status)
           && all("meta").every(pair => { const at = pair.indexOf("="); return String(i.metadata[pair.slice(0, at)]) === pair.slice(at + 1); })
           && all("label").every(label => i.labels.has(label)))
           .sort((a, b) => b[key] - a[key] || b.id - a.id);
-        return { complete: true, truncated: false, issues: found.slice(0, Number(one("limit") ?? found.length)).map(listed) };
+        const limit = Number(one("limit") ?? found.length), cut = found.length > limit;
+        return { complete: !cut, truncated: cut, issues: found.slice(0, limit).map(listed) };
       }
       case "create": {
         const title = after[0] ?? rest[0]!, key = one("idempotency-key");
         // A repeated idempotency key answers with the issue it made, unless the request differs.
         const fingerprint = JSON.stringify([title, one("body"), one("parent"), all("meta"), all("label")]);
         const replay = key !== undefined && issues.find(i => i.key === key);
+        if (replay && one("project") !== undefined && one("project") !== replay.project) break;
         if (replay) {
           if (replay.fingerprint !== fingerprint) throw new Refused(5, "conflict", "idempotency_mismatch", `idempotency key ${key} was used for a different request`, { uid: replay.uid, short_id: replay.short_id, qualified_id: qualified(replay) });
           return written(replay, null, { original_event: replay.created_event, reused: true });
@@ -182,6 +190,7 @@ export function fakeKata() {
         }
         const uid = newUid();
         const metadata = Object.fromEntries(all("meta").map(pair => { const at = pair.indexOf("="); return [pair.slice(0, at), pair.slice(at + 1)]; }));
+        if (!Object.entries(metadata).every(([key, value]) => storable(key, value))) break;
         const issue: FakeIssue = { id: issues.length + 1, uid, short_id: uid.slice(-4).toLowerCase(), project_id: inProject.id, project: inProject.name, title, body: one("body") ?? "", status: "open", author: actor, metadata, revision: 0, labels: new Set(all("label")), parent: parent?.id, comments: [], created_at: stamp(), created: ++sequence, updated: 0, key, fingerprint };
         issues.push(issue);
         const event = wrote(issue, "issue.created", actor);
@@ -294,6 +303,7 @@ export function fakeKata() {
         const guard = one("if-value");
         if ((guard !== undefined && !(exists && Bun.deepEquals(current, parse(guard)))) || (has("if-absent") && exists)) throw new Refused(5, "conflict", "metadata_guard_failed", `metadata_guard_failed: metadata guard failed for key "${key}"`);
         const value = op === "unset" ? undefined : parse(rest[3] ?? after[0]!);
+        if (!storable(key, value)) break;
         if (op === "unset" ? !exists : exists && Bun.deepEquals(current, value)) return { issue: view(issue), changed: false };
         return written(issue, setMeta(issue, key, value, actor));
       }
@@ -306,7 +316,8 @@ export function fakeKata() {
         return written(issue, wrote(issue, op === "add" ? "issue.labeled" : "issue.unlabeled", actor, { label }));
       }
       case "notify": {
-        const issue = find(rest[0]!), key = inboxKey(one("to")!);
+        const issue = find(rest[0]!), key = inboxKey(one("to")!), message = one("message");
+        if (!has("clear") && (!message?.trim() || Buffer.byteLength(message) > 1024)) break;
         if (issue.status === "closed" && !has("clear")) throw new Refused(3, "validation", "validation", "cannot notify on a closed issue");
         const pending = issue.metadata[key] as { from?: string } | undefined;
         if (has("clear")) {
@@ -314,15 +325,17 @@ export function fakeKata() {
           return written(issue, setMeta(issue, key, undefined, actor));
         }
         if (pending && has("no-replace")) throw new Refused(5, "conflict", "notification_held", "recipient already has an unanswered request on this issue", { ...pending });
-        return written(issue, setMeta(issue, key, { from: actor, message: one("message") }, actor));
+        return written(issue, setMeta(issue, key, { from: actor, message }, actor));
       }
       case "inbox": {
         const to = one("for")!, key = inboxKey(to), inProject = scoped().name;
-        return { recipient: to, requests: issues.filter(i => i.project === inProject && i.status === "open" && i.metadata[key]).map(i => ({ ref: i.short_id, title: i.title, ...i.metadata[key] as object })) };
+        return { recipient: to, requests: issues.filter(i => i.project === inProject && i.status === "open" && i.metadata[key]).sort((a, b) => a.short_id < b.short_id ? -1 : 1).map(i => ({ ref: i.short_id, title: i.title, ...i.metadata[key] as object })) };
       }
       case "events": {
         const from = Number(one("after") ?? 0), limit = Number(one("limit") ?? 100);
         const inProject = has("all") ? undefined : scoped().name;
+        // A position past the end is from another store: Kata names the end to start again from.
+        if (from > events.length) return { reset_required: true, reset_after_id: events.length, events: [], next_after_id: events.length };
         const page = events.filter(e => e.event_id > from && (inProject === undefined || e.project_name === inProject)).slice(0, limit);
         return { reset_required: false, events: page, next_after_id: page.at(-1)?.event_id ?? from };
       }
@@ -344,7 +357,8 @@ export function fakeKata() {
         if (!known.has(name)) throw new Unsupported(`the fake Kata has no ${args[0]} ${word}`);
         (flags.get(name) ?? flags.set(name, []).get(name)!).push(known.get(name) ? args[++i]! : "");
       }
-      if (words.length - 1 < least || words.length - 1 > most) throw new Unsupported(`the fake Kata has no ${args[0]} with ${words.length - 1} words`);
+      const given = words.length - 1 + after.length;
+      if (given < least || given > most || (words[0] === "meta" && given !== (words[1] === "unset" ? 3 : 4))) throw new Unsupported(`the fake Kata has no ${args[0]} with ${given} words`);
       const out = execute(words[0]!, words.slice(1), flags, after, env, cwd);
       return { code: 0, stdout: JSON.stringify({ kata_api_version: 1, ...out as object }) + "\n", stderr: "", killed: false };
     } catch (cause) {
