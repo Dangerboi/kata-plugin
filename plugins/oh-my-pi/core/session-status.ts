@@ -18,7 +18,7 @@ export function fixFor(fault: KataFault, setting: string, minimum: string = MINI
 }
 
 export type SessionView = {
-	workspace: string; scope: string; outage: string; outageKind?: Outage; project?: string;
+	workspace: string; scope: string; outage: string; outageKind?: Outage; project?: string; chosenLater?: boolean;
 	// The held Kata step failed on a hub outage and is retried on a backoff; `parent` is the plan parent it holds.
 	hubOutage?: { parent?: string };
 	actor?: string; actorError?: string; actorLocal?: boolean; teammate: string; teammateDefault?: boolean;
@@ -151,7 +151,7 @@ export function statusText(view: SessionView): string {
 	const refusedFix = refused ? fixFor(refused, setting) : undefined;
 	if (refusedFix) fixes.push(refusedFix);
 	const where = view.scope === "down" ? `${view.workspace} (Kata unavailable${view.outage ? `: ${firstLine(view.outage)}` : ""})${down ? ` — ${down}` : ""}`
-		: view.scope === "unbound" ? `${view.workspace} (not a Kata workspace — plans go to ${view.project ?? "the default project"})`
+		: view.scope === "unbound" ? `${view.workspace} (not a Kata workspace — plans go to ${view.chosenLater ? "a project chosen at the first plan" : view.project ?? "the default project"})`
 		: `${view.workspace}${view.project ? ` (project ${view.project})` : ""}`;
 	const held = view.hubOutage ? ` — ${heldHubOutageLine(view.hubOutage.parent)}` : "";
 	const supplied = view.hook && view.hookHarness ? hookText(view.hook, view.hookHarness) : undefined;

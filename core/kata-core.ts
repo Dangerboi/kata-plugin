@@ -14,6 +14,7 @@ import { createKata, isHubOutage, isKataCode, isUnusable, KataError, NO_JOB, out
 import { closeEnv, debugTo, messageOf, switchValue, waitAtMost, type CoreEnvName, type Exec, type OwnerGuard, type PathOps, type Platform, type Timers } from "./platform";
 import { executableSettingOf, HOST_FACTS, settingByName, varsOf, type HostFacts, type HostSettings, leadArchiveId } from "./settings";
 import { canonicalPath } from "./canonical-path";
+import { localProjects, refName, type LocalFolder } from "./local-project";
 import { ChildrenHeld, ClosePending, ConfirmationRequired, toldKey, newCall, newMemory, newShell, newState, type Asked, type Call, type ClaimNote, type Memory, type PendingKata, type SavedClaim } from "./engine-state";
 import { savedClaimNext, settleSaved } from "./saved-claims";
 import { createIssueGuard, HoldRefused, OwnershipRefused } from "./issue-guard";
@@ -27,7 +28,7 @@ import { delegateCommand } from "./delegate-context";
 import { kataShell } from "./shell";
 import { createShellRoute } from "./shell-route";
 import { quote, quoteIfNeeded } from "./shell-lex";
-import { attachmentEvidence, delegateKeys, citedClose, closedTaskStatus, successorOf, type Successor, digest, docbankSelector, closeReasonOf, doneCloseArgs, evidenceValue, hasLabel, heldBySession, hasAutoParentMark, isAutomaticParent, itemTicket, META, nextRevision, parkedPr, PLAN_LABEL, proofMessage, proofProblem, SESSION_KEY, sessionParentKeys, shownEvidence, slug, tasksOf, teammateOf, textOf, TITLE_MAX, webUrl, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
+import { attachmentEvidence, delegateKeys, citedClose, closedTaskStatus, successorOf, type Successor, digest, docbankSelector, closeReasonOf, doneCloseArgs, evidenceValue, hasLabel, heldBySession, hasAutoParentMark, isAutomaticParent, itemTicket, META, nextRevision, parkedPr, PLAN_LABEL, proofMessage, proofProblem, repoLabel, SESSION_KEY, sessionParentKeys, shownEvidence, slug, tasksOf, teammateOf, textOf, TITLE_MAX, webUrl, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
 import { OPEN, WORKING, type Status } from "./status";
 import { FULL_ID_REF, hasRef, isQualifiedRef, projectOf, qualify, QUALIFIED_REF_ONLY, qualifiedRef, qualifiedRefs, SHORT_ID_ONLY, sameRef, shortIdOf } from "./refs";
 import { afterLanded, createNativeMirror, savedNative, UnresolvedItem, type Unresolved } from "./native-mirror";
@@ -138,10 +139,20 @@ function resolved(given: CoreOptions) {
 }
 
 // Kata's project_not_initialized error carries the project or alias it would infer the workspace name from.
-function inferredName(path: PathOps, data: Record<string, unknown> | undefined, cwd: string): string {
+function repoName(path: PathOps, data: Record<string, unknown>, cwd: string): string {
 	const text = (value: unknown) => typeof value === "string" && value ? value : undefined;
-	const alias = text(data?.alias)?.replace(/^local:\/\//, "").replace(/\/+$/, "").split("/").pop();
-	return slug((text(data?.project) ?? alias ?? path.basename(path.resolve(cwd))).replace(/\.git$/, ""), true) ?? slug(path.basename(path.resolve(cwd)), true) ?? "workspace";
+	const alias = text(data.alias)?.replace(/^local:\/\//, "").replace(/\/+$/, "").split("/").pop();
+	return (text(data.project) ?? alias ?? path.basename(path.resolve(cwd))).replace(/\.git$/, "");
+}
+// `named`: the project already marked for the folder. Without a remote's alias, the project Kata names is the user's own word (`.kata.toml`):
+// one a ref can carry is used as written, and `readable` (Kata 0.28.0 and later) makes another readable as a local folder's name is.
+function inferredName(path: PathOps, data: Record<string, unknown>, cwd: string, readable: boolean): string {
+	if (typeof data.named === "string") return data.named;
+	if (typeof data.project === "string" && data.project && (typeof data.alias !== "string" || data.alias.startsWith("local://"))) {
+		if (QUALIFIED_REF_ONLY.test(`${data.project}#0000`)) return data.project;
+		if (readable) return refName(data.project);
+	}
+	return slug(repoName(path, data, cwd), true) ?? slug(path.basename(path.resolve(cwd)), true) ?? "workspace";
 }
 
 
@@ -284,6 +295,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		return host.exec(file, args, pair ? { ...run, env: { ...pair, ...run.env } } : run);
 	};
 	const kata = createKata({ path, exec, executable: options.executable, teammate: () => state.sessionTeammate ?? implicitTeammate(), ctx: () => currentCtx, session: () => currentId, debug, abandoned: options.abandoned, minimum: options.minimumKata });
+	const folders = localProjects({ kata, platform });
 	// What the engine's helper modules ask of the delegates before they exist.
 	const late: Pick<Delegates, "assignment" | "agentOf" | "refs" | "roster" | "finding"> = {
 		assignment: ctx => delegates.assignment(ctx), agentOf: ctx => delegates.agentOf(ctx), refs: (purpose, ctx) => delegates.refs(purpose, ctx),
@@ -657,7 +669,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 	}
 
 	// An unregistered cwd is not an outage: Kata resolves it to the default or inferred project. Only an unusable Kata (missing executable, unreachable daemon) is down, and it is probed again next time.
-	let probing: { cwd: string; done: Promise<boolean> } | undefined;
+	let probing: { cwd: string; aliases: Set<string>; done: Promise<boolean> } | undefined;
 	async function askKata(job: Job, cwd: string): Promise<Asked> {
 		try { await kata.run(job, ["list", "--limit", "1"], cwd, { timeout: LIMITS.probeMs }); return { kind: "ok" }; }
 		catch (error) {
@@ -665,26 +677,43 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			return isUnusable(error) ? { kind: "down", error } : { kind: "other", error };
 		}
 	}
-	// Kata 0.27.0 gives a second repository whose remote ends in a taken name a project of its own, and its refusal carries no name for it: the plugin walks the same candidates, so its plan lands where `kata init` would link the folder.
+	// Kata 0.27.0 gives a second repository whose remote ends in a taken name a project of its own, and its refusal may carry no name for it: the plugin walks the same candidates, so its plan lands where `kata init` would link the folder.
 	async function withInitName(job: Job, cwd: string, refusal: Record<string, unknown>): Promise<Record<string, unknown>> {
-		const alias = refusal.alias;
-		if (refusal.project || typeof alias !== "string" || alias.startsWith("local://")) return refusal;
-		const project = await kata.initName(job, cwd, alias.replace(/\/+$/, "").replace(/\.git$/, ""));
-		return project ? { ...refusal, project } : refusal;
+		const alias = typeof refusal.alias === "string" ? refusal.alias : undefined;
+		if (alias !== undefined && !alias.startsWith("local://")) {
+			if (refusal.project) return refusal;
+			const project = await kata.initName(job, cwd, alias.replace(/\/+$/, "").replace(/\.git$/, ""));
+			return project ? { ...refusal, project } : refusal;
+		}
+		// A `.kata.toml` or a configured default project names this folder's plans itself.
+		if (refusal.project || setting("KATA_DEFAULT_PROJECT")?.trim() || !folders.supported()) return refusal;
+		const local = await folders.locate(alias, cwd);
+		return { ...refusal, local, named: await folders.marked(job, local, cwd) };
 	}
 	function probe(job: Job, cwd: string): Promise<boolean> {
 		if (state.scope !== "unknown" && state.scope !== "down") return Promise.resolve(true);
-		if (probing?.cwd === cwd) return probing.done;
+		// A bind renews `aliases` with the rest of the state: what was asked before it is not the new state's.
+		const { aliases } = state, session = currentId;
+		if (probing?.cwd === cwd && probing.aliases === aliases) return probing.done;
 		const done: Promise<boolean> = (async () => {
 			const asked = await askKata(job, cwd);
 			// A missing project or a refused login is an error, never a local plan.
 			if (asked.kind === "other") throw asked.error;
 			if (asked.kind === "down") { wentDown(asked.error); return false; }
-			state.scope = asked.kind === "unbound" ? "unbound" : "workspace";
-			state.refusal = asked.kind === "unbound" ? await withInitName(job, cwd, asked.refusal) : undefined;
+			let refusal: Record<string, unknown> | undefined;
+			try { refusal = asked.kind === "unbound" ? await withInitName(job, cwd, asked.refusal) : undefined; }
+			catch (error) {
+				if (!isUnusable(error)) throw error;
+				wentDown(error);
+				return false;
+			}
+			if (state.aliases !== aliases || currentId !== session) return true;
+			// A parent set meanwhile has bound the scope already.
+			if (state.scope !== "bound") state.scope = asked.kind === "unbound" ? "unbound" : "workspace";
+			state.refusal = refusal;
 			return true;
 		})().finally(() => { if (probing?.done === done) probing = undefined; });
-		probing = { cwd, done };
+		probing = { cwd, aliases, done };
 		return done;
 	}
 	function wentDown(error: unknown) {
@@ -693,17 +722,23 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 		debug(error);
 	}
 
-	function candidate(cwd: string): { project?: string; label?: string; register?: boolean } {
+	// `unchosen`: the folder's project is chosen at the first plan, and may not be `project`.
+	function candidate(cwd: string): { project?: string; label?: string; register?: boolean; unchosen?: boolean } {
 		if (!state.refusal) return {};
-		const name = inferredName(path, state.refusal, cwd);
 		const configured = setting("KATA_DEFAULT_PROJECT")?.trim();
-		return configured ? { project: configured, label: slug(name) } : { project: name, register: true };
+		if (configured) return { project: configured, label: repoLabel(repoName(path, state.refusal, cwd)) };
+		return { project: inferredName(path, state.refusal, cwd, folders.supported()), register: true, unchosen: !!state.refusal.local && !state.refusal.named };
 	}
 
+	// Registers the project new work goes to. A folder without a git remote chooses and marks its own here, at its first plan.
 	async function destination(job: Job, cwd: string) {
-		const target = candidate(cwd);
-		if (target.register) await kata.createProject(job, target.project!, cwd);
-		return target;
+		const target = candidate(cwd), { refusal } = state;
+		if (!target.register) return target;
+		const local = refusal?.local as LocalFolder | undefined;
+		if (!local) { await kata.createProject(job, target.project!, cwd); return target; }
+		const project = await folders.take(job, local, target.project!, cwd);
+		if (state.refusal === refusal) state.refusal = { ...refusal, named: project };
+		return { ...target, project };
 	}
 
 	function goLocal(ctx: HostContext) {

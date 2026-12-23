@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { testKataMeets } from "../support/kata-version";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { readFile, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -477,7 +478,8 @@ test("backtick substitutions remain visible to command rewriting", () => {
 });
 
 test("typed Kata command options are understood by the shell parser", () => {
-  const paths = Object.keys(REF_AFTER);
+  // `brief` came with Kata 0.28.0.
+  const paths = Object.keys(REF_AFTER).filter(command => command !== "brief" || testKataMeets("0.28.0"));
   for (const command of paths) {
     const result = spawnSync([process.env.KATA_TEST_EXECUTABLE!, ...command.split(" "), "--help"]);
     expect(result.exitCode, command).toBe(0);
@@ -497,9 +499,17 @@ test("Kata issue operands respect flags and command arity", () => {
     ["kata label add m7x2 beef", ["m7x2"]],
     ["kata edit n7x2 --parent p7x2,r7x2", ["p7x2", "r7x2", "n7x2"]],
     ["kata notify --to lead --clear --if-from work s7x2", ["s7x2"]],
+    ["kata brief t7x2", ["t7x2"]],
+    ...["--comments", "--sort", "--lookalikes", "--lookalike-exclude-label", "--expected-content-revision", "--dimension", "--model", "--server"].map(flag => [`kata brief ${flag} beef t7x2`, ["t7x2"]] as const),
   ] as const) {
     expect(callRefs(shell.commands(command)[0].words), command).toEqual([...refs]);
   }
+});
+
+test("a dry-run close names no issue it closes", () => {
+  const closes = (command: string) => shell.call(command, "/base").calls[0].closes;
+  for (const flag of ["--dry-run", "--dry"]) expect(closes(`kata close e7x2 --done ${flag}`), flag).toBeUndefined();
+  expect(closes("kata close e7x2 --done --dry-run=false")).toBe("e7x2");
 });
 
 test("lone Kata output excludes shell control and active substitutions", () => {
