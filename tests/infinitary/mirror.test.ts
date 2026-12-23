@@ -219,7 +219,13 @@ timers.setTimeout = async ms => {
   if (ms === ${LIMITS.retryMs} && ++retries === 4) process.exit(0);
 };
 syncBuiltinESMExports();`);
-  const child = Bun.spawn(["node", "--import", preload, "plugins/infinitary/mirror.mjs"], { env: { ...process.env }, stderr: "pipe", stdout: "ignore" });
+  const command = ["node", "--import", preload, "plugins/infinitary/mirror.mjs"];
+  const help = Bun.spawnSync([...command, "--help"], { env: { ...process.env } });
+  expect(await list()).toHaveLength(0);
+  expect(readFileSync(log, "utf8")).toBe("");
+  expect(help.exitCode).not.toBe(0);
+  expect(help.stderr.toString()).toBe("The mirror takes no options. See docs/reference/infinitary.md.\n");
+  const child = Bun.spawn(command, { env: { ...process.env }, stderr: "pipe", stdout: "ignore" });
   try {
     const errors = await new Response(child.stderr).text();
     // An outage that does not change is printed once, though each retry takes its cursor again.

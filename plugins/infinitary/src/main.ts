@@ -3,6 +3,11 @@ import { reasonOf } from "../../../core/kata-cli";
 import { LIMITS } from "../../../core/limits";
 import { axi, mirror } from "./mirror";
 
+if (process.argv.length > 2) {
+	console.error("The mirror takes no options. See docs/reference/infinitary.md.");
+	process.exit(1);
+}
+
 let lastError: string | undefined;
 for (;;) {
 	try {

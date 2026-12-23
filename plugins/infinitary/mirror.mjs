@@ -1141,6 +1141,10 @@ async function mirror() {
 }
 
 // src/main.ts
+if (process.argv.length > 2) {
+  console.error("The mirror takes no options. See docs/reference/infinitary.md.");
+  process.exit(1);
+}
 var lastError;
 for (;; ) {
   try {
