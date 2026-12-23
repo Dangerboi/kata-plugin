@@ -4,7 +4,7 @@ import { debugTo } from "../core/platform";
 import { LIMITS } from "../core/limits";
 import { recordStore } from "../core/delegates";
 import { describe, savedForm, type DelegateRecord, type StoredDelegate } from "../core/delegate-record";
-import { encodeFinished, finishedEntry } from "../core/saved-state";
+import { encodeFinished, finishedEntry, savedSnapshot } from "../core/saved-state";
 import type { SavedEntry } from "../core/host-types";
 import type { AttentionDecision } from "../core/attention";
 import { canonicalPath } from "../core/canonical-path";
@@ -42,7 +42,9 @@ async function create($: EngineInterface): Promise<Runtime> {
 	const planWrites = cardQueue();
 	const debug = debugTo(settings.debugFile, platform.appendFile);
 	const workflow = createWorkflowRuns({ trackItems: () => settings.on("workflowItems") });
-	const letGo = ({ id, writer }: Session) => {
+	const letGo = async ({ id, writer }: Session) => {
+		// A write queued while the last one landed (the session came back and was left again) is waited for as well.
+		for (let landed; landed !== writer.settled();) await (landed = writer.settled());
 		if (rt.open.get(id)?.writer === writer && rt.latest?.held.id !== id && rt.bound?.id !== id && !rt.left.has(id)) rt.open.delete(id);
 	};
 	// The core only calls back into `rt` once an event runs, after this literal is built.
@@ -86,11 +88,11 @@ async function create($: EngineInterface): Promise<Runtime> {
 					// A left session whose agents have all settled has nothing more to take.
 					for (const [id, session] of rt.left) if ([...session.records.values()].every(record => describe(record).settled)) {
 						rt.left.delete(id);
-						void session.writer.settled().then(() => letGo(session));
+						void letGo(session);
 					}
 					const unfinished = [...before.records.values()].some(record => !describe(record).settled);
 					if (unfinished) rt.left.set(before.id, before);
-					void before.writer.end(owed || unfinished).catch(rt.debug).then(() => letGo(before));
+					void before.writer.end(owed || unfinished).then(() => letGo(before)).catch(rt.debug);
 				},
 				// Before the core's first switch the records are those of the session the events belong to.
 				delegateStore: recordStore(
@@ -212,7 +214,8 @@ async function attach($: EngineInterface, { startup = false, resumed }: { startu
 	}
 	const session: Session = {
 		id,
-		header: kept ? kept.header : source && { parentSession: source.id },
+		// A fork reads its source only until it has a snapshot of its own: after that a return to it is no new fork.
+		header: kept ? (savedSnapshot(kept.writer.entries, NAMESPACE) ? undefined : kept.header) : source && { parentSession: source.id },
 		writer: kept?.writer ?? sessionWriter($, id, () => $.clock.now(), rt.debug, own, source?.entries),
 		records: new Map(),
 		workflowNames: kept?.workflowNames ?? new Map(),
@@ -222,7 +225,7 @@ async function attach($: EngineInterface, { startup = false, resumed }: { startu
 	const ctx = (rt.latest = contextOf($, rt, session));
 	await bindWith($, rt, ctx, startup, resumed !== undefined ? Promise.resolve(resumed) : startup ? startedWithRows($, rt) : Promise.resolve(undefined), id);
 	await rememberOrigin($, id).catch(rt.debug);
-	void $.clock.now().then(now => pruneSessions($, now, id)).catch(rt.debug);
+	void $.clock.now().then(now => pruneSessions($, now, key => rt.open.has(key))).catch(rt.debug);
 	return { rt, ctx };
 }
 

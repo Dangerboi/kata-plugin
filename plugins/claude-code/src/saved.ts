@@ -64,9 +64,9 @@ export function sessionWriter($: EngineInterface, id: string, now: () => Promise
 
 // Drops what no later start can use: records past their keep time, then, oldest first while over budget, ended sessions that owe nothing, then ended ones that owe work:
 // a store over its limit fails the current session's saves, which costs more than an old session's debts.
-export async function pruneSessions($: EngineInterface, now: number, except?: string): Promise<number> {
+export async function pruneSessions($: EngineInterface, now: number, inUse: (id: string) => boolean = () => false): Promise<number> {
 	const rows: { key: string; at: number; ended: boolean; owing: boolean; size: number }[] = [];
-	for (const key of (await $.store.keys()).filter(key => key.startsWith(PREFIX) && key !== keyOf(except ?? ""))) {
+	for (const key of (await $.store.keys()).filter(key => key.startsWith(PREFIX) && !inUse(key.slice(PREFIX.length)))) {
 		const record = (await $.store.get(key)) as Partial<SavedSession> | undefined;
 		if (!record || !Array.isArray(record.entries)) {
 			rows.push({ key, at: 0, ended: true, owing: false, size: 0 });
@@ -85,6 +85,7 @@ export async function pruneSessions($: EngineInterface, now: number, except?: st
 		dropped.add(row.key);
 		total -= row.size;
 	}
-	for (const key of dropped) await $.store.delete(key);
+	// Asked again: a session can come back while the records are read.
+	for (const key of dropped) if (!inUse(key.slice(PREFIX.length))) await $.store.delete(key);
 	return dropped.size;
 }

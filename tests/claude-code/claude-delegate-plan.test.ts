@@ -553,6 +553,24 @@ test("an agent that ends after a /resume to another session settles in the sessi
 	expect(savedSessions(store).hasText(x, "resume elsewhere")).toBe(false);
 }, 30_000);
 
+test("coming back to a /branch whose agent still runs is a return, not a second fork of its source", async () => {
+	const h = await started();
+	const source = h.state.session, fork = crypto.randomUUID();
+	await h.fire("session.load", { messages: [{ role: "user", handle: "m1" }] }, async () => {
+		await h.end("resume");
+		h.state.session = fork;
+		return { id: fork };
+	});
+	expect(runtime()!.latest!.held.header).toEqual({ parentSession: source });
+	await spawnTwo(h);
+	await resume(h, source);
+	await resume(h, fork);
+	await h.idle();
+	expect(runtime()!.left.has(fork)).toBe(false);
+	expect(runtime()!.latest!.held.records.size).toBe(2);
+	expect(runtime()!.latest!.held.header).toBeUndefined();
+}, 30_000);
+
 test("reports that arrived during an outage, of an agent with an item and of one without, are settled when the same process resumes their session", async () => {
 	let down = false;
 	const h = await started({ before: async argv => down && ["show", "comment", "meta", "label", "notify"].includes(argv[1]!) ? daemonUnavailable() : undefined });
