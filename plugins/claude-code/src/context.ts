@@ -22,6 +22,8 @@ export interface Runtime {
 	latest?: RunContext;
 	// The session the core is bound to, set only when the core switches to it (the host's `switched`); the core's own binding lags `latest` until its switch job has run.
 	bound?: Session;
+	// Sessions /clear, /resume or /branch left while agents of theirs ran, by id: those agents' reports and exits go to them.
+	left: Map<string, Session>;
 	// The session a /branch's `session.load` is leaving: the next other id a hook finds binds as its fork. Set only while that
 	// load runs.
 	branching?: string;

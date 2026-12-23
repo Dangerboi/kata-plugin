@@ -5,7 +5,7 @@ import { LIMITS } from "../core/limits";
 import { PLUGIN_SETS, PROMPT_SECTIONS, tagged } from "../core/wording";
 import { contextOf, TODO_TOOL_NAME, waitFor, type Deferred, type Entered, type Runtime } from "./context";
 import type { Session } from "./host";
-import { enter, runtime } from "./lead";
+import { enter, homeRecord, runtime } from "./lead";
 import { runChanged, runRewritten } from "./shell";
 
 // A record is made before the agent exists, because its assignment goes in the prompt; its `sessionId` becomes the engine's agent id once the spawn returns it.
@@ -38,16 +38,23 @@ interface Found {
 	record?: StoredDelegate;
 }
 
+// The agent's record and the session that holds it: the live one, or one left while the agent ran.
+function lookup(rt: Runtime, live: Session, agentId: string): Found {
+	for (const session of [live, ...rt.left.values()]) {
+		const record = recordOf(session, agentId);
+		if (record) return { rt, session, record };
+	}
+	return { rt, session: live };
+}
+
 async function find($: EngineInterface, agentId: string): Promise<Found | undefined> {
 	const rt = runtime();
 	const session = rt?.bound;
 	if (!rt || !session) return undefined;
-	let record = recordOf(session, agentId);
-	if (!record && rt.spawning.size) {
-		await waitFor($, rt, Promise.allSettled([...rt.spawning]), SPAWN_MS);
-		record = recordOf(session, agentId);
-	}
-	return { rt, session, record };
+	const found = lookup(rt, session, agentId);
+	if (found.record || !rt.spawning.size) return found;
+	await waitFor($, rt, Promise.allSettled([...rt.spawning]), SPAWN_MS);
+	return lookup(rt, session, agentId);
 }
 
 // Kata's hook gives a subagent no contract. A delegate's own inbox opens its prompt and then arrives on its tool results.
@@ -63,16 +70,16 @@ async function assignmentNote($: EngineInterface, rt: Runtime, session: Session,
 	}).join("\n\n") || undefined;
 }
 
-const reported = (rt: Runtime, id: string, report: string) => rt.core.delegates.apply({ type: "reported", id, text: report, turn: true });
+const reported = (rt: Runtime, record: StoredDelegate, report: string) => rt.core.delegates.apply({ type: "reported", id: record.id, record, text: report, turn: true });
 
 async function abandon($: EngineInterface, rt: Runtime, id: string, ms = EVENT_MS) {
 	rt.core.delegates.release(id);
-	await waitFor($, rt, rt.core.delegates.exit(id, { outcome: "failed" }), ms);
+	await waitFor($, rt, rt.core.delegates.exit(homeRecord(rt, id) ?? id, { outcome: "failed" }), ms);
 }
 
 // The delegate ran a tool: the core records its first, and a use after the run ended (or while its assignment failed) retries the assignment, which only this host does.
-function used($: EngineInterface, rt: Runtime, id: string) {
-	return waitFor($, rt, rt.core.delegates.retryAssignment(id), EVENT_MS);
+function used($: EngineInterface, rt: Runtime, record: StoredDelegate) {
+	return waitFor($, rt, rt.core.delegates.retryAssignment(record), EVENT_MS);
 }
 
 // What an Agent call carries to its result, by call id: the spawn event lacks the call's `isolation`, and the untracked-spawn line is made after the engine accepted the spawn.
@@ -224,7 +231,8 @@ async function spawned($: EngineInterface, { rt, ctx }: Entered, e: Spawn, next:
 	// The engine lists an agent's cwd as the session's own when it was given none: only a folder other than the lead's is the delegate's own.
 	const { resolve } = rt.platform.path, listed = row?.cwd ?? e.cwd;
 	const dir = listed && resolve(rt.platform.cwd(), listed) === resolve(rt.platform.cwd()) ? undefined : listed;
-	await waitFor($, rt, rt.core.delegates.start({ ...host, sessionId: agentId, ...e.isTeammate ? { archiveId: undefined } : {}, dir }), await within(spend, RETURN_MS));
+	// A switch since the first start leaves the record with the session it began in.
+	await waitFor($, rt, rt.core.delegates.start({ ...host, record: homeRecord(rt, id), sessionId: agentId, ...e.isTeammate ? { archiveId: undefined } : {}, dir }), await within(spend, RETURN_MS));
 	// A remote agent has no loop here, so nothing ends it or settles its task: the call said so (`isolation`), or the engine's list, which
 	// answered, has no row for the agent just spawned (an agent type that sets `isolation: remote` itself; the list never shows a Workflow's agents, so those are left to the call's `isolation`).
 	if (remote || (rows && !row && result.agentId && !e.isTeammate && !e.workflow)) await abandon($, rt, id, await spend(RETURN_MS));
@@ -256,7 +264,7 @@ function decideLater($: EngineInterface, rt: Runtime, agentId: string, id: strin
 				try {
 					// Only `waiting` holds the delegate: `idle` is every ended agent that can be resumed, which is no hold on its issue.
 					const status = (await listed($, rt, agentId, EVENT_MS))?.status;
-					if (!cancelled) await waitFor($, rt, rt.core.delegates.exit(id, { outcome: "completed", waiting: status === "waiting" }), EVENT_MS);
+					if (!cancelled) await waitFor($, rt, rt.core.delegates.exit(homeRecord(rt, id) ?? id, { outcome: "completed", waiting: status === "waiting" }), EVENT_MS);
 				} catch (error) {
 					rt.debug(error);
 				} finally {
@@ -289,10 +297,10 @@ export async function delegateTurn($: EngineInterface, e: TurnEnd) {
 		const report = answer || (outcome === "completed" || outcome === "failed" ? "" : `Failed: ${e.reason}`);
 		// A subagent whose loop holds it for background work is no exit (a teammate's rule, which always idles): its next turn takes the issue up again, so the report is posted and the issue kept.
 		// Whether it is held is read after the engine finalized the turn.
-		if (outcome !== "completed" || rt.core.delegates.agent(record.id)?.isTeammate) await waitFor($, rt, rt.core.delegates.exit(record.id, { outcome, report, turn: true, reason, synthetic: !answer && !!report }), EVENT_MS);
-		else if (rt.backgrounded.get(e.agentId)?.size) await waitFor($, rt, rt.core.delegates.exit(record.id, { outcome, report, turn: true, waiting: true }), EVENT_MS);
+		if (outcome !== "completed" || rt.core.delegates.agent(record)?.isTeammate) await waitFor($, rt, rt.core.delegates.exit(record, { outcome, report, turn: true, reason, synthetic: !answer && !!report }), EVENT_MS);
+		else if (rt.backgrounded.get(e.agentId)?.size) await waitFor($, rt, rt.core.delegates.exit(record, { outcome, report, turn: true, waiting: true }), EVENT_MS);
 		else {
-			if (report) await waitFor($, rt, reported(rt, record.id, report), EVENT_MS);
+			if (report) await waitFor($, rt, reported(rt, record, report), EVENT_MS);
 			decideLater($, rt, e.agentId, record.id);
 		}
 	} catch (error) {
@@ -309,7 +317,7 @@ export async function delegateWoken($: EngineInterface, agentId: string) {
 		// The run it waited for goes on: a new background command starts the wait again.
 		runtime()?.backgrounded.delete(agentId);
 		const found = await find($, agentId);
-		if (found?.record) await waitFor($, found.rt, found.rt.core.delegates.woken(found.record.id), EVENT_MS);
+		if (found?.record) await waitFor($, found.rt, found.rt.core.delegates.woken(found.record), EVENT_MS);
 	} catch (error) {
 		runtime()?.debug(error);
 	}
@@ -336,7 +344,8 @@ async function heldClose($: EngineInterface, rt: Runtime, e: Parameters<Hook<"to
 	try {
 		const found = await find($, e.agentId);
 		const id = found?.record?.id;
-		const binding = id === undefined ? undefined : found?.rt.core.delegates.agent(id)?.binding;
+		// A left session's Workflow is not this process's run any more: nothing here holds a close for it.
+		const binding = id === undefined || found?.session !== found?.rt.bound ? undefined : found?.rt.core.delegates.agent(id)?.binding;
 		if (!found || id === undefined || !binding) return undefined;
 		const call = e.tool === "Bash" ? typeof e.command === "string" ? { shell: { command: e.command } } : undefined : { mcp: { tool: e.tool, input: e } };
 		const line = call && found.rt.workflow.holdOwnClose(id, call);
@@ -349,9 +358,8 @@ async function heldClose($: EngineInterface, rt: Runtime, e: Parameters<Hook<"to
 
 // A delegate's own Kata inbox, after any of its tool results but `todo` (see `tools.inbox`).
 function withInbox($: EngineInterface, rt: Runtime, agentId: string, result: ToolCallResult): ToolCallResult {
-	const session = rt.bound;
-	if (result.deny !== undefined || !session) return result;
-	const record = recordOf(session, agentId);
+	if (result.deny !== undefined || !rt.bound) return result;
+	const { session, record } = lookup(rt, rt.bound, agentId);
 	if (!record) return result;
 	const notice = rt.core.delegate(record.id).tools.inbox(contextOf($, rt, session, record.id));
 	return notice ? { ...result, context: [...(result.context ?? []), notice] } : result;
@@ -399,7 +407,7 @@ async function delegateCall($: EngineInterface, e: Parameters<Hook<"tool.call">>
 	let found: Found | undefined;
 	try {
 		found = await find($, e.agentId);
-		if (found?.record) await used($, found.rt, found.record.id);
+		if (found?.record) await used($, found.rt, found.record);
 	} catch (error) {
 		runtime()?.debug(error);
 	}
@@ -414,7 +422,7 @@ async function delegateCall($: EngineInterface, e: Parameters<Hook<"tool.call">>
 		return runChanged(next, mcpCall.input as typeof e, exact, record !== undefined && session.autoMode.has(record.id));
 	}
 	if (e.tool !== "Bash" || !("command" in e) || typeof e.command !== "string") return next(e);
-	const view = record && rt.core.delegates.agent(record.id);
+	const view = record && rt.core.delegates.agent(record);
 	const indirect = rt.core.shell.variableCommand(e.command);
 	if (indirect) return { deny: `Write each kata call out in full, starting with kata: a variable that holds the command ($${indirect}) is not a kata call the plugin or a \`Bash(kata *)\` allow rule can recognise. Run Kata as: ${view?.binding ? "the command your Kata assignment gives" : "kata"} <command>.` };
 	let routed: string;
@@ -444,7 +452,7 @@ export async function delegateTodo($: EngineInterface, agentId: string, op: stri
 	const { rt, session, record } = found;
 	if (!record) return { text: "This subagent has no Kata assignment: it is not one the lead tracks, so report your work in your reply.", isError: true };
 	try {
-		await used($, rt, record.id);
+		await used($, rt, record);
 		const out = await rt.core.delegate(record.id).todo.apply(contextOf($, rt, session, record.id), op, params);
 		return { text: out.text, isError: out.failed !== undefined };
 	} catch (error) {

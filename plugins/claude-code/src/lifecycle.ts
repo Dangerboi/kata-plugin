@@ -78,6 +78,7 @@ export const onEnd: Hook<"session.end"> = async ($, e, next) => {
 		const bound = rt.bound;
 		if (bound) await bound.writer.end(rt.core.session.owes()).catch(rt.debug);
 		if (latest.held !== bound) await latest.held.writer.end(false).catch(rt.debug);
+		for (const session of rt.left.values()) await session.writer.settled();
 	}
 	return next(e);
 };

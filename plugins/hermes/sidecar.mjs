@@ -6105,6 +6105,9 @@ When verified, close it: close ${quote(ref)} --done --message '<${PROOF_MIN}+ ch
 }
 var planParentLine = (ref) => `${ref} is the lead's plan parent: read it, don't close it; the lead closes it.`;
 var inboxLine = (address) => address ? ` Your Kata inbox is ${address}; requests sent there reach you.` : "";
+function waitingDelegateContext(name, ref, inbox) {
+  return `You are subagent ${name}. Kata issue ${ref} waits (blocked, or on a PR): do not claim, close or edit it. Reading Kata is fine. Answer in your reply; it is added to the issue as a comment.${inboxLine(inbox)}`;
+}
 function untrackedDelegateContext(name, options = {}) {
   const issue = options.parent ? planParentLine(options.parent) : "you have no Kata issue.";
   return `You are subagent ${name}. The lead tracks this work; ${issue} Do not create, claim, close, comment on or edit Kata issues, even one an inherited KATA_REF names. Reading Kata is fine. Report your results in your reply.${inboxLine(options.inbox)}`;
@@ -6315,11 +6318,12 @@ var refusesOpen = ({ text, context }) => refusesLeaveOpen(text) || refusesLeaveO
 var leavesOpen = (spawn) => !refusesOpen(spawn) && (asksLeaveOpen(spawn.text) || asksLeaveOpen(spawn.context ?? ""));
 var recordStore = (records, of, put = (record) => {
   records().set(record.id, record);
-}) => ({
+}, left) => ({
   records: (lead) => [...records(lead).values()],
   get: (id) => records().get(id),
   put,
-  of
+  of,
+  ...left ? { left } : {}
 });
 var spawnText = ({ prompt, description, name, context }) => {
   const own = [prompt, description, name].filter(Boolean).join(PART);
@@ -6359,7 +6363,7 @@ function createDelegates(env) {
   const heldBy = (metadata) => heldKeys(metadata).length > 0;
   const holdsRef = (ref) => unfinished().some((r) => {
     const held = refOf(r);
-    return !!held && sameRef(held, ref);
+    return !r.waitsOn && !!held && sameRef(held, ref);
   });
   const LIVE = new Set(["started", "assigned"]);
   const liveHolder = (ref) => {
@@ -6408,7 +6412,7 @@ function createDelegates(env) {
     const held = new Map;
     for (const other of unfinished()) {
       const ref = refOf(other);
-      if (other !== r && ref)
+      if (other !== r && !other.waitsOn && ref)
         held.set(ref, other.run);
     }
     for (const [id, spawns] of reservations)
@@ -6774,16 +6778,23 @@ function createDelegates(env) {
       return decide(job, r);
     if (bound === "stop")
       return;
-    if (!r.ticket && (!src.parent || src.local))
+    const noPlan = !r.ticket && (!src.parent || src.local);
+    if (noPlan && !(r.followUp && r.binding))
       return;
     const planned = r.planRef;
-    const binding = r.ticket ? { parent: planned, workspace: src.workspace, sessionId: r.leadSessionId } : { parent: src.parent, workspace: src.workspace, sessionId: r.leadSessionId, auto: src.auto, label: src.label };
+    const binding = noPlan ? r.binding : r.ticket ? { parent: planned, workspace: src.workspace, sessionId: r.leadSessionId } : { parent: src.parent, workspace: src.workspace, sessionId: r.leadSessionId, auto: src.auto, label: src.label };
     r.binding = binding;
     const ref = planned, cwd = binding.workspace;
     let issue = (await env.kata.show(job, ref, cwd)).issue;
     if (issue.status !== "open" && r.followUp) {
       r.ref = ref;
       r.state = "assigned";
+      return;
+    }
+    if (r.followUp && waits(issue)) {
+      r.ref = ref;
+      r.waitsOn = { ref, workspace: cwd };
+      r.state = "untracked";
       return;
     }
     const before = r.restore ?? capture(issue);
@@ -6816,10 +6827,9 @@ function createDelegates(env) {
     }
     issue = await env.guard.owned(job, ref, cwd, { who: { teammate: r.teammate, delegate: true } });
     issue = await env.guard.clearExpiryFlag(job, ref, cwd, issue);
-    if (r.followUp)
-      await clearHandBack(job, ref, cwd, issue).catch(env.debug);
     r.ref = ref;
     r.state = "assigned";
+    await unmark(job, r);
   }
   async function tellFolder(r) {
     if (!r.dir || !r.ref || r.state !== "assigned")
@@ -6850,7 +6860,7 @@ function createDelegates(env) {
     labelSession(r);
   }
   async function describeRun(job, r, at) {
-    if (r.listed || r.refused)
+    if (r.listed || r.refused || r.waitsOn)
       return;
     const plan = env.plan.current();
     const where = at ?? (r.parent && r.workspace ? { parent: r.parent, workspace: r.workspace } : plan.parent && plan.auto && !plan.local ? { parent: plan.parent, workspace: plan.workspace } : undefined);
@@ -7030,7 +7040,7 @@ function createDelegates(env) {
     const meta = issue.metadata ?? {};
     const marked = isHandBackAttention(meta[META.attentionMsg]), notices = handBackNotices(meta);
     if (!marked && !notices.length)
-      return;
+      return false;
     let current = issue;
     if (hasLabel(issue, NEEDS_REVIEW))
       current = { ...issue, revision: revisionOf(await env.kata.run(job, reviewLabelArgs(ref, false), cwd), issue.revision) };
@@ -7041,6 +7051,25 @@ function createDelegates(env) {
     }
     for (const { to, from } of notices)
       await clearSlot(job, ref, cwd, to, from);
+    return true;
+  }
+  async function unmark(job, r) {
+    if (!r.followUp || !r.ranTool || r.state !== "assigned" || !r.binding || !r.ref)
+      return;
+    try {
+      const { issue } = await env.kata.show(job, r.ref, r.binding.workspace);
+      if (issue.status === "open" && holding(r, issue) && await clearHandBack(job, r.ref, r.binding.workspace, issue)) {
+        r.unmarked = true;
+        save(job, r);
+      }
+    } catch (error) {
+      env.debug(error);
+    }
+  }
+  const waits = ({ metadata }) => metadata?.[META.status] === "blocked" || metadata?.[META.status] === "completed" && !!metadata[META.prUrl];
+  function ownFlag({ metadata }) {
+    const flag = metadata?.[META.attention], message = metadata?.[META.attentionMsg];
+    return (flag === "needs-human" || flag === "stuck") && !isHandBackAttention(message) && message !== CLAIM_EXPIRED && !(typeof message === "string" && message.startsWith(waitingOnReviewReason("")));
   }
   async function clearMarks(job, ref, cwd, issue, { revision = issue.revision, outcome, release = false } = {}) {
     if (issue.status !== "closed")
@@ -7186,9 +7215,11 @@ ${r.report}`;
       await readFinding(job, r, ref, cwd, finding, posted);
   }
   async function reportPlace(job, r) {
-    return r.reportedOn ? { parent: r.reportedOn.ref, workspace: r.reportedOn.workspace } : r.blockedOn ? { parent: r.blockedOn.ref, workspace: r.blockedOn.workspace } : r.parent && r.workspace ? { parent: r.parent, workspace: r.workspace } : await env.plan.recordParent(job);
+    return r.reportedOn ? { parent: r.reportedOn.ref, workspace: r.reportedOn.workspace } : r.blockedOn ? { parent: r.blockedOn.ref, workspace: r.blockedOn.workspace } : r.parent && r.workspace ? { parent: r.parent, workspace: r.workspace } : env.store.left?.().includes(r) ? undefined : await env.plan.recordParent(job);
   }
   async function recordRun(job, r, exited) {
+    if (r.waitsOn)
+      return reportOn(job, r, r.waitsOn.ref, r.waitsOn.workspace, "after a follow-up", exited, true);
     if (r.reportedOn && r.followUp)
       return reportOn(job, r, r.reportedOn.ref, r.reportedOn.workspace, "after a follow-up", exited, true);
     const where = await reportPlace(job, r);
@@ -7257,11 +7288,15 @@ ${newer}` : cut(r.held);
     if (issue.status === "closed") {
       env.plan.patchItem(ref, issue);
       env.workflow?.closed(r);
+      const mine = (shown.comments ?? []).filter((c) => c.teammate === r.teammate && !!r.teammate);
+      const unanswered = r.followUp && r.state === "assigned" && !!r.report && !r.reportSynthetic && !r.lostExit && holding(r, issue) && !shown.comments_truncated && mine.length > 0 && !mine.some((c) => ownComment(c, r.teammate));
+      if (unanswered)
+        await reportOn(job, r, ref, cwd, "after a follow-up", exited);
       if (holding(r, issue))
         await returnExited(job, r, ref, cwd, issue);
       if (kept(r) || r.followUp) {
-        if (r.state === "assigned" && !shown.comments_truncated)
-          noteFinding(job, r, ref, exited, (shown.comments ?? []).filter((c) => c.teammate === r.teammate && !!r.teammate).at(-1));
+        if (r.state === "assigned" && !unanswered && !shown.comments_truncated)
+          noteFinding(job, r, ref, exited, mine.at(-1));
       } else if (r.state === "assigned")
         await postReport(job, r, ref, cwd, shown, exited);
       return settled();
@@ -7323,7 +7358,7 @@ ${newer}` : cut(r.held);
     const holds = env.held.heldBy(ref) === r.id;
     if (r.exited === "failed" && holds)
       env.held.cancel(ref);
-    const quiet = !!r.leaveOpen && !failedExit || holds && r.exited !== "failed";
+    const quiet = !!r.leaveOpen && !failedExit && !r.unmarked || holds && r.exited !== "failed";
     if (!quiet)
       await exitNote(job, r, ref, cwd);
     if (!quiet)
@@ -7343,8 +7378,10 @@ ${newer}` : cut(r.held);
     const decision = await claimForSettle(job, ref, cwd, issue, r.teammate);
     if (!decision)
       return false;
-    const flagged = await env.guard.work(job, ref, META.attention, value, cwd, decision);
-    await env.guard.work(job, ref, META.attentionMsg, message.slice(0, LIMITS.attentionMessage), cwd, flagged);
+    if (ownFlag(decision))
+      return true;
+    const written = await env.guard.work(job, ref, META.attentionMsg, message.slice(0, LIMITS.attentionMessage), cwd, decision);
+    await env.guard.work(job, ref, META.attention, value, cwd, written);
     return true;
   }
   const assignedMark = (r) => ({ status: "in_progress", teammate: r.teammate, agent: env.held.identityMark(identityOf(r)) });
@@ -7377,7 +7414,7 @@ ${newer}` : cut(r.held);
     }
   }
   async function settle(job) {
-    for (const r of unfinished()) {
+    for (const r of [...unfinished(), ...env.store.left?.().filter((r) => r.run === undefined && !FINAL.has(r.state)) ?? []]) {
       if (!r.exited)
         continue;
       try {
@@ -7456,7 +7493,7 @@ ${newer}` : cut(r.held);
     else {
       if (resumable(r)) {
         clearExit(r);
-        Object.assign(r, { idled: undefined, report: undefined, held: undefined, followUp: true, ranTool: false, lostExit: undefined, reportSynthetic: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" } : { state: "started", restore: undefined, error: undefined });
+        Object.assign(r, { idled: undefined, report: undefined, held: undefined, followUp: true, ranTool: false, lostExit: undefined, reportSynthetic: undefined, waitsOn: undefined, unmarked: undefined }, r.reportedOn || r.blockedOn ? { state: "untracked" } : { state: "started", restore: undefined, error: undefined });
       } else
         fresh(event, r);
       save(job, r);
@@ -7578,7 +7615,10 @@ ${newer}` : cut(r.held);
       const { record: _held, ...start } = event;
       return open(job, start, held);
     }
+    const firstTool = event.type === "ranTool" && !known?.ranTool;
     const r = note(job, event, known);
+    if (r && firstTool && r.followUp)
+      return env.serial((queued) => unmark(queued, r), job).catch(env.debug);
     if (!r || event.type === "ranTool" || event.type === "reported")
       return Promise.resolve();
     if (event.type === "archived")
@@ -7610,9 +7650,10 @@ ${newer}` : cut(r.held);
   }
   function used(delegate, within = NO_JOB) {
     const r = resolve(delegate);
-    if (r && !r.ranTool)
-      apply(typeof delegate === "string" ? { type: "ranTool", id: r.id } : { type: "ranTool", id: r.id, record: r }, within);
-    return Promise.resolve();
+    if (!r || r.ranTool)
+      return Promise.resolve();
+    const done = apply(typeof delegate === "string" ? { type: "ranTool", id: r.id } : { type: "ranTool", id: r.id, record: r }, within);
+    return r.followUp ? done : Promise.resolve();
   }
   Object.assign(ports, { save, holders: taken, source: (job, r) => source(job, scopeOf(r)), assignedMark, namedParent, flag: flagForSettle, handBack, postReport, returnAfterClose });
   function assignment(ctx) {
@@ -7722,8 +7763,8 @@ ${newer}` : cut(r.held);
       }
     },
     used,
-    agent: (id) => {
-      const r = env.store.get(id);
+    agent: (delegate) => {
+      const r = resolve(delegate);
       return r && viewOf(r);
     },
     agentOf: (ctx) => {
@@ -7738,10 +7779,11 @@ ${newer}` : cut(r.held);
       unreplayed.clear();
       answered.clear();
     },
-    async exit(id, { outcome, report, turn, synthetic, waiting, reason }, within = NO_JOB) {
+    async exit(delegate, { outcome, report, turn, synthetic, waiting, reason }, within = NO_JOB) {
+      const target = typeof delegate === "string" ? { id: delegate } : { id: delegate.id, record: delegate };
       if (report?.trim())
-        await apply({ type: "reported", id, text: report, ...turn ? { turn } : {}, ...synthetic ? { synthetic } : {} }, within);
-      await apply({ type: "exited", id, outcome, ...waiting ? { waiting } : {}, ...reason ? { reason } : {} }, within);
+        await apply({ type: "reported", ...target, text: report, ...turn ? { turn } : {}, ...synthetic ? { synthetic } : {} }, within);
+      await apply({ type: "exited", ...target, outcome, ...waiting ? { waiting } : {}, ...reason ? { reason } : {} }, within);
     },
     async lateReport(id, text, within = NO_JOB) {
       const r = env.store.get(id), report = cut(text.trim());
@@ -7875,6 +7917,8 @@ ${newer}` : cut(r.held);
       const assigned = assignment(ctx);
       if (assigned)
         return delegateContext(executable, nameOf(r), assigned.ref, assigned.teammate, assigned.binding, { inbox, citesHandle: r.citesHandle, context: r.contextRefs });
+      if (r.waitsOn)
+        return waitingDelegateContext(nameOf(r), r.waitsOn.ref, inbox);
       const parent = env.workflow?.noTodo(r) || isUntracked(r) ? namedParent(r) : undefined;
       return isUntracked(r) || parent ? untrackedDelegateContext(nameOf(r), { inbox, parent: parent?.ref }) : undefined;
     },
@@ -7884,7 +7928,7 @@ ${newer}` : cut(r.held);
         await wakeSettled(r, within);
         r = resolve(delegate);
         if (r)
-          used(delegate, within);
+          await used(delegate, within);
       }
       if (r && (!wake || r.exited || r.state === "started" || r.state === "failed"))
         await apply(typeof delegate === "string" ? { type: "nextUse", id: r.id } : { type: "nextUse", id: r.id, record: r }, within);
@@ -7916,6 +7960,8 @@ ${newer}` : cut(r.held);
       const r = env.store.of(ctx);
       if (!r)
         return `Kata assignment unavailable; the lead must assign this delegate an issue before it uses ${env.wording.tool}.`;
+      if (r.waitsOn)
+        return `Kata issue ${r.waitsOn.ref} waits (blocked, or on a PR), so this follow-up changes nothing on it and has no todo list.`;
       if (isUntracked(r))
         return `Subagent ${nameOf(r)} matched no plan item or ticket, so it has no Kata issue and no todo list.`;
       const tracked = env.workflow?.noTodo(r);
@@ -7945,7 +7991,7 @@ ${newer}` : cut(r.held);
       const r = env.store.get(id);
       if (!r || FINAL.has(r.state) || r.refused || r.state !== "untracked" && refOf(r))
         return false;
-      if (r.reportedOn || r.blockedOn || r.parent && r.workspace)
+      if (r.reportedOn || r.blockedOn || r.waitsOn || r.parent && r.workspace)
         return false;
       return !!(report?.trim() || r.report || r.held || (failed || r.failure) && r.ranTool);
     },
@@ -7990,7 +8036,19 @@ ${newer}` : cut(r.held);
           save(job, r);
         }
     },
-    settle
+    settle,
+    leave() {
+      const plan = env.plan.current(), changed = [];
+      if (!plan.parent || plan.local)
+        return changed;
+      for (const r of unfinished()) {
+        if (r.reportedOn || r.blockedOn || r.parent && r.workspace || r.state !== "untracked" && refOf(r))
+          continue;
+        r.reportedOn = { ref: plan.parent, workspace: plan.workspace };
+        changed.push(r);
+      }
+      return changed;
+    }
   };
 }
 

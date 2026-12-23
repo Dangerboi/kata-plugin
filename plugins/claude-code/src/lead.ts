@@ -3,6 +3,8 @@ import { PLUGIN_VERSION } from "../core/version";
 import { debugTo } from "../core/platform";
 import { LIMITS } from "../core/limits";
 import { recordStore } from "../core/delegates";
+import { describe, savedForm, type DelegateRecord, type StoredDelegate } from "../core/delegate-record";
+import { encodeFinished, finishedEntry } from "../core/saved-state";
 import type { SavedEntry } from "../core/host-types";
 import type { AttentionDecision } from "../core/attention";
 import { canonicalPath } from "../core/canonical-path";
@@ -48,6 +50,7 @@ async function create($: EngineInterface): Promise<Runtime> {
 		debug,
 		state,
 		spawning: new Set(),
+		left: new Map(),
 		deciding: new Map(),
 		backgrounded: new Map(),
 		failures: new Map(),
@@ -68,13 +71,24 @@ async function create($: EngineInterface): Promise<Runtime> {
 				switched: (ctx: RunContext) => {
 					const owed = rt.core.session.owes();
 					const before = rt.bound;
+					// A session that was left and is resumed takes its running agents' records back, and is left no longer.
+					const back = rt.left.get(ctx.held.id);
+					rt.left.delete(ctx.held.id);
+					for (const [id, record] of back?.records ?? []) if (running(record)) ctx.held.records.set(id, record);
+					const changed = before ? rt.core.delegates.leave() : [];
 					rt.bound = ctx.held;
-					if (before) void before.writer.end(owed).catch(rt.debug);
+					if (!before) return;
+					const unfinished = [...before.records.values()].some(record => !describe(record).settled);
+					if (unfinished) rt.left.set(before.id, before);
+					for (const record of changed) keep(record);
+					void before.writer.end(owed || unfinished).catch(rt.debug);
 				},
 				// Before the core's first switch the records are those of the session the events belong to.
 				delegateStore: recordStore(
 					() => (rt.bound ?? rt.latest!.held).records,
-					ctx => (ctx?.agent?.id ? (rt.bound ?? rt.latest!.held).records.get(ctx.agent.id) : undefined)
+					ctx => (ctx?.agent?.id ? homeRecord(rt, ctx.agent.id) : undefined),
+					keep,
+					() => [...rt.left.values()].flatMap(session => [...session.records.values()])
 				),
 				liveInbox: settings.on("liveInbox") ? liveInboxOf($, () => rt.busy) : undefined
 			},
@@ -86,7 +100,26 @@ async function create($: EngineInterface): Promise<Runtime> {
 			}
 		)
 	};
+	// A record of a session that was left is written to that session's own saved record; any other is the live session's.
+	function keep(record: StoredDelegate) {
+		for (const session of rt.left.values()) {
+			if (session.records.get(record.id) !== record) continue;
+			session.writer.append(finishedEntry(NAMESPACE, record.id), encodeFinished(session.id, record.id, savedForm(record as DelegateRecord)[0]));
+			return;
+		}
+		(rt.bound ?? rt.latest!.held).records.set(record.id, record);
+	}
 	return rt;
+}
+
+const running = (record: StoredDelegate) => { const { ended, settled } = describe(record); return !ended && !settled; };
+
+// An agent's record by its id: the live session's, else that of a session left while the agent ran.
+export function homeRecord(rt: Runtime, id: string): StoredDelegate | undefined {
+	for (const session of [rt.bound ?? rt.latest?.held, ...rt.left.values()]) {
+		const record = session?.records.get(id);
+		if (record) return record;
+	}
 }
 
 // With the `contract` option on, Kata's own contract hook (user or project scope) supplies the contract instead; a read that fails or finds no hook keeps the option's answer.
@@ -156,25 +189,29 @@ async function attach($: EngineInterface, { startup = false, resumed }: { startu
 	}
 	rt.todoGone.reset();
 	await rt.todoGone.seed();
-	const own = await loadSession($, id);
+	// A session that was left keeps its one writer, so a settle still writing to it is not overwritten.
+	const kept = rt.left.get(id);
+	await kept?.writer.settled();
+	const own = kept ? undefined : await loadSession($, id);
 	// A fork's own record is empty: it starts from what its source saved (the core's bind reads the source's snapshot through the header). In a running process the source is the session the process held;
 	// a new process (`--fork-session`) finds it in the value its transcript kept, when it has no record of its own and the named session's record is still saved.
 	const forked = before && rt.branching === before.id;
 	rt.branching = undefined;
 	let source: { id: string; entries?: readonly SavedEntry[] } | undefined = forked ? { id: before.id, entries: before.writer.entries } : undefined;
-	if (!before && !own) {
+	if (!before && !own && !kept) {
 		const named = await originOf($).catch(rt.debug);
 		const saved = named && named !== id ? await loadSession($, named) : undefined;
 		if (named && saved) source = { id: named, entries: saved.entries };
 	}
 	const session: Session = {
 		id,
-		header: source && { parentSession: source.id },
-		writer: sessionWriter($, id, () => $.clock.now(), rt.debug, own, source?.entries),
+		header: kept ? kept.header : source && { parentSession: source.id },
+		writer: kept?.writer ?? sessionWriter($, id, () => $.clock.now(), rt.debug, own, source?.entries),
 		records: new Map(),
-		workflowNames: new Map(),
-		autoMode: new Set(),
+		workflowNames: kept?.workflowNames ?? new Map(),
+		autoMode: kept?.autoMode ?? new Set(),
 	};
+	kept?.writer.reopen();
 	const ctx = (rt.latest = contextOf($, rt, session));
 	await bindWith($, rt, ctx, startup, resumed !== undefined ? Promise.resolve(resumed) : startup ? startedWithRows($, rt) : Promise.resolve(undefined), id);
 	await rememberOrigin($, id).catch(rt.debug);
