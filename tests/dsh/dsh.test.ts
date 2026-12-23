@@ -547,3 +547,17 @@ test("a claim moves a finished plan: the whole list resent keeps its finished it
 	expect(moved.denied).toBeUndefined();
 	expect(((await show(next)).children ?? []).map((c: any) => c.title)).toEqual(["New step"]);
 });
+
+test("a task waiting on a PR that no list ever held is named once when a list leaves it out", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Mine", "pending"]));
+	const [parent] = await sessionParents("dsh", id);
+	const url = "https://github.com/o/r/pull/11";
+	const made = await kata(["create", "Waiting elsewhere", "--parent", `${PROJECT}#${parent.short_id}`, "--meta", "todo.phase=Tasks", "--force-new", "--json"]);
+	const ref = `${PROJECT}#${made.issue.short_id}`;
+	for (const [key, value] of [["work.pr_url", url], ["work.attention", "needs-human"], ["work.attention_msg", `Waiting on merge of ${url}`], ["todo.status", "completed"]]) await kata(["meta", "set", ref, key, value, "--json"]);
+	const first = await host.callTool(id, "todo_write", todos(["Mine", "in_progress"]));
+	expect(JSON.stringify(first)).toContain("stay open in Kata");
+	const second = await host.callTool(id, "todo_write", todos(["Mine", "pending"]));
+	expect(JSON.stringify(second)).not.toContain("stay open in Kata");
+});

@@ -60,8 +60,8 @@ export async function applyList<I>(write: ListWrite<I>): Promise<ListWritten> {
 	}
 	await write.accept(items.map(item => item.content));
 	const listed = new Set(items.map(item => item.content));
-	// Told once: a task the last list did not hold either was told then.
-	const waiting = planOf(write.result).filter(t => t.waits && !t.owner && !listed.has(t.content) && write.accepted.has(t.content));
+	// Each waiting task is told once, whether or not an earlier list held it.
+	const waiting = planOf(write.result).filter(t => t.waits && !t.owner && !listed.has(t.content) && planner.once(`left-waiting:${t.ref}`));
 	if (waiting.length) stayed.push(stayedOpenLine(waiting.map(t => `${t.ref} ("${t.content}")`)));
 	// A list that ran no core op (it changes nothing, or its only ops were starts held back) returns a view, which carries the owed lines.
 	if (!ran) result = await planner.todo("view", {}, job);

@@ -439,3 +439,15 @@ test("a phase drop with takeover leaves a task waiting on a PR untouched", async
     expect(after.comments ?? []).toEqual(before.comments ?? []);
   } finally { delete process.env.KATA_REF; }
 });
+
+test("an init under another parent names the task left waiting on a PR, also one whose title it repeats", async () => {
+  const other = await ticketRef("Another parent");
+  const a = lead();
+  const parent = await a.plan(["Parked twin", "Other step"]);
+  await ok(a, "start", { task: "Parked twin" });
+  await ok(a, "block", { task: "Parked twin", reason: "In review.", evidence: ["pr:https://github.com/acme/repo/pull/8"] });
+  const parked = `${parent.split("#")[0]}#${(await childOf(parent, "Parked twin")).short_id}`;
+  const result = await ok(a, "init", { items: ["Parked twin"], ref: other });
+  expect(result.text).toContain("stay open in Kata");
+  expect(result.text).toContain(parked);
+});

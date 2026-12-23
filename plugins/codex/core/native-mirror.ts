@@ -725,12 +725,15 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 		// A host that names no op says so by its list: a new plan is one sent after the last had nothing left to do. A step still waiting for
 		// its issue is unfinished work of the last one.
 		planAfresh(items);
+		// A step a cut-off pass was making or made may have its issue: it is no new plan's to make again.
+		for (const content of [...Object.keys(interrupted?.landed ?? {}), ...Object.keys(interrupted?.tried ?? {})]) state.native.fresh.delete(content);
 		// What the list still shows from before the plan moved is neither recreated nor removed here: the list repeating an item gives it no issue of this plan.
 		// It is this plan's once the plan holds an open issue of the title, or once it is opened again: named by a new plan, or, when it was finished (not left
 		// open at the old parent), moved from finished to open in the list (a status the host's own start moved is no such reopening).
 		for (const [content, left] of state.native.past) {
 			const open = nativeOpen(asked.get(content));
-			if (hasIssue(content) ? left || open : open && (state.native.fresh.has(content) || (!left && !nativeOpen(state.native.prev.get(content))))) state.native.past.delete(content);
+			// A step still owed its issue (an outage) is this plan's already, however the list marks it by now.
+			if (hasIssue(content) ? left || open : state.native.owed.has(content) || (open && (state.native.fresh.has(content) || (!left && !nativeOpen(state.native.prev.get(content)))))) state.native.past.delete(content);
 			else known.delete(content);
 		}
 		const isParent = (ticket: string) => !!state.plan.parent && sameRef(ticket, state.plan.parent);
@@ -809,7 +812,7 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 				debug(error);
 				// A ticket item left out of Kata would look tracked: the model is told once, on the result of the call that added it.
 				if (error instanceof UnresolvedItem && step.step === "append") tellUnresolved(ctx, error);
-				// An append that failed for a step whose finished or dropped issue the plan holds was to reopen or restore it, not to create one.
+				// An append that failed for a step whose finished issue the plan holds was to reopen it, not to create one.
 				const reopen = step.step === "append" ? closedIssueOf(step.content) : undefined;
 				const task = step.step === "append" ? { content: step.content, ...(reopen ? { ref: reopen.ref } : {}) } : { content: step.task.content, ref: step.task.ref };
 				const next = failureOf(error, task, step.step === "rm" ? (step.task.ticket ? "ticket" : "task") : undefined);
@@ -821,6 +824,8 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 				else if (step.step === "append" && !(error instanceof UnresolvedItem) && !next.status && !next.landed) {
 					if (!next.outage) { unmade.add(step.content); next.unmade = true; }
 					state.native.owed.set(step.content, next.outage ? "outage" : "create");
+					// A refused create made no issue: a later pass must not take one to exist.
+					if (!next.outage && interrupted) { if (triedBefore === undefined) delete interrupted.tried[step.content]; else interrupted.tried[step.content] = triedBefore; }
 				}
 				failures.push(next);
 			}
@@ -916,21 +921,33 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 
 	// A host that names no op says so by its list: a new plan is one sent after the last had nothing left to do (an item left open at a parent the plan moved
 	// from is not left to do here). A step still waiting for its issue is unfinished work of the last one.
+	// Such an item stays the old parent's while the list repeats it as pending; sent in progress it is this session's own step.
 	function planAfresh(items: readonly NativeItem[]): void {
+		if (!e.wholeList) return;
 		const listed = statusMap(items);
-		if (e.wholeList && ![...state.native.prev].some(([content, status]) => nativeOpen(status) && !state.native.past.get(content)) && ![...state.native.fresh].some(content => nativeOpen(listed.get(content)))) startPlan(items);
+		const nothingLeft = ![...state.native.prev].some(([content, status]) => nativeOpen(status) && !state.native.past.get(content)) && ![...state.native.fresh].some(content => nativeOpen(listed.get(content)));
+		const left = (item: NativeItem) => !!state.native.past.get(item.content);
+		startPlan(items.filter(item => left(item) ? item.status === "in_progress" : nothingLeft));
 	}
 
 	function startPlan(items: readonly NativeItem[]): void {
 		for (const item of items) if (nativeOpen(item.status) && item.content.trim()) state.native.fresh.add(item.content);
 	}
 
-	// Items new since the last mirrored list, and a new plan's repeats, whose create a pass never got to. A finished step the running plan opens again has its issue.
+	// Items new since the last mirrored list, a new plan's repeats and dropped steps put back, whose issue a pass never got to make or restore.
 	function oweNew(items: NativeItem[], why: Owed): void {
-		for (const item of items) if (nativeOpen(item.status) && item.content.trim() && (!state.native.prev.has(item.content) || state.native.fresh.has(item.content)) && !hasIssue(item.content) && !closedIssueOf(item.content)) state.native.owed.set(item.content, why);
+		for (const item of items) {
+			const { content } = item;
+			if (!nativeOpen(item.status) || !content.trim() || hasIssue(content) || closedIssueOf(content)) continue;
+			if (state.native.fresh.has(content) || (!state.native.past.get(content) && (!state.native.prev.has(content) || lastClosed(content)?.status === "abandoned"))) state.native.owed.set(content, why);
+		}
 	}
-	// The closed issue a step goes back to: none for a new plan's repeat or a step whose create never succeeded, which need one of their own.
-	function closedIssueOf(content: string): Task | undefined { return state.native.fresh.has(content) || state.native.owed.has(content) ? undefined : state.plan.tasks.filter(t => t.content === content && !t.ticket && !OPEN.has(t.status)).at(-1); }
+	const lastClosed = (content: string): Task | undefined => state.plan.tasks.filter(t => t.content === content && !t.ticket && !OPEN.has(t.status)).at(-1);
+	// The finished issue a step goes back to: none for a new plan's repeat or a step whose issue was never made, which need one of their own, nor for a dropped one.
+	function closedIssueOf(content: string): Task | undefined {
+		const last = state.native.fresh.has(content) || state.native.owed.has(content) ? undefined : lastClosed(content);
+		return last?.status === "completed" ? last : undefined;
+	}
 	// A step has an issue while the plan holds an open one of its title: the finished twin of a repeated step is not its issue.
 	function hasIssue(content: string): boolean { return state.plan.tasks.some(t => t.content === content && OPEN.has(t.status)); }
 
@@ -1141,8 +1158,9 @@ export function createNativeMirror(e: NativeMirrorEngine) {
 			// Items without an issue are refused also when the plan cannot be read.
 			const refusal = ops.length && await loadFresh(job).catch(error => { debug(error); return false; }) ? await refusalOf(job, ops, previous, next) : undefined;
 			const missing = !ops.includes("done") ? [] : targetsOf("done", previous, next).flatMap(content => {
-				// A title left open at the parent the plan moved from has no issue here either.
-				if (state.native.past.get(content) && !hasIssue(content)) return [leftItemDoneLine(content)];
+				// A title left open at the parent the plan moved from has no issue here either, unless this session made it its own (a new plan that names it,
+				// also when the pass for it failed). A whole-list host's diff refuses it itself (see `diffTodoList`).
+				if (e.native && state.native.past.get(content) && !hasIssue(content) && !state.native.fresh.has(content) && !state.native.owed.has(content)) return [leftItemDoneLine(content)];
 				const why = state.native.owed.get(content);
 				return why && why !== "outage" && !hasIssue(content) ? [noIssueDoneLine(content, why === "setup")] : [];
 			});

@@ -3498,6 +3498,7 @@ function buildCore(host: CoreHost, given: CoreOptions, newSession: () => void, s
 			batch,
 			command,
 			past: () => state.native.past,
+			once: key => mem.lead.once(key),
 			mirror: nativeMirror.mirror,
 			recovery: nativeMirror.recovery,
 			mirrorFailed: nativeMirror.mirrorFailed,

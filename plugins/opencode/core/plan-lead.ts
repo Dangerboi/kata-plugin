@@ -28,6 +28,8 @@ export interface Planner {
 	todo(op: string, params: Record<string, unknown>, job: Job, quiet?: boolean): Promise<TodoResult>;
 	// The `Kata:` line a refused done of the item named `content` carries: what the lead's shell ran that it could cite, or undefined.
 	seen(content: string): string | undefined;
+	// See `TodoApi.once`.
+	once(key: string): boolean;
 	// See `TodoApi.past`.
 	past(): ReadonlyMap<string, boolean>;
 	// The core's refusal of a change of this session's list (`todo.listRefusal`), run in the batch `job`.
@@ -133,6 +135,7 @@ export function createPlanLead<P extends object = {}>(init: PlanLeadInit<P>): Pl
 			todo: (op, params, job, quiet) => of.todo.apply(ctx, op, params, { within: job, quiet }),
 			seen: content => of.todo.seen(content),
 			past: () => of.todo.past(),
+			once: key => of.todo.once(key),
 			refusal: (previous, next, job) => of.todo.listRefusal(ctx, previous, next, { within: job }),
 			...init.planner?.(sessionID) as P,
 		};
